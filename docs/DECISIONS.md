@@ -7741,3 +7741,23 @@ The brief reserved D290–D294; the legal PR #252 already takes D290, so this wo
   values unchanged; `{"sex":null}` and `{"weight_kg":null}` `200` with the columns `NULL`), `TestProfileGoalAndDefaultConsent`
   and `TestProfilePatchValidation`. API.md: `PATCH /v1/me`, the `code` table, the Swift comment and a changelog entry
   (relaxes a refusal; no shape changes). Rollback: revert; no migration.
+
+## D317 — The smoke has two todays: the synthetic (UTC) day and the user's day; the product keeps the user's (2026-11-29)
+
+- **What broke:** main's CI on 8d42b04 (#266, run 46200139309) ran at 23:08–23:17 UTC on 2026-11-28, already 2026-11-29
+  in Berlin. `make smoke` refused the `sleep-debt` card dated 2026-11-29 (`check_api.py`: `day <= TODAY`, TODAY the
+  runner's UTC date), and `TestAdminMerge` expected the merge's `rescore.from` on the sample's UTC day (2026-11-25)
+  where `rescoreRange` gave its Berlin day (2026-11-26). #266's own PR run was green earlier that day.
+- **Which side was wrong: the tests.** Every day in the contract is the user's local day (API.md: `days_touched`,
+  `steps`, the sessions' day), and the insights handler and `rescoreRange` use it. Nothing in the product changes.
+- **The smoke's days:** `synth.py` lays its days on UTC midnights, so `smoke.sh`'s FROM/TO are UTC dates on any machine
+  (`scripts/lib/smoke_days.py`; before, `date +%F` was the machine's zone, which broke a Berlin laptop between 00:00 and
+  01:00). Where `check_api.py` checks the product's own today (the cards' day, `GET /v1/me/sync`'s `today.day`, that
+  day's `scoring_state`), it compares with the user's day from `GET /v1/me`'s `tz`.
+- **Not chosen:** anchoring `synth.py` on the user's midnights. In that hour the user's today has no finished night yet,
+  so the checks on today's sleep could not hold whichever way the data is laid.
+- **Pinned by** `TestTodayInAtTheDayBoundary` and `TestRescoreWindow` (`cmd/api/day_boundary_test.go`, the pure
+  `todayIn` and `rescoreWindow` split out of the handlers) and `scripts/tests/smoke_days_test.sh`: the clock in the hour
+  either side of local midnight, Berlin (east of UTC) and Los Angeles (west), in winter, summer and the days of the
+  four 2026 clock changes; the merge rows' first record lies 72 hours back, across the change for some.
+  Rollback: revert; no migration, no contract change.

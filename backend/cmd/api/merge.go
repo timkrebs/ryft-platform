@@ -191,10 +191,17 @@ func (a admin) rescoreRange(ctx context.Context, to uuid.UUID, first *time.Time)
 	if err != nil {
 		return nil, err
 	}
-	today := time.Now().In(loc)
+	rng := rescoreWindow(time.Now(), *first, loc)
+	return &rng, nil
+}
+
+// rescoreWindow is the pure part of rescoreRange: the local days of first and of
+// now in loc (the user's day, never UTC's), From clamped to scoring.MaxRangeDays.
+func rescoreWindow(now, first time.Time, loc *time.Location) dayRange {
+	today := now.In(loc)
 	start := first.In(loc)
 	if oldest := today.AddDate(0, 0, -(scoring.MaxRangeDays - 1)); start.Before(oldest) {
 		start = oldest
 	}
-	return &dayRange{From: start.Format(dayLayout), To: today.Format(dayLayout)}, nil
+	return dayRange{From: start.Format(dayLayout), To: today.Format(dayLayout)}
 }
