@@ -7681,3 +7681,36 @@ The brief reserved D290–D294; the legal PR #252 already takes D290, so this wo
 - **Not covered:** a path that is no route (`/v1/sleep/2026-11-26`, `/v1/Journal/…`: the mux is case-sensitive) is a
   404 that logs its raw path; only a broken client sends one. Cloud Run's own request log has the full URL; below 5xx
   it is excluded from `edge = "built"` on (D242). No `API.md` change. Rollback: revert; no migration.
+
+## D315 — A change to the opt-in analytics list is a new privacy version: privacy 2026-11-28 (2026-11-28; draft, the user's decision)
+
+**Not legal advice:** the reading below is the conservative one; the legal review (RFT-155) may relax it.
+
+- **Context:** app #137 (the PostHog SDK) sends #151's sync events, and app #155 (P2, `app.structure_v2`, D314 on
+  #273) adds "which action you chose in Quick log". Privacy 2026-11-26 (#252, in force since deploy 46173015897)
+  names neither: its §7 has only "the sync button on the Home screen and Profile → Sync now".
+- **The question:** does a change to the opt-in analytics list move `PRIVACY_POLICY_VERSION` (and so ask every user
+  to consent to health processing again, D78), or can it be an edit of the text in force with a dated line?
+- **What the records say:** D290's amendment of 2026-11-27 holds that the analytics section, with its own opt-in, is
+  an information duty and would not need re-consent on its own. Against an edit in place: D290 rejected editing a
+  published version in place ("it is the record of consents given"); the only in-place edits of a text in force were
+  the domain and contact (D213, `ryftlab.de`) and the removal of personal details (D290 amendment 3), neither of
+  which changed what is processed; the text in force promises in §13 that "a changed policy gets a new version
+  number"; and `docs/OPERATIONS.md` and `web/CLAUDE.md` know only one mechanism for a new text, the version bump.
+  There is no minor version that leaves consent alone (D78 refuses a sync whose consent is to an older version).
+  The records do not settle it in favour of an edit, so the **conservative reading** holds.
+- **Decision:** a new version, `2026-11-28` (`web/content/legal/en/privacy/2026-11-28.mdx`, appended to
+  `privacy-versions.json`, `PRIVACY_POLICY_VERSION` in `deploy/run/config.env` and `docker-compose.yml`). Against
+  2026-11-26 only §7 changes: the sync bullet is replaced by the app's wording verbatim, a bullet "which action you
+  chose in Quick log" is added, and §13 gets a dated line naming the change. `effective` is `2026-11-28`; the user
+  moves it to the merge date if later. `CONNECT_MIN_POLICY_VERSION` stays `2026-11-26`: analytics is not health
+  processing (OPERATIONS → Moving the consent cutoff, the wording case).
+- **Consequence:** the merge asks every user to consent again before the next upload, and the smoke account needs a
+  consent for `2026-11-28` before the merge (`scripts/sql/consent_smoke_account.sql`, D286). The PR is a draft: a new
+  version is the user's decision (`web/CLAUDE.md`).
+- **Worth weighing (the user's call):** D304 plans a bundled privacy version for resting energy, heart-rate recovery,
+  body weight, sex, weight and goal when the sync types PR is ready. Folding these two lines into that version saves
+  one round of re-consent; merging this one first means two. Until the text names them, app #137's sync events and
+  #155's Quick log event should stay off in production builds.
+- **Rejected:** editing 2026-11-26 in place with a dated changelog line (the reasons above; it would also change the
+  text that today's consents were given to, hours after it went into force).
