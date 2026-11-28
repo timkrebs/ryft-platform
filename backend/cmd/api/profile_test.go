@@ -81,7 +81,8 @@ func TestProfilePatchValidation(t *testing.T) {
 		{"read-only time", `{"weight_measured_at":null}`, 400},
 		{"sex requires consent", `{"sex":"female"}`, 403},
 		{"weight requires consent", `{"weight_kg":64.5}`, 403},
-		{"clearing requires consent", `{"weight_kg":null}`, 403},
+		{"set sex, clear weight", `{"sex":"female","weight_kg":null}`, 403},
+		{"clear sex, set weight", `{"sex":null,"weight_kg":64.5}`, 403},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPatch, profilePath, strings.NewReader(tt.body))
@@ -129,11 +130,17 @@ func TestProfileGoalAndDefaultConsent(t *testing.T) {
 		assertProfileFields(t, got, map[string]any{"goal": tt.goal})
 	}
 	for _, body := range []string{
-		`{"sex":"female"}`, `{"sex":null}`, `{"weight_kg":64.5}`, `{"weight_kg":null}`,
+		`{"sex":"female"}`, `{"weight_kg":64.5}`, `{"sex":"female","weight_kg":null}`,
 		`{"goal":"strength","sex":"female","tz":"UTC"}`,
 	} {
 		got = profileResponse(t, rig, consented, http.MethodPatch, body, 403)
 		assertProfileFields(t, got, map[string]any{"code": model.CodeConsentRequired})
+	}
+	// A clear removes data, so it needs no consent (D316).
+	for _, body := range []string{`{"sex":null}`, `{"weight_kg":null}`, `{"sex":null,"weight_kg":null}`} {
+		got = profileResponse(t, rig, consented, http.MethodPatch, body, 200)
+		assertProfileFields(t, got, map[string]any{"sex": nil})
+		assertProfileWeight(t, got, 0, "", time.Time{})
 	}
 	got = profileResponse(t, rig, consented, http.MethodGet, "", 200)
 	assertProfileFields(t, got, map[string]any{"goal": nil, "tz": "Europe/Berlin"})
@@ -151,6 +158,52 @@ func TestProfileBodyPatch(t *testing.T) {
 	assertProfileWeight(t, got, 64.5, model.WeightSourceManual, now.Truncate(time.Second))
 	got = profileResponse(t, rig, user, http.MethodPatch, `{"weight_kg":64.45}`, 200)
 	assertProfileWeight(t, got, 64.5, model.WeightSourceManual, now.Truncate(time.Second))
+}
+
+// After the consent is withdrawn, a clear of sex or weight_kg still passes and erases the
+// stored value; a set, alone or with a clear, is refused and changes nothing (D316).
+func TestProfileClearWithoutConsent(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 28, 8, 0, 0, 0, time.UTC)
+	rig := newProfileRig(t, now, func(version string) bool { return version == nutritionPolicy })
+	user := rig.account()
+	stored := func() (sex *string, kg *float64, at *time.Time) {
+		t.Helper()
+		if err := rig.pool.QueryRow(ctx, `SELECT sex, weight_manual_kg::float8, weight_manual_at FROM users WHERE id=$1`,
+			user).Scan(&sex, &kg, &at); err != nil {
+			t.Fatal(err)
+		}
+		return sex, kg, at
+	}
+	profileResponse(t, rig, user, http.MethodPatch, `{"sex":"female","weight_kg":64.5}`, 200)
+	if err := rig.st.RevokeConsent(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, body := range []string{
+		`{"sex":"male"}`, `{"weight_kg":70}`,
+		`{"sex":null,"weight_kg":70}`, `{"sex":"male","weight_kg":null}`,
+		`{"goal":"strength","sex":null,"weight_kg":70,"tz":"UTC"}`,
+	} {
+		got := profileResponse(t, rig, user, http.MethodPatch, body, 403)
+		assertProfileFields(t, got, map[string]any{"code": model.CodeConsentRequired})
+	}
+	got := profileResponse(t, rig, user, http.MethodGet, "", 200)
+	assertProfileFields(t, got, map[string]any{"goal": nil, "sex": "female", "tz": "Europe/Berlin"})
+	assertProfileWeight(t, got, 64.5, model.WeightSourceManual, now)
+
+	got = profileResponse(t, rig, user, http.MethodPatch, `{"sex":null}`, 200)
+	assertProfileFields(t, got, map[string]any{"sex": nil})
+	assertProfileWeight(t, got, 64.5, model.WeightSourceManual, now)
+	if sex, kg, _ := stored(); sex != nil || kg == nil || *kg != 64.5 {
+		t.Fatalf("after clearing sex: sex=%v kg=%v", sex, kg)
+	}
+	got = profileResponse(t, rig, user, http.MethodPatch, `{"weight_kg":null,"goal":"strength"}`, 200)
+	assertProfileFields(t, got, map[string]any{"sex": nil, "goal": "strength"})
+	assertProfileWeight(t, got, 0, "", time.Time{})
+	if sex, kg, at := stored(); sex != nil || kg != nil || at != nil {
+		t.Fatalf("after clearing weight: sex=%v kg=%v at=%v", sex, kg, at)
+	}
 }
 
 func TestProfileHealthKitWeight(t *testing.T) {

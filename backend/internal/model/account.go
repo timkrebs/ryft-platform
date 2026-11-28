@@ -121,8 +121,9 @@ type UserPatch struct {
 	WeightKG        optionalProfileValue[float64] `json:"weight_kg,omitzero"`
 }
 
-// ChangesProfileBody reports whether the patch needs consent, including clears.
-func (p UserPatch) ChangesProfileBody() bool { return p.Sex.Set || p.WeightKG.Set }
+// SetsProfileBody reports whether the patch needs consent: it sets sex or weight_kg to a
+// value. Clearing either to null removes data and needs none (D316).
+func (p UserPatch) SetsProfileBody() bool { return p.Sex.Value != nil || p.WeightKG.Value != nil }
 
 // optionalProfileValue distinguishes an absent property from an explicit null.
 type optionalProfileValue[T string | float64] struct {

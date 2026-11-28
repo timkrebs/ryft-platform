@@ -504,7 +504,7 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 	}
 	current := userOf(r)
 	namesProfileBody := h.profilePolicy()
-	if p.ChangesProfileBody() && (current.Consent == nil || !namesProfileBody(current.Consent.PolicyVersion)) {
+	if p.SetsProfileBody() && (current.Consent == nil || !namesProfileBody(current.Consent.PolicyVersion)) {
 		profileConsentRequired(w, r)
 		return
 	}

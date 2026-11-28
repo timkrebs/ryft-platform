@@ -7693,6 +7693,7 @@ The brief reserved D290–D294; the legal PR #252 already takes D290, so this wo
   value, so an account that set `sex` or a weight under a naming version and then withdrew, or moved to a version
   that does not name them, could clear them only by deleting the account. That cannot happen while the set is empty.
   The privacy update / PR 3 decides, with api-contract-owner: clears without consent, or `RevokeConsent` clears both.
+  **Decided in D316:** clears pass without consent.
 - **Rollback:** revert the code. The migration only adds nullable columns, so it can stay.
 
 ## D305 — The access line redacts every date in a path: the journal, the day and the coaching feedback (RFT-75, 2026-11-27)
@@ -7719,3 +7720,24 @@ The brief reserved D290–D294; the legal PR #252 already takes D290, so this wo
 - **Not covered:** a path that is no route (`/v1/sleep/2026-11-26`, `/v1/Journal/…`: the mux is case-sensitive) is a
   404 that logs its raw path; only a broken client sends one. Cloud Run's own request log has the full URL; below 5xx
   it is excluded from `edge = "built"` on (D242). No `API.md` change. Rollback: revert; no migration.
+
+## D316 — Clearing sex or weight needs no consent (D306's open item, #266, 2026-11-28)
+
+- **Context:** D306 gated a `PATCH /v1/me` with `sex` or `weight_kg` on consent to a policy version that names them,
+  a `null` included, so an account that set them and then withdrew (or moved to a version that does not name them)
+  could remove them only by deleting the account. #274 (privacy 2026-11-28) adds the first naming version after
+  #266 and #267 merge; its lead recommended this before that, and it was accepted.
+- **Decision:** only a **value** needs the consent: `model.UserPatch.SetsProfileBody` (was `ChangesProfileBody`) is
+  `sex` or `weight_kg` non-null. A body whose `sex` and `weight_kg` are absent or `null` takes neither the handler's
+  check nor the store's (`requireProfileConsent` under `lockApply`), so the clear is a plain update of `users.sex` and
+  `weight_manual_kg`/`weight_manual_at`. Removing data never needs consent (GDPR Art. 7(3), 17). A body that sets one
+  and clears the other is still refused whole (`403 consent_required`, nothing applied), as any refused body is.
+- **Not chosen:** `RevokeConsent` clearing both. A withdrawal of the health-processing consent is not a request to
+  erase the profile; the user keeps the choice, and the clear stays available after any policy change.
+- **What a clear removes:** `sex` and the manual weigh-in. A HealthKit weigh-in is not touched (it is a sample, removed
+  in Apple Health, D306) and is shown only with a naming consent and `sync.fitness_types`, so after a withdrawal the
+  three weight fields read `null`.
+- **Pinned by** `TestProfileClearWithoutConsent` (after `RevokeConsent`: sets and mixed bodies `403` with the stored
+  values unchanged; `{"sex":null}` and `{"weight_kg":null}` `200` with the columns `NULL`), `TestProfileGoalAndDefaultConsent`
+  and `TestProfilePatchValidation`. API.md: `PATCH /v1/me`, the `code` table, the Swift comment and a changelog entry
+  (relaxes a refusal; no shape changes). Rollback: revert; no migration.

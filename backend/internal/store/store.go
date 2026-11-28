@@ -394,7 +394,7 @@ func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatc
 		}
 		return u, err
 	}
-	if !p.ChangesProfileBody() {
+	if !p.SetsProfileBody() {
 		return update(s.pool)
 	}
 	var u model.User
