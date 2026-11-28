@@ -1,5 +1,16 @@
 # RYFT platform — status
 
+## Privacy 2026-11-28, D304's bundled version (2026-11-28, D315; draft #274, not merged)
+
+One new version for everything (the user's decision A): resting energy, heart-rate recovery and body weight from
+Apple Health; goal, sex and weight on the profile and what is computed from them (training load, muscle recovery,
+net energy, VO₂ max change, heart-rate recovery, active time); the sync analytics events (app #137) and the Quick
+log action (D314). `PRIVACY_POLICY_VERSION` and `CONNECT_MIN_POLICY_VERSION` move to 2026-11-28, so every user
+consents again. **Order:** #266 (recommended: `sex`/`weight_kg` `null` allowed without a naming consent) and #267
+merge first; #274 is rebased onto them, sets `profileBodyPolicyVersions = "2026-11-28"` with a test, records the smoke
+account's consent for 2026-11-28 (`scripts/sql/consent_smoke_account.sql`) **before** its merge, then merges.
+`sync.fitness_types` stays off until the operator turns it on. App Privacy and the app's consent list: #274's body.
+
 ## Legal pages for today's RYFT and the partner programs (2026-11-26, D290; revised 2026-11-27)
 
 Privacy 2026-11-26 and terms 2026-11-26 (new versions; the old ones stay), the support page and the Impressum,
