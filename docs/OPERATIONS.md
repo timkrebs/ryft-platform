@@ -3993,7 +3993,10 @@ checks that the live `/privacy` shows it (**GCP → Deploy, roll back, rotate �
 compose) and `scripts/check_policy_in_force.sh` (the version in `deploy/run/config.env` is listed,
 has an English page, and on a pull request that page is `status: published`). The same PR decides the
 connections' consent cutoff, `CONNECT_MIN_POLICY_VERSION` (D259): **Direct connections → Moving the
-consent cutoff**.
+consent cutoff**. A text that still names goal, sex, weight and the Fitness HealthKit types also adds
+`<version>` to `profileBodyPolicyVersions` in `backend/internal/model/account.go` (an exact-match list,
+D315), with the test in `account_test.go`; without it, both gates (`PATCH /v1/me` `sex`/`weight_kg` and
+`sync.fitness_types`) close for every account that consents to the new version.
 
 What to watch after the merge's deploy (read-only, from the repository root):
 

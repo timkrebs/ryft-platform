@@ -13,7 +13,9 @@ from zoneinfo import ZoneInfo
 API = os.environ.get("API_URL", "http://localhost:8082")
 INGEST = os.environ.get("INGEST_URL", "http://localhost:8081")
 KEY = os.environ.get("API_KEY", "dev-api-key-change-me")
-TODAY = sys.argv[1]
+TODAY = sys.argv[1]  # the last synthetic day: UTC's date (scripts/lib/smoke_days.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+from smoke_days import user_today  # noqa: E402
 
 
 def send(req):
@@ -283,10 +285,13 @@ ok("/v1/trends: 90d ok, unknown metric/range → 422")
 # ---- 2.5 insights -------------------------------------------------------------
 RANK = {"warn": 0, "notice": 1, "info": 2}
 cards = get("/v1/insights")
+# The cards are about the user's today, not the last synthetic (UTC) day: from 23:00 UTC (22:00 in summer) Berlin is a
+# day ahead (D317).
+user_day = user_today(get("/v1/me")["tz"])
 check(isinstance(cards, list), "/v1/insights must be a list")
 for c in cards:
     check(set(c) == {"id", "severity", "title", "body", "metric", "day"}, f"insight keys {sorted(c)}")
-    check(c["severity"] in RANK and c["metric"] in FIELD and c["day"] <= TODAY and c["title"] and c["body"],
+    check(c["severity"] in RANK and c["metric"] in FIELD and c["day"] <= user_day and c["title"] and c["body"],
           f"insight {c}")
 check([RANK[c["severity"]] for c in cards] == sorted(RANK[c["severity"]] for c in cards), "insights not sorted by severity")
 check(get("/v1/insights") == cards, "cached insights differ between calls")
@@ -437,7 +442,7 @@ for _ in range(30):  # smoke.sh's sync and recompute: scoring finishes the queue
     time.sleep(1)
 check(set(ss) == {"gate", "last_sync_at", "last_sync_device", "latest", "today", "pending_days", "expected_within_sec",
                   "resync_requested_at", "sources", "freshness", "scores_pending_since"}
-      and ss["pending_days"] == [] and ss["today"]["day"] == TODAY
+      and ss["pending_days"] == [] and ss["today"]["day"] == user_today(get("/v1/me")["tz"])  # the user's today
       and ss["today"]["state"] in SCORING_STATES and ss["today"]["model_version"] and ss["last_sync_at"]
       and set(ss["latest"]) <= set(KINDS_ALL) and ss["latest"].get("hr") and ss["expected_within_sec"] >= 1,
       f"GET /v1/me/sync: {ss}")
@@ -450,7 +455,7 @@ check(ss["freshness"] == "current" and ss["scores_pending_since"] is None
 rows = get(f"/v1/days?to={TODAY}")
 check(all(d["scoring_state"] in SCORING_STATES for d in rows) and all(d["scoring_state"] == "scored" for d in rows if d["day"] < TODAY),
       f"scoring_state: {[(d['day'], d['scoring_state']) for d in rows[-3:]]}")
-check(get(f"/v1/days/{TODAY}")["score"]["scoring_state"] == ss["today"]["state"], "the day's state is today's")
+check(get(f"/v1/days/{ss['today']['day']}")["score"]["scoring_state"] == ss["today"]["state"], "the day's state is today's")
 ok(f"/v1/me/sync: nothing pending after scoring, today {ss['today']['state']}, expected within {ss['expected_within_sec']} s")
 
 # ---- scoring model (GET /v1/model, model_version) -----------------------------

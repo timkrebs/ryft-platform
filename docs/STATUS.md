@@ -6,10 +6,17 @@ One new version for everything (the user's decision A): resting energy, heart-ra
 Apple Health; goal, sex and weight on the profile and what is computed from them (training load, muscle recovery,
 net energy, VO₂ max change, heart-rate recovery, active time); the sync analytics events (app #137) and the Quick
 log action (D314). `PRIVACY_POLICY_VERSION` and `CONNECT_MIN_POLICY_VERSION` move to 2026-11-28, so every user
-consents again. **Order:** #266 (recommended: `sex`/`weight_kg` `null` allowed without a naming consent) and #267
-merge first; #274 is rebased onto them, sets `profileBodyPolicyVersions = "2026-11-28"` with a test, records the smoke
-account's consent for 2026-11-28 (`scripts/sql/consent_smoke_account.sql`) **before** its merge, then merges.
-`sync.fitness_types` stays off until the operator turns it on. App Privacy and the app's consent list: #274's body.
+consents again. #266 (with D316) and #267 are merged; #274 is merged with `main` and sets
+`profileBodyPolicyVersions = "2026-11-28"` (`model/account.go`, both gates) with tests. **Open:** the smoke account's
+consent for 2026-11-28 (`scripts/sql/consent_smoke_account.sql`) **before** the merge, then the merge, then the deploy
+watch and `make smoke-prod`. `sync.fitness_types` stays off until the operator turns it on. Every later policy PR adds
+its version to that list. App Privacy and the app's consent list: #274's body.
+
+## C1 PR 1: goal, sex and weight on the profile (2026-11-27, D306)
+
+Done (branch `feat/profile-goal-body`): migration `0068_profile_goal_body.sql` (four nullable `users` columns). `GET`/`PATCH /v1/me` always carry `goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at`. `goal` can be set now. Setting `sex` or `weight_kg` answers `403 consent_required` until a policy version names them (`model.NamesProfileBody`, empty); clearing them to `null` needs no consent (D316). The HealthKit weight is also read only while `sync.fitness_types` is on (not seeded). The newest weigh-in wins, and a tie goes to manual. The goal→Nutrition table is in `scoring.NutritionGoalFor`. On merge, the migrate job adds the columns and api, ingest and scoring roll. Nothing changes for an account until it sets a goal.
+
+Open: PRs 2–6 of the C1 plan. The next privacy version adds itself to `model.NamesProfileBody` in the PR that ships its text.
 
 ## Legal pages for today's RYFT and the partner programs (2026-11-26, D290; revised 2026-11-27)
 
@@ -46,7 +53,9 @@ make smoke-prod
 
 Done (branch `docs/fitness-contract`): `docs/API.md` gains `User.goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at` (and `UserPatch`), with the goal ↔ `GoalProfile.goal` table. `DailyScore` gains `training_load` (cardio and muscular: 7 d against 28 d, the band, `state`, coverage; computed on read), `energy` (intake, active, resting, net, `missing`, `confidence`), `vo2max`, `vo2max_delta_7d`, `hrr_bpm` and `active_min`. `DayDetail` gains `muscles`. `POST /v1/sync` gains `basal_energy`, `heart_rate_recovery`, and `body_mass` for everyone. The server stores the new types only while the flag `sync.fitness_types` is on and the consent is to a policy version that names them. A `PATCH` of `sex`/`weight_kg` needs that consent too. The Swift mirror and a changelog entry are in; the examples are `http` blocks. The plan and the implementation order are in `docs/work/2026-11-27-fitness-contract/plan.md`. Merging deploys nothing new.
 
-Open: six implementation PRs (plan.md, about 9–10 days). The bundled privacy update (basal energy, heart-rate recovery, body mass from Apple Health, sex, weight, goal) must be live before the flag goes on. The app sends the types only while the flag is `true`. Reviews: `docs/work/2026-11-27-fitness-contract/review.md`.
+PR 3 (branch `feat/sync-fitness-types`, D307): `POST /v1/sync` knows `basal_energy` and `heart_rate_recovery` and takes `body_mass` beyond the pilot, all behind the flag `sync.fitness_types` (migration 0069, dark) and a consent to a policy version in `model.NamesProfileBody` (empty). `GET /v1/config` reports the flag `true` only when both hold. Until the privacy update nothing new is stored.
+
+Open: the other implementation PRs (plan.md, about 9–10 days). The bundled privacy update (basal energy, heart-rate recovery, body mass from Apple Health, sex, weight, goal) must be live before the flag goes on. The app sends the types only while the flag is `true`. Reviews: `docs/work/2026-11-27-fitness-contract/review.md`.
 
 ## The sync button: the sync status is served (2026-11-27, D297, D301)
 

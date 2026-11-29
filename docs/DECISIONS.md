@@ -7657,6 +7657,103 @@ The brief reserved D290–D294; the legal PR #252 already takes D290, so this wo
 - **Cost:** the merge transaction now also deletes `from`; it is bounded by `deleteTimeout` and the route is
   admin-only. Rollback: revert; no migration.
 
+## D307 — The new sync types behind sync.fitness_types: how the guard is wired (C1 PR 3, 2026-11-27)
+
+- **Context:** D304 lets `POST /v1/sync` store `basal_energy`, `heart_rate_recovery` and `body_mass` (for every
+  account) only while `sync.fitness_types` is on **and** the consent is to a policy version that names them. D306
+  (profile, PR 1, #266) is the parallel PR that reads the same flag and the same policy list.
+- **One policy list, shared with PR 1:** `model.NamesProfileBody` over `profileBodyPolicyVersions` (empty), in
+  `model/account.go` from #266; this PR's copy (`model/fitness_types.go`) was deleted when main was merged in. The
+  bundled privacy update (#274) adds its version there, so the profile gate and the sync gate open together.
+  `GET /v1/config` uses the api handler's `profilePolicy()`, the same hook the profile routes test with.
+- **Ingest reads the flag through a function, not the table:** `public.sync_fitness_types_rollout(uuid)` (migration
+  0069, `SECURITY DEFINER`) returns the caller's allow-list membership and the percentage, as
+  `healthkit_body_mass_rollout` (0052) does. Ingest gets no grant on `feature_flags`, so it sees no other flag and no
+  allow-list. The lookup runs only when a request carries one of the three types or their cursor.
+- **`body_mass`:** stored when the pilot allows it (unchanged) or the Fitness gate does. Otherwise the three types,
+  and a cursor for their stream, are dropped as `ignored.samples.unknown_type`. The answer is `200` and the rest of
+  the request is unchanged. No new `422`. `basal_energy` and `heart_rate_recovery` get a per-sample bound that drops
+  and counts, never refuses (D312). `was_user_entered` stays dropped for every type but `body_mass`.
+- **The grant is re-checked whenever the gate admits a type:** with `CONSENT_ENFORCE` off or `warn` a sync normally
+  writes without a grant. When the Fitness gate admits a stream, the request runs as under `on`: both write
+  transactions require the exact consent the gate read (`requireGrant`, under the withdrawal lock). A withdrawal
+  between the phases then ends in `403 consent_required`, as it does under `on`. The refusal is counted under the
+  configured mode (`ryft_gate_refusals_total`), so an `off` deployment shows no `on` refusal.
+- **Direct connections never store the three types:** `screenRecord` fails a record that carries one (`parse`),
+  because D304 gates them on sync only. No adapter emits them today.
+- **Order:** screening runs before the gate, as on the pilot path. A gated sample outside the window is counted
+  `outside_window`, not `unknown_type`: either way it is not stored.
+- **`GET /v1/config` reports the whole gate:** `flags["sync.fitness_types"]` is `true` only when the flag is on **and**
+  the active consent names the types. API.md defines the flag as true "when the server stores" the types "for this
+  account", and the app moves its HealthKit anchors on it. A tester allow-listed before consenting to the new policy
+  therefore sees `false` and loses no samples. API.md is unchanged.
+- **Kinds:** `basal_energy` → `energy`, `heart_rate_recovery` → `hr`, `body_mass` none (D304). A source that sends only
+  recovery samples therefore counts as a heart-rate source for the "no heart rate" insight; one that records recovery
+  records heart rate too. `samples_7d` is not
+  served on main yet (a known drift), so its new keys wait for it.
+- **Erasure and merge:** both are type-agnostic on `samples` (`DELETE FROM samples WHERE user_id`, the merge's move). A `deleted` entry still removes a stored sample
+  after the flag is turned off (tested).
+- **Rollback:** revert. Migration 0069 only adds a flag row and a function, and nothing is stored while the policy
+  list is empty.
+
+## D312 — A per-sample bound for basal_energy and heart_rate_recovery: dropped and counted, not refused (C1 PR 3, 2026-11-27)
+
+PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) averages `heart_rate_recovery` into
+`hrr_bpm`, so one garbage sample would move a served number. Ingest now bounds both per sample (`implausible` in
+`cmd/ingest/fitness_types.go`, applied in `screen`):
+- **Bounds:** `basal_energy` 0–5 000 kcal (no single sample holds more than a day's resting energy, and 5 000 kcal is
+  above any adult's day); `heart_rate_recovery` 0–120 bpm (a one-minute drop above that is a sensor or unit error).
+  Both ends are inclusive. No rate bound per minute of span: HealthKit slices vary in length and point samples exist.
+- **Dropped, not refused:** an out-of-range sample is not stored and is counted `ignored.samples.unknown_type`, as a
+  user-entered sample of these types is. A `422` would refuse the whole page, and the app does not retry a `422`, so
+  one bad slice would stall the stream (the same reasoning as the NUL strip). `body_mass` keeps `validate`'s `422`
+  outside 25–350 kg: that is the pilot's rule, unchanged here.
+- **Order:** screening runs before the gate, so a bounded sample counts `unknown_type` for a gated account too: it
+  is not stored either way, and the response is `200`.
+- **Contract:** the counter is reused rather than a new `IgnoredCounts` field added: the D304 types are not served
+  yet, and `unknown_type` already counts the samples of these types the server does not store (the gate, user-entered
+  ones). API.md's `unknown_type` row, the D304 sync paragraph and a changelog row say so; no shape changes.
+- **Rollback:** revert; no migration, nothing stored changes.
+
+## D306 — Goal, sex and weight on the profile (implementation PR 1 of D304, 2026-11-27)
+
+- **Context:** the first implementation step of the D304 contract: `GET`/`PATCH /v1/me` serve `goal`, `sex`,
+  `weight_kg`, `weight_source` and `weight_measured_at`. Migration `0068_profile_goal_body.sql`. The guard of D304
+  holds: no policy names sex and weight yet, so they cannot be set, and no HealthKit weight is shown.
+- **One manual weigh-in on `users`, HealthKit read from `samples` on read:** `weight_manual_kg` (numeric(4,1)) and
+  `weight_manual_at` hold the latest `PATCH`; the HealthKit side is the newest `samples` row with `type = 'body_mass'`,
+  `origin = 'healthkit'` and `start_at <= now()`, never copied. A deleted sample is a deleted row, so "the next newest
+  takes over" needs no bookkeeping, and nothing goes stale when a sample arrives late. A future-dated sample (a wrong
+  clock) is ignored until its time, so it cannot pin the weight. Direct-connection samples are not a HealthKit weigh-in.
+- **Ties:** equal times go to the manual entry (the user's explicit act); among HealthKit rows with the same start,
+  the larger row id (the later write). `weight_measured_at` of a manual entry is the request time in whole UTC
+  seconds. `weight_kg` is rounded to one decimal half away from zero (`scoring.RoundWeightKG`), before storage and on read.
+- **Which policy versions name the data: a code constant, empty** (`model.NamesProfileBody`). That a version names
+  sex, weight and the new HealthKit types is a fact of its text, so the privacy PR that ships the text adds its version
+  here and is reviewed together with it; an env var could name a version whose text does not, and there is nothing
+  to misconfigure in `deploy/run`. Ingest (PR 3) uses the same helper.
+- **The gate is independent of `CONSENT_ENFORCE`:** `CONSENT_ENFORCE` rolls out the beta's consent screen. This guard
+  keeps data the current policy does not name from being stored at all, so `warn` and `off` do not relax it. The
+  handler checks the request's user, and the store checks again under `lockApply` (the lock consent changes take, D300)
+  in the transaction that writes, so a withdrawal in between refuses the whole patch. A body without `sex` and
+  `weight_kg` takes neither check; `goal` is a preference and not gated (the next privacy version names it anyway).
+- **The HealthKit weight also needs `sync.fitness_types`:** pilot accounts already store `body_mass` under the
+  Nutrition pilot's consent. Showing it as the profile weight (RYFT Age, resting energy) is a new purpose, so the read
+  waits for the same flag and policy that will gate the sync types. The flag is not seeded here (PR 3 seeds it); a
+  missing row is off.
+- **Merge and deletion:** the merge keeps the destination's goal, sex and manual weigh-in (as for `birth_year`); the
+  source's values go with its `users` row, and its HealthKit samples move with the other samples. Deletion erases the
+  `users` row and the samples, so nothing is added to `eraseUser`.
+- **The goal→Nutrition table** is `scoring.NutritionGoalFor` with `scoring.DominantIsCycling`, pinned by tests; no
+  route calls it yet (the app pre-fills from the same table). Cycling is every variant `wearables.Sport` maps to
+  `cycling`, plus Nutrition's `ride`; a tie for the most minutes is not cycling.
+- **Open, to decide before a policy names the data (review finding 1):** the contract gates a clear (`null`) like a
+  value, so an account that set `sex` or a weight under a naming version and then withdrew, or moved to a version
+  that does not name them, could clear them only by deleting the account. That cannot happen while the set is empty.
+  The privacy update / PR 3 decides, with api-contract-owner: clears without consent, or `RevokeConsent` clears both.
+  **Decided in D316:** clears pass without consent.
+- **Rollback:** revert the code. The migration only adds nullable columns, so it can stay.
+
 ## D305 — The access line redacts every date in a path: the journal, the day and the coaching feedback (RFT-75, 2026-11-27)
 
 - **Context:** #260 (D300) made `redactPrivatePath`, the outermost wrapper of `/v1/`, log nutrition's prefix and the
@@ -7746,3 +7843,53 @@ D304's bundled "next privacy version" (D304 point (4)); #274 carries it. Against
   rule (`recovery.checkin` as kill switch) stays. D306, D307, D314 are in the bundle. D305, D309-D313 defer nothing to
   a privacy version. **Not in the bundle:** CGM, N2R and coaching (deferred by D290, "their data model may still
   move", not in D305-D315 and not the user's decision A); a later version describes them.
+
+**Amended 2026-11-29 (after #266, #267 and D316 merged).** #274 is merged with `main` (not rebased: a merge commit, so
+the reviewed commits stay) and sets the one list, `profileBodyPolicyVersions` in `model/account.go` (#267 shares it, no
+second copy), to `"2026-11-28"`. The exact match stays (a minimum version would also open both gates for a later text
+that no longer names the data); the rule "every later policy PR adds its version" is a comment at the list and a line
+in OPERATIONS → A new policy text. Pinned by `TestNamesProfileBody`, `TestProfilePolicy20261128` (a 2026-11-28 consent
+sets `sex`/`weight_kg`, a 2026-11-26 one is `403`, a clear needs none, D316) and `TestSyncFitnessTypes`, which now
+runs on the real list (2026-11-28 stores the three types with the flag, 2026-11-26 does not). The text needed no
+change: D316 makes §3's "you can change or remove" hold after a withdrawal too.
+
+## D316 — Clearing sex or weight needs no consent (D306's open item, #266, 2026-11-28)
+
+- **Context:** D306 gated a `PATCH /v1/me` with `sex` or `weight_kg` on consent to a policy version that names them,
+  a `null` included, so an account that set them and then withdrew (or moved to a version that does not name them)
+  could remove them only by deleting the account. #274 (privacy 2026-11-28) adds the first naming version after
+  #266 and #267 merge; its lead recommended this before that, and it was accepted.
+- **Decision:** only a **value** needs the consent: `model.UserPatch.SetsProfileBody` (was `ChangesProfileBody`) is
+  `sex` or `weight_kg` non-null. A body whose `sex` and `weight_kg` are absent or `null` takes neither the handler's
+  check nor the store's (`requireProfileConsent` under `lockApply`), so the clear is a plain update of `users.sex` and
+  `weight_manual_kg`/`weight_manual_at`. Removing data never needs consent (GDPR Art. 7(3), 17). A body that sets one
+  and clears the other is still refused whole (`403 consent_required`, nothing applied), as any refused body is.
+- **Not chosen:** `RevokeConsent` clearing both. A withdrawal of the health-processing consent is not a request to
+  erase the profile; the user keeps the choice, and the clear stays available after any policy change.
+- **What a clear removes:** `sex` and the manual weigh-in. A HealthKit weigh-in is not touched (it is a sample, removed
+  in Apple Health, D306) and is shown only with a naming consent and `sync.fitness_types`, so after a withdrawal the
+  three weight fields read `null`.
+- **Pinned by** `TestProfileClearWithoutConsent` (after `RevokeConsent`: sets and mixed bodies `403` with the stored
+  values unchanged; `{"sex":null}` and `{"weight_kg":null}` `200` with the columns `NULL`), `TestProfileGoalAndDefaultConsent`
+  and `TestProfilePatchValidation`. API.md: `PATCH /v1/me`, the `code` table, the Swift comment and a changelog entry
+  (relaxes a refusal; no shape changes). Rollback: revert; no migration.
+
+## D317 — The smoke has two todays: the synthetic (UTC) day and the user's day; the product keeps the user's (2026-11-29)
+
+- **What broke:** main's CI on 8d42b04 (#266, run 46200139309) ran at 23:08–23:17 UTC on 2026-11-28, already 2026-11-29
+  in Berlin. `make smoke` refused the `sleep-debt` card dated 2026-11-29 (`check_api.py`: `day <= TODAY`, TODAY the
+  runner's UTC date), and `TestAdminMerge` expected the merge's `rescore.from` on the sample's UTC day (2026-11-25)
+  where `rescoreRange` gave its Berlin day (2026-11-26). #266's own PR run was green earlier that day.
+- **Which side was wrong: the tests.** Every day in the contract is the user's local day (API.md: `days_touched`,
+  `steps`, the sessions' day), and the insights handler and `rescoreRange` use it. Nothing in the product changes.
+- **The smoke's days:** `synth.py` lays its days on UTC midnights, so `smoke.sh`'s FROM/TO are UTC dates on any machine
+  (`scripts/lib/smoke_days.py`; before, `date +%F` was the machine's zone, which broke a Berlin laptop between 00:00 and
+  01:00). Where `check_api.py` checks the product's own today (the cards' day, `GET /v1/me/sync`'s `today.day`, that
+  day's `scoring_state`), it compares with the user's day from `GET /v1/me`'s `tz`.
+- **Not chosen:** anchoring `synth.py` on the user's midnights. In that hour the user's today has no finished night yet,
+  so the checks on today's sleep could not hold whichever way the data is laid.
+- **Pinned by** `TestTodayInAtTheDayBoundary` and `TestRescoreWindow` (`cmd/api/day_boundary_test.go`, the pure
+  `todayIn` and `rescoreWindow` split out of the handlers) and `scripts/tests/smoke_days_test.sh`: the clock in the hour
+  either side of local midnight, Berlin (east of UTC) and Los Angeles (west), in winter, summer and the days of the
+  four 2026 clock changes; the merge rows' first record lies 72 hours back, across the change for some.
+  Rollback: revert; no migration, no contract change.
