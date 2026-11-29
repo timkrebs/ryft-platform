@@ -85,9 +85,15 @@ func TestAdminMerge(t *testing.T) {
 	if code, _, body := post(base); code != 409 || !strings.Contains(body, "force=1") {
 		t.Fatalf("the wrong way round: %d %s", code, body)
 	}
+	// The rescore starts on the sample's day in to's zone, not UTC's: between 23:00 and
+	// 00:00 UTC (22:00 in summer) Berlin is already on the next day (TestRescoreWindow).
+	_, toLoc, err := st.GetUser(ctx, to.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	code, done, body := post(base + "?force=1")
 	if code != 200 || done.DryRun || done.Deleted == nil || done.Deleted.Status != "deleted" || done.Rescore == nil ||
-		done.Rescore.From != day.In(time.UTC).Format(dayLayout) {
+		done.Rescore.From != day.In(toLoc).Format(dayLayout) {
 		t.Fatalf("merge: %d %s", code, body)
 	}
 	if len(bus.events) != 1 || bus.events[0].UserID != to.ID || bus.events[0].Reason != "merge" || len(bus.events[0].Days) != 2 {
