@@ -20,17 +20,23 @@ import (
 // all of them (answered 422), so a caller cannot probe which codes exist or why one fails.
 var ErrInvalidCode = errors.New("invalid or used code")
 
-// GrantConsent records the user's consent to policyVersion. A current consent
-// to the same version is kept as it is (its granted_at stays).
+// GrantConsent records the user's consent to policyVersion and makes it the current one (D319). The current
+// consent is the newest unrevoked grant (userColumns, requireProfileConsent), and the gate compares it with
+// the one policy version the running revision requires. A grant therefore inserts a row unless that newest
+// grant already is policyVersion, whose granted_at then stays. A grant of an older version than the newest
+// one (the services rolled back to the revision that requires it) inserts too, so it becomes current; the
+// newer grant stays unrevoked and is current again when a later grant of its version lands. granted_at is
+// taken after the apply lock, so grants that wait for each other are ordered as they run.
 func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, app_version)
-			SELECT $1, 'health_processing', $2, $3
-			WHERE NOT EXISTS (SELECT 1 FROM consents WHERE user_id=$1 AND kind='health_processing'
-			  AND revoked_at IS NULL AND policy_version=$2)`, userID, policyVersion, appVersion)
+		_, err := tx.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, app_version, granted_at)
+			SELECT $1, 'health_processing', $2::text, $3, clock_timestamp()
+			WHERE (SELECT c.policy_version FROM consents c WHERE c.user_id=$1 AND c.kind='health_processing'
+			  AND c.revoked_at IS NULL ORDER BY c.granted_at DESC LIMIT 1) IS DISTINCT FROM $2::text`,
+			userID, policyVersion, appVersion)
 		return err
 	})
 }

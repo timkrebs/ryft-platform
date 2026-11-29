@@ -53,6 +53,67 @@ func TestConsentHistory(t *testing.T) {
 	}
 }
 
+// A grant makes its version current, also an older one than the newest grant: the services rolled back to the
+// revision that requires 2026-11-26 after the user granted 2026-11-28 (D319).
+func TestConsentGrantAfterRollback(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	id := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	current := func() (string, time.Time) {
+		t.Helper()
+		u, _, err := st.GetUser(ctx, id)
+		if err != nil || u.Consent == nil {
+			t.Fatalf("current consent: %+v %v", u.Consent, err)
+		}
+		return u.Consent.PolicyVersion, u.Consent.GrantedAt
+	}
+	rows := func() (n int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM consents WHERE user_id=$1 AND revoked_at IS NULL`, id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, v := range []string{"2026-11-26", "2026-11-28", "2026-11-26"} {
+		if err := st.GrantConsent(ctx, id, v, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v, at := current()
+	if v != "2026-11-26" || rows() != 3 {
+		t.Fatalf("the grant after the rollback is current: %s, %d unrevoked rows", v, rows())
+	}
+	// A rerun of the current version inserts nothing and keeps its granted_at, also when asked twice.
+	for range 2 {
+		if err := st.GrantConsent(ctx, id, "2026-11-26", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v, again := current(); v != "2026-11-26" || !again.Equal(at) || rows() != 3 {
+		t.Fatalf("a rerun changes nothing: %s %v (was %v), %d rows", v, again, at, rows())
+	}
+	// The roll-forward grant is current again.
+	if err := st.GrantConsent(ctx, id, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := current(); v != "2026-11-28" || rows() != 4 {
+		t.Fatalf("roll forward: %s, %d rows", v, rows())
+	}
+	// After a withdrawal the same version is granted again.
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, id, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := current(); v != "2026-11-28" || rows() != 1 {
+		t.Fatalf("grant after revoke: %s, %d unrevoked rows", v, rows())
+	}
+}
+
 func TestInviteCodes(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := context.Background()

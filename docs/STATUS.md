@@ -1,5 +1,14 @@
 # RYFT platform — status
 
+## A consent grant makes its version current (2026-11-29, D319)
+
+Done (branch `store/consent-grant-current`): `POST /v1/me/consent` for an older version than the user's newest grant (the
+services rolled back to the revision that requires it) now inserts a row and makes it current; before it answered `204`
+and changed nothing, and the user stayed locked out with `403 consent_required`. A grant of the version that is already
+the newest keeps its row and `granted_at`. On merge, `deploy.yml` rolls the services built from `backend`; no migration,
+the site is unchanged. **It must land and be deployed before #274 (privacy 2026-11-28) merges**: #274's rollback target
+has to contain it.
+
 ## C1 PR 1: goal, sex and weight on the profile (2026-11-27, D306)
 
 Done (branch `feat/profile-goal-body`): migration `0068_profile_goal_body.sql` (four nullable `users` columns). `GET`/`PATCH /v1/me` always carry `goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at`. `goal` can be set now. Setting `sex` or `weight_kg` answers `403 consent_required` until a policy version names them (`model.NamesProfileBody`, empty); clearing them to `null` needs no consent (D316). The HealthKit weight is also read only while `sync.fitness_types` is on (not seeded). The newest weigh-in wins, and a tie goes to manual. The goal→Nutrition table is in `scoring.NutritionGoalFor`. On merge, the migrate job adds the columns and api, ingest and scoring roll. Nothing changes for an account until it sets a goal.

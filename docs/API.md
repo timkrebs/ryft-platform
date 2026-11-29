@@ -1829,8 +1829,9 @@ the user's explicit consent to the current privacy policy. `POST` records it:
 ```
 
 `204`. `422` when `policy_version` is not `GET /v1/config` → `privacy_policy_version`
-(the app showed an outdated text). Repeating it for the same version keeps the first
-`granted_at`. `DELETE` withdraws it (`204`, also when there was none): from then on
+(the app showed an outdated text). Repeating it while that version is already the
+newest grant keeps the first `granted_at`; a grant of any other version, also an older
+one than the user's newest grant, becomes the current consent. `DELETE` withdraws it (`204`, also when there was none): from then on
 `POST /v1/sync` answers `403 consent_required`, at once, and no day is scored any more
 (stored scores stay readable). Withdrawing deletes nothing; the
 app offers export and deletion next to it (`DELETE /v1/me`). Every grant and withdrawal
@@ -5217,6 +5218,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-11-29 | **`POST /v1/me/consent`: a grant makes its version current (D319).** A grant of a version other than the newest unrevoked grant is recorded and becomes `GET /v1/me` → `consent`, also when an older version than the newest grant (the services rolled back to the revision that requires it): before, it answered `204` and changed nothing, and syncing stayed `403 consent_required`. A repeat of the newest grant still keeps its `granted_at`. Behaviour fix; no field, status or shape changes. |
 | 2026-11-28 | **Clearing `sex` or `weight_kg` needs no consent (D316).** A `PATCH /v1/me` whose `sex` and `weight_kg` are absent or `null` is no longer refused with `403 consent_required`: removing data never needs consent. Setting either to a value still needs a consent to a policy version that names them, and a body that sets one and clears the other is still refused whole. Relaxes a refusal only; no field or shape changes. **The app:** offer "remove" for sex and weight whatever the consent. |
 | 2026-11-27 | **`POST /v1/sync`: a per-sample bound for `basal_energy` and `heart_rate_recovery`** (D312; platform PR #267, branch `feat/sync-fitness-types`). No shape change: no field added, renamed, removed or retyped. **Behaviour (with D304's types, not served yet):** a `basal_energy` value outside 0–5 000 kcal or a `heart_rate_recovery` value outside 0–120 bpm is not stored and is counted `ignored.samples.unknown_type`; the answer stays `200` and the rest of the request is stored. `body_mass` keeps its `422` outside 25–350 kg. **Old builds:** send none of these types. **The app:** nothing; do not resend an ignored sample. **Swift:** none. |
 | 2026-11-27 | **`goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at` served (D306).** Patches containing sex or weight return `403 consent_required` until the account consents to a policy version that names them, and HealthKit weight also requires `sync.fitness_types`, whose flag row will be seeded in a later change. |

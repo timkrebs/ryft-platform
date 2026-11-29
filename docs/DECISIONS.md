@@ -7819,3 +7819,27 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   either side of local midnight, Berlin (east of UTC) and Los Angeles (west), in winter, summer and the days of the
   four 2026 clock changes; the merge rows' first record lies 72 hours back, across the change for some.
   Rollback: revert; no migration, no contract change.
+
+## D319 — A consent grant makes its version current, also after a policy rollback (2026-11-29)
+
+- **What broke:** `GrantConsent` inserted a `health_processing` row only when no unrevoked row of that version existed.
+  The user's current consent is the **newest** unrevoked row (`userColumns`, `requireProfileConsent`: `ORDER BY
+  granted_at DESC LIMIT 1`), and the gate (`gate.Consented`) compares it exactly with the one `PRIVACY_POLICY_VERSION`
+  the revision requires. A user who granted 2026-11-26 and then 2026-11-28 during a policy rollout, with the services
+  then rolled back to the revision that requires 2026-11-26, got `204` from `POST /v1/me/consent {2026-11-26}` and no
+  row: the newest stayed 2026-11-28 and every sync was `403 consent_required`. The user could not get out of it.
+- **Decision:** a grant is a no-op only when the requested version already is the newest unrevoked grant (the same
+  ordering as the readers); its `granted_at` stays then. Otherwise it inserts a row, which becomes current. Older rows
+  are not revoked: the history stays, and the 2026-11-28 grant is current again by a later grant of its version, which
+  now inserts too. `granted_at` is `clock_timestamp()`, taken after `lockApply`, not the transaction's `now()`, so two
+  grants that wait for each other are ordered as they run (before, the one that started first could get the older time
+  and lose to the one it waited for). No migration: `consents` has no unique index, only the partial `consents_current`.
+- **Other readers:** `requireProfileConsent` has the ordering of `userColumns`, so it follows. `MergeUsers` only asks
+  whether a side has an unrevoked consent and copies the newest, so it is unchanged. No `API.md` change (`204` as before;
+  the contract never promised that a grant of an older version leaves the newest as it is).
+- **Order of merging:** this must land and be deployed **before #274** (privacy 2026-11-28) merges. #274's rollback
+  target is the revision that requires 2026-11-26, and that revision must already contain this fix, or a user who
+  granted 2026-11-28 is locked out by the very rollback.
+- **Pinned by** `TestConsentGrantAfterRollback` (2026-11-26, 2026-11-28, 2026-11-26 again: the current consent is
+  2026-11-26; a rerun inserts nothing and keeps `granted_at`; the roll-forward grant is current again; a grant after a
+  withdrawal inserts) and `TestConsentHistory`. Rollback: revert; no migration.
