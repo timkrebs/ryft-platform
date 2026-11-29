@@ -801,7 +801,7 @@ number, so the scoring model version stays the same. The current day includes lo
   sets are the muscular part, and it would count the same session twice.
 - **Covered** is decided by what each daily rollup integrated, never by a recount of the live samples
   (D321). When scoring rolls up a date it stores, with the row's `trimp`, `daily_scores.hr_workouts`
-  (migration 0074, `HRCoveredWorkouts`): the workouts, starting on that date or on the day before and
+  (migration 0075, `HRCoveredWorkouts`): the workouts, starting on that date or on the day before and
   reaching into it (hidden duplicates included), with **at least two** of the date's own heart-rate
   samples, after `DedupSources` over that date's samples (the slice `Strain` integrates), starting in the
   window `[start, end + 1 µs)`. Two is where workout scoring has a curve instead of the average. Each date
@@ -825,7 +825,7 @@ number, so the scoring model version stays the same. The current day includes lo
     00:10 sample is deleted, the next date's rescore stores the average heart rate's load. Whichever of the
     two dates is scored last stores the same number, so no stored number moves for data scored after its
     last change (the golden files gained only the `hr_workouts` field; no model version bump; D321).
-  - **Rows from before 0074** (`hr_workouts` null) say nothing about which curves their trimp holds. Such
+  - **Rows from before 0075** (`hr_workouts` null) say nothing about which curves their trimp holds. Such
     a row with a positive `trimp` covers every workout whose window touches its local date: the fallback
     is withheld, so the load can be short until the row is rescored, never counted twice. Such a row with
     no `trimp` holds no curve's load and covers nothing, so a phone-only date keeps its ratings. A date
@@ -881,7 +881,7 @@ two band edges to one decimal and the ratio of rounded acute to rounded chronic 
 either edge is `optimal`. With enough data and rounded chronic of zero, the band is 0–0, the ratio
 is null, and state is `optimal` at zero acute load and `above` at positive acute load.
 
-The arithmetic is decimal, not binary (D320). Each sum is first rounded to a whole number of
+The arithmetic is decimal, not binary (D324). Each sum is first rounded to a whole number of
 millionths of a load point, which removes floating-point noise; every later rounding is done in
 integers and rounds half up. Example, pinned in `trainingload_test.go`: acute 13.2 and 27.4 on the
 older 21 days give chronic 40.6 / 4 = 10.15 → **10.2**, band 8.2–13.3, ratio 1.29, `optimal`

@@ -35,7 +35,7 @@ data days, the usable-heart-rate rule (no double count), no `sex`, the placehold
 queries, error strings without values, the calibration (RPE 3/5/8/10 → 2.9/24.3/115.1/261.9), and the api test's
 expected numbers recomputed by hand.
 
-## Codex adversarial review at 90e8487 (2026-11-29): five confirmed, D320
+## Codex adversarial review at 90e8487 (2026-11-29): five confirmed, D324 (was D320)
 
 | # | Finding | Severity | Outcome |
 | --- | --- | --- | --- |
@@ -63,10 +63,13 @@ would have failed. Fixed before commit. The DB tests still ran first in CI.
 ## Codex second pass at f22d388 (2026-11-29): root fix, D321
 
 Findings 1–3 (list/detail disagree; per-hour vs per-date source; deletion doubles) and 4 (count query cost) are fixed
-at the root in d5cdbfe: each daily rollup stores `daily_scores.hr_workouts` (migration 0074), the workouts its own
+at the root in d5cdbfe: each daily rollup stores `daily_scores.hr_workouts` (migration 0075, was 0074), the workouts its own
 de-duplicated curve covered; the api adds the average-heart-rate or rating load only when no row lists the workout, and
 reads rows through last+1. `HeartRateCountsInWindows` is gone. Decision renumbered D318 → D320 (#272/#274 hold D318,
 #276 D319); the fix is D321. Owner: scoring-scientist.
+
+On 2026-11-29 the branch merged main after #276 (migrations 0073, 0074; D319, D320), #274 (D322) and #272 (D313,
+D318, D323). Numbers assigned by the architect: the migration 0074 → **0075**, the decision D320 → **D324**; D321 stays.
 
 ### code-reviewer on b68f712..d5cdbfe: no blockers
 
@@ -76,5 +79,5 @@ reads rows through last+1. `HeartRateCountsInWindows` is gone. Decision renumber
 | 2 | `workoutLoads` scores only the date's own workouts; a change on D+1 leaves a cross-midnight workout's stored trimp stale, and the fallback adds it | should-fix | fixed: `crossingLoads` stores the lookback's workouts reaching past midnight, with their own date's resting HR (`strainRHROn`); `TestEngineCrossingWorkoutFollowsADeletionAfterMidnight`; goldens additive only (D321) |
 | 3 | Training load is new on main: every row is NULL after the deploy, so ratings and average-heart-rate loads are withheld on dates with HR until rescored | should-fix | D321 residual (h): the rescore is a required post-deploy step, with the per-account production command in D321, SCORING.md and STATUS (no bulk runner on Cloud Run, D246) |
 | 4 | Deletion test uses raw SQL in one date; no DST tests for `Covers`, the lookback, `touchedDays` | nit | deletion: now also through `ApplyHealthKit` across midnight (the engine test above); DST: D321 residual (f) |
-| 5 | 0074: check no open branch claims it | nit | checked: open PRs hold 0070, 0071, 0073 |
+| 5 | 0074: check no open branch claims it | nit | checked: open PRs hold 0070, 0071, 0073; #276 later took 0074, so this is 0075 since the merge of main |
 | 6 | Rolling-deploy overlap: an old scoring revision writes trimp next to a new list | nit | D321 residual (g) |

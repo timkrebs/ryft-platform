@@ -46,7 +46,7 @@ func HRCoveredWorkouts(day []model.Sample, workouts []model.Workout) []uuid.UUID
 
 // HRCoverageDay is what one stored score row says about the curves its trimp
 // holds: Listed with its Workouts (daily_scores.hr_workouts), or, for a row
-// rolled up before 0074 (NULL), only its TRIMP.
+// rolled up before 0075 (NULL), only its TRIMP.
 type HRCoverageDay struct {
 	Day      string // local date, YYYY-MM-DD
 	TRIMP    float64
@@ -59,7 +59,7 @@ type HRCoverageDay struct {
 // average-heart-rate load or the rating) must not be added on top (D321).
 type HRCoverage struct {
 	listed   map[uuid.UUID]bool
-	unlisted map[string]bool // dates of pre-0074 rows with a positive trimp
+	unlisted map[string]bool // dates of pre-0075 rows with a positive trimp
 }
 
 // NewHRCoverage indexes the rows read.
@@ -79,10 +79,10 @@ func NewHRCoverage(days []HRCoverageDay) HRCoverage {
 }
 
 // Covers reports whether a row lists the workout, or whether a row from
-// before 0074 with a positive trimp is on a local date (in loc) the workout's
+// before 0075 with a positive trimp is on a local date (in loc) the workout's
 // window touches. Such a row may hold the curve and says nothing about which,
 // so it is taken to cover every workout it might: the fallback is withheld
-// (the load can be short until the rescore, never counted twice). A pre-0074
+// (the load can be short until the rescore, never counted twice). A pre-0075
 // row with no trimp holds no curve's load and covers nothing, so a phone-only
 // date keeps its ratings. A date without a row covers nothing.
 func (c HRCoverage) Covers(w model.Workout, loc *time.Location) bool {

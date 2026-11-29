@@ -7691,6 +7691,40 @@ The brief reserved D290–D294; the legal PR #252 already takes D290, so this wo
 - **Cost:** the merge transaction now also deletes `from`; it is bounded by `deleteTimeout` and the route is
   admin-only. Rollback: revert; no migration.
 
+## D313 — Nutrition ETL follow-ups: BLS energy with fibre, two preset portions, the newest USDA release only, more portion heads (2026-11-27; amends D288, D296)
+
+- **BLS energy (`bls2`).** BLS `ENERCC` counts fibre at 2 kcal/g (Regulation (EU) 1169/2011, Annex XIV) and BLS
+  `CHO` is available carbohydrate, so the plain Atwater sum missed fibre-rich vegetables, fruit and mushrooms by
+  more than 30 %. The data is right and the rule was wrong: for BLS rows only, a row that fails the existing paths
+  passes when `|P×4 + CHO×4 + F×9 + fibre×2 − kcal|` is within 30 % of kcal **or** within 2 kcal (BLS rounds kcal;
+  coffee and tea at 0–2 kcal). It runs after the existing paths, so no accepted row changes or loses a warning.
+  USDA (whose total carbohydrate already holds fibre) and OFF are unchanged. Over the committed extract:
+  94 → 15 rejected, 7,026 → 7,105 accepted, 20 skipped twins (by design, D296). Recovered 79: 72 fall inside the 30 % band
+  once fibre counts (52 of them also within 2 kcal), 7 pass only by the 2 kcal floor (fibre included). Left on purpose: 6 organic acids (3 kcal/g, no `OA` column in the
+  extract), 6 polyols and sweeteners (in `CHO` at 2.4 kcal/g, no polyol column), 3 additives without a fat value.
+  Adding `OA` and polyols to the extract would recover 12 more; that is a converter change for later.
+- **Preset portions (`preset_grams`, staples 3; amends D288's "weights always come from the source row").**
+  SR Legacy has no fitting measure for Salatgurke (168409) or Naturjoghurt (171284): US container sizes and a US
+  slicing cucumber. They get curated preset weights with no USDA portion ID, ID from `portion_key` and grams like
+  `half_of`: ½ Salatgurke 200 g (half of a typical 400 g German Salatgurke), 1 Becher Naturjoghurt 150 g (the usual
+  German single cup). Both are the default of their food and sort first (order 1). An entry with more than one
+  source (`match`, `half_of`, `preset_grams`) or a non-numeric, non-finite or non-positive weight is `unmatched`. These are documented typical values, not measurements;
+  they apply only to these two foods, and any further preset needs the same written reason.
+- **The newest USDA release only.** `stage_usda` used to take the previous release after two stale ZIPs (#240),
+  so a write could read 2026-04-30 (469 Foundation rows) after a dry run read 2026-10-29 (498). Importing older
+  data silently is worse than failing: now three attempts on the newest release, each with a fresh query parameter
+  and no-cache headers, then the USDA kind fails naming the release. A later run picks it up. Under `--source all`
+  that failure ends the run (sources before it have written). The merge does not retire sources missing from a
+  release, so Foundation foods whose FDC IDs USDA replaced in 2026-10-29 stay next to their successors; retiring
+  them is a separate, reviewed step.
+- **More portion heads.** About 40 SR Legacy count words (fruit, wedge, stalk, clove, bunch, tortilla, package, …) with
+  plurals and 11 qualifiers join `UNITS`/`QUALIFIERS`. The USDA summary gains `unmapped_heads` (top 25 with counts)
+  so the next extension is data-driven. No local before/after: no USDA sample is committed and the session had no
+  network; the user's dry run reports `portions.localized_de` and `unmapped_head` against the earlier 3,375.
+- **What the write does.** The row checksum excludes the version, so only rows whose content changed are
+  `updated`: BLS 79 `inserted`, the rest `unchanged`; USDA the two preset foods and the relabelled foods
+  `updated`. No migration, no API change; portion IDs of existing portions do not move.
+
 ## D307 — The new sync types behind sync.fitness_types: how the guard is wired (C1 PR 3, 2026-11-27)
 
 - **Context:** D304 lets `POST /v1/sync` store `basal_energy`, `heart_rate_recovery` and `body_mass` (for every
@@ -7835,6 +7869,80 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
 - **Pinned by** `TestMigrateStructureV2Flag` and `TestRemoteConfig`'s seeded list. Rollback: revert the PR, then
   `DELETE /v1/admin/flags/app.structure_v2` (the row stays otherwise; harmless, `false` for everyone).
 
+## D315 — A change to the opt-in analytics list is a new privacy version: privacy 2026-11-28, D304's bundle (2026-11-28; draft, the user's decision A)
+
+**Not legal advice:** the reading below is the conservative one; the legal review (RFT-155) may relax it.
+
+- **Context:** app #137 (the PostHog SDK) sends #151's sync events, and app #155 (P2, `app.structure_v2`, D314 on
+  #273) adds "which action you chose in Quick log". Privacy 2026-11-26 (#252, in force since deploy 46173015897)
+  names neither: its §7 has only "the sync button on the Home screen and Profile → Sync now".
+- **The question:** does a change to the opt-in analytics list move `PRIVACY_POLICY_VERSION` (and so ask every user
+  to consent to health processing again, D78), or can it be an edit of the text in force with a dated line?
+- **What the records say:** D290's amendment of 2026-11-27 holds that the analytics section, with its own opt-in, is
+  an information duty and would not need re-consent on its own. Against an edit in place: D290 rejected editing a
+  published version in place ("it is the record of consents given"); the only in-place edits of a text in force were
+  the domain and contact (D213, `ryftlab.de`) and the removal of personal details (D290 amendment 3), neither of
+  which changed what is processed; the text in force promises in §13 that "a changed policy gets a new version
+  number"; and `docs/OPERATIONS.md` and `web/CLAUDE.md` know only one mechanism for a new text, the version bump.
+  There is no minor version that leaves consent alone (D78 refuses a sync whose consent is to an older version).
+  The records do not settle it in favour of an edit, so the **conservative reading** holds.
+- **Decision:** a new version, `2026-11-28` (`web/content/legal/en/privacy/2026-11-28.mdx`, appended to
+  `privacy-versions.json`, `PRIVACY_POLICY_VERSION` in `deploy/run/config.env` and `docker-compose.yml`). `effective`
+  is `2026-11-28`; the user moves it to the merge date if later (the id is re-used until it is in force, as D290's
+  amendment did).
+- **Rejected:** editing 2026-11-26 in place with a dated changelog line (the reasons above; it would also change the
+  text that today's consents were given to, hours after it went into force).
+
+**Amended 2026-11-28 (the user's decision A: one version for everything, users consent once).** 2026-11-28 is
+D304's bundled "next privacy version" (D304 point (4)); #274 carries it. Against 2026-11-26:
+- **§2:** the profile's goal, sex and weight and the three Apple Health types join the parts "not yet available".
+- **§3, health data:** resting (basal) energy, heart rate recovery and body weight from Apple Health, where
+  available. **What RYFT computes:** the training load (cardio and muscular, 7 against 28 days, D308), muscle
+  recovery (D309), net energy with the resting-energy estimate from weight, birth year and sex (D310, #270), VO₂ max
+  with its 7-day change, heart rate recovery and active time (D311, #271). **A new bullet, goal, sex and weight**
+  (D306): the values and closed lists, manual or Apple Health weigh-in with source and time, the newest wins; use:
+  the resting-energy estimate, the goal for suggestions and the Nutrition pre-fill. **Not named:** RYFT Age (API.md,
+  no contract yet; the review: naming it ahead is not the conservative reading), so it needs its own text later.
+- **§5:** sex and weight are health data under the explicit consent (Art. 9(2)(a)), as the gate treats them; the goal
+  is a setting (Art. 6(1)(b)), not gated (D306).
+- **§7:** the sync bullet in the app's wording, verbatim (app #137), and "which action you chose in Quick log" (D314).
+- **§8:** goal, sex and weight until changed, removed or the account is deleted; an Apple Health weight like other
+  health data, and it stays while syncs are refused (withdrawn consent, `sync.fitness_types` off); values computed
+  on read (training load, net energy) use only stored data. The text promises no removal after a withdrawal (the
+  review's blocker: `PATCH` with `null` is `403` then).
+- **§13:** a dated line naming the change.
+- **`CONNECT_MIN_POLICY_VERSION` moves to `2026-11-28`:** the bundle changes what health data is collected, so the
+  runbook's rule moves it (OPERATIONS → Moving the consent cutoff); no connection is live, so nothing changes today.
+- **The gate (#266 D306, #267 D307):** an exact-match list, `profileBodyPolicyVersions` (space-separated, empty)
+  behind `model.NamesProfileBody`, defined byte for byte in both PRs (`model/account.go` in #266,
+  `model/fitness_types.go` in #267; whichever merges second drops its copy). 2026-11-28 satisfies it once the list
+  holds `"2026-11-28"`. That line cannot land here (neither file exists on `main`), so **#274 merges after #266 and
+  #267**, rebased, with the one-line change and a test that `NamesProfileBody("2026-11-28")` is true. The gates and
+  the text then open in the same deploy, as plan.md row "privacy bundle … 3 merged" intends; `sync.fitness_types`
+  stays off until the operator turns it on.
+- **Recommended in #266 (not a precondition of #274):** `{"sex": null}` and `{"weight_kg": null}` pass without a
+  naming consent (should-fix 1 of #266's review, deferred to "before a policy names the data"; Art. 7(3), 17; a
+  relaxed `403`, so api-contract-owner words it in API.md). Once served, a later text may promise removal after a
+  withdrawal. Optional in #268/#270: `training_load` and `energy` `null` after a withdrawal (the review's
+  should-fix 3; the text is accurate either way).
+- **Worth fixing with it:** an exact list closes both gates at the next policy bump unless that PR adds its version
+  too. Either keep the rule "every later version that still names the data appends itself" (OPERATIONS → A new
+  policy text) or switch to a minimum version (`>= "2026-11-28"`, dates compare as strings).
+- **Deferred items checked (D305-D314):** D308's "no published privacy version names the rating yet" is overtaken:
+  2026-11-26 §3 already names the workout rating and "the training load of workouts without heart rate"; the flag
+  rule (`recovery.checkin` as kill switch) stays. D306, D307, D314 are in the bundle. D305, D309-D313 defer nothing to
+  a privacy version. **Not in the bundle:** CGM, N2R and coaching (deferred by D290, "their data model may still
+  move", not in D305-D315 and not the user's decision A); a later version describes them.
+
+**Amended 2026-11-29 (after #266, #267 and D316 merged).** #274 is merged with `main` (not rebased: a merge commit, so
+the reviewed commits stay) and sets the one list, `profileBodyPolicyVersions` in `model/account.go` (#267 shares it, no
+second copy), to `"2026-11-28"`. The exact match stays (a minimum version would also open both gates for a later text
+that no longer names the data); the rule "every later policy PR adds its version" is a comment at the list and a line
+in OPERATIONS → A new policy text. Pinned by `TestNamesProfileBody`, `TestProfilePolicy20261128` (a 2026-11-28 consent
+sets `sex`/`weight_kg`, a 2026-11-26 one is `403`, a clear needs none, D316) and `TestSyncFitnessTypes`, which now
+runs on the real list (2026-11-28 stores the three types with the flag, 2026-11-26 does not). The text needed no
+change: D316 makes §3's "you can change or remove" hold after a withdrawal too.
+
 ## D316 — Clearing sex or weight needs no consent (D306's open item, #266, 2026-11-28)
 
 - **Context:** D306 gated a `PATCH /v1/me` with `sex` or `weight_kg` on consent to a policy version that names them,
@@ -7876,7 +7984,10 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   four 2026 clock changes; the merge rows' first record lies 72 hours back, across the change for some.
   Rollback: revert; no migration, no contract change.
 
-## D320 — Training load: average-heart-rate workouts, what the rollup saw, a count-only read, the year-1 clamp (2026-11-29)
+## D324 — Training load: average-heart-rate workouts, what the rollup saw, a count-only read, the year-1 clamp (2026-11-29)
+
+Numbered D320 until #268 merged main after #276 (#276 holds D320, migrations 0073 and 0074); the architect assigned
+D324, and #268's migration is 0075. D321 keeps its number.
 
 - **Context:** the adversarial review of PR #268 (D308) found four holes in the cardio read and one in the rounding. Additive on the contract,
   computed on read, no migration, no model version.
@@ -7930,7 +8041,7 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
 
 ## D321 — Training load: a workout's fallback follows what each rollup integrated (`daily_scores.hr_workouts`) (2026-11-29)
 
-- **Context:** the second adversarial review of PR #268 found that D320's eligibility re-derived the sample counts in
+- **Context:** the second adversarial review of PR #268 found that D324's eligibility re-derived the sample counts in
   SQL and so differed from what the daily scorer integrated: (1) the requested end date limited the score rows read, so
   a workout on D across midnight got its fallback in a read ending on D but not in one through D+1 (list and day view
   disagreed); (2) the SQL picked one source per UTC hour across both local dates where the scorer picks per date
@@ -7941,7 +8052,7 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   once while the row's trimp kept the curve until the rescore: the load was doubled; (4) the count query's cost on
   dense histories was never measured.
 - **Decision (the root fix, by the lead):** the rollup records which curves it integrated, and the API reads that
-  record instead of recounting. Migration **0074** adds `daily_scores.hr_workouts uuid[]`. The scorer's strain step
+  record instead of recounting. Migration **0075** adds `daily_scores.hr_workouts uuid[]`. The scorer's strain step
   computes `scoring.HRCoveredWorkouts(day, workouts)` from the same de-duplicated slice `Strain` integrates: a workout
   is covered by the date when at least 2 of the date's samples start in `[start, WorkoutWindowEnd)` (two is where
   `workoutLoad` has a curve instead of the average). The workouts are this date's and the day before's that reach into
@@ -7955,18 +8066,18 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
 - **Why it holds:** ingest rescores a sample's own date and, for a workout, its start date and +24 h; deletions rescore
   the same dates. A row's list and its trimp are written in one statement, so they always describe the same curve: on
   a deletion the row keeps both until its rescore (no double); a late sample on D+1 rescores D+1, which then lists the
-  workout; a late upload's fallback counts until the rescore swaps it for the curve (no dip, D320's property kept).
+  workout; a late upload's fallback counts until the rescore swaps it for the curve (no dip, D324's property kept).
   Finding 1 goes because every read sees D+1; finding 2 because each date judges its own de-duplicated samples, as its
   `Strain` did; finding 3 because the decision moves with the trimp, not with the live samples. **Finding 4 is gone:**
   `HeartRateCountsInWindows`, `HRWindow`, `HRSeen`, `seenSpans` and the `computed_at` plumbing are removed; the read is
   one more column on the day-values query (and one more date), no sample is read on the request path.
-- **NULL semantics (rows rolled up before 0074):** such a row says nothing about which curves its trimp holds. A NULL
+- **NULL semantics (rows rolled up before 0075):** such a row says nothing about which curves its trimp holds. A NULL
   row with a **positive trimp** covers every workout whose window touches its local date (start date through the date
   of `end`): the fallback is withheld, so the load can be short until the row is rescored, never counted twice. A NULL
   row with **no trimp** covers nothing: it integrated no curve (`strainScore` stores a trimp only with heart-rate
   minutes; a zero trimp holds no load to double), so a phone-only date keeps its ratings and average loads. This
   refines the lead's default ("a NULL row covers every workout that starts on its date"): the default would withhold
-  every rating on every pre-0074 date, including the phone-only dates that ratings are for, and would miss a NULL D+1
+  every rating on every pre-0075 date, including the phone-only dates that ratings are for, and would miss a NULL D+1
   that may hold the after-midnight part of D's workout; the refinement withholds exactly where a double is possible.
   A date without a row covers nothing (unchanged).
 - **The crossing workout's stored load (code-reviewer should-fix 2, same PR):** `workoutLoads` stored only the loads of
@@ -8038,5 +8149,272 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   `cmd/api/trainingload_test.go`: (1) `TestDaysAgreeOnAWorkoutAcrossMidnightWhateverTheEnd`, (2a)
   `TestDaysCompetingSourcesAcrossMidnightCountOnce`, (2b) `TestDaysOneSampleEachSideOfMidnightKeepsTheFallback`, (3)
   `TestDaysSampleDeletionNeverDoublesTheLoad`; plus `TestDaysLateSamplesReplaceTheFallbackAtTheRescore` and
-  `TestDaysRowsBeforeTheListWithholdTheFallbackOnlyOverACurve`. Rollback: revert the code; migration 0074 stays
+  `TestDaysRowsBeforeTheListWithholdTheFallbackOnlyOverACurve`. Rollback: revert the code; migration 0075 stays
   (additive), nothing reads the column then.
+
+## D318 — Nutrition ETL writes are pinned to the dry run's archive, staged before the first write, and may retire superseded Foundation foods (2026-11-29; amends D313)
+Codex's adversarial review of #272 (at 5050461) found four gaps; all four were confirmed (log:
+`docs/work/2026-11-27-etl-followups/review.md`).
+- **The archive a write reads is the one the dry run read.** A write of an official USDA download needs
+  `--foundation-sha256`/`--sr-legacy-sha256` (the dry run's `sha256`), compared on the downloaded bytes before
+  extraction. A mismatch fails at once, with no retry: rerun the dry run. A ZIP whose `FoodData_Central_<kind>_csv_<date>`
+  folder names a date strictly before the release's (and neither date is a prefix of the other) is stale and retried
+  like an incomplete one. The URL's date alone does not prove the content.
+- **Stage first, OFF last.** Every selected source is resolved and checked before the first `load_batch`: the OFF
+  revision, the BLS extract, every USDA archive and the superseded list. Then the USDA kinds, BLS and OFF are
+  processed in that order, so a failure in the small local sources comes before OFF writes. The residual risk: a DB
+  error, or a failure while OFF streams, after earlier sources committed. Batches are idempotent and a rerun completes
+  them.
+- **The job's default execution is a dry run.** The Terraform default args drop `--write`, so the job and the monthly
+  schedule print digests and counts. A write is always explicit, per source, with `--args`. Not chosen: pinning
+  digests in tfvars, which would turn every USDA release into a Terraform change, and unattended unpinned writes,
+  which is the gap above.
+- **BLS mass guard counts fibre.** BLS `CHO` excludes fibre (D313), so with `bls=True` the 105 g guard is protein +
+  carbohydrate + fat + fibre, checked before any energy path. One extract row flips: H764400 Sojamehl vollfett
+  (107.8 g plus 4.9 g of water) is now `macro_mass_exceeds_105_g`. The extract gives 7,104 accepted, 16 rejected and
+  20 skipped. The copy written before stays in the catalog unchanged. `bls2` is kept (unreleased).
+- *(Withdrawn by D323 before merge: no retirement mechanism, no migration 0074. The bullet stays as history. The
+  0074 on `main` is #276's `provider_inbox.consent_id` (D320), unrelated to this withdrawn grant.)*
+- **Superseded Foundation foods: the mechanism, with an empty list.** `foundation_superseded.v1.json` lists
+  reviewed `{fdc_id, successor_fdc_id, release, ndb_number}` entries. An entry is applied only on a `--full`, staged,
+  digest-pinned official Foundation release equal to its `release`, whose rows contain the successor (accepted) and
+  not the predecessor. The predecessor's food must have a Foundation source, no owner, no other visible source, and an
+  active successor. Staple IDs are refused. Applying an entry sets `nutrition.foods.status='inactive'`; nothing is
+  deleted, and logged meals are snapshots. Migration 0074 grants the ETL role `UPDATE (status)`, and RLS `etl_foods`
+  keeps owned foods out of reach. Known limits: the role cannot see `ryft`/`user` sources (`etl_sources`), so the
+  reviewer checks that before listing an ID. A food USDA republishes stays inactive until the migration owner
+  reactivates it. The list itself was not derivable here (no network): it is a later ticket that compares
+  `foundation_food.csv` of 2026-04-30 and 2026-10-29 by NDB number.
+  Rollback: revert, and pin the previous ETL image. 0074 is a grant only and can stay.
+
+## D319 — A consent grant makes its version current, also after a policy rollback (2026-11-29)
+
+- **What broke:** `GrantConsent` inserted a `health_processing` row only when no unrevoked row of that version existed.
+  The user's current consent is the **newest** unrevoked row (`userColumns`, `requireProfileConsent`: `ORDER BY
+  granted_at DESC LIMIT 1`), and the gate (`gate.Consented`) compares it exactly with the one `PRIVACY_POLICY_VERSION`
+  the revision requires. A user who granted 2026-11-26 and then 2026-11-28 during a policy rollout, with the services
+  then rolled back to the revision that requires 2026-11-26, got `204` from `POST /v1/me/consent {2026-11-26}` and no
+  row: the newest stayed 2026-11-28 and every sync was `403 consent_required`. The user could not get out of it.
+- **Decision:** a grant is a no-op only when the requested version already is the newest unrevoked grant (the same
+  ordering as the readers); its `granted_at` stays then. Otherwise it inserts a row, which becomes current. Older rows
+  are not revoked: the history stays, and the 2026-11-28 grant is current again by a later grant of its version, which
+  now inserts too. `granted_at` is `clock_timestamp()`, taken after `lockApply`, not the transaction's `now()`, so two
+  grants that wait for each other are ordered as they run (before, the one that started first could get the older time
+  and lose to the one it waited for). No migration: `consents` has no unique index, only the partial `consents_current`.
+- **Other readers:** `requireProfileConsent` has the ordering of `userColumns`, so it follows. `MergeUsers` only asks
+  whether a side has an unrevoked consent and copies the newest, so it is unchanged. No `API.md` change (`204` as before;
+  the contract never promised that a grant of an older version leaves the newest as it is).
+- **Order of merging:** this must land and be deployed **before #274** (privacy 2026-11-28) merges. #274's rollback
+  target is the revision that requires 2026-11-26, and that revision must already contain this fix, or a user who
+  granted 2026-11-28 is locked out by the very rollback.
+- **Pinned by** `TestConsentGrantAfterRollback` (2026-11-26, 2026-11-28, 2026-11-26 again: the current consent is
+  2026-11-26; a rerun inserts nothing and keeps `granted_at`; the roll-forward grant is current again; a grant after a
+  withdrawal inserts) and `TestConsentHistory`. Rollback: revert; no migration.
+- **Amended after Codex's review of #276 (three findings, each first reproduced red in CI against the unfixed code):**
+  - **A delayed grant from the retiring revision** (the old API checked `policy_version` against its own 2026-11-26
+    and then waited for the lock while the user's 2026-11-28 grant on the new revision committed) would have
+    replaced the newer grant. In the database it looks exactly like the rollback grant. What tells them apart is
+    what each request **saw**: the auth middleware reads the user row, consent included, at the start of every
+    request. `GrantConsentSeen` (the handler's grant) records only when the current consent under the lock is
+    still the one the request saw, or when it already is the requested version (a no-op). Otherwise the request is
+    **superseded**: nothing is recorded, `204` as before #276, and `ryft_consents_total{action="superseded"}` counts it.
+    The rollback grant saw 2026-11-28 and lands; the delayed one saw the state before 2026-11-28 and does not. A
+    withdrawal that committed after a grant request read the account also wins (the conservative side). **No
+    shared active-policy marker:** it would have to move back with deploy.yml's rollback, which is a second
+    source of truth and needs a migration. The seen-check closes the case the marker would close. The leftover:
+    an old instance takes a request before the traffic switch and reads the user row only after a 2026-11-28 grant
+    committed elsewhere (a second device). That needs a stall of seconds between Cloud Run's routing and the auth
+    read, bounded by the api's request timeout (`timeoutSeconds: 60`). The result heals itself: `GET /v1/me` shows
+    2026-11-26, the 2026-11-28 app asks again, and that grant sees 2026-11-26 and lands. Accepted.
+  - **A waiting withdrawal stamped before the grant it withdraws:** `revoked_at` was `now()`, the waiting
+    transaction's start. It is now `GREATEST(clock_timestamp(), granted_at)`, taken after the lock.
+  - **A database clock step:** a grant's `granted_at` is `GREATEST(clock_timestamp(), current granted_at + 1 µs)`.
+    A later grant is always the newer one, and no user has two unrevoked rows with the same `granted_at` from a
+    grant. Ties were possible only from other writers, and those leave a single unrevoked row: the merge copies one
+    row into an account with none, and the smoke SQL revokes the others.
+  - **One selection:** `currentConsentSQL` (newest unrevoked by `granted_at`) is read by the grant, the sync's and
+    the recovery writes' recheck (`requireGrant`) and the profile gate (`requireProfileConsent`) through
+    `currentConsent`. `userColumns` (the confirmation read, `GET /v1/me`) and the SQL functions of 0046–0049 use
+    the same order. Applied migrations are not edited, so the rule lives in the writers' invariant.
+    `TestConsentGrantAfterClockStep` checks that the three agree.
+  - **Pinned by** `TestConsentDelayedGrantFromRetiringRevision` (two connections and the lock; also the rollback,
+    double-tap and withdrawal cases), `TestConsentRevokeAfterWaitingGrant` (two connections) and
+    `TestConsentGrantAfterClockStep`.
+- **Amended after Codex's second pass on #276 (four findings, each first reproduced red in CI against 81aa6f1):**
+  - **A withdrawal undone by a delayed grant.** The seen-check compared consent states, and "no consent" before
+    another device's grant and withdrawal equals "no consent" after them. A grant read before both would land
+    and undo the withdrawal. Fix: a **durable per-account consent revision**, `users.consent_rev` (migration
+    `0073`, `bigint NOT NULL DEFAULT 0`; 0070 and 0071 are held by #270 and #271). Every grant that records, every withdrawal (also one with no active grant),
+    the merge's consent copy and the smoke SQL move it under `lockApply`. Auth reads it with the user row, and
+    `GrantConsentSeen` records only while it is still the revision the request read (a compare-and-set). The
+    no-op for an already-current version stays ahead of the check, so a double tap stays `204`. This replaces the
+    state comparison rather than adding another special case.
+  - **A regrant dated before the withdrawal it follows; a same-time regrant taken for the withdrawn grant.** Grants
+    and withdrawals take a **consent event time**, `consentEventAtSQL`: `clock_timestamp()` after the lock, but
+    strictly after every `granted_at` and `revoked_at` the account has. Events keep the lock's order across clock
+    steps, and two of a user's events never share a time. The rechecks (`requireGrant`) compare grants by their
+    immutable **`consents.id`**, which `userColumns` now carries (`model.Consent.ID`, not in JSON). The one selection
+    orders `granted_at DESC, id DESC`. 0046–0049 order by `granted_at` alone and pick the same row, because times are unique.
+  - **`204` for a superseded grant.** It is now **`409 consent_changed`** (`API.md`, additive error code). Today's
+    TestFlight build was checked read-only (`OnboardingCoordinator.agree()`, `ConsentState.consented()`,
+    `APIErrorBody`). On `204` it calls `consented()`, which ends a withdrawal and clears the refusal, then starts the
+    sync, which is refused `403`. So a `204` would have told the app something false. On the `409` the unknown code
+    decodes to `nil` and the consent step shows its generic error. Nothing is recorded locally, and the next tap is a
+    new request with a fresh revision, so it lands. Nothing strands: the build treats only `204` as success, and
+    the `409` reaches it only in the rare race.
+  - **The smoke consent SQL** made a version current only when no unrevoked row of it existed (so A, B, A left B
+    current), used the transaction's `now()` and had no final check. Now it is a no-op only when the version
+    already is the current consent. Otherwise it revokes every other unrevoked row and adds one, dated by the
+    event time, and moves the revision. It raises (all or nothing) unless exactly one unrevoked row, for the
+    version, remains. #274 had its own copy (revoke the others, `now()`). This one is a superset, and #274 takes it
+    when it merges main.
+  - **Residual:** during #276's own rollout the old revision writes consents without moving the revision. A
+    grant on the new revision read before such a write lands as in 81aa6f1. This lasts only as long as the traffic
+    switch and is accepted. Rollback: revert the code. `0073` stays (an unused column with a default is harmless to
+    the old code, which does not read it).
+  - **Pinned by** `TestConsentGrantReadBeforeGrantAndWithdrawal` (sequential, waiting on the lock, and an empty
+    withdrawal), `TestConsentRegrantAfterWithdrawal`, `TestConsentChangedConflict` (cmd/api) and
+    `TestConsentSmokeAccountScript` (forward, back over an older unrevoked row, a clock step, the final check).
+
+## D320 — #276's third Codex pass: four races closed in code, the cutover overlap bounded, no further code round (2026-11-29)
+
+The architect scoped this round: these four findings are fixed in code, the two overlap findings get this record, and
+later edge cases get a D-record, not another code round. Each fix was first reproduced red in CI against 10673cd.
+- **Auth's consent and revision come from one snapshot** (finding 2). EnsureUser's refresh upsert (and the `MustExist`
+  update) could wait behind a withdrawal's `UPDATE users`. Under Read Committed, `RETURNING` then gave the new
+  `consent_rev` but the consent subqueries' older snapshot: active consent with the post-withdrawal revision, which a
+  POST carried into its compare-and-set. Now the write returns nothing, and a plain `SELECT userColumns` in the same
+  transaction reads the row. It is a new statement with one snapshot, and the transaction's row lock keeps every
+  later consent write out until it commits. Pinned by `TestEnsureUserConsentAndRevisionOneSnapshot` (both paths).
+- **The admin merge keeps the destination's withdrawal** (finding 3). It copied `from`'s active grant whenever `to`
+  had no active one, also after `to` withdrew. It now copies only into an account with no `health_processing` row
+  and `consent_rev = 0` (never decided). `to` with an active grant is `kept`. Any other `to` is **`withdrawn`**:
+  nothing is copied, and the user grants again under `to`. It is a new value of the admin merge's `consent` field
+  (an operator route, not `API.md`). Pinned by `TestMergeKeepsDestinationWithdrawal`.
+- **DeleteUser takes `lockApply`** after `lockUser`, the merge's order (D302), before it locks the users row
+  (finding 4). A withdrawal locks the consent rows and then the users row, and the deletion held them the other way
+  round, so the two deadlocked. Pinned by `TestDeleteUserWaitsForWithdrawal`.
+- **An inbox revision is bound to the grant it was admitted under** (finding 6). Migration `0074` adds
+  `provider_inbox.consent_id`, nullable with no backfill. `StoreInbox` writes the current qualifying grant's id under
+  `lockApply`. `lockInbox` applies a revision only while that grant is unrevoked and the current policy still
+  qualifies. A withdrawal revokes every active row, so a regrant never revives a revision admitted before it, and a
+  policy-upgrade grant without a withdrawal keeps it valid. `granted_at <= received_at` is gone for bound rows, so a
+  regrant dated ahead of wall time (`consentEventAtSQL` after a clock step) no longer drops what it admits. Rows
+  without a binding (stored before `0074`, or by a rolled-back ingest) keep the time rule. A rolled-back ingest's
+  re-push keeps the row's earlier binding. If that grant has been withdrawn, the revision is dropped, which is
+  the safe side. `ryft_ingest`'s table-level grant on `provider_inbox` (0042) covers the column. Pinned by
+  `TestInboxRegrantAfterClockStep`, `TestInboxRevisionNotRevivedByRegrant`, `TestInboxRevisionSurvivesPolicyUpgrade`
+  and `TestInboxRowWithoutGrantKeepsTheTimeRule`.
+- **Old and new writers overlapping at a traffic switch (findings 1 and 5): bounded, not fenced.**
+  - **How long the overlap lasts.** `deploy.yml` issues `services replace`, which waits for the new revision to be
+    ready and then sends it 100% of traffic (`api.yaml`: `traffic`). The rollback is `update-traffic
+    --to-revisions=<prev>=100`. After the switch, the retiring revision takes no new request. Only requests it
+    had already accepted still run, and the api's `timeoutSeconds: 60` ends each one. So two writers overlap
+    for at most 60 s per switch.
+  - **Finding 1** (a legacy `DELETE` that does not move the revision, between a new POST's read and its lock)
+    needs, within that minute, a withdrawal on one device in flight on the old revision and a grant on another
+    device of the same account on the new one. It exists only at #276's own rollout and at a revert past #276;
+    #274's rollout and rollback are between two revision-aware binaries.
+  - **Finding 5** (a retiring revision-aware request that stalls before its account read) needs the same minute.
+    Its result is an older policy's grant made current, which the new revision's exact gate refuses: no
+    processing, only a re-prompt that heals it (D319). No privacy harm.
+  - **No pause switch:** none exists, and a new one would be read only by the new binary. The old writer is the
+    one that matters, so a flag cannot fence it. A shared policy-activation generation (Codex's fix for 5) is the
+    marker D319 already rejected: a second source of truth that `deploy.yml`'s rollback would have to move.
+  - **Detection instead:** one read-only query after #276's deploy, and again after any revert past it (STATUS →
+    the #276 entry). It lists accounts with a withdrawal inside the deploy window and a later-inserted grant, dated
+    within two minutes of it, that is still active. It matches by `id`, not by time, because a legacy grant that
+    waited behind the withdrawal is dated at its transaction's start. Those are the only accounts that finding 1
+    can have reached. Expected: none. For each row, ask the tester; if they
+    meant to withdraw, they withdraw again in the app, which `DELETE /v1/me/consent` records with the revision.
+- **Accepted leftovers (the reviews of this round):**
+  - **Unbound inbox rows.** Rows without a binding keep the time rule, and with it the old clock-step revival of a
+    revision after a regrant. Only rows stored before `0074`, or by a rolled-back ingest, have no binding.
+  - **A withdrawal on the merged-away account.** A merge into a `to` with an active grant keeps that grant, even when
+    `from` withdrew later (behaviour from before #276). Operator rule: if the dry run shows `consent: kept` and
+    `from` has withdrawn, do not merge until the user grants again under `to`.
+  - **Other `RETURNING userColumns` writes.** `push.go` and `store.go`'s settings update can still mix snapshots the
+    way EnsureUser did. `ConsentRev` is never served, and the grant takes it from EnsureUser alone, so this is
+    harmless.
+- **Rollback:** revert the PR. `0073` and `0074` stay; both columns are additive and nullable or defaulted, and the
+  old code does not read them.
+- **Codex's final pass (on 248bbf7): one fix, one accepted risk. No further Codex rounds on #276.**
+  - **Fixed: the grant's precondition is the first read's revision.** The first bullet above went one step too far.
+    EnsureUser returned the consent and revision of its second `SELECT`, after the last-seen refresh. That refresh can
+    wait for a withdrawal, so a POST that read revision N, with the grant active, carried N+1 and passed the
+    compare-and-set: it undid a withdrawal it never saw. For an existing row, EnsureUser now keeps the consent and
+    `consent_rev` of its first read, a single statement and so one snapshot. The refresh supplies only the other
+    fields. A new row has no earlier read, so its insert's read is the first. `TestEnsureUserConsentAndRevisionOneSnapshot`
+    now posts `GrantConsentSeen` with the revision EnsureUser returned. The withdrawal survives and the grant is
+    `ErrConsentChanged` (red in CI against 248bbf7 first).
+  - **Accepted, not fixed: a legacy `DELETE` with no active grant during the cutover overlap.** The pre-#276 `DELETE
+    /v1/me/consent` revokes active rows and does not move `consent_rev`. With no active grant it changes nothing at
+    all. Suppose a new-revision POST reads the account, and a legacy `DELETE` from another device runs before the
+    POST takes its lock. Then the grant lands, and the user's later withdrawal is lost. The new code cannot see that
+    withdrawal, because it left no row and no revision. **The cutover check above cannot detect it either.** It looks
+    for a revoked row, and this case writes none. The case needs one user to tap Agree on one device and Withdraw on
+    another inside the ≤60 s overlap of #276's own rollout (or of a revert past it). We accept that as residual risk.
+    If a tester reports it, the remedy is the same: withdraw again in the app, and the new code records the revision.
+
+## D322 — Codex's adversarial review of #274: a version switch is exact, so the smoke switches with it; the conservative readings (2026-11-29)
+
+Numbered D318 until #274 merged main after #276 (#272 holds D318 and D319, #268 D320 and D321). Codex reviewed #274
+at 881d2cd read-only. platform-lead checked each finding against the code
+(`docs/work/2026-11-28-privacy-bundle/codex-triage.md`, which lists each finding with its class).
+- **The consent gate is an exact match on the newest unrevoked grant** (`gate.Consented`). The smoke tooling said
+  "any unrevoked consent" and only warned. Now the preflight (`smoke_auth.py prepare`, before the migration) and
+  the post-rollout smoke fail on a mismatch. `consent_smoke_account.sql` makes the given version the smoke
+  account's only current consent, which it may do because the account is synthetic (D286), so it switches
+  forward before the merge and back after a rollback. Without this, a bump with the old grant fails after the
+  traffic switch and rolls back, and a pre-seeded grant cannot be switched back. Since the merge with main the file
+  and its test (`TestConsentSmokeAccountScript`) are #276's (D319, D320): the same switch, also dated and revised
+  as the app's own grant and withdrawal.
+- **A grant after a rollback must make its version current** (D319, #276). #276 merged and deployed
+  **before** #274, because #274's rollback target must already contain it.
+- **Text:** health data names Art. 6(1)(a) next to Art. 9(2)(a). The sync position (`nutrition.wearable_sync_cursors`)
+  and the sync log line (installation ID, record counts) are disclosed. The sync event's duration is described as
+  what the app shows. Health data is erased on request after a withdrawal, within one month (Art. 17(1)(b)).
+- **The user's open questions, with the default in force until answered:**
+  - A 2026-11-28 grant from an older build does not cover the new types. The build that uses them records a new
+    grant, and `sync.fitness_types` stays off until then.
+  - The Nutrition pilot's coaching stays limited to the operator's own accounts until a text names coaching.
+  - Erasure after a withdrawal is on request, done by the operator; automatic erasure is a later brief.
+- **Not blockers for #274, briefed for later:**
+  - B-3: the versioned `privacy_policy_url`, and the site published before the traffic switch.
+  - B-4: the pilot's `body_mass` in coaching.
+  - B-5: a flag-off that drops streams with a 200. Until it is fixed, nobody is turned off in `sync.fitness_types`
+    once turned on.
+  - B-6: an erasure tool.
+  - B-7: the app's analytics gate on `privacy_policy_version`.
+- **The operator sequence** is in #274's body. In short: #276 deployed and D320's cutover check with no rows; seed
+  the smoke account's 2026-11-28 grant with nothing else merging; merge; check the deploy and site jobs and
+  `make smoke-prod`. On a rollback, roll the site back and switch the smoke grant back to 2026-11-26.
+
+## D323 — Nutrition ETL: no Foundation retirement yet, every source checked before the first write, a digest on every USDA write, OFF written by hand (2026-11-29; amends D318)
+Numbered D319 until #272 merged main after #276 (which holds D319). Codex's second pass over #272 (at 137e9e1; log:
+`docs/work/2026-11-27-etl-followups/review.md`, round 2). The architect's conservative scope; the remaining medium
+items are recorded here instead of another review round.
+- **No retirement, no grant.** D318's superseded-Foundation mechanism and migration 0074 are removed before merge.
+  `GRANT UPDATE (status)` would have reached every unowned catalog food (OFF, BLS, curated; RLS `etl_foods` checks
+  only `owner_user_id IS NULL`), and an inactive food breaks quantity edits and re-logging of saved meal items
+  (`makeNutritionItems` → `nutritionFood` rejects inactive IDs). Replaced Foundation FDC IDs stay active beside their
+  successors. The later work (a restricted database operation, the reviewed list, a successor mapping for saved
+  items) is briefed in `docs/work/2026-11-29-foundation-retirement/brief.md`.
+- **Every selected source is read before the first `load_batch`.** The staging phase now also checks the OFF Parquet
+  schema (`off_projection`) and reads, normalises and counts every USDA and BLS row into memory (`prepare`); the
+  writes then run USDA kinds, BLS, OFF. A bad later-source schema or row leaves the catalog untouched (tests in
+  `test_staging.py`). Residual: a database error, or a failure while OFF streams (too large to hold), after earlier
+  sources committed; batches are idempotent and a rerun completes them. The Postgres connection now idles while
+  USDA and BLS are prepared (seconds; it matters only behind a pooler with a short idle timeout).
+- **Every USDA write needs its digest**, a local ZIP included. A local ZIP is copied into the run's staging directory,
+  and that copy is hashed, checked and extracted, so the checked bytes are the imported bytes.
+- **OFF is written by hand.** The monthly execution stays a dry run (D318), so OFF no longer refreshes by itself. The
+  operator (the user) runs the explicit OFF write after a scheduled dry run whose OFF line shows a new revision, at
+  the latest monthly; the last imported revision is read from `nutrition.food_sources` (`infra/gcp/README.md`,
+  Nutrition, step 5). Not chosen: scheduling an OFF-only write, which would bring back an unattended write before
+  OFF has a pin.
+- **Known, not fixed (medium or lower):** OFF has no revision pin, so the write resolves Hugging Face's current
+  revision, which may be newer than the dry run's (the version string names it; compare before trusting the
+  counts). A local `--off-parquet` is hashed in `resolve_off` and read later (local runs only). Both belong with
+  any OFF pin, if one is wanted.
+- Rollback: revert, and pin the previous ETL image.

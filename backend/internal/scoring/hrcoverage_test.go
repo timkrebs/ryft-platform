@@ -100,7 +100,7 @@ func TestHRCoveredWorkoutsPerDate(t *testing.T) {
 	}
 }
 
-// Covers: a listed workout, or a pre-0074 row (NULL list) with a positive trimp on a date the window touches.
+// Covers: a listed workout, or a pre-0075 row (NULL list) with a positive trimp on a date the window touches.
 func TestHRCoverageCovers(t *testing.T) {
 	berlin, err := time.LoadLocation("Europe/Berlin")
 	if err != nil {
@@ -121,12 +121,12 @@ func TestHRCoverageCovers(t *testing.T) {
 		{"listed by its own date", []HRCoverageDay{{Day: "2026-11-10", TRIMP: 40, Listed: true, Workouts: []uuid.UUID{listed.ID}}}, listed, true},
 		{"listed by another date", []HRCoverageDay{{Day: "2026-11-11", Listed: true, Workouts: []uuid.UUID{listed.ID}}}, listed, true},
 		{"a listed row without it", []HRCoverageDay{{Day: "2026-11-10", TRIMP: 40, Listed: true, Workouts: []uuid.UUID{listed.ID}}}, onTen, false},
-		// NULL list (rolled up before 0074): a positive trimp may hold the curve, so no fallback on top of it.
-		{"pre-0074 row with a curve", []HRCoverageDay{{Day: "2026-11-10", TRIMP: 40}}, onTen, true},
-		{"pre-0074 row without a curve", []HRCoverageDay{{Day: "2026-11-10", TRIMP: 0}}, onTen, false},
-		{"pre-0074 row on the next date", []HRCoverageDay{{Day: "2026-11-12", TRIMP: 40}}, across, true},
-		{"pre-0074 row on the start date", []HRCoverageDay{{Day: "2026-11-11", TRIMP: 40}}, across, true},
-		{"pre-0074 row two dates on", []HRCoverageDay{{Day: "2026-11-13", TRIMP: 40}}, across, false},
+		// NULL list (rolled up before 0075): a positive trimp may hold the curve, so no fallback on top of it.
+		{"pre-0075 row with a curve", []HRCoverageDay{{Day: "2026-11-10", TRIMP: 40}}, onTen, true},
+		{"pre-0075 row without a curve", []HRCoverageDay{{Day: "2026-11-10", TRIMP: 0}}, onTen, false},
+		{"pre-0075 row on the next date", []HRCoverageDay{{Day: "2026-11-12", TRIMP: 40}}, across, true},
+		{"pre-0075 row on the start date", []HRCoverageDay{{Day: "2026-11-11", TRIMP: 40}}, across, true},
+		{"pre-0075 row two dates on", []HRCoverageDay{{Day: "2026-11-13", TRIMP: 40}}, across, false},
 		// The window's last instant is End itself (00:00 Nov 14 local): that date is touched.
 		{"ends at local midnight", []HRCoverageDay{{Day: "2026-11-14", TRIMP: 40}}, endsAtMidnight, true},
 		{"no rows", nil, onTen, false},

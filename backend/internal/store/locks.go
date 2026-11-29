@@ -6,7 +6,8 @@ package store
 //
 //	7419001  migrationLock (internal/db/db.go; one key, all migrators)
 //	7419002  lockUser         EnsureUser and DeleteUser, per user; the merge takes it for both accounts
-//	                        first (D302: then lockApply for both, each pair in uuid-string order)
+//	                        first (D302: then lockApply for both, each pair in uuid-string order);
+//	                        DeleteUser takes lockApply right after it, the same order (D319)
 //	7419003  lockSession      saves of one Train session, per user and session
 //	7419004  lockEnrollments  a user's plan enrolment changes
 //	7419005  lockApply        a user's HealthKit writes and sync apply, workout fold,

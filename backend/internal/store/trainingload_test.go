@@ -37,7 +37,7 @@ func TestTrainingLoadReadsAreUserScoped(t *testing.T) {
 		lists[row.Day], row.HRWorkouts = row.HRWorkouts, nil
 		got[row.Day] = row
 	}
-	// hr_workouts: a list for a row rolled up with 0074, NULL (not listed, nothing in it) for one from before (D321).
+	// hr_workouts: a list for a row rolled up with 0075, NULL (not listed, nothing in it) for one from before (D321).
 	want := map[string]TrainingLoadDay{
 		"2026-11-01": {Day: "2026-11-01", TRIMP: 11.25, HRMin: 15, MuscularTRIMP: 23.75, HRListed: true},
 		"2026-11-02": {Day: "2026-11-02"},
@@ -72,7 +72,7 @@ func TestTrainingLoadReadsAreUserScoped(t *testing.T) {
 }
 
 // UpsertDailyScore stores the row's hr_workouts as given, replaces them on a rescore, and stores a nil list as an empty
-// one: NULL is kept for the rows rolled up before 0074 (D321).
+// one: NULL is kept for the rows rolled up before 0075 (D321).
 func TestUpsertDailyScoreStoresHRWorkouts(t *testing.T) {
 	st, _ := testStore(t)
 	ctx := context.Background()

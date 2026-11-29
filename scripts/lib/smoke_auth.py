@@ -7,9 +7,11 @@ A Google smoke token is minted and sent only to the canonical production origins
 https://ingest.ryftlab.de, after normalisation). Any other target needs SMOKE_TOKEN that is not a Google token.
 Modes: prepare <api> <ingest> <file>, run <api> <ingest> <file>, bootstrap <api> <ingest>, mint <file>.
 
-prepare (the preflight before the migration) also requires the smoke account to hold a consent, and warns
-when it is not for the PRIVACY_POLICY_VERSION in deploy/run/config.env (the version the commit being deployed
-asks for). The smoke token writes no consent (D286): scripts/sql/consent_smoke_account.sql records it.
+prepare (the preflight before the migration) also requires the smoke account's current consent to be exactly
+the PRIVACY_POLICY_VERSION of the commit being deployed (the environment's value, else deploy/run/config.env's):
+the consent gate is an exact match on the newest unrevoked consent, so any other version, or none, fails here
+and nothing has been changed yet. The smoke token writes no consent (D286): scripts/sql/consent_smoke_account.sql
+records it (and switches the account to another version, forward or back).
 """
 
 import base64
@@ -397,10 +399,12 @@ def policy_version():
 
 def require_consent(me):
     """The smoke token writes no consent (D286): the operator records it for the bound account with
-    scripts/sql/consent_smoke_account.sql. Fail before the rollout when there is none (the sync's consent gate
-    needs an unrevoked one). A consent for another version only warns: the gate accepts any unrevoked consent,
-    and /v1/me shows the newest one, so an exact match would block every deploy after a consent recorded ahead
-    of a version bump, or for a bump that was reverted."""
+    scripts/sql/consent_smoke_account.sql. The sync's consent gate is an exact match: the newest unrevoked consent
+    (which /v1/me shows) must equal the PRIVACY_POLICY_VERSION the serving revision asks for. Fail here, before the
+    migration and the rollout, when the account has none or one for another version than the commit being
+    deployed: the smoke sync would get 403 after the traffic switch and the deploy would roll back. The SQL file
+    makes the given version the account's only current consent, so it also switches the account back after a
+    rollback."""
     policy = policy_version()
     consent = me.get("consent")
     got = consent.get("policy_version") if isinstance(consent, dict) else None
@@ -410,10 +414,10 @@ def require_consent(me):
             " (docs/OPERATIONS.md)"
         )
     if got != policy:
-        print(
-            f"! the smoke account's consent is for {got}, the policy in force is {policy}:"
-            f" record {policy} with scripts/sql/consent_smoke_account.sql (docs/OPERATIONS.md)",
-            file=sys.stderr,
+        raise InvalidSmokeAuth(
+            f"the smoke account's consent is for {got}, the commit being deployed asks for {policy} (the gate"
+            f" is an exact match, the sync would be refused): run scripts/sql/consent_smoke_account.sql with"
+            f" {policy} (docs/OPERATIONS.md)"
         )
 
 

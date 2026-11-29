@@ -85,7 +85,7 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 	// D299), so cardio is the stored heart-rate TRIMP alone (10.04 + 33.37). Oct 24
 	// (hr_min 60) is a data day, and so is Oct 25: its watch workout has an avg_hr
 	// and no curve, a heart-rate data day whatever the flag says (stored trimp
-	// still null, so no load: D320).
+	// still null, so no load: D324).
 	var off []model.DailyScore
 	rr.call(a, http.MethodGet, "/v1/days?from=2026-10-25&to=2026-10-26", nil, 200, &off)
 	if len(off) != 2 {
@@ -281,7 +281,7 @@ func round1(x float64) float64 { return math.Round(x*10) / 10 }
 // A workout with an average heart rate whose curve no rollup integrated has its load from scoring's
 // average-heart-rate path (stored in workouts.trimp), which daily_scores.trimp (raw samples only) does not hold: the
 // API adds it and counts the date as a heart-rate data day, with the ratings flag off or on, and a rating never adds
-// on top (D320). Whether a rollup integrated it is the row's hr_workouts (D321).
+// on top (D324). Whether a rollup integrated it is the row's hr_workouts (D321).
 func TestDaysCountAverageHeartRateWorkouts(t *testing.T) {
 	lr := newLoadRig(t)
 	t0 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
@@ -308,7 +308,7 @@ func TestDaysCountAverageHeartRateWorkouts(t *testing.T) {
 	}
 
 	// Nov 11 has no score row of its own: its workout still counts, from its stored load. Nov 12 is read; it was
-	// rolled up before 0074 (NULL) without a curve, so it covers nothing.
+	// rolled up before 0075 (NULL) without a curve, so it covers nothing.
 	lr.workout(t0.AddDate(0, 0, 1), 60, "watch", &avg, &scored, 0)
 	lr.exec(`INSERT INTO daily_scores (user_id, day) VALUES ($1, '2026-11-12')`, lr.user)
 	if c := lr.cardio("2026-11-12"); c.Acute7D != 120 || c.DaysWithData != 2 {
@@ -439,7 +439,7 @@ func TestDaysSampleDeletionNeverDoublesTheLoad(t *testing.T) {
 }
 
 // Samples that arrive after a day was scored are not in its stored trimp until the rescore: the row does not list the
-// workout yet, so its rating keeps counting, and the rescore swaps it for the curve. The load never dips (D320, D321).
+// workout yet, so its rating keeps counting, and the rescore swaps it for the curve. The load never dips (D324, D321).
 func TestDaysLateSamplesReplaceTheFallbackAtTheRescore(t *testing.T) {
 	lr := newLoadRig(t) // UTC
 	lr.flags(nil, []uuid.UUID{lr.user})
@@ -464,7 +464,7 @@ func TestDaysLateSamplesReplaceTheFallbackAtTheRescore(t *testing.T) {
 	}
 }
 
-// A row rolled up before 0074 has hr_workouts NULL and says nothing about which curves its trimp holds (D321). With a
+// A row rolled up before 0075 has hr_workouts NULL and says nothing about which curves its trimp holds (D321). With a
 // positive trimp it is taken to cover every workout whose window touches its date (no fallback: the load may be short
 // until the rescore, never doubled); without one it covers nothing, so a phone-only date keeps its ratings.
 func TestDaysRowsBeforeTheListWithholdTheFallbackOnlyOverACurve(t *testing.T) {

@@ -120,10 +120,10 @@ func (h *handler) days(w http.ResponseWriter, r *http.Request) {
 // values (with each row's hr_workouts), the flag, the workouts (with rating
 // and stored trimp) and the first completed session.
 //
-// A workout's average-heart-rate load or rating is its fallback (D320), added
+// A workout's average-heart-rate load or rating is its fallback (D324), added
 // only when no score row's trimp holds its curve: no row read lists it in
 // hr_workouts, the workouts whose window that rollup integrated (scoring's
-// HRCoveredWorkouts), and no row from before 0074 might hold it
+// HRCoveredWorkouts), and no row from before 0075 might hold it
 // (scoring.HRCoverage).
 // The day values are read through the day after the last row, so a workout
 // across midnight sees the next date's list whatever the requested end

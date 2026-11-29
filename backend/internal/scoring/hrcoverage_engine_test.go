@@ -69,7 +69,7 @@ func TestEngineStoresHRCoveredWorkouts(t *testing.T) {
 		}
 	}
 
-	// A row written without a list stores an empty one, not NULL (NULL is a row from before 0074).
+	// A row written without a list stores an empty one, not NULL (NULL is a row from before 0075).
 	other := uuid.New()
 	if _, err := st.EnsureUser(ctx, store.Identity{ID: other}); err != nil {
 		t.Fatal(err)
