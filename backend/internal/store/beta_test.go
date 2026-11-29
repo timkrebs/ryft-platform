@@ -155,6 +155,7 @@ func TestConsentDelayedGrantFromRetiringRevision(t *testing.T) {
 		VALUES ($1, 'health_processing', '2026-11-28', clock_timestamp())`, id); err != nil {
 		t.Fatal(err)
 	}
+	bumpRevForTest(ctx, t, holder, id)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
