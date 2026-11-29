@@ -80,15 +80,21 @@ func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (
 	n.hrv = e.mean(ctx, userID, model.SampleHRVSDNN, from, to)
 	n.resp = e.mean(ctx, userID, model.SampleRespiratoryRate, from, to)
 	n.spo2 = e.mean(ctx, userID, model.SampleSpO2, from, to)
-	dayStart, dayEnd := localDay(d)
-	n.rhr = e.last(ctx, userID, model.SampleRestingHR, dayStart, dayEnd)
-	if n.rhr == nil {
-		// A watch writes the resting HR later in the day (SCORING.md →
-		// Calibrating and its reason), so a morning score takes yesterday's
-		// last. Yesterday by the calendar, which is 23 or 25 h around DST.
-		n.rhr = e.last(ctx, userID, model.SampleRestingHR, dayStart.AddDate(0, 0, -1), dayStart)
-	}
+	n.rhr = e.restingHR(ctx, userID, d)
 	return n, nil
+}
+
+// restingHR is the last resting HR of the day that starts at d, else of the
+// day before.
+func (e *Engine) restingHR(ctx context.Context, userID uuid.UUID, d time.Time) *float64 {
+	dayStart, dayEnd := localDay(d)
+	if rhr := e.last(ctx, userID, model.SampleRestingHR, dayStart, dayEnd); rhr != nil {
+		return rhr
+	}
+	// A watch writes the resting HR later in the day (SCORING.md →
+	// Calibrating and its reason), so a morning score takes yesterday's
+	// last. Yesterday by the calendar, which is 23 or 25 h around DST.
+	return e.last(ctx, userID, model.SampleRestingHR, dayStart.AddDate(0, 0, -1), dayStart)
 }
 
 // splitSleep is the night of the day that starts at d and its nap credit, and
@@ -204,6 +210,22 @@ func strainRHR(rhr *float64, b baselineSet) float64 {
 	return 60.0
 }
 
+// strainRHROn is the resting HR computeDay's strain step starts from on the
+// day that starts at d (day, YYYY-MM-DD): strainRHR of loadNight's resting HR
+// and the baselines of the stored days before it (the resting-HR part of
+// baselines reads no sleep). For a workout of that day stored again from the
+// next one (crossingLoads).
+func (e *Engine) strainRHROn(ctx context.Context, userID uuid.UUID, day string, d time.Time) (float64, error) {
+	if rhr := e.restingHR(ctx, userID, d); rhr != nil {
+		return *rhr, nil
+	}
+	hist, err := e.st.ScoreHistory(ctx, userID, day, baselineDays)
+	if err != nil {
+		return 0, err
+	}
+	return strainRHR(nil, baselines(hist, SleepTotals{}, d)), nil
+}
+
 // strainDay is the day's load: its heart rate, its strength sessions, and its
 // workouts with the cross-source duplicates among them.
 type strainDay struct {
@@ -247,13 +269,44 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	// Which workouts the curve above covers, from the same de-duplicated samples
 	// Strain integrated: this date's, and the day before's that reach past
 	// midnight (a 23:20–00:40 run's minutes after midnight are in this row's
-	// trimp). The lookback is for this list only (D321).
+	// trimp). The lookback is for this list and crossingLoads only (D321):
+	// out.workouts, the details' count and the sessions stay this date's.
 	before, err := e.st.WorkoutsBetween(ctx, userID, dayStart.AddDate(0, 0, -1), dayStart)
 	if err != nil {
 		return out, err
 	}
 	out.hrWorkouts = HRCoveredWorkouts(hr, append(before, out.workouts...))
-	return out, e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR)
+	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR); err != nil {
+		return out, err
+	}
+	return out, e.crossingLoads(ctx, userID, day, d, before, maxHR)
+}
+
+// crossingLoads stores again the load of the day before's workouts whose
+// window reaches past this date's midnight (WorkoutWindowEnd after it). A
+// sample added or deleted after midnight rescores this date only (ingest
+// touches a sample's own date), and the training load's fallback adds a
+// workout's stored trimp when no row lists it (D321): without this, a
+// 23:50/00:10 pair whose 00:10 sample is deleted kept the two-sample curve as
+// its stored load instead of the average heart rate's. Each workout keeps the
+// resting HR of its own start date (strainRHROn), so the number is the one
+// that date's rollup stores, whichever of the two is scored last.
+func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string, d time.Time, before []model.Workout, maxHR float64) error {
+	dayStart, _ := localDay(d)
+	var crossing []model.Workout
+	for _, w := range before {
+		if WorkoutWindowEnd(w).After(dayStart) {
+			crossing = append(crossing, w)
+		}
+	}
+	if len(crossing) == 0 {
+		return nil
+	}
+	rhr, err := e.strainRHROn(ctx, userID, addDays(day, -1), d.AddDate(0, 0, -1))
+	if err != nil {
+		return err
+	}
+	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR)
 }
 
 // workoutLoads stores each workout's load (workoutLoad) with its strain.
