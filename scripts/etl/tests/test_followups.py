@@ -351,6 +351,44 @@ class PortionHeadTests(unittest.TestCase):
         label = clean_portion("cubic inch", "1", 17.0)
         self.assertEqual((label.en, label.de, label.short_en, label.short_de), ("17 g",) * 4)
 
+    # D324: the next pass. A quart is named, never converted (liquid or dry is not in the text).
+    NEXT_HEADS = (
+        ("ear, medium", "1", "1 ear, medium", "1 Kolben, mittel"), ("ears", "2", "2 ears", "2 Kolben"),
+        ("roast", "1", "1 roast", "1 Braten"), ("roasts", "2", "2 roasts", "2 Braten"),
+        ("quart", "1", "1 US quart", "1 US-Quart"), ("quarts", "2", "2 US quarts", "2 US-Quart"),
+        ("roast, boneless", "1", "1 roast, boneless", "1 Braten, ohne Knochen"),
+    )
+
+    def test_the_next_heads_get_german_labels(self):
+        for text, amount, en, de in self.NEXT_HEADS:
+            with self.subTest(text=text, amount=amount):
+                label = clean_portion(text, amount, 900.0)
+                self.assertEqual((label.en, label.de, label.short_en, label.short_de, label.unmapped), (en, de, en, de, False))
+                self.assertLess(label.order, 100)
+                self.assertNotIn("ml", label.en)
+
+    def test_an_inch_reads_in_grams_like_a_cubic_inch(self):
+        for text in ("1 inch cube", "1 inch slice", "2 inches"):
+            with self.subTest(text=text):
+                label = clean_portion(text, None, 17.0)
+                self.assertEqual((label.en, label.de, label.short_en, label.short_de, label.unmapped), ("17 g",) * 4 + (False,))
+        self.assertEqual(clean_portion("cubic inch", "1", 17.0).en, "17 g")  # "cubic inch" still wins over "inch"
+
+    def test_the_next_heads_leave_the_unmapped_count(self):
+        notes = ImportNotes()
+        modifiers = ("ear, large", "quart", "roast", "inch cube", "dollop")
+        tally: dict = {}
+        portions = usda_measures([sr_row(i, text, 100.0 + i) for i, text in enumerate(modifiers, 1)], None, tally)
+        notes.record("999002", portions, tally, False)
+        summary = notes.summary()
+        self.assertEqual(summary["portions"]["unmapped_head"], 1)
+        self.assertEqual(summary["unmapped_heads"], [{"head": "dollop", "count": 1}])
+
+    def test_words_that_only_start_like_a_head_stay_unmapped(self):
+        for text in ("roasted", "earth", "quartered"):
+            with self.subTest(text=text):
+                self.assertTrue(clean_portion(f"1 {text}", None, 10.0).unmapped)
+
     def test_no_word_belongs_to_two_heads(self):
         words = [word for head in (*transform.SIZES, *transform.UNITS) for word in head.words]
         self.assertEqual([word for word, count in Counter(words).items() if count > 1], [])

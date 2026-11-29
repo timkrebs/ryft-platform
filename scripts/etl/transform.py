@@ -236,6 +236,14 @@ UNITS = (
     Unit("frankfurter", ("frankfurter", "frankfurters"), ("frankfurter", "frankfurters"), ("Würstchen", "Würstchen"), 97),
     Unit("sausage", ("sausage", "sausages"), ("sausage", "sausages"), ("Wurst", "Würste"), 98),
     Unit("order", ("order", "orders"), ("order", "orders"), ("Portion", "Portionen"), 99),
+    # D324: the next SR Legacy heads, from the dry run's `unmapped_heads` of 2026-11-29 (1,332 left after D313).
+    # Labels only: the grams stay USDA's. A quart is named, not converted: SR Legacy uses it for liquids and for
+    # berries (a US dry quart is 1,101 ml, a liquid one 946 ml), and the text does not say which.
+    Unit("ear", ("ear", "ears"), ("ear", "ears"), ("Kolben", "Kolben"), 47),
+    Unit("roast", ("roast", "roasts"), ("roast", "roasts"), ("Braten", "Braten"), 68),
+    Unit("quart", ("quart", "quarts"), ("US quart", "US quarts"), ("US-Quart", "US-Quart"), 80),
+    Unit("inch", ("inch", "inches"), ("inch", "inches"), ("Zoll", "Zoll"),
+         90, "mass"),  # "1 inch cube", "1 inch slice": a length, not an amount, so the label reads the grams
 )
 # A qualifier after the head ("cup, chopped"). One unmapped part leaves the German label out.
 QUALIFIERS = {

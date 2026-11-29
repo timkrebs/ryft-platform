@@ -8216,3 +8216,31 @@ items are recorded here instead of another review round.
   counts). A local `--off-parquet` is hashed in `resolve_off` and read later (local runs only). Both belong with
   any OFF pin, if one is wanted.
 - Rollback: revert, and pin the previous ETL image.
+
+## D324 — The next SR Legacy portion heads (ear, roast, quart, inch); #272's Foundation expectation corrected (2026-11-29; amends D313)
+After #272's writes (2026-11-29) SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before D313). This pass maps
+the heads the brief named from that run's `unmapped_heads`, each decided on its own. Labels only; the grams stay USDA's.
+- **ear, ears** (sweet corn): count, "1 ear" / "1 Kolben".
+- **roast, roasts**: count, "1 roast" / "1 Braten".
+- **quart, quarts**: count, named and not converted, "1 US quart" / "1 US-Quart", like "US cup". Not the `volume`
+  kind: that converts with the fluid-ounce factor. And SR Legacy uses the quart for both liquids (946 ml) and
+  berries (a US dry quart is 1,101 ml), and the text does not say which.
+- **inch, inches** ("1 inch cube", "1 inch slice"): `mass` like `cubic inch`. The label reads the grams, because a
+  length is not an amount. `cubic inch` still wins (longest spelling first).
+- Not mapped: the other heads in the list. The session could not read `../docs/work/2026-11-29-etl/sr-legacy-unmapped-heads.json`
+  (outside the repository's allowed directory) or download SR Legacy (no network). So there is no local count and
+  no per-head decision beyond these four. The expected count is 1,332 minus the counts of these eight spellings
+  in that file. The next dry run confirms it.
+- **Foundation, 0 inserted / 40 updated / 379 unchanged** is correct. The merge key is `(provider, external_id)`,
+  where `external_id` is the FDC ID, and `Food.checksum` leaves out the dataset version. So an accepted row whose FDC
+  ID already has a `food_sources` row is never `inserted`. 0 inserted means all 419 accepted FDC IDs were in the
+  catalogue already. #272's "at least 29 inserted" was 498 − 469 *processed* rows, and it was wrong in two ways.
+  It counted rejected rows (498 processed, 419 accepted), and it assumed the catalogue held only 2026-04-30 IDs.
+  Earlier Foundation writes (portions v2 step 4, ETL memory step 4) could already have read the complete 2026-10-29
+  ZIP, and a new ID among the 79 rejects is never written at all. Nothing is wrong: 0 `conflict`, every accepted
+  row is in the catalogue. The 40 `updated`
+  are known IDs with new content; #272's new heads and qualifiers relabel portions, and portions are in the
+  checksum. The query in `docs/STATUS.md` shows which ZIP each stored Foundation row came from.
+- No migration, no API change, no image in this PR. The heads take effect with the next ETL image. Its SR Legacy and
+  Foundation writes then show the relabelled foods as `updated`, and portion IDs do not move (the measure is unchanged).
+- Rollback: revert. Rows written with the new labels keep them until a write with the reverted image relabels them back.

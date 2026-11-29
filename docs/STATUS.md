@@ -1,5 +1,22 @@
 # RYFT platform — status
 
+## Nutrition ETL after #272's writes: the Foundation counts, the next SR Legacy heads (2026-11-29, D324)
+
+The user ran #272's image, apply and eight jobs on 2026-11-29 (results: the root `docs/work/2026-11-26-nutrition-portions-v2/plan.md`).
+- **Foundation 0 inserted / 40 updated / 379 unchanged is correct.** #272's "at least 29 inserted" was wrong. It was
+  498 − 469 *processed* rows. The write is keyed by FDC ID (`(provider, external_id)`), and the checksum leaves out
+  the release, so an FDC ID already in `nutrition.food_sources` is never `inserted`. All 419 accepted IDs were there:
+  498 is `processed`, 419 `accepted`. Earlier Foundation writes could already have read 2026-10-29, and a new ID
+  among the rejects is never written. The 40 `updated` are known IDs whose content changed, mostly #272's relabelled
+  portions. To see which ZIP each stored Foundation row came from (read-only, the owner in the SQL editor):
+  `SELECT substring(dataset_version from ':foundation:(.*)$') AS zip_sha256, count(*), min(imported_at), max(imported_at) FROM nutrition.food_sources WHERE provider='usda' AND dataset_version LIKE '%:foundation:%' GROUP BY 1 ORDER BY 2 DESC;`
+  Compare the digests with the 2026-10-29 dry run's `sha256`.
+- **Next portion heads** (PR `etl/sr-legacy-heads-2`, `etl: map the next SR Legacy portion heads`): `ear` (Kolben),
+  `roast` (Braten), `quart` (US-Quart, named, not converted: liquid or dry), `inch` (grams, like `cubic inch`), with
+  plurals. Labels only, no grams. Expected SR Legacy `unmapped_head`: 1,332 minus these eight spellings' counts
+  in `sr-legacy-unmapped-heads.json` (this session could not read it). No image and no jobs now; the heads ship
+  with the next ETL image, whose writes show the relabelled foods as `updated`.
+
 ## Nutrition ETL follow-ups: BLS rejects, two preset portions, the newest Foundation release, more German labels (2026-11-27, D313, D318, D323)
 
 Done (PR #272, `fix/nutrition-etl-followups`): BLS energy counts fibre at 2 kcal/g with a 2 kcal floor (`bls2`), and
