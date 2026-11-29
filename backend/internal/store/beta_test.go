@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/timkrebs/ryft/internal/model"
 )
 
 func TestConsentHistory(t *testing.T) {
@@ -134,14 +136,17 @@ func TestConsentDelayedGrantFromRetiringRevision(t *testing.T) {
 	if err != nil || u.Consent == nil {
 		t.Fatalf("seen: %+v %v", u.Consent, err)
 	}
-	seen := u.Consent // what the retiring revision's request read when it authenticated
+	seen := u // what the retiring revision's request read when it authenticated
 
 	holder := holdApplyLock(t, pool, id)
 	var superseded bool
 	done := make(chan error, 1)
 	go func() {
-		var err error
-		superseded, err = st.GrantConsentSeen(ctx, id, "2026-11-26", nil, seen)
+		err := grantAsRead(ctx, st, id, "2026-11-26", seen)
+		superseded = isConsentChanged(err)
+		if superseded {
+			err = nil
+		}
 		done <- err
 	}()
 	waitForApplyLockWaiter(t, pool, done)
@@ -166,31 +171,156 @@ func TestConsentDelayedGrantFromRetiringRevision(t *testing.T) {
 	}
 
 	// The rollback case: the rolled-back revision's request saw 2026-11-28 and grants 2026-11-26: it lands.
-	s, err := st.GrantConsentSeen(ctx, id, "2026-11-26", nil, u.Consent)
-	if err != nil || s {
-		t.Fatalf("the grant after a rollback: superseded %v, err %v", s, err)
+	if err := grantAsRead(ctx, st, id, "2026-11-26", u); err != nil {
+		t.Fatalf("the grant after a rollback: %v", err)
 	}
 	if u, _, _ = st.GetUser(ctx, id); u.Consent == nil || u.Consent.PolicyVersion != "2026-11-26" {
 		t.Fatalf("after the rollback grant: %+v", u.Consent)
 	}
 	// A double tap: the second request saw the state before the first; the version is current, nothing changes.
-	if s, err := st.GrantConsentSeen(ctx, id, "2026-11-26", nil, seen); err != nil || s {
-		t.Fatalf("the same version again: superseded %v, err %v", s, err)
+	if err := grantAsRead(ctx, st, id, "2026-11-26", seen); err != nil {
+		t.Fatalf("the same version again: %v", err)
 	}
 	// A withdrawal that committed after the request read the account wins.
-	before := u.Consent
+	before := u
 	if err := st.RevokeConsent(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := st.GrantConsentSeen(ctx, id, "2026-11-28", nil, before); err != nil || !s {
-		t.Fatalf("a grant read before a withdrawal: superseded %v, err %v; want superseded", s, err)
+	if err := grantAsRead(ctx, st, id, "2026-11-28", before); !isConsentChanged(err) {
+		t.Fatalf("a grant read before a withdrawal: %v; want consent changed", err)
 	}
 	if u, _, _ = st.GetUser(ctx, id); u.Consent != nil {
 		t.Fatalf("the withdrawal must stand: %+v", u.Consent)
 	}
 	// The next request reads no consent and grants: it lands.
-	if s, err := st.GrantConsentSeen(ctx, id, "2026-11-28", nil, nil); err != nil || s {
-		t.Fatalf("a grant after the withdrawal: superseded %v, err %v", s, err)
+	if err := grantAsRead(ctx, st, id, "2026-11-28", u); err != nil {
+		t.Fatalf("a grant after the withdrawal: %v", err)
+	}
+}
+
+// Codex's second pass on #276, finding 1: a grant read while the account had no consent must not undo a
+// withdrawal that committed after the read (another device granted and withdrew). "No consent" before and after
+// are different states: the withdrawal moved the account's consent revision (D319).
+func TestConsentGrantReadBeforeGrantAndWithdrawal(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	id := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	read, _, err := st.GetUser(ctx, id) // device A's request authenticates: no consent
+	if err != nil || read.Consent != nil {
+		t.Fatalf("read: %+v %v", read.Consent, err)
+	}
+	// Device B grants and withdraws while A's request is on its way.
+	if err := st.GrantConsent(ctx, id, "2026-11-26", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := grantAsRead(ctx, st, id, "2026-11-26", read); !isConsentChanged(err) {
+		t.Fatalf("the delayed grant: %v; want consent changed", err)
+	}
+	if u, _, _ := st.GetUser(ctx, id); u.Consent != nil {
+		t.Fatalf("the withdrawal was undone: %+v", u.Consent)
+	}
+
+	// The same with the delayed grant already waiting for the lock while B's withdrawal holds it.
+	read, _, _ = st.GetUser(ctx, id)
+	if err := st.GrantConsent(ctx, id, "2026-11-26", nil); err != nil { // B grants
+		t.Fatal(err)
+	}
+	holder := holdApplyLock(t, pool, id)
+	done := make(chan error, 1)
+	go func() { done <- grantAsRead(ctx, st, id, "2026-11-26", read) }()
+	waitForApplyLockWaiter(t, pool, done)
+	// B's withdrawal commits (as RevokeConsent writes it) while A's grant waits.
+	if _, err := holder.Exec(ctx, `UPDATE consents SET revoked_at = clock_timestamp()
+		WHERE user_id=$1 AND revoked_at IS NULL`, id); err != nil {
+		t.Fatal(err)
+	}
+	bumpRevForTest(ctx, t, holder, id)
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !isConsentChanged(err) {
+		t.Fatalf("the waiting delayed grant: %v; want consent changed", err)
+	}
+	if u, _, _ := st.GetUser(ctx, id); u.Consent != nil {
+		t.Fatalf("the waiting grant undid the withdrawal: %+v", u.Consent)
+	}
+	// A withdrawal with no active grant moves the revision as well: a grant read before it is refused.
+	read, _, _ = st.GetUser(ctx, id)
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := grantAsRead(ctx, st, id, "2026-11-26", read); !isConsentChanged(err) {
+		t.Fatalf("a grant read before an empty withdrawal: %v; want consent changed", err)
+	}
+	// Read again, the grant lands.
+	read, _, _ = st.GetUser(ctx, id)
+	if err := grantAsRead(ctx, st, id, "2026-11-26", read); err != nil {
+		t.Fatalf("a fresh grant: %v", err)
+	}
+	if u, _, _ := st.GetUser(ctx, id); u.Consent == nil || u.Consent.PolicyVersion != "2026-11-26" {
+		t.Fatalf("after the fresh grant: %+v", u.Consent)
+	}
+}
+
+// Codex's second pass on #276, finding 2: a regrant after a withdrawal is dated after the withdrawal, also when
+// the withdrawn grant lay ahead of the database clock; and a regrant of the same version at the same time is
+// another grant for the sync recheck, which compares grant ids (D319).
+func TestConsentRegrantAfterWithdrawal(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	id := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, granted_at)
+		VALUES ($1, 'health_processing', '2026-11-26', now() + interval '1 hour')`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, id, "2026-11-26", nil); err != nil {
+		t.Fatal(err)
+	}
+	var before int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM consents g, consents w
+		WHERE g.user_id=$1 AND w.user_id=$1 AND g.revoked_at IS NULL AND w.revoked_at IS NOT NULL
+		  AND g.granted_at <= w.revoked_at`, id).Scan(&before); err != nil || before != 0 {
+		t.Fatalf("the regrant is dated at or before %d withdrawals (%v)", before, err)
+	}
+	if u, _, _ := st.GetUser(ctx, id); u.Consent == nil || u.Consent.PolicyVersion != "2026-11-26" {
+		t.Fatalf("after the regrant: %+v", u.Consent)
+	}
+
+	// The sync admitted with the first grant; a withdrawal and a regrant of the same version with the same
+	// granted_at follow (a stepped clock, written directly): the recheck refuses the first grant.
+	id2 := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: id2}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, id2, "2026-11-26", nil); err != nil {
+		t.Fatal(err)
+	}
+	admitted, _, err := st.GetUser(ctx, id2)
+	if err != nil || admitted.Consent == nil {
+		t.Fatalf("admitted: %+v %v", admitted.Consent, err)
+	}
+	if err := st.RevokeConsent(ctx, id2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, granted_at)
+		VALUES ($1, 'health_processing', '2026-11-26', $2)`, id2, admitted.Consent.GrantedAt); err != nil {
+		t.Fatal(err)
+	}
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return requireGrant(ctx, tx, id2, admitted.Consent) })
+	if !errors.Is(err, ErrHealthKitConsentChanged) {
+		t.Fatalf("the recheck of a withdrawn grant against its same-time regrant: %v; want consent changed", err)
 	}
 }
 
@@ -249,8 +379,8 @@ func TestConsentGrantAfterClockStep(t *testing.T) {
 	if err != nil || u.Consent == nil || u.Consent.PolicyVersion != "2026-11-26" {
 		t.Fatalf("seen: %+v %v", u.Consent, err)
 	}
-	if s, err := st.GrantConsentSeen(ctx, id, "2026-11-28", nil, u.Consent); err != nil || s {
-		t.Fatalf("grant: superseded %v, err %v", s, err)
+	if err := grantAsRead(ctx, st, id, "2026-11-28", u); err != nil {
+		t.Fatalf("grant: %v", err)
 	}
 	if u, _, err = st.GetUser(ctx, id); err != nil || u.Consent == nil || u.Consent.PolicyVersion != "2026-11-28" {
 		t.Fatalf("the confirmation read: %+v %v", u.Consent, err)
@@ -275,6 +405,24 @@ func TestConsentGrantAfterClockStep(t *testing.T) {
 		t.Fatalf("%d rows unrevoked or revoked before their grant (%v)", inverted, err)
 	}
 }
+
+// grantAsRead is POST /v1/me/consent's grant by a request that read the account as read.
+// RED SHIM: maps the helpers onto 81aa6f1's API so the new tests run against the old code; the fix replaces it.
+func grantAsRead(ctx context.Context, st *Store, id uuid.UUID, version string, read model.User) error {
+	superseded, err := st.GrantConsentSeen(ctx, id, version, nil, read.Consent)
+	if err == nil && superseded {
+		return errRedShimSuperseded
+	}
+	return err
+}
+
+var errRedShimSuperseded = errors.New("superseded (red shim)")
+
+// isConsentChanged says whether err is the grant's refusal because the account's consent changed since the read.
+func isConsentChanged(err error) bool { return errors.Is(err, errRedShimSuperseded) }
+
+// bumpRevForTest: 81aa6f1 has no consent revision.
+func bumpRevForTest(_ context.Context, t *testing.T, _ pgx.Tx, _ uuid.UUID) { t.Helper() }
 
 func TestInviteCodes(t *testing.T) {
 	st, pool := testStore(t)
