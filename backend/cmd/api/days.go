@@ -123,9 +123,10 @@ func (h *handler) days(w http.ResponseWriter, r *http.Request) {
 // completed session.
 //
 // A workout's heart rate counts as seen (usable) when at least two of the
-// samples scoring keeps for it were created no later than daily_scores.
-// computed_at of its local start date: the samples that date's rollup could
-// have integrated (D318). Without a score row nothing was seen.
+// samples scoring keeps for it were created no later than the computed_at of
+// the score row of the sample's own local date: a sample's load lives in that
+// row, and ingest rescores only that date (D318). A date without a score row
+// has no seen samples.
 func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []model.DailyScore) error {
 	if len(rows) == 0 {
 		return nil
@@ -152,9 +153,6 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 	// The workout read is padded by a day on each side, so no timezone or DST
 	// transition can cut off an edge date; the local date key decides below.
 	start := time.Date(first.Year(), first.Month(), first.Day()-1, 0, 0, 0, 0, loc)
-	if start.Before(minDay) {
-		start = minDay
-	}
 	end := time.Date(last.Year(), last.Month(), last.Day()+2, 0, 0, 0, 0, loc)
 	stored, err := h.st.TrainingLoadDays(ctx, userID, firstDay, to)
 	if err != nil {
@@ -197,7 +195,7 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		workout store.TrainingLoadWorkout
 		day     string
 		rated   bool
-		window  int // index into windows, -1 without a score row: nothing was seen
+		window  int // index into windows, -1 when no sample of it was seen (no score row on its dates)
 	}
 	var cands []candidate
 	var windows []store.HRWindow
@@ -214,11 +212,11 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 			continue
 		}
 		c := candidate{workout: workout, day: day, rated: rated, window: -1}
-		if seenBy, ok := computedAt[day]; ok {
-			wEnd := scoring.WorkoutWindowEnd(workout.Workout)
-			wFrom, wTo := scoring.SampleWindow(workout.Start, wEnd)
+		wEnd := scoring.WorkoutWindowEnd(workout.Workout)
+		wFrom, wTo := scoring.SampleWindow(workout.Start, wEnd)
+		if seen := seenSpans(wFrom, wTo, loc, computedAt); len(seen) > 0 {
 			c.window = len(windows)
-			windows = append(windows, store.HRWindow{From: wFrom, To: wTo, Start: workout.Start, End: wEnd, SeenBy: seenBy})
+			windows = append(windows, store.HRWindow{Start: workout.Start, End: wEnd, Seen: seen})
 		}
 		cands = append(cands, c)
 	}
@@ -253,6 +251,29 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		rows[i].TrainingLoad = &load
 	}
 	return nil
+}
+
+// seenSpans cuts [from, to) at local midnights and pairs each piece with the
+// computed_at of the score row of its date: the samples of that piece exist for
+// the rollup only if created by then. Pieces of a date without a row are left
+// out, so none of their samples count. A window spans a few dates at most.
+func seenSpans(from, to time.Time, loc *time.Location, computedAt map[string]time.Time) []store.HRSeen {
+	var out []store.HRSeen
+	for cur := from; cur.Before(to); {
+		y, m, d := cur.In(loc).Date()
+		next := time.Date(y, m, d+1, 0, 0, 0, 0, loc)
+		if !next.After(cur) { // a zone whose midnight does not exist that day
+			next = cur.Add(time.Hour)
+		}
+		if next.After(to) {
+			next = to
+		}
+		if by, ok := computedAt[cur.In(loc).Format(dayLayout)]; ok {
+			out = append(out, store.HRSeen{From: cur, To: next, By: by})
+		}
+		cur = next
+	}
+	return out
 }
 
 // day is the Today / Sleep "Day" / Strain view: the score, last night in

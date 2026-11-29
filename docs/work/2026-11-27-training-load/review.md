@@ -47,3 +47,15 @@ expected numbers recomputed by hand.
 
 Owners: scoring-scientist (4), backend-engineer (1, 2, 3, 5). The DB tests could not run locally (no reachable Postgres
 in the sandbox); CI's Postgres job is their first run.
+
+### code-reviewer on 72d2772..b6ab13c: no blockers
+
+| # | Finding | Severity | Outcome |
+| --- | --- | --- | --- |
+| 1 | Samples after midnight of a cross-midnight workout are judged by the start date's `computed_at`; ingest rescores only the sample's own date, so the next day's TRIMP holds them while the start date keeps adding the rating: double count until the start date is rescored | should-fix | fixed: each sample is judged by the `computed_at` of its own local date (`seenSpans`, `HRSeen`); api and store tests |
+| 2 | The timestamptz `start` clamp is unneeded and cuts the first local hours of 0001-01-01 east of UTC | nit | fixed: removed, date clamp kept, `/v1/days/{day}` year-1 case added |
+| 3 | `loadMicro`: +Inf passes `x > 0`, `int64(+Inf)` is implementation-defined | nit | fixed: non-finite → 0 |
+| 4 | API.md 2026-11-29 "numbers that move" leaves out the half-up rounding | nit | fixed (item 4 of the row) |
+
+Lead's check of the follow-up: the query passed 10 arguments for 8 placeholders (a stale `froms, tos`); every call
+would have failed. Fixed before commit. The DB tests still ran first in CI.

@@ -186,7 +186,7 @@ func TestHeartRateCountsInWindowsMatchSourceSelection(t *testing.T) {
 		if wholeTo.Before(to) {
 			wholeTo = wholeTo.Add(time.Hour)
 		}
-		return HRWindow{From: start.Truncate(time.Hour), To: wholeTo, Start: start, End: to, SeenBy: seenBy}
+		return HRWindow{Start: start, End: to, Seen: []HRSeen{{From: start.Truncate(time.Hour), To: wholeTo, By: seenBy}}}
 	}
 	// In the order of the cases above (5 twice), then an hour without samples, then case 1 as seen before anything
 	// existed.
@@ -218,5 +218,77 @@ func TestHeartRateCountsInWindowsMatchSourceSelection(t *testing.T) {
 	gotB, err := st.HeartRateCountsInWindows(ctx, b, []HRWindow{windows[0], windows[4]})
 	if err != nil || !slices.Equal(gotB, []int{4, 2}) {
 		t.Errorf("other user's counts: %v, %v, want [4 2]", gotB, err)
+	}
+}
+
+// A window across a local midnight is judged per date: each stretch has its own By (the computed_at of that date's
+// score row), a date without a row has no stretch, and source selection runs over the seen samples only (D318).
+func TestHeartRateCountsInWindowsSeenPerDate(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	at := func(h, m int) time.Time { return day.Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute) }
+	hr := model.SampleHeartRate
+	var seeded []model.Sample
+	add := func(source string, times ...time.Time) {
+		for _, x := range times {
+			seeded = append(seeded, model.Sample{Type: hr, Start: x, End: x, Value: 120, Unit: "bpm", Source: source})
+		}
+	}
+	// The local midnight is at 23:00 (date 1 before it, date 2 after). T is when date 1's row was computed, T+1h
+	// date 2's. created_at below:
+	//   hour 22: watch A 22:35 22:45 (T-1m), watch B 22:50 22:55 (T+1m)
+	//   hour 23: watch C 23:05 23:15 (T+30m), watch D 23:25 (T+2h), phone 23:12 (T-1m)
+	add("watch", at(22, 35), at(22, 45), at(22, 50), at(22, 55), at(23, 5), at(23, 15), at(23, 25))
+	add("phone", at(23, 12))
+	if _, err := st.UpsertSamples(ctx, user, seeded); err != nil {
+		t.Fatal(err)
+	}
+	T := time.Now().Truncate(time.Microsecond)
+	for _, g := range []struct {
+		source   string
+		from, to time.Time
+		created  time.Time
+	}{
+		{"watch", at(22, 35), at(22, 46), T.Add(-time.Minute)},
+		{"watch", at(22, 50), at(22, 56), T.Add(time.Minute)},
+		{"watch", at(23, 5), at(23, 16), T.Add(30 * time.Minute)},
+		{"watch", at(23, 25), at(23, 26), T.Add(2 * time.Hour)},
+		{"phone", at(23, 12), at(23, 13), T.Add(-time.Minute)},
+	} {
+		if _, err := pool.Exec(ctx, `UPDATE samples SET created_at=$5 WHERE user_id=$1 AND type='heart_rate' AND source=$2
+			AND start_at >= $3 AND start_at < $4`, user, g.source, g.from, g.to, g.created); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start, end := at(22, 30), at(23, 40).Add(time.Microsecond)
+	date1 := func(by time.Time) HRSeen { return HRSeen{From: at(22, 0), To: at(23, 0), By: by} }
+	date2 := func(by time.Time) HRSeen { return HRSeen{From: at(23, 0), To: at(24, 0), By: by} }
+	windows := []HRWindow{
+		// 1. Date 1 seen by T, date 2 by T+1h. Hour 22: A only, 2. Hour 23: watch has C = 2 (D came after T+1h), phone
+		// 1, so the watch wins, 2. Total 4.
+		{Start: start, End: end, Seen: []HRSeen{date1(T), date2(T.Add(time.Hour))}},
+		// 2. The other way round. Hour 22: A and B = 4 (T+1m <= T+1h). Hour 23: C and D came after T, only the phone's
+		// 1 is seen, so the phone wins, 1. Total 5.
+		{Start: start, End: end, Seen: []HRSeen{date1(T.Add(time.Hour)), date2(T)}},
+		// 3. Date 1 has no score row: none of its samples count. Hour 23 as in 1: 2.
+		{Start: start, End: end, Seen: []HRSeen{date2(T.Add(time.Hour))}},
+		// 4. No row on either date: 0.
+		{Start: start, End: end},
+		// 5. One stretch over both hours, by T+1h (what a single SeenBy did). Hour 22: A and B = 4. Hour 23: C = 2 (D is
+		// later than T+1h), phone 1, watch wins, 2. Total 6.
+		{Start: start, End: end, Seen: []HRSeen{{From: at(22, 0), To: at(24, 0), By: T.Add(time.Hour)}}},
+	}
+	want := []int{4, 5, 2, 0, 6}
+	got, err := st.HeartRateCountsInWindows(ctx, user, windows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("counts: %v, want %v", got, want)
 	}
 }

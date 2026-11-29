@@ -113,10 +113,10 @@ func trainingLoadPart(acute, total float64, days int) model.LoadPart {
 	return part
 }
 
-// loadMicro snaps a non-negative load sum to micro-units; NaN and negative
-// sums (no valid input produces them) count as zero.
+// loadMicro snaps a non-negative load sum to micro-units; NaN, negative
+// and infinite sums (no valid input produces them) count as zero.
 func loadMicro(x float64) int64 {
-	if !(x > 0) {
+	if !(x > 0) || math.IsInf(x, 0) {
 		return 0
 	}
 	return int64(math.Round(x * trainingLoadMicro))

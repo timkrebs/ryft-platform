@@ -681,31 +681,44 @@ func (s *Store) SamplesBetween(ctx context.Context, userID uuid.UUID, typ string
 	})
 }
 
-// HRWindow is one workout's heart-rate question for HeartRateCountsInWindows. [From, To) is the workout's whole-hour
-// scoring.SampleWindow (the range source selection looks at), [Start, End) the workout's own window (End is
-// scoring.WorkoutWindowEnd) and SeenBy the newest samples.created_at that counts.
-type HRWindow struct{ From, To, Start, End, SeenBy time.Time }
+// HRWindow is one workout's heart-rate question for HeartRateCountsInWindows: [Start, End) is the workout's own window
+// (End is scoring.WorkoutWindowEnd) and Seen says which samples of its whole-hour scoring.SampleWindow exist for it.
+type HRWindow struct {
+	Start, End time.Time
+	Seen       []HRSeen
+}
+
+// HRSeen is one stretch of a window: samples starting in [From, To) exist only if created at or before By (the
+// computed_at of the score row of their local date). Stretches of one window do not overlap, and a stretch left out
+// (a date without a score row) means none of its samples were seen. Together they lie inside the whole-hour window.
+type HRSeen struct{ From, To, By time.Time }
 
 // HeartRateCountsInWindows answers, per window and in order, how many heart-rate samples scoring.WorkoutSamples keeps
-// for the workout: per UTC clock hour inside [From, To) only the source with the most samples (ties to the byte-wise
-// smallest name, as DedupSources), then those starting in [Start, End). Samples created after SeenBy do not exist for
-// it. One count per window instead of every sample: the read stays small on a dense history.
+// for the workout: per UTC clock hour over the seen samples only the source with the most samples (ties to the
+// byte-wise smallest name, as DedupSources), then those starting in [Start, End). One count per window instead of
+// every sample: the read stays small on a dense history.
 func (s *Store) HeartRateCountsInWindows(ctx context.Context, userID uuid.UUID, windows []HRWindow) ([]int, error) {
 	out := make([]int, len(windows))
 	if len(windows) == 0 {
 		return out, nil
 	}
-	n := len(windows)
-	froms, tos, starts, ends, seen := make([]time.Time, n), make([]time.Time, n), make([]time.Time, n), make([]time.Time, n), make([]time.Time, n)
+	starts, ends := make([]time.Time, len(windows)), make([]time.Time, len(windows))
+	var ks []int64
+	var froms, tos, bys []time.Time
 	for i, w := range windows {
-		froms[i], tos[i], starts[i], ends[i], seen[i] = w.From, w.To, w.Start, w.End, w.SeenBy
+		starts[i], ends[i] = w.Start, w.End
+		for _, p := range w.Seen {
+			ks, froms, tos, bys = append(ks, int64(i+1)), append(froms, p.From), append(tos, p.To), append(bys, p.By)
+		}
 	}
 	rows, err := s.pool.Query(ctx, `WITH w AS (
-		  SELECT k, f, t, s, e, b FROM unnest($3::timestamptz[], $4::timestamptz[], $5::timestamptz[], $6::timestamptz[], $7::timestamptz[])
-		    WITH ORDINALITY AS u(f, t, s, e, b, k)),
+		  SELECT k, s, e FROM unnest($3::timestamptz[], $4::timestamptz[]) WITH ORDINALITY AS u(s, e, k)),
+		sp AS (
+		  SELECT k, f, t, b FROM unnest($5::bigint[], $6::timestamptz[], $7::timestamptz[], $8::timestamptz[]) AS u(k, f, t, b)),
 		smp AS (
 		  SELECT w.k, floor(extract(epoch FROM x.start_at)::numeric / 3600) AS hr, x.source, x.start_at, w.s, w.e
-		  FROM w JOIN samples x ON x.user_id=$1 AND x.type=$2 AND x.start_at >= w.f AND x.start_at < w.t AND x.created_at <= w.b),
+		  FROM sp JOIN w ON w.k = sp.k
+		    JOIN samples x ON x.user_id=$1 AND x.type=$2 AND x.start_at >= sp.f AND x.start_at < sp.t AND x.created_at <= sp.b),
 		win AS (
 		  SELECT DISTINCT ON (c.k, c.hr) c.k, c.hr, c.source
 		  FROM (SELECT k, hr, source, count(*) AS n FROM smp GROUP BY k, hr, source) c
@@ -714,7 +727,7 @@ func (s *Store) HeartRateCountsInWindows(ctx context.Context, userID uuid.UUID, 
 		FROM w LEFT JOIN win ON win.k = w.k
 		  LEFT JOIN smp ON smp.k = win.k AND smp.hr = win.hr AND smp.source = win.source
 		    AND smp.start_at >= smp.s AND smp.start_at < smp.e
-		GROUP BY w.k`, userID, model.SampleHeartRate, froms, tos, starts, ends, seen)
+		GROUP BY w.k`, userID, model.SampleHeartRate, starts, ends, ks, froms, tos, bys)
 	if err != nil {
 		return nil, err
 	}

@@ -800,8 +800,8 @@ number, so the scoring model version stays the same. The current day includes lo
   cardio part is the stored heart-rate TRIMP plus the average-heart-rate workouts. The workout of a Train
   session (`session_id` set, or the session's own `ryft-session` workout) is left out of all of it: its
   sets are the muscular part, and it would count the same session twice. **Usable** means the day's
-  rollup could have seen the sample: `samples.created_at <= daily_scores.computed_at` of the workout's
-  local start date (no row: none). Rollup and eligibility then agree before and after a late upload's
+  rollup could have seen the sample: `samples.created_at <= daily_scores.computed_at` of the score row of
+  the sample's local date (a workout across midnight is judged per date; no row: none). Rollup and eligibility then agree before and after a late upload's
   rescore: until the rescore the average or the rating counts, afterwards the samples in the day's TRIMP
   do, and the number never dips in between. Limit: a sample whose transaction commits after the scoring
   run read the samples counts nowhere until the rescore its own event triggers (D318).

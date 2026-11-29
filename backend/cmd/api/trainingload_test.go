@@ -283,6 +283,69 @@ func TestDaysJudgeHeartRateBySamplesTheRollupSaw(t *testing.T) {
 	}
 }
 
+// A sample's load lives in the score row of the sample's own local date, and ingest rescores only that date. A rated
+// workout across local midnight whose after-midnight samples arrive late: the next date is rescored (its trimp holds
+// them), the workout's start date is not. Its samples are judged by their own date's computed_at, so the rating adds
+// nothing: the load is the next date's trimp once (D318).
+func TestDaysJudgeSamplesByTheirOwnDate(t *testing.T) {
+	lr := newLoadRig(t)
+	lr.flags(nil, []uuid.UUID{lr.user})
+	lr.exec(`UPDATE users SET tz='Europe/Berlin' WHERE id=$1`, lr.user)
+	// Berlin is UTC+1 in November. 23:58 on Nov 10 local is 22:58Z; the workout ends 00:40 on Nov 11 local (23:40Z).
+	start := time.Date(2026, 11, 10, 22, 58, 0, 0, time.UTC)
+	lr.workout(start, 42, "phone", nil, nil, 8)
+	// Both samples start after the local midnight (23:00Z): 00:10 and 00:20 on Nov 11 local.
+	lr.heartRate("watch", time.Date(2026, 11, 10, 23, 10, 0, 0, time.UTC), time.Date(2026, 11, 10, 23, 20, 0, 0, time.UTC))
+	// The samples were created just now. Nov 10 was computed an hour before they arrived and never since; Nov 11 was
+	// rescored afterwards and integrated them: trimp 40.
+	lr.exec(`INSERT INTO daily_scores (user_id, day, trimp, hr_min, computed_at) VALUES
+		($1, '2026-11-10', 0, 0, now() - interval '1 hour'), ($1, '2026-11-11', 40, 60, now() + interval '1 day')`, lr.user)
+
+	// Acute = Nov 11's 40 + Nov 10's 0, the rating not added (the 2 samples, both of Nov 11, were seen by Nov 11's
+	// row). Judged by Nov 10's computed_at they would be unseen and the rating would add on top:
+	// round1(RatedWorkoutTRIMP(42, 8)) more. Chronic = 40 / 4 = 10. Data days: Nov 10 (the rating), Nov 11 (heart rate).
+	got := lr.cardio("2026-11-11")
+	if got.Acute7D != 40 || got.Chronic28DWeekly != 10 || got.DaysWithData != 2 {
+		t.Errorf("cardio %+v, want acute 40, chronic 10 over 2 data days (not %v on top)", got, round1(scoring.RatedWorkoutTRIMP(42, 8)))
+	}
+}
+
+// seenSpans cuts a window at local midnights (Berlin is UTC+1 in November, so the midnights are at 23:00Z) and leaves out
+// the dates without a score row.
+func TestSeenSpans(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := func(day, h int) time.Time { return time.Date(2026, 11, day, h, 0, 0, 0, time.UTC) }
+	b10, b11, b12 := z(1, 0), z(2, 0), z(3, 0)
+	all := map[string]time.Time{"2026-11-10": b10, "2026-11-11": b11, "2026-11-12": b12}
+	for _, c := range []struct {
+		name     string
+		from, to time.Time
+		rows     map[string]time.Time
+		want     []store.HRSeen
+	}{
+		{"one date", z(10, 8), z(10, 10), all, []store.HRSeen{{From: z(10, 8), To: z(10, 10), By: b10}}},
+		{"across one midnight", z(10, 22), z(11, 0), all,
+			[]store.HRSeen{{From: z(10, 22), To: z(10, 23), By: b10}, {From: z(10, 23), To: z(11, 0), By: b11}}},
+		{"the first date has no row", z(10, 22), z(11, 0), map[string]time.Time{"2026-11-11": b11},
+			[]store.HRSeen{{From: z(10, 23), To: z(11, 0), By: b11}}},
+		{"across two midnights", z(10, 22), z(12, 1), all, []store.HRSeen{
+			{From: z(10, 22), To: z(10, 23), By: b10}, {From: z(10, 23), To: z(11, 23), By: b11}, {From: z(11, 23), To: z(12, 1), By: b12}}},
+		{"no rows", z(10, 22), z(11, 0), nil, nil},
+	} {
+		got := seenSpans(c.from, c.to, berlin, c.rows)
+		same := len(got) == len(c.want)
+		for i := 0; same && i < len(got); i++ { // instants, whatever their location
+			same = got[i].From.Equal(c.want[i].From) && got[i].To.Equal(c.want[i].To) && got[i].By.Equal(c.want[i].By)
+		}
+		if !same {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
 // A score row in year 1 puts the lookback before year 1, which Postgres has no date for: the lookback stops at 0001-01-01.
 func TestDaysLookbackStopsAtYearOne(t *testing.T) {
 	lr := newLoadRig(t)
@@ -291,6 +354,12 @@ func TestDaysLookbackStopsAtYearOne(t *testing.T) {
 	lr.call(lr.user, http.MethodGet, "/v1/days?from=0001-01-01&to=0001-01-31", nil, 200, &rows)
 	if len(rows) != 1 || rows[0].TrainingLoad == nil || rows[0].TrainingLoad.Cardio.Acute7D != 12 {
 		t.Errorf("year-1 rows: %+v", rows)
+	}
+	// The same through the day view.
+	var detail model.DayDetail
+	lr.call(lr.user, http.MethodGet, "/v1/days/0001-01-15", nil, 200, &detail)
+	if detail.Score.TrainingLoad == nil || detail.Score.TrainingLoad.Cardio.Acute7D != 12 {
+		t.Errorf("year-1 day: %+v", detail.Score.TrainingLoad)
 	}
 }
 
@@ -322,7 +391,7 @@ func TestHeartRateCountsMatchScoringWorkoutSamples(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		windows = append(windows, store.HRWindow{From: from, To: to, Start: w.Start, End: end, SeenBy: seen})
+		windows = append(windows, store.HRWindow{Start: w.Start, End: end, Seen: []store.HRSeen{{From: from, To: to, By: seen}}})
 		want = append(want, len(scoring.WorkoutSamples(w, around)))
 	}
 	got, err := lr.st.HeartRateCountsInWindows(ctx, lr.user, windows)

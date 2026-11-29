@@ -7892,8 +7892,12 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
 - **Only what the rollup saw.** Eligibility used the live samples while the day's TRIMP is the stored rollup: samples
   uploaded after the day was scored suppressed the rating before the rescore put them into `daily_scores.trimp`, so a
   60 minute workout at RPE 8 lost about 115 from every window until the rescore ran. A sample now counts only if
-  `samples.created_at <= daily_scores.computed_at` of the workout's local start date (no row: none counts). Before the
-  rescore the rating or the average counts, after it the samples in the day's TRIMP do, so the sum never dips. The limit:
+  `samples.created_at <= daily_scores.computed_at` of the score row of the sample's local date (no row: none counts).
+  A sample's load lives in the row of its own date and ingest rescores only that date, so a workout across local
+  midnight is judged per date: a rated 23:58-00:40 workout whose after-midnight samples arrive late is rescored on the
+  next date only, and judging them by the start date's older `computed_at` would count the rating on top of the next
+  date's TRIMP until the start date is rescored. The window is cut at local midnights, one stretch per date.
+  Before the rescore the rating or the average counts, after it the samples in the day's TRIMP do, so the sum never dips. The limit:
   a sample whose transaction commits after the scoring run read the samples (older `created_at`, invisible to the run)
   is counted by neither side until the rescore its own event triggers; it is transient and bounded by that rescore.
   Not chosen: a per-sample "scored" marker (a write path in scoring and a migration for a transient case).
@@ -7901,11 +7905,14 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   `WorkoutSamples` there. `HeartRateCountsInWindows` returns one count per window and does the same selection in SQL:
   per UTC clock hour (`floor(epoch / 3600)`, Go's `Truncate(time.Hour)`) inside the whole-hour window the source with
   the most samples, ties to the byte-wise smallest name (`COLLATE "C"`), then the samples starting in
-  `[start, end + 1µs)`. Only `created_at <= SeenBy` samples exist for it. The eligibility is `count >= 2`. Parity with
+  `[start, end + 1µs)`. Only samples created by the `computed_at` of their own local date exist for it (the window comes
+  as one stretch per local date, `HRSeen`; a date without a row has no stretch), and the source selection runs over
+  those only. The eligibility is `count >= 2`. Parity with
   `scoring.WorkoutSamples` is pinned by a store test with hand-computed cases and an api test against scoring on the
   same random rows; if `DedupSources` changes, the SQL changes with it.
 - **Year-1 clamp.** A score row on 0001-01-15 put the lookback at 0000-12-19, which Postgres rejects: `500` on both day
-  reads. The lookback's first day and the padded workout bound stop at 0001-01-01.
+  reads. The lookback's first day stops at 0001-01-01 (a date string, which is what the date column takes); the padded
+  workout bound is a timestamp and needs no clamp. Non-finite load sums count as zero (`loadMicro`).
 - **Decimal rounding.** `trainingLoadPart` rounded binary floats: acute 13.2 with 27.4 on the older days gives chronic
   10.15, which float64 rounded to 10.1 (band to 13.1, `above`) where the documented decimal rule gives 10.2 (13.3,
   `optimal`). Each sum is now snapped to whole millionths and every rounding after that is integer arithmetic, half up
@@ -7914,6 +7921,7 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   rating and stored trimp, whether or not the flag is on; ratings are ignored while it is off), one count read when any
   workout needs it, the first completed session.
 - **Pinned by** `TestDaysCountAverageHeartRateWorkouts`, `TestDaysJudgeHeartRateBySamplesTheRollupSaw`,
-  `TestDaysLookbackStopsAtYearOne`, `TestHeartRateCountsMatchScoringWorkoutSamples` (`cmd/api/trainingload_test.go`) and
-  `TestHeartRateCountsInWindowsMatchSourceSelection`, `TestTrainingLoadWorkoutsCarryStoredTRIMP`
+  `TestDaysJudgeSamplesByTheirOwnDate`, `TestDaysLookbackStopsAtYearOne`, `TestHeartRateCountsMatchScoringWorkoutSamples`
+  (`cmd/api/trainingload_test.go`) and `TestHeartRateCountsInWindowsMatchSourceSelection`,
+  `TestHeartRateCountsInWindowsSeenPerDate`, `TestTrainingLoadWorkoutsCarryStoredTRIMP`
   (`internal/store/trainingload_test.go`). Rollback: revert; nothing stored changes.
