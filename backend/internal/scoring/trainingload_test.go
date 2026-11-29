@@ -104,6 +104,24 @@ func TestTrainingLoadOn(t *testing.T) {
 			cardio: withState(part(0.1, 0, 21), 0, 0, model.LoadStateAbove, nil), muscular: part(0, 0, 0),
 		},
 		{
+			// One-decimal session values (as session scoring stores them): acute
+			// 13.2, older 21 days 27.4, so chronic = 40.6 / 4 = 10.15 exactly, half
+			// up → 10.2; edges 8.16 → 8.2 and 13.26 → 13.3; ratio 13.2 / 10.2 =
+			// 1.294 → 1.29; 13.2 ≤ 13.3 is optimal. The float64 sum lands just below
+			// 10.15 and used to give 10.1 / 8.1 / 13.1 / 1.31 / above.
+			name: "muscular half-tenth chronic rounds up", firstSession: day(-20),
+			days: map[string]TrainingLoadDay{
+				day(0):  {MuscularTRIMP: 13.2},
+				day(-7): {MuscularTRIMP: 27.4},
+			},
+			cardio:   part(0, 0, 0),
+			muscular: withState(part(13.2, 10.2, 21), 8.2, 13.3, model.LoadStateOptimal, ratio(1.29)),
+		},
+		{
+			name: "cardio half-tenth chronic rounds up", days: hrDays(21, 13.2, 27.4),
+			cardio: withState(part(13.2, 10.2, 21), 8.2, 13.3, model.LoadStateOptimal, ratio(1.29)), muscular: part(0, 0, 0),
+		},
+		{
 			name: "window edges and sparse days", firstSession: day(-9),
 			days: map[string]TrainingLoadDay{
 				day(1):   {CardioTRIMP: 100, HasHR: true, MuscularTRIMP: 200},

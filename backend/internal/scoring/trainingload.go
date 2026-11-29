@@ -9,15 +9,19 @@ import (
 
 // The Fitness training load's constants (SCORING.md → Training load (Fitness), D308):
 // the 28-day window (also the lookback the api reads), the 7 acute days, the
-// divisor to weekly units, the band 0.8–1.3 × chronic, and the 21 data days a
-// state needs.
+// divisor to weekly units, the band 0.8–1.3 × chronic (as tenths), and the 21
+// data days a state needs. The rounding runs on integers: each sum is snapped
+// to micro-units (absorbing float64 noise), then rounded half up to tenths.
 const (
 	TrainingLoadWindowDays     = 28
 	trainingLoadAcuteDays      = 7
 	trainingLoadChronicDivisor = 4
-	trainingLoadLow            = 0.8
-	trainingLoadHigh           = 1.3
+	trainingLoadLowTenths      = 8  // 0.8 × chronic
+	trainingLoadHighTenths     = 13 // 1.3 × chronic
 	trainingLoadMinDays        = 21
+
+	trainingLoadMicro         = 1_000_000 // fixed-point units per load point
+	trainingLoadMicroPerTenth = trainingLoadMicro / 10
 )
 
 // TrainingLoadDay holds the inputs for one scored local date.
@@ -74,31 +78,53 @@ func TrainingLoadOn(day string, days map[string]TrainingLoadDay, firstSessionDay
 	}
 }
 
+// trainingLoadPart rounds in integers so the documented decimal arithmetic
+// holds exactly: acute and chronic (28-day sum / 4) to tenths, the edges from
+// chronic tenths × 8/10 and × 13/10 to tenths, the ratio from the rounded tenths
+// to hundredths, every step half up; the state compares integer tenths, and
+// equality with an edge is optimal. Only the output fields are float64.
 func trainingLoadPart(acute, total float64, days int) model.LoadPart {
-	acute = math.Round(acute*10) / 10
-	chronic := math.Round(total/trainingLoadChronicDivisor*10) / 10
+	acuteT := roundHalfUp(loadMicro(acute), trainingLoadMicroPerTenth)
+	chronicT := roundHalfUp(loadMicro(total), trainingLoadChronicDivisor*trainingLoadMicroPerTenth)
 	part := model.LoadPart{
-		Acute7D:          acute,
-		Chronic28DWeekly: chronic,
+		Acute7D:          tenths(acuteT),
+		Chronic28DWeekly: tenths(chronicT),
 		DaysWithData:     days,
 		WindowDays:       TrainingLoadWindowDays,
 	}
 	if days < trainingLoadMinDays {
 		return part
 	}
-	low := math.Round(chronic*trainingLoadLow*10) / 10
-	high := math.Round(chronic*trainingLoadHigh*10) / 10
+	lowT := roundHalfUp(chronicT*trainingLoadLowTenths, 10)
+	highT := roundHalfUp(chronicT*trainingLoadHighTenths, 10)
 	state := model.LoadStateOptimal
 	switch {
-	case acute < low:
+	case acuteT < lowT:
 		state = model.LoadStateBelow
-	case acute > high:
+	case acuteT > highT:
 		state = model.LoadStateAbove
 	}
+	low, high := tenths(lowT), tenths(highT)
 	part.OptimalLow, part.OptimalHigh, part.State = &low, &high, &state
-	if chronic != 0 {
-		ratio := math.Round(acute/chronic*100) / 100
+	if chronicT != 0 {
+		ratio := float64(roundHalfUp(acuteT*100, chronicT)) / 100
 		part.Ratio = &ratio
 	}
 	return part
 }
+
+// loadMicro snaps a non-negative load sum to micro-units; NaN and negative
+// sums (no valid input produces them) count as zero.
+func loadMicro(x float64) int64 {
+	if !(x > 0) {
+		return 0
+	}
+	return int64(math.Round(x * trainingLoadMicro))
+}
+
+// roundHalfUp returns n / d rounded half up, for n ≥ 0 and d > 0.
+func roundHalfUp(n, d int64) int64 {
+	return (2*n + d) / (2 * d)
+}
+
+func tenths(t int64) float64 { return float64(t) / 10 }
