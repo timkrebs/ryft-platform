@@ -7993,3 +7993,20 @@ later edge cases get a D-record, not another code round. Each fix was first repr
     harmless.
 - **Rollback:** revert the PR. `0073` and `0074` stay; both columns are additive and nullable or defaulted, and the
   old code does not read them.
+- **Codex's final pass (on 248bbf7): one fix, one accepted risk. No further Codex rounds on #276.**
+  - **Fixed: the grant's precondition is the first read's revision.** The first bullet above went one step too far.
+    EnsureUser returned the consent and revision of its second `SELECT`, after the last-seen refresh. That refresh can
+    wait for a withdrawal, so a POST that read revision N, with the grant active, carried N+1 and passed the
+    compare-and-set: it undid a withdrawal it never saw. For an existing row, EnsureUser now keeps the consent and
+    `consent_rev` of its first read, a single statement and so one snapshot. The refresh supplies only the other
+    fields. A new row has no earlier read, so its insert's read is the first. `TestEnsureUserConsentAndRevisionOneSnapshot`
+    now posts `GrantConsentSeen` with the revision EnsureUser returned. The withdrawal survives and the grant is
+    `ErrConsentChanged` (red in CI against 248bbf7 first).
+  - **Accepted, not fixed: a legacy `DELETE` with no active grant during the cutover overlap.** The pre-#276 `DELETE
+    /v1/me/consent` revokes active rows and does not move `consent_rev`. With no active grant it changes nothing at
+    all. Suppose a new-revision POST reads the account, and a legacy `DELETE` from another device runs before the
+    POST takes its lock. Then the grant lands, and the user's later withdrawal is lost. The new code cannot see that
+    withdrawal, because it left no row and no revision. **The cutover check above cannot detect it either.** It looks
+    for a revoked row, and this case writes none. The case needs one user to tap Agree on one device and Withdraw on
+    another inside the ≤60 s overlap of #276's own rollout (or of a revert past it). We accept that as residual risk.
+    If a tester reports it, the remedy is the same: withdraw again in the app, and the new code records the revision.

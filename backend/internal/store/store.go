@@ -119,6 +119,7 @@ const seenEvery = 5 * time.Minute
 func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error) {
 	var lastSeen *time.Time
 	u, err := scanUser(s.pool.QueryRow(ctx, `SELECT `+userColumns+`, last_seen_at FROM users WHERE id=$1`, id.ID), &lastSeen)
+	found := err == nil
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
@@ -141,7 +142,8 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 		// The write returns no row. A RETURNING of userColumns would pair the new row version (what the
 		// statement waited for: a withdrawal's consent_rev) with consent subqueries read at the statement's
 		// older snapshot (the grant still active): a state that never existed (D319). The read below is a new
-		// statement, one snapshot for both, and the write holds the row lock, so nothing commits in between.
+		// statement, one snapshot for both, and the write holds the row lock, so nothing commits in between. For an
+		// existing row its consent and revision are replaced by the first read's after the commit (D320).
 		if id.MustExist {
 			tag, err := tx.Exec(ctx, `UPDATE users SET last_seen_at = now() WHERE id=$1`, id.ID)
 			if err != nil {
@@ -162,6 +164,12 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 		out, err = scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1`, id.ID))
 		return err
 	})
+	// The consent and its revision stay the first read's, one snapshot (D320): the refresh may have waited for a
+	// withdrawal, and a grant whose precondition is the revision after it would undo a withdrawal the request
+	// never saw. A new row has no earlier read; the read above is its first.
+	if err == nil && found {
+		out.Consent, out.ConsentRev = u.Consent, u.ConsentRev
+	}
 	return out, err
 }
 
