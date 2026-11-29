@@ -7843,3 +7843,33 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
 - **Pinned by** `TestConsentGrantAfterRollback` (2026-11-26, 2026-11-28, 2026-11-26 again: the current consent is
   2026-11-26; a rerun inserts nothing and keeps `granted_at`; the roll-forward grant is current again; a grant after a
   withdrawal inserts) and `TestConsentHistory`. Rollback: revert; no migration.
+- **Amended after Codex's review of #276 (three findings, each first reproduced red in CI against the unfixed code):**
+  - **A delayed grant from the retiring revision** (the old API checked `policy_version` against its own 2026-11-26
+    and then waited for the lock while the user's 2026-11-28 grant on the new revision committed) would have
+    replaced the newer grant. In the database it looks exactly like the rollback grant. What tells them apart is
+    what each request **saw**: the auth middleware reads the user row, consent included, at the start of every
+    request. `GrantConsentSeen` (the handler's grant) records only when the current consent under the lock is
+    still the one the request saw, or when it already is the requested version (a no-op). Otherwise the request is
+    **superseded**: nothing is recorded, `204` as before #276, and `ryft_consents_total{action="superseded"}` counts it.
+    The rollback grant saw 2026-11-28 and lands; the delayed one saw the state before 2026-11-28 and does not. A
+    withdrawal that committed after a grant request read the account also wins (the conservative side). **No
+    shared active-policy marker:** it would have to move back with deploy.yml's rollback, which is a second
+    source of truth and needs a migration. The seen-check closes the case the marker would close. The leftover:
+    an old instance takes a request before the traffic switch and reads the user row only after a 2026-11-28 grant
+    committed elsewhere (a second device). That needs a stall of seconds between Cloud Run's routing and the auth
+    read, bounded by the api's request timeout (`timeoutSeconds: 60`). The result heals itself: `GET /v1/me` shows
+    2026-11-26, the 2026-11-28 app asks again, and that grant sees 2026-11-26 and lands. Accepted.
+  - **A waiting withdrawal stamped before the grant it withdraws:** `revoked_at` was `now()`, the waiting
+    transaction's start. It is now `GREATEST(clock_timestamp(), granted_at)`, taken after the lock.
+  - **A database clock step:** a grant's `granted_at` is `GREATEST(clock_timestamp(), current granted_at + 1 µs)`.
+    A later grant is always the newer one, and no user has two unrevoked rows with the same `granted_at` from a
+    grant. Ties were possible only from other writers, and those leave a single unrevoked row: the merge copies one
+    row into an account with none, and the smoke SQL revokes the others.
+  - **One selection:** `currentConsentSQL` (newest unrevoked by `granted_at`) is read by the grant, the sync's and
+    the recovery writes' recheck (`requireGrant`) and the profile gate (`requireProfileConsent`) through
+    `currentConsent`. `userColumns` (the confirmation read, `GET /v1/me`) and the SQL functions of 0046–0049 use
+    the same order. Applied migrations are not edited, so the rule lives in the writers' invariant.
+    `TestConsentGrantAfterClockStep` checks that the three agree.
+  - **Pinned by** `TestConsentDelayedGrantFromRetiringRevision` (two connections and the lock; also the rollback,
+    double-tap and withdrawal cases), `TestConsentRevokeAfterWaitingGrant` (two connections) and
+    `TestConsentGrantAfterClockStep`.

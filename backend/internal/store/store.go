@@ -47,6 +47,9 @@ func (s *Store) Ready(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // ---- users / devices -------------------------------------------------------
 
+// userColumns' two consent subqueries are currentConsentSQL's selection (newest unrevoked by granted_at): the
+// confirmation read (GET /v1/me) and the request's grant, which the sync recheck compares, see the same row as the
+// locked readers. The writers keep granted_at unique per user (D319), so both subqueries pick the same row.
 const userColumns = `id, name, email, provider, tz, max_hr, sleep_base_min, sleep_base_source,
 	sleep_base_learned_min, sleep_base_learned_at, notify_categories,
 	to_char(quiet_from, 'HH24:MI'), to_char(quiet_to, 'HH24:MI'), beta_access_at IS NOT NULL,

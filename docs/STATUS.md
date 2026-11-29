@@ -5,7 +5,11 @@
 Done (branch `store/consent-grant-current`): `POST /v1/me/consent` for an older version than the user's newest grant (the
 services rolled back to the revision that requires it) now inserts a row and makes it current; before it answered `204`
 and changed nothing, and the user stayed locked out with `403 consent_required`. A grant of the version that is already
-the newest keeps its row and `granted_at`. On merge, `deploy.yml` rolls the services built from `backend`; no migration,
+the newest keeps its row and `granted_at`. After Codex's review:
+- A grant whose request saw an account state that has since changed records nothing (`superseded`). This covers a delayed grant from the retiring revision.
+- A withdrawal is stamped after the grant it waited for.
+- `granted_at` increases strictly per user.
+- The readers share one selection (`currentConsentSQL`). On merge, `deploy.yml` rolls the services built from `backend`; no migration,
 the site is unchanged. **It must land and be deployed before #274 (privacy 2026-11-28) merges**: #274's rollback target
 has to contain it.
 

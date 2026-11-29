@@ -21,14 +21,14 @@ func requireProfileConsent(ctx context.Context, tx pgx.Tx, user uuid.UUID, names
 	if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 		return err
 	}
-	var version string
-	err := tx.QueryRow(ctx, `SELECT policy_version FROM consents
-		WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL
-		ORDER BY granted_at DESC LIMIT 1`, user).Scan(&version)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !namesProfileBody(version) {
+	current, err := currentConsent(ctx, tx, user) // the one selection (currentConsentSQL, D319)
+	if err != nil {
+		return err
+	}
+	if current == nil || !namesProfileBody(current.PolicyVersion) {
 		return ErrProfileConsentRequired
 	}
-	return err
+	return nil
 }
 
 // FitnessTypesEnabled evaluates the account's sync.fitness_types flag. A missing row is off.

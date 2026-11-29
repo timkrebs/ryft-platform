@@ -61,8 +61,18 @@ func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 422, "app_version has at most 64 characters")
 		return
 	}
-	if err := h.st.GrantConsent(r.Context(), userOf(r).ID, p.PolicyVersion, p.AppVersion); err != nil {
+	u := userOf(r)
+	superseded, err := h.st.GrantConsentSeen(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.Consent)
+	if err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+	if superseded {
+		// Another grant or a withdrawal committed after this request read the account (D319): the newer state
+		// stays, nothing is recorded. 204 as before #276; the app's confirmation read shows what is current.
+		metrics.Consents.WithLabelValues("superseded").Inc()
+		h.log.InfoContext(r.Context(), "consent superseded", "policy_version", p.PolicyVersion)
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	metrics.Consents.WithLabelValues("granted").Inc()

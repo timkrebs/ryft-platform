@@ -20,34 +20,98 @@ import (
 // all of them (answered 422), so a caller cannot probe which codes exist or why one fails.
 var ErrInvalidCode = errors.New("invalid or used code")
 
-// GrantConsent records the user's consent to policyVersion and makes it the current one (D319). The current
-// consent is the newest unrevoked grant (userColumns, requireProfileConsent), and the gate compares it with
-// the one policy version the running revision requires. A grant therefore inserts a row unless that newest
-// grant already is policyVersion, whose granted_at then stays. A grant of an older version than the newest
-// one (the services rolled back to the revision that requires it) inserts too, so it becomes current; the
-// newer grant stays unrevoked and is current again when a later grant of its version lands. granted_at is
-// taken after the apply lock, so grants that wait for each other are ordered as they run.
+// currentConsentSQL is the one selection of a user's current consent ($1 the user): the newest unrevoked
+// health_processing grant by granted_at. GrantConsentSeen (under lockApply), the sync's and the recovery
+// writes' recheck (requireGrant), the profile gate (requireProfileConsent) and every other reader (userColumns'
+// subqueries, the SQL functions of 0046-0049) order the same way. The writers keep the order unambiguous and
+// independent of the database clock: a grant's granted_at is strictly after the user's current one (D319).
+const currentConsentSQL = `SELECT policy_version, granted_at FROM public.consents
+	WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL ORDER BY granted_at DESC LIMIT 1`
+
+// currentConsent reads the user's current consent in tx; nil when there is none.
+func currentConsent(ctx context.Context, tx pgx.Tx, user uuid.UUID) (*model.Consent, error) {
+	var c model.Consent
+	err := tx.QueryRow(ctx, currentConsentSQL, user).Scan(&c.PolicyVersion, &c.GrantedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+// sameConsent says whether two reads of the current consent found the same grant.
+func sameConsent(a, b *model.Consent) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.PolicyVersion == b.PolicyVersion && a.GrantedAt.Equal(b.GrantedAt)
+}
+
+// GrantConsent records the user's consent to policyVersion and makes it the current one, whatever the current
+// one is: GrantConsentSeen without the check of what the caller saw (tests, fixtures).
 func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	_, err := s.grantConsent(ctx, userID, policyVersion, appVersion, nil, false)
+	return err
+}
+
+// GrantConsentSeen is POST /v1/me/consent's grant (D319). seen is the current consent the request was
+// authenticated with (the user row is read fresh for every request); policyVersion is the version the serving
+// revision requires, already checked by the handler. Under lockApply:
+//   - the current consent already is policyVersion: nothing changes (its granted_at stays);
+//   - the current consent is still the one the request saw: a new row, which becomes current. This is also the
+//     grant of an older version than the newest after the services rolled back to the revision that requires
+//     it (D319): the request saw the newer grant, so it lands;
+//   - otherwise another grant or a withdrawal committed after this request read the account, for example a
+//     2026-11-28 grant on the new revision while this request, a 2026-11-26 grant, was still in flight on the
+//     retiring one: nothing changes and superseded is true. The account's newer state wins; the app's
+//     confirmation read shows it and asks again only if it does not match the policy in force.
+//
+// granted_at is the database clock after the lock, but never at or before the current grant's, so a later
+// grant is always the newer one even if the clock stepped back (D319).
+func (s *Store) GrantConsentSeen(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string, seen *model.Consent) (superseded bool, err error) {
+	return s.grantConsent(ctx, userID, policyVersion, appVersion, seen, true)
+}
+
+func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string, seen *model.Consent, check bool) (superseded bool, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, app_version, granted_at)
-			SELECT $1, 'health_processing', $2::text, $3, clock_timestamp()
-			WHERE (SELECT c.policy_version FROM consents c WHERE c.user_id=$1 AND c.kind='health_processing'
-			  AND c.revoked_at IS NULL ORDER BY c.granted_at DESC LIMIT 1) IS DISTINCT FROM $2::text`,
-			userID, policyVersion, appVersion)
+		cur, err := currentConsent(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if cur != nil && cur.PolicyVersion == policyVersion {
+			return nil
+		}
+		if check && !sameConsent(seen, cur) {
+			superseded = true
+			return nil
+		}
+		var after *time.Time
+		if cur != nil {
+			after = &cur.GrantedAt
+		}
+		// GREATEST ignores the NULL of a first grant.
+		_, err = tx.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, app_version, granted_at)
+			VALUES ($1, 'health_processing', $2, $3, GREATEST(clock_timestamp(), $4::timestamptz + interval '1 microsecond'))`,
+			userID, policyVersion, appVersion, after)
 		return err
 	})
+	return superseded, err
 }
 
-// RevokeConsent withdraws the current consent under the native ingest apply lock.
+// RevokeConsent withdraws the current consent under the native ingest apply lock. revoked_at is the database
+// clock after the lock and never before the row's granted_at: a withdrawal that waited for a grant is recorded
+// after it, as the lock ordered them (now() would be this transaction's start, before the wait; D319).
 func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = now()
+		_, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = GREATEST(clock_timestamp(), granted_at)
 			WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
 		return err
 	})
