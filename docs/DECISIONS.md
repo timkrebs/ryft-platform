@@ -7801,6 +7801,80 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
 - **Pinned by** `TestMigrateStructureV2Flag` and `TestRemoteConfig`'s seeded list. Rollback: revert the PR, then
   `DELETE /v1/admin/flags/app.structure_v2` (the row stays otherwise; harmless, `false` for everyone).
 
+## D315 — A change to the opt-in analytics list is a new privacy version: privacy 2026-11-28, D304's bundle (2026-11-28; draft, the user's decision A)
+
+**Not legal advice:** the reading below is the conservative one; the legal review (RFT-155) may relax it.
+
+- **Context:** app #137 (the PostHog SDK) sends #151's sync events, and app #155 (P2, `app.structure_v2`, D314 on
+  #273) adds "which action you chose in Quick log". Privacy 2026-11-26 (#252, in force since deploy 46173015897)
+  names neither: its §7 has only "the sync button on the Home screen and Profile → Sync now".
+- **The question:** does a change to the opt-in analytics list move `PRIVACY_POLICY_VERSION` (and so ask every user
+  to consent to health processing again, D78), or can it be an edit of the text in force with a dated line?
+- **What the records say:** D290's amendment of 2026-11-27 holds that the analytics section, with its own opt-in, is
+  an information duty and would not need re-consent on its own. Against an edit in place: D290 rejected editing a
+  published version in place ("it is the record of consents given"); the only in-place edits of a text in force were
+  the domain and contact (D213, `ryftlab.de`) and the removal of personal details (D290 amendment 3), neither of
+  which changed what is processed; the text in force promises in §13 that "a changed policy gets a new version
+  number"; and `docs/OPERATIONS.md` and `web/CLAUDE.md` know only one mechanism for a new text, the version bump.
+  There is no minor version that leaves consent alone (D78 refuses a sync whose consent is to an older version).
+  The records do not settle it in favour of an edit, so the **conservative reading** holds.
+- **Decision:** a new version, `2026-11-28` (`web/content/legal/en/privacy/2026-11-28.mdx`, appended to
+  `privacy-versions.json`, `PRIVACY_POLICY_VERSION` in `deploy/run/config.env` and `docker-compose.yml`). `effective`
+  is `2026-11-28`; the user moves it to the merge date if later (the id is re-used until it is in force, as D290's
+  amendment did).
+- **Rejected:** editing 2026-11-26 in place with a dated changelog line (the reasons above; it would also change the
+  text that today's consents were given to, hours after it went into force).
+
+**Amended 2026-11-28 (the user's decision A: one version for everything, users consent once).** 2026-11-28 is
+D304's bundled "next privacy version" (D304 point (4)); #274 carries it. Against 2026-11-26:
+- **§2:** the profile's goal, sex and weight and the three Apple Health types join the parts "not yet available".
+- **§3, health data:** resting (basal) energy, heart rate recovery and body weight from Apple Health, where
+  available. **What RYFT computes:** the training load (cardio and muscular, 7 against 28 days, D308), muscle
+  recovery (D309), net energy with the resting-energy estimate from weight, birth year and sex (D310, #270), VO₂ max
+  with its 7-day change, heart rate recovery and active time (D311, #271). **A new bullet, goal, sex and weight**
+  (D306): the values and closed lists, manual or Apple Health weigh-in with source and time, the newest wins; use:
+  the resting-energy estimate, the goal for suggestions and the Nutrition pre-fill. **Not named:** RYFT Age (API.md,
+  no contract yet; the review: naming it ahead is not the conservative reading), so it needs its own text later.
+- **§5:** sex and weight are health data under the explicit consent (Art. 9(2)(a)), as the gate treats them; the goal
+  is a setting (Art. 6(1)(b)), not gated (D306).
+- **§7:** the sync bullet in the app's wording, verbatim (app #137), and "which action you chose in Quick log" (D314).
+- **§8:** goal, sex and weight until changed, removed or the account is deleted; an Apple Health weight like other
+  health data, and it stays while syncs are refused (withdrawn consent, `sync.fitness_types` off); values computed
+  on read (training load, net energy) use only stored data. The text promises no removal after a withdrawal (the
+  review's blocker: `PATCH` with `null` is `403` then).
+- **§13:** a dated line naming the change.
+- **`CONNECT_MIN_POLICY_VERSION` moves to `2026-11-28`:** the bundle changes what health data is collected, so the
+  runbook's rule moves it (OPERATIONS → Moving the consent cutoff); no connection is live, so nothing changes today.
+- **The gate (#266 D306, #267 D307):** an exact-match list, `profileBodyPolicyVersions` (space-separated, empty)
+  behind `model.NamesProfileBody`, defined byte for byte in both PRs (`model/account.go` in #266,
+  `model/fitness_types.go` in #267; whichever merges second drops its copy). 2026-11-28 satisfies it once the list
+  holds `"2026-11-28"`. That line cannot land here (neither file exists on `main`), so **#274 merges after #266 and
+  #267**, rebased, with the one-line change and a test that `NamesProfileBody("2026-11-28")` is true. The gates and
+  the text then open in the same deploy, as plan.md row "privacy bundle … 3 merged" intends; `sync.fitness_types`
+  stays off until the operator turns it on.
+- **Recommended in #266 (not a precondition of #274):** `{"sex": null}` and `{"weight_kg": null}` pass without a
+  naming consent (should-fix 1 of #266's review, deferred to "before a policy names the data"; Art. 7(3), 17; a
+  relaxed `403`, so api-contract-owner words it in API.md). Once served, a later text may promise removal after a
+  withdrawal. Optional in #268/#270: `training_load` and `energy` `null` after a withdrawal (the review's
+  should-fix 3; the text is accurate either way).
+- **Worth fixing with it:** an exact list closes both gates at the next policy bump unless that PR adds its version
+  too. Either keep the rule "every later version that still names the data appends itself" (OPERATIONS → A new
+  policy text) or switch to a minimum version (`>= "2026-11-28"`, dates compare as strings).
+- **Deferred items checked (D305-D314):** D308's "no published privacy version names the rating yet" is overtaken:
+  2026-11-26 §3 already names the workout rating and "the training load of workouts without heart rate"; the flag
+  rule (`recovery.checkin` as kill switch) stays. D306, D307, D314 are in the bundle. D305, D309-D313 defer nothing to
+  a privacy version. **Not in the bundle:** CGM, N2R and coaching (deferred by D290, "their data model may still
+  move", not in D305-D315 and not the user's decision A); a later version describes them.
+
+**Amended 2026-11-29 (after #266, #267 and D316 merged).** #274 is merged with `main` (not rebased: a merge commit, so
+the reviewed commits stay) and sets the one list, `profileBodyPolicyVersions` in `model/account.go` (#267 shares it, no
+second copy), to `"2026-11-28"`. The exact match stays (a minimum version would also open both gates for a later text
+that no longer names the data); the rule "every later policy PR adds its version" is a comment at the list and a line
+in OPERATIONS → A new policy text. Pinned by `TestNamesProfileBody`, `TestProfilePolicy20261128` (a 2026-11-28 consent
+sets `sex`/`weight_kg`, a 2026-11-26 one is `403`, a clear needs none, D316) and `TestSyncFitnessTypes`, which now
+runs on the real list (2026-11-28 stores the three types with the flag, 2026-11-26 does not). The text needed no
+change: D316 makes §3's "you can change or remove" hold after a withdrawal too.
+
 ## D316 — Clearing sex or weight needs no consent (D306's open item, #266, 2026-11-28)
 
 - **Context:** D306 gated a `PATCH /v1/me` with `sex` or `weight_kg` on consent to a policy version that names them,
@@ -8010,3 +8084,37 @@ later edge cases get a D-record, not another code round. Each fix was first repr
     for a revoked row, and this case writes none. The case needs one user to tap Agree on one device and Withdraw on
     another inside the ≤60 s overlap of #276's own rollout (or of a revert past it). We accept that as residual risk.
     If a tester reports it, the remedy is the same: withdraw again in the app, and the new code records the revision.
+
+## D322 — Codex's adversarial review of #274: a version switch is exact, so the smoke switches with it; the conservative readings (2026-11-29)
+
+Numbered D318 until #274 merged main after #276 (#272 holds D318 and D319, #268 D320 and D321). Codex reviewed #274
+at 881d2cd read-only. platform-lead checked each finding against the code
+(`docs/work/2026-11-28-privacy-bundle/codex-triage.md`, which lists each finding with its class).
+- **The consent gate is an exact match on the newest unrevoked grant** (`gate.Consented`). The smoke tooling said
+  "any unrevoked consent" and only warned. Now the preflight (`smoke_auth.py prepare`, before the migration) and
+  the post-rollout smoke fail on a mismatch. `consent_smoke_account.sql` makes the given version the smoke
+  account's only current consent, which it may do because the account is synthetic (D286), so it switches
+  forward before the merge and back after a rollback. Without this, a bump with the old grant fails after the
+  traffic switch and rolls back, and a pre-seeded grant cannot be switched back. Since the merge with main the file
+  and its test (`TestConsentSmokeAccountScript`) are #276's (D319, D320): the same switch, also dated and revised
+  as the app's own grant and withdrawal.
+- **A grant after a rollback must make its version current** (D319, #276). #276 merged and deployed
+  **before** #274, because #274's rollback target must already contain it.
+- **Text:** health data names Art. 6(1)(a) next to Art. 9(2)(a). The sync position (`nutrition.wearable_sync_cursors`)
+  and the sync log line (installation ID, record counts) are disclosed. The sync event's duration is described as
+  what the app shows. Health data is erased on request after a withdrawal, within one month (Art. 17(1)(b)).
+- **The user's open questions, with the default in force until answered:**
+  - A 2026-11-28 grant from an older build does not cover the new types. The build that uses them records a new
+    grant, and `sync.fitness_types` stays off until then.
+  - The Nutrition pilot's coaching stays limited to the operator's own accounts until a text names coaching.
+  - Erasure after a withdrawal is on request, done by the operator; automatic erasure is a later brief.
+- **Not blockers for #274, briefed for later:**
+  - B-3: the versioned `privacy_policy_url`, and the site published before the traffic switch.
+  - B-4: the pilot's `body_mass` in coaching.
+  - B-5: a flag-off that drops streams with a 200. Until it is fixed, nobody is turned off in `sync.fitness_types`
+    once turned on.
+  - B-6: an erasure tool.
+  - B-7: the app's analytics gate on `privacy_policy_version`.
+- **The operator sequence** is in #274's body. In short: #276 deployed and D320's cutover check with no rows; seed
+  the smoke account's 2026-11-28 grant with nothing else merging; merge; check the deploy and site jobs and
+  `make smoke-prod`. On a rollback, roll the site back and switch the smoke grant back to 2026-11-26.

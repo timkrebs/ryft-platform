@@ -120,6 +120,12 @@ no guard ties it to the version id (`legal.test.ts` only wants a date; the live 
 2026-10-26 keep their pages and words. Terms move to 2026-11-26 the same way (no guard; 2026-10-20 stays at
 `/terms/2026-10-20`).
 
+**2026-11-28 (D315, draft #274): D304's bundled version.** Privacy only (terms stay 2026-11-26). Against
+2026-11-26: §2, §3, §5, §8 name resting energy, heart rate recovery and body weight from Apple Health, the profile's
+goal, sex and weight and what is computed from them and from training (D306-D311); §7 names the sync events (app
+#137) and the Quick log action (D314); §13 a dated change line. No new `TODO(user)`. `CONNECT_MIN_POLICY_VERSION`
+moves to 2026-11-28 (health processing changed). Merge order and the gate line: D315.
+
 ## 5. Before the merge, and after
 
 Since 2026-11-27 (the user's rule): the pages are published as they are, and the open points below do not block the

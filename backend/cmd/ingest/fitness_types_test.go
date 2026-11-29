@@ -74,11 +74,12 @@ func TestSyncFitnessTypes(t *testing.T) {
 	pool := testPool(t)
 	ingestPool, _ := foldRolePool(t, pool, "ryft_ingest")
 	ctx := context.Background()
-	const namedPolicy = "test-named-policy"
+	// The real list (namesFitness nil is model.NamesProfileBody): privacy 2026-11-28 names the
+	// types (D315), 2026-11-26 does not.
+	const namedPolicy, oldPolicy = "2026-11-28", "2026-11-26"
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h := &handler{st: store.New(ingestPool), log: log, outbox: outbox.New(ingestPool, "ingest", nil, log),
-		beta:         config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: namedPolicy},
-		namesFitness: func(version string) bool { return version == namedPolicy }}
+		beta: config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: namedPolicy}}
 	const apiKey = "fitness-sync-test-0123456789"
 	srv := newMux(h, log, auth.NewAPIKey(apiKey, uuid.New()), http.NotFoundHandler())
 
@@ -121,7 +122,7 @@ func TestSyncFitnessTypes(t *testing.T) {
 		flag, allow  bool
 	}{
 		{"flag off", namedPolicy, false, false},
-		{"policy does not name types", "test-old-policy", true, false},
+		{"policy does not name types", oldPolicy, true, false},
 		{"flag and named consent", namedPolicy, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

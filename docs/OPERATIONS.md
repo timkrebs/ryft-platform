@@ -2704,17 +2704,27 @@ signs in with a password. It is the service account `ryft-smoke@ryftlab-prod.iam
 - **The smoke account's consent.** A smoke token never writes consent: `POST` and `DELETE
   /v1/me/consent` are `403 smoke_route`. Consent is a person's act, and a machine credential neither
   gives nor withdraws it. So the smoke no longer probes the consent gate (it reports `not probed`),
-  and `SMOKE_EXPECT_GATES=on` checks the invite gate only. The preflight (before migrate) and the
-  smoke stop when the smoke account has no unrevoked consent: "the smoke account has no consent for
-  <version>: record it with scripts/sql/consent_smoke_account.sql". A consent for another version
-  than the one in force (the preflight compares with `PRIVACY_POLICY_VERSION` in the commit's
-  `config.env`) only warns, "! the smoke account's consent is for …", because the sync's gate takes
-  any unrevoked consent. So a consent recorded ahead of a bump, or for a bump that is reverted, blocks
-  nothing. When the version moves, record the account's consent for the new version before the
-  merge, in the SQL editor as `postgres`, with `scripts/sql/consent_smoke_account.sql`. Replace
-  `<PRIVACY_POLICY_VERSION>` with the new `YYYY-MM-DD`, paste the whole file and run it. Expect
-  `1 row`: that `policy_version`, `revoked_at` empty, `app_version` `operator-sql`. The script acts
-  only on the bound account, re-checks its email, and inserts nothing on a rerun.
+  and `SMOKE_EXPECT_GATES=on` checks the invite gate only. The consent gate is an exact match: the
+  account's newest unrevoked consent must equal the serving revision's `PRIVACY_POLICY_VERSION`, or
+  the smoke sync gets `403 consent_required`. So the preflight (before migrate, against the commit's
+  `config.env`) and the smoke fail, with the operator's hint, when the account has no unrevoked
+  consent ("the smoke account has no consent for <version>: record it with
+  scripts/sql/consent_smoke_account.sql") and when its consent is for any other version ("the smoke
+  account's consent is for <old>, the commit being deployed asks for <new> … run
+  scripts/sql/consent_smoke_account.sql with <new>"). A failed preflight changes nothing; a failed
+  post-rollout smoke rolls the deploy back. The script makes the version you give the account's only
+  current consent: it revokes the account's other unrevoked rows and adds one for that version
+  (the smoke account is synthetic, D286; nobody's consent is withdrawn). Run it in the SQL editor
+  as `postgres`, replacing `<PRIVACY_POLICY_VERSION>` with `YYYY-MM-DD`, pasting the whole file.
+  Expect `1 row`: that `policy_version`, `revoked_at` empty, `app_version` `operator-sql`. It acts
+  only on the bound account, re-checks its email, and a rerun changes nothing.
+  - **Forward**, for a PR that moves `PRIVACY_POLICY_VERSION`: run it with the NEW version right
+    before the merge, and merge nothing else in between. Until the new revision serves, the old one
+    refuses the smoke sync (its gate sees a consent for a version it does not serve), so a push that
+    deploys something else in that window fails its smoke and rolls back.
+  - **Back**, after a rollback or a revert of that merge (the old revision serves the old version):
+    run it with the OLD version. The old version becomes current again as a new row and the newer one
+    is revoked. Until then every smoke against the old revision fails.
 - **What a smoke token can reach.** Only the routes `smoke_prod.sh` calls with it. Anything else is
   `403 smoke_route` (`DELETE /v1/me`, consent, export, merge, train import, nutrition, the admin
   routes), and an unbound or missing account is `401 smoke_unbound`. If a new smoke step calls a
@@ -3993,7 +4003,10 @@ checks that the live `/privacy` shows it (**GCP → Deploy, roll back, rotate �
 compose) and `scripts/check_policy_in_force.sh` (the version in `deploy/run/config.env` is listed,
 has an English page, and on a pull request that page is `status: published`). The same PR decides the
 connections' consent cutoff, `CONNECT_MIN_POLICY_VERSION` (D259): **Direct connections → Moving the
-consent cutoff**.
+consent cutoff**. A text that still names goal, sex, weight and the Fitness HealthKit types also adds
+`<version>` to `profileBodyPolicyVersions` in `backend/internal/model/account.go` (an exact-match list,
+D315), with the test in `account_test.go`; without it, both gates (`PATCH /v1/me` `sex`/`weight_kg` and
+`sync.fitness_types`) close for every account that consents to the new version.
 
 What to watch after the merge's deploy (read-only, from the repository root):
 

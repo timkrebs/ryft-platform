@@ -1,5 +1,20 @@
 # RYFT platform — status
 
+## Privacy 2026-11-28, D304's bundled version (2026-11-28, D315, D322; #274, ready for the operator, not merged)
+
+One new version for everything (the user's decision A): resting energy, heart-rate recovery and body weight from
+Apple Health; goal, sex and weight on the profile and what is computed from them (training load, muscle recovery,
+net energy, VO₂ max change, heart-rate recovery, active time); the sync analytics events (app #137) and the Quick
+log action (D314). `PRIVACY_POLICY_VERSION` and `CONNECT_MIN_POLICY_VERSION` move to 2026-11-28, so every user
+consents again. #266 (with D316) and #267 are merged; #274 is merged with `main` and sets
+`profileBodyPolicyVersions = "2026-11-28"` (`model/account.go`, both gates) with tests. The consent-grant fix (D319,
+D320, #276) is merged; #274 merged main again on 2026-11-29 and took #276's `consent_smoke_account.sql` and its test;
+its Codex triage is D322 (was D318, which #272 holds). **Open:** #274's operator sequence in its body: (0) #276 deployed
+and the cutover check below returns no rows; (1) the smoke account's 2026-11-28 grant with nothing else merging;
+(2) the merge; (3) the deploy and site jobs green and `make smoke-prod`; (4) the way back on a rollback.
+`sync.fitness_types` stays off until the operator turns it on. Every later policy PR adds its version to that list.
+App Privacy and the app's consent list: #274's body.
+
 ## A consent grant makes its version current (2026-11-29, D319)
 
 Done (branch `store/consent-grant-current`): `POST /v1/me/consent` for an older version than the user's newest grant (the
