@@ -7893,3 +7893,34 @@ change: D316 makes §3's "you can change or remove" hold after a withdrawal too.
   either side of local midnight, Berlin (east of UTC) and Los Angeles (west), in winter, summer and the days of the
   four 2026 clock changes; the merge rows' first record lies 72 hours back, across the change for some.
   Rollback: revert; no migration, no contract change.
+
+## D318 — Codex's adversarial review of #274: a version switch is exact, so the smoke switches with it; the conservative readings (2026-11-29)
+
+Codex reviewed #274 at 881d2cd read-only. platform-lead checked each finding against the code
+(`docs/work/2026-11-28-privacy-bundle/codex-triage.md`, which lists each finding with its class).
+- **The consent gate is an exact match on the newest unrevoked grant** (`gate.Consented`). The smoke tooling said
+  "any unrevoked consent" and only warned. Now the preflight (`smoke_auth.py prepare`, before the migration) and
+  the post-rollout smoke fail on a mismatch. `consent_smoke_account.sql` makes the given version the smoke
+  account's only current consent, which it may do because the account is synthetic (D286), so it switches
+  forward before the merge and back after a rollback. Without this, a bump with the old grant fails after the
+  traffic switch and rolls back, and a pre-seeded grant cannot be switched back.
+- **A grant after a rollback must make its version current** (D319, #276). #276 merges and deploys
+  **before** #274, because #274's rollback target must already contain it.
+- **Text:** health data names Art. 6(1)(a) next to Art. 9(2)(a). The sync position (`nutrition.wearable_sync_cursors`)
+  and the sync log line (installation ID, record counts) are disclosed. The sync event's duration is described as
+  what the app shows. Health data is erased on request after a withdrawal, within one month (Art. 17(1)(b)).
+- **The user's open questions, with the default in force until answered:**
+  - A 2026-11-28 grant from an older build does not cover the new types. The build that uses them records a new
+    grant, and `sync.fitness_types` stays off until then.
+  - The Nutrition pilot's coaching stays limited to the operator's own accounts until a text names coaching.
+  - Erasure after a withdrawal is on request, done by the operator; automatic erasure is a later brief.
+- **Not blockers for #274, briefed for later:**
+  - B-3: the versioned `privacy_policy_url`, and the site published before the traffic switch.
+  - B-4: the pilot's `body_mass` in coaching.
+  - B-5: a flag-off that drops streams with a 200. Until it is fixed, nobody is turned off in `sync.fitness_types`
+    once turned on.
+  - B-6: an erasure tool.
+  - B-7: the app's analytics gate on `privacy_policy_version`.
+- **The operator sequence** is in #274's body. In short: seed the smoke account's 2026-11-28 grant with nothing
+  else merging, merge, then check the site's live version and the deploy's smoke. On a rollback, roll the site back
+  and switch the smoke grant back to 2026-11-26.

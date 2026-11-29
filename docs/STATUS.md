@@ -7,9 +7,9 @@ Apple Health; goal, sex and weight on the profile and what is computed from them
 net energy, VO₂ max change, heart-rate recovery, active time); the sync analytics events (app #137) and the Quick
 log action (D314). `PRIVACY_POLICY_VERSION` and `CONNECT_MIN_POLICY_VERSION` move to 2026-11-28, so every user
 consents again. #266 (with D316) and #267 are merged; #274 is merged with `main` and sets
-`profileBodyPolicyVersions = "2026-11-28"` (`model/account.go`, both gates) with tests. **Open:** the smoke account's
-consent for 2026-11-28 (`scripts/sql/consent_smoke_account.sql`) **before** the merge, then the merge, then the deploy
-watch and `make smoke-prod`. `sync.fitness_types` stays off until the operator turns it on. Every later policy PR adds
+`profileBodyPolicyVersions = "2026-11-28"` (`model/account.go`, both gates) with tests. **Open (D318, after Codex's review):** first the
+consent-grant fix (D319, #276) merges and deploys; then #274's operator sequence in its body (the smoke account's
+2026-11-28 grant with nothing else merging, the merge, the site and smoke check, and the way back on a rollback). `sync.fitness_types` stays off until the operator turns it on. Every later policy PR adds
 its version to that list. App Privacy and the app's consent list: #274's body.
 
 ## C1 PR 1: goal, sex and weight on the profile (2026-11-27, D306)
