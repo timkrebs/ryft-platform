@@ -1,21 +1,34 @@
 # RYFT platform — status
 
-## Nutrition ETL follow-ups: BLS rejects, two preset portions, the newest Foundation release, more German labels (2026-11-27, D313)
+## Nutrition ETL follow-ups: BLS rejects, two preset portions, the newest Foundation release, more German labels (2026-11-27, D313, D318)
 
-Done (PR `fix/nutrition-etl-followups`): BLS energy counts fibre at 2 kcal/g with a 2 kcal floor (`bls2`; 94 → 15
-rejects, 7,105 accepted over the committed extract; the 15 are organic acids, polyols and additives without fat, kept
-on purpose; the 20 skips are the twins by design). Salatgurke ½ = 200 g and Naturjoghurt 1 Becher = 150 g as curated
-preset defaults (`preset_grams`, staples 3). USDA never falls back to an older release (three attempts on the newest,
-then the kind fails). ~40 more portion heads and 11 qualifiers, plus `unmapped_heads` in the USDA summary.
-Verified locally: `tests/test_followups.py` (stdlib only, 20 tests, includes the real-CSV counts). `test_etl.py` and
-`test_bls.py` need httpx/duckdb/psycopg and ran first in CI. Reviews: `docs/work/2026-11-27-etl-followups/review.md`.
+Done (PR #272, `fix/nutrition-etl-followups`): BLS energy counts fibre at 2 kcal/g with a 2 kcal floor (`bls2`), and
+since D318 the BLS 105 g mass guard counts fibre too. Over the committed extract: 7,104 accepted, 16 rejected (12
+organic acids/polyols, 3 additives without fat, 1 H764400 Sojamehl vollfett over 105 g), 20 twins skipped by design.
+Salatgurke ½ = 200 g and Naturjoghurt 1 Becher = 150 g as curated preset defaults (`preset_grams`, staples 3). USDA
+never falls back to an older release. ~40 more portion heads and 11 qualifiers, plus `unmapped_heads`.
+Codex's review (D318): a USDA write needs the dry run's digest (`--foundation-sha256`/`--sr-legacy-sha256`). Every
+source is staged before the first write, and OFF is processed last. The job's default execution and the monthly
+schedule are dry runs. Superseded Foundation foods can be retired from a reviewed list (empty; migration 0074 grants
+`UPDATE (status)`).
+Verified locally: `test_followups.py` (25) and `test_superseded.py` (stdlib parts). `test_etl.py`, `test_bls.py` and
+`test_staging.py` run in CI. Reviews: `docs/work/2026-11-27-etl-followups/review.md`.
 
-Open, the user's (needs a new image; commands and expected counts in the PR body):
+Open, the user's (needs a new image and a Terraform apply; commands and expected counts in the PR body):
 1. After the merge: `gh workflow run deploy.yml --ref main -f publish_nutrition_etl=true`; take the digest from the
    run's **Nutrition ETL image** summary.
 2. Pin it in the local `infra/gcp/terraform.tfvars` (`nutrition_etl.image_digest`), then
-   `terraform -chdir=infra/gcp plan -out=nutrition-etl-followups.tfplan` (only the job's image changes) and apply that file.
-3. Dry runs, then writes: BLS, Foundation, SR Legacy, as in the PR body.
+   `terraform -chdir=infra/gcp plan -out=nutrition-etl-followups.tfplan`. The job's image and its args change (`--write`
+   dropped). Apply that file.
+3. Dry runs, then writes with the dry runs' `sha256`: BLS, Foundation, SR Legacy, as in the PR body. Once this image
+   is pinned, the older write commands further down this file (portions v2 step 4, ETL memory step 4) no longer work
+   as written: a bare execution is a dry run, and a USDA write needs its digest flag.
+4. Later ticket: the reviewed superseded-Foundation list (compare `foundation_food.csv` of 2026-04-30 and 2026-10-29
+   by NDB number). Until then, replaced Foundation foods stay searchable beside their successors.
+
+## The remote flag `app.structure_v2`, off (2026-11-28, D314)
+
+Done (branch `feat/flag-structure-v2`): migration **0072** seeds `app.structure_v2` enabled at 0 % with an empty allow-list, so `GET /v1/config` answers `false` for every account and `GET /v1/admin/flags` lists it. No endpoint checks it; the app (#155: new tabs, Profile behind the avatar, Quick log) does. API.md flag table, paragraph and changelog; OPERATIONS → Feature flags. 0068 and 0069 are on main; 0070 (#270) and 0071 (#271) are held by open PRs (checked 2026-11-29); the gap is safe (the migrator applies by set). Merge runs the migrate job (0072) and rolls the services; nothing else changes. For the next privacy version (D304's bundle): "which action you chose in Quick log" joins the analytics events. Open: testers on the allow-list (the user, OPERATIONS → Feature flags → `app.structure_v2`).
 
 ## C1 PR 1: goal, sex and weight on the profile (2026-11-27, D306)
 
