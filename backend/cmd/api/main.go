@@ -388,7 +388,8 @@ type handler struct {
 	accounts      *accounts
 	engine        *scoring.Engine // pure scoring with store lookups, for session completion
 	beta          config.Beta
-	// Profile policy and request time can be pinned in tests.
+	// Profile policy and request time can be pinned in tests. The policy check also gates
+	// sync.fitness_types in /v1/config; nil is model.NamesProfileBody.
 	profilePolicyNames func(string) bool
 	profileClock       func() time.Time
 	// emails answers the confirmed email of an account, for a code bound to an email; nil: no code binds.
