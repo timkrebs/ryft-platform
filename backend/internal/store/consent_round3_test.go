@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -125,6 +126,18 @@ func TestEnsureUserConsentAndRevisionOneSnapshot(t *testing.T) {
 			default:
 				t.Fatalf("EnsureUser returned consent=%v with revision %d (the grant was revision %d, the withdrawal %d): not one state",
 					r.consent, r.rev, before, before+1)
+			}
+
+			// The request's first read saw the grant, before the withdrawal committed; the refresh only waited for
+			// it. Its POST /v1/me/consent carries the revision EnsureUser returned and must not undo the withdrawal
+			// (Codex's final pass on #276): the precondition is the first read's revision, not the refresh's.
+			err := st.GrantConsentSeen(ctx, id, "2026-11-28", nil, r.rev)
+			if n := unrevokedGrants(t, pool, id); n != 0 {
+				t.Fatalf("a grant read before the withdrawal undid it: %d unrevoked grants (revision carried %d, grant %d, withdrawal %d)",
+					n, r.rev, before, before+1)
+			}
+			if !errors.Is(err, ErrConsentChanged) {
+				t.Fatalf("GrantConsentSeen = %v, want ErrConsentChanged", err)
 			}
 		})
 	}
