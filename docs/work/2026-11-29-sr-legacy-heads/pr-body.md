@@ -8,13 +8,16 @@ After #272's writes, SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before
 | quart | count | 1 US quart | 1 US-Quart. Named, not converted: SR Legacy uses the quart for liquids (946 ml) and for berries (a dry quart is 1,101 ml). |
 | inch | mass | grams, like `cubic inch` ("1 inch cube" is a length, not an amount) | grams |
 
+**A label version for USDA.** The version becomes `py-etl4:staples3:<kind>:usda2:<sha256>` (`USDA_TRANSFORM_VERSION`, bumped with every label-table change, like BLS's `bls2`). Labels are in the checksum. Under #272's unchanged version, `merge_catalog.sql` would call every relabelled row a `conflict` and write nothing. OFF and BLS versions are unchanged.
+
 Also: #272's Foundation expectation is corrected. 0 inserted / 40 updated / 379 unchanged is right. The merge is keyed by FDC ID and the checksum leaves out the release, so every accepted ID was already in the catalogue. 498 was `processed`, 419 `accepted`. STATUS, the ETL README, D324 and the archived #272 body are fixed, and STATUS has a read-only query that shows which ZIP each stored Foundation row came from.
 
 ## Expected count
 SR Legacy `unmapped_head` = 1,332 minus the counts of ear/ears, roast/roasts, quart/quarts and inch/inches in `../docs/work/2026-11-29-etl/sr-legacy-unmapped-heads.json`. This session could not read that file or download SR Legacy, so there is no local number. The next dry run confirms it.
 
 ## Tests
-`tests/test_followups.py` (29, stdlib, run locally) covers:
+`tests/test_followups.py` (30, stdlib, run locally) covers:
+- the `usda2` version and its length
 - German labels for the new heads
 - inch in grams, with `cubic inch` still winning
 - the unmapped tally
@@ -25,4 +28,4 @@ SR Legacy `unmapped_head` = 1,332 minus the counts of ear/ears, roast/roasts, qu
 ## On merge
 `deploy.yml` runs as usual for main: the migrate job (nothing new) and the services, rolled with unchanged backend code. No site job (`web/` is unchanged). The ETL image is **not** published.
 
-Nothing for you to run now. The heads ship with the next `publish_nutrition_etl` image. That image's SR Legacy and Foundation writes show the relabelled foods as `updated`, and portion IDs do not move.
+Nothing for you to run now. The heads ship with the next `publish_nutrition_etl` image. With that image, the dry run's version starts with `py-etl4:staples3:sr-legacy:usda2:` (`infra/gcp/README.md` updated). Its SR Legacy and Foundation writes show the relabelled foods as `updated` and the rest as `unchanged`, with 0 `conflict`. Portion IDs do not move.

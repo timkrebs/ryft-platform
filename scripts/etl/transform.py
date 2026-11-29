@@ -121,6 +121,22 @@ BLS_CURATION_PATH = Path(__file__).with_name("bls_curation.v1.json")
 # Part of the BLS dataset version (bls_input_digest). Bump it when bls_row_food, the forms, the main groups, the alias
 # logic or the categorizer's output for BLS changes: the same CSV then gives `updated`, never `conflict`.
 BLS_TRANSFORM_VERSION = "bls2"  # bls2 (D313): the BLS energy rule and the fibre in the mass guard, in validate()
+# usda2 (D324): the portion-label tables. Bump it whenever SIZES, UNITS, QUALIFIERS or clean_portion change what a
+# USDA row's labels say. Labels are in the checksum, and merge_catalog.sql calls a changed checksum under the same
+# dataset version a `conflict`; the bump makes the relabelled rows `updated`. Before D324 the version had no such
+# part, and D313's heads rode on the staples bump to 3.
+USDA_TRANSFORM_VERSION = "usda2"
+DATASET_VERSION_LIMIT = 100  # nutrition.food_sources.dataset_version CHECK (0043)
+
+
+def usda_version(pipeline: str, tag: str, digest: str) -> str:
+    """The dataset version of a USDA kind: pipeline, staples, kind, label tables, the release ZIP's digest."""
+    version = f"{pipeline}:staples{STAPLES['version']}:{tag}:{USDA_TRANSFORM_VERSION}:{digest}"
+    if len(version) > DATASET_VERSION_LIMIT:
+        raise ValueError(f"dataset version over {DATASET_VERSION_LIMIT} characters: {version}")
+    return version
+
+
 BLS_ALIAS_LIMIT = 6
 STAPLE_DRIFT_FRACTION = 0.01
 # The BLS main group (first letter of the code) as a category hint for classify().

@@ -8241,6 +8241,12 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   row is in the catalogue. The 40 `updated`
   are known IDs with new content; #272's new heads and qualifiers relabel portions, and portions are in the
   checksum. The query in `docs/STATUS.md` shows which ZIP each stored Foundation row came from.
+- **A label version for USDA, `usda2`.** The labels are in the checksum, and `merge_catalog.sql` makes a changed
+  checksum under an unchanged dataset version a `conflict`. The SR Legacy ZIP and staples 3 are unchanged, so the
+  version needs a new part: `py-etl4:staples3:<kind>:usda2:<sha256>` (98 characters at most, under the column's
+  100). Bump `USDA_TRANSFORM_VERSION` with every label-table change, as BLS bumps `bls2`. Not chosen: bumping
+  `PIPELINE_VERSION`, because that would also move the OFF and BLS versions for no change of theirs. Found by
+  code-reviewer on #277.
 - No migration, no API change, no image in this PR. The heads take effect with the next ETL image. Its SR Legacy and
   Foundation writes then show the relabelled foods as `updated`, and portion IDs do not move (the measure is unchanged).
 - Rollback: revert. Rows written with the new labels keep them until a write with the reverted image relabels them back.

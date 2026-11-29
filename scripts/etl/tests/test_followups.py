@@ -384,6 +384,19 @@ class PortionHeadTests(unittest.TestCase):
         self.assertEqual(summary["portions"]["unmapped_head"], 1)
         self.assertEqual(summary["unmapped_heads"], [{"head": "dollop", "count": 1}])
 
+    def test_the_usda_version_names_the_label_tables(self):
+        # A relabel under an unchanged version is a `conflict` in merge_catalog.sql; usda2 makes it `updated`.
+        digest = "a" * 64
+        self.assertEqual(transform.USDA_TRANSFORM_VERSION, "usda2")
+        for tag in ("foundation", "sr-legacy"):
+            with self.subTest(tag=tag):
+                version = transform.usda_version("py-etl4", tag, digest)
+                self.assertEqual(version, f"py-etl4:staples3:{tag}:usda2:{digest}")
+                self.assertLessEqual(len(version), transform.DATASET_VERSION_LIMIT)
+                self.assertNotEqual(version, f"py-etl4:staples3:{tag}:{digest}")  # #272's version
+        with self.assertRaises(ValueError):
+            transform.usda_version("py-etl4" + "x" * 10, "foundation", digest)
+
     def test_words_that_only_start_like_a_head_stay_unmapped(self):
         for text in ("roasted", "earth", "quartered"):
             with self.subTest(text=text):

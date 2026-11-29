@@ -8,12 +8,14 @@ The user ran #272's image, apply and eight jobs on 2026-11-29 (results: the root
   the release, so an FDC ID already in `nutrition.food_sources` is never `inserted`. All 419 accepted IDs were there:
   498 is `processed`, 419 `accepted`. Earlier Foundation writes could already have read 2026-10-29, and a new ID
   among the rejects is never written. The 40 `updated` are known IDs whose content changed, mostly #272's relabelled
-  portions. To see which ZIP each stored Foundation row came from (read-only, the owner in the SQL editor):
-  `SELECT substring(dataset_version from ':foundation:(.*)$') AS zip_sha256, count(*), min(imported_at), max(imported_at) FROM nutrition.food_sources WHERE provider='usda' AND dataset_version LIKE '%:foundation:%' GROUP BY 1 ORDER BY 2 DESC;`
-  Compare the digests with the 2026-10-29 dry run's `sha256`.
+  portions. To see the ZIP of each Foundation row's last content change (read-only, as the owner in the SQL editor;
+  `unchanged` rows keep the version of the write that last changed them):
+  `SELECT dataset_version, count(*), min(imported_at), max(imported_at) FROM nutrition.food_sources WHERE provider='usda' AND dataset_version LIKE '%:foundation:%' GROUP BY 1 ORDER BY 2 DESC;`
+  Compare the digest at the end with the 2026-10-29 dry run's `sha256`.
 - **Next portion heads** (PR `etl/sr-legacy-heads-2`, `etl: map the next SR Legacy portion heads`): `ear` (Kolben),
   `roast` (Braten), `quart` (US-Quart, named, not converted: liquid or dry), `inch` (grams, like `cubic inch`), with
-  plurals. Labels only, no grams. Expected SR Legacy `unmapped_head`: 1,332 minus these eight spellings' counts
+  plurals. Labels only, no grams. The USDA version gains `usda2` (`py-etl4:staples3:<kind>:usda2:<sha256>`). Without
+  it the relabelled rows would be `conflict` (same version, new checksum) and nothing would be relabelled. Expected SR Legacy `unmapped_head`: 1,332 minus these eight spellings' counts
   in `sr-legacy-unmapped-heads.json` (this session could not read it). No image and no jobs now; the heads ship
   with the next ETL image, whose writes show the relabelled foods as `updated`.
 
