@@ -7853,3 +7853,45 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   either side of local midnight, Berlin (east of UTC) and Los Angeles (west), in winter, summer and the days of the
   four 2026 clock changes; the merge rows' first record lies 72 hours back, across the change for some.
   Rollback: revert; no migration, no contract change.
+
+## D318 — Training load: average-heart-rate workouts, what the rollup saw, a count-only read, the year-1 clamp (2026-11-29)
+
+- **Context:** the adversarial review of PR #268 (D308) found four holes in the cardio read and one in the rounding. Additive on the contract,
+  computed on read, no migration, no model version.
+- **Average-heart-rate workouts count.** A visible, non-Train workout with an `avg_hr` and fewer than two usable
+  heart-rate samples has its load from scoring's `LoadFromAverage` (D9), stored in `workouts.trimp`; the day's
+  `daily_scores.trimp` integrates samples only and never holds it, and D308 ignored the rating because `avg_hr` is
+  present, so the workout was zero cardio load and, with the flag off, not even a data day. The read now adds the
+  *stored* `workouts.trimp` (null: not scored yet, zero) to that local date's cardio and marks the date a
+  heart-rate data day, flag on or off: it is scoring's own number, not a second formula in the API, and it is not a
+  rating, so the kill switch (D298, D299) does not apply. A rating still never adds on top of an `avg_hr` or samples.
+  Not chosen: recomputing it in the API (a second copy of the calibration), or a new `daily_scores` column (a migration
+  and a rescore for a number that is already stored).
+- **Only what the rollup saw.** Eligibility used the live samples while the day's TRIMP is the stored rollup: samples
+  uploaded after the day was scored suppressed the rating before the rescore put them into `daily_scores.trimp`, so a
+  60 minute workout at RPE 8 lost about 115 from every window until the rescore ran. A sample now counts only if
+  `samples.created_at <= daily_scores.computed_at` of the workout's local start date (no row: none counts). Before the
+  rescore the rating or the average counts, after it the samples in the day's TRIMP do, so the sum never dips. The limit:
+  a sample whose transaction commits after the scoring run read the samples (older `created_at`, invisible to the run)
+  is counted by neither side until the rescore its own event triggers; it is transient and bounded by that rescore.
+  Not chosen: a per-sample "scored" marker (a write path in scoring and a migration for a transient case).
+- **Count only.** The batched read shipped every heart-rate sample of every window to the API to run
+  `WorkoutSamples` there. `HeartRateCountsInWindows` returns one count per window and does the same selection in SQL:
+  per UTC clock hour (`floor(epoch / 3600)`, Go's `Truncate(time.Hour)`) inside the whole-hour window the source with
+  the most samples, ties to the byte-wise smallest name (`COLLATE "C"`), then the samples starting in
+  `[start, end + 1µs)`. Only `created_at <= SeenBy` samples exist for it. The eligibility is `count >= 2`. Parity with
+  `scoring.WorkoutSamples` is pinned by a store test with hand-computed cases and an api test against scoring on the
+  same random rows; if `DedupSources` changes, the SQL changes with it.
+- **Year-1 clamp.** A score row on 0001-01-15 put the lookback at 0000-12-19, which Postgres rejects: `500` on both day
+  reads. The lookback's first day and the padded workout bound stop at 0001-01-01.
+- **Decimal rounding.** `trainingLoadPart` rounded binary floats: acute 13.2 with 27.4 on the older days gives chronic
+  10.15, which float64 rounded to 10.1 (band to 13.1, `above`) where the documented decimal rule gives 10.2 (13.3,
+  `optimal`). Each sum is now snapped to whole millionths and every rounding after that is integer arithmetic, half up
+  (SCORING.md → Training load). Pinned in `internal/scoring/trainingload_test.go`.
+- **Queries:** still a fixed number per request: the day values (with `computed_at`), the flag, the workouts (with
+  rating and stored trimp, whether or not the flag is on; ratings are ignored while it is off), one count read when any
+  workout needs it, the first completed session.
+- **Pinned by** `TestDaysCountAverageHeartRateWorkouts`, `TestDaysJudgeHeartRateBySamplesTheRollupSaw`,
+  `TestDaysLookbackStopsAtYearOne`, `TestHeartRateCountsMatchScoringWorkoutSamples` (`cmd/api/trainingload_test.go`) and
+  `TestHeartRateCountsInWindowsMatchSourceSelection`, `TestTrainingLoadWorkoutsCarryStoredTRIMP`
+  (`internal/store/trainingload_test.go`). Rollback: revert; nothing stored changes.

@@ -787,21 +787,30 @@ D308 serves `DailyScore.training_load` on both day reads. The API computes it on
 stored day scores, visible workout ratings and the first completed session. It writes no stored
 number, so the scoring model version stays the same. The current day includes load so far.
 
-- **Cardio** adds the unrounded `daily_scores.trimp` and the RPE-derived TRIMP of visible workouts
-  starting on that local date with a valid session rating (1–10) and no usable heart rate. A workout has
-  usable heart rate if it has an `avg_hr` or at least two heart-rate samples after de-duplication and
-  trimming to the workout window, as in `WorkoutSamples`. A cardio data day has `hr_min > 0` or at
-  least one valid rating, including ratings that add zero load. Ratings count only while the flag
-  `recovery.checkin` is on for the account, their kill switch (D298, D299); with it off the cardio
-  part is the stored heart-rate TRIMP alone. The workout of a Train session (`session_id` set, or
-  the session's own `ryft-session` workout) is left out: its sets are the muscular part, and a
-  rating on it would count the same session twice.
+- **Cardio** adds the unrounded `daily_scores.trimp` (the day's heart-rate samples only) and, for each
+  visible workout starting on that local date with fewer than two **usable** heart-rate samples (after
+  de-duplication and trimming to the workout window, as in `WorkoutSamples`): with an `avg_hr`, the
+  workout's stored `workouts.trimp`, which workout scoring computed from that average (`LoadFromAverage`;
+  null, not scored yet, adds zero) and which the day's TRIMP does not contain; without an `avg_hr` and
+  with a valid session rating (1–10), the RPE-derived TRIMP. A rating never adds on top of an `avg_hr`
+  or of two usable samples. A workout with an `avg_hr` and fewer than two usable samples makes its date a
+  heart-rate data day whatever the ratings flag says. A cardio data day has `hr_min > 0`, such a
+  workout, or at least one valid rating, including ratings that add zero load. Ratings count only while
+  the flag `recovery.checkin` is on for the account, their kill switch (D298, D299); with it off the
+  cardio part is the stored heart-rate TRIMP plus the average-heart-rate workouts. The workout of a Train
+  session (`session_id` set, or the session's own `ryft-session` workout) is left out of all of it: its
+  sets are the muscular part, and it would count the same session twice. **Usable** means the day's
+  rollup could have seen the sample: `samples.created_at <= daily_scores.computed_at` of the workout's
+  local start date (no row: none). Rollup and eligibility then agree before and after a late upload's
+  rescore: until the rescore the average or the rating counts, afterwards the samples in the day's TRIMP
+  do, and the number never dips in between. Limit: a sample whose transaction commits after the scoring
+  run read the samples counts nowhere until the rescore its own event triggers (D318).
 - **Muscular** uses the unrounded `daily_scores.muscular_trimp`, the sum of completed session loads for
   the day. Muscular data days start on the local date of the first completed session, inclusive.
   Per-set RPE is outside this calculation.
 - A null stored load contributes zero. A date without a score row contributes no stored load, but a
-  rated workout on it still adds its RPE-derived TRIMP and makes it a cardio data day (a phone-only
-  day is the case the rating is for). Muscular data days count calendar dates even across gaps in scores.
+  rated workout on it still adds its RPE-derived TRIMP and an average-heart-rate workout its stored
+  load, and either makes it a cardio data day (a phone-only day is the case the rating is for). Muscular data days count calendar dates even across gaps in scores.
 
 `RatedWorkoutTRIMP(minutes, rpe)` uses the workout's elapsed minutes, including fractions. Set
 `i = max(0, rpe / 10 − 0.25) / 0.75`, then compute `minutes × i × 0.64 × exp(1.92 × i)`. This uses
@@ -828,6 +837,12 @@ two band edges to one decimal and the ratio of rounded acute to rounded chronic 
 `below`, `optimal` or `above` by comparing rounded acute with the rounded edges. Equality at
 either edge is `optimal`. With enough data and rounded chronic of zero, the band is 0–0, the ratio
 is null, and state is `optimal` at zero acute load and `above` at positive acute load.
+
+The arithmetic is decimal, not binary (D318). Each sum is first rounded to a whole number of
+millionths of a load point, which removes floating-point noise; every later rounding is done in
+integers and rounds half up. Example, pinned in `trainingload_test.go`: acute 13.2 and 27.4 on the
+older 21 days give chronic 40.6 / 4 = 10.15 → **10.2**, band 8.2–13.3, ratio 1.29, `optimal`
+(binary floating point gave 10.1, 13.1 and `above`).
 
 ## Model version
 

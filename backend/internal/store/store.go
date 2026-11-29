@@ -681,36 +681,50 @@ func (s *Store) SamplesBetween(ctx context.Context, userID uuid.UUID, typ string
 	})
 }
 
-// SampleWindow is one [From, To) range of SamplesInWindows.
-type SampleWindow struct{ From, To time.Time }
+// HRWindow is one workout's heart-rate question for HeartRateCountsInWindows. [From, To) is the workout's whole-hour
+// scoring.SampleWindow (the range source selection looks at), [Start, End) the workout's own window (End is
+// scoring.WorkoutWindowEnd) and SeenBy the newest samples.created_at that counts.
+type HRWindow struct{ From, To, Start, End, SeenBy time.Time }
 
-// SamplesInWindows is SamplesBetween for many windows in one query: out[i] holds the
-// samples of type typ starting in windows[i], oldest first (a sample in two
-// overlapping windows is in both). Each window is an index range scan.
-func (s *Store) SamplesInWindows(ctx context.Context, userID uuid.UUID, typ string, windows []SampleWindow) ([][]model.Sample, error) {
-	out := make([][]model.Sample, len(windows))
+// HeartRateCountsInWindows answers, per window and in order, how many heart-rate samples scoring.WorkoutSamples keeps
+// for the workout: per UTC clock hour inside [From, To) only the source with the most samples (ties to the byte-wise
+// smallest name, as DedupSources), then those starting in [Start, End). Samples created after SeenBy do not exist for
+// it. One count per window instead of every sample: the read stays small on a dense history.
+func (s *Store) HeartRateCountsInWindows(ctx context.Context, userID uuid.UUID, windows []HRWindow) ([]int, error) {
+	out := make([]int, len(windows))
 	if len(windows) == 0 {
 		return out, nil
 	}
-	froms, tos := make([]time.Time, len(windows)), make([]time.Time, len(windows))
+	n := len(windows)
+	froms, tos, starts, ends, seen := make([]time.Time, n), make([]time.Time, n), make([]time.Time, n), make([]time.Time, n), make([]time.Time, n)
 	for i, w := range windows {
-		froms[i], tos[i] = w.From, w.To
+		froms[i], tos[i], starts[i], ends[i], seen[i] = w.From, w.To, w.Start, w.End, w.SeenBy
 	}
-	rows, err := s.pool.Query(ctx, `SELECT w.k, x.type, x.start_at, x.end_at, x.value, x.unit, x.source
-		FROM unnest($3::timestamptz[], $4::timestamptz[]) WITH ORDINALITY AS w(f, t, k)
-		JOIN samples x ON x.user_id=$1 AND x.type=$2 AND x.start_at >= w.f AND x.start_at < w.t
-		ORDER BY w.k, x.start_at`, userID, typ, froms, tos)
+	rows, err := s.pool.Query(ctx, `WITH w AS (
+		  SELECT k, f, t, s, e, b FROM unnest($3::timestamptz[], $4::timestamptz[], $5::timestamptz[], $6::timestamptz[], $7::timestamptz[])
+		    WITH ORDINALITY AS u(f, t, s, e, b, k)),
+		smp AS (
+		  SELECT w.k, floor(extract(epoch FROM x.start_at)::numeric / 3600) AS hr, x.source, x.start_at, w.s, w.e
+		  FROM w JOIN samples x ON x.user_id=$1 AND x.type=$2 AND x.start_at >= w.f AND x.start_at < w.t AND x.created_at <= w.b),
+		win AS (
+		  SELECT DISTINCT ON (c.k, c.hr) c.k, c.hr, c.source
+		  FROM (SELECT k, hr, source, count(*) AS n FROM smp GROUP BY k, hr, source) c
+		  ORDER BY c.k, c.hr, c.n DESC, c.source COLLATE "C")
+		SELECT w.k, count(smp.k)
+		FROM w LEFT JOIN win ON win.k = w.k
+		  LEFT JOIN smp ON smp.k = win.k AND smp.hr = win.hr AND smp.source = win.source
+		    AND smp.start_at >= smp.s AND smp.start_at < smp.e
+		GROUP BY w.k`, userID, model.SampleHeartRate, froms, tos, starts, ends, seen)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var k int64
-		var x model.Sample
-		if err := rows.Scan(&k, &x.Type, &x.Start, &x.End, &x.Value, &x.Unit, &x.Source); err != nil {
+		var k, c int64
+		if err := rows.Scan(&k, &c); err != nil {
 			return nil, err
 		}
-		out[k-1] = append(out[k-1], x)
+		out[k-1] = int(c)
 	}
 	return out, rows.Err()
 }
@@ -796,6 +810,36 @@ func (s *Store) RatedWorkoutsBetween(ctx context.Context, userID uuid.UUID, from
 // listWorkoutsBetween reads the range; with ratings, also each workout's rating and its session load. The scoring
 // service reads without: its role has no grant on the value.
 func listWorkoutsBetween(ctx context.Context, q querier, userID uuid.UUID, from, to time.Time, includeHidden, ratings bool) ([]model.Workout, error) {
+	ws, _, err := queryWorkouts(ctx, q, userID, from, to, includeHidden, ratings, false)
+	return ws, err
+}
+
+// TrainingLoadWorkout is a visible workout with its stored heart-rate load: workouts.trimp as scoring computed it
+// (from the samples, or from the average heart rate when it has fewer than two); nil until scored.
+type TrainingLoadWorkout struct {
+	model.Workout
+	TRIMP *float64
+}
+
+// TrainingLoadWorkouts is RatedWorkoutsBetween plus each workout's stored trimp, in the same query (api only).
+func (s *Store) TrainingLoadWorkouts(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]TrainingLoadWorkout, error) {
+	ws, trimps, err := queryWorkouts(ctx, s.pool, userID, from, to, false, true, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TrainingLoadWorkout, len(ws))
+	for i := range ws {
+		out[i] = TrainingLoadWorkout{Workout: ws[i], TRIMP: trimps[i]}
+	}
+	return out, nil
+}
+
+// queryWorkouts is the shared read; trimp adds workouts.trimp as the second result (nil entries otherwise).
+func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to time.Time, includeHidden, ratings, trimp bool) ([]model.Workout, []*float64, error) {
+	stored := `NULL::float8`
+	if trimp {
+		stored = `w.trimp`
+	}
 	rating := `NULL::float8`
 	if ratings {
 		rating = `(SELECT r.session_rpe::float8 FROM workout_ratings r WHERE r.user_id = w.user_id AND r.workout_id = w.id)`
@@ -812,21 +856,24 @@ func listWorkoutsBetween(ctx context.Context, q querier, userID uuid.UUID, from,
 		  FROM workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.start_at < $3)
 		SELECT w.id, w.activity, w.start_at, w.end_at, w.avg_hr, w.max_hr, w.energy_kcal, w.distance_m, w.source, w.strain,
 		  w.muscular_load, w.session_id, w.model_version, dups.sources, CASE WHEN w.hidden THEN w.duplicate_of END,
-		  `+rating+`
+		  `+rating+`, `+stored+`
 		FROM ws w LEFT JOIN dups ON dups.id = w.id AND NOT w.hidden
 		WHERE $5::bool OR NOT w.hidden
 		ORDER BY w.start_at, w.id`, userID, from, to, model.SessionSource, includeHidden)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.Workout, error) {
+	var trimps []*float64
+	ws, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.Workout, error) {
 		var w model.Workout
-		var rpe *float64
+		var rpe, t *float64
 		err := r.Scan(&w.ID, &w.Activity, &w.Start, &w.End, &w.AvgHR, &w.MaxHR, &w.EnergyKcal, &w.DistanceM, &w.Source, &w.Strain,
-			&w.MuscularLoad, &w.SessionID, &w.ModelVersion, &w.AlsoRecordedBy, &w.DuplicateOf, &rpe)
+			&w.MuscularLoad, &w.SessionID, &w.ModelVersion, &w.AlsoRecordedBy, &w.DuplicateOf, &rpe, &t)
 		withRating(&w, rpe)
+		trimps = append(trimps, t)
 		return w, err
 	})
+	return ws, trimps, err
 }
 
 // SetWorkoutDuplicates stores which workouts of a local day are another source's
@@ -1215,18 +1262,20 @@ type TrainingLoadDay struct {
 	TRIMP         float64
 	HRMin         int
 	MuscularTRIMP float64
+	// ComputedAt is when scoring last wrote the row: the samples it could have integrated were created by then.
+	ComputedAt time.Time
 }
 
 // TrainingLoadDays returns the load inputs of scored days in [from,to] (local dates).
 func (s *Store) TrainingLoadDays(ctx context.Context, userID uuid.UUID, from, to string) ([]TrainingLoadDay, error) {
-	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), coalesce(trimp, 0), coalesce(hr_min, 0), coalesce(muscular_trimp, 0)
+	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), coalesce(trimp, 0), coalesce(hr_min, 0), coalesce(muscular_trimp, 0), computed_at
 		FROM daily_scores WHERE user_id=$1 AND day >= $2::date AND day <= $3::date`, userID, from, to)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (TrainingLoadDay, error) {
 		var d TrainingLoadDay
-		err := r.Scan(&d.Day, &d.TRIMP, &d.HRMin, &d.MuscularTRIMP)
+		err := r.Scan(&d.Day, &d.TRIMP, &d.HRMin, &d.MuscularTRIMP, &d.ComputedAt)
 		return d, err
 	})
 }

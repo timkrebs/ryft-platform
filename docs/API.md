@@ -2268,21 +2268,32 @@ and rounded chronic load of zero, both band edges are zero and `ratio` is `null`
 
 The daily load behind it:
 
-- **Cardio** is the stored, unrounded day TRIMP plus the TRIMP from visible workouts that start that local
-  day, have a valid session RPE (1–10) and have no usable heart rate. Scoring's rule requires fewer than
-  two heart-rate samples in the workout window after source de-duplication and no `avg_hr` for the rating
-  to add load. Rated workouts use `strain.trimp`'s scale and its 0.25 heart-rate-reserve floor, so a
-  rating below 3 adds no load (it still makes a data day); `sex` does not enter the load. The workout of a
-  Train session is left out (its sets are the muscular part, so its rating would count it twice). Ratings count only
-  while `recovery.checkin` is on for the account (the flag is their kill switch, **Recovery without a watch**).
+- **Cardio** is the stored, unrounded day TRIMP (the day's heart-rate samples) plus, for the visible workouts that
+  start that local day, the load of those with **fewer than two usable heart-rate samples** (after source
+  de-duplication, inside the workout window, as scoring counts them). The workout of a Train session is left out of
+  both cases: its sets are the muscular part, so it would be counted twice.
+  - With an `avg_hr`: the workout's own stored load, the one scoring computed from that average over its duration
+    (`0` while it is not scored yet). The day's TRIMP does not hold it, because the day integrates samples only. A
+    session rating never adds on top. This holds **whether the ratings flag is on or off.**
+  - Without an `avg_hr`, and with a valid session RPE (1-10): the rating's TRIMP, on `strain.trimp`'s scale and its
+    0.25 heart-rate-reserve floor, so a rating below 3 adds no load (it still makes a data day); `sex` does not enter
+    the load. Ratings count only while `recovery.checkin` is on for the account (the flag is their kill switch,
+    **Recovery without a watch**).
+
+  A sample is *usable* only if the day's stored TRIMP could have seen it: it was created no later than the
+  `computed_at` of the score row of the workout's local start date (no row: none is). A heart-rate upload that
+  arrives after the day was scored therefore changes nothing until the rescore it triggers has put it into the day's
+  TRIMP, and the number does not dip in between. The limit: a sample whose transaction commits after that scoring run
+  read the samples is counted by neither side until the rescore its own event triggers.
   See [Training load (Fitness)](SCORING.md#training-load-fitness).
 - **Muscular** is the stored, unrounded `muscular_trimp`, the sum of the day's completed sessions' loads.
-- **`days_with_data`**: cardio counts the days of the 28 with heart-rate data (`hr_min` > 0) or a rated
-  workout (while the flag is on). Muscular counts calendar days on or after the local date of the account's
-  first completed session, including days without a score.
+- **`days_with_data`**: cardio counts the days of the 28 with heart-rate data (`hr_min` > 0), with a workout that has an
+  `avg_hr` and fewer than two usable samples (flag on or off), or with a rated workout (while the flag is on). Muscular
+  counts calendar days on or after the local date of the account's first completed session, including days without a
+  score.
 
-Null stored TRIMP values contribute zero. A date without a score has no stored load, but a rated
-workout on it still adds its rated TRIMP and counts as a cardio data day. The first example has optimal cardio load and below-band muscular load. The second
+Null stored TRIMP values contribute zero. A date without a score has no stored load, but a
+workout on it that counts as above still adds its load and counts as a cardio data day. The first example has optimal cardio load and below-band muscular load. The second
 shows a new account with only six cardio data days and no completed sessions.
 
 <!-- type: model.TrainingLoad*2 shape -->
@@ -5215,6 +5226,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-11-29 | **[Training load](#training-load-dailyscoretraining_load): workouts with an average heart rate count, and late heart-rate uploads do not dip the load (D318).** Additive. No shape change: no field, route, status code or enum moves, and the app needs no decode change. **Numbers that move:** (1) an account with workouts that have an `avg_hr` and fewer than two usable heart-rate samples (a watch that sent the workout's summary but no curve) gains their stored load in the cardio part and their dates as cardio data days, with `recovery.checkin` on or off; before, such a workout added no load (the day's TRIMP is the samples alone, and its rating was ignored because `avg_hr` is present), and with the flag off its date was not even a data day. A rating never adds on top of an `avg_hr`. So `cardio.acute_7d`, `chronic_28d_weekly`, `days_with_data` and, with them, `ratio` and `state` can rise for such accounts; accounts without these workouts see no change. (2) A heart-rate sample counts for a workout only if it was created no later than the `computed_at` of the score row of the workout's local start date, so a late upload no longer removes a rated workout's load before the rescore adds the samples to the day's TRIMP (a 60 minute workout at RPE 8 lost about 115 from every window containing it). (3) A score row in year 1 (`0001-…`) no longer answers `500` on `GET /v1/days` and `GET /v1/days/{day}`: the lookback stops at 0001-01-01. No migration, no flag, no model version change (computed on read). **Old builds and the app:** nothing to do. |
 | 2026-11-28 | **Clearing `sex` or `weight_kg` needs no consent (D316).** A `PATCH /v1/me` whose `sex` and `weight_kg` are absent or `null` is no longer refused with `403 consent_required`: removing data never needs consent. Setting either to a value still needs a consent to a policy version that names them, and a body that sets one and clears the other is still refused whole. Relaxes a refusal only; no field or shape changes. **The app:** offer "remove" for sex and weight whatever the consent. |
 | 2026-11-27 | **[Training load is served](#training-load-dailyscoretraining_load)** (D308, D304 implementation PR 2). Additive. `GET /v1/days` and `GET /v1/days/{day}` return `DailyScore.training_load` on scored rows, with `null` on the never-scored detail placeholder. No shape change from the contract; the examples are typed now, and the rounding is pinned (one decimal for the sums and the band, two for `ratio`; `state` compares the rounded values, so an edge is `optimal`). Session ratings add to the cardio part only while `recovery.checkin` is on for the account (D298, D299), so today, with the flag at 0 %, the cardio part is heart-rate TRIMP alone. No migration, no flag, no model version change (computed on read). **Old builds:** ignore it. **The app:** show the Fitness tiles and chart from the live field, decode every figure as a number, show `state: null` as "not enough data yet" (it is `null` while `days_with_data` < 21), and present the band as a training guide, never as an injury risk. |
 | 2026-11-27 | **`POST /v1/sync`: a per-sample bound for `basal_energy` and `heart_rate_recovery`** (D312; platform PR #267, branch `feat/sync-fitness-types`). No shape change: no field added, renamed, removed or retyped. **Behaviour (with D304's types, not served yet):** a `basal_energy` value outside 0–5 000 kcal or a `heart_rate_recovery` value outside 0–120 bpm is not stored and is counted `ignored.samples.unknown_type`; the answer stays `200` and the rest of the request is stored. `body_mass` keeps its `422` outside 25–350 kg. **Old builds:** send none of these types. **The app:** nothing; do not resend an ignored sample. **Swift:** none. |

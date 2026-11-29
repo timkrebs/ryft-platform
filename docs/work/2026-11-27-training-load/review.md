@@ -34,3 +34,16 @@ Checked and sound per the reviewer: windows, ÷4, rounding and state from rounde
 data days, the usable-heart-rate rule (no double count), no `sex`, the placeholder `null`, user scoping of all four
 queries, error strings without values, the calibration (RPE 3/5/8/10 → 2.9/24.3/115.1/261.9), and the api test's
 expected numbers recomputed by hand.
+
+## Codex adversarial review at 90e8487 (2026-11-29): five confirmed, D318
+
+| # | Finding | Severity | Outcome |
+| --- | --- | --- | --- |
+| 1 | `avg_hr` workouts without samples add no cardio load (day TRIMP is samples only, rating suppressed) | medium | confirmed; the stored `workouts.trimp` counts and the date is a heart-rate data day, flag on or off. Additive contract change (API.md changelog 2026-11-29), no shape change |
+| 2 | A late HR sync suppresses the rating before the rescore adds the samples to the day TRIMP | medium | confirmed; only samples with `created_at <= computed_at` of the workout's start-date row count (no row: none). Transient limit documented |
+| 3 | The batched HR read ships every sample per window | medium | confirmed; `SamplesInWindows` replaced by `HeartRateCountsInWindows`, one count per window, `DedupSources` in SQL |
+| 4 | Binary rounding: chronic 10.15 → 10.1, `above` instead of 10.2, `optimal` | medium | confirmed by a failing test (10.1 / 8.1 / 13.1 / 1.31 / above); fixed in integer millionths, half up; muscular and cardio pinned |
+| 5 | A year-1 score row makes a year-0 lookback, 500 | low | confirmed (same as code-reviewer #3, which had only clamped the request range); lookback and workout bound clamped to 0001-01-01 |
+
+Owners: scoring-scientist (4), backend-engineer (1, 2, 3, 5). The DB tests could not run locally (no reachable Postgres
+in the sandbox); CI's Postgres job is their first run.
