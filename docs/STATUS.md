@@ -26,6 +26,10 @@ from `backend` roll; the site is unchanged. **It must land and be deployed befor
 #274's rollback target has to contain it. #274 then merges main and takes this PR's `consent_smoke_account.sql` and its
 test.
 
+## The remote flag `app.structure_v2`, off (2026-11-28, D314)
+
+Done (branch `feat/flag-structure-v2`): migration **0072** seeds `app.structure_v2` enabled at 0 % with an empty allow-list, so `GET /v1/config` answers `false` for every account and `GET /v1/admin/flags` lists it. No endpoint checks it; the app (#155: new tabs, Profile behind the avatar, Quick log) does. API.md flag table, paragraph and changelog; OPERATIONS → Feature flags. 0068 and 0069 are on main; 0070 (#270) and 0071 (#271) are held by open PRs (checked 2026-11-29); the gap is safe (the migrator applies by set). Merge runs the migrate job (0072) and rolls the services; nothing else changes. For the next privacy version (D304's bundle): "which action you chose in Quick log" joins the analytics events. Open: testers on the allow-list (the user, OPERATIONS → Feature flags → `app.structure_v2`).
+
 ## C1 PR 1: goal, sex and weight on the profile (2026-11-27, D306)
 
 Done (branch `feat/profile-goal-body`): migration `0068_profile_goal_body.sql` (four nullable `users` columns). `GET`/`PATCH /v1/me` always carry `goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at`. `goal` can be set now. Setting `sex` or `weight_kg` answers `403 consent_required` until a policy version names them (`model.NamesProfileBody`, empty); clearing them to `null` needs no consent (D316). The HealthKit weight is also read only while `sync.fitness_types` is on (not seeded). The newest weigh-in wins, and a tie goes to manual. The goal→Nutrition table is in `scoring.NutritionGoalFor`. On merge, the migrate job adds the columns and api, ingest and scoring roll. Nothing changes for an account until it sets a goal.
