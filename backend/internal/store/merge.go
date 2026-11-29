@@ -342,7 +342,11 @@ func (m merger) run(res *MergeResult) error {
 	case fromConsent:
 		if _, err := m.exec(`INSERT INTO consents (user_id, kind, policy_version, granted_at, app_version)
 			SELECT $2::uuid, kind, policy_version, granted_at, app_version FROM consents
-			WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL ORDER BY granted_at DESC LIMIT 1`, m.from, m.to); err != nil {
+			WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL ORDER BY granted_at DESC, id DESC LIMIT 1`, m.from, m.to); err != nil {
+			return err
+		}
+		// A consent event of to (D319): a grant request that read to before the merge is refused, not recorded.
+		if _, err := m.exec(bumpConsentRev, m.to); err != nil {
 			return err
 		}
 		res.Consent = "copied"

@@ -47,30 +47,35 @@ func (s *Store) Ready(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // ---- users / devices -------------------------------------------------------
 
-// userColumns' two consent subqueries are currentConsentSQL's selection (newest unrevoked by granted_at): the
-// confirmation read (GET /v1/me) and the request's grant, which the sync recheck compares, see the same row as the
-// locked readers. The writers keep granted_at unique per user (D319), so both subqueries pick the same row.
+// userColumns' three consent subqueries are currentConsentSQL's selection (newest unrevoked by granted_at, then
+// id): the confirmation read (GET /v1/me) and the request's grant, which the rechecks compare by id, see the same
+// row as the locked readers, and all three pick the same row. consent_rev is the revision the request read
+// (D319): POST /v1/me/consent records only while it is still the account's.
 const userColumns = `id, name, email, provider, tz, max_hr, sleep_base_min, sleep_base_source,
 	sleep_base_learned_min, sleep_base_learned_at, notify_categories,
 	to_char(quiet_from, 'HH24:MI'), to_char(quiet_to, 'HH24:MI'), beta_access_at IS NOT NULL,
 	(SELECT c.policy_version FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
-	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC LIMIT 1),
+	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
 	(SELECT c.granted_at FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
-	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC LIMIT 1),
-	birth_year, max_hr_source, goal, sex, weight_manual_kg::double precision, weight_manual_at`
+	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
+	birth_year, max_hr_source, goal, sex, weight_manual_kg::double precision, weight_manual_at,
+	(SELECT c.id FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
+	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
+	consent_rev`
 
 func scanUser(row pgx.Row, extra ...any) (model.User, error) {
 	var u model.User
 	var cats map[string]bool
 	var from, to, consent *string
 	var consentAt *time.Time
+	var consentID *int64
 	err := row.Scan(append([]any{&u.ID, &u.Name, &u.Email, &u.Provider, &u.TZ, &u.MaxHR, &u.SleepBaseMin,
 		&u.SleepBaseSource, &u.SleepBaseLearnedMin, &u.SleepBaseLearnedAt, &cats, &from, &to,
 		&u.BetaAccess, &consent, &consentAt, &u.BirthYear, &u.MaxHRSource,
-		&u.Goal, &u.Sex, &u.WeightManualKG, &u.WeightManualAt}, extra...)...)
+		&u.Goal, &u.Sex, &u.WeightManualKG, &u.WeightManualAt, &consentID, &u.ConsentRev}, extra...)...)
 	u.Notifications = prefsOf(cats, from, to)
-	if consent != nil && consentAt != nil {
-		u.Consent = &model.Consent{PolicyVersion: *consent, GrantedAt: consentAt.UTC()}
+	if consent != nil && consentAt != nil && consentID != nil {
+		u.Consent = &model.Consent{PolicyVersion: *consent, GrantedAt: consentAt.UTC(), ID: *consentID}
 	}
 	return u, err
 }

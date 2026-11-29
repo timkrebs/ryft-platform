@@ -1,0 +1,11 @@
+-- The account's consent revision (D319, Codex's second pass on #276). Under lockApply, it is bumped by:
+--   - every consent grant that records a row;
+--   - every withdrawal, also one with no active grant;
+--   - the merge's consent copy;
+--   - the operator's smoke SQL.
+-- Every request reads it with the user row. POST /v1/me/consent records only while the revision under the lock is
+-- still the one its request read, so a delayed grant can neither replace a newer grant nor undo a withdrawal
+-- (two "no consent" states are no longer the same state).
+-- Additive: a constant default, no rewrite. The revision before this one (the rollback target) never reads it.
+-- The services' table-level grants on users cover the new column (0009).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_rev bigint NOT NULL DEFAULT 0;

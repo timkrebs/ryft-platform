@@ -407,22 +407,21 @@ func TestConsentGrantAfterClockStep(t *testing.T) {
 }
 
 // grantAsRead is POST /v1/me/consent's grant by a request that read the account as read.
-// RED SHIM: maps the helpers onto 81aa6f1's API so the new tests run against the old code; the fix replaces it.
+// grantAsRead is POST /v1/me/consent's grant by a request that read the account as read.
 func grantAsRead(ctx context.Context, st *Store, id uuid.UUID, version string, read model.User) error {
-	superseded, err := st.GrantConsentSeen(ctx, id, version, nil, read.Consent)
-	if err == nil && superseded {
-		return errRedShimSuperseded
-	}
-	return err
+	return st.GrantConsentSeen(ctx, id, version, nil, read.ConsentRev)
 }
 
-var errRedShimSuperseded = errors.New("superseded (red shim)")
-
 // isConsentChanged says whether err is the grant's refusal because the account's consent changed since the read.
-func isConsentChanged(err error) bool { return errors.Is(err, errRedShimSuperseded) }
+func isConsentChanged(err error) bool { return errors.Is(err, ErrConsentChanged) }
 
-// bumpRevForTest: 81aa6f1 has no consent revision.
-func bumpRevForTest(_ context.Context, t *testing.T, _ pgx.Tx, _ uuid.UUID) { t.Helper() }
+// bumpRevForTest is RevokeConsent's revision step, for a withdrawal a test writes under a held lock.
+func bumpRevForTest(ctx context.Context, t *testing.T, tx pgx.Tx, id uuid.UUID) {
+	t.Helper()
+	if _, err := tx.Exec(ctx, bumpConsentRev, id); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestInviteCodes(t *testing.T) {
 	st, pool := testStore(t)

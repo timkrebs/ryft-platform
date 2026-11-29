@@ -7873,3 +7873,38 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   - **Pinned by** `TestConsentDelayedGrantFromRetiringRevision` (two connections and the lock; also the rollback,
     double-tap and withdrawal cases), `TestConsentRevokeAfterWaitingGrant` (two connections) and
     `TestConsentGrantAfterClockStep`.
+- **Amended after Codex's second pass on #276 (four findings, each first reproduced red in CI against 81aa6f1):**
+  - **A withdrawal undone by a delayed grant.** The seen-check compared consent states, and "no consent" before
+    another device's grant and withdrawal equals "no consent" after them. A grant read before both would land
+    and undo the withdrawal. Fix: a **durable per-account consent revision**, `users.consent_rev` (migration
+    `0070`, `bigint NOT NULL DEFAULT 0`). Every grant that records, every withdrawal (also one with no active grant),
+    the merge's consent copy and the smoke SQL move it under `lockApply`. Auth reads it with the user row, and
+    `GrantConsentSeen` records only while it is still the revision the request read (a compare-and-set). The
+    no-op for an already-current version stays ahead of the check, so a double tap stays `204`. This replaces the
+    state comparison rather than adding another special case.
+  - **A regrant dated before the withdrawal it follows; a same-time regrant taken for the withdrawn grant.** Grants
+    and withdrawals take a **consent event time**, `consentEventAtSQL`: `clock_timestamp()` after the lock, but
+    strictly after every `granted_at` and `revoked_at` the account has. Events keep the lock's order across clock
+    steps, and two of a user's events never share a time. The rechecks (`requireGrant`) compare grants by their
+    immutable **`consents.id`**, which `userColumns` now carries (`model.Consent.ID`, not in JSON). The one selection
+    orders `granted_at DESC, id DESC`. 0046–0049 order by `granted_at` alone and pick the same row, because times are unique.
+  - **`204` for a superseded grant.** It is now **`409 consent_changed`** (`API.md`, additive error code). Today's
+    TestFlight build was checked read-only (`OnboardingCoordinator.agree()`, `ConsentState.consented()`,
+    `APIErrorBody`). On `204` it calls `consented()`, which ends a withdrawal and clears the refusal, then starts the
+    sync, which is refused `403`. So a `204` would have told the app something false. On the `409` the unknown code
+    decodes to `nil` and the consent step shows its generic error. Nothing is recorded locally, and the next tap is a
+    new request with a fresh revision, so it lands. Nothing strands: the build treats only `204` as success, and
+    the `409` reaches it only in the rare race.
+  - **The smoke consent SQL** made a version current only when no unrevoked row of it existed (so A, B, A left B
+    current), used the transaction's `now()` and had no final check. Now it is a no-op only when the version
+    already is the current consent. Otherwise it revokes every other unrevoked row and adds one, dated by the
+    event time, and moves the revision. It raises (all or nothing) unless exactly one unrevoked row, for the
+    version, remains. #274 had its own copy (revoke the others, `now()`). This one is a superset, and #274 takes it
+    when it merges main.
+  - **Residual:** during #276's own rollout the old revision writes consents without moving the revision. A
+    grant on the new revision read before such a write lands as in 81aa6f1. This lasts only as long as the traffic
+    switch and is accepted. Rollback: revert the code. `0070` stays (an unused column with a default is harmless to
+    the old code, which does not read it).
+  - **Pinned by** `TestConsentGrantReadBeforeGrantAndWithdrawal` (sequential, waiting on the lock, and an empty
+    withdrawal), `TestConsentRegrantAfterWithdrawal`, `TestConsentChangedConflict` (cmd/api) and
+    `TestConsentSmokeAccountScript` (forward, back over an older unrevoked row, a clock step, the final check).

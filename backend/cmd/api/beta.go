@@ -62,17 +62,19 @@ func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := userOf(r)
-	superseded, err := h.st.GrantConsentSeen(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.Consent)
-	if err != nil {
-		httpx.Fail(w, r, err)
-		return
-	}
-	if superseded {
-		// Another grant or a withdrawal committed after this request read the account (D319): the newer state
-		// stays, nothing is recorded. 204 as before #276; the app's confirmation read shows what is current.
+	err := h.st.GrantConsentSeen(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev)
+	if errors.Is(err, store.ErrConsentChanged) {
+		// Another grant or a withdrawal committed after this request read the account (D319): nothing is recorded
+		// and the newer state stays. Not a 204: the consent the user agreed to is not in force. The app shows an
+		// error on the consent step (any status but 422), and agreeing again is a new request that reads the account.
 		metrics.Consents.WithLabelValues("superseded").Inc()
 		h.log.InfoContext(r.Context(), "consent superseded", "policy_version", p.PolicyVersion)
-		w.WriteHeader(http.StatusNoContent)
+		httpx.WriteCodedError(w, r, http.StatusConflict, model.CodeConsentChanged,
+			"the account's consent changed while this request was on its way: read GET /v1/me and agree again if consent is still needed")
+		return
+	}
+	if err != nil {
+		httpx.Fail(w, r, err)
 		return
 	}
 	metrics.Consents.WithLabelValues("granted").Inc()

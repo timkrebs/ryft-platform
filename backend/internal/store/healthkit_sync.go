@@ -77,7 +77,7 @@ func requireGrant(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model.C
 	if err != nil {
 		return err
 	}
-	if !sameConsent(current, grant) {
+	if !sameGrant(current, grant) { // by the grant's id: a regrant of the same version is another grant (D319)
 		return ErrHealthKitConsentChanged
 	}
 	return nil
