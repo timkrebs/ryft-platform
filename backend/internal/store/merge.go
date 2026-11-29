@@ -25,7 +25,7 @@ type MergeTable struct {
 // MergeResult is the plan (a dry run) or the outcome of a merge.
 type MergeResult struct {
 	Tables      []MergeTable
-	Consent     string     // "copied", "kept" (to has one) or "none"
+	Consent     string     // "copied" (to never decided), "kept" (to has one), "withdrawn" (to withdrew, from's grant not copied, D320) or "none"
 	BetaAccess  string     // "copied", "kept" or "none"
 	FirstRecord *time.Time // the earliest moved record: where the rescore starts
 	ExerciseIDs []uuid.UUID
@@ -46,8 +46,8 @@ func (s *Store) ScoredDays(ctx context.Context, id uuid.UUID) (int, error) {
 }
 
 // MergeUsers moves everything of from to to, in one transaction (D90): raw data,
-// devices and push tokens, Train, the journal, sources, feedback, the codes it redeemed; a consent and
-// beta access only when to has none. from's App Attest keys and challenges are deleted, not moved
+// devices and push tokens, Train, the journal, sources, feedback, the codes it redeemed; a consent only
+// when to never decided (a withdrawn to stays withdrawn, D319) and beta access only when to has none. from's App Attest keys and challenges are deleted, not moved
 // (device credentials of the old account). Where both have the same row (a sample, a
 // device id, a session id, a journal day), to's is kept and from's dropped.
 // Scores are not moved: the caller rescores to. The real run then erases from in the
@@ -328,17 +328,25 @@ func (m merger) run(res *MergeResult) error {
 		}
 		res.Tables = append(res.Tables, MergeTable{Table: table, Dropped: n, Rule: "from's device credentials: deleted, never moved"})
 	}
-	// A consent and beta access only when to has none: the same person gave them.
-	var toConsent, fromConsent bool
+	// from's consent is copied only into an account that never decided: no health_processing row and consent_rev 0.
+	// An account with an active grant keeps it; one that withdrew (its rows revoked, or a withdrawal with no grant,
+	// which moved only consent_rev) stays withdrawn and needs a fresh grant (D319). Beta access follows below: only
+	// when to has none.
+	var toActive, toAny, fromConsent bool
+	var toRev int64
 	if err := m.tx.QueryRow(m.ctx, `SELECT
 		  EXISTS (SELECT 1 FROM consents WHERE user_id = $2 AND kind = 'health_processing' AND revoked_at IS NULL),
-		  EXISTS (SELECT 1 FROM consents WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL)`,
-		m.from, m.to).Scan(&toConsent, &fromConsent); err != nil {
+		  EXISTS (SELECT 1 FROM consents WHERE user_id = $2 AND kind = 'health_processing'),
+		  EXISTS (SELECT 1 FROM consents WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL),
+		  (SELECT consent_rev FROM users WHERE id = $2)`,
+		m.from, m.to).Scan(&toActive, &toAny, &fromConsent, &toRev); err != nil {
 		return fmt.Errorf("consents: %w", err)
 	}
 	switch {
-	case toConsent:
+	case toActive:
 		res.Consent = "kept"
+	case (toAny || toRev != 0) && fromConsent: // from's grant is held back; without one there is nothing to hold: "none"
+		res.Consent = "withdrawn"
 	case fromConsent:
 		if _, err := m.exec(`INSERT INTO consents (user_id, kind, policy_version, granted_at, app_version)
 			SELECT $2::uuid, kind, policy_version, granted_at, app_version FROM consents

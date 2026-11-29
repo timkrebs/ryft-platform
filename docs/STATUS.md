@@ -21,8 +21,28 @@ After Codex's second pass:
 - `scripts/sql/consent_smoke_account.sql` makes the version the only unrevoked consent (also an already-granted one
   after a rollback), dates and revises like the app, and raises if the version would not end up current.
 
-On merge, `deploy.yml`'s migrate job applies `0073` (one column with a default, no backfill), then the services built
-from `backend` roll; the site is unchanged. **It must land and be deployed before #274 (privacy 2026-11-28) merges**:
+After Codex's third pass (D320; the last code round, later edge cases get a D-record):
+- Auth reads the consent and the revision in one snapshot.
+- The admin merge keeps the destination's withdrawal and reports `withdrawn`.
+- DeleteUser takes `lockApply`, which removes the deadlock with a withdrawal.
+- Each provider-inbox revision is bound to the grant it was admitted under (`provider_inbox.consent_id`, migration
+  `0074`).
+- The overlap of old and new writers at a traffic switch is at most 60 s (the api's request timeout). It is accepted
+  and detected, not fenced.
+
+On merge, `deploy.yml`'s migrate job applies `0073` and `0074`. Each is one column, with a default or nullable, and
+no backfill. Then the services built from `backend` roll; the site is unchanged. **Once the deploy is green**, run
+the cutover check once in the Supabase SQL editor (read-only). `<from>` and `<to>` are the deploy run's start and
+end in UTC (`gh run list --workflow deploy.yml --limit 1`, then `gh run view <id>`):
+```sql
+SELECT r.user_id, r.revoked_at, g.granted_at FROM consents r
+JOIN consents g ON g.user_id = r.user_id AND g.kind = 'health_processing' AND g.revoked_at IS NULL
+  AND g.id > r.id AND g.granted_at BETWEEN r.revoked_at - interval '2 minutes' AND r.revoked_at + interval '2 minutes'
+WHERE r.kind = 'health_processing' AND r.revoked_at BETWEEN '<from>'::timestamptz AND '<to>'::timestamptz + interval '1 minute';
+```
+Expect no rows. Each row is an account whose withdrawal the old revision may have recorded without the revision
+(D320): ask the tester, who withdraws again in the app if they meant to. This check belongs in #274's sequence,
+after "#276 merged and deployed" and before #274 merges. Run it again after any revert past #276. **It must land and be deployed before #274 (privacy 2026-11-28) merges**:
 #274's rollback target has to contain it. #274 then merges main and takes this PR's `consent_smoke_account.sql` and its
 test.
 

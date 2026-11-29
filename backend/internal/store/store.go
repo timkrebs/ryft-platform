@@ -138,21 +138,28 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 		if deleted {
 			return ErrDeleted
 		}
-		var err error
+		// The write returns no row. A RETURNING of userColumns would pair the new row version (what the
+		// statement waited for: a withdrawal's consent_rev) with consent subqueries read at the statement's
+		// older snapshot (the grant still active): a state that never existed (D319). The read below is a new
+		// statement, one snapshot for both, and the write holds the row lock, so nothing commits in between.
 		if id.MustExist {
-			out, err = scanUser(tx.QueryRow(ctx, `UPDATE users SET last_seen_at = now() WHERE id=$1 RETURNING `+userColumns, id.ID))
-			if errors.Is(err, pgx.ErrNoRows) {
+			tag, err := tx.Exec(ctx, `UPDATE users SET last_seen_at = now() WHERE id=$1`, id.ID)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
 				return ErrNotFound
 			}
-			return err
-		}
-		out, err = scanUser(tx.QueryRow(ctx, `INSERT INTO users (id, name, email, provider, last_seen_at)
+		} else if _, err := tx.Exec(ctx, `INSERT INTO users (id, name, email, provider, last_seen_at)
 			VALUES ($1, $2, NULLIF($3,''), NULLIF($4,''), now())
 			ON CONFLICT (id) DO UPDATE SET last_seen_at = now(),
 			  name     = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE users.name END,
 			  email    = COALESCE(EXCLUDED.email, users.email),
-			  provider = COALESCE(EXCLUDED.provider, users.provider)
-			RETURNING `+userColumns, id.ID, id.Name, id.Email, id.Provider))
+			  provider = COALESCE(EXCLUDED.provider, users.provider)`, id.ID, id.Name, id.Email, id.Provider); err != nil {
+			return err
+		}
+		var err error
+		out, err = scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1`, id.ID))
 		return err
 	})
 	return out, err
@@ -163,16 +170,22 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 // tokens cannot recreate the account. Idempotent. The user row is locked
 // first: syncs in flight (which hold a key-share lock through their foreign
 // keys) finish before the delete, later ones fail their foreign-key check.
+//
+// Locks, in the merge's order (D302): lockUser, then lockApply, then rows. A withdrawal holds lockApply and then
+// its consent rows and the users row (the revision), so a delete that locked the users row first and then waited
+// for the consent rows would cross it and be aborted as a deadlock (40P01), either side (D319).
 func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, lockUser, id); err != nil {
-			return err
+		for _, lock := range []string{lockUser, lockApply} {
+			if _, err := tx.Exec(ctx, lock, id); err != nil {
+				return err
+			}
 		}
 		return eraseUser(ctx, tx, id)
 	})
 }
 
-// eraseUser is DeleteUser's body, in the caller's transaction, which holds lockUser(id): the tombstone, the
+// eraseUser is DeleteUser's body, in the caller's transaction, which holds lockUser(id) and lockApply(id): the tombstone, the
 // lock on the users row, the Apple token and the connection tokens kept for their revocation, and every delete.
 // MergeUsers runs it on the account it merged away, so the move and the erasure commit together.
 func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {

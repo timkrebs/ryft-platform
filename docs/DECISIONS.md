@@ -7930,3 +7930,66 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   - **Pinned by** `TestConsentGrantReadBeforeGrantAndWithdrawal` (sequential, waiting on the lock, and an empty
     withdrawal), `TestConsentRegrantAfterWithdrawal`, `TestConsentChangedConflict` (cmd/api) and
     `TestConsentSmokeAccountScript` (forward, back over an older unrevoked row, a clock step, the final check).
+
+## D320 — #276's third Codex pass: four races closed in code, the cutover overlap bounded, no further code round (2026-11-29)
+
+The architect scoped this round: these four findings are fixed in code, the two overlap findings get this record, and
+later edge cases get a D-record, not another code round. Each fix was first reproduced red in CI against 10673cd.
+- **Auth's consent and revision come from one snapshot** (finding 2). EnsureUser's refresh upsert (and the `MustExist`
+  update) could wait behind a withdrawal's `UPDATE users`. Under Read Committed, `RETURNING` then gave the new
+  `consent_rev` but the consent subqueries' older snapshot: active consent with the post-withdrawal revision, which a
+  POST carried into its compare-and-set. Now the write returns nothing, and a plain `SELECT userColumns` in the same
+  transaction reads the row. It is a new statement with one snapshot, and the transaction's row lock keeps every
+  later consent write out until it commits. Pinned by `TestEnsureUserConsentAndRevisionOneSnapshot` (both paths).
+- **The admin merge keeps the destination's withdrawal** (finding 3). It copied `from`'s active grant whenever `to`
+  had no active one, also after `to` withdrew. It now copies only into an account with no `health_processing` row
+  and `consent_rev = 0` (never decided). `to` with an active grant is `kept`. Any other `to` is **`withdrawn`**:
+  nothing is copied, and the user grants again under `to`. It is a new value of the admin merge's `consent` field
+  (an operator route, not `API.md`). Pinned by `TestMergeKeepsDestinationWithdrawal`.
+- **DeleteUser takes `lockApply`** after `lockUser`, the merge's order (D302), before it locks the users row
+  (finding 4). A withdrawal locks the consent rows and then the users row, and the deletion held them the other way
+  round, so the two deadlocked. Pinned by `TestDeleteUserWaitsForWithdrawal`.
+- **An inbox revision is bound to the grant it was admitted under** (finding 6). Migration `0074` adds
+  `provider_inbox.consent_id`, nullable with no backfill. `StoreInbox` writes the current qualifying grant's id under
+  `lockApply`. `lockInbox` applies a revision only while that grant is unrevoked and the current policy still
+  qualifies. A withdrawal revokes every active row, so a regrant never revives a revision admitted before it, and a
+  policy-upgrade grant without a withdrawal keeps it valid. `granted_at <= received_at` is gone for bound rows, so a
+  regrant dated ahead of wall time (`consentEventAtSQL` after a clock step) no longer drops what it admits. Rows
+  without a binding (stored before `0074`, or by a rolled-back ingest) keep the time rule. A rolled-back ingest's
+  re-push keeps the row's earlier binding. If that grant has been withdrawn, the revision is dropped, which is
+  the safe side. `ryft_ingest`'s table-level grant on `provider_inbox` (0042) covers the column. Pinned by
+  `TestInboxRegrantAfterClockStep`, `TestInboxRevisionNotRevivedByRegrant`, `TestInboxRevisionSurvivesPolicyUpgrade`
+  and `TestInboxRowWithoutGrantKeepsTheTimeRule`.
+- **Old and new writers overlapping at a traffic switch (findings 1 and 5): bounded, not fenced.**
+  - **How long the overlap lasts.** `deploy.yml` issues `services replace`, which waits for the new revision to be
+    ready and then sends it 100% of traffic (`api.yaml`: `traffic`). The rollback is `update-traffic
+    --to-revisions=<prev>=100`. After the switch, the retiring revision takes no new request. Only requests it
+    had already accepted still run, and the api's `timeoutSeconds: 60` ends each one. So two writers overlap
+    for at most 60 s per switch.
+  - **Finding 1** (a legacy `DELETE` that does not move the revision, between a new POST's read and its lock)
+    needs, within that minute, a withdrawal on one device in flight on the old revision and a grant on another
+    device of the same account on the new one. It exists only at #276's own rollout and at a revert past #276;
+    #274's rollout and rollback are between two revision-aware binaries.
+  - **Finding 5** (a retiring revision-aware request that stalls before its account read) needs the same minute.
+    Its result is an older policy's grant made current, which the new revision's exact gate refuses: no
+    processing, only a re-prompt that heals it (D319). No privacy harm.
+  - **No pause switch:** none exists, and a new one would be read only by the new binary. The old writer is the
+    one that matters, so a flag cannot fence it. A shared policy-activation generation (Codex's fix for 5) is the
+    marker D319 already rejected: a second source of truth that `deploy.yml`'s rollback would have to move.
+  - **Detection instead:** one read-only query after #276's deploy, and again after any revert past it (STATUS →
+    the #276 entry). It lists accounts with a withdrawal inside the deploy window and a later-inserted grant, dated
+    within two minutes of it, that is still active. It matches by `id`, not by time, because a legacy grant that
+    waited behind the withdrawal is dated at its transaction's start. Those are the only accounts that finding 1
+    can have reached. Expected: none. For each row, ask the tester; if they
+    meant to withdraw, they withdraw again in the app, which `DELETE /v1/me/consent` records with the revision.
+- **Accepted leftovers (the reviews of this round):**
+  - **Unbound inbox rows.** Rows without a binding keep the time rule, and with it the old clock-step revival of a
+    revision after a regrant. Only rows stored before `0074`, or by a rolled-back ingest, have no binding.
+  - **A withdrawal on the merged-away account.** A merge into a `to` with an active grant keeps that grant, even when
+    `from` withdrew later (behaviour from before #276). Operator rule: if the dry run shows `consent: kept` and
+    `from` has withdrawn, do not merge until the user grants again under `to`.
+  - **Other `RETURNING userColumns` writes.** `push.go` and `store.go`'s settings update can still mix snapshots the
+    way EnsureUser did. `ConsentRev` is never served, and the grant takes it from EnsureUser alone, so this is
+    harmless.
+- **Rollback:** revert the PR. `0073` and `0074` stay; both columns are additive and nullable or defaulted, and the
+  old code does not read them.
