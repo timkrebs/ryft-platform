@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 func TestConsentHistory(t *testing.T) {
@@ -111,6 +113,166 @@ func TestConsentGrantAfterRollback(t *testing.T) {
 	}
 	if v, _ := current(); v != "2026-11-28" || rows() != 1 {
 		t.Fatalf("grant after revoke: %s, %d unrevoked rows", v, rows())
+	}
+}
+
+// A delayed 2026-11-26 POST from the retiring revision reaches the lock after the user's 2026-11-28 grant on
+// the new revision committed: it was authenticated with the older consent, so it is superseded and records
+// nothing; the 2026-11-28 grant stays current (D319, Codex on #276). The rolled-back revision's grant, which saw
+// the newer consent, still lands.
+func TestConsentDelayedGrantFromRetiringRevision(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	id := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, id, "2026-10-26", nil); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := st.GetUser(ctx, id)
+	if err != nil || u.Consent == nil {
+		t.Fatalf("seen: %+v %v", u.Consent, err)
+	}
+	seen := u.Consent // what the retiring revision's request read when it authenticated
+
+	holder := holdApplyLock(t, pool, id)
+	var superseded bool
+	done := make(chan error, 1)
+	go func() {
+		var err error
+		superseded, err = st.GrantConsentSeen(ctx, id, "2026-11-26", nil, seen)
+		done <- err
+	}()
+	waitForApplyLockWaiter(t, pool, done)
+	// The new revision's grant commits while the delayed one waits (as GrantConsentSeen writes it).
+	if _, err := holder.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, granted_at)
+		VALUES ($1, 'health_processing', '2026-11-28', clock_timestamp())`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil || !superseded {
+		t.Fatalf("the delayed grant: superseded %v, err %v; want superseded", superseded, err)
+	}
+	u, _, _ = st.GetUser(ctx, id)
+	if u.Consent == nil || u.Consent.PolicyVersion != "2026-11-28" {
+		t.Fatalf("the new revision's grant must stay current, got %+v", u.Consent)
+	}
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM consents WHERE user_id=$1 AND policy_version='2026-11-26'`, id).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("the delayed grant recorded %d rows (%v)", n, err)
+	}
+
+	// The rollback case: the rolled-back revision's request saw 2026-11-28 and grants 2026-11-26: it lands.
+	s, err := st.GrantConsentSeen(ctx, id, "2026-11-26", nil, u.Consent)
+	if err != nil || s {
+		t.Fatalf("the grant after a rollback: superseded %v, err %v", s, err)
+	}
+	if u, _, _ = st.GetUser(ctx, id); u.Consent == nil || u.Consent.PolicyVersion != "2026-11-26" {
+		t.Fatalf("after the rollback grant: %+v", u.Consent)
+	}
+	// A double tap: the second request saw the state before the first; the version is current, nothing changes.
+	if s, err := st.GrantConsentSeen(ctx, id, "2026-11-26", nil, seen); err != nil || s {
+		t.Fatalf("the same version again: superseded %v, err %v", s, err)
+	}
+	// A withdrawal that committed after the request read the account wins.
+	before := u.Consent
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := st.GrantConsentSeen(ctx, id, "2026-11-28", nil, before); err != nil || !s {
+		t.Fatalf("a grant read before a withdrawal: superseded %v, err %v; want superseded", s, err)
+	}
+	if u, _, _ = st.GetUser(ctx, id); u.Consent != nil {
+		t.Fatalf("the withdrawal must stand: %+v", u.Consent)
+	}
+	// The next request reads no consent and grants: it lands.
+	if s, err := st.GrantConsentSeen(ctx, id, "2026-11-28", nil, nil); err != nil || s {
+		t.Fatalf("a grant after the withdrawal: superseded %v, err %v", s, err)
+	}
+}
+
+// A withdrawal that waited for a grant holding the lock is recorded after that grant: revoked_at is taken after
+// the lock and never before granted_at (D319, Codex on #276; now() was the waiting transaction's start).
+func TestConsentRevokeAfterWaitingGrant(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	id := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, id, "2026-11-26", nil); err != nil {
+		t.Fatal(err)
+	}
+	holder := holdApplyLock(t, pool, id)
+	done := make(chan error, 1)
+	go func() { done <- st.RevokeConsent(ctx, id) }()
+	waitForApplyLockWaiter(t, pool, done)
+	time.Sleep(50 * time.Millisecond) // the waiting withdrawal's transaction is clearly older than the grant
+	if _, err := holder.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, granted_at)
+		VALUES ($1, 'health_processing', '2026-11-28', clock_timestamp())`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	var rows, revoked, inverted int
+	if err := pool.QueryRow(ctx, `SELECT count(*), count(revoked_at), count(*) FILTER (WHERE revoked_at < granted_at)
+		FROM consents WHERE user_id=$1`, id).Scan(&rows, &revoked, &inverted); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 2 || revoked != 2 || inverted != 0 {
+		t.Fatalf("%d rows, %d revoked, %d revoked before they were granted", rows, revoked, inverted)
+	}
+}
+
+// The current grant lies ahead of the database clock (a clock step back): a new grant is still the newer one,
+// and the confirmation read (GetUser), the sync recheck (requireGrant) and the profile gate
+// (requireProfileConsent) all select it (D319, Codex on #276).
+func TestConsentGrantAfterClockStep(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	id := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, granted_at)
+		VALUES ($1, 'health_processing', '2026-11-26', now() + interval '1 hour')`, id); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := st.GetUser(ctx, id)
+	if err != nil || u.Consent == nil || u.Consent.PolicyVersion != "2026-11-26" {
+		t.Fatalf("seen: %+v %v", u.Consent, err)
+	}
+	if s, err := st.GrantConsentSeen(ctx, id, "2026-11-28", nil, u.Consent); err != nil || s {
+		t.Fatalf("grant: superseded %v, err %v", s, err)
+	}
+	if u, _, err = st.GetUser(ctx, id); err != nil || u.Consent == nil || u.Consent.PolicyVersion != "2026-11-28" {
+		t.Fatalf("the confirmation read: %+v %v", u.Consent, err)
+	}
+	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := requireProfileConsent(ctx, tx, id, func(v string) bool { return v == "2026-11-28" }); err != nil {
+			return fmt.Errorf("the profile gate: %w", err)
+		}
+		if err := requireGrant(ctx, tx, id, u.Consent); err != nil {
+			return fmt.Errorf("the sync recheck: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	var inverted int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM consents WHERE user_id=$1 AND (revoked_at IS NULL OR revoked_at < granted_at)`, id).Scan(&inverted); err != nil || inverted != 0 {
+		t.Fatalf("%d rows unrevoked or revoked before their grant (%v)", inverted, err)
 	}
 }
 
