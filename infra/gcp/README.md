@@ -171,7 +171,7 @@ Merge the Nutrition backend and infrastructure through the normal review and CI 
    gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --args=--source,sr-legacy,--limit,10000 --wait
    ```
 
-   Each summary line must show `"mode": "dry-run"` with accepted rows. The SR Legacy line must have `accepted` close to 7,793, and the version must start with `py-etl4:staples3:sr-legacy:` (staples version 3 since D313). The USDA lines also carry `portions` and `staples` (D288). Before writing, check that `portions.raw_marker` is 0 (or that every remaining marker is understood), and that `staples.description_mismatch` and `staples.unmatched` are empty. `staple_portions` lists the source grams each curated staple portion takes. Each USDA line also prints the release's `sha256` (D318). The ETL refuses `--write` of an official USDA download unless that digest is passed back, and checks it before any row is written. Then write one source at a time and check completion and aggregates. The job's default args are a dry run (`--source all` plus `--limit <row_limit>` or `--full`, no `--write`), so a plain `execute` writes nothing.
+   Each summary line must show `"mode": "dry-run"` with accepted rows. The SR Legacy line must have `accepted` close to 7,793, and the version must start with `py-etl4:staples3:sr-legacy:` (staples version 3 since D313). The USDA lines also carry `portions` and `staples` (D288). Before writing, check that `portions.raw_marker` is 0 (or that every remaining marker is understood), and that `staples.description_mismatch` and `staples.unmatched` are empty. `staple_portions` lists the source grams each curated staple portion takes. Each USDA line also prints the release's `sha256` (D318). The ETL refuses every USDA `--write` (a local ZIP too, D319) unless that digest is passed back, and checks it before any row is written. Then write one source at a time and check completion and aggregates. The job's default args are a dry run (`--source all` plus `--limit <row_limit>` or `--full`, no `--write`), so a plain `execute` writes nothing.
 
    After a staples change (D288, D313) the foods whose curated portions, labels or names change are reported as `updated` by the first write, and the rest as `unchanged` (the checksum does not include the version); an identical rerun reports `unchanged` everywhere. `conflict` rows for such foods mean the image still carries the old staples version. Portion IDs don't change, and saved meals keep their snapshots. USDA portions that the Go importer wrote (`origin='manual'`) keep their raw labels, because RLS keeps the ETL off them. Count them read-only in the Supabase SQL editor:
 
@@ -191,6 +191,22 @@ Merge the Nutrition backend and infrastructure through the normal review and CI 
 
    To write the whole SR Legacy release without raising `row_limit` for every source, override the arguments once: `--args=--source,sr-legacy,--limit,10000,--write,--sr-legacy-sha256,<sha>`. The same goes for Foundation with `--foundation-sha256`.
 5. Set `schedule_enabled = true` in the reviewed configuration after the bounded validation. The schedule is 04:00 UTC on the first day of each month. Since D318 a scheduled run is a dry run: it prints each release's `sha256` and counts and writes nothing, so a release change shows up in the logs and the write stays a reviewed, explicit execution. Keep `row_limit` until database load, runtime and source volume have been measured for the intended scope. Use `full_import = true` when ready for unbounded provider scans. `schedule_enabled = false` pauses future launches, and the global stop line also pauses them.
+
+   **OFF is written by hand (D319).** The schedule no longer writes OFF, so the OFF catalog only moves when the operator (the user) writes it. When: after a scheduled dry run whose `"release": "off"` line names a revision (`py-etl4:off:<revision>`) newer than the last one imported, and at least monthly while OFF is in use. Check the last imported revision read-only in the Supabase SQL editor (only `inserted`/`updated` rows carry the new version, so the newest `last_write` is the last write that changed anything; the job's execution log is the record of a write that changed nothing):
+
+   ```sql
+   SELECT dataset_version, count(*) AS foods, max(imported_at) AS last_write
+   FROM nutrition.food_sources WHERE provider='off' GROUP BY 1 ORDER BY 3 DESC LIMIT 3;
+   ```
+
+   Then write OFF on its own, with the same size flag as the job's default (`--limit,<row_limit>`, or `--full` with `full_import = true`):
+
+   ```bash
+   gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait \
+     --args=--source,off,--limit,<row_limit>,--write
+   ```
+
+   OFF has no digest pin: the write resolves Hugging Face's current revision, which can be newer than the dry run's. Compare the write line's `version` with the dry run's before trusting the counts. A rerun of the same revision reports `unchanged`.
 
 6. Enable `nutrition.enabled` for a tester at 0% rollout with the existing admin workflow. Read the existing flag and include its allow-list in the replacement request. The tester can then configure a profile and call the guidance endpoint with their own current consent. See the [feature flag commands](../../docs/OPERATIONS.md#feature-flags) and the [Nutrition API](../../docs/API.md#nutrition-to-recovery).
 

@@ -7897,6 +7897,7 @@ Codex's adversarial review of #272 (at 5050461) found four gaps; all four were c
   carbohydrate + fat + fibre, checked before any energy path. One extract row flips: H764400 Sojamehl vollfett
   (107.8 g plus 4.9 g of water) is now `macro_mass_exceeds_105_g`. The extract gives 7,104 accepted, 16 rejected and
   20 skipped. The copy written before stays in the catalog unchanged. `bls2` is kept (unreleased).
+- *(Withdrawn by D319 before merge: no retirement mechanism, no migration 0074. The bullet stays as history.)*
 - **Superseded Foundation foods: the mechanism, with an empty list.** `foundation_superseded.v1.json` lists
   reviewed `{fdc_id, successor_fdc_id, release, ndb_number}` entries. An entry is applied only on a `--full`, staged,
   digest-pinned official Foundation release equal to its `release`, whose rows contain the successor (accepted) and
@@ -7908,3 +7909,31 @@ Codex's adversarial review of #272 (at 5050461) found four gaps; all four were c
   reactivates it. The list itself was not derivable here (no network): it is a later ticket that compares
   `foundation_food.csv` of 2026-04-30 and 2026-10-29 by NDB number.
   Rollback: revert, and pin the previous ETL image. 0074 is a grant only and can stay.
+
+## D319 — Nutrition ETL: no Foundation retirement yet, every source checked before the first write, a digest on every USDA write, OFF written by hand (2026-11-29; amends D318)
+Codex's second pass over #272 (at 137e9e1; log: `docs/work/2026-11-27-etl-followups/review.md`, round 2). The
+architect's conservative scope; the remaining medium items are recorded here instead of another review round.
+- **No retirement, no grant.** D318's superseded-Foundation mechanism and migration 0074 are removed before merge.
+  `GRANT UPDATE (status)` would have reached every unowned catalog food (OFF, BLS, curated; RLS `etl_foods` checks
+  only `owner_user_id IS NULL`), and an inactive food breaks quantity edits and re-logging of saved meal items
+  (`makeNutritionItems` → `nutritionFood` rejects inactive IDs). Replaced Foundation FDC IDs stay active beside their
+  successors. The later work (a restricted database operation, the reviewed list, a successor mapping for saved
+  items) is briefed in `docs/work/2026-11-29-foundation-retirement/brief.md`.
+- **Every selected source is read before the first `load_batch`.** The staging phase now also checks the OFF Parquet
+  schema (`off_projection`) and reads, normalises and counts every USDA and BLS row into memory (`prepare`); the
+  writes then run USDA kinds, BLS, OFF. A bad later-source schema or row leaves the catalog untouched (tests in
+  `test_staging.py`). Residual: a database error, or a failure while OFF streams (too large to hold), after earlier
+  sources committed; batches are idempotent and a rerun completes them. The Postgres connection now idles while
+  USDA and BLS are prepared (seconds; it matters only behind a pooler with a short idle timeout).
+- **Every USDA write needs its digest**, a local ZIP included. A local ZIP is copied into the run's staging directory,
+  and that copy is hashed, checked and extracted, so the checked bytes are the imported bytes.
+- **OFF is written by hand.** The monthly execution stays a dry run (D318), so OFF no longer refreshes by itself. The
+  operator (the user) runs the explicit OFF write after a scheduled dry run whose OFF line shows a new revision, at
+  the latest monthly; the last imported revision is read from `nutrition.food_sources` (`infra/gcp/README.md`,
+  Nutrition, step 5). Not chosen: scheduling an OFF-only write, which would bring back an unattended write before
+  OFF has a pin.
+- **Known, not fixed (medium or lower):** OFF has no revision pin, so the write resolves Hugging Face's current
+  revision, which may be newer than the dry run's (the version string names it; compare before trusting the
+  counts). A local `--off-parquet` is hashed in `resolve_off` and read later (local runs only). Both belong with
+  any OFF pin, if one is wanted.
+- Rollback: revert, and pin the previous ETL image.
