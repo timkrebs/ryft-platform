@@ -1,5 +1,30 @@
 # RYFT platform — status
 
+## Training load: the fallback follows each rollup (2026-11-29, D308, D320, D321, PR #268)
+
+Done (branch `feat/training-load`): `DailyScore.training_load` on both day reads, computed on read. Migration **0074**
+adds `daily_scores.hr_workouts` (the workouts each date's curve integrated); the API adds a workout's average-heart-rate
+load or rating only when no row lists it. A date's rollup also stores again the load of the day before's workout that
+reaches past its midnight (a change after midnight rescores that date only). No scoring model bump, no stored number
+moves (the golden files gained only `hr_workouts`). Merge applies 0074 and rolls api and scoring.
+
+Open:
+- **Required after the deploy: the rescore.** Every row is NULL then, and on dates with heart rate the ratings and
+  average-heart-rate loads are withheld until the row is rescored (the load reads short, never doubled). Production has
+  no bulk runner (D246); per account, with that account's own access token, once:
+
+  ```bash
+  curl -fsS -X POST https://api.ryftlab.de/v1/recompute -H "Authorization: Bearer $ACCESS_TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d "{\"from\":\"$(date -v-399d +%F 2>/dev/null || date -d '-399 days' +%F)\",\"to\":\"$(date +%F)\"}"
+  ```
+
+  Accounts whose token the operator does not hold fill in through their own recompute or their syncs. Decide whether to
+  build an operator-side backfill (a scoring-tick pass over `hr_workouts IS NULL` rows, or a Cloud Run job for
+  `scoring rescore`).
+- D321's accepted residuals (e)–(h): `touchedDays`' + 24 h on a spring-forward night, no DST tests, the rolling-deploy
+  overlap, the launch state above.
+
 ## The remote flag `app.structure_v2`, off (2026-11-28, D314)
 
 Done (branch `feat/flag-structure-v2`): migration **0072** seeds `app.structure_v2` enabled at 0 % with an empty allow-list, so `GET /v1/config` answers `false` for every account and `GET /v1/admin/flags` lists it. No endpoint checks it; the app (#155: new tabs, Profile behind the avatar, Quick log) does. API.md flag table, paragraph and changelog; OPERATIONS → Feature flags. 0068 and 0069 are on main; 0070 (#270) and 0071 (#271) are held by open PRs (checked 2026-11-29); the gap is safe (the migrator applies by set). Merge runs the migrate job (0072) and rolls the services; nothing else changes. For the next privacy version (D304's bundle): "which action you chose in Quick log" joins the analytics events. Open: testers on the allow-list (the user, OPERATIONS → Feature flags → `app.structure_v2`).
@@ -47,7 +72,7 @@ Done (branch `docs/fitness-contract`): `docs/API.md` gains `User.goal`, `sex`, `
 
 PR 3 (branch `feat/sync-fitness-types`, D307): `POST /v1/sync` knows `basal_energy` and `heart_rate_recovery` and takes `body_mass` beyond the pilot, all behind the flag `sync.fitness_types` (migration 0069, dark) and a consent to a policy version in `model.NamesProfileBody` (empty). `GET /v1/config` reports the flag `true` only when both hold. Until the privacy update nothing new is stored.
 
-Training load (branch `feat/training-load`, D308) serves the Fitness training load on both day reads, computed on read with no migration, flag or scoring model bump.
+Training load (branch `feat/training-load`, D308) serves the Fitness training load on both day reads, computed on read with no flag or scoring model bump (migration 0074 since D321: see the top entry).
 
 Open: the other implementation PRs (plan.md, about 9–10 days). The bundled privacy update (basal energy, heart-rate recovery, body mass from Apple Health, sex, weight, goal) must be live before the flag goes on. The app sends the types only while the flag is `true`. Reviews: `docs/work/2026-11-27-fitness-contract/review.md`.
 

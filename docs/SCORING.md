@@ -816,13 +816,33 @@ number, so the scoring model version stays the same. The current day includes lo
     always written together, so until a rescore both still hold the curve (no fallback: a deleted sample
     never doubles the load), and a late upload's fallback counts until the rescore swaps it for the curve
     (the number never dips).
+  - **The fallback's stored load follows a change after midnight:** a sample added or deleted after
+    midnight rescores that date only, so a date's rollup also stores again the `workouts.trimp` (and
+    strain, zone minutes) of the day before's workouts whose window `[start, end + 1 µs)` reaches past its
+    midnight (`crossingLoads`), with the resting HR of the workout's **own start date** (`strainRHROn`: that
+    date's last resting HR, else the day before's, else its resting-HR baseline's mean, else 60, as its own
+    rollup chose). Example: one sample at 23:50 and one at 00:10 store the two-sample curve; once the
+    00:10 sample is deleted, the next date's rescore stores the average heart rate's load. Whichever of the
+    two dates is scored last stores the same number, so no stored number moves for data scored after its
+    last change (the golden files gained only the `hr_workouts` field; no model version bump; D321).
   - **Rows from before 0074** (`hr_workouts` null) say nothing about which curves their trimp holds. Such
     a row with a positive `trimp` covers every workout whose window touches its local date: the fallback
     is withheld, so the load can be short until the row is rescored, never counted twice. Such a row with
     no `trimp` holds no curve's load and covers nothing, so a phone-only date keeps its ratings. A date
-    without a row covers nothing. The optional backfill is a rescore (OPERATIONS.md → Rescoring:
-    `POST /v1/recompute` per account; locally `RESCORE_LOCAL=1 scripts/rescore_all.sh 400`); no stored
-    number moves with it except the new column.
+    without a row covers nothing. **The backfill is required after the deploy:** training load is new on
+    main, so every row is NULL then, and on dates with heart rate the ratings and average-heart-rate loads
+    are withheld until the row is rescored. Production has no bulk runner (D246), so it is per account,
+    with that account's own access token, once (OPERATIONS.md → Rescoring; up to 400 calendar days, one
+    request a minute):
+
+    ```bash
+    curl -fsS -X POST https://api.ryftlab.de/v1/recompute -H "Authorization: Bearer $ACCESS_TOKEN" \
+      -H 'Content-Type: application/json' \
+      -d "{\"from\":\"$(date -v-399d +%F 2>/dev/null || date -d '-399 days' +%F)\",\"to\":\"$(date +%F)\"}"
+    ```
+
+    Locally `RESCORE_LOCAL=1 scripts/rescore_all.sh 400`. No stored number moves with it except the new
+    column.
   - **Edges:** a workout window longer than a day is seen only by the dates through the day after its
     start (the scorer's one-day lookback, the API's one extra date). The two-sample rule counts samples,
     not usable minutes: `Strain` caps a gap at 5 minutes, so two samples an hour apart are covered with 5
