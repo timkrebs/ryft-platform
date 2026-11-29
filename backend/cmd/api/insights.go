@@ -78,6 +78,13 @@ func (c *insightCache) forget(user uuid.UUID) {
 	}
 }
 
+// todayIn is midnight of now's day in loc: the user's today, which is not UTC's
+// for the hours around midnight (the cards' day, the cache key).
+func todayIn(now time.Time, loc *time.Location) time.Time {
+	local := now.In(loc)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+}
+
 // insights is the Insights screen: rule-based cards about today, computed from
 // the last insights.Window days of scores on read.
 func (h *handler) insights(w http.ResponseWriter, r *http.Request) {
@@ -87,8 +94,7 @@ func (h *handler) insights(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now()
-	local := now.In(loc)
-	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+	today := todayIn(now, loc)
 	key := today.Format(dayLayout)
 	ck := insightKey{user: userOf(r).ID, day: key}
 	if cards, ok := h.cache.get(ck, now); ok {
