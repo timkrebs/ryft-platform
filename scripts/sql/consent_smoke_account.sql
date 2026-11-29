@@ -3,28 +3,34 @@
 -- WHO RUNS IT: the operator, in the Supabase SQL editor of the production project as `postgres` (the owner).
 --   The smoke bearer cannot write consent (POST/DELETE /v1/me/consent are not on its allowlist), so this
 --   file is the only way the smoke account consents to a new version.
--- BEFORE: the smoke account is bound (scripts/sql/bind_smoke_account.sql). Run this once after the bind if the
---   account has no consent yet (the preflight and the smoke fail without one), and whenever
---   PRIVACY_POLICY_VERSION moves (deploy/run/config.env), before the merge that moves it. The smoke only warns
---   on a consent for another version (the sync's gate takes any unrevoked consent), so recording one ahead,
---   or for a bump that is then reverted, blocks nothing.
--- HOW: replace the one marked literal (<PRIVACY_POLICY_VERSION>) with the new version (YYYY-MM-DD, the
+-- BEFORE: the smoke account is bound (scripts/sql/bind_smoke_account.sql). The consent gate is an exact match:
+--   the account's newest unrevoked consent must equal the serving revision's PRIVACY_POLICY_VERSION, or the
+--   smoke sync gets 403 consent_required. So the preflight and the smoke FAIL on any other version, and this
+--   file makes the version you give the account's ONLY current consent. Run it
+--   - with the NEW version right before the merge that moves PRIVACY_POLICY_VERSION (deploy/run/config.env),
+--     with nothing else merged in between: until the new revision serves, the old one refuses the smoke
+--     sync (the account's consent is for a version it does not serve);
+--   - with the OLD version again after a rollback or a revert of that merge;
+--   - once after the bind, if the account has no consent yet.
+-- HOW: replace the one marked literal (<PRIVACY_POLICY_VERSION>) with that version (YYYY-MM-DD, the
 --   value of PRIVACY_POLICY_VERSION), paste the WHOLE file, run it. The editor sends the file as one
 --   query, which Postgres runs as one transaction: all or nothing. In psql use
---   `psql --single-transaction -f` (plain `-f` would run each statement on its own). A rerun is safe.
+--   `psql --single-transaction -f` (plain `-f` would run each statement on its own). A rerun changes nothing.
 -- EXPECT: the last statement returns exactly `1 row`: the account's current consent, with policy_version
---   equal to the version you pasted and revoked_at empty. Any refusal raises an error that says why, and
---   nothing is changed.
+--   equal to the version you pasted and revoked_at empty; no other unrevoked row remains. Any refusal raises
+--   an error that says why, and nothing is changed.
 --
--- The consent is recorded only when ALL of these hold:
+-- The consent is changed only when ALL of these hold:
 --   1. the version is a real date written YYYY-MM-DD (the placeholder left in is refused);
 --   2. public.smoke_account holds a row (an unbound smoke is refused; this file never picks an account);
 --   3. that account is in auth.users and its email is smoke@ryftapp.de (v_email below; compared without
 --      regard to case): a wrong binding never receives a consent.
--- It acts only on the account in public.smoke_account. It adds one `health_processing` consent row for the
--- version, exactly as the app's own grant does (backend/internal/store/beta.go), under the same per-user
--- lock; when an unrevoked row for that version already exists nothing is added (its granted_at stays).
--- Consents for older versions are left as they are, as the app leaves them.
+-- It acts only on the account in public.smoke_account, under the same per-user lock as the app's own grant
+-- (backend/internal/store/beta.go): it revokes (revoked_at = now()) the account's unrevoked
+-- `health_processing` rows for any other version, then adds one row for the version, as the app's grant does,
+-- unless an unrevoked one for that version already exists (its granted_at stays, so a rerun changes nothing).
+-- Revoking the older rows is fine here: this is the synthetic smoke account (D286), not a person; a person's
+-- older consents are never touched by it.
 
 DO $consent$
 DECLARE
@@ -61,6 +67,9 @@ BEGIN
 
     -- The lock of the app's own GrantConsent (store.lockApply): a concurrent grant waits for this one.
     PERFORM pg_advisory_xact_lock(7419005, hashtext(v_id::text));
+    -- The gate reads the newest unrevoked consent and compares it exactly: no other version may stay current.
+    UPDATE public.consents SET revoked_at = now()
+     WHERE user_id = v_id AND kind = 'health_processing' AND revoked_at IS NULL AND policy_version <> v_version;
     INSERT INTO public.consents (user_id, kind, policy_version, app_version)
     SELECT v_id, 'health_processing', v_version, 'operator-sql'
     WHERE NOT EXISTS (SELECT 1 FROM public.consents WHERE user_id = v_id AND kind = 'health_processing'

@@ -36,6 +36,10 @@ good_config = f"# comment\n\nSMOKE_USER_ID={owner}\nSMOKE_SA_ID={sa_id}\nPRIVACY
 consent_hint = (
     "the smoke account has no consent for %s: record it with scripts/sql/consent_smoke_account.sql (docs/OPERATIONS.md)"
 )
+mismatch_hint = (  # the consent's version, the commit's, the commit's again
+    "the smoke account's consent is for %s, the commit being deployed asks for %s (the gate is an exact match, the sync"
+    " would be refused): run scripts/sql/consent_smoke_account.sql with %s (docs/OPERATIONS.md)"
+)
 
 
 def jwt(claims):
@@ -359,9 +363,9 @@ class SmokeAuth(unittest.TestCase):
         self.assertIn("SMOKE_SA_ID", values)
         self.assertRegex(values["PRIVACY_POLICY_VERSION"], r"^\d{4}-\d{2}-\d{2}$")  # what prepare compares the consent with
 
-    # ---- prepare: the smoke account holds a consent; config.env's PRIVACY_POLICY_VERSION or a warning (D286) --
-    # The smoke token writes no consent; a missing one fails the preflight, before the migration. One for another
-    # version warns only: the sync's gate takes any unrevoked consent, and /v1/me shows the newest.
+    # ---- prepare: the smoke account's consent is exactly config.env's PRIVACY_POLICY_VERSION (D286) ----------
+    # The smoke token writes no consent; a missing one, or one for another version, fails the preflight before the
+    # migration: the sync's gate is an exact match on the newest unrevoked consent, which /v1/me shows.
 
     def test_prepare_passes_when_the_consent_matches_config_env(self):
         self.client.open.side_effect = [Response({"token": google()}), Response(me())]
@@ -370,17 +374,17 @@ class SmokeAuth(unittest.TestCase):
         self.assertTrue(self.session.exists())
         self.assertEqual(err.getvalue(), "")
 
-    def test_prepare_warns_on_a_consent_for_another_version(self):
+    def test_prepare_fails_on_a_consent_for_another_version(self):
         for version in ("2026-01-01", "2026-12-01"):
             with self.subTest(version):
+                token = google()
                 self.client.open.reset_mock()
-                self.client.open.side_effect = [Response({"token": google()}),
+                self.client.open.side_effect = [Response({"token": token}),
                                                 Response(me(consent={"policy_version": version, "granted_at": "2026-01-01T00:00:00Z"}))]
                 self.session.unlink(missing_ok=True)
-                with patch("sys.stderr", new_callable=io.StringIO) as err:
-                    self.prepare()
-                self.assertEqual(err.getvalue(), f"! the smoke account's consent is for {version}, the policy in force is {policy}:"
-                                 f" record {policy} with scripts/sql/consent_smoke_account.sql (docs/OPERATIONS.md)\n")
+                message = self.rejected(r"\Athe smoke account's consent is for", None, token, access)
+                self.assertEqual(message, mismatch_hint % (version, policy, policy))
+                self.assertFalse(self.session.exists())  # nothing is kept for a run that must stop
                 self.assertEqual([call.args[0].get_method() for call in self.client.open.call_args_list], ["POST", "GET"])
 
     def test_prepare_fails_on_a_missing_consent(self):
@@ -405,10 +409,7 @@ class SmokeAuth(unittest.TestCase):
     def test_prepare_compares_with_the_version_in_config_env_not_a_fixed_one(self):
         self.config.write_text(good_config.replace(policy, "2026-12-01"))
         self.client.open.side_effect = [Response({"token": google()}), Response(me())]
-        with patch("sys.stderr", new_callable=io.StringIO) as err:
-            self.prepare()
-        self.assertIn(f"consent is for {policy}, the policy in force is 2026-12-01: record 2026-12-01", err.getvalue())
-        self.session.unlink()
+        self.assertEqual(self.rejected(r"consent is for"), mismatch_hint % (policy, "2026-12-01", "2026-12-01"))
         self.client.open.side_effect = [Response({"token": google()}), Response(me(consent={"policy_version": "2026-12-01"}))]
         with patch("sys.stderr", new_callable=io.StringIO) as err:
             self.prepare()
@@ -418,15 +419,16 @@ class SmokeAuth(unittest.TestCase):
         self.assertEqual(self.rejected(r"no consent for 2026-12-01"), consent_hint % "2026-12-01")
 
     def test_prepare_environment_overrides_the_policy_in_config_env(self):
+        # The environment's version wins over config.env's, in both directions.
         self.client.open.side_effect = [Response({"token": google()}), Response(me())]
-        with patch("sys.stderr", new_callable=io.StringIO) as err:
-            self.prepare({"PRIVACY_POLICY_VERSION": "2026-12-01"})
-        self.assertIn("the policy in force is 2026-12-01", err.getvalue())
-        self.session.unlink()
+        self.assertEqual(self.rejected(r"the commit being deployed asks for 2026-12-01", {"PRIVACY_POLICY_VERSION": "2026-12-01"}),
+                         mismatch_hint % (policy, "2026-12-01", "2026-12-01"))
+        self.config.write_text(good_config.replace(policy, "2026-12-01"))  # config.env now asks for another version
         self.client.open.side_effect = [Response({"token": google()}), Response(me())]
         with patch("sys.stderr", new_callable=io.StringIO) as err:
             self.prepare({"PRIVACY_POLICY_VERSION": policy})
         self.assertEqual(err.getvalue(), "")
+        self.assertTrue(self.session.exists())
 
     def test_prepare_needs_a_policy_version_to_compare_with(self):
         for name, text, regex in (
@@ -1074,17 +1076,20 @@ for stale in null '{"granted_at": "2026-01-01T00:00:00Z"}' '{"policy_version": 2
   no_consent_write
   if grep -q '^POST' "$tmp/api.log"; then echo "smoke_prod.sh wrote with the consent $stale" >&2; exit 1; fi
 done
-# A consent for another version than /v1/config's warns and the smoke goes on (the gate takes any unrevoked
-# consent; one recorded ahead of a version bump is the newest), still writing nothing but the sync.
+# A consent for another version than /v1/config's fails too (the gate is an exact match on the newest unrevoked
+# consent), with the operator's hint, before the sync: the script writes nothing.
 for other in '{"policy_version": "2026-01-01", "granted_at": "2026-01-01T00:00:00Z"}' '{"policy_version": "2026-12-01"}'; do
-  smoke_fake FAKE_ME="$(fake_me "$other")" || { echo "smoke_prod.sh failed with the consent $other" >&2; cat "$tmp/run.out" >&2; exit 1; }
-  grep -qE "^! the smoke account's consent is for 2026-(01|12)-01, the policy in force is 2026-10-26: record 2026-10-26 with scripts/sql/consent_smoke_account.sql" "$tmp/run.out" \
-    || { echo "no consent warning for $other" >&2; cat "$tmp/run.out" >&2; exit 1; }
+  smoke_fake FAKE_ME="$(fake_me "$other")" && { echo "smoke_prod.sh passed with the consent $other" >&2; exit 1; }
+  grep -qE "^✗ smoke-prod: the smoke account's consent is for 2026-(01|12)-01, the policy in force is 2026-10-26 \(the gate is an exact match, the sync would be refused\): run scripts/sql/consent_smoke_account.sql with 2026-10-26 \(docs/OPERATIONS.md\)$" "$tmp/run.out" \
+    || { echo "no consent mismatch message for $other" >&2; cat "$tmp/run.out" >&2; exit 1; }
   no_consent_write
+  if grep -q '^POST' "$tmp/api.log"; then echo "smoke_prod.sh wrote with the consent $other" >&2; exit 1; fi
 done
-smoke_fake FAKE_POLICY=2026-12-01 || { echo 'smoke_prod.sh failed with a consent for an older policy than /v1/config' >&2; cat "$tmp/run.out" >&2; exit 1; }
-grep -qF "consent is for 2026-10-26, the policy in force is 2026-12-01" "$tmp/run.out"
+smoke_fake FAKE_POLICY=2026-12-01 && { echo 'smoke_prod.sh passed with a consent for an older policy than /v1/config' >&2; exit 1; }
+grep -qF "consent is for 2026-10-26, the policy in force is 2026-12-01" "$tmp/run.out" \
+  || { echo 'no consent mismatch message for an older consent' >&2; cat "$tmp/run.out" >&2; exit 1; }
 no_consent_write
+if grep -q '^POST' "$tmp/api.log"; then echo 'smoke_prod.sh wrote with a consent for an older policy' >&2; exit 1; fi
 
 # Bounded calls: every curl of smoke_prod.sh has its own limits, and the whole script a deadline.
 if grep -v '^ *#' "$HERE/scripts/smoke_prod.sh" | grep -E '(^|[|( ])curl ' | grep -vq -e '--connect-timeout 10 --max-time 30'; then
