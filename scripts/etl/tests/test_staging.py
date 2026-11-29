@@ -4,6 +4,7 @@ staged" (needs httpx and duckdb like test_etl.py; no network, no database)."""
 import hashlib
 import io
 import json
+import shutil
 import sys
 import unittest
 import zipfile
@@ -12,14 +13,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
+import duckdb
 import httpx
 
 import run_etl
 from download import FDC, MissingUSDATables, Release, stage_usda
-from superseded import Supersession
+from test_bls import csv_row, write_csv
 from test_etl import write_fixture
 
 REAL_CLIENT = httpx.Client
+ORDER = ("foundation", "sr-legacy", "bls_4_0", "off")  # the write order; each tag is in its source's dataset version
 FOUNDATION_FOLDER = "FoodData_Central_foundation_food_csv_{}"
 LATEST = Release(f"{FDC}/current.zip", "2026-10-29")
 
@@ -159,8 +162,9 @@ class RunTests(unittest.TestCase):
             run_etl.run(run_etl.arguments())
         return [json.loads(line) for line in out.getvalue().splitlines()]
 
-    def all_sources(self, *extra, foundation=None, sr_legacy=None):
-        return self.run_cli("--source", "all", "--no-bls-csv", "--off-parquet", str(self.parquet), "--write",
+    def all_sources(self, *extra, foundation=None, sr_legacy=None, parquet=None, bls_csv=None):
+        bls = ("--bls-csv", str(bls_csv)) if bls_csv else ("--no-bls-csv",)
+        return self.run_cli("--source", "all", *bls, "--off-parquet", str(parquet or self.parquet), "--write",
                             "--foundation-sha256", foundation or self.digest, "--sr-legacy-sha256", sr_legacy or self.digest,
                             *extra)
 
@@ -215,14 +219,6 @@ class RunTests(unittest.TestCase):
                               "--foundation-sha256", self.digest)
         self.assertEqual(line["sha256"], self.digest)
 
-    def test_a_local_archive_needs_no_digest_to_be_written(self):
-        local = self.directory / "foundation.zip"
-        local.write_bytes(self.good)
-        [line] = self.run_cli("--source", "foundation", "--foundation-zip", str(local), "--write")
-        self.assertNotIn("source_release", line)
-        self.load_batch.assert_called()
-        self.assertEqual(self.requests, [])
-
     def test_a_digest_flag_is_exactly_64_lowercase_hex(self):
         for bad in ("abc", "A" * 64, "g" * 64, "a" * 63, "a" * 65):
             with self.subTest(bad=bad):
@@ -251,11 +247,13 @@ class RunTests(unittest.TestCase):
                 self.served = {"/foundation.zip": self.good, "/sr.zip": self.good, failing: STALE}
                 self.requests.clear()
                 off_rows = self.patch("run_etl.off_rows")
+                off_projection = self.patch("run_etl.off_projection")
                 with self.assertRaisesRegex(MissingUSDATables,
                                             "missing USDA CSV tables: food.csv, food_nutrient.csv; still incomplete after 3 attempts"):
                     self.all_sources(**pins)
                 self.load_batch.assert_not_called()
                 off_rows.assert_not_called()
+                off_projection.assert_not_called()  # OFF is read only once every USDA kind is staged
                 self.assertEqual([request.url.path for request in self.requests].count(failing), 3)
 
     def test_a_digest_mismatch_of_the_second_kind_commits_no_batch(self):
@@ -286,7 +284,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food", "bls", "off"])
 
     def test_a_usda_processing_error_in_an_all_source_write_never_reads_off(self):
-        """USDA and BLS are processed before OFF, so a failure there happens before OFF writes anything."""
+        """USDA and BLS are read in the staging phase, so a failure there happens before anything is written."""
         off_rows = self.patch("run_etl.off_rows")
         self.patch("run_etl.usda_rows", side_effect=ValueError("malformed CSV"))
         with self.assertRaisesRegex(ValueError, "malformed CSV"):
@@ -294,53 +292,127 @@ class RunTests(unittest.TestCase):
         off_rows.assert_not_called()
         self.load_batch.assert_not_called()
 
-    # Ticket 3: superseded Foundation foods.
+    # Ticket B: every selected source is validated in full before the first write.
 
-    def test_the_foundation_line_reports_the_superseded_list(self):
-        entries = (Supersession("999", "12345", "2026-10-29", "9003", "applies"),
-                   Supersession("12345", "998", "2026-10-29", "9004", "predecessor is in the release"),
-                   Supersession("997", "12345", "2026-04-30", "9005", "another release"),
-                   Supersession("996", "995", "2026-10-29", "9006", "successor is not in the release"))
-        self.patch("run_etl.load_superseded", return_value=entries)
-        [line] = self.run_cli("--source", "foundation", "--full")
-        self.assertEqual(line["superseded"], {"listed": 4, "applicable": 1, "skipped": {
-            "other_release": 1, "predecessor_in_release": 1, "successor_missing": 1}})
-        # A limited run cannot prove a predecessor's absence.
-        [line] = self.run_cli("--source", "foundation")
-        self.assertEqual(line["superseded"]["skipped"]["limited_run"], 3)
-        self.assertEqual(line["superseded"]["applicable"], 0)
+    def sr_legacy_archive(self, food_csv: str) -> bytes:
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            archive.writestr("release/food.csv", food_csv)
+            archive.writestr("release/food_nutrient.csv", "fdc_id,nutrient_id,amount\n12345,1008,48\n")
+        return out.getvalue()
 
-    def test_a_write_retires_only_the_applicable_entries_and_reports_the_count(self):
-        entries = (Supersession("999", "12345", "2026-10-29", "9003", "applies"),
-                   Supersession("996", "995", "2026-10-29", "9006", "successor is not in the release"))
-        self.patch("run_etl.load_superseded", return_value=entries)
-        retire = self.patch("run_etl.retire_superseded", return_value=1)
-        [line] = self.run_cli("--source", "foundation", "--full", "--write", "--foundation-sha256", self.digest)
-        # The "no other source" exemption names the applicable predecessors only: 996 is listed but skipped, so a
-        # food that also carries source 996 is not retired.
-        retire.assert_called_once_with(mock.ANY, [("999", "12345")], ["999"])
-        self.assertEqual(line["superseded"], {"listed": 2, "applicable": 1, "retired": 1,
-                                              "skipped": {"successor_missing": 1}})
+    def test_an_off_parquet_missing_a_required_column_fails_before_any_write(self):
+        broken = self.directory / "broken.parquet"
+        with duckdb.connect() as db:
+            db.execute("CREATE TABLE products AS SELECT '012345678905' AS code, ['en:germany'] AS countries_tags, "
+                       "['en:non-alcoholic-foods'] AS categories_tags, "
+                       "[{'lang':'en', 'text':'Oats'}] AS product_name, '100g' AS nutrition_data_per")  # no nutriments
+            db.execute("COPY products TO ? (FORMAT PARQUET)", [str(broken)])
+        with self.assertRaisesRegex(ValueError, "OFF Parquet projection missing fields: nutriments"):
+            self.all_sources(parquet=broken)
+        self.load_batch.assert_not_called()  # the USDA kinds and BLS are not written either
 
-    def test_a_local_archive_applies_no_entry_and_sr_legacy_has_no_report(self):
-        local = self.directory / "foundation.zip"
+    def test_an_sr_legacy_csv_that_cannot_be_read_fails_before_foundation_is_written(self):
+        broken = self.sr_legacy_archive("fdc_id,food_category_id\n12345,9\n")  # no description column
+        self.served["/sr.zip"] = broken
+        off_rows = self.patch("run_etl.off_rows")
+        with self.assertRaises(duckdb.Error):
+            self.all_sources(sr_legacy=hashlib.sha256(broken).hexdigest())
+        self.assertEqual([request.url.path for request in self.requests], ["/foundation.zip", "/sr.zip"])  # both staged
+        self.load_batch.assert_not_called()  # Foundation was fine, and still is not written
+        off_rows.assert_not_called()
+
+    def test_a_malformed_bls_extract_row_fails_before_any_write(self):
+        path = self.directory / "bls.csv"
+        write_csv(path, [csv_row("B100000", "Brot"), csv_row("B100001", "Brot zwei", fat="x")])  # the digest fits
+        off_rows = self.patch("run_etl.off_rows")
+        with self.assertRaisesRegex(ValueError, "is not a number"):
+            self.all_sources(bls_csv=path)
+        self.load_batch.assert_not_called()
+        off_rows.assert_not_called()
+
+    def test_a_clean_write_goes_usda_then_bls_then_off(self):
+        # Pins the write order, which the old code had too; the three failure tests above are what prove D319's change.
+        written = []
+
+        def load(conn, foods):
+            if foods:
+                written.append(next(tag for tag in ORDER if f":{tag}" in foods[0].version))
+            return {}
+
+        self.load_batch.side_effect = load
+        lines = self.all_sources()
+        self.assertEqual(list(dict.fromkeys(written)), list(ORDER))  # each source once, in this order
+        self.assertEqual(written, sorted(written, key=ORDER.index))  # and never interleaved
+        self.assertEqual([line["release"] for line in lines], ["foundation_food", "sr_legacy_food", "bls", "off"])
+
+    # Ticket C: a digest for every USDA write, and one staged copy is hashed and extracted.
+
+    def local_zip(self) -> Path:
+        local = self.directory / "local.zip"
         local.write_bytes(self.good)
-        self.patch("run_etl.load_superseded",
-                   return_value=(Supersession("999", "12345", "2026-10-29", "9003", "applies"),))
-        retire = self.patch("run_etl.retire_superseded")
-        [line] = self.run_cli("--source", "foundation", "--foundation-zip", str(local), "--full", "--write")
-        self.assertEqual(line["superseded"], {"listed": 1, "applicable": 0, "retired": 0,
-                                              "skipped": {"not_an_official_release": 1}})
-        retire.assert_not_called()
-        [line] = self.run_cli("--source", "sr-legacy")
-        self.assertNotIn("superseded", line)
+        return local
 
-    def test_an_invalid_list_fails_in_the_staging_phase(self):
-        self.patch("run_etl.load_superseded", side_effect=ValueError("foundation_superseded.v1.json: broken"))
-        with self.assertRaisesRegex(ValueError, "broken"):
-            self.run_cli("--source", "foundation", "--write", "--foundation-sha256", self.digest)
+    def test_a_local_archive_write_without_a_digest_is_refused_before_connecting(self):
+        local = self.local_zip()
+        stage = self.patch("run_etl.stage_kind")
+        for argv, flag in ((("--source", "foundation", "--foundation-zip", str(local)), "--foundation-sha256"),
+                           (("--source", "sr-legacy", "--sr-legacy-zip", str(local)), "--sr-legacy-sha256"),
+                           (("--source", "usda", "--foundation-zip", str(local), "--sr-legacy-zip", str(local),
+                             "--foundation-sha256", self.digest), "--sr-legacy-sha256")):
+            with self.subTest(argv=argv):
+                with self.assertRaisesRegex(ValueError, f"pass {flag} <sha256 from the dry run>"):
+                    self.run_cli(*argv, "--write")
+        self.connect.assert_not_called()
+        stage.assert_not_called()
         self.load_batch.assert_not_called()
         self.assertEqual(self.requests, [])
+
+    def test_a_local_archive_dry_run_needs_no_digest(self):
+        [line] = self.run_cli("--source", "foundation", "--foundation-zip", str(self.local_zip()))
+        self.assertEqual((line["mode"], line["sha256"]), ("dry-run", self.digest))
+        self.assertNotIn("source_release", line)
+        self.assertEqual(self.requests, [])
+        self.load_batch.assert_not_called()
+
+    def test_a_local_archive_is_hashed_and_extracted_from_one_staged_copy(self):
+        local = self.local_zip()
+        real_copy, real_hash, real_extract = shutil.copyfile, run_etl.file_sha256, run_etl.extract_usda
+        seen = {}
+
+        def copy_then_replace(source, destination):
+            seen["copy"] = Path(destination)
+            result = real_copy(source, destination)
+            Path(source).write_bytes(b"replaced after the copy, not a zip")
+            return result
+
+        def hash_it(path):
+            seen["hash"] = Path(path)
+            return real_hash(path)
+
+        def extract_it(archive, directory, *args, **kwargs):
+            seen["extract"] = Path(archive)
+            return real_extract(archive, directory, *args, **kwargs)
+
+        def stage(*args, **kwargs):
+            staged = real_stage(*args, **kwargs)
+            seen["left_behind"] = (staged.directory / "release.zip").exists()
+            return staged
+
+        real_stage = run_etl.stage_kind
+        self.patch("shutil.copyfile", side_effect=copy_then_replace)
+        self.patch("run_etl.file_sha256", side_effect=hash_it)
+        self.patch("run_etl.extract_usda", side_effect=extract_it)
+        self.patch("run_etl.stage_kind", side_effect=stage)
+        [line] = self.run_cli("--source", "foundation", "--foundation-zip", str(local), "--write",
+                              "--foundation-sha256", self.digest)
+        self.assertEqual(line["sha256"], self.digest)  # the bytes that were copied, not the replacement
+        self.assertEqual(line["counts"]["accepted"], 1)
+        self.load_batch.assert_called()
+        self.assertEqual({seen["hash"], seen["extract"]}, {seen["copy"]})
+        self.assertNotEqual(seen["copy"], local)
+        self.assertEqual(seen["copy"].name, "release.zip")
+        self.assertFalse(seen["left_behind"])  # dropped once extracted: /tmp is memory on Cloud Run
 
 
 if __name__ == "__main__":

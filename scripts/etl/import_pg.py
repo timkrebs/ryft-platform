@@ -140,36 +140,6 @@ def staging_row(food: Food, ordinal: int) -> tuple:
     )
 
 
-RETIRE_SQL = """
-UPDATE nutrition.foods f SET status='inactive', updated_at=now()
-FROM nutrition.food_sources s
-WHERE s.provider='usda' AND s.external_id=%(fdc_id)s AND s.food_id=f.id
-  AND s.dataset_version LIKE '%%:foundation:%%'
-  AND f.owner_user_id IS NULL AND f.status='active'
-  AND NOT EXISTS (SELECT 1 FROM nutrition.food_sources o WHERE o.food_id=f.id
-      AND NOT (o.provider='usda' AND o.external_id = ANY(%(predecessors)s)))
-  AND EXISTS (SELECT 1 FROM nutrition.food_sources t JOIN nutrition.foods n ON n.id=t.food_id
-      WHERE t.provider='usda' AND t.external_id=%(successor)s AND n.id<>f.id AND n.status='active'
-        AND n.owner_user_id IS NULL)
-"""
-
-
-def retire_superseded(conn: psycopg.Connection, pairs: list[tuple[str, str]], predecessors: list[str]) -> int:
-    """Set status='inactive' on the foods of superseded USDA IDs, given (fdc_id, successor) pairs. Returns the count.
-
-    Only unowned, active catalog foods whose predecessor source is a Foundation source (SR Legacy FDC IDs are also
-    provider `usda`) and whose sources are all listed predecessors, and only while the successor's food exists and is
-    active. Nothing is deleted. A rerun finds no active predecessor and retires 0.
-    """
-    retired = 0
-    with conn.transaction(), conn.cursor() as cursor:
-        cursor.execute("SELECT pg_advisory_xact_lock(%s::bigint)", (IMPORT_LOCK,))
-        for fdc_id, successor in pairs:
-            cursor.execute(RETIRE_SQL, {"fdc_id": fdc_id, "successor": successor, "predecessors": predecessors})
-            retired += cursor.rowcount
-    return retired
-
-
 def load_batch(conn: psycopg.Connection, foods: list[Food]) -> dict[str, int]:
     if not foods:
         return {}

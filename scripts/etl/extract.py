@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
@@ -34,7 +35,18 @@ def batches(cursor: duckdb.DuckDBPyConnection, size: int) -> Iterator[list[dict]
         yield [dict(zip(keys, row, strict=True)) for row in rows]
 
 
-def off_rows(db: duckdb.DuckDBPyConnection, location: str, limit: int | None, size: int) -> Iterator[list[dict]]:
+@dataclass(frozen=True)
+class OffProjection:
+    """What the schema check of an OFF Parquet found: the columns to select and whether `obsolete` filters."""
+
+    location: str
+    columns: tuple[str, ...]
+    has_obsolete: bool
+
+
+def off_projection(db: duckdb.DuckDBPyConnection, location: str) -> OffProjection:
+    """Set up remote access and check the Parquet schema (required fields and their types). Reads metadata only, no
+    rows, so a run can do it in its staging phase and hand the result to off_rows later on the same connection."""
     if location.startswith("https://"):
         db.execute("INSTALL httpfs")
         db.execute("LOAD httpfs")
@@ -50,18 +62,23 @@ def off_rows(db: duckdb.DuckDBPyConnection, location: str, limit: int | None, si
                           "product_name": "STRUCT(", "nutriments": "STRUCT("}.items():
         if not schema[field].startswith(prefix):
             raise ValueError(f"unexpected OFF Parquet type for {field}")
-    projection = list(OFF_REQUIRED) + [
-        field if field in schema else f"NULL AS {field}" for field in OFF_OPTIONAL
-    ]
+    columns = tuple(OFF_REQUIRED) + tuple(field if field in schema else f"NULL AS {field}" for field in OFF_OPTIONAL)
+    return OffProjection(location, columns, "obsolete" in schema)
+
+
+def off_rows(db: duckdb.DuckDBPyConnection, source: OffProjection | str, limit: int | None,
+             size: int) -> Iterator[list[dict]]:
+    """Batches of OFF rows. `source` is the checked projection (the same connection), or a location to check now."""
+    projection = source if isinstance(source, OffProjection) else off_projection(db, source)
     sql = f"""
-        SELECT {", ".join(projection)} FROM read_parquet(?)
+        SELECT {", ".join(projection.columns)} FROM read_parquet(?)
         WHERE code IS NOT NULL AND length(code) BETWEEN 8 AND 14
           AND regexp_full_match(code, '[0-9]{{8,14}}')
           AND list_has_any(countries_tags, ?::VARCHAR[])
     """
-    if "obsolete" in schema:
+    if projection.has_obsolete:
         sql += " AND NOT coalesce(TRY_CAST(obsolete AS BOOLEAN), false)"
-    params = [location, list(OFF_MARKETS)]
+    params = [projection.location, list(OFF_MARKETS)]
     if limit is not None:
         sql += " LIMIT ?"
         params.append(limit)
