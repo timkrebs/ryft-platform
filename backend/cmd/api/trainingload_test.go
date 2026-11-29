@@ -3,8 +3,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"math"
-	"math/rand"
 	"net/http"
 	"reflect"
 	"slices"
@@ -15,7 +16,6 @@ import (
 
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
-	"github.com/timkrebs/ryft/internal/store"
 )
 
 func TestDaysServeTrainingLoad(t *testing.T) {
@@ -25,17 +25,11 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 	if _, err := rr.pool.Exec(ctx, `UPDATE users SET tz='Europe/Berlin' WHERE id=$1`, a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rr.pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, trimp, hr_min, muscular_trimp) VALUES
-		($1, '2026-09-27', 800, 60, NULL), ($1, '2026-09-28', 16.21, NULL, NULL),
-		($1, '2026-10-24', 10.04, 60, 6.15), ($1, '2026-10-25', 33.37, 0, 7.28),
-		($1, '2026-10-26', NULL, NULL, NULL), ($2, '2026-10-25', 900, 900, 900),
-		($2, '2026-10-27', 900, 900, 900)`, a, b); err != nil {
-		t.Fatal(err)
-	}
-	// The samples below are inserted after these rows, so by their created_at the
-	// rollups would not have seen them (D320). This test is about the load numbers,
-	// not about late samples: the rows were computed after everything arrived.
-	if _, err := rr.pool.Exec(ctx, `UPDATE daily_scores SET computed_at = now() + interval '1 day'`); err != nil {
+	if _, err := rr.pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, trimp, hr_min, muscular_trimp, hr_workouts) VALUES
+		($1, '2026-09-27', 800, 60, NULL, '{}'), ($1, '2026-09-28', 16.21, NULL, NULL, '{}'),
+		($1, '2026-10-24', 10.04, 60, 6.15, '{}'), ($1, '2026-10-25', 33.37, 0, 7.28, '{}'),
+		($1, '2026-10-26', NULL, NULL, NULL, '{}'), ($2, '2026-10-25', 900, 900, 900, '{}'),
+		($2, '2026-10-27', 900, 900, 900, '{}')`, a, b); err != nil {
 		t.Fatal(err)
 	}
 	sessionA := uuid.New()
@@ -62,9 +56,14 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 	noHR := addWorkout(a, midnightWorkout, "phone", nil, 8)
 	avgHR := 150.0
 	addWorkout(a, curveWorkout.Add(-3*time.Hour), "watch", &avgHR, 10)
-	addWorkout(a, curveWorkout, "watch", nil, 10)
+	curve := addWorkout(a, curveWorkout, "watch", nil, 10)
 	dupe := addWorkout(a, midnightWorkout, "second watch", nil, 10)
 	if _, err := rr.pool.Exec(ctx, `UPDATE workouts SET duplicate_of=$2 WHERE user_id=$1 AND id=$3`, a, noHR, dupe); err != nil {
+		t.Fatal(err)
+	}
+	// What the rollups integrated (D321): Oct 25's curve covers the 11:00 workout (its rating adds nothing), not the
+	// one after midnight (its rating counts).
+	if _, err := rr.pool.Exec(ctx, `UPDATE daily_scores SET hr_workouts=ARRAY[$2::uuid] WHERE user_id=$1 AND day='2026-10-25'`, a, curve); err != nil {
 		t.Fatal(err)
 	}
 	// A phone-only workout on a local date without a score row (Oct 23, 00:30
@@ -82,27 +81,10 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 	addWorkout(a, time.Date(2026, 9, 27, 21, 30, 0, 0, time.UTC), "phone", nil, 10)
 	addWorkout(b, midnightWorkout, "watch", nil, 10)
 
-	sample := func(at time.Time, source string) model.Sample {
-		return model.Sample{Type: model.SampleHeartRate, Start: at, End: at, Value: 150, Unit: "bpm", Source: source}
-	}
-	// The competing same-hour samples collapse to one in the first workout.
-	// The later workout has two samples, including one exactly at its end.
-	if _, err := rr.st.UpsertSamples(ctx, a, []model.Sample{
-		sample(midnightWorkout, "watch"), sample(midnightWorkout.Add(time.Minute), "second watch"),
-		sample(curveWorkout, "watch"), sample(curveWorkout.Add(time.Hour), "watch"),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rr.st.UpsertSamples(ctx, b, []model.Sample{
-		sample(midnightWorkout.Add(2*time.Minute), "watch"), sample(midnightWorkout.Add(3*time.Minute), "watch"),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	// recovery.checkin off (the seeded default): ratings count nowhere (D298,
 	// D299), so cardio is the stored heart-rate TRIMP alone (10.04 + 33.37). Oct 24
 	// (hr_min 60) is a data day, and so is Oct 25: its watch workout has an avg_hr
-	// and no samples, a heart-rate data day whatever the flag says (stored trimp
+	// and no curve, a heart-rate data day whatever the flag says (stored trimp
 	// still null, so no load: D320).
 	var off []model.DailyScore
 	rr.call(a, http.MethodGet, "/v1/days?from=2026-10-25&to=2026-10-26", nil, 200, &off)
@@ -156,15 +138,22 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 	}
 }
 
-// loadRig seeds workouts, samples and score rows for the training-load tests below.
+// loadRig seeds workouts, samples and score rows for the training-load tests below, and scores days with the real
+// engine, so each row's trimp and hr_workouts are what scoring writes.
 type loadRig struct {
 	*recoveryRig
-	user uuid.UUID
+	user   uuid.UUID
+	engine *scoring.Engine
 }
 
 func newLoadRig(t *testing.T) loadRig {
 	rr := newRecoveryRig(t)
-	return loadRig{recoveryRig: rr, user: rr.user()}
+	return loadRig{recoveryRig: rr, user: rr.user(), engine: scoring.NewEngine(rr.st, slog.New(slog.NewTextHandler(io.Discard, nil)))}
+}
+
+// other is a second account on the same rig.
+func (lr loadRig) other() loadRig {
+	return loadRig{recoveryRig: lr.recoveryRig, user: lr.recoveryRig.user(), engine: lr.engine}
 }
 
 // workout stores a one-hour-or-so workout of the user with its stored trimp (nil: not scored yet) and, when rpe is
@@ -200,6 +189,15 @@ func (lr loadRig) heartRate(source string, times ...time.Time) {
 	}
 }
 
+// everyMinute is one time a minute in [from, to).
+func everyMinute(from, to time.Time) []time.Time {
+	var out []time.Time
+	for at := from; at.Before(to); at = at.Add(time.Minute) {
+		out = append(out, at)
+	}
+	return out
+}
+
 func (lr loadRig) exec(sql string, args ...any) {
 	lr.t.Helper()
 	if _, err := lr.pool.Exec(context.Background(), sql, args...); err != nil {
@@ -207,38 +205,97 @@ func (lr loadRig) exec(sql string, args ...any) {
 	}
 }
 
+// score runs the scoring engine on the days, in order, as ingest's events would.
+func (lr loadRig) score(days ...string) {
+	lr.t.Helper()
+	for _, d := range days {
+		if err := lr.engine.ComputeDay(context.Background(), lr.user, d); err != nil {
+			lr.t.Fatal(err)
+		}
+	}
+}
+
+// dayTRIMP is the stored daily_scores.trimp of the day (0 when null).
+func (lr loadRig) dayTRIMP(day string) float64 {
+	lr.t.Helper()
+	var x float64
+	if err := lr.pool.QueryRow(context.Background(), `SELECT coalesce(trimp, 0) FROM daily_scores WHERE user_id=$1 AND day=$2::date`,
+		lr.user, day).Scan(&x); err != nil {
+		lr.t.Fatal(err)
+	}
+	return x
+}
+
+// workoutTRIMP is the stored workouts.trimp (0 when null).
+func (lr loadRig) workoutTRIMP(id uuid.UUID) float64 {
+	lr.t.Helper()
+	var x float64
+	if err := lr.pool.QueryRow(context.Background(), `SELECT coalesce(trimp, 0) FROM workouts WHERE user_id=$1 AND id=$2`,
+		lr.user, id).Scan(&x); err != nil {
+		lr.t.Fatal(err)
+	}
+	return x
+}
+
+// listed is the day's stored hr_workouts.
+func (lr loadRig) listed(day string) []uuid.UUID {
+	lr.t.Helper()
+	var ids []uuid.UUID
+	if err := lr.pool.QueryRow(context.Background(), `SELECT coalesce(hr_workouts, '{}') FROM daily_scores WHERE user_id=$1 AND day=$2::date`,
+		lr.user, day).Scan(&ids); err != nil {
+		lr.t.Fatal(err)
+	}
+	return ids
+}
+
 // cardio reads the cardio part of the day's training load from GET /v1/days.
 func (lr loadRig) cardio(day string) model.LoadPart {
 	lr.t.Helper()
+	return lr.cardioThrough(day, day)
+}
+
+// cardioThrough reads day's cardio part from GET /v1/days?from=day&to=to.
+func (lr loadRig) cardioThrough(day, to string) model.LoadPart {
+	lr.t.Helper()
 	var rows []model.DailyScore
-	lr.call(lr.user, http.MethodGet, "/v1/days?from="+day+"&to="+day, nil, 200, &rows)
-	if len(rows) != 1 || rows[0].TrainingLoad == nil {
-		lr.t.Fatalf("score rows on %s: %+v", day, rows)
+	lr.call(lr.user, http.MethodGet, "/v1/days?from="+day+"&to="+to, nil, 200, &rows)
+	if len(rows) == 0 || rows[0].Day != day || rows[0].TrainingLoad == nil {
+		lr.t.Fatalf("score rows from %s to %s: %+v", day, to, rows)
 	}
 	return rows[0].TrainingLoad.Cardio
 }
 
+// detailCardio reads day's cardio part from GET /v1/days/{day}.
+func (lr loadRig) detailCardio(day string) model.LoadPart {
+	lr.t.Helper()
+	var detail model.DayDetail
+	lr.call(lr.user, http.MethodGet, "/v1/days/"+day, nil, 200, &detail)
+	if detail.Score.TrainingLoad == nil {
+		lr.t.Fatalf("day %s: no training load", day)
+	}
+	return detail.Score.TrainingLoad.Cardio
+}
+
 func round1(x float64) float64 { return math.Round(x*10) / 10 }
 
-// A workout with an average heart rate and fewer than two samples has its load from scoring's average-heart-rate path
-// (stored in workouts.trimp), which daily_scores.trimp (raw samples only) does not hold: the API adds it and counts the
-// date as a heart-rate data day, with the ratings flag off or on, and a rating never adds on top (D320).
+// A workout with an average heart rate whose curve no rollup integrated has its load from scoring's
+// average-heart-rate path (stored in workouts.trimp), which daily_scores.trimp (raw samples only) does not hold: the
+// API adds it and counts the date as a heart-rate data day, with the ratings flag off or on, and a rating never adds
+// on top (D320). Whether a rollup integrated it is the row's hr_workouts (D321).
 func TestDaysCountAverageHeartRateWorkouts(t *testing.T) {
 	lr := newLoadRig(t)
 	t0 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
-	lr.exec(`INSERT INTO daily_scores (user_id, day, trimp, hr_min, computed_at) VALUES ($1, '2026-11-10', 0, 0, now() + interval '1 day')`, lr.user)
 	avg, scored, big, small := 140.0, 50.0, 999.0, 20.0
-	// No samples: counts with its stored 50. Rated 8 as well, which adds nothing.
+	// Not listed: counts with its stored 50. Rated 8 as well, which adds nothing.
 	lr.workout(t0, 60, "watch", &avg, &scored, 8)
-	// Three samples: the day's rollup has them, its stored trimp must not count twice.
-	lr.workout(t0.Add(2*time.Hour), 60, "watch", &avg, &big, 0)
-	lr.heartRate("watch", t0.Add(2*time.Hour+10*time.Minute), t0.Add(2*time.Hour+20*time.Minute), t0.Add(2*time.Hour+30*time.Minute))
-	// One sample: still no curve, so the average-heart-rate load (20) counts.
+	// Listed: the day's rollup integrated its samples, its stored trimp must not count twice.
+	curve := lr.workout(t0.Add(2*time.Hour), 60, "watch", &avg, &big, 0)
+	// Not listed (one sample: no curve), so the average-heart-rate load (20) counts.
 	lr.workout(t0.Add(4*time.Hour), 60, "watch", &avg, &small, 0)
-	lr.heartRate("watch", t0.Add(4*time.Hour+10*time.Minute))
 	// A Train session's workout and a workout not scored yet: no cardio from the first, zero from the second.
 	lr.workout(t0.Add(6*time.Hour), 60, model.SessionSource, &avg, &big, 0)
 	lr.workout(t0.Add(8*time.Hour), 60, "watch", &avg, nil, 0)
+	lr.exec(`INSERT INTO daily_scores (user_id, day, trimp, hr_min, hr_workouts) VALUES ($1, '2026-11-10', 0, 0, ARRAY[$2::uuid])`, lr.user, curve)
 
 	for _, ratings := range []bool{false, true} {
 		if ratings {
@@ -250,7 +307,8 @@ func TestDaysCountAverageHeartRateWorkouts(t *testing.T) {
 		}
 	}
 
-	// Nov 11 has no score row of its own: its workout still counts, from its stored load. Nov 12 is read.
+	// Nov 11 has no score row of its own: its workout still counts, from its stored load. Nov 12 is read; it was
+	// rolled up before 0074 (NULL) without a curve, so it covers nothing.
 	lr.workout(t0.AddDate(0, 0, 1), 60, "watch", &avg, &scored, 0)
 	lr.exec(`INSERT INTO daily_scores (user_id, day) VALUES ($1, '2026-11-12')`, lr.user)
 	if c := lr.cardio("2026-11-12"); c.Acute7D != 120 || c.DaysWithData != 2 {
@@ -258,91 +316,172 @@ func TestDaysCountAverageHeartRateWorkouts(t *testing.T) {
 	}
 }
 
-// Samples that arrive after a day was scored are not in its stored trimp until the rescore: judging the rating by them
-// would drop the load before it is added back (D320). Eligibility looks only at samples created by the day's computed_at.
-func TestDaysJudgeHeartRateBySamplesTheRollupSaw(t *testing.T) {
+// Finding 1 of the second review (D321): a workout on D across midnight. The list read ending on D, the one through
+// D+1 and the day view must agree on D's load, because each reads the score rows through the day after its last row.
+func TestDaysAgreeOnAWorkoutAcrossMidnightWhateverTheEnd(t *testing.T) {
+	lr := newLoadRig(t) // UTC
+	plain := lr.other()
+	lr.flags(nil, []uuid.UUID{lr.user, plain.user})
+	start := time.Date(2026, 11, 10, 23, 30, 0, 0, time.UTC) // to 00:30 on Nov 11
+	for _, c := range []struct {
+		name string
+		rig  loadRig
+		hr   bool
+		want float64
+	}{
+		// The samples after midnight are in Nov 11's trimp and Nov 11 lists the workout: no rating on top, so D's
+		// load is D's trimp (none) alone. Read through D alone, the old count never saw Nov 11 and added 115.1.
+		{"two samples after midnight", lr, true, 0},
+		// No samples anywhere: no row lists it, so the rating counts on D, in every read.
+		{"no samples", plain, false, round1(scoring.RatedWorkoutTRIMP(60, 8))},
+	} {
+		c.rig.workout(start, 60, "phone", nil, nil, 8)
+		if c.hr {
+			c.rig.heartRate("watch", everyMinute(start.Add(30*time.Minute), start.Add(time.Hour))...)
+		}
+		c.rig.score("2026-11-10", "2026-11-11")
+		if c.hr && len(c.rig.listed("2026-11-11")) != 1 {
+			t.Fatalf("%s: Nov 11 lists %v, want the workout", c.name, c.rig.listed("2026-11-11"))
+		}
+		toD, toNext, detail := c.rig.cardio("2026-11-10"), c.rig.cardioThrough("2026-11-10", "2026-11-11"), c.rig.detailCardio("2026-11-10")
+		if toD != toNext || toD != detail {
+			t.Errorf("%s: to=D %+v, to=D+1 %+v, day view %+v: want one answer", c.name, toD, toNext, detail)
+		}
+		if toD.Acute7D != c.want || toD.DaysWithData != 1 {
+			t.Errorf("%s: cardio %+v, want acute %v over 1 data day (the rating)", c.name, toD, c.want)
+		}
+	}
+}
+
+// Finding 2a of the second review (D321): in Asia/Kolkata (+05:30) local midnight is inside a UTC hour. Source a has
+// three samples just before it, source b two inside a workout just after it. Nov 11's rollup de-duplicates its own
+// samples, integrates b's pair and lists the workout; the old count picked one source per UTC hour across both dates
+// (a) and added the rating on top. The load is counted once: the two dates' trimp, no rating.
+func TestDaysCompetingSourcesAcrossMidnightCountOnce(t *testing.T) {
 	lr := newLoadRig(t)
+	lr.exec(`UPDATE users SET tz='Asia/Kolkata' WHERE id=$1`, lr.user)
+	lr.flags(nil, []uuid.UUID{lr.user})
+	z := func(h, m int) time.Time { return time.Date(2026, 11, 10, h, m, 0, 0, time.UTC) }
+	// 18:32Z–19:02Z is 00:02–00:32 on Nov 11 local.
+	id := lr.workout(z(18, 32), 30, "phone", nil, nil, 8)
+	lr.heartRate("a", z(18, 20), z(18, 24), z(18, 28))
+	lr.heartRate("b", z(18, 35), z(18, 45))
+	lr.score("2026-11-10", "2026-11-11")
+	if got := lr.listed("2026-11-11"); !slices.Equal(got, []uuid.UUID{id}) {
+		t.Fatalf("Nov 11 lists %v, want the workout", got)
+	}
+	before, after := lr.dayTRIMP("2026-11-10"), lr.dayTRIMP("2026-11-11")
+	if before <= 0 || after <= 0 {
+		t.Fatalf("trimp %v and %v, want both positive (a's curve on Nov 10, b's pair on Nov 11)", before, after)
+	}
+	want := round1(before + after)
+	if c := lr.cardio("2026-11-11"); c.Acute7D != want || c.DaysWithData != 2 {
+		t.Errorf("cardio %+v, want acute %v over 2 data days (not %v more from the rating)", c, want, round1(scoring.RatedWorkoutTRIMP(30, 8)))
+	}
+}
+
+// Finding 2b of the second review (D321): one sample on each side of midnight and no other heart rate. Neither
+// date's curve has a pair, so neither lists the workout and its rating counts, once. The old count saw 2 samples and
+// dropped the load.
+func TestDaysOneSampleEachSideOfMidnightKeepsTheFallback(t *testing.T) {
+	lr := newLoadRig(t) // UTC
+	lr.flags(nil, []uuid.UUID{lr.user})
+	start := time.Date(2026, 11, 10, 23, 50, 0, 0, time.UTC) // to 00:10 on Nov 11
+	lr.workout(start, 20, "phone", nil, nil, 8)
+	lr.heartRate("watch", start.Add(5*time.Minute), start.Add(15*time.Minute))
+	lr.score("2026-11-10", "2026-11-11")
+	if a, b := lr.listed("2026-11-10"), lr.listed("2026-11-11"); len(a)+len(b) != 0 {
+		t.Fatalf("lists %v and %v, want none", a, b)
+	}
+	if a, b := lr.dayTRIMP("2026-11-10"), lr.dayTRIMP("2026-11-11"); a != 0 || b != 0 {
+		t.Fatalf("trimp %v and %v, want none (one sample a date)", a, b)
+	}
+	want := round1(scoring.RatedWorkoutTRIMP(20, 8))
+	for _, day := range []string{"2026-11-10", "2026-11-11"} {
+		if c := lr.cardio(day); c.Acute7D != want {
+			t.Errorf("%s: cardio %+v, want acute %v (the rating, once)", day, c, want)
+		}
+	}
+}
+
+// Finding 3 of the second review (D321): a sample deleted from a two-sample workout. Until the rescore the row keeps
+// both the curve in its trimp and the workout in its list, so the stored average-heart-rate load is not added on top
+// (the old live count dropped to 1 at once and doubled the load). The rescore moves the load from the curve to the
+// average, once.
+func TestDaysSampleDeletionNeverDoublesTheLoad(t *testing.T) {
+	lr := newLoadRig(t) // UTC
+	t0 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
+	avg := 150.0
+	id := lr.workout(t0, 60, "watch", &avg, nil, 0)
+	lr.heartRate("watch", t0.Add(10*time.Minute), t0.Add(14*time.Minute))
+	lr.score("2026-11-10")
+	curve := lr.dayTRIMP("2026-11-10")
+	if curve <= 0 || !slices.Equal(lr.listed("2026-11-10"), []uuid.UUID{id}) {
+		t.Fatalf("scored: trimp %v, list %v, want a curve that lists the workout", curve, lr.listed("2026-11-10"))
+	}
+	if c := lr.cardio("2026-11-10"); c.Acute7D != round1(curve) {
+		t.Errorf("scored: cardio %+v, want acute %v (the curve)", c, round1(curve))
+	}
+
+	lr.exec(`DELETE FROM samples WHERE user_id=$1 AND type='heart_rate' AND start_at=$2`, lr.user, t0.Add(14*time.Minute))
+	if c := lr.cardio("2026-11-10"); c.Acute7D != round1(curve) {
+		t.Errorf("before the rescore: cardio %+v, want acute %v (the curve, not %v)", c, round1(curve), round1(curve+lr.workoutTRIMP(id)))
+	}
+
+	lr.score("2026-11-10")
+	average := lr.workoutTRIMP(id)
+	if lr.dayTRIMP("2026-11-10") != 0 || len(lr.listed("2026-11-10")) != 0 || average <= 0 {
+		t.Fatalf("rescored: trimp %v, list %v, average load %v, want no curve and a positive average", lr.dayTRIMP("2026-11-10"), lr.listed("2026-11-10"), average)
+	}
+	if c := lr.cardio("2026-11-10"); c.Acute7D != round1(average) || c.DaysWithData != 1 {
+		t.Errorf("after the rescore: cardio %+v, want acute %v (the average, once) over 1 data day", c, round1(average))
+	}
+}
+
+// Samples that arrive after a day was scored are not in its stored trimp until the rescore: the row does not list the
+// workout yet, so its rating keeps counting, and the rescore swaps it for the curve. The load never dips (D320, D321).
+func TestDaysLateSamplesReplaceTheFallbackAtTheRescore(t *testing.T) {
+	lr := newLoadRig(t) // UTC
 	lr.flags(nil, []uuid.UUID{lr.user})
 	t0 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
-	lr.exec(`INSERT INTO daily_scores (user_id, day, trimp, hr_min, computed_at) VALUES
-		($1, '2026-11-10', 0, 0, now() - interval '1 hour'), ($1, '2026-11-12', 0, 0, now() - interval '1 hour')`, lr.user)
-	avg, stored := 150.0, 30.0
-	lr.workout(t0, 60, "phone", nil, nil, 8)
-	lr.workout(t0.Add(5*time.Hour), 60, "watch", &avg, &stored, 0)
-	// The watch uploaded after the scoring ran.
-	lr.heartRate("watch", t0.Add(10*time.Minute), t0.Add(20*time.Minute), t0.Add(5*time.Hour+10*time.Minute), t0.Add(5*time.Hour+20*time.Minute))
-
-	rated := round1(scoring.RatedWorkoutTRIMP(60, 8) + stored)
-	if c := lr.cardio("2026-11-12"); c.Acute7D != rated || c.DaysWithData != 1 {
-		t.Errorf("before the rescore: cardio %+v, want acute %v (the rating and the average-heart-rate load) over 1 data day", c, rated)
+	id := lr.workout(t0, 60, "phone", nil, nil, 8)
+	lr.score("2026-11-10")
+	rated := round1(scoring.RatedWorkoutTRIMP(60, 8))
+	if c := lr.cardio("2026-11-10"); c.Acute7D != rated {
+		t.Errorf("scored without heart rate: cardio %+v, want acute %v (the rating)", c, rated)
 	}
-	// The rescore integrates the samples into the day's trimp and moves computed_at.
-	lr.exec(`UPDATE daily_scores SET computed_at = now(), trimp = trimp + 40, hr_min = 30 WHERE day = '2026-11-10'`)
-	if c := lr.cardio("2026-11-12"); c.Acute7D != 40 || c.DaysWithData != 1 {
-		t.Errorf("after the rescore: cardio %+v, want acute 40 (the samples' load, no rating, no average) over 1 data day", c)
+	lr.heartRate("watch", everyMinute(t0, t0.Add(time.Hour))...)
+	if c := lr.cardio("2026-11-10"); c.Acute7D != rated {
+		t.Errorf("before the rescore: cardio %+v, want acute %v (still the rating)", c, rated)
+	}
+	lr.score("2026-11-10")
+	curve := lr.dayTRIMP("2026-11-10")
+	if curve <= 0 || !slices.Equal(lr.listed("2026-11-10"), []uuid.UUID{id}) {
+		t.Fatalf("rescored: trimp %v, list %v", curve, lr.listed("2026-11-10"))
+	}
+	if c := lr.cardio("2026-11-10"); c.Acute7D != round1(curve) {
+		t.Errorf("after the rescore: cardio %+v, want acute %v (the curve, no rating)", c, round1(curve))
 	}
 }
 
-// A sample's load lives in the score row of the sample's own local date, and ingest rescores only that date. A rated
-// workout across local midnight whose after-midnight samples arrive late: the next date is rescored (its trimp holds
-// them), the workout's start date is not. Its samples are judged by their own date's computed_at, so the rating adds
-// nothing: the load is the next date's trimp once (D320).
-func TestDaysJudgeSamplesByTheirOwnDate(t *testing.T) {
-	lr := newLoadRig(t)
+// A row rolled up before 0074 has hr_workouts NULL and says nothing about which curves its trimp holds (D321). With a
+// positive trimp it is taken to cover every workout whose window touches its date (no fallback: the load may be short
+// until the rescore, never doubled); without one it covers nothing, so a phone-only date keeps its ratings.
+func TestDaysRowsBeforeTheListWithholdTheFallbackOnlyOverACurve(t *testing.T) {
+	lr := newLoadRig(t) // UTC
 	lr.flags(nil, []uuid.UUID{lr.user})
-	lr.exec(`UPDATE users SET tz='Europe/Berlin' WHERE id=$1`, lr.user)
-	// Berlin is UTC+1 in November. 23:58 on Nov 10 local is 22:58Z; the workout ends 00:40 on Nov 11 local (23:40Z).
-	start := time.Date(2026, 11, 10, 22, 58, 0, 0, time.UTC)
-	lr.workout(start, 42, "phone", nil, nil, 8)
-	// Both samples start after the local midnight (23:00Z): 00:10 and 00:20 on Nov 11 local.
-	lr.heartRate("watch", time.Date(2026, 11, 10, 23, 10, 0, 0, time.UTC), time.Date(2026, 11, 10, 23, 20, 0, 0, time.UTC))
-	// The samples were created just now. Nov 10 was computed an hour before they arrived and never since; Nov 11 was
-	// rescored afterwards and integrated them: trimp 40.
-	lr.exec(`INSERT INTO daily_scores (user_id, day, trimp, hr_min, computed_at) VALUES
-		($1, '2026-11-10', 0, 0, now() - interval '1 hour'), ($1, '2026-11-11', 40, 60, now() + interval '1 day')`, lr.user)
-
-	// Acute = Nov 11's 40 + Nov 10's 0, the rating not added (the 2 samples, both of Nov 11, were seen by Nov 11's
-	// row). Judged by Nov 10's computed_at they would be unseen and the rating would add on top:
-	// round1(RatedWorkoutTRIMP(42, 8)) more. Chronic = 40 / 4 = 10. Data days: Nov 10 (the rating), Nov 11 (heart rate).
-	got := lr.cardio("2026-11-11")
-	if got.Acute7D != 40 || got.Chronic28DWeekly != 10 || got.DaysWithData != 2 {
-		t.Errorf("cardio %+v, want acute 40, chronic 10 over 2 data days (not %v on top)", got, round1(scoring.RatedWorkoutTRIMP(42, 8)))
-	}
-}
-
-// seenSpans cuts a window at local midnights (Berlin is UTC+1 in November, so the midnights are at 23:00Z) and leaves out
-// the dates without a score row.
-func TestSeenSpans(t *testing.T) {
-	berlin, err := time.LoadLocation("Europe/Berlin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	z := func(day, h int) time.Time { return time.Date(2026, 11, day, h, 0, 0, 0, time.UTC) }
-	b10, b11, b12 := z(1, 0), z(2, 0), z(3, 0)
-	all := map[string]time.Time{"2026-11-10": b10, "2026-11-11": b11, "2026-11-12": b12}
-	for _, c := range []struct {
-		name     string
-		from, to time.Time
-		rows     map[string]time.Time
-		want     []store.HRSeen
-	}{
-		{"one date", z(10, 8), z(10, 10), all, []store.HRSeen{{From: z(10, 8), To: z(10, 10), By: b10}}},
-		{"across one midnight", z(10, 22), z(11, 0), all,
-			[]store.HRSeen{{From: z(10, 22), To: z(10, 23), By: b10}, {From: z(10, 23), To: z(11, 0), By: b11}}},
-		{"the first date has no row", z(10, 22), z(11, 0), map[string]time.Time{"2026-11-11": b11},
-			[]store.HRSeen{{From: z(10, 23), To: z(11, 0), By: b11}}},
-		{"across two midnights", z(10, 22), z(12, 1), all, []store.HRSeen{
-			{From: z(10, 22), To: z(10, 23), By: b10}, {From: z(10, 23), To: z(11, 23), By: b11}, {From: z(11, 23), To: z(12, 1), By: b12}}},
-		{"no rows", z(10, 22), z(11, 0), nil, nil},
-	} {
-		got := seenSpans(c.from, c.to, berlin, c.rows)
-		same := len(got) == len(c.want)
-		for i := 0; same && i < len(got); i++ { // instants, whatever their location
-			same = got[i].From.Equal(c.want[i].From) && got[i].To.Equal(c.want[i].To) && got[i].By.Equal(c.want[i].By)
-		}
-		if !same {
-			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
-		}
+	lr.exec(`INSERT INTO daily_scores (user_id, day, trimp, hr_min) VALUES
+		($1, '2026-11-10', 40, 30), ($1, '2026-11-12', NULL, NULL)`, lr.user)
+	avg, stored := 150.0, 20.0
+	// Nov 10 has a curve: neither the rating nor the average adds.
+	lr.workout(time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC), 60, "phone", nil, nil, 8)
+	lr.workout(time.Date(2026, 11, 10, 15, 0, 0, 0, time.UTC), 60, "watch", &avg, &stored, 0)
+	// Nov 12 has none: both add.
+	lr.workout(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC), 60, "phone", nil, nil, 8)
+	lr.workout(time.Date(2026, 11, 12, 15, 0, 0, 0, time.UTC), 60, "watch", &avg, &stored, 0)
+	want := round1(40 + scoring.RatedWorkoutTRIMP(60, 8) + stored)
+	if c := lr.cardio("2026-11-12"); c.Acute7D != want || c.DaysWithData != 2 {
+		t.Errorf("cardio %+v, want acute %v (Nov 10's trimp, Nov 12's rating and average) over 2 data days", c, want)
 	}
 }
 
@@ -360,45 +499,5 @@ func TestDaysLookbackStopsAtYearOne(t *testing.T) {
 	lr.call(lr.user, http.MethodGet, "/v1/days/0001-01-15", nil, 200, &detail)
 	if detail.Score.TrainingLoad == nil || detail.Score.TrainingLoad.Cardio.Acute7D != 12 {
 		t.Errorf("year-1 day: %+v", detail.Score.TrainingLoad)
-	}
-}
-
-// HeartRateCountsInWindows must count what scoring.WorkoutSamples keeps, on the same rows: several sources per hour,
-// ties, workouts across hours, overlapping windows.
-func TestHeartRateCountsMatchScoringWorkoutSamples(t *testing.T) {
-	lr := newLoadRig(t)
-	ctx := context.Background()
-	rng := rand.New(rand.NewSource(318))
-	day := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
-	sources := []string{"watch", "phone", "Zeta", "alpha"}
-	var seeded []model.Sample
-	for range 400 {
-		at := day.Add(time.Duration(8*60+rng.Intn(5*60))*time.Minute + time.Duration(rng.Intn(60))*time.Second)
-		seeded = append(seeded, model.Sample{Type: model.SampleHeartRate, Start: at, End: at, Value: 150, Unit: "bpm", Source: sources[rng.Intn(len(sources))]})
-	}
-	if _, err := lr.st.UpsertSamples(ctx, lr.user, seeded); err != nil {
-		t.Fatal(err)
-	}
-	var windows []store.HRWindow
-	var want []int
-	seen := time.Now().Add(time.Hour)
-	for range 40 {
-		start := day.Add(time.Duration(8*60+rng.Intn(4*60))*time.Minute + time.Duration(rng.Intn(60))*time.Second)
-		w := model.Workout{Start: start, End: start.Add(time.Duration(1+rng.Intn(90)) * time.Minute)}
-		end := scoring.WorkoutWindowEnd(w)
-		from, to := scoring.SampleWindow(w.Start, end)
-		around, err := lr.st.SamplesBetween(ctx, lr.user, model.SampleHeartRate, from, to)
-		if err != nil {
-			t.Fatal(err)
-		}
-		windows = append(windows, store.HRWindow{Start: w.Start, End: end, Seen: []store.HRSeen{{From: from, To: to, By: seen}}})
-		want = append(want, len(scoring.WorkoutSamples(w, around)))
-	}
-	got, err := lr.st.HeartRateCountsInWindows(ctx, lr.user, windows)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("counts %v, want scoring's %v", got, want)
 	}
 }

@@ -211,6 +211,9 @@ type strainDay struct {
 	dups     map[uuid.UUID]uuid.UUID // the day's hidden duplicate → primary
 	strength strengthDay
 	workouts []model.Workout // hidden duplicates included
+	// hrWorkouts are the workouts, of this date or reaching into it from the day
+	// before, whose window hr's curve covers (HRCoveredWorkouts, D321).
+	hrWorkouts []uuid.UUID
 }
 
 // strain scores the day's heart rate, decides its cross-source duplicates,
@@ -222,7 +225,8 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	if err != nil {
 		return out, err
 	}
-	out.hr = Strain(hrPoints(DedupSources(hrSamples)), rhr, maxHR)
+	hr := DedupSources(hrSamples)
+	out.hr = Strain(hrPoints(hr), rhr, maxHR)
 
 	// Cross-source duplicates before the sessions: a session attaches to a
 	// workout the user sees, so the hiding must be decided first (D147, D60;
@@ -240,6 +244,15 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	if out.workouts, err = e.st.WorkoutsBetween(ctx, userID, dayStart, dayEnd); err != nil {
 		return out, err
 	}
+	// Which workouts the curve above covers, from the same de-duplicated samples
+	// Strain integrated: this date's, and the day before's that reach past
+	// midnight (a 23:20–00:40 run's minutes after midnight are in this row's
+	// trimp). The lookback is for this list only (D321).
+	before, err := e.st.WorkoutsBetween(ctx, userID, dayStart.AddDate(0, 0, -1), dayStart)
+	if err != nil {
+		return out, err
+	}
+	out.hrWorkouts = HRCoveredWorkouts(hr, append(before, out.workouts...))
 	return out, e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR)
 }
 
@@ -409,7 +422,7 @@ func scoreRow(p dayScore) store.ScoreRow {
 		minutes, volume := st.Minutes, math.Round(st.VolumeKG*10)/10
 		row.StrengthMin, row.VolumeKG = &minutes, &volume
 	}
-	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load}
+	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load, HRWorkouts: p.strain.hrWorkouts}
 }
 
 // persist stores the day's row and reports whether its history inputs changed

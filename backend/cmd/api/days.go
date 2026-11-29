@@ -11,7 +11,6 @@ import (
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
-	"github.com/timkrebs/ryft/internal/store"
 )
 
 const dayLayout = "2006-01-02"
@@ -118,15 +117,17 @@ func (h *handler) days(w http.ResponseWriter, r *http.Request) {
 // (docs/API.md → Training load; SCORING.md → Training load (Fitness); D308).
 // The span follows the rows, not the request, so a wide ?from= reads no more
 // than the scored days need. A fixed number of queries per request: the day
-// values, the flag, the workouts (with rating and stored trimp), one batched
-// heart-rate count read for the workouts whose samples matter, and the first
-// completed session.
+// values (with each row's hr_workouts), the flag, the workouts (with rating
+// and stored trimp) and the first completed session.
 //
-// A workout's heart rate counts as seen (usable) when at least two of the
-// samples scoring keeps for it were created no later than the computed_at of
-// the score row of the sample's own local date: a sample's load lives in that
-// row, and ingest rescores only that date (D320). A date without a score row
-// has no seen samples.
+// A workout's average-heart-rate load or rating is its fallback, added only
+// when no score row's trimp holds its curve: no row read lists it in
+// hr_workouts, the workouts whose window that rollup integrated (scoring's
+// HRCoveredWorkouts), and no row from before 0074 might hold it
+// (scoring.HRCoverage).
+// The day values are read through the day after the last row, so a workout
+// across midnight sees the next date's list whatever the requested end
+// (D321).
 func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []model.DailyScore) error {
 	if len(rows) == 0 {
 		return nil
@@ -154,7 +155,10 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 	// transition can cut off an edge date; the local date key decides below.
 	start := time.Date(first.Year(), first.Month(), first.Day()-1, 0, 0, 0, 0, loc)
 	end := time.Date(last.Year(), last.Month(), last.Day()+2, 0, 0, 0, 0, loc)
-	stored, err := h.st.TrainingLoadDays(ctx, userID, firstDay, to)
+	// Through the day after the last row: its hr_workouts decides for a workout
+	// of the last date that crosses midnight. Its load is not summed: the rows
+	// below take only dates up to their own (TrainingLoadOn).
+	stored, err := h.st.TrainingLoadDays(ctx, userID, firstDay, last.AddDate(0, 0, 1).Format(dayLayout))
 	if err != nil {
 		return fmt.Errorf("read training load days: %w", err)
 	}
@@ -179,26 +183,21 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		firstSessionDay = firstSession.In(loc).Format(dayLayout)
 	}
 	inputs := make(map[string]scoring.TrainingLoadDay, len(stored))
-	computedAt := make(map[string]time.Time, len(stored))
+	rolled := make([]scoring.HRCoverageDay, 0, len(stored))
 	for _, d := range stored {
-		inputs[d.Day] = scoring.TrainingLoadDay{
-			CardioTRIMP: d.TRIMP, HasHR: d.HRMin > 0, MuscularTRIMP: d.MuscularTRIMP,
+		if d.Day <= to {
+			inputs[d.Day] = scoring.TrainingLoadDay{
+				CardioTRIMP: d.TRIMP, HasHR: d.HRMin > 0, MuscularTRIMP: d.MuscularTRIMP,
+			}
 		}
-		computedAt[d.Day] = d.ComputedAt
+		rolled = append(rolled, scoring.HRCoverageDay{Day: d.Day, TRIMP: d.TRIMP, Listed: d.HRListed, Workouts: d.HRWorkouts})
 	}
+	cov := scoring.NewHRCoverage(rolled)
 	// The workouts whose load depends on their heart rate: the visible, non-Train
-	// ones with an avg_hr (its stored load counts when the samples are too few)
-	// and the rated ones without (the rating counts then). A Train session's
-	// workout carries its load in the muscular part (its sets), so neither adds
-	// cardio (D308). Their sample windows are counted in one query.
-	type candidate struct {
-		workout store.TrainingLoadWorkout
-		day     string
-		rated   bool
-		window  int // index into windows, -1 when no sample of it was seen (no score row on its dates)
-	}
-	var cands []candidate
-	var windows []store.HRWindow
+	// ones with an avg_hr (its stored load counts when no rollup integrated its
+	// curve) and the rated ones without (the rating counts then). A Train
+	// session's workout carries its load in the muscular part (its sets), so
+	// neither adds cardio (D308).
 	for _, workout := range workouts {
 		if workout.SessionID != nil || workout.Source == model.SessionSource {
 			continue
@@ -211,69 +210,32 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		if workout.AvgHR == nil && !rated {
 			continue
 		}
-		c := candidate{workout: workout, day: day, rated: rated, window: -1}
-		wEnd := scoring.WorkoutWindowEnd(workout.Workout)
-		wFrom, wTo := scoring.SampleWindow(workout.Start, wEnd)
-		if seen := seenSpans(wFrom, wTo, loc, computedAt); len(seen) > 0 {
-			c.window = len(windows)
-			windows = append(windows, store.HRWindow{Start: workout.Start, End: wEnd, Seen: seen})
-		}
-		cands = append(cands, c)
-	}
-	counts, err := h.st.HeartRateCountsInWindows(ctx, userID, windows)
-	if err != nil {
-		return fmt.Errorf("read training load heart-rate counts: %w", err)
-	}
-	for _, c := range cands {
 		// A workout counts on its local date whether or not the date has a score
 		// row: a phone-only day is exactly the case the rating is for.
-		input := inputs[c.day]
-		if c.rated {
+		input := inputs[day]
+		if rated {
 			input.HasRating = true
 		}
-		// With fewer than two samples scoring had no curve for it: its load is the
-		// average-heart-rate one it stored (null: not scored yet), or the rating's.
-		if c.window < 0 || counts[c.window] < 2 {
+		// No rollup integrated a curve for it: its load is the average-heart-rate
+		// one scoring stored (null: not scored yet), or the rating's.
+		if !cov.Covers(workout.Workout, loc) {
 			switch {
-			case c.workout.AvgHR != nil:
-				if c.workout.TRIMP != nil {
-					input.CardioTRIMP += *c.workout.TRIMP
+			case workout.AvgHR != nil:
+				if workout.TRIMP != nil {
+					input.CardioTRIMP += *workout.TRIMP
 				}
 				input.HasHR = true
-			case c.rated:
-				input.RatedTRIMP += scoring.RatedWorkoutTRIMP(c.workout.End.Sub(c.workout.Start).Minutes(), *c.workout.SessionRPE)
+			case rated:
+				input.RatedTRIMP += scoring.RatedWorkoutTRIMP(workout.End.Sub(workout.Start).Minutes(), *workout.SessionRPE)
 			}
 		}
-		inputs[c.day] = input
+		inputs[day] = input
 	}
 	for i := range rows {
 		load := scoring.TrainingLoadOn(rows[i].Day, inputs, firstSessionDay)
 		rows[i].TrainingLoad = &load
 	}
 	return nil
-}
-
-// seenSpans cuts [from, to) at local midnights and pairs each piece with the
-// computed_at of the score row of its date: the samples of that piece exist for
-// the rollup only if created by then. Pieces of a date without a row are left
-// out, so none of their samples count. A window spans a few dates at most.
-func seenSpans(from, to time.Time, loc *time.Location, computedAt map[string]time.Time) []store.HRSeen {
-	var out []store.HRSeen
-	for cur := from; cur.Before(to); {
-		y, m, d := cur.In(loc).Date()
-		next := time.Date(y, m, d+1, 0, 0, 0, 0, loc)
-		if !next.After(cur) { // a zone whose midnight does not exist that day
-			next = cur.Add(time.Hour)
-		}
-		if next.After(to) {
-			next = to
-		}
-		if by, ok := computedAt[cur.In(loc).Format(dayLayout)]; ok {
-			out = append(out, store.HRSeen{From: cur, To: next, By: by})
-		}
-		cur = next
-	}
-	return out
 }
 
 // day is the Today / Sleep "Day" / Strain view: the score, last night in

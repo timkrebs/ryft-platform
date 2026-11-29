@@ -7920,8 +7920,83 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
 - **Queries:** still a fixed number per request: the day values (with `computed_at`), the flag, the workouts (with
   rating and stored trimp, whether or not the flag is on; ratings are ignored while it is off), one count read when any
   workout needs it, the first completed session.
-- **Pinned by** `TestDaysCountAverageHeartRateWorkouts`, `TestDaysJudgeHeartRateBySamplesTheRollupSaw`,
-  `TestDaysJudgeSamplesByTheirOwnDate`, `TestDaysLookbackStopsAtYearOne`, `TestHeartRateCountsMatchScoringWorkoutSamples`
-  (`cmd/api/trainingload_test.go`) and `TestHeartRateCountsInWindowsMatchSourceSelection`,
-  `TestHeartRateCountsInWindowsSeenPerDate`, `TestTrainingLoadWorkoutsCarryStoredTRIMP`
+- **Pinned by** `TestDaysCountAverageHeartRateWorkouts`, `TestDaysLookbackStopsAtYearOne`
+  (`cmd/api/trainingload_test.go`) and `TestTrainingLoadWorkoutsCarryStoredTRIMP`
   (`internal/store/trainingload_test.go`). Rollback: revert; nothing stored changes.
+- **Superseded in part by D321 (same day, same PR):** "Only what the rollup saw" and "Count only" above are
+  replaced by the rows' own record of the curves they integrated (`daily_scores.hr_workouts`); the `computed_at`
+  judgement, `HeartRateCountsInWindows` and the tests that pinned them are gone. The average-heart-rate rule, the
+  year-1 clamp and the decimal rounding stand.
+
+## D321 — Training load: a workout's fallback follows what each rollup integrated (`daily_scores.hr_workouts`) (2026-11-29)
+
+- **Context:** the second adversarial review of PR #268 found that D320's eligibility re-derived the sample counts in
+  SQL and so differed from what the daily scorer integrated: (1) the requested end date limited the score rows read, so
+  a workout on D across midnight got its fallback in a read ending on D but not in one through D+1 (list and day view
+  disagreed); (2) the SQL picked one source per UTC hour across both local dates where the scorer picks per date
+  (`Strain(hrPoints(DedupSources(the date's samples)))`): (a) in Asia/Kolkata (+05:30) three source-a samples just
+  before midnight beat two source-b samples inside a workout just after it, so D+1's row integrated b while the API
+  also added the fallback; (b) one sample on each side of midnight counted 2 and suppressed the fallback although
+  neither row integrated a pair, so the load was dropped; (3) deleting one of two samples dropped the live count at
+  once while the row's trimp kept the curve until the rescore: the load was doubled; (4) the count query's cost on
+  dense histories was never measured.
+- **Decision (the root fix, by the lead):** the rollup records which curves it integrated, and the API reads that
+  record instead of recounting. Migration **0074** adds `daily_scores.hr_workouts uuid[]`. The scorer's strain step
+  computes `scoring.HRCoveredWorkouts(day, workouts)` from the same de-duplicated slice `Strain` integrates: a workout
+  is covered by the date when at least 2 of the date's samples start in `[start, WorkoutWindowEnd)` (two is where
+  `workoutLoad` has a curve instead of the average). The workouts are this date's and the day before's that reach into
+  it (a second `WorkoutsBetween` with a one-day lookback, for this list only; `out.workouts` and its uses are
+  unchanged); hidden duplicates are included, the API looks only at visible ones. The list is sorted byte-wise and
+  stored through the daily upsert with the row's trimp; an empty list is stored as `{}`, never NULL. The API reads
+  `hr_workouts` with the day values through **the day after the last row** (so the next date's coverage of a workout
+  that crosses midnight is always seen), and adds a candidate's fallback (the stored average-heart-rate `trimp`, or
+  the rating's TRIMP) only when no row read covers it (`scoring.HRCoverage`). The extra date is never summed:
+  `TrainingLoadOn` walks back from each row's own date only (pinned by `TestTrainingLoadOnIgnoresLaterDates`).
+- **Why it holds:** ingest rescores a sample's own date and, for a workout, its start date and +24 h; deletions rescore
+  the same dates. A row's list and its trimp are written in one statement, so they always describe the same curve: on
+  a deletion the row keeps both until its rescore (no double); a late sample on D+1 rescores D+1, which then lists the
+  workout; a late upload's fallback counts until the rescore swaps it for the curve (no dip, D320's property kept).
+  Finding 1 goes because every read sees D+1; finding 2 because each date judges its own de-duplicated samples, as its
+  `Strain` did; finding 3 because the decision moves with the trimp, not with the live samples. **Finding 4 is gone:**
+  `HeartRateCountsInWindows`, `HRWindow`, `HRSeen`, `seenSpans` and the `computed_at` plumbing are removed; the read is
+  one more column on the day-values query (and one more date), no sample is read on the request path.
+- **NULL semantics (rows rolled up before 0074):** such a row says nothing about which curves its trimp holds. A NULL
+  row with a **positive trimp** covers every workout whose window touches its local date (start date through the date
+  of `end`): the fallback is withheld, so the load can be short until the row is rescored, never counted twice. A NULL
+  row with **no trimp** covers nothing: it integrated no curve (`strainScore` stores a trimp only with heart-rate
+  minutes; a zero trimp holds no load to double), so a phone-only date keeps its ratings and average loads. This
+  refines the lead's default ("a NULL row covers every workout that starts on its date"): the default would withhold
+  every rating on every pre-0074 date, including the phone-only dates that ratings are for, and would miss a NULL D+1
+  that may hold the after-midnight part of D's workout; the refinement withholds exactly where a double is possible.
+  A date without a row covers nothing (unchanged).
+- **Backfill (optional):** a rescore writes the lists; nothing else moves (no model version bump, no stored number
+  changes: the column is new and no response shows it). On Cloud Run, `POST /v1/recompute` per account (OPERATIONS.md
+  → Rescoring; up to 400 days); locally `RESCORE_LOCAL=1 scripts/rescore_all.sh 400` (the `scoring rescore -days 400`
+  subcommand). Until then a pre-0074 row follows the NULL rule; every new event rescores its dates anyway.
+- **Residual edges:** (a) a workout window longer than a day: the scorer looks back one day and the API reads one
+  date past the last row, so a curve on the second date after the start is not seen (the fallback can then add on top
+  of it). (b) The ≥ 2-samples rule counts samples, not usable minutes: `Strain` caps a gap at `maxSampleGap` (5 min),
+  so two samples an hour apart cover the workout with 5 minutes of curve; and one sample inside the window still
+  integrates its pair with a neighbour outside it while the fallback counts too. Both are as `workoutLoad` has always
+  decided (curve vs average), so the day and the workout agree. (c) A rollback to an image before this one: its upsert
+  leaves `hr_workouts` as it was while it rewrites the trimp, so a row it rescores can carry a stale list until the
+  next rescore by this image (as `knownCalibration` handles for the calibration columns; not handled here, a transient
+  case). (d) A sample whose transaction commits after the scoring run read the samples is in neither the trimp nor the
+  list until its own event's rescore: its workout's fallback counts meanwhile, which is the right answer for the stored
+  trimp.
+- **Not chosen:** keeping the SQL recount and patching each case (it re-derives the scorer and drifts with it); a
+  per-sample "scored" marker (a write path on samples for every rollup); storing per-workout coverage on `workouts`
+  (a workout's coverage belongs to each date's row, and a date is rescored without its workouts' start date).
+- **Grants:** none needed: `daily_scores` grants are table-level (0009: scoring `SELECT, INSERT, UPDATE`, api
+  `SELECT, DELETE`); notify's column grant (0015) does not include it. Account deletion removes the rows with the
+  column; the merge rescores the kept account's days, which rewrites the lists.
+- **Pinned by** `TestHRCoveredWorkouts`, `TestHRCoveredWorkoutsPerDate`, `TestHRCoverageCovers`,
+  `TestTrainingLoadOnIgnoresLaterDates` (`internal/scoring/hrcoverage_test.go`), `TestEngineStoresHRCoveredWorkouts`
+  (`internal/scoring/hrcoverage_engine_test.go`), `TestUpsertDailyScoreStoresHRWorkouts`,
+  `TestTrainingLoadReadsAreUserScoped` (`internal/store/trainingload_test.go`), `TestMigrateDailyHRWorkouts`
+  (`internal/db/migrate_hr_workouts_test.go`: NULL on older rows, the service roles' access, a rerun) and, per finding, in
+  `cmd/api/trainingload_test.go`: (1) `TestDaysAgreeOnAWorkoutAcrossMidnightWhateverTheEnd`, (2a)
+  `TestDaysCompetingSourcesAcrossMidnightCountOnce`, (2b) `TestDaysOneSampleEachSideOfMidnightKeepsTheFallback`, (3)
+  `TestDaysSampleDeletionNeverDoublesTheLoad`; plus `TestDaysLateSamplesReplaceTheFallbackAtTheRescore` and
+  `TestDaysRowsBeforeTheListWithholdTheFallbackOnlyOverACurve`. Rollback: revert the code; migration 0074 stays
+  (additive), nothing reads the column then.

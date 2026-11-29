@@ -788,23 +788,46 @@ stored day scores, visible workout ratings and the first completed session. It w
 number, so the scoring model version stays the same. The current day includes load so far.
 
 - **Cardio** adds the unrounded `daily_scores.trimp` (the day's heart-rate samples only) and, for each
-  visible workout starting on that local date with fewer than two **usable** heart-rate samples (after
-  de-duplication and trimming to the workout window, as in `WorkoutSamples`): with an `avg_hr`, the
-  workout's stored `workouts.trimp`, which workout scoring computed from that average (`LoadFromAverage`;
-  null, not scored yet, adds zero) and which the day's TRIMP does not contain; without an `avg_hr` and
-  with a valid session rating (1–10), the RPE-derived TRIMP. A rating never adds on top of an `avg_hr`
-  or of two usable samples. A workout with an `avg_hr` and fewer than two usable samples makes its date a
+  visible workout starting on that local date whose curve is **not covered** by a stored row: with an
+  `avg_hr`, the workout's stored `workouts.trimp`, which workout scoring computed from that average
+  (`LoadFromAverage`; null, not scored yet, adds zero) and which the day's TRIMP does not contain; without
+  an `avg_hr` and with a valid session rating (1–10), the RPE-derived TRIMP. A rating never adds on top of
+  an `avg_hr` or of a covered curve. A workout with an `avg_hr` whose curve is not covered makes its date a
   heart-rate data day whatever the ratings flag says. A cardio data day has `hr_min > 0`, such a
   workout, or at least one valid rating, including ratings that add zero load. Ratings count only while
   the flag `recovery.checkin` is on for the account, their kill switch (D298, D299); with it off the
   cardio part is the stored heart-rate TRIMP plus the average-heart-rate workouts. The workout of a Train
   session (`session_id` set, or the session's own `ryft-session` workout) is left out of all of it: its
-  sets are the muscular part, and it would count the same session twice. **Usable** means the day's
-  rollup could have seen the sample: `samples.created_at <= daily_scores.computed_at` of the score row of
-  the sample's local date (a workout across midnight is judged per date; no row: none). Rollup and eligibility then agree before and after a late upload's
-  rescore: until the rescore the average or the rating counts, afterwards the samples in the day's TRIMP
-  do, and the number never dips in between. Limit: a sample whose transaction commits after the scoring
-  run read the samples counts nowhere until the rescore its own event triggers (D320).
+  sets are the muscular part, and it would count the same session twice.
+- **Covered** is decided by what each daily rollup integrated, never by a recount of the live samples
+  (D321). When scoring rolls up a date it stores, with the row's `trimp`, `daily_scores.hr_workouts`
+  (migration 0074, `HRCoveredWorkouts`): the workouts, starting on that date or on the day before and
+  reaching into it (hidden duplicates included), with **at least two** of the date's own heart-rate
+  samples, after `DedupSources` over that date's samples (the slice `Strain` integrates), starting in the
+  window `[start, end + 1 µs)`. Two is where workout scoring has a curve instead of the average. Each date
+  judges its own samples: a workout across midnight is covered by a date that holds two of its samples,
+  not by one sample on each side, and the source per hour is chosen per date, as the rollup chose it. The
+  API reads the rows of the lookback **through the day after the last row it serves** (that date's load
+  is not summed: every window ends on its own date), so the list read ending on D, the one through D+1
+  and the day view of D agree. A workout is covered when any row read lists it.
+  - **Why the lists stay consistent with the trimp:** ingest rescores a sample's own date and, for a
+    workout, its start date and +24 h; a deletion rescores the same dates (a heart-rate sample's own
+    date, a workout's date and the next). A row's list and its trimp are
+    always written together, so until a rescore both still hold the curve (no fallback: a deleted sample
+    never doubles the load), and a late upload's fallback counts until the rescore swaps it for the curve
+    (the number never dips).
+  - **Rows from before 0074** (`hr_workouts` null) say nothing about which curves their trimp holds. Such
+    a row with a positive `trimp` covers every workout whose window touches its local date: the fallback
+    is withheld, so the load can be short until the row is rescored, never counted twice. Such a row with
+    no `trimp` holds no curve's load and covers nothing, so a phone-only date keeps its ratings. A date
+    without a row covers nothing. The optional backfill is a rescore (OPERATIONS.md → Rescoring:
+    `POST /v1/recompute` per account; locally `RESCORE_LOCAL=1 scripts/rescore_all.sh 400`); no stored
+    number moves with it except the new column.
+  - **Edges:** a workout window longer than a day is seen only by the dates through the day after its
+    start (the scorer's one-day lookback, the API's one extra date). The two-sample rule counts samples,
+    not usable minutes: `Strain` caps a gap at 5 minutes, so two samples an hour apart are covered with 5
+    minutes of curve, and one sample inside the window still integrates its pair with a neighbour outside
+    it while the fallback counts as well (both as before D321).
 - **Muscular** uses the unrounded `daily_scores.muscular_trimp`, the sum of completed session loads for
   the day. Muscular data days start on the local date of the first completed session, inclusive.
   Per-set RPE is outside this calculation.

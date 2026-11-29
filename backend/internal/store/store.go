@@ -681,67 +681,6 @@ func (s *Store) SamplesBetween(ctx context.Context, userID uuid.UUID, typ string
 	})
 }
 
-// HRWindow is one workout's heart-rate question for HeartRateCountsInWindows: [Start, End) is the workout's own window
-// (End is scoring.WorkoutWindowEnd) and Seen says which samples of its whole-hour scoring.SampleWindow exist for it.
-type HRWindow struct {
-	Start, End time.Time
-	Seen       []HRSeen
-}
-
-// HRSeen is one stretch of a window: samples starting in [From, To) exist only if created at or before By (the
-// computed_at of the score row of their local date). Stretches of one window do not overlap, and a stretch left out
-// (a date without a score row) means none of its samples were seen. Together they lie inside the whole-hour window.
-type HRSeen struct{ From, To, By time.Time }
-
-// HeartRateCountsInWindows answers, per window and in order, how many heart-rate samples scoring.WorkoutSamples keeps
-// for the workout: per UTC clock hour over the seen samples only the source with the most samples (ties to the
-// byte-wise smallest name, as DedupSources), then those starting in [Start, End). One count per window instead of
-// every sample: the read stays small on a dense history.
-func (s *Store) HeartRateCountsInWindows(ctx context.Context, userID uuid.UUID, windows []HRWindow) ([]int, error) {
-	out := make([]int, len(windows))
-	if len(windows) == 0 {
-		return out, nil
-	}
-	starts, ends := make([]time.Time, len(windows)), make([]time.Time, len(windows))
-	var ks []int64
-	var froms, tos, bys []time.Time
-	for i, w := range windows {
-		starts[i], ends[i] = w.Start, w.End
-		for _, p := range w.Seen {
-			ks, froms, tos, bys = append(ks, int64(i+1)), append(froms, p.From), append(tos, p.To), append(bys, p.By)
-		}
-	}
-	rows, err := s.pool.Query(ctx, `WITH w AS (
-		  SELECT k, s, e FROM unnest($3::timestamptz[], $4::timestamptz[]) WITH ORDINALITY AS u(s, e, k)),
-		sp AS (
-		  SELECT k, f, t, b FROM unnest($5::bigint[], $6::timestamptz[], $7::timestamptz[], $8::timestamptz[]) AS u(k, f, t, b)),
-		smp AS (
-		  SELECT w.k, floor(extract(epoch FROM x.start_at)::numeric / 3600) AS hr, x.source, x.start_at, w.s, w.e
-		  FROM sp JOIN w ON w.k = sp.k
-		    JOIN samples x ON x.user_id=$1 AND x.type=$2 AND x.start_at >= sp.f AND x.start_at < sp.t AND x.created_at <= sp.b),
-		win AS (
-		  SELECT DISTINCT ON (c.k, c.hr) c.k, c.hr, c.source
-		  FROM (SELECT k, hr, source, count(*) AS n FROM smp GROUP BY k, hr, source) c
-		  ORDER BY c.k, c.hr, c.n DESC, c.source COLLATE "C")
-		SELECT w.k, count(smp.k)
-		FROM w LEFT JOIN win ON win.k = w.k
-		  LEFT JOIN smp ON smp.k = win.k AND smp.hr = win.hr AND smp.source = win.source
-		    AND smp.start_at >= smp.s AND smp.start_at < smp.e
-		GROUP BY w.k`, userID, model.SampleHeartRate, starts, ends, ks, froms, tos, bys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var k, c int64
-		if err := rows.Scan(&k, &c); err != nil {
-			return nil, err
-		}
-		out[k-1] = int(c)
-	}
-	return out, rows.Err()
-}
-
 // SleepEndingBetween returns segments whose end falls in [from,to).
 func (s *Store) SleepEndingBetween(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]model.SleepSegment, error) {
 	rows, err := s.pool.Query(ctx, `SELECT start_at, end_at, stage, source FROM sleep_segments
@@ -1097,6 +1036,11 @@ type ScoreRow struct {
 	model.DailyScore
 	Sleep SleepNight // zero when no sleep was recorded
 	Load  DayLoad
+	// HRWorkouts are the workouts whose window Load's heart-rate curve covers
+	// (scoring.HRCoveredWorkouts, daily_scores.hr_workouts, D321). Stored as
+	// given; nil is stored as an empty list, never as NULL (NULL is a row
+	// rolled up before 0074).
+	HRWorkouts []uuid.UUID
 }
 
 // ScoreWrite is what UpsertDailyScore changed.
@@ -1162,6 +1106,10 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		zs := string(z)
 		zones = &zs
 	}
+	hrWorkouts := row.HRWorkouts
+	if hrWorkouts == nil {
+		hrWorkouts = []uuid.UUID{} // a nil slice would go as NULL: "rolled up before 0074"
+	}
 	err = s.pool.QueryRow(ctx, `WITH old AS (SELECT recovery, `+historyColumns+`
 		  FROM daily_scores WHERE user_id=$1 AND day=$2::date)
 		INSERT INTO daily_scores
@@ -1171,9 +1119,9 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 zone_minutes, trimp, hr_min, hrv_baseline_ms, rhr_baseline, baseline_days, steps, active_kcal,
 		 muscular_trimp, strength_min, volume_kg, nap_min, sleep_quality, sleep_consistency,
 		 sleep_need_base_min, sleep_need_strain_min, sleep_need_debt_min, sleep_need_nap_min, model_version,
-		 baseline_hrv_days, baseline_rhr_days, calibrating_reason, computed_at)
+		 baseline_hrv_days, baseline_rhr_days, calibrating_reason, hr_workouts, computed_at)
 		VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-		 $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,now())
+		 $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47::uuid[],now())
 		ON CONFLICT (user_id, day) DO UPDATE SET
 		 readiness=EXCLUDED.readiness, state=EXCLUDED.state, recovery=EXCLUDED.recovery,
 		 strain=EXCLUDED.strain, sleep_performance=EXCLUDED.sleep_performance,
@@ -1191,7 +1139,8 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 sleep_need_base_min=EXCLUDED.sleep_need_base_min, sleep_need_strain_min=EXCLUDED.sleep_need_strain_min,
 		 sleep_need_debt_min=EXCLUDED.sleep_need_debt_min, sleep_need_nap_min=EXCLUDED.sleep_need_nap_min,
 		 model_version=EXCLUDED.model_version, baseline_hrv_days=EXCLUDED.baseline_hrv_days,
-		 baseline_rhr_days=EXCLUDED.baseline_rhr_days, calibrating_reason=EXCLUDED.calibrating_reason, computed_at=now()
+		 baseline_rhr_days=EXCLUDED.baseline_rhr_days, calibrating_reason=EXCLUDED.calibrating_reason,
+		 hr_workouts=EXCLUDED.hr_workouts, computed_at=now()
 		RETURNING (SELECT recovery FROM old) IS NULL AND recovery IS NOT NULL,
 		 NOT EXISTS (SELECT 1 FROM old o WHERE (`+oldHistoryInputs+`) IS NOT DISTINCT FROM (`+newHistoryInputs+`))`,
 		userID, d.Day, d.Recovery, d.Strain, d.SleepPerformance, d.SleepNeedMin, d.SleepActualMin, d.SleepDebtMin,
@@ -1200,7 +1149,7 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		zones, l.TRIMP, l.HRMin, d.HRVBaselineMS, d.RHRBaseline, d.BaselineDays, d.Steps, d.ActiveKcal,
 		l.MuscularTRIMP, d.StrengthMin, d.VolumeKG, d.NapMin, d.SleepQuality, d.SleepConsistency,
 		d.SleepNeedBaseMin, d.SleepNeedStrainMin, d.SleepNeedDebtMin, d.SleepNeedNapMin, d.ModelVersion,
-		d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason).Scan(&w.FirstRecovery, &w.InputsChanged)
+		d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts).Scan(&w.FirstRecovery, &w.InputsChanged)
 	return w, err
 }
 
@@ -1275,20 +1224,23 @@ type TrainingLoadDay struct {
 	TRIMP         float64
 	HRMin         int
 	MuscularTRIMP float64
-	// ComputedAt is when scoring last wrote the row: the samples it could have integrated were created by then.
-	ComputedAt time.Time
+	// HRListed: the row was rolled up with 0074 and HRWorkouts is its list (daily_scores.hr_workouts, D321);
+	// false: the column is NULL (rolled up before 0074) and HRWorkouts is empty.
+	HRListed   bool
+	HRWorkouts []uuid.UUID
 }
 
 // TrainingLoadDays returns the load inputs of scored days in [from,to] (local dates).
 func (s *Store) TrainingLoadDays(ctx context.Context, userID uuid.UUID, from, to string) ([]TrainingLoadDay, error) {
-	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), coalesce(trimp, 0), coalesce(hr_min, 0), coalesce(muscular_trimp, 0), computed_at
-		FROM daily_scores WHERE user_id=$1 AND day >= $2::date AND day <= $3::date`, userID, from, to)
+	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), coalesce(trimp, 0), coalesce(hr_min, 0), coalesce(muscular_trimp, 0),
+		hr_workouts IS NOT NULL, coalesce(hr_workouts, '{}')
+		FROM daily_scores WHERE user_id=$1 AND day >= $2::date AND day <= $3::date ORDER BY day`, userID, from, to)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (TrainingLoadDay, error) {
 		var d TrainingLoadDay
-		err := r.Scan(&d.Day, &d.TRIMP, &d.HRMin, &d.MuscularTRIMP, &d.ComputedAt)
+		err := r.Scan(&d.Day, &d.TRIMP, &d.HRMin, &d.MuscularTRIMP, &d.HRListed, &d.HRWorkouts)
 		return d, err
 	})
 }
