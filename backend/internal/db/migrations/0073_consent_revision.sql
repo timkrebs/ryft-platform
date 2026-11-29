@@ -8,4 +8,5 @@
 -- (two "no consent" states are no longer the same state).
 -- Additive: a constant default, no rewrite. The revision before this one (the rollback target) never reads it.
 -- The services' table-level grants on users cover the new column (0009).
+-- 0073: 0070 (#270) and 0071 (#271) are held by open PRs, 0072 is on main; the migrator applies by set.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_rev bigint NOT NULL DEFAULT 0;

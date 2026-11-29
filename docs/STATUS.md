@@ -13,7 +13,7 @@ the newest keeps its row and `granted_at`. After Codex's review:
 
 After Codex's second pass:
 - Every grant that records and every withdrawal (an empty one too) moves a per-account consent revision
-  (`users.consent_rev`, migration `0070`) under the lock. A grant records only while the revision is the one its request
+  (`users.consent_rev`, migration `0073`; 0070 and 0071 are held by #270 and #271) under the lock. A grant records only while the revision is the one its request
   read, so a grant read before another device's grant and withdrawal can no longer undo the withdrawal.
 - A refused grant answers `409 consent_changed`, not `204`. Today's TestFlight build shows its error on the consent step
   and the next tap reads the account again.
@@ -21,7 +21,7 @@ After Codex's second pass:
 - `scripts/sql/consent_smoke_account.sql` makes the version the only unrevoked consent (also an already-granted one
   after a rollback), dates and revises like the app, and raises if the version would not end up current.
 
-On merge, `deploy.yml`'s migrate job applies `0070` (one column with a default, no backfill), then the services built
+On merge, `deploy.yml`'s migrate job applies `0073` (one column with a default, no backfill), then the services built
 from `backend` roll; the site is unchanged. **It must land and be deployed before #274 (privacy 2026-11-28) merges**:
 #274's rollback target has to contain it. #274 then merges main and takes this PR's `consent_smoke_account.sql` and its
 test.

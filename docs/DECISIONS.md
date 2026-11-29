@@ -7877,7 +7877,7 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   - **A withdrawal undone by a delayed grant.** The seen-check compared consent states, and "no consent" before
     another device's grant and withdrawal equals "no consent" after them. A grant read before both would land
     and undo the withdrawal. Fix: a **durable per-account consent revision**, `users.consent_rev` (migration
-    `0070`, `bigint NOT NULL DEFAULT 0`). Every grant that records, every withdrawal (also one with no active grant),
+    `0073`, `bigint NOT NULL DEFAULT 0`; 0070 and 0071 are held by #270 and #271). Every grant that records, every withdrawal (also one with no active grant),
     the merge's consent copy and the smoke SQL move it under `lockApply`. Auth reads it with the user row, and
     `GrantConsentSeen` records only while it is still the revision the request read (a compare-and-set). The
     no-op for an already-current version stays ahead of the check, so a double tap stays `204`. This replaces the
@@ -7903,7 +7903,7 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
     when it merges main.
   - **Residual:** during #276's own rollout the old revision writes consents without moving the revision. A
     grant on the new revision read before such a write lands as in 81aa6f1. This lasts only as long as the traffic
-    switch and is accepted. Rollback: revert the code. `0070` stays (an unused column with a default is harmless to
+    switch and is accepted. Rollback: revert the code. `0073` stays (an unused column with a default is harmless to
     the old code, which does not read it).
   - **Pinned by** `TestConsentGrantReadBeforeGrantAndWithdrawal` (sequential, waiting on the lock, and an empty
     withdrawal), `TestConsentRegrantAfterWithdrawal`, `TestConsentChangedConflict` (cmd/api) and
