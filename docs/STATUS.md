@@ -1,17 +1,17 @@
 # RYFT platform — status
 
-## Nutrition ETL follow-ups: BLS rejects, two preset portions, the newest Foundation release, more German labels (2026-11-27, D313, D318, D319)
+## Nutrition ETL follow-ups: BLS rejects, two preset portions, the newest Foundation release, more German labels (2026-11-27, D313, D318, D323)
 
 Done (PR #272, `fix/nutrition-etl-followups`): BLS energy counts fibre at 2 kcal/g with a 2 kcal floor (`bls2`), and
 since D318 the BLS 105 g mass guard counts fibre too. Over the committed extract: 7,104 accepted, 16 rejected (12
 organic acids/polyols, 3 additives without fat, 1 H764400 Sojamehl vollfett over 105 g), 20 twins skipped by design.
 Salatgurke ½ = 200 g and Naturjoghurt 1 Becher = 150 g as curated preset defaults (`preset_grams`, staples 3). USDA
 never falls back to an older release. ~40 more portion heads and 11 qualifiers, plus `unmapped_heads`.
-Codex's reviews (D318, D319): every USDA write needs the dry run's digest (`--foundation-sha256`/`--sr-legacy-sha256`),
+Codex's reviews (D318, D323): every USDA write needs the dry run's digest (`--foundation-sha256`/`--sr-legacy-sha256`),
 a local ZIP too, hashed and extracted from one staged copy. Every selected source is checked and every USDA and BLS
 row read before the first write (OFF's Parquet schema included); then USDA, BLS, OFF. The job's default execution
 and the monthly schedule are dry runs, and OFF is written by hand (`infra/gcp/README.md`, Nutrition, step 5). No
-Foundation retirement and no migration in this PR (D319; brief: `docs/work/2026-11-29-foundation-retirement/brief.md`).
+Foundation retirement and no migration in this PR (D323; brief: `docs/work/2026-11-29-foundation-retirement/brief.md`).
 Verified locally: `test_followups.py` (25). `test_etl.py`, `test_bls.py` and `test_staging.py` (duckdb, httpx,
 psycopg) run in CI only. Reviews: `docs/work/2026-11-27-etl-followups/review.md`.
 
@@ -28,6 +28,67 @@ Open, the user's (needs a new image and a Terraform apply; commands and expected
    Nutrition, step 5).
 5. Later: Foundation retirement (a restricted DB function, the reviewed list, a plan for saved items), per the brief.
    Until then, replaced Foundation foods stay searchable beside their successors.
+
+## Privacy 2026-11-28, D304's bundled version (2026-11-28, D315, D322; #274, ready for the operator, not merged)
+
+One new version for everything (the user's decision A): resting energy, heart-rate recovery and body weight from
+Apple Health; goal, sex and weight on the profile and what is computed from them (training load, muscle recovery,
+net energy, VO₂ max change, heart-rate recovery, active time); the sync analytics events (app #137) and the Quick
+log action (D314). `PRIVACY_POLICY_VERSION` and `CONNECT_MIN_POLICY_VERSION` move to 2026-11-28, so every user
+consents again. #266 (with D316) and #267 are merged; #274 is merged with `main` and sets
+`profileBodyPolicyVersions = "2026-11-28"` (`model/account.go`, both gates) with tests. The consent-grant fix (D319,
+D320, #276) is merged; #274 merged main again on 2026-11-29 and took #276's `consent_smoke_account.sql` and its test;
+its Codex triage is D322 (was D318, which #272 holds). **Open:** #274's operator sequence in its body: (0) #276 deployed
+and the cutover check below returns no rows; (1) the smoke account's 2026-11-28 grant with nothing else merging;
+(2) the merge; (3) the deploy and site jobs green and `make smoke-prod`; (4) the way back on a rollback.
+`sync.fitness_types` stays off until the operator turns it on. Every later policy PR adds its version to that list.
+App Privacy and the app's consent list: #274's body.
+
+## A consent grant makes its version current (2026-11-29, D319)
+
+Done (branch `store/consent-grant-current`): `POST /v1/me/consent` for an older version than the user's newest grant (the
+services rolled back to the revision that requires it) now inserts a row and makes it current; before it answered `204`
+and changed nothing, and the user stayed locked out with `403 consent_required`. A grant of the version that is already
+the newest keeps its row and `granted_at`. After Codex's review:
+- A grant whose request saw an account state that has since changed records nothing (`superseded`). This covers a delayed grant from the retiring revision.
+- A withdrawal is stamped after the grant it waited for.
+- `granted_at` increases strictly per user.
+- The readers share one selection (`currentConsentSQL`).
+
+After Codex's second pass:
+- Every grant that records and every withdrawal (an empty one too) moves a per-account consent revision
+  (`users.consent_rev`, migration `0073`; 0070 and 0071 are held by #270 and #271) under the lock. A grant records only while the revision is the one its request
+  read, so a grant read before another device's grant and withdrawal can no longer undo the withdrawal.
+- A refused grant answers `409 consent_changed`, not `204`. Today's TestFlight build shows its error on the consent step
+  and the next tap reads the account again.
+- Grants and withdrawals are dated after every earlier consent event of the account, and the sync recheck compares grant ids.
+- `scripts/sql/consent_smoke_account.sql` makes the version the only unrevoked consent (also an already-granted one
+  after a rollback), dates and revises like the app, and raises if the version would not end up current.
+
+After Codex's third pass (D320; the last code round, later edge cases get a D-record):
+- Auth reads the consent and the revision in one snapshot.
+- The admin merge keeps the destination's withdrawal and reports `withdrawn`.
+- DeleteUser takes `lockApply`, which removes the deadlock with a withdrawal.
+- Each provider-inbox revision is bound to the grant it was admitted under (`provider_inbox.consent_id`, migration
+  `0074`).
+- The overlap of old and new writers at a traffic switch is at most 60 s (the api's request timeout). It is accepted
+  and detected, not fenced.
+
+On merge, `deploy.yml`'s migrate job applies `0073` and `0074`. Each is one column, with a default or nullable, and
+no backfill. Then the services built from `backend` roll; the site is unchanged. **Once the deploy is green**, run
+the cutover check once in the Supabase SQL editor (read-only). `<from>` and `<to>` are the deploy run's start and
+end in UTC (`gh run list --workflow deploy.yml --limit 1`, then `gh run view <id>`):
+```sql
+SELECT r.user_id, r.revoked_at, g.granted_at FROM consents r
+JOIN consents g ON g.user_id = r.user_id AND g.kind = 'health_processing' AND g.revoked_at IS NULL
+  AND g.id > r.id AND g.granted_at BETWEEN r.revoked_at - interval '2 minutes' AND r.revoked_at + interval '2 minutes'
+WHERE r.kind = 'health_processing' AND r.revoked_at BETWEEN '<from>'::timestamptz AND '<to>'::timestamptz + interval '1 minute';
+```
+Expect no rows. Each row is an account whose withdrawal the old revision may have recorded without the revision
+(D320): ask the tester, who withdraws again in the app if they meant to. This check belongs in #274's sequence,
+after "#276 merged and deployed" and before #274 merges. Run it again after any revert past #276. **It must land and be deployed before #274 (privacy 2026-11-28) merges**:
+#274's rollback target has to contain it. #274 then merges main and takes this PR's `consent_smoke_account.sql` and its
+test.
 
 ## The remote flag `app.structure_v2`, off (2026-11-28, D314)
 

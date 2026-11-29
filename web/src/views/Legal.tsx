@@ -74,16 +74,19 @@ export async function LegalPage({
                   ? format(t.legal.inForce, { date: date(data.effective) })
                   : t.legal.notInForce}
               </span>
-              <span>
-                {t.legal.previous}:{' '}
-                {older.length === 0
-                  ? t.legal.none
-                  : older.map((v, i) => (
-                      <span key={v}>
-                        {i > 0 && ', '}
-                        <a href={localePath(locale, docPath(doc, v))}>{v}</a>
-                      </span>
+              <span className={styles.previous}>
+                <span>{t.legal.previous}:</span>
+                {older.length === 0 ? (
+                  <span>{t.legal.none}</span>
+                ) : (
+                  <span className={styles.versions}>
+                    {older.map((v) => (
+                      <a key={v} href={localePath(locale, docPath(doc, v))}>
+                        {v}
+                      </a>
                     ))}
+                  </span>
+                )}
               </span>
             </p>
           )}

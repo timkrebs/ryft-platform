@@ -1,4 +1,4 @@
-# Brief: retiring superseded USDA Foundation foods (deferred from #272, D319)
+# Brief: retiring superseded USDA Foundation foods (deferred from #272, D323)
 
 Status: not started. Owner when picked up: platform-lead; platform-architect first (it adds a privileged database
 operation and touches saved meals). Nothing here ships until both parts below are reviewed together.
@@ -6,7 +6,7 @@ operation and touches saved meals). Nothing here ships until both parts below ar
 ## The problem
 The ETL merges by `(provider, external_id)`. When USDA gives a Foundation food a new FDC ID in a later release, the
 old food stays `active` and searchable beside its successor. #272 first carried a retirement mechanism (D318), and
-Codex's second pass found two blocking problems, so D319 took it out before merge:
+Codex's second pass found two blocking problems, so D323 took it out before merge:
 1. **The privilege was too broad.** Migration 0074 granted `ryft_nutrition_etl` `UPDATE (status)` on
    `nutrition.foods`. RLS `etl_foods` (0045) only checks `owner_user_id IS NULL`, so the ETL credential could
    deactivate or reactivate any catalog food (OFF, BLS, curated), and the Python checks put no limit on the database.
@@ -49,6 +49,6 @@ fills the supersession table.
 - `docs/DECISIONS.md` entry, `docs/API.md` changelog if (b), PR body with the migration and the operator steps.
 
 ## History
-- D318 (the withdrawn mechanism), D319 (why it was withdrawn).
+- D318 (the withdrawn mechanism), D323 (why it was withdrawn).
 - Codex round 2: `../docs/work/2026-11-29-codex-reviews/` at the RYFT root; local log
   `docs/work/2026-11-27-etl-followups/review.md`.

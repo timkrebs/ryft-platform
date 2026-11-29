@@ -332,7 +332,7 @@ class RunTests(unittest.TestCase):
         off_rows.assert_not_called()
 
     def test_a_clean_write_goes_usda_then_bls_then_off(self):
-        # Pins the write order, which the old code had too; the three failure tests above are what prove D319's change.
+        # Pins the write order, which the old code had too; the three failure tests above are what prove D323's change.
         written = []
 
         def load(conn, foods):

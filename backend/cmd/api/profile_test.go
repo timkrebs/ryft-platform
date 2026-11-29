@@ -206,6 +206,39 @@ func TestProfileClearWithoutConsent(t *testing.T) {
 	}
 }
 
+// The real list (names nil is model.NamesProfileBody): a consent to 2026-11-28 may set sex
+// and weight_kg, one to 2026-11-26 may not, and a clear needs neither (D315, D316).
+func TestProfilePolicy20261128(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 11, 28, 8, 0, 0, 0, time.UTC)
+	rig := newProfileRig(t, now, nil)
+	consentTo := func(policy string) uuid.UUID {
+		t.Helper()
+		user := rig.account(true)
+		if err := rig.st.GrantConsent(ctx, user, policy, nil); err != nil {
+			t.Fatal(err)
+		}
+		return user
+	}
+	named, older := consentTo("2026-11-28"), consentTo("2026-11-26")
+
+	got := profileResponse(t, rig, named, http.MethodPatch, `{"sex":"female","weight_kg":64.5}`, 200)
+	assertProfileFields(t, got, map[string]any{"sex": "female"})
+	assertProfileWeight(t, got, 64.5, model.WeightSourceManual, now)
+	got = profileResponse(t, rig, named, http.MethodPatch, `{"sex":null,"weight_kg":null}`, 200)
+	assertProfileFields(t, got, map[string]any{"sex": nil})
+	assertProfileWeight(t, got, 0, "", time.Time{})
+
+	for _, body := range []string{`{"sex":"female"}`, `{"weight_kg":64.5}`} {
+		got = profileResponse(t, rig, older, http.MethodPatch, body, 403)
+		assertProfileFields(t, got, map[string]any{"code": model.CodeConsentRequired})
+	}
+	for _, body := range []string{`{"sex":null}`, `{"weight_kg":null}`} {
+		got = profileResponse(t, rig, older, http.MethodPatch, body, 200)
+		assertProfileFields(t, got, map[string]any{"sex": nil})
+	}
+}
+
 func TestProfileHealthKitWeight(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().Add(-2 * time.Hour).UTC().Truncate(time.Second)

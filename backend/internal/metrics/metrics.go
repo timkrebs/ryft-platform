@@ -184,7 +184,7 @@ var (
 	}, []string{"reason", "service"})
 	Consents = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_consents_total",
-		Help: "Consent changes: granted, revoked, stale (POST with an outdated policy version).",
+		Help: "Consent changes: granted, revoked, stale (POST with an outdated policy version), superseded (another grant or a withdrawal committed after the request read the account; nothing recorded).",
 	}, []string{"action"})
 	InviteRedemptions = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_invite_redemptions_total",

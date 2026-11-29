@@ -24,7 +24,7 @@ type MergeAnswer struct {
 	To         mergeSide          `json:"to"`
 	DryRun     bool               `json:"dry_run"`
 	Tables     []store.MergeTable `json:"tables"`
-	Consent    string             `json:"consent"`     // copied, kept (to has one), none
+	Consent    string             `json:"consent"`     // copied (to never decided), kept (to has one), withdrawn (to withdrew, from's grant not copied), none
 	BetaAccess string             `json:"beta_access"` // copied, kept, none
 	Rescore    *dayRange          `json:"rescore"`     // to's days rescored after the move
 	Deleted    *AccountDeleted    `json:"deleted"`     // from, through the account deletion path

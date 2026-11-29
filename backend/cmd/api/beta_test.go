@@ -56,6 +56,40 @@ func TestBetaGate(t *testing.T) {
 	}
 }
 
+// Codex's second pass on #276, finding 3: a grant whose request read the account before another grant or a
+// withdrawal committed records nothing and says so: 409 consent_changed, not a 204 the app takes for a recorded
+// consent (D319). The app shows an error on the consent step; the user's next tap is a fresh read and lands.
+func TestConsentChangedConflict(t *testing.T) {
+	h, u, st := journalHandler(t)
+	h.beta = config.Beta{PrivacyPolicyVersion: "2026-10-20", PrivacyPolicyURL: "https://ryftlab.de/privacy"}
+	ctx := context.Background()
+	read, _, err := st.GetUser(ctx, u.ID) // the request authenticates: no consent
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Another device grants and withdraws before the request reaches the grant.
+	if err := st.GrantConsent(ctx, u.ID, "2026-10-20", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeConsent(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	rec := call(t, h.postConsent, read, "POST", "/v1/me/consent", `{"policy_version": "2026-10-20"}`)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"consent_changed"`) {
+		t.Fatalf("the superseded grant: %d %s; want 409 consent_changed", rec.Code, rec.Body)
+	}
+	if g, _, _ := st.GetUser(ctx, u.ID); g.Consent != nil {
+		t.Fatalf("the withdrawal must stand: %+v", g.Consent)
+	}
+	fresh, _, _ := st.GetUser(ctx, u.ID)
+	if rec := call(t, h.postConsent, fresh, "POST", "/v1/me/consent", `{"policy_version": "2026-10-20"}`); rec.Code != 204 {
+		t.Fatalf("the next tap: %d %s", rec.Code, rec.Body)
+	}
+	if g, _, _ := st.GetUser(ctx, u.ID); g.Consent == nil || g.Consent.PolicyVersion != "2026-10-20" {
+		t.Fatalf("stored: %+v", g.Consent)
+	}
+}
+
 func TestConsentAndInviteAPI(t *testing.T) {
 	h, u, st := journalHandler(t)
 	h.beta = config.Beta{PrivacyPolicyVersion: "2026-10-20", PrivacyPolicyURL: "https://ryftlab.de/privacy"}

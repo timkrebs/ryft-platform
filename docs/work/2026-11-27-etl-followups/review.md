@@ -98,7 +98,7 @@ CR1, CR2, digest-first, CR3 (Terraform), CR4 (`%%` runs with params), D318 and c
 6. NIT archive hashed twice (download.py:136, run_etl.py:155).
 Disposition: 1, 2, 3, 5, 6 → backend-engineer; 4 → lead with the STATUS merge.
 
-## Round 2: Codex's second pass at 137e9e1 (2026-11-29, D319)
+## Round 2: Codex's second pass at 137e9e1 (2026-11-29, D323)
 Codex: [high] 0074 grants status over every unowned catalog food; [medium] later sources parsed after earlier
 commits (OFF schema last); [medium] local USDA ZIP skips the pin, hash-then-reopen TOCTOU; [medium] retirement breaks
 quantity edits and re-logging of saved items; [medium] the dry-run schedule leaves OFF writes unowned.
@@ -106,11 +106,11 @@ Scope (architect): remove retirement + 0074 (later brief), full pre-write valida
 document the OFF write. backend-engineer implemented A/B/C.
 
 ### code-reviewer (round 2): no blocker
-- MAJOR D318/STATUS/PR body still describe the removed mechanism; README cites D319 before it exists → lead (docs).
+- MAJOR D318/STATUS/PR body still describe the removed mechanism; README cites D323 before it exists → lead (docs).
 - MINOR README:199 "mit offiziellem USDA-Download" implies a local-ZIP exemption → fixed (lead).
 - MINOR prepared USDA/BLS batches held while OFF streams → `write()` frees them (lead).
-- MINOR local `--off-parquet` hashed in resolve_off, read later → not fixed (local only), D319.
+- MINOR local `--off-parquet` hashed in resolve_off, read later → not fixed (local only), D323.
 - NIT order test passes on the old code too → docstring says so (lead). NIT run() comment lists the staging order
-  wrongly → fixed (lead). NIT Postgres connection idle longer during prepare → D319.
+  wrongly → fixed (lead). NIT Postgres connection idle longer during prepare → D323.
 Verified: removal complete; the three failure tests fail on the old code; mocks fit; ExitStack order; summaries see
 their state; main() maps OSError; summary keys unchanged.
