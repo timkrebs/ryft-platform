@@ -35,7 +35,7 @@ data days, the usable-heart-rate rule (no double count), no `sex`, the placehold
 queries, error strings without values, the calibration (RPE 3/5/8/10 → 2.9/24.3/115.1/261.9), and the api test's
 expected numbers recomputed by hand.
 
-## Codex adversarial review at 90e8487 (2026-11-29): five confirmed, D318
+## Codex adversarial review at 90e8487 (2026-11-29): five confirmed, D320
 
 | # | Finding | Severity | Outcome |
 | --- | --- | --- | --- |

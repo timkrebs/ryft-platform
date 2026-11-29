@@ -125,7 +125,7 @@ func (h *handler) days(w http.ResponseWriter, r *http.Request) {
 // A workout's heart rate counts as seen (usable) when at least two of the
 // samples scoring keeps for it were created no later than the computed_at of
 // the score row of the sample's own local date: a sample's load lives in that
-// row, and ingest rescores only that date (D318). A date without a score row
+// row, and ingest rescores only that date (D320). A date without a score row
 // has no seen samples.
 func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []model.DailyScore) error {
 	if len(rows) == 0 {

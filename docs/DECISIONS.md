@@ -7876,7 +7876,7 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   four 2026 clock changes; the merge rows' first record lies 72 hours back, across the change for some.
   Rollback: revert; no migration, no contract change.
 
-## D318 — Training load: average-heart-rate workouts, what the rollup saw, a count-only read, the year-1 clamp (2026-11-29)
+## D320 — Training load: average-heart-rate workouts, what the rollup saw, a count-only read, the year-1 clamp (2026-11-29)
 
 - **Context:** the adversarial review of PR #268 (D308) found four holes in the cardio read and one in the rounding. Additive on the contract,
   computed on read, no migration, no model version.

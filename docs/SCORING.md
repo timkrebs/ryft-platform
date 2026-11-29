@@ -804,7 +804,7 @@ number, so the scoring model version stays the same. The current day includes lo
   the sample's local date (a workout across midnight is judged per date; no row: none). Rollup and eligibility then agree before and after a late upload's
   rescore: until the rescore the average or the rating counts, afterwards the samples in the day's TRIMP
   do, and the number never dips in between. Limit: a sample whose transaction commits after the scoring
-  run read the samples counts nowhere until the rescore its own event triggers (D318).
+  run read the samples counts nowhere until the rescore its own event triggers (D320).
 - **Muscular** uses the unrounded `daily_scores.muscular_trimp`, the sum of completed session loads for
   the day. Muscular data days start on the local date of the first completed session, inclusive.
   Per-set RPE is outside this calculation.
@@ -838,7 +838,7 @@ two band edges to one decimal and the ratio of rounded acute to rounded chronic 
 either edge is `optimal`. With enough data and rounded chronic of zero, the band is 0–0, the ratio
 is null, and state is `optimal` at zero acute load and `above` at positive acute load.
 
-The arithmetic is decimal, not binary (D318). Each sum is first rounded to a whole number of
+The arithmetic is decimal, not binary (D320). Each sum is first rounded to a whole number of
 millionths of a load point, which removes floating-point noise; every later rounding is done in
 integers and rounds half up. Example, pinned in `trainingload_test.go`: acute 13.2 and 27.4 on the
 older 21 days give chronic 40.6 / 4 = 10.15 → **10.2**, band 8.2–13.3, ratio 1.29, `optimal`

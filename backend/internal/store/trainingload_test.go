@@ -222,7 +222,7 @@ func TestHeartRateCountsInWindowsMatchSourceSelection(t *testing.T) {
 }
 
 // A window across a local midnight is judged per date: each stretch has its own By (the computed_at of that date's
-// score row), a date without a row has no stretch, and source selection runs over the seen samples only (D318).
+// score row), a date without a row has no stretch, and source selection runs over the seen samples only (D320).
 func TestHeartRateCountsInWindowsSeenPerDate(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := context.Background()

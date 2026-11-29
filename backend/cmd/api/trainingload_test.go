@@ -33,7 +33,7 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The samples below are inserted after these rows, so by their created_at the
-	// rollups would not have seen them (D318). This test is about the load numbers,
+	// rollups would not have seen them (D320). This test is about the load numbers,
 	// not about late samples: the rows were computed after everything arrived.
 	if _, err := rr.pool.Exec(ctx, `UPDATE daily_scores SET computed_at = now() + interval '1 day'`); err != nil {
 		t.Fatal(err)
@@ -103,7 +103,7 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 	// D299), so cardio is the stored heart-rate TRIMP alone (10.04 + 33.37). Oct 24
 	// (hr_min 60) is a data day, and so is Oct 25: its watch workout has an avg_hr
 	// and no samples, a heart-rate data day whatever the flag says (stored trimp
-	// still null, so no load: D318).
+	// still null, so no load: D320).
 	var off []model.DailyScore
 	rr.call(a, http.MethodGet, "/v1/days?from=2026-10-25&to=2026-10-26", nil, 200, &off)
 	if len(off) != 2 {
@@ -222,7 +222,7 @@ func round1(x float64) float64 { return math.Round(x*10) / 10 }
 
 // A workout with an average heart rate and fewer than two samples has its load from scoring's average-heart-rate path
 // (stored in workouts.trimp), which daily_scores.trimp (raw samples only) does not hold: the API adds it and counts the
-// date as a heart-rate data day, with the ratings flag off or on, and a rating never adds on top (D318).
+// date as a heart-rate data day, with the ratings flag off or on, and a rating never adds on top (D320).
 func TestDaysCountAverageHeartRateWorkouts(t *testing.T) {
 	lr := newLoadRig(t)
 	t0 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
@@ -259,7 +259,7 @@ func TestDaysCountAverageHeartRateWorkouts(t *testing.T) {
 }
 
 // Samples that arrive after a day was scored are not in its stored trimp until the rescore: judging the rating by them
-// would drop the load before it is added back (D318). Eligibility looks only at samples created by the day's computed_at.
+// would drop the load before it is added back (D320). Eligibility looks only at samples created by the day's computed_at.
 func TestDaysJudgeHeartRateBySamplesTheRollupSaw(t *testing.T) {
 	lr := newLoadRig(t)
 	lr.flags(nil, []uuid.UUID{lr.user})
@@ -286,7 +286,7 @@ func TestDaysJudgeHeartRateBySamplesTheRollupSaw(t *testing.T) {
 // A sample's load lives in the score row of the sample's own local date, and ingest rescores only that date. A rated
 // workout across local midnight whose after-midnight samples arrive late: the next date is rescored (its trimp holds
 // them), the workout's start date is not. Its samples are judged by their own date's computed_at, so the rating adds
-// nothing: the load is the next date's trimp once (D318).
+// nothing: the load is the next date's trimp once (D320).
 func TestDaysJudgeSamplesByTheirOwnDate(t *testing.T) {
 	lr := newLoadRig(t)
 	lr.flags(nil, []uuid.UUID{lr.user})
