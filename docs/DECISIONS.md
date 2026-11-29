@@ -7657,6 +7657,40 @@ The brief reserved D290–D294; the legal PR #252 already takes D290, so this wo
 - **Cost:** the merge transaction now also deletes `from`; it is bounded by `deleteTimeout` and the route is
   admin-only. Rollback: revert; no migration.
 
+## D313 — Nutrition ETL follow-ups: BLS energy with fibre, two preset portions, the newest USDA release only, more portion heads (2026-11-27; amends D288, D296)
+
+- **BLS energy (`bls2`).** BLS `ENERCC` counts fibre at 2 kcal/g (Regulation (EU) 1169/2011, Annex XIV) and BLS
+  `CHO` is available carbohydrate, so the plain Atwater sum missed fibre-rich vegetables, fruit and mushrooms by
+  more than 30 %. The data is right and the rule was wrong: for BLS rows only, a row that fails the existing paths
+  passes when `|P×4 + CHO×4 + F×9 + fibre×2 − kcal|` is within 30 % of kcal **or** within 2 kcal (BLS rounds kcal;
+  coffee and tea at 0–2 kcal). It runs after the existing paths, so no accepted row changes or loses a warning.
+  USDA (whose total carbohydrate already holds fibre) and OFF are unchanged. Over the committed extract:
+  94 → 15 rejected, 7,026 → 7,105 accepted, 20 skipped twins (by design, D296). Recovered 79: 72 fall inside the 30 % band
+  once fibre counts (52 of them also within 2 kcal), 7 pass only by the 2 kcal floor (fibre included). Left on purpose: 6 organic acids (3 kcal/g, no `OA` column in the
+  extract), 6 polyols and sweeteners (in `CHO` at 2.4 kcal/g, no polyol column), 3 additives without a fat value.
+  Adding `OA` and polyols to the extract would recover 12 more; that is a converter change for later.
+- **Preset portions (`preset_grams`, staples 3; amends D288's "weights always come from the source row").**
+  SR Legacy has no fitting measure for Salatgurke (168409) or Naturjoghurt (171284): US container sizes and a US
+  slicing cucumber. They get curated preset weights with no USDA portion ID, ID from `portion_key` and grams like
+  `half_of`: ½ Salatgurke 200 g (half of a typical 400 g German Salatgurke), 1 Becher Naturjoghurt 150 g (the usual
+  German single cup). Both are the default of their food and sort first (order 1). An entry with more than one
+  source (`match`, `half_of`, `preset_grams`) or a non-numeric, non-finite or non-positive weight is `unmatched`. These are documented typical values, not measurements;
+  they apply only to these two foods, and any further preset needs the same written reason.
+- **The newest USDA release only.** `stage_usda` used to take the previous release after two stale ZIPs (#240),
+  so a write could read 2026-04-30 (469 Foundation rows) after a dry run read 2026-10-29 (498). Importing older
+  data silently is worse than failing: now three attempts on the newest release, each with a fresh query parameter
+  and no-cache headers, then the USDA kind fails naming the release. A later run picks it up. Under `--source all`
+  that failure ends the run (sources before it have written). The merge does not retire sources missing from a
+  release, so Foundation foods whose FDC IDs USDA replaced in 2026-10-29 stay next to their successors; retiring
+  them is a separate, reviewed step.
+- **More portion heads.** About 40 SR Legacy count words (fruit, wedge, stalk, clove, bunch, tortilla, package, …) with
+  plurals and 11 qualifiers join `UNITS`/`QUALIFIERS`. The USDA summary gains `unmapped_heads` (top 25 with counts)
+  so the next extension is data-driven. No local before/after: no USDA sample is committed and the session had no
+  network; the user's dry run reports `portions.localized_de` and `unmapped_head` against the earlier 3,375.
+- **What the write does.** The row checksum excludes the version, so only rows whose content changed are
+  `updated`: BLS 79 `inserted`, the rest `unchanged`; USDA the two preset foods and the relabelled foods
+  `updated`. No migration, no API change; portion IDs of existing portions do not move.
+
 ## D307 — The new sync types behind sync.fitness_types: how the guard is wired (C1 PR 3, 2026-11-27)
 
 - **Context:** D304 lets `POST /v1/sync` store `basal_energy`, `heart_rate_recovery` and `body_mass` (for every
@@ -7916,6 +7950,41 @@ change: D316 makes §3's "you can change or remove" hold after a withdrawal too.
   four 2026 clock changes; the merge rows' first record lies 72 hours back, across the change for some.
   Rollback: revert; no migration, no contract change.
 
+## D318 — Nutrition ETL writes are pinned to the dry run's archive, staged before the first write, and may retire superseded Foundation foods (2026-11-29; amends D313)
+Codex's adversarial review of #272 (at 5050461) found four gaps; all four were confirmed (log:
+`docs/work/2026-11-27-etl-followups/review.md`).
+- **The archive a write reads is the one the dry run read.** A write of an official USDA download needs
+  `--foundation-sha256`/`--sr-legacy-sha256` (the dry run's `sha256`), compared on the downloaded bytes before
+  extraction. A mismatch fails at once, with no retry: rerun the dry run. A ZIP whose `FoodData_Central_<kind>_csv_<date>`
+  folder names a date strictly before the release's (and neither date is a prefix of the other) is stale and retried
+  like an incomplete one. The URL's date alone does not prove the content.
+- **Stage first, OFF last.** Every selected source is resolved and checked before the first `load_batch`: the OFF
+  revision, the BLS extract, every USDA archive and the superseded list. Then the USDA kinds, BLS and OFF are
+  processed in that order, so a failure in the small local sources comes before OFF writes. The residual risk: a DB
+  error, or a failure while OFF streams, after earlier sources committed. Batches are idempotent and a rerun completes
+  them.
+- **The job's default execution is a dry run.** The Terraform default args drop `--write`, so the job and the monthly
+  schedule print digests and counts. A write is always explicit, per source, with `--args`. Not chosen: pinning
+  digests in tfvars, which would turn every USDA release into a Terraform change, and unattended unpinned writes,
+  which is the gap above.
+- **BLS mass guard counts fibre.** BLS `CHO` excludes fibre (D313), so with `bls=True` the 105 g guard is protein +
+  carbohydrate + fat + fibre, checked before any energy path. One extract row flips: H764400 Sojamehl vollfett
+  (107.8 g plus 4.9 g of water) is now `macro_mass_exceeds_105_g`. The extract gives 7,104 accepted, 16 rejected and
+  20 skipped. The copy written before stays in the catalog unchanged. `bls2` is kept (unreleased).
+- *(Withdrawn by D323 before merge: no retirement mechanism, no migration 0074. The bullet stays as history. The
+  0074 on `main` is #276's `provider_inbox.consent_id` (D320), unrelated to this withdrawn grant.)*
+- **Superseded Foundation foods: the mechanism, with an empty list.** `foundation_superseded.v1.json` lists
+  reviewed `{fdc_id, successor_fdc_id, release, ndb_number}` entries. An entry is applied only on a `--full`, staged,
+  digest-pinned official Foundation release equal to its `release`, whose rows contain the successor (accepted) and
+  not the predecessor. The predecessor's food must have a Foundation source, no owner, no other visible source, and an
+  active successor. Staple IDs are refused. Applying an entry sets `nutrition.foods.status='inactive'`; nothing is
+  deleted, and logged meals are snapshots. Migration 0074 grants the ETL role `UPDATE (status)`, and RLS `etl_foods`
+  keeps owned foods out of reach. Known limits: the role cannot see `ryft`/`user` sources (`etl_sources`), so the
+  reviewer checks that before listing an ID. A food USDA republishes stays inactive until the migration owner
+  reactivates it. The list itself was not derivable here (no network): it is a later ticket that compares
+  `foundation_food.csv` of 2026-04-30 and 2026-10-29 by NDB number.
+  Rollback: revert, and pin the previous ETL image. 0074 is a grant only and can stay.
+
 ## D319 — A consent grant makes its version current, also after a policy rollback (2026-11-29)
 
 - **What broke:** `GrantConsent` inserted a `health_processing` row only when no unrevoked row of that version existed.
@@ -8118,3 +8187,32 @@ at 881d2cd read-only. platform-lead checked each finding against the code
 - **The operator sequence** is in #274's body. In short: #276 deployed and D320's cutover check with no rows; seed
   the smoke account's 2026-11-28 grant with nothing else merging; merge; check the deploy and site jobs and
   `make smoke-prod`. On a rollback, roll the site back and switch the smoke grant back to 2026-11-26.
+
+## D323 — Nutrition ETL: no Foundation retirement yet, every source checked before the first write, a digest on every USDA write, OFF written by hand (2026-11-29; amends D318)
+Numbered D319 until #272 merged main after #276 (which holds D319). Codex's second pass over #272 (at 137e9e1; log:
+`docs/work/2026-11-27-etl-followups/review.md`, round 2). The architect's conservative scope; the remaining medium
+items are recorded here instead of another review round.
+- **No retirement, no grant.** D318's superseded-Foundation mechanism and migration 0074 are removed before merge.
+  `GRANT UPDATE (status)` would have reached every unowned catalog food (OFF, BLS, curated; RLS `etl_foods` checks
+  only `owner_user_id IS NULL`), and an inactive food breaks quantity edits and re-logging of saved meal items
+  (`makeNutritionItems` → `nutritionFood` rejects inactive IDs). Replaced Foundation FDC IDs stay active beside their
+  successors. The later work (a restricted database operation, the reviewed list, a successor mapping for saved
+  items) is briefed in `docs/work/2026-11-29-foundation-retirement/brief.md`.
+- **Every selected source is read before the first `load_batch`.** The staging phase now also checks the OFF Parquet
+  schema (`off_projection`) and reads, normalises and counts every USDA and BLS row into memory (`prepare`); the
+  writes then run USDA kinds, BLS, OFF. A bad later-source schema or row leaves the catalog untouched (tests in
+  `test_staging.py`). Residual: a database error, or a failure while OFF streams (too large to hold), after earlier
+  sources committed; batches are idempotent and a rerun completes them. The Postgres connection now idles while
+  USDA and BLS are prepared (seconds; it matters only behind a pooler with a short idle timeout).
+- **Every USDA write needs its digest**, a local ZIP included. A local ZIP is copied into the run's staging directory,
+  and that copy is hashed, checked and extracted, so the checked bytes are the imported bytes.
+- **OFF is written by hand.** The monthly execution stays a dry run (D318), so OFF no longer refreshes by itself. The
+  operator (the user) runs the explicit OFF write after a scheduled dry run whose OFF line shows a new revision, at
+  the latest monthly; the last imported revision is read from `nutrition.food_sources` (`infra/gcp/README.md`,
+  Nutrition, step 5). Not chosen: scheduling an OFF-only write, which would bring back an unattended write before
+  OFF has a pin.
+- **Known, not fixed (medium or lower):** OFF has no revision pin, so the write resolves Hugging Face's current
+  revision, which may be newer than the dry run's (the version string names it; compare before trusting the
+  counts). A local `--off-parquet` is hashed in `resolve_off` and read later (local runs only). Both belong with
+  any OFF pin, if one is wanted.
+- Rollback: revert, and pin the previous ETL image.
