@@ -13,4 +13,4 @@ security-privacy-reviewer, 2026-11-28, on `web/content/legal/en/privacy/2026-11-
 | 6 | nit | List Quick log's actions. | **Not taken:** the wording is the brief's; the actions are the app's and unverified here. |
 | 7 | nit | §9 export: name goal, sex and weight. | **Not taken:** #266's export coverage is unverified; "your account" stays. |
 
-Codex adversarial review at 881d2cd (2026-11-29): verified and triaged in `codex-triage.md` (D318).
+Codex adversarial review at 881d2cd (2026-11-29): verified and triaged in `codex-triage.md` (D322, was D318).

@@ -1,16 +1,69 @@
 # RYFT platform — status
 
-## Privacy 2026-11-28, D304's bundled version (2026-11-28, D315; draft #274, not merged)
+## Privacy 2026-11-28, D304's bundled version (2026-11-28, D315, D322; #274, ready for the operator, not merged)
 
 One new version for everything (the user's decision A): resting energy, heart-rate recovery and body weight from
 Apple Health; goal, sex and weight on the profile and what is computed from them (training load, muscle recovery,
 net energy, VO₂ max change, heart-rate recovery, active time); the sync analytics events (app #137) and the Quick
 log action (D314). `PRIVACY_POLICY_VERSION` and `CONNECT_MIN_POLICY_VERSION` move to 2026-11-28, so every user
 consents again. #266 (with D316) and #267 are merged; #274 is merged with `main` and sets
-`profileBodyPolicyVersions = "2026-11-28"` (`model/account.go`, both gates) with tests. **Open (D318, after Codex's review):** first the
-consent-grant fix (D319, #276) merges and deploys; then #274's operator sequence in its body (the smoke account's
-2026-11-28 grant with nothing else merging, the merge, the site and smoke check, and the way back on a rollback). `sync.fitness_types` stays off until the operator turns it on. Every later policy PR adds
-its version to that list. App Privacy and the app's consent list: #274's body.
+`profileBodyPolicyVersions = "2026-11-28"` (`model/account.go`, both gates) with tests. The consent-grant fix (D319,
+D320, #276) is merged; #274 merged main again on 2026-11-29 and took #276's `consent_smoke_account.sql` and its test;
+its Codex triage is D322 (was D318, which #272 holds). **Open:** #274's operator sequence in its body: (0) #276 deployed
+and the cutover check below returns no rows; (1) the smoke account's 2026-11-28 grant with nothing else merging;
+(2) the merge; (3) the deploy and site jobs green and `make smoke-prod`; (4) the way back on a rollback.
+`sync.fitness_types` stays off until the operator turns it on. Every later policy PR adds its version to that list.
+App Privacy and the app's consent list: #274's body.
+
+## A consent grant makes its version current (2026-11-29, D319)
+
+Done (branch `store/consent-grant-current`): `POST /v1/me/consent` for an older version than the user's newest grant (the
+services rolled back to the revision that requires it) now inserts a row and makes it current; before it answered `204`
+and changed nothing, and the user stayed locked out with `403 consent_required`. A grant of the version that is already
+the newest keeps its row and `granted_at`. After Codex's review:
+- A grant whose request saw an account state that has since changed records nothing (`superseded`). This covers a delayed grant from the retiring revision.
+- A withdrawal is stamped after the grant it waited for.
+- `granted_at` increases strictly per user.
+- The readers share one selection (`currentConsentSQL`).
+
+After Codex's second pass:
+- Every grant that records and every withdrawal (an empty one too) moves a per-account consent revision
+  (`users.consent_rev`, migration `0073`; 0070 and 0071 are held by #270 and #271) under the lock. A grant records only while the revision is the one its request
+  read, so a grant read before another device's grant and withdrawal can no longer undo the withdrawal.
+- A refused grant answers `409 consent_changed`, not `204`. Today's TestFlight build shows its error on the consent step
+  and the next tap reads the account again.
+- Grants and withdrawals are dated after every earlier consent event of the account, and the sync recheck compares grant ids.
+- `scripts/sql/consent_smoke_account.sql` makes the version the only unrevoked consent (also an already-granted one
+  after a rollback), dates and revises like the app, and raises if the version would not end up current.
+
+After Codex's third pass (D320; the last code round, later edge cases get a D-record):
+- Auth reads the consent and the revision in one snapshot.
+- The admin merge keeps the destination's withdrawal and reports `withdrawn`.
+- DeleteUser takes `lockApply`, which removes the deadlock with a withdrawal.
+- Each provider-inbox revision is bound to the grant it was admitted under (`provider_inbox.consent_id`, migration
+  `0074`).
+- The overlap of old and new writers at a traffic switch is at most 60 s (the api's request timeout). It is accepted
+  and detected, not fenced.
+
+On merge, `deploy.yml`'s migrate job applies `0073` and `0074`. Each is one column, with a default or nullable, and
+no backfill. Then the services built from `backend` roll; the site is unchanged. **Once the deploy is green**, run
+the cutover check once in the Supabase SQL editor (read-only). `<from>` and `<to>` are the deploy run's start and
+end in UTC (`gh run list --workflow deploy.yml --limit 1`, then `gh run view <id>`):
+```sql
+SELECT r.user_id, r.revoked_at, g.granted_at FROM consents r
+JOIN consents g ON g.user_id = r.user_id AND g.kind = 'health_processing' AND g.revoked_at IS NULL
+  AND g.id > r.id AND g.granted_at BETWEEN r.revoked_at - interval '2 minutes' AND r.revoked_at + interval '2 minutes'
+WHERE r.kind = 'health_processing' AND r.revoked_at BETWEEN '<from>'::timestamptz AND '<to>'::timestamptz + interval '1 minute';
+```
+Expect no rows. Each row is an account whose withdrawal the old revision may have recorded without the revision
+(D320): ask the tester, who withdraws again in the app if they meant to. This check belongs in #274's sequence,
+after "#276 merged and deployed" and before #274 merges. Run it again after any revert past #276. **It must land and be deployed before #274 (privacy 2026-11-28) merges**:
+#274's rollback target has to contain it. #274 then merges main and takes this PR's `consent_smoke_account.sql` and its
+test.
+
+## The remote flag `app.structure_v2`, off (2026-11-28, D314)
+
+Done (branch `feat/flag-structure-v2`): migration **0072** seeds `app.structure_v2` enabled at 0 % with an empty allow-list, so `GET /v1/config` answers `false` for every account and `GET /v1/admin/flags` lists it. No endpoint checks it; the app (#155: new tabs, Profile behind the avatar, Quick log) does. API.md flag table, paragraph and changelog; OPERATIONS → Feature flags. 0068 and 0069 are on main; 0070 (#270) and 0071 (#271) are held by open PRs (checked 2026-11-29); the gap is safe (the migrator applies by set). Merge runs the migrate job (0072) and rolls the services; nothing else changes. For the next privacy version (D304's bundle): "which action you chose in Quick log" joins the analytics events. Open: testers on the allow-list (the user, OPERATIONS → Feature flags → `app.structure_v2`).
 
 ## C1 PR 1: goal, sex and weight on the profile (2026-11-27, D306)
 

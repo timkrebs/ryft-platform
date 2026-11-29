@@ -1,4 +1,4 @@
-# Codex adversarial review of #274 at 881d2cd: verification and triage (2026-11-29, D318)
+# Codex adversarial review of #274 at 881d2cd: verification and triage (2026-11-29, D322; numbered D318 before the merge with main)
 
 Codex ran read-only and could not run the Go tests. Each finding was checked against the code by
 platform-lead. A = fixed in #274, B = real but outside #274, C = needs the user (conservative default

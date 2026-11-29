@@ -4415,7 +4415,11 @@ scripts/user.sh <from> --merge-into <to>                # shows the plan again, 
 
 Where both accounts have the same row (a sample, a device id, a session id, a journal
 day, a custom exercise's slug), the kept account's wins and the other's is counted as
-dropped. A consent and beta access are copied only when the kept account has none.
+dropped. Beta access is copied only when the kept account has none. A consent is copied only when the kept account
+has never granted or withdrawn one. A kept account that withdrew stays withdrawn (`consent: withdrawn`, D320), and
+the user grants again in the app. A kept account's active grant stays (`consent: kept`). If `from` has withdrawn
+(SQL editor: `SELECT granted_at, revoked_at FROM consents WHERE user_id = '<from>' ORDER BY id DESC LIMIT 1` shows a
+`revoked_at` later than `to`'s grant), do not merge until the user grants again under `to`.
 Merging the account with more scored days into the smaller one is refused (`409`) unless
 `--force`. A second run answers `404` (from is gone). Both accounts may have held copies of one
 workout under different ids; new syncs fold them on their own, but there is no Cloud Run runner for
@@ -5069,6 +5073,18 @@ Another secret's pin** (its example is `admin-api-key`).
 it is on, `GET /v1/config` → `analytics` is set (GCP → **PostHog's project key**) and the user opted
 in. Testers first, by the allow-list; `{"enabled": false, "rollout_pct": 100}` is the kill switch.
 Nothing on the server checks the flag, so it takes effect at the app's next config.
+
+**`app.structure_v2`: the app's new structure (app #155, D314).** Ships dark (migration 0072: enabled, 0 %, an
+empty allow-list). Nothing on the server checks it; the app shows the new tabs, Profile behind the avatar and Quick
+log only while it is on. Testers first, by the allow-list (`PUT` replaces the whole flag, so send the IDs already on
+it too); `{"enabled": false, "rollout_pct": 100}` is the kill switch, effective at the app's next config (within six
+hours). Rollback needs no data step.
+
+```bash
+adm "$API/v1/admin/flags" | jq '.[] | select(.key=="app.structure_v2")'     # who is on it now
+adm -X PUT "$API/v1/admin/flags/app.structure_v2" \
+  -d '{"enabled": true, "rollout_pct": 0, "allow_user_ids": ["<uuid>"]}'
+```
 
 **`recovery.checkin`: the morning check-in and the session RPE (D291–D295, D298, D299).** The flag ships dark
 (migration 0066: enabled, 0 %, an empty allow-list) and stays so until a published privacy version names the

@@ -37,6 +37,9 @@ type User struct {
 	// Beta: access through an invite code, and the current consent.
 	BetaAccess bool     `json:"beta_access"`
 	Consent    *Consent `json:"consent"`
+	// ConsentRev is the account's consent revision as this request read it (users.consent_rev, D319): every grant
+	// that records and every withdrawal bumps it under the apply lock. Never served.
+	ConsentRev int64 `json:"-"`
 	// The birth year (for the max-HR estimate) and where max_hr comes from
 	// (default|estimated|manual).
 	BirthYear   *int   `json:"birth_year"`
@@ -94,6 +97,9 @@ const (
 type Consent struct {
 	PolicyVersion string    `json:"policy_version"`
 	GrantedAt     time.Time `json:"granted_at"`
+	// ID is the grant's row (consents.id): the rechecks compare it, so a later grant of the same version is never
+	// taken for the one a request was admitted with (D319). Never served.
+	ID int64 `json:"-"`
 }
 
 // ConsentPost is POST /v1/me/consent.
