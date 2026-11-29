@@ -124,8 +124,12 @@ resource "google_cloud_run_v2_job" "nutrition_etl" {
 
       containers {
         image = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.ryft.repository_id}/${local.nutrition_etl_name}@${var.nutrition_etl.image_digest}"
+        # D318: the default (and the scheduled) execution is a dry run. It prints each release's sha256 and counts and
+        # writes nothing. The ETL refuses --write of an official USDA download without that dry run's digest
+        # (--foundation-sha256, --sr-legacy-sha256), so a default --write would exit 1 and retry. A write is always an
+        # explicit `gcloud run jobs execute ... --args=...` per source (--args replaces these defaults).
         args = concat(
-          ["--source", "all", "--write"],
+          ["--source", "all"],
           var.nutrition_etl.full_import ? ["--full"] : ["--limit", tostring(var.nutrition_etl.row_limit)],
         )
 
@@ -194,6 +198,8 @@ resource "google_cloud_run_v2_job_iam_member" "nutrition_scheduler" {
   member   = "serviceAccount:${local.nutrition_etl_sa["scheduler"]}"
 }
 
+# D318: the monthly run executes the job's default args, a dry run (no --write). It reports the current releases'
+# sha256 and counts; it never writes. Writes are run by hand with the digest from a dry run.
 resource "google_cloud_scheduler_job" "nutrition_etl" {
   count = local.nutrition_etl_job ? 1 : 0
 

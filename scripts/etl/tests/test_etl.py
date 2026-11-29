@@ -1,3 +1,4 @@
+import hashlib
 import io
 import json
 import os
@@ -308,8 +309,9 @@ class PipelineTests(unittest.TestCase):
                 latest = Release("https://fdc.nal.usda.gov/current.zip", "2026-10-29")
                 previous = Release("https://fdc.nal.usda.gov/previous.zip", "2026-04-30")
                 with httpx.Client(transport=httpx.MockTransport(handler)) as client:
-                    archive, files, selected = stage_usda(client, [latest, previous], self.directory)
+                    archive, files, selected, digest = stage_usda(client, [latest, previous], self.directory)
                 self.assertEqual(archive.read_bytes(), good)
+                self.assertEqual(digest, hashlib.sha256(good).hexdigest())
                 self.assertIn(b"Apples, raw", files["food.csv"].read_bytes())
                 self.assertEqual(selected, latest)
                 self.assertEqual([request.url.path for request in requests], ["/current.zip"] * complete_from)
@@ -374,7 +376,7 @@ class PipelineTests(unittest.TestCase):
              "--no-bls-csv"],  # the committed BLS extract, once there, has its own tests (test_bls.py)
             cwd=Path(__file__).resolve().parents[1], check=True, capture_output=True, text=True,
         )
-        off, foundation, legacy, bls = map(json.loads, result.stdout.splitlines())
+        foundation, legacy, bls, off = map(json.loads, result.stdout.splitlines())  # OFF last (the USDA kinds, BLS, OFF)
         self.assertEqual((off["mode"], off["counts"]["accepted"], off["counts"]["rejected"]), ("dry-run", 2, 1))
         self.assertEqual(foundation["categories"], legacy["categories"])
         self.assertEqual(foundation["categories"], {"whole_fruit": 1})

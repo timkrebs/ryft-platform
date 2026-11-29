@@ -9,6 +9,7 @@ import sys
 import zipfile
 from collections import Counter
 from contextlib import ExitStack
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,14 +19,29 @@ import httpx
 import psycopg
 from tqdm import tqdm
 
-from download import CLIENT_HEADERS, extract_usda, file_sha256, resolve_off, resolve_usda, stage_usda
+from download import (CLIENT_HEADERS, SHA256_PATTERN, check_digest, extract_usda, file_sha256, resolve_off, resolve_usda,
+                      stage_usda)
 from extract import connection, off_rows, usda_rows
-from import_pg import connect, load_batch
+from import_pg import connect, load_batch, retire_superseded
+from superseded import IdTracker, load_superseded, plan, report
 from transform import (BLS_CSV_PATH, STAPLES, BlsNotes, ImportNotes, Reject, Skip, bls_csv_rows, bls_food,
                        bls_input_digest, bls_row_food, load_curation, off_food, usda_food, verify_bls_extract)
 
 PIPELINE_VERSION = "py-etl4"
 USDA_KINDS = ("foundation_food", "sr_legacy_food")
+KINDS_BY_SOURCE = {"all": USDA_KINDS, "usda": USDA_KINDS, "foundation": USDA_KINDS[:1], "sr-legacy": USDA_KINDS[1:]}
+DIGEST_FLAGS = {"foundation_food": "--foundation-sha256", "sr_legacy_food": "--sr-legacy-sha256"}
+
+
+@dataclass(frozen=True)
+class StagedUSDA:
+    """One USDA kind, extracted and verified in a temporary directory the run's ExitStack owns."""
+
+    kind: str
+    directory: Path
+    files: dict[str, Path]
+    digest: str
+    source_release: str | None  # the official release's date; None for a local archive
 
 
 def bounded_int(low: int, high: int):
@@ -35,6 +51,12 @@ def bounded_int(low: int, high: int):
             raise argparse.ArgumentTypeError(f"expected an integer from {low} to {high}")
         return result
     return parse
+
+
+def sha256_hex(value: str) -> str:
+    if not SHA256_PATTERN.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected exactly 64 lowercase hex characters")
+    return value
 
 
 def arguments() -> argparse.Namespace:
@@ -49,6 +71,10 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--off-parquet", type=Path, help="local parquet artifact")
     parser.add_argument("--foundation-zip", type=Path, help="local Foundation Foods CSV archive")
     parser.add_argument("--sr-legacy-zip", type=Path, help="local SR Legacy CSV archive")
+    parser.add_argument("--foundation-sha256", type=sha256_hex,
+                        help="SHA-256 of the Foundation archive the dry run checked; required with --write and an official download")
+    parser.add_argument("--sr-legacy-sha256", type=sha256_hex,
+                        help="SHA-256 of the SR Legacy archive the dry run checked; required with --write and an official download")
     bls = parser.add_mutually_exclusive_group()
     bls.add_argument("--bls-csv", type=Path, help="BLS extract to import (default: data/bls_4_0.csv when present)")
     bls.add_argument("--no-bls-csv", action="store_true", help="import only the curated BLS staples, even if the extract exists")
@@ -103,47 +129,81 @@ def process(rows, normalize_row, version: str, conn, label: str, summary=None) -
             **(summary() if summary else {})}
 
 
+def pinned_digests(args: argparse.Namespace) -> dict[str, str | None]:
+    """The digest flag per USDA kind. A write of an official download needs one, and is refused before anything runs."""
+    pins = dict(zip(USDA_KINDS, (args.foundation_sha256, args.sr_legacy_sha256), strict=True))
+    local = dict(zip(USDA_KINDS, (args.foundation_zip, args.sr_legacy_zip), strict=True))
+    if args.write:
+        for kind in KINDS_BY_SOURCE.get(args.source, ()):
+            if local[kind] is None and pins[kind] is None:
+                raise ValueError(f"refusing to write the official {kind} download without a digest: pass "
+                                 f"{DIGEST_FLAGS[kind]} <sha256 from the dry run>")
+    return pins
+
+
+def stage_kind(stack: ExitStack, client: httpx.Client, kind: str, official: dict, local: Path | None,
+               pin: str | None) -> StagedUSDA:
+    """Download or open, extract and verify one USDA kind. Nothing is read as rows and nothing is written."""
+    directory = Path(stack.enter_context(TemporaryDirectory(prefix=f"ryft-{kind}-", dir="/tmp")))
+    if local is not None:
+        digest = file_sha256(local)
+        check_digest(kind, digest, pin)  # before the archive is opened
+        return StagedUSDA(kind, directory, extract_usda(local, directory), digest, None)
+    if kind not in official:
+        raise ValueError(f"USDA did not publish a matching CSV release for {kind}")
+    archive, files, release, digest = stage_usda(client, official[kind], directory, kind, pin)  # pin checked before extracting
+    archive.unlink()  # /tmp is memory on Cloud Run; the extracted tables are all the run needs
+    return StagedUSDA(kind, directory, files, digest, release.version)
+
+
 def run(args: argparse.Namespace) -> None:
     limit = None if args.full else args.limit
+    kinds = KINDS_BY_SOURCE.get(args.source, ())
+    pins = pinned_digests(args)
+    local = dict(zip(USDA_KINDS, (args.foundation_zip, args.sr_legacy_zip), strict=True))
     with ExitStack() as stack:
         conn = stack.enter_context(connect()) if args.write else None
         bls_csv = args.bls_csv or (None if args.no_bls_csv or not BLS_CSV_PATH.is_file() else BLS_CSV_PATH)
+        # Staging phase: everything a run can check without reading rows is checked and staged before the first
+        # batch is written, so a failure here leaves the catalog as it was (no mix of old and new releases).
         if args.source in ("all", "bls") and bls_csv is None:
             refuse_staples_over_full_bls(conn)  # before any source runs, so a refused run writes nothing
         client = stack.enter_context(httpx.Client(headers=CLIENT_HEADERS, timeout=45, follow_redirects=True, max_redirects=4))
-        if args.source in ("all", "off"):
-            release = resolve_off(client, args.off_parquet)
-            with TemporaryDirectory(prefix="ryft-off-", dir="/tmp") as path, connection(Path(path), args.memory_mb) as db:
-                result = process(off_rows(db, release.location, limit, args.batch_size), off_food,
-                                 f"{PIPELINE_VERSION}:off:{release.version}", conn, "off")
-                print(json.dumps({"mode": "write" if args.write else "dry-run", **result}, sort_keys=True), flush=True)
-        kinds = {
-            "all": USDA_KINDS, "usda": USDA_KINDS, "foundation": USDA_KINDS[:1], "sr-legacy": USDA_KINDS[1:],
-        }.get(args.source, ())
-        local = dict(zip(USDA_KINDS, (args.foundation_zip, args.sr_legacy_zip), strict=True))
+        off_release = resolve_off(client, args.off_parquet) if args.source in ("all", "off") else None
+        if args.source in ("all", "bls") and bls_csv is not None:
+            # The extract must be the one its manifest describes, and the whole file is checked before the first batch.
+            verify_bls_extract(bls_csv)
+        superseded = load_superseded() if "foundation_food" in kinds else ()
         official = resolve_usda(client) if any(not local[kind] for kind in kinds) else {}
-        for kind in kinds:
-            with TemporaryDirectory(prefix=f"ryft-{kind}-", dir="/tmp") as path:
-                directory = Path(path)
-                archive = local[kind]
-                if archive is None:
-                    if kind not in official:
-                        raise ValueError(f"USDA did not publish a matching CSV release for {kind}")
-                    archive, files, release = stage_usda(client, official[kind], directory)
-                    result_metadata = {"source_release": release.version}
-                else:
-                    files = extract_usda(archive, directory)
-                    result_metadata = {}
-                digest = file_sha256(archive)
-                tag = "foundation" if kind == "foundation_food" else "sr-legacy"
-                version = f"{PIPELINE_VERSION}:staples{STAPLES['version']}:{tag}:{digest}"
-                with connection(directory, args.memory_mb) as db:
-                    rows = usda_rows(db, files, limit, args.batch_size, data_type=kind)
-                    notes = ImportNotes()
-                    result = process(rows, partial(usda_food, notes=notes), version, conn, kind, notes.summary)
-                print(json.dumps({"mode": "write" if args.write else "dry-run", "sha256": digest,
-                                  "has_category_table": "food_category.csv" in files,
-                                  **result_metadata, **result}, sort_keys=True), flush=True)
+        staged = [stage_kind(stack, client, kind, official, local[kind], pins[kind]) for kind in kinds]
+        # Processing phase: the USDA kinds, BLS, then OFF. USDA and BLS are local and small, so a failure processing
+        # them (a malformed CSV, a non-Reject error, the retirement) happens before OFF writes anything. The residual
+        # is a failure while OFF streams, or a database error, after earlier sources committed. Batches are
+        # idempotent: the rerun finds them `unchanged` and completes the rest.
+        for usda in staged:
+            kind = usda.kind
+            tag = "foundation" if kind == "foundation_food" else "sr-legacy"
+            version = f"{PIPELINE_VERSION}:staples{STAPLES['version']}:{tag}:{usda.digest}"
+            with connection(usda.directory, args.memory_mb) as db:
+                rows = usda_rows(db, usda.files, limit, args.batch_size, data_type=kind)
+                notes = ImportNotes()
+                normalize_row = partial(usda_food, notes=notes)
+                if kind == "foundation_food":
+                    normalize_row = tracker = IdTracker(normalize_row)
+                result = process(rows, normalize_row, version, conn, kind, notes.summary)
+            if kind == "foundation_food":
+                applicable, skipped = plan(superseded, usda.source_release, limit is None, tracker)
+                retired = None
+                if conn is not None:
+                    # The "no other source" exemption covers the applicable predecessors only: a food whose other
+                    # source is a listed-but-skipped ID keeps that source and stays active.
+                    retired = retire_superseded(conn, [(entry.fdc_id, entry.successor_fdc_id) for entry in applicable],
+                                                [entry.fdc_id for entry in applicable]) if applicable else 0
+                result["superseded"] = report(len(superseded), applicable, skipped, retired)
+            print(json.dumps({"mode": "write" if args.write else "dry-run", "sha256": usda.digest,
+                              "has_category_table": "food_category.csv" in usda.files,
+                              **({"source_release": usda.source_release} if usda.source_release else {}), **result},
+                             sort_keys=True), flush=True)
         if args.source in ("all", "bls"):
             csv_path = bls_csv
             if csv_path is None:
@@ -158,8 +218,6 @@ def run(args: argparse.Namespace) -> None:
                 version = f"{PIPELINE_VERSION}:bls_4_0:staples{STAPLES['version']}"
                 result = process(batches, bls_food, version, conn, "bls", lambda: {"bls_full": False})
             else:
-                # The extract must be the one its manifest describes, and the whole file is checked before the first batch.
-                verify_bls_extract(csv_path)
                 # The version carries the digest of the CSV, the curation, the staples and the transform version, so a
                 # changed input is an update, never a conflict.
                 version = f"{PIPELINE_VERSION}:bls_4_0:staples{STAPLES['version']}:{bls_input_digest(csv_path)}"
@@ -168,6 +226,11 @@ def run(args: argparse.Namespace) -> None:
                 result = process(batches, partial(bls_row_food, curation=load_curation(), notes=notes), version, conn,
                                  "bls", partial(notes.summary, conn))
             print(json.dumps({"mode": "write" if args.write else "dry-run", **result}, sort_keys=True), flush=True)
+        if off_release is not None:
+            with TemporaryDirectory(prefix="ryft-off-", dir="/tmp") as path, connection(Path(path), args.memory_mb) as db:
+                result = process(off_rows(db, off_release.location, limit, args.batch_size), off_food,
+                                 f"{PIPELINE_VERSION}:off:{off_release.version}", conn, "off")
+                print(json.dumps({"mode": "write" if args.write else "dry-run", **result}, sort_keys=True), flush=True)
 
 
 def main() -> int:

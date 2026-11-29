@@ -30,6 +30,9 @@ RELEASE_PATTERN = re.compile(
 )
 USDA_TABLES = {"food.csv", "food_nutrient.csv", "food_category.csv", "nutrient.csv", "food_portion.csv", "measure_unit.csv"}
 REQUIRED_USDA_TABLES = {"food.csv", "food_nutrient.csv"}
+SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
+# USDA names the folder inside an archive after the kind and the release: FoodData_Central_foundation_food_csv_2025-12-18/.
+RELEASE_FOLDER = re.compile(r"FoodData_Central_[a-z_]+_csv_(\d{4}-\d{2}(?:-\d{2})?)")
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,14 @@ class Release:
 
 class MissingUSDATables(ValueError):
     """An official ZIP was downloaded but lacks tables required by the importer."""
+
+
+class StaleUSDARelease(MissingUSDATables):
+    """The archive's own release folder is older than the release requested (an older ZIP at a newer URL)."""
+
+    def __init__(self, message: str, folder: str) -> None:
+        super().__init__(message)
+        self.folder = folder
 
 
 class ReleaseLinks(HTMLParser):
@@ -106,33 +117,67 @@ def download_usda(client: httpx.Client, release: Release, directory: Path) -> Pa
     return archive
 
 
-def stage_usda(client: httpx.Client, releases: list[Release], directory: Path) -> tuple[Path, dict[str, Path], Release]:
+def stage_usda(client: httpx.Client, releases: list[Release], directory: Path, kind: str = "usda",
+               pin: str | None = None) -> tuple[Path, dict[str, Path], Release, str]:
     """Stage the newest release, retrying stale content, and never fall back to an older release (D313).
 
     USDA can replace the bytes at an existing release URL while caches still serve its old ZIP. Every attempt asks for
-    a fresh URL (a new query parameter) with no-cache headers. After USDA_ATTEMPTS attempts that still lack the tables
-    the kind fails: importing an older release under the newest one's name would hide the problem.
+    a fresh URL (a new query parameter) with no-cache headers. After USDA_ATTEMPTS attempts that still lack the tables,
+    or still carry an older release folder, the kind fails: importing an older release under the newest one's name
+    would hide the problem. A ZIP without such a folder is no evidence either way; the digest pin (check_digest, run
+    on the downloaded bytes before anything is extracted, and final) is what binds a write to the archive its dry run
+    checked. Returns the archive, its tables, the release and the archive's sha256 (hashed once, here).
     """
     latest = releases[0]
     for attempt in range(1, USDA_ATTEMPTS + 1):
         fresh = httpx.URL(latest.location).copy_merge_params({"ryft_retry": uuid4().hex})
         archive = download_usda(client, replace(latest, location=str(fresh)), directory)
+        digest = file_sha256(archive)
+        check_digest(kind, digest, pin)  # fail before the archive is opened
         try:
-            files = extract_usda(archive, directory)
+            files = extract_usda(archive, directory, release=latest.version)
         except MissingUSDATables as error:
             if attempt == USDA_ATTEMPTS:
+                problem = (f"stale (folder names {error.folder})" if isinstance(error, StaleUSDARelease)
+                           else f"{error}; still incomplete")
                 raise MissingUSDATables(
-                    f"USDA release {latest.version}: {error}; still incomplete after {attempt} attempts, "
+                    f"USDA release {latest.version}: {problem} after {attempt} attempts, "
                     "not falling back to an older release") from error
             print(f"USDA release {latest.version}: {error}; attempt {attempt} of {USDA_ATTEMPTS}, retrying with a fresh URL",
                   file=sys.stderr, flush=True)
         else:
-            return archive, files, latest
+            return archive, files, latest, digest
     raise AssertionError("USDA attempts exhausted")
 
 
-def extract_usda(archive: Path, directory: Path) -> dict[str, Path]:
-    """Extract selected CSVs to fixed destinations, validating sizes and normalizing text."""
+def check_digest(kind: str, actual: str, expected: str | None) -> None:
+    """A write binds to the archive its dry run checked. A mismatch is final: no retry, no fallback."""
+    if expected is not None and actual != expected:
+        raise ValueError(f"{kind}: the staged archive has sha256 {actual}, the pinned digest is {expected}; "
+                         "rerun the dry run and pass the sha256 it prints")
+
+
+def check_release_folder(names: list[str], release: str) -> None:
+    """Stale content: a folder of the archive is dated strictly before the release being staged.
+
+    A date that is a prefix of the other (an SR Legacy URL says `2018-04`, its folder may say `2018-04-02`) is the
+    same release, and a later folder is a re-publication: neither is stale.
+    """
+    for name in names:
+        for folder in Path(name).parent.parts:
+            found = RELEASE_FOLDER.fullmatch(folder)
+            if not found:
+                continue
+            date = found.group(1)
+            if date < release and not (date.startswith(release) or release.startswith(date)):
+                raise StaleUSDARelease(f"the archive holds release {date} ({folder}), older than {release}", date)
+
+
+def extract_usda(archive: Path, directory: Path, release: str | None = None) -> dict[str, Path]:
+    """Extract selected CSVs to fixed destinations, validating sizes and normalizing text.
+
+    With `release`, the folder the required tables sit in must not be older than it (check_release_folder).
+    """
     with zipfile.ZipFile(archive) as source:
         members: dict[str, zipfile.ZipInfo] = {}
         for member in source.infolist():
@@ -145,6 +190,8 @@ def extract_usda(archive: Path, directory: Path) -> dict[str, Path]:
         missing = REQUIRED_USDA_TABLES - members.keys()
         if missing:
             raise MissingUSDATables(f"missing USDA CSV tables: {', '.join(sorted(missing))}")
+        if release is not None:
+            check_release_folder([members[name].filename for name in sorted(REQUIRED_USDA_TABLES)], release)
         if sum(m.file_size for m in members.values()) > CSV_LIMIT:
             raise ValueError("USDA CSV tables exceed the extraction limit")
         output = {}

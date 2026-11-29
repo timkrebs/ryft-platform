@@ -10,7 +10,8 @@ if [[ -n $(find "$destination" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
   exit 2
 fi
 files=(Dockerfile .dockerignore .gcloudignore requirements.txt run_etl.py download.py
-       extract.py transform.py categorizer.py import_pg.py merge_catalog.sql staples.v1.json bls_curation.v1.json)
+       extract.py transform.py categorizer.py import_pg.py superseded.py merge_catalog.sql staples.v1.json
+       bls_curation.v1.json foundation_superseded.v1.json)
 for i in "${!files[@]}"; do files[i]="$directory/${files[i]}"; done
 cp "${files[@]}" "$destination"
 # data/README.md is always there, so the Dockerfile's COPY data/ never fails; the BLS extract and its manifest join it

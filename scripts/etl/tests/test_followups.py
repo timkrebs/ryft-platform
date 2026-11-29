@@ -32,6 +32,10 @@ def sr_row(position, modifier, grams, amount="1", source_id=None):
             "modifier": modifier, "grams": grams, "priority": position}
 
 
+# The only committed BLS row that passed before bls2 and is rejected now: its mass with the fibre is over 105 g.
+MASS_WITH_FIBRE = frozenset({"H764400"})
+
+
 class BlsEnergyRuleTests(unittest.TestCase):
     """D313: BLS `CHO` is the available carbohydrate and `ENERCC` counts fibre at 2 kcal/g (EU 1169/2011 Annex XIV)."""
 
@@ -59,6 +63,36 @@ class BlsEnergyRuleTests(unittest.TestCase):
             usda_food(usda, "v")
         # The same grams as a BLS row pass.
         bls_row_food(bls_row(**self.KALE), "v", CURATION)
+
+    def test_the_mass_guard_counts_the_fibre_for_bls_only(self):
+        """BLS carbohydrate excludes the fibre, so 95 g + 14 g fibre is 109 g of food in 100 g. The energy rule would
+        accept it (Atwater 380 + 28 = 408 against 550 is inside 30 %), so the mass guard comes first."""
+        row = bls_row(energy_kcal=550, protein=0, fat=0, carbohydrates=95, fiber=14)
+        with self.assertRaisesRegex(Reject, "macro_mass_exceeds_105_g"):
+            bls_row_food(row, "v", CURATION)
+        nutrients = bls_amounts(row)
+        with self.assertRaisesRegex(Reject, "macro_mass_exceeds_105_g"):
+            validate("Testgemüse", nutrients, False, bls=True)
+        # Without bls the old rule decides: 95 g is no excess, and Atwater 380 is 170 off (more than 30 %), fibre
+        # below the 15 g exception, so the row is an atwater_deviation.
+        with self.assertRaisesRegex(Reject, "atwater_deviation"):
+            validate("Testgemüse", nutrients, False)
+        # A USDA row with the same numbers: its carbohydrate total holds the fibre, so 95 g is the mass.
+        usda = {"fdc_id": "999002", "description": "Test food", "portions": None, "category": None, "nutrients": [
+            {"id": "1008", "amount": 550}, {"id": "1003", "amount": 0}, {"id": "1004", "amount": 0},
+            {"id": "1005", "amount": 95}, {"id": "1079", "amount": 14}]}
+        with self.assertRaisesRegex(Reject, "atwater_deviation"):
+            usda_food(usda, "v")
+
+    def test_the_mass_guard_boundary_with_fibre(self):
+        # 100 + 5 = 105 g passes the guard (and the energy: 400 kcal of carbohydrate + 10 kcal of fibre).
+        self.assertEqual(validate("Mehl", amounts(energy_kcal=410, protein=0, carbohydrates=100, fat=0, fiber=5),
+                                  False, bls=True), ())
+        with self.assertRaisesRegex(Reject, "macro_mass_exceeds_105_g"):
+            validate("Mehl", amounts(energy_kcal=410, protein=0, carbohydrates=100, fat=0, fiber=5.1), False, bls=True)
+        # Without the fibre in the mass, the same 105.1 g are no excess for the other sources.
+        self.assertEqual(validate("Mehl", amounts(energy_kcal=410, protein=0, carbohydrates=100, fat=0, fiber=5.1),
+                                  False), ())
 
     def test_a_gap_of_two_kcal_passes_whatever_its_share(self):
         # 0.4 kcal of Atwater against a label of 2: the gap is 1.6 kcal, 80 % of the label.
@@ -128,21 +162,26 @@ class BlsEnergyRuleTests(unittest.TestCase):
             except Reject:
                 after = None
             both[("accepted" if before is not None else "rejected", "accepted" if after is not None else "rejected")] += 1
-            if before is not None:
+            if before is not None and code not in MASS_WITH_FIBRE:
                 self.assertEqual(after, before, f"{code}: a row that passed before is decided differently now")
+            if code in MASS_WITH_FIBRE:  # the one exception: it passed before and the fibre now counts in the mass
+                self.assertEqual((before, after), ((), None), code)
         self.assertEqual(len(rows), 7140)
-        self.assertEqual(dict(counts), {"accepted": 7105, "rejected": 15, "skipped": 20})
-        self.assertEqual(dict(reasons), {"atwater_deviation": 12, "missing_or_invalid_macro": 3})
-        # Before bls2: 7,026 accepted and 94 rejected (of the 7,120 that are no twin). No accepted row is lost.
-        self.assertEqual(both[("accepted", "rejected")], 0)
+        self.assertEqual(dict(counts), {"accepted": 7104, "rejected": 16, "skipped": 20})
+        self.assertEqual(dict(reasons),
+                         {"atwater_deviation": 12, "missing_or_invalid_macro": 3, "macro_mass_exceeds_105_g": 1})
+        # Before bls2: 7,026 accepted and 94 rejected (of the 7,120 that are no twin). One accepted row is lost: the
+        # whole soy flour (38.4 g protein, 22.8 g fat, 24 g carbohydrate and 22.6 g fibre is 107.8 g in 100 g).
+        self.assertEqual(both[("accepted", "rejected")], 1)
         self.assertEqual(both[("rejected", "accepted")], 79)
-        self.assertEqual(both[("accepted", "accepted")], 7026)
+        self.assertEqual(both[("accepted", "accepted")], 7025)
         self.assertEqual(both[("rejected", "rejected")], 15)
         # What stays rejected, by category.
         self.assertEqual(sorted(left), sorted([
             "F081600", "F601300", "F602300", "R551000", "R552000", "R554000",  # organic acids (3 kcal/g)
             "S162000", "S163000", "S164000", "S170000", "S341000", "S342000",  # polyols and sweeteners
-            "R172000", "R411000", "R421300"]))  # no fat value
+            "R172000", "R411000", "R421300",  # no fat value
+            "H764400"]))  # Sojamehl vollfett: 107.8 g of protein, fat, carbohydrate and fibre
 
     def test_recovery_by_cause(self):
         """The recovered rows by how the rule decides them. The rule adds the fibre term first and then accepts a gap

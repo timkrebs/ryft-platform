@@ -120,7 +120,7 @@ BLS_CSV_PATH = Path(__file__).with_name("data") / "bls_4_0.csv"
 BLS_CURATION_PATH = Path(__file__).with_name("bls_curation.v1.json")
 # Part of the BLS dataset version (bls_input_digest). Bump it when bls_row_food, the forms, the main groups, the alias
 # logic or the categorizer's output for BLS changes: the same CSV then gives `updated`, never `conflict`.
-BLS_TRANSFORM_VERSION = "bls2"  # bls2 (D313): the BLS energy rule in validate()
+BLS_TRANSFORM_VERSION = "bls2"  # bls2 (D313): the BLS energy rule and the fibre in the mass guard, in validate()
 BLS_ALIAS_LIMIT = 6
 STAPLE_DRIFT_FRACTION = 0.01
 # The BLS main group (first letter of the code) as a category hint for classify().
@@ -705,15 +705,19 @@ def bls_energy_matches(amounts: dict[str, Nutrient], atwater: float, energy: flo
 
 
 def validate(name: str, amounts: dict[str, Nutrient], alcohol: bool, bls: bool = False) -> tuple[str, ...]:
-    """The quality rules. `bls` adds the BLS energy rule as one more way to pass the Atwater check, after the existing
-    exceptions, so no row that was accepted before is decided differently."""
+    """The quality rules. `bls` (D313) differs in two places. The mass guard counts the fibre, because the BLS
+    carbohydrate excludes it while the USDA and OFF totals include it. And the BLS energy rule is one more way to pass
+    the Atwater check, after the existing exceptions. Apart from a BLS row whose mass with fibre exceeds 105 g, no row
+    that was accepted before is decided differently."""
     if len(name) < 2 or len(normalize(name)) < 2:
         raise Reject("invalid_name")
     carb = amounts.get("carbohydrates_total") or amounts.get("carbohydrates")
     if carb is None or any(k not in amounts for k in ("energy_kcal", "protein", "fat")):
         raise Reject("missing_or_invalid_macro")
     energy, protein, fat = (amounts[k].amount for k in ("energy_kcal", "protein", "fat"))
-    if protein + carb.amount + fat > 105:
+    # BLS carbohydrate is the available one, without the fibre, so the fibre is part of the mass there (D313).
+    fiber_mass = amounts["fiber"].amount if bls and "fiber" in amounts else 0.0
+    if protein + carb.amount + fat + fiber_mass > 105:
         raise Reject("macro_mass_exceeds_105_g")
     if energy > 950:
         raise Reject("energy_exceeds_950_kcal")

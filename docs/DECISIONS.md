@@ -7853,3 +7853,36 @@ PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) av
   either side of local midnight, Berlin (east of UTC) and Los Angeles (west), in winter, summer and the days of the
   four 2026 clock changes; the merge rows' first record lies 72 hours back, across the change for some.
   Rollback: revert; no migration, no contract change.
+
+## D318 — Nutrition ETL writes are pinned to the dry run's archive, staged before the first write, and may retire superseded Foundation foods (2026-11-29; amends D313)
+Codex's adversarial review of #272 (at 5050461) found four gaps; all four were confirmed (log:
+`docs/work/2026-11-27-etl-followups/review.md`).
+- **The archive a write reads is the one the dry run read.** A write of an official USDA download needs
+  `--foundation-sha256`/`--sr-legacy-sha256` (the dry run's `sha256`), compared on the downloaded bytes before
+  extraction. A mismatch fails at once, with no retry: rerun the dry run. A ZIP whose `FoodData_Central_<kind>_csv_<date>`
+  folder names a date strictly before the release's (and neither date is a prefix of the other) is stale and retried
+  like an incomplete one. The URL's date alone does not prove the content.
+- **Stage first, OFF last.** Every selected source is resolved and checked before the first `load_batch`: the OFF
+  revision, the BLS extract, every USDA archive and the superseded list. Then the USDA kinds, BLS and OFF are
+  processed in that order, so a failure in the small local sources comes before OFF writes. The residual risk: a DB
+  error, or a failure while OFF streams, after earlier sources committed. Batches are idempotent and a rerun completes
+  them.
+- **The job's default execution is a dry run.** The Terraform default args drop `--write`, so the job and the monthly
+  schedule print digests and counts. A write is always explicit, per source, with `--args`. Not chosen: pinning
+  digests in tfvars, which would turn every USDA release into a Terraform change, and unattended unpinned writes,
+  which is the gap above.
+- **BLS mass guard counts fibre.** BLS `CHO` excludes fibre (D313), so with `bls=True` the 105 g guard is protein +
+  carbohydrate + fat + fibre, checked before any energy path. One extract row flips: H764400 Sojamehl vollfett
+  (107.8 g plus 4.9 g of water) is now `macro_mass_exceeds_105_g`. The extract gives 7,104 accepted, 16 rejected and
+  20 skipped. The copy written before stays in the catalog unchanged. `bls2` is kept (unreleased).
+- **Superseded Foundation foods: the mechanism, with an empty list.** `foundation_superseded.v1.json` lists
+  reviewed `{fdc_id, successor_fdc_id, release, ndb_number}` entries. An entry is applied only on a `--full`, staged,
+  digest-pinned official Foundation release equal to its `release`, whose rows contain the successor (accepted) and
+  not the predecessor. The predecessor's food must have a Foundation source, no owner, no other visible source, and an
+  active successor. Staple IDs are refused. Applying an entry sets `nutrition.foods.status='inactive'`; nothing is
+  deleted, and logged meals are snapshots. Migration 0074 grants the ETL role `UPDATE (status)`, and RLS `etl_foods`
+  keeps owned foods out of reach. Known limits: the role cannot see `ryft`/`user` sources (`etl_sources`), so the
+  reviewer checks that before listing an ID. A food USDA republishes stays inactive until the migration owner
+  reactivates it. The list itself was not derivable here (no network): it is a later ticket that compares
+  `foundation_food.csv` of 2026-04-30 and 2026-10-29 by NDB number.
+  Rollback: revert, and pin the previous ETL image. 0074 is a grant only and can stay.
