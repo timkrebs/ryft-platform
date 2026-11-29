@@ -95,7 +95,7 @@ func TestRemoteConfigFitnessTypes(t *testing.T) {
 	const namedPolicy = "test-named-policy"
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	h := &handler{st: st, log: log, beta: defaultBeta(),
-		namesFitness: func(version string) bool { return version == namedPolicy }}
+		profilePolicyNames: func(version string) bool { return version == namedPolicy }}
 	const apiKey = "fitness-config-test-0123456789"
 	srv := newMux(h, muxOptions{log: log, verifier: auth.NewAPIKey(apiKey, user),
 		ready: func(context.Context) error { return nil }, tick: http.NotFoundHandler(),

@@ -61,8 +61,10 @@ echo "→ POST /v1/sync"
 curl -fsS -X POST "$INGEST_URL/v1/sync" -H "Authorization: Bearer $API_KEY" \
   -H 'Content-Type: application/json' --data-binary @/tmp/ryft-synth.json | python3 -m json.tool
 
-FROM=$(python3 -c "from datetime import date,timedelta;print(date.today()-timedelta(days=$DAYS))")
-TO=$(date +%F)
+# synth.py lays its days on UTC midnights: FROM and TO are UTC dates, on any machine's clock and zone.
+# The product's own "today" is the user's day; check_api.py compares with that where it means it.
+FROM=$(python3 "$HERE/lib/smoke_days.py" "$DAYS")
+TO=$(python3 "$HERE/lib/smoke_days.py")
 echo "→ POST /v1/recompute $FROM..$TO (chronological so baselines build up)"
 recompute() {
   curl -sS -o /dev/stderr -w '%{http_code}' -X POST "$API_URL/v1/recompute" -H "Authorization: Bearer $API_KEY" \
