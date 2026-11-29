@@ -4402,7 +4402,11 @@ scripts/user.sh <from> --merge-into <to>                # shows the plan again, 
 
 Where both accounts have the same row (a sample, a device id, a session id, a journal
 day, a custom exercise's slug), the kept account's wins and the other's is counted as
-dropped. A consent and beta access are copied only when the kept account has none.
+dropped. Beta access is copied only when the kept account has none. A consent is copied only when the kept account
+has never granted or withdrawn one. A kept account that withdrew stays withdrawn (`consent: withdrawn`, D320), and
+the user grants again in the app. A kept account's active grant stays (`consent: kept`). If `from` has withdrawn
+(SQL editor: `SELECT granted_at, revoked_at FROM consents WHERE user_id = '<from>' ORDER BY id DESC LIMIT 1` shows a
+`revoked_at` later than `to`'s grant), do not merge until the user grants again under `to`.
 Merging the account with more scored days into the smaller one is refused (`409`) unless
 `--force`. A second run answers `404` (from is gone). Both accounts may have held copies of one
 workout under different ids; new syncs fold them on their own, but there is no Cloud Run runner for

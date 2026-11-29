@@ -513,15 +513,147 @@ func TestConsentSmokeAccountScript(t *testing.T) {
 		t.Errorf("after a revoke want a new row (2 in all), got %d", mine)
 	}
 
-	// The next version adds its own row; the last statement shows the new one as the current consent.
+	// The gate is an exact match on the newest unrevoked consent, so the script leaves the given version as the
+	// account's ONLY unrevoked one. The account holds an unrevoked 2026-11-26 row here (the rerun above).
+	unrevoked := func() string { // the versions of the unrevoked rows, newest first
+		t.Helper()
+		return scalar[string](t, pool, `SELECT coalesce(string_agg(policy_version, ',' ORDER BY granted_at DESC, id DESC), '')
+			FROM consents WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL`, smoke)
+	}
+	current := func() string {
+		t.Helper()
+		return scalar[string](t, pool, `SELECT coalesce((SELECT policy_version FROM consents WHERE user_id = $1
+			AND kind = 'health_processing' AND revoked_at IS NULL ORDER BY granted_at DESC, id DESC LIMIT 1), '')`, smoke)
+	}
+	snapshot := func(where string) string { // every row's identity and revocation, to see that nothing moved
+		t.Helper()
+		return scalar[string](t, pool, `SELECT coalesce(string_agg(id::text || ':' || policy_version || ':' || coalesce(revoked_at::text, '-'), ',' ORDER BY id), '')
+			FROM consents WHERE `+where, smoke)
+	}
+	otherBefore := snapshot("user_id <> $1")
+	otherUntouched := func(step string) {
+		t.Helper()
+		if got := snapshot("user_id <> $1"); got != otherBefore {
+			t.Errorf("%s: another account's consents changed: %q -> %q", step, otherBefore, got)
+		}
+	}
+	// Every withdrawal after its grant, every later grant after every earlier event (D319).
+	ordered := func(step string) {
+		t.Helper()
+		if n := scalar[int](t, pool, `SELECT count(*) FROM consents WHERE user_id = $1 AND revoked_at < granted_at`, smoke); n != 0 {
+			t.Errorf("%s: %d rows revoked before they were granted", step, n)
+		}
+		if n := scalar[int](t, pool, `SELECT count(*) FROM consents g, consents w WHERE g.user_id = $1 AND w.user_id = $1
+			AND g.revoked_at IS NULL AND w.id <> g.id AND (w.granted_at >= g.granted_at OR w.revoked_at >= g.granted_at)`, smoke); n != 0 {
+			t.Errorf("%s: the current grant is not after %d other events", step, n)
+		}
+	}
+	rev := func() int64 {
+		t.Helper()
+		return scalar[int64](t, pool, `SELECT consent_rev FROM users WHERE id = $1`, smoke)
+	}
+	if got := unrevoked(); got != "2026-11-26" {
+		t.Fatalf("before the switch the account's unrevoked versions are %q", got)
+	}
+
+	// Forward: the next version adds its own row and revokes the older one; the last statement shows the new row.
 	tag, err = run("2027-03-01")
 	if err != nil || tag != "SELECT 1" {
 		t.Fatalf("a new version: %v (tag %q)", err, tag)
 	}
-	if got := scalar[string](t, pool, `SELECT policy_version FROM consents WHERE user_id = $1 AND revoked_at IS NULL ORDER BY granted_at DESC, id DESC LIMIT 1`, smoke); got != "2027-03-01" {
-		t.Errorf("the current consent is %q", got)
+	if got := unrevoked(); got != "2027-03-01" {
+		t.Errorf("after switching forward the unrevoked versions are %q, want only 2027-03-01", got)
 	}
 	if mine, others := counts(); mine != 3 || others != 1 {
 		t.Errorf("consents after the new version: %d of the account, %d of others", mine, others)
+	}
+	ordered("forward")
+	otherUntouched("forward")
+
+	// A rerun of the new version changes nothing, the consent revision included.
+	forward, forwardRev := snapshot("user_id = $1"), rev()
+	if _, err := run("2027-03-01"); err != nil {
+		t.Fatalf("a rerun of the new version: %v", err)
+	}
+	if got := snapshot("user_id = $1"); got != forward || rev() != forwardRev {
+		t.Errorf("a rerun changed the account's consents: %q -> %q, revision %d -> %d", forward, got, forwardRev, rev())
+	}
+
+	// Back (a rollback or a revert of the bump): the old version becomes current again, as a NEW row, and the
+	// newer one is revoked, also when the account still holds an unrevoked row of the old version (an app grant
+	// before the forward run; Codex's second pass on #276). The revision moves, so an app grant read before the
+	// run is refused.
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, granted_at)
+		VALUES ($1, 'health_processing', '2026-11-26', (SELECT min(granted_at) FROM consents WHERE user_id = $1) - interval '1 second')`, smoke); err != nil {
+		t.Fatal(err)
+	}
+	if got := current(); got != "2027-03-01" {
+		t.Fatalf("an older unrevoked 2026-11-26 row must not be current: %q", got)
+	}
+	tag, err = run("2026-11-26")
+	if err != nil || tag != "SELECT 1" {
+		t.Fatalf("switching back: %v (tag %q)", err, tag)
+	}
+	if got := unrevoked(); got != "2026-11-26" {
+		t.Errorf("after switching back the unrevoked versions are %q, want only 2026-11-26", got)
+	}
+	if mine, _ := counts(); mine != 5 {
+		t.Errorf("switching back adds one row (5 in all), the account has %d", mine)
+	}
+	if n := scalar[int](t, pool, `SELECT count(*) FROM consents WHERE user_id = $1 AND policy_version = '2027-03-01' AND revoked_at IS NOT NULL`, smoke); n != 1 {
+		t.Errorf("the newer version's row must be revoked, %d revoked rows for it", n)
+	}
+	if rev() <= forwardRev {
+		t.Errorf("switching back must move the consent revision: %d, was %d", rev(), forwardRev)
+	}
+	ordered("back")
+	otherUntouched("back")
+
+	// ... and again a rerun changes nothing.
+	back := snapshot("user_id = $1")
+	if _, err := run("2026-11-26"); err != nil {
+		t.Fatalf("a rerun after switching back: %v", err)
+	}
+	if got := snapshot("user_id = $1"); got != back {
+		t.Errorf("a rerun after switching back changed the account's consents: %q -> %q", back, got)
+	}
+
+	// A clock step: the current grant lies an hour ahead of the database clock. The switch's withdrawal and its
+	// new grant are still dated after it (a transaction-start now() would date them before).
+	if _, err := pool.Exec(ctx, `UPDATE consents SET granted_at = now() + interval '1 hour' WHERE user_id = $1 AND revoked_at IS NULL`, smoke); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run("2027-03-01"); err != nil {
+		t.Fatalf("a switch after a clock step: %v", err)
+	}
+	if got := unrevoked(); got != "2027-03-01" {
+		t.Errorf("after a clock step the unrevoked versions are %q, want only 2027-03-01", got)
+	}
+	ordered("clock step")
+
+	// A run that would not leave the version current raises and changes nothing (here a trigger stands in for
+	// whatever would rewrite the row).
+	if _, err := pool.Exec(ctx, `CREATE FUNCTION smoke_test_rewrite() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN NEW.policy_version := '1999-01-01'; RETURN NEW; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE TRIGGER smoke_test_rewrite BEFORE INSERT ON consents FOR EACH ROW EXECUTE FUNCTION smoke_test_rewrite()`); err != nil {
+		t.Fatal(err)
+	}
+	beforeRewrite, beforeRev := snapshot("user_id = $1"), rev()
+	if _, err := run("2026-11-26"); err == nil || !strings.Contains(err.Error(), "not one for 2026-11-26") {
+		t.Errorf("a run that leaves another version current: err %v, want the final check's refusal", err)
+	}
+	if got := snapshot("user_id = $1"); got != beforeRewrite || rev() != beforeRev {
+		t.Errorf("the refused run changed the account's consents: %q -> %q, revision %d -> %d", beforeRewrite, got, beforeRev, rev())
+	}
+	if _, err := pool.Exec(ctx, `DROP TRIGGER smoke_test_rewrite ON consents`); err != nil {
+		t.Fatal(err)
+	}
+	otherUntouched("the end")
+
+	// The other account's own consent is still its unrevoked 2026-01-01.
+	if got := scalar[string](t, pool, `SELECT policy_version FROM consents WHERE user_id = $1 AND revoked_at IS NULL`, other); got != "2026-01-01" {
+		t.Errorf("the other account's consent is %q", got)
 	}
 }

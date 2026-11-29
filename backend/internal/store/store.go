@@ -47,27 +47,35 @@ func (s *Store) Ready(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // ---- users / devices -------------------------------------------------------
 
+// userColumns' three consent subqueries are currentConsentSQL's selection (newest unrevoked by granted_at, then
+// id): the confirmation read (GET /v1/me) and the request's grant, which the rechecks compare by id, see the same
+// row as the locked readers, and all three pick the same row. consent_rev is the revision the request read
+// (D319): POST /v1/me/consent records only while it is still the account's.
 const userColumns = `id, name, email, provider, tz, max_hr, sleep_base_min, sleep_base_source,
 	sleep_base_learned_min, sleep_base_learned_at, notify_categories,
 	to_char(quiet_from, 'HH24:MI'), to_char(quiet_to, 'HH24:MI'), beta_access_at IS NOT NULL,
 	(SELECT c.policy_version FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
-	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC LIMIT 1),
+	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
 	(SELECT c.granted_at FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
-	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC LIMIT 1),
-	birth_year, max_hr_source, goal, sex, weight_manual_kg::double precision, weight_manual_at`
+	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
+	birth_year, max_hr_source, goal, sex, weight_manual_kg::double precision, weight_manual_at,
+	(SELECT c.id FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
+	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
+	consent_rev`
 
 func scanUser(row pgx.Row, extra ...any) (model.User, error) {
 	var u model.User
 	var cats map[string]bool
 	var from, to, consent *string
 	var consentAt *time.Time
+	var consentID *int64
 	err := row.Scan(append([]any{&u.ID, &u.Name, &u.Email, &u.Provider, &u.TZ, &u.MaxHR, &u.SleepBaseMin,
 		&u.SleepBaseSource, &u.SleepBaseLearnedMin, &u.SleepBaseLearnedAt, &cats, &from, &to,
 		&u.BetaAccess, &consent, &consentAt, &u.BirthYear, &u.MaxHRSource,
-		&u.Goal, &u.Sex, &u.WeightManualKG, &u.WeightManualAt}, extra...)...)
+		&u.Goal, &u.Sex, &u.WeightManualKG, &u.WeightManualAt, &consentID, &u.ConsentRev}, extra...)...)
 	u.Notifications = prefsOf(cats, from, to)
-	if consent != nil && consentAt != nil {
-		u.Consent = &model.Consent{PolicyVersion: *consent, GrantedAt: consentAt.UTC()}
+	if consent != nil && consentAt != nil && consentID != nil {
+		u.Consent = &model.Consent{PolicyVersion: *consent, GrantedAt: consentAt.UTC(), ID: *consentID}
 	}
 	return u, err
 }
@@ -111,6 +119,7 @@ const seenEvery = 5 * time.Minute
 func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error) {
 	var lastSeen *time.Time
 	u, err := scanUser(s.pool.QueryRow(ctx, `SELECT `+userColumns+`, last_seen_at FROM users WHERE id=$1`, id.ID), &lastSeen)
+	found := err == nil
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
@@ -130,23 +139,37 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 		if deleted {
 			return ErrDeleted
 		}
-		var err error
+		// The write returns no row. A RETURNING of userColumns would pair the new row version (what the
+		// statement waited for: a withdrawal's consent_rev) with consent subqueries read at the statement's
+		// older snapshot (the grant still active): a state that never existed (D319). The read below is a new
+		// statement, one snapshot for both, and the write holds the row lock, so nothing commits in between. For an
+		// existing row its consent and revision are replaced by the first read's after the commit (D320).
 		if id.MustExist {
-			out, err = scanUser(tx.QueryRow(ctx, `UPDATE users SET last_seen_at = now() WHERE id=$1 RETURNING `+userColumns, id.ID))
-			if errors.Is(err, pgx.ErrNoRows) {
+			tag, err := tx.Exec(ctx, `UPDATE users SET last_seen_at = now() WHERE id=$1`, id.ID)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
 				return ErrNotFound
 			}
-			return err
-		}
-		out, err = scanUser(tx.QueryRow(ctx, `INSERT INTO users (id, name, email, provider, last_seen_at)
+		} else if _, err := tx.Exec(ctx, `INSERT INTO users (id, name, email, provider, last_seen_at)
 			VALUES ($1, $2, NULLIF($3,''), NULLIF($4,''), now())
 			ON CONFLICT (id) DO UPDATE SET last_seen_at = now(),
 			  name     = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE users.name END,
 			  email    = COALESCE(EXCLUDED.email, users.email),
-			  provider = COALESCE(EXCLUDED.provider, users.provider)
-			RETURNING `+userColumns, id.ID, id.Name, id.Email, id.Provider))
+			  provider = COALESCE(EXCLUDED.provider, users.provider)`, id.ID, id.Name, id.Email, id.Provider); err != nil {
+			return err
+		}
+		var err error
+		out, err = scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1`, id.ID))
 		return err
 	})
+	// The consent and its revision stay the first read's, one snapshot (D320): the refresh may have waited for a
+	// withdrawal, and a grant whose precondition is the revision after it would undo a withdrawal the request
+	// never saw. A new row has no earlier read; the read above is its first.
+	if err == nil && found {
+		out.Consent, out.ConsentRev = u.Consent, u.ConsentRev
+	}
 	return out, err
 }
 
@@ -155,16 +178,22 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 // tokens cannot recreate the account. Idempotent. The user row is locked
 // first: syncs in flight (which hold a key-share lock through their foreign
 // keys) finish before the delete, later ones fail their foreign-key check.
+//
+// Locks, in the merge's order (D302): lockUser, then lockApply, then rows. A withdrawal holds lockApply and then
+// its consent rows and the users row (the revision), so a delete that locked the users row first and then waited
+// for the consent rows would cross it and be aborted as a deadlock (40P01), either side (D319).
 func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, lockUser, id); err != nil {
-			return err
+		for _, lock := range []string{lockUser, lockApply} {
+			if _, err := tx.Exec(ctx, lock, id); err != nil {
+				return err
+			}
 		}
 		return eraseUser(ctx, tx, id)
 	})
 }
 
-// eraseUser is DeleteUser's body, in the caller's transaction, which holds lockUser(id): the tombstone, the
+// eraseUser is DeleteUser's body, in the caller's transaction, which holds lockUser(id) and lockApply(id): the tombstone, the
 // lock on the users row, the Apple token and the connection tokens kept for their revocation, and every delete.
 // MergeUsers runs it on the account it merged away, so the move and the erasure commit together.
 func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {

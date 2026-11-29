@@ -94,7 +94,7 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 			return err
 		}
 		owner := map[string]uuid.UUID{}
-		consented := map[uuid.UUID]bool{}
+		consented := map[uuid.UUID]int64{} // the grant (consents.id) each qualifying account is admitted under (D320)
 		pending := map[uuid.UUID]int{}
 		if len(users) > 0 {
 			if err := tx.SendBatch(ctx, &locks).Close(); err != nil {
@@ -112,13 +112,16 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 			}); err != nil {
 				return err
 			}
-			// Consent withdrawal takes the same apply lock. Check the current consent after taking the locks.
-			if rows, err = tx.Query(ctx, `SELECT u FROM unnest($1::uuid[]) AS u
-				WHERE (SELECT c.policy_version FROM consents c WHERE c.user_id = u AND c.kind='health_processing'
-				  AND c.revoked_at IS NULL ORDER BY c.granted_at DESC LIMIT 1) >= $2`, users, minPolicy); err != nil {
+			// Consent withdrawal takes the same apply lock. Check the current consent after taking the locks, in
+			// currentConsentSQL's order. An item is admitted under that grant and carries its id (D320).
+			if rows, err = tx.Query(ctx, `SELECT t.u, c.id FROM unnest($1::uuid[]) AS t(u)
+				JOIN LATERAL (SELECT id, policy_version FROM consents
+				  WHERE user_id = t.u AND kind='health_processing' AND revoked_at IS NULL
+				  ORDER BY granted_at DESC, id DESC LIMIT 1) c ON c.policy_version >= $2`, users, minPolicy); err != nil {
 				return err
 			}
-			if _, err := pgx.ForEachRow(rows, []any{&uid}, func() error { consented[uid] = true; return nil }); err != nil {
+			var grant int64
+			if _, err := pgx.ForEachRow(rows, []any{&uid, &grant}, func() error { consented[uid] = grant; return nil }); err != nil {
 				return err
 			}
 			if rows, err = tx.Query(ctx, `SELECT user_id, count(*) FROM provider_inbox WHERE user_id = ANY($1) AND state='pending' GROUP BY 1`, users); err != nil {
@@ -132,18 +135,19 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 		counted := copyCounts(pending)
 		for i, it := range items {
 			u, ok := owner[it.ProviderUserID]
+			grant, granted := consented[u]
 			switch {
 			case !ok:
 				out[i] = HookUnknownUser
 				continue
-			case !consented[u]:
+			case !granted:
 				out[i] = HookNoConsent
 				continue
 			case counted[u] >= MaxPendingPerUser:
 				out[i] = HookOverCap
 				continue
 			}
-			o, err := storeOne(ctx, tx, provider, u, it, emit)
+			o, err := storeOne(ctx, tx, provider, u, grant, it, emit)
 			if err != nil {
 				return err
 			}
@@ -163,13 +167,13 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 // storeOne is storeItem in a savepoint: an item the database refuses as data (a JSON escape jsonb cannot hold, such as
 // a lone surrogate: SQLSTATE class 22) is rolled back alone and counted bad_item, so one bad item neither fails the
 // push nor, as a 503, makes the provider send it again for ever (P2-17). Any other error ends the transaction.
-func storeOne(ctx context.Context, tx pgx.Tx, provider string, user uuid.UUID, it HookItem,
+func storeOne(ctx context.Context, tx pgx.Tx, provider string, user uuid.UUID, grant int64, it HookItem,
 	emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) (HookOutcome, error) {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
 		return "", err
 	}
-	o, err := storeItem(ctx, sp, provider, user, it, emit)
+	o, err := storeItem(ctx, sp, provider, user, grant, it, emit)
 	if err != nil {
 		_ = sp.Rollback(ctx)
 		var pg *pgconn.PgError
@@ -189,20 +193,23 @@ func copyCounts(m map[uuid.UUID]int) map[uuid.UUID]int {
 	return c
 }
 
-func storeItem(ctx context.Context, tx pgx.Tx, provider string, user uuid.UUID, it HookItem,
+// storeItem writes one item under grant, the consents.id it was admitted under (D320). Every new or changed
+// revision carries the grant that was current when the hook stored it, and the consumer applies it only while that
+// grant is unrevoked (lockInbox). The caller holds the account's apply lock.
+func storeItem(ctx context.Context, tx pgx.Tx, provider string, user uuid.UUID, grant int64, it HookItem,
 	emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) (HookOutcome, error) {
 	sum := sha256.Sum256(it.Payload)
 	var id int64
 	var revision int
 	var inserted bool
-	err := tx.QueryRow(ctx, `INSERT INTO provider_inbox (provider, kind, record_id, user_id, version, payload, payload_sha256, received_at)
-		VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,statement_timestamp())
+	err := tx.QueryRow(ctx, `INSERT INTO provider_inbox (provider, kind, record_id, user_id, version, payload, payload_sha256, received_at, consent_id)
+		VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,statement_timestamp(),$8)
 		ON CONFLICT (provider, kind, record_id) DO UPDATE SET version=EXCLUDED.version, revision=provider_inbox.revision + 1,
 		  payload=EXCLUDED.payload, payload_sha256=EXCLUDED.payload_sha256, state='pending', received_at=EXCLUDED.received_at,
-		  processed_at=NULL, attempts=0, error=NULL
+		  processed_at=NULL, attempts=0, error=NULL, consent_id=EXCLUDED.consent_id
 		WHERE provider_inbox.user_id = EXCLUDED.user_id AND provider_inbox.payload_sha256 <> EXCLUDED.payload_sha256
 		  AND EXCLUDED.version >= provider_inbox.version
-		RETURNING id, revision, (xmax = 0)`, provider, it.Kind, it.RecordID, user, it.Version, string(it.Payload), sum[:]).
+		RETURNING id, revision, (xmax = 0)`, provider, it.Kind, it.RecordID, user, it.Version, string(it.Payload), sum[:], grant).
 		Scan(&id, &revision, &inserted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return classify(ctx, tx, provider, user, it, sum)
