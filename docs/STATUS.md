@@ -1,5 +1,17 @@
 # RYFT platform — status
 
+## Aikido RFT-78 and RFT-74 triaged (2026-11-30, D330)
+
+- **RFT-78 (incomplete deletion): refuted.** Account deletion reaches every user-keyed table (explicit or by cascade),
+  Supabase auth, the Apple grant and the provider grants. What stays is bounded and decided (triage:
+  `docs/work/2026-11-30-aikido/triage.md`). PR `store/delete-coverage-guard` adds `store/delete_coverage_test.go`: a
+  new table holding a user id now fails CI unless it has a foreign key to `users` or a written reason. Tests only; the
+  merge rolls nothing.
+- **RFT-74 (data authenticity): one real gap, PR #284.** A synced workout could claim the reserved `ryft-direct-` or
+  `ryft-session` source; it is now ignored and counted `ignored.workouts.unknown_type`. The merge rolls `ingest`.
+- Open for others: a provider's deregistration notice after a withdrawal (connect owner, Garmin phase 2), the merge's
+  transactional recheck (D302), the APNs token's ownership (#231), automatic erasure after a withdrawal (B-6).
+
 ## Nutrition ETL after #272's writes: the Foundation counts, the next SR Legacy heads (2026-11-29, D325)
 
 The user ran #272's image, apply and eight jobs on 2026-11-29 (results: the root `docs/work/2026-11-26-nutrition-portions-v2/plan.md`).
