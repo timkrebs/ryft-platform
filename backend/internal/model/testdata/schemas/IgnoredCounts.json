@@ -4,6 +4,9 @@
     "duplicate": {
       "type": "integer"
     },
+    "invalid": {
+      "type": "integer"
+    },
     "outside_window": {
       "type": "integer"
     },
@@ -16,6 +19,7 @@
   },
   "required": [
     "duplicate",
+    "invalid",
     "outside_window",
     "unknown_id",
     "unknown_type"

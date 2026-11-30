@@ -36,6 +36,7 @@ type delIgnored struct {
 	OutsideWindow int `json:"outside_window"`
 	UnknownType   int `json:"unknown_type"`
 	UnknownID     int `json:"unknown_id"`
+	Invalid       int `json:"invalid"`
 }
 
 type delOut struct {

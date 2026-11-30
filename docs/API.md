@@ -824,19 +824,22 @@ Request `SyncRequest`:
 | --- | --- | --- |
 | `device_id` | uuid | Required. Stable per app install. |
 | `device_name` | string? | Optional, shown nowhere yet. |
-| `app_version` | string? | The app's version and build, e.g. `0.9.0 (41)`; kept on the device row for support (the admin view). |
-| `os_version` | string? | e.g. `iOS 26.1`. |
+| `app_version` | string? | The app's version and build, e.g. `0.9.0 (41)`. Stored on the device row for support if it is at most 64 bytes. |
+| `os_version` | string? | e.g. `iOS 26.1`. Stored on the device row if it is at most 64 bytes. |
 | `samples` | `[Sample]` | May be empty. |
 | `sleep` | `[SleepSegment]` | May be empty. |
 | `workouts` | `[Workout]` | May be empty, at most **5 000** entries (`422` above, nothing of the request is stored, and the app never retries a `422`: split a larger backfill into more requests). `strain` and `also_recorded_by` are ignored on input. |
 | `deleted` | `[DeletedRecord]?` | HealthKit objects that were deleted in Apple Health: `{"kind": "sample" \| "sleep" \| "workout", "id": uuid}`, at most **2 000** per request (`422` above; send more in the next request). Optional and may be empty; a request with only `deleted` is valid. See **Deletions** below. |
+| `cursor` | `HealthKitCursor?` | Optional anchor. `stream` is 1–48 bytes, `sequence` is nonnegative, and the opaque `value` is at most 4 096 bytes. |
 
 `Sample`: `type` (enum below), `start`, `end` (timestamps, `end ≥ start`), `value`
 (number), `unit` (string, informational), `source` (string, HealthKit source name),
 `source_bundle_id` (string?, the HealthKit source's bundle identifier, e.g.
 `com.ouraring.oura`; `User.sources` shows it), `id` (uuid?, the HealthKit object's UUID,
 `HKObject.uuid`; see **HealthKit ids** below). `SleepSegment` and `Workout` take
-`source_bundle_id` too, `SleepSegment` takes `id` too.
+`source_bundle_id` too, and `SleepSegment` takes `id` too. A `source_bundle_id` longer than 255 bytes
+is cleared to `null`. The record is kept and the clear adds nothing to `ignored`. An `app_version` or
+`os_version` longer than 64 bytes is treated as omitted. The device gets no new value for that field.
 
 | `type` | Unit of `value` |
 | --- | --- |
@@ -890,7 +893,8 @@ implementing change, each such sample is counted `ignored.samples.unknown_type`:
 nothing in the request is refused. A `cursor` whose `stream` is one of the three types is skipped under the
 same condition, as the pilot's `body_mass` cursor is today. A `basal_energy` sample outside 0–5 000 kcal or a
 `heart_rate_recovery` sample outside 0–120 bpm (both inclusive) is counted `ignored.samples.unknown_type` too, for
-every account (D312); `body_mass` outside 25–350 kg stays a `422`. **Ignored samples are lost, not queued:** the
+every account (D312). A `body_mass` sample outside 25–350 kg or with a unit other than `kg` counts as
+`ignored.samples.invalid` (D326). **Ignored samples are lost, not queued:** the
 response is `200`, so the app's HealthKit anchor moves on and the sample is not sent again. That anchor loss
 is the reason for the flag. The app therefore sends `basal_energy`, `heart_rate_recovery` and `body_mass`
 **only while `flags["sync.fitness_types"]` is `true`** in its last `GET /v1/config` (absent or `false`: send
@@ -938,9 +942,9 @@ Response `200 SyncResponse`:
 ```json
 { "samples": 1380, "sleep": 14, "workouts": 1, "days_touched": ["2026-10-17", "2026-10-18"],
   "accepted": { "samples": 1380, "sleep": 14, "workouts": 1 },
-  "ignored": { "samples":  { "duplicate": 58, "outside_window": 0, "unknown_type": 2, "unknown_id": 1 },
-               "sleep":    { "duplicate": 0,  "outside_window": 0, "unknown_type": 0, "unknown_id": 0 },
-               "workouts": { "duplicate": 0,  "outside_window": 0, "unknown_type": 0, "unknown_id": 0 } },
+  "ignored": { "samples":  { "duplicate": 58, "outside_window": 0, "unknown_type": 2, "unknown_id": 1, "invalid": 0 },
+               "sleep":    { "duplicate": 0,  "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 0 },
+               "workouts": { "duplicate": 0,  "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 1 } },
   "deleted": { "samples": 3, "sleep": 0, "workouts": 6 },
   "scoring": { "queued_days": ["2026-10-17", "2026-10-18"], "expected_within_sec": 20 } }
 ```
@@ -954,6 +958,12 @@ record that is not counted there is in `ignored`, per reason:
 | `outside_window` | starts more than 24 h in the future (a wrong clock) or ended more than 400 days ago (no score reaches back that far). |
 | `unknown_type` | has a sample `type` or sleep `stage` the server does not know, or (from the platform PR `connect/foundation`) a reserved `source` starting with `ryft-direct-` (above), or (D304, D312; not served yet) a `basal_energy` value outside 0–5 000 kcal or a `heart_rate_recovery` value outside 0–120 bpm. Ignored instead of failing the whole sync, so an app that reads a new HealthKit type keeps syncing. |
 | `unknown_id` | is an entry of `deleted` (counted under its `kind`: `sample` → `ignored.samples`, `sleep` → `ignored.sleep`, `workout` → `ignored.workouts`) that names nothing the server can delete for this user. Not a record of `samples`/`sleep`/`workouts`. See **Deletions**. |
+| `invalid` | **Sample** with a missing or zero `start`, `end` before `start`, or `body_mass` with a unit other than `kg` or a value outside 25–350 inclusive. **Sleep segment** with `end` at or before `start`. **Workout** with a missing or nil UUID `id`, `end` at or before `start`, or a present `tz_offset_sec` outside −64800 to 64800 inclusive. |
+
+An invalid record is dropped on its own. The server stores the rest of the page and returns `200` even if
+every record is dropped. The app can advance its anchor. Screening checks unknown types and reserved sources
+first, then `invalid`, then `outside_window`, then the existing plausibility and user-entered rules. The Fitness
+gate runs after screening. `invalid` is present in each `IgnoredCounts` from D326. Decode it as zero when absent.
 
 `unknown_id` is present in every `IgnoredCounts` (0 when none) from 2026-10-31; a client
 decodes it as optional. `deleted` (`SyncDeleted`: `samples`, `sleep`, `workouts`) is present in
@@ -1019,9 +1029,9 @@ answers (the two distinct ids; the workout was held, the sample was already gone
 ```json
 { "samples": 0, "sleep": 0, "workouts": 0, "days_touched": ["2026-10-20", "2026-10-21"],
   "accepted": { "samples": 0, "sleep": 0, "workouts": 0 },
-  "ignored": { "samples":  { "duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 1 },
-               "sleep":    { "duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0 },
-               "workouts": { "duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0 } },
+  "ignored": { "samples":  { "duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 1, "invalid": 0 },
+               "sleep":    { "duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 0 },
+               "workouts": { "duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 0 } },
   "deleted": { "samples": 0, "sleep": 0, "workouts": 1 },
   "scoring": { "queued_days": ["2026-10-20", "2026-10-21"], "expected_within_sec": 20 } }
 ```
@@ -1037,11 +1047,11 @@ A sample or sleep segment with an `id`, as the app sends it from 2026-10-31:
 `days_touched` (and `scoring.queued_days`) are the local days queued for rescoring;
 `scoring.expected_within_sec` is how long scoring has recently taken from a sync to the
 score (the 95th percentile over every account and the last 6 hours; 30 until it knows).
-`GET /v1/me/sync` says when they are done. A `\u0000` in any string is removed, not
-refused (Errors → NUL). Errors: `400` bad JSON, `422` validation
-(`device_id` missing, `end` before `start`, workout without `id`, more than 2 000 entries in `deleted`, more than 5 000 in `workouts`), `403` `invite_required`
-/ `consent_required` (Errors above): keep the HealthKit anchors and send the same pages
-again once that is resolved.
+`GET /v1/me/sync` says when they are done. The server strips `\u0000` from strings (Errors → NUL).
+A JSON decode error returns `400` for the whole body before record screening. `422` is reserved
+for a missing or nil `device_id`, an invalid `cursor`, more than 2 000 `deleted` entries or more
+than 5 000 `workouts`. On `403 invite_required` or `403 consent_required`, keep the HealthKit anchors
+and send the same pages again once that is resolved.
 
 ### `GET /v1/me` — user settings
 
@@ -4564,7 +4574,13 @@ struct SyncSource: Codable {    // GET /v1/me/sync → sources (D297)
 }
 
 struct SyncCounts: Codable { let samples: Int; let sleep: Int; let workouts: Int }
-struct IgnoredCounts: Codable { let duplicate: Int; let outsideWindow: Int; let unknownType: Int; let unknownId: Int? }
+struct IgnoredCounts: Codable {
+    let duplicate: Int
+    let outsideWindow: Int
+    let unknownType: Int
+    let unknownId: Int?
+    let invalid: Int?  // absent on an older server means 0
+}
 struct SyncIgnored: Codable { let samples: IgnoredCounts; let sleep: IgnoredCounts; let workouts: IgnoredCounts }
 struct SyncScoring: Codable { let queuedDays: [String]; let expectedWithinSec: Int }
 enum DeletionKind: String, Codable { case sample, sleep, workout }
@@ -5236,6 +5252,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-11-30 | **`POST /v1/sync`: an invalid record is dropped and counted, not a 422 for the page** (D326; answers `API_REQUESTS.md` SV1; branch `ingest/drop-invalid-records`). Additive. `IgnoredCounts` gains `invalid` per kind. **Behaviour:** the rest of the page is stored and the anchor can advance with `200`, even when every record is invalid. A `source_bundle_id` over 255 bytes is cleared to `null` without increasing `ignored`, and versions over 64 bytes are treated as omitted. **Old builds:** can advance past pages containing invalid records and can ignore the new field. **The app:** treat an absent `ignored.*.invalid` as zero. A time Go's JSON decoder cannot parse (RFC 3339, years 0000–9999 only) or a number beyond `float64` returns `400` for the whole body as a decode error before screening, so the app should mirror those limits. **Swift:** `IgnoredCounts.invalid: Int?`. |
 | 2026-11-29 | **[Training load](#training-load-dailyscoretraining_load): workouts with an average heart rate count, and late heart-rate uploads do not dip the load (D324).** Additive. No shape change: no field, route, status code or enum moves, and the app needs no decode change. **Numbers that move:** (1) an account with workouts that have an `avg_hr` and no heart-rate curve (a watch that sent the workout's summary but no curve) gains their stored load in the cardio part and their dates as cardio data days, with `recovery.checkin` on or off; before, such a workout added no load (the day's TRIMP is the samples alone, and its rating was ignored because `avg_hr` is present), and with the flag off its date was not even a data day. A rating never adds on top of an `avg_hr`. So `cardio.acute_7d`, `chronic_28d_weekly`, `days_with_data` and, with them, `ratio` and `state` can rise for such accounts; accounts without these workouts see no change. (2) Whether a workout's curve is in the day's TRIMP (so its average or rating must not add) is what each day's scoring run recorded with that TRIMP (D321), not a recount of the live samples: a late upload no longer removes a rated workout's load before the rescore adds the samples to the day's TRIMP (a 60 minute workout at RPE 8 lost about 115 from every window containing it), a deleted sample no longer doubles a load before the rescore, a workout across midnight gets the same load in `GET /v1/days?to=D`, `?to=D+1` and `GET /v1/days/{D}`, and each local date chooses its heart-rate source per hour as its own score did. Days last scored before migration 0075 that hold heart-rate load add no average or rating for the workouts on them until they are scored again. (3) A score row in year 1 (`0001-…`) no longer answers `500` on `GET /v1/days` and `GET /v1/days/{day}`: the lookback stops at 0001-01-01. (4) The rounding is decimal as documented, half up: a value on a .x5 edge no longer rounds down through binary floating point (acute 13.2 against 27.4 on the older days: chronic 10.2, band 8.2–13.3, `optimal`; it read 10.1, 13.1 and `above`), so `chronic_28d_weekly`, the band, `ratio` and `state` can move on such edges. No new field or flag, no model version change (computed on read); migration 0075 adds the internal column `daily_scores.hr_workouts` that scoring fills, which no response shows. **Old builds and the app:** nothing to do. |
 | 2026-11-29 | **`POST /v1/me/consent`: a grant makes its version current (D319).** A grant of a version other than the newest unrevoked grant is recorded and becomes `GET /v1/me` → `consent`, also when an older version than the newest grant (the services rolled back to the revision that requires it): before, it answered `204` and changed nothing, and syncing stayed `403 consent_required`. A repeat of the newest grant still keeps its `granted_at`. **New error, additive: `409 consent_changed`** (Errors). A grant whose request read the account before another grant or a withdrawal was recorded (another device; a delayed grant from a retiring revision) records nothing and answers `409 consent_changed`, so a withdrawal is never undone by a grant sent before it. The app reads `GET /v1/me` again and lets the user agree again if the consent still does not match `GET /v1/config`. Builds without the case read it as an error without a code: the consent step shows an error and the user taps Agree again, a new request that lands. **Swift:** `APIErrorCode.consentChanged`. No field or shape changes. |
 | 2026-11-28 | **Docs only: privacy policy 2026-11-28, the bundled privacy version of D304** (D315; platform PR #274 `web: privacy, the sync and Quick log analytics lines`; the policy list in `model/account.go` holds `2026-11-28`). No shape change. **`GET /v1/config`:** once merged, `privacy_policy_version` is `2026-11-28` and every user consents again before the next sync (D78). The text names resting (basal) energy, heart-rate recovery and body mass from Apple Health, the profile's `goal`, `sex` and `weight_*`, what is computed from them (training load, muscle freshness, net energy with the resting-energy estimate, VO₂ max with its 7-day change, heart-rate recovery, active time), and in its analytics section the sync events (app #137) and the Quick log action (app #155, D314). **The gates:** 2026-11-28 is the version "that names them" for `POST /v1/sync`'s `basal_energy`, `heart_rate_recovery`, `body_mass` and for `PATCH /v1/me` `sex`/`weight_kg`; the server lists it in its policy list in the same merge, so the `403 consent_required` for `sex`/`weight_kg` ends for an account that consented to 2026-11-28, and the sync types are stored once the operator turns `sync.fitness_types` on for it. **The app:** the consent screen's type list names the three Apple Health types and sex and weight; ask for the new HealthKit permissions only in that build, and that build records a new grant from its updated list before it first uses the new types, even when the account already holds a 2026-11-28 grant from an older build (D322). Send the Quick log and the new sync analytics events only while `GET /v1/config`'s `privacy_policy_version` is `2026-11-28` or later (the app checks it on every config fetch, so a server rollback to 2026-11-26 stops them), and only under the analytics opt-in. The sync event's duration is how long the app showed the sync as running, as the text says. **Unchanged:** the Nutrition pilot's HealthKit `body_mass` (its own allowlist) stays outside `sync.fitness_types`, as before. |
