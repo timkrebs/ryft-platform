@@ -47,30 +47,40 @@ func profileErr(err error) error {
 	return fmt.Errorf("profile store operation failed: %T", err)
 }
 
-// withWeight resolves the public weight fields for GET and PATCH /v1/me.
-func (h *handler) withWeight(r *http.Request, u model.User) (model.User, error) {
+// currentWeighIn is the newest weigh-in the profile serves: the manual entry or, under a consent that names profile
+// body data and with sync.fitness_types on, a newer HealthKit one. nil is none. GET and PATCH /v1/me and the
+// day routes' resting-energy estimate (restingInputs) read the one selection.
+func (h *handler) currentWeighIn(ctx context.Context, u model.User) (*scoring.WeighIn, error) {
 	var manual, healthkit *scoring.WeighIn
 	if u.WeightManualKG != nil && u.WeightManualAt != nil {
 		manual = &scoring.WeighIn{KG: *u.WeightManualKG, Source: model.WeightSourceManual, MeasuredAt: *u.WeightManualAt}
 	}
 	if u.Consent != nil && h.profilePolicy()(u.Consent.PolicyVersion) {
-		ctx := r.Context()
 		on, err := h.st.FitnessTypesEnabled(ctx, u.ID)
 		if err != nil {
-			return u, err
+			return nil, err
 		}
 		if on {
 			kg, measuredAt, err := h.st.HealthKitWeighIn(ctx, u.ID)
 			if err != nil {
-				return u, err
+				return nil, err
 			}
 			if kg != nil {
 				healthkit = &scoring.WeighIn{KG: *kg, Source: model.WeightSourceHealthKit, MeasuredAt: measuredAt}
 			}
 		}
 	}
+	return scoring.CurrentWeighIn(manual, healthkit), nil
+}
+
+// withWeight resolves the public weight fields for GET and PATCH /v1/me.
+func (h *handler) withWeight(r *http.Request, u model.User) (model.User, error) {
+	current, err := h.currentWeighIn(r.Context(), u)
+	if err != nil {
+		return u, err
+	}
 	u.WeightKG, u.WeightSource, u.WeightMeasuredAt = nil, nil, nil
-	if current := scoring.CurrentWeighIn(manual, healthkit); current != nil {
+	if current != nil {
 		u.WeightKG, u.WeightSource = &current.KG, &current.Source
 		u.WeightMeasuredAt = ptr(current.MeasuredAt.UTC())
 	}

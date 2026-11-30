@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"regexp"
@@ -554,8 +555,8 @@ func TestCheckStaleStopsWhenTheContextEnds(t *testing.T) {
 	}
 }
 
-// D92: a silent refresh after a sync's days are scored, at most one a user every
-// RefreshEvery, shared with the morning one; not claimed per day.
+// D92: a silent refresh after a sync's days are scored. Redelivery within
+// RefreshEvery is throttled, and the refresh does not need a daily claim.
 func TestRefreshAfterSync(t *testing.T) {
 	now := time.Date(2026, 10, 21, 8, 0, 0, 0, berlin)
 	s, st, ap := service(now, model.NotificationPrefs{})
@@ -583,17 +584,66 @@ func TestRefreshAfterSync(t *testing.T) {
 	if ap.count(apns.PushBackground) != 2*len(tokens) {
 		t.Fatal("after five minutes: sent again")
 	}
-	// The morning push's own refresh counts too: a sync's refresh right after waits.
-	s2, st2, ap2 := service(now, model.NotificationPrefs{})
-	morning := morningEvent("2026-10-21")
-	morning.Scored.UserID = st2.recipient.ID
-	if err := s2.Handle(context.Background(), morning); err != nil {
-		t.Fatal(err)
+}
+
+func TestRefreshThrottle(t *testing.T) {
+	type step struct {
+		minutes int
+		reason  string
+		sent    bool
 	}
-	before := ap2.count(apns.PushBackground)
-	_ = s2.Handle(context.Background(), events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: st2.recipient.ID, Day: "2026-10-21"}})
-	if ap2.count(apns.PushBackground) != before {
-		t.Fatal("right after the morning refresh: throttled")
+	for _, tc := range []struct {
+		name    string
+		morning bool
+		steps   []step
+	}{
+		{"connect then sync", false, []step{{0, model.ReasonConnect, true}, {1, model.ReasonSync, true}}},
+		{"sync then connect and sync", false, []step{{0, model.ReasonSync, true}, {1, model.ReasonConnect, false}, {2, model.ReasonSync, false}}},
+		{"repeated connect", false, []step{{0, model.ReasonConnect, true}, {1, model.ReasonConnect, false}, {6, model.ReasonConnect, true}}},
+		{"connect then legacy refresh", false, []step{{0, model.ReasonConnect, true}, {1, "", true}}},
+		{"morning then sync", true, []step{{1, model.ReasonSync, false}}},
+		{"disconnect then import and unknown reason", false, []step{{0, model.ReasonDisconnect, true}, {1, model.ReasonImport, true}, {2, "unknown", false}}},
+		{"connect then unknown reason", false, []step{{0, model.ReasonConnect, true}, {1, "unknown", true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const day = "2026-10-21"
+			now := time.Date(2026, 10, 21, 8, 0, 0, 0, berlin)
+			s, st, ap := service(now, model.NotificationPrefs{})
+			clock := now
+			s.Now = func() time.Time { return clock }
+			if tc.morning {
+				morning := morningEvent(day)
+				morning.Scored.UserID = st.recipient.ID
+				if err := s.Handle(t.Context(), morning); err != nil {
+					t.Fatal(err)
+				}
+				if got := ap.count(apns.PushBackground); got != len(tokens) {
+					t.Fatalf("morning refresh sent %d pushes, want %d", got, len(tokens))
+				}
+			}
+			for _, step := range tc.steps {
+				clock = now.Add(time.Duration(step.minutes) * time.Minute)
+				body := fmt.Sprintf(`{"user_id":%q,"day":%q}`, st.recipient.ID.String(), day)
+				if step.reason != "" {
+					body = fmt.Sprintf(`{"user_id":%q,"day":%q,"reason":%q}`, st.recipient.ID.String(), day, step.reason)
+				}
+				ev, err := events.DecodeNotify(events.KeyRefresh, []byte(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := ap.count(apns.PushBackground)
+				if err := s.Handle(t.Context(), ev); err != nil {
+					t.Fatal(err)
+				}
+				want := 0
+				if step.sent {
+					want = len(tokens)
+				}
+				if got := ap.count(apns.PushBackground) - before; got != want {
+					t.Errorf("minute %d, reason %q: sent %d pushes, want %d", step.minutes, step.reason, got, want)
+				}
+			}
+		})
 	}
 }
 

@@ -44,8 +44,13 @@ type Service struct {
 	Log  *slog.Logger
 	Now  func() time.Time
 
-	refreshMu   sync.Mutex // the last silent refresh per user (RefreshEvery)
-	lastRefresh map[uuid.UUID]time.Time
+	refreshMu   sync.Mutex
+	lastRefresh map[refreshKey]time.Time
+}
+
+type refreshKey struct {
+	user     uuid.UUID
+	provider bool
 }
 
 const (
@@ -117,7 +122,7 @@ func (s *Service) morning(ctx context.Context, ev model.ScoredEvent) error {
 	}); err != nil {
 		return err
 	}
-	s.refreshed(ev.UserID, now) // the per-sync refresh right after waits its turn
+	s.refreshed(ev.UserID, now, false) // the morning refresh counts toward the user window
 	if !Allowed(r.Prefs, model.NotifyMorningScore) {
 		count(model.NotifyMorningScore, "muted")
 		return nil
@@ -342,30 +347,41 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 	return accepted, lastErr
 }
 
-// RefreshEvery is the least time between two silent refreshes of a user: iOS
-// budgets background pushes, and the app polls GET /v1/me/sync meanwhile (D92).
+// RefreshEvery is the length of both silent refresh windows per account.
+// iOS budgets background pushes, and the app polls GET /v1/me/sync meanwhile (D92).
 const RefreshEvery = 5 * time.Minute
 
-// refreshed reports whether user got a silent refresh within RefreshEvery,
-// and records now otherwise (one notify replica: memory is enough).
-func (s *Service) refreshed(user uuid.UUID, now time.Time) bool {
+// refreshed reports whether the user window or, for provider refreshes, either
+// window is active. Otherwise it records now in the refresh's own window.
+// Notify runs one replica, so the windows live in memory.
+func (s *Service) refreshed(user uuid.UUID, now time.Time, provider bool) bool {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	if s.lastRefresh == nil {
-		s.lastRefresh = map[uuid.UUID]time.Time{}
+		s.lastRefresh = make(map[refreshKey]time.Time)
 	}
-	if last, ok := s.lastRefresh[user]; ok && now.Sub(last) < RefreshEvery {
+	userKey := refreshKey{user: user}
+	if last, ok := s.lastRefresh[userKey]; ok && now.Sub(last) < RefreshEvery {
 		return true
+	}
+	key := userKey
+	if provider {
+		key.provider = true
+		if last, ok := s.lastRefresh[key]; ok && now.Sub(last) < RefreshEvery {
+			return true
+		}
 	}
 	if len(s.lastRefresh) > 50_000 {
 		clear(s.lastRefresh)
 	}
-	s.lastRefresh[user] = now
+	s.lastRefresh[key] = now
 	return false
 }
 
-// refresh: the silent push after scoring finished a sync's days, at most one
-// per user every RefreshEvery (shared with the morning one), collapsed per day.
+// refresh sends a silent push after scoring finishes the ingested event's days.
+// Connect and disconnect use the provider window and check both windows. Sync,
+// import and other reasons check only the user window, shared with the morning
+// refresh. APNs collapses these pushes per day.
 func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
 	if s.APNs == nil {
 		count(Refresh, "unconfigured")
@@ -376,7 +392,8 @@ func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
 		return err
 	}
 	now := s.Now()
-	if s.refreshed(ev.UserID, now) {
+	provider := ev.Reason == model.ReasonConnect || ev.Reason == model.ReasonDisconnect
+	if s.refreshed(ev.UserID, now, provider) {
 		count(Refresh, "throttled")
 		return nil
 	}
