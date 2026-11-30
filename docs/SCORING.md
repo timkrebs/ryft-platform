@@ -274,7 +274,7 @@ no VO₂ max or recovery sample is read (Codex round 1 on #271, finding 7; `vo2m
 
 ## Heart-zone minutes per day (D334, D336; model 2026.11.3)
 
-RYFT Age's activity input (below) is weekly minutes at a moderate or vigorous effort by the source's rule: a minute
+RYFT Age's activity input (D333) is weekly minutes at a moderate or vigorous effort by the source's rule: a minute
 at 40–59 % of heart-rate reserve counts 1, at ≥ 60 % counts 2. `zone_minutes` starts at 50 %, so the value is
 computed when the day is scored (`scoring.heartZoneMinutes`, `heart_zone.go`), in the strain step:
 
@@ -302,50 +302,10 @@ holds a current consent to a version in `model.NamesRyftAge` **and** the account
 (`scoring.heartZoneGrant`, `TestHeartZoneGrantAdultRule`: born 2008, no key through 2026-12-31, keys from 2027-01-01).
 The grant travels with the row (`store.ScoreRow.HeartZoneGrant`); `UpsertDailyScore` rechecks the grant and the birth
 year under `lockApply`, as `active_min`. Otherwise the keys are **absent** (never 0) and every other value is
-unchanged. Not tied to `age.enabled` or `CONSENT_ENFORCE`. Pins: `TestHeartZoneMinutes` (every row of D334's table).
+unchanged. Not tied to `age.enabled` or `CONSENT_ENFORCE`. Pins: `TestHeartZoneMinutes` (every row of D334's table);
+the wiring (the night, the 48-h lookback, hidden duplicates, `rhr`/`maxHR`) `TestHeartZoneOverlappingWorkouts` and,
+on Postgres, `TestEngineHeartZoneWiring` (140 heart-zone and 59 awake minutes on one day).
 No golden user's consent names RYFT Age, so the golden files carry no key.
-
-## RYFT Age (D333–D336)
-
-Computed by the api on read (`internal/ryftage`, pure functions of the stored day rows), never by scoring; the full
-model with every constant, source and vector is `docs/RYFT_AGE.md`. In short:
-
-```
-delta = 10 · Σ w_i · ln R_i        age = max(18, calendar_age + delta)        calendar_age = year(E) − birth_year
-```
-
-| Input | `ln R` | `w` | Source of the ratio |
-| --- | --- | --- | --- |
-| Resting HR `r` | 0 to 60; `(r−60)/10 · ln 1.08` to 70; `ln 1.08 + (r−70)/20 · ln(1.33/1.08)` above, no cap | 0.7066 | Zhang et al., CMAJ 2016 |
-| Steps `s` a day | `(min(s, 9000) − 8000)/1000 · ln 0.88` | 0.4773 | Master et al., Nat Med 2022 |
-| Sleep `h` hours | `(6 − h) · ln 1.20` below 6; `(h − 9) · ln 1.34` above 9 | 0.8790 | Daghlas et al., JACC 2019 |
-| Heart-zone minutes a week | linear (115, 0), (245, ln 0.76), (418, ln 0.71), (500, ln 0.68), flat outside | 0.6950 | Kany et al., Circulation 2024; Wei et al., EHJ 2026 |
-| VO₂max (optional) | `(m − e)/3.5 · ln 0.88`, `e = 79.9 − 0.39·age − 13.7·female − 0.127·kg·2.2046226` | 1.0 | Mandsager et al., JAMA Netw Open 2018; FRIEND |
-| Sleep regularity (optional) | linear (30, 0), (60, ln 1.16), (90, ln 1.52), (120, ln 2.11), capped | 1.0 | Huang et al., JACC 2020 (MESA) |
-
-Model and weights: Lee, Esmaeilpour et al., arXiv:2611.08568v1 (2026), effective age with `G = 0.1` (Spiegelhalter
-2016); the scoring-scientist's check of the constants against the PDF (Methods 4.1.1–4.1.5, Supplementary Table 1) is
-**still open** (the PDF lies outside this repository). A missing input is 0 years with the weights unchanged.
-
-- **Window (D333):** E a finished local day (yesterday for the headline, a Sunday for a stored week); 91 days in 13
-  seven-day blocks back from E; a complete day has steps > 0 and a main night (measured, else the check-in); a valid
-  week ≥ 2 complete days; `ok` ≥ 5 valid weeks, `preliminary` 2–4, else `locked`. **Unavailable** unless
-  `model.RyftAgeAdult(year(E), birth_year)` (certainly 18 on E); `locked` without a birth year.
-- **Inputs:** means over the counted days (complete days in valid weeks); resting HR `missing` under 4 days;
-  heart-zone minutes from rows of model ≥ 2026.11.3 holding the key, `missing` under 4 such days or with no heart
-  rate at all; regularity the n − 1 SD of the midpoint on the noon-to-noon axis, `missing` under 7 nights; sleep and
-  regularity `estimated` from 25 % check-in nights.
-- **Confidence, range, trend, what-if (D335):** one point per core input `estimated`/`missing`/`limited` and one for
-  `preliminary` (0 high, 1 medium, ≥ 2 low); a 90 % percentile bootstrap over the counted days, B = 1000, xorshift64*
-  seeded with FNV-64a over (account id, `ryft-age`, E), `sorted[50]`/`sorted[949]` widened to the point; components
-  in tenths by largest remainder so they sum to the shown delta; the trend 4 blocks − 13 blocks over common inputs
-  only, for a full age with ≥ 3 of the 4 newest blocks valid; what-if over steps, sleep and heart-zone minutes in
-  units of the user's own weekly SD (floors 500 steps, 15 min, 30 min/week), ranked by gain per unit.
-- **Weekly rows (D336):** `ryft_age_weeks` keeps the unrounded result; a row is due on another `model_version`, a
-  changed `inputs_digest` (SHA-256 of the window's day inputs and its VO₂max reading, canonical encoding version 1,
-  **no profile field**: `ryftage.Inputs.Digest`, `TestDigestCanonical`) or a changed fitness component.
-- **Changing a constant here moves every age:** it follows the bump rule below (a `ModelVersion` bump makes every
-  stored week due on its next read; no rescore of the day rows unless the day keys change).
 
 ## Strength (Train, M3b)
 

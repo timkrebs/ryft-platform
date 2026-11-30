@@ -39,15 +39,21 @@ func visibleDayWorkouts(d strainDay) []model.Workout {
 
 // visibleOverlappingWorkouts adds earlier workouts that run past midnight (D311, D334).
 func (e *Engine) visibleOverlappingWorkouts(ctx context.Context, userID uuid.UUID, d strainDay, dayStart time.Time) ([]model.Workout, error) {
-	workouts := visibleDayWorkouts(d)
 	earlier, err := e.st.VisibleWorkoutsBetween(ctx, userID, dayStart.Add(-activeLookback), dayStart)
 	if err != nil {
 		return nil, err
 	}
+	return overlappingWorkouts(d, earlier, dayStart), nil
+}
+
+// overlappingWorkouts is the day's workouts less this pass's hidden duplicates (visibleDayWorkouts), then the earlier
+// dates' visible ones (earlier, as VisibleWorkoutsBetween reads them) that end after dayStart.
+func overlappingWorkouts(d strainDay, earlier []model.Workout, dayStart time.Time) []model.Workout {
+	workouts := visibleDayWorkouts(d)
 	for _, w := range earlier {
 		if w.End.After(dayStart) {
 			workouts = append(workouts, w)
 		}
 	}
-	return workouts, nil
+	return workouts
 }
