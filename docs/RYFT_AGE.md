@@ -2,9 +2,10 @@
 
 The project doc for RYFT Age: what the number is, where every constant comes from, how RYFT computes it from the
 user's days, and the vectors the code is pinned to. Decisions: D333 (the model and the window), D334 (heart-zone
-minutes per day, model 2026.11.3), D335 (confidence, interval, trend, what-if); their full texts with every pin are
-in `docs/work/2026-11-30-ryft-age-platform/science-decisions.md`. The reference this doc was written from is
-`docs/work/2026-11-18-ryft-age/science-and-data.md`.
+minutes per day, model 2026.11.3), D335 (confidence, interval, trend, what-if), D336 (storage, the gates, consent,
+erasure); their full texts with every pin are in `docs/DECISIONS.md` (the scientist's drafts are in
+`docs/work/2026-11-30-ryft-age-platform/science-decisions.md`; where they differ, `DECISIONS.md` wins). The reference
+this doc was written from is `docs/work/2026-11-18-ryft-age/science-and-data.md`.
 
 > **Open: the check against the paper's PDF.** This doc was written from the reference file, which was checked
 > against the PDF on 2026-11-30 by the head-architect. The scoring-scientist could not open the PDF
@@ -21,7 +22,7 @@ typical, on a scale of years.
 It is not a medical finding, not a measurement of the body, and not a forecast of anything. It makes no statement
 about how long anyone lives. Its parameters are published, not RYFT's own, and were not fitted or tested on RYFT's
 users: the honest name is **model v1, published parameters**. In every string, type, route and commit the feature is
-called "RYFT Age". Under 18 it does not exist.
+called "RYFT Age". It exists only for adults: from the year the user turns 19 (section 5).
 
 ## 2. The source
 
@@ -82,7 +83,7 @@ weight for them would be RYFT's own.
 | Heart-zone minutes | 7 × the mean of `details.heart_zone_minutes` (rows of model ≥ 2026.11.3) | `measured` with ≥ 4 days (state `ok` or `limited`), else `missing` |
 | VO₂max | the latest plausible reading (10–100) in the window, with `sex` (`female`/`male`), `weight_kg` and the calendar age | `measured`, or `missing` without any of them (`unspecified` included) |
 | Sleep regularity | sample SD of each counted night's midpoint on a noon-to-noon axis (`SleepMidpointMin` shifted by 12 h) | `measured` with ≥ 7 nights; `estimated` with check-in nights ≥ 25 %; else `missing` |
-| Calendar age | year of the window's end − `birth_year` | — |
+| Calendar age | year of the window's end − `birth_year`; at least 19 (section 5) | — |
 
 A missing input counts **0 years** with the published weights unchanged and is listed as not counted. That favours
 the user for resting HR and sleep (they can only add years) and not for heart-zone minutes (they can only take years
@@ -95,7 +96,9 @@ heart rate (and not covered by two samples of the day) counts its duration, clip
 weight. Rounded once to whole minutes. Stored next to it: `hr_minutes_awake`, the heart-rate minutes outside the
 day's main night. A day is **heart-rate covered** with `hr_minutes_awake ≥ 300`; the component is **`limited`** when
 fewer than half of the counted days are covered. A limited component still counts what was measured (it can only
-take years away, so it never hides the age); the hint says that recorded workouts count in full.
+take years away, so it never hides the age); the hint says that recorded workouts count in full. Both values are a
+day measure of their own for consenting adults (D336): stored only under a consent that names RYFT Age and for a
+day with `year(day) − birth_year ≥ 19`, whether or not RYFT Age is shown, and removed again at a withdrawal.
 
 **Sleep regularity** places the midpoint (minutes after local midnight) on a noon-to-noon axis,
 `(m + 720) mod 1440`, so nights either side of midnight are close; the SD is the sample SD (n − 1). A sleeper whose
@@ -103,16 +106,18 @@ midpoint moves across noon (night shifts) reads irregular: documented, not corre
 
 ## 5. The window
 
-- **E**, the window's end, is a finished local day, never today. The weekly rows use E = Sunday (the last day of an
-  ISO week in the account's timezone).
+- **E**, the window's end, is a finished local day, never today: yesterday for the headline, a Sunday (the last day
+  of an ISO week in the account's timezone) for the weekly rows.
 - **13 weeks, 91 days**, E − 90 … E, in seven-day blocks counted back from E. (The reference file says 90 days; 91 is
   13 whole weeks, so every week has the same seven days to become valid.)
 - **A complete day** has steps (above 0) and a main night: measured, or a morning check-in when it has none.
   Heart rate is not required.
 - **A valid week** has at least 2 complete days.
 - **Full** with ≥ 5 valid weeks; **preliminary** with 2–4 (wider range, `medium` confidence at best); **locked** with
-  fewer, showing the valid weeks and how many more are needed; locked too without a birth year. **Unavailable** under
-  18: no card, nothing computed or stored.
+  fewer, showing the valid weeks and how many more are needed; locked too without a birth year. **Unavailable**
+  while year(E) − `birth_year` < 19: no card, nothing computed or stored. RYFT knows the birth year, not the
+  birthday, so in the year someone turns 18 it cannot tell 17 from 18; from the year they turn 19 they are certainly
+  18 on every day. The same rule holds for each weekly row (by its Sunday) and each per-day value (by its day).
 - **Counted days** are the complete days in valid weeks; every mean and the interval run over them.
 
 ## 6. Confidence
@@ -135,11 +140,12 @@ VO₂max and regularity never lower it.
 ## 7. The range
 
 A 90 % percentile bootstrap over the counted days: 1,000 resamples of the days with replacement, every mean and the
-regularity SD recomputed in each, VO₂max held at its one reading; the 50th and 950th of the sorted deltas, widened to
-contain the point, each bound floored at 18. The generator is seeded per account and window end (FNV-64a over the
-account id, `ryft-age` and E), as Behavior Impact seeds its intervals: the same data give the same range. Which
-inputs count is decided once on all the data; a resample never adds or drops one. The range shows the spread of the
-data; the confidence shows what the data cannot say. Both are shown.
+regularity SD recomputed in each, VO₂max held at its one reading; `sorted[50]` and `sorted[949]` of the sorted
+deltas (0-based, as Behavior Impact), widened to contain the point, each bound floored at 18. The generator is
+seeded per account and window end (FNV-64a over the account id's 16 bytes, the bytes `ryft-age` and E as
+`YYYY-MM-DD`), as Behavior Impact seeds its intervals: the same data give the same range. Which inputs count is
+decided once on all the data; a resample never adds or drops one. The range shows the spread of the data; the
+confidence shows what the data cannot say. Both are shown.
 
 **Rounding:** age, delta, range and trend to 0.1 year. The components are shown in tenths that add up exactly to the
 shown delta (floor each to a tenth, give the missing tenths to the largest remainders).
@@ -156,8 +162,9 @@ A static recomputation over the three behaviours: steps, sleep and heart-zone mi
 regularity. Each option moves one behaviour by whole units of the user's own week-to-week spread (the SD of their
 weekly means; at least 500 steps a day, 15 minutes of sleep, 30 heart-zone minutes a week) until it gains at least
 0.1 year, capped where the formula stops paying (9,000 steps; 6–9 h of sleep; 500 minutes). Options are ranked by
-years gained per unit of effort, at most three. The options say that they are static: more activity also lowers
-resting heart rate over time, which a one-input recomputation does not show.
+years gained per unit of effort, at most three. Each option's age is the shown age minus the years it gains, not
+below 18. The options say that they are static: more activity also lowers resting heart rate over time, which a
+one-input recomputation does not show.
 
 ## 10. Where RYFT differs from the paper
 
@@ -170,7 +177,7 @@ resting heart rate over time, which a one-input recomputation does not show.
 | A check-in night is time in bed, not time asleep | Sleep reads longer; it matters only near 6 and 9 h | `estimated` from a quarter of the nights |
 | A preliminary age from 2 valid weeks | An age sooner, on fewer days | `preliminary`, a wider range, at most `medium` |
 | A 91-day window in 13 whole weeks | — | Documented |
-| Age from the birth year only | Up to one year off; moves the expected VO₂max by up to 0.39 ml/kg/min (0.14 years) | Documented |
+| Age from the birth year only | Up to one year off; moves the expected VO₂max by up to 0.39 ml/kg/min (0.14 years); RYFT Age starts only in the year the user turns 19 | Documented |
 | The what-if is static | It understates what more activity does to resting heart rate later | The options say so |
 | The paper's text and its resting-HR source describe different outcomes | None for the numbers: RYFT uses the printed values | Documented |
 
@@ -199,7 +206,10 @@ to its delta. The window, heart-zone, confidence, trend and what-if pins are in 
 
 ## 12. Model version and rescore
 
-Heart-zone minutes and `hr_minutes_awake` arrive with **model 2026.11.3** (`affects: []`: no stored score moves). After
-that deploy every account with consent is rescored once, 400 days (`OPERATIONS.md` → Rescoring). Until a day is
-rescored it has no value, and the component counts it as missing, never as 0 minutes. RYFT Age itself is computed
-from stored days; a change to any constant in this doc moves the age and follows the bump rule in `SCORING.md`.
+Heart-zone minutes and `hr_minutes_awake` arrive with **model 2026.11.3** (`affects: []`: no stored score moves). They
+are stored only under a consent that names RYFT Age, so the routine rescore after that deploy moves the model version
+and fills no day. The rescore that fills them runs once the January privacy version is in force: every account with
+consent, 400 days (`OPERATIONS.md` → Rescoring); after a later grant the app asks for its last 180 days. Until a day is
+rescored under a grant it has no value, and the component counts it as missing, never as 0 minutes. RYFT Age itself
+is computed from stored days; a change to any constant in this doc moves the age and follows the bump rule in
+`SCORING.md`.

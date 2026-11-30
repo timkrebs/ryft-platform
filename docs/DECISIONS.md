@@ -9192,7 +9192,10 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   - **Valid week:** a block with **≥ 2 complete days** (the paper's rule via §4).
   - **Status:** **full** with ≥ 5 valid weeks (the paper's five weeks), **preliminary** with 2–4 (RYFT, 18 November),
     **locked** with 0–1, carrying the progress: `valid_weeks` and the weeks still needed (2 for preliminary, 5 for
-    full). Also locked: no `birth_year`. **Unavailable** (nothing computed, nothing stored, §8): calendar age < 18.
+    full). Also locked: no `birth_year`. **Unavailable** (nothing computed, nothing stored, §8): **year(E) −
+    `birth_year` < 19** (lead, 2026-11-30). The birth date is a year only, so in the year someone turns 18 they can
+    be 17 on any of its days; from the year they turn 19 they are certainly 18 on E. The shown calendar age is
+    therefore at least 19; the formula's floor stays 18 (§3).
   - **Counted days:** the complete days that lie in valid weeks. Every mean runs over the counted days only, so all
     components describe the same days and the bootstrap (D335) resamples one unit. A complete day alone in its block
     is not counted (the paper's weekly rule; one day is not a week).
@@ -9248,8 +9251,8 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   | a day with 0 steps and a night | not complete |
   | resting HR on 3 of 26 counted days | resting HR `missing`, 0 years |
   | `birth_year` 1990 | calendar age 36 |
-  | `birth_year` 2009 / 2008 | `unavailable` / calendar age 18 |
-  | `birth_year` 2009, E = 2027-01-03 | calendar age 18 (the year of E) |
+  | `birth_year` 2008 / 2007 | `unavailable` (2026 − 2008 = 18: possibly 17 on E) / calendar age 19 |
+  | `birth_year` 2008, E = 2027-01-03 | calendar age 19 (the year of E) |
   | 59 measured nights + 1 check-in / 46 + 14 / 45 + 15 | sleep `measured` / `measured` / `estimated` |
   | midpoints 23:50 and 00:10 on alternate nights, 14 nights | SD 10.4 min (n − 1: `sqrt(14·100/13)`), regularity 0 years |
   | 6 counted nights | regularity `missing` |
@@ -9257,7 +9260,8 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
 - **Rejected:** calendar weeks for the live value too (a mid-week E then has a partial first block); means over all
   days that hold an input (components from different days, and a day without a night is often a day the watch was
   off); a guessed VO₂max term for `unspecified`; renormalising the weights over the inputs present (the weights were
-  estimated for the four together; a renormalised set is a weight of RYFT's own).
+  estimated for the four together; a renormalised set is a weight of RYFT's own); availability from year(E) −
+  `birth_year` ≥ 18 (a 17-year-old could get an age for up to a year).
 
 ## D334 — Heart-zone minutes per day: the integration, the coverage key, `limited`, model 2026.11.3 (2026-11-30)
 
@@ -9288,16 +9292,16 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   - **Across midnight:** each date integrates its own samples, so a sampled run loses the one interval that spans
     midnight (≤ 5 min), as `zone_minutes` does today; an average-only run is clipped and counts on both dates (as
     `active_min`).
-- **Decision: the keys.** Two integers in `daily_scores.details`, always present from model 2026.11.3 on (0 is a
-  value; an absent key means "older model"): **`heart_zone_minutes`** (next to `zone_minutes`, which keeps its five
-  zones unchanged; lead, 2026-11-30: a neutral key, because the brand rule keeps another maker's feature name out of
-  code and the API as well as copy) and
-  **`hr_minutes_awake`**: the heart-rate minutes (the same intervals, unweighted, every reserve) whose point lies
-  **outside the day's main night** `[sleep_start, sleep_end)`; without a measured night, all of them. `hr_minutes`
-  cannot do this job: it includes the night, so a watch worn only in bed reads 420+ minutes. The evening part of the
-  next night counts as awake (that night belongs to the next date), at most the time between bedtime and midnight.
-  User-facing name: **"heart-zone minutes"** ("Herzzonen-Minuten"), RYFT's own words; the brand rule forbids the
-  source's feature name in copy.
+- **Decision: the keys.** Two integers in `daily_scores.details`, present on every row of model ≥ 2026.11.3 that is
+  stored under the gate below (0 is a value; an absent key means an older model, no naming grant, or a day before
+  the account's adult rule holds): **`heart_zone_minutes`** (next to `zone_minutes`, which keeps its five zones
+  unchanged; lead, 2026-11-30: a neutral key, because the brand rule keeps another maker's feature name out of code
+  and the API as well as copy) and **`hr_minutes_awake`**: the heart-rate minutes (the same intervals, unweighted,
+  every reserve) whose point lies **outside the day's main night** `[sleep_start, sleep_end)`; without a measured
+  night, all of them. `hr_minutes` cannot do this job: it includes the night, so a watch worn only in bed reads 420+
+  minutes. The evening part of the next night counts as awake (that night belongs to the next date), at most the
+  time between bedtime and midnight. User-facing name: **"heart-zone minutes"** ("Herzzonen-Minuten"), RYFT's own
+  words; the brand rule forbids the source's feature name in copy.
 - **Decision: `limited`.** A counted day is **heart-rate covered** when `hr_minutes_awake ≥ 300`. Heart-zone minutes
   are **`limited`** when **fewer than half** of the counted days with the key are covered (`2 · covered <
   counted`), and **`missing`** when the window has fewer than 4 counted days with the key, or when every one of them
@@ -9317,23 +9321,26 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   two new `details` keys). A reader of the keys accepts rows of model ≥ 2026.11.3 only (`ModelAtLeast`, as
   `ActiveMinModel`); `details` is replaced whole on every upsert, so an older image's rescore drops the keys. Golden
   files change in `details` and `model_version` only: bump, then `make golden-update`, reviewed diff in PR A. The
-  storage gate (stored like `zone_minutes`, or under a consent like `active_min`, D311) is T1/D336's; the science
-  needs only that a day without the grant has **no key**, never a 0.
+  science needs only that a day without the grant has **no key**, never a 0; the storage gate is D336's (below).
   - **changelog.json** (date = PR A's merge day, ≥ 2026-11-27):
-    - `summary_en`: "Heart-zone minutes. Each day now records your heart-zone minutes: a minute with your heart rate
-      at 40 to 59 % of your heart-rate reserve counts once, a minute at 60 % or more counts twice, with the same
-      resting and maximum heart rate as strain. A workout recorded with only an average heart rate counts at that
-      average for its whole length. The day also records how many minutes of heart rate it has outside your main
-      sleep, so a watch worn little during the day can be told apart from a quiet day. No existing score changes."
-    - `summary_de`: "Herzzonen-Minuten. Jeder Tag hält jetzt deine Herzzonen-Minuten fest: Eine Minute mit
-      Herzfrequenz bei 40 bis 59 % deiner Herzfrequenzreserve zählt einfach, eine Minute bei 60 % oder mehr doppelt,
-      mit derselben Ruhe- und Maximalherzfrequenz wie bei der Belastung. Ein Training, für das nur eine
-      durchschnittliche Herzfrequenz vorliegt, zählt mit diesem Durchschnitt über seine ganze Dauer. Außerdem hält
-      der Tag fest, wie viele Minuten Herzfrequenz außerhalb deines Hauptschlafs vorliegen, damit eine tagsüber
-      wenig getragene Uhr von einem ruhigen Tag unterschieden werden kann. Kein bestehender Score ändert sich."
+    - `summary_en`: "Heart-zone minutes. Once you have agreed to the privacy policy that covers them (adults only),
+      each day records your heart-zone minutes: a minute with your heart rate at 40 to 59 % of your heart-rate
+      reserve counts once, a minute at 60 % or more counts twice, with the same resting and maximum heart rate as
+      strain. A workout recorded with only an average heart rate counts at that average for its whole length. The
+      day also records how many minutes of heart rate it has outside your main sleep, so a watch worn little during
+      the day can be told apart from a quiet day. No existing score changes."
+    - `summary_de`: "Herzzonen-Minuten. Sobald du der Datenschutzerklärung zugestimmt hast, die sie abdeckt (nur für
+      Erwachsene), hält jeder Tag deine Herzzonen-Minuten fest: Eine Minute mit Herzfrequenz bei 40 bis 59 % deiner
+      Herzfrequenzreserve zählt einfach, eine Minute bei 60 % oder mehr doppelt, mit derselben Ruhe- und
+      Maximalherzfrequenz wie bei der Belastung. Ein Training, für das nur eine durchschnittliche Herzfrequenz
+      vorliegt, zählt mit diesem Durchschnitt über seine ganze Dauer. Außerdem hält der Tag fest, wie viele Minuten
+      Herzfrequenz außerhalb deines Hauptschlafs vorliegen, damit eine tagsüber wenig getragene Uhr von einem
+      ruhigen Tag unterschieden werden kann. Kein bestehender Score ändert sich."
     - `affects`: `[]`.
-  - **Rescore after PR A's deploy** (SCORING.md → Model version; OPERATIONS.md → Rescoring), every account with
-    consent, 400 days, per account with its own token:
+  - **Two rescores.** After PR A's deploy the **routine** rescore of a model bump runs (SCORING.md → Model version;
+    OPERATIONS.md → Rescoring): it moves `model_version` and fills no key, because no account has a naming grant
+    before January. The rescore that **fills the keys** runs once the January privacy version is in force: every
+    account with consent, 400 days, per account with its own token:
 
     ```bash
     curl -fsS -X POST https://api.ryftlab.de/v1/recompute -H "Authorization: Bearer $ACCESS_TOKEN" \
@@ -9342,8 +9349,9 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
     ```
 
     Locally: `RESCORE_LOCAL=1 scripts/rescore_all.sh 400`. The age needs 91 days for its current value; 400 also
-    fills the weekly history. Until an account is rescored, its older days have no key and the component reads
-    `missing` (never 0 minutes).
+    fills the weekly history. A naming grant after that rescore is covered by the app's `POST /v1/recompute` for
+    180 days (D336). Until a day is rescored under a grant it has no key and the component reads `missing` (never
+    0 minutes).
 - **Pins** (`rhr` 60, `maxHR` 190, reserve 130; one sample a minute unless stated):
 
   | Case | `heart_zone_minutes` | `hr_minutes_awake` |
@@ -9367,14 +9375,16 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   | window: 40 counted days, 20 covered / 19 covered | `ok` / `limited` | |
   | window: 60 counted days, `hr_minutes` 0 and 0 minutes on all | `missing`, 0 years | |
   | window: 60 counted days, the key on 3 (before the rescore) | `missing` | |
-- **Stored only under a consent that names RYFT Age** (D336): the scoring pass computes both keys only with a grant
-  whose version is in `model.NamesRyftAge`, rechecked under `lockApply` in `UpsertDailyScore` as `active_min`
-  (D311); without it the keys are absent and every other value is unchanged. So PR A's rescore stores them for no
-  account until the January privacy version; the rescore that fills them runs after that version is in force, and
-  the app sends `POST /v1/recompute` for 180 days after a naming grant.
-- **The name** (lead, 2026-11-30): the brief calls the measure "active-zone minutes"; capitalised, that is another
-  maker's feature name, and the brand rule keeps such names out of code and the API, not only out of copy. The key
-  and the component are `heart_zone_minutes`; the copy says "heart-zone minutes".
+- **The storage gate** (D336, lead, 2026-11-30): a day measure of its own for **consenting adults**. The scoring
+  pass computes both keys only with a grant whose version is in `model.NamesRyftAge` **and** a `birth_year` with
+  `year(day) − birth_year ≥ 19` (D333's rule, by the day's year); `UpsertDailyScore` rechecks both under `lockApply`
+  with the grant, as `active_min` (D311). Without either the keys are absent and every other value is unchanged. Not
+  tied to `age.enabled`. Served on the day routes (typed `DailyScore.heart_zone_minutes`, `hr_minutes_awake`) only
+  while the current consent names RYFT Age; stripped at a withdrawal, by the api's sweep and at a birth-year change
+  that fails the rule (D336).
+- **The name** (lead, 2026-11-30): the brief's name for the measure is another maker's feature name, and the brand
+  rule keeps such names out of code and the API, not only out of copy. The key and the component are
+  `heart_zone_minutes`; the copy says "heart-zone minutes".
 - **Rejected:** deriving the value from `zone_minutes` (no 40–49 % band); a fixed daytime clock window such as
   08:00–20:00 (misses early and late training, and a different wake time is not less wear); D291's "8 distinct
   hours" day-watch rule (a watch worn only in bed covers hours 23–06, eight hours); hiding or locking the age on thin
@@ -9470,81 +9480,123 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   appears and vanishes inside one interval); a trend while preliminary (two windows that overlap almost entirely);
   population-based effort units (the user's own spread is the honest measure of what a week can move); a resting-HR
   option (not a behaviour; it follows activity with a lag the static model cannot show).
+
 ## D336 — RYFT Age: the weekly rows, `GET /v1/age`, the gates, consent, deletion and export (RFT-141, 2026-11-30)
 
-- **Context:** RFT-141 serves RYFT Age (`GET /v1/age`) behind a new flag: an age in years from 90 days of
+- **Context:** RFT-141 serves RYFT Age (`GET /v1/age`) behind a new flag: an age in years from 91 days of
   stored habits and fitness, with the years per input, a range, a confidence, a what-if and a weekly history
   (the model, the window rules and the confidence are D333–D335). This entry decides storage, the writer, the
-  gates, consent, deletion, merge, export and rollback. Design: `docs/work/2026-11-30-ryft-age-platform/design.md`.
+  gates, consent, the storage of the per-day heart-zone values, deletion, merge, export and rollback. Design:
+  `docs/work/2026-11-30-ryft-age-platform/design.md`; the review and the lead's resolutions: `review.md` there.
+- **Adults only, by the year: `year(D) − birth_year ≥ 19`.** Everything RYFT Age computes or stores for a date D
+  needs a `birth_year` that passes this rule: the headline (D = E = yesterday), each weekly row (D = `week_end`),
+  each per-day value (D = the day). The birth date is a year only, so in the year someone turns 18 they can be 17
+  on any of its days; from the year they turn 19 they are certainly 18 on every day (lead, 2026-11-30). The shown
+  calendar age is therefore at least 19. The `CHECK`s below stay at 18: they pin the legal line as a database
+  fact, the rule keeps a year's margin above it.
 - **One row per account and closed week, `ryft_age_weeks`** (migration 0083): keyed `(user_id, week_end)`, the
   week's last local day (v1: the ISO Sunday; the table does not fix the weekday and each row records its window,
   so D333's rules can move without a migration); `status` (`ok`/`preliminary` only), `chronological_age`, `age`,
   `delta` and the interval as unrounded doubles, `confidence`, `valid_weeks`, `components` (jsonb, the Go type),
   `model_version`, `inputs_digest`, `computed_at`. A foreign key to `users` with cascade; `ryft_api` alone, CRUD;
   RLS as 0082. **`CHECK (chronological_age >= 18 AND age >= 18)`** makes "nothing stored under 18" a database fact.
-  No sex, weight or birth year is copied into a row (a clear, D316, must not survive elsewhere). Locked results,
-  the open week, the what-if and the trend are never stored.
+  No sex, weight or birth year is copied into a row or hashed into its digest (a clear, D316, must not survive
+  elsewhere). Locked results, the live headline, the what-if and the trend are never stored.
 - **The api writes on read** (not scoring, not a tick): scoring has no grant on check-ins (D293) and a day sits in
   13 weekly windows; a tick would compute for accounts that never look, inside its 45 s budget. `GET /v1/age`
-  reads one snapshot (the rows, at most 454 day rows' input columns, the check-in nights, the newest VO₂ max per
-  week, the profile; no raw heart rate), backfills up to twelve closed weeks on the first read, and runs the
-  model only for **due** weeks: no row, another `model_version` (equality, so a rollback recomputes too), or an
-  `inputs_digest` (SHA-256 of the week's gated input vector) that no longer matches. The bootstrap is seeded by
-  `(user_id, week_end, model_version)`, so equal inputs give an equal row. The write takes `lockApply` with
-  `lock_timeout` 500 ms, rechecks the admitting grant (`sameGrant`) against `NamesRyftAge` and the birth year,
-  upserts the due weeks, deletes considered weeks that no longer have an age and rows beyond the newest 52. Busy,
-  a changed grant or birth year, or a failed write: the response is still served, nothing is saved, one fixed line
-  `ryft age weeks not saved` with a closed `reason`. A failed input read is `503`, nothing written. **No event:**
-  nothing consumes the rows (no outbox row, no topic); idempotent by the conditional upsert (D100).
-- **Order of the checks:** the beta gate (middleware; the route is not in `gateOpen`), `400` (a malformed query,
-  if any), the flag's `404` without a code, `200 locked` `birth_year_missing`, `200 unavailable` under 18 (body
-  `{"status":"unavailable"}` only; no health table read), `403 consent_required` (ignores `CONSENT_ENFORCE`), then
-  `locked` `not_enough_data` with progress, `preliminary` or `ok`. The two account checks precede consent because a
+  reads one snapshot (the rows, at most 454 day rows' input columns, the check-in nights, the newest VO₂ max in
+  each week's window, the profile; no raw heart rate), backfills up to twelve closed weeks on the first read, and
+  runs the model only for **due** weeks: no row; another `model_version` (equality, so a rollback recomputes
+  too); an `inputs_digest` that no longer matches (SHA-256 of the week's gated day values and VO₂ max reading;
+  **no profile field**: sex, weight and birth year take few values, so a digest over them could be guessed back);
+  or a fitness component that, recomputed from the current profile, differs from the stored one (a HealthKit
+  weight or `sync.fitness_types` that changed without a `PATCH`). The bootstrap is seeded as D335 (FNV-64a over
+  the account id's 16 bytes, the bytes `ryft-age` and `week_end` as `YYYY-MM-DD`), so equal inputs give an equal
+  row. The write takes `lockApply` with `lock_timeout` 500 ms, rechecks the admitting grant (`sameGrant`) against
+  `NamesRyftAge` and the birth year, upserts the due weeks, deletes considered weeks that no longer have an age and
+  rows beyond the newest 52. Busy, a changed grant or birth year, or a failed write: the response is still served,
+  nothing is saved, one fixed line `ryft age weeks not saved` with a closed `reason`. A failed input read is
+  `503`, nothing written. **No event:** nothing consumes the rows (no outbox row, no topic); idempotent by the
+  conditional upsert (D100).
+- **Order of the checks:** the beta gate (middleware; the route is not in `gateOpen`), the flag's `404` without a
+  code, `200 locked` `birth_year_missing` (`history: []`; reads no health table and not `ryft_age_weeks`, pinned
+  by a query tracer), `200 unavailable` while year(yesterday) − `birth_year` < 19 (body `{"status":"unavailable"}`
+  only; no health table read), `403 consent_required` (ignores `CONSENT_ENFORCE`), then `locked`
+  `not_enough_data` with progress, `preliminary` or `ok`. The route has no query parameter and ignores unknown
+  ones, as every route of the API, so there is no `400` step. The two account checks precede consent because a
   minor must see nothing, not a consent screen, and a hidden feature does not ask for consent first (D332).
 - **Consent:** one new code list, `model.NamesRyftAge`, empty until the January version adds itself in the same PR
   as its text (D306, D332); every version in it is also in `NamesProfileBody` (a test). Per input: VO₂ max only
   under a `NamesProfileBody` consent (D311), sex and weight as D306/D315 resolve them, check-in nights only while
   `recovery.checkin` is on (D299); otherwise the fitness component is `missing` with `needs`. Nothing depends on
   RYFT Plus.
-- **The per-day active-zone minutes are stored only under a `NamesRyftAge` consent,** by D311's mechanism (the
-  pass's grant, rechecked under `lockApply` in `UpsertDailyScore`; served on the day routes only under a covering
-  consent). 2026-11-28 does not name the value, storing is processing, and D311 P1 gated `active_min` on the same
-  grounds. Days scored before the grant fill when rescored: the app sends `POST /v1/recompute` for 180 days after
-  the grant, and the owner rescores once the January version is in force.
-- **Withdrawal erases.** `RevokeConsent` deletes the account's rows in its transaction: they are derived, a 403
-  hides them, and keeping them would be data the user can neither see nor export (D332's blocker). A grant of a
-  non-naming version, a missing birth year and weeks under 18 are erased by a **sweep**, one idempotent statement in
-  the api's tick (the version list passed from Go), which is also the net for a rollback image. A `PATCH /v1/me`
-  that changes `birth_year` takes `lockApply` and erases the weeks that are under 18 with the new year; the digest
-  recomputes the rest. **The flag off** keeps the rows, unread and unwritten. **A merge** drops `from`'s rows
-  (counted; derived) and `to`'s recompute after the caller's rescore. **Deletion:** `eraseUser` and the cascade;
-  D330's catalog test covers the table by its foreign key.
-- **Export:** `history[]` lists every stored row (at most 52) with every stored value but the digest; the app's
-  export reads it. While the flag is off for an account, the weeks are available on request (privacy §9).
+- **The per-day heart-zone values are a day measure of their own for consenting adults.** `heart_zone_minutes`
+  and `hr_minutes_awake` (D334) are stored only while the scoring pass holds a current grant to a `NamesRyftAge`
+  version **and** the account's birth year passes the rule for that day (`year(day) − birth_year ≥ 19`);
+  `UpsertDailyScore` rechecks both under `lockApply` with the grant (D311's mechanism, beside `active_min`; a
+  birth-year `PATCH` takes the same lock). They are **not tied to `age.enabled`**: a rollout switch must neither
+  create nor erase health data, so the values are kept for consenting adults whether or not RYFT Age is shown to
+  them; privacy §3 names them, and §2's "not yet available" covers RYFT Age only. Served on the day routes as
+  typed optional `DailyScore.heart_zone_minutes` and `hr_minutes_awake` only while the current consent names RYFT
+  Age, so the app's export carries them. Why gated at all: 2026-11-28 does not name the values, storing is
+  processing, and D311 P1 gated `active_min` on the same grounds. Days scored before the grant fill when rescored:
+  the app sends `POST /v1/recompute` for 180 days after a naming grant, and the owner rescores every account once
+  the January version is in force; the rescore after PR A's deploy is the routine one and fills no day (no
+  account has a naming grant before January).
+- **Erasure.** A withdrawal (`RevokeConsent`, in its transaction under `lockApply`) **deletes the account's weekly
+  rows and strips both day keys** (`details - 'heart_zone_minutes' - 'hr_minutes_awake'`): derived values that a
+  `403` hides would be data the user can neither see nor export (D332's blocker). These are the two exceptions to
+  "a withdrawal deletes nothing". The strip needs **migration 0085: `GRANT UPDATE (details) ON daily_scores TO
+  ryft_api`**, a column grant only: in `roles_test.go` `ryft_api`'s table-level set on `daily_scores` stays
+  `SELECT, DELETE`, and the column cases gain `UPDATE` on `details` (true) while `coverage` and every other column
+  stay false. **Any `PATCH /v1/me` that changes `sex`, `weight_kg` or `birth_year`** deletes all the account's
+  weekly rows in its transaction (it holds `lockApply`, as for sex and weight today, D315, and now for the birth
+  year); a birth-year change also strips the day keys of every day the new year fails (all of them when it is
+  cleared). The rows are rebuilt on the next read. The **sweep**, one idempotent step of the api's tick with the
+  version list passed from Go, deletes the weekly rows and strips the day keys of every account without a current
+  naming grant or without a birth year, and of every week and day that fails the rule; it is the net for a policy
+  rollback (D319), a rollback image and any other writer of `users`. **The flag off** keeps the rows, unread and
+  unwritten, and leaves the day keys alone. **A merge** drops `from`'s rows (counted; derived) and `to`'s
+  recompute after the caller's rescore. **Deletion:** `eraseUser` and the cascade; D330's catalog test covers the
+  table by its foreign key.
+- **Export:** `history[]` lists every stored row (at most 52) with every stored value but the digest, a one-way
+  check value that holds no data of its own; the app's export reads it, and the per-day values with the day
+  routes' typed fields. While the flag is off for an account, its weeks are available on request: OPERATIONS →
+  RYFT Age carries one SQL that returns one account's rows in the `history` shape (PR B), so the operator answers
+  an Art. 15 request without code.
 - **No outflow:** no age, delta, interval, status, component, input value, week date or birth year in log
   attributes, error strings (`ageStoreError` hides a CHECK violation's row), metric labels, traces, push, admin
   views or analytics events. No new production metric or policy: write failures log at `ERROR` (`ryft_errors`), the
-  sweep fails its tick step (policy 3).
-- **The January privacy version** names RYFT Age in §2 (until it ships), §3 (what is computed, from which inputs,
-  the per-day zone minutes, from 18; the birth year's and the sex and weight's new use), §5 (explicit consent), §8
-  (one value per week, at most 52; erased at a withdrawal and, for weeks under 18, at a birth-year change), §9 (the
-  export), §11 (not under 18), §12 (information, not a decision) and §13; the lines are in the design note. Its PR
-  adds its version to `NamesRyftAge` and `NamesProfileBody`.
+  sweep fails its tick step (policy 3). **Accepted:** the access line's status and response size tell
+  `unavailable` and `birth_year_missing` apart from an age; that is the operator's own access log, as for every
+  route, and holds no value.
+- **The January privacy version** names RYFT Age in §2 (until it ships; RYFT Age only), §3 (what is computed and
+  from which inputs: the birth year always, the morning check-in as a sleep source, sex and weight for VO₂ max;
+  the per-day heart-zone minutes and the heart-rate wear time outside sleep as a day measure of their own), §5
+  (explicit consent), §8 (what a weekly row holds, at most 52, deleted at a withdrawal and at a change of sex,
+  weight or birth year; the per-day values kept like the day scores until account deletion or a withdrawal), §9
+  (the export with the per-day values; the digest not exported), §11 (from the year one turns 19), §12
+  (information, not a decision) and §13; the lines are in `privacy-note.md` beside the design. Its PR adds its
+  version to `NamesRyftAge` and `NamesProfileBody`; PR B (the erasure and 0085) is in production before it.
 - **Flag:** `age.enabled`, enabled at 0 % with an empty allow-list (migration 0084, `ON CONFLICT DO NOTHING`).
 - **Rejected:** scoring as the writer (no check-in grant, 13× write amplification); a weekly tick (budget, computes
-  for everyone); keeping rows after a withdrawal (D332's way for user input; these are derived); storing the zone
-  value for everyone (D311 P1); timestamps for staleness (a scoring commit racing the snapshot is missed; the digest
-  is not).
-- **The contract's choices** (api-contract-owner, accepted by the lead, 2026-11-30): under 18 is judged by the year
-  of `window.to` (yesterday), the same year D333's calendar age uses, so 1 January opens no gap; `DELETE
-  /v1/me/consent` erasing the weekly rows is the one exception to "a withdrawal deletes nothing"; `source` is
-  `apple_health` (a direct connection too), `check_in` or `both`, never a device name; `confidence`, `state` and
-  `quality` are closed, `status`, the locked reason, `input`, `source`, `needs` and `unit` open; `needs` has nine
-  values (`sex`, `weight`, `vo2max_reading`, `consent`, `watch_resting_hr`, `watch_sleep`, `more_nights`,
-  `more_days`, `daytime_heart_rate`); sleep and its targets are in minutes; an option's `age` is the shown age plus
-  the shown years; a missing input gets no option; `history` is in every answer but `unavailable`, rounded.
+  for everyone); keeping rows or day keys after a withdrawal (D332's way for user input; these are derived);
+  storing the per-day values for everyone (D311 P1) or from the year one turns 18; tying them to the flag; profile
+  fields in the digest (guessable; a clear must not survive in a hash); timestamps for staleness (a scoring commit
+  racing the snapshot is missed; the digest is not); a `400` for unknown query parameters (the API ignores them).
+- **The contract's choices** (api-contract-owner, accepted by the lead, 2026-11-30): the age rule is judged by the
+  year of `window.to` (yesterday), the same year D333's calendar age uses, so 1 January opens no gap; `DELETE
+  /v1/me/consent` erasing the weekly rows and stripping the day keys are the two exceptions to "a withdrawal
+  deletes nothing"; `source` is `apple_health` (a direct connection too), `check_in` or `both`, never a device
+  name; `confidence`, `state` and `quality` are closed, `status`, the locked reason, `input`, `source`, `needs` and
+  `unit` open; `needs` has nine values (`sex`, `weight`, `vo2max_reading`, `consent`, `watch_resting_hr`,
+  `watch_sleep`, `more_nights`, `more_days`, `daytime_heart_rate`); sleep and its targets are in minutes; an
+  option's `age` is the headline `age` minus its `years_gained`, not below 18.0; a missing input gets no option;
+  `history` is in every answer but `unavailable`, rounded, and `[]` for `birth_year_missing`.
 - **Sick or injured periods (D332) stay in the window in v1** (lead): the status has its own consent, and a sick
   week is still a week of data. Revisited with the user's own two weeks.
-- **Rollback:** the flag off, revert, deploy; the table and the flag row stay (additive, no down-migration); the
-  operator runs `DELETE FROM ryft_age_weeks;` because an older image does not erase on a withdrawal. PR A's key is
-  ignored when reverted. Migration 0085 is not used.
+- **Rollback:** PR B: the flag off, revert, deploy; the table, the flag row and 0085's grant stay (additive, no
+  down-migration). An older image erases nothing on a withdrawal, so the operator runs `DELETE FROM
+  ryft_age_weeks;` and the sweep's strip statement with the naming versions written out (OPERATIONS → RYFT Age)
+  once, then daily until the roll-forward, whose first tick takes over. PR A: revert; every reader ignores the
+  keys, and a day loses them at its next rescore (`details` is replaced whole).
