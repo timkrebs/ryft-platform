@@ -164,9 +164,9 @@ func movedWorkoutDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, in []model
 	var hasSession bool
 	if _, err := pgx.ForEachRow(rows, []any{&id, &start, &end, &hasSession}, func() error {
 		if w := next[id]; !w.Start.Equal(start) || !w.End.Equal(end) {
-			days.addTime(start)
+			// The old interval's dates (model.LocalDatesOverlapping), as deleteWorkouts queues them.
+			days.addInterval(start, end)
 			days.addTime(start.Add(24 * time.Hour))
-			days.addTime(end)
 			if hasSession {
 				days.addTime(start.Add(-24 * time.Hour))
 			}

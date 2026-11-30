@@ -315,7 +315,8 @@ func (e *Engine) computeDay(ctx context.Context, userID uuid.UUID, day string) (
 	p.base = baselines(hist, p.night.sleep, d)
 	p.sleep = sleepNeed(user.SleepBaseMin, hist, p.base, p.night, loc)
 	p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
-	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), activeGranted(user)); err != nil {
+	p.activeGrant = activeGrant(user)
+	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), p.activeGrant != nil); err != nil {
 		return false, err
 	}
 	if p.steps, p.kcal, err = e.activity(ctx, userID, d); err != nil {

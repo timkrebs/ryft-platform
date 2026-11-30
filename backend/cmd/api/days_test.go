@@ -23,7 +23,8 @@ func TestDaysFitnessTiles(t *testing.T) {
 	pool := testPool(t)
 	st := store.New(pool)
 	ctx := context.Background()
-	const first, day, unscored = "2026-11-18", "2026-11-27", "2026-11-28"
+	// first is day − 7: the 7-day change compares with a day that has a stored score (Codex round 2 on #271, finding 2).
+	const first, day, unscored = "2026-11-20", "2026-11-27", "2026-11-28"
 	const zone = "Europe/Berlin"
 	loc, err := time.LoadLocation(zone)
 	if err != nil {
@@ -43,10 +44,11 @@ func TestDaysFitnessTiles(t *testing.T) {
 	}
 	own, other := account(), account()
 	// The derived tiles need a grant to a policy that covers them (Codex round 1 on #271, finding 7).
-	own.Consent = &model.Consent{PolicyVersion: "2026-11-28", GrantedAt: time.Now(), ID: 1}
+	// The grant is a real row: UpsertDailyScore keeps active_min only while ScoreRow.ActiveGrant is the current consent.
+	own.Consent = grantConsentTo(t, st, own.ID, "2026-11-28")
 	for _, date := range []string{first, day} {
 		row := model.DailyScore{Day: date, State: model.StateCalibrating, ActiveMin: ptr(24), ModelVersion: ptr(scoring.ModelVersion)}
-		if _, err := st.UpsertDailyScore(ctx, own.ID, store.ScoreRow{DailyScore: row}); err != nil {
+		if _, err := st.UpsertDailyScore(ctx, own.ID, store.ScoreRow{DailyScore: row, ActiveGrant: own.Consent}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -128,10 +130,29 @@ func TestDaysFitnessTiles(t *testing.T) {
 	}
 }
 
+// grantConsentTo records a real grant to the policy version and returns the account's current consent as the
+// handlers read it (its id is what ScoreRow.ActiveGrant is compared by).
+func grantConsentTo(t *testing.T, st *store.Store, user uuid.UUID, version string) *model.Consent {
+	t.Helper()
+	ctx := context.Background()
+	if err := st.GrantConsent(ctx, user, version, nil); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := st.GetUser(ctx, user)
+	if err != nil || u.Consent == nil {
+		t.Fatalf("current consent after a grant to %s: %v", version, err)
+	}
+	return u.Consent
+}
+
 // fitnessDay is one stored day (Berlin) with a VO₂ max reading a week before and on the day, a recovery reading and
-// stored active time, and a handler serving both day routes; get reads a route as the given user. A non-nil tracer
-// sees every statement the handler sends (its own pool; the seeding does not go through it).
-func fitnessDay(t *testing.T, modelVersion string, tracer pgx.QueryTracer) (own model.User, day string, get func(u model.User, path string, out any)) {
+// stored active time (24 minutes, stored under a real grant to 2026-11-28, which own carries as its Consent), and a
+// handler serving both day routes; get reads a route as the given user. The day a week before (2026-11-20, the one
+// the reading of 2026-11-19 is shown on) has a stored score only when weekAgoScored. consentTo changes the
+// account's real consent and returns the current one: a policy version grants it, "" withdraws (nil); it leaves
+// the stored scores as they are. A non-nil tracer sees every statement the handler sends (its own pool; the seeding
+// and consentTo do not go through it).
+func fitnessDay(t *testing.T, modelVersion string, weekAgoScored bool, tracer pgx.QueryTracer) (own model.User, day string, get func(u model.User, path string, out any), consentTo func(version string) *model.Consent) {
 	t.Helper()
 	pool := testPool(t)
 	st := store.New(pool)
@@ -149,9 +170,16 @@ func fitnessDay(t *testing.T, modelVersion string, tracer pgx.QueryTracer) (own 
 	if own, err = st.UpdateUser(ctx, own.ID, model.UserPatch{TZ: ptr(zone)}, nil); err != nil {
 		t.Fatal(err)
 	}
+	own.Consent = grantConsentTo(t, st, own.ID, "2026-11-28")
 	row := model.DailyScore{Day: day, State: model.StateCalibrating, ActiveMin: ptr(24), ModelVersion: ptr(modelVersion)}
-	if _, err := st.UpsertDailyScore(ctx, own.ID, store.ScoreRow{DailyScore: row}); err != nil {
+	if _, err := st.UpsertDailyScore(ctx, own.ID, store.ScoreRow{DailyScore: row, ActiveGrant: own.Consent}); err != nil {
 		t.Fatal(err)
+	}
+	if weekAgoScored {
+		weekAgo := model.DailyScore{Day: "2026-11-20", State: model.StateCalibrating, ModelVersion: ptr(modelVersion)}
+		if _, err := st.UpsertDailyScore(ctx, own.ID, store.ScoreRow{DailyScore: weekAgo, ActiveGrant: own.Consent}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	at := func(wall string) time.Time {
 		x, err := time.ParseInLocation("2006-01-02 15:04", wall, loc)
@@ -192,7 +220,17 @@ func fitnessDay(t *testing.T, modelVersion string, tracer pgx.QueryTracer) (own 
 			t.Fatal(err)
 		}
 	}
-	return own, day, get
+	consentTo = func(version string) *model.Consent {
+		t.Helper()
+		if version == "" {
+			if err := st.RevokeConsent(ctx, own.ID); err != nil {
+				t.Fatal(err)
+			}
+			return nil
+		}
+		return grantConsentTo(t, st, own.ID, version)
+	}
+	return own, day, get, consentTo
 }
 
 // fitnessScores reads the day through both routes.
@@ -208,32 +246,32 @@ func fitnessScores(t *testing.T, get func(model.User, string, any), u model.User
 	return map[string]model.DailyScore{"GET /v1/days": rows[0], "GET /v1/days/{day}": detail.Score}
 }
 
-// The 7-day change, recovery and active time are served only under an active grant to a policy version that covers
-// them (model.NamesProfileBody, the list ingest's Fitness gate reads), whatever CONSENT_ENFORCE says (Codex round 1
-// on #271, finding 7). VO₂ max, a stored reading synced before D304, stays readable.
+// VO₂ max, its 7-day change, recovery and active time are served only under an active grant to a policy version that
+// covers them (model.NamesProfileBody, the list ingest's Fitness gate reads), whatever CONSENT_ENFORCE says (Codex
+// round 1 on #271, finding 7; round 2, finding 1: the privacy policy lists the VO₂ tile and its change as computed).
 func TestDaysFitnessTilesNeedACoveringGrant(t *testing.T) {
-	own, day, get := fitnessDay(t, scoring.ModelVersion, nil)
+	own, day, get, consentTo := fitnessDay(t, scoring.ModelVersion, true, nil)
 	for _, c := range []struct {
 		name    string
-		consent *model.Consent
+		version string // the account's real consent for the case: a policy version, "" for a withdrawal
 		served  bool
 	}{
-		{"covering grant", &model.Consent{PolicyVersion: "2026-11-28", GrantedAt: time.Now(), ID: 1}, true},
-		{"withdrawn", nil, false},
-		{"grant to a version that does not cover them", &model.Consent{PolicyVersion: "2026-11-26", GrantedAt: time.Now(), ID: 2}, false},
+		{"covering grant", "2026-11-28", true},
+		{"withdrawn", "", false},
+		{"grant to a version that does not cover them", "2026-11-26", false},
 	} {
 		u := own
-		u.Consent = c.consent
+		u.Consent = consentTo(c.version)
 		for route, s := range fitnessScores(t, get, u, day) {
-			if s.VO2Max == nil || *s.VO2Max != 48 {
-				t.Errorf("%s, %s: vo2max %v, want the stored 48", c.name, route, s.VO2Max)
-			}
 			if !c.served {
-				if s.VO2MaxDelta7D != nil || s.HRRBpm != nil || s.ActiveMin != nil {
-					t.Errorf("%s, %s: want vo2max_delta_7d, hrr_bpm and active_min null, got %v, %v, %v",
-						c.name, route, s.VO2MaxDelta7D, s.HRRBpm, s.ActiveMin)
+				if s.VO2Max != nil || s.VO2MaxDelta7D != nil || s.HRRBpm != nil || s.ActiveMin != nil {
+					t.Errorf("%s, %s: want vo2max, vo2max_delta_7d, hrr_bpm and active_min null, got %v, %v, %v, %v",
+						c.name, route, s.VO2Max, s.VO2MaxDelta7D, s.HRRBpm, s.ActiveMin)
 				}
 				continue
+			}
+			if s.VO2Max == nil || *s.VO2Max != 48 {
+				t.Errorf("%s, %s: vo2max %v, want 48", c.name, route, s.VO2Max)
 			}
 			if s.VO2MaxDelta7D == nil || *s.VO2MaxDelta7D != 2 || s.HRRBpm == nil || *s.HRRBpm != 31 || s.ActiveMin == nil || *s.ActiveMin != 24 {
 				t.Errorf("%s, %s: want 2, 31 and 24, got %v, %v, %v", c.name, route, s.VO2MaxDelta7D, s.HRRBpm, s.ActiveMin)
@@ -281,31 +319,31 @@ func (s *sampleTypeSpy) reset() {
 	s.types = map[string]bool{}
 }
 
-// Without a covering consent the recovery samples are not read at all, on either route, not only left out of the
-// answer (verify pass on #271, C6). The covering case and the VO₂ max read show the spy sees the reads.
+// Without a covering consent neither the recovery nor the VO₂ max samples are read at all, on either route, not only
+// left out of the answer (verify pass on #271, C6; Codex round 2, finding 1). The covering case shows the spy sees
+// the reads.
 func TestDaysRecoverySamplesAreNotReadWithoutACoveringGrant(t *testing.T) {
 	spy := &sampleTypeSpy{types: map[string]bool{}}
-	own, day, get := fitnessDay(t, scoring.ModelVersion, spy)
+	own, day, get, consentTo := fitnessDay(t, scoring.ModelVersion, true, spy)
 	for _, c := range []struct {
 		name    string
-		consent *model.Consent
+		version string // the account's real consent for the case: a policy version, "" for a withdrawal
 		read    bool
 	}{
-		{"covering grant", &model.Consent{PolicyVersion: "2026-11-28", GrantedAt: time.Now(), ID: 1}, true},
-		{"withdrawn", nil, false},
-		{"grant to a version that does not cover them", &model.Consent{PolicyVersion: "2026-11-26", GrantedAt: time.Now(), ID: 2}, false},
+		{"covering grant", "2026-11-28", true},
+		{"withdrawn", "", false},
+		{"grant to a version that does not cover them", "2026-11-26", false},
 	} {
 		u := own
-		u.Consent = c.consent
+		u.Consent = consentTo(c.version)
 		for _, route := range []string{"/v1/days?from=" + day + "&to=" + day, "/v1/days/" + day} {
 			spy.reset()
 			var out any
 			get(u, route, &out)
-			if !spy.seen(model.SampleVO2Max) {
-				t.Errorf("%s, GET %s: no VO₂ max read seen; the spy is not wired", c.name, route)
-			}
-			if got := spy.seen(model.SampleHeartRateRecovery); got != c.read {
-				t.Errorf("%s, GET %s: recovery samples read = %v, want %v", c.name, route, got, c.read)
+			for _, typ := range []string{model.SampleVO2Max, model.SampleHeartRateRecovery} {
+				if got := spy.seen(typ); got != c.read {
+					t.Errorf("%s, GET %s: %s samples read = %v, want %v", c.name, route, typ, got, c.read)
+				}
 			}
 		}
 	}
@@ -314,8 +352,7 @@ func TestDaysRecoverySamplesAreNotReadWithoutACoveringGrant(t *testing.T) {
 // A row scored by a model before 2026.11.2 (a rollback's older image rescored it and kept the newer active_min
 // column) serves active_min null until a 2026.11.2 pass rescores it (Codex round 1 on #271, finding 9).
 func TestDaysActiveMinNeedsItsModel(t *testing.T) {
-	own, day, get := fitnessDay(t, "2026.11.1", nil)
-	own.Consent = &model.Consent{PolicyVersion: "2026-11-28", GrantedAt: time.Now(), ID: 1}
+	own, day, get, _ := fitnessDay(t, "2026.11.1", true, nil)
 	for route, s := range fitnessScores(t, get, own, day) {
 		if s.ActiveMin != nil {
 			t.Errorf("%s: active_min %d on a 2026.11.1 row, want null", route, *s.ActiveMin)
@@ -323,5 +360,34 @@ func TestDaysActiveMinNeedsItsModel(t *testing.T) {
 		if s.HRRBpm == nil || *s.HRRBpm != 31 {
 			t.Errorf("%s: hrr_bpm %v, want 31 (read from the samples, not the row)", route, s.HRRBpm)
 		}
+	}
+}
+
+// The 7-day change is against the value the route showed for day − 7, and a day without a stored score showed
+// nothing: with a reading in its window but no daily_scores row the change is null on both routes while vo2max
+// itself is served; with the row it is the difference of the two shown values (Codex round 2 on #271, finding 2).
+func TestDaysVO2DeltaNeedsAScoredWeekAgo(t *testing.T) {
+	for _, c := range []struct {
+		name          string
+		weekAgoScored bool
+		delta         *float64
+	}{
+		{"day minus seven is scored", true, ptr(2.0)},
+		{"day minus seven has a reading but no stored score", false, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			own, day, get, _ := fitnessDay(t, scoring.ModelVersion, c.weekAgoScored, nil)
+			for route, s := range fitnessScores(t, get, own, day) {
+				if s.VO2Max == nil || *s.VO2Max != 48 {
+					t.Errorf("%s: vo2max %v, want 48", route, s.VO2Max)
+				}
+				switch {
+				case c.delta == nil && s.VO2MaxDelta7D != nil:
+					t.Errorf("%s: vo2max_delta_7d %v, want null", route, *s.VO2MaxDelta7D)
+				case c.delta != nil && (s.VO2MaxDelta7D == nil || *s.VO2MaxDelta7D != *c.delta):
+					t.Errorf("%s: vo2max_delta_7d %v, want %v", route, s.VO2MaxDelta7D, *c.delta)
+				}
+			}
+		})
 	}
 }

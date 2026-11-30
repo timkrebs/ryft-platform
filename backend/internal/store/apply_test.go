@@ -75,6 +75,7 @@ func seedSleep(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, end time.Time) 
 type seedW struct {
 	source  string
 	start   time.Time
+	end     time.Time // zero: an hour after start
 	created time.Time // zero: now()
 	session bool
 }
@@ -87,13 +88,16 @@ func seedWorkout(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, w seedW) uuid
 		s := uuid.New()
 		session = &s
 	}
-	var created *time.Time
+	var created, end *time.Time
 	if !w.created.IsZero() {
 		created = &w.created
 	}
+	if !w.end.IsZero() {
+		end = &w.end
+	}
 	if _, err := pool.Exec(context.Background(), `INSERT INTO workouts (id, user_id, activity, start_at, end_at, source, session_id, created_at)
-		VALUES ($1, $2, 'running', $3, $3::timestamptz + interval '1 h', $4, $5, COALESCE($6, now()))`,
-		id, user, w.start, w.source, session, created); err != nil {
+		VALUES ($1, $2, 'running', $3, COALESCE($7, $3::timestamptz + interval '1 h'), $4, $5, COALESCE($6, now()))`,
+		id, user, w.start, w.source, session, created, end); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -219,6 +223,12 @@ func TestApplySyncDeletedRowsDays(t *testing.T) {
 		// overlaps (D311, Codex round 1 on #271). A workout ending before midnight would still skip it (D178).
 		{"23-hour day, workout at 23:30 the day before: its end date covers the day the +24 h skips", func(t *testing.T, u uuid.UUID) model.DeletedRecord {
 			return del(model.DeletedWorkout, seedWorkout(t, pool, u, seedW{source: "W", start: utc("2026-03-28T22:30:00Z")}))
+		}, []string{"2026-03-28", "2026-03-29", "2026-03-30"}},
+		// Codex round 2 on #271, finding 3: a workout from 23:30 CET 03-28 to 01:00 CEST 03-30 covers the whole
+		// 23-hour day 03-29, which start, start + 24 h (00:30 CEST 03-30) and the end all miss. The dates the
+		// workout overlaps (model.LocalDatesOverlapping) are queued, so the day between is not lost.
+		{"23-hour day, a workout covering all of it: every date it overlaps", func(t *testing.T, u uuid.UUID) model.DeletedRecord {
+			return del(model.DeletedWorkout, seedWorkout(t, pool, u, seedW{source: "W", start: utc("2026-03-28T22:30:00Z"), end: utc("2026-03-29T23:00:00Z")}))
 		}, []string{"2026-03-28", "2026-03-29", "2026-03-30"}},
 		// Spring, day before: 00:30 CEST 03-30 - 24 h = 23:30 CET 03-28, so 03-29 is lost.
 		{"23-hour day, workout at 00:30 the day after with a session: the day between is lost", func(t *testing.T, u uuid.UUID) model.DeletedRecord {

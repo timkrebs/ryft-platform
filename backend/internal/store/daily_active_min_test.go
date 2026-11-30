@@ -11,8 +11,15 @@ func TestDailyActiveMinRoundTrip(t *testing.T) {
 	st, _ := testStore(t)
 	ctx := context.Background()
 	user := newBareAccount(t, st)
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := st.GetUser(ctx, user)
+	if err != nil || u.Consent == nil {
+		t.Fatalf("current consent: %v", err)
+	}
 	const day = "2026-11-27"
-	row := ScoreRow{DailyScore: model.DailyScore{Day: day, State: model.StateCalibrating}}
+	row := ScoreRow{DailyScore: model.DailyScore{Day: day, State: model.StateCalibrating}, ActiveGrant: u.Consent}
 	positive, zero := 42, 0
 	for i, want := range []*int{nil, &positive, &zero, nil} {
 		row.ActiveMin = want

@@ -56,7 +56,7 @@ import (
 // goldenNewestFirst is how many of the last days are scored again newest first.
 const goldenNewestFirst = 10
 
-// goldenPolicy is the users' consent: the first policy version that names active time (TestActiveGranted pins it).
+// goldenPolicy is the users' consent: the first policy version that names active time (TestActiveGrant pins it).
 const goldenPolicy = "2026-11-28"
 
 // goldenRun stores the user's month the way ingest and the api do, scores it

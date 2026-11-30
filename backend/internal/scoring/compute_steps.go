@@ -29,6 +29,8 @@ type dayScore struct {
 	rec         RecoveryResult
 	strain      strainDay
 	steps, kcal *int
+	// activeGrant is the consent strain.active was computed under (activeGrant); nil: not computed.
+	activeGrant *model.Consent
 }
 
 // admitted loads the user and refuses one without consent (ErrNoConsent,
@@ -241,7 +243,7 @@ type strainDay struct {
 
 // strain scores the day's heart rate, decides its cross-source duplicates,
 // scores its strength sessions and stores every workout's load, in that order.
-// Active time only when granted (activeGranted): otherwise it stays nil.
+// Active time only when granted (activeGrant != nil): otherwise it stays nil.
 func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, granted bool) (strainDay, error) {
 	var out strainDay
 	dayStart, dayEnd := localDay(d)
@@ -484,7 +486,8 @@ func scoreRow(p dayScore) store.ScoreRow {
 		minutes, volume := st.Minutes, math.Round(st.VolumeKG*10)/10
 		row.StrengthMin, row.VolumeKG = &minutes, &volume
 	}
-	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load, HRWorkouts: p.strain.hrWorkouts}
+	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load, HRWorkouts: p.strain.hrWorkouts,
+		ActiveGrant: p.activeGrant}
 }
 
 // persist stores the day's row and reports whether its history inputs changed

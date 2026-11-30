@@ -22,8 +22,11 @@ const (
 // and, if a reading arrived in the last 7 of them, its change from the value
 // shown for day − 7: that day's own VO2MaxOn value, from whichever source, so
 // the change is the difference of the two values the user saw (both rounded,
-// as shown). Nil when nothing was shown for day − 7.
-func VO2MaxOn(day string, loc *time.Location, readings []model.Sample) (vo2, delta *float64) {
+// as shown). Nil when nothing was shown for day − 7: weekAgoScored says whether
+// day − 7 has a stored score (the tiles are attached to stored scores only, so
+// a day without one published no value), and without it the change is nil
+// whatever readings lie in that day's window.
+func VO2MaxOn(day string, loc *time.Location, readings []model.Sample, weekAgoScored bool) (vo2, delta *float64) {
 	start, err := time.ParseInLocation(dayLayout, day, loc)
 	if err != nil {
 		return nil, nil
@@ -36,6 +39,9 @@ func VO2MaxOn(day string, loc *time.Location, readings []model.Sample) (vo2, del
 	weekAgo := start.AddDate(0, 0, -7)
 	if latest.Start.Before(weekAgo.AddDate(0, 0, 1)) {
 		return vo2, nil // no reading in the last 7 days: an older reading alone is not a change
+	}
+	if !weekAgoScored {
+		return vo2, nil
 	}
 	if previous := shownVO2Max(readings, weekAgo); previous != nil {
 		delta = fitnessDecimal(*vo2 - *fitnessDecimal(previous.Value))

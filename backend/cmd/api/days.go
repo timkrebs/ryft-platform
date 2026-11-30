@@ -242,21 +242,29 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 	return nil
 }
 
-// withFitnessTiles attaches the latest readings to stored scores (oldest day first, D311).
+// withFitnessTiles attaches the Fitness tiles to stored scores (oldest day first, D304, D311).
 //
-// The 7-day change, recovery and active time are derived for the Fitness tiles (D304) and are served only while
-// the caller's current consent is to a policy version that covers them: model.NamesProfileBody, the list ingest's
-// Fitness gate reads, whatever CONSENT_ENFORCE says. Otherwise the three are null and no recovery sample is read.
-// VO₂ max is a stored reading synced before D304 and stays readable. active_min is served only from rows of
-// scoring.ActiveMinModel or later: a rollback's older image leaves the column as a newer pass wrote it.
+// VO₂ max and its 7-day change, recovery and active time are served only while the caller's current consent is to
+// a policy version that covers them: model.NamesProfileBody, the list ingest's Fitness gate reads, whatever
+// CONSENT_ENFORCE says. Otherwise the four are null and no VO₂ max or recovery sample is read. The 7-day change is
+// also null unless day − 7 has a stored score, the one place the tiles are attached: without one the user was never
+// shown a value for it. The stored days come from one extra read, ScoredDaysAfter over the span first − 7 to
+// last − 7, so the query count stays fixed. active_min is served only from rows of scoring.ActiveMinModel or later:
+// a rollback's older image leaves the column as a newer pass wrote it.
 func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []model.DailyScore) error {
 	if len(rows) == 0 {
 		return nil
 	}
 	u := userOf(r)
 	covered := u.Consent != nil && h.profilePolicy()(u.Consent.PolicyVersion)
+	if !covered {
+		for i := range rows {
+			rows[i].VO2Max, rows[i].VO2MaxDelta7D, rows[i].HRRBpm, rows[i].ActiveMin = nil, nil, nil, nil
+		}
+		return nil
+	}
 	for i := range rows {
-		if !covered || rows[i].ModelVersion == nil || !scoring.ModelAtLeast(*rows[i].ModelVersion, scoring.ActiveMinModel) {
+		if rows[i].ModelVersion == nil || !scoring.ModelAtLeast(*rows[i].ModelVersion, scoring.ActiveMinModel) {
 			rows[i].ActiveMin = nil
 		}
 	}
@@ -274,11 +282,19 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 	if err != nil {
 		return err
 	}
-	var hrr []model.Sample
-	if covered {
-		if hrr, err = h.st.SamplesBetween(ctx, userID, model.SampleHeartRateRecovery, first, end); err != nil {
-			return err
-		}
+	hrr, err := h.st.SamplesBetween(ctx, userID, model.SampleHeartRateRecovery, first, end)
+	if err != nil {
+		return err
+	}
+	// The days the 7-day change may compare with: stored scores in first − 7 … last − 7, at most one per day.
+	span := int(last.Sub(first).Hours()/24) + 2
+	stored, err := h.st.ScoredDaysAfter(ctx, userID, first.AddDate(0, 0, -8).Format(dayLayout), last.AddDate(0, 0, -7).Format(dayLayout), span)
+	if err != nil {
+		return err
+	}
+	scored := make(map[string]bool, len(stored))
+	for _, day := range stored {
+		scored[day] = true
 	}
 
 	// The sample reader orders by start. Search just the relevant days' readings
@@ -296,11 +312,9 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 			return err
 		}
 		end := start.AddDate(0, 0, 1)
-		row.VO2Max, row.VO2MaxDelta7D = scoring.VO2MaxOn(row.Day, loc, between(vo2, start.AddDate(0, 0, -36), end))
+		weekAgoScored := scored[start.AddDate(0, 0, -7).Format(dayLayout)]
+		row.VO2Max, row.VO2MaxDelta7D = scoring.VO2MaxOn(row.Day, loc, between(vo2, start.AddDate(0, 0, -36), end), weekAgoScored)
 		row.HRRBpm = scoring.HRRMean(row.Day, loc, between(hrr, start, end))
-		if !covered {
-			row.VO2MaxDelta7D, row.HRRBpm = nil, nil
-		}
 	}
 	return nil
 }

@@ -227,3 +227,32 @@ func TestTouchedDaysIncludeAWorkoutsEndDate(t *testing.T) {
 		t.Errorf("touchedDays = %v, want %v (start, the day after for the sleep need, and the end date)", got, want)
 	}
 }
+
+// A workout that covers a whole local day touches that day even when start, start + 24 h and the end all miss it
+// (Codex round 2 on #271, finding 3): Europe/Berlin springs forward on 2026-03-29, a 23-hour day, so a workout from
+// 23:30 on the 28th to 01:00 on the 30th has start + 24 h on the 30th and no touched date on the 29th. The dates it
+// overlaps come from model.LocalDatesOverlapping.
+func TestTouchedDaysIncludeEveryDateAWorkoutOverlaps(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		start, end time.Time
+		want       []string
+	}{
+		{"covering the 23-hour day", time.Date(2026, 3, 28, 23, 30, 0, 0, loc), time.Date(2026, 3, 30, 1, 0, 0, 0, loc),
+			[]string{"2026-03-28", "2026-03-29", "2026-03-30"}},
+		{"covering the 25-hour day", time.Date(2026, 10, 24, 23, 30, 0, 0, loc), time.Date(2026, 10, 26, 0, 30, 0, 0, loc),
+			[]string{"2026-10-24", "2026-10-25", "2026-10-26"}},
+		{"ending at midnight adds no date of its own; the day after for the sleep need stays",
+			time.Date(2026, 3, 28, 22, 0, 0, 0, loc), time.Date(2026, 3, 29, 0, 0, 0, 0, loc), []string{"2026-03-28", "2026-03-29"}},
+	}
+	for _, c := range cases {
+		req := model.SyncRequest{Workouts: []model.Workout{{ID: uuid.New(), Activity: "hiking", Start: c.start, End: c.end, Source: "W"}}}
+		if got := touchedDays(&req, loc); strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: touchedDays = %v, want %v", c.name, got, c.want)
+		}
+	}
+}

@@ -172,7 +172,9 @@ On a stored day, the API reads the caller's samples by start time in the caller'
   day − 6), from whichever source it came. It is the change the user saw: a switch to a second device
   with a different estimate shows as a change, as both values were shown. Both values are rounded to
   one decimal as shown before subtracting, so the change is exactly the difference of the two tiles.
-  `null` when day − 7 had no value, and `null` unless the shown reading falls from the start of
+  `null` when day − 7 had no value, `null` when day − 7 has no stored score (no tile was ever published
+  for it, so there is nothing the user saw to compare with; `TestVO2MaxDeltaNeedsAScoredWeekAgo`, Codex
+  round 2 on #271), and `null` unless the shown reading falls from the start of
   day − 6 to the start of day + 1 (an older reading alone is not a change). This replaced a
   same-source comparison before the model shipped (Codex round 1 on #271, finding 10): `API.md`
   promised "the same value as of 7 days earlier", and the same-source rule answered `null` or a
@@ -198,16 +200,23 @@ On a stored day, the API reads the caller's samples by start time in the caller'
   them. A 23:20–00:40 run counts 40 minutes on each date
   (`TestEngineActiveMinutesClipAWorkoutAcrossMidnight`). Round the total to whole minutes. With fewer
   than two heart-rate points and no workout, the result is `null`. With data but no credited time, it is zero.
-  A workout's dates are queued for rescoring on add, move and delete: its start date, the next, and its
-  end date, and for a move the old ones too (D311). **Edge:** a workout longer than 48 hours is not
-  counted on a date whose midnight is more than 48 hours after its start, and its dates between the
-  day after the start and the end date are not queued when it changes; a date it covers whole is
-  rescored only when something else queues it.
+  A workout's dates are queued for rescoring on add, move, delete and fold, and a Train session's on an
+  edit or delete: every local date its interval overlaps (`model.LocalDatesOverlapping`, stepped by
+  calendar date, so a whole 23-hour spring-forward day is included; an end at midnight adds no date;
+  only the dates whose midnight is at most 48 hours after the start, the horizon active time counts,
+  plus the end date), plus the date 24 hours after the start (sleep need), and for a move or an edit the
+  old interval's too (D311). **Edge:** a workout longer than 48 hours is not counted on a date whose
+  midnight is more than 48 hours after its start; completing a Train session announces only its start
+  date (`session.completed`), so a session completed across midnight has its end date rescored only
+  when something else queues it.
 - **Active time needs a consent that names it.** Scoring computes and stores `active_min` only when the
   user's current consent is to a policy version in `model.NamesProfileBody` (2026-11-28 names active
   time, 2026-11-26 does not), whatever `CONSENT_ENFORCE` says; otherwise the column is `NULL`
-  (`activeGranted`, `TestActiveGranted`, `TestEngineActiveTimeNeedsANamingConsent`). The rest of the
+  (`activeGrant`, `TestActiveGrant`, `TestEngineActiveTimeNeedsANamingConsent`). The rest of the
   day is scored as before. A later consent to an older version clears it on the day's next pass.
+  The grant travels with the row: `UpsertDailyScore` takes the consent lock and stores `active_min`
+  only while that grant is still the current consent, else `NULL` (a withdrawal during the pass
+  stores nothing; `store.ScoreRow.ActiveGrant`, Codex round 2 on #271).
   The golden users consent to 2026-11-28, so the files pin active time.
 
 Model **2026.11.2** stores active time when scoring a day. Older rows have `null` until rescored, and the
@@ -216,11 +225,11 @@ day routes serve `active_min` only from rows of model 2026.11.2 or later (`scori
 own older `model_version`, and that value is not served. The sample-based fields reflect late arrivals
 and deletions on the next read. A never-scored day has `null` for all four tiles.
 
-**Consent.** `vo2max_delta_7d`, `hrr_bpm` and `active_min` are derived for the Fitness tiles (D304) and
-are served only while the caller's current consent is to a policy version that covers them
-(`model.NamesProfileBody`, the list ingest's Fitness gate reads), whatever `CONSENT_ENFORCE` says;
-otherwise they are `null` and no recovery sample is read. `vo2max`, a stored reading synced before
-D304, stays readable (Codex round 1 on #271, finding 7).
+**Consent.** All four tiles (`vo2max`, `vo2max_delta_7d`, `hrr_bpm`, `active_min`) are served only
+while the caller's current consent is to a policy version that covers them (`model.NamesProfileBody`,
+the list ingest's Fitness gate reads), whatever `CONSENT_ENFORCE` says; otherwise they are `null` and
+no VO₂ max or recovery sample is read (Codex round 1 on #271, finding 7; `vo2max` since round 2: the
+2026-11-28 policy lists the VO₂ tile and its change as computed).
 
 ## Strength (Train, M3b)
 

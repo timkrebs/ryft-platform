@@ -153,6 +153,13 @@ func newDaySet(loc *time.Location, days []string) *daySet {
 func (s *daySet) addDay(d string)     { s.days[d] = struct{}{} }
 func (s *daySet) addTime(t time.Time) { s.days[t.In(s.loc).Format("2006-01-02")] = struct{}{} }
 
+// addInterval adds every local date [start, end) overlaps (model.LocalDatesOverlapping).
+func (s *daySet) addInterval(start, end time.Time) {
+	for _, d := range model.LocalDatesOverlapping(start, end, s.loc) {
+		s.days[d] = struct{}{}
+	}
+}
+
 // sorted is the days in order; nil when there are none.
 func (s *daySet) sorted() []string { return slices.Sorted(maps.Keys(s.days)) }
 
@@ -223,17 +230,16 @@ func deleteSleep(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []uuid.UU
 // deleteWorkouts never removes a ryft-session workout (the training log's own row; scoring
 // re-creates it). The days follow the fold's rule (planFold): the day, the next (tomorrow's
 // sleep need depends on today's strain) and, when a Train session sits on the row, the day
-// before (MatchWorkout looks +-12 h); and the date it ends on, since active time counts it on every date it
-// overlaps (D311).
+// before (MatchWorkout looks +-12 h); and every date it overlaps (model.LocalDatesOverlapping, by calendar date), since
+// active time counts it on each of them (D311).
 func deleteWorkouts(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []uuid.UUID, days *daySet) (int, error) {
 	var at, end time.Time
 	var hasSession bool
 	return deleteRows(ctx, tx, "workouts", `DELETE FROM workouts WHERE user_id=$1 AND id = ANY($2) AND source <> $3
 				RETURNING start_at, end_at, session_id IS NOT NULL`,
 		[]any{userID, ids, model.SessionSource}, []any{&at, &end, &hasSession}, func() {
-			days.addTime(at)
+			days.addInterval(at, end)
 			days.addTime(at.Add(24 * time.Hour))
-			days.addTime(end)
 			if hasSession {
 				days.addTime(at.Add(-24 * time.Hour))
 			}

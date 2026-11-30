@@ -8496,8 +8496,8 @@ items are recorded here instead of another review round.
     2026-11-28 does not fill the days already scored without it: they keep `null` until they are scored
     again (a later sync of the day, or the rescore that ships 2026.11.2 if it runs after the grant). Not
     changed here: queuing a rescore on a grant would be a new data flow on the consent route; open in
-    `docs/STATUS.md`. **Accepted residual: no recheck
-    under the consent lock when the row is stored.** A withdrawal (or a grant of an older version) that
+    `docs/STATUS.md`. **Accepted residual (withdrawn by Codex round 2 below: the value is now rechecked
+    under the consent lock): no recheck under the consent lock when the row is stored.** A withdrawal (or a grant of an older version) that
     commits between the pass's read of the user and its upsert leaves the value computed under the old
     consent in the row until the day is scored again. It is never served: the day routes serve
     `active_min` only under a covering current consent (finding 7 above), and that read already sees the
@@ -8506,7 +8506,7 @@ items are recorded here instead of another review round.
     request on (one response window). Unlike #270's resting energy, active time is not rechecked
     under the lock: the served value is what matters, and it is gated on read; active time also feeds no
     other number (not a history input).
-  - **VO₂ max stays served under any consent (P2).** No code change. Every published policy, 2026-11-26
+  - **VO₂ max stays served under any consent (P2; overruled by the architect in Codex round 2 below).** No code change. Every published policy, 2026-11-26
     included, lists VO₂ max among the collected data, and the tile shows a stored reading as it was
     recorded, with no derivation. Only its 7-day change is new in 2026-11-28 (a derived trend), and that is
     gated with recovery and active time.
@@ -8531,6 +8531,46 @@ items are recorded here instead of another review round.
     `golden`, so the files keep pinning `active_min`; no stored value in them moves (the 48 h lookback
     finds no workout the 36 h one missed). The generator has no basal energy, so #270's `resting_kcal`
     stays `null` in the files after the two merge.
+- **Amended after Codex's review of #271 at `fcb865f` (round 2, five medium findings; 2026-11-30).** No shipped
+  number moves and the goldens stay as they are: 2026.11.2 is still this PR's own model, so no version bump.
+  - **The rule for consent races (the architect's, for this PR and the next).** Whatever is **persisted** is
+    rechecked under the consent lock (`lockApply`) at write time. A read-only computation in a request admitted
+    before the withdrawal committed may finish (in flight, as D320).
+  - **VO₂ max under a covering grant only (1).** The architect overrules P2 above: the 2026-11-28 policy lists the
+    VO₂ tile and its change as computed. Both day routes serve `vo2max` and `vo2max_delta_7d` only under a covering
+    current consent, like recovery and active time; otherwise both are `null` and no VO₂ sample is read
+    (`TestDaysFitnessTilesNeedACoveringGrant`, `TestDaysRecoverySamplesAreNotReadWithoutACoveringGrant`).
+  - **No change against an unscored day − 7 (2).** `vo2max_delta_7d` is `null` when day − 7 has no stored score:
+    no tile was published for it, so there is no value the user saw. The rule is in the pure function
+    (`VO2MaxOn(…, weekAgoScored)`, `TestVO2MaxDeltaNeedsAScoredWeekAgo`); the routes read the stored days with one
+    `ScoredDaysAfter` query over first − 7 … last − 7, so the query count per request stays fixed
+    (`TestDaysVO2DeltaNeedsAScoredWeekAgo`).
+  - **Every local date a workout overlaps (3).** Start, start + 24 h and end missed a day a workout covered whole
+    when that day is 23 h long (spring forward): 23:30 the day before to 01:00 the day after. One helper,
+    `model.LocalDatesOverlapping(start, end, loc)` (stepped by calendar date, an end at local midnight adds no
+    date; bounded by active time's horizon, since ingest bounds no workout's length: the start date, every later
+    overlapped date whose local midnight is at most 48 h after the start (`model.MaxOverlapSpan`, pinned equal to
+    `activeLookback` by `TestActiveLookbackIsTheRescoreHorizon`), and the last overlapped date, so a malformed
+    months-long record queues about four dates, not hundreds), now gives the dates on
+    insert (`touchedDays`), delete (`deleteWorkouts`), move (`movedWorkoutDays`, the old interval) and fold
+    (`planFold`; `TestLocalDatesOverlapping`, `TestPlanFoldQueuesEveryDateTheRemovedCopyOverlaps`,
+    `TestWorkoutMoveQueuesTheOldIntervalAcrossAClockChange`). The start + 24 h date (sleep need) and start − 24 h with a session (D178) stay as their own
+    rules. C3's queueing edge stays as exact as before: the dates a workout longer than 48 h covers beyond the
+    lookback are not queued, and are not counted either; its end date is still queued.
+  - **A Train edit across midnight (4).** `rescoreDays` (session edit and delete) queues the dates the old and
+    the new interval (`StartedAt` to `scoring.SessionEnd`) overlap, by the same helper
+    (`TestRescoreDaysQueuesEveryDateTheSessionOverlaps`). **Remaining edge:** completion announces one date (`session.completed`'s `Day`, the
+    start), so a session completed across midnight has its end date rescored only when something else queues
+    it; and the training import (`ImportSession`) queues start dates only. Both open in `docs/STATUS.md`; neither
+    changes an event shape here.
+  - **`active_min` rechecked under the lock (5).** Replaces the accepted residual above, by the rule. Scoring
+    hands the grant it computed active time under with the row (`activeGrant`, `store.ScoreRow.ActiveGrant`).
+    With a value to store, `UpsertDailyScore` runs in a read-committed transaction that takes `lockApply`, reads
+    the current consent and keeps `active_min` only if it is the same grant (by id, `sameGrant`); otherwise the
+    row is stored with `active_min` `NULL` and every other column as computed. A withdrawal or a re-grant between
+    the pass's read of the user and the write therefore stores nothing. Without a value the write stays one
+    statement on the pool. The same shape as #270's resting energy (`restingUnderGrant`), so the two merge side
+    by side (`TestUpsertDailyScoreActiveMinNeedsCurrentGrant`, `TestScoreRowCarriesTheActiveGrant`).
 
 ## D325 — The next SR Legacy portion heads (ear, roast, quart, inch); #272's Foundation expectation corrected (2026-11-29; amends D313)
 After #272's writes (2026-11-29) SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before D313). This pass maps

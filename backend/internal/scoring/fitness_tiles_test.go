@@ -76,11 +76,42 @@ func TestVO2MaxOn(t *testing.T) {
 		}, ptrTo(46.0), ptrTo(-6.0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			vo2, delta := VO2MaxOn("2026-11-27", loc, tc.readings)
+			vo2, delta := VO2MaxOn("2026-11-27", loc, tc.readings, true)
 			checkFitnessTile(t, "vo2max", vo2, tc.vo2)
 			checkFitnessTile(t, "vo2max_delta_7d", delta, tc.delta)
 		})
 	}
+}
+
+// The change is against a value the user was shown: a day − 7 without a stored score published nothing, whatever
+// readings lie in its window (Codex round 2 on #271, finding 2). The tile itself does not depend on it.
+func TestVO2MaxDeltaNeedsAScoredWeekAgo(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reading := func(wall string, value float64) model.Sample {
+		return model.Sample{Start: fitnessTileTime(t, loc, wall).UTC(), Value: value}
+	}
+	// 2026-11-20, day − 7, has a 46.0 reading; today shows 48.0.
+	readings := []model.Sample{reading("2026-11-19 12:00", 46), reading("2026-11-26 12:00", 48)}
+	for _, tc := range []struct {
+		name          string
+		weekAgoScored bool
+		delta         *float64
+	}{
+		{"day minus seven was scored", true, ptrTo(2.0)},
+		{"day minus seven has no stored score", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vo2, delta := VO2MaxOn("2026-11-27", loc, readings, tc.weekAgoScored)
+			checkFitnessTile(t, "vo2max", vo2, ptrTo(48.0))
+			checkFitnessTile(t, "vo2max_delta_7d", delta, tc.delta)
+		})
+	}
+	// Nothing shown on day − 7 stays null when it was scored.
+	_, delta := VO2MaxOn("2026-11-27", loc, []model.Sample{reading("2026-11-26 12:00", 48)}, true)
+	checkFitnessTile(t, "vo2max_delta_7d", delta, nil)
 }
 
 // The 7-day change is the published value minus the value the route served for day − 7 (Codex round 1 on
@@ -120,7 +151,7 @@ func TestVO2MaxDeltaAgainstPublishedValue(t *testing.T) {
 		}, ptrTo(48.0), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			vo2, delta := VO2MaxOn("2026-11-27", loc, tc.readings)
+			vo2, delta := VO2MaxOn("2026-11-27", loc, tc.readings, true)
 			checkFitnessTile(t, "vo2max", vo2, tc.vo2)
 			checkFitnessTile(t, "vo2max_delta_7d", delta, tc.delta)
 		})

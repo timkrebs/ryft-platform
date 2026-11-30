@@ -25,7 +25,19 @@ func grantActiveTime(t *testing.T, st *store.Store, user uuid.UUID) {
 	}
 }
 
-func TestActiveGranted(t *testing.T) {
+// The row carries the consent the active minutes were computed under, for UpsertDailyScore's recheck under the
+// consent lock (D311): the grant the day was scored under, nil when it was not computed.
+func TestScoreRowCarriesTheActiveGrant(t *testing.T) {
+	granted := &model.Consent{ID: 7, PolicyVersion: "2026-11-28"}
+	if row := scoreRow(dayScore{day: "2026-11-27", activeGrant: granted}); row.ActiveGrant != granted {
+		t.Errorf("ActiveGrant = %v, want %v", row.ActiveGrant, granted)
+	}
+	if row := scoreRow(dayScore{day: "2026-11-27"}); row.ActiveGrant != nil {
+		t.Errorf("ActiveGrant = %v on a day scored without a grant, want nil", row.ActiveGrant)
+	}
+}
+
+func TestActiveGrant(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		consent *model.Consent
@@ -37,8 +49,9 @@ func TestActiveGranted(t *testing.T) {
 		{"2026-11-28, which names it", &model.Consent{PolicyVersion: "2026-11-28"}, true},
 		{"the golden users' version", &model.Consent{PolicyVersion: goldenPolicy}, true},
 	} {
-		if got := activeGranted(model.User{Consent: tc.consent}); got != tc.want {
-			t.Errorf("%s: activeGranted = %v, want %v", tc.name, got, tc.want)
+		got := activeGrant(model.User{Consent: tc.consent})
+		if (got != nil) != tc.want || (tc.want && got != tc.consent) {
+			t.Errorf("%s: activeGrant = %v, want the user's consent: %v", tc.name, got, tc.want)
 		}
 	}
 	// The lookback reaches the longest workout the duplicate decision sees whole (C3).

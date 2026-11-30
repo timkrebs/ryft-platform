@@ -88,3 +88,30 @@ A read-only verify pass over b81035d..1f9e150. No blockers. Decided by the head-
 nulled every `active_min` in the files. They now consent to 2026-11-28 (`goldenPolicy`); no stored value moves,
 and the files are not regenerated (the 48 h lookback adds no workout: the longest is the 17.5 h hike). CI's
 `TestGoldenScores` is the check. The Postgres-backed tests above were desk-checked; CI is their first run.
+
+## Codex round 2 at `fcb865f` (2026-11-30)
+
+Five medium findings from Codex (review in the RYFT root, `docs/work/2026-11-29-codex-reviews/271-fcb865f.md`), each
+verified in code first; fixes per the head-architect's brief. Architect's rule (D311): whatever is persisted is
+rechecked under the consent lock at write time; a read-only computation admitted before the withdrawal may finish.
+
+| # | Finding | Decision | Outcome |
+| --- | --- | --- | --- |
+| 1 | VO₂ tile served under any consent | Fix, conservative (overrules P2) | `vo2max` + delta gated with the others; no VO₂ read without a covering grant |
+| 2 | VO₂ delta against an unscored day − 7 | Fix | `VO2MaxOn(…, weekAgoScored)`; one `ScoredDaysAfter` read |
+| 3 | Workout covering a whole 23 h DST day not queued | Fix | `model.LocalDatesOverlapping` on insert, delete, move, fold |
+| 4 | Train edit across midnight queues start dates only | Fix | `rescoreDays` queues both intervals' overlapped dates |
+| 5 | `active_min` written after withdrawal | Fix | `ScoreRow.ActiveGrant`, recheck under `lockApply` (`activeUnderGrant`) |
+
+**Code review of the integrated diff (read-only).**
+
+| Severity | Finding | Outcome |
+| --- | --- | --- |
+| blocker | `cmd/api/days_test.go` seeds `ActiveMin` through `UpsertDailyScore` without a real grant row / `ActiveGrant`: under fix 5 the column is NULL, so `TestDaysFitnessTiles` and the covered cases of `TestDaysFitnessTilesNeedACoveringGrant` fail in CI; `TestDaysActiveMinNeedsItsModel` passes vacuously | done: real grant rows (`grantConsentTo`), `ActiveGrant` on every seeded row, a real withdrawal and a real 2026-11-26 grant in the table tests; re-checked by the lead |
+| should-fix | 400-date cap in `LocalDatesOverlapping` far above the 48 h counting horizon; a malformed months-long workout queues up to 400 rescores per touch | done: `model.MaxOverlapSpan` = 48 h, pinned to `activeLookback` (`TestActiveLookbackIsTheRescoreHorizon`): the start date, the dates whose midnight is ≤ start + 48 h, and the end date |
+| nit | `fitnessDay` doc says "stored active time" | done with the blocker |
+| nit | Every scoring write with a value now waits on `lockApply` (no deadlock: lock order checked) | accepted, latency only |
+
+Open (D311, STATUS): completion (`session.completed`) and `ImportSession` queue only the start date.
+The Postgres-backed tests (store, the day-route handlers) were not run locally (no Postgres in the session); CI is
+their first run.

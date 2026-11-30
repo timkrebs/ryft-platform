@@ -14,13 +14,16 @@ import (
 // longer than 48 h, on a date whose midnight is more than 48 h after its start) is not counted on that date (D311).
 const activeLookback = dupMargin + dupLongest
 
-// activeGranted says whether the day's active time may be scored for u: its current consent is to a policy version
-// that names active time (model.NamesProfileBody, the one list ingest's Fitness gate and the day routes read). It
-// does not depend on CONSENT_ENFORCE: no consent or an older one scores no active time in any mode; the column
-// stays NULL (D311). Not rechecked under the consent lock when the row is stored: the day routes serve active_min
-// only under a covering consent, so a value stored in a withdrawal race is never served.
-func activeGranted(u model.User) bool {
-	return u.Consent != nil && model.NamesProfileBody(u.Consent.PolicyVersion)
+// activeGrant is the consent the day's active time may be scored under: the user's current one when its policy
+// version names active time (model.NamesProfileBody, the one list ingest's Fitness gate and the day routes read),
+// else nil. It does not depend on CONSENT_ENFORCE: no consent or an older one scores no active time in any mode;
+// the column stays NULL (D311). The grant travels with the row (store.ScoreRow.ActiveGrant): UpsertDailyScore
+// stores active_min only while it still is the current consent, checked under the consent lock.
+func activeGrant(u model.User) *model.Consent {
+	if u.Consent == nil || !model.NamesProfileBody(u.Consent.PolicyVersion) {
+		return nil
+	}
+	return u.Consent
 }
 
 // activeTime is the day's active minutes (ActiveMinutes) over every visible workout that overlaps the day, clipped

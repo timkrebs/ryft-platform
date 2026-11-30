@@ -559,9 +559,12 @@ func touchedDays(req *model.SyncRequest, loc *time.Location) []string {
 		add(s.End)
 	}
 	for _, w := range req.Workouts {
-		add(w.Start)
+		// Active time counts a workout on every local date it overlaps (D311), also a whole 23-hour day that
+		// start, start + 24 h and the end all miss: model.LocalDatesOverlapping steps by calendar date.
+		for _, d := range model.LocalDatesOverlapping(w.Start, w.End, loc) {
+			set[d] = struct{}{}
+		}
 		add(w.Start.Add(24 * time.Hour)) // tomorrow's sleep need depends on today's strain
-		add(w.End)                       // active time counts it on every date it overlaps (D311)
 	}
 	out := make([]string, 0, len(set))
 	for d := range set {
