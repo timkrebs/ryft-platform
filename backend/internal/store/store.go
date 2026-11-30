@@ -1306,9 +1306,6 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 	if err == nil && skipped && d.RestingKcal != nil {
 		metrics.RestingEnergy.WithLabelValues("consent_changed").Inc()
 	}
-	if err != nil && heartZoneAdmitted {
-		err = ageStoreError{err}
-	}
 	return w, err
 }
 
@@ -1323,11 +1320,14 @@ func hasHeartZoneKeys(details map[string]any) bool {
 }
 
 // adultOnDay reports whether the account's birth year makes it certainly 18 on day (YYYY-MM-DD, model.RyftAgeAdult).
-// No birth year is no; a day that does not parse is an error (the write would fail on it anyway).
+// No birth year is no; a day that does not parse is an error (the write would fail on it anyway). The read is
+// serialized with a birth-year PATCH by lockApply, which UpdateUserAt takes for a birth-year change from the RYFT Age
+// route's PR on (D336); no policy version names RYFT Age before that PR is in production (privacy-note.md), so no key
+// can be admitted without it.
 func adultOnDay(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string) (bool, error) {
 	var birth *int
 	if err := tx.QueryRow(ctx, `SELECT birth_year FROM public.users WHERE id=$1`, user).Scan(&birth); err != nil {
-		return false, err
+		return false, ageStoreError{err}
 	}
 	if birth == nil {
 		return false, nil

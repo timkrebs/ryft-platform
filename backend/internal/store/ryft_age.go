@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -22,6 +23,7 @@ const deleteRyftAgeWeeks = `DELETE FROM ryft_age_weeks WHERE user_id=$1`
 var (
 	ErrAgeConsentChanged   = errors.New("RYFT Age consent changed")
 	ErrAgeBirthYearChanged = errors.New("RYFT Age birth year changed")
+	ErrAgeProfileChanged   = errors.New("RYFT Age profile changed") // sex or weight, between the snapshot and the save
 	ErrAgeBusy             = errors.New("RYFT Age writer busy")
 )
 
@@ -57,6 +59,9 @@ type AgeSnapshot struct {
 	Prune     bool
 	Manual    AgeWeight
 	HealthKit AgeWeight
+	// Basis is the sex, weight and birth year the snapshot was read with. The save hands it back and compares it
+	// under lockApply, so a PATCH between the two is not undone by a write of weeks computed before it (D336).
+	Basis AgeProfile
 }
 
 // AgeRead describes the account and consent admitted by the route.
@@ -83,15 +88,16 @@ func (s *Store) ReadRyftAge(ctx context.Context, in AgeRead) (AgeSnapshot, error
 		if grant == nil || !in.NamesAge(grant.PolicyVersion) {
 			return ErrAgeConsentChanged
 		}
-		var birth *int
-		if err := tx.QueryRow(ctx, `SELECT birth_year FROM users WHERE id=$1`, in.User).Scan(&birth); err != nil {
+		basis, err := ageProfileOf(ctx, tx, in.User)
+		if err != nil {
 			return err
 		}
 		// The route admitted this birth year for the window's end (D336); the snapshot holds the same rule.
-		if birth == nil || *birth != in.BirthYear || !model.RyftAgeAdult(in.End.Year(), *birth) {
+		if !basis.has[2] || basis.birth != in.BirthYear || !model.RyftAgeAdult(in.End.Year(), basis.birth) {
 			return ErrAgeBirthYearChanged
 		}
-		out.Profile.BirthYear = *birth
+		out.Basis = basis
+		out.Profile.BirthYear = basis.birth
 		if err := readAgeWeeks(ctx, tx, in.User, keepFrom, last, &out); err != nil {
 			return err
 		}
@@ -263,19 +269,35 @@ func readAgeFitness(ctx context.Context, tx pgx.Tx, in AgeRead, from time.Time, 
 	return err
 }
 
-// AgeWrite contains the due weeks, deletions and the grant admitting the save.
+// AgeWrite contains the due weeks, deletions and the grant admitting the save. Basis is AgeSnapshot.Basis of the
+// read the weeks were computed from; the zero value matches no account that has a birth year.
 type AgeWrite struct {
 	User      uuid.UUID
 	Grant     *model.Consent
 	BirthYear int
+	Basis     AgeProfile
 	NamesAge  func(string) bool
 	Weeks     []AgeWeekRow
 	Delete    []string
 	KeepFrom  string
 }
 
-// SaveRyftAgeWeeks is the write-on-read transaction (D336, D100).
+// SaveRyftAgeWeeks is the write-on-read transaction (D336, D100). Under lockApply it rechecks the grant and the
+// profile the weeks were computed from, then sends every upsert and the delete in one round trip, so the lock is
+// not held across one trip per week.
 func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) error {
+	batch := &pgx.Batch{}
+	for _, row := range in.Weeks {
+		// The rule holds for every stored week (the CHECK at 18 is only the legal floor under it).
+		if end, err := time.Parse(time.DateOnly, row.WeekEnd); err != nil || !model.RyftAgeAdult(end.Year(), in.BirthYear) {
+			continue
+		}
+		if err := queueAgeWeek(batch, in.User, row); err != nil {
+			return ageStoreError{err}
+		}
+	}
+	batch.Queue(deleteRyftAgeWeeks+` AND (week_end < $2::date OR week_end = ANY($3::text[]::date[]))`,
+		in.User, in.KeepFrom, in.Delete)
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '500ms'`); err != nil {
 			return err
@@ -287,29 +309,23 @@ func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) error {
 		if current == nil || !in.NamesAge(current.PolicyVersion) || !sameGrant(current, in.Grant) {
 			return ErrAgeConsentChanged
 		}
-		var birth *int
-		if err := tx.QueryRow(ctx, `SELECT birth_year FROM users WHERE id=$1`, in.User).Scan(&birth); err != nil {
+		// Sex and weight are read under the lock with the birth year: a PATCH that changed one of them after the
+		// snapshot erased the weeks, and these must not be written back over it (S-S1).
+		now, err := ageProfileOf(ctx, tx, in.User)
+		if err != nil {
 			return err
 		}
-		if birth == nil || *birth != in.BirthYear {
+		if !now.has[2] || now.birth != in.BirthYear {
 			return ErrAgeBirthYearChanged
 		}
-		for _, row := range in.Weeks {
-			// The rule holds for every stored week (the CHECK at 18 is only the legal floor under it).
-			if end, err := time.Parse(time.DateOnly, row.WeekEnd); err != nil || !model.RyftAgeAdult(end.Year(), in.BirthYear) {
-				continue
-			}
-			if err := upsertAgeWeek(ctx, tx, in.User, row); err != nil {
-				return err
-			}
+		if now != in.Basis {
+			return ErrAgeProfileChanged
 		}
-		_, err = tx.Exec(ctx, deleteRyftAgeWeeks+` AND (week_end < $2::date OR week_end = ANY($3::text[]::date[]))`,
-			in.User, in.KeepFrom, in.Delete)
-		return err
+		return tx.SendBatch(ctx, batch).Close()
 	})
 	var pgErr *pgconn.PgError
 	switch {
-	case err == nil, errors.Is(err, ErrAgeConsentChanged), errors.Is(err, ErrAgeBirthYearChanged):
+	case err == nil, errors.Is(err, ErrAgeConsentChanged), errors.Is(err, ErrAgeBirthYearChanged), errors.Is(err, ErrAgeProfileChanged):
 		return err
 	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
 		return ErrAgeBusy
@@ -318,7 +334,10 @@ func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) error {
 	}
 }
 
-func upsertAgeWeek(ctx context.Context, tx pgx.Tx, user uuid.UUID, row AgeWeekRow) error {
+// queueAgeWeek queues the idempotent upsert of one week. A conflicting row is rewritten only when the model, the
+// day inputs (the digest) or the components differ: the components hold the fitness part, which derives from the
+// profile and which the digest does not cover (D336).
+func queueAgeWeek(b *pgx.Batch, user uuid.UUID, row AgeWeekRow) error {
 	if len(row.Components) != 6 {
 		return errors.New("invalid RYFT Age components")
 	}
@@ -330,7 +349,7 @@ func upsertAgeWeek(ctx context.Context, tx pgx.Tx, user uuid.UUID, row AgeWeekRo
 	if row.Interval != nil {
 		low, high = &row.Interval.Low, &row.Interval.High
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO ryft_age_weeks AS w
+	b.Queue(`INSERT INTO ryft_age_weeks AS w
 		(user_id, week_end, window_from, status, chronological_age, age, delta, interval_low, interval_high,
 		confidence, valid_weeks, components, model_version, inputs_digest, computed_at)
 		VALUES ($1,$2::date,$3::date,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb,$13,$14,$15)
@@ -339,10 +358,11 @@ func upsertAgeWeek(ctx context.Context, tx pgx.Tx, user uuid.UUID, row AgeWeekRo
 		age=EXCLUDED.age, delta=EXCLUDED.delta, interval_low=EXCLUDED.interval_low, interval_high=EXCLUDED.interval_high,
 		confidence=EXCLUDED.confidence, valid_weeks=EXCLUDED.valid_weeks, components=EXCLUDED.components,
 		model_version=EXCLUDED.model_version, inputs_digest=EXCLUDED.inputs_digest, computed_at=EXCLUDED.computed_at
-		WHERE w.inputs_digest IS DISTINCT FROM EXCLUDED.inputs_digest OR w.model_version IS DISTINCT FROM EXCLUDED.model_version`,
+		WHERE w.inputs_digest IS DISTINCT FROM EXCLUDED.inputs_digest OR w.model_version IS DISTINCT FROM EXCLUDED.model_version
+		   OR w.components IS DISTINCT FROM EXCLUDED.components`,
 		user, row.WeekEnd, row.WindowFrom, row.Status, row.ChronologicalAge, row.Age, row.Delta, low, high,
 		row.Confidence, row.ValidWeeks, string(parts), row.ModelVersion, row.Digest, row.ComputedAt)
-	return err
+	return nil
 }
 
 // The two per-day keys of D334, which D336 keeps only for a consenting adult. stripHeartZoneKeys is the update's
@@ -376,6 +396,9 @@ type ageProfile struct {
 	has    [3]bool // sex, weight, birth year set
 }
 
+// AgeProfile is ageProfile for the route, which only carries it from a read to the save (opaque outside the package).
+type AgeProfile = ageProfile
+
 func ageProfileOf(ctx context.Context, q querier, user uuid.UUID) (ageProfile, error) {
 	var sex *string
 	var weight *float64
@@ -399,8 +422,9 @@ func ageProfileOf(ctx context.Context, q querier, user uuid.UUID) (ageProfile, e
 
 // eraseAgeAfterProfileChange is UpdateUserAt's part of D336, inside its transaction under lockApply: a change of
 // sex, weight or birth year deletes all of the account's weekly rows (they are rebuilt on the next read, and a
-// cleared value must not survive in them), and a birth year change also strips the day keys of every day the new
-// year fails (all of them when it is cleared).
+// cleared sex or weight must not survive in them), and a birth year change also strips the day keys of every day the
+// new year fails. A birth year cannot be cleared (PATCH /v1/me has no null for it: model.UserPatch.BirthYear is a
+// plain pointer), so it is set in both profiles whenever it differs.
 func eraseAgeAfterProfileChange(ctx context.Context, tx pgx.Tx, user uuid.UUID, before, after ageProfile) error {
 	if before == after {
 		return nil
@@ -411,13 +435,12 @@ func eraseAgeAfterProfileChange(ctx context.Context, tx pgx.Tx, user uuid.UUID, 
 	if before.has[2] == after.has[2] && before.birth == after.birth {
 		return nil
 	}
-	query, args := stripHeartZoneAllDays, []any{user}
-	if after.has[2] {
-		query = `UPDATE daily_scores SET ` + stripHeartZoneKeys + ` WHERE user_id=$1 AND ` + hasHeartZoneKeysSQL +
-			` AND ` + failsAdultRuleSQL
-		args = append(args, after.birth, model.RyftAgeAdultYears)
+	if !after.has[2] {
+		// Unreachable today. Were a clear ever added, nothing may be kept without a birth year.
+		return eraseRyftAge(ctx, tx, user)
 	}
-	if _, err := tx.Exec(ctx, query, args...); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE daily_scores SET `+stripHeartZoneKeys+` WHERE user_id=$1 AND `+hasHeartZoneKeysSQL+
+		` AND `+failsAdultRuleSQL, user, after.birth, model.RyftAgeAdultYears); err != nil {
 		return ageStoreError{err}
 	}
 	return nil
@@ -426,32 +449,72 @@ func eraseAgeAfterProfileChange(ctx context.Context, tx pgx.Tx, user uuid.UUID, 
 // SweepRyftAgeWeeks is the api tick's step (D336): it deletes the weekly rows and strips the day keys that the
 // account's current consent or birth year no longer admits.
 func (s *Store) SweepRyftAgeWeeks(ctx context.Context) error {
-	return s.sweepRyftAgeWeeks(ctx, model.RyftAgePolicyVersions())
+	return s.sweepRyftAgeWeeks(ctx, model.RyftAgePolicyVersions(), ageSweepBatch)
 }
 
-// sweepRyftAgeWeeks takes the versions that name RYFT Age from the caller (no second list in SQL). Two idempotent
-// statements: an account without a current grant to one of them, or without a birth year, keeps neither weeks nor
-// day keys, and a week or day whose year fails model.RyftAgeAdult goes whatever the consent.
-func (s *Store) sweepRyftAgeWeeks(ctx context.Context, namingVersions []string) error {
+// ageSweepBatch bounds the accounts one tick sweeps; a swept account no longer matches, so the next tick takes the
+// next ones.
+const ageSweepBatch = 100
+
+// ageCutoffSQL is the first date the account u (a row of users in the enclosing query) may no longer keep RYFT Age
+// data for: 'infinity' when it may keep none (no birth year, or a current consent that does not name RYFT Age: names
+// is the text[] parameter), else the first day of the year in which the account is certainly 18, which is the rule
+// model.RyftAgeAdult (year − birth year ≥ years, the int parameter) written as a date. Weeks and days before it go.
+func ageCutoffSQL(names, years string) string {
+	return `CASE WHEN u.birth_year IS NULL OR NOT EXISTS (SELECT 1 FROM (` + strings.Replace(currentConsentSQL, "$1", "u.id", 1) + `) c
+		WHERE c.policy_version = ANY(` + names + `::text[]))
+		THEN 'infinity'::date ELSE make_date(u.birth_year + ` + years + `::int, 1, 1) END`
+}
+
+var (
+	// The accounts that still hold something their cutoff refuses ($1 the naming versions, $2 the years, $3 the
+	// limit). The accounts come from users first; each probe is a range of that one account's primary key
+	// (week_end, day), so a tick reads the accounts' own rows only.
+	ageSweepSelect = `SELECT u.id FROM public.users u
+		CROSS JOIN LATERAL (SELECT ` + ageCutoffSQL("$1", "$2") + ` AS cutoff) k
+		WHERE EXISTS (SELECT 1 FROM ryft_age_weeks w WHERE w.user_id=u.id AND w.week_end < k.cutoff)
+		   OR EXISTS (SELECT 1 FROM daily_scores d WHERE d.user_id=u.id AND d.day < k.cutoff AND d.` + hasHeartZoneKeysSQL + `)
+		ORDER BY u.id LIMIT $3`
+	// The per-account statements ($1 the account, $2 the naming versions, $3 the years) read the account's cutoff
+	// again in their own snapshot, so a grant or a PATCH since the select is honoured.
+	ageSweepWeeks = `DELETE FROM ryft_age_weeks WHERE user_id=$1 AND week_end <
+		(SELECT ` + ageCutoffSQL("$2", "$3") + ` FROM public.users u WHERE u.id=$1)`
+	ageSweepDays = `UPDATE daily_scores d SET ` + stripHeartZoneKeys + ` WHERE d.user_id=$1 AND d.` + hasHeartZoneKeysSQL + `
+		AND d.day < (SELECT ` + ageCutoffSQL("$2", "$3") + ` FROM public.users u WHERE u.id=$1)`
+)
+
+// sweepRyftAgeWeeks takes the versions that name RYFT Age from the caller (no second list in SQL). It selects up to
+// limit accounts that hold weeks or day keys their cutoff refuses, then deletes and strips per account (one round
+// trip, one transaction each). Idempotent: a swept account no longer matches. It stops at ctx's deadline and says
+// so; the accounts left are the next tick's.
+func (s *Store) sweepRyftAgeWeeks(ctx context.Context, namingVersions []string, limit int) error {
 	if namingVersions == nil {
 		namingVersions = []string{} // nil would go as NULL
 	}
-	consent := func(user string) string {
-		return `NOT EXISTS (SELECT 1 FROM (` + strings.Replace(currentConsentSQL, "$1", user, 1) + `) c
-			WHERE c.policy_version = ANY($1::text[]))`
+	rows, err := s.pool.Query(ctx, ageSweepSelect, namingVersions, model.RyftAgeAdultYears, limit)
+	if err != nil {
+		return ageSweepError(ctx, err)
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM ryft_age_weeks w USING users u
-		WHERE u.id=w.user_id AND (u.birth_year IS NULL
-		  OR extract(year FROM w.week_end)::int - u.birth_year < $2::int
-		  OR `+consent("w.user_id")+`)`, namingVersions, model.RyftAgeAdultYears); err != nil {
-		return ageStoreError{err}
+	accounts, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return ageSweepError(ctx, err)
 	}
-	if _, err := s.pool.Exec(ctx, `UPDATE daily_scores d SET `+stripHeartZoneKeys+` FROM users u
-		WHERE u.id=d.user_id AND d.`+hasHeartZoneKeysSQL+`
-		  AND (u.birth_year IS NULL
-		  OR extract(year FROM d.day)::int - u.birth_year < $2::int
-		  OR `+consent("d.user_id")+`)`, namingVersions, model.RyftAgeAdultYears); err != nil {
-		return ageStoreError{err}
+	for _, id := range accounts {
+		batch := &pgx.Batch{}
+		batch.Queue(ageSweepWeeks, id, namingVersions, model.RyftAgeAdultYears)
+		batch.Queue(ageSweepDays, id, namingVersions, model.RyftAgeAdultYears)
+		if err := s.pool.SendBatch(ctx, batch).Close(); err != nil {
+			return ageSweepError(ctx, err)
+		}
 	}
 	return nil
+}
+
+// ageSweepError is a sweep failure without its cause's text (it can hold values): the fixed store error, or, when
+// the step's deadline ended it, a line that says so.
+func ageSweepError(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("the RYFT Age sweep ran out of time, the next tick goes on: %w", ctx.Err())
+	}
+	return ageStoreError{err}
 }

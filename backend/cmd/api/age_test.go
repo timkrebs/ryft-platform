@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/http"
@@ -156,13 +157,38 @@ func TestAgeReadFailureUsesFixedError(t *testing.T) {
 		t.Fatal(err)
 	}
 	pool.Close()
-	h := &handler{st: store.New(pool)}
+	var logs strings.Builder
+	h := &handler{st: store.New(pool), log: slog.New(slog.NewJSONHandler(&logs, nil))}
 	req := httptest.NewRequest(http.MethodGet, agePath, nil)
 	out := httptest.NewRecorder()
 	h.getAge(out, req)
 	if out.Code != 503 || out.Header().Get("Retry-After") != "5" ||
 		!strings.Contains(out.Body.String(), "temporarily unavailable") || strings.Contains(out.Body.String(), "closed pool") {
 		t.Fatalf("unexpected failure response %d: %s", out.Code, out.Body)
+	}
+	// One fixed line with a closed reason, at ERROR; the error itself (it can carry a value) is not logged (I-B10).
+	var line map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(logs.String())), &line); err != nil {
+		t.Fatalf("expected one log line, got %q: %v", logs.String(), err)
+	}
+	if line["msg"] != "ryft age unavailable" || line["reason"] != "flag" || line["level"] != "ERROR" || len(line) != 4 ||
+		strings.Contains(logs.String(), "closed pool") {
+		t.Fatalf("unexpected failure line: %s", logs.String())
+	}
+}
+
+// A request the client abandoned is not a fault of the route: its closed reason is "canceled", at WARN (I-B5).
+func TestAgeReadFailureOfAGoneClientIsCanceled(t *testing.T) {
+	var logs strings.Builder
+	h := &handler{log: slog.New(slog.NewJSONHandler(&logs, nil))}
+	out := httptest.NewRecorder()
+	h.ageReadFailed(context.Background(), out, ageReadSnapshot, fmt.Errorf("read: %w", context.Canceled))
+	var line map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(logs.String())), &line); err != nil {
+		t.Fatal(err)
+	}
+	if out.Code != 503 || line["reason"] != "canceled" || line["level"] != "WARN" {
+		t.Fatalf("%d %s", out.Code, logs.String())
 	}
 }
 
@@ -406,7 +432,9 @@ func checkAgeLog(t *testing.T, logs string, body []byte) {
 func TestAgeWriteLogReasons(t *testing.T) {
 	for err, want := range map[error]string{
 		store.ErrAgeBusy: "busy", store.ErrAgeConsentChanged: "consent_changed",
-		store.ErrAgeBirthYearChanged: "birth_year_changed", errors.New("private row data"): "error",
+		store.ErrAgeBirthYearChanged: "birth_year_changed", store.ErrAgeProfileChanged: "profile_changed",
+		context.Canceled: "canceled", fmt.Errorf("RYFT Age store operation failed: %w", context.DeadlineExceeded): "canceled",
+		errors.New("private row data"): "error",
 	} {
 		got, level := ageWriteFailure(err)
 		if got != want || (level == slog.LevelError) != (want == "error") {

@@ -25,6 +25,7 @@ type fake struct {
 	scored     string // the model the day is scored with
 	beta       bool
 	ageFlag    bool
+	ageServes  bool // GET /v1/age answers 200 with a status instead of 403 consent_required
 	consent    string
 	consented  []string
 	synced     int
@@ -76,6 +77,10 @@ func (f *fake) handler(t *testing.T, now time.Time) http.Handler {
 		_ = json.NewEncoder(w).Encode(model.RemoteConfig{PrivacyPolicyVersion: "2026-10-20", Flags: map[string]bool{model.FlagRyftAge: f.ageFlag}})
 	}))
 	mux.HandleFunc("GET /v1/age", authed(func(w http.ResponseWriter, _ *http.Request) {
+		if f.ageFlag && f.ageServes {
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "locked"}) // the api's answer to a covering consent
+			return
+		}
 		if f.ageFlag {
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]string{"code": model.CodeConsentRequired})
@@ -154,6 +159,30 @@ func TestSmokePasses(t *testing.T) {
 	f2 := &fake{model: "m", scored: "m", beta: true, ageFlag: true, consent: "2026-10-20"}
 	if _, err := run(t, f2, nil); err != nil || len(f2.consented) != 0 {
 		t.Fatalf("err %v, consented %v", err, f2.consented)
+	}
+}
+
+// D336 (review I-B4): with the flag on the smoke expects 403 consent_required only while the current policy version
+// does not name RYFT Age; once it does (January), a 200 with a status, with no change to the smoke.
+func TestSmokeAgeGateFollowsTheNamingVersion(t *testing.T) {
+	covers := func(c *Config) { c.NamesAge = func(v string) bool { return v == "2026-10-20" } }
+	for name, c := range map[string]struct {
+		f    *fake
+		mod  func(*Config)
+		want string // "" passes
+	}{
+		"flag off, 404":                 {&fake{model: "m", scored: "m", beta: true}, covers, ""},
+		"not named, 403":                {&fake{model: "m", scored: "m", beta: true, ageFlag: true}, nil, ""},
+		"named, 200 with a status":      {&fake{model: "m", scored: "m", beta: true, ageFlag: true, ageServes: true}, covers, ""},
+		"named but the api still 403s":  {&fake{model: "m", scored: "m", beta: true, ageFlag: true}, covers, "expected launch gate HTTP 200, got 403"},
+		"not named but the api answers": {&fake{model: "m", scored: "m", beta: true, ageFlag: true, ageServes: true}, nil, "expected launch gate HTTP 403, got 200"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, c.f, c.mod)
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Fatalf("err %v, want %q", err, c.want)
+			}
+		})
 	}
 }
 

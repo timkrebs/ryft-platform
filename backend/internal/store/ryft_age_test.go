@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -147,7 +148,7 @@ func TestRyftAgeSweepKeepsOnlyEligibleWeeks(t *testing.T) {
 	seedAgeWeek(t, pool, young, "2026-11-29")
 	seedHeartZoneDay(t, pool, young, "2026-01-01")
 	for range 2 {
-		if err := st.sweepRyftAgeWeeks(ctx, []string{"2026-11-28"}); err != nil {
+		if err := st.sweepRyftAgeWeeks(ctx, []string{"2026-11-28"}, ageSweepBatch); err != nil {
 			t.Fatal(err)
 		}
 		var user uuid.UUID
@@ -226,7 +227,11 @@ func TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks(t *testing.T) {
 		WeekEnd: day, WindowFrom: "2026-08-31", Status: "ok", ChronologicalAge: 30, Age: 29, Delta: -1,
 		Confidence: "high", ValidWeeks: 5, Components: make([]model.RyftAgeComponent, 6), ModelVersion: "2026.11.3", ComputedAt: now,
 	}, Digest: []byte{1}}
-	in := AgeWrite{User: user, Grant: current.Consent, BirthYear: birth, NamesAge: model.NamesProfileBody, Weeks: []AgeWeekRow{row}, KeepFrom: day}
+	basis, err := ageProfileOf(ctx, pool, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := AgeWrite{User: user, Grant: current.Consent, BirthYear: birth, Basis: basis, NamesAge: model.NamesProfileBody, Weeks: []AgeWeekRow{row}, KeepFrom: day}
 	for _, change := range []bool{false, false, true} {
 		in.Weeks[0].ComputedAt = in.Weeks[0].ComputedAt.Add(time.Minute)
 		want := now.Add(time.Minute)
@@ -241,6 +246,33 @@ func TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks(t *testing.T) {
 		if err := pool.QueryRow(ctx, `SELECT computed_at FROM ryft_age_weeks WHERE user_id=$1`, user).Scan(&at); err != nil || !at.Equal(want) {
 			t.Fatalf("unexpected computed_at: %v", err)
 		}
+	}
+	// I-B1: only the components differ (the fitness part followed a changed profile; the digest and the model are the
+	// same): the row is rewritten, and a repeat of the same save is a no-op again.
+	componentYears := func() (years string, at time.Time) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT components->0->>'years', computed_at FROM ryft_age_weeks WHERE user_id=$1`, user).
+			Scan(&years, &at); err != nil {
+			t.Fatal(err)
+		}
+		return years, at
+	}
+	in.Weeks[0].Components[0].Years = 0.25
+	in.Weeks[0].ComputedAt = in.Weeks[0].ComputedAt.Add(time.Minute)
+	if err := st.SaveRyftAgeWeeks(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	years, at := componentYears()
+	if years != "0.25" || !at.Equal(in.Weeks[0].ComputedAt) {
+		t.Fatalf("a fitness-only change must rewrite the row: years %s, computed_at %v", years, at)
+	}
+	stored := at
+	in.Weeks[0].ComputedAt = in.Weeks[0].ComputedAt.Add(time.Minute)
+	if err := st.SaveRyftAgeWeeks(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	if years, at = componentYears(); years != "0.25" || !at.Equal(stored) {
+		t.Fatalf("the same components must leave the row alone: years %s, computed_at %v", years, at)
 	}
 	lock, err := pool.Begin(ctx)
 	if err != nil {
@@ -277,5 +309,135 @@ func TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks(t *testing.T) {
 	}
 	if err := st.SaveRyftAgeWeeks(ctx, in); !errors.Is(err, ErrAgeConsentChanged) {
 		t.Fatalf("the old grant must stay refused after re-grant: %v", err)
+	}
+}
+
+// I-B2 (S-S1): a PATCH of sex or weight between the snapshot and the save erased the weeks; the save, computed from
+// the snapshot, is refused under lockApply and does not write them back.
+func TestRyftAgeSaveRechecksSexAndWeight(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	maxHR := 190
+	if _, err := st.UpdateUser(ctx, user, patchOf(t, `{"birth_year":1996,"sex":"female","weight_kg":70}`), &maxHR); err != nil {
+		t.Fatal(err)
+	}
+	const day = "2026-11-29"
+	// snapshot is what the route holds after its read: the grant and the profile as they were.
+	snapshot := func() AgeWrite {
+		t.Helper()
+		current, _, err := st.GetUser(ctx, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		basis, err := ageProfileOf(ctx, pool, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := AgeWeekRow{RyftAgeWeek: model.RyftAgeWeek{
+			WeekEnd: day, WindowFrom: "2026-08-31", Status: "ok", ChronologicalAge: 30, Age: 29, Delta: -1,
+			Confidence: "high", ValidWeeks: 5, Components: make([]model.RyftAgeComponent, 6), ModelVersion: "2026.11.3",
+			ComputedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+		}, Digest: []byte{1}}
+		return AgeWrite{User: user, Grant: current.Consent, BirthYear: 1996, Basis: basis, NamesAge: model.NamesProfileBody,
+			Weeks: []AgeWeekRow{row}, KeepFrom: day}
+	}
+	weeks := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, user).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	for _, tc := range []struct{ name, patch string }{
+		{"weight cleared", `{"weight_kg":null}`},
+		{"weight set", `{"weight_kg":72}`},
+		{"sex cleared", `{"sex":null}`},
+		{"sex set", `{"sex":"male"}`},
+	} {
+		held := snapshot()
+		if _, err := st.UpdateUser(ctx, user, patchOf(t, tc.patch), &maxHR); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if err := st.SaveRyftAgeWeeks(ctx, held); !errors.Is(err, ErrAgeProfileChanged) || weeks() != 0 {
+			t.Fatalf("%s: the save of an older snapshot must be refused and write nothing: %v, %d weeks", tc.name, err, weeks())
+		}
+		if err := st.SaveRyftAgeWeeks(ctx, snapshot()); err != nil || weeks() != 1 {
+			t.Fatalf("%s: a snapshot read after the PATCH saves: %v, %d weeks", tc.name, err, weeks())
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM ryft_age_weeks WHERE user_id=$1`, user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SaveRyftAgeWeeks(ctx, AgeWrite{User: user, Grant: snapshot().Grant, BirthYear: 1996, NamesAge: model.NamesProfileBody,
+		Weeks: snapshot().Weeks, KeepFrom: day}); !errors.Is(err, ErrAgeProfileChanged) {
+		t.Fatalf("a save without its snapshot's profile must be refused: %v", err)
+	}
+}
+
+// I-B3: a tick sweeps at most its limit of accounts, each one fully; a swept account no longer matches, so the next
+// tick takes the rest, and a tick that finds nothing writes nothing.
+func TestRyftAgeSweepIsBoundedPerTick(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	var users []uuid.UUID
+	for range 5 {
+		user := uuid.New()
+		users = append(users, user)
+		if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+			t.Fatal(err)
+		}
+		seedAgeWeek(t, pool, user, "2026-11-29") // no birth year, no consent: nothing may stay
+		seedHeartZoneDay(t, pool, user, "2026-11-28")
+	}
+	left := func() (weeks, days int) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks WHERE user_id = ANY($1)`, users).Scan(&weeks); err != nil {
+			t.Fatal(err)
+		}
+		for user, got := range heartZoneDays(t, pool) {
+			if slices.Contains(users, user) {
+				days += len(got)
+			}
+		}
+		return weeks, days
+	}
+	for _, want := range []int{3, 1, 0, 0} {
+		if err := st.sweepRyftAgeWeeks(ctx, []string{"2026-11-28"}, 2); err != nil {
+			t.Fatal(err)
+		}
+		if weeks, days := left(); weeks != want || days != want {
+			t.Fatalf("%d weeks and %d day keys left, want %d of each", weeks, days, want)
+		}
+	}
+}
+
+// I-B3: a sweep that is out of time says so, without a value, and the next tick goes on.
+func TestRyftAgeSweepReportsItsDeadline(t *testing.T) {
+	st, _ := testStore(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := st.sweepRyftAgeWeeks(ctx, nil, ageSweepBatch)
+	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "ran out of time") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+// I-B8: the sweep puts the account into currentConsentSQL by replacing its one `$1`; a second one (or none) would
+// leave the replacement half done.
+func TestCurrentConsentSQLHoldsItsUserParameterOnce(t *testing.T) {
+	if n := strings.Count(currentConsentSQL, "$1"); n != 1 {
+		t.Fatalf("currentConsentSQL holds $1 %d times; the sweep's replacement needs exactly one", n)
+	}
+	cutoff := ageCutoffSQL("$2", "$3")
+	if strings.Contains(cutoff, "$1") || strings.Count(cutoff, "user_id=u.id") != 1 {
+		t.Fatalf("the cutoff must take the account from the enclosing users row only: %s", cutoff)
 	}
 }

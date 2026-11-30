@@ -48,7 +48,13 @@ func (s tickSteps) ticks() []eventbus.Tick {
 		{Name: "app attest purge", Run: s.attest},
 	}
 	if s.ageSweep != nil {
-		steps = append(steps, eventbus.Tick{Name: "ryft age sweep", Run: s.ageSweep})
+		// Its own deadline inside the tick's 45 s, like the connect database steps (dbStepBudget): a sweep that runs
+		// out ends itself and leaves the rest of the tick; the accounts it did not reach are the next tick's.
+		steps = append(steps, eventbus.Tick{Name: "ryft age sweep", Run: func(ctx context.Context) error {
+			sctx, cancel := context.WithTimeout(ctx, dbStepBudget)
+			defer cancel()
+			return s.ageSweep(sctx)
+		}})
 	}
 	if s.wearables != nil {
 		steps = append(steps, eventbus.Tick{Name: "wearable inbox", Run: s.wearables})
