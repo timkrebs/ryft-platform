@@ -216,18 +216,22 @@ func TestSickModeReachesGuidanceBudgetAndFreeze(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec("UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1", athlete)
-	if _, err := st.PutN2RProfile(ctx, athlete, model.N2RProfile{Sex: "female", BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+	// The api's recovery rig's pilot: its plan keeps the deficit until the status says sick.
+	if _, err := st.PutN2RProfile(ctx, athlete, model.N2RProfile{Sex: "unspecified", BodyMassKG: 70, ExpectedBedtime: "23:15"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutCoachingGoal(ctx, athlete, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, now.AddDate(0, 0, -3)); err != nil {
+	if _, err := st.PutCoachingGoal(ctx, athlete, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 178}, now.AddDate(0, 0, -3)); err != nil {
 		t.Fatal(err)
 	}
 	insertStatusFixtures(t, st, athlete, []periodFixture{{model.StatusSick, day, day}})
+	// Without logged intake the availability is unknown, so the deficit is suspended
+	// either way; the sick mode shows in the carbohydrate floor, 4.5 g/kg (plan.go).
+	const floor = 4.5 * 70
+	// Carbohydrate targets in grams: the plan, the briefing's N2R, the guidance's
+	// N2R, n2r.budget on the Nutrition day and the frozen plan.
 	type view struct {
-		suspended       bool
-		briefing, guide float64
-		budget, plan    float64
-		reasons         []string
+		plan, briefing, guide, budget, frozen float64
+		reasons                               []string
 	}
 	read := func() view {
 		t.Helper()
@@ -243,39 +247,35 @@ func TestSickModeReachesGuidanceBudgetAndFreeze(t *testing.T) {
 		if err != nil || len(days) != 1 || days[0].N2R == nil {
 			t.Fatalf("nutrition days: %+v, %v", days, err)
 		}
-		return view{b.Plan.DeficitSuspended, b.N2R.Budget.EnergyTarget, g.Score.Budget.EnergyTarget,
-			days[0].N2R.Budget.EnergyTarget, b.Plan.EnergyKcal, b.Reasons}
-	}
-	frozen := func() bool {
-		t.Helper()
 		exec("DELETE FROM nutrition.daily_energy_states WHERE user_id=$1", athlete)
 		if err := st.RefreshCoaching(ctx, now, statusTestVersion, func(id uuid.UUID) bool { return id == athlete }); err != nil {
 			t.Fatal(err)
 		}
-		var suspended bool
-		if err := root.QueryRow(ctx, `SELECT coalesce((plan->>'deficit_suspended')::bool, false)
-			FROM nutrition.daily_energy_states WHERE user_id=$1 AND day=$2::date`, athlete, day).Scan(&suspended); err != nil {
+		var frozen float64
+		if err := root.QueryRow(ctx, `SELECT (plan->>'carb_target_g')::float8
+			FROM nutrition.daily_energy_states WHERE user_id=$1 AND day=$2::date`, athlete, day).Scan(&frozen); err != nil {
 			t.Fatal(err)
 		}
-		return suspended
+		return view{b.Plan.CarbsG, b.N2R.Budget.CarbTarget, g.Score.Budget.CarbTarget, days[0].N2R.Budget.CarbTarget, frozen, b.Reasons}
+	}
+	normalDay := func(v view) bool {
+		return v.plan < floor && v.briefing == v.plan && v.guide == v.plan && v.budget == v.plan && v.frozen == v.plan &&
+			!slices.Contains(v.reasons, model.ReasonStatusSick)
 	}
 
 	off := read() // the flag is seeded off: the stored period counts nowhere
-	if off.suspended || slices.Contains(off.reasons, model.ReasonStatusSick) || frozen() {
+	if !normalDay(off) {
 		t.Fatalf("flag off: %+v", off)
 	}
 	exec("UPDATE feature_flags SET enabled=true, rollout_pct=100 WHERE key=$1", model.FlagTodayRecommendation)
 	sick := read()
-	if !sick.suspended || sick.briefing == off.briefing || sick.guide == off.guide || sick.budget == off.budget ||
-		sick.plan != sick.briefing || !slices.Contains(sick.reasons, model.ReasonStatusSick) {
-		t.Fatalf("sick: %+v, flag off: %+v", sick, off)
-	}
-	if !frozen() {
-		t.Fatal("the frozen plan is not the protective one the user was shown")
+	if sick.plan < floor || sick.briefing != sick.plan || sick.guide != sick.plan || sick.budget != sick.plan ||
+		sick.frozen != sick.plan || !slices.Contains(sick.reasons, model.ReasonStatusSick) {
+		t.Fatalf("sick: %+v, want every carbohydrate target at least %v", sick, floor)
 	}
 	namesAthleteStatus = restore // the published policies name no status yet
-	if published := read(); published.suspended || published.guide != off.guide || published.budget != off.budget || frozen() {
-		t.Fatalf("under the published policy list: %+v", published)
+	if published := read(); !normalDay(published) || published.plan != off.plan {
+		t.Fatalf("under the published policy list: %+v, flag off: %+v", published, off)
 	}
 }
 
