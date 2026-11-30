@@ -121,9 +121,9 @@ BLS_CURATION_PATH = Path(__file__).with_name("bls_curation.v1.json")
 # Part of the BLS dataset version (bls_input_digest). Bump it when bls_row_food, the forms, the main groups, the alias
 # logic or the categorizer's output for BLS changes: the same CSV then gives `updated`, never `conflict`.
 BLS_TRANSFORM_VERSION = "bls2"  # bls2 (D313): the BLS energy rule and the fibre in the mass guard, in validate()
-# usda2 (D324): the portion-label tables. Bump it whenever SIZES, UNITS, QUALIFIERS or clean_portion change what a
+# usda2 (D325): the portion-label tables. Bump it whenever SIZES, UNITS, QUALIFIERS or clean_portion change what a
 # USDA row's labels say. Labels are in the checksum, and merge_catalog.sql calls a changed checksum under the same
-# dataset version a `conflict`; the bump makes the relabelled rows `updated`. Before D324 the version had no such
+# dataset version a `conflict`; the bump makes the relabelled rows `updated`. Before D325 the version had no such
 # part, and D313's heads rode on the staples bump to 3.
 USDA_TRANSFORM_VERSION = "usda2"
 DATASET_VERSION_LIMIT = 100  # nutrition.food_sources.dataset_version CHECK (0043)
@@ -252,7 +252,7 @@ UNITS = (
     Unit("frankfurter", ("frankfurter", "frankfurters"), ("frankfurter", "frankfurters"), ("Würstchen", "Würstchen"), 97),
     Unit("sausage", ("sausage", "sausages"), ("sausage", "sausages"), ("Wurst", "Würste"), 98),
     Unit("order", ("order", "orders"), ("order", "orders"), ("Portion", "Portionen"), 99),
-    # D324: the next SR Legacy heads, from the dry run's `unmapped_heads` of 2026-11-29 (1,332 left after D313).
+    # D325: the next SR Legacy heads, from the dry run's `unmapped_heads` of 2026-11-29 (1,332 left after D313).
     # Labels only: the grams stay USDA's. A quart is named, not converted: SR Legacy uses it for liquids and for
     # berries (a US dry quart is 1,101 ml, a liquid one 946 ml), and the text does not say which.
     Unit("ear", ("ear", "ears"), ("ear", "ears"), ("Kolben", "Kolben"), 47),

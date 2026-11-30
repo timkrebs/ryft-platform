@@ -351,7 +351,7 @@ class PortionHeadTests(unittest.TestCase):
         label = clean_portion("cubic inch", "1", 17.0)
         self.assertEqual((label.en, label.de, label.short_en, label.short_de), ("17 g",) * 4)
 
-    # D324: the next pass. A quart is named, never converted (liquid or dry is not in the text).
+    # D325: the next pass. A quart is named, never converted (liquid or dry is not in the text).
     NEXT_HEADS = (
         ("ear, medium", "1", "1 ear, medium", "1 Kolben, mittel"), ("ears", "2", "2 ears", "2 Kolben"),
         ("roast", "1", "1 roast", "1 Braten"), ("roasts", "2", "2 roasts", "2 Braten"),

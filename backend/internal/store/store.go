@@ -791,6 +791,36 @@ func (s *Store) RatedWorkoutsBetween(ctx context.Context, userID uuid.UUID, from
 // listWorkoutsBetween reads the range; with ratings, also each workout's rating and its session load. The scoring
 // service reads without: its role has no grant on the value.
 func listWorkoutsBetween(ctx context.Context, q querier, userID uuid.UUID, from, to time.Time, includeHidden, ratings bool) ([]model.Workout, error) {
+	ws, _, err := queryWorkouts(ctx, q, userID, from, to, includeHidden, ratings, false)
+	return ws, err
+}
+
+// TrainingLoadWorkout is a visible workout with its stored heart-rate load: workouts.trimp as scoring computed it
+// (from the samples, or from the average heart rate when it has fewer than two); nil until scored.
+type TrainingLoadWorkout struct {
+	model.Workout
+	TRIMP *float64
+}
+
+// TrainingLoadWorkouts is RatedWorkoutsBetween plus each workout's stored trimp, in the same query (api only).
+func (s *Store) TrainingLoadWorkouts(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]TrainingLoadWorkout, error) {
+	ws, trimps, err := queryWorkouts(ctx, s.pool, userID, from, to, false, true, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TrainingLoadWorkout, len(ws))
+	for i := range ws {
+		out[i] = TrainingLoadWorkout{Workout: ws[i], TRIMP: trimps[i]}
+	}
+	return out, nil
+}
+
+// queryWorkouts is the shared read; trimp adds workouts.trimp as the second result (nil entries otherwise).
+func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to time.Time, includeHidden, ratings, trimp bool) ([]model.Workout, []*float64, error) {
+	stored := `NULL::float8`
+	if trimp {
+		stored = `w.trimp`
+	}
 	rating := `NULL::float8`
 	if ratings {
 		rating = `(SELECT r.session_rpe::float8 FROM workout_ratings r WHERE r.user_id = w.user_id AND r.workout_id = w.id)`
@@ -807,21 +837,24 @@ func listWorkoutsBetween(ctx context.Context, q querier, userID uuid.UUID, from,
 		  FROM workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.start_at < $3)
 		SELECT w.id, w.activity, w.start_at, w.end_at, w.avg_hr, w.max_hr, w.energy_kcal, w.distance_m, w.source, w.strain,
 		  w.muscular_load, w.session_id, w.model_version, dups.sources, CASE WHEN w.hidden THEN w.duplicate_of END,
-		  `+rating+`
+		  `+rating+`, `+stored+`
 		FROM ws w LEFT JOIN dups ON dups.id = w.id AND NOT w.hidden
 		WHERE $5::bool OR NOT w.hidden
 		ORDER BY w.start_at, w.id`, userID, from, to, model.SessionSource, includeHidden)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.Workout, error) {
+	var trimps []*float64
+	ws, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.Workout, error) {
 		var w model.Workout
-		var rpe *float64
+		var rpe, t *float64
 		err := r.Scan(&w.ID, &w.Activity, &w.Start, &w.End, &w.AvgHR, &w.MaxHR, &w.EnergyKcal, &w.DistanceM, &w.Source, &w.Strain,
-			&w.MuscularLoad, &w.SessionID, &w.ModelVersion, &w.AlsoRecordedBy, &w.DuplicateOf, &rpe)
+			&w.MuscularLoad, &w.SessionID, &w.ModelVersion, &w.AlsoRecordedBy, &w.DuplicateOf, &rpe, &t)
 		withRating(&w, rpe)
+		trimps = append(trimps, t)
 		return w, err
 	})
+	return ws, trimps, err
 }
 
 // SetWorkoutDuplicates stores which workouts of a local day are another source's
@@ -1032,6 +1065,11 @@ type ScoreRow struct {
 	model.DailyScore
 	Sleep SleepNight // zero when no sleep was recorded
 	Load  DayLoad
+	// HRWorkouts are the workouts whose window Load's heart-rate curve covers
+	// (scoring.HRCoveredWorkouts, daily_scores.hr_workouts, D321). Stored as
+	// given; nil is stored as an empty list, never as NULL (NULL is a row
+	// rolled up before 0075).
+	HRWorkouts []uuid.UUID
 }
 
 // ScoreWrite is what UpsertDailyScore changed.
@@ -1097,6 +1135,10 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		zs := string(z)
 		zones = &zs
 	}
+	hrWorkouts := row.HRWorkouts
+	if hrWorkouts == nil {
+		hrWorkouts = []uuid.UUID{} // a nil slice would go as NULL: "rolled up before 0075"
+	}
 	err = s.pool.QueryRow(ctx, `WITH old AS (SELECT recovery, `+historyColumns+`
 		  FROM daily_scores WHERE user_id=$1 AND day=$2::date)
 		INSERT INTO daily_scores
@@ -1106,9 +1148,9 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 zone_minutes, trimp, hr_min, hrv_baseline_ms, rhr_baseline, baseline_days, steps, active_kcal,
 		 muscular_trimp, strength_min, volume_kg, nap_min, sleep_quality, sleep_consistency,
 		 sleep_need_base_min, sleep_need_strain_min, sleep_need_debt_min, sleep_need_nap_min, model_version,
-		 baseline_hrv_days, baseline_rhr_days, calibrating_reason, computed_at)
+		 baseline_hrv_days, baseline_rhr_days, calibrating_reason, hr_workouts, computed_at)
 		VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-		 $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,now())
+		 $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47::uuid[],now())
 		ON CONFLICT (user_id, day) DO UPDATE SET
 		 readiness=EXCLUDED.readiness, state=EXCLUDED.state, recovery=EXCLUDED.recovery,
 		 strain=EXCLUDED.strain, sleep_performance=EXCLUDED.sleep_performance,
@@ -1126,7 +1168,8 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 sleep_need_base_min=EXCLUDED.sleep_need_base_min, sleep_need_strain_min=EXCLUDED.sleep_need_strain_min,
 		 sleep_need_debt_min=EXCLUDED.sleep_need_debt_min, sleep_need_nap_min=EXCLUDED.sleep_need_nap_min,
 		 model_version=EXCLUDED.model_version, baseline_hrv_days=EXCLUDED.baseline_hrv_days,
-		 baseline_rhr_days=EXCLUDED.baseline_rhr_days, calibrating_reason=EXCLUDED.calibrating_reason, computed_at=now()
+		 baseline_rhr_days=EXCLUDED.baseline_rhr_days, calibrating_reason=EXCLUDED.calibrating_reason,
+		 hr_workouts=EXCLUDED.hr_workouts, computed_at=now()
 		RETURNING (SELECT recovery FROM old) IS NULL AND recovery IS NOT NULL,
 		 NOT EXISTS (SELECT 1 FROM old o WHERE (`+oldHistoryInputs+`) IS NOT DISTINCT FROM (`+newHistoryInputs+`))`,
 		userID, d.Day, d.Recovery, d.Strain, d.SleepPerformance, d.SleepNeedMin, d.SleepActualMin, d.SleepDebtMin,
@@ -1135,7 +1178,7 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		zones, l.TRIMP, l.HRMin, d.HRVBaselineMS, d.RHRBaseline, d.BaselineDays, d.Steps, d.ActiveKcal,
 		l.MuscularTRIMP, d.StrengthMin, d.VolumeKG, d.NapMin, d.SleepQuality, d.SleepConsistency,
 		d.SleepNeedBaseMin, d.SleepNeedStrainMin, d.SleepNeedDebtMin, d.SleepNeedNapMin, d.ModelVersion,
-		d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason).Scan(&w.FirstRecovery, &w.InputsChanged)
+		d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts).Scan(&w.FirstRecovery, &w.InputsChanged)
 	return w, err
 }
 
@@ -1202,6 +1245,33 @@ func (s *Store) DayLoadOf(ctx context.Context, userID uuid.UUID, day string) (Da
 		}
 	}
 	return l, nil
+}
+
+// TrainingLoadDay is the stored input for a scored date's Fitness load.
+type TrainingLoadDay struct {
+	Day           string
+	TRIMP         float64
+	HRMin         int
+	MuscularTRIMP float64
+	// HRListed: the row was rolled up with 0075 and HRWorkouts is its list (daily_scores.hr_workouts, D321);
+	// false: the column is NULL (rolled up before 0075) and HRWorkouts is empty.
+	HRListed   bool
+	HRWorkouts []uuid.UUID
+}
+
+// TrainingLoadDays returns the load inputs of scored days in [from,to] (local dates).
+func (s *Store) TrainingLoadDays(ctx context.Context, userID uuid.UUID, from, to string) ([]TrainingLoadDay, error) {
+	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), coalesce(trimp, 0), coalesce(hr_min, 0), coalesce(muscular_trimp, 0),
+		hr_workouts IS NOT NULL, coalesce(hr_workouts, '{}')
+		FROM daily_scores WHERE user_id=$1 AND day >= $2::date AND day <= $3::date ORDER BY day`, userID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (TrainingLoadDay, error) {
+		var d TrainingLoadDay
+		err := r.Scan(&d.Day, &d.TRIMP, &d.HRMin, &d.MuscularTRIMP, &d.HRListed, &d.HRWorkouts)
+		return d, err
+	})
 }
 
 // SleepNights returns the nights in [from, to] (inclusive local days) that have

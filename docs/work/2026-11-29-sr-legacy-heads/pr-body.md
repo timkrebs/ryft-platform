@@ -1,5 +1,5 @@
 ## What
-After #272's writes, SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before D313). This maps the next heads (D324). Each one is decided on its own, and it changes labels only: the grams stay USDA's.
+After #272's writes, SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before D313). This maps the next heads (D325). Each one is decided on its own, and it changes labels only: the grams stay USDA's.
 
 | Head (+ plural) | Kind | EN | DE |
 |---|---|---|---|
@@ -10,7 +10,7 @@ After #272's writes, SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before
 
 **A label version for USDA.** The version becomes `py-etl4:staples3:<kind>:usda2:<sha256>` (`USDA_TRANSFORM_VERSION`, bumped with every label-table change, like BLS's `bls2`). Labels are in the checksum. Under #272's unchanged version, `merge_catalog.sql` would call every relabelled row a `conflict` and write nothing. OFF and BLS versions are unchanged.
 
-Also: #272's Foundation expectation is corrected. 0 inserted / 40 updated / 379 unchanged is right. The merge is keyed by FDC ID and the checksum leaves out the release, so every accepted ID was already in the catalogue. 498 was `processed`, 419 `accepted`. STATUS, the ETL README, D324 and the archived #272 body are fixed, and STATUS has a read-only query that shows which ZIP each stored Foundation row came from.
+Also: #272's Foundation expectation is corrected. 0 inserted / 40 updated / 379 unchanged is right. The merge is keyed by FDC ID and the checksum leaves out the release, so every accepted ID was already in the catalogue. 498 was `processed`, 419 `accepted`. STATUS, the ETL README, D325 and the archived #272 body are fixed, and STATUS has a read-only query that shows which ZIP each stored Foundation row came from.
 
 ## Expected count
 SR Legacy `unmapped_head` = 1,332 minus the counts of ear/ears, roast/roasts, quart/quarts and inch/inches in `../docs/work/2026-11-29-etl/sr-legacy-unmapped-heads.json`. This session could not read that file or download SR Legacy, so there is no local number. The next dry run confirms it.

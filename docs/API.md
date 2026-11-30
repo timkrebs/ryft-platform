@@ -28,7 +28,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Sleep — Planner | three bedtimes for a wake time, the need behind them | `GET /v1/sleep/plan?wake=07:00` |
 | Strain | day strain, zones, TRIMP, steps, active kcal, activities (a workout two sources recorded is listed once, `also_recorded_by`) | `GET /v1/days/{day}` → `score.strain`, `strain`, `workouts` |
 | Strain — workout | HR curve, zones, avg/max HR, TRIMP, strain | `GET /v1/workouts/{id}` |
-| Fitness — load tiles (D304; not served yet) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
+| Fitness — load tiles (D304, D308) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
 | Nutrition — net energy (D304; not served yet) | intake, active and resting energy and the day's balance, what is missing, how sure it is, whether the day is still going | `GET /v1/days/{day}` and `GET /v1/days?from&to` → `score.energy` (**Net energy** under `GET /v1/days`) |
 | Fitness — VO₂ max, heart-rate recovery, active time, zones, muscle freshness (D304; not served yet) | VO₂ max with its 7-day change, heart-rate recovery, active minutes, active kcal, the five heart-rate zones, a freshness figure per muscle | `GET /v1/days/{day}` → `score.vo2max`, `vo2max_delta_7d`, `hrr_bpm`, `active_min`, `score.active_kcal`, `strain.zone_min`, `muscles` (**Fitness tiles** under `GET /v1/days`) |
 | Insights | cards; charts behind them | `GET /v1/insights`, `GET /v1/trends?metric=…` |
@@ -2105,7 +2105,7 @@ scored days in `[from, to]`, oldest first; days that were never scored are absen
 | `details` | object | Free-form scoring breakdown. Not part of the typed contract, but these keys stay as they are for clients that already read them: `baseline_days`, `trimp`, `hr_minutes`, `zone_minutes`, `sleep_start`, `sleep_end` (local RFC 3339), `sleep_stages`, `sleep_has_stages`, `recovery`. Prefer the typed fields: `baseline_days`, `DayDetail.strain`, `DayDetail.sleep`. |
 | `computed_at` | timestamp | When the row was last scored. |
 | `model_version` | string? | The scoring model that computed it (`GET /v1/model`), e.g. `2026.10.1`; `null` for rows scored before versions existed, until they are rescored. A row whose version differs from `GET /v1/model` → `current` will move when it is rescored. |
-| `training_load` | `TrainingLoad?` | D304, not served yet. The cardio and the muscular load of the last 7 days against the last 28, with the optimal band: **Training load** below. Includes today so far (so a past day's figure is final, today's still moves). **Computed on read**, not stored. Not `CoachingBriefing.training_load`. |
+| `training_load` | `TrainingLoad?` | D304, D308. Cardio and muscular load over the last 7 days against the last 28, with the optimal band. Computed on read for every scored day, including today so far. `null` on the never-scored placeholder of `GET /v1/days/{day}`. See **Training load** below. Not `CoachingBriefing.training_load`. |
 | `energy` | `DayEnergy?` | D304, not served yet. Intake, active and resting energy and the net balance of the day: **Net energy** below. **Assembled on read.** |
 | `vo2max` | number? | D304, not served yet. ml/kg/min: the newest `vo2max` reading in the 30 days up to the day's end; `null` without one. |
 | `vo2max_delta_7d` | number? | D304, not served yet. `vo2max` minus the same value as of 7 days earlier; `null` when either is `null`, and **`null` unless a `vo2max` reading lies within the last 7 days up to the day's end** (an older reading alone is not a change). |
@@ -2223,25 +2223,19 @@ Examples of what a client sees for one morning: after a 03:00 Garmin sync, the `
 night, the same day with `"sleep_hr_minutes": 400, "hrv_readings": 5, "night_complete": true,
 "status": "final"`, the push, and a silent refresh for both.
 
-#### Fitness fields: training load, net energy and tiles (D304; not served yet)
+#### Fitness fields: training load, net energy and tiles (D304, D308)
 
-New optional fields of `DailyScore`, on both `GET /v1/days?from&to` and `GET /v1/days/{day}` (`score`): the
-Fitness tab already reads one day and a chart over a range, so no new route. **Absent from a server before the
-implementing change: decode every one as optional.** Old builds ignore them. On the placeholder of a day that was
-never scored (`GET /v1/days/{day}`) the new fields are `null`, like its other numbers; once a day is scored,
-`training_load` and `energy` are objects. An excerpt of one scored day (an `http` block until the server has the
-model fields):
+These optional `DailyScore` fields use the existing Fitness reads, `GET /v1/days?from&to` and
+`GET /v1/days/{day}` (`score`). `training_load` is served from 2026-11-27 (D308). Net energy and the
+other new D304 tiles are not served yet. Decode each field as optional for older servers. The
+never-scored placeholder has `null` for the fields the server serves. A scored day has an object
+for `training_load` and, once net energy is served, `energy`. The remaining planned fields look like this:
 
 ```http
 HTTP/2 200
 content-type: application/json
 
 { "score": { "day": "2026-11-26", …, "active_kcal": 640,
-    "training_load": {
-      "cardio":   { "acute_7d": 612, "chronic_28d_weekly": 540, "ratio": 1.13, "optimal_low": 432, "optimal_high": 702,
-                    "state": "optimal", "days_with_data": 27, "window_days": 28 },
-      "muscular": { "acute_7d": 118, "chronic_28d_weekly": 150, "ratio": 0.79, "optimal_low": 120, "optimal_high": 195,
-                    "state": "below", "days_with_data": 28, "window_days": 28 } },
     "energy": { "intake_kcal": 2150, "active_kcal": 640, "resting_kcal": 1712, "resting_source": "healthkit",
                 "net_kcal": -202, "missing": [], "confidence": "high", "partial_day": false },
     "vo2max": 47.5, "vo2max_delta_7d": 0.4, "hrr_bpm": 33.5, "active_min": 74, … }, … }
@@ -2271,35 +2265,50 @@ differ and must not be shown as one. The same words (`acute_7d`) name different 
 | `days_with_data` | int | Days of the 28 that count as having data (below), 0–28. |
 | `window_days` | int | `28`. |
 
-The example shows whole numbers; **decode every figure as a number**: the rounding is pinned in `SCORING.md` by
-the implementing change.
+**Decode every figure as a number.** Round `acute_7d` and `chronic_28d_weekly` to one decimal first.
+Multiply the rounded chronic value by 0.8 and 1.3 and round both band edges to one decimal. Divide the
+rounded acute and chronic values for `ratio`, then round it to two decimals. `state` compares the
+rounded acute with the rounded band, including both edges in `optimal`. With at least 21 days of data
+and rounded chronic load of zero, both band edges are zero and `ratio` is `null`. The state is
+`optimal` at zero acute load and `above` at positive acute load.
 
 The daily load behind it:
 
-- **Cardio** = the day's heart-rate TRIMP (`strain.trimp`) **plus** the TRIMP from the session RPE of the day's
-  rated workouts that have no usable heart rate (`Workout.session_rpe`, D293), so a user without a watch has a
-  cardio load. "No usable heart rate" is scoring's rule: **fewer than 2 heart-rate samples in the workout's window
-  and no `avg_hr`**; a workout with heart rate is counted once, by its samples. The rated workouts count **on
-  `strain.trimp`'s scale** (the day TRIMP's constants and its 0.25 heart-rate-reserve floor), so the two parts
-  add; `SCORING.md` pins it in the implementing change. `sex` does not enter the load.
-- **Muscular** = the sum of `muscular_trimp` of the day's completed sessions (the existing session load,
-  `DayStrain.muscular_trimp`; per-set RPE is too sparse to use).
-- **`days_with_data`**: cardio counts the days of the 28 with heart-rate data (`hr_min` > 0) or a rated
-  workout; muscular counts the days of the 28 on or after the account's first completed session.
+- **Cardio** is the stored, unrounded day TRIMP (the day's heart-rate samples) plus, for the visible workouts that
+  start that local day, the load of those **whose heart-rate curve no stored day integrated** (fewer than two of a
+  date's de-duplicated samples inside the workout window, as that date's scoring run saw them; below). The workout of
+  a Train session is left out of both cases: its sets are the muscular part, so it would be counted twice.
+  - With an `avg_hr`: the workout's own stored load, the one scoring computed from that average over its duration
+    (`0` while it is not scored yet). The day's TRIMP does not hold it, because the day integrates samples only. A
+    session rating never adds on top. This holds **whether the ratings flag is on or off.**
+  - Without an `avg_hr`, and with a valid session RPE (1-10): the rating's TRIMP, on `strain.trimp`'s scale and its
+    0.25 heart-rate-reserve floor, so a rating below 3 adds no load (it still makes a data day); `sex` does not enter
+    the load. Ratings count only while `recovery.checkin` is on for the account (the flag is their kill switch,
+    **Recovery without a watch**).
 
-A new account therefore shows `state: null`, with `ratio`, `optimal_low` and `optimal_high` `null` too, until
-21 days count; `acute_7d` and `chronic_28d_weekly` are numbers from the first day:
+  Whether a curve was integrated is what each day's scoring run recorded with that day's TRIMP, never a recount of
+  the live samples (D321): each date judges its own samples, so a workout across midnight counts its curve on the
+  date that holds two of its samples, and one sample on each side of midnight is no curve. A read takes the stored
+  days through the day after the last day it returns, so `GET /v1/days?to=D`, `?to=D+1` and `GET /v1/days/{D}` give
+  D the same load. A heart-rate upload or deletion therefore changes nothing until the rescore it triggers: the
+  number neither dips nor counts twice in between. A day last scored before this record existed (migration 0075)
+  that holds heart-rate load adds none of the workouts it may hold until it is scored again; one without heart-rate
+  load adds them as above.
+  See [Training load (Fitness)](SCORING.md#training-load-fitness).
+- **Muscular** is the stored, unrounded `muscular_trimp`, the sum of the day's completed sessions' loads.
+- **`days_with_data`**: cardio counts the days of the 28 with heart-rate data (`hr_min` > 0), with a workout that has an
+  `avg_hr` whose curve no stored day integrated (flag on or off), or with a rated workout (while the flag is on). Muscular
+  counts calendar days on or after the local date of the account's first completed session, including days without a
+  score.
 
-```http
-HTTP/2 200
-content-type: application/json
+Null stored TRIMP values contribute zero. A date without a score has no stored load, but a
+workout on it that counts as above still adds its load and counts as a cardio data day. The first example has optimal cardio load and below-band muscular load. The second
+shows a new account with only six cardio data days and no completed sessions.
 
-{ "score": { "day": "2026-11-12", …,
-    "training_load": {
-      "cardio":   { "acute_7d": 180, "chronic_28d_weekly": 45, "ratio": null, "optimal_low": null, "optimal_high": null,
-                    "state": null, "days_with_data": 6, "window_days": 28 },
-      "muscular": { "acute_7d": 0, "chronic_28d_weekly": 0, "ratio": null, "optimal_low": null, "optimal_high": null,
-                    "state": null, "days_with_data": 0, "window_days": 28 } }, … }, … }
+<!-- type: model.TrainingLoad*2 shape -->
+```json
+{"cardio":{"acute_7d":612,"chronic_28d_weekly":540,"ratio":1.13,"optimal_low":432,"optimal_high":702,"state":"optimal","days_with_data":27,"window_days":28},"muscular":{"acute_7d":118,"chronic_28d_weekly":150,"ratio":0.79,"optimal_low":120,"optimal_high":195,"state":"below","days_with_data":28,"window_days":28}}
+{"cardio":{"acute_7d":180,"chronic_28d_weekly":45,"ratio":null,"optimal_low":null,"optimal_high":null,"state":null,"days_with_data":6,"window_days":28},"muscular":{"acute_7d":0,"chronic_28d_weekly":0,"ratio":null,"optimal_low":null,"optimal_high":null,"state":null,"days_with_data":0,"window_days":28}}
 ```
 
 ##### Net energy: `DailyScore.energy`
@@ -3464,7 +3473,8 @@ A sync that later brings a wearable night for a day that has a check-in **supers
 stored and readable (`superseded: true`), and the day's status, the briefing and the periodization use the
 wearable. Deleting that wearable data makes the check-in current again. While the flag is off, stored
 check-ins and ratings count nowhere (status, readiness, load, the N2R bedtime): the flag is a kill switch,
-and they stay stored and readable.
+and they stay stored and readable. That includes the Fitness `DailyScore.training_load` (D308): with the flag
+off its cardio part is heart-rate TRIMP alone, and a rating makes no day a data day.
 
 **The Today ring** (decided 2026-11-27, D291). On a day without a wearable night, the Today ring shows the
 check-in's estimate: `RecoveryStatus.recovery_score` while `source` is `checkin`, **visibly marked as
@@ -3665,12 +3675,12 @@ workout move it along, and a HealthKit deletion of the workout deletes it.
 with `session_rpe / 10` in place of the heart-rate-reserve fraction, `minutes × r × a × e^(b·r)` with the
 constants the heart-rate path uses for the user's sex. 60 minutes at 8 (480 AU) is **151** with `sex`
 unspecified, 143 male, 157 female. Heart rate or power, when present, wins and the rating only shows. **Day
-strain does not use the rating** (decided 2026-11-27, D293): `DailyScore.strain`, its sleep-need top-up and
-`WorkoutDetail.trimp` stay based on heart rate and the muscular load of logged sessions; the rating feeds only acute and chronic load,
-ACWR and TSB. **This is not the Fitness tab's load** (D304, not served yet): `DailyScore.training_load`
-(`GET /v1/days`, **Fitness fields**) is a different, day-based number with a cardio and a muscular part and its
-own optimal band; it also counts a rated workout without heart rate, by the same TRIMP rule, but it does not use
-power, and its `acute_7d` is not this one's.
+strain does not use the rating** (decided 2026-11-27, D293). `DailyScore.strain`, its sleep-need top-up and
+`WorkoutDetail.trimp` stay based on heart rate and the muscular load of logged sessions. In the coaching
+briefing the rating feeds acute and chronic load, ACWR and TSB. The Fitness tab uses
+`DailyScore.training_load` (D304, D308), with separate cardio and muscular loads and its own band.
+A workout without usable heart rate can contribute there using its rating on the day-strain TRIMP scale,
+but it does not use power, and its `acute_7d` is not this one's.
 
 #### `CoachingBriefing.recovery` and `N2RScore.bedtime_source`
 
@@ -4188,8 +4198,8 @@ struct DailyScore: Codable, Identifiable {
     let modelVersion: String?
     let scoringState: ScoringState
     let coverage: ScoreCoverage?      // null: never scored, or scored before 2026-10-31 (read as final)
-    // D304, not served yet: absent before the implementing change, null on a day that was never scored
-    var trainingLoad: TrainingLoad? = nil   // computed on read; not CoachingBriefing.training_load
+    var trainingLoad: TrainingLoad? = nil   // D308: computed on read; null on a never-scored day
+    // Remaining D304 fields: not served yet
     var energy: DayEnergy? = nil            // assembled on read
     var vo2max: Double? = nil               // ml/kg/min
     var vo2maxDelta7D: Double? = nil        // wire key vo2max_delta_7d: .convertFromSnakeCase yields vo2maxDelta7D (capital D)
@@ -4198,7 +4208,7 @@ struct DailyScore: Codable, Identifiable {
     var id: String { day }
 }
 
-// ---- Fitness (D304; not served yet) ----
+// ---- Fitness training load (D304, D308) ----
 
 enum LoadState: String, Codable { case below, optimal, above }   // closed; LoadPart.state is null while daysWithData < 21
 
@@ -4206,8 +4216,8 @@ struct LoadPart: Codable {   // TrainingLoad.cardio / .muscular; decode every fi
     let acute7D: Double          // wire key acute_7d (capital D, as samples7D)
     let chronic28DWeekly: Double // wire key chronic_28d_weekly (capital D, as acute7D: .convertFromSnakeCase capitalizes each word after the first, "28d" → "28D"): the 28-day sum / 4
     let ratio: Double?           // null: chronic28DWeekly is 0, or state is null
-    let optimalLow: Double?      // chronic28DWeekly × 0.8; null while state is null
-    let optimalHigh: Double?     // chronic28DWeekly × 1.3
+    let optimalLow: Double?      // round1(chronic28DWeekly × 0.8); null while state is null
+    let optimalHigh: Double?     // round1(chronic28DWeekly × 1.3); null while state is null
     let state: LoadState?
     let daysWithData: Int
     let windowDays: Int          // 28
@@ -4217,6 +4227,8 @@ struct TrainingLoad: Codable {   // DailyScore.trainingLoad; not CoachingBriefin
     let cardio: LoadPart
     let muscular: LoadPart
 }
+
+// ---- Remaining Fitness fields (D304; not served yet) ----
 
 enum RestingSource: String, Codable { case healthkit, estimated }   // closed
 enum EnergyPart: String, Codable { case intake, active, resting }    // closed; DayEnergy.missing
@@ -5224,10 +5236,12 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-11-29 | **[Training load](#training-load-dailyscoretraining_load): workouts with an average heart rate count, and late heart-rate uploads do not dip the load (D324).** Additive. No shape change: no field, route, status code or enum moves, and the app needs no decode change. **Numbers that move:** (1) an account with workouts that have an `avg_hr` and no heart-rate curve (a watch that sent the workout's summary but no curve) gains their stored load in the cardio part and their dates as cardio data days, with `recovery.checkin` on or off; before, such a workout added no load (the day's TRIMP is the samples alone, and its rating was ignored because `avg_hr` is present), and with the flag off its date was not even a data day. A rating never adds on top of an `avg_hr`. So `cardio.acute_7d`, `chronic_28d_weekly`, `days_with_data` and, with them, `ratio` and `state` can rise for such accounts; accounts without these workouts see no change. (2) Whether a workout's curve is in the day's TRIMP (so its average or rating must not add) is what each day's scoring run recorded with that TRIMP (D321), not a recount of the live samples: a late upload no longer removes a rated workout's load before the rescore adds the samples to the day's TRIMP (a 60 minute workout at RPE 8 lost about 115 from every window containing it), a deleted sample no longer doubles a load before the rescore, a workout across midnight gets the same load in `GET /v1/days?to=D`, `?to=D+1` and `GET /v1/days/{D}`, and each local date chooses its heart-rate source per hour as its own score did. Days last scored before migration 0075 that hold heart-rate load add no average or rating for the workouts on them until they are scored again. (3) A score row in year 1 (`0001-…`) no longer answers `500` on `GET /v1/days` and `GET /v1/days/{day}`: the lookback stops at 0001-01-01. (4) The rounding is decimal as documented, half up: a value on a .x5 edge no longer rounds down through binary floating point (acute 13.2 against 27.4 on the older days: chronic 10.2, band 8.2–13.3, `optimal`; it read 10.1, 13.1 and `above`), so `chronic_28d_weekly`, the band, `ratio` and `state` can move on such edges. No new field or flag, no model version change (computed on read); migration 0075 adds the internal column `daily_scores.hr_workouts` that scoring fills, which no response shows. **Old builds and the app:** nothing to do. |
 | 2026-11-29 | **`POST /v1/me/consent`: a grant makes its version current (D319).** A grant of a version other than the newest unrevoked grant is recorded and becomes `GET /v1/me` → `consent`, also when an older version than the newest grant (the services rolled back to the revision that requires it): before, it answered `204` and changed nothing, and syncing stayed `403 consent_required`. A repeat of the newest grant still keeps its `granted_at`. **New error, additive: `409 consent_changed`** (Errors). A grant whose request read the account before another grant or a withdrawal was recorded (another device; a delayed grant from a retiring revision) records nothing and answers `409 consent_changed`, so a withdrawal is never undone by a grant sent before it. The app reads `GET /v1/me` again and lets the user agree again if the consent still does not match `GET /v1/config`. Builds without the case read it as an error without a code: the consent step shows an error and the user taps Agree again, a new request that lands. **Swift:** `APIErrorCode.consentChanged`. No field or shape changes. |
 | 2026-11-28 | **Docs only: privacy policy 2026-11-28, the bundled privacy version of D304** (D315; platform PR #274 `web: privacy, the sync and Quick log analytics lines`; the policy list in `model/account.go` holds `2026-11-28`). No shape change. **`GET /v1/config`:** once merged, `privacy_policy_version` is `2026-11-28` and every user consents again before the next sync (D78). The text names resting (basal) energy, heart-rate recovery and body mass from Apple Health, the profile's `goal`, `sex` and `weight_*`, what is computed from them (training load, muscle freshness, net energy with the resting-energy estimate, VO₂ max with its 7-day change, heart-rate recovery, active time), and in its analytics section the sync events (app #137) and the Quick log action (app #155, D314). **The gates:** 2026-11-28 is the version "that names them" for `POST /v1/sync`'s `basal_energy`, `heart_rate_recovery`, `body_mass` and for `PATCH /v1/me` `sex`/`weight_kg`; the server lists it in its policy list in the same merge, so the `403 consent_required` for `sex`/`weight_kg` ends for an account that consented to 2026-11-28, and the sync types are stored once the operator turns `sync.fitness_types` on for it. **The app:** the consent screen's type list names the three Apple Health types and sex and weight; ask for the new HealthKit permissions only in that build, and that build records a new grant from its updated list before it first uses the new types, even when the account already holds a 2026-11-28 grant from an older build (D322). Send the Quick log and the new sync analytics events only while `GET /v1/config`'s `privacy_policy_version` is `2026-11-28` or later (the app checks it on every config fetch, so a server rollback to 2026-11-26 stops them), and only under the analytics opt-in. The sync event's duration is how long the app showed the sync as running, as the text says. **Unchanged:** the Nutrition pilot's HealthKit `body_mass` (its own allowlist) stays outside `sync.fitness_types`, as before. |
 | 2026-11-28 | **The flag `app.structure_v2`** (D314; platform PR `config: the app.structure_v2 flag, off`, branch `feat/flag-structure-v2`; the head-architect's brief for app #155). Additive: no field renamed, removed or retyped, no new route, no new shape. **`GET /v1/config`:** `flags` gains the key `app.structure_v2` (migration 0072 inserts it enabled at 0 % with an empty allow-list, so it is `false` for every account until the operator puts testers on the allow-list). **Behaviour:** none on the server; no endpoint checks the flag. **Old builds:** ignore the key (flag keys are open). **The app:** show the new tabs, Profile behind the avatar and Quick log only while `flags["app.structure_v2"]` is `true`; `false` or absent means the old structure. **Privacy:** the Quick log analytics event (which action the user chose) is not in the current policy; it joins the next privacy version (D304's bundle), so the app sends it only once that version is published and only under the analytics rule (`analytics.enabled`, `analytics`, the opt-in). **Swift:** none (`RemoteConfig.flags` is a dictionary). |
 | 2026-11-28 | **Clearing `sex` or `weight_kg` needs no consent (D316).** A `PATCH /v1/me` whose `sex` and `weight_kg` are absent or `null` is no longer refused with `403 consent_required`: removing data never needs consent. Setting either to a value still needs a consent to a policy version that names them, and a body that sets one and clears the other is still refused whole. Relaxes a refusal only; no field or shape changes. **The app:** offer "remove" for sex and weight whatever the consent. |
+| 2026-11-27 | **[Training load is served](#training-load-dailyscoretraining_load)** (D308, D304 implementation PR 2). Additive. `GET /v1/days` and `GET /v1/days/{day}` return `DailyScore.training_load` on scored rows, with `null` on the never-scored detail placeholder. No shape change from the contract; the examples are typed now, and the rounding is pinned (one decimal for the sums and the band, two for `ratio`; `state` compares the rounded values, so an edge is `optimal`). Session ratings add to the cardio part only while `recovery.checkin` is on for the account (D298, D299), so today, with the flag at 0 %, the cardio part is heart-rate TRIMP alone. No migration, no flag, no model version change (computed on read). **Old builds:** ignore it. **The app:** show the Fitness tiles and chart from the live field, decode every figure as a number, show `state: null` as "not enough data yet" (it is `null` while `days_with_data` < 21), and present the band as a training guide, never as an injury risk. |
 | 2026-11-27 | **`POST /v1/sync`: a per-sample bound for `basal_energy` and `heart_rate_recovery`** (D312; platform PR #267, branch `feat/sync-fitness-types`). No shape change: no field added, renamed, removed or retyped. **Behaviour (with D304's types, not served yet):** a `basal_energy` value outside 0–5 000 kcal or a `heart_rate_recovery` value outside 0–120 bpm is not stored and is counted `ignored.samples.unknown_type`; the answer stays `200` and the rest of the request is stored. `body_mass` keeps its `422` outside 25–350 kg. **Old builds:** send none of these types. **The app:** nothing; do not resend an ignored sample. **Swift:** none. |
 | 2026-11-27 | **`goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at` served (D306).** Patches containing sex or weight return `403 consent_required` until the account consents to a policy version that names them, and HealthKit weight also requires `sync.fitness_types`, whose flag row will be seeded in a later change. |
 | 2026-11-27 | **The Fitness contract: goal, sex and weight, training load, net energy, the Fitness tiles** (D304; platform PR `api: goal, training load, net energy and the Fitness tiles (contract)`, branch `docs/fitness-contract`; the head-architect's brief of 2026-11-27, no `API_REQUESTS.md` entry). Additive; docs only, so the app can build it before the server has it: no v1 field renamed, removed or retyped, no new route. **`GET`/`PATCH /v1/me`:** `User.goal` (`health`, `endurance`, `strength`, `body_composition`, `performance`, or `null`; **open** in responses, `PATCH` accepts the five or `null`), `sex` (`female`, `male`, `unspecified`, `null`; closed), `weight_kg` (one decimal, `PATCH` 25–350, `null` clears the manual weigh-in), `weight_source` (`manual`, `healthkit`; closed), `weight_measured_at`; `UserPatch` gains `goal`, `sex`, `weight_kg` (absent leaves a field alone, `null` clears it, a value outside the lists or the range is `422`; **a body with `sex` or `weight_kg` (a value or `null`) needs a consent to a policy version that names them, else `403 consent_required` and the whole request is refused**, `goal` is not gated; **the app sends them only when the last `GET /v1/me` had the key `goal`**, because today's server answers `400` to unknown fields and applies nothing, and the implementing server always sends the key, `null` or a value); **the newest weigh-in wins**, a HealthKit `body_mass` sample measured after a manual entry replaces it and a manual entry replaces older readings, with no manual pin. `goal` is the app-wide goal and `GoalProfile.goal` stays the Nutrition pilot's plan goal and wins for nutrition targets; a table maps the one to the other for pre-filling, and neither writes the other. `N2RProfile` keeps its own `sex` and `body_mass_kg`. **`POST /v1/sync`:** `Sample.type` gains `basal_energy` (kcal), `heart_rate_recovery` (bpm) and `body_mass` (kg) for every account. They are stored only while the flag `sync.fitness_types` is on for the account **and** its consent is to a policy version that names them, and counted `ignored.samples.unknown_type` otherwise (never an error; an ignored sample is lost, the anchor moves on; a `cursor` for one of the three streams is skipped like the pilot's `body_mass` cursor). A source that sends only `body_mass` is not listed in `User.sources`. **`GET /v1/config`:** the new flag `flags["sync.fitness_types"]`; the app sends the three types only while it is `true` (the anchor loss is the reason for the flag). `UserSource.samples_7d` gains the keys `basal_energy`, `heart_rate_recovery`, `body_mass` (an open set); in `kinds`, `basal_energy` is `energy`, `heart_rate_recovery` is `hr` and `body_mass` adds none (the closed `kinds` enum does not change). **`GET /v1/days`, `GET /v1/days/{day}`:** `DailyScore.training_load` (`TrainingLoad`: `cardio` and `muscular`, each a `LoadPart` with `acute_7d`, `chronic_28d_weekly`, `ratio`, `optimal_low`, `optimal_high`, `state` `below`/`optimal`/`above` (closed, `null` below 21 days of data), `days_with_data`, `window_days`; computed on read, not the pilot's `CoachingBriefing.training_load`, which stays), `DailyScore.energy` (`DayEnergy`: `intake_kcal`, `active_kcal`, `resting_kcal`, `resting_source` `healthkit`/`estimated`, `net_kcal`, `missing` (`intake`/`active`/`resting`), `confidence` `high`/`medium`/`low`, `partial_day`; assembled on read), `vo2max`, `vo2max_delta_7d`, `hrr_bpm`, `active_min`, and `DayDetail.muscles` (`[MuscleFreshness]?`: the 18 muscles, `freshness` 0–100, `state` `fresh`/`recovering`/`fatigued` (closed), `last_trained_at`, `sets_7d`). **Behaviour:** none yet. **Old builds:** ignore every new field and send none of the new sample types. **The app:** decode every new field as optional; build the goal step, the Profile sheet and the Fitness and net-energy screens against fixtures now; show an unknown `goal` like `null`; ask for the new HealthKit permissions and send the new sample types only in the build that ships with the bundled privacy update **and only while `flags["sync.fitness_types"]` is `true`**; send `goal`, `sex` and `weight_*` only when the last `GET /v1/me` had the key `goal`. **Privacy (not in this change):** resting (basal) energy, heart-rate recovery and body mass from Apple Health, and the profile's sex, weight and goal, are not in the current policy (2026-10-26). They go into one bundled privacy update later: the text, `PRIVACY_POLICY_VERSION`, the consent screen's type list and App Store App Privacy. That update is the **next** privacy version after the pending one (#252), made when the sync-types PR (implementation step 3) is ready, and not part of #228 or #252; until then `sync.fitness_types` stays off, the server stores none of the three sample types, and a `PATCH` with `sex` or `weight_kg` gets `403 consent_required`. **Swift:** `UserGoal` (open, a struct), `Sex`, `WeightSource`, `TrainingLoad`, `LoadPart`, `LoadState`, `DayEnergy`, `RestingSource`, `EnergyPart`, `EnergyConfidence`, `MuscleFreshness`, `FreshnessState`; `User.goal`, `.sex`, `.weightKg`, `.weightSource`, `.weightMeasuredAt`; `UserPatch.goal`, `.sex`, `.weightKg` (double optionals); `DailyScore.trainingLoad`, `.energy`, `.vo2max`, `.vo2maxDelta7D`, `.hrrBpm`, `.activeMin`; `DayDetail.muscles`; `LoadPart.chronic28DWeekly` (wire `chronic_28d_weekly`). Details: `sex` feeds RYFT Age and the resting-energy estimate, not the training load; rated workouts count in the cardio load on `strain.trimp`'s scale, when they have fewer than 2 heart-rate samples in their window and no `avg_hr`; `training_load` includes today so far; `vo2max_delta_7d` is `null` unless a reading lies within the last 7 days; `confidence` drops one step when `energy_kcal.complete_for_logged_items` is false and `intake_kcal` is rounded to an integer; when HealthKit deletes the `body_mass` sample behind `weight_kg`, the next newest weigh-in takes over, else all three weight fields are `null`. The examples are `http` blocks until the server has the model types. |

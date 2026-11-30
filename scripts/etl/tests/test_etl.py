@@ -471,7 +471,7 @@ class PortionLabelTests(unittest.TestCase):
             ("frankfurter", ("frankfurter", "frankfurters"), ("Würstchen", "Würstchen"), 97, "count"),
             ("sausage", ("sausage", "sausages"), ("Wurst", "Würste"), 98, "count"),
             ("order", ("order", "orders"), ("Portion", "Portionen"), 99, "count"),
-            # D324
+            # D325
             ("ear", ("ear", "ears"), ("Kolben", "Kolben"), 47, "count"),
             ("roast", ("roast", "roasts"), ("Braten", "Braten"), 68, "count"),
             ("quart", ("US quart", "US quarts"), ("US-Quart", "US-Quart"), 80, "count"),
