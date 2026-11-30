@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -15,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
@@ -155,7 +158,12 @@ func grantConsentTo(t *testing.T, st *store.Store, user uuid.UUID, version strin
 // and consentTo do not go through it).
 func fitnessDay(t *testing.T, modelVersion string, weekAgoScored bool, tracer pgx.QueryTracer) (own model.User, day string, get func(u model.User, path string, out any), consentTo func(version string) *model.Consent) {
 	t.Helper()
-	pool := testPool(t)
+	return fitnessDayOn(t, testPool(t), logx.NewWriter(io.Discard, "api", slog.LevelDebug), modelVersion, weekAgoScored, tracer)
+}
+
+// fitnessDayOn is fitnessDay on the caller's pool, with the handler logging to log.
+func fitnessDayOn(t *testing.T, pool *pgxpool.Pool, log *slog.Logger, modelVersion string, weekAgoScored bool, tracer pgx.QueryTracer) (own model.User, day string, get func(u model.User, path string, out any), consentTo func(version string) *model.Consent) {
+	t.Helper()
 	st := store.New(pool)
 	ctx := context.Background()
 	const zone = "Europe/Berlin"
@@ -196,7 +204,7 @@ func fitnessDay(t *testing.T, modelVersion string, weekAgoScored bool, tracer pg
 	}); err != nil {
 		t.Fatal(err)
 	}
-	h := &handler{st: st}
+	h := &handler{st: st, log: log}
 	if tracer != nil {
 		cfg := pool.Config().Copy()
 		cfg.ConnConfig.Tracer = tracer
@@ -278,6 +286,48 @@ func TestDaysFitnessTilesNeedACoveringGrant(t *testing.T) {
 				t.Errorf("%s, %s: want 2, 31 and 24, got %v, %v, %v", c.name, route, s.VO2MaxDelta7D, s.HRRBpm, s.ActiveMin)
 			}
 		}
+	}
+}
+
+// The tile reads are optional (Codex round 4 on #271, D311): with the samples table locked, so the VO₂ max and recovery
+// reads cannot answer, both routes still answer 200 within the shared deadline, with vo2max, its 7-day change and
+// hrr_bpm null and active_min (from the stored row) served, and one fixed warn line per route that carries no value.
+func TestDaysFitnessTilesBlockedReadIsNull(t *testing.T) {
+	pool := testPool(t)
+	logs := &lockedBuffer{}
+	own, day, get, _ := fitnessDayOn(t, pool, logx.NewWriter(logs, "api", slog.LevelDebug), scoring.ModelVersion, true, nil)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	lock, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err := lock.Exec(ctx, `LOCK TABLE samples IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	scores := fitnessScores(t, get, own, day)
+	// Two routes, each waiting at most one tile deadline and one net-energy deadline (its weigh-in read).
+	if took := time.Since(start); took > 4*optionalReadTimeout+optionalReadTimeout/2 {
+		t.Fatalf("both routes took %v, want each bounded by the optional deadlines (%v)", took, optionalReadTimeout)
+	}
+	for route, s := range scores {
+		if s.VO2Max != nil || s.VO2MaxDelta7D != nil || s.HRRBpm != nil {
+			t.Errorf("%s: want vo2max, vo2max_delta_7d and hrr_bpm null on a blocked read, got %v, %v, %v", route, s.VO2Max, s.VO2MaxDelta7D, s.HRRBpm)
+		}
+		if s.ActiveMin == nil || *s.ActiveMin != 24 {
+			t.Errorf("%s: active_min %v, want 24 (the stored row, no tile read)", route, s.ActiveMin)
+		}
+	}
+	out := logs.String()
+	if n := strings.Count(out, `"msg":"fitness tiles unavailable"`); n != 2 {
+		t.Fatalf("want the warn line once per route, got %d in %s", n, out)
+	}
+	if !strings.Contains(out, `"reason":"deadline"`) {
+		t.Fatalf("want reason deadline in %s", out)
 	}
 }
 

@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/httpx"
@@ -289,7 +292,6 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 	if err != nil {
 		return err
 	}
-	ctx, userID := r.Context(), u.ID
 	// Bounded reads (Codex round 3 on #271): PostgreSQL returns at most one number per local day the tiles need, the
 	// newest plausible VO₂ max of each day in day − 36 … day of every row (the windows of the day and of day − 7) and
 	// the mean of the plausible recovery readings of each row's day; no unit, source or other free text. The newest
@@ -311,25 +313,24 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 			}
 		}
 	}
-	vo2Lo, vo2Hi := scoring.VO2MaxBounds()
-	vo2, err := h.st.LatestSamplePerDay(ctx, userID, model.SampleVO2Max, vo2Days, vo2Lo, vo2Hi)
+	// The tile reads are optional (Codex round 4 on #271, D311): one shared deadline for the three, like net energy's
+	// (optionalReadTimeout), so a slow scan of a dense history holds a pooled connection two seconds at most and never
+	// fails the route. On a timeout or an error the response carries VO₂ max, its 7-day change and recovery as null,
+	// with one fixed warn line (the error could carry database values). active_min comes from the stored row, not
+	// from these reads, and stays.
+	ctx, cancel := context.WithTimeout(r.Context(), optionalReadTimeout)
+	defer cancel()
+	vo2, hrr, scored, err := h.fitnessTileReads(ctx, u.ID, vo2Days, hrrDays, first, last)
 	if err != nil {
-		return err
-	}
-	hrrLo, hrrHi := scoring.HRRBounds()
-	hrr, err := h.st.MeanSamplePerDay(ctx, userID, model.SampleHeartRateRecovery, hrrDays, hrrLo, hrrHi)
-	if err != nil {
-		return err
-	}
-	// The days the 7-day change may compare with: stored scores in first − 7 … last − 7, at most one per day.
-	span := int(last.Sub(first).Hours()/24) + 2
-	stored, err := h.st.ScoredDaysAfter(ctx, userID, first.AddDate(0, 0, -8).Format(dayLayout), last.AddDate(0, 0, -7).Format(dayLayout), span)
-	if err != nil {
-		return err
-	}
-	scored := make(map[string]bool, len(stored))
-	for _, day := range stored {
-		scored[day] = true
+		reason := "read_error"
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reason = "deadline"
+		}
+		h.log.WarnContext(r.Context(), "fitness tiles unavailable", "reason", reason)
+		for i := range rows {
+			rows[i].VO2Max, rows[i].VO2MaxDelta7D, rows[i].HRRBpm = nil, nil, nil
+		}
+		return nil
 	}
 
 	// The sample reader orders by start. Search just the relevant days' readings
@@ -352,6 +353,31 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 		row.HRRBpm = scoring.HRRMean(row.Day, loc, between(hrr, start, end))
 	}
 	return nil
+}
+
+// fitnessTileReads are withFitnessTiles' three reads under ctx: the newest plausible VO₂ max of each of vo2Days, the
+// mean plausible recovery of each of hrrDays (the plausible ranges are scoring's, applied in SQL), and the stored
+// scores in first − 7 … last − 7, the days the 7-day change may compare with.
+func (h *handler) fitnessTileReads(ctx context.Context, userID uuid.UUID, vo2Days, hrrDays []store.DayRange, first, last time.Time) (vo2, hrr []model.Sample, scored map[string]bool, err error) {
+	vo2Lo, vo2Hi := scoring.VO2MaxBounds()
+	if vo2, err = h.st.LatestSamplePerDay(ctx, userID, model.SampleVO2Max, vo2Days, vo2Lo, vo2Hi); err != nil {
+		return nil, nil, nil, err
+	}
+	hrrLo, hrrHi := scoring.HRRBounds()
+	if hrr, err = h.st.MeanSamplePerDay(ctx, userID, model.SampleHeartRateRecovery, hrrDays, hrrLo, hrrHi); err != nil {
+		return nil, nil, nil, err
+	}
+	// At most one stored score per day.
+	span := int(last.Sub(first).Hours()/24) + 2
+	stored, err := h.st.ScoredDaysAfter(ctx, userID, first.AddDate(0, 0, -8).Format(dayLayout), last.AddDate(0, 0, -7).Format(dayLayout), span)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	scored = make(map[string]bool, len(stored))
+	for _, day := range stored {
+		scored[day] = true
+	}
+	return vo2, hrr, scored, nil
 }
 
 // day is the Today / Sleep "Day" / Strain view: the score, last night in

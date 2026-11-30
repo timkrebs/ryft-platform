@@ -8596,6 +8596,25 @@ items are recorded here instead of another review round.
     (`consentUnderLock`) and checks `active_min` against `ActiveGrant` and `resting_kcal` against `RestingGrant`, each
     as before (D310's keep-the-stored-total and its two counters unchanged). The golden files carry both columns;
     the manifest's `fields` digest is the union's.
+- **Amended after Codex's review of #271 at `5c4bc54` (round 4; the architect's decision; 2026-11-30).** No number
+  moves, no model version change, the goldens and the contract stay as they are.
+  - **The tile reads are optional.** The three tile statements (the VO₂ max per day, the recovery mean per day,
+    `ScoredDaysAfter`) share one short deadline, `optionalReadTimeout` (2 s, the constant #270's net-energy reads
+    already use, renamed from `energyDiaryTimeout`; one deadline per group, not per read). On a timeout or an error
+    both day routes still answer `200`, with `vo2max`, `vo2max_delta_7d` and `hrr_bpm` `null` for every row, and log
+    one fixed warn line, `fitness tiles unavailable` with `reason` `deadline` or `read_error` (never the error,
+    which could carry database values). `active_min` is a column of the stored row, read by the route's required
+    score read, not by a tile statement, so it is served as before (`TestDaysFitnessTilesBlockedReadIsNull`: the
+    `samples` table locked, both routes `200` within the deadlines, the three tiles `null`, `active_min` 24, one
+    warn line per route). The VO₂ max plausibility bounds were already applied in SQL in round 3 (scoring's
+    `VO2MaxBounds`), so an implausible reading is never scanned past in Go.
+  - **Accepted risk: the scan cost (no rollups now).** The per-day statements still scan up to every sample of a
+    needed day on `samples_user_type_start` (the VO₂ lateral stops at the first plausible row per day; the
+    recovery mean reads all of a day's). At beta scale (a handful of readings per day) that is milliseconds; the
+    deadline caps the cost of a pathological history at 2 s of one of the API's four pooled connections and costs
+    only the three tiles. **Not done:** a per-day rollup of the newest VO₂ max and the recovery mean, written by
+    the scoring pass, which would make the read one indexed row per day; revisit if the warn line shows up in
+    production or the beta grows past the scale the pool is sized for.
 
 ## D310 — Net energy on read: a stored resting total, Henry by age band, no model bump (C1 PR 4, 2026-11-27)
 
