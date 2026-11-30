@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/periodization"
 )
 
 const statusTestVersion = "status-fixture-version"
@@ -194,6 +196,123 @@ func TestStatusWriteRechecksConsentAndDeletion(t *testing.T) {
 	}
 }
 
+// The sick mode (D332) reaches every reader of the live plan: the briefing, the
+// guidance cards' score, n2r.budget on the Nutrition days and the frozen plan.
+func TestSickModeReachesGuidanceBudgetAndFreeze(t *testing.T) {
+	st, root, athlete, _ := nutritionTestStore(t)
+	ctx := context.Background()
+	restore := namesAthleteStatus
+	namesAthleteStatus = namingStatusPolicy
+	t.Cleanup(func() { namesAthleteStatus = restore })
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := root.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 11, 24, 19, 30, 0, 0, time.UTC)
+	const day = "2026-11-24"
+	if err := st.GrantConsent(ctx, athlete, statusTestVersion, nil); err != nil {
+		t.Fatal(err)
+	}
+	exec("UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1", athlete)
+	if _, err := st.PutN2RProfile(ctx, athlete, model.N2RProfile{Sex: "female", BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutCoachingGoal(ctx, athlete, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, now.AddDate(0, 0, -3)); err != nil {
+		t.Fatal(err)
+	}
+	insertStatusFixtures(t, st, athlete, []periodFixture{{model.StatusSick, day, day}})
+	type view struct {
+		suspended       bool
+		briefing, guide float64
+		budget, plan    float64
+		reasons         []string
+	}
+	read := func() view {
+		t.Helper()
+		b, err := st.CoachingBriefing(ctx, athlete, now)
+		if err != nil || b.Plan == nil || b.N2R == nil {
+			t.Fatalf("briefing: %+v, %v", b, err)
+		}
+		g, err := st.N2RGuidance(ctx, athlete, now)
+		if err != nil || g.Score == nil {
+			t.Fatalf("guidance: %+v, %v", g, err)
+		}
+		days, err := st.NutritionDailyWithN2R(ctx, athlete, day, day, false, now, statusTestVersion)
+		if err != nil || len(days) != 1 || days[0].N2R == nil {
+			t.Fatalf("nutrition days: %+v, %v", days, err)
+		}
+		return view{b.Plan.DeficitSuspended, b.N2R.Budget.EnergyTarget, g.Score.Budget.EnergyTarget,
+			days[0].N2R.Budget.EnergyTarget, b.Plan.EnergyKcal, b.Reasons}
+	}
+	frozen := func() bool {
+		t.Helper()
+		exec("DELETE FROM nutrition.daily_energy_states WHERE user_id=$1", athlete)
+		if err := st.RefreshCoaching(ctx, now, statusTestVersion, func(id uuid.UUID) bool { return id == athlete }); err != nil {
+			t.Fatal(err)
+		}
+		var suspended bool
+		if err := root.QueryRow(ctx, `SELECT coalesce((plan->>'deficit_suspended')::bool, false)
+			FROM nutrition.daily_energy_states WHERE user_id=$1 AND day=$2::date`, athlete, day).Scan(&suspended); err != nil {
+			t.Fatal(err)
+		}
+		return suspended
+	}
+
+	off := read() // the flag is seeded off: the stored period counts nowhere
+	if off.suspended || slices.Contains(off.reasons, model.ReasonStatusSick) || frozen() {
+		t.Fatalf("flag off: %+v", off)
+	}
+	exec("UPDATE feature_flags SET enabled=true, rollout_pct=100 WHERE key=$1", model.FlagTodayRecommendation)
+	sick := read()
+	if !sick.suspended || sick.briefing == off.briefing || sick.guide == off.guide || sick.budget == off.budget ||
+		sick.plan != sick.briefing || !slices.Contains(sick.reasons, model.ReasonStatusSick) {
+		t.Fatalf("sick: %+v, flag off: %+v", sick, off)
+	}
+	if !frozen() {
+		t.Fatal("the frozen plan is not the protective one the user was shown")
+	}
+	namesAthleteStatus = restore // the published policies name no status yet
+	if published := read(); published.suspended || published.guide != off.guide || published.budget != off.budget || frozen() {
+		t.Fatalf("under the published policy list: %+v", published)
+	}
+}
+
+// Every exported status method hides the database's text, which can quote a
+// period, and keeps the cause for errors.Is (D332).
+func TestStatusStoreErrorsHideTheCause(t *testing.T) {
+	st, _ := testStore(t)
+	user := newAccount(t, st)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	const today = "2026-11-30"
+	for name, call := range map[string]func() error{
+		"PutStatus normal": func() error {
+			_, err := st.PutStatus(ctx, user, model.StatusPut{Status: model.StatusNormal}, today)
+			return err
+		},
+		"DeleteStatus": func() error { return st.DeleteStatus(ctx, user) },
+		"StatusPeriods": func() error {
+			_, err := st.StatusPeriods(ctx, user, today, today)
+			return err
+		},
+		"ConsentedStatusPeriods": func() error {
+			_, err := st.ConsentedStatusPeriods(ctx, user, today, today, statusTestVersion)
+			return err
+		},
+		"AllStatusPeriods": func() error {
+			_, err := st.AllStatusPeriods(ctx, user)
+			return err
+		},
+	} {
+		err := call()
+		if err == nil || err.Error() != "athlete status store operation failed" || !errors.Is(err, context.Canceled) {
+			t.Errorf("%s: %v (canceled %v)", name, err, errors.Is(err, context.Canceled))
+		}
+	}
+}
+
 func TestStatusMergeHonorsDestinationConsentAndOverlap(t *testing.T) {
 	st, root := testStore(t)
 	api := recoveryAPIStore(t, root)
@@ -222,7 +341,9 @@ func TestStatusMergeHonorsDestinationConsentAndOverlap(t *testing.T) {
 				want, moved = []periodFixture{transfer, destination}, 1
 			}
 			for _, dryRun := range []bool{true, false} {
-				res, err := api.mergeUsers(ctx, from, to, dryRun, namingStatusPolicy)
+				// The default store, as the other merge tests: the api-role store's exec mode
+				// cannot encode the merge's uuid arrays without their type.
+				res, err := st.mergeUsers(ctx, from, to, dryRun, namingStatusPolicy)
 				if err != nil {
 					t.Fatal(err)
 				}

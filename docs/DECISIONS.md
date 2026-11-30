@@ -8669,8 +8669,12 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   January version adds itself in the same PR as its text (as D306's `NamesProfileBody`). The check ignores
   `CONSENT_ENFORCE` (`warn`/`off` act as `on`) and is repeated in the writing transaction under the account's lock, so
   a withdrawal in between refuses the write. `normal` and `DELETE` are never refused (removing needs no consent,
-  D316). **An account merge** moves periods only into a target whose consent names the status, and drops them
-  otherwise (counted as dropped). The implementation adds a test that every privacy version from the first one that
+  D316). The write re-checks the consent under the lock, not the flag: a flag switched off in between lets one write
+  through, which stores a status that counts nowhere while the flag is off (accepted). A `403` or `404` tells the
+  server's own access log that a non-`normal` status was attempted, never which one (accepted; the body is not
+  logged). **An account merge** moves periods only into a target whose consent names the status (the target's grant
+  as it stands before the merge copies any consent), and drops them otherwise (counted as dropped); a source period
+  that overlaps any target period is dropped whole, not clipped. The implementation adds a test that every privacy version from the first one that
   names the status on is in the list, so the two code lists cannot drift from `privacy-versions.json`.
 - **No status in any outflow:** no status value or period date in log attributes, error bodies, metric labels, trace
   attributes, push text or the operator's admin views (§10 promises no health values there); the app's analytics
@@ -8700,7 +8704,10 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   **and** that consent. The January PR adds a §13 changelog line for the status and the three computed values.
 - **Tests before January:** `NamesAthleteStatus` is empty and the gate ignores `CONSENT_ENFORCE`, so no environment
   can store a non-`normal` status until the January version: tests inject the list (`statusPolicyNames`, as
-  `profilePolicyNames`), and the smoke asserts the `403`, never a `200`.
+  `profilePolicyNames`; in the store, the `PutStatus`/`CoachingBriefing` override and the package variable
+  `namesAthleteStatus`, which production never sets), and the smoke asserts the `403`, never a `200`.
+- **`GET` and `DELETE /v1/me/status` are outside the beta gate** (code-reviewer on #287), like the Nutrition export:
+  seeing and erasing the status never needs an invite. `PUT` stays gated.
 - **Rollback:** the contract PR is docs only. The implementation's table is new and read only by its own routes and
   the read paths behind the flag; turning the flag off stops every effect, and the migration is additive.
 

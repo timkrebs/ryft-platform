@@ -291,7 +291,7 @@ func addN2RDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []model.Nut
 	// The Nutrition sick mode (D332): today's live plan, which feeds n2r.budget, is
 	// protective on a sick day exactly as the briefing's is; past days keep their
 	// frozen plans. Inert until a privacy version names the status.
-	sick, err := sickForBriefing(ctx, tx, user, today, model.NamesAthleteStatus)
+	sick, err := sickForBriefing(ctx, tx, user, today, namesAthleteStatus)
 	if err != nil {
 		return err
 	}

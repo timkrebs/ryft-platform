@@ -101,7 +101,7 @@ not on the message. Closed enum:
 
 | `code` | Status | Do |
 | --- | --- | --- |
-| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
+| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
 | `consent_required` | `403` | `POST /v1/sync`, `POST /v1/train/import`, `POST /v1/me/connections/{provider}/start` or `/confirm`, and (behind the flag `recovery.checkin`) `PUT /v1/recovery/checkins/{date}` or `PUT /v1/workouts/{id}/rpe` without a consent to the current privacy policy (`GET /v1/config` → `privacy_policy_version`): show the consent screen, `POST /v1/me/consent`, then send again. Reads keep working. **D306:** also `PATCH /v1/me` whose body sets `sex` or `weight_kg` to a value without a consent to a policy version that names them; the whole request is refused, so `goal`, a `null` and the other fields in it are not applied (a body whose `sex` and `weight_kg` are absent or `null` is never refused for consent: clearing needs no consent, D316). **D332 (not served yet):** also `PUT /v1/me/status` with a status other than `normal` without a consent to a policy version that names the status (`normal` is never refused). |
 | `consent_changed` | `409` | `POST /v1/me/consent` only (D319): another grant or a withdrawal of this account (another device, an earlier request still on its way) was recorded after this request read the account, so **nothing was recorded**, and a withdrawal is never undone by a grant sent before it. Read `GET /v1/me` again. If its `consent` still does not match `GET /v1/config` → `privacy_policy_version`, keep the consent screen and let the user agree again (a new request); never send the same request again on your own. Builds without the case read it as no code: an error on the consent step, which the user taps again. |
 | `import_in_progress` | `429` | `POST /v1/train/import` while another import of this account is still running (this device's earlier request, or another device): wait `Retry-After` (10) seconds and send the same request again. It is safe: nothing of this request was processed. |
@@ -1867,7 +1867,8 @@ says something about the user's health, so storing one needs consent to a privac
 
 **Served** behind the flag `today.recommendation` (`GET /v1/config`), enabled at 0 %. While the flag is off for the
 account, `PUT` with a status other than `normal` answers `404` without a `code` (hide the switch; drop nothing local);
-`GET`, `PUT` with `normal` and `DELETE` keep working, so a stored status can always be seen and removed. A server
+`GET`, `PUT` with `normal` and `DELETE` keep working, so a stored status can always be seen and removed. `GET` and
+`DELETE` are also outside the beta gate (never `invite_required`), like the Nutrition export; `PUT` is not. A server
 older than the implementation answers every route here `404` without a `code` (an unknown route).
 
 **Stored periods count only while both hold:** the flag is on for the account **and** its current consent is to a
@@ -1940,7 +1941,8 @@ The same body twice leaves the same periods (only `updated_at` moves): retrying 
 **`DELETE /v1/me/status`** → `204`: removes every stored period (today becomes normal, the marks in Trends go). It
 is idempotent and works whatever the flag. Account deletion erases the periods. An account merge moves them only
 when the target account's consent names the status (else they are dropped, as the target never agreed to store
-them), and the target's own periods win where they overlap. The app's data export takes them from `GET`.
+them), and the target's own periods win where they overlap: a moved period that overlaps one of the target's is
+dropped whole. `GET` and `DELETE` are outside the beta gate. The app's data export takes them from `GET`.
 
 ### `GET /v1/me/sync` — what the server has, and what it is doing with it
 

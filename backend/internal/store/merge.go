@@ -10,8 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/timkrebs/ryft/internal/model"
 )
 
 // MergeTable is what a merge does to one table: rows moved to the kept account,
@@ -71,9 +69,9 @@ func (s *Store) ScoredDays(ctx context.Context, id uuid.UUID) (int, error) {
 // merge. The transaction is then rolled back whole and run once more: the pass has finished or is waiting
 // behind the merge's locks by then.
 func (s *Store) MergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool) (MergeResult, error) {
-	res, err := s.mergeUsers(ctx, from, to, dryRun, model.NamesAthleteStatus)
+	res, err := s.mergeUsers(ctx, from, to, dryRun, namesAthleteStatus)
 	if isDeadlock(err) {
-		res, err = s.mergeUsers(ctx, from, to, dryRun, model.NamesAthleteStatus)
+		res, err = s.mergeUsers(ctx, from, to, dryRun, namesAthleteStatus)
 	}
 	return res, err
 }

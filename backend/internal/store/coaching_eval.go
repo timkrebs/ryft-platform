@@ -83,13 +83,31 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		if err != nil {
 			return err
 		}
-		if on {
-			live, err := readN2RHistoryWith(ctx, tx, user, *n2r, yesterday, key, now, true)
+		// A sick day (D332) is frozen as shown: the protective plan is what the user saw, so adherence is judged
+		// against it, whatever recovery.checkin says later (RecoveryOff keeps the status). The projection and the
+		// calibration below still use h, the plan without the status and without check-ins.
+		sick, err := sickForBriefing(ctx, tx, user, key, namesAthleteStatus)
+		if err != nil {
+			return err
+		}
+		sickDay := ""
+		if sick {
+			sickDay = key
+			sickOff, err := readN2RHistoryFor(ctx, tx, user, *n2r, yesterday, key, now, false, sickDay)
 			if err != nil {
 				return err
 			}
-			if shown, ok := live.Coaching.plans[key]; ok && !reflect.DeepEqual(shown.Plan, state.Plan) {
-				off := state.Plan
+			if p, ok := sickOff.Coaching.plans[key]; ok {
+				saved = frozenPlan{CoachingPlan: p.Plan}
+			}
+		}
+		if on {
+			live, err := readN2RHistoryFor(ctx, tx, user, *n2r, yesterday, key, now, true, sickDay)
+			if err != nil {
+				return err
+			}
+			if shown, ok := live.Coaching.plans[key]; ok && !reflect.DeepEqual(shown.Plan, saved.CoachingPlan) {
+				off := saved.CoachingPlan
 				saved = frozenPlan{CoachingPlan: shown.Plan, RecoveryOff: &off}
 			}
 		}

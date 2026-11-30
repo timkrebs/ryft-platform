@@ -12,6 +12,11 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
+// namesAthleteStatus is the consent list the store's own status reads use (the Nutrition days, the guidance, the
+// freeze). A variable so the package's tests can name a version before the January policy does; production never
+// sets it.
+var namesAthleteStatus = model.NamesAthleteStatus
+
 // ErrAthleteStatusConsentRequired means the current policy grant covers no status write.
 var ErrAthleteStatusConsentRequired = errors.New("athlete status consent required")
 
@@ -78,8 +83,8 @@ func (s *Store) AllStatusPeriods(ctx context.Context, user uuid.UUID) ([]model.S
 // for exercising the paths before the first policy that names status ships.
 func (s *Store) PutStatus(ctx context.Context, user uuid.UUID, put model.StatusPut, today string, policyOverride ...func(string) bool) (model.StatusState, error) {
 	var out model.StatusState
-	namesStatus := model.NamesAthleteStatus
-	if len(policyOverride) != 0 {
+	namesStatus := namesAthleteStatus
+	if len(policyOverride) != 0 { // tests only: no production caller passes one
 		namesStatus = policyOverride[0]
 	}
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
