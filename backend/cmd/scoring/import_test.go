@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -55,6 +56,20 @@ func TestAnnounce(t *testing.T) {
 			t.Errorf("%s: no refresh, got %+v", tc.name, r)
 		case tc.refresh != "" && (r == nil || r.Day != tc.refresh || r.UserID != user || r.RequestID != "rid"):
 			t.Errorf("%s: refresh for %s, got %+v", tc.name, tc.refresh, r)
+		case r != nil:
+			msg, err := events.Refresh(*r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var body struct {
+				Reason string `json:"reason"`
+			}
+			if err := json.Unmarshal(msg.Body, &body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Reason != tc.ev.Reason {
+				t.Errorf("%s: refresh reason = %q, want %q", tc.name, body.Reason, tc.ev.Reason)
+			}
 		}
 	}
 }
