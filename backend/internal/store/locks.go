@@ -6,11 +6,13 @@ package store
 //
 //	7419001  migrationLock (internal/db/db.go; one key, all migrators)
 //	7419002  lockUser         EnsureUser and DeleteUser, per user; the merge takes it for both accounts
-//	                        first (D302: then lockApply for both, each pair in uuid-string order)
+//	                        first (D302: then lockApply for both, each pair in uuid-string order);
+//	                        DeleteUser takes lockApply right after it, the same order (D319)
 //	7419003  lockSession      saves of one Train session, per user and session
 //	7419004  lockEnrollments  a user's plan enrolment changes
 //	7419005  lockApply        a user's HealthKit writes and sync apply, workout fold,
-//	                        native connection changes, inbox writes, and consent changes; and the
+//	                        native connection changes, inbox writes, consent changes, and a
+//	                        PATCH /v1/me with sex or weight_kg (its consent check, D306); and the
 //	                        account merge, for both accounts, after lockUser (D302)
 //	7419006  relayLock        the outbox relay, per publisher (internal/events/outbox; every
 //	                        drain of a Flush or a Sweep, so one publisher's rows go out in

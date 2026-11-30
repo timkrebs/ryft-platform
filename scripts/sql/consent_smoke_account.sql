@@ -1,30 +1,42 @@
--- Record the production smoke account's consent for a privacy policy version (D286).
+-- Record the production smoke account's consent for a privacy policy version (D286, D319).
 --
 -- WHO RUNS IT: the operator, in the Supabase SQL editor of the production project as `postgres` (the owner).
 --   The smoke bearer cannot write consent (POST/DELETE /v1/me/consent are not on its allowlist), so this
 --   file is the only way the smoke account consents to a new version.
--- BEFORE: the smoke account is bound (scripts/sql/bind_smoke_account.sql). Run this once after the bind if the
---   account has no consent yet (the preflight and the smoke fail without one), and whenever
---   PRIVACY_POLICY_VERSION moves (deploy/run/config.env), before the merge that moves it. The smoke only warns
---   on a consent for another version (the sync's gate takes any unrevoked consent), so recording one ahead,
---   or for a bump that is then reverted, blocks nothing.
--- HOW: replace the one marked literal (<PRIVACY_POLICY_VERSION>) with the new version (YYYY-MM-DD, the
+-- BEFORE: the smoke account is bound (scripts/sql/bind_smoke_account.sql). The consent gate is an exact match:
+--   the account's current consent (its newest unrevoked one) must equal the serving revision's
+--   PRIVACY_POLICY_VERSION, or the smoke sync gets 403 consent_required. This file makes the version you give
+--   the account's ONLY unrevoked consent. Run it
+--   - with the NEW version right before the merge that moves PRIVACY_POLICY_VERSION (deploy/run/config.env),
+--     with nothing else merged in between: until the new revision serves, the old one refuses the smoke
+--     sync (the account's consent is for a version it does not serve);
+--   - with the OLD version again after a rollback or a revert of that merge (it becomes current again, as a
+--     new row, also when the account consented to it before);
+--   - once after the bind, if the account has no consent yet.
+-- HOW: replace the one marked literal (<PRIVACY_POLICY_VERSION>) with that version (YYYY-MM-DD, the
 --   value of PRIVACY_POLICY_VERSION), paste the WHOLE file, run it. The editor sends the file as one
 --   query, which Postgres runs as one transaction: all or nothing. In psql use
---   `psql --single-transaction -f` (plain `-f` would run each statement on its own). A rerun is safe.
+--   `psql --single-transaction -f` (plain `-f` would run each statement on its own). A rerun changes nothing.
 -- EXPECT: the last statement returns exactly `1 row`: the account's current consent, with policy_version
---   equal to the version you pasted and revoked_at empty. Any refusal raises an error that says why, and
---   nothing is changed.
+--   equal to the version you pasted and revoked_at empty; no other unrevoked row remains. Any refusal raises
+--   an error that says why, and nothing is changed; so does a run that would not leave the version current.
 --
--- The consent is recorded only when ALL of these hold:
+-- The consent is changed only when ALL of these hold:
 --   1. the version is a real date written YYYY-MM-DD (the placeholder left in is refused);
 --   2. public.smoke_account holds a row (an unbound smoke is refused; this file never picks an account);
 --   3. that account is in auth.users and its email is smoke@ryftapp.de (v_email below; compared without
 --      regard to case): a wrong binding never receives a consent.
--- It acts only on the account in public.smoke_account. It adds one `health_processing` consent row for the
--- version, exactly as the app's own grant does (backend/internal/store/beta.go), under the same per-user
--- lock; when an unrevoked row for that version already exists nothing is added (its granted_at stays).
--- Consents for older versions are left as they are, as the app leaves them.
+-- It acts only on the account in public.smoke_account, under the same per-user lock as the app's own grant
+-- and withdrawal (backend/internal/store/beta.go), and writes them as those do:
+--   - the version already is the current consent: it stays (its granted_at too); other unrevoked rows are
+--     revoked; nothing else changes, so a rerun changes nothing;
+--   - otherwise every unrevoked row is revoked and one row for the version is added, which is current.
+-- Its times are consent event times (store.consentEventAtSQL): the database clock after the lock, but after
+-- every grant and withdrawal the account has, so the rows keep the lock's order even after a clock step; the
+-- added row is dated after the withdrawals. Any change moves the account's consent revision (users.consent_rev),
+-- as the app's writes do, so an app grant read before this run is refused (409 consent_changed).
+-- Revoking the other rows is fine here: this is the synthetic smoke account (D286), not a person; a person's
+-- consents are never touched by it.
 
 DO $consent$
 DECLARE
@@ -35,6 +47,9 @@ DECLARE
     v_id      uuid;
     v_mail    text;
     v_n       integer;
+    v_keep    bigint;      -- the current row, kept when it is the version's
+    v_current text;
+    v_at      timestamptz;
 BEGIN
     IF v_version !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' THEN
         RAISE EXCEPTION 'smoke consent refused: the version % is not YYYY-MM-DD', v_version;
@@ -59,12 +74,38 @@ BEGIN
         RAISE EXCEPTION 'smoke consent refused: the bound account % does not have the email % in auth.users', v_id, v_email;
     END IF;
 
-    -- The lock of the app's own GrantConsent (store.lockApply): a concurrent grant waits for this one.
+    -- The lock of the app's own grant and withdrawal (store.lockApply): they wait for this run, and it for them.
     PERFORM pg_advisory_xact_lock(7419005, hashtext(v_id::text));
-    INSERT INTO public.consents (user_id, kind, policy_version, app_version)
-    SELECT v_id, 'health_processing', v_version, 'operator-sql'
-    WHERE NOT EXISTS (SELECT 1 FROM public.consents WHERE user_id = v_id AND kind = 'health_processing'
-                        AND revoked_at IS NULL AND policy_version = v_version);
+    -- The current consent, selected as the app selects it (store.currentConsentSQL).
+    SELECT id, policy_version INTO v_keep, v_current FROM public.consents
+     WHERE user_id = v_id AND kind = 'health_processing' AND revoked_at IS NULL
+     ORDER BY granted_at DESC, id DESC LIMIT 1;
+    IF v_current IS DISTINCT FROM v_version THEN
+        v_keep := NULL; -- not the version's: revoke it with the rest and add a row
+    END IF;
+    IF v_keep IS NULL OR EXISTS (SELECT 1 FROM public.consents WHERE user_id = v_id AND kind = 'health_processing'
+                                   AND revoked_at IS NULL AND id <> v_keep) THEN
+        -- A consent event time (store.consentEventAtSQL), after the lock and after every recorded event.
+        v_at := GREATEST(clock_timestamp(),
+                  (SELECT max(GREATEST(granted_at, COALESCE(revoked_at, granted_at))) FROM public.consents
+                    WHERE user_id = v_id AND kind = 'health_processing') + interval '1 microsecond');
+        UPDATE public.consents SET revoked_at = v_at
+         WHERE user_id = v_id AND kind = 'health_processing' AND revoked_at IS NULL AND id IS DISTINCT FROM v_keep;
+        IF v_keep IS NULL THEN
+            INSERT INTO public.consents (user_id, kind, policy_version, app_version, granted_at)
+            VALUES (v_id, 'health_processing', v_version, 'operator-sql', v_at + interval '1 microsecond');
+        END IF;
+        -- The account's consent revision moves, as on the app's grant and withdrawal (store.bumpConsentRev).
+        UPDATE public.users SET consent_rev = consent_rev + 1 WHERE id = v_id;
+    END IF;
+
+    -- The run must leave exactly one unrevoked consent, for the version; otherwise nothing is changed.
+    SELECT count(*), min(policy_version) INTO v_n, v_current FROM public.consents
+     WHERE user_id = v_id AND kind = 'health_processing' AND revoked_at IS NULL;
+    IF v_n <> 1 OR v_current IS DISTINCT FROM v_version THEN
+        RAISE EXCEPTION 'smoke consent refused: the run would leave % unrevoked consents (current %), not one for %; nothing is changed',
+            v_n, coalesce(v_current, 'none'), v_version;
+    END IF;
 END
 $consent$;
 

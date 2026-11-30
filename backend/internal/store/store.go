@@ -47,26 +47,35 @@ func (s *Store) Ready(ctx context.Context) error { return s.pool.Ping(ctx) }
 
 // ---- users / devices -------------------------------------------------------
 
+// userColumns' three consent subqueries are currentConsentSQL's selection (newest unrevoked by granted_at, then
+// id): the confirmation read (GET /v1/me) and the request's grant, which the rechecks compare by id, see the same
+// row as the locked readers, and all three pick the same row. consent_rev is the revision the request read
+// (D319): POST /v1/me/consent records only while it is still the account's.
 const userColumns = `id, name, email, provider, tz, max_hr, sleep_base_min, sleep_base_source,
 	sleep_base_learned_min, sleep_base_learned_at, notify_categories,
 	to_char(quiet_from, 'HH24:MI'), to_char(quiet_to, 'HH24:MI'), beta_access_at IS NOT NULL,
 	(SELECT c.policy_version FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
-	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC LIMIT 1),
+	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
 	(SELECT c.granted_at FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
-	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC LIMIT 1),
-	birth_year, max_hr_source`
+	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
+	birth_year, max_hr_source, goal, sex, weight_manual_kg::double precision, weight_manual_at,
+	(SELECT c.id FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
+	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
+	consent_rev`
 
 func scanUser(row pgx.Row, extra ...any) (model.User, error) {
 	var u model.User
 	var cats map[string]bool
 	var from, to, consent *string
 	var consentAt *time.Time
+	var consentID *int64
 	err := row.Scan(append([]any{&u.ID, &u.Name, &u.Email, &u.Provider, &u.TZ, &u.MaxHR, &u.SleepBaseMin,
 		&u.SleepBaseSource, &u.SleepBaseLearnedMin, &u.SleepBaseLearnedAt, &cats, &from, &to,
-		&u.BetaAccess, &consent, &consentAt, &u.BirthYear, &u.MaxHRSource}, extra...)...)
+		&u.BetaAccess, &consent, &consentAt, &u.BirthYear, &u.MaxHRSource,
+		&u.Goal, &u.Sex, &u.WeightManualKG, &u.WeightManualAt, &consentID, &u.ConsentRev}, extra...)...)
 	u.Notifications = prefsOf(cats, from, to)
-	if consent != nil && consentAt != nil {
-		u.Consent = &model.Consent{PolicyVersion: *consent, GrantedAt: consentAt.UTC()}
+	if consent != nil && consentAt != nil && consentID != nil {
+		u.Consent = &model.Consent{PolicyVersion: *consent, GrantedAt: consentAt.UTC(), ID: *consentID}
 	}
 	return u, err
 }
@@ -110,6 +119,7 @@ const seenEvery = 5 * time.Minute
 func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error) {
 	var lastSeen *time.Time
 	u, err := scanUser(s.pool.QueryRow(ctx, `SELECT `+userColumns+`, last_seen_at FROM users WHERE id=$1`, id.ID), &lastSeen)
+	found := err == nil
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 	case err != nil:
@@ -129,23 +139,37 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 		if deleted {
 			return ErrDeleted
 		}
-		var err error
+		// The write returns no row. A RETURNING of userColumns would pair the new row version (what the
+		// statement waited for: a withdrawal's consent_rev) with consent subqueries read at the statement's
+		// older snapshot (the grant still active): a state that never existed (D319). The read below is a new
+		// statement, one snapshot for both, and the write holds the row lock, so nothing commits in between. For an
+		// existing row its consent and revision are replaced by the first read's after the commit (D320).
 		if id.MustExist {
-			out, err = scanUser(tx.QueryRow(ctx, `UPDATE users SET last_seen_at = now() WHERE id=$1 RETURNING `+userColumns, id.ID))
-			if errors.Is(err, pgx.ErrNoRows) {
+			tag, err := tx.Exec(ctx, `UPDATE users SET last_seen_at = now() WHERE id=$1`, id.ID)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
 				return ErrNotFound
 			}
-			return err
-		}
-		out, err = scanUser(tx.QueryRow(ctx, `INSERT INTO users (id, name, email, provider, last_seen_at)
+		} else if _, err := tx.Exec(ctx, `INSERT INTO users (id, name, email, provider, last_seen_at)
 			VALUES ($1, $2, NULLIF($3,''), NULLIF($4,''), now())
 			ON CONFLICT (id) DO UPDATE SET last_seen_at = now(),
 			  name     = CASE WHEN EXCLUDED.name <> '' THEN EXCLUDED.name ELSE users.name END,
 			  email    = COALESCE(EXCLUDED.email, users.email),
-			  provider = COALESCE(EXCLUDED.provider, users.provider)
-			RETURNING `+userColumns, id.ID, id.Name, id.Email, id.Provider))
+			  provider = COALESCE(EXCLUDED.provider, users.provider)`, id.ID, id.Name, id.Email, id.Provider); err != nil {
+			return err
+		}
+		var err error
+		out, err = scanUser(tx.QueryRow(ctx, `SELECT `+userColumns+` FROM users WHERE id=$1`, id.ID))
 		return err
 	})
+	// The consent and its revision stay the first read's, one snapshot (D320): the refresh may have waited for a
+	// withdrawal, and a grant whose precondition is the revision after it would undo a withdrawal the request
+	// never saw. A new row has no earlier read; the read above is its first.
+	if err == nil && found {
+		out.Consent, out.ConsentRev = u.Consent, u.ConsentRev
+	}
 	return out, err
 }
 
@@ -154,16 +178,22 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 // tokens cannot recreate the account. Idempotent. The user row is locked
 // first: syncs in flight (which hold a key-share lock through their foreign
 // keys) finish before the delete, later ones fail their foreign-key check.
+//
+// Locks, in the merge's order (D302): lockUser, then lockApply, then rows. A withdrawal holds lockApply and then
+// its consent rows and the users row (the revision), so a delete that locked the users row first and then waited
+// for the consent rows would cross it and be aborted as a deadlock (40P01), either side (D319).
 func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, lockUser, id); err != nil {
-			return err
+		for _, lock := range []string{lockUser, lockApply} {
+			if _, err := tx.Exec(ctx, lock, id); err != nil {
+				return err
+			}
 		}
 		return eraseUser(ctx, tx, id)
 	})
 }
 
-// eraseUser is DeleteUser's body, in the caller's transaction, which holds lockUser(id): the tombstone, the
+// eraseUser is DeleteUser's body, in the caller's transaction, which holds lockUser(id) and lockApply(id): the tombstone, the
 // lock on the users row, the Apple token and the connection tokens kept for their revocation, and every delete.
 // MergeUsers runs it on the account it merged away, so the move and the erasure commit together.
 func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
@@ -333,6 +363,11 @@ const (
 // (scoring.EstimatedMaxHR; nil without a birth year): a birth year replaces
 // max_hr unless it is manual (D81).
 func (s *Store) UpdateUser(ctx context.Context, id uuid.UUID, p model.UserPatch, maxHREstimate *int) (model.User, error) {
+	return s.UpdateUserAt(ctx, id, p, maxHREstimate, time.Now(), model.NamesProfileBody)
+}
+
+// UpdateUserAt puts a manual weigh-in at the request time and checks the policy for body changes.
+func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatch, maxHREstimate *int, requestTime time.Time, namesProfileBody func(string) bool) (model.User, error) {
 	if p.TZ != nil {
 		if _, err := time.LoadLocation(*p.TZ); err != nil {
 			return model.User{}, fmt.Errorf("invalid tz: %w", err)
@@ -343,7 +378,13 @@ func (s *Store) UpdateUser(ctx context.Context, id uuid.UUID, p model.UserPatch,
 		t := true
 		manual = &t
 	}
-	u, err := scanUser(s.pool.QueryRow(ctx, `UPDATE users SET
+	var measuredAt *time.Time
+	if p.WeightKG.Value != nil {
+		at := requestTime.UTC().Truncate(time.Second)
+		measuredAt = &at
+	}
+	update := func(q querier) (model.User, error) {
+		u, err := scanUser(q.QueryRow(ctx, `UPDATE users SET
 		tz = COALESCE($2, tz),
 		birth_year = COALESCE($8::int, birth_year),
 		max_hr = CASE
@@ -369,12 +410,31 @@ func (s *Store) UpdateUser(ctx context.Context, id uuid.UUID, p model.UserPatch,
 		  WHEN COALESCE($5, sleep_base_manual) THEN 'manual'
 		  WHEN $5 = false AND sleep_base_learned_min IS NOT NULL THEN 'learned'
 		  WHEN $5 = false THEN 'default'
-		  ELSE sleep_base_source END
+		  ELSE sleep_base_source END,
+		goal = CASE WHEN $11::boolean THEN $12::text ELSE goal END,
+		sex = CASE WHEN $13::boolean THEN $14::text ELSE sex END,
+		weight_manual_kg = CASE WHEN $15::boolean THEN $16::double precision::numeric ELSE weight_manual_kg END,
+		weight_manual_at = CASE WHEN $15::boolean THEN $17::timestamptz ELSE weight_manual_at END
 		WHERE id=$1 RETURNING `+userColumns, id, p.TZ, p.MaxHR, p.SleepBaseMin, manual, defaultSleepBase,
-		p.MaxHRManual, p.BirthYear, maxHREstimate, defaultMaxHR))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return u, ErrNotFound
+			p.MaxHRManual, p.BirthYear, maxHREstimate, defaultMaxHR,
+			p.Goal.Set, p.Goal.Value, p.Sex.Set, p.Sex.Value, p.WeightKG.Set, p.WeightKG.Value, measuredAt))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return u, ErrNotFound
+		}
+		return u, err
 	}
+	if !p.SetsProfileBody() {
+		return update(s.pool)
+	}
+	var u model.User
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := requireProfileConsent(ctx, tx, id, namesProfileBody); err != nil {
+			return err
+		}
+		var err error
+		u, err = update(tx)
+		return err
+	})
 	return u, err
 }
 
@@ -731,6 +791,36 @@ func (s *Store) RatedWorkoutsBetween(ctx context.Context, userID uuid.UUID, from
 // listWorkoutsBetween reads the range; with ratings, also each workout's rating and its session load. The scoring
 // service reads without: its role has no grant on the value.
 func listWorkoutsBetween(ctx context.Context, q querier, userID uuid.UUID, from, to time.Time, includeHidden, ratings bool) ([]model.Workout, error) {
+	ws, _, err := queryWorkouts(ctx, q, userID, from, to, includeHidden, ratings, false)
+	return ws, err
+}
+
+// TrainingLoadWorkout is a visible workout with its stored heart-rate load: workouts.trimp as scoring computed it
+// (from the samples, or from the average heart rate when it has fewer than two); nil until scored.
+type TrainingLoadWorkout struct {
+	model.Workout
+	TRIMP *float64
+}
+
+// TrainingLoadWorkouts is RatedWorkoutsBetween plus each workout's stored trimp, in the same query (api only).
+func (s *Store) TrainingLoadWorkouts(ctx context.Context, userID uuid.UUID, from, to time.Time) ([]TrainingLoadWorkout, error) {
+	ws, trimps, err := queryWorkouts(ctx, s.pool, userID, from, to, false, true, true)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TrainingLoadWorkout, len(ws))
+	for i := range ws {
+		out[i] = TrainingLoadWorkout{Workout: ws[i], TRIMP: trimps[i]}
+	}
+	return out, nil
+}
+
+// queryWorkouts is the shared read; trimp adds workouts.trimp as the second result (nil entries otherwise).
+func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to time.Time, includeHidden, ratings, trimp bool) ([]model.Workout, []*float64, error) {
+	stored := `NULL::float8`
+	if trimp {
+		stored = `w.trimp`
+	}
 	rating := `NULL::float8`
 	if ratings {
 		rating = `(SELECT r.session_rpe::float8 FROM workout_ratings r WHERE r.user_id = w.user_id AND r.workout_id = w.id)`
@@ -747,21 +837,24 @@ func listWorkoutsBetween(ctx context.Context, q querier, userID uuid.UUID, from,
 		  FROM workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.start_at < $3)
 		SELECT w.id, w.activity, w.start_at, w.end_at, w.avg_hr, w.max_hr, w.energy_kcal, w.distance_m, w.source, w.strain,
 		  w.muscular_load, w.session_id, w.model_version, dups.sources, CASE WHEN w.hidden THEN w.duplicate_of END,
-		  `+rating+`
+		  `+rating+`, `+stored+`
 		FROM ws w LEFT JOIN dups ON dups.id = w.id AND NOT w.hidden
 		WHERE $5::bool OR NOT w.hidden
 		ORDER BY w.start_at, w.id`, userID, from, to, model.SessionSource, includeHidden)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.Workout, error) {
+	var trimps []*float64
+	ws, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.Workout, error) {
 		var w model.Workout
-		var rpe *float64
+		var rpe, t *float64
 		err := r.Scan(&w.ID, &w.Activity, &w.Start, &w.End, &w.AvgHR, &w.MaxHR, &w.EnergyKcal, &w.DistanceM, &w.Source, &w.Strain,
-			&w.MuscularLoad, &w.SessionID, &w.ModelVersion, &w.AlsoRecordedBy, &w.DuplicateOf, &rpe)
+			&w.MuscularLoad, &w.SessionID, &w.ModelVersion, &w.AlsoRecordedBy, &w.DuplicateOf, &rpe, &t)
 		withRating(&w, rpe)
+		trimps = append(trimps, t)
 		return w, err
 	})
+	return ws, trimps, err
 }
 
 // SetWorkoutDuplicates stores which workouts of a local day are another source's
@@ -972,6 +1065,11 @@ type ScoreRow struct {
 	model.DailyScore
 	Sleep SleepNight // zero when no sleep was recorded
 	Load  DayLoad
+	// HRWorkouts are the workouts whose window Load's heart-rate curve covers
+	// (scoring.HRCoveredWorkouts, daily_scores.hr_workouts, D321). Stored as
+	// given; nil is stored as an empty list, never as NULL (NULL is a row
+	// rolled up before 0075).
+	HRWorkouts []uuid.UUID
 }
 
 // ScoreWrite is what UpsertDailyScore changed.
@@ -1037,6 +1135,10 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		zs := string(z)
 		zones = &zs
 	}
+	hrWorkouts := row.HRWorkouts
+	if hrWorkouts == nil {
+		hrWorkouts = []uuid.UUID{} // a nil slice would go as NULL: "rolled up before 0075"
+	}
 	err = s.pool.QueryRow(ctx, `WITH old AS (SELECT recovery, `+historyColumns+`
 		  FROM daily_scores WHERE user_id=$1 AND day=$2::date)
 		INSERT INTO daily_scores
@@ -1046,9 +1148,9 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 zone_minutes, trimp, hr_min, hrv_baseline_ms, rhr_baseline, baseline_days, steps, active_kcal,
 		 muscular_trimp, strength_min, volume_kg, nap_min, sleep_quality, sleep_consistency,
 		 sleep_need_base_min, sleep_need_strain_min, sleep_need_debt_min, sleep_need_nap_min, model_version,
-		 baseline_hrv_days, baseline_rhr_days, calibrating_reason, computed_at)
+		 baseline_hrv_days, baseline_rhr_days, calibrating_reason, hr_workouts, computed_at)
 		VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-		 $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,now())
+		 $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47::uuid[],now())
 		ON CONFLICT (user_id, day) DO UPDATE SET
 		 readiness=EXCLUDED.readiness, state=EXCLUDED.state, recovery=EXCLUDED.recovery,
 		 strain=EXCLUDED.strain, sleep_performance=EXCLUDED.sleep_performance,
@@ -1066,7 +1168,8 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 sleep_need_base_min=EXCLUDED.sleep_need_base_min, sleep_need_strain_min=EXCLUDED.sleep_need_strain_min,
 		 sleep_need_debt_min=EXCLUDED.sleep_need_debt_min, sleep_need_nap_min=EXCLUDED.sleep_need_nap_min,
 		 model_version=EXCLUDED.model_version, baseline_hrv_days=EXCLUDED.baseline_hrv_days,
-		 baseline_rhr_days=EXCLUDED.baseline_rhr_days, calibrating_reason=EXCLUDED.calibrating_reason, computed_at=now()
+		 baseline_rhr_days=EXCLUDED.baseline_rhr_days, calibrating_reason=EXCLUDED.calibrating_reason,
+		 hr_workouts=EXCLUDED.hr_workouts, computed_at=now()
 		RETURNING (SELECT recovery FROM old) IS NULL AND recovery IS NOT NULL,
 		 NOT EXISTS (SELECT 1 FROM old o WHERE (`+oldHistoryInputs+`) IS NOT DISTINCT FROM (`+newHistoryInputs+`))`,
 		userID, d.Day, d.Recovery, d.Strain, d.SleepPerformance, d.SleepNeedMin, d.SleepActualMin, d.SleepDebtMin,
@@ -1075,7 +1178,7 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		zones, l.TRIMP, l.HRMin, d.HRVBaselineMS, d.RHRBaseline, d.BaselineDays, d.Steps, d.ActiveKcal,
 		l.MuscularTRIMP, d.StrengthMin, d.VolumeKG, d.NapMin, d.SleepQuality, d.SleepConsistency,
 		d.SleepNeedBaseMin, d.SleepNeedStrainMin, d.SleepNeedDebtMin, d.SleepNeedNapMin, d.ModelVersion,
-		d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason).Scan(&w.FirstRecovery, &w.InputsChanged)
+		d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts).Scan(&w.FirstRecovery, &w.InputsChanged)
 	return w, err
 }
 
@@ -1142,6 +1245,33 @@ func (s *Store) DayLoadOf(ctx context.Context, userID uuid.UUID, day string) (Da
 		}
 	}
 	return l, nil
+}
+
+// TrainingLoadDay is the stored input for a scored date's Fitness load.
+type TrainingLoadDay struct {
+	Day           string
+	TRIMP         float64
+	HRMin         int
+	MuscularTRIMP float64
+	// HRListed: the row was rolled up with 0075 and HRWorkouts is its list (daily_scores.hr_workouts, D321);
+	// false: the column is NULL (rolled up before 0075) and HRWorkouts is empty.
+	HRListed   bool
+	HRWorkouts []uuid.UUID
+}
+
+// TrainingLoadDays returns the load inputs of scored days in [from,to] (local dates).
+func (s *Store) TrainingLoadDays(ctx context.Context, userID uuid.UUID, from, to string) ([]TrainingLoadDay, error) {
+	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), coalesce(trimp, 0), coalesce(hr_min, 0), coalesce(muscular_trimp, 0),
+		hr_workouts IS NOT NULL, coalesce(hr_workouts, '{}')
+		FROM daily_scores WHERE user_id=$1 AND day >= $2::date AND day <= $3::date ORDER BY day`, userID, from, to)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (TrainingLoadDay, error) {
+		var d TrainingLoadDay
+		err := r.Scan(&d.Day, &d.TRIMP, &d.HRMin, &d.MuscularTRIMP, &d.HRListed, &d.HRWorkouts)
+		return d, err
+	})
 }
 
 // SleepNights returns the nights in [from, to] (inclusive local days) that have

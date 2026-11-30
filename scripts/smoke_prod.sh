@@ -27,8 +27,9 @@
 #
 # The smoke token writes no consent (D286: consent is a person's act, and the api refuses POST and DELETE
 # /v1/me/consent for it). The smoke account's consent is recorded by the operator with
-# scripts/sql/consent_smoke_account.sql (docs/OPERATIONS.md). Without any, the smoke and --auth-preflight fail
-# with that hint (the preflight before the migration); a consent for another version than the one in force warns.
+# scripts/sql/consent_smoke_account.sql (docs/OPERATIONS.md). The consent gate is an exact match on the newest
+# unrevoked consent, so the smoke and --auth-preflight fail with that hint when there is none or when it is for
+# another version than the one in force (the preflight compares with the commit's, before the migration).
 #
 # It then reports what the gates do (on, warn or off): with ADMIN_API_KEY it withdraws the smoke user's beta
 # access for one read and restores it (the invite gate). The consent gate is reported as not probed.
@@ -117,13 +118,11 @@ fi
 policy=$(call "$API/v1/config" | json 'd["privacy_policy_version"]') || fail "GET /v1/config"
 # The smoke token writes no consent (D286: a person's act, and POST/DELETE /v1/me/consent are off the api's
 # smoke allowlist): the operator records it for the bound account with scripts/sql/consent_smoke_account.sql.
-# None at all fails (the sync's consent gate needs an unrevoked one); another version only warns: the gate
-# accepts any unrevoked consent, and /v1/me shows the newest (one recorded ahead of a version bump, say).
+# The sync's consent gate is an exact match: the newest unrevoked consent (what /v1/me shows) must be the
+# version the api serves. None at all, or another version, fails here, before the sync would be refused 403.
 consented=$(echo "$me" | json 'd["consent"]["policy_version"] if isinstance(d.get("consent"), dict) and isinstance(d["consent"].get("policy_version"), str) else ""')
 [ -n "$consented" ] || fail "the smoke account has no consent for $policy: record it with scripts/sql/consent_smoke_account.sql (docs/OPERATIONS.md)"
-if [ "$consented" != "$policy" ]; then
-  echo "! the smoke account's consent is for $consented, the policy in force is $policy: record $policy with scripts/sql/consent_smoke_account.sql (docs/OPERATIONS.md)"
-fi
+[ "$consented" = "$policy" ] || fail "the smoke account's consent is for $consented, the policy in force is $policy (the gate is an exact match, the sync would be refused): run scripts/sql/consent_smoke_account.sql with $policy (docs/OPERATIONS.md)"
 model=$(call "$API/v1/model" | json 'd["current"]') || fail "GET /v1/model"
 call "$API/v1/me/connections" | json 'isinstance(d["connections"], list) and isinstance(d["available"], list) and {"garmin", "suunto"} <= {x["provider"] for x in d["providers"]} or sys.exit(1)' >/dev/null \
   || fail "GET /v1/me/connections provider catalog"

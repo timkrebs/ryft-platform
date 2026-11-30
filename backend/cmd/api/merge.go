@@ -24,7 +24,7 @@ type MergeAnswer struct {
 	To         mergeSide          `json:"to"`
 	DryRun     bool               `json:"dry_run"`
 	Tables     []store.MergeTable `json:"tables"`
-	Consent    string             `json:"consent"`     // copied, kept (to has one), none
+	Consent    string             `json:"consent"`     // copied (to never decided), kept (to has one), withdrawn (to withdrew, from's grant not copied), none
 	BetaAccess string             `json:"beta_access"` // copied, kept, none
 	Rescore    *dayRange          `json:"rescore"`     // to's days rescored after the move
 	Deleted    *AccountDeleted    `json:"deleted"`     // from, through the account deletion path
@@ -191,10 +191,17 @@ func (a admin) rescoreRange(ctx context.Context, to uuid.UUID, first *time.Time)
 	if err != nil {
 		return nil, err
 	}
-	today := time.Now().In(loc)
+	rng := rescoreWindow(time.Now(), *first, loc)
+	return &rng, nil
+}
+
+// rescoreWindow is the pure part of rescoreRange: the local days of first and of
+// now in loc (the user's day, never UTC's), From clamped to scoring.MaxRangeDays.
+func rescoreWindow(now, first time.Time, loc *time.Location) dayRange {
+	today := now.In(loc)
 	start := first.In(loc)
 	if oldest := today.AddDate(0, 0, -(scoring.MaxRangeDays - 1)); start.Before(oldest) {
 		start = oldest
 	}
-	return &dayRange{From: start.Format(dayLayout), To: today.Format(dayLayout)}, nil
+	return dayRange{From: start.Format(dayLayout), To: today.Format(dayLayout)}
 }

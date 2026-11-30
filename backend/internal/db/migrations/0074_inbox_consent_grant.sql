@@ -1,0 +1,15 @@
+-- The grant a provider inbox revision was admitted under (D320, Codex's third pass on #276). The hook (StoreInbox)
+-- admits an item under the account's current grant and records that grant's consents.id on the row, on every insert
+-- and every changed re-push. The consumer (lockInbox) applies the revision only while that grant is still
+-- unrevoked, instead of comparing consents.granted_at with the wall-clock received_at: a regrant after a clock step
+-- is dated ahead of wall time (it must follow the latest withdrawal) and the old comparison dropped data the hook
+-- had admitted under a valid grant. A withdrawal revokes every active grant, so a regrant never revives a revision
+-- admitted before it; a later grant without a withdrawal (a policy upgrade) leaves the earlier one active.
+-- NULL: a row stored before this migration or by an ingest revision rolled back since; the consumer keeps the old
+-- time rule for it.
+-- Additive: a nullable column, no default, no rewrite. No foreign key: an account's consent rows and inbox rows are
+-- erased together, and the id is only compared. The revision before this one (the rollback target) never reads it,
+-- and its inserts leave it NULL.
+-- ingest's table-level grant on provider_inbox (0042) covers the new column; the api's column grants (0042, 0067)
+-- do not list it, and it never reads it.
+ALTER TABLE provider_inbox ADD COLUMN IF NOT EXISTS consent_id bigint;

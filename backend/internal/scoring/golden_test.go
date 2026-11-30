@@ -162,29 +162,7 @@ func goldenRun(t *testing.T, st *store.Store, pool *pgxpool.Pool, engine *Engine
 		}
 	}
 
-	labels := map[string]string{}
-	label := func(id uuid.UUID, l string) {
-		if old, ok := labels[id.String()]; ok && old != l {
-			t.Fatalf("golden: %s and %s share an id", old, l)
-		}
-		labels[id.String()] = l
-	}
-	name := func(w model.Workout) string {
-		return "workout " + w.Source + " " + w.Start.In(g.loc).Format("2006-01-02T15:04")
-	}
-	for _, w := range g.workouts {
-		label(w.ID, name(w))
-	}
-	for k, w := range g.resends {
-		label(w.ID, name(w)+" resent "+strconv.Itoa(k+1))
-	}
-	for _, w := range g.late {
-		label(w.ID, name(w)+" late")
-	}
-	for _, gs := range g.sessions {
-		label(gs.Session.ID, "session "+gs.Session.Title)
-		label(train.SessionWorkoutID(user, gs.Session.ID), "workout created for session "+gs.Session.Title)
-	}
+	labels := goldenLabels(t, user, g)
 	read := func(t *testing.T) goldenFile {
 		t.Helper()
 		f := goldenFile{User: u.Name, Scenario: u.Scenario, TZ: u.TZ}
@@ -241,6 +219,37 @@ func goldenRun(t *testing.T, st *store.Store, pool *pgxpool.Pool, engine *Engine
 	}
 	same("the last days scored newest first differ from the range", f, read(t))
 	return f, read
+}
+
+// goldenLabels names every id the generator made for the user (its workouts,
+// re-sent and late copies, sessions and the workouts scoring creates for
+// them), so the files hold readable labels instead of ids.
+func goldenLabels(t *testing.T, user uuid.UUID, g *goldenGen) map[string]string {
+	t.Helper()
+	labels := map[string]string{}
+	label := func(id uuid.UUID, l string) {
+		if old, ok := labels[id.String()]; ok && old != l {
+			t.Fatalf("golden: %s and %s share an id", old, l)
+		}
+		labels[id.String()] = l
+	}
+	name := func(w model.Workout) string {
+		return "workout " + w.Source + " " + w.Start.In(g.loc).Format("2006-01-02T15:04")
+	}
+	for _, w := range g.workouts {
+		label(w.ID, name(w))
+	}
+	for k, w := range g.resends {
+		label(w.ID, name(w)+" resent "+strconv.Itoa(k+1))
+	}
+	for _, w := range g.late {
+		label(w.ID, name(w)+" late")
+	}
+	for _, gs := range g.sessions {
+		label(gs.Session.ID, "session "+gs.Session.Title)
+		label(train.SessionWorkoutID(user, gs.Session.ID), "workout created for session "+gs.Session.Title)
+	}
+	return labels
 }
 
 // goldenSync is ingest's sync after validate and screen (cmd/ingest, which
@@ -325,6 +334,22 @@ func goldenRows(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, table, order s
 				t.Fatalf("%s.%s: id %s has no label", table, c, id)
 			}
 			row[c] = l
+		}
+		for _, c := range goldenIDListColumns {
+			ids, ok := row[c].([]any)
+			if !ok {
+				continue
+			}
+			named := make([]any, len(ids))
+			for k, id := range ids {
+				s, _ := id.(string)
+				l, ok := labels[s]
+				if !ok {
+					t.Fatalf("%s.%s: id %v has no label", table, c, id)
+				}
+				named[k] = l
+			}
+			row[c] = named // in the stored order (byte-wise by id), not by label
 		}
 		out = append(out, row)
 	}
