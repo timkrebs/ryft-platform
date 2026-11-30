@@ -2,13 +2,16 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/train"
 )
 
 func TestMuscleFreshnessHistory(t *testing.T) {
@@ -16,6 +19,7 @@ func TestMuscleFreshnessHistory(t *testing.T) {
 	ctx := context.Background()
 	until := t0.Add(2 * time.Hour)
 	since := until.Add(-14 * 24 * time.Hour)
+	lookback := until.Add(-90 * 24 * time.Hour)
 	exec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := pool.Exec(ctx, sql, args...); err != nil {
@@ -35,7 +39,7 @@ func TestMuscleFreshnessHistory(t *testing.T) {
 	}
 	history := func(since, until time.Time) MuscleHistory {
 		t.Helper()
-		h, err := st.MuscleHistory(ctx, user, since, until)
+		h, err := st.MuscleHistory(ctx, user, lookback, since, until)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -73,6 +77,11 @@ func TestMuscleFreshnessHistory(t *testing.T) {
 	addExercise(user, session, oldEntry, squat)
 	oldAt := since.Add(-time.Hour)
 	addSet(user, oldEntry, &oldAt, false)
+	// The lookback bounds the history (D309): pull-ups at its edge or before it are not "recent".
+	pullEntry := uuid.New()
+	addExercise(user, session, pullEntry, train.BuiltinExerciseID("pull-up"))
+	addSet(user, pullEntry, &lookback, false)
+	addSet(user, pullEntry, ptr(lookback.Add(-24*time.Hour)), false)
 
 	for _, status := range []string{model.SessionDiscarded, model.SessionInProgress} {
 		id, entry := uuid.New(), uuid.New()
@@ -127,5 +136,110 @@ func TestMuscleFreshnessHistory(t *testing.T) {
 	}
 	if !h.Last["chest"].Equal(until) {
 		t.Fatalf("latest chest set with fractional boundary = %v; want %v", h.Last["chest"], until)
+	}
+}
+
+// TestMuscleHistoryPlan pins the cost of the day read (D309): with years of history the statement reads the
+// account's sets of the lookback through session_sets_user_completed, never the whole table or the whole history.
+func TestMuscleHistoryPlan(t *testing.T) {
+	st, pool, user, other := trainStore(t)
+	ctx := context.Background()
+	users := []uuid.UUID{user, other}
+	for range 6 {
+		id := uuid.New()
+		if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+			t.Fatal(err)
+		}
+		users = append(users, id)
+	}
+	// Four years, a session every other day, four exercises of four sets: ~11,700 sets per account.
+	until := t0
+	first := until.AddDate(-4, 0, 0)
+	exercises := []uuid.UUID{bench, squat, train.BuiltinExerciseID("pull-up"), train.BuiltinExerciseID("barbell-row")}
+	for _, step := range []struct {
+		sql  string
+		args []any
+	}{
+		{`INSERT INTO sessions (user_id, id, started_at, status)
+			SELECT u, gen_random_uuid(), $2::timestamptz + g * interval '2 days', 'completed'
+			FROM unnest($1::uuid[]) u, generate_series(0, 730) g`, []any{users, first}},
+		{`INSERT INTO session_exercises (user_id, id, session_id, exercise_id, position)
+			SELECT s.user_id, gen_random_uuid(), s.id, ($2::uuid[])[p + 1], p
+			FROM sessions s, generate_series(0, 3) p
+			WHERE s.user_id = ANY($1)`, []any{users, exercises}},
+		{`INSERT INTO session_sets (user_id, id, session_exercise_id, set_index, reps, weight_kg, completed_at, is_warmup, updated_at)
+			SELECT e.user_id, gen_random_uuid(), e.id, i, 5, 50, s.started_at + (e.position * 4 + i) * interval '3 minutes', i = 0, now()
+			FROM session_exercises e JOIN sessions s ON s.user_id = e.user_id AND s.id = e.session_id, generate_series(0, 3) i
+			WHERE e.user_id = ANY($1)`, []any{users}},
+	} {
+		if _, err := pool.Exec(ctx, step.sql, step.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := pool.Exec(ctx, `ANALYZE sessions, session_exercises, session_sets`); err != nil {
+		t.Fatal(err)
+	}
+
+	lookback, since := until.Add(-90*24*time.Hour), until.Add(-14*24*time.Hour)
+	var raw string
+	if err := pool.QueryRow(ctx, `EXPLAIN (FORMAT JSON) `+muscleHistorySQL, user, until, since, lookback).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var plans []struct{ Plan planNode }
+	if err := json.Unmarshal([]byte(raw), &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("EXPLAIN = %s (%v)", raw, err)
+	}
+	var reads []planNode
+	plans[0].Plan.walk(func(n planNode) {
+		if n.Relation == "session_sets" || strings.HasPrefix(n.Index, "session_sets") {
+			reads = append(reads, n)
+		}
+	})
+	usesIndex := false
+	for _, n := range reads {
+		if n.Type == "Seq Scan" {
+			t.Errorf("session_sets is read by a sequential scan: %+v", n)
+		}
+		if n.Index != "" && n.Index != "session_sets_user_completed" {
+			t.Errorf("session_sets is read through %s, want session_sets_user_completed", n.Index)
+		}
+		usesIndex = usesIndex || n.Index == "session_sets_user_completed"
+	}
+	if !usesIndex || t.Failed() {
+		t.Fatalf("the plan does not bound session_sets by the completion-time index:\n%s", raw)
+	}
+
+	// And the bounded read answers what it should: 14 days of working sets, nothing older than the lookback.
+	h, err := st.MuscleHistory(ctx, user, lookback, since, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !h.HasCompletedSession || len(h.Sets) == 0 {
+		t.Fatalf("history = %+v sets; want the last 14 days", len(h.Sets))
+	}
+	for _, s := range h.Sets {
+		if !s.CompletedAt.After(since) || !s.CompletedAt.Before(until) {
+			t.Fatalf("set at %v outside (%v, %v)", s.CompletedAt, since, until)
+		}
+	}
+	for muscle, at := range h.Last {
+		if !at.After(lookback) || !at.Before(until) {
+			t.Fatalf("last %s at %v outside (%v, %v)", muscle, at, lookback, until)
+		}
+	}
+}
+
+// planNode is the part of EXPLAIN (FORMAT JSON) the plan test reads.
+type planNode struct {
+	Type     string     `json:"Node Type"`
+	Relation string     `json:"Relation Name"`
+	Index    string     `json:"Index Name"`
+	Plans    []planNode `json:"Plans"`
+}
+
+func (n planNode) walk(visit func(planNode)) {
+	visit(n)
+	for _, c := range n.Plans {
+		c.walk(visit)
 	}
 }

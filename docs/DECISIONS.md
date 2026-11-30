@@ -7698,7 +7698,10 @@ for unscored as well as scored days. It returns `null` until the account has any
 returns all 18 muscles in contract order. (D306–D308 are left for #266, #267 and #268, which all number
 themselves D306 at the time of writing.)
 
-**Decision.** Evaluate at request time for today and at the next local midnight for a past or future day.
+**Decision.** Evaluate at request time for today and at the next local midnight for a past or future day: the
+first instant of the next civil date (`scoring.DayStartIn`). Where that midnight is skipped (America/Santiago springs
+forward at 00:00), `time.Date` answers the instant an hour early, on the day before, and the day would lose its last
+hour; the evaluation time is then the zone transition. A repeated midnight takes its first occurrence.
 
 - Count sets completed strictly before that time in a completed session, excluding warm-ups. Use the
   exercise's current muscle tags when it is built-in or belongs to the account. Primary muscles get 1,
@@ -7713,7 +7716,10 @@ themselves D306 at the time of writing.)
 - Convert fatigue `F` to freshness with `round(100 × exp(−F / K))`, clamped to 0–100, using `K = 10 / ln(2.5)`.
   Ten primary working sets give 40 immediately after the session. The rounded score determines the state:
   `fresh` ≥ 80, `recovering` 50–79, `fatigued` < 50.
-- Keep the latest qualifying set before the evaluation time in `last_trained_at` across all history.
+- Keep the latest qualifying set of the last 90 × 24 h before the evaluation time in `last_trained_at`
+  (`FreshnessLookback`); a muscle not trained in that time has `null`, "not recently". (First written as all history;
+  bounded after Codex's review of #269, so the read does not grow with the account's age. Nothing older than 14 days
+  moves the freshness, so only `last_trained_at` can change: from an old date to `null`.)
   Count each set loading the muscle once in `sets_7d` over the open interval of 7 × 24 h. Compute the result
   on read from existing rows without a model-version bump.
 
@@ -7724,11 +7730,12 @@ weights let the heuristic vary the curve with the size of the muscle.
 
 **Known limits.** A past day is computed from today's rows: re-tagging a custom exercise, discarding or editing a
 session moves the figures of the days before it (nothing is stored, so there is nothing to rescore). **Cost:** one statement per request (`store.MuscleHistory`): the account's
-working sets are read once (a CTE used twice) for the 14-day sets, the latest time per muscle and the
-completed-session check. `session_sets` has no index on `completed_at`, so that is the account's whole set history
-through the `(user_id, session_exercise_id)` index, also for the 14 days. That is fine at the beta's size; an imported
-multi-year history is the case to watch on `GET /v1/days/{day}` latency, and the fix then is a partial index on
-`session_sets (user_id, completed_at)` in a new migration. The constants are a RYFT heuristic,
+working sets of the 90-day lookback are read once (a CTE used twice) for the 14-day sets, the latest time per muscle
+and the completed-session check, through the partial index `session_sets_user_completed (user_id, completed_at)`
+(migration 0078, completed sets without warm-ups). The read is bounded by the lookback, not the account's age: a
+multi-year (imported) history costs what 90 days cost. `TestMuscleHistoryPlan` seeds four years for eight accounts and
+fails when the plan reads `session_sets` another way. The index is a plain `CREATE INDEX` (SHARE lock on
+`session_sets` for the build, as 0030 and 0058). The constants are a RYFT heuristic,
 open to the beta's feedback like the Strength anchors.
 
 **Rollback.** Revert this change. No migration is required.

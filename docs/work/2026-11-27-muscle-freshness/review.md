@@ -28,3 +28,19 @@ Contract fidelity (null vs 18 entries, order, evaluation time, thresholds, `sets
 tenant isolation on every joined table and exercise visibility; the microsecond bound helper; `unnest`/`max` with
 empty arrays; every pinned number recomputed; the Postgres fixtures exist with the shapes used; no new logging, no
 new table.
+
+## Codex round 1 (c429df8, 2026-11-30)
+
+1. **[medium] A skipped local midnight ends the day an hour early.** Reproduced: in America/Santiago
+   `time.Date(2026, 9, 6, 0, …)` and `d.AddDate(0, 0, 1)` answer 2026-09-05 23:00 -04 (03:00 UTC); the date begins
+   at 04:00 UTC. **Resolution:** `scoring.DayStartIn` (the first instant of a civil date: the zone transition after a
+   skipped midnight, the first occurrence of a repeated one), `TestDayStartIn` (Santiago both ways, Berlin 23 h and
+   25 h days, Havana's repeated midnight; failed on Santiago before the fix), and `TestDayMuscleFreshnessSkippedMidnight`
+   through the handler. The other ranges in `day` (workouts, sessions) still use `d`/`d.AddDate`, as on main: a
+   follow-up, not this PR's.
+2. **[medium] The day read scans the account's whole set history.** Confirmed by reading: the CTE had no lower bound
+   and `session_sets` no index on `completed_at`. **Resolution:** migration 0078 (`session_sets_user_completed`,
+   partial: completed, not warm-up), the CTE bounded to `(until − 90 d, until)` (`scoring.FreshnessLookback`), so
+   `last_trained_at` is `null` after 90 days (D309, SCORING.md, API.md: additive wording and a changelog entry).
+   `TestMuscleHistoryPlan` seeds four years for eight accounts, `ANALYZE`s and fails unless `EXPLAIN` reads
+   `session_sets` through the new index. No local Postgres in this session: the plan check runs in CI.

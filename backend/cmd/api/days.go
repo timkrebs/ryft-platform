@@ -309,13 +309,15 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 			out.Sleep = &model.SleepDetail{SleepSummary: s, Need: scoring.NeedOf(out.Score), Segments: scoring.Hypnogram(night)}
 		}
 	}
-	// Muscle freshness (D309): today at the request time, any other day at its end. The clock is the
-	// api's (coachingNow) so a test can move it; in production it is time.Now.
-	at := end
+	// Muscle freshness (D309): today at the request time, any other day at its end, the first instant of
+	// the next civil date (DayStartIn: time.Date puts a skipped local midnight an hour early, and so does
+	// d.AddDate). The clock is the api's (coachingNow) so a test can move it; in production it is time.Now.
+	civil, _ := time.Parse(dayLayout, day) // ParseInLocation accepted it
+	at := scoring.DayStartIn(civil.Year(), civil.Month(), civil.Day()+1, loc)
 	if now := h.coachingNow(); day == now.In(loc).Format(dayLayout) {
 		at = now
 	}
-	hist, err := h.st.MuscleHistory(ctx, userID, at.Add(-scoring.FreshnessWindow), at)
+	hist, err := h.st.MuscleHistory(ctx, userID, at.Add(-scoring.FreshnessLookback), at.Add(-scoring.FreshnessWindow), at)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

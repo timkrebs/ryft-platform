@@ -329,7 +329,8 @@ not the exact 90: that is a judgement, pinned by the tests and open to the beta'
 
 `GET /v1/days/{day}` computes `DayDetail.muscles` on read in `internal/scoring/freshness.go`.
 For today, the evaluation time `t` is the request time. For any other date, `t` is the next
-midnight in the account's timezone. The result is `null` until the account has a completed
+midnight in the account's timezone: the first instant of the next date, which is the zone
+transition where that midnight is skipped (America/Santiago springs forward at 00:00). The result is `null` until the account has a completed
 session, then one entry per muscle in contract order, including on unscored days. No stored
 scores move, so no model-version bump is needed.
 
@@ -362,7 +363,9 @@ Rounding is half away from zero. The rounded score determines `state`: 80–100 
 
 `sets_7d` counts each working set that loads the muscle once, including secondary load,
 over the open interval `(t − 7 × 24 h, t)`. `last_trained_at` is the latest working set
-that loads the muscle strictly before `t`, including older history, or `null` with no such set.
+that loads the muscle in `(t − 90 × 24 h, t)`, older than the fatigue window included, or
+`null` with no such set: not trained recently. The 90-day lookback keeps the read bounded on
+a multi-year history; nothing that old moves the freshness.
 
 | Reference (`freshness_test.go`) | Freshness | State | `sets_7d` |
 | --- | --- | --- | --- |

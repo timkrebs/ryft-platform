@@ -18,12 +18,15 @@ import (
 const (
 	// FreshnessWindow bounds the age of sets that contribute to fatigue (D309).
 	FreshnessWindow = 14 * 24 * time.Hour
-	freshnessWeek   = 7 * 24 * time.Hour
+	// FreshnessLookback bounds how far back last_trained_at looks (D309): a muscle not trained in
+	// 90 days has none, "not recently", and the day read stays bounded on a multi-year history.
+	FreshnessLookback = 90 * 24 * time.Hour
+	freshnessWeek     = 7 * 24 * time.Hour
 )
 
 var freshnessScale = 10 / math.Log(2.5)
 
-// MuscleFreshnessAt scores working sets and all-time training history as of t.
+// MuscleFreshnessAt scores working sets and the training history of the lookback as of t.
 // Callers check for a completed session before using the result.
 func MuscleFreshnessAt(sets []store.MuscleSet, last map[string]time.Time, t time.Time) []model.MuscleFreshness {
 	out := make([]model.MuscleFreshness, len(model.Muscles))

@@ -19,13 +19,14 @@ type MuscleSet struct {
 type MuscleHistory struct {
 	HasCompletedSession bool                 // any completed session, at any time
 	Sets                []MuscleSet          // working sets completed in (since, until), oldest first (by completion time)
-	Last                map[string]time.Time // per muscle, the latest working set before until, all-time
+	Last                map[string]time.Time // per muscle, the latest working set in (lookback, until)
 }
 
-// muscleHistorySQL reads the account's working sets once (the CTE is referenced twice, so Postgres
-// materializes it): a working set is completed, not a warm-up, in a completed session, on an exercise the
-// user can see. The rows are the recent sets (kind 's'), the latest time per muscle (kind 'm', the muscle
-// in primary_muscles[1]) and one row 'c' when the account has completed a session.
+// muscleHistorySQL reads the account's working sets of (lookback, until) once (the CTE is referenced twice,
+// so Postgres materializes it), through session_sets_user_completed (0078): a working set is completed, not
+// a warm-up, in a completed session, on an exercise the user can see. The rows are the recent sets (kind
+// 's'), the latest time per muscle (kind 'm', the muscle in primary_muscles[1]) and one row 'c' when the
+// account has completed a session, at any time.
 const muscleHistorySQL = `WITH work AS (
 		SELECT st.id, st.completed_at, x.kind, x.primary_muscles, x.secondary_muscles
 		FROM session_sets st
@@ -33,7 +34,7 @@ const muscleHistorySQL = `WITH work AS (
 		JOIN sessions s ON s.user_id = e.user_id AND s.id = e.session_id
 		JOIN exercises x ON x.id = e.exercise_id AND (x.user_id IS NULL OR x.user_id = $1)
 		WHERE st.user_id = $1 AND s.status = 'completed' AND NOT st.is_warmup
-		  AND st.completed_at IS NOT NULL AND st.completed_at < $2)
+		  AND st.completed_at IS NOT NULL AND st.completed_at > $4 AND st.completed_at < $2)
 	SELECT 's', w.completed_at, w.kind, w.primary_muscles, w.secondary_muscles
 		FROM work w WHERE w.completed_at > $3
 	UNION ALL
@@ -50,11 +51,13 @@ func muscleHistoryUntil(until time.Time) time.Time {
 	return until.Add(time.Microsecond - time.Nanosecond).Truncate(time.Microsecond)
 }
 
-// MuscleHistory reads the working sets of (since, until), the latest working set per muscle before until and
-// whether the account ever completed a session, in one round trip.
-func (s *Store) MuscleHistory(ctx context.Context, userID uuid.UUID, since, until time.Time) (MuscleHistory, error) {
+// MuscleHistory reads the working sets of (since, until), the latest working set per muscle in
+// (lookback, until) and whether the account ever completed a session, in one round trip. lookback is at or
+// before since; scoring.FreshnessLookback sets it.
+func (s *Store) MuscleHistory(ctx context.Context, userID uuid.UUID, lookback, since, until time.Time) (MuscleHistory, error) {
 	out := MuscleHistory{Last: map[string]time.Time{}}
-	rows, err := s.pool.Query(ctx, muscleHistorySQL, userID, muscleHistoryUntil(until), since.Truncate(time.Microsecond))
+	rows, err := s.pool.Query(ctx, muscleHistorySQL, userID, muscleHistoryUntil(until), since.Truncate(time.Microsecond),
+		lookback.Truncate(time.Microsecond))
 	if err != nil {
 		return out, err
 	}

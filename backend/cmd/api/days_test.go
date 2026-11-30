@@ -100,3 +100,48 @@ func TestDayMuscleFreshness(t *testing.T) {
 		t.Errorf("today's chest = %+v, want freshness 91, one set, last trained at %v", chest, before)
 	}
 }
+
+// A past day ends at the first instant of the next civil date, also when that date skips its midnight:
+// America/Santiago springs forward from 2026-09-06 00:00 -04 to 01:00 -03, so 2026-09-05 ends at 04:00 UTC
+// (not 03:00, time.Date's answer) and 2026-09-06, 23 hours long, at 2026-09-07 03:00 UTC (not 02:00).
+func TestDayMuscleFreshnessSkippedMidnight(t *testing.T) {
+	rig := newRecoveryRig(t)
+	user := rig.user()
+	ctx := context.Background()
+	if _, err := rig.pool.Exec(ctx, `UPDATE users SET tz='America/Santiago' WHERE id=$1`, user); err != nil {
+		t.Fatal(err)
+	}
+	lateOn5th := time.Date(2026, 9, 6, 3, 30, 0, 0, time.UTC) // 2026-09-05 23:30 -04
+	startOf6th := time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC) // 2026-09-06 01:00 -03
+	lateOn6th := time.Date(2026, 9, 7, 2, 30, 0, 0, time.UTC) // 2026-09-06 23:30 -03
+	startOf7th := time.Date(2026, 9, 7, 3, 0, 0, 0, time.UTC) // 2026-09-07 00:00 -03
+	var sets []model.Set
+	for i, at := range []time.Time{lateOn5th, startOf6th, lateOn6th, startOf7th} {
+		sets = append(sets, model.Set{ID: uuid.New(), SetIndex: i, CompletedAt: &at, UpdatedAt: at})
+	}
+	session := model.Session{
+		ID: uuid.New(), Status: model.SessionInProgress, StartedAt: lateOn5th.Add(-time.Hour),
+		Exercises: []model.SessionExercise{{ID: uuid.New(), ExerciseID: train.BuiltinExerciseID("bench-press"), Sets: sets}},
+	}
+	if _, err := rig.st.SaveSession(ctx, user, session); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.CompleteSession(ctx, user, session.ID, store.Completion{EndedAt: startOf7th}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		day  string
+		last time.Time
+		sets int
+	}{{"2026-09-05", lateOn5th, 1}, {"2026-09-06", lateOn6th, 3}} {
+		var detail model.DayDetail
+		rig.call(user, http.MethodGet, "/v1/days/"+c.day, nil, http.StatusOK, &detail)
+		if len(detail.Muscles) != 18 {
+			t.Fatalf("%s: got %d muscles, want 18", c.day, len(detail.Muscles))
+		}
+		chest := detail.Muscles[0]
+		if chest.Muscle != "chest" || chest.Sets7d != c.sets || chest.LastTrainedAt == nil || !chest.LastTrainedAt.Equal(c.last) {
+			t.Errorf("%s: chest = %+v, want %d sets, last trained at %v", c.day, chest, c.sets, c.last)
+		}
+	}
+}
