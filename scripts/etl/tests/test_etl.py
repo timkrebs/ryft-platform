@@ -107,7 +107,7 @@ def sr_table_rows():
             for position, (modifier, amount, grams, *_) in enumerate(SR_TABLE, 1)]
 
 
-def write_fixture(directory: Path) -> tuple[Path, Path]:
+def write_fixture(directory: Path, *, brotli_parquet: Path | None = None) -> tuple[Path, Path]:
     parquet, archive = directory / "off.parquet", directory / "fdc.zip"
     with duckdb.connect() as db:
         db.execute("""
@@ -123,6 +123,8 @@ def write_fixture(directory: Path) -> tuple[Path, Path]:
                          ('4006381333931','en:switzerland',true), ('123','en:germany',false)) t(code,country,obsolete)
         """)
         db.execute("COPY products TO ? (FORMAT PARQUET)", [str(parquet)])
+        if brotli_parquet is not None:
+            db.execute("COPY products TO ? (FORMAT PARQUET, COMPRESSION brotli)", [str(brotli_parquet)])
     with zipfile.ZipFile(archive, "w") as out:
         out.writestr("release/food.csv", "fdc_id,description,food_category_id,publication_date\n12345,\"Apples, raw\",9,2026-01-01\n")
         out.writestr("release/food_category.csv", "id,description\n9,Fruits and Fruit Juices\n")
@@ -131,6 +133,23 @@ def write_fixture(directory: Path) -> tuple[Path, Path]:
         out.writestr("release/measure_unit.csv", "id,name\n1,cup\n")
         out.writestr("release/nutrient.csv", "id,unit_name\n1008,KCAL\n1003,G\n1004,G\n1005,G\n1093,MG\n")
     return parquet, archive
+
+
+class DuckDBTests(unittest.TestCase):
+    def test_off_brotli_parquet_matches_default(self):
+        directory = Path(self.enterContext(TemporaryDirectory(dir="/tmp")))
+        brotli_parquet = directory / "off-brotli.parquet"
+        parquet, _ = write_fixture(directory, brotli_parquet=brotli_parquet)
+        with connection(directory, 128) as db:
+            default_rows = [row for batch in off_rows(db, str(parquet), None, 1) for row in batch]
+            brotli_rows = [row for batch in off_rows(db, str(brotli_parquet), None, 1) for row in batch]
+        self.assertTrue(default_rows)
+        self.assertEqual(brotli_rows, default_rows)
+
+    def test_duckdb_version_contains_brotli_fix(self):
+        version = tuple(int(part) for part in duckdb.__version__.split("."))
+        self.assertGreaterEqual(version, (2, 0, 1),
+                                "CVE-2026-111497 requires DuckDB >= 2.0.1 as pinned in requirements.txt")
 
 
 class PipelineTests(unittest.TestCase):
