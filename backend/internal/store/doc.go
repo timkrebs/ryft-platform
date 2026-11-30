@@ -15,11 +15,13 @@
 //     (AdminUserDetail, JournalDay, Trend, SyncStateOf) read without one
 //     snapshot. The import writes its outbox row in its own transaction under
 //     publisher "api" (FinishImport).
-//   - Most exported methods take the user id first after ctx and scope by it. Not every WHERE names it: RedeemInvite matches the global invite by
-//     code, IsAdminAccount looks the id up in the operators' allow-list (admin_accounts,
-//     operator configuration that account deletion does not touch; a flag's allow_user_ids it does, DeleteUser removes the id), a statement that looks a row up by its own id (ArchiveBehavior,
-//     UpdateCustomExercise, Enroll) checks ownership around the lookup, and
-//     built-in rows are read with user_id IS NULL OR user_id = $1.
+//   - Most exported methods take the user id first after ctx and scope by it.
+//     RedeemInvite matches the global invite by code. IsAdminAccount checks the
+//     operators' allow-list (admin_accounts), which account deletion leaves alone.
+//     DeletedUserIDs looks up tombstones for flag writes, and DeleteUser removes
+//     the account id from flag allow-lists. Methods that look a row up by its own
+//     id (ArchiveBehavior, UpdateCustomExercise, Enroll) check ownership around
+//     the lookup. Built-in rows are read with user_id IS NULL OR user_id = $1.
 //   - The service roles' RLS policies admit every row (USING (true), migration
 //     0009, D42): the grants limit a service to its tables, and the WHERE clause
 //     is the only per-user line inside a service role. The RLS that does bite is
