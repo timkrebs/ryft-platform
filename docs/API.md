@@ -1870,6 +1870,12 @@ account, `PUT` with a status other than `normal` answers `404` without a `code` 
 `GET`, `PUT` with `normal` and `DELETE` keep working, so a stored status can always be seen and removed. A server
 older than the implementation answers every route here `404` without a `code` (an unknown route).
 
+**Stored periods count only while both hold:** the flag is on for the account **and** its current consent is to a
+policy version that names the status. Otherwise (the flag off, consent withdrawn, or consent to a version that does
+not name it) they count nowhere: `DailyScore.athlete_status` is `null`, the strain target is not hidden for them,
+`Trend.status_periods` is `[]` and the coaching plan ignores `sick`. `GET /v1/me/status` still lists them, and
+`PUT normal` and `DELETE` still remove them.
+
 The status is kept as **periods**: `from` and `until` are local days (`users.tz`), both inclusive; `until: null`
 means "until I change it". A period whose `until` has passed ends by itself: the next day is normal, with no request.
 

@@ -8575,6 +8575,12 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   - §12: "a suggested strain range" joins the scores as information, not a decision.
 - **Flag and kill switch:** `today.recommendation` (D331). Off: a non-`normal` `PUT` is `404` without a code; `GET`,
   `PUT normal` (any range) and `DELETE` keep working so a stored status can always be seen and removed (D298's rule), and
-  stored periods count nowhere (no hidden target, no `status_sick`).
+  stored periods count nowhere (no hidden target, no `status_sick`). **The same holds without a consent that names
+  the status** (security-privacy-reviewer, re-verify of #281): a withdrawal, or a consent to a version that does not
+  name it, stops every use of stored periods (Art. 7(3)); they stay listed and removable. Effects need the flag
+  **and** that consent. The January PR adds a §13 changelog line for the status and the three computed values.
+- **Tests before January:** `NamesAthleteStatus` is empty and the gate ignores `CONSENT_ENFORCE`, so no environment
+  can store a non-`normal` status until the January version: tests inject the list (`statusPolicyNames`, as
+  `profilePolicyNames`), and the smoke asserts the `403`, never a `200`.
 - **Rollback:** the contract PR is docs only. The implementation's table is new and read only by its own routes and
   the read paths behind the flag; turning the flag off stops every effect, and the migration is additive.
