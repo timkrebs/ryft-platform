@@ -794,6 +794,14 @@ the user was shown it and, when a check-in's readiness changed it, the plan with
 a past day's N2R equals that of an account that never had the flag. The saved N2R projection, the evaluation row
 and the calibration are computed as if the flag were off.
 
+**The athlete status's sick mode** (D332): on a date whose status is `sick` (with `today.recommendation` on and a
+current grant naming the status) the plan is the protective one — no fat-loss deficit, carbohydrate ≥ 4.5 g/kg and
+no train-low, whatever the readiness (`periodization.Input.StatusSick`; `TestStatusSickProtectsEvenWithGreenReadiness`,
+`TestStatusSickNeverTrainsLow`). The saved plan never holds the status: the tick saves the status-independent plan
+and its protective variant (`protective`, `protective_recovery_off`) for every day, and the reader picks the variant
+per date at read time, so the flag, a withdrawal or deleting the status reach past days too. The evaluation row
+measures adherence against the status-independent plan.
+
 ### Session RPE
 
 A workout the user rates 1–10 (halves; `PUT /v1/workouts/{id}/rpe`) has Foster's **session load**

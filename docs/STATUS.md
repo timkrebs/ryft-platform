@@ -3,9 +3,11 @@
 ## M3 implementation (behind today.recommendation)
 
 The day reads compute the strain target, sleep regularity and social jetlag. The status switch stores local-day
-periods, marks Trends and makes the live Nutrition plan protective for sick days. Migrations 0080 and 0081 ship
-the flag at 0 % and add the status table. Setting a non-normal status and applying stored periods require a
-privacy version that names the data. Status history and removal remain available. See D331 and D332.
+periods, marks Trends and makes the Nutrition plan protective for sick days. Migrations 0081 and 0082 (renumbered
+after #283's 0079/0080) ship the flag at 0 % and add the status table. Setting a non-normal status and applying stored periods require a
+privacy version that names the data. Status history and removal remain available. Frozen Nutrition plans hold no
+status: readers apply the sick mode per date under the flag and the naming grant. A status write must be made under
+the same grant that admitted the request. See D331 and D332 (Codex round 1).
 
 ## Aikido RFT-78 and RFT-74 triaged (2026-11-30, D330)
 

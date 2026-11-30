@@ -116,7 +116,8 @@ func Plan(in Input) model.CoachingPlan {
 	}
 	macroKcal := (carb + protein) * kcalCarbsProtein
 	kcal = max(kcal, macroKcal/(1-fatShare), macroKcal+fatPerKG*in.Mass*kcalFat)
-	out.TrainLow = in.Profile.TrainLow && risk == AvailabilityGreen && in.Readiness == ReadinessOptimal && class == Zone2
+	// A protective day never trains low (a sick status with optimal readiness, D332).
+	out.TrainLow = in.Profile.TrainLow && risk == AvailabilityGreen && in.Readiness == ReadinessOptimal && class == Zone2 && !protective
 	out.EnergyKcal, out.ProteinG, out.CarbsG, out.FatG = kcal, protein, carb, (kcal-macroKcal)/kcalFat
 	out.Fuel = fueling(in, class)
 	return out

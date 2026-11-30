@@ -61,3 +61,15 @@ All SCORING.md vectors recomputed by hand: hold. Swift compiles, additive.
   TestSickModeReachesGuidanceBudgetAndFreeze covers briefing, guidance, n2r.budget and the freeze, flag off/on and
   the published list. S5 GET/DELETE /v1/me/status in gateOpen; API.md and D332.
 - Nits: merge wording (API.md, D332), destination grant (D332), status_sick only with a plan, codex-notes marked.
+
+## Codex round 1 (3be8872, 2026-11-30)
+- [high] Frozen sick-mode plans bypassed the flag and consent (S3's freeze stored the sick plan). Fixed: the freeze
+  stores the status-independent plan plus a `protective` variant for every day; loadCoaching applies it per date via
+  sickStatusDays (flag, current naming grant, sick period), frozen or live. TestFrozenSickDayFollowsTheStatusGate:
+  the row is identical with and without the status; a later read across flag off, withdrawal, a non-naming grant,
+  regrant and status deletion.
+- [medium] PutStatus under a replacement grant. Fixed: the handler passes `u.Consent`; under lockApply `sameGrant`
+  plus naming for non-normal writes. TestStatusWriteRequiresTheAdmittingGrant (withdraw + regrant same version).
+- Also: the protective plan set `train_low` on a sick day with optimal readiness; `!protective` added,
+  TestStatusSickNeverTrainsLow.
+- Migrations renumbered 0080/0081 → 0081/0082 (#283 holds 0079 and 0080).

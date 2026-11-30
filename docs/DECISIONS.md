@@ -8623,7 +8623,7 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
 - **Computed on read, no model bump, no migration for M3 itself.** Like D308: nothing stored moves. The read path
   needs one more day of lookback than `training_load` (28 before the first row) for the load of D − 1, the stored
   nights of the same window, and the status periods (D332).
-- **Flag:** `today.recommendation`, enabled at 0 % with an empty allow-list (migration 0080), for all four fields and
+- **Flag:** `today.recommendation`, enabled at 0 % with an empty allow-list (migration 0081), for all four fields and
   D332's routes. Off: the fields are `null`.
 - **Privacy:** the target, regularity and jetlag are derived from data the current policy already covers, so no new
   data category and no consent gate. But §3 of the policy itemises what RYFT computes, so the January version names
@@ -8638,7 +8638,7 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   `journal_sick` only on the check-in path's explained drop (D294).
 - **Periods, not a field on `User`.** Trends must mark past days, and an end date must end the status without a
   request, so the store keeps periods `(user, status, from, until?)` in a new table `athlete_status_periods`
-  (migration 0081; grants and RLS like `recovery_checkins`; account deletion and merge cover it). Today's
+  (migration 0082; grants and RLS like `recovery_checkins`; account deletion and merge cover it). Today's
   status is the period that covers the user's local today (`users.tz`), so an elapsed `until` returns to normal
   with no job. `GET` returns **every** stored period (security-privacy-reviewer, blocker on #281: a 365-day cut would
   have kept data the user can neither see nor export, Art. 15/20); they are kept until the user removes them or the
@@ -8657,8 +8657,22 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   responses, so a sixth status needs no `/v2`.
 - **The Nutrition sick mode is this status.** While the status of the briefing's `local_date` is `sick` (and the flag
   is on; the briefing's day can still be yesterday before the expected bedtime), the coaching plan
-  is protective — no deficit, the carbohydrate floor — as for `journal_sick`, with `readiness_reasons` gaining
+  is protective — no deficit, the carbohydrate floor, no train-low (Codex round 1 on #287: optimal readiness could
+  still set `train_low` on a sick day) — as for `journal_sick`, with `readiness_reasons` gaining
   `status_sick`. `readiness` itself does not change: the status is what the user said, not a measured state.
+- **A frozen plan holds no status** (Codex round 1 on #287, high: the first cut froze a sick day's protective plan,
+  which then outlived the flag, a withdrawal and the status's deletion). `nutrition.daily_energy_states.plan` is the
+  status-independent plan, with a `protective` variant (and `protective_recovery_off`, as `recovery_off`) saved
+  beside it for **every** day whatever the status, so the row is byte-for-byte the same with or without a sick period.
+  Every reader decides per date at read time, in its own snapshot: the variant counts only where the flag, a current
+  grant whose policy names the status and a sick period covering that date all allow it (`sickStatusDays`), frozen or
+  live. The evaluation's adherence (`model_evaluation_logs`) is measured against the status-independent plan, so no
+  persisted row derives from a status (accepted: a sick day's adherence reads low against a plan the user was not
+  shown). A row captured before this change has no variant; the live protective plan stands in, as before.
+- **The write keeps its admitting grant** (Codex round 1 on #287, medium). The handler passes the grant the request was
+  admitted under; under `lockApply` a non-`normal` write lands only while that same grant row (by its immutable id,
+  `sameGrant`, D319) is current and names the status, so a withdrawal and a regrant between the read and the write
+  refuse it (`403 consent_required`; the app retries with a fresh read). The persisted-write rule of D300.
   `injured`, `travelling` and `on_break` hide the target but leave the plan alone (an injury is no reason to eat
   less carbohydrate, and the existing rules already handle low load). The journal's one-day "Feeling sick" stays.
 - **Effects are read-time:** `DailyScore.athlete_status`, `strain_target: null` on such days,

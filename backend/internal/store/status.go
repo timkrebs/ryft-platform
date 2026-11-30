@@ -79,9 +79,12 @@ func (s *Store) AllStatusPeriods(ctx context.Context, user uuid.UUID) ([]model.S
 }
 
 // PutStatus paints a validated range. lockApply serializes it with other status
-// writes, consent changes, account deletion and merges. The policy override is
-// for exercising the paths before the first policy that names status ships.
-func (s *Store) PutStatus(ctx context.Context, user uuid.UUID, put model.StatusPut, today string, policyOverride ...func(string) bool) (model.StatusState, error) {
+// writes, consent changes, account deletion and merges. grant is the consent the
+// request was admitted under: a status other than normal lands only while that
+// same grant row (by its immutable id, sameGrant) is current under the lock and
+// its policy names the status (D332). The policy override is for exercising the
+// paths before the first policy that names status ships.
+func (s *Store) PutStatus(ctx context.Context, user uuid.UUID, grant *model.Consent, put model.StatusPut, today string, policyOverride ...func(string) bool) (model.StatusState, error) {
 	var out model.StatusState
 	namesStatus := namesAthleteStatus
 	if len(policyOverride) != 0 { // tests only: no production caller passes one
@@ -96,7 +99,7 @@ func (s *Store) PutStatus(ctx context.Context, user uuid.UUID, put model.StatusP
 			if err != nil {
 				return err
 			}
-			if consent == nil || !namesStatus(consent.PolicyVersion) {
+			if grant == nil || !sameGrant(consent, grant) || !namesStatus(consent.PolicyVersion) {
 				return ErrAthleteStatusConsentRequired
 			}
 		}
@@ -208,17 +211,39 @@ func (s *Store) DeleteStatus(ctx context.Context, user uuid.UUID) error {
 	return nil
 }
 
-// sickForBriefing reads the flag, current grant and period in the same snapshot
-// as the live plan. The briefing may still describe the previous local day.
-func sickForBriefing(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, namesStatus func(string) bool) (bool, error) {
+// sickStatusDays is the set of dates in [from, to] the Nutrition sick mode may
+// protect (D332), read in tx's snapshot with the plans it changes: the flag on,
+// a current grant whose policy namesStatus accepts, and a sick period covering
+// the date. A nil namesStatus is the status-independent read (the freeze, the
+// evaluation, the calibration): no date.
+func sickStatusDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string, namesStatus func(string) bool) (map[string]bool, error) {
+	if namesStatus == nil {
+		return nil, nil
+	}
 	on, err := todayRecommendationOn(ctx, tx, user)
 	if err != nil || !on {
-		return false, err
+		return nil, err
 	}
 	consent, err := currentConsent(ctx, tx, user)
 	if err != nil || consent == nil || !namesStatus(consent.PolicyVersion) {
-		return false, err
+		return nil, err
 	}
-	periods, err := statusPeriods(ctx, tx, user, &day, &day, nil)
-	return len(periods) != 0 && periods[0].Status == model.StatusSick, err
+	periods, err := statusPeriods(ctx, tx, user, &from, &to, nil)
+	if err != nil {
+		return nil, err
+	}
+	days := map[string]bool{}
+	for _, p := range periods {
+		if p.Status != model.StatusSick {
+			continue
+		}
+		last := to
+		if p.Until != nil && *p.Until < to {
+			last = *p.Until
+		}
+		for day := max(p.From, from); day <= last; day = shiftStatusDay(day, 1) {
+			days[day] = true
+		}
+	}
+	return days, nil
 }

@@ -143,21 +143,24 @@ func n2rMeals(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string, a
 	return meals, nutritionMealItems(ctx, tx, user, meals)
 }
 
-func readN2RHistory(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, sickDay string) (n2rHistory, error) {
+// readN2RHistory is the history a reader shows: namesStatus is the status gate's policy list (sickStatusDays,
+// D332), so a sick date's plan is the protective one, live or frozen.
+func readN2RHistory(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, namesStatus func(string) bool) (n2rHistory, error) {
 	on, err := recoveryOn(ctx, tx, user)
 	if err != nil {
 		return n2rHistory{}, err
 	}
-	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, on, sickDay)
+	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, on, namesStatus)
 }
 
-// readN2RHistoryWith is readN2RHistory with the flag recovery.checkin decided by the caller: with recovery off no
-// check-in bedtime, no check-in readiness and no rating counts (the kill switch, D295).
+// readN2RHistoryWith is the status-independent history (the freeze, the evaluation, the calibration) with the flag
+// recovery.checkin decided by the caller: with recovery off no check-in bedtime, no check-in readiness and no rating
+// counts (the kill switch, D295).
 func readN2RHistoryWith(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, recovery bool) (n2rHistory, error) {
-	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, recovery, "")
+	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, recovery, nil)
 }
 
-func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, recovery bool, sickDay string) (n2rHistory, error) {
+func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, recovery bool, namesStatus func(string) bool) (n2rHistory, error) {
 	if p.NextWorkoutAt != nil && p.NextWorkoutAt.Before(asOf) {
 		p.NextWorkoutAt = nil
 	}
@@ -186,7 +189,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	if err != nil {
 		return h, err
 	}
-	h.Coaching, err = loadCoaching(ctx, tx, user, p, history, last, asOf, coaching, recovery, sickDay)
+	h.Coaching, err = loadCoaching(ctx, tx, user, p, history, last, asOf, coaching, recovery, namesStatus)
 	if err != nil {
 		return h, err
 	}
@@ -288,18 +291,11 @@ func addN2RDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []model.Nut
 		return err
 	}
 	today := now.In(p.Location).Format(time.DateOnly)
-	// The Nutrition sick mode (D332): today's live plan, which feeds n2r.budget, is
-	// protective on a sick day exactly as the briefing's is; past days keep their
-	// frozen plans. Inert until a privacy version names the status.
-	sick, err := sickForBriefing(ctx, tx, user, today, namesAthleteStatus)
-	if err != nil {
-		return err
-	}
-	sickDay := ""
-	if sick {
-		sickDay = today
-	}
-	h, err := readN2RHistory(ctx, tx, user, *p, days[0].LocalDate, days[len(days)-1].LocalDate, now, sickDay)
+	// The Nutrition sick mode (D332): a sick date's plan, which feeds n2r.budget, is
+	// protective exactly as the briefing's is, today's live one and a past day's
+	// frozen one alike, while the status gate allows that date. Inert until a
+	// privacy version names the status.
+	h, err := readN2RHistory(ctx, tx, user, *p, days[0].LocalDate, days[len(days)-1].LocalDate, now, namesAthleteStatus)
 	if err != nil {
 		return err
 	}

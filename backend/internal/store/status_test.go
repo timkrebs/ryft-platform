@@ -2,13 +2,17 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
@@ -111,7 +115,8 @@ func TestStatusPaint(t *testing.T) {
 			}
 			insertStatusFixtures(t, st, user, test.before)
 			put := model.StatusPut{Status: test.put.status, From: statusDatePtr(test.put.from), Until: statusDatePtr(test.put.until)}
-			got, err := api.PutStatus(ctx, user, put, today, namingStatusPolicy)
+			grant := currentGrant(t, st, user)
+			got, err := api.PutStatus(ctx, user, grant, put, today, namingStatusPolicy)
 			if err != nil || !reflect.DeepEqual(statusShape(got.Periods), test.want) {
 				t.Fatalf("paint: %#v, %v; want %#v", statusShape(got.Periods), err, test.want)
 			}
@@ -131,7 +136,7 @@ func TestStatusPaint(t *testing.T) {
 					t.Errorf("changed period did not get updated_at: %+v", p)
 				}
 			}
-			again, err := api.PutStatus(ctx, user, put, today, namingStatusPolicy)
+			again, err := api.PutStatus(ctx, user, grant, put, today, namingStatusPolicy)
 			if err != nil || !reflect.DeepEqual(statusShape(again.Periods), test.want) {
 				t.Fatalf("repeated paint: %#v, %v; want %#v", statusShape(again.Periods), err, test.want)
 			}
@@ -154,16 +159,17 @@ func TestStatusWriteRechecksConsentAndDeletion(t *testing.T) {
 	if err := st.GrantConsent(ctx, id, statusTestVersion, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := api.PutStatus(ctx, id, put, today); !errors.Is(err, ErrAthleteStatusConsentRequired) {
+	grant := currentGrant(t, st, id)
+	if _, err := api.PutStatus(ctx, id, grant, put, today); !errors.Is(err, ErrAthleteStatusConsentRequired) {
 		t.Fatalf("published policy gate: %v", err)
 	}
-	if _, err := api.PutStatus(ctx, id, put, today, namingStatusPolicy); err != nil {
+	if _, err := api.PutStatus(ctx, id, grant, put, today, namingStatusPolicy); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RevokeConsent(ctx, id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := api.PutStatus(ctx, id, model.StatusPut{Status: model.StatusInjured}, today, namingStatusPolicy); !errors.Is(err, ErrAthleteStatusConsentRequired) {
+	if _, err := api.PutStatus(ctx, id, grant, model.StatusPut{Status: model.StatusInjured}, today, namingStatusPolicy); !errors.Is(err, ErrAthleteStatusConsentRequired) {
 		t.Fatalf("write under withdrawn consent: %v", err)
 	}
 	periods, err := api.AllStatusPeriods(ctx, id)
@@ -196,37 +202,220 @@ func TestStatusWriteRechecksConsentAndDeletion(t *testing.T) {
 	}
 }
 
-// The sick mode (D332) reaches every reader of the live plan: the briefing, the
-// guidance cards' score, n2r.budget on the Nutrition days and the frozen plan.
-func TestSickModeReachesGuidanceBudgetAndFreeze(t *testing.T) {
+// currentGrant is the account's current health-processing grant, as a request reads it with the user row.
+func currentGrant(t *testing.T, st *Store, user uuid.UUID) *model.Consent {
+	t.Helper()
+	var grant *model.Consent
+	err := pgx.BeginFunc(context.Background(), st.pool, func(tx pgx.Tx) error {
+		var err error
+		grant, err = currentConsent(context.Background(), tx, user)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return grant
+}
+
+// A status write is admitted under the request's grant and lands only while that
+// same grant row is current under lockApply (D332): a withdrawal and a regrant of
+// the same version is another grant, so a request read before them is refused.
+func TestStatusWriteRequiresTheAdmittingGrant(t *testing.T) {
+	st, root := testStore(t)
+	api := recoveryAPIStore(t, root)
+	ctx := context.Background()
+	id := newAccount(t, st)
+	const today = "2026-11-30"
+	if err := st.GrantConsent(ctx, id, statusTestVersion, nil); err != nil {
+		t.Fatal(err)
+	}
+	admitted := currentGrant(t, st, id)
+	if err := st.RevokeConsent(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, id, statusTestVersion, nil); err != nil {
+		t.Fatal(err)
+	}
+	regrant := currentGrant(t, st, id)
+	if admitted == nil || regrant == nil || admitted.ID == regrant.ID || admitted.PolicyVersion != regrant.PolicyVersion {
+		t.Fatalf("grants: %+v, %+v", admitted, regrant)
+	}
+	sick := model.StatusPut{Status: model.StatusSick}
+	for name, grant := range map[string]*model.Consent{"the replaced grant": admitted, "no grant": nil} {
+		if _, err := api.PutStatus(ctx, id, grant, sick, today, namingStatusPolicy); !errors.Is(err, ErrAthleteStatusConsentRequired) {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	if periods, err := api.AllStatusPeriods(ctx, id); err != nil || len(periods) != 0 {
+		t.Fatalf("a refused write stored %+v, %v", periods, err)
+	}
+	// normal names no status and needs no grant, current or not.
+	if _, err := api.PutStatus(ctx, id, admitted, model.StatusPut{Status: model.StatusNormal}, today, namingStatusPolicy); err != nil {
+		t.Fatalf("normal under the replaced grant: %v", err)
+	}
+	got, err := api.PutStatus(ctx, id, regrant, sick, today, namingStatusPolicy)
+	if err != nil || got.Status != model.StatusSick || len(got.Periods) != 1 {
+		t.Fatalf("under the current grant: %+v, %v", got, err)
+	}
+}
+
+// sickModeRig is a fat-loss pilot with the naming grant and a sick period on day;
+// the flag starts off (as migration 0081 seeds it).
+type sickModeRig struct {
+	st      *Store
+	root    *pgxpool.Pool
+	athlete uuid.UUID
+	now     time.Time
+	day     string
+}
+
+func newSickModeRig(t *testing.T) sickModeRig {
+	t.Helper()
 	st, root, athlete, _ := nutritionTestStore(t)
 	ctx := context.Background()
 	restore := namesAthleteStatus
 	namesAthleteStatus = namingStatusPolicy
 	t.Cleanup(func() { namesAthleteStatus = restore })
-	exec := func(query string, args ...any) {
-		t.Helper()
-		if _, err := root.Exec(ctx, query, args...); err != nil {
-			t.Fatal(err)
-		}
-	}
-	now := time.Date(2026, 11, 24, 19, 30, 0, 0, time.UTC)
-	const day = "2026-11-24"
+	r := sickModeRig{st: st, root: root, athlete: athlete, now: time.Date(2026, 11, 24, 19, 30, 0, 0, time.UTC), day: "2026-11-24"}
 	if err := st.GrantConsent(ctx, athlete, statusTestVersion, nil); err != nil {
 		t.Fatal(err)
 	}
-	exec("UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1", athlete)
+	r.exec(t, "UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1", athlete)
 	// The api's recovery rig's pilot: its plan keeps the deficit until the status says sick.
 	if _, err := st.PutN2RProfile(ctx, athlete, model.N2RProfile{Sex: "unspecified", BodyMassKG: 70, ExpectedBedtime: "23:15"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutCoachingGoal(ctx, athlete, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 178}, now.AddDate(0, 0, -3)); err != nil {
+	if _, err := st.PutCoachingGoal(ctx, athlete, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 178}, r.now.AddDate(0, 0, -3)); err != nil {
 		t.Fatal(err)
 	}
-	insertStatusFixtures(t, st, athlete, []periodFixture{{model.StatusSick, day, day}})
-	// Without logged intake the availability is unknown, so the deficit is suspended
-	// either way; the sick mode shows in the carbohydrate floor, 4.5 g/kg (plan.go).
-	const floor = 4.5 * 70
+	insertStatusFixtures(t, st, athlete, []periodFixture{{model.StatusSick, r.day, r.day}})
+	return r
+}
+
+func (r sickModeRig) exec(t *testing.T, query string, args ...any) {
+	t.Helper()
+	if _, err := r.root.Exec(context.Background(), query, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (r sickModeRig) flag(t *testing.T, on bool) {
+	t.Helper()
+	r.exec(t, "UPDATE feature_flags SET enabled=$2, rollout_pct=100 WHERE key=$1", model.FlagTodayRecommendation, on)
+}
+
+// capture freezes the day afresh and returns the stored plan.
+func (r sickModeRig) capture(t *testing.T) map[string]any {
+	t.Helper()
+	r.exec(t, "DELETE FROM nutrition.daily_energy_states WHERE user_id=$1", r.athlete)
+	if err := r.st.RefreshCoaching(context.Background(), r.now, statusTestVersion, func(id uuid.UUID) bool { return id == r.athlete }); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := r.root.QueryRow(context.Background(), `SELECT plan FROM nutrition.daily_energy_states
+		WHERE user_id=$1 AND day=$2::date`, r.athlete, r.day).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var plan map[string]any
+	if err := json.Unmarshal(raw, &plan); err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}
+
+// Without logged intake the availability is unknown, so the deficit is suspended
+// either way; the sick mode shows in the carbohydrate floor, 4.5 g/kg (plan.go).
+const sickCarbFloor = 4.5 * 70
+
+// A frozen day holds no status (D332): the row is the same with and without a
+// sick period, and the protective variant beside it, computed for every day,
+// counts on a later read only while the flag, a current grant naming the status
+// and the period all allow that date.
+func TestFrozenSickDayFollowsTheStatusGate(t *testing.T) {
+	r := newSickModeRig(t)
+	ctx := context.Background()
+	r.flag(t, true)
+	sickRow := r.capture(t)
+	r.exec(t, "DELETE FROM athlete_status_periods WHERE user_id=$1", r.athlete)
+	r.flag(t, false)
+	if plain := r.capture(t); !reflect.DeepEqual(plain, sickRow) {
+		t.Fatalf("the frozen row depends on the status:\nsick  %v\nplain %v", sickRow, plain)
+	}
+	protective, _ := sickRow["protective"].(map[string]any)
+	if carbs, _ := sickRow["carb_target_g"].(float64); carbs <= 0 || carbs >= sickCarbFloor || protective == nil ||
+		protective["carb_target_g"].(float64) < sickCarbFloor {
+		t.Fatalf("frozen plan %v, protective %v", sickRow["carb_target_g"], protective)
+	}
+	insertStatusFixtures(t, r.st, r.athlete, []periodFixture{{model.StatusSick, r.day, r.day}})
+	r.flag(t, true)
+
+	// The next day reads the frozen day as history (the Nutrition days' path).
+	next := r.now.AddDate(0, 0, 1)
+	past := func() float64 {
+		t.Helper()
+		var carbs float64
+		err := r.st.nutritionTx(ctx, r.athlete, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+			p, err := readN2RProfile(ctx, tx, r.athlete, false)
+			if err != nil || p == nil {
+				return fmt.Errorf("profile %v: %w", p, err)
+			}
+			h, err := readN2RHistory(ctx, tx, r.athlete, *p, r.day, r.day, next, namesAthleteStatus)
+			carbs = h.Coaching.plans[r.day].Plan.CarbsG
+			return err
+		})
+		if err != nil || carbs <= 0 {
+			t.Fatalf("past day: %v, %v", carbs, err)
+		}
+		return carbs
+	}
+	if got := past(); got < sickCarbFloor {
+		t.Fatalf("allowed: %v, want at least %v", got, sickCarbFloor)
+	}
+	days, err := r.st.NutritionDailyWithN2R(ctx, r.athlete, r.day, r.day, false, next, statusTestVersion)
+	if err != nil || len(days) != 1 || days[0].N2R == nil || days[0].N2R.Budget.CarbTarget < sickCarbFloor {
+		t.Fatalf("Nutrition day, allowed: %+v, %v", days, err)
+	}
+	r.flag(t, false)
+	if got := past(); got >= sickCarbFloor {
+		t.Fatalf("flag off: %v", got)
+	}
+	r.flag(t, true)
+	if err := r.st.RevokeConsent(ctx, r.athlete); err != nil {
+		t.Fatal(err)
+	}
+	if got := past(); got >= sickCarbFloor {
+		t.Fatalf("withdrawn: %v", got)
+	}
+	if err := r.st.GrantConsent(ctx, r.athlete, "a-version-without-status", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := past(); got >= sickCarbFloor {
+		t.Fatalf("a grant that names no status: %v", got)
+	}
+	if err := r.st.GrantConsent(ctx, r.athlete, statusTestVersion, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := past(); got < sickCarbFloor {
+		t.Fatalf("granted again: %v", got)
+	}
+	if err := r.st.DeleteStatus(ctx, r.athlete); err != nil {
+		t.Fatal(err)
+	}
+	if got := past(); got >= sickCarbFloor {
+		t.Fatalf("status deleted: %v", got)
+	}
+}
+
+// The sick mode (D332) reaches every reader of the live plan: the briefing, the
+// guidance cards' score and n2r.budget on the Nutrition days; the frozen plan stays
+// the status-independent one.
+func TestSickModeReachesGuidanceBudgetAndFreeze(t *testing.T) {
+	r := newSickModeRig(t)
+	st, root, athlete, now, day := r.st, r.root, r.athlete, r.now, r.day
+	ctx := context.Background()
+	exec := func(query string, args ...any) { t.Helper(); r.exec(t, query, args...) }
+	const floor = sickCarbFloor
+	restore := model.NamesAthleteStatus
 	// Carbohydrate targets in grams: the plan, the briefing's N2R, the guidance's
 	// N2R, n2r.budget on the Nutrition day and the frozen plan.
 	type view struct {
@@ -270,7 +459,7 @@ func TestSickModeReachesGuidanceBudgetAndFreeze(t *testing.T) {
 	exec("UPDATE feature_flags SET enabled=true, rollout_pct=100 WHERE key=$1", model.FlagTodayRecommendation)
 	sick := read()
 	if sick.plan < floor || sick.briefing != sick.plan || sick.guide != sick.plan || sick.budget != sick.plan ||
-		sick.frozen != sick.plan || !slices.Contains(sick.reasons, model.ReasonStatusSick) {
+		sick.frozen != off.plan || !slices.Contains(sick.reasons, model.ReasonStatusSick) {
 		t.Fatalf("sick: %+v, want every carbohydrate target at least %v", sick, floor)
 	}
 	namesAthleteStatus = restore // the published policies name no status yet
@@ -289,7 +478,7 @@ func TestStatusStoreErrorsHideTheCause(t *testing.T) {
 	const today = "2026-11-30"
 	for name, call := range map[string]func() error{
 		"PutStatus normal": func() error {
-			_, err := st.PutStatus(ctx, user, model.StatusPut{Status: model.StatusNormal}, today)
+			_, err := st.PutStatus(ctx, user, nil, model.StatusPut{Status: model.StatusNormal}, today)
 			return err
 		},
 		"DeleteStatus": func() error { return st.DeleteStatus(ctx, user) },

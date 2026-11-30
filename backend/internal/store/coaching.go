@@ -152,7 +152,10 @@ func (s *Store) PutCoachingFeedback(ctx context.Context, user uuid.UUID, date st
 }
 
 type coachingPlanDay struct {
-	Plan          model.CoachingPlan
+	Plan model.CoachingPlan
+	// Protective is the day's plan under the sick status's protection (D332), computed for every day whatever the
+	// status; Plan is it on a date the status gate allows (sickStatusDays).
+	Protective    model.CoachingPlan
 	Load          model.CoachingLoad
 	Readiness     string
 	Reasons       []string
@@ -169,6 +172,7 @@ type coachingData struct {
 	days      []energy.Day
 	plans     map[string]coachingPlanDay
 	forecasts map[string]float64
+	sick      map[string]bool // the dates whose plan is the protective one (sickStatusDays)
 }
 
 // readWorkoutFacts reads the workouts of the coaching load. With ratings (the flag recovery.checkin is on) each
@@ -289,10 +293,13 @@ type frozenCoachDay struct {
 	// recoveryOff is the day's plan without the check-in's readiness, saved beside the plan shown when a check-in
 	// moved it (frozenPlan); nil when it did not or the flag was off at capture.
 	recoveryOff *model.CoachingPlan
+	// protective and protectiveOff are the same two under the sick status's protection (frozenPlan.Protective);
+	// protective is nil in a row captured before D332.
+	protective, protectiveOff *model.CoachingPlan
 }
 
 // plan is the saved plan a reader restores: the one shown, or with the flag recovery.checkin off its recovery_off
-// (D295).
+// (D295). It never carries a status (D332); the evaluation measures adherence against it.
 func (d frozenCoachDay) plan(withRecovery bool) model.CoachingPlan {
 	if !withRecovery && d.recoveryOff != nil {
 		return *d.recoveryOff
@@ -300,13 +307,29 @@ func (d frozenCoachDay) plan(withRecovery bool) model.CoachingPlan {
 	return d.state.Plan
 }
 
+// protectivePlan is plan's protective variant; nil in a row captured before D332.
+func (d frozenCoachDay) protectivePlan(withRecovery bool) *model.CoachingPlan {
+	if !withRecovery && d.protectiveOff != nil {
+		return d.protectiveOff
+	}
+	return d.protective
+}
+
 // frozenPlan is daily_energy_states.plan: the plan the user was shown and, when the flag recovery.checkin was on
 // and a check-in's readiness changed it, the plan without that readiness (recovery_off). A reader with the flag off
 // (the stored night always) restores recovery_off, so a check-in does not outlive the kill switch through a saved
 // plan (D295).
+//
+// The row holds no athlete status (D332): the plan is the status-independent one, and protective (with
+// protective_recovery_off beside it as recovery_off is beside the plan) is the same day under the sick mode's
+// protection, saved for every day whatever the status. A reader takes it only on a date the flag, a current grant
+// naming the status and a sick period allow when it reads (sickStatusDays), so turning the flag off, withdrawing or
+// deleting the status takes effect on frozen days too, and the row says nothing about a status.
 type frozenPlan struct {
 	model.CoachingPlan
-	RecoveryOff *model.CoachingPlan `json:"recovery_off,omitempty"`
+	RecoveryOff           *model.CoachingPlan `json:"recovery_off,omitempty"`
+	Protective            *model.CoachingPlan `json:"protective,omitempty"`
+	ProtectiveRecoveryOff *model.CoachingPlan `json:"protective_recovery_off,omitempty"`
 }
 
 func readFrozenCoachDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, end string, asOf time.Time) (map[string]frozenCoachDay, error) {
@@ -329,6 +352,7 @@ func readFrozenCoachDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, 
 			return nil, err
 		}
 		x.state.Plan, x.recoveryOff = saved.CoachingPlan, saved.RecoveryOff
+		x.protective, x.protectiveOff = saved.Protective, saved.ProtectiveRecoveryOff
 		if prediction != nil {
 			if err := json.Unmarshal(prediction, &x.score); err != nil {
 				return nil, err
@@ -376,8 +400,9 @@ func readCoachNights(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, end 
 
 // loadCoaching builds the days of the coaching load, readiness and plan. withRecovery says the flag recovery.checkin
 // is on: only then do a current check-in count for readiness where the HRV path yields UNKNOWN (D294) and a
-// session RPE for the load of a workout without heart rate or power (D293).
-func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last, asOf time.Time, profile *coachingProfile, withRecovery bool, sickDay string) (coachingData, error) {
+// session RPE for the load of a workout without heart rate or power (D293). namesStatus is the status gate's policy
+// list (sickStatusDays): nil for a status-independent read.
+func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last, asOf time.Time, profile *coachingProfile, withRecovery bool, namesStatus func(string) bool) (coachingData, error) {
 	var out coachingData
 	if profile == nil || profile.birthYear == nil {
 		return out, nil
@@ -416,6 +441,10 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 	if err != nil {
 		return out, err
 	}
+	if out.sick, err = sickStatusDays(ctx, tx, user, firstKey, lastKey, namesStatus); err != nil {
+		return out, err
+	}
+	today := asOf.In(p.Location).Format(time.DateOnly)
 	out.plans = map[string]coachingPlanDay{}
 	out.forecasts = map[string]float64{}
 	active := profile.active.Format(time.DateOnly)
@@ -532,16 +561,25 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			v := *f.PreMass - *f.PostMass
 			lost = &v
 		}
-		plan := periodization.Plan(periodization.Input{Profile: profile.GoalProfile, Day: day, Sex: p.Sex, Mass: lastMass, FFM: ffm,
-			Base: adapt.Base, NetExercise: netWorkout, Minutes: minutes, PeakReserve: peak, Availability: ea, Readiness: ready, ReadinessReasons: reasons, StatusSick: key == sickDay,
+		in := periodization.Input{Profile: profile.GoalProfile, Day: day, Sex: p.Sex, Mass: lastMass, FFM: ffm,
+			Base: adapt.Base, NetExercise: netWorkout, Minutes: minutes, PeakReserve: peak, Availability: ea, Readiness: ready, ReadinessReasons: reasons,
 			SweatRate:   coachingVal(profile.SweatRate, coachingVal(p.SweatRateLPH, .8)),
-			SweatSodium: coachingVal(profile.Parameters.SweatSodium, coachingVal(profile.GoalProfile.SweatSodium, coachingVal(p.SweatSodiumMgL, 900))), Session: f.Session, LostMass: lost, WeightChange: adapt.WeightChange})
-		state := coachingPlanDay{Plan: plan, Load: energy.Load(out.days), Readiness: ready, Reasons: reasons,
+			SweatSodium: coachingVal(profile.Parameters.SweatSodium, coachingVal(profile.GoalProfile.SweatSodium, coachingVal(p.SweatSodiumMgL, 900))), Session: f.Session, LostMass: lost, WeightChange: adapt.WeightChange}
+		plan := periodization.Plan(in)
+		in.StatusSick = true
+		state := coachingPlanDay{Plan: plan, Protective: periodization.Plan(in), Load: energy.Load(out.days), Readiness: ready, Reasons: reasons,
 			Physiology: phys, Adaptive: adapt, Recovery: recovery, Feedback: f, Source: source, Sport: sport}
-		// The live briefing can still describe yesterday. In that case a
-		// current status must protect the plan even if yesterday was frozen.
-		if saved, ok := frozen[key]; ok && key != sickDay && key != asOf.In(p.Location).Format(time.DateOnly) {
+		if saved, ok := frozen[key]; ok && key != today {
 			state.Plan = saved.plan(withRecovery)
+			// A row from before D332 has no protective variant: the live one stands in.
+			if protective := saved.protectivePlan(withRecovery); protective != nil {
+				state.Protective = *protective
+			}
+		}
+		// The status gate decides per date at read time, frozen or live (D332); the
+		// live briefing can still describe yesterday, frozen by then.
+		if out.sick[key] {
+			state.Plan = state.Protective
 		}
 		out.plans[key] = state
 	}

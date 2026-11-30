@@ -70,3 +70,16 @@ func TestStatusSickProtectsEvenWithGreenReadiness(t *testing.T) {
 		t.Fatalf("protective plan: %+v", sick)
 	}
 }
+
+// A sick day never trains low, even with green availability and optimal readiness (D332).
+func TestStatusSickNeverTrainsLow(t *testing.T) {
+	in := Input{Profile: model.GoalProfile{Goal: Marathon, TrainLow: true}, Mass: 70, Base: 2500, Minutes: 40,
+		Availability: model.Availability{State: AvailabilityGreen}, Readiness: ReadinessOptimal}
+	if !Plan(in).TrainLow {
+		t.Fatal("a green zone-2 day with train low on should train low")
+	}
+	in.StatusSick = true
+	if Plan(in).TrainLow {
+		t.Fatal("a sick day trains low")
+	}
+}

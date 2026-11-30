@@ -61,15 +61,7 @@ func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 		if briefing {
 			fromDate = parseN2RDay(out.Date, p.Location).AddDate(0, 0, -1).Format(time.DateOnly)
 		}
-		sickDay := ""
-		sick, err := sickForBriefing(ctx, tx, user, out.Date, namesStatus)
-		if err != nil {
-			return err
-		}
-		if sick {
-			sickDay = out.Date
-		}
-		h, err := readN2RHistory(ctx, tx, user, *p, fromDate, today, now, sickDay)
+		h, err := readN2RHistory(ctx, tx, user, *p, fromDate, today, now, namesStatus)
 		if err != nil {
 			return err
 		}
@@ -119,7 +111,7 @@ func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 			}
 			out.Plan = &state.Plan
 			out.Readiness, out.Reasons, out.Load = state.Readiness, state.Reasons, state.Load
-			if sickDay != "" && !slices.Contains(out.Reasons, model.ReasonStatusSick) {
+			if h.Coaching.sick[out.Date] && !slices.Contains(out.Reasons, model.ReasonStatusSick) {
 				// Only next to the plan it explains (D332).
 				out.Reasons = append(slices.Clip(out.Reasons), model.ReasonStatusSick)
 			}

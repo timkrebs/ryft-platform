@@ -114,7 +114,9 @@ func (h *handler) putStatus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	out, err := h.st.PutStatus(ctx, u.ID, *put, today, h.statusPolicy())
+	// The store rechecks this grant under lockApply (D332): a withdrawal or a
+	// replacement grant since the user row was read refuses the write.
+	out, err := h.st.PutStatus(ctx, u.ID, u.Consent, *put, today, h.statusPolicy())
 	switch {
 	case errors.Is(err, store.ErrAthleteStatusConsentRequired):
 		statusConsentRequired(w, r)

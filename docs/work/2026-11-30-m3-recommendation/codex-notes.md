@@ -12,8 +12,8 @@
 | `backend/cmd/api/coaching.go` | Passes the API's status policy check to the live briefing. |
 | `backend/cmd/api/status_test.go` | Covers validation, route gates, removal, privacy of every captured log line and error body, and sick mode for a briefing that still covers the previous day. |
 | `backend/cmd/api/today_test.go` | Covers day and Trends reads, prior-day load with a missing score row, check-in recovery of zero, calibration, and flag and consent effects. |
-| `backend/internal/db/migrations/0080_today_recommendation_flag.sql` | Seeds the flag enabled at 0% with an empty allow-list. |
-| `backend/internal/db/migrations/0081_athlete_status_periods.sql` | Creates inclusive periods with the status and date constraints, account cascade, API grants, and Supabase RLS. |
+| `backend/internal/db/migrations/0081_today_recommendation_flag.sql` | Seeds the flag enabled at 0% with an empty allow-list. |
+| `backend/internal/db/migrations/0082_athlete_status_periods.sql` | Creates inclusive periods with the status and date constraints, account cascade, API grants, and Supabase RLS. |
 | `backend/internal/model/account.go` | Defines the empty naming-policy list and exact-match check for athlete status. |
 | `backend/internal/model/account_test.go` | Checks the profile-body and athlete-status code lists against the published privacy versions. |
 | `backend/internal/model/days.go` | Adds all four score fields, the strain target shape, and its form states and reason values. |

@@ -104,7 +104,7 @@ var grants = map[string]map[string][]string{
 		"connections": crud, "connection_tokens": crud, "connection_pending": crud, "connection_deregistrations": crud,
 		"connection_states": {"SELECT", "INSERT", "DELETE"}, "provider_inbox": {"DELETE"},
 		// 0064, 0065 (D291–D293): the api alone writes a check-in and a rating; no other service reads a check-in.
-		// 0081 (D332): the api alone reads and writes the status periods.
+		// 0082 (D332): the api alone reads and writes the status periods.
 		"recovery_checkins": crud, "workout_ratings": crud, "athlete_status_periods": crud,
 		"exercises": crud, "plans": crud, "plan_days": crud, "plan_exercises": crud, "plan_enrollments": crud,
 		"sessions": crud, "session_exercises": crud, "session_sets": crud, "personal_records": crud,
