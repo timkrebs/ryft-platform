@@ -80,6 +80,69 @@ func TestVO2MaxOn(t *testing.T) {
 	}
 }
 
+// The 7-day change is the published value minus the value the route served for day − 7 (Codex round 1 on
+// #271, finding 10; API.md → vo2max_delta_7d): what the user saw then, from whichever source it came, rounded
+// as shown. Day 2026-11-27, so day − 7 is 2026-11-20 and its window runs to 2026-11-21 00:00 local.
+func TestVO2MaxDeltaAgainstPublishedValue(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reading := func(wall string, value float64, source string) model.Sample {
+		return model.Sample{Start: fitnessTileTime(t, loc, wall).UTC(), Value: value, Source: source}
+	}
+	for _, tc := range []struct {
+		name       string
+		readings   []model.Sample
+		vo2, delta *float64
+	}{
+		// The user switched devices: day − 7 showed the watch's 45.0, today shows the ring's 50.0.
+		// The user saw +5.0; the same-source rule answered null.
+		{"a source switch is a change from what was shown", []model.Sample{
+			reading("2026-11-17 12:00", 45, "Watch"), reading("2026-11-25 12:00", 50, "Ring"),
+		}, ptrTo(50.0), ptrTo(5.0)},
+		// Day − 7 showed the ring's 47.0 (newer than the watch's 45.0); today the watch's 48.0: +1.0, not the
+		// watch's own +3.0.
+		{"the earlier value is the one shown then, not the same source's", []model.Sample{
+			reading("2026-11-07 12:00", 45, "Watch"), reading("2026-11-19 12:00", 47, "Ring"),
+			reading("2026-11-26 12:00", 48, "Watch"),
+		}, ptrTo(48.0), ptrTo(1.0)},
+		// Shown values 45.0 (45.04) and 48.1 (48.06): the change the user can check is 3.1, not round(3.02).
+		{"the change is the difference of the shown values", []model.Sample{
+			reading("2026-11-18 12:00", 45.04, "Watch"), reading("2026-11-26 12:00", 48.06, "Watch"),
+		}, ptrTo(48.1), ptrTo(3.1)},
+		// Nothing was shown on day − 7 (its newest reading is 31 days before it): no change.
+		{"nothing shown on day minus seven", []model.Sample{
+			reading("2026-10-20 23:00", 45, "Watch"), reading("2026-11-26 12:00", 48, "Ring"),
+		}, ptrTo(48.0), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vo2, delta := VO2MaxOn("2026-11-27", loc, tc.readings)
+			checkFitnessTile(t, "vo2max", vo2, tc.vo2)
+			checkFitnessTile(t, "vo2max_delta_7d", delta, tc.delta)
+		})
+	}
+}
+
+// A 0 bpm recovery is a stored, plausible reading (ingest keeps 0–120, API.md → POST /v1/sync) and counts in the
+// mean (Codex round 1 on #271, finding 11). NaN and negative values stay out.
+func TestHRRMeanCountsZero(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reading := func(wall string, value float64) model.Sample {
+		return model.Sample{Start: fitnessTileTime(t, loc, wall).UTC(), Value: value}
+	}
+	readings := []model.Sample{
+		reading("2026-11-27 09:00", 0), reading("2026-11-27 18:00", 30),
+		reading("2026-11-27 19:00", math.NaN()), reading("2026-11-27 20:00", -1),
+		reading("2026-11-28 09:00", 0),
+	}
+	checkFitnessTile(t, "hrr_bpm", HRRMean("2026-11-27", loc, readings), ptrTo(15.0))
+	checkFitnessTile(t, "hrr_bpm", HRRMean("2026-11-28", loc, readings), ptrTo(0.0))
+}
+
 func TestHRRMean(t *testing.T) {
 	loc, err := time.LoadLocation("Europe/Berlin")
 	if err != nil {

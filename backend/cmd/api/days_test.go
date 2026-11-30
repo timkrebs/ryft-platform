@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -37,8 +38,10 @@ func TestDaysFitnessTiles(t *testing.T) {
 		return u
 	}
 	own, other := account(), account()
+	// The derived tiles need a grant to a policy that covers them (Codex round 1 on #271, finding 7).
+	own.Consent = &model.Consent{PolicyVersion: "2026-11-28", GrantedAt: time.Now(), ID: 1}
 	for _, date := range []string{first, day} {
-		row := model.DailyScore{Day: date, State: model.StateCalibrating, ActiveMin: ptr(24)}
+		row := model.DailyScore{Day: date, State: model.StateCalibrating, ActiveMin: ptr(24), ModelVersion: ptr(scoring.ModelVersion)}
 		if _, err := st.UpsertDailyScore(ctx, own.ID, store.ScoreRow{DailyScore: row}); err != nil {
 			t.Fatal(err)
 		}
@@ -118,5 +121,123 @@ func TestDaysFitnessTiles(t *testing.T) {
 	if detail.Score.VO2Max == nil || *detail.Score.VO2Max != 45.5 || detail.Score.VO2MaxDelta7D != nil ||
 		detail.Score.HRRBpm == nil || *detail.Score.HRRBpm != 31.3 {
 		t.Errorf("want the remaining readings after deletion, got %+v", detail.Score)
+	}
+}
+
+// fitnessDay is one stored day (Berlin) with a VO₂ max reading a week before and on the day, a recovery reading and
+// stored active time, and a handler serving both day routes; get reads a route as the given user.
+func fitnessDay(t *testing.T, modelVersion string) (own model.User, day string, get func(u model.User, path string, out any)) {
+	t.Helper()
+	pool := testPool(t)
+	st := store.New(pool)
+	ctx := context.Background()
+	const zone = "Europe/Berlin"
+	day = "2026-11-27"
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err = st.EnsureUser(ctx, store.Identity{ID: uuid.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own, err = st.UpdateUser(ctx, own.ID, model.UserPatch{TZ: ptr(zone)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	row := model.DailyScore{Day: day, State: model.StateCalibrating, ActiveMin: ptr(24), ModelVersion: ptr(modelVersion)}
+	if _, err := st.UpsertDailyScore(ctx, own.ID, store.ScoreRow{DailyScore: row}); err != nil {
+		t.Fatal(err)
+	}
+	at := func(wall string) time.Time {
+		x, err := time.ParseInLocation("2006-01-02 15:04", wall, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	if _, err := st.UpsertSamples(ctx, own.ID, []model.Sample{
+		{Type: model.SampleVO2Max, Start: at("2026-11-19 12:00"), End: at("2026-11-19 12:00"), Value: 46, Unit: "ml/kg/min", Source: "Watch"},
+		{Type: model.SampleVO2Max, Start: at(day + " 12:00"), End: at(day + " 12:00"), Value: 48, Unit: "ml/kg/min", Source: "Watch"},
+		{Type: model.SampleHeartRateRecovery, Start: at(day + " 18:00"), End: at(day + " 18:00"), Value: 31, Unit: "bpm", Source: "Watch"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h := &handler{st: st}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/days", h.days)
+	mux.HandleFunc("GET /v1/days/{day}", h.day)
+	get = func(u model.User, path string, out any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, asUser(httptest.NewRequest(http.MethodGet, path, nil), u))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return own, day, get
+}
+
+// fitnessScores reads the day through both routes.
+func fitnessScores(t *testing.T, get func(model.User, string, any), u model.User, day string) map[string]model.DailyScore {
+	t.Helper()
+	var rows []model.DailyScore
+	get(u, "/v1/days?from="+day+"&to="+day, &rows)
+	if len(rows) != 1 {
+		t.Fatalf("GET /v1/days: %d rows, want 1", len(rows))
+	}
+	var detail model.DayDetail
+	get(u, "/v1/days/"+day, &detail)
+	return map[string]model.DailyScore{"GET /v1/days": rows[0], "GET /v1/days/{day}": detail.Score}
+}
+
+// The 7-day change, recovery and active time are served only under an active grant to a policy version that covers
+// them (model.NamesProfileBody, the list ingest's Fitness gate reads), whatever CONSENT_ENFORCE says (Codex round 1
+// on #271, finding 7). VO₂ max, a stored reading synced before D304, stays readable.
+func TestDaysFitnessTilesNeedACoveringGrant(t *testing.T) {
+	own, day, get := fitnessDay(t, scoring.ModelVersion)
+	for _, c := range []struct {
+		name    string
+		consent *model.Consent
+		served  bool
+	}{
+		{"covering grant", &model.Consent{PolicyVersion: "2026-11-28", GrantedAt: time.Now(), ID: 1}, true},
+		{"withdrawn", nil, false},
+		{"grant to a version that does not cover them", &model.Consent{PolicyVersion: "2026-11-26", GrantedAt: time.Now(), ID: 2}, false},
+	} {
+		u := own
+		u.Consent = c.consent
+		for route, s := range fitnessScores(t, get, u, day) {
+			if s.VO2Max == nil || *s.VO2Max != 48 {
+				t.Errorf("%s, %s: vo2max %v, want the stored 48", c.name, route, s.VO2Max)
+			}
+			if !c.served {
+				if s.VO2MaxDelta7D != nil || s.HRRBpm != nil || s.ActiveMin != nil {
+					t.Errorf("%s, %s: want vo2max_delta_7d, hrr_bpm and active_min null, got %v, %v, %v",
+						c.name, route, s.VO2MaxDelta7D, s.HRRBpm, s.ActiveMin)
+				}
+				continue
+			}
+			if s.VO2MaxDelta7D == nil || *s.VO2MaxDelta7D != 2 || s.HRRBpm == nil || *s.HRRBpm != 31 || s.ActiveMin == nil || *s.ActiveMin != 24 {
+				t.Errorf("%s, %s: want 2, 31 and 24, got %v, %v, %v", c.name, route, s.VO2MaxDelta7D, s.HRRBpm, s.ActiveMin)
+			}
+		}
+	}
+}
+
+// A row scored by a model before 2026.11.2 (a rollback's older image rescored it and kept the newer active_min
+// column) serves active_min null until a 2026.11.2 pass rescores it (Codex round 1 on #271, finding 9).
+func TestDaysActiveMinNeedsItsModel(t *testing.T) {
+	own, day, get := fitnessDay(t, "2026.11.1")
+	own.Consent = &model.Consent{PolicyVersion: "2026-11-28", GrantedAt: time.Now(), ID: 1}
+	for route, s := range fitnessScores(t, get, own, day) {
+		if s.ActiveMin != nil {
+			t.Errorf("%s: active_min %d on a 2026.11.1 row, want null", route, *s.ActiveMin)
+		}
+		if s.HRRBpm == nil || *s.HRRBpm != 31 {
+			t.Errorf("%s: hrr_bpm %v, want 31 (read from the samples, not the row)", route, s.HRRBpm)
+		}
 	}
 }

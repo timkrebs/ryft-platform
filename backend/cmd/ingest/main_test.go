@@ -209,3 +209,21 @@ func TestMainAppAttestConfig(t *testing.T) {
 		t.Fatalf("want one app attest line without the key or the account:\n%s", out)
 	}
 }
+
+// A workout's end date is touched too (Codex round 1 on #271, finding 8): active time counts the workout clipped to
+// each local date it overlaps. A 25-hour ride from 23:00 ends two dates later, past start + 24 h. In Berlin, so the
+// dates are local ones.
+func TestTouchedDaysIncludeAWorkoutsEndDate(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 26, 23, 0, 0, 0, loc)
+	req := model.SyncRequest{Workouts: []model.Workout{{ID: uuid.New(), Activity: "cycling", Start: start,
+		End: start.Add(25*time.Hour + 30*time.Minute), Source: "W"}}}
+	got := touchedDays(&req, loc)
+	want := []string{"2026-11-26", "2026-11-27", "2026-11-28"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("touchedDays = %v, want %v (start, the day after for the sleep need, and the end date)", got, want)
+	}
+}

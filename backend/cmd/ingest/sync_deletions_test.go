@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
@@ -905,5 +906,86 @@ func TestRyftSessionWorkoutSurvivesAnUploadAndDeletionOfItsID(t *testing.T) {
 	if e.count(`SELECT count(*) FROM workouts WHERE user_id = $1 AND id = $2 AND source = 'ryft-session' AND activity = 'strength' AND start_at = $3`,
 		e.user.ID, x, at) != 1 {
 		t.Error("the ryft-session row must stay as it was (source, activity, start)")
+	}
+}
+
+// pendingDays is the user's unscored score_queue days, in order.
+func (e *delEnv) pendingDays() []string {
+	e.t.Helper()
+	rows, err := e.pool.Query(context.Background(), `SELECT day::text FROM score_queue WHERE user_id = $1 AND scored_at IS NULL ORDER BY day`, e.user.ID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	days, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return days
+}
+
+// recWorkoutUntil is recWorkout with its own end.
+func recWorkoutUntil(id uuid.UUID, start, end time.Time, source string) map[string]any {
+	m := recWorkout(id, start, source)
+	m["end"] = end
+	return m
+}
+
+// A workout moved under its id (same id, new times) queues the dates it left, its old start and end date, besides
+// the new ones (Codex round 1 on #271, finding 8): active time and strain of the old dates counted it. The days are
+// in the response, pending in score_queue and in an ingested event.
+func TestWorkoutMoveQueuesTheOldDates(t *testing.T) {
+	e := newDelEnv(t)
+	d := base().AddDate(0, 0, -6)
+	oldStart := time.Date(d.Year(), d.Month(), d.Day(), 23, 20, 0, 0, time.UTC) // 23:20 on D to 00:40 on D+1
+	newStart := base()
+	w := uuid.New()
+	e.ok(part{workouts: []map[string]any{recWorkoutUntil(w, oldStart, oldStart.Add(80*time.Minute), "W")}})
+	e.exec(`DELETE FROM score_queue WHERE user_id = $1`, e.user.ID)
+	e.exec(`DELETE FROM outbox WHERE user_id = $1`, e.user.ID)
+
+	out := e.ok(part{workouts: []map[string]any{recWorkoutUntil(w, newStart, newStart.Add(time.Hour), "W")}})
+	want := []string{day(oldStart), day(oldStart.AddDate(0, 0, 1)), day(newStart), day(newStart.AddDate(0, 0, 1))}
+	if strings.Join(out.Days, ",") != strings.Join(want, ",") || strings.Join(out.Scoring.QueuedDays, ",") != strings.Join(want, ",") {
+		t.Errorf("days_touched %v, queued_days %v, want %v", out.Days, out.Scoring.QueuedDays, want)
+	}
+	if got := e.pendingDays(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("score_queue %v, want %v pending", got, want)
+	}
+	var payloads string
+	if err := e.pool.QueryRow(context.Background(), `SELECT coalesce(string_agg(payload::text, ' '), '') FROM outbox
+		WHERE user_id = $1 AND publisher = 'ingest' AND routing_key = 'ingested'`, e.user.ID).Scan(&payloads); err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range want[:2] {
+		if !strings.Contains(payloads, x) {
+			t.Errorf("no ingested event names the old date %s: %s", x, payloads)
+		}
+	}
+	// The same upload again moves nothing: only the new dates, as for any re-send.
+	e.exec(`DELETE FROM score_queue WHERE user_id = $1`, e.user.ID)
+	out = e.ok(part{workouts: []map[string]any{recWorkoutUntil(w, newStart, newStart.Add(time.Hour), "W")}})
+	if strings.Join(out.Days, ",") != strings.Join(want[2:], ",") {
+		t.Errorf("re-send: days_touched %v, want %v", out.Days, want[2:])
+	}
+}
+
+// Deleting a workout queues its end date too (Codex round 1 on #271, finding 8): a 25-hour ride from 23:00 ends two
+// dates later, past the start + 24 h the deletion queued before.
+func TestWorkoutDeletionQueuesItsEndDate(t *testing.T) {
+	e := newDelEnv(t)
+	d := base().AddDate(0, 0, -6)
+	start := time.Date(d.Year(), d.Month(), d.Day(), 23, 0, 0, 0, time.UTC)
+	end := start.Add(25*time.Hour + 30*time.Minute)
+	w := uuid.New()
+	e.ok(part{workouts: []map[string]any{recWorkoutUntil(w, start, end, "W")}})
+	e.exec(`DELETE FROM score_queue WHERE user_id = $1`, e.user.ID)
+
+	out := e.ok(part{deleted: []map[string]any{del("workout", w)}})
+	want := []string{day(start), day(start.AddDate(0, 0, 1)), day(end)}
+	if strings.Join(out.Days, ",") != strings.Join(want, ",") {
+		t.Errorf("days_touched %v, want %v (start, next, end)", out.Days, want)
+	}
+	if got := e.pendingDays(); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("score_queue %v, want %v pending", got, want)
 	}
 }
