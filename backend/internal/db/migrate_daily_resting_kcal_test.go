@@ -42,6 +42,9 @@ func TestMigrateDailyRestingKcal(t *testing.T) {
 // from 0017; this pins them for the role that now depends on them.
 func TestScoringRoleReadsConsents(t *testing.T) {
 	pool := freshDB(t, true)
+	if err := Migrate(context.Background(), pool, quiet); err != nil {
+		t.Fatal(err)
+	}
 	if !scalar[bool](t, pool, `SELECT has_table_privilege('ryft_scoring', 'public.consents', 'SELECT')`) {
 		t.Fatal("ryft_scoring cannot read consents")
 	}
