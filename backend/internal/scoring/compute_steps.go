@@ -241,7 +241,8 @@ type strainDay struct {
 
 // strain scores the day's heart rate, decides its cross-source duplicates,
 // scores its strength sessions and stores every workout's load, in that order.
-func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64) (strainDay, error) {
+// Active time only when granted (activeGranted): otherwise it stays nil.
+func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, granted bool) (strainDay, error) {
 	var out strainDay
 	dayStart, dayEnd := localDay(d)
 	hrSamples, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, dayStart, dayEnd)
@@ -268,24 +269,11 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	if out.workouts, err = e.st.WorkoutsBetween(ctx, userID, dayStart, dayEnd); err != nil {
 		return out, err
 	}
-	// Active time takes every visible workout that overlaps the day, clipped to it (D311): this date's, with the
-	// duplicates just decided, and the earlier dates' that run past midnight, visible as their own pass stored it.
-	var workouts [][2]time.Time
-	for _, w := range out.workouts {
-		if _, hidden := out.dups[w.ID]; !hidden {
-			workouts = append(workouts, [2]time.Time{w.Start, w.End})
+	if granted {
+		if out.active, err = e.activeTime(ctx, userID, out, points, rhr, maxHR, dayStart, dayEnd); err != nil {
+			return out, err
 		}
 	}
-	earlier, err := e.st.VisibleWorkoutsBetween(ctx, userID, dayStart.Add(-dupLongest), dayStart)
-	if err != nil {
-		return out, err
-	}
-	for _, w := range earlier {
-		if w.End.After(dayStart) {
-			workouts = append(workouts, [2]time.Time{w.Start, w.End})
-		}
-	}
-	out.active = ActiveMinutes(points, rhr, maxHR, workouts, dayStart, dayEnd)
 	// Which workouts the curve above covers, from the same de-duplicated samples
 	// Strain integrated: this date's, and the day before's that reach past
 	// midnight (a 23:20–00:40 run's minutes after midnight are in this row's

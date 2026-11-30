@@ -353,12 +353,9 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	// transaction (D101, D-b) after the records are stored. A failure is a 503, not
 	// swallowed: the records are idempotent, the app sends the request again, and a
 	// deletion that already happened comes back as unknown_id.
-	// The moved workouts' old dates are queued already; they join the request's days so the
-	// response names them.
+	// The moved workouts' old dates are queued and announced by the write already: they stay out
+	// of the apply (no second queue update and event for them) and join its days in the response.
 	reqDays := touchedDays(&req, loc)
-	if len(movedDays) > 0 {
-		reqDays = slices.Compact(slices.Sorted(slices.Values(append(reqDays, movedDays...))))
-	}
 	var applied store.Applied
 	if len(reqDays) > 0 || len(req.Deleted) > 0 || req.Cursor != nil {
 		applied, err = h.st.ApplyHealthKit(ctx, userID, grant, req.DeviceID, req.Cursor, store.Apply{Days: reqDays, Deleted: req.Deleted, Loc: loc, Fold: foldRequest(req.Workouts),
@@ -378,10 +375,10 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	if applied.FoldSkipped {
 		h.log.WarnContext(ctx, "workout fold skipped, too many workouts in scope", "workouts", len(req.Workouts), "limit", store.FoldMaxRows)
 	}
-	if len(applied.Days) > 0 {
+	if len(applied.Days) > 0 || len(movedDays) > 0 {
 		h.outbox.Flush(ctx) // before the answer: nothing runs after it (D219)
 	}
-	days := applied.Days
+	days := slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(applied.Days), movedDays...))))
 	if days == nil {
 		days = []string{}
 	}

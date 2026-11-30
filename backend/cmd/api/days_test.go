@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
@@ -125,8 +129,9 @@ func TestDaysFitnessTiles(t *testing.T) {
 }
 
 // fitnessDay is one stored day (Berlin) with a VO₂ max reading a week before and on the day, a recovery reading and
-// stored active time, and a handler serving both day routes; get reads a route as the given user.
-func fitnessDay(t *testing.T, modelVersion string) (own model.User, day string, get func(u model.User, path string, out any)) {
+// stored active time, and a handler serving both day routes; get reads a route as the given user. A non-nil tracer
+// sees every statement the handler sends (its own pool; the seeding does not go through it).
+func fitnessDay(t *testing.T, modelVersion string, tracer pgx.QueryTracer) (own model.User, day string, get func(u model.User, path string, out any)) {
 	t.Helper()
 	pool := testPool(t)
 	st := store.New(pool)
@@ -163,6 +168,16 @@ func fitnessDay(t *testing.T, modelVersion string) (own model.User, day string, 
 		t.Fatal(err)
 	}
 	h := &handler{st: st}
+	if tracer != nil {
+		cfg := pool.Config().Copy()
+		cfg.ConnConfig.Tracer = tracer
+		traced, err := pgxpool.NewWithConfig(ctx, cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(traced.Close)
+		h.st = store.New(traced)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/days", h.days)
 	mux.HandleFunc("GET /v1/days/{day}", h.day)
@@ -197,7 +212,7 @@ func fitnessScores(t *testing.T, get func(model.User, string, any), u model.User
 // them (model.NamesProfileBody, the list ingest's Fitness gate reads), whatever CONSENT_ENFORCE says (Codex round 1
 // on #271, finding 7). VO₂ max, a stored reading synced before D304, stays readable.
 func TestDaysFitnessTilesNeedACoveringGrant(t *testing.T) {
-	own, day, get := fitnessDay(t, scoring.ModelVersion)
+	own, day, get := fitnessDay(t, scoring.ModelVersion, nil)
 	for _, c := range []struct {
 		name    string
 		consent *model.Consent
@@ -227,10 +242,79 @@ func TestDaysFitnessTilesNeedACoveringGrant(t *testing.T) {
 	}
 }
 
+// sampleTypeSpy records, through a pgx query tracer, which sample types the statements name, as an argument or in
+// their text.
+type sampleTypeSpy struct {
+	mu    sync.Mutex
+	types map[string]bool
+}
+
+func (s *sampleTypeSpy) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, typ := range []string{model.SampleHeartRateRecovery, model.SampleVO2Max} {
+		named := strings.Contains(d.SQL, typ)
+		for _, a := range d.Args {
+			if v, ok := a.(string); ok && v == typ {
+				named = true
+			}
+		}
+		if named {
+			s.types[typ] = true
+		}
+	}
+	return ctx
+}
+
+func (*sampleTypeSpy) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// seen reports whether a statement since the last reset named typ.
+func (s *sampleTypeSpy) seen(typ string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.types[typ]
+}
+
+func (s *sampleTypeSpy) reset() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.types = map[string]bool{}
+}
+
+// Without a covering consent the recovery samples are not read at all, on either route, not only left out of the
+// answer (verify pass on #271, C6). The covering case and the VO₂ max read show the spy sees the reads.
+func TestDaysRecoverySamplesAreNotReadWithoutACoveringGrant(t *testing.T) {
+	spy := &sampleTypeSpy{types: map[string]bool{}}
+	own, day, get := fitnessDay(t, scoring.ModelVersion, spy)
+	for _, c := range []struct {
+		name    string
+		consent *model.Consent
+		read    bool
+	}{
+		{"covering grant", &model.Consent{PolicyVersion: "2026-11-28", GrantedAt: time.Now(), ID: 1}, true},
+		{"withdrawn", nil, false},
+		{"grant to a version that does not cover them", &model.Consent{PolicyVersion: "2026-11-26", GrantedAt: time.Now(), ID: 2}, false},
+	} {
+		u := own
+		u.Consent = c.consent
+		for _, route := range []string{"/v1/days?from=" + day + "&to=" + day, "/v1/days/" + day} {
+			spy.reset()
+			var out any
+			get(u, route, &out)
+			if !spy.seen(model.SampleVO2Max) {
+				t.Errorf("%s, GET %s: no VO₂ max read seen; the spy is not wired", c.name, route)
+			}
+			if got := spy.seen(model.SampleHeartRateRecovery); got != c.read {
+				t.Errorf("%s, GET %s: recovery samples read = %v, want %v", c.name, route, got, c.read)
+			}
+		}
+	}
+}
+
 // A row scored by a model before 2026.11.2 (a rollback's older image rescored it and kept the newer active_min
 // column) serves active_min null until a 2026.11.2 pass rescores it (Codex round 1 on #271, finding 9).
 func TestDaysActiveMinNeedsItsModel(t *testing.T) {
-	own, day, get := fitnessDay(t, "2026.11.1")
+	own, day, get := fitnessDay(t, "2026.11.1", nil)
 	own.Consent = &model.Consent{PolicyVersion: "2026-11-28", GrantedAt: time.Now(), ID: 1}
 	for route, s := range fitnessScores(t, get, own, day) {
 		if s.ActiveMin != nil {

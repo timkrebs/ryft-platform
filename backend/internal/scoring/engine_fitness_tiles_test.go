@@ -12,6 +12,7 @@ import (
 
 func TestEngineScoresActiveMinutesWithVisibleWorkouts(t *testing.T) {
 	st, engine, user := engineStore(t)
+	grantActiveTime(t, st, user)
 	ctx := context.Background()
 	const day = "2026-11-27"
 	seed := stepSeed{t: t, st: st, user: user, loc: time.UTC}
@@ -50,6 +51,7 @@ func TestEngineScoresActiveMinutesWithVisibleWorkouts(t *testing.T) {
 // either date.
 func TestEngineActiveMinutesClipAWorkoutAcrossMidnight(t *testing.T) {
 	st, engine, user := engineStore(t)
+	grantActiveTime(t, st, user)
 	ctx := context.Background()
 	const first, second = "2026-11-27", "2026-11-28"
 	seed := stepSeed{t: t, st: st, user: user, loc: time.UTC}

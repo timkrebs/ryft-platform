@@ -147,7 +147,11 @@ func movedWorkoutDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, in []model
 		if _, dup := next[w.ID]; !dup {
 			ids = append(ids, w.ID)
 		}
-		next[w.ID] = w // the batch applies them in order, so the last one stays
+		// The request's last copy of an id is compared. upsertWorkouts sorts by (start, id) before the batch, so
+		// the copy that stays is the one with the latest start, not necessarily this one. Harmless: a stored row
+		// that equals one of the request's copies has that copy's dates queued by the request anyway (touchedDays);
+		// only the day before, for a row with a session, is then not added.
+		next[w.ID] = w
 	}
 	rows, err := tx.Query(ctx, `SELECT id, start_at, end_at, session_id IS NOT NULL FROM workouts
 		WHERE user_id=$1 AND id = ANY($2) AND source <> $3`, user, ids, model.SessionSource)

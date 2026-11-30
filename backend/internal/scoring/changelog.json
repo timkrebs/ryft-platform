@@ -2,8 +2,8 @@
   {
     "version": "2026.11.2",
     "date": "2026-11-27",
-    "summary_en": "Active time. Each day now records your active minutes: your workouts plus every minute with your heart rate in zone 1 or higher, with overlapping time counted once. No existing score changes.",
-    "summary_de": "Aktive Zeit. Jeder Tag hält jetzt deine aktiven Minuten fest: deine Trainings und jede Minute mit Herzfrequenz in Zone 1 oder höher. Überschneidungen zählen nur einmal. Kein bestehender Score ändert sich.",
+    "summary_en": "Active time. Each day now records your active minutes: your workouts plus every minute with your heart rate in zone 1 or higher, with overlapping time counted once. It is recorded once you have agreed to the privacy policy version that includes active time. No existing score changes.",
+    "summary_de": "Aktive Zeit. Jeder Tag hält jetzt deine aktiven Minuten fest: deine Trainings und jede Minute mit Herzfrequenz in Zone 1 oder höher. Überschneidungen zählen nur einmal. Sie wird festgehalten, sobald du der Fassung der Datenschutzerklärung zugestimmt hast, die aktive Zeit umfasst. Kein bestehender Score ändert sich.",
     "affects": []
   },
   {

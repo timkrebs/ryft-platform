@@ -967,6 +967,59 @@ func TestWorkoutMoveQueuesTheOldDates(t *testing.T) {
 	if strings.Join(out.Days, ",") != strings.Join(want[2:], ",") {
 		t.Errorf("re-send: days_touched %v, want %v", out.Days, want[2:])
 	}
+
+	// The write commits and the apply then fails (verify pass on #271, C1): the old dates were queued and announced
+	// by the write's own transaction, so they stay queued, and the identical re-send, which moves nothing, cannot
+	// lose them. The old workout runs 23:00 on D to 00:30 on D+2, so its end date is not the start + 24 h date and
+	// only the end-date rule queues it.
+	t.Run("the apply fails, then the identical re-send", func(t *testing.T) {
+		f := newDelEnv(t)
+		oldStart := time.Date(d.Year(), d.Month(), d.Day(), 23, 0, 0, 0, time.UTC)
+		oldEnd := oldStart.Add(25*time.Hour + 30*time.Minute)
+		old := []string{day(oldStart), day(oldStart.AddDate(0, 0, 1)), day(oldEnd)}
+		if old[2] == old[1] {
+			t.Fatalf("the old end date %s must differ from the start + 24 h date", old[2])
+		}
+		w, sample := uuid.New(), uuid.New()
+		f.ok(part{workouts: []map[string]any{recWorkoutUntil(w, oldStart, oldEnd, "W")},
+			samples: []map[string]any{recSample("steps", newStart, 5, "W", ptr(sample))}})
+		f.exec(`DELETE FROM score_queue WHERE user_id = $1`, f.user.ID)
+		f.exec(`DELETE FROM outbox WHERE user_id = $1`, f.user.ID)
+
+		// Only the apply deletes a sample, so this fails it and not the write.
+		f.exec(`CREATE FUNCTION test_apply_fails() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'apply fails'; END $$`)
+		f.exec(`CREATE TRIGGER test_apply_fails BEFORE DELETE ON samples FOR EACH ROW EXECUTE FUNCTION test_apply_fails()`)
+		request := part{workouts: []map[string]any{recWorkoutUntil(w, newStart, newStart.Add(time.Hour), "W")},
+			deleted: []map[string]any{del("sample", sample)}}
+		if rec, _ := send(f.srv, request.body()); rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%d %s, want 503 from the failing apply", rec.Code, rec.Body)
+		}
+		if f.count(`SELECT count(*) FROM workouts WHERE user_id = $1 AND id = $2 AND start_at = $3`, f.user.ID, w, newStart) != 1 {
+			t.Fatal("the write must have committed the moved workout")
+		}
+		if got := f.pendingDays(); strings.Join(got, ",") != strings.Join(old, ",") {
+			t.Errorf("after the failed apply: score_queue %v, want the old dates %v pending", got, old)
+		}
+		var payloads string
+		if err := f.pool.QueryRow(context.Background(), `SELECT coalesce(string_agg(payload::text, ' '), '') FROM outbox
+			WHERE user_id = $1 AND publisher = 'ingest' AND routing_key = 'ingested'`, f.user.ID).Scan(&payloads); err != nil {
+			t.Fatal(err)
+		}
+		for _, x := range old {
+			if !strings.Contains(payloads, x) {
+				t.Errorf("no ingested event names the old date %s: %s", x, payloads)
+			}
+		}
+
+		f.exec(`DROP TRIGGER test_apply_fails ON samples`)
+		f.ok(request)
+		pending := strings.Join(f.pendingDays(), ",")
+		for _, x := range append(old, day(newStart), day(newStart.AddDate(0, 0, 1))) {
+			if !strings.Contains(pending, x) {
+				t.Errorf("after the re-send: %s not pending in score_queue (%s)", x, pending)
+			}
+		}
+	})
 }
 
 // Deleting a workout queues its end date too (Codex round 1 on #271, finding 8): a 25-hour ride from 23:00 ends two

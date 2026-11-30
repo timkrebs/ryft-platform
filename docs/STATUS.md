@@ -189,6 +189,7 @@ Training load (branch `feat/training-load`, D308) serves the Fitness training lo
 Open: the other implementation PRs (plan.md, about 9–10 days). The bundled privacy update (basal energy, heart-rate recovery, body mass from Apple Health, sex, weight, goal) must be live before the flag goes on. The app sends the types only while the flag is `true`. Reviews: `docs/work/2026-11-27-fitness-contract/review.md`.
 
 PR 5 (branch `feat/fitness-tiles`, D311) implements VO₂ max, its 7-day change, heart-rate recovery and active time on both day routes. Migration 0077 (was 0071) adds active minutes for model 2026.11.2. Older rows show `active_min: null` until rescored. After the deploy, each account rescores itself with `POST /v1/recompute` using its own token (OPERATIONS.md → Rescoring; there is no bulk runner on Cloud Run, D246). Until the bundled privacy update is live and `sync.fitness_types` is on, `hrr_bpm` stays `null`. Review: `docs/work/2026-11-27-fitness-contract/review-pr5.md`.
+Since the verify pass (2026-11-30): scoring stores `active_min` only under a current consent to 2026-11-28 (or a later version that names it), else `NULL`. Open: a grant of 2026-11-28 does not rescore the days already scored without it; they keep `active_min: null` until scored again (D311). Either rescore an account after its grant (`POST /v1/recompute` with its token) or decide whether the consent route should queue that rescore.
 
 ## The sync button: the sync status is served (2026-11-27, D297, D301)
 

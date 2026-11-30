@@ -8473,7 +8473,8 @@ items are recorded here instead of another review round.
     old end, and the day before when a session sits on it): `movedWorkoutDays` reads the stored times under
     the apply lock before the upsert, and the write's own transaction queues them and writes their ingested
     event, so a failed apply and an identical re-send (which moves nothing) cannot lose them. Edge: a workout
-    longer than 36 h that started before the lookback is not counted on its later dates.
+    longer than 36 h that started before the lookback is not counted on its later dates (48 h and stated
+    exactly since the verify pass below).
   - **Rollback (9).** The routes serve `active_min` only from rows whose `model_version` is
     `scoring.ActiveMinModel` (2026.11.2) or later, compared as numbers (`ModelAtLeast`): the column an older
     image left behind is `null` until a 2026.11.2 pass rescores the row.
@@ -8484,6 +8485,52 @@ items are recorded here instead of another review round.
     day − 6, as before, and the change still needs a reading in the last 7 days.
   - **Recovery 0 bpm (11).** The reader's lower bound is 0, the bound ingest stores (D312); NaN and
     negatives stay out.
+- **Amended after the verify pass on the round-1 fixes (2026-11-30; no blockers; the table is in
+  `review-pr5.md`).** No shipped number moves: 2026.11.2 is still this PR's own model, so no version bump.
+  - **Active time is stored only under a consent that names it (P1).** The 2026-11-26 policy does not name
+    active time; 2026-11-28 does. Scoring computes and stores `active_min` only when the user's current
+    consent (the row `GetUser` reads at the start of the pass) is to a version in `model.NamesProfileBody`,
+    whatever `CONSENT_ENFORCE` says (`activeGranted`, its own file, so it sits beside #270's `restingGrant`
+    without touching it); otherwise the column is `NULL`, and the day's other values are unchanged. A
+    consent to an older version clears the column on the day's next pass. The other way round, a grant of
+    2026-11-28 does not fill the days already scored without it: they keep `null` until they are scored
+    again (a later sync of the day, or the rescore that ships 2026.11.2 if it runs after the grant). Not
+    changed here: queuing a rescore on a grant would be a new data flow on the consent route; open in
+    `docs/STATUS.md`. **Accepted residual: no recheck
+    under the consent lock when the row is stored.** A withdrawal (or a grant of an older version) that
+    commits between the pass's read of the user and its upsert leaves the value computed under the old
+    consent in the row until the day is scored again. It is never served: the day routes serve
+    `active_min` only under a covering current consent (finding 7 above), and that read already sees the
+    withdrawal. The read side has its own residual, also accepted: the auth middleware reads the consent
+    once per request, so a withdrawal that commits during a request's handling is honoured from the next
+    request on (one response window). Unlike #270's resting energy, active time is not rechecked
+    under the lock: the served value is what matters, and it is gated on read; active time also feeds no
+    other number (not a history input).
+  - **VO₂ max stays served under any consent (P2).** No code change. Every published policy, 2026-11-26
+    included, lists VO₂ max among the collected data, and the tile shows a stored reading as it was
+    recorded, with no derivation. Only its 7-day change is new in 2026-11-28 (a derived trend), and that is
+    gated with recovery and active time.
+  - **Moved dates are queued and announced once (C2).** The write's transaction queues the dates a moved
+    workout left and writes their ingested event; the handler no longer adds them to `Apply.Days` (that
+    queued them again and named them in a second event). They join the apply's days in the response only
+    (`days_touched`, `scoring.queued_days`), and the outbox is flushed when either has days. The double
+    queue was harmless (idempotent handler, D100); this removes the second event.
+  - **The cross-midnight lookback is 48 h (C3):** `activeLookback` = `dupMargin` + `dupLongest`, the
+    longest workout the duplicate decision sees whole. **Remaining edge, exactly:** a workout counts on a
+    date only if it started at most 48 h before that date's local midnight, so a workout longer than 48 h
+    is not counted on the dates whose midnight is more than 48 h after its start; and ingest queues a
+    workout's start date, the date 24 h after its start and its end date, so the dates in between (only
+    a workout longer than 48 h has any) are not rescored when it is added, moved or deleted. The goldens'
+    longest workout is 17.5 h.
+  - **Tests (C1, C6) and a comment (C4).** `TestWorkoutMoveQueuesTheOldDates` adds the write-commits,
+    apply-fails, identical-re-send case with an old end date that is not the start + 24 h date;
+    `TestDaysRecoverySamplesAreNotReadWithoutACoveringGrant` spies on the handler's statements (a pgx query
+    tracer) and finds no recovery read without a covering consent. The comment in `movedWorkoutDays` now
+    says that `upsertWorkouts` sorts by (start, id) and why comparing the request's last copy is harmless.
+  - **Goldens.** The golden users now consent to 2026-11-28 (`goldenPolicy`) instead of the placeholder
+    `golden`, so the files keep pinning `active_min`; no stored value in them moves (the 48 h lookback
+    finds no workout the 36 h one missed). The generator has no basal energy, so #270's `resting_kcal`
+    stays `null` in the files after the two merge.
 
 ## D325 — The next SR Legacy portion heads (ear, roast, quart, inch); #272's Foundation expectation corrected (2026-11-29; amends D313)
 After #272's writes (2026-11-29) SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before D313). This pass maps

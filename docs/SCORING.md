@@ -193,12 +193,22 @@ On a stored day, the API reads the caller's samples by start time in the caller'
   contributes zero when maximum heart rate is at or below resting heart rate. Combine those
   intervals with every visible workout that **overlaps** the local day, clip to the day and count
   overlapping time once: this date's workouts (with the duplicates this pass decides) and those that
-  started up to 36 hours before midnight (`dupLongest`) and run past it, visible as their own date's
-  pass stored them. A 23:20–00:40 run counts 40 minutes on each date
+  started up to **48 hours** before midnight (`activeLookback` = `dupMargin` + `dupLongest`, the longest
+  workout the duplicate decision sees whole) and run past it, visible as their own date's pass stored
+  them. A 23:20–00:40 run counts 40 minutes on each date
   (`TestEngineActiveMinutesClipAWorkoutAcrossMidnight`). Round the total to whole minutes. With fewer
   than two heart-rate points and no workout, the result is `null`. With data but no credited time, it is zero.
   A workout's dates are queued for rescoring on add, move and delete: its start date, the next, and its
-  end date, and for a move the old ones too (D311).
+  end date, and for a move the old ones too (D311). **Edge:** a workout longer than 48 hours is not
+  counted on a date whose midnight is more than 48 hours after its start, and its dates between the
+  day after the start and the end date are not queued when it changes; a date it covers whole is
+  rescored only when something else queues it.
+- **Active time needs a consent that names it.** Scoring computes and stores `active_min` only when the
+  user's current consent is to a policy version in `model.NamesProfileBody` (2026-11-28 names active
+  time, 2026-11-26 does not), whatever `CONSENT_ENFORCE` says; otherwise the column is `NULL`
+  (`activeGranted`, `TestActiveGranted`, `TestEngineActiveTimeNeedsANamingConsent`). The rest of the
+  day is scored as before. A later consent to an older version clears it on the day's next pass.
+  The golden users consent to 2026-11-28, so the files pin active time.
 
 Model **2026.11.2** stores active time when scoring a day. Older rows have `null` until rescored, and the
 day routes serve `active_min` only from rows of model 2026.11.2 or later (`scoring.ActiveMinModel`,

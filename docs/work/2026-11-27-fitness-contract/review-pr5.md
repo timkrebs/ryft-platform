@@ -68,3 +68,23 @@ skip here (no `RYFT_TEST_POSTGRES_URL`), so CI is their first run.
 user-c's 2026-10-19 `active_min` can move (the 17-hour Garmin hike runs to 00:50; its tail copy is hidden, so
 before, only heart rate counted after midnight). user-b's walk across midnight is counted already by its
 visible Garmin row on day 13, and user-d's run is covered after midnight by its own minute heart rate.
+
+## Verify pass on the round-1 fixes (2026-11-30)
+
+A read-only verify pass over b81035d..1f9e150. No blockers. Decided by the head-architect, 2026-11-30.
+
+| # | Finding | Source | Severity | Decision | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| P1 | Scoring stores `active_min` whatever the consent; the 2026-11-26 policy does not name active time, 2026-11-28 does | verify pass | should-fix (privacy) | Gate it in scoring: compute and store only under a current consent in `model.NamesProfileBody` (whatever `CONSENT_ENFORCE` says), else `NULL`. No lock recheck at persist; the residual goes into D311 | done: `activeGranted` (own file `scoring/active_time.go`, beside #270's `restingGrant`), passed into `strain`; no grant, no active-time read. `TestActiveGranted` (pure), `TestEngineActiveTimeNeedsANamingConsent` (Postgres: 2026-11-28 → 30, 2026-11-26 → NULL, none with enforcement off → NULL, a later 2026-11-26 grant clears it). The two existing active-time engine tests now grant 2026-11-28. Residuals in D311. Changelog 2026.11.2 text and SCORING.md say it |
+| P2 | `vo2max` is served under any consent | verify pass | privacy | Keep: every policy lists VO₂ max as collected data and the tile shows a stored reading as recorded; only its 7-day change is new in 2026-11-28 and is gated. Reason into D311, no code | done (D311) |
+| C1 | `TestWorkoutMoveQueuesTheOldDates` lacks the case "write commits, apply fails, identical re-send" | verify pass | test gap | Add it, with an old end ≠ start + 24 h so the end-date add is checked | done: subtest with a 23:00 → 00:30 two days later workout; a sample deletion fails the apply only; after the 503 the three old dates are pending and in an ingested event; after the re-send they still are |
+| C2 | Moved dates are queued and announced twice (write tx, then `reqDays` → Apply) | verify pass | low | Leave them out of `Apply.Days` if small and safe, else note in D311 as harmless (D100) | done: out of `Apply.Days`, merged into the response's days only; the outbox flushes when either has days. Existing assertions on the response hold |
+| C3 | The cross-midnight lookback is 36 h (`dupLongest`) | verify pass | low | Widen to 48 h and state the remaining edge exactly in D311 | done: `activeLookback` = `dupMargin` + `dupLongest` (48 h), pinned in `TestActiveGranted`; edge in D311 and SCORING.md |
+| C4 | The comment at `store/healthkit_sync.go:150` misstates the order | verify pass | nit | Fix: `upsertWorkouts` sorts by start, id | done (comment only; why comparing the last copy is harmless) |
+| C5 | API.md Rescoring does not say which dates a moved workout and a workout's end queue | verify pass | doc | One line in Rescoring and in the 2026-11-30 changelog entry (additive) | done |
+| C6 | No test that the recovery samples are not read without a covering consent | verify pass | test gap | A store spy or equivalent | done: `TestDaysRecoverySamplesAreNotReadWithoutACoveringGrant`, a pgx query tracer on the handler's own pool, both routes, three consents |
+
+**Goldens.** The golden users consented to the placeholder `golden`, which names nothing, so P1 would have
+nulled every `active_min` in the files. They now consent to 2026-11-28 (`goldenPolicy`); no stored value moves,
+and the files are not regenerated (the 48 h lookback adds no workout: the longest is the 17.5 h hike). CI's
+`TestGoldenScores` is the check. The Postgres-backed tests above were desk-checked; CI is their first run.
