@@ -725,13 +725,35 @@ func TestSyncScreenDropsTheReservedSource(t *testing.T) {
 			{Type: "hrv_rmssd", Start: now, End: now, Source: "App"}},
 		Sleep: []model.SleepSegment{{Start: now, End: now.Add(time.Hour), Stage: "core", Source: "ryft-direct-fake"}, {Start: now, End: now.Add(time.Hour), Stage: "core", Source: "Watch"}},
 	}
-	ig := screen(&req, now)
+	ig, _ := screen(&req, now)
 	if len(req.Samples) != 2 || len(req.Sleep) != 1 || ig.Samples.UnknownType != 1 || ig.Sleep.UnknownType != 1 {
 		t.Fatalf("samples %d sleep %d ignored %+v", len(req.Samples), len(req.Sleep), ig)
 	}
 	for _, s := range req.Samples {
 		if connect.IsReservedSource(s.Source) {
 			t.Fatal("a reserved source passed the screen")
+		}
+	}
+}
+
+// A synced workout may claim neither a direct connection's source (D257) nor the Train session's own (ryft-session,
+// which only scoring writes): the first would mimic a connection, the second would hide the workout from the day and
+// make it one a later sync can never delete (0029's policy). Counted unknown_type, like a sample or a night (RFT-74).
+func TestSyncScreenDropsReservedWorkoutSources(t *testing.T) {
+	now := time.Now()
+	req := model.SyncRequest{Workouts: []model.Workout{
+		{ID: uuid.New(), Activity: "running", Start: now.Add(-time.Hour), End: now, Source: "ryft-direct-garmin"},
+		{ID: uuid.New(), Activity: "strength", Start: now.Add(-time.Hour), End: now, Source: model.SessionSource},
+		{ID: uuid.New(), Activity: "running", Start: now.Add(-time.Hour), End: now, Source: "Apple Watch"},
+		{ID: uuid.New(), Activity: "running", Start: now.Add(-time.Hour), End: now, Source: "ryft-sessions"}, // not reserved
+	}}
+	ig, _ := screen(&req, now)
+	if len(req.Workouts) != 2 || ig.Workouts != (model.IgnoredCounts{UnknownType: 2}) {
+		t.Fatalf("workouts %+v ignored %+v", req.Workouts, ig.Workouts)
+	}
+	for _, w := range req.Workouts {
+		if connect.IsReservedSource(w.Source) || w.Source == model.SessionSource {
+			t.Fatalf("a reserved source passed the screen: %q", w.Source)
 		}
 	}
 }

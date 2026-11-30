@@ -29,9 +29,9 @@ const (
 
 // implausible says whether a sample's value is outside its type's bound, or, for basal_energy, not in kcal (the
 // contract's unit; a kJ value would be summed as kcal, D310), or, for vo2max and heart_rate_recovery, its unit is
-// longer than maxFitnessUnitLen. Only the Fitness types have one here; body_mass keeps validate's 422 (the pilot's
-// rule). An implausible sample is dropped and counted, not refused: the app does not retry a 422, so one bad slice
-// would stall the whole HealthKit stream (RFT-126).
+// longer than maxFitnessUnitLen. Only the Fitness types have one here, counted unknown_type; screen checks body_mass
+// separately and counts it invalid (D326). An implausible sample is dropped and counted, not refused: the app does
+// not retry a 422, so one bad slice would stall the whole HealthKit stream (RFT-126).
 func implausible(s model.Sample) bool {
 	switch s.Type {
 	case model.SampleBasalEnergy:

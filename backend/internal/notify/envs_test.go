@@ -106,7 +106,7 @@ func TestPushEnvironmentsReachTheirHosts(t *testing.T) {
 	if got := count(production.got()); len(got) != 2 || got["bbbb02"] != 2 || got["dead03"] != 1 {
 		t.Errorf("the production host got %v, want the production tokens", got)
 	}
-	if len(st.dropped) != 1 || st.dropped[0] != "dead03" {
+	if len(st.dropped) != 1 || st.dropped[0] != (pushBinding{st.recipient.ID, st.recipient.Tokens[2]}) {
 		t.Errorf("410 Unregistered drops the token: %v", st.dropped)
 	}
 	if got := count(st.delivered); len(got) != 2 || got["aaaa01"] != 2 || got["bbbb02"] != 2 {

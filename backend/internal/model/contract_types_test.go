@@ -42,6 +42,7 @@ var contractTypes = map[string]reflect.Type{
 	"LoadPart":               reflect.TypeOf(LoadPart{}),
 	"DayEnergy":              reflect.TypeOf(DayEnergy{}),
 	"DayDetail":              reflect.TypeOf(DayDetail{}),
+	"MuscleFreshness":        reflect.TypeOf(MuscleFreshness{}),
 	"DayStrain":              reflect.TypeOf(DayStrain{}),
 	"HRSample":               reflect.TypeOf(HRSample{}),
 	"WorkoutDetail":          reflect.TypeOf(WorkoutDetail{}),

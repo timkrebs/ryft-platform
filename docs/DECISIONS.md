@@ -7691,6 +7691,59 @@ The brief reserved D290–D294; the legal PR #252 already takes D290, so this wo
 - **Cost:** the merge transaction now also deletes `from`; it is bounded by `deleteTimeout` and the route is
   admin-only. Rollback: revert; no migration.
 
+## D309 — Muscle freshness: hard sets, a decay per muscle size (implementation PR 6 of D304, 2026-11-27)
+
+**Context.** D304 defines a per-muscle recovery figure for the Fitness tab. The API serves it on `DayDetail`
+for unscored as well as scored days. It returns `null` until the account has any completed session, then
+returns all 18 muscles in contract order. (D306–D308 are left for #266, #267 and #268, which all number
+themselves D306 at the time of writing.)
+
+**Decision.** Evaluate at request time for today and at the next local midnight for a past or future day: the
+first instant of the next civil date (`scoring.DayStartIn`). Where that midnight is skipped (America/Santiago springs
+forward at 00:00), `time.Date` answers the instant an hour early, on the day before, and the day would lose its last
+hour; the evaluation time is then the zone transition. A repeated midnight takes its first occurrence.
+
+- Count sets completed strictly before that time in a completed session, excluding warm-ups. Use the
+  exercise's current muscle tags when it is built-in or belongs to the account. Primary muscles get 1,
+  secondary muscles get 0.5, and primary wins if both lists contain the muscle. Each unilateral set counts
+  once. Ignore names outside the muscle vocabulary.
+- A set of an exercise of kind `cardio` (rowing, jump rope, the sled) weighs `× 0.3` in the fatigue, Strength's
+  cardio load factor (`DefaultLoadFactor`): ten jump-rope rounds leave the calves at 76, not at 40 like ten heavy
+  calf raises. It is still a working set for `sets_7d` and `last_trained_at`, as the contract defines them.
+- Sum the weighted sets over the last 14 × 24 h, with both endpoints excluded, decaying each weight by
+  `exp(−age / τ_m)`. Use `τ_m = 24 h + 24 h × muscleMass[m]` from Strength. A set at the outer edge contributes
+  about 0.00091 fatigue at the longest time constant.
+- Convert fatigue `F` to freshness with `round(100 × exp(−F / K))`, clamped to 0–100, using `K = 10 / ln(2.5)`.
+  Ten primary working sets give 40 immediately after the session. The rounded score determines the state:
+  `fresh` ≥ 80, `recovering` 50–79, `fatigued` < 50.
+- Keep the latest qualifying set of the last 90 × 24 h before the evaluation time in `last_trained_at`
+  (`FreshnessLookback`); a muscle not trained in that time has `null`, "not recently". (First written as all history;
+  bounded after Codex's review of #269, so the read does not grow with the account's age. Nothing older than 14 days
+  moves the freshness, so only `last_trained_at` can change: from an old date to `null`.)
+  Count each set loading the muscle once in `sets_7d` over the open interval of 7 × 24 h. Compute the result
+  on read from existing rows without a model-version bump.
+
+**Alternatives.** An e1RM-weighted load would require exercise intensity history on the read path. Hard-set
+volume follows how training volume is prescribed and requires only completed sets and muscle tags. One time
+constant for all muscles would apply the same recovery curve regardless of size. The existing `muscleMass`
+weights let the heuristic vary the curve with the size of the muscle.
+
+**Known limits.** A past day is computed from today's rows: re-tagging a custom exercise, discarding or editing a
+session moves the figures of the days before it (nothing is stored, so there is nothing to rescore). **Cost:** one statement per request (`store.MuscleHistory`): the account's
+working sets of the 90-day lookback are read once (a CTE used twice) for the 14-day sets, the latest time per muscle
+and the completed-session check, through the partial index `session_sets_user_completed (user_id, completed_at)`
+(migration 0078, completed sets without warm-ups). The read is bounded by the lookback, not the account's age: a
+multi-year (imported) history costs what 90 days cost. `TestMuscleHistoryPlan` seeds four years for eight accounts and
+fails when the plan reads `session_sets` another way. The index is a plain `CREATE INDEX` (SHARE lock on
+`session_sets` for the build, as 0030 and 0058). The constants are a RYFT heuristic,
+open to the beta's feedback like the Strength anchors.
+
+**Accepted: 0078's lock** (Codex round 2). The build blocks writes to `session_sets` (Train's set saves wait) for its
+length, at beta size well under a second; the transactional migrator rules out `CONCURRENTLY`, as for D284's 0058. A
+build on a large table needs its own maintenance step first.
+
+**Rollback.** Revert this change; 0078's index stays (no down migration) and costs only its upkeep.
+
 ## D313 — Nutrition ETL follow-ups: BLS energy with fibre, two preset portions, the newest USDA release only, more portion heads (2026-11-27; amends D288, D296)
 
 - **BLS energy (`bls2`).** BLS `ENERCC` counts fibre at 2 kcal/g (Regulation (EU) 1169/2011, Annex XIV) and BLS
@@ -8776,6 +8829,135 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   takes as `updated`, so the labels go back. Not guarded in code: the ETL writes are manual, run by one operator, and
   no schedule runs an old image. **The rule: never run an older image's write after a newer one.** To undo a label
   change, revert it in the code and run a new image (its own `USDA_TRANSFORM_VERSION` bump), not the old image.
+
+## D327 — A push token and an install belong to at most one account (2026-11-30)
+
+- **I1 and I2.** Keep the unique constraint on `push_tokens.token` and enforce device ID uniqueness with
+  `push_tokens_one_account_per_device`. Migration 0079 keeps the newest row per device by `updated_at DESC`,
+  breaking exact ties by the lowest `user_id`. Account merge moves each existing row to the destination account
+  with its device ID intact. 0079 first takes `SHARE ROW EXCLUSIVE` on `push_tokens` and holds it to the commit,
+  under the migrator's `lock_timeout`: no registration can add a second binding of a device between the cleanup
+  and the index build (which would fail the build and stop the deploy), and notify's reads go on.
+- **I3.** Registration takes transaction-scoped advisory locks for the token and device ID in ascending hash
+  order. Requests for either key wait their turn on the transaction pooler. The transaction locks existing
+  matching rows in device order as well, since requests that swap two existing tokens can touch the same rows
+  with disjoint advisory keys. It then deletes conflicting bindings and upserts the caller's binding. Taking
+  the locks up front gives deterministic serialization and avoids a retry loop on `23505` or a 500 from that
+  registration race.
+- **I4.** Sign-out deletes only the caller's binding for the specified device. Account deletion removes all the
+  account's bindings.
+- **I5.** When APNs reports a token gone, notify deletes by token, user ID, device ID and the exact stored
+  `updated_at` from the send. Re-registration advances the timestamp of an existing binding, and a new owner
+  also changes the user ID. A `410` carries the time APNs last found the token invalid (`timestamp`, ms): a
+  binding registered at or after it is kept, since the app registered the token again after that. A `400`
+  `BadDeviceToken` carries none and deletes the exact row. `PushTokensPruned` counts only rows actually deleted.
+- **I6.** Notify reads the binding again right before **each** APNs send (the silent refresh and the alert are
+  separate sends): the exact row it loaded (account, install, token, `updated_at`). One that changed since (a
+  handoff to another account, or the same account registering again) is skipped and logged
+  (`push binding changed`); one it cannot read is not sent to (`check push binding`, and the event is retried
+  when no device took it). A redelivered or deferred event loads the recipient afresh. The APNs client's one
+  resend after `403 ExpiredProviderToken` counts as a send: it runs the same check first
+  (`Notification.BeforeResend`), and a binding that changed during the first request, or cannot be read, gets no
+  resend (Codex round 2 of #283).
+- **I7.** A registration is ordered by the `iat` of the access token that sent it, stored as
+  `push_tokens.auth_iat` (migration 0080; NULL when unknown: apikey mode, rows from before 0080 or written by an
+  older revision). One account at a time is signed in on an install, and a signed-out account cannot mint a
+  token there, so a `POST` older than another account's binding of the same install or token was sent before its
+  account signed out (a retry, a slow network). It answers `204` and changes nothing (`ErrPushSuperseded`, log
+  `push registration superseded`); before, it evicted the newer account's binding and sent the old account's
+  alerts to the new account's lock screen. An account's own re-registration never moves its `auth_iat` back. An
+  account's own `POST` that would move its token to another install ID is refused the same way (`204`, no change)
+  when its `iat` is older than the token's stored `auth_iat`: moved back, the row would carry the older `iat`,
+  and a signed-out account's delayed `POST` newer than that, but older than the binding it replaced, would take
+  the token (Codex round 3 of #283). A newer sign-in of the first account takes the install back. Server-only: the app sends nothing new.
+- **I8.** An alert that shows health values (`MORNING_SCORE`: recovery and readiness; `SESSION_SCORED`: strain;
+  `PR`: the record) goes out with `apns-expiration: 0`, deliver now or never (`apns.Immediately`,
+  `Message.Expiration`). Otherwise APNs stores an alert it accepted for an offline phone and delivers it when the
+  phone comes back, possibly after another account took over the install's token, past I6's check. Silent
+  refreshes (6 hours) and the value-free `SYNC_STALE` (6 hours) keep their expiration. Cost: a phone that is
+  offline at send time never gets that day's score or session alert; the app shows the values when opened, and
+  the silent refresh still arrives later (Codex round 4 of #283, the architect's choice).
+- A refused or failed `POST` (for example, an invite gate or an offline install) leaves the previous account's
+  binding in place until registration by the new account succeeds. The claim-on-authenticate in open PR #231
+  covers that case and is compatible with device uniqueness.
+- **Accepted risks** (privacy review of #283, round 1):
+  - *Check to APNs.* A handoff in the instant between I6's read and APNs taking the push still delivers that one
+    push to the install. Closing it needs a lock held across the APNs call; the window is one round trip.
+  - *An online phone right after the handoff* (I8). APNs passes an alert straight to an online phone, so an
+    alert for account A that APNs takes just before B registers on the same install (or the same token) reaches
+    B's lock screen with A's values. `apns-expiration: 0` closes only the stored-while-offline path. The window is
+    that same round trip plus the device's delivery.
+  - *Open product option, the user's decision:* alerts with generic text ("Your morning score is ready") and the
+    values fetched in the app after it is opened under the signed-in account. That closes every handoff path for
+    health values, at the cost of the values on the lock screen. Not done here: alert texts are unchanged.
+  - *A delayed `POST` after the sign-out but before the next account registers.* It binds the install to the
+    signed-out account again (no newer binding to order against), until the next account registers there. That
+    is the outcome of a sign-out `DELETE` that never arrived (offline at sign-out), which no server can tell
+    apart either. The account's own alerts, on the phone it was just signed in on.
+  - *Equal `iat` seconds or NULL.* Two accounts' tokens issued in the same second on one install are not
+    ordered (the later request wins, as before); nor is a binding without `auth_iat`. Both need a sign-out and
+    a sign-in within a second, or a binding written before 0080 or by an older revision during a rollout.
+  - *Rollback below D327 with the index in place.* An older api revision deletes conflicts by token only, so its
+    registration that moves an install to another account **with a new token** fails on
+    `push_tokens_one_account_per_device` (`23505`, a `500`; the app retries and fails again) and the previous
+    account keeps the install: its alerts reach the new account's lock screen. Same token, or no handoff:
+    unaffected. Recovery: roll forward (revert the revert; `deploy.yml` redeploys). A rollback that must stay
+    longer drops the index by hand, `DROP INDEX CONCURRENTLY IF EXISTS push_tokens_one_account_per_device;`
+    (Supabase SQL editor, as the owner), and the roll-forward re-creates it by running 0079's statements in one
+    transaction before the api rolls. Accepted: a rollback below D327 is rare, and rolling forward ends it.
+- **Rollout.** `deploy.yml` runs 0079 and 0080 before the services roll. Until the api revision with I3 serves,
+  an old revision's registration that moves an install to another account fails on the device index (`500`);
+  the app sends the registration again. Its rows have no `auth_iat` (I7 does not order them). Until the notify
+  revision with I6 serves, an alert can follow a handoff as before. Accepted: a window of minutes during a
+  rollout, and no binding is lost. Alerts APNs queued **before** this rollout (stored under the old expiration, up
+  to 12 hours; morning alerts until local midnight) can still arrive after a handoff, since I8 covers only alerts
+  the new revision sends. Accepted as a one-off window (Codex round 5 of #283).
+
+## D326 — A sync page drops and counts invalid records (RFT-126, 2026-11-30)
+
+The app commits its HealthKit anchor only after a `200`. A single zero-duration workout could keep the same
+page at the front of every backfill. Ingest now stores the rest of the page and returns `200` even when every
+record is dropped, so the app can advance its anchor.
+
+- **Samples:** drop a missing or zero `start`, an `end` before `start`, and `body_mass` with a unit other than
+  `kg` or a value outside 25–350 inclusive. A point sample with equal start and end is valid.
+- **Sleep segments:** drop an `end` at or before `start`.
+- **Workouts:** drop a missing or nil UUID `id`, or an `end` at or before `start`. A present `tz_offset_sec`
+  outside −64800 to 64800 inclusive is cleared, not a drop (amended after Codex round 1 on #286): HealthKit
+  replaces an edited workout with a new UUID and the old one in `deleted` of the same page, so dropping the new
+  copy for its optional offset would lose both for good. A null offset is what an app that sends none stores
+  already; nothing computes with a HealthKit workout's offset (days come from the account's time zone, the
+  coaching read takes it as 0, `wearables.Workout.Valid` accepts 0). A kept workout with an empty activity still
+  gets `other`.
+- **Order:** the Fitness gate first (amended after Codex round 1 on #286): a Fitness sample the account may not
+  sync is dropped unread and counted `unknown_type`, so nothing derived from its value (a body mass out of
+  range) reaches the counts or the log. Then unknown types or reserved sources (samples, sleep and workouts), then
+  `invalid`, then `outside_window`, then the existing plausibility and user-entered rules. This gives a missing
+  sample start the `invalid` reason before a zero timestamp can be treated as outside the window.
+- **Counters:** `ignored.<kind>.invalid` distinguishes unusable content on recognised records from the
+  record types, sources and Fitness rules covered by `unknown_type`. The app can report malformed records
+  separately. `ryft_sync_ignored_total` gains `reason="invalid"` for the same drops.
+- **Optional metadata:** clear `source_bundle_id` over 255 bytes on every kept record. Clear `app_version`
+  and `os_version` over 64 bytes so the device receives no new value for the field. These strings are ancillary
+  metadata and the underlying records are usable. Neither clear increments `ignored`.
+- **Envelope:** a missing or nil `device_id`, invalid `cursor`, more than 5 000 workouts, or more than 2 000
+  deletions still returns `422` before storage. JSON decoding errors still return `400` before screening.
+  NUL stripping still runs as part of decoding.
+- **Logs:** a page with a drop or clear under these rules emits one `sync records invalid` warning. It carries
+  counts per kind and per cleared field only (`invalid_samples`, `invalid_sleep`, `invalid_workouts`,
+  `tz_offset_out_of_range`, `source_bundle_id_too_long`, `version_too_long`; no per-record reason, since
+  one such as "body mass out of range" says something about a weight) and the request's own keys (`request_id`, `route`, `user_id`,
+  as every ingest line does, so it joins its access line), never a value, a time, an id, a source or a version
+  string. `logs_test.go` pins it with the value-leak checker.
+- **Not changed here:** a reserved source stays `unknown_type`, screened before `invalid`: samples and sleep
+  (D257) and workouts (D330, #284, merged in). #271's oversized Fitness unit (D311) stays `unknown_type` too, inside
+  `implausible` with the value bounds. Moving either to `invalid` would split D257's reserved-source rule across two
+  counters and move contract rows the app already has (merge of main, 2026-11-30). A sleep segment or
+  workout with a zero `start` but a real `end` is still stored, as before: a new rule the app does not mirror
+  yet, its own change if wanted.
+- **SV1's question:** besides the envelope `422`s, only a JSON decode error refuses a page: a time Go's decoder
+  cannot parse (RFC 3339, years 0000–9999) or a number beyond `float64` is a `400` for the whole body, before
+  any record is looked at. The app mirrors those limits.
 
 ## D331 — M3: today's strain target from recovery and the Fitness load; sleep regularity and social jetlag beside it (RFT-145, 2026-11-30)
 

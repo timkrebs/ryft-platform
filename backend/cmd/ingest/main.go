@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -264,11 +265,12 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	ignored := screen(&req, time.Now())
 	ctx := r.Context()
 	user, _ := auth.UserFrom(ctx)
 	userID := user.ID
-	forceGrant := false
+	// The Fitness gate first (Codex #286): a sample the account may not sync is dropped unread, so neither
+	// screen's counts nor the log below say anything about it.
+	gated, pilot, fitness := 0, false, false
 	if hasSampleStream(req, gatedType) {
 		// D304, D307: the flag and a consent (auth loads the active one) to a policy that names the types.
 		on, err := h.st.SyncFitnessTypesAllowed(ctx, userID)
@@ -280,8 +282,7 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 		if names == nil {
 			names = model.NamesProfileBody
 		}
-		fitness := on && user.Consent != nil && names(user.Consent.PolicyVersion)
-		var pilot bool
+		fitness = on && user.Consent != nil && names(user.Consent.PolicyVersion)
 		if hasSampleStream(req, func(typ string) bool { return typ == model.SampleBodyMass }) {
 			pilot, err = h.st.HealthKitBodyMassAllowed(ctx, userID)
 			if err != nil {
@@ -289,13 +290,23 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		// A stream admitted by the Fitness gate needs its grant rechecked in both transactions,
-		// whatever CONSENT_ENFORCE says (D307).
-		forceGrant = fitness && hasSampleStream(req, func(typ string) bool {
-			return !keepGated(typ, pilot, false)
-		})
-		ignored.Samples.UnknownType += dropGated(&req, pilot, fitness)
+		gated = dropGated(&req, pilot, fitness)
 	}
+	ignored, logged := screen(&req, time.Now())
+	ignored.Samples.UnknownType += gated
+	if len(logged) > 0 {
+		attrs := make([]slog.Attr, 0, len(logged))
+		for _, key := range slices.Sorted(maps.Keys(logged)) {
+			attrs = append(attrs, slog.Int(key, logged[key]))
+		}
+		// D326: counts per kind and cleared field only; never a value, a value-derived reason, an id, a time or a source.
+		h.log.LogAttrs(ctx, slog.LevelWarn, "sync records invalid", attrs...)
+	}
+	// A stream admitted by the Fitness gate needs its grant rechecked in both transactions,
+	// whatever CONSENT_ENFORCE says (D307).
+	forceGrant := fitness && hasSampleStream(req, func(typ string) bool {
+		return !keepGated(typ, pilot, false)
+	})
 	sent := model.SyncCounts{Samples: len(req.Samples), Sleep: len(req.Sleep), Workouts: len(req.Workouts)}
 	loc, err := time.LoadLocation(user.TZ)
 	if err != nil {
@@ -405,15 +416,38 @@ const (
 	pastWindow  = 400 * 24 * time.Hour
 )
 
-// screen drops the records the server does not store and counts them: unknown
-// sample types and sleep stages (an app reading a new HealthKit type keeps
-// syncing instead of failing with 422), records whose source is the reserved
-// ryft-direct-<provider> of a direct connection (D257: a sync can neither mimic one
-// nor overwrite its rows; counted unknown_type), Fitness samples outside their
-// plausibility bound or with an oversized unit (D312; counted unknown_type), and
-// records outside the window.
-func screen(req *model.SyncRequest, now time.Time) model.SyncIgnored {
+// screen drops the records the server does not store and counts them, per record and
+// in this order: unknown sample types and sleep stages, records whose source is the
+// reserved ryft-direct-<provider> (D257), and workouts claiming a Train session's
+// ryft-session (RFT-74), as unknown_type; invalid
+// content (D326: no start, end before start, body_mass out of range, a workout
+// without id or duration) as invalid; records outside the window as outside_window;
+// implausible, oversized-unit or user-entered Fitness samples (D312) as unknown_type.
+// Reserved sources and Fitness units stay unknown_type, not invalid (D326). One record never
+// refuses the page (the app keeps its anchor until a 200). Optional fields that are
+// out of bounds are cleared on a stored record, not counted in the response: an
+// over-long source_bundle_id, app_version and os_version, and a workout's
+// tz_offset_sec outside ±18 h (stored null, as when the app sends none; nothing
+// computes with a HealthKit workout's offset, a null one reads as 0). Dropping a
+// workout for its offset would lose a replacement whose old UUID the same page deletes.
+// The Fitness gate runs before screen, so a sample the account may not sync is never
+// screened. The second result is the log's counts: drops per kind and clears per
+// field, never a per-record reason (one could say something about a value, D326).
+func screen(req *model.SyncRequest, now time.Time) (model.SyncIgnored, map[string]int) {
 	var ig model.SyncIgnored
+	reasons := make(map[string]int)
+	invalid := func(counts *model.IgnoredCounts, kind string) {
+		counts.Invalid++
+		reasons["invalid_"+kind]++
+	}
+	clearLong := func(field **string, maxBytes int, reason string) {
+		if *field != nil && len(**field) > maxBytes {
+			*field = nil
+			reasons[reason]++
+		}
+	}
+	clearLong(&req.AppVersion, maxVersionLen, "version_too_long")
+	clearLong(&req.OSVersion, maxVersionLen, "version_too_long")
 	outside := func(start, end time.Time) bool {
 		return start.After(now.Add(futureSlack)) || end.Before(now.Add(-pastWindow))
 	}
@@ -422,11 +456,15 @@ func screen(req *model.SyncRequest, now time.Time) model.SyncIgnored {
 		switch {
 		case !model.KnownSampleTypes[s.Type] || connect.IsReservedSource(s.Source):
 			ig.Samples.UnknownType++
+		case s.Start.IsZero(), s.End.Before(s.Start),
+			s.Type == model.SampleBodyMass && (s.Unit != "kg" || s.Value < 25 || s.Value > 350):
+			invalid(&ig.Samples, "samples")
 		case outside(s.Start, s.End):
 			ig.Samples.OutsideWindow++
 		case s.WasUserEntered && s.Type != model.SampleBodyMass, implausible(s):
 			ig.Samples.UnknownType++
 		default:
+			clearLong(&s.SourceBundleID, maxBundleIDLen, "source_bundle_id_too_long")
 			samples = append(samples, s)
 		}
 	}
@@ -436,23 +474,42 @@ func screen(req *model.SyncRequest, now time.Time) model.SyncIgnored {
 		switch {
 		case !model.KnownSleepStages[s.Stage] || connect.IsReservedSource(s.Source):
 			ig.Sleep.UnknownType++
+		case !s.End.After(s.Start):
+			invalid(&ig.Sleep, "sleep")
 		case outside(s.Start, s.End):
 			ig.Sleep.OutsideWindow++
 		default:
+			clearLong(&s.SourceBundleID, maxBundleIDLen, "source_bundle_id_too_long")
 			sleep = append(sleep, s)
 		}
 	}
 	req.Sleep = sleep
 	workouts := req.Workouts[:0]
 	for _, wk := range req.Workouts {
-		if outside(wk.Start, wk.End) {
+		switch {
+		// A workout's source is the client's word, like a sample's: it may name neither a direct connection nor
+		// the Train session's own workouts (model.SessionSource, scoring's alone; a sync can never delete one,
+		// 0029), else a sync could mimic either (RFT-74).
+		case connect.IsReservedSource(wk.Source) || wk.Source == model.SessionSource:
+			ig.Workouts.UnknownType++
+		case wk.ID == uuid.Nil, !wk.End.After(wk.Start):
+			invalid(&ig.Workouts, "workouts")
+		case outside(wk.Start, wk.End):
 			ig.Workouts.OutsideWindow++
-			continue
+		default:
+			clearLong(&wk.SourceBundleID, maxBundleIDLen, "source_bundle_id_too_long")
+			if wk.TZOffsetSec != nil && (*wk.TZOffsetSec < -maxWorkoutOffsetSec || *wk.TZOffsetSec > maxWorkoutOffsetSec) {
+				wk.TZOffsetSec = nil
+				reasons["tz_offset_out_of_range"]++
+			}
+			if wk.Activity == "" {
+				wk.Activity = "other"
+			}
+			workouts = append(workouts, wk)
 		}
-		workouts = append(workouts, wk)
 	}
 	req.Workouts = workouts
-	return ig
+	return ig, reasons
 }
 
 // expectedEvery is how long ingest reuses the sync-to-score estimate.
@@ -477,16 +534,14 @@ func (h *handler) expectedSec(ctx context.Context) int {
 const (
 	maxVersionLen  = 64
 	maxBundleIDLen = 255
+	// maxWorkoutOffsetSec is a workout's tz_offset_sec bound (±18 h, the column's check, migration 0047).
+	maxWorkoutOffsetSec = 18 * 3600
 )
 
-func tooLong(s *string, n int) bool { return s != nil && len(*s) > n }
-
+// validate checks the request envelope. Individual records are checked by screen.
 func validate(req *model.SyncRequest) error {
 	if req.DeviceID == uuid.Nil {
 		return fmt.Errorf("device_id is required")
-	}
-	if tooLong(req.AppVersion, maxVersionLen) || tooLong(req.OSVersion, maxVersionLen) {
-		return fmt.Errorf("app_version and os_version: at most %d characters", maxVersionLen)
 	}
 	if c := req.Cursor; c != nil && (len(c.Stream) == 0 || len(c.Stream) > 48 || c.Sequence < 0 || len(c.Value) > 4096) {
 		return fmt.Errorf("invalid HealthKit cursor")
@@ -496,48 +551,6 @@ func validate(req *model.SyncRequest) error {
 	}
 	if len(req.Workouts) > model.MaxWorkouts {
 		return fmt.Errorf("workouts: at most %d entries per request", model.MaxWorkouts)
-	}
-	for i := range req.Samples {
-		s := &req.Samples[i]
-		if s.Type == model.SampleBodyMass && (s.Unit != "kg" || s.Value < 25 || s.Value > 350) {
-			return fmt.Errorf("samples[%d]: body_mass must be in kg and in range", i)
-		}
-		if s.Start.IsZero() {
-			return fmt.Errorf("samples[%d]: start is required", i)
-		}
-		if s.End.Before(s.Start) {
-			return fmt.Errorf("samples[%d]: end before start", i)
-		}
-		if tooLong(s.SourceBundleID, maxBundleIDLen) {
-			return fmt.Errorf("samples[%d]: source_bundle_id too long", i)
-		}
-	}
-	for i := range req.Sleep {
-		s := &req.Sleep[i]
-		if !s.End.After(s.Start) {
-			return fmt.Errorf("sleep[%d]: end must be after start", i)
-		}
-		if tooLong(s.SourceBundleID, maxBundleIDLen) {
-			return fmt.Errorf("sleep[%d]: source_bundle_id too long", i)
-		}
-	}
-	for i := range req.Workouts {
-		wk := &req.Workouts[i]
-		if wk.ID == uuid.Nil {
-			return fmt.Errorf("workouts[%d]: id is required", i)
-		}
-		if !wk.End.After(wk.Start) {
-			return fmt.Errorf("workouts[%d]: end must be after start", i)
-		}
-		if tooLong(wk.SourceBundleID, maxBundleIDLen) {
-			return fmt.Errorf("workouts[%d]: source_bundle_id too long", i)
-		}
-		if wk.TZOffsetSec != nil && (*wk.TZOffsetSec < -64800 || *wk.TZOffsetSec > 64800) {
-			return fmt.Errorf("workouts[%d]: invalid timezone offset", i)
-		}
-		if wk.Activity == "" {
-			wk.Activity = "other"
-		}
 	}
 	return nil
 }
@@ -576,7 +589,7 @@ func touchedDays(req *model.SyncRequest, loc *time.Location) []string {
 }
 
 // countIngested records a successful sync's records by kind and type (both
-// closed vocabularies after validate, so label cardinality is bounded).
+// closed vocabularies after screening, so label cardinality is bounded).
 func countIngested(req *model.SyncRequest) {
 	samples, stages := map[string]int{}, map[string]int{}
 	for _, s := range req.Samples {
@@ -606,7 +619,7 @@ func countOutcomes(ig model.SyncIgnored, del model.SyncDeleted) {
 	}
 	for kind, c := range map[string]model.IgnoredCounts{"sample": ig.Samples, "sleep": ig.Sleep, "workout": ig.Workouts} {
 		for reason, n := range map[string]int{"duplicate": c.Duplicate, "outside_window": c.OutsideWindow,
-			"unknown_type": c.UnknownType, "unknown_id": c.UnknownID} {
+			"unknown_type": c.UnknownType, "unknown_id": c.UnknownID, "invalid": c.Invalid} {
 			if n > 0 {
 				metrics.SyncIgnored.WithLabelValues(kind, reason).Add(float64(n))
 			}

@@ -4488,6 +4488,7 @@ code and gate, then scoring's lines for the same id).
 | sync `403`, `code` on the access line | a gate refused (`consent_required`, `invite_required`) | the gate's mode (Beta), the account's consent and access in `user.sh` |
 | last sync carried 0 accepted, many `ignored.*.duplicate` | the phone re-sends what the server has | nothing; new data comes with the next sync |
 | many `ignored.*.unknown_type` / `outside_window` | an app build sending a type the server does not know, or a clock far off | the app's version in `user.sh`; the API's sample types |
+| many `ignored.*.invalid` | an app build is sending broken records | Check the app version in `user.sh` and the count-only `sync records invalid` warnings. Drops are counted per kind only (`invalid_samples`, `invalid_sleep`, `invalid_workouts`; no per-record reason, which could say something about a value). `tz_offset_out_of_range`, `source_bundle_id_too_long` and `version_too_long` count clears of optional fields on stored records. To find which rule fires, reproduce with the build's payload locally (`go test ./cmd/ingest -run TestScreenInvalidRecords` has a row per rule). |
 | days stay `pending` for minutes | scoring is behind or failing | the policies Event backlog and Dead letters held (**GCP → When an alert fires**), **GCP → Dead letters and the outbox**; scoring's lines for the id |
 | no sync for days, the phone has data | the app's background sync or its anchors | `user.sh <id> --resync-hint`: the app re-reads its window without anchors |
 | scored, but the app shows yesterday | the silent refresh did not arrive (iOS budgets them) | notify's lines in Logs Explorer (`resource.labels.service_name="notify"`) around the scoring time; the app polls `GET /v1/me/sync` too |
@@ -5137,7 +5138,12 @@ stored meanwhile. Once the Apple Developer Program membership is active:
 
 Revoking the key in Apple Developer makes APNs answer `403` (no alert since D236; `APNsRejectsOurKey`
 was a Grafana rule: notify's error lines show it).
-A device token APNs reports gone is deleted (`ryft_push_tokens_pruned_total`). Raise
+A device token APNs reports gone is deleted (`ryft_push_tokens_pruned_total`), unless the app
+registered it again after the `410`'s timestamp (D327). Before each send notify reads the binding
+again: `push binding changed` (info) is an install another account signed in on since the event
+was read, skipped; `check push binding` (warning) is a read that failed, that device is not sent to
+and an alert no device took is retried. The api logs `push registration superseded` (info) for a
+registration a signed-out account sent before the next account signed in on that install. Raise
 `push.enabled` (above) once sending works, so the app starts asking for permission.
 
 ## Apex site and apple-app-site-association

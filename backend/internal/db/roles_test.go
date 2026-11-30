@@ -216,7 +216,7 @@ func TestServiceRoleGrants(t *testing.T) {
 		}
 	}
 	// notify may only stamp a delivered push on its token (0023).
-	for col, want := range map[string]bool{"last_success_at": true, "token": false, "env": false, "user_id": false} {
+	for col, want := range map[string]bool{"last_success_at": true, "token": false, "env": false, "user_id": false, "auth_iat": false} {
 		var has bool
 		if err := pool.QueryRow(ctx, `SELECT has_column_privilege('ryft_notify', 'public.push_tokens', $1, 'UPDATE')`, col).Scan(&has); err != nil {
 			t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
@@ -41,6 +42,9 @@ var syncLogKeys = logcheck.Lines{
 	"request failed": logcheck.RequestFailed(),
 	"sync": {"device": logcheck.UUID, "samples": logcheck.Count, "sleep": logcheck.Count,
 		"workouts": logcheck.Count, "days": logcheck.Count},
+	// Per kind only: a per-record reason could say something about a value (a body mass out of range).
+	"sync records invalid": {"invalid_samples": logcheck.Count, "invalid_sleep": logcheck.Count, "invalid_workouts": logcheck.Count,
+		"tz_offset_out_of_range": logcheck.Count, "source_bundle_id_too_long": logcheck.Count, "version_too_long": logcheck.Count},
 	// The sync's event is flushed before the answer (D219); a flush that cannot send names the publisher and the
 	// transport's error, never the event.
 	"outbox flush: events left for the next flush or tick": {"publisher": logcheck.Enum("ingest"), "err": logcheck.Text(1024)},
@@ -87,8 +91,8 @@ var (
 
 // syncBody is a sync with a sample of each kind, a night and a run; source
 // replaces the source of the part named by broken ("samples", "sleep",
-// "workouts") and before swaps a sample's start and end.
-func syncBody(broken, source string, before bool) string {
+// "workouts"). noDevice sends a nil device ID.
+func syncBody(broken, source string, noDevice bool) string {
 	start, end := time.Now().UTC().Add(-2*time.Hour), time.Now().UTC().Add(-time.Hour)
 	at := func(t time.Time) string { return `"` + t.Format(time.RFC3339) + `"` }
 	src := func(part string) string {
@@ -97,13 +101,13 @@ func syncBody(broken, source string, before bool) string {
 		}
 		return "Tims Apple Watch"
 	}
-	sampleStart, sampleEnd := at(start), at(end)
-	if before {
-		sampleStart, sampleEnd = sampleEnd, sampleStart
+	device := uuid.New()
+	if noDevice {
+		device = uuid.Nil
 	}
-	return `{"device_id": "` + uuid.NewString() + `", "device_name": "Tims iPhone 15 Pro", "app_version": "1.0 (7)",
+	return `{"device_id": "` + device.String() + `", "device_name": "Tims iPhone 15 Pro", "app_version": "1.0 (7)",
 		"samples": [
-			{"type": "hrv_sdnn", "start": ` + sampleStart + `, "end": ` + sampleEnd + `, "value": 61.7, "unit": "ms",
+			{"type": "hrv_sdnn", "start": ` + at(start) + `, "end": ` + at(end) + `, "value": 61.7, "unit": "ms",
 			 "source": "` + src("samples") + `", "source_bundle_id": "com.example.secretwatch"},
 			{"type": "resting_hr", "start": ` + at(end) + `, "end": ` + at(end) + `, "value": 47.3, "unit": "count/min", "source": "` + src("samples") + `"},
 			{"type": "steps", "start": ` + at(start) + `, "end": ` + at(end) + `, "value": 12345, "unit": "count", "source": "` + src("samples") + `"}],
@@ -148,15 +152,72 @@ func TestSyncErrorPathsLogNoHealthData(t *testing.T) {
 	srv, buf := syncServer(t, store.New(pool), pool, model.User{ID: uuid.New(), TZ: "UTC"})
 	unknown := strings.TrimSuffix(syncBody("", "", false), "}") + `, "hrv": 61.7}`
 	post(t, srv, unknown, http.StatusBadRequest)
+	post(t, srv, strings.Replace(syncBody("", "", false), `"value": 61.7`, `"value": 1e400`, 1), http.StatusBadRequest)
+	post(t, srv, `{"device_id":"`+uuid.NewString()+`","samples":[{"start":"10000-01-01T00:00:00Z"}]}`, http.StatusBadRequest)
 	post(t, srv, syncBody("", "", true), http.StatusUnprocessableEntity)
 	post(t, srv, syncBody("", "", false), http.StatusInternalServerError)
 
 	lines := checkSyncLog(t, buf.String(), syncTexts, syncNumbers)
-	if len(lines["http"]) != 3 || len(lines["request failed"]) != 1 {
-		t.Fatalf("want three access lines and the 500's cause:\n%s", buf)
+	if len(lines["request failed"]) != 1 || len(lines["sync records invalid"]) != 0 {
+		t.Fatalf("want the 500's cause and no invalid-record warning:\n%s", buf)
 	}
-	assertStatuses(t, lines["http"], 400, 422, 500)
+	assertStatuses(t, lines["http"], 400, 400, 400, 422, 500)
 	assertStatuses(t, lines["request failed"], 500)
+}
+
+func TestSyncInvalidWarningCountsOnly(t *testing.T) {
+	pool, err := pgxpool.New(context.Background(), "postgres://ingest@127.0.0.1:1/ryft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.Close() // the warning is emitted before the write
+	user := model.User{ID: uuid.New(), TZ: "UTC"}
+	srv, buf := syncServer(t, store.New(pool), pool, user)
+	start := base()
+	end := start.Add(time.Hour)
+	source, bundle := "Sensitive HealthKit source", strings.Repeat("com.private.watch", 16)
+	appVersion, osVersion := strings.Repeat("private-app-version", 4), strings.Repeat("private-os-version", 4)
+	device, workout := uuid.New(), uuid.New()
+	badOffset := 64801
+	req := model.SyncRequest{DeviceID: device, AppVersion: &appVersion, OSVersion: &osVersion,
+		Samples: []model.Sample{
+			{Type: model.SampleSteps, Value: 12345, Source: source},
+			{Type: model.SampleSteps, Start: end, End: start, Source: source},
+			// No Fitness type: its gate reads the database before screening (main_test covers body mass).
+			{Type: model.SampleSteps, Start: start, End: start, Source: source, SourceBundleID: &bundle},
+		},
+		Sleep: []model.SleepSegment{
+			{Start: start, End: start, Stage: "core", Source: source},
+			{Start: start, End: end, Stage: "core", Source: source, SourceBundleID: &bundle},
+		},
+		Workouts: []model.Workout{
+			{Start: start, End: end, Source: source},
+			{ID: workout, Start: start, End: start, Source: source},
+			{ID: workout, Start: start, End: end, Source: source, TZOffsetSec: &badOffset},
+			{ID: workout, Start: start, End: end, Source: source, SourceBundleID: &bundle},
+		},
+	}
+	post(t, srv, syncJSON(t, req), http.StatusInternalServerError)
+	texts := append(append([]string(nil), syncTexts...), source, bundle, appVersion, osVersion, device.String(), workout.String(),
+		start.Format(time.RFC3339), end.Format(time.RFC3339))
+	numbers := append(append([]float64(nil), syncNumbers...), float64(badOffset))
+	lines := checkSyncLog(t, buf.String(), texts, numbers)
+	warnings := lines["sync records invalid"]
+	want := map[string]any{"msg": "sync records invalid", "level": "WARN", "service": "ingest",
+		"invalid_samples": 2.0, "invalid_sleep": 1.0, "invalid_workouts": 2.0, "tz_offset_out_of_range": 1.0,
+		"source_bundle_id_too_long": 3.0, "version_too_long": 2.0}
+	// The request's own keys (request_id, route, user_id) as on every line, so the warning joins its access line.
+	if len(warnings) == 1 {
+		for _, k := range []string{"request_id", "route", "user_id"} {
+			if warnings[0][k] == nil {
+				t.Errorf("the warning lacks %s", k)
+			}
+			delete(warnings[0], k)
+		}
+	}
+	if len(warnings) != 1 || !maps.Equal(warnings[0], want) {
+		t.Fatalf("want one count-only WARN, got %v", warnings)
+	}
 }
 
 // Integration test, opt-in like internal/db's: RYFT_TEST_POSTGRES_URL is a

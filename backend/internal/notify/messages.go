@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -42,6 +43,19 @@ func (m Message) Payload() []byte {
 		"ryft": ryft,
 	})
 	return b
+}
+
+// Expiration is the alert's apns-expiration. An alert that shows health values
+// (MORNING_SCORE's recovery and readiness, SESSION_SCORED's strain, PR's
+// record) goes out deliver-now-or-never (apns.Immediately): APNs must not hold
+// it for an offline phone and hand it over after another account took over the
+// install's token (D327). A value-free alert (SYNC_STALE) keeps m.Expires.
+func (m Message) Expiration() time.Time {
+	switch m.Category {
+	case model.NotifyMorningScore, model.NotifySessionScored, model.NotifyPR:
+		return apns.Immediately
+	}
+	return m.Expires
 }
 
 // SilentPayload wakes the app to refresh day in the background.

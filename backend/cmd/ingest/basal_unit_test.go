@@ -28,7 +28,7 @@ func TestScreenDropsBasalEnergyNotInKcal(t *testing.T) {
 	if err := validate(&req); err != nil {
 		t.Fatalf("a basal_energy sample in another unit must not be refused: %v", err)
 	}
-	ig := screen(&req, now)
+	ig, _ := screen(&req, now)
 	if ig.Samples != (model.IgnoredCounts{UnknownType: 3}) || len(req.Samples) != 3 {
 		t.Fatalf("ignored %+v, kept %d samples, want 3 unknown_type and 3 kept", ig.Samples, len(req.Samples))
 	}

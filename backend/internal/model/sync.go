@@ -247,6 +247,7 @@ type IgnoredCounts struct {
 	OutsideWindow int `json:"outside_window"` // > 24 h in the future, or ended > 400 days ago
 	UnknownType   int `json:"unknown_type"`   // a sample type or sleep stage the server does not know
 	UnknownID     int `json:"unknown_id"`     // a deletion that names nothing deletable for this user
+	Invalid       int `json:"invalid"`        // a record that failed per-record validation
 }
 
 // SyncIgnored is IgnoredCounts per kind.
