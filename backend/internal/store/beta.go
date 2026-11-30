@@ -129,6 +129,12 @@ func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 			WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID); err != nil {
 			return err
 		}
+		// D336: the weekly RYFT Age rows and the two per-day heart-zone keys are derived data that a 403 would hide
+		// from the user, so a withdrawal erases them in the same transaction (the two exceptions to "a withdrawal
+		// deletes nothing").
+		if err := eraseRyftAge(ctx, tx, userID); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, bumpConsentRev, userID)
 		return err
 	})

@@ -262,6 +262,20 @@ Migration `0007_supabase_auth.sql`, Supabase part (skipped on plain Postgres):
   knows it, or services starting before migrate has set it, trips that. Deploy and
   rotate in the order `OPERATIONS.md` gives. The services back off on their own.
 
+Migration 0083 adds `ryft_age_weeks` (D336). Only `ryft_api` has SELECT, INSERT, UPDATE
+and DELETE. Supabase enables RLS with a service policy for that role and revokes access
+from all three Data API roles. `user_id` references `users(id)` with `ON DELETE CASCADE`.
+The API also explicitly erases the derived rows during account deletion and consent
+withdrawal, and at a change of sex, weight or birth year.
+
+Migration 0085 adds `GRANT UPDATE (details) ON daily_scores TO ryft_api` (D336), a column
+grant: `ryft_api` keeps `SELECT` and `DELETE` on the table and may change no other column.
+The API uses it to strip the per-day keys `heart_zone_minutes` and `hr_minutes_awake` from
+`details` at a consent withdrawal, at a birth-year change and in its tick's sweep. The RLS
+policy of 0009 already admits `ryft_api` for every command. Check once after the migrate
+job: `SELECT has_column_privilege('ryft_api', 'public.daily_scores', 'details', 'UPDATE'),
+has_table_privilege('ryft_api', 'public.daily_scores', 'UPDATE');` (→ `true`, `false`).
+
 **Restoring a database migrated on plain Postgres into Supabase** (e.g. a dump of the
 compose stack's Postgres): migration 0007 is recorded as applied but its Supabase block
 never ran there. After the restore, run the `DO $$ … $$` block at the end of

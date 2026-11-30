@@ -51,7 +51,7 @@ var (
 	betaTables    = []string{"consents", "beta_invite_codes", "user_sources", "feedback", "admin_audit", "score_queue", "outbox", "admin_accounts", "beta_invite_uses",
 		"app_attest_keys", "app_attest_challenges", "smoke_account",
 		"connections", "connection_tokens", "connection_pending", "connection_states", "connection_deregistrations", "provider_inbox",
-		"recovery_checkins", "workout_ratings", "athlete_status_periods"}
+		"recovery_checkins", "workout_ratings", "athlete_status_periods", "ryft_age_weeks"}
 )
 
 // trainTables are migration 0011's.
@@ -105,7 +105,7 @@ var grants = map[string]map[string][]string{
 		"connection_states": {"SELECT", "INSERT", "DELETE"}, "provider_inbox": {"DELETE"},
 		// 0064, 0065 (D291–D293): the api alone writes a check-in and a rating; no other service reads a check-in.
 		// 0082 (D332): the api alone reads and writes the status periods.
-		"recovery_checkins": crud, "workout_ratings": crud, "athlete_status_periods": crud,
+		"recovery_checkins": crud, "workout_ratings": crud, "athlete_status_periods": crud, "ryft_age_weeks": crud,
 		"exercises": crud, "plans": crud, "plan_days": crud, "plan_exercises": crud, "plan_enrollments": crud,
 		"sessions": crud, "session_exercises": crud, "session_sets": crud, "personal_records": crud,
 	},
@@ -325,6 +325,10 @@ func TestServiceRoleGrants(t *testing.T) {
 		{"ryft_scoring", "daily_scores", "hrv_metric", "UPDATE", true}, {"ryft_scoring", "daily_scores", "coverage", "INSERT", true},
 		{"ryft_scoring", "daily_scores", "score_status", "UPDATE", true}, {"ryft_scoring", "connections", "status", "SELECT", false},
 		{"ryft_api", "daily_scores", "hrv_metric", "SELECT", true}, {"ryft_api", "daily_scores", "coverage", "UPDATE", false},
+		// 0085 (D336): the api strips the per-day heart-zone keys from details and changes no other column.
+		{"ryft_api", "daily_scores", "details", "UPDATE", true}, {"ryft_api", "daily_scores", "readiness", "UPDATE", false},
+		{"ryft_api", "daily_scores", "model_version", "UPDATE", false}, {"ryft_api", "daily_scores", "details", "INSERT", false},
+		{"ryft_notify", "daily_scores", "details", "UPDATE", false}, {"ryft_ingest", "daily_scores", "details", "UPDATE", false},
 		{"ryft_api", "samples", "origin", "UPDATE", false}, {"ryft_api", "samples", "vendor", "SELECT", true},
 		{"ryft_notify", "samples", "origin", "SELECT", false}, {"ryft_notify", "samples", "vendor", "SELECT", false},
 		{"ryft_notify", "daily_scores", "hrv_metric", "SELECT", false}, {"ryft_notify", "daily_scores", "coverage", "SELECT", false},
@@ -528,6 +532,46 @@ func TestServiceRolesLogInAndPassRLS(t *testing.T) {
 	}
 
 	api := asRole(t, dsn, "ryft_api", testsupport.RolePassword("ryft_api"))
+	if !scalar[bool](t, pool, `SELECT relrowsecurity FROM pg_class WHERE oid='public.ryft_age_weeks'::regclass`) {
+		t.Fatal("RYFT Age weeks must enable RLS")
+	}
+	for _, role := range []string{"anon", "authenticated", "service_role"} {
+		if scalar[bool](t, pool, `SELECT has_table_privilege($1, 'public.ryft_age_weeks', 'SELECT,INSERT,UPDATE,DELETE')`, role) {
+			t.Fatalf("%s has a Data API grant on RYFT Age weeks", role)
+		}
+	}
+	const insertAge = `INSERT INTO ryft_age_weeks
+		(user_id, week_end, window_from, status, chronological_age, age, delta, confidence, valid_weeks, components, model_version, inputs_digest)
+		VALUES ($1, '2026-11-29', '2026-08-31', 'ok', $2, 25, 0, 'high', 5, '[]', '2026.11.3', decode('', 'hex'))`
+	if _, err := api.Exec(ctx, insertAge, id, 17); err == nil {
+		t.Fatal("RYFT Age weeks admitted an underage week")
+	}
+	if _, err := api.Exec(ctx, insertAge, id, 25); err != nil {
+		t.Fatalf("api writes RYFT Age through RLS: %v", err)
+	}
+	if err := api.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, id).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("api reads RYFT Age through RLS: %v", err)
+	}
+
+	// 0085: the strip of the per-day keys is the api's one write to daily_scores, and it reaches details alone.
+	if _, err := scoring.Exec(ctx, `UPDATE daily_scores SET details='{"heart_zone_minutes":4,"hr_minutes_awake":9,"hr_minutes":7}'
+		WHERE user_id=$1 AND day=current_date`, id); err != nil {
+		t.Fatalf("scoring stores details: %v", err)
+	}
+	if ct, err := api.Exec(ctx, `UPDATE daily_scores SET details = details - 'heart_zone_minutes' - 'hr_minutes_awake'
+		WHERE user_id=$1`, id); err != nil || ct.RowsAffected() != 1 {
+		t.Fatalf("api strips the day keys: %v %v", ct, err)
+	}
+	if n := scalar[int](t, pool, `SELECT count(*) FROM daily_scores WHERE user_id=$1 AND details = '{"hr_minutes":7}'::jsonb`, id); n != 1 {
+		t.Fatal("the strip must leave every other key of details")
+	}
+	for _, q := range []string{`UPDATE daily_scores SET readiness=1 WHERE user_id=$1`,
+		`UPDATE daily_scores SET details = '{}', model_version='x' WHERE user_id=$1`} {
+		if _, err := api.Exec(ctx, q, id); err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Fatalf("api must change no other column of daily_scores (%s): %v", q, err)
+		}
+	}
+
 	if _, err := api.Exec(ctx, `DELETE FROM samples WHERE user_id=$1`, id); err != nil {
 		t.Fatalf("api deletes an account's rows: %v", err)
 	}

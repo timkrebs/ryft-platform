@@ -167,6 +167,8 @@ func TestDeleteUserLeavesNoUserKeyedRow(t *testing.T) {
 			t.Fatalf("seed status period for %s: %v", user, err)
 		}
 	}
+	seedAgeWeek(t, pool, a, "2026-10-25")
+	seedAgeWeek(t, pool, b, "2026-10-25")
 	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: "test.delete_coverage", AllowUserIDs: []uuid.UUID{a, b}}); err != nil {
 		t.Fatalf("seed feature flag allow-list: %v", err)
 	}

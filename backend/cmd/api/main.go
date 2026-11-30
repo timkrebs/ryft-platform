@@ -174,6 +174,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		n2r:       h.refreshN2R,
 		coaching:  h.refreshCoaching,
 		wearables: h.processWearables,
+		ageSweep:  st.SweepRyftAgeWeeks,
 
 		connect: h.conn.ticks(),
 	}.ticks()...)
@@ -233,6 +234,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("POST /v1/me/connections/{provider}/confirm", h.conn.confirm)
 	api.HandleFunc("DELETE /v1/me/connections/{provider}", h.conn.disconnect)
 	api.HandleFunc("GET /v1/model", h.modelInfo)
+	api.HandleFunc("GET /v1/age", h.getAge) // RYFT Age and its beta gate (D333–D336)
 	api.HandleFunc("GET /v1/me", h.me)
 	api.HandleFunc("GET /v1/me/sync", h.syncStatus)
 	api.HandleFunc("GET /v1/me/status", h.getStatus)
@@ -395,6 +397,7 @@ type handler struct {
 	// sync.fitness_types in /v1/config; nil is model.NamesProfileBody.
 	profilePolicyNames func(string) bool
 	profileClock       func() time.Time
+	agePolicyNames     func(string) bool // nil uses model.NamesRyftAge
 	statusPolicyNames  func(string) bool // nil uses model.NamesAthleteStatus
 	// emails answers the confirmed email of an account, for a code bound to an email; nil: no code binds.
 	emails inviteEmails
@@ -413,6 +416,13 @@ type handler struct {
 	conn *connectAPI
 	// attestMode is APP_ATTEST, GET /v1/config → app_attest (AA2); "" is off.
 	attestMode config.Mode
+}
+
+func (h *handler) agePolicy() func(string) bool {
+	if h.agePolicyNames != nil {
+		return h.agePolicyNames
+	}
+	return model.NamesRyftAge
 }
 
 func (h *handler) me(w http.ResponseWriter, r *http.Request) {

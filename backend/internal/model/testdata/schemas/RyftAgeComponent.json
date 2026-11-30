@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "expected": {
+      "nullable": true,
+      "type": "number"
+    },
+    "input": {
+      "type": "string"
+    },
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "quality": {
+      "type": "string"
+    },
+    "source": {
+      "nullable": true,
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "unit": {
+      "type": "string"
+    },
+    "value": {
+      "nullable": true,
+      "type": "number"
+    },
+    "years": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "input",
+    "needs",
+    "quality",
+    "source",
+    "state",
+    "unit",
+    "value",
+    "years"
+  ],
+  "title": "RyftAgeComponent",
+  "type": "object"
+}

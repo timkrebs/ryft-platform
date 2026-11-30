@@ -3976,6 +3976,82 @@ ends with `learn-baselines done` and the counts `applied` (the baseline moved; t
 7 days were rescored), `kept`, `insufficient` and `failed`. Users who set their baseline by hand
 keep it.
 
+## RYFT Age
+
+Migration 0084 ships `age.enabled` at 0% with an empty allow-list. A flag-off account gets
+`404`. An adult smoke account on the allow-list gets `403 consent_required` until the
+January privacy text and its naming version ship together (D336).
+
+The API recalculates the headline through yesterday and saves due closed weeks on read.
+Everything RYFT Age computes or stores for a date needs a birth year with
+`year(date) - birth_year >= 19` (D336): the year-only birth date cannot tell 17 from 18 in
+the year someone turns 18, so the app sees `unavailable` until the calendar year of
+yesterday is 19 years past the birth year.
+
+**What erases what (D336).** Two kinds of derived data need a consent that names RYFT Age:
+the weekly rows (`ryft_age_weeks`) and the per-day keys `heart_zone_minutes` and
+`hr_minutes_awake` in `daily_scores.details`.
+
+| Event | Weekly rows | Day keys |
+|---|---|---|
+| Consent withdrawal (`DELETE /v1/me/consent`) | all deleted, in its transaction | all stripped, in the same transaction |
+| `PATCH /v1/me` that changes `sex`, `weight_kg` or `birth_year` (a clear included) | all deleted, in its transaction; rebuilt on the next read | a birth year change strips the days the new year fails |
+| The API tick, `ryft age sweep`, every 15 minutes | deleted for an account whose current grant does not name RYFT Age or that has no birth year, and for a week that fails the rule | stripped by the same two conditions, by the day's year |
+| Account merge | the source account's rows are dropped (counted); the destination recomputes on read | the source account is erased with its day rows |
+| `age.enabled` off | kept, unread and unwritten | untouched: the day keys are a day measure of their own for consenting adults, not tied to the flag |
+
+The strip is the API's only write to `daily_scores` and reaches `details` alone (migration
+0085, `GRANT UPDATE (details) ON daily_scores TO ryft_api`). It leaves every other key and
+column. A sweep that fails fails its tick step, `ryft age sweep` in `tick: step failed`.
+
+After the January naming version takes effect, rescore the last 400 days for each account
+with a covering grant using the per-account command in Rescoring. Days scored before the
+grant gain the two day keys on rescore. The app queues its own 180-day recompute when
+the user grants consent. Account merges drop the source account's derived weeks and the
+destination's history recomputes when read after its rescore.
+
+**Export on request (GDPR Art. 15) while the flag is off.** The account's weeks are not
+readable in the app then. Run this as the database owner in the Supabase SQL editor,
+replacing `<user-id>`; it returns one JSON array in the `history` shape of `API.md` (newest
+first, rounded as the API rounds, the check digest never selected). `components` come out
+as stored, with unrounded years: the fuller answer, the app's tenths are their
+presentation. The per-day keys are in the account's day rows (`details`) for the same
+request.
+
+```sql
+SELECT coalesce(jsonb_agg(jsonb_build_object(
+         'week_end', week_end, 'window_from', window_from, 'status', status,
+         'age', round(age::numeric, 1), 'chronological_age', chronological_age,
+         'delta', round(delta::numeric, 1),
+         'interval', CASE WHEN interval_low IS NULL THEN NULL
+                          ELSE jsonb_build_object('low', round(interval_low::numeric, 1),
+                                                  'high', round(interval_high::numeric, 1), 'level', 90) END,
+         'confidence', confidence, 'valid_weeks', valid_weeks,
+         'floor_applied', chronological_age + delta < 18,
+         'components', components, 'model_version', model_version, 'computed_at', computed_at
+       ) ORDER BY week_end DESC), '[]'::jsonb) AS history
+FROM ryft_age_weeks WHERE user_id = '<user-id>'::uuid;
+```
+
+A store test runs this statement and decodes its answer into the `history` type, so the
+names cannot drift from the contract.
+
+To roll back, turn off the flag, revert and deploy through the normal workflow; the table,
+the flag row and 0085's grant stay. An older API erases nothing at a withdrawal, so as the
+database owner run once after the deploy, and daily until the roll-forward (its first tick
+takes over), the weeks and the strip with the naming versions written out (an empty list
+before January: `ARRAY[]::text[]`):
+
+```sql
+DELETE FROM ryft_age_weeks;
+UPDATE daily_scores d SET details = d.details - 'heart_zone_minutes' - 'hr_minutes_awake'
+WHERE d.details ?| array['heart_zone_minutes', 'hr_minutes_awake']
+  AND NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
+                                 WHERE c.user_id = d.user_id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
+                                 ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
+                  WHERE cur.policy_version = ANY (ARRAY[]::text[]));
+```
+
 ## Beta
 
 Friends on TestFlight (D78–D83). Everything here uses the api's `ADMIN_API_KEY` and the `adm`

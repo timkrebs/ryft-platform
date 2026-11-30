@@ -91,6 +91,7 @@ func owned(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) int {
 		(SELECT count(*) FROM connection_pending WHERE user_id=$1) + (SELECT count(*) FROM connection_states WHERE user_id=$1) +
 		(SELECT count(*) FROM provider_inbox WHERE user_id=$1) + (SELECT count(*) FROM smoke_account WHERE user_id=$1) +
 		(SELECT count(*) FROM athlete_status_periods WHERE user_id=$1) +
+		(SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1) +
 		(SELECT count(*) FROM recovery_checkins WHERE user_id=$1) + (SELECT count(*) FROM workout_ratings WHERE user_id=$1)`, id).Scan(&n)
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +133,7 @@ func seedUser(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) {
 	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, resting_kcal) VALUES ($1, current_date, 1400)`, id); err != nil {
 		t.Fatal(err)
 	}
+	seedAgeWeek(t, pool, id, "2026-11-29")
 	if err := st.RegisterPushToken(ctx, id, device, model.PushRegistration{Token: hexToken(id), Env: "sandbox", Locale: "en"}); err != nil {
 		t.Fatal(err)
 	}

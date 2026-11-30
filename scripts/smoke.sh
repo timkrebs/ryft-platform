@@ -42,9 +42,33 @@ for url in "$INGEST_URL" "$API_URL"; do
 done
 
 echo "→ consent to the current privacy policy (POST /v1/sync needs it)"
-POLICY=$(curl -fsS "$API_URL/v1/config" -H "Authorization: Bearer $API_KEY" | python3 -c 'import json,sys;print(json.load(sys.stdin)["privacy_policy_version"])')
+REMOTE_CONFIG=$(curl -fsS "$API_URL/v1/config" -H "Authorization: Bearer $API_KEY")
+POLICY=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["privacy_policy_version"])' <<< "$REMOTE_CONFIG")
 curl -fsS -o /dev/null -X POST "$API_URL/v1/me/consent" -H "Authorization: Bearer $API_KEY" \
   -H 'Content-Type: application/json' -d "{\"policy_version\":\"$POLICY\",\"app_version\":\"smoke\"}"
+
+echo "→ GET /v1/age launch gates"
+AGE_ON=$(python3 -c 'import json,sys; print(int(json.load(sys.stdin)["flags"].get("age.enabled", False)))' <<< "$REMOTE_CONFIG")
+AGE_EXPECT=404
+if [ "$AGE_ON" = 1 ]; then
+  AGE_EXPECT=403
+  AGE_BIRTH=$(curl -fsS "$API_URL/v1/me" -H "Authorization: Bearer $API_KEY" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin).get("birth_year") or "")')
+  if [ -z "$AGE_BIRTH" ]; then
+    curl -fsS -o /dev/null -X PATCH "$API_URL/v1/me" -H "Authorization: Bearer $API_KEY" \
+      -H 'Content-Type: application/json' -d '{"birth_year":1990}'
+  fi
+fi
+curl -sS -w '%{http_code}' "$API_URL/v1/age" -H "Authorization: Bearer $API_KEY" |
+  python3 -c '
+import json, sys
+response = sys.stdin.read()
+expected = sys.argv[1]
+body = json.loads(response[:-3])
+code = "consent_required" if expected == "403" else None
+if response[-3:] != expected or body.get("code") != code:
+    sys.exit("GET /v1/age: unexpected launch gate")
+' "$AGE_EXPECT"
 
 if [ "$AUTH_MODE" = apikey ]; then
   (

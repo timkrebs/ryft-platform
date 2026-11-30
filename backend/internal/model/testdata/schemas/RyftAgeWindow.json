@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "counted_days": {
+      "type": "integer"
+    },
+    "days": {
+      "type": "integer"
+    },
+    "from": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    },
+    "valid_weeks": {
+      "type": "integer"
+    },
+    "weeks": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "counted_days",
+    "days",
+    "from",
+    "to",
+    "valid_weeks",
+    "weeks"
+  ],
+  "title": "RyftAgeWindow",
+  "type": "object"
+}

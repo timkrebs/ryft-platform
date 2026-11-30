@@ -113,6 +113,9 @@ func Run(ctx context.Context, c Config) (Result, error) {
 			return res, fmt.Errorf("POST /v1/me/consent: %w", err)
 		}
 	}
+	if err := cl.checkAge(ctx, c.APIURL, me, conf.Flags[model.FlagRyftAge]); err != nil {
+		return res, err
+	}
 	var info model.ModelInfo
 	if err := cl.do(ctx, http.MethodGet, c.APIURL+"/v1/model", nil, &info); err != nil {
 		return res, fmt.Errorf("GET /v1/model: %w", err)
@@ -282,4 +285,30 @@ func (c client) status(ctx context.Context, method, url string) (int, error) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 	return resp.StatusCode, nil
+}
+
+// checkAge verifies the launch gates (D336) on the dedicated smoke account.
+func (c client) checkAge(ctx context.Context, api string, me model.User, enabled bool) error {
+	want := http.StatusNotFound
+	if enabled {
+		want = http.StatusForbidden
+		if me.BirthYear == nil {
+			if err := c.do(ctx, http.MethodPatch, api+"/v1/me", map[string]int{"birth_year": 1990}, nil); err != nil {
+				return errors.New("set the synthetic smoke account's birth year")
+			}
+		}
+	}
+	resp, err := c.request(ctx, http.MethodGet, api+"/v1/age", nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != want ||
+		(enabled && out.Code != model.CodeConsentRequired) || (!enabled && out.Code != "") {
+		return fmt.Errorf("GET /v1/age: expected launch gate HTTP %d, got %d", want, resp.StatusCode)
+	}
+	return nil
 }
