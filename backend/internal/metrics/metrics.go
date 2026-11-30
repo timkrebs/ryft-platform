@@ -136,6 +136,14 @@ var (
 		Name: "ryft_days_scored_total",
 		Help: "Days scored, by result (ok, error, no_consent: skipped, the user withdrew consent).",
 	}, []string{"result"})
+	// RestingEnergy counts the days whose computed measured resting (basal) total was not stored, by why:
+	// consent_changed (the grant it was computed under was withdrawn or replaced before the row was stored,
+	// D310) and no_grant (a caller handed a total without the grant: a bug, nothing stored). Never an account, a
+	// day or a value.
+	RestingEnergy = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_resting_energy_skipped_total",
+		Help: "Days stored without the measured resting total scoring computed: consent_changed (the grant it was computed under changed before the row was stored) or no_grant (a bug).",
+	}, []string{"reason"})
 	ScoringDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "ryft_scoring_duration_seconds",
 		Help:    "Time to score one day (load, compute, write), by result.",

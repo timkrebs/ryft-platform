@@ -8419,6 +8419,123 @@ items are recorded here instead of another review round.
   any OFF pin, if one is wanted.
 - Rollback: revert, and pin the previous ETL image.
 
+## D310 — Net energy on read: a stored resting total, Henry by age band, no model bump (C1 PR 4, 2026-11-27)
+
+- **Context:** implementation PR 4 of D304: `DailyScore.energy` on `GET /v1/days` and `GET /v1/days/{day}`.
+  D307 and D308 are left for other C1 PRs (PR 6 took D309); migration `0076_daily_resting_kcal.sql` (0070 until the merge with main of 2026-11-30:
+  #276 holds 0073–0074, #268 0075; PR 3 is on main as #267, its decision D307).
+- **The resting total is stored, the rest is read:** scoring writes `daily_scores.resting_kcal`, the day's
+  `basal_energy` total with `DayTotal`'s one-source-per-hour rule, as for `active_kcal`, so the two parts of the
+  burn are counted the same way. A day total outside 0–20 000 kcal (`MaxRestingKcal`) is stored as missing: one
+  broken sample must neither move `net_kcal` nor stop the day from scoring (ingest bounds each sample too, D312, and
+  drops a `basal_energy` sample that is not in kcal, below). Intake comes from the diary at request time (one
+  `NutritionEnergyTotals` read for the whole range: its own query, one pass grouped by date over the energy key
+  only, so a long range stays cheap; only when `nutrition.enabled` or `nutrition.diary_enabled` is on for the
+  account), so a logged meal moves `net_kcal` at once. **A failed diary read degrades** to unknown intake with a
+  fixed warn line: the day routes never touched the nutrition schema before and must not fail on it.
+  `resting_kcal` joins `dataColumns` and the history inputs by presence, like `active_kcal`, so a day with only
+  resting energy counts as having data.
+- **A stored day after local today** (the user travelled west) is `partial_day: true` with nothing elapsed.
+- **No model bump:** no stored number of an existing day changes (the goldens only gain `resting_kcal: null`), the
+  column fills only from `basal_energy` samples, which cannot be stored while the D304 guard holds, and a sync of
+  them rescores the days they touch. `ModelVersion` stays `2026.11.1`, so no account is rescored on deploy.
+- **The estimate:** Henry (2005), the weight-only Oxford equations in three adult bands (18–29, 30–59, 60+), MJ/day
+  × 239.006, age = the day's year − `birth_year`. `sex` `unspecified`, `null` or unknown: the mean of the two
+  equations. No estimate without a weight or a birth year, or under 18 (adult equations). **Today is pro-rated** by the
+  elapsed share of the local day (DST-safe), so it is a total so far like `active_kcal`, and `net_kcal` of today is
+  not biased to a deficit in the morning. The coefficients are pinned in `scoring/energy_test.go` and `SCORING.md`;
+  check them against the paper before the estimate is first served.
+- **Weight and sex from the profile, under a consent that names them** (#266 is on main; Codex round 1, finding 2):
+  `restingInputs` passes the profile's manual `weight_kg` and `sex` when the account's current consent is to a policy
+  version in `model.NamesProfileBody` (the list the profile gate and ingest's Fitness gate read; no second list), and
+  only the `birth_year` otherwise, which gives no estimate. A withdrawn consent reads as not naming. The birth year
+  is not profile body data (it is older than this list) and stays. HealthKit `body_mass` samples never feed the
+  estimate: they stay behind `sync.fitness_types`. **The weight is the newest weigh-in the profile serves** (verify
+  pass V1, 2026-11-30): the day routes read it with the profile's own selection (`currentWeighIn`, shared with
+  `GET /v1/me`; policy §3, the newest weigh-in counts), and the estimate uses it only when that weigh-in is the manual
+  one. When a newer HealthKit weigh-in exists there is no estimate and `resting` stays in `missing`, not one from an
+  older manual weight. The read runs only for a day without a measured total and under a naming consent, shares the
+  2 s deadline, and a failure is no estimate with a fixed warn line. The weight is the profile's one-decimal one.
+  A measured total stored under a consent is still served after a withdrawal (retained data, policy §8); the estimate
+  is not. Until the flag is on for an account, `resting_source:
+  "healthkit"` cannot occur; `"estimated"` occurs for an account that consented to 2026-11-28 and set weight and
+  birth year.
+- **`missing` is in lexicographic order** (`active`, `intake`, `resting`): the contract says "sorted", which in the
+  API means lexicographic (as `kinds`); API.md now says so.
+- **Confidence:** the three conditions of the contract, counted; the incomplete-intake drop also applies when a day
+  has items but none carries kcal (`intake_kcal: 0`, a lower bound). A day with meals but no items is complete.
+- **Rollback:** revert. The migration only adds a nullable column, so it can stay.
+- **Codex round 1 (2026-11-30), six findings** (`docs/work/2026-11-27-fitness-contract/review-pr4.md`; each first
+  reproduced by a test that was red against 36ed4f3):
+  - **Resting energy is scored only under a consent that names it** (high). Scoring reads `basal_energy` only when the
+    user's current consent is to a version in `model.NamesProfileBody` (`restingGrant`), whatever `CONSENT_ENFORCE` says:
+    in `off` or `warn` mode an account with no consent, or an older policy, scores its day with no resting total.
+    `UpsertDailyScore` then stores the total under `lockApply`, the lock a withdrawal takes (as `PutCheckin`,
+    D300): it re-reads the current consent and stores `resting_kcal` only while it is still the grant the day was computed
+    under (`ScoreRow.RestingGrant`, compared by id as `requireGrant` does, so a regrant is another grant). If the grant
+    changed, the row is stored without the pass's total (`ryft_resting_energy_skipped_total{reason="consent_changed"}`, counted once the row is committed; NULL then, the stored total kept since Codex round 2 below),
+    **not** failed or dropped: the rest of the row rests on the admission check scoring has always made when it loads the user
+    (D78), a window the withdrawal already had for every other column, and a resting total is the one column
+    whose basis is a specific policy version. A total with no grant is stored NULL too (`no_grant`, a bug). After
+    a regrant or a policy upgrade the total is not recomputed by itself: the next scoring of the day does it,
+    and a day stored NULL at the change is rescored by the next sync that touches it or `POST /v1/recompute`. No
+    grant was missing for `ryft_scoring`: 0017 grants `SELECT` on `consents` and a row policy names the role
+    (`TestScoringRoleReadsConsents`), and `pg_advisory_xact_lock` needs none. Pinned by
+    `TestEngineRestingNeedsNamingConsent`, `TestEngineRestingWithdrawalBetweenComputeAndPersist` (a withdrawal that
+    holds the lock and has not committed: the row is stored only after it, without a total) and
+    `TestUpsertDailyScoreRestingNeedsCurrentGrant`.
+  - **The unit** (medium). `basal_energy` is kcal by the contract. Ingest drops a sample in any other unit (kJ, "Cal",
+    none) and counts it `ignored.samples.unknown_type`, as it does a value outside 0–5 000 (D312): `200`, the
+    rest of the request stored, not a `422` (the app does not retry one, and the anchor moves on). Scoring also leaves
+    stored samples that are not kcal out of the sum, before the hourly source choice, so one cannot win an hour from a
+    kcal one; none left is no total. Pinned by `TestScreenDropsBasalEnergyNotInKcal`, `TestEngineRestingCountsKcalSamplesOnly`.
+  - **The diary read has its own deadline** (medium). The flags read and the diary's totals share a context of
+    `energyDiaryTimeout` (2 s) and run after the day's required reads. Either failing or running out of time makes intake
+    unknown with the fixed warn line: `GET /v1/days` and `GET /v1/days/{day}` never fail or wait on the diary (the flags read
+    could fail the route before). 2 s: both are indexed reads that take milliseconds, so it is generous for a cold
+    pooled connection and still far below the client's timeout; the degrade costs only `intake`, and the next
+    request tries again. Pinned by `TestDaysDoNotWaitOnTheDiary` (an `ACCESS EXCLUSIVE` lock on the meals).
+  - **Residual risk accepted: basal history from before 0076 is not scored** (medium). A day scored before this
+    migration has `resting_kcal` NULL even if `basal_energy` samples are stored for it, because scoring read none
+    then. Only an account with `sync.fitness_types` on has such samples; the flag is operator-only (D307) and
+    off for every account at this writing, so none is affected. Before the flag goes on for an account that already
+    has samples, rescore it (`POST /v1/recompute` per account, `docs/OPERATIONS.md` → Rescoring).
+  - **Residual risk accepted: a deletion across a timezone change** (medium). A deleted sample queues its local date in the
+    account's **current** timezone (`applyTx`, `daySet`), so a day row scored in the old zone keeps its
+    `resting_kcal` (and the other sums) until it is scored again. Not a few lines: `users.tz` holds only the current
+    zone, so the old date can only be guessed (the neighbouring dates, every deletion of every type), and the queued
+    dates are the contract's `days_touched`/`queued_days` in the sync response, which a guess would widen for every
+    deleting account; a timezone change rescores nothing today, so every column of a past day has the same
+    staleness, and resting energy adds none of its own. The right fix is a rescore when the timezone changes. It
+    needs its own decision; the recompute path above clears a stale day by hand. Bounded to the days around a
+    change of zone and to an account that deletes `basal_energy` samples.
+- **Codex round 2 (2026-11-30, on 0a8b13c), four findings.** The architect's rule for consent races, applied here: whatever
+  is **persisted** is rechecked under the consent lock at write time; a **read-only, unstored** computation in a request
+  or a scoring pass that was admitted before the withdrawal committed may finish (in-flight semantics, as D320's overlap).
+  - **Accepted: a Henry estimate in an in-flight day request after a withdrawal** (high). The request read the user,
+    with the naming consent, before the withdrawal committed; the estimate is computed on read, never stored, and
+    returned only to the same user. The next request reads the withdrawn consent and has no estimate.
+  - **Accepted: basal samples read by a scoring pass admitted before a withdrawal** (medium). The read is in flight;
+    what it would persist goes through the locked grant check in `UpsertDailyScore`, which stores nothing of it.
+  - **A skipped resting total keeps the column** (medium, fixed). Before, a pass whose grant was no longer current, or
+    that had none, stored `resting_kcal` NULL: a withdrawal in flight erased the total stored under the grant (data
+    §8 retains), and a pass admitted before a regrant that finished after the regrant's pass erased the newer total.
+    Now `UpsertDailyScore` tells **skipped** (no `RestingGrant`, or not the current consent under `lockApply`: the
+    row's other columns are stored and `resting_kcal` keeps what it held, NULL for a new row) from **authorized**
+    (the grant is current under the lock: the pass's total is stored, NULL included when it found no usable samples,
+    so a deletion of the day's samples clears it). Every pass with a grant now takes the lock, with or without a
+    total: telling a stale "none" from a current one needs it. `ryft_resting_energy_skipped_total` still counts only
+    a computed total that was not stored. Residual: a day keeps its stored total after a withdrawal until the next
+    pass under a grant or the account's deletion (retained data, as the paragraph on serving after withdrawal says;
+    under `CONSENT_ENFORCE=on` no sample deletion can arrive without a consent). Pinned by
+    `TestUpsertDailyScoreRestingNeedsCurrentGrant` (a superseded pass with or without a total, and one without a grant,
+    leave the regrant's newer total) and `TestEngineRestingWithdrawalBetweenComputeAndPersist` (the stored 175 stays,
+    neither the withdrawn pass's 225 nor NULL).
+  - **One deadline for the optional reads** (medium, fixed). The diary's reads and the weigh-in's each had their own
+    2 s, so a route could wait 4 s. `withDayEnergy` now sets one `energyDiaryTimeout` context for both; a read that
+    finds it spent degrades like a timeout (its fixed warn line). Pinned by `TestDayEnergyOptionalReadsShareOneDeadline`
+    (a lock on `feature_flags` blocks both reads; the step must end within 1.5 × the deadline).
+
 ## D325 — The next SR Legacy portion heads (ear, roast, quart, inch); #272's Foundation expectation corrected (2026-11-29; amends D313)
 After #272's writes (2026-11-29) SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before D313). This pass maps
 the heads the brief named from that run's `unmapped_heads`, each decided on its own. Labels only; the grams stay USDA's.
