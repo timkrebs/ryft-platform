@@ -56,13 +56,19 @@ var syncStandardKeys = logcheck.Standard("ingest")
 // every line of it, httpx.Fail's included, written to the buffer.
 func syncServer(t *testing.T, st *store.Store, pool *pgxpool.Pool, user model.User) (http.Handler, *bytes.Buffer) {
 	t.Helper()
+	return syncServerAt(t, st, pool, user, nil)
+}
+
+// syncServerAt is syncServer with the upload window measured from now (nil: time.Now).
+func syncServerAt(t *testing.T, st *store.Store, pool *pgxpool.Pool, user model.User, now func() time.Time) (http.Handler, *bytes.Buffer) {
+	t.Helper()
 	var buf bytes.Buffer
 	log := logx.NewWriter(&buf, "ingest", slog.LevelDebug)
 	prev := slog.Default()
 	slog.SetDefault(log) // httpx.Fail logs through the default logger, as in main
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	h := &handler{st: st, outbox: outbox.New(pool, "ingest", nil, log), log: log,
-		beta: config.Beta{Gate: config.ModeOff, Consent: config.ModeOff}}
+		beta: config.Beta{Gate: config.ModeOff, Consent: config.ModeOff}, now: now}
 	return httpx.Instrument(log, nil, httpx.Recover(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if f := httpx.Info(r.Context()); f != nil {
 			f.UserID, f.Route = user.ID.String(), "POST /v1/sync"
