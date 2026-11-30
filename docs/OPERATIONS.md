@@ -5137,7 +5137,12 @@ stored meanwhile. Once the Apple Developer Program membership is active:
 
 Revoking the key in Apple Developer makes APNs answer `403` (no alert since D236; `APNsRejectsOurKey`
 was a Grafana rule: notify's error lines show it).
-A device token APNs reports gone is deleted (`ryft_push_tokens_pruned_total`). Raise
+A device token APNs reports gone is deleted (`ryft_push_tokens_pruned_total`), unless the app
+registered it again after the `410`'s timestamp (D327). Before each send notify reads the binding
+again: `push binding changed` (info) is an install another account signed in on since the event
+was read, skipped; `check push binding` (warning) is a read that failed, that device is not sent to
+and an alert no device took is retried. The api logs `push registration superseded` (info) for a
+registration a signed-out account sent before the next account signed in on that install. Raise
 `push.enabled` (above) once sending works, so the app starts asking for permission.
 
 ## Apex site and apple-app-site-association

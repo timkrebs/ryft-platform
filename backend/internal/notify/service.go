@@ -27,7 +27,8 @@ type Store interface {
 	ClaimNotification(ctx context.Context, userID uuid.UUID, day, category string) (bool, error)
 	ReleaseNotification(ctx context.Context, userID uuid.UUID, day, category string) error
 	NotificationSent(ctx context.Context, userID uuid.UUID, day, category string, devices int) error
-	DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error)
+	DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken, invalidSince time.Time) (bool, error)
+	PushBindingCurrent(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error)
 	PushDelivered(ctx context.Context, token string) error
 }
 
@@ -286,13 +287,27 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 
 // sendAll sends to every device of r, built per device language, and drops the
 // tokens APNs reports as gone: how many devices took it, and the last error of
-// one APNs could not be reached for.
+// one APNs or the store could not be reached for. Right before each send it
+// reads the binding again and skips one that changed since r was loaded:
+// another account signed in on the install (D327). A binding it cannot read
+// is not sent to.
 func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pushType string,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) (int, error) {
 	accepted := 0
 	var lastErr error
 	kept := r.Tokens[:0:0]
 	for _, t := range r.Tokens {
+		current, err := s.St.PushBindingCurrent(ctx, r.ID, t)
+		if err != nil {
+			s.Log.WarnContext(ctx, "check push binding", "err", err)
+			lastErr = err
+			kept = append(kept, t)
+			continue
+		}
+		if !current {
+			s.Log.InfoContext(ctx, "push binding changed", "category", category, "device_id", t.DeviceID)
+			continue
+		}
 		payload, collapse, expires := build(Language(t.Locale))
 		res, err := s.APNs.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
 			Payload: payload, CollapseID: collapse, Expiration: expires})
@@ -313,7 +328,7 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				s.Log.WarnContext(ctx, "record push delivered", "err", err)
 			}
 		case res.Gone():
-			if deleted, err := s.St.DropPushToken(ctx, r.ID, t); err != nil {
+			if deleted, err := s.St.DropPushToken(ctx, r.ID, t, res.InvalidSince); err != nil {
 				s.Log.WarnContext(ctx, "drop push token", "err", err)
 			} else if deleted {
 				metrics.PushTokensPruned.Inc()

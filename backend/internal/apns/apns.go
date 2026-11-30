@@ -115,6 +115,10 @@ type Result struct {
 	Status int
 	Reason string // e.g. BadDeviceToken, Unregistered (empty on 200)
 	ID     string // apns-id
+	// InvalidSince is a 410's timestamp: when APNs last confirmed the token
+	// invalid. A binding registered after it may be valid again. Zero when the
+	// answer carries none or one that is not a positive number of milliseconds.
+	InvalidSince time.Time
 }
 
 // OK says APNs accepted the notification.
@@ -181,7 +185,8 @@ func (c *Client) send(ctx context.Context, base string, n Notification, refresh 
 	res := Result{Status: resp.StatusCode, ID: resp.Header.Get("apns-id")}
 	if resp.StatusCode != http.StatusOK {
 		var body struct {
-			Reason string `json:"reason"`
+			Reason    string          `json:"reason"`
+			Timestamp json.RawMessage `json:"timestamp"` // raw: an odd one must not lose the reason
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body)
 		// Logged by notify: APNs reasons are CamelCase words (BadDeviceToken);
@@ -189,6 +194,10 @@ func (c *Client) send(ctx context.Context, base string, n Notification, refresh 
 		res.Reason = "unrecognised"
 		if reasonPattern.MatchString(body.Reason) {
 			res.Reason = body.Reason
+		}
+		var ms int64
+		if resp.StatusCode == http.StatusGone && json.Unmarshal(body.Timestamp, &ms) == nil && ms > 0 {
+			res.InvalidSince = time.UnixMilli(ms)
 		}
 	}
 	return res, nil

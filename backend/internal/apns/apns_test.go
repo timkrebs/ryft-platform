@@ -56,7 +56,10 @@ func newFake(t *testing.T) (*fakeAPNs, *Client) {
 			_, _ = io.WriteString(w, `{"reason":"ExpiredProviderToken"}`)
 		case strings.HasSuffix(r.URL.Path, "/gone"):
 			w.WriteHeader(http.StatusGone)
-			_, _ = io.WriteString(w, `{"reason":"Unregistered","timestamp":1}`)
+			_, _ = io.WriteString(w, `{"reason":"Unregistered","timestamp":1792386000123}`)
+		case strings.HasSuffix(r.URL.Path, "/gone-odd"):
+			w.WriteHeader(http.StatusGone)
+			_, _ = io.WriteString(w, `{"reason":"Unregistered","timestamp":"yesterday"}`)
 		case strings.HasSuffix(r.URL.Path, "/bad"):
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"reason":"BadDeviceToken"}`)
@@ -122,6 +125,19 @@ func TestBackgroundPriorityAndGoneTokens(t *testing.T) {
 	}
 	if (Result{Status: 400, Reason: "PayloadTooLarge"}).Gone() || (Result{Status: 429}).Gone() {
 		t.Fatal("only a dead token is gone")
+	}
+}
+
+// A 410 says since when the token is invalid (milliseconds since the epoch), so
+// notify keeps a binding registered after that. A 400, or a timestamp that is
+// not a positive number, carries none, and the reason still decodes.
+func TestGoneCarriesTheInvalidationTime(t *testing.T) {
+	_, c := newFake(t)
+	for path, want := range map[string]time.Time{"gone": time.UnixMilli(1792386000123), "gone-odd": {}, "bad": {}} {
+		res, err := c.Send(context.Background(), Notification{Token: path, Env: Sandbox, PushType: PushAlert, Payload: []byte(`{}`)})
+		if err != nil || !res.Gone() || !res.InvalidSince.Equal(want) || res.Reason == "unrecognised" {
+			t.Errorf("%s: %+v %v, want invalid since %v", path, res, err, want)
+		}
 	}
 }
 

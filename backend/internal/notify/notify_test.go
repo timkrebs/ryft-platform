@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -170,8 +171,22 @@ type fakeStore struct {
 	stale     []store.Recipient
 	claims    map[string]int // day/category → devices
 	dropped   []pushBinding
+	dropSince []time.Time // the APNs invalidation time passed with each drop
 	dropMiss  bool
 	delivered []string
+	moved     map[string]bool // tokens whose binding changed since Recipient read it
+	checkErr  error           // PushBindingCurrent fails
+	checked   []string        // tokens PushBindingCurrent was asked about, in order
+}
+
+// move is a handoff: the token's install is now another account's.
+func (f *fakeStore) move(token string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.moved == nil {
+		f.moved = map[string]bool{}
+	}
+	f.moved[token] = true
 }
 
 type pushBinding struct {
@@ -220,28 +235,45 @@ func (f *fakeStore) PushDelivered(_ context.Context, token string) error {
 	f.delivered = append(f.delivered, token)
 	return nil
 }
-func (f *fakeStore) DropPushToken(_ context.Context, userID uuid.UUID, token model.PushToken) (bool, error) {
+func (f *fakeStore) DropPushToken(_ context.Context, userID uuid.UUID, token model.PushToken, invalidSince time.Time) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.dropped = append(f.dropped, pushBinding{userID, token})
+	f.dropSince = append(f.dropSince, invalidSince)
 	return !f.dropMiss, nil
+}
+func (f *fakeStore) PushBindingCurrent(_ context.Context, _ uuid.UUID, token model.PushToken) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.checked = append(f.checked, token.Token)
+	if f.checkErr != nil {
+		return false, f.checkErr
+	}
+	return !f.moved[token.Token], nil
 }
 
 type fakeAPNs struct {
-	mu   sync.Mutex
-	sent []apns.Notification
-	down bool
+	mu     sync.Mutex
+	sent   []apns.Notification
+	down   bool
+	gone   time.Time               // InvalidSince of a 410
+	onSend func(apns.Notification) // runs after APNs took n (a handoff in between sends)
 }
 
 func (f *fakeAPNs) Send(_ context.Context, n apns.Notification) (apns.Result, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.down {
+		f.mu.Unlock()
 		return apns.Result{}, errors.New("connection refused")
 	}
 	f.sent = append(f.sent, n)
+	hook, gone := f.onSend, f.gone
+	f.mu.Unlock()
+	if hook != nil {
+		hook(n)
+	}
 	if strings.HasPrefix(n.Token, "dead") {
-		return apns.Result{Status: 410, Reason: "Unregistered"}, nil
+		return apns.Result{Status: 410, Reason: "Unregistered", InvalidSince: gone}, nil
 	}
 	return apns.Result{Status: 200}, nil
 }
@@ -372,6 +404,73 @@ func TestDeliveryPrunesAndRetries(t *testing.T) {
 	st.claims = map[string]int{}
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil || len(st.claims) != 0 {
 		t.Fatal("without APNs nothing is claimed")
+	}
+}
+
+// D327: another account signs in on an install between the morning's silent
+// refresh and its alert. The alert reads the binding again right before it goes
+// and skips that install; the other device still gets it.
+func TestMorningAlertSkipsAnInstallHandedOffAfterTheRefresh(t *testing.T) {
+	s, st, ap := service(time.Date(2026, 10, 19, 7, 30, 0, 0, berlin), model.NotificationPrefs{})
+	ap.onSend = func(n apns.Notification) {
+		if n.PushType == apns.PushBackground && n.Token == "aaaa" {
+			st.move("aaaa")
+		}
+	}
+	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil {
+		t.Fatal(err)
+	}
+	if ap.count(apns.PushBackground) != 2 {
+		t.Fatalf("the refresh went to both installs before the handoff: %+v", ap.sent)
+	}
+	for _, n := range ap.sent {
+		if n.PushType == apns.PushAlert && n.Token == "aaaa" {
+			t.Fatal("the alert went to the install another account signed in on")
+		}
+	}
+	if ap.count(apns.PushAlert) != 1 || st.claims[key("2026-10-19", model.NotifyMorningScore)] != 1 {
+		t.Fatalf("the other install still gets the alert: %+v claims %v", ap.sent, st.claims)
+	}
+	if want := []string{"aaaa", "bbbb", "aaaa", "bbbb"}; !slices.Equal(st.checked, want) {
+		t.Fatalf("each send reads its binding first: checked %v, want %v", st.checked, want)
+	}
+}
+
+// The per-sync silent refresh reads the binding before it goes as well, and a
+// binding it cannot read is not sent to: the morning event is retried.
+func TestSendsSkipMovedOrUnreadableBindings(t *testing.T) {
+	s, st, ap := service(time.Date(2026, 10, 19, 12, 0, 0, 0, berlin), model.NotificationPrefs{})
+	st.move("bbbb")
+	ev := events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: st.recipient.ID, Day: "2026-10-19"}}
+	if err := s.Handle(context.Background(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.sent) != 1 || ap.sent[0].Token != "aaaa" {
+		t.Fatalf("refresh to the moved install: %+v", ap.sent)
+	}
+
+	s, st, ap = service(time.Date(2026, 10, 19, 7, 30, 0, 0, berlin), model.NotificationPrefs{})
+	st.checkErr = errors.New("db down")
+	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err == nil {
+		t.Fatal("an unreadable binding makes the event fail for a retry")
+	}
+	if len(ap.sent) != 0 || len(st.claims) != 0 {
+		t.Fatalf("nothing is sent and the claim is released: %+v %v", ap.sent, st.claims)
+	}
+}
+
+// D327: APNs' 410 carries when the token stopped being valid; notify passes it
+// on, so a binding registered after that time is kept (the store's test pins the
+// SQL). A 400 BadDeviceToken carries none.
+func TestGoneTokenPassesTheInvalidationTime(t *testing.T) {
+	s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	ap.gone = time.UnixMilli(1792386000123)
+	st.recipient.Tokens = []model.PushToken{{DeviceID: uuid.New(), Token: "dead2", Env: apns.Sandbox}}
+	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.dropSince) != 1 || !st.dropSince[0].Equal(ap.gone) {
+		t.Fatalf("drop got invalidation time %v, want %v", st.dropSince, ap.gone)
 	}
 }
 

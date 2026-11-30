@@ -33,6 +33,9 @@ type Principal struct {
 	// service's OnAuth refuses the token instead of creating the row, so a wrong SMOKE_USER_ID
 	// cannot pass by inserting an orphan.
 	Smoke bool
+	// IssuedAt is the access token's iat; zero when it has none (apikey mode, a token
+	// without iat). The push registration orders accounts on one install by it (D327).
+	IssuedAt time.Time
 }
 
 type principalKey struct{}

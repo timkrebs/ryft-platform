@@ -3,8 +3,10 @@ package db
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -60,8 +62,85 @@ func TestMigratePushTokenOneAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, string(body)); err != nil {
+	// The migrator runs each file in a transaction (LOCK TABLE needs one).
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, string(body))
+		return err
+	}); err != nil {
 		t.Fatalf("rerun migration: %v", err)
 	}
 	checkSurvivors()
+
+	// 0080: the registering session's iat, unknown (NULL) for every existing binding.
+	if n := scalar[int](t, pool, `SELECT count(*) FROM push_tokens WHERE auth_iat IS NULL`); n != 2 {
+		t.Fatalf("existing bindings have no auth_iat: %d of 2", n)
+	}
+}
+
+// D327: 0079's first statement locks push_tokens against writes and not reads:
+// no registration can add a second binding of a device between the cleanup and
+// the index build, and notify's reads go on meanwhile.
+func TestMigratePushTokenOneAccountLocksWritesFirst(t *testing.T) {
+	body, err := migrations.ReadFile("migrations/0079_push_token_one_account.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var code []string // the file without its comment lines
+	for _, l := range strings.Split(string(body), "\n") {
+		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "--") {
+			code = append(code, l)
+		}
+	}
+	var stmts []string
+	for _, s := range strings.Split(strings.Join(code, " "), ";") {
+		if s = strings.TrimSpace(s); s != "" {
+			stmts = append(stmts, s)
+		}
+	}
+	if len(stmts) == 0 || stmts[0] != "LOCK TABLE push_tokens IN SHARE ROW EXCLUSIVE MODE" {
+		t.Fatalf("0079 must lock writers out first, starts with %q", stmts)
+	}
+
+	pool := freshDB(t, false)
+	ctx := context.Background()
+	if err := migrateTo(ctx, pool, quiet, 75); err != nil {
+		t.Fatal(err)
+	}
+	const user, device = "11111111-2222-4333-8444-555555555555", "33333333-2222-4333-8444-555555555555"
+	if _, err := pool.Exec(ctx, `INSERT INTO users (id) VALUES ($1)`, user); err != nil {
+		t.Fatal(err)
+	}
+	mig, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mig.Rollback(ctx) }()
+	if _, err := mig.Exec(ctx, stmts[0]); err != nil {
+		t.Fatal(err)
+	}
+	other := func(q string, args ...any) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '200ms'`); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, q, args...)
+		return err
+	}
+	if err := other(`SELECT count(*) FROM push_tokens`); err != nil {
+		t.Fatalf("a read during the migration: %v", err)
+	}
+	err = other(`INSERT INTO push_tokens (user_id, device_id, token, env) VALUES ($1, $2, repeat('a',64), 'sandbox')`, user, device)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
+		t.Fatalf("a write during the migration must wait for it, got %v", err)
+	}
+	for _, s := range stmts[1:] {
+		if _, err := mig.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
 }

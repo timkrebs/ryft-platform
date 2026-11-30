@@ -8468,7 +8468,9 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
 - **I1 and I2.** Keep the unique constraint on `push_tokens.token` and enforce device ID uniqueness with
   `push_tokens_one_account_per_device`. Migration 0079 keeps the newest row per device by `updated_at DESC`,
   breaking exact ties by the lowest `user_id`. Account merge moves each existing row to the destination account
-  with its device ID intact.
+  with its device ID intact. 0079 first takes `SHARE ROW EXCLUSIVE` on `push_tokens` and holds it to the commit,
+  under the migrator's `lock_timeout`: no registration can add a second binding of a device between the cleanup
+  and the index build (which would fail the build and stop the deploy), and notify's reads go on.
 - **I3.** Registration takes transaction-scoped advisory locks for the token and device ID in ascending hash
   order. Requests for either key wait their turn on the transaction pooler. The transaction locks existing
   matching rows in device order as well, since requests that swap two existing tokens can touch the same rows
@@ -8479,10 +8481,45 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   account's bindings.
 - **I5.** When APNs reports a token gone, notify deletes by token, user ID, device ID and the exact stored
   `updated_at` from the send. Re-registration advances the timestamp of an existing binding, and a new owner
-  also changes the user ID. `PushTokensPruned` counts only rows actually deleted.
+  also changes the user ID. A `410` carries the time APNs last found the token invalid (`timestamp`, ms): a
+  binding registered at or after it is kept, since the app registered the token again after that. A `400`
+  `BadDeviceToken` carries none and deletes the exact row. `PushTokensPruned` counts only rows actually deleted.
+- **I6.** Notify reads the binding again right before **each** APNs send (the silent refresh and the alert are
+  separate sends): the exact row it loaded (account, install, token, `updated_at`). One that changed since (a
+  handoff to another account, or the same account registering again) is skipped and logged
+  (`push binding changed`); one it cannot read is not sent to (`check push binding`, and the event is retried
+  when no device took it). A redelivered or deferred event loads the recipient afresh.
+- **I7.** A registration is ordered by the `iat` of the access token that sent it, stored as
+  `push_tokens.auth_iat` (migration 0080; NULL when unknown: apikey mode, rows from before 0080 or written by an
+  older revision). One account at a time is signed in on an install, and a signed-out account cannot mint a
+  token there, so a `POST` older than another account's binding of the same install or token was sent before its
+  account signed out (a retry, a slow network). It answers `204` and changes nothing (`ErrPushSuperseded`, log
+  `push registration superseded`); before, it evicted the newer account's binding and sent the old account's
+  alerts to the new account's lock screen. An account's own re-registration never moves its `auth_iat` back. A
+  newer sign-in of the first account takes the install back. Server-only: the app sends nothing new.
 - A refused or failed `POST` (for example, an invite gate or an offline install) leaves the previous account's
   binding in place until registration by the new account succeeds. The claim-on-authenticate in open PR #231
   covers that case and is compatible with device uniqueness.
-- **Rollout.** `deploy.yml` runs 0079 before the services roll. Until the api revision with I3 serves, an old
-  revision's registration that moves an install to another account fails on the device index (`500`); the app
-  sends the registration again. Accepted: a window of minutes during a rollout, and no binding is lost.
+- **Accepted risks** (privacy review of #283, round 1):
+  - *Check to APNs.* A handoff in the instant between I6's read and APNs taking the push still delivers that one
+    push to the install. Closing it needs a lock held across the APNs call; the window is one round trip.
+  - *A delayed `POST` after the sign-out but before the next account registers.* It binds the install to the
+    signed-out account again (no newer binding to order against), until the next account registers there. That
+    is the outcome of a sign-out `DELETE` that never arrived (offline at sign-out), which no server can tell
+    apart either. The account's own alerts, on the phone it was just signed in on.
+  - *Equal `iat` seconds or NULL.* Two accounts' tokens issued in the same second on one install are not
+    ordered (the later request wins, as before); nor is a binding without `auth_iat`. Both need a sign-out and
+    a sign-in within a second, or a binding written before 0080 or by an older revision during a rollout.
+  - *Rollback below D327 with the index in place.* An older api revision deletes conflicts by token only, so its
+    registration that moves an install to another account **with a new token** fails on
+    `push_tokens_one_account_per_device` (`23505`, a `500`; the app retries and fails again) and the previous
+    account keeps the install: its alerts reach the new account's lock screen. Same token, or no handoff:
+    unaffected. Recovery: roll forward (revert the revert; `deploy.yml` redeploys). A rollback that must stay
+    longer drops the index by hand, `DROP INDEX CONCURRENTLY IF EXISTS push_tokens_one_account_per_device;`
+    (Supabase SQL editor, as the owner), and the roll-forward re-creates it by running 0079's statements in one
+    transaction before the api rolls. Accepted: a rollback below D327 is rare, and rolling forward ends it.
+- **Rollout.** `deploy.yml` runs 0079 and 0080 before the services roll. Until the api revision with I3 serves,
+  an old revision's registration that moves an install to another account fails on the device index (`500`);
+  the app sends the registration again. Its rows have no `auth_iat` (I7 does not order them). Until the notify
+  revision with I6 serves, an alert can follow a handoff as before. Accepted: a window of minutes during a
+  rollout, and no binding is lost.

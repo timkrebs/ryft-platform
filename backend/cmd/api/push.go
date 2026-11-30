@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"net/http"
 	"regexp"
 	"slices"
@@ -8,9 +9,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/notify"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // apnsToken is a device token as the app sends it (hex; 32 bytes today, Apple
@@ -39,7 +42,16 @@ func (h *handler) registerPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reg.Locale = notify.Language(reg.Locale)
-	if err := h.st.RegisterPushToken(r.Context(), userOf(r).ID, device, reg); err != nil {
+	if p, ok := auth.FromContext(r.Context()); ok {
+		reg.AuthIssuedAt = p.IssuedAt
+	}
+	err = h.st.RegisterPushToken(r.Context(), userOf(r).ID, device, reg)
+	switch {
+	case errors.Is(err, store.ErrPushSuperseded):
+		// Sent before its account signed out of this install; the account signed
+		// in there since keeps it. Nothing for the app to do (D327).
+		h.log.InfoContext(r.Context(), "push registration superseded")
+	case err != nil:
 		httpx.Fail(w, r, err)
 		return
 	}
