@@ -56,6 +56,16 @@ func TestRestingInputsNeedProfileBodyConsent(t *testing.T) {
 
 func ip(v int) *int { return &v }
 
+// currentGrant is the user's current consent, which a stored resting total is bound to (store.ScoreRow.RestingGrant).
+func currentGrant(t *testing.T, st *store.Store, user uuid.UUID) *model.Consent {
+	t.Helper()
+	u, _, err := st.GetUser(context.Background(), user)
+	if err != nil || u.Consent == nil {
+		t.Fatalf("current consent: %v", err)
+	}
+	return u.Consent
+}
+
 // A day route never waits on the diary: the diary read has its own short deadline and a diary that does not answer
 // reads as unknown intake, with the one fixed warn line, while the day's other reads are served (D310).
 func TestDaysDoNotWaitOnTheDiary(t *testing.T) {
@@ -71,7 +81,7 @@ func TestDaysDoNotWaitOnTheDiary(t *testing.T) {
 	const day = "2026-11-01"
 	active, resting := 200, 1400
 	if _, err := rig.st.UpsertDailyScore(ctx, owner, store.ScoreRow{DailyScore: model.DailyScore{
-		Day: day, ActiveKcal: &active, RestingKcal: &resting}}); err != nil {
+		Day: day, ActiveKcal: &active, RestingKcal: &resting}, RestingGrant: currentGrant(t, rig.st, owner)}); err != nil {
 		t.Fatal(err)
 	}
 

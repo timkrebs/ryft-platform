@@ -122,10 +122,11 @@ func TestDaysServeEnergy(t *testing.T) {
 	meal(owner, incomplete, unknownEnergy, 13)
 	meal(owner, placeholder, ownerFood, 12)
 	active, resting := 200, 1400
+	grant := currentGrant(t, rig.st, owner) // a resting total is stored under a grant (the engine passes one that names basal energy)
 	for _, day := range []time.Time{past, private, incomplete, today} {
 		if _, err := rig.st.UpsertDailyScore(ctx, owner, store.ScoreRow{DailyScore: model.DailyScore{
 			Day: dayKey(day), ActiveKcal: &active, RestingKcal: &resting,
-		}}); err != nil {
+		}, RestingGrant: grant}); err != nil {
 			t.Fatal(err)
 		}
 	}

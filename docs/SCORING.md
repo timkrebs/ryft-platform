@@ -164,8 +164,11 @@ that type arrived. They feed `DailyScore`, `DayDetail.strain` and the trend metr
 The API assembles `DailyScore.energy` on read. The stored `daily_scores.resting_kcal`
 is the local day's `basal_energy` total, using the same `DayTotal` source
 de-duplication, start-day assignment and rounding as `active_kcal`; a total outside
-0–20 000 kcal (`MaxRestingKcal`) is stored as missing (a broken source). A measured
-total takes precedence over a resting estimate. The diary contributes the known
+0–20 000 kcal (`MaxRestingKcal`) is stored as missing (a broken source). Only samples
+in kcal count, and only while the account's current consent is to a policy version that
+names basal energy (`model.NamesProfileBody`); the consent is checked again under the
+consent lock when the row is stored, and a changed grant stores the total as missing (D310).
+A measured total takes precedence over a resting estimate. The diary contributes the known
 energy subtotal when it is enabled and the day has a logged meal. Net energy is
 intake minus the sum of active and resting energy, when all three are known.
 
@@ -180,7 +183,8 @@ day, with weight `W` in kg and age equal to the score day's year minus birth yea
 
 For unspecified, missing or unknown sex, take the mean of the two equations
 for the age band. The estimate requires age 18 or older, a birth year and a
-positive weight. Multiply by `239.006` kcal/MJ. For today, multiply by the
+positive weight. The weight and sex are the profile's manual ones and are read only
+under a consent that names them (the same list); a HealthKit weight never feeds it. Multiply by `239.006` kcal/MJ. For today, multiply by the
 elapsed fraction between the two local midnights, accounting for DST. Past
 days use the full estimate. Round the resulting estimate and the diary subtotal
 to whole kcal, with halves rounded away from zero.

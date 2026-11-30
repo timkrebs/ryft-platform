@@ -9,9 +9,17 @@ import (
 	"github.com/timkrebs/ryft/internal/scoring"
 )
 
+// restingInputs are the profile values the Henry estimate reads. The profile's manual weight and sex are body
+// data the privacy text names from policy 2026-11-28 (model.NamesProfileBody, the list the profile gate and ingest's
+// Fitness gate read), so they are read only while the account's current consent is to a policy version that names
+// them; otherwise only the birth year is passed, which yields no estimate (D310). HealthKit weigh-ins never feed
+// it: they stay behind sync.fitness_types.
 func restingInputs(u model.User) scoring.RestingInputs {
-	// Profile weight and sex will be wired when PR 1 (#266) merges.
-	return scoring.RestingInputs{BirthYear: u.BirthYear}
+	in := scoring.RestingInputs{BirthYear: u.BirthYear}
+	if u.Consent != nil && model.NamesProfileBody(u.Consent.PolicyVersion) {
+		in.WeightKG, in.Sex = u.WeightManualKG, u.Sex
+	}
+	return in
 }
 
 // energyDayProgress uses calendar midnights in now's location for DST days. A
@@ -29,29 +37,45 @@ func energyDayProgress(day string, now time.Time) (partial bool, elapsed float64
 	return true, float64(now.Sub(midnight)) / float64(nextMidnight.Sub(midnight))
 }
 
+// energyDiaryTimeout bounds the two reads intake needs, the flags and the diary's totals, together (D310). Both are
+// ordinary indexed reads that answer in milliseconds; two seconds leaves room for a cold pooled connection and is
+// still far below the app's own request timeout, so a diary that does not answer costs a day route two seconds at
+// most and its intake, never the route.
+const energyDiaryTimeout = 2 * time.Second
+
+// diaryIntake reads the diary's energy totals per local date for [from, to] when the account has the diary on
+// (nutrition.enabled or nutrition.diary_enabled). ok is false when intake is unknown: the diary is off, or a read
+// failed or ran out of time. It never returns an error: the day routes did not touch the nutrition schema before
+// net energy and must not fail on it, so a failure is one fixed warn line (the error could carry private database
+// values) and intake reads as unknown. It runs after the routes' required reads, with its own deadline.
+func (h *handler) diaryIntake(ctx context.Context, user model.User, from, to string) (byDay map[string]model.NutritionDaily, ok bool) {
+	ctx, cancel := context.WithTimeout(ctx, energyDiaryTimeout)
+	defer cancel()
+	all, err := h.st.Flags(ctx)
+	if err != nil {
+		h.log.WarnContext(ctx, "net energy: diary totals unavailable")
+		return nil, false
+	}
+	if !flags.Enabled(all, model.FlagNutrition, user.ID) && !flags.Enabled(all, model.FlagNutritionDiary, user.ID) {
+		return nil, false
+	}
+	days, err := h.st.NutritionEnergyTotals(ctx, user.ID, from, to)
+	if err != nil {
+		h.log.WarnContext(ctx, "net energy: diary totals unavailable")
+		return nil, false
+	}
+	byDay = make(map[string]model.NutritionDaily, len(days))
+	for _, d := range days {
+		byDay[d.LocalDate] = d
+	}
+	return byDay, true
+}
+
 func (h *handler) withDayEnergy(ctx context.Context, user model.User, from, to string, now time.Time, rows []model.DailyScore) error {
 	if len(rows) == 0 {
 		return nil
 	}
-	all, err := h.st.Flags(ctx)
-	if err != nil {
-		return err
-	}
-	diaryOn := flags.Enabled(all, model.FlagNutrition, user.ID) || flags.Enabled(all, model.FlagNutritionDiary, user.ID)
-	var byDay map[string]model.NutritionDaily
-	if diaryOn {
-		days, err := h.st.NutritionEnergyTotals(ctx, user.ID, from, to)
-		if err != nil {
-			// The day routes must not fail on the diary: intake reads as unknown.
-			// A fixed line; the error could carry private database values.
-			h.log.WarnContext(ctx, "net energy: diary totals unavailable")
-			diaryOn = false
-		}
-		byDay = make(map[string]model.NutritionDaily, len(days))
-		for _, d := range days {
-			byDay[d.LocalDate] = d
-		}
-	}
+	byDay, diaryOn := h.diaryIntake(ctx, user, from, to)
 	inputs := restingInputs(user)
 	for i := range rows {
 		row := &rows[i]
