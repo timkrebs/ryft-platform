@@ -8605,7 +8605,10 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   separate sends): the exact row it loaded (account, install, token, `updated_at`). One that changed since (a
   handoff to another account, or the same account registering again) is skipped and logged
   (`push binding changed`); one it cannot read is not sent to (`check push binding`, and the event is retried
-  when no device took it). A redelivered or deferred event loads the recipient afresh.
+  when no device took it). A redelivered or deferred event loads the recipient afresh. The APNs client's one
+  resend after `403 ExpiredProviderToken` counts as a send: it runs the same check first
+  (`Notification.BeforeResend`), and a binding that changed during the first request, or cannot be read, gets no
+  resend (Codex round 2 of #283).
 - **I7.** A registration is ordered by the `iat` of the access token that sent it, stored as
   `push_tokens.auth_iat` (migration 0080; NULL when unknown: apikey mode, rows from before 0080 or written by an
   older revision). One account at a time is signed in on an install, and a signed-out account cannot mint a

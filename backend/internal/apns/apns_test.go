@@ -202,6 +202,38 @@ func TestProviderTokenReuseAndRenewal(t *testing.T) {
 	}
 }
 
+// The resend after ExpiredProviderToken runs n.BeforeResend first: its error
+// stops the resend and comes back with APNs' 403, so notify does not resubmit a
+// payload whose binding changed while the first request was in flight (D327).
+// It is not called when no resend is due.
+func TestBeforeResendGuardsTheRetry(t *testing.T) {
+	f, c := newFake(t)
+	calls := 0
+	veto := errors.New("binding changed")
+	n := Notification{Token: "abc", Env: Sandbox, PushType: PushAlert, Payload: []byte(`{}`),
+		BeforeResend: func(context.Context) error { calls++; return veto }}
+	if res, err := c.Send(context.Background(), n); err != nil || !res.OK() || calls != 0 {
+		t.Fatalf("no expiry, no check: %+v %v (%d calls)", res, err, calls)
+	}
+	f.mu.Lock()
+	f.expire = true
+	f.mu.Unlock()
+	res, err := c.Send(context.Background(), n)
+	if !errors.Is(err, veto) || res.Status != http.StatusForbidden || res.Reason != "ExpiredProviderToken" || calls != 1 {
+		t.Fatalf("vetoed resend: %+v %v (%d calls)", res, err, calls)
+	}
+	if len(f.requests) != 2 {
+		t.Fatalf("the payload went %d times in all, want 2 (no resend)", len(f.requests))
+	}
+	f.mu.Lock()
+	f.expire = true
+	f.mu.Unlock()
+	n.BeforeResend = func(context.Context) error { calls++; return nil }
+	if res, err := c.Send(context.Background(), n); err != nil || !res.OK() || calls != 2 || len(f.requests) != 4 {
+		t.Fatalf("allowed resend: %+v %v (%d calls, %d requests)", res, err, calls, len(f.requests))
+	}
+}
+
 func TestNewRefusesBadConfig(t *testing.T) {
 	for _, c := range []Config{{KeyID: "short", TeamID: "T", Topic: "x", PrivateKey: "x"},
 		{KeyID: "ABCDE12345", TeamID: "T", Topic: "x", PrivateKey: "not a key"}} {

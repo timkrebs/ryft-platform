@@ -108,6 +108,10 @@ type Notification struct {
 	Payload    []byte // the JSON body ({"aps": …})
 	CollapseID string // replaces an undelivered earlier notification with the same id
 	Expiration time.Time
+	// BeforeResend, when set, runs before the request goes again after
+	// ExpiredProviderToken. Its error stops the resend; Send returns it with
+	// APNs' 403 (notify re-reads the device's binding here, D327).
+	BeforeResend func(context.Context) error
 }
 
 // Result is APNs' answer.
@@ -132,7 +136,8 @@ func (r Result) Gone() bool {
 }
 
 // Send posts n. A transport failure is an error; APNs' refusals are a Result.
-// An expired provider token is renewed and the request sent once more.
+// An expired provider token is renewed and the request sent once more, after
+// n.BeforeResend allows it.
 func (c *Client) Send(ctx context.Context, n Notification) (Result, error) {
 	base, ok := c.cfg.URLs[n.Env]
 	if !ok {
@@ -142,6 +147,11 @@ func (c *Client) Send(ctx context.Context, n Notification) (Result, error) {
 	}
 	res, err := c.send(ctx, base, n, false)
 	if err == nil && res.Status == http.StatusForbidden && res.Reason == "ExpiredProviderToken" {
+		if n.BeforeResend != nil {
+			if err := n.BeforeResend(ctx); err != nil {
+				return res, err
+			}
+		}
 		res, err = c.send(ctx, base, n, true)
 	}
 	return res, err
