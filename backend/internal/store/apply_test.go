@@ -214,10 +214,12 @@ func TestApplySyncDeletedRowsDays(t *testing.T) {
 		{"25-hour day, workout at 23:30 with a session: the day before is missed", func(t *testing.T, u uuid.UUID) model.DeletedRecord {
 			return del(model.DeletedWorkout, seedWorkout(t, pool, u, seedW{source: "W", start: utc("2026-10-25T22:30:00Z"), session: true}))
 		}, []string{"2026-10-25", "2026-10-26"}},
-		// Spring, next day: 23:30 CET 03-28 + 24 h = 00:30 CEST 03-30, so 03-29 is skipped.
-		{"23-hour day, workout at 23:30 the day before: the day after it is skipped", func(t *testing.T, u uuid.UUID) model.DeletedRecord {
+		// Spring, next day: 23:30 CET 03-28 + 24 h = 00:30 CEST 03-30, so the +24 h skips 03-29; the
+		// workout's end (01:30 CEST 03-29) queues it since active time counts a workout on every date it
+		// overlaps (D311, Codex round 1 on #271). A workout ending before midnight would still skip it (D178).
+		{"23-hour day, workout at 23:30 the day before: its end date covers the day the +24 h skips", func(t *testing.T, u uuid.UUID) model.DeletedRecord {
 			return del(model.DeletedWorkout, seedWorkout(t, pool, u, seedW{source: "W", start: utc("2026-03-28T22:30:00Z")}))
-		}, []string{"2026-03-28", "2026-03-30"}},
+		}, []string{"2026-03-28", "2026-03-29", "2026-03-30"}},
 		// Spring, day before: 00:30 CEST 03-30 - 24 h = 23:30 CET 03-28, so 03-29 is lost.
 		{"23-hour day, workout at 00:30 the day after with a session: the day between is lost", func(t *testing.T, u uuid.UUID) model.DeletedRecord {
 			return del(model.DeletedWorkout, seedWorkout(t, pool, u, seedW{source: "W", start: utc("2026-03-29T22:30:00Z"), session: true}))
