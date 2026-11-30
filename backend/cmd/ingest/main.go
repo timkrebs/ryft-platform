@@ -400,7 +400,8 @@ const (
 // sample types and sleep stages (an app reading a new HealthKit type keeps
 // syncing instead of failing with 422), records whose source is the reserved
 // ryft-direct-<provider> of a direct connection (D257: a sync can neither mimic one
-// nor overwrite its rows; counted unknown_type), Fitness samples outside their
+// nor overwrite its rows; counted unknown_type), workouts claiming that source or a
+// Train session's ryft-session (counted unknown_type), Fitness samples outside their
 // plausibility bound (D312; counted unknown_type), and records outside the window.
 func screen(req *model.SyncRequest, now time.Time) model.SyncIgnored {
 	var ig model.SyncIgnored
@@ -435,11 +436,17 @@ func screen(req *model.SyncRequest, now time.Time) model.SyncIgnored {
 	req.Sleep = sleep
 	workouts := req.Workouts[:0]
 	for _, wk := range req.Workouts {
-		if outside(wk.Start, wk.End) {
+		switch {
+		// A workout's source is the client's word, like a sample's: it may name neither a direct connection nor
+		// the Train session's own workouts (model.SessionSource, scoring's alone; a sync can never delete one,
+		// 0029), else a sync could mimic either (RFT-74).
+		case connect.IsReservedSource(wk.Source) || wk.Source == model.SessionSource:
+			ig.Workouts.UnknownType++
+		case outside(wk.Start, wk.End):
 			ig.Workouts.OutsideWindow++
-			continue
+		default:
+			workouts = append(workouts, wk)
 		}
-		workouts = append(workouts, wk)
 	}
 	req.Workouts = workouts
 	return ig
