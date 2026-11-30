@@ -5,6 +5,10 @@
       "nullable": true,
       "type": "integer"
     },
+    "active_min": {
+      "nullable": true,
+      "type": "integer"
+    },
     "baseline_days": {
       "type": "integer"
     },
@@ -40,6 +44,10 @@
     "energy": {
       "$ref": "DayEnergy",
       "nullable": true
+    },
+    "hrr_bpm": {
+      "nullable": true,
+      "type": "number"
     },
     "hrv_baseline_ms": {
       "nullable": true,
@@ -143,6 +151,14 @@
       "$ref": "TrainingLoad",
       "nullable": true
     },
+    "vo2max": {
+      "nullable": true,
+      "type": "number"
+    },
+    "vo2max_delta_7d": {
+      "nullable": true,
+      "type": "number"
+    },
     "volume_kg": {
       "nullable": true,
       "type": "number"
@@ -150,6 +166,7 @@
   },
   "required": [
     "active_kcal",
+    "active_min",
     "baseline_days",
     "baseline_hrv_days",
     "baseline_rhr_days",
@@ -159,6 +176,7 @@
     "day",
     "details",
     "energy",
+    "hrr_bpm",
     "hrv_baseline_ms",
     "hrv_ms",
     "model_version",
@@ -185,6 +203,8 @@
     "strain",
     "strength_min",
     "training_load",
+    "vo2max",
+    "vo2max_delta_7d",
     "volume_kg"
   ],
   "title": "DailyScore",

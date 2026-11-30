@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/timkrebs/ryft/internal/model"
@@ -15,7 +17,39 @@ import (
 // entry to changelog.json in the same commit, and rescore everyone after the
 // deploy (docs/SCORING.md → Model version, D80). Scoring writes it on every
 // daily_scores row and workout.
-const ModelVersion = "2026.11.1"
+const ModelVersion = "2026.11.2"
+
+// ActiveMinModel is the model that introduced daily_scores.active_min (D311).
+// An older image's upsert does not write the column, so after a rollback a row
+// it rescored keeps a newer pass's active_min under its own, older
+// model_version; the read serves the field only from rows of this model or
+// later (ModelAtLeast).
+const ActiveMinModel = "2026.11.2"
+
+// ModelAtLeast reports whether version (YEAR.MONTH.N) is min or a later model,
+// comparing the three parts as numbers ("2026.11.10" is after "2026.11.9").
+// A version that does not parse is never at least anything.
+func ModelAtLeast(version, min string) bool {
+	v, okV := modelParts(version)
+	m, okM := modelParts(min)
+	return okV && okM && slices.Compare(v[:], m[:]) >= 0
+}
+
+func modelParts(version string) ([3]int, bool) {
+	var p [3]int
+	parts := strings.Split(version, ".")
+	if len(parts) != 3 {
+		return p, false
+	}
+	for i, s := range parts {
+		n, err := strconv.Atoi(s)
+		if err != nil || n < 0 || strconv.Itoa(n) != s {
+			return p, false
+		}
+		p[i] = n
+	}
+	return p, true
+}
 
 //go:embed changelog.json
 var changelogJSON []byte
