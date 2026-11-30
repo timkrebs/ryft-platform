@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 	"sync"
@@ -284,6 +285,7 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 		return nil
 	}
 	u := userOf(r)
+	h.applyHeartZone(u, rows)
 	covered := u.Consent != nil && h.profilePolicy()(u.Consent.PolicyVersion)
 	if !covered {
 		for i := range rows {
@@ -568,4 +570,36 @@ func endDay(r *http.Request, loc *time.Location) (time.Time, error) {
 		return t, fmt.Errorf("to must be YYYY-MM-DD")
 	}
 	return t, nil
+}
+
+// applyHeartZone is the D334/D336 read gate on both day routes: the two day keys stay in details, and are copied
+// to the typed DailyScore fields, only while the caller's current consent names RYFT Age and the row is of the
+// heart-zone model or later; otherwise both are absent and null. One rule for all four, so a typed field is null
+// exactly when its key is absent (a value that is not a whole number counts as absent).
+func (h *handler) applyHeartZone(u model.User, rows []model.DailyScore) {
+	covered := u.Consent != nil && h.agePolicy()(u.Consent.PolicyVersion)
+	for i := range rows {
+		row := &rows[i]
+		row.HeartZoneMinutes, row.HRMinutesAwake = nil, nil
+		if covered && row.ModelVersion != nil && scoring.ModelAtLeast(*row.ModelVersion, scoring.HeartZoneModel) {
+			row.HeartZoneMinutes = wholeMinutes(row.Details["heart_zone_minutes"])
+			row.HRMinutesAwake = wholeMinutes(row.Details["hr_minutes_awake"])
+		}
+		if row.HeartZoneMinutes == nil {
+			delete(row.Details, "heart_zone_minutes")
+		}
+		if row.HRMinutesAwake == nil {
+			delete(row.Details, "hr_minutes_awake")
+		}
+	}
+}
+
+// wholeMinutes reads a details number back as the whole minutes it was stored as; nil for anything else.
+func wholeMinutes(v any) *int {
+	f, ok := v.(float64)
+	if !ok || f != math.Trunc(f) || f < 0 || f > math.MaxInt32 {
+		return nil
+	}
+	n := int(f)
+	return &n
 }

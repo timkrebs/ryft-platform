@@ -102,6 +102,32 @@ func NamesAthleteStatus(version string) bool {
 	return false
 }
 
+// Space-separated policy versions whose text names RYFT Age (D336).
+// Add each naming version in the same PR as its privacy text.
+const ryftAgePolicyVersions = ""
+
+// RyftAgePolicyVersions returns the naming versions for the API's sweep.
+func RyftAgePolicyVersions() []string { return strings.Fields(ryftAgePolicyVersions) }
+
+// NamesRyftAge reports whether the policy version covers RYFT Age.
+func NamesRyftAge(version string) bool {
+	for named := range strings.FieldsSeq(ryftAgePolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
+// RyftAgeAdultYears is how many calendar years must lie between the birth year and a date's year before RYFT Age or
+// the per-day heart-zone values may be computed for that date (D336). RYFT stores the birth year only, so in the year
+// someone turns 18 it cannot tell 17 from 18: 19 years by the calendar means certainly 18.
+const RyftAgeAdultYears = 19
+
+// RyftAgeAdult reports whether a date in year is certainly on or after the 18th birthday of someone born in
+// birthYear (D336).
+func RyftAgeAdult(year, birthYear int) bool { return year-birthYear >= RyftAgeAdultYears }
+
 // Where User.max_hr comes from; closed in v1.
 const (
 	HRSourceDefault   = "default"   // 190, nothing known

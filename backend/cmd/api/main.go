@@ -395,6 +395,7 @@ type handler struct {
 	// sync.fitness_types in /v1/config; nil is model.NamesProfileBody.
 	profilePolicyNames func(string) bool
 	profileClock       func() time.Time
+	agePolicyNames     func(string) bool // nil uses model.NamesRyftAge
 	statusPolicyNames  func(string) bool // nil uses model.NamesAthleteStatus
 	// emails answers the confirmed email of an account, for a code bound to an email; nil: no code binds.
 	emails inviteEmails
@@ -413,6 +414,13 @@ type handler struct {
 	conn *connectAPI
 	// attestMode is APP_ATTEST, GET /v1/config → app_attest (AA2); "" is off.
 	attestMode config.Mode
+}
+
+func (h *handler) agePolicy() func(string) bool {
+	if h.agePolicyNames != nil {
+		return h.agePolicyNames
+	}
+	return model.NamesRyftAge
 }
 
 func (h *handler) me(w http.ResponseWriter, r *http.Request) {

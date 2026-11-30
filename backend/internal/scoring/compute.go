@@ -316,7 +316,8 @@ func (e *Engine) computeDay(ctx context.Context, userID uuid.UUID, day string) (
 	p.sleep = sleepNeed(user.SleepBaseMin, hist, p.base, p.night, loc)
 	p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
 	p.activeGrant = activeGrant(user)
-	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), p.activeGrant != nil); err != nil {
+	p.heartZoneGrant = heartZoneGrant(user, d)
+	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), &p); err != nil {
 		return false, err
 	}
 	// Resting energy only under a consent that names it; persist stores it only while that grant is current.

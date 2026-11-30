@@ -17,7 +17,10 @@ import (
 // entry to changelog.json in the same commit, and rescore everyone after the
 // deploy (docs/SCORING.md → Model version, D80). Scoring writes it on every
 // daily_scores row and workout.
-const ModelVersion = "2026.11.2"
+const ModelVersion = "2026.11.3"
+
+// HeartZoneModel is the first model with the two RYFT Age detail keys (D334).
+const HeartZoneModel = "2026.11.3"
 
 // ActiveMinModel is the model that introduced daily_scores.active_min (D311).
 // An older image's upsert does not write the column, so after a rollback a row

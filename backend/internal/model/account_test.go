@@ -42,6 +42,7 @@ func TestSensitivePolicyVersionsMatchPublishedPrivacy(t *testing.T) {
 	}{
 		{"profile body", profileBodyPolicyVersions, "2026-11-28", NamesProfileBody},
 		{"athlete status", athleteStatusPolicyVersions, "", NamesAthleteStatus},
+		{"RYFT Age", ryftAgePolicyVersions, "", NamesRyftAge},
 	} {
 		t.Run(policy.category, func(t *testing.T) {
 			versions := strings.Fields(policy.versions)
@@ -66,5 +67,13 @@ func TestSensitivePolicyVersionsMatchPublishedPrivacy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRyftAgePoliciesNameProfileBody(t *testing.T) {
+	for _, version := range RyftAgePolicyVersions() {
+		if !NamesProfileBody(version) {
+			t.Errorf("RYFT Age policy %s must also cover profile body", version)
+		}
 	}
 }
