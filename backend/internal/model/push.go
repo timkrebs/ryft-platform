@@ -3,6 +3,7 @@ package model
 import (
 	"bytes"
 	"encoding/json"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -29,10 +30,11 @@ type PushRegistration struct {
 
 // PushToken is a registered app install.
 type PushToken struct {
-	DeviceID uuid.UUID
-	Token    string
-	Env      string
-	Locale   string
+	DeviceID  uuid.UUID
+	Token     string
+	Env       string
+	Locale    string
+	UpdatedAt time.Time `json:"-"`
 }
 
 // QuietHours are local times "HH:MM"; from > to wraps midnight (22:00–07:00).

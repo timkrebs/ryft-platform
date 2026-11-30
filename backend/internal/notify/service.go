@@ -27,7 +27,7 @@ type Store interface {
 	ClaimNotification(ctx context.Context, userID uuid.UUID, day, category string) (bool, error)
 	ReleaseNotification(ctx context.Context, userID uuid.UUID, day, category string) error
 	NotificationSent(ctx context.Context, userID uuid.UUID, day, category string, devices int) error
-	DropPushToken(ctx context.Context, token string) error
+	DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error)
 	PushDelivered(ctx context.Context, token string) error
 }
 
@@ -313,9 +313,9 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				s.Log.WarnContext(ctx, "record push delivered", "err", err)
 			}
 		case res.Gone():
-			if err := s.St.DropPushToken(ctx, t.Token); err != nil {
+			if deleted, err := s.St.DropPushToken(ctx, r.ID, t); err != nil {
 				s.Log.WarnContext(ctx, "drop push token", "err", err)
-			} else {
+			} else if deleted {
 				metrics.PushTokensPruned.Inc()
 			}
 		default:

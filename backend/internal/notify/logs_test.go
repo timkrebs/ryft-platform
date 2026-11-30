@@ -55,11 +55,11 @@ func (s *logStore) PushDelivered(ctx context.Context, token string) error {
 	}
 	return s.fakeStore.PushDelivered(ctx, token)
 }
-func (s *logStore) DropPushToken(ctx context.Context, token string) error {
+func (s *logStore) DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error) {
 	if s.failDrop {
-		return errDB
+		return false, errDB
 	}
-	return s.fakeStore.DropPushToken(ctx, token)
+	return s.fakeStore.DropPushToken(ctx, userID, token)
 }
 func (s *logStore) NotificationSent(ctx context.Context, u uuid.UUID, day, category string, devices int) error {
 	if s.failSent {

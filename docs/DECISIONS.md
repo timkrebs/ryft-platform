@@ -8462,3 +8462,27 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   takes as `updated`, so the labels go back. Not guarded in code: the ETL writes are manual, run by one operator, and
   no schedule runs an old image. **The rule: never run an older image's write after a newer one.** To undo a label
   change, revert it in the code and run a new image (its own `USDA_TRANSFORM_VERSION` bump), not the old image.
+
+## D327 — A push token and an install belong to at most one account (2026-11-30)
+
+- **I1 and I2.** Keep the unique constraint on `push_tokens.token` and enforce device ID uniqueness with
+  `push_tokens_one_account_per_device`. Migration 0079 keeps the newest row per device by `updated_at DESC`,
+  breaking exact ties by the lowest `user_id`. Account merge moves each existing row to the destination account
+  with its device ID intact.
+- **I3.** Registration takes transaction-scoped advisory locks for the token and device ID in ascending hash
+  order. Requests for either key wait their turn on the transaction pooler. The transaction locks existing
+  matching rows in device order as well, since requests that swap two existing tokens can touch the same rows
+  with disjoint advisory keys. It then deletes conflicting bindings and upserts the caller's binding. Taking
+  the locks up front gives deterministic serialization and avoids a retry loop on `23505` or a 500 from that
+  registration race.
+- **I4.** Sign-out deletes only the caller's binding for the specified device. Account deletion removes all the
+  account's bindings.
+- **I5.** When APNs reports a token gone, notify deletes by token, user ID, device ID and the exact stored
+  `updated_at` from the send. Re-registration advances the timestamp of an existing binding, and a new owner
+  also changes the user ID. `PushTokensPruned` counts only rows actually deleted.
+- A refused or failed `POST` (for example, an invite gate or an offline install) leaves the previous account's
+  binding in place until registration by the new account succeeds. The claim-on-authenticate in open PR #231
+  covers that case and is compatible with device uniqueness.
+- **Rollout.** `deploy.yml` runs 0079 before the services roll. Until the api revision with I3 serves, an old
+  revision's registration that moves an install to another account fails on the device index (`500`); the app
+  sends the registration again. Accepted: a window of minutes during a rollout, and no binding is lost.

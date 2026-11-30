@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 )
@@ -167,8 +169,14 @@ type fakeStore struct {
 	session   store.SessionNotice
 	stale     []store.Recipient
 	claims    map[string]int // day/category → devices
-	dropped   []string
+	dropped   []pushBinding
+	dropMiss  bool
 	delivered []string
+}
+
+type pushBinding struct {
+	userID uuid.UUID
+	token  model.PushToken
 }
 
 func key(day, category string) string { return day + "/" + category }
@@ -212,11 +220,11 @@ func (f *fakeStore) PushDelivered(_ context.Context, token string) error {
 	f.delivered = append(f.delivered, token)
 	return nil
 }
-func (f *fakeStore) DropPushToken(_ context.Context, token string) error {
+func (f *fakeStore) DropPushToken(_ context.Context, userID uuid.UUID, token model.PushToken) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.dropped = append(f.dropped, token)
-	return nil
+	f.dropped = append(f.dropped, pushBinding{userID, token})
+	return !f.dropMiss, nil
 }
 
 type fakeAPNs struct {
@@ -322,13 +330,32 @@ func TestMorningWaitsForQuietHoursAndRespectsPrefs(t *testing.T) {
 
 func TestDeliveryPrunesAndRetries(t *testing.T) {
 	s, st, _ := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
-	st.recipient.Tokens = []model.PushToken{{Token: "dead1", Env: apns.Sandbox}, {Token: "cccc", Env: apns.Sandbox}}
+	dead := model.PushToken{DeviceID: uuid.New(), Token: "dead1", Env: apns.Sandbox, UpdatedAt: s.Now().Add(-123456 * time.Microsecond)}
+	st.recipient.Tokens = []model.PushToken{dead, {Token: "cccc", Env: apns.Sandbox}}
+	before := testutil.ToFloat64(metrics.PushTokensPruned)
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil {
 		t.Fatal(err)
 	}
-	if len(st.dropped) != 1 || st.dropped[0] != "dead1" {
+	if len(st.dropped) != 1 || st.dropped[0] != (pushBinding{st.recipient.ID, dead}) {
 		t.Fatalf("a gone token is dropped (once, on the first send): %v", st.dropped)
 	}
+	if got := testutil.ToFloat64(metrics.PushTokensPruned) - before; got != 1 {
+		t.Fatalf("pruned metric increased by %v, want 1", got)
+	}
+
+	s, st, _ = service(s.Now(), model.NotificationPrefs{})
+	st.recipient.Tokens = []model.PushToken{dead, {Token: "cccc", Env: apns.Sandbox}}
+	st.dropMiss = true
+	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.dropped) != 1 || st.dropped[0] != (pushBinding{st.recipient.ID, dead}) {
+		t.Fatalf("a gone token still attempts to prune the loaded binding: %v", st.dropped)
+	}
+	if got := testutil.ToFloat64(metrics.PushTokensPruned) - before; got != 1 {
+		t.Fatalf("pruned metric changed without a deletion: total increase %v", got)
+	}
+
 	s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
 	ap.down = true
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err == nil {

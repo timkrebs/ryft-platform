@@ -52,19 +52,38 @@ func (s *Store) UpdateNotificationPrefs(ctx context.Context, id uuid.UUID, p mod
 	return u, err
 }
 
-// RegisterPushToken stores the install's token for the user. A token is one
-// app install's: wherever else it was registered (another account signed in on
-// the same phone, a reinstall under a new device id), it moves here.
+// RegisterPushToken binds the install and token to the user, moving either
+// from its previous registration in the same transaction.
 func (s *Store) RegisterPushToken(ctx context.Context, userID, deviceID uuid.UUID, reg model.PushRegistration) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM push_tokens WHERE token=$3 AND (user_id, device_id) <> ($1, $2)`,
+		var tokenKey, deviceKey int64
+		if err := tx.QueryRow(ctx, `SELECT hashtextextended('push_token:' || $1::text, 0),
+			hashtextextended('push_device:' || ($2::uuid)::text, 0)`, reg.Token, deviceID).Scan(&tokenKey, &deviceKey); err != nil {
+			return err
+		}
+		// Use a common order even if keys from different namespaces collide.
+		for _, key := range []int64{min(tokenKey, deviceKey), max(tokenKey, deviceKey)} {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, key); err != nil {
+				return err
+			}
+		}
+		// Two requests for swapped tokens have disjoint advisory keys but can
+		// touch the same rows. Lock those rows in device order before either write.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM push_tokens WHERE token=$1 OR device_id=$2
+			ORDER BY device_id FOR UPDATE`, reg.Token, deviceID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM push_tokens WHERE (token=$3 OR device_id=$2) AND (user_id, device_id) <> ($1, $2)`,
 			userID, deviceID, reg.Token); err != nil {
 			return err
 		}
+		// Refresh the timestamp after waiting for locks. An in-place registration
+		// must advance it even if the clock repeats a Postgres microsecond.
 		_, err := tx.Exec(ctx, `INSERT INTO push_tokens (user_id, device_id, token, env, locale, updated_at)
-			VALUES ($1, $2, $3, $4, $5, now())
+			VALUES ($1, $2, $3, $4, $5, clock_timestamp())
 			ON CONFLICT (user_id, device_id) DO UPDATE SET token=EXCLUDED.token, env=EXCLUDED.env,
-			  locale=EXCLUDED.locale, updated_at=now()`, userID, deviceID, reg.Token, reg.Env, reg.Locale)
+			  locale=EXCLUDED.locale, updated_at=GREATEST(EXCLUDED.updated_at, push_tokens.updated_at + interval '1 microsecond')`,
+			userID, deviceID, reg.Token, reg.Env, reg.Locale)
 		return err
 	})
 }
@@ -120,13 +139,13 @@ func scanRecipient(row pgx.Row) (Recipient, error) {
 }
 
 func (s *Store) pushTokens(ctx context.Context, userID uuid.UUID) ([]model.PushToken, error) {
-	rows, err := s.pool.Query(ctx, `SELECT device_id, token, env, locale FROM push_tokens WHERE user_id=$1 ORDER BY device_id`, userID)
+	rows, err := s.pool.Query(ctx, `SELECT device_id, token, env, locale, updated_at FROM push_tokens WHERE user_id=$1 ORDER BY device_id`, userID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.PushToken, error) {
 		var t model.PushToken
-		err := r.Scan(&t.DeviceID, &t.Token, &t.Env, &t.Locale)
+		err := r.Scan(&t.DeviceID, &t.Token, &t.Env, &t.Locale, &t.UpdatedAt)
 		return t, err
 	})
 }
@@ -178,10 +197,11 @@ func (s *Store) NotificationSent(ctx context.Context, userID uuid.UUID, day, cat
 	return err
 }
 
-// DropPushToken removes a token APNs reported as no longer valid.
-func (s *Store) DropPushToken(ctx context.Context, token string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM push_tokens WHERE token=$1`, token)
-	return err
+// DropPushToken removes the exact binding APNs reported as no longer valid.
+func (s *Store) DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM push_tokens WHERE token=$1 AND user_id=$2 AND device_id=$3 AND updated_at=$4`,
+		token.Token, userID, token.DeviceID, token.UpdatedAt)
+	return err == nil && tag.RowsAffected() == 1, err
 }
 
 // PushDelivered records that APNs accepted a notification for token (the
