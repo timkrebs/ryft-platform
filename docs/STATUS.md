@@ -1,5 +1,25 @@
 # RYFT platform — status
 
+## Nutrition ETL after #272's writes: the Foundation counts, the next SR Legacy heads (2026-11-29, D325)
+
+The user ran #272's image, apply and eight jobs on 2026-11-29 (results: the root `docs/work/2026-11-26-nutrition-portions-v2/plan.md`).
+- **Foundation 0 inserted / 40 updated / 379 unchanged is correct.** #272's "at least 29 inserted" was wrong. It was
+  498 − 469 *processed* rows. The write is keyed by FDC ID (`(provider, external_id)`), and the checksum leaves out
+  the release, so an FDC ID already in `nutrition.food_sources` is never `inserted`. All 419 accepted IDs were there:
+  498 is `processed`, 419 `accepted`. Earlier Foundation writes could already have read 2026-10-29, and a new ID
+  among the rejects is never written. The 40 `updated` are known IDs whose content changed, mostly #272's relabelled
+  portions. To see the ZIP of each Foundation row's last content change (read-only, as the owner in the SQL editor;
+  `unchanged` rows keep the version of the write that last changed them):
+  `SELECT dataset_version, count(*), min(imported_at), max(imported_at) FROM nutrition.food_sources WHERE provider='usda' AND dataset_version LIKE '%:foundation:%' GROUP BY 1 ORDER BY 2 DESC;`
+  Compare the digest at the end with the 2026-10-29 dry run's `sha256`.
+- **Next portion heads** (PR `etl/sr-legacy-heads-2`, `etl: map the next SR Legacy portion heads`): `ear` (Kolben,
+  only on corn: other ears, pork's, keep the English source label), `roast` (Braten), `quart` (US-Quart, named, not converted: liquid or dry), `inch` (grams, like `cubic inch`), with
+  plurals. Labels only, no grams. The USDA version gains `usda2` (`py-etl4:staples3:<kind>:usda2:<sha256>`). Without
+  it the relabelled rows would be `conflict` (same version, new checksum) and nothing would be relabelled. Expected SR Legacy `unmapped_head`: 1,332 minus these eight spellings' counts
+  in `sr-legacy-unmapped-heads.json` (this session could not read it). No image and no jobs now; the heads ship
+  with the next ETL image, whose writes show the relabelled foods as `updated`. Rule (D325): never run an older
+  image's write after a newer one; it would put the old labels back.
+
 ## Training load: the fallback follows each rollup (2026-11-29, D308, D321, D324, PR #268)
 
 Done (branch `feat/training-load`): `DailyScore.training_load` on both day reads, computed on read. Migration **0075**

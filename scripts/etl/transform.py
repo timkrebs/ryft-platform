@@ -121,6 +121,22 @@ BLS_CURATION_PATH = Path(__file__).with_name("bls_curation.v1.json")
 # Part of the BLS dataset version (bls_input_digest). Bump it when bls_row_food, the forms, the main groups, the alias
 # logic or the categorizer's output for BLS changes: the same CSV then gives `updated`, never `conflict`.
 BLS_TRANSFORM_VERSION = "bls2"  # bls2 (D313): the BLS energy rule and the fibre in the mass guard, in validate()
+# usda2 (D325): the portion-label tables. Bump it whenever SIZES, UNITS, QUALIFIERS or clean_portion change what a
+# USDA row's labels say. Labels are in the checksum, and merge_catalog.sql calls a changed checksum under the same
+# dataset version a `conflict`; the bump makes the relabelled rows `updated`. Before D325 the version had no such
+# part, and D313's heads rode on the staples bump to 3.
+USDA_TRANSFORM_VERSION = "usda2"
+DATASET_VERSION_LIMIT = 100  # nutrition.food_sources.dataset_version CHECK (0043)
+
+
+def usda_version(pipeline: str, tag: str, digest: str) -> str:
+    """The dataset version of a USDA kind: pipeline, staples, kind, label tables, the release ZIP's digest."""
+    version = f"{pipeline}:staples{STAPLES['version']}:{tag}:{USDA_TRANSFORM_VERSION}:{digest}"
+    if len(version) > DATASET_VERSION_LIMIT:
+        raise ValueError(f"dataset version over {DATASET_VERSION_LIMIT} characters: {version}")
+    return version
+
+
 BLS_ALIAS_LIMIT = 6
 STAPLE_DRIFT_FRACTION = 0.01
 # The BLS main group (first letter of the code) as a category hint for classify().
@@ -158,6 +174,14 @@ class Unit(NamedTuple):
     de: tuple[str, str]
     order: int
     kind: str = "count"  # count | volume | nlea | mass
+    # The head applies only to foods whose description matches; on any other food (or none given) the portion keeps
+    # its source label, English only, and counts as an unmapped head.
+    food: re.Pattern | None = None
+
+
+# "1 ear" is a corn cob on corn ("Kolben") and a pig's ear on pork (Codex round 1 on #277). Whole word: not popcorn,
+# cornmeal or corned beef.
+CORN = re.compile(r"\bcorn\b", re.IGNORECASE)
 
 
 SIZES = (
@@ -236,6 +260,14 @@ UNITS = (
     Unit("frankfurter", ("frankfurter", "frankfurters"), ("frankfurter", "frankfurters"), ("Würstchen", "Würstchen"), 97),
     Unit("sausage", ("sausage", "sausages"), ("sausage", "sausages"), ("Wurst", "Würste"), 98),
     Unit("order", ("order", "orders"), ("order", "orders"), ("Portion", "Portionen"), 99),
+    # D325: the next SR Legacy heads, from the dry run's `unmapped_heads` of 2026-11-29 (1,332 left after D313).
+    # Labels only: the grams stay USDA's. A quart is named, not converted: SR Legacy uses it for liquids and for
+    # berries (a US dry quart is 1,101 ml, a liquid one 946 ml), and the text does not say which. "ear" only on corn.
+    Unit("ear", ("ear", "ears"), ("ear", "ears"), ("Kolben", "Kolben"), 47, food=CORN),
+    Unit("roast", ("roast", "roasts"), ("roast", "roasts"), ("Braten", "Braten"), 68),
+    Unit("quart", ("quart", "quarts"), ("US quart", "US quarts"), ("US-Quart", "US-Quart"), 80),
+    Unit("inch", ("inch", "inches"), ("inch", "inches"), ("Zoll", "Zoll"),
+         90, "mass"),  # "1 inch cube", "1 inch slice": a length, not an amount, so the label reads the grams
 )
 # A qualifier after the head ("cup, chopped"). One unmapped part leaves the German label out.
 QUALIFIERS = {
@@ -437,10 +469,11 @@ def qualifier_parts(tail: str, size: bool) -> list[str]:
     return parts
 
 
-def clean_portion(text: str | None, amount: str | None, grams: float) -> CleanPortion:
+def clean_portion(text: str | None, amount: str | None, grams: float, food: str | None = None) -> CleanPortion:
     """Turn a USDA portion text into a clean English label and, where every word is mapped, a German one.
 
-    A head the tables do not know keeps the cleaned English text and gets no German label or short label.
+    A head the tables do not know keeps the cleaned English text and gets no German label or short label. So does a
+    head whose meaning depends on the food (`Unit.food`) when `food`, the food's description, does not match.
     """
     fallback = f"{grams:g} g"
     cleaned = squash(strip_imperial(UNKNOWN_WORDS.sub(" ", text or "")))
@@ -454,7 +487,7 @@ def clean_portion(text: str | None, amount: str | None, grams: float) -> CleanPo
         if hit := pattern.match(rest):
             head, tail = candidate, rest[hit.end():]
             break
-    if head is None:
+    if head is None or (only := getattr(head, "food", None)) is not None and not (food and only.search(food)):
         return CleanPortion(cleaned, rest=rest, unmapped=True)
     sized = isinstance(head, Size)
     parts = qualifier_parts(tail, sized)
@@ -568,8 +601,8 @@ def portion_matches(rule: dict, portion: Portion, clean: CleanPortion) -> bool:
 
 
 def usda_measures(rows: list[dict] | None, overrides: dict | None = None,
-                  tally: dict | None = None) -> tuple[Portion, ...]:
-    """The portions of one USDA food.
+                  tally: dict | None = None, food: str | None = None) -> tuple[Portion, ...]:
+    """The portions of one USDA food (`food`: its description, for the heads that depend on it).
 
     The set of portions and their IDs follow the raw rows only. G1 changes how a portion is labelled, a curated
     staple entry wins over it. An entry keyed by a USDA portion ID applies when ID and grams match. An entry with
@@ -605,7 +638,7 @@ def usda_measures(rows: list[dict] | None, overrides: dict | None = None,
         override = numeric.get(source_id, {})
         if override and override["grams"] != grams:
             override = {}  # The release weight changed. Keep the measured raw row without the curated claim.
-        clean = clean_portion(text, row.get("amount"), grams)
+        clean = clean_portion(text, row.get("amount"), grams, food)
         order = clean.order if clean.order is not None else 100 + (row.get("priority") or 0)
         if override:
             labels = override.get("labels") or clean.labels()
@@ -911,7 +944,7 @@ def usda_food(row: dict, version: str, notes: ImportNotes | None = None) -> Food
             notes.description_mismatch.append(external_id)
         staple = None  # A wrong FDC ID or a renamed release imports as a plain USDA food.
     tally: dict | None = {} if notes is not None else None
-    portions = usda_measures(row.get("portions"), staple["portions"] if staple else None, tally)
+    portions = usda_measures(row.get("portions"), staple["portions"] if staple else None, tally, name)
     if notes is not None:
         notes.record(external_id, portions, tally, staple is not None)
     return Food("usda", external_id, version, staple["names"]["en"] if staple else name, "",
