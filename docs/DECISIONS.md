@@ -8590,12 +8590,18 @@ record is dropped, so the app can advance its anchor.
 - **Samples:** drop a missing or zero `start`, an `end` before `start`, and `body_mass` with a unit other than
   `kg` or a value outside 25–350 inclusive. A point sample with equal start and end is valid.
 - **Sleep segments:** drop an `end` at or before `start`.
-- **Workouts:** drop a missing or nil UUID `id`, an `end` at or before `start`, or a present `tz_offset_sec`
-  outside −64800 to 64800 inclusive. Clearing a bad offset would silently change how the workout is interpreted
-  in local time. A kept workout with an empty activity still gets `other`.
-- **Order:** count unknown types or reserved sources (samples and sleep) first, then `invalid`, then `outside_window`, then the
-  existing plausibility and user-entered rules. This gives a missing sample start the `invalid` reason before
-  a zero timestamp can be treated as outside the window. Screening runs before the Fitness gate.
+- **Workouts:** drop a missing or nil UUID `id`, or an `end` at or before `start`. A present `tz_offset_sec`
+  outside −64800 to 64800 inclusive is cleared, not a drop (amended after Codex round 1 on #286): HealthKit
+  replaces an edited workout with a new UUID and the old one in `deleted` of the same page, so dropping the new
+  copy for its optional offset would lose both for good. A null offset is what an app that sends none stores
+  already; nothing computes with a HealthKit workout's offset (days come from the account's time zone, the
+  coaching read takes it as 0, `wearables.Workout.Valid` accepts 0). A kept workout with an empty activity still
+  gets `other`.
+- **Order:** the Fitness gate first (amended after Codex round 1 on #286): a Fitness sample the account may not
+  sync is dropped unread and counted `unknown_type`, so nothing derived from its value (a body mass out of
+  range) reaches the counts or the log. Then unknown types or reserved sources (samples and sleep), then
+  `invalid`, then `outside_window`, then the existing plausibility and user-entered rules. This gives a missing
+  sample start the `invalid` reason before a zero timestamp can be treated as outside the window.
 - **Counters:** `ignored.<kind>.invalid` distinguishes unusable content on recognised records from the
   record types, sources and Fitness rules covered by `unknown_type`. The app can report malformed records
   separately. `ryft_sync_ignored_total` gains `reason="invalid"` for the same drops.
@@ -8606,9 +8612,9 @@ record is dropped, so the app can advance its anchor.
   deletions still returns `422` before storage. JSON decoding errors still return `400` before screening.
   NUL stripping still runs as part of decoding.
 - **Logs:** a page with a drop or clear under these rules emits one `sync records invalid` warning. It carries
-  counts under fixed reason keys (`sample_no_start`, `sample_end_before_start`, `sample_body_mass_range`,
-  `sleep_not_after_start`, `workout_no_id`, `workout_not_after_start`, `workout_tz_offset`,
-  `source_bundle_id_too_long`, `version_too_long`) and the request's own keys (`request_id`, `route`, `user_id`,
+  counts per kind and per cleared field only (`invalid_samples`, `invalid_sleep`, `invalid_workouts`,
+  `tz_offset_out_of_range`, `source_bundle_id_too_long`, `version_too_long`; no per-record reason, since
+  one such as "body mass out of range" says something about a weight) and the request's own keys (`request_id`, `route`, `user_id`,
   as every ingest line does, so it joins its access line), never a value, a time, an id, a source or a version
   string. `logs_test.go` pins it with the value-leak checker.
 - **Not changed here:** the reserved `ryft-direct-` source is still screened for samples and sleep only (D257);

@@ -42,10 +42,9 @@ var syncLogKeys = logcheck.Lines{
 	"request failed": logcheck.RequestFailed(),
 	"sync": {"device": logcheck.UUID, "samples": logcheck.Count, "sleep": logcheck.Count,
 		"workouts": logcheck.Count, "days": logcheck.Count},
-	"sync records invalid": {"sample_no_start": logcheck.Count, "sample_end_before_start": logcheck.Count,
-		"sample_body_mass_range": logcheck.Count, "sleep_not_after_start": logcheck.Count, "workout_no_id": logcheck.Count,
-		"workout_not_after_start": logcheck.Count, "workout_tz_offset": logcheck.Count,
-		"source_bundle_id_too_long": logcheck.Count, "version_too_long": logcheck.Count},
+	// Per kind only: a per-record reason could say something about a value (a body mass out of range).
+	"sync records invalid": {"invalid_samples": logcheck.Count, "invalid_sleep": logcheck.Count, "invalid_workouts": logcheck.Count,
+		"tz_offset_out_of_range": logcheck.Count, "source_bundle_id_too_long": logcheck.Count, "version_too_long": logcheck.Count},
 	// The sync's event is flushed before the answer (D219); a flush that cannot send names the publisher and the
 	// transport's error, never the event.
 	"outbox flush: events left for the next flush or tick": {"publisher": logcheck.Enum("ingest"), "err": logcheck.Text(1024)},
@@ -184,7 +183,7 @@ func TestSyncInvalidWarningCountsOnly(t *testing.T) {
 		Samples: []model.Sample{
 			{Type: model.SampleSteps, Value: 12345, Source: source},
 			{Type: model.SampleSteps, Start: end, End: start, Source: source},
-			{Type: model.SampleBodyMass, Start: start, End: start, Value: 612.4, Unit: "kg", Source: source},
+			// No Fitness type: its gate reads the database before screening (main_test covers body mass).
 			{Type: model.SampleSteps, Start: start, End: start, Source: source, SourceBundleID: &bundle},
 		},
 		Sleep: []model.SleepSegment{
@@ -205,8 +204,7 @@ func TestSyncInvalidWarningCountsOnly(t *testing.T) {
 	lines := checkSyncLog(t, buf.String(), texts, numbers)
 	warnings := lines["sync records invalid"]
 	want := map[string]any{"msg": "sync records invalid", "level": "WARN", "service": "ingest",
-		"sample_no_start": 1.0, "sample_end_before_start": 1.0, "sample_body_mass_range": 1.0, "sleep_not_after_start": 1.0,
-		"workout_no_id": 1.0, "workout_not_after_start": 1.0, "workout_tz_offset": 1.0,
+		"invalid_samples": 2.0, "invalid_sleep": 1.0, "invalid_workouts": 2.0, "tz_offset_out_of_range": 1.0,
 		"source_bundle_id_too_long": 3.0, "version_too_long": 2.0}
 	// The request's own keys (request_id, route, user_id) as on every line, so the warning joins its access line.
 	if len(warnings) == 1 {

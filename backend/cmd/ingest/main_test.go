@@ -183,17 +183,17 @@ func TestScreenInvalidRecords(t *testing.T) {
 		want   model.IgnoredCounts
 		reason string
 	}{
-		{"missing start before window and user entered checks", model.Sample{Type: model.SampleSteps, WasUserEntered: true, SourceBundleID: &longBundle}, invalid, "sample_no_start"},
-		{"end before start", model.Sample{Type: model.SampleSteps, Start: end, End: now}, invalid, "sample_end_before_start"},
+		{"missing start before window and user entered checks", model.Sample{Type: model.SampleSteps, WasUserEntered: true, SourceBundleID: &longBundle}, invalid, "invalid_samples"},
+		{"end before start", model.Sample{Type: model.SampleSteps, Start: end, End: now}, invalid, "invalid_samples"},
 		{"unknown before missing start", model.Sample{Type: "future_type"}, unknown, ""},
 		{"reserved before missing start", model.Sample{Type: model.SampleSteps, Source: reserved}, unknown, ""},
 		{"window before plausibility and user entered checks", model.Sample{Type: model.SampleBasalEnergy, Start: old, End: old, Value: -1, WasUserEntered: true}, outside, ""},
 		{"point sample", model.Sample{Type: model.SampleSteps, Start: now, End: now}, kept, ""},
 		{"body mass lower bound", model.Sample{Type: model.SampleBodyMass, Start: now, End: now, Value: 25, Unit: "kg"}, kept, ""},
 		{"body mass upper bound", model.Sample{Type: model.SampleBodyMass, Start: now, End: now, Value: 350, Unit: "kg"}, kept, ""},
-		{"body mass below bound", model.Sample{Type: model.SampleBodyMass, Start: now, End: now, Value: 24.9, Unit: "kg"}, invalid, "sample_body_mass_range"},
-		{"body mass above bound", model.Sample{Type: model.SampleBodyMass, Start: now, End: now, Value: 350.1, Unit: "kg"}, invalid, "sample_body_mass_range"},
-		{"body mass wrong unit", model.Sample{Type: model.SampleBodyMass, Start: now, End: now, Value: 70, Unit: "lb"}, invalid, "sample_body_mass_range"},
+		{"body mass below bound", model.Sample{Type: model.SampleBodyMass, Start: now, End: now, Value: 24.9, Unit: "kg"}, invalid, "invalid_samples"},
+		{"body mass above bound", model.Sample{Type: model.SampleBodyMass, Start: now, End: now, Value: 350.1, Unit: "kg"}, invalid, "invalid_samples"},
+		{"body mass wrong unit", model.Sample{Type: model.SampleBodyMass, Start: now, End: now, Value: 70, Unit: "lb"}, invalid, "invalid_samples"},
 	} {
 		t.Run("sample/"+tc.name, func(t *testing.T) {
 			req := model.SyncRequest{Samples: []model.Sample{tc.sample}}
@@ -207,8 +207,8 @@ func TestScreenInvalidRecords(t *testing.T) {
 		want   model.IgnoredCounts
 		reason string
 	}{
-		{"equal times outside window", model.SleepSegment{Stage: "core", Start: old, End: old}, invalid, "sleep_not_after_start"},
-		{"reversed times", model.SleepSegment{Stage: "core", Start: end, End: now}, invalid, "sleep_not_after_start"},
+		{"equal times outside window", model.SleepSegment{Stage: "core", Start: old, End: old}, invalid, "invalid_sleep"},
+		{"reversed times", model.SleepSegment{Stage: "core", Start: end, End: now}, invalid, "invalid_sleep"},
 		{"unknown stage before invalid", model.SleepSegment{Stage: "future_stage"}, unknown, ""},
 		{"reserved before invalid", model.SleepSegment{Stage: "core", Source: reserved}, unknown, ""},
 	} {
@@ -225,19 +225,27 @@ func TestScreenInvalidRecords(t *testing.T) {
 		want    model.IgnoredCounts
 		reason  string
 	}{
-		{"missing id", model.Workout{Start: now, End: end}, invalid, "workout_no_id"},
-		{"equal times", model.Workout{ID: id, Start: now, End: now}, invalid, "workout_not_after_start"},
-		{"reversed times", model.Workout{ID: id, Start: end, End: now}, invalid, "workout_not_after_start"},
+		{"missing id", model.Workout{Start: now, End: end}, invalid, "invalid_workouts"},
+		{"equal times", model.Workout{ID: id, Start: now, End: now}, invalid, "invalid_workouts"},
+		{"reversed times", model.Workout{ID: id, Start: end, End: now}, invalid, "invalid_workouts"},
 		{"a reserved source is not screened for workouts", model.Workout{ID: id, Start: now, End: end, Source: reserved}, kept, ""},
 		{"offset lower bound", model.Workout{ID: id, Start: now, End: end, TZOffsetSec: offset(-64800)}, kept, ""},
 		{"offset upper bound", model.Workout{ID: id, Start: now, End: end, TZOffsetSec: offset(64800)}, kept, ""},
-		{"offset below bound before window check", model.Workout{ID: id, Start: old.Add(-time.Hour), End: old, TZOffsetSec: offset(-64801)}, invalid, "workout_tz_offset"},
-		{"offset above bound", model.Workout{ID: id, Start: now, End: end, TZOffsetSec: offset(64801)}, invalid, "workout_tz_offset"},
+		// An out-of-range offset is optional data: cleared (stored null, as when the app sends none), never a drop (D326).
+		{"offset below bound outside the window: dropped, no clear counted", model.Workout{ID: id, Start: old.Add(-time.Hour), End: old, TZOffsetSec: offset(-64801)}, outside, ""},
+		{"offset above bound cleared and kept", model.Workout{ID: id, Start: now, End: end, TZOffsetSec: offset(64801)}, kept, "tz_offset_out_of_range"},
+		{"invalid record dropped, its offset not counted", model.Workout{ID: id, Start: now, End: now, TZOffsetSec: offset(64801)}, invalid, "invalid_workouts"},
 	} {
 		t.Run("workout/"+tc.name, func(t *testing.T) {
 			req := model.SyncRequest{Workouts: []model.Workout{tc.workout}}
 			ig, reasons := screen(&req, now)
 			check(t, ig, model.SyncIgnored{Workouts: tc.want}, reasons, tc.reason, len(req.Workouts))
+			if len(req.Workouts) == 1 {
+				got, sent := req.Workouts[0].TZOffsetSec, tc.workout.TZOffsetSec
+				if inRange := sent != nil && *sent >= -64800 && *sent <= 64800; inRange != (got != nil) {
+					t.Errorf("offset sent %v, kept %v: want it kept only when in range", sent, got)
+				}
+			}
 		})
 	}
 }
@@ -331,6 +339,98 @@ func TestSyncAllInvalidStillAdvancesCursor(t *testing.T) {
 	}
 	if sequence != req.Cursor.Sequence || cursor != req.Cursor.Value {
 		t.Errorf("cursor = (%d, %q), want (%d, %q)", sequence, cursor, req.Cursor.Sequence, req.Cursor.Value)
+	}
+}
+
+// A workout HealthKit replaced (a new UUID, the old one in deleted) whose new copy carries an
+// out-of-range tz_offset_sec: the offset is optional, so the copy is stored with it null, the old
+// one deleted and the anchor advanced. Dropping it would lose both copies for good (Codex #286).
+func TestSyncReplacementWithBadOffsetSurvivesItsDeletion(t *testing.T) {
+	e := newDelEnv(t)
+	at := base()
+	old, replacement := uuid.New(), uuid.New()
+	e.ok(part{workouts: []map[string]any{recWorkout(old, at, "Watch")}})
+	bad := 64801
+	req := model.SyncRequest{DeviceID: uuid.New(), Cursor: &model.HealthKitCursor{Stream: "workouts", Sequence: 2, Value: "after-edit"},
+		Workouts: []model.Workout{{ID: replacement, Activity: "running", Start: at, End: at.Add(time.Hour), Source: "Watch", TZOffsetSec: &bad}},
+		Deleted:  []model.DeletedRecord{{Kind: "workout", ID: old}}}
+	var out model.SyncResponse
+	if err := json.Unmarshal(post(t, e.srv, syncJSON(t, req), http.StatusOK), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Accepted != (model.SyncCounts{Workouts: 1}) || out.Ignored != (model.SyncIgnored{}) || out.Deleted.Workouts != 1 {
+		t.Errorf("response = accepted %+v, ignored %+v, deleted %+v; want the copy stored and the old one deleted", out.Accepted, out.Ignored, out.Deleted)
+	}
+	if e.hasWorkout(e.user, old) != 0 {
+		t.Error("the replaced workout is still stored")
+	}
+	if n := e.count(`SELECT count(*) FROM workouts WHERE user_id=$1 AND id=$2 AND coaching_tz_offset_sec IS NULL`, e.user.ID, replacement); n != 1 {
+		t.Errorf("replacement rows with a null offset = %d, want 1", n)
+	}
+	if n := e.count(`SELECT count(*) FROM nutrition.wearable_sync_cursors WHERE user_id=$1 AND device_id=$2 AND stream='workouts'
+		AND sequence=2 AND cursor='after-edit'`, e.user.ID, req.DeviceID); n != 1 {
+		t.Errorf("cursors advanced = %d, want 1", n)
+	}
+	lines := checkSyncLog(t, e.buf.String(), syncTexts, append(append([]float64(nil), syncNumbers...), float64(bad)))
+	if w := lines["sync records invalid"]; len(w) != 1 || w[0]["tz_offset_out_of_range"] != 1.0 {
+		t.Errorf("want one warning counting the cleared offset, got %v", w)
+	}
+}
+
+// A body-mass reading the account may not sync (no pilot, no Fitness consent) is dropped by the gate
+// before screening: counted unknown_type like any gated sample, and the per-account log says nothing
+// about it, not even that it was out of range. An admitted account's out-of-range reading is counted
+// invalid under the generic per-kind key only (Codex #286).
+func TestSyncOutOfRangeBodyMassLogsNothingWeightSpecific(t *testing.T) {
+	e := newDelEnv(t)
+	pilot := e.newUser()
+	if _, _, err := e.st.PutFlag(context.Background(), model.FeatureFlag{Key: model.FlagNutrition, Enabled: true,
+		AllowUserIDs: []uuid.UUID{pilot.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	at := base()
+	body := func() string {
+		return syncJSON(t, model.SyncRequest{DeviceID: uuid.New(), Samples: []model.Sample{
+			{Type: model.SampleBodyMass, Start: at, End: at, Value: 612.4, Unit: "kg", Source: "Scale"}}})
+	}
+	for _, tc := range []struct {
+		name    string
+		user    model.User
+		ignored model.IgnoredCounts
+		warn    map[string]any
+	}{
+		{"not admitted", e.user, model.IgnoredCounts{UnknownType: 1}, nil},
+		{"pilot", pilot, model.IgnoredCounts{Invalid: 1}, map[string]any{"invalid_samples": 1.0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, buf := syncServer(t, e.st, e.pool, tc.user)
+			var out model.SyncResponse
+			if err := json.Unmarshal(post(t, srv, body(), http.StatusOK), &out); err != nil {
+				t.Fatal(err)
+			}
+			if out.Ignored.Samples != tc.ignored || out.Accepted.Samples != 0 {
+				t.Errorf("ignored %+v, accepted %d; want %+v, 0", out.Ignored.Samples, out.Accepted.Samples, tc.ignored)
+			}
+			if strings.Contains(buf.String(), "body_mass") || strings.Contains(buf.String(), "weight") {
+				t.Errorf("the log names body mass:\n%s", buf)
+			}
+			lines := checkSyncLog(t, buf.String(), append(append([]string(nil), syncTexts...), "Scale"), syncNumbers)
+			warnings := lines["sync records invalid"]
+			if tc.warn == nil {
+				if len(warnings) != 0 {
+					t.Errorf("a gated sample was logged: %v", warnings)
+				}
+				return
+			}
+			if len(warnings) != 1 {
+				t.Fatalf("want one warning, got %v", warnings)
+			}
+			for k, v := range tc.warn {
+				if warnings[0][k] != v {
+					t.Errorf("%s = %v, want %v", k, warnings[0][k], v)
+				}
+			}
+		})
 	}
 }
 
