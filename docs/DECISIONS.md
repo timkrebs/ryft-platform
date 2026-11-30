@@ -8462,3 +8462,14 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   takes as `updated`, so the labels go back. Not guarded in code: the ETL writes are manual, run by one operator, and
   no schedule runs an old image. **The rule: never run an older image's write after a newer one.** To undo a label
   change, revert it in the code and run a new image (its own `USDA_TRANSFORM_VERSION` bump), not the old image.
+
+## D328 — Flag writes refuse deleted account ids (2026-11-30)
+
+- **Context:** RFT-100 closes the flag write gap left open in D249.
+- **Decision:** `PUT /v1/admin/flags/{key}` returns `400` and names the first deleted id in request order.
+  `400`, not the `422` of the field checks: the body is well formed, but it names an id that can never be valid
+  again. The existing `422` checks run first. Only `deleted_users` decides whether an id is refused, so an id
+  with neither a user row nor a tombstone can still be added for a new tester.
+- **Rejected:** silently dropping the id would leave the operator unaware of the refusal.
+- **Residual:** a PUT racing the deletion of the same account can still store the id. The check and the
+  write are two statements, and D249's `DeleteUser` removes ids only from rows that hold them at that moment.

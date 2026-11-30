@@ -29,6 +29,32 @@ func (s *Store) Flags(ctx context.Context) ([]model.FeatureFlag, error) {
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.FeatureFlag, error) { return scanFlag(r) })
 }
 
+// DeletedUserIDs returns the input ids with tombstones, in input order.
+func (s *Store) DeletedUserIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUID, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT id FROM deleted_users WHERE id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	deleted := make(map[uuid.UUID]struct{})
+	var id uuid.UUID
+	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+		deleted[id] = struct{}{}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	var matches []uuid.UUID
+	for _, id := range ids {
+		if _, ok := deleted[id]; ok {
+			matches = append(matches, id)
+		}
+	}
+	return matches, nil
+}
+
 // PutFlag creates or replaces a flag; created says whether it was new.
 func (s *Store) PutFlag(ctx context.Context, f model.FeatureFlag) (model.FeatureFlag, bool, error) {
 	if f.AllowUserIDs == nil {
