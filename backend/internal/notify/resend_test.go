@@ -1,0 +1,120 @@
+package notify
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/timkrebs/ryft/internal/apns"
+	"github.com/timkrebs/ryft/internal/model"
+)
+
+// expiringAPNs is APNs answering every device's first alert with
+// ExpiredProviderToken, after running during(token) — the moment the request is
+// in flight. Silent pushes are accepted.
+type expiringAPNs struct {
+	mu     sync.Mutex
+	alerts map[string]int // alert requests per device token
+	during func(token string)
+}
+
+func newExpiringAPNs(t *testing.T, during func(string)) (*expiringAPNs, *apns.Client) {
+	t.Helper()
+	f := &expiringAPNs{alerts: map[string]int{}, during: during}
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if r.Header.Get("apns-push-type") != apns.PushAlert {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		token := strings.TrimPrefix(r.URL.Path, "/3/device/")
+		f.mu.Lock()
+		f.alerts[token]++
+		first := f.alerts[token] == 1
+		f.mu.Unlock()
+		if !first {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		f.during(token)
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"reason":"ExpiredProviderToken"}`)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	der, _ := x509.MarshalPKCS8PrivateKey(k)
+	c, err := apns.New(apns.Config{KeyID: "ABCDE12345", TeamID: "TEAMID1234", Topic: "dev.timkrebs.ryft",
+		PrivateKey: string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		URLs:       map[string]string{apns.Sandbox: srv.URL, apns.Production: srv.URL}}, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, c
+}
+
+func (f *expiringAPNs) count(token string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.alerts[token]
+}
+
+// D327: another account signs in on an install while its alert is in flight and
+// APNs answers ExpiredProviderToken. The client renews the provider token, but
+// reads the binding again first: the old account's alert is never resubmitted
+// to that install. The other install gets its alert after the renewal.
+func TestExpiredProviderTokenResendRechecksTheBinding(t *testing.T) {
+	s, st, _ := service(time.Date(2026, 10, 19, 7, 30, 0, 0, berlin), model.NotificationPrefs{})
+	f, c := newExpiringAPNs(t, func(token string) {
+		if token == "aaaa" {
+			st.move("aaaa")
+		}
+	})
+	s.APNs = c
+	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count("aaaa"); n != 1 {
+		t.Fatalf("the alert went %d times to the install handed off during the first request, want 1 (no resend)", n)
+	}
+	if n := f.count("bbbb"); n != 2 {
+		t.Fatalf("the other install's alert is resent after the renewal: %d requests, want 2", n)
+	}
+	if got := st.claims[key("2026-10-19", model.NotifyMorningScore)]; got != 1 {
+		t.Fatalf("one device took the alert: claims %v", st.claims)
+	}
+}
+
+// A binding that cannot be read before the resend is not resent to either: the
+// event fails, its claim is released for the broker's retry.
+func TestExpiredProviderTokenResendSkipsAnUnreadableBinding(t *testing.T) {
+	s, st, _ := service(time.Date(2026, 10, 19, 7, 30, 0, 0, berlin), model.NotificationPrefs{})
+	st.recipient.Tokens = tokens[:1]
+	f, c := newExpiringAPNs(t, func(string) {
+		st.mu.Lock()
+		st.checkErr = errors.New("db down")
+		st.mu.Unlock()
+	})
+	s.APNs = c
+	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err == nil {
+		t.Fatal("an unreadable binding before the resend fails the event for a retry")
+	}
+	if n := f.count("aaaa"); n != 1 {
+		t.Fatalf("the alert went %d times, want 1 (no resend)", n)
+	}
+	if _, ok := st.claims[key("2026-10-19", model.NotifyMorningScore)]; ok {
+		t.Fatalf("the claim is released: %v", st.claims)
+	}
+}

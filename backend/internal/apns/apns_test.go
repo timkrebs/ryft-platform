@@ -56,7 +56,10 @@ func newFake(t *testing.T) (*fakeAPNs, *Client) {
 			_, _ = io.WriteString(w, `{"reason":"ExpiredProviderToken"}`)
 		case strings.HasSuffix(r.URL.Path, "/gone"):
 			w.WriteHeader(http.StatusGone)
-			_, _ = io.WriteString(w, `{"reason":"Unregistered","timestamp":1}`)
+			_, _ = io.WriteString(w, `{"reason":"Unregistered","timestamp":1792386000123}`)
+		case strings.HasSuffix(r.URL.Path, "/gone-odd"):
+			w.WriteHeader(http.StatusGone)
+			_, _ = io.WriteString(w, `{"reason":"Unregistered","timestamp":"yesterday"}`)
 		case strings.HasSuffix(r.URL.Path, "/bad"):
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"reason":"BadDeviceToken"}`)
@@ -108,6 +111,24 @@ func TestSendAlert(t *testing.T) {
 	}
 }
 
+// D327: Immediately sends apns-expiration 0 (deliver now or never); no
+// expiration sends no header.
+func TestExpirationHeader(t *testing.T) {
+	f, c := newFake(t)
+	for _, exp := range []time.Time{Immediately, {}} {
+		if _, err := c.Send(context.Background(), Notification{Token: "abc", Env: Sandbox, PushType: PushAlert,
+			Payload: []byte(`{}`), Expiration: exp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.requests[0].Header.Values("apns-expiration"); len(got) != 1 || got[0] != "0" {
+		t.Errorf("Immediately: apns-expiration %q, want [\"0\"]", got)
+	}
+	if got := f.requests[1].Header.Values("apns-expiration"); len(got) != 0 {
+		t.Errorf("zero: apns-expiration %q, want none", got)
+	}
+}
+
 func TestBackgroundPriorityAndGoneTokens(t *testing.T) {
 	f, c := newFake(t)
 	res, _ := c.Send(context.Background(), Notification{Token: "abc", Env: Production, PushType: PushBackground, Payload: []byte(`{}`)})
@@ -122,6 +143,19 @@ func TestBackgroundPriorityAndGoneTokens(t *testing.T) {
 	}
 	if (Result{Status: 400, Reason: "PayloadTooLarge"}).Gone() || (Result{Status: 429}).Gone() {
 		t.Fatal("only a dead token is gone")
+	}
+}
+
+// A 410 says since when the token is invalid (milliseconds since the epoch), so
+// notify keeps a binding registered after that. A 400, or a timestamp that is
+// not a positive number, carries none, and the reason still decodes.
+func TestGoneCarriesTheInvalidationTime(t *testing.T) {
+	_, c := newFake(t)
+	for path, want := range map[string]time.Time{"gone": time.UnixMilli(1792386000123), "gone-odd": {}, "bad": {}} {
+		res, err := c.Send(context.Background(), Notification{Token: path, Env: Sandbox, PushType: PushAlert, Payload: []byte(`{}`)})
+		if err != nil || !res.Gone() || !res.InvalidSince.Equal(want) || res.Reason == "unrecognised" {
+			t.Errorf("%s: %+v %v, want invalid since %v", path, res, err, want)
+		}
 	}
 }
 
@@ -183,6 +217,38 @@ func TestProviderTokenReuseAndRenewal(t *testing.T) {
 	f.mu.Unlock()
 	if res := send(); !res.OK() || len(f.requests) != 5 {
 		t.Fatalf("an expired provider token is renewed and the request repeated once: %+v (%d requests)", res, len(f.requests))
+	}
+}
+
+// The resend after ExpiredProviderToken runs n.BeforeResend first: its error
+// stops the resend and comes back with APNs' 403, so notify does not resubmit a
+// payload whose binding changed while the first request was in flight (D327).
+// It is not called when no resend is due.
+func TestBeforeResendGuardsTheRetry(t *testing.T) {
+	f, c := newFake(t)
+	calls := 0
+	veto := errors.New("binding changed")
+	n := Notification{Token: "abc", Env: Sandbox, PushType: PushAlert, Payload: []byte(`{}`),
+		BeforeResend: func(context.Context) error { calls++; return veto }}
+	if res, err := c.Send(context.Background(), n); err != nil || !res.OK() || calls != 0 {
+		t.Fatalf("no expiry, no check: %+v %v (%d calls)", res, err, calls)
+	}
+	f.mu.Lock()
+	f.expire = true
+	f.mu.Unlock()
+	res, err := c.Send(context.Background(), n)
+	if !errors.Is(err, veto) || res.Status != http.StatusForbidden || res.Reason != "ExpiredProviderToken" || calls != 1 {
+		t.Fatalf("vetoed resend: %+v %v (%d calls)", res, err, calls)
+	}
+	if len(f.requests) != 2 {
+		t.Fatalf("the payload went %d times in all, want 2 (no resend)", len(f.requests))
+	}
+	f.mu.Lock()
+	f.expire = true
+	f.mu.Unlock()
+	n.BeforeResend = func(context.Context) error { calls++; return nil }
+	if res, err := c.Send(context.Background(), n); err != nil || !res.OK() || calls != 2 || len(f.requests) != 4 {
+		t.Fatalf("allowed resend: %+v %v (%d calls, %d requests)", res, err, calls, len(f.requests))
 	}
 }
 
