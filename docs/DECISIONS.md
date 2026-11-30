@@ -8856,7 +8856,55 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   an old revision's registration that moves an install to another account fails on the device index (`500`);
   the app sends the registration again. Its rows have no `auth_iat` (I7 does not order them). Until the notify
   revision with I6 serves, an alert can follow a handoff as before. Accepted: a window of minutes during a
-  rollout, and no binding is lost.
+  rollout, and no binding is lost. Alerts APNs queued **before** this rollout (stored under the old expiration, up
+  to 12 hours; morning alerts until local midnight) can still arrive after a handoff, since I8 covers only alerts
+  the new revision sends. Accepted as a one-off window (Codex round 5 of #283).
+
+## D326 — A sync page drops and counts invalid records (RFT-126, 2026-11-30)
+
+The app commits its HealthKit anchor only after a `200`. A single zero-duration workout could keep the same
+page at the front of every backfill. Ingest now stores the rest of the page and returns `200` even when every
+record is dropped, so the app can advance its anchor.
+
+- **Samples:** drop a missing or zero `start`, an `end` before `start`, and `body_mass` with a unit other than
+  `kg` or a value outside 25–350 inclusive. A point sample with equal start and end is valid.
+- **Sleep segments:** drop an `end` at or before `start`.
+- **Workouts:** drop a missing or nil UUID `id`, or an `end` at or before `start`. A present `tz_offset_sec`
+  outside −64800 to 64800 inclusive is cleared, not a drop (amended after Codex round 1 on #286): HealthKit
+  replaces an edited workout with a new UUID and the old one in `deleted` of the same page, so dropping the new
+  copy for its optional offset would lose both for good. A null offset is what an app that sends none stores
+  already; nothing computes with a HealthKit workout's offset (days come from the account's time zone, the
+  coaching read takes it as 0, `wearables.Workout.Valid` accepts 0). A kept workout with an empty activity still
+  gets `other`.
+- **Order:** the Fitness gate first (amended after Codex round 1 on #286): a Fitness sample the account may not
+  sync is dropped unread and counted `unknown_type`, so nothing derived from its value (a body mass out of
+  range) reaches the counts or the log. Then unknown types or reserved sources (samples, sleep and workouts), then
+  `invalid`, then `outside_window`, then the existing plausibility and user-entered rules. This gives a missing
+  sample start the `invalid` reason before a zero timestamp can be treated as outside the window.
+- **Counters:** `ignored.<kind>.invalid` distinguishes unusable content on recognised records from the
+  record types, sources and Fitness rules covered by `unknown_type`. The app can report malformed records
+  separately. `ryft_sync_ignored_total` gains `reason="invalid"` for the same drops.
+- **Optional metadata:** clear `source_bundle_id` over 255 bytes on every kept record. Clear `app_version`
+  and `os_version` over 64 bytes so the device receives no new value for the field. These strings are ancillary
+  metadata and the underlying records are usable. Neither clear increments `ignored`.
+- **Envelope:** a missing or nil `device_id`, invalid `cursor`, more than 5 000 workouts, or more than 2 000
+  deletions still returns `422` before storage. JSON decoding errors still return `400` before screening.
+  NUL stripping still runs as part of decoding.
+- **Logs:** a page with a drop or clear under these rules emits one `sync records invalid` warning. It carries
+  counts per kind and per cleared field only (`invalid_samples`, `invalid_sleep`, `invalid_workouts`,
+  `tz_offset_out_of_range`, `source_bundle_id_too_long`, `version_too_long`; no per-record reason, since
+  one such as "body mass out of range" says something about a weight) and the request's own keys (`request_id`, `route`, `user_id`,
+  as every ingest line does, so it joins its access line), never a value, a time, an id, a source or a version
+  string. `logs_test.go` pins it with the value-leak checker.
+- **Not changed here:** a reserved source stays `unknown_type`, screened before `invalid`: samples and sleep
+  (D257) and workouts (D330, #284, merged in). #271's oversized Fitness unit (D311) stays `unknown_type` too, inside
+  `implausible` with the value bounds. Moving either to `invalid` would split D257's reserved-source rule across two
+  counters and move contract rows the app already has (merge of main, 2026-11-30). A sleep segment or
+  workout with a zero `start` but a real `end` is still stored, as before: a new rule the app does not mirror
+  yet, its own change if wanted.
+- **SV1's question:** besides the envelope `422`s, only a JSON decode error refuses a page: a time Go's decoder
+  cannot parse (RFC 3339, years 0000–9999) or a number beyond `float64` is a `400` for the whole body, before
+  any record is looked at. The app mirrors those limits.
 
 ## D331 — M3: today's strain target from recovery and the Fitness load; sleep regularity and social jetlag beside it (RFT-145, 2026-11-30)
 
