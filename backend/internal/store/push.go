@@ -55,7 +55,8 @@ func (s *Store) UpdateNotificationPrefs(ctx context.Context, id uuid.UUID, p mod
 // ErrPushSuperseded is returned when the registration's access token is older than another
 // account's binding of the same install or token. One account at a time is
 // signed in on an install, so it was sent before its account signed out there
-// (a retry, a slow network); nothing changes (D327).
+// (a retry, a slow network); nothing changes (D327). The same holds for the
+// account's own binding of the token under another install ID.
 var ErrPushSuperseded = errors.New("push registration superseded by a newer account")
 
 // RegisterPushToken binds the install and token to the user, moving either
@@ -85,9 +86,14 @@ func (s *Store) RegisterPushToken(ctx context.Context, userID, deviceID uuid.UUI
 			return err
 		}
 		if iat != nil {
+			// Newer than this request: another account's binding of the install or
+			// token, or the account's own binding of the token under another install
+			// ID (moving it back would store the older iat, which a signed-out
+			// account's delayed request could then beat).
 			var newer bool
 			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM push_tokens
-				WHERE (token=$1 OR device_id=$2) AND user_id <> $3 AND auth_iat > $4)`,
+				WHERE auth_iat > $4 AND ((token=$1 OR device_id=$2) AND user_id <> $3
+				  OR token=$1 AND user_id=$3 AND device_id <> $2))`,
 				reg.Token, deviceID, userID, *iat).Scan(&newer); err != nil {
 				return err
 			}

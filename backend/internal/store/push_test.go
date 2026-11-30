@@ -356,6 +356,50 @@ func TestDelayedRegistrationKeepsTheNewerAccount(t *testing.T) {
 	}
 }
 
+// D327, Codex round 3 of #283: an account's own delayed registration under an
+// install ID it used before (a reinstall gives the install a new ID, the APNs
+// token stays) must not move the token back from its newer binding. Otherwise
+// the moved row carries the older iat, and a signed-out account's delayed
+// registration that is newer than it, but older than the binding it replaced,
+// would take the token.
+func TestDelayedSameAccountMoveKeepsTheNewerBinding(t *testing.T) {
+	_, pool, a, b := pushAccounts(t)
+	st := asPushRole(t, pool, "ryft_api")
+	ns := asNotify(t, pool)
+	ctx := context.Background()
+	oldID, newID := uuid.New(), uuid.New()
+	t0 := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	token := hexToken(newID)
+	current := model.PushRegistration{Token: token, Env: "production", Locale: "de", AuthIssuedAt: t0.Add(20 * time.Minute)}
+	if err := st.RegisterPushToken(ctx, a, newID, current); err != nil {
+		t.Fatal(err)
+	}
+	staleA := current
+	staleA.AuthIssuedAt = t0.Add(5 * time.Minute)
+	if err := st.RegisterPushToken(ctx, a, oldID, staleA); !errors.Is(err, ErrPushSuperseded) {
+		t.Fatalf("a's delayed registration under the old install id: %v, want ErrPushSuperseded", err)
+	}
+	staleB := model.PushRegistration{Token: token, Env: "production", Locale: "en", AuthIssuedAt: t0.Add(10 * time.Minute)}
+	if err := st.RegisterPushToken(ctx, b, oldID, staleB); !errors.Is(err, ErrPushSuperseded) {
+		t.Fatalf("signed-out b's delayed registration: %v, want ErrPushSuperseded", err)
+	}
+	if r, err := ns.Recipient(ctx, b); err != nil || len(r.Tokens) != 0 {
+		t.Fatalf("b holds no binding: %+v, %v", r.Tokens, err)
+	}
+	if got := onlyBinding(t, ns, a); got.DeviceID != newID || got.Token != token {
+		t.Fatalf("a keeps the newer binding: %+v", got)
+	}
+	// A newer registration of a's under another install id still moves the token.
+	moved := current
+	moved.AuthIssuedAt = t0.Add(30 * time.Minute)
+	if err := st.RegisterPushToken(ctx, a, oldID, moved); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyBinding(t, ns, a); got.DeviceID != oldID {
+		t.Fatalf("a's newer registration moves the token: %+v", got)
+	}
+}
+
 func TestNotificationPrefs(t *testing.T) {
 	st, _ := testStore(t)
 	ctx := context.Background()

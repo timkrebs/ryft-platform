@@ -8615,8 +8615,11 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   token there, so a `POST` older than another account's binding of the same install or token was sent before its
   account signed out (a retry, a slow network). It answers `204` and changes nothing (`ErrPushSuperseded`, log
   `push registration superseded`); before, it evicted the newer account's binding and sent the old account's
-  alerts to the new account's lock screen. An account's own re-registration never moves its `auth_iat` back. A
-  newer sign-in of the first account takes the install back. Server-only: the app sends nothing new.
+  alerts to the new account's lock screen. An account's own re-registration never moves its `auth_iat` back. An
+  account's own `POST` that would move its token to another install ID is refused the same way (`204`, no change)
+  when its `iat` is older than the token's stored `auth_iat`: moved back, the row would carry the older `iat`,
+  and a signed-out account's delayed `POST` newer than that, but older than the binding it replaced, would take
+  the token (Codex round 3 of #283). A newer sign-in of the first account takes the install back. Server-only: the app sends nothing new.
 - A refused or failed `POST` (for example, an invite gate or an offline install) leaves the previous account's
   binding in place until registration by the new account succeeds. The claim-on-authenticate in open PR #231
   covers that case and is compatible with device uniqueness.

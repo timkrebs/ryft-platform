@@ -48,8 +48,9 @@ func (h *handler) registerPush(w http.ResponseWriter, r *http.Request) {
 	err = h.st.RegisterPushToken(r.Context(), userOf(r).ID, device, reg)
 	switch {
 	case errors.Is(err, store.ErrPushSuperseded):
-		// Sent before its account signed out of this install; the account signed
-		// in there since keeps it. Nothing for the app to do (D327).
+		// Older than a binding of the install or token: another account's (sent
+		// before its account signed out here) or this account's under another
+		// install ID. The newer binding stays. Nothing for the app to do (D327).
 		h.log.InfoContext(r.Context(), "push registration superseded")
 	case err != nil:
 		httpx.Fail(w, r, err)
