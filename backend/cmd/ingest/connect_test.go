@@ -725,7 +725,7 @@ func TestSyncScreenDropsTheReservedSource(t *testing.T) {
 			{Type: "hrv_rmssd", Start: now, End: now, Source: "App"}},
 		Sleep: []model.SleepSegment{{Start: now, End: now.Add(time.Hour), Stage: "core", Source: "ryft-direct-fake"}, {Start: now, End: now.Add(time.Hour), Stage: "core", Source: "Watch"}},
 	}
-	ig := screen(&req, now)
+	ig, _ := screen(&req, now)
 	if len(req.Samples) != 2 || len(req.Sleep) != 1 || ig.Samples.UnknownType != 1 || ig.Sleep.UnknownType != 1 {
 		t.Fatalf("samples %d sleep %d ignored %+v", len(req.Samples), len(req.Sleep), ig)
 	}
@@ -747,7 +747,7 @@ func TestSyncScreenDropsReservedWorkoutSources(t *testing.T) {
 		{ID: uuid.New(), Activity: "running", Start: now.Add(-time.Hour), End: now, Source: "Apple Watch"},
 		{ID: uuid.New(), Activity: "running", Start: now.Add(-time.Hour), End: now, Source: "ryft-sessions"}, // not reserved
 	}}
-	ig := screen(&req, now)
+	ig, _ := screen(&req, now)
 	if len(req.Workouts) != 2 || ig.Workouts != (model.IgnoredCounts{UnknownType: 2}) {
 		t.Fatalf("workouts %+v ignored %+v", req.Workouts, ig.Workouts)
 	}

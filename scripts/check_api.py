@@ -496,14 +496,17 @@ if os.environ.get("AUTH_MODE", "apikey") == "apikey":
     consent(KEY_D)
     status, _, _ = raw("POST", "/v1/sync", jbody(tiny), base=INGEST, key=KEY_D)
     check(status == 200, f"sync after consent: {status}")
-    # The same page again, plus a type the server does not know: counted, not refused (D91).
-    again = {**tiny, "samples": tiny["samples"] + [{"type": "blood_glucose", "start": iso_now(), "end": iso_now(), "value": 5,
-                                                    "unit": "mmol/L", "source": "check-d"}]}
+    # The same page again, plus a type the server does not know and a zero-duration workout: counted, not
+    # refused (D91, D326).
+    now = iso_now()
+    again = {**tiny, "samples": tiny["samples"] + [{"type": "blood_glucose", "start": now, "end": now, "value": 5,
+                                                    "unit": "mmol/L", "source": "check-d"}],
+             "workouts": [{"id": str(uuid.uuid4()), "activity": "running", "start": now, "end": now, "source": "check-d"}]}
     status, _, sr = raw("POST", "/v1/sync", jbody(again), base=INGEST, key=KEY_D)
     check(status == 200 and sr["accepted"] == {"samples": 0, "sleep": 0, "workouts": 0} and sr["samples"] == 0
-          and sr["ignored"]["samples"] == {"duplicate": 1, "outside_window": 0, "unknown_type": 1, "unknown_id": 0}
-          and sr["ignored"]["sleep"] == {"duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0}
-          and sr["ignored"]["workouts"] == {"duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0}
+          and sr["ignored"]["samples"] == {"duplicate": 1, "outside_window": 0, "unknown_type": 1, "unknown_id": 0, "invalid": 0}
+          and sr["ignored"]["sleep"] == {"duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 0}
+          and sr["ignored"]["workouts"] == {"duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 1}
           and sr["deleted"] == {"samples": 0, "sleep": 0, "workouts": 0}
           and sr["scoring"]["queued_days"] == sr["days_touched"] and sr["scoring"]["expected_within_sec"] >= 1,
           f"SyncResponse: accepted, ignored, scoring: {status} {sr}")

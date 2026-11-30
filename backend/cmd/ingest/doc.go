@@ -18,8 +18,8 @@
 //     a 500.
 //   - NULs in strings are stripped, not refused: the app does not retry a 422,
 //     and one NUL from a device name would stall that upload stream for good.
-//   - Unknown sample types and sleep stages, and records too far in the future or
-//     past, are dropped and counted (ignored.*) rather than failing the sync.
+//   - Envelope validation can refuse the page. Unknown types, invalid records and
+//     records outside the window are dropped and counted in ignored.* (D326).
 //
 // See docs/API.md → POST /v1/sync; D78, D87, D101, D129, D144, D145, D218, D219.
 package main
