@@ -41,6 +41,10 @@
       "nullable": true,
       "type": "object"
     },
+    "energy": {
+      "$ref": "DayEnergy",
+      "nullable": true
+    },
     "hrr_bpm": {
       "nullable": true,
       "type": "number"
@@ -171,6 +175,7 @@
     "computed_at",
     "day",
     "details",
+    "energy",
     "hrr_bpm",
     "hrv_baseline_ms",
     "hrv_ms",
