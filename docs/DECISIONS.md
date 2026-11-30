@@ -8419,6 +8419,203 @@ items are recorded here instead of another review round.
   any OFF pin, if one is wanted.
 - Rollback: revert, and pin the previous ETL image.
 
+## D311 — Read fitness samples on the day routes and store active time (C1 PR 5, 2026-11-27)
+
+- **VO₂ max, its 7-day change and heart-rate recovery are readings.** The two day routes fill
+  the three fields only on stored scores, using each sample's start in the caller's local calendar.
+  One user-scoped VO₂ max query covers the span from 37 days before the first score to midnight
+  after the last. One user-scoped recovery query covers the scored rows' span, with the same end.
+  The sample reads keep a fixed query count even across long ranges. Late and deleted samples show
+  on the next request. Same-start VO₂ max ties take the larger reading, and the change used the
+  original readings before rounding (the shown, rounded values since the amendment below). The
+  never-scored placeholder has four `null` fitness fields.
+- **Bounds and sources.** As D307 promised, the readers filter implausible values. VO₂ max counts from
+  10 to 100 ml/kg/min and recovery from 1 to 120 bpm (0 since the amendment below), both inclusive; a
+  value outside is ignored. The tile shows the newest reading from any source. The 7-day change compared
+  it only with an earlier reading from the same source (replaced by the amendment below: the value shown
+  for day − 7).
+- **The read uses the samples already stored for the caller.** The ingest flag and policy gate
+  control storage (D307). A day request can return the caller's stored readings after the flag
+  turns off (the derived fields only under a covering grant since the amendment below). The feature
+  adds no sample-value logging.
+- **Active time belongs in the scoring pass.** It already has the de-duplicated heart-rate points
+  and reserve used for day Strain, plus the day's workouts and duplicate decisions. Counting the
+  union of visible workout time and zone time there keeps raw heart rate off the unbounded day
+  range route. Migration 0077 (0071 until the merge with main of 2026-11-30; 0072–0076 were taken) adds a nullable `active_min` with a nonnegative check. `NULL` on
+  earlier scores persists until rescore. Active time is a result, so changing it does not trigger
+  a rescore of days later in its history window.
+- **Model 2026.11.2** records active time. Existing score values stay the same, and `affects` is
+  `[]`. Rescoring fills historical active time. The migration can remain if the code is reverted.
+- **Split from the contract plan.** The contract's plan (#264, PR 5 row) put all four in the scoring pass,
+  and the brief asked for all four on read. Each half takes the cheaper path: the readings on read, and
+  active time in the pass, because `GET /v1/days` has no range cap and raw heart rate per request would be
+  unbounded.
+- **Known edges** (as first merged; both closed by the amendment below). Workouts counted on the day they
+  start, so the minutes after midnight of a late workout counted on the next day only through its heart
+  rate. After a rollback to an older scoring image, that image's upsert does not write `active_min`, so a
+  re-scored row keeps the newer value, possibly stale, under the older `model_version`.
+- **Amended after Codex's review of #271 (round 1, five findings, each first reproduced by a test committed
+  red; `docs/work/2026-11-27-fitness-contract/review-pr5.md`).** None moves a shipped number: model
+  2026.11.2 is this PR's own, so no version bump; the goldens are regenerated for the changed active time.
+  - **Consent on read (7).** `vo2max_delta_7d`, `hrr_bpm` and `active_min` are derived for the Fitness
+    tiles and are served only while the caller's current consent (the auth middleware's read) is to a policy
+    version that covers them: `model.NamesProfileBody`, the one list ingest's Fitness gate and the profile
+    gate read; no second list. Otherwise they are `null`, whatever `CONSENT_ENFORCE` says, and the recovery
+    samples are not read. `vo2max` is a stored reading synced and counted since 2026-10-31, before D304, and
+    stays readable as stored. The storage gate (D307) is unchanged; this closes the read side: a stored
+    recovery reading from a covered period is not served under a withdrawal or a non-covering version.
+    Smoke is unaffected: it asserts none of the three, and the local stack consents to 2026-11-28.
+  - **Active time across midnight (8).** The pass counts every visible workout that overlaps the local day,
+    clipped to it: this date's (with the duplicates it decides) and those that started up to `dupLongest`
+    (36 h) before midnight and run past it, visible as their own date's pass stored them. On the ingest side a
+    workout queues its end date besides its start and the next date (`touchedDays`, the deletion and the
+    same-source fold), and a workout **moved** under its id queues the dates it left (old start, the next,
+    old end, and the day before when a session sits on it): `movedWorkoutDays` reads the stored times under
+    the apply lock before the upsert, and the write's own transaction queues them and writes their ingested
+    event, so a failed apply and an identical re-send (which moves nothing) cannot lose them. Edge: a workout
+    longer than 36 h that started before the lookback is not counted on its later dates (48 h and stated
+    exactly since the verify pass below).
+  - **Rollback (9).** The routes serve `active_min` only from rows whose `model_version` is
+    `scoring.ActiveMinModel` (2026.11.2) or later, compared as numbers (`ModelAtLeast`): the column an older
+    image left behind is `null` until a 2026.11.2 pass rescores the row.
+  - **VO₂ change (10).** The change is from the value **shown for day − 7** (that day's own `vo2max`, any
+    source), both rounded as shown, as `API.md` promised ("the same value as of 7 days earlier"). The
+    same-source rule above is replaced: a device switch is a change the user saw, and the shown change is
+    exactly the difference of the two tiles (the 0.1 rounding gap is gone). The window is day − 36 to
+    day − 6, as before, and the change still needs a reading in the last 7 days.
+  - **Recovery 0 bpm (11).** The reader's lower bound is 0, the bound ingest stores (D312); NaN and
+    negatives stay out.
+- **Amended after the verify pass on the round-1 fixes (2026-11-30; no blockers; the table is in
+  `review-pr5.md`).** No shipped number moves: 2026.11.2 is still this PR's own model, so no version bump.
+  - **Active time is stored only under a consent that names it (P1).** The 2026-11-26 policy does not name
+    active time; 2026-11-28 does. Scoring computes and stores `active_min` only when the user's current
+    consent (the row `GetUser` reads at the start of the pass) is to a version in `model.NamesProfileBody`,
+    whatever `CONSENT_ENFORCE` says (`activeGranted`, its own file, so it sits beside #270's `restingGrant`
+    without touching it); otherwise the column is `NULL`, and the day's other values are unchanged. A
+    consent to an older version clears the column on the day's next pass. The other way round, a grant of
+    2026-11-28 does not fill the days already scored without it: they keep `null` until they are scored
+    again (a later sync of the day, or the rescore that ships 2026.11.2 if it runs after the grant). Not
+    changed here: queuing a rescore on a grant would be a new data flow on the consent route; open in
+    `docs/STATUS.md`. **Accepted residual (withdrawn by Codex round 2 below: the value is now rechecked
+    under the consent lock): no recheck under the consent lock when the row is stored.** A withdrawal (or a grant of an older version) that
+    commits between the pass's read of the user and its upsert leaves the value computed under the old
+    consent in the row until the day is scored again. It is never served: the day routes serve
+    `active_min` only under a covering current consent (finding 7 above), and that read already sees the
+    withdrawal. The read side has its own residual, also accepted: the auth middleware reads the consent
+    once per request, so a withdrawal that commits during a request's handling is honoured from the next
+    request on (one response window). Unlike #270's resting energy, active time is not rechecked
+    under the lock: the served value is what matters, and it is gated on read; active time also feeds no
+    other number (not a history input).
+  - **VO₂ max stays served under any consent (P2; overruled by the architect in Codex round 2 below).** No code change. Every published policy, 2026-11-26
+    included, lists VO₂ max among the collected data, and the tile shows a stored reading as it was
+    recorded, with no derivation. Only its 7-day change is new in 2026-11-28 (a derived trend), and that is
+    gated with recovery and active time.
+  - **Moved dates are queued and announced once (C2).** The write's transaction queues the dates a moved
+    workout left and writes their ingested event; the handler no longer adds them to `Apply.Days` (that
+    queued them again and named them in a second event). They join the apply's days in the response only
+    (`days_touched`, `scoring.queued_days`), and the outbox is flushed when either has days. The double
+    queue was harmless (idempotent handler, D100); this removes the second event.
+  - **The cross-midnight lookback is 48 h (C3):** `activeLookback` = `dupMargin` + `dupLongest`, the
+    longest workout the duplicate decision sees whole. **Remaining edge, exactly:** a workout counts on a
+    date only if it started at most 48 h before that date's local midnight, so a workout longer than 48 h
+    is not counted on the dates whose midnight is more than 48 h after its start; and ingest queues a
+    workout's start date, the date 24 h after its start and its end date, so the dates in between (only
+    a workout longer than 48 h has any) are not rescored when it is added, moved or deleted. The goldens'
+    longest workout is 17.5 h.
+  - **Tests (C1, C6) and a comment (C4).** `TestWorkoutMoveQueuesTheOldDates` adds the write-commits,
+    apply-fails, identical-re-send case with an old end date that is not the start + 24 h date;
+    `TestDaysRecoverySamplesAreNotReadWithoutACoveringGrant` spies on the handler's statements (a pgx query
+    tracer) and finds no recovery read without a covering consent. The comment in `movedWorkoutDays` now
+    says that `upsertWorkouts` sorts by (start, id) and why comparing the request's last copy is harmless.
+  - **Goldens.** The golden users now consent to 2026-11-28 (`goldenPolicy`) instead of the placeholder
+    `golden`, so the files keep pinning `active_min`; no stored value in them moves (the 48 h lookback
+    finds no workout the 36 h one missed). The generator has no basal energy, so #270's `resting_kcal`
+    stays `null` in the files after the two merge.
+- **Amended after Codex's review of #271 at `fcb865f` (round 2, five medium findings; 2026-11-30).** No shipped
+  number moves and the goldens stay as they are: 2026.11.2 is still this PR's own model, so no version bump.
+  - **The rule for consent races (the architect's, for this PR and the next).** Whatever is **persisted** is
+    rechecked under the consent lock (`lockApply`) at write time. A read-only computation in a request admitted
+    before the withdrawal committed may finish (in flight, as D320).
+  - **VO₂ max under a covering grant only (1).** The architect overrules P2 above: the 2026-11-28 policy lists the
+    VO₂ tile and its change as computed. Both day routes serve `vo2max` and `vo2max_delta_7d` only under a covering
+    current consent, like recovery and active time; otherwise both are `null` and no VO₂ sample is read
+    (`TestDaysFitnessTilesNeedACoveringGrant`, `TestDaysRecoverySamplesAreNotReadWithoutACoveringGrant`).
+  - **No change against an unscored day − 7 (2).** `vo2max_delta_7d` is `null` when day − 7 has no stored score:
+    no tile was published for it, so there is no value the user saw. The rule is in the pure function
+    (`VO2MaxOn(…, weekAgoScored)`, `TestVO2MaxDeltaNeedsAScoredWeekAgo`); the routes read the stored days with one
+    `ScoredDaysAfter` query over first − 7 … last − 7, so the query count per request stays fixed
+    (`TestDaysVO2DeltaNeedsAScoredWeekAgo`).
+  - **Every local date a workout overlaps (3).** Start, start + 24 h and end missed a day a workout covered whole
+    when that day is 23 h long (spring forward): 23:30 the day before to 01:00 the day after. One helper,
+    `model.LocalDatesOverlapping(start, end, loc)` (stepped by calendar date, an end at local midnight adds no
+    date; bounded by active time's horizon, since ingest bounds no workout's length: the start date, every later
+    overlapped date whose local midnight is at most 48 h after the start (`model.MaxOverlapSpan`, pinned equal to
+    `activeLookback` by `TestActiveLookbackIsTheRescoreHorizon`), and the last overlapped date, so a malformed
+    months-long record queues about four dates, not hundreds), now gives the dates on
+    insert (`touchedDays`), delete (`deleteWorkouts`), move (`movedWorkoutDays`, the old interval) and fold
+    (`planFold`; `TestLocalDatesOverlapping`, `TestPlanFoldQueuesEveryDateTheRemovedCopyOverlaps`,
+    `TestWorkoutMoveQueuesTheOldIntervalAcrossAClockChange`). The start + 24 h date (sleep need) and start − 24 h with a session (D178) stay as their own
+    rules. C3's queueing edge stays as exact as before: the dates a workout longer than 48 h covers beyond the
+    lookback are not queued, and are not counted either; its end date is still queued.
+  - **A Train edit across midnight (4).** `rescoreDays` (session edit and delete) queues the dates the old and
+    the new interval (`StartedAt` to `scoring.SessionEnd`) overlap, by the same helper
+    (`TestRescoreDaysQueuesEveryDateTheSessionOverlaps`). **Remaining edge:** completion announces one date (`session.completed`'s `Day`, the
+    start), so a session completed across midnight has its end date rescored only when something else queues
+    it; and the training import (`ImportSession`) queues start dates only. Both open in `docs/STATUS.md`; neither
+    changes an event shape here.
+  - **`active_min` rechecked under the lock (5).** Replaces the accepted residual above, by the rule. Scoring
+    hands the grant it computed active time under with the row (`activeGrant`, `store.ScoreRow.ActiveGrant`).
+    With a value to store, `UpsertDailyScore` runs in a read-committed transaction that takes `lockApply`, reads
+    the current consent and keeps `active_min` only if it is the same grant (by id, `sameGrant`); otherwise the
+    row is stored with `active_min` `NULL` and every other column as computed. A withdrawal or a re-grant between
+    the pass's read of the user and the write therefore stores nothing. Without a value the write stays one
+    statement on the pool. The same shape as #270's resting energy (`restingUnderGrant`), so the two merge side
+    by side (`TestUpsertDailyScoreActiveMinNeedsCurrentGrant`, `TestScoreRowCarriesTheActiveGrant`).
+- **Amended after Codex's review of #271 at `aafa0eb` (round 3, one high finding; 2026-11-30).** No number moves,
+  no model version change, the goldens stay as they are.
+  - **Bounded tile reads.** The two day routes no longer load every VO₂ max and recovery sample of the span (with
+    its unbounded `unit` and `source` text) into memory: one user-scoped VO₂ statement returns the newest plausible
+    reading of each local day in day − 36 … day of every row (`store.LatestSamplePerDay`, a lateral `LIMIT 1` per
+    day on `samples_user_type_start`), and one recovery statement returns the mean of each row's day's plausible
+    readings, averaged in PostgreSQL (`store.MeanSamplePerDay`). Each returns at most one row per needed day, only
+    timestamps and numbers; the bounds come from scoring (`VO2MaxBounds`, `HRRBounds`), which applies them again.
+    The values are the same: the newest reading of a window of whole local days is the newest of its days'
+    newest, and `HRRMean` of a day's one mean is that mean (half-up rounding of a float mean can differ in the
+    last place only on a .x5 edge, as before). Still two statements per request, whatever the span or density
+    (`TestDaysFitnessTilesReadBoundedRows`: about 3 700 VO₂ and 1 440 recovery readings and two rows with a
+    1 MiB unit; no statement naming either type returns more rows than needed days or selects `unit`/`source`).
+  - **Units capped at ingest.** `POST /v1/sync` drops a `vo2max` or `heart_rate_recovery` sample whose `unit` is
+    longer than 32 bytes and counts it in `ignored.samples.unknown_type`, like a sample outside its D312 bound
+    (`maxFitnessUnitLen` in `implausible`, `TestScreenDropsOversizedFitnessUnit`, `TestSyncDropsOversizedFitnessUnit`).
+    Not a `422` (app request SV1, RFT-126): the app does not retry a `422`, so one bad record would refuse the whole
+    sync and a build in the field would loop on it. Drop, not truncate: the app sends `ml/kg/min` and `bpm`, so only
+    a broken or hostile client meets it, and a truncated unit would be stored as if it were valid. Other types are
+    unchanged; rows already stored keep their unit, which the day routes no longer read.
+  - **Merged with #270 (main, 2026-11-30).** `UpsertDailyScore` holds both consent-bound columns: with active minutes
+    or a `RestingGrant`, one read-committed transaction takes `lockApply` once, reads the current consent once
+    (`consentUnderLock`) and checks `active_min` against `ActiveGrant` and `resting_kcal` against `RestingGrant`, each
+    as before (D310's keep-the-stored-total and its two counters unchanged). The golden files carry both columns;
+    the manifest's `fields` digest is the union's.
+- **Amended after Codex's review of #271 at `5c4bc54` (round 4; the architect's decision; 2026-11-30).** No number
+  moves, no model version change, the goldens and the contract stay as they are.
+  - **The tile reads are optional.** The three tile statements (the VO₂ max per day, the recovery mean per day,
+    `ScoredDaysAfter`) share one short deadline, `optionalReadTimeout` (2 s, the constant #270's net-energy reads
+    already use, renamed from `energyDiaryTimeout`; one deadline per group, not per read). On a timeout or an error
+    both day routes still answer `200`, with `vo2max`, `vo2max_delta_7d` and `hrr_bpm` `null` for every row, and log
+    one fixed warn line, `fitness tiles unavailable` with `reason` `deadline` or `read_error` (never the error,
+    which could carry database values). `active_min` is a column of the stored row, read by the route's required
+    score read, not by a tile statement, so it is served as before (`TestDaysFitnessTilesBlockedReadIsNull`: the
+    `samples` table locked, both routes `200` within the deadlines, the three tiles `null`, `active_min` 24, one
+    warn line per route). The VO₂ max plausibility bounds were already applied in SQL in round 3 (scoring's
+    `VO2MaxBounds`), so an implausible reading is never scanned past in Go.
+  - **Accepted risk: the scan cost (no rollups now).** The per-day statements still scan up to every sample of a
+    needed day on `samples_user_type_start` (the VO₂ lateral stops at the first plausible row per day; the
+    recovery mean reads all of a day's). At beta scale (a handful of readings per day) that is milliseconds; the
+    deadline caps the cost of a pathological history at 2 s of one of the API's four pooled connections and costs
+    only the three tiles. **Not done:** a per-day rollup of the newest VO₂ max and the recovery mean, written by
+    the scoring pass, which would make the read one indexed row per day; revisit if the warn line shows up in
+    production or the beta grows past the scale the pool is sized for.
+
 ## D310 — Net energy on read: a stored resting total, Henry by age band, no model bump (C1 PR 4, 2026-11-27)
 
 - **Context:** implementation PR 4 of D304: `DailyScore.energy` on `GET /v1/days` and `GET /v1/days/{day}`.

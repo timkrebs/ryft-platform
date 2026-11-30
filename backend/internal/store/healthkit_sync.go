@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -83,9 +84,21 @@ func requireGrant(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model.C
 	return nil
 }
 
+// Moved is how WriteHealthKitRecords hands on the dates a moved workout left (D311): a workout re-sent under its
+// id with other times no longer counts where it was, so its old dates need scoring like a deletion's.
+type Moved struct {
+	Loc  *time.Location               // the user's tz; nil: moves are not looked for
+	Emit func(pgx.Tx, []string) error // runs in the write's transaction with the old dates (the outbox insert)
+}
+
 // WriteHealthKitRecords stores the request's device and records under the same
 // lock as consent withdrawal. A nil grant is reserved for explicit unenforced modes.
-func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant *model.Consent, req model.SyncRequest) (counts model.SyncCounts, sourceErr, err error) {
+// The local dates a moved workout left (its old start and end, the day after the
+// start, and the day before when a session sits on it: deleteWorkouts' days) are
+// queued and announced through moved.Emit in the same transaction, so they are
+// rescored even when the apply that follows fails and the re-sent request moves
+// nothing; they are returned for the response's days.
+func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant *model.Consent, req model.SyncRequest, moved Moved) (counts model.SyncCounts, movedDays []string, sourceErr, err error) {
 	err = s.healthKitTx(ctx, user, grant, func(tx pgx.Tx) error {
 		if err := touchDevice(ctx, tx, user, req.DeviceID, req.DeviceName, req.AppVersion, req.OSVersion); err != nil {
 			return fmt.Errorf("device: %w", err)
@@ -98,8 +111,16 @@ func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant
 		if counts.Sleep, err = upsertSleep(ctx, user, req.Sleep, run); err != nil {
 			return fmt.Errorf("sleep: %w", err)
 		}
+		if moved.Loc != nil {
+			if movedDays, err = movedWorkoutDays(ctx, tx, user, req.Workouts, moved.Loc); err != nil {
+				return fmt.Errorf("moved workouts: %w", err)
+			}
+		}
 		if counts.Workouts, err = upsertWorkouts(ctx, user, req.Workouts, run); err != nil {
 			return fmt.Errorf("workouts: %w", err)
+		}
+		if err := queueAndEmit(ctx, tx, user, movedDays, moved.Emit); err != nil {
+			return fmt.Errorf("moved workouts: %w", err)
 		}
 		// Device source metadata remains best effort. A savepoint keeps a failure
 		// from aborting storage of the health records.
@@ -111,6 +132,50 @@ func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant
 		return nil
 	})
 	return
+}
+
+// movedWorkoutDays reads, in tx before the upsert, the stored times of the request's workouts and returns the
+// local dates of those the upsert will move: the days deleteWorkouts queues for the old row. A ryft-session row is
+// never moved by a sync (upsertWorkouts), so it is skipped.
+func movedWorkoutDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, in []model.Workout, loc *time.Location) ([]string, error) {
+	if len(in) == 0 {
+		return nil, nil
+	}
+	next := map[uuid.UUID]model.Workout{}
+	ids := make([]uuid.UUID, 0, len(in))
+	for _, w := range in {
+		if _, dup := next[w.ID]; !dup {
+			ids = append(ids, w.ID)
+		}
+		// The request's last copy of an id is compared. upsertWorkouts sorts by (start, id) before the batch, so
+		// the copy that stays is the one with the latest start, not necessarily this one. Harmless: a stored row
+		// that equals one of the request's copies has that copy's dates queued by the request anyway (touchedDays);
+		// only the day before, for a row with a session, is then not added.
+		next[w.ID] = w
+	}
+	rows, err := tx.Query(ctx, `SELECT id, start_at, end_at, session_id IS NOT NULL FROM workouts
+		WHERE user_id=$1 AND id = ANY($2) AND source <> $3`, user, ids, model.SessionSource)
+	if err != nil {
+		return nil, err
+	}
+	days := newDaySet(loc, nil)
+	var id uuid.UUID
+	var start, end time.Time
+	var hasSession bool
+	if _, err := pgx.ForEachRow(rows, []any{&id, &start, &end, &hasSession}, func() error {
+		if w := next[id]; !w.Start.Equal(start) || !w.End.Equal(end) {
+			// The old interval's dates (model.LocalDatesOverlapping), as deleteWorkouts queues them.
+			days.addInterval(start, end)
+			days.addTime(start.Add(24 * time.Hour))
+			if hasSession {
+				days.addTime(start.Add(-24 * time.Hour))
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	return days.sorted(), nil
 }
 
 // ApplyHealthKit commits deletions, queue updates and the device cursor together.
