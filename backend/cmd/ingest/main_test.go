@@ -84,26 +84,30 @@ func TestValidateBetaFields(t *testing.T) {
 	}
 }
 
-// The units of the Fitness tiles' types are capped (Codex round 3 on #271): an oversized unit is a 422 like the
-// other free-text limits, so the day routes never meet one stored from now on. Other types keep theirs as before.
-func TestValidateFitnessUnitLength(t *testing.T) {
+// The units of the Fitness tiles' types are capped (Codex round 3 on #271), so the day routes never meet an oversized
+// one stored from now on. Such a sample is dropped and counted unknown_type, never a 422 (RFT-126: the app does not
+// retry a 422, one bad record would refuse the whole sync). Other types keep their unit unchecked.
+func TestScreenDropsOversizedFitnessUnit(t *testing.T) {
 	now := time.Now()
-	req := func(typ, unit string) model.SyncRequest {
-		return model.SyncRequest{DeviceID: uuid.New(), Samples: []model.Sample{{Type: typ, Start: now, End: now, Value: 40, Unit: unit}}}
+	sample := func(typ, unit string) model.Sample {
+		return model.Sample{Type: typ, Start: now, End: now, Value: 40, Unit: unit}
 	}
-	for _, typ := range []string{model.SampleVO2Max, model.SampleHeartRateRecovery} {
-		ok := req(typ, strings.Repeat("u", maxFitnessUnitLen))
-		if err := validate(&ok); err != nil {
-			t.Errorf("%s with a %d-byte unit: %v", typ, maxFitnessUnitLen, err)
-		}
-		long := req(typ, strings.Repeat("u", maxFitnessUnitLen+1))
-		if err := validate(&long); err == nil {
-			t.Errorf("%s with a %d-byte unit must be refused", typ, maxFitnessUnitLen+1)
-		}
+	limit, over := strings.Repeat("u", maxFitnessUnitLen), strings.Repeat("u", maxFitnessUnitLen+1)
+	req := model.SyncRequest{DeviceID: uuid.New(), Samples: []model.Sample{
+		sample(model.SampleVO2Max, limit), sample(model.SampleVO2Max, over),
+		sample(model.SampleHeartRateRecovery, limit), sample(model.SampleHeartRateRecovery, over),
+		sample(model.SampleSteps, over)}}
+	if err := validate(&req); err != nil {
+		t.Fatalf("an oversized unit must not be refused: %v", err)
 	}
-	other := req(model.SampleSteps, strings.Repeat("u", maxFitnessUnitLen+1))
-	if err := validate(&other); err != nil {
-		t.Errorf("steps keep their unit unchecked: %v", err)
+	ig := screen(&req, now)
+	if ig.Samples != (model.IgnoredCounts{UnknownType: 2}) || len(req.Samples) != 3 {
+		t.Fatalf("ignored %+v, kept %d samples, want 2 unknown_type and 3 kept", ig.Samples, len(req.Samples))
+	}
+	for _, s := range req.Samples {
+		if s.Type != model.SampleSteps && len(s.Unit) > maxFitnessUnitLen {
+			t.Fatalf("a %s sample with a %d-byte unit was kept", s.Type, len(s.Unit))
+		}
 	}
 }
 

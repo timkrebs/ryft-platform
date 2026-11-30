@@ -8584,11 +8584,13 @@ items are recorded here instead of another review round.
     last place only on a .x5 edge, as before). Still two statements per request, whatever the span or density
     (`TestDaysFitnessTilesReadBoundedRows`: about 3 700 VO₂ and 1 440 recovery readings and two rows with a
     1 MiB unit; no statement naming either type returns more rows than needed days or selects `unit`/`source`).
-  - **Units capped at ingest.** `POST /v1/sync` answers `422` for a `vo2max` or `heart_rate_recovery` sample
-    whose `unit` is longer than 32 bytes, like the other free-text limits (`maxFitnessUnitLen`,
-    `TestValidateFitnessUnitLength`). Reject, not truncate: the app sends `ml/kg/min` and `bpm`, so only a broken
-    or hostile client meets it, and a truncated unit would be stored as if it were valid. Other types are unchanged;
-    rows already stored keep their unit, which the day routes no longer read.
+  - **Units capped at ingest.** `POST /v1/sync` drops a `vo2max` or `heart_rate_recovery` sample whose `unit` is
+    longer than 32 bytes and counts it in `ignored.samples.unknown_type`, like a sample outside its D312 bound
+    (`maxFitnessUnitLen` in `implausible`, `TestScreenDropsOversizedFitnessUnit`, `TestSyncDropsOversizedFitnessUnit`).
+    Not a `422` (app request SV1, RFT-126): the app does not retry a `422`, so one bad record would refuse the whole
+    sync and a build in the field would loop on it. Drop, not truncate: the app sends `ml/kg/min` and `bpm`, so only
+    a broken or hostile client meets it, and a truncated unit would be stored as if it were valid. Other types are
+    unchanged; rows already stored keep their unit, which the day routes no longer read.
   - **Merged with #270 (main, 2026-11-30).** `UpsertDailyScore` holds both consent-bound columns: with active minutes
     or a `RestingGrant`, one read-committed transaction takes `lockApply` once, reads the current consent once
     (`consentUnderLock`) and checks `active_min` against `ActiveGrant` and `resting_kcal` against `RestingGrant`, each
