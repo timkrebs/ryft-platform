@@ -12,12 +12,13 @@ The user ran #272's image, apply and eight jobs on 2026-11-29 (results: the root
   `unchanged` rows keep the version of the write that last changed them):
   `SELECT dataset_version, count(*), min(imported_at), max(imported_at) FROM nutrition.food_sources WHERE provider='usda' AND dataset_version LIKE '%:foundation:%' GROUP BY 1 ORDER BY 2 DESC;`
   Compare the digest at the end with the 2026-10-29 dry run's `sha256`.
-- **Next portion heads** (PR `etl/sr-legacy-heads-2`, `etl: map the next SR Legacy portion heads`): `ear` (Kolben),
-  `roast` (Braten), `quart` (US-Quart, named, not converted: liquid or dry), `inch` (grams, like `cubic inch`), with
+- **Next portion heads** (PR `etl/sr-legacy-heads-2`, `etl: map the next SR Legacy portion heads`): `ear` (Kolben,
+  only on corn: other ears, pork's, keep the English source label), `roast` (Braten), `quart` (US-Quart, named, not converted: liquid or dry), `inch` (grams, like `cubic inch`), with
   plurals. Labels only, no grams. The USDA version gains `usda2` (`py-etl4:staples3:<kind>:usda2:<sha256>`). Without
   it the relabelled rows would be `conflict` (same version, new checksum) and nothing would be relabelled. Expected SR Legacy `unmapped_head`: 1,332 minus these eight spellings' counts
   in `sr-legacy-unmapped-heads.json` (this session could not read it). No image and no jobs now; the heads ship
-  with the next ETL image, whose writes show the relabelled foods as `updated`.
+  with the next ETL image, whose writes show the relabelled foods as `updated`. Rule (D325): never run an older
+  image's write after a newer one; it would put the old labels back.
 
 ## Training load: the fallback follows each rollup (2026-11-29, D308, D321, D324, PR #268)
 

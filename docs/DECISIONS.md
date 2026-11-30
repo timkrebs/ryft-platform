@@ -8422,7 +8422,12 @@ items are recorded here instead of another review round.
 ## D325 — The next SR Legacy portion heads (ear, roast, quart, inch); #272's Foundation expectation corrected (2026-11-29; amends D313)
 After #272's writes (2026-11-29) SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before D313). This pass maps
 the heads the brief named from that run's `unmapped_heads`, each decided on its own. Labels only; the grams stay USDA's.
-- **ear, ears** (sweet corn): count, "1 ear" / "1 Kolben".
+- **ear, ears** (sweet corn): count, "1 ear" / "1 Kolben", **only on corn**: the food's description names `corn` as a
+  word (`Unit.food`, `transform.CORN`; not popcorn, cornmeal or corned beef). On any other food, raw pork ears for one,
+  the portion keeps its source label in English, with no German label, and counts as an unmapped head: "Kolben" on a
+  pig's ear would be wrong, and the dry run's `unmapped_heads` shows how many such ears are left (Codex round 1).
+  The other three heads were checked for the same ambiguity and have none: a roast is a joint of meat on every food
+  with the head, a quart is named and not converted, an inch reads in grams.
 - **roast, roasts**: count, "1 roast" / "1 Braten".
 - **quart, quarts**: count, named and not converted, "1 US quart" / "1 US-Quart", like "US cup". Not the `volume`
   kind: that converts with the fluid-ounce factor. And SR Legacy uses the quart for both liquids (946 ml) and
@@ -8452,3 +8457,8 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
 - No migration, no API change, no image in this PR. The heads take effect with the next ETL image. Its SR Legacy and
   Foundation writes then show the relabelled foods as `updated`, and portion IDs do not move (the measure is unchanged).
 - Rollback: revert. Rows written with the new labels keep them until a write with the reverted image relabels them back.
+- **Accepted: an older image's write restores the old labels** (Codex round 1, medium). After a `usda2` write, a write
+  with an image from before it computes the old labels under its old dataset version, which `merge_catalog.sql`
+  takes as `updated`, so the labels go back. Not guarded in code: the ETL writes are manual, run by one operator, and
+  no schedule runs an old image. **The rule: never run an older image's write after a newer one.** To undo a label
+  change, revert it in the code and run a new image (its own `USDA_TRANSFORM_VERSION` bump), not the old image.

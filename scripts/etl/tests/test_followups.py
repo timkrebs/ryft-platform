@@ -362,10 +362,45 @@ class PortionHeadTests(unittest.TestCase):
     def test_the_next_heads_get_german_labels(self):
         for text, amount, en, de in self.NEXT_HEADS:
             with self.subTest(text=text, amount=amount):
-                label = clean_portion(text, amount, 900.0)
+                label = clean_portion(text, amount, 900.0, food="Corn, sweet, yellow, raw")
                 self.assertEqual((label.en, label.de, label.short_en, label.short_de, label.unmapped), (en, de, en, de, False))
                 self.assertLess(label.order, 100)
                 self.assertNotIn("ml", label.en)
+
+    # Codex round 1 on #277: "ear" is a corn cob only on corn. A pig's ear keeps its source label, English only.
+    SWEET_CORN = "Corn, sweet, yellow, raw"
+    PORK_EAR = "Pork, fresh, variety meats and by-products, ears, frozen, raw"
+
+    def test_an_ear_is_a_kolben_only_for_corn(self):
+        for food in (self.SWEET_CORN, "Corn, sweet, white, cooked, boiled, drained, without salt", "Corn on the cob"):
+            with self.subTest(food=food):
+                label = clean_portion("ear, medium", "1", 90.0, food=food)
+                self.assertEqual((label.en, label.de, label.unmapped), ("1 ear, medium", "1 Kolben, mittel", False))
+        for food in (self.PORK_EAR, "Popcorn, air-popped", "Beef, corned beef, brisket, cooked", "Cornmeal, whole-grain", None):
+            with self.subTest(food=food):
+                label = clean_portion("1 ear", "1", 113.0, food=food)  # usda_measures puts the amount in the text
+                self.assertEqual((label.en, label.de, label.short_en, label.short_de, label.unmapped),
+                                 ("1 ear", None, None, None, True))
+                self.assertIsNone(label.order)
+
+    def test_an_ear_through_a_usda_food(self):
+        corn = usda_food({"fdc_id": "999101", "description": self.SWEET_CORN, "nutrients": FDC_NUTRIENTS,
+                          "portions": [sr_row(1, "ear, medium (6-3/4\" to 7-1/2\" long)", 90.0)]}, "v")
+        self.assertEqual([(p.labels, p.short_label_de) for p in corn.portions],
+                         [({"en": "1 ear, medium", "de": "1 Kolben, mittel"}, "1 Kolben, mittel")])
+        notes = ImportNotes()
+        pork = usda_food({"fdc_id": "999102", "description": self.PORK_EAR, "nutrients": FDC_NUTRIENTS,
+                          "portions": [sr_row(1, "ear", 113.0)]}, "v", notes)
+        self.assertEqual([(p.labels, p.short_label_de) for p in pork.portions], [({"en": "1 ear"}, None)])
+        self.assertEqual(notes.summary()["unmapped_heads"], [{"head": "ear", "count": 1}])
+
+    def test_roast_quart_and_inch_do_not_depend_on_the_food(self):
+        # Checked for the same ambiguity: a roast is a joint of meat ("Braten") on every food that has the head, a
+        # quart is named and not converted, an inch reads in grams. None of the three changes meaning with the food.
+        for text, food in (("roast", self.PORK_EAR), ("quart", "Strawberries, raw"), ("inch cube", "Cheese, cheddar")):
+            with self.subTest(text=text):
+                self.assertEqual(clean_portion(text, "1", 50.0, food=food), clean_portion(text, "1", 50.0))
+                self.assertFalse(clean_portion(text, "1", 50.0).unmapped)
 
     def test_an_inch_reads_in_grams_like_a_cubic_inch(self):
         for text in ("1 inch cube", "1 inch slice", "2 inches"):
@@ -378,7 +413,8 @@ class PortionHeadTests(unittest.TestCase):
         notes = ImportNotes()
         modifiers = ("ear, large", "quart", "roast", "inch cube", "dollop")
         tally: dict = {}
-        portions = usda_measures([sr_row(i, text, 100.0 + i) for i, text in enumerate(modifiers, 1)], None, tally)
+        portions = usda_measures([sr_row(i, text, 100.0 + i) for i, text in enumerate(modifiers, 1)], None, tally,
+                                 food=self.SWEET_CORN)
         notes.record("999002", portions, tally, False)
         summary = notes.summary()
         self.assertEqual(summary["portions"]["unmapped_head"], 1)
