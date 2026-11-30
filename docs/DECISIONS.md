@@ -8858,6 +8858,130 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   revision with I6 serves, an alert can follow a handoff as before. Accepted: a window of minutes during a
   rollout, and no binding is lost.
 
+## D331 — M3: today's strain target from recovery and the Fitness load; sleep regularity and social jetlag beside it (RFT-145, 2026-11-30)
+
+- **Context:** RFT-145 (M3) asks for a recommended strain target for today from today's recovery, shown on Today, and
+  for two pure functions: a load model (42-day/7-day TRIMP averages, form = their difference) and sleep regularity /
+  social jetlag. The app asked for a target twice (`API_REQUESTS.md`: R-N1 `strain_target_min`/`_max`, and the Today
+  redesign's `strain_target_lo`/`_hi`). #268 (D304, D308, D321, D324) already serves the Fitness load: cardio and
+  muscular, 7-day acute against the 28-day weekly chronic, with a band. This PR is the contract; the implementation
+  PR follows (Codex drafts, behind `today.recommendation`).
+- **No second load model; 28/7, not 42/7.** The target reuses `training_load` and adds its parts. A 42-day
+  fitness / 7-day fatigue model next to it would be a second set of windows, data-day rules and lookback for the same
+  workouts, and would keep a new account without a load signal for ~6 weeks instead of 3. The issue's "form =
+  difference" is kept: `form = chronic − acute` in weekly units, both from the 28/7 windows, and its state uses the
+  Fitness band (0.8–1.3 × chronic). The issue does not need 42/7 for anything else.
+- **Only parts with 21 data days are added** (code-reviewer, blocker on #281): muscular data days count from the
+  first session, so in a first lifting week the muscular chronic load is about a quarter of its acute load and the sum
+  would read as overload. A part without a `state` is left out; with neither, no form. The sum's state can differ from
+  each part's (cardio `above` plus muscular well `below` can be `neutral`): the tiles show the parts, Today the whole.
+- **The load of the day before.** Day D's target uses `training_load` of D − 1, computed for D − 1 whether or not it
+  has a score row, so training today never moves today's target (the Fitness tile's "today so far" would make the
+  target drift down as the user trains).
+- **The range** (RYFT heuristic, pinned in SCORING.md with vectors): centred on `6 + 0.1·recovery`, 4.0 wide, in exact
+  tenths; −1.5 when `fatigued`, +1.0 when `fresh` and only on a green recovery (≥ 67). A green morning (67–100)
+  gives 10.7–14.7 … 14.0–18.0, so it overlaps the app's moderate band 10–14 and reaches into high; a red one stays
+  light to moderate. Readiness is not the input: the brief says recovery, and readiness already folds in sleep and
+  yesterday's strain, which the load term covers.
+- **One object, not two flat numbers.** `DailyScore.strain_target` `{min, max, recovery, recovery_source, form,
+  form_state, reasons}` instead of the app's `strain_target_lo`/`_hi`: the app needs to say why (reasons) and which
+  recovery it rests on, and one nullable object keeps "both set or both null" a type-level fact.
+- **No-watch users.** Without `DailyScore.recovery`, the day's current check-in `recovery_score` is used while
+  `recovery.checkin` is on (D291–D299; its 0–100 range, so 0 is a valid input). A wearable recovery is withheld only
+  while the day calibrates with `short_history` (or an unknown reason): `no_hrv` and `no_rhr` never end by waiting,
+  and withholding on them would leave such a watch user without a target for good. A check-in recovery is used
+  whatever `calibrating` says (a phone-only account is always calibrating, `no_hrv`).
+- **The field is `athlete_status`, not `status`** (code-reviewer on #281): `DailyScore` already has `state`,
+  `scoring_state` and `coverage.status`.
+- **Sleep regularity and social jetlag** are new day fields, computed on read from the stored main-night window: a
+  Sleep Regularity Index approximation over 7 pairs of nights (0–100, ≥ 4 pairs), and weekend-vs-weekday midpoint
+  distance over 28 nights (≥ 2 + 5). They do **not** move the target: neither measures readiness to train, and a
+  penalty for a late Saturday would read as a judgement. `sleep_consistency` (SD of bed and wake times) stays as it
+  is; the two answer different questions (how alike consecutive nights are; how far the weekend shifts the clock).
+- **Computed on read, no model bump, no migration for M3 itself.** Like D308: nothing stored moves. The read path
+  needs one more day of lookback than `training_load` (28 before the first row) for the load of D − 1, the stored
+  nights of the same window, and the status periods (D332).
+- **Flag:** `today.recommendation`, enabled at 0 % with an empty allow-list (migration 0080), for all four fields and
+  D332's routes. Off: the fields are `null`.
+- **Privacy:** the target, regularity and jetlag are derived from data the current policy already covers, so no new
+  data category and no consent gate. But §3 of the policy itemises what RYFT computes, so the January version names
+  the three there (security-privacy-reviewer on #281; the lines are in D332). D332's status is a new category.
+- **Rollback:** the contract PR is docs only; the implementation is dark behind the flag and read-only for M3.
+
+## D332 — The status switch: periods per account, one status for Today, Trends and the Nutrition sick mode (RFT-166, 2026-11-30)
+
+- **Context:** RFT-166: normal, sick, injured, travelling, on a break, with an optional end date; anything but normal
+  hides the strain target and marks days in Trends; it shares one status with the Nutrition "sick" mode. Today the
+  only "sick" the platform knows is the journal's one-day behaviour `sick`, which the coaching plan reads as
+  `journal_sick` only on the check-in path's explained drop (D294).
+- **Periods, not a field on `User`.** Trends must mark past days, and an end date must end the status without a
+  request, so the store keeps periods `(user, status, from, until?)` in a new table `athlete_status_periods`
+  (migration 0081; grants and RLS like `recovery_checkins`; account deletion and merge cover it). Today's
+  status is the period that covers the user's local today (`users.tz`), so an elapsed `until` returns to normal
+  with no job. `GET` returns **every** stored period (security-privacy-reviewer, blocker on #281: a 365-day cut would
+  have kept data the user can neither see nor export, Art. 15/20); they are kept until the user removes them or the
+  account, like the journal.
+- **`PUT` paints a range.** `PUT /v1/me/status {status, from?, until?}` replaces whatever covered `[from, until]`
+  (truncating or splitting neighbours; a same-status period ending on `from − 1` or covering `from` is joined, and
+  the part of a same-status period after `until` is dropped, so `PUT sick until X` sets an end date on a running sick
+  period instead of re-joining it; found reviewing Codex's draft), so the same body twice gives
+  the same periods (D100's spirit for a non-event write) and periods never overlap. `normal` paints "no status" over
+  the range by the same rule (code-reviewer on #281: one rule, and a wrong past entry can be corrected without
+  `DELETE`ing the history). A status may start 30 days back ("sick since Monday"), never forward; `normal` may start
+  any day up to today; `until` at most 180 days ahead. The write runs in one transaction under the account's lock.
+- **Order of the checks:** 400 / 422, then the flag's 404, then 403 `consent_required` (a hidden feature does not
+  ask for consent first).
+- **Values:** `sick`, `injured`, `travelling`, `on_break` (`break` is a Swift keyword), closed on input and open in
+  responses, so a sixth status needs no `/v2`.
+- **The Nutrition sick mode is this status.** While the status of the briefing's `local_date` is `sick` (and the flag
+  is on; the briefing's day can still be yesterday before the expected bedtime), the coaching plan
+  is protective — no deficit, the carbohydrate floor — as for `journal_sick`, with `readiness_reasons` gaining
+  `status_sick`. `readiness` itself does not change: the status is what the user said, not a measured state.
+  `injured`, `travelling` and `on_break` hide the target but leave the plan alone (an injury is no reason to eat
+  less carbohydrate, and the existing rules already handle low load). The journal's one-day "Feeling sick" stays.
+- **Effects are read-time:** `DailyScore.athlete_status`, `strain_target: null` on such days,
+  `Trend.status_periods`. No stored score, no event: no handler reads the status, so no outbox entry and no Pub/Sub
+  topic.
+- **Consent.** A status says the user is sick or injured: health data under Art. 9 GDPR. Storing one needs consent
+  to a policy version that names it: one code list, `model.NamesAthleteStatus`, for all four values, empty until the
+  January version adds itself in the same PR as its text (as D306's `NamesProfileBody`). The check ignores
+  `CONSENT_ENFORCE` (`warn`/`off` act as `on`) and is repeated in the writing transaction under the account's lock, so
+  a withdrawal in between refuses the write. `normal` and `DELETE` are never refused (removing needs no consent,
+  D316). **An account merge** moves periods only into a target whose consent names the status, and drops them
+  otherwise (counted as dropped). The implementation adds a test that every privacy version from the first one that
+  names the status on is in the list, so the two code lists cannot drift from `privacy-versions.json`.
+- **No status in any outflow:** no status value or period date in log attributes, error bodies, metric labels, trace
+  attributes, push text or the operator's admin views (§10 promises no health values there); the app's analytics
+  events carry none either. A test sends a `PUT` body and asserts the access line holds neither (as
+  `TestPrivatePathsLogNoDateOrWorkoutID`). The route has no date in its path, so D305's redaction is not involved.
+- **The lines the January privacy version needs** (`web/content/legal/en/privacy/<version>.mdx`; with its
+  `PRIVACY_POLICY_VERSION` and `NamesAthleteStatus` in the same PR):
+  - §2, the "not yet available" list: the status switch and today's suggested strain range, until they ship.
+  - §3 "What you enter", after the journal: "your status, if you set one (sick, injured, travelling or on a break),
+    with the days it applies to. RYFT uses it to pause today's suggested strain range, to mark those days in your
+    trends and, while you are sick, to keep the nutrition coaching from planning a calorie deficit." The coaching
+    plan itself must be described there too (security-privacy-reviewer: §3 says the coaching that links training and
+    food is not yet part of the policy); a stored status implies consent to this version, so the sick mode can never
+    act before the text that describes it.
+  - §3 "What RYFT computes": "a suggested strain range for the day, how regular your sleep is from night to night,
+    and how far your sleep shifts at weekends (social jetlag)" (D331).
+  - §5: the health-related parts gain "your status".
+  - §8: "Your status periods are kept until you change or remove them or delete your account", and the status joins
+    the list erased on request after a withdrawal of consent.
+  - §9: the in-app export lists the status (the app builds the export; it reads `GET /v1/me/status`).
+  - §12: "a suggested strain range" joins the scores as information, not a decision.
+- **Flag and kill switch:** `today.recommendation` (D331). Off: a non-`normal` `PUT` is `404` without a code; `GET`,
+  `PUT normal` (any range) and `DELETE` keep working so a stored status can always be seen and removed (D298's rule), and
+  stored periods count nowhere (no hidden target, no `status_sick`). **The same holds without a consent that names
+  the status** (security-privacy-reviewer, re-verify of #281): a withdrawal, or a consent to a version that does not
+  name it, stops every use of stored periods (Art. 7(3)); they stay listed and removable. Effects need the flag
+  **and** that consent. The January PR adds a §13 changelog line for the status and the three computed values.
+- **Tests before January:** `NamesAthleteStatus` is empty and the gate ignores `CONSENT_ENFORCE`, so no environment
+  can store a non-`normal` status until the January version: tests inject the list (`statusPolicyNames`, as
+  `profilePolicyNames`), and the smoke asserts the `403`, never a `200`.
+- **Rollback:** the contract PR is docs only. The implementation's table is new and read only by its own routes and
+  the read paths behind the flag; turning the flag off stops every effect, and the migration is additive.
+
 ## D328 — Flag writes refuse deleted account ids (2026-11-30)
 
 - **Context:** RFT-100 closes the flag write gap left open in D249.
