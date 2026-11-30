@@ -53,7 +53,7 @@ Follow-ups to the full BLS import (`nutrition-etl-job-4r7vd`, image `sha256:d56a
    ```
    Note each USDA line's `sha256` (the writes need it) and the OFF line's `version` (`py-etl4:off:<revision>`).
    - **BLS:** processed 7,140, accepted 7,104, rejected 16 (12 `atwater_deviation`, 3 `missing_or_invalid_macro`, 1 `macro_mass_exceeds_105_g`), skipped 20. The version is `py-etl4:bls_4_0:staples3:<digest>`.
-   - **Foundation:** `source_release` 2026-10-29, about 498 accepted, no `superseded` key. If it fails with `still incomplete` or `stale (folder names …)` after 3 attempts, USDA is serving a stale ZIP. Rerun later, and don't write.
+   - **Foundation:** `source_release` 2026-10-29, about 498 processed (419 accepted on 2026-11-29; corrected, D325), no `superseded` key. If it fails with `still incomplete` or `stale (folder names …)` after 3 attempts, USDA is serving a stale ZIP. Rerun later, and don't write.
    - **SR Legacy:**
      - The version starts with `py-etl4:staples3:sr-legacy:`, and about 7,793 are accepted.
      - `staples.description_mismatch` and `staples.unmatched` are empty, and `portions.raw_marker` is 0.
@@ -68,7 +68,7 @@ Follow-ups to the full BLS import (`nutrition-etl-job-4r7vd`, image `sha256:d56a
    ```
    A USDA write without its digest, or with a digest that no longer matches what USDA serves, refuses before writing anything. If that happens, rerun the dry run. OFF has no pin: compare the OFF write line's `version` with the dry run's before trusting its counts. What to expect (the row checksum excludes the version, so only changed content is `updated`):
    - **BLS:** 79 `inserted`, 7,025 `unchanged`, 0 `conflict`. H764400 is rejected, so its catalog row is not touched.
-   - **Foundation** (moving from the 2026-04-30 rows): at least 29 `inserted`, the rest `updated` or `unchanged`, 0 `conflict`. Foods whose FDC IDs USDA replaced stay next to their successors (D323).
+   - **Foundation** (moving from the 2026-04-30 rows): at least 29 `inserted`, the rest `updated` or `unchanged`, 0 `conflict`. *(Wrong, D325: the 29 was a difference of processed rows. The write gave 0 inserted, 40 updated, 379 unchanged, which is correct: every accepted FDC ID was already in the catalogue.)* Foods whose FDC IDs USDA replaced stay next to their successors (D323).
    - **SR Legacy:** the two preset foods and the relabelled foods are `updated`, the rest `unchanged`, 0 `conflict`.
    - **OFF:** with the revision of the last OFF write, all `unchanged`; with a newer one, its changed products `updated` and new ones `inserted`, 0 `conflict`.
    - A rerun of any write gives `unchanged`.
