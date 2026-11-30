@@ -36,3 +36,17 @@ func TestMigrateDailyRestingKcal(t *testing.T) {
 		}
 	}
 }
+
+// The scoring role stores a day's resting total only after checking the account's current consent under the
+// consent lock (D310, D319), so it reads consents: a table grant and a row-level policy that names it. Both come
+// from 0017; this pins them for the role that now depends on them.
+func TestScoringRoleReadsConsents(t *testing.T) {
+	pool := freshDB(t, true)
+	if !scalar[bool](t, pool, `SELECT has_table_privilege('ryft_scoring', 'public.consents', 'SELECT')`) {
+		t.Fatal("ryft_scoring cannot read consents")
+	}
+	if !scalar[bool](t, pool, `SELECT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'consents'
+		AND 'ryft_scoring' = ANY(roles) AND cmd IN ('ALL', 'SELECT') AND qual = 'true')`) {
+		t.Fatal("no row-level policy lets ryft_scoring read every consent row")
+	}
+}

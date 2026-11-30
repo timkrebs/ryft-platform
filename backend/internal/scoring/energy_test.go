@@ -131,6 +131,10 @@ func TestDayEnergyMissing(t *testing.T) {
 func TestEngineRestingKcalRescore(t *testing.T) {
 	st, engine, user := engineStore(t)
 	ctx := context.Background()
+	// Resting energy is scored under a consent that names it (D310); this one is current from here on.
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
 	const day = "2026-10-24"
 	base, err := time.Parse(dayLayout, day)
 	if err != nil {

@@ -14,3 +14,17 @@ One code-reviewer pass on `origin/feat/sync-fitness-types...HEAD`, 2026-11-27. N
 Checked and sound (reviewer): user scoping, the diary guard (test renames the meals table), existing nutrition routes
 unchanged, Henry coefficients, confidence/missing/rounding/DST tests, no health values in logs, migration 0070 (now 0076) and its
 grant parity, idempotent rescore, goldens and no model bump, response shape.
+
+## Codex round 1 (2026-11-30)
+
+Six findings, triaged by the architect. Each is reproduced by a test first (commit "tests: Codex round 1 on #270
+(expected red)"; the Postgres-backed ones skip locally and are red in CI), then fixed. Outcomes are filled in with the fix.
+
+| # | Severity | Finding | Red test | Outcome |
+| --- | --- | --- | --- | --- |
+| 1 | high | Resting (basal) energy is scored without a consent that covers it | `TestEngineRestingNeedsNamingConsent` (a policy that does not name it, no consent), `TestEngineRestingWithdrawalBetweenComputeAndPersist` (Postgres); `TestScoringRoleReadsConsents` pins the role's read grant (green: 0017 has it) | pending |
+| 2 | high | The Henry fallback must read weight and sex only under a consent that names the profile body data | `TestRestingInputsNeedProfileBodyConsent` (red locally) | pending |
+| 3 | medium | A `basal_energy` sample whose unit is not kcal | `TestScreenDropsBasalEnergyNotInKcal` (red locally), `TestEngineRestingCountsKcalSamplesOnly` (Postgres) | pending |
+| 4 | medium | The diary read can make the day routes wait or fail | `TestDaysDoNotWaitOnTheDiary` (Postgres) | pending |
+| 5 | medium | Basal history from before 0076 is unscored | none | pending |
+| 6 | medium | A deletion across a timezone change | none | pending |
