@@ -1,5 +1,32 @@
 # RYFT platform — status
 
+## Training load: the fallback follows each rollup (2026-11-29, D308, D321, D324, PR #268)
+
+Done (branch `feat/training-load`): `DailyScore.training_load` on both day reads, computed on read. Migration **0075**
+adds `daily_scores.hr_workouts` (the workouts each date's curve integrated); the API adds a workout's average-heart-rate
+load or rating only when no row lists it. A date's rollup also stores again the load of the day before's workout that
+reaches past its midnight (a change after midnight rescores that date only). No scoring model bump, no stored number
+moves (the golden files gained only `hr_workouts`). Merge applies 0075 and rolls api and scoring. Merged with
+main on 2026-11-29: #276 holds 0073 and 0074 and D320, so this PR's migration is 0075 and its decision D324 (was D320).
+
+Open:
+- **Required after the deploy: the rescore.** Every row is NULL then, and on dates with heart rate the ratings and
+  average-heart-rate loads are withheld until the row is rescored (the load reads short, never doubled). Production has
+  no bulk runner (D246); per account, with that account's own access token, once:
+
+  ```bash
+  curl -fsS -X POST https://api.ryftlab.de/v1/recompute -H "Authorization: Bearer $ACCESS_TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d "{\"from\":\"$(date -v-399d +%F 2>/dev/null || date -d '-399 days' +%F)\",\"to\":\"$(date +%F)\"}"
+  ```
+
+  Accounts whose token the operator does not hold fill in through their own recompute or their syncs. The operator's
+  pass over the testers (the list from `GET /v1/admin/users`, no emails) is in #268's body. Decide whether to
+  build an operator-side backfill (a scoring-tick pass over `hr_workouts IS NULL` rows, or a Cloud Run job for
+  `scoring rescore`).
+- D321's accepted residuals (e)–(h): `touchedDays`' + 24 h on a spring-forward night, no DST tests, the rolling-deploy
+  overlap, the launch state above.
+
 ## Nutrition ETL follow-ups: BLS rejects, two preset portions, the newest Foundation release, more German labels (2026-11-27, D313, D318, D323)
 
 Done (PR #272, `fix/nutrition-etl-followups`): BLS energy counts fibre at 2 kcal/g with a 2 kcal floor (`bls2`), and
@@ -136,6 +163,8 @@ make smoke-prod
 Done (branch `docs/fitness-contract`): `docs/API.md` gains `User.goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at` (and `UserPatch`), with the goal ↔ `GoalProfile.goal` table. `DailyScore` gains `training_load` (cardio and muscular: 7 d against 28 d, the band, `state`, coverage; computed on read), `energy` (intake, active, resting, net, `missing`, `confidence`), `vo2max`, `vo2max_delta_7d`, `hrr_bpm` and `active_min`. `DayDetail` gains `muscles`. `POST /v1/sync` gains `basal_energy`, `heart_rate_recovery`, and `body_mass` for everyone. The server stores the new types only while the flag `sync.fitness_types` is on and the consent is to a policy version that names them. A `PATCH` of `sex`/`weight_kg` needs that consent too. The Swift mirror and a changelog entry are in; the examples are `http` blocks. The plan and the implementation order are in `docs/work/2026-11-27-fitness-contract/plan.md`. Merging deploys nothing new.
 
 PR 3 (branch `feat/sync-fitness-types`, D307): `POST /v1/sync` knows `basal_energy` and `heart_rate_recovery` and takes `body_mass` beyond the pilot, all behind the flag `sync.fitness_types` (migration 0069, dark) and a consent to a policy version in `model.NamesProfileBody` (empty). `GET /v1/config` reports the flag `true` only when both hold. Until the privacy update nothing new is stored.
+
+Training load (branch `feat/training-load`, D308) serves the Fitness training load on both day reads, computed on read with no flag or scoring model bump (migration 0075 since D321: see the top entry).
 
 Open: the other implementation PRs (plan.md, about 9–10 days). The bundled privacy update (basal energy, heart-rate recovery, body mass from Apple Health, sex, weight, goal) must be live before the flag goes on. The app sends the types only while the flag is `true`. Reviews: `docs/work/2026-11-27-fitness-contract/review.md`.
 
