@@ -162,7 +162,9 @@ that type arrived. They feed `DailyScore`, `DayDetail.strain` and the trend metr
 ## Fitness tiles (VO2 max, heart-rate recovery, active time)
 
 On a stored day, the API reads the caller's samples by start time in the caller's local calendar
-(D311). All windows include the first local midnight and exclude the last.
+(D311). All windows include the first local midnight and exclude the last. PostgreSQL hands the rules
+below one number per local day (the newest plausible VO₂ max, the mean of the plausible recovery
+readings) instead of every reading; the results are the same (D311, Codex round 3 on #271).
 
 - **VO₂ max (`vo2max`)** is the latest reading in ml/kg/min from the start of day − 29 to the
   start of day + 1. The larger value wins when two readings share a start time. Without a reading,

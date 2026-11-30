@@ -8571,6 +8571,24 @@ items are recorded here instead of another review round.
     the pass's read of the user and the write therefore stores nothing. Without a value the write stays one
     statement on the pool. The same shape as #270's resting energy (`restingUnderGrant`), so the two merge side
     by side (`TestUpsertDailyScoreActiveMinNeedsCurrentGrant`, `TestScoreRowCarriesTheActiveGrant`).
+- **Amended after Codex's review of #271 at `aafa0eb` (round 3, one high finding; 2026-11-30).** No number moves,
+  no model version change, the goldens stay as they are.
+  - **Bounded tile reads.** The two day routes no longer load every VO₂ max and recovery sample of the span (with
+    its unbounded `unit` and `source` text) into memory: one user-scoped VO₂ statement returns the newest plausible
+    reading of each local day in day − 36 … day of every row (`store.LatestSamplePerDay`, a lateral `LIMIT 1` per
+    day on `samples_user_type_start`), and one recovery statement returns the mean of each row's day's plausible
+    readings, averaged in PostgreSQL (`store.MeanSamplePerDay`). Each returns at most one row per needed day, only
+    timestamps and numbers; the bounds come from scoring (`VO2MaxBounds`, `HRRBounds`), which applies them again.
+    The values are the same: the newest reading of a window of whole local days is the newest of its days'
+    newest, and `HRRMean` of a day's one mean is that mean (half-up rounding of a float mean can differ in the
+    last place only on a .x5 edge, as before). Still two statements per request, whatever the span or density
+    (`TestDaysFitnessTilesReadBoundedRows`: about 3 700 VO₂ and 1 440 recovery readings and two rows with a
+    1 MiB unit; no statement naming either type returns more rows than needed days or selects `unit`/`source`).
+  - **Units capped at ingest.** `POST /v1/sync` answers `422` for a `vo2max` or `heart_rate_recovery` sample
+    whose `unit` is longer than 32 bytes, like the other free-text limits (`maxFitnessUnitLen`,
+    `TestValidateFitnessUnitLength`). Reject, not truncate: the app sends `ml/kg/min` and `bpm`, so only a broken
+    or hostile client meets it, and a truncated unit would be stored as if it were valid. Other types are unchanged;
+    rows already stored keep their unit, which the day routes no longer read.
 
 ## D325 — The next SR Legacy portion heads (ear, roast, quart, inch); #272's Foundation expectation corrected (2026-11-29; amends D313)
 After #272's writes (2026-11-29) SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before D313). This pass maps

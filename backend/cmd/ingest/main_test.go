@@ -84,6 +84,29 @@ func TestValidateBetaFields(t *testing.T) {
 	}
 }
 
+// The units of the Fitness tiles' types are capped (Codex round 3 on #271): an oversized unit is a 422 like the
+// other free-text limits, so the day routes never meet one stored from now on. Other types keep theirs as before.
+func TestValidateFitnessUnitLength(t *testing.T) {
+	now := time.Now()
+	req := func(typ, unit string) model.SyncRequest {
+		return model.SyncRequest{DeviceID: uuid.New(), Samples: []model.Sample{{Type: typ, Start: now, End: now, Value: 40, Unit: unit}}}
+	}
+	for _, typ := range []string{model.SampleVO2Max, model.SampleHeartRateRecovery} {
+		ok := req(typ, strings.Repeat("u", maxFitnessUnitLen))
+		if err := validate(&ok); err != nil {
+			t.Errorf("%s with a %d-byte unit: %v", typ, maxFitnessUnitLen, err)
+		}
+		long := req(typ, strings.Repeat("u", maxFitnessUnitLen+1))
+		if err := validate(&long); err == nil {
+			t.Errorf("%s with a %d-byte unit must be refused", typ, maxFitnessUnitLen+1)
+		}
+	}
+	other := req(model.SampleSteps, strings.Repeat("u", maxFitnessUnitLen+1))
+	if err := validate(&other); err != nil {
+		t.Errorf("steps keep their unit unchecked: %v", err)
+	}
+}
+
 func TestScreen(t *testing.T) {
 	now := time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) time.Time { return now.Add(d) }

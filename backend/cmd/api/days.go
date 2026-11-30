@@ -12,6 +12,7 @@ import (
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 const dayLayout = "2006-01-02"
@@ -277,12 +278,34 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 		return err
 	}
 	ctx, userID := r.Context(), u.ID
-	end := last.AddDate(0, 0, 1)
-	vo2, err := h.st.SamplesBetween(ctx, userID, model.SampleVO2Max, first.AddDate(0, 0, -37), end)
+	// Bounded reads (Codex round 3 on #271): PostgreSQL returns at most one number per local day the tiles need, the
+	// newest plausible VO₂ max of each day in day − 36 … day of every row (the windows of the day and of day − 7) and
+	// the mean of the plausible recovery readings of each row's day; no unit, source or other free text. The newest
+	// reading of a window of whole days is the newest of its days' newest, and HRRMean of a day's one mean is that
+	// mean, so scoring gives the values it gave on every reading.
+	var vo2Days, hrrDays []store.DayRange
+	needed := map[string]bool{}
+	for i := range rows {
+		start, err := time.ParseInLocation(dayLayout, rows[i].Day, loc)
+		if err != nil {
+			return err
+		}
+		hrrDays = append(hrrDays, store.DayRange{From: start, To: start.AddDate(0, 0, 1)})
+		for back := 36; back >= 0; back-- {
+			d := start.AddDate(0, 0, -back)
+			if key := d.Format(dayLayout); !needed[key] {
+				needed[key] = true
+				vo2Days = append(vo2Days, store.DayRange{From: d, To: d.AddDate(0, 0, 1)})
+			}
+		}
+	}
+	vo2Lo, vo2Hi := scoring.VO2MaxBounds()
+	vo2, err := h.st.LatestSamplePerDay(ctx, userID, model.SampleVO2Max, vo2Days, vo2Lo, vo2Hi)
 	if err != nil {
 		return err
 	}
-	hrr, err := h.st.SamplesBetween(ctx, userID, model.SampleHeartRateRecovery, first, end)
+	hrrLo, hrrHi := scoring.HRRBounds()
+	hrr, err := h.st.MeanSamplePerDay(ctx, userID, model.SampleHeartRateRecovery, hrrDays, hrrLo, hrrHi)
 	if err != nil {
 		return err
 	}

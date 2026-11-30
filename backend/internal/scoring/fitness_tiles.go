@@ -18,6 +18,14 @@ const (
 	hrrMin, hrrMax       = 0.0, 120.0  // bpm
 )
 
+// VO2MaxBounds and HRRBounds are the plausible ranges (inclusive) for a reader that filters in SQL before the
+// functions below see the readings: the day routes read only the newest plausible VO₂ max and the mean of the
+// plausible recovery readings per day (Codex round 3 on #271). The functions apply the same bounds again.
+func VO2MaxBounds() (lo, hi float64) { return vo2MaxMin, vo2MaxMax }
+
+// HRRBounds is the plausible recovery range (inclusive), for the same readers as VO2MaxBounds.
+func HRRBounds() (lo, hi float64) { return hrrMin, hrrMax }
+
 // VO2MaxOn returns the latest reading in the 30 calendar days ending on day,
 // and, if a reading arrived in the last 7 of them, its change from the value
 // shown for day − 7: that day's own VO2MaxOn value, from whichever source, so

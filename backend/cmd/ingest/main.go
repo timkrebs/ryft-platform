@@ -472,10 +472,13 @@ func (h *handler) expectedSec(ctx context.Context) int {
 	return sec
 }
 
-// Limits of the free-text fields (migration 0020).
+// Limits of the free-text fields (migration 0020). maxFitnessUnitLen caps the informational unit of the types the
+// day routes read for the Fitness tiles (vo2max, heart_rate_recovery; Codex round 3 on #271): the app sends
+// "ml/kg/min" and "bpm", HealthKit's unit strings are far shorter than 32 bytes.
 const (
-	maxVersionLen  = 64
-	maxBundleIDLen = 255
+	maxVersionLen     = 64
+	maxBundleIDLen    = 255
+	maxFitnessUnitLen = 32
 )
 
 func tooLong(s *string, n int) bool { return s != nil && len(*s) > n }
@@ -509,6 +512,9 @@ func validate(req *model.SyncRequest) error {
 		}
 		if tooLong(s.SourceBundleID, maxBundleIDLen) {
 			return fmt.Errorf("samples[%d]: source_bundle_id too long", i)
+		}
+		if (s.Type == model.SampleVO2Max || s.Type == model.SampleHeartRateRecovery) && len(s.Unit) > maxFitnessUnitLen {
+			return fmt.Errorf("samples[%d]: unit of %s: at most %d characters", i, s.Type, maxFitnessUnitLen)
 		}
 	}
 	for i := range req.Sleep {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -390,4 +391,176 @@ func TestDaysVO2DeltaNeedsAScoredWeekAgo(t *testing.T) {
 			}
 		})
 	}
+}
+
+// fitnessReadSpy records, through a pgx query tracer, every statement that names the VO₂ max or recovery type (as an
+// argument or in its text) with the number of rows it returned.
+type fitnessReadSpy struct {
+	mu    sync.Mutex
+	reads []fitnessRead
+}
+
+type fitnessRead struct {
+	sql  string
+	rows int64
+}
+
+type fitnessReadKey struct{}
+
+func (s *fitnessReadSpy) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryStartData) context.Context {
+	for _, typ := range []string{model.SampleHeartRateRecovery, model.SampleVO2Max} {
+		named := strings.Contains(d.SQL, typ)
+		for _, a := range d.Args {
+			if v, ok := a.(string); ok && v == typ {
+				named = true
+			}
+		}
+		if named {
+			return context.WithValue(ctx, fitnessReadKey{}, d.SQL)
+		}
+	}
+	return ctx
+}
+
+func (s *fitnessReadSpy) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, d pgx.TraceQueryEndData) {
+	sql, ok := ctx.Value(fitnessReadKey{}).(string)
+	if !ok {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reads = append(s.reads, fitnessRead{sql: sql, rows: d.CommandTag.RowsAffected()})
+}
+
+func (s *fitnessReadSpy) take() []fitnessRead {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.reads
+	s.reads = nil
+	return out
+}
+
+// Both day routes read the VO₂ max and recovery samples as bounded numbers, aggregated in PostgreSQL: at most one row
+// per local day the tiles need, and no free text (Codex round 3 on #271). A dense history (thousands of readings) and
+// rows stored with a 1 MiB unit (before ingest capped it) give the same tiles as a sparse one, and no statement that
+// reads either type returns more rows than days or selects unit or source.
+func TestDaysFitnessTilesReadBoundedRows(t *testing.T) {
+	pool := testPool(t)
+	st := store.New(pool)
+	ctx := context.Background()
+	const zone, day, weekAgo = "Europe/Berlin", "2026-11-27", "2026-11-20"
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := st.EnsureUser(ctx, store.Identity{ID: uuid.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own, err = st.UpdateUser(ctx, own.ID, model.UserPatch{TZ: ptr(zone)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	own.Consent = grantConsentTo(t, st, own.ID, "2026-11-28")
+	for _, date := range []string{weekAgo, day} {
+		row := model.DailyScore{Day: date, State: model.StateCalibrating, ModelVersion: ptr(scoring.ModelVersion)}
+		if _, err := st.UpsertDailyScore(ctx, own.ID, store.ScoreRow{DailyScore: row, ActiveGrant: own.Consent}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(wall string) time.Time {
+		t.Helper()
+		x, err := time.ParseInLocation("2006-01-02 15:04:05", wall, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return x
+	}
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, sql, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	huge := strings.Repeat("u", 1<<20)
+	const insert = `INSERT INTO samples (user_id, type, start_at, end_at, value, unit, source) VALUES ($1, $2, $3, $3, $4, $5, 'Watch')`
+	// VO₂ max every 15 minutes for 39 days up to the day before (values 40-43, about 3 700 rows), then: the reading
+	// day − 7 shows, stored with a 1 MiB unit; the day's own; and a later implausible one the tiles ignore.
+	exec(`INSERT INTO samples (user_id, type, start_at, end_at, value, unit, source)
+		SELECT $1, $2, t, t, 40 + extract(minute FROM t)::int / 15, 'ml/kg/min', 'Watch'
+		FROM generate_series($3::timestamptz, $4::timestamptz, interval '15 minutes') t`,
+		own.ID, model.SampleVO2Max, at("2026-10-18 00:00:00"), at("2026-11-26 00:00:00"))
+	exec(insert, own.ID, model.SampleVO2Max, at(weekAgo+" 23:50:00"), 45.46, huge)
+	exec(insert, own.ID, model.SampleVO2Max, at(day+" 22:00:00"), 48.04, "ml/kg/min")
+	exec(insert, own.ID, model.SampleVO2Max, at(day+" 23:00:00"), 150, "ml/kg/min")
+	// Recovery every minute of the day, alternating 30 and 40 bpm (mean 35), one more 35 with a 1 MiB unit and an
+	// implausible 500 the mean ignores.
+	exec(`INSERT INTO samples (user_id, type, start_at, end_at, value, unit, source)
+		SELECT $1, $2, t, t, 30 + 10 * (extract(minute FROM t)::int % 2), 'bpm', 'Watch'
+		FROM generate_series($3::timestamptz, $4::timestamptz, interval '1 minute') t`,
+		own.ID, model.SampleHeartRateRecovery, at(day+" 00:00:00"), at(day+" 23:59:00"))
+	exec(insert, own.ID, model.SampleHeartRateRecovery, at(day+" 12:00:30"), 35, huge)
+	exec(insert, own.ID, model.SampleHeartRateRecovery, at(day+" 13:00:30"), 500, "bpm")
+
+	spy := &fitnessReadSpy{}
+	cfg := pool.Config().Copy()
+	cfg.ConnConfig.Tracer = spy
+	traced, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(traced.Close)
+	h := &handler{st: store.New(traced)}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/days", h.days)
+	mux.HandleFunc("GET /v1/days/{day}", h.day)
+	get := func(path string, out any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, asUser(httptest.NewRequest(http.MethodGet, path, nil), own))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %.200s", path, rec.Code, rec.Body.String())
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	freeText := regexp.MustCompile(`(?i)\b(unit|source|source_bundle_id)\b|\*`)
+	checkReads := func(route string, maxRows int64) {
+		t.Helper()
+		reads := spy.take()
+		if len(reads) == 0 {
+			t.Fatalf("%s: no statement read the VO₂ max or recovery samples", route)
+		}
+		for _, rd := range reads {
+			if rd.rows > maxRows {
+				t.Errorf("%s: a statement returned %d rows, want at most %d (one per needed day): %s", route, rd.rows, maxRows, rd.sql)
+			}
+			if freeText.MatchString(rd.sql) {
+				t.Errorf("%s: a statement selects free text or *: %s", route, rd.sql)
+			}
+		}
+	}
+	check := func(route string, s model.DailyScore) {
+		t.Helper()
+		if s.VO2Max == nil || *s.VO2Max != 48 || s.VO2MaxDelta7D == nil || *s.VO2MaxDelta7D != 2.5 || s.HRRBpm == nil || *s.HRRBpm != 35 {
+			t.Errorf("%s: want vo2max 48, vo2max_delta_7d 2.5 (48.0 − 45.5) and hrr_bpm 35, got %v, %v, %v",
+				route, s.VO2Max, s.VO2MaxDelta7D, s.HRRBpm)
+		}
+	}
+
+	var detail model.DayDetail
+	get("/v1/days/"+day, &detail)
+	check("GET /v1/days/{day}", detail.Score)
+	checkReads("GET /v1/days/{day}", 37) // day − 36 … day
+	var rows []model.DailyScore
+	get("/v1/days?from="+weekAgo+"&to="+day, &rows)
+	if len(rows) != 2 || rows[1].Day != day {
+		t.Fatalf("GET /v1/days: want the two stored rows, got %d", len(rows))
+	}
+	check("GET /v1/days", rows[1])
+	if rows[0].VO2Max == nil || *rows[0].VO2Max != 45.5 || rows[0].HRRBpm != nil {
+		t.Errorf("GET /v1/days on %s: want vo2max 45.5 (the reading with the 1 MiB unit) and no recovery, got %v, %v",
+			weekAgo, rows[0].VO2Max, rows[0].HRRBpm)
+	}
+	checkReads("GET /v1/days", 44) // week ago − 36 … day
 }
