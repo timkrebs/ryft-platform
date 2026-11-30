@@ -105,7 +105,7 @@ func TestScreen(t *testing.T) {
 			{Type: model.SampleSteps, Start: at(30 * time.Hour), End: at(30 * time.Hour)},
 			{Type: model.SampleSteps, Start: at(-401 * 24 * time.Hour), End: at(-401 * 24 * time.Hour)},
 			{Type: model.SampleSteps, Start: at(23 * time.Hour), End: at(23 * time.Hour)},
-			{Type: model.SampleBasalEnergy, Start: now, End: now},
+			{Type: model.SampleBasalEnergy, Start: now, End: now, Unit: "kcal"},
 			{Type: model.SampleHeartRateRecovery, Start: now, End: now},
 			{Type: model.SampleHeartRateRecovery, Start: now, End: now, WasUserEntered: true},
 			{Type: model.SampleBasalEnergy, Start: now, End: now, Source: "ryft-direct-garmin"},
@@ -127,10 +127,10 @@ func TestScreen(t *testing.T) {
 	}
 	// D312: the Fitness types' per-sample bounds drop and count, both ends inclusive; validate refuses none of them.
 	bounded := model.SyncRequest{DeviceID: uuid.New(), Samples: []model.Sample{
-		{Type: model.SampleBasalEnergy, Start: now, End: now, Value: 0},
-		{Type: model.SampleBasalEnergy, Start: now, End: now, Value: 5000},
-		{Type: model.SampleBasalEnergy, Start: now, End: now, Value: 5000.1},
-		{Type: model.SampleBasalEnergy, Start: now, End: now, Value: -0.1},
+		{Type: model.SampleBasalEnergy, Start: now, End: now, Unit: "kcal", Value: 0},
+		{Type: model.SampleBasalEnergy, Start: now, End: now, Unit: "kcal", Value: 5000},
+		{Type: model.SampleBasalEnergy, Start: now, End: now, Unit: "kcal", Value: 5000.1},
+		{Type: model.SampleBasalEnergy, Start: now, End: now, Unit: "kcal", Value: -0.1},
 		{Type: model.SampleHeartRateRecovery, Start: now, End: now, Value: 120},
 		{Type: model.SampleHeartRateRecovery, Start: now, End: now, Value: 120.5},
 		{Type: model.SampleHeartRateRecovery, Start: now, End: now, Value: -1},
