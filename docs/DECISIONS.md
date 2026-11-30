@@ -7691,6 +7691,59 @@ The brief reserved D290–D294; the legal PR #252 already takes D290, so this wo
 - **Cost:** the merge transaction now also deletes `from`; it is bounded by `deleteTimeout` and the route is
   admin-only. Rollback: revert; no migration.
 
+## D309 — Muscle freshness: hard sets, a decay per muscle size (implementation PR 6 of D304, 2026-11-27)
+
+**Context.** D304 defines a per-muscle recovery figure for the Fitness tab. The API serves it on `DayDetail`
+for unscored as well as scored days. It returns `null` until the account has any completed session, then
+returns all 18 muscles in contract order. (D306–D308 are left for #266, #267 and #268, which all number
+themselves D306 at the time of writing.)
+
+**Decision.** Evaluate at request time for today and at the next local midnight for a past or future day: the
+first instant of the next civil date (`scoring.DayStartIn`). Where that midnight is skipped (America/Santiago springs
+forward at 00:00), `time.Date` answers the instant an hour early, on the day before, and the day would lose its last
+hour; the evaluation time is then the zone transition. A repeated midnight takes its first occurrence.
+
+- Count sets completed strictly before that time in a completed session, excluding warm-ups. Use the
+  exercise's current muscle tags when it is built-in or belongs to the account. Primary muscles get 1,
+  secondary muscles get 0.5, and primary wins if both lists contain the muscle. Each unilateral set counts
+  once. Ignore names outside the muscle vocabulary.
+- A set of an exercise of kind `cardio` (rowing, jump rope, the sled) weighs `× 0.3` in the fatigue, Strength's
+  cardio load factor (`DefaultLoadFactor`): ten jump-rope rounds leave the calves at 76, not at 40 like ten heavy
+  calf raises. It is still a working set for `sets_7d` and `last_trained_at`, as the contract defines them.
+- Sum the weighted sets over the last 14 × 24 h, with both endpoints excluded, decaying each weight by
+  `exp(−age / τ_m)`. Use `τ_m = 24 h + 24 h × muscleMass[m]` from Strength. A set at the outer edge contributes
+  about 0.00091 fatigue at the longest time constant.
+- Convert fatigue `F` to freshness with `round(100 × exp(−F / K))`, clamped to 0–100, using `K = 10 / ln(2.5)`.
+  Ten primary working sets give 40 immediately after the session. The rounded score determines the state:
+  `fresh` ≥ 80, `recovering` 50–79, `fatigued` < 50.
+- Keep the latest qualifying set of the last 90 × 24 h before the evaluation time in `last_trained_at`
+  (`FreshnessLookback`); a muscle not trained in that time has `null`, "not recently". (First written as all history;
+  bounded after Codex's review of #269, so the read does not grow with the account's age. Nothing older than 14 days
+  moves the freshness, so only `last_trained_at` can change: from an old date to `null`.)
+  Count each set loading the muscle once in `sets_7d` over the open interval of 7 × 24 h. Compute the result
+  on read from existing rows without a model-version bump.
+
+**Alternatives.** An e1RM-weighted load would require exercise intensity history on the read path. Hard-set
+volume follows how training volume is prescribed and requires only completed sets and muscle tags. One time
+constant for all muscles would apply the same recovery curve regardless of size. The existing `muscleMass`
+weights let the heuristic vary the curve with the size of the muscle.
+
+**Known limits.** A past day is computed from today's rows: re-tagging a custom exercise, discarding or editing a
+session moves the figures of the days before it (nothing is stored, so there is nothing to rescore). **Cost:** one statement per request (`store.MuscleHistory`): the account's
+working sets of the 90-day lookback are read once (a CTE used twice) for the 14-day sets, the latest time per muscle
+and the completed-session check, through the partial index `session_sets_user_completed (user_id, completed_at)`
+(migration 0078, completed sets without warm-ups). The read is bounded by the lookback, not the account's age: a
+multi-year (imported) history costs what 90 days cost. `TestMuscleHistoryPlan` seeds four years for eight accounts and
+fails when the plan reads `session_sets` another way. The index is a plain `CREATE INDEX` (SHARE lock on
+`session_sets` for the build, as 0030 and 0058). The constants are a RYFT heuristic,
+open to the beta's feedback like the Strength anchors.
+
+**Accepted: 0078's lock** (Codex round 2). The build blocks writes to `session_sets` (Train's set saves wait) for its
+length, at beta size well under a second; the transactional migrator rules out `CONCURRENTLY`, as for D284's 0058. A
+build on a large table needs its own maintenance step first.
+
+**Rollback.** Revert this change; 0078's index stays (no down migration) and costs only its upkeep.
+
 ## D313 — Nutrition ETL follow-ups: BLS energy with fibre, two preset portions, the newest USDA release only, more portion heads (2026-11-27; amends D288, D296)
 
 - **BLS energy (`bls2`).** BLS `ENERCC` counts fibre at 2 kcal/g (Regulation (EU) 1169/2011, Annex XIV) and BLS
