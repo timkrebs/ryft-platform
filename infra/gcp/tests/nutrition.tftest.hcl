@@ -87,7 +87,7 @@ run "nutrition_bounded_with_existing_database" {
         length(t.volumes) == 0 && length(t.vpc_access) == 0 &&
         alltrue([for c in t.containers : (
           c.image == "europe-west1-docker.pkg.dev/ryftlab-prod/ryft/nutrition-etl-job@sha256:1111111111111111111111111111111111111111111111111111111111111111" &&
-          c.args == tolist(["--source", "all", "--write", "--limit", "1000"]) &&
+          c.args == tolist(["--source", "all", "--limit", "1000"]) &&
           c.resources[0].limits == tomap({ cpu = "2", memory = "4Gi" }) &&
           [for e in c.env : [e.name, e.value_source[0].secret_key_ref[0].secret, e.value_source[0].secret_key_ref[0].version]] == [["DATABASE_URL", "nutrition-etl-db", "2"]]
         )])
@@ -140,7 +140,7 @@ run "nutrition_full_with_cloud_sql_socket" {
       alltrue([for t in google_cloud_run_v2_job.nutrition_etl[0].template[0].template : (
         t.volumes[0].cloud_sql_instance[0].instances == tolist(["ryftlab-prod:europe-west1:existing-db"]) &&
         alltrue([for c in t.containers : (
-          c.args == tolist(["--source", "all", "--write", "--full"]) && c.volume_mounts[0].mount_path == "/cloudsql" &&
+          c.args == tolist(["--source", "all", "--full"]) && c.volume_mounts[0].mount_path == "/cloudsql" &&
           toset([for e in c.env : e.name]) == toset(["INSTANCE_CONNECTION_NAME", "PGDATABASE", "PGPASSWORD", "PGUSER"]) &&
           [for e in c.env : e.value_source[0].secret_key_ref[0].version if e.name == "PGPASSWORD"] == ["3"]
         )])

@@ -5,7 +5,7 @@
     "sessions": ["user_id", "created_at", "updated_at", "imported_at"],
     "workouts": ["user_id", "created_at"]
   },
-  "fields": "25086805318733435",
+  "fields": "13674960847357265890",
   "first_day": "2026-10-05",
   "inputs": {
     "user-a": {

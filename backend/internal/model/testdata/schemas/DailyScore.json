@@ -143,6 +143,10 @@
       "nullable": true,
       "type": "integer"
     },
+    "training_load": {
+      "$ref": "TrainingLoad",
+      "nullable": true
+    },
     "vo2max": {
       "nullable": true,
       "type": "number"
@@ -193,6 +197,7 @@
     "steps",
     "strain",
     "strength_min",
+    "training_load",
     "vo2max",
     "vo2max_delta_7d",
     "volume_kg"

@@ -10,12 +10,12 @@ import (
 )
 
 func TestMigrateDailyActiveMin(t *testing.T) {
-	body, err := migrations.ReadFile("migrations/0071_daily_active_min.sql")
+	body, err := migrations.ReadFile("migrations/0077_daily_active_min.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(body), "\nSET LOCAL lock_timeout = '5s';\n") {
-		t.Fatal("0071 must set its lock timeout")
+		t.Fatal("0077 must set its lock timeout")
 	}
 	for _, tc := range []struct {
 		name     string

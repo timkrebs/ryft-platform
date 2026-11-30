@@ -16,7 +16,7 @@ One code-reviewer pass, 2026-11-27, on the uncommitted diff over `feat/sync-fitn
 
 ## Nits
 
-- 0071's inline `CHECK` scans under the lock. Fine at today's size (the comment says so). Not changed.
+- 0071's (now 0077) inline `CHECK` scans under the lock. Fine at today's size (the comment says so). Not changed.
 - The change is computed from the raw readings, so the two rounded values can differ from the shown change by
   0.1. Documented in D311 and SCORING.md.
 - STATUS.md did not give the rescore command. **Applied.**

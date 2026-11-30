@@ -218,7 +218,7 @@ type muxOptions struct {
 // per-user limit, the admin routes and a JSON 404 for the rest. The tick sits beside
 // /v1, outside both (D218): its token is the push service account's, which the
 // transport's verifier checks, and Cloud Scheduler is no user to limit.
-func newMux(h *handler, o muxOptions) *http.ServeMux {
+func newMux(h *handler, o muxOptions) http.Handler {
 	log, verifier, adminCfg := o.log, o.verifier, o.admin
 	mux := http.NewServeMux()
 	httpx.Health(mux, o.ready)
@@ -313,7 +313,7 @@ func newMux(h *handler, o muxOptions) *http.ServeMux {
 	// app token, the beta gate, then the routes. DELETE /v1/me above and /v1/admin/* below are not
 	// wrapped: they never need an app token.
 	attest := appAttestGate(o.attest, log)
-	mux.Handle("/v1/", redactPrivatePath(auth.Middleware(authOpts, attest(betaGate(o.gate, httpx.Timeout(readTimeout, httpx.WithRoutes(api)))))))
+	mux.Handle("/v1/", auth.Middleware(authOpts, attest(betaGate(o.gate, httpx.Timeout(readTimeout, httpx.WithRoutes(api))))))
 	// The training import gets 50 s instead of readTimeout, like a sync (D129).
 	mux.Handle("POST /v1/train/import", importRoute(authOpts, o.gate, attest, h.trainImport))
 	// The operator's routes: ADMIN_API_KEY, or an allow-listed operator's Supabase token (only with
@@ -329,7 +329,8 @@ func newMux(h *handler, o muxOptions) *http.ServeMux {
 		mux.HandleFunc("/v1/admin/", httpx.NotFound)
 	}
 	mux.HandleFunc("/", httpx.NotFound)
-	return mux
+	// Outermost, so the mux's 301 to a cleaned path logs no date either (RFT-75, D305).
+	return redactPrivatePath(mux)
 }
 
 // readTimeout bounds the work of one API request (reads are a few queries).
@@ -387,8 +388,10 @@ type handler struct {
 	accounts      *accounts
 	engine        *scoring.Engine // pure scoring with store lookups, for session completion
 	beta          config.Beta
-	// namesFitness reports whether the policy covers the new sample types; nil is model.NamesProfileBody.
-	namesFitness func(string) bool
+	// Profile policy and request time can be pinned in tests. The policy check also gates
+	// sync.fitness_types in /v1/config; nil is model.NamesProfileBody.
+	profilePolicyNames func(string) bool
+	profileClock       func() time.Time
 	// emails answers the confirmed email of an account, for a code bound to an email; nil: no code binds.
 	emails inviteEmails
 	// binding says whether email-bound invites work now (the Supabase project confirms emails); nil: they do not.
@@ -417,6 +420,10 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	if u, err = h.withWeight(r, u); err != nil {
+		profileFail(w, r, err)
+		return
+	}
 	httpx.WriteJSON(w, 200, u)
 }
 
@@ -442,6 +449,10 @@ func (h *handler) withSources(r *http.Request, u model.User) (model.User, error)
 }
 
 func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	if h.profileClock != nil {
+		now = h.profileClock()
+	}
 	var p model.UserPatch
 	if err := httpx.ReadJSON(w, r, &p, httpx.MaxBodyDefault); err != nil {
 		httpx.WriteDecodeError(w, err)
@@ -463,7 +474,7 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 422, "max_hr sets it by hand; it cannot go with max_hr_manual false")
 		return
 	}
-	year := time.Now().UTC().Year()
+	year := now.UTC().Year()
 	if p.BirthYear != nil && !scoring.ValidBirthYear(*p.BirthYear, year) {
 		httpx.WriteError(w, 422, fmt.Sprintf("birth_year must be %d to %d", scoring.MinBirthYear, year-scoring.MinAge))
 		return
@@ -480,14 +491,43 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	u, err := h.st.UpdateUser(r.Context(), userOf(r).ID, p, estimate)
+	if p.Goal.Value != nil && !scoring.ValidGoal(*p.Goal.Value) {
+		httpx.WriteError(w, 422, "invalid goal")
+		return
+	}
+	if p.Sex.Value != nil && !scoring.ValidSex(*p.Sex.Value) {
+		httpx.WriteError(w, 422, "invalid sex")
+		return
+	}
+	if p.WeightKG.Value != nil && !scoring.ValidWeightKG(*p.WeightKG.Value) {
+		httpx.WriteError(w, 422, "weight_kg out of range")
+		return
+	}
+	current := userOf(r)
+	namesProfileBody := h.profilePolicy()
+	if p.SetsProfileBody() && (current.Consent == nil || !namesProfileBody(current.Consent.PolicyVersion)) {
+		profileConsentRequired(w, r)
+		return
+	}
+	if p.WeightKG.Value != nil {
+		p.WeightKG.Value = ptr(scoring.RoundWeightKG(*p.WeightKG.Value))
+	}
+	u, err := h.st.UpdateUserAt(r.Context(), current.ID, p, estimate, now, namesProfileBody)
+	if errors.Is(err, store.ErrProfileConsentRequired) {
+		profileConsentRequired(w, r)
+		return
+	}
 	if err != nil {
-		httpx.Fail(w, r, err)
+		profileFail(w, r, err)
 		return
 	}
 	h.cache.forget(u.ID) // max_hr and the baseline feed cards
 	if u, err = h.withSources(r, u); err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+	if u, err = h.withWeight(r, u); err != nil {
+		profileFail(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, 200, u)
