@@ -13,7 +13,7 @@ know. Response enums are **closed** in v1 — `state`, `quality_label`, sleep `s
 `severity`, `calibrating_reason` will not gain values without `/v2`, so they can be decoded as Swift enums;
 so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The actor) and `BetaInvite.status`
 (`open`, `used`, `expired`, `revoked`, Admin routes → Invites for a person).
-`Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings.
+`Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed.
 
 ## Screens → endpoints
 
@@ -30,6 +30,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Strain — workout | HR curve, zones, avg/max HR, TRIMP, strain | `GET /v1/workouts/{id}` |
 | Today — strain target (M3; D331, served behind the flag) | today's recommended strain range from today's recovery and the training load up to yesterday, why, and the sleep regularity and social jetlag beside it | `GET /v1/days/{day}` → `score.strain_target`, `score.sleep_regularity`, `score.social_jetlag_min`, `score.athlete_status`; `GET /v1/days?from&to` per day (**Today: strain target, sleep regularity, status** under `GET /v1/days`); behind `flags["today.recommendation"]` |
 | Today / Profile — status switch (D332, served behind the flag) | normal, sick, injured, travelling, on a break, with an optional end date; anything but normal hides the strain target, marks the days in Trends, and `sick` is the Nutrition sick mode | `GET`/`PUT`/`DELETE /v1/me/status`; `DailyScore.athlete_status`; `Trend.status_periods`; behind `flags["today.recommendation"]` |
+| Today / Profile — RYFT Age (D333–D336, served behind the flag; not served yet) | an age in years from the last 91 days (the calendar age plus or minus the years each input is worth), its range and how sure it is, the years per input with where each came from and what is missing, what changing one habit would do, the 4-week trend, the weekly history (the export); locked with its progress, preliminary | `GET /v1/age` (**RYFT Age** under `GET /v1/age`); behind `flags["age.enabled"]`; needs a consent to a privacy version that names RYFT Age (`403 consent_required`; none does yet); `DailyScore.details` → `heart_zone_minutes`, `hr_minutes_awake` and `POST /v1/recompute` after the grant |
 | Fitness — load tiles (D304, D308) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
 | Nutrition — net energy (D304, D310) | intake, active and resting energy and the day's balance, what is missing, how sure it is, whether the day is still going | `GET /v1/days/{day}` → `score.energy`; `GET /v1/days?from&to` → `energy` per day (**Net energy** under `GET /v1/days`) |
 | Fitness — VO₂ max, heart-rate recovery, active time, zones, muscle freshness (D304, D309) | VO₂ max with its 7-day change, heart-rate recovery, active minutes, active kcal, the five heart-rate zones, a freshness figure per muscle | `GET /v1/days/{day}` → `score.vo2max`, `vo2max_delta_7d`, `hrr_bpm`, `active_min`, `score.active_kcal`, `strain.zone_min`, `muscles` (**Fitness tiles** under `GET /v1/days`) |
@@ -102,7 +103,7 @@ not on the message. Closed enum:
 | `code` | Status | Do |
 | --- | --- | --- |
 | `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
-| `consent_required` | `403` | `POST /v1/sync`, `POST /v1/train/import`, `POST /v1/me/connections/{provider}/start` or `/confirm`, and (behind the flag `recovery.checkin`) `PUT /v1/recovery/checkins/{date}` or `PUT /v1/workouts/{id}/rpe` without a consent to the current privacy policy (`GET /v1/config` → `privacy_policy_version`): show the consent screen, `POST /v1/me/consent`, then send again. Reads keep working. **D306:** also `PATCH /v1/me` whose body sets `sex` or `weight_kg` to a value without a consent to a policy version that names them; the whole request is refused, so `goal`, a `null` and the other fields in it are not applied (a body whose `sex` and `weight_kg` are absent or `null` is never refused for consent: clearing needs no consent, D316). **D332 (not served yet):** also `PUT /v1/me/status` with a status other than `normal` without a consent to a policy version that names the status (`normal` is never refused). |
+| `consent_required` | `403` | `POST /v1/sync`, `POST /v1/train/import`, `POST /v1/me/connections/{provider}/start` or `/confirm`, and (behind the flag `recovery.checkin`) `PUT /v1/recovery/checkins/{date}` or `PUT /v1/workouts/{id}/rpe` without a consent to the current privacy policy (`GET /v1/config` → `privacy_policy_version`): show the consent screen, `POST /v1/me/consent`, then send again. Reads keep working. **D306:** also `PATCH /v1/me` whose body sets `sex` or `weight_kg` to a value without a consent to a policy version that names them; the whole request is refused, so `goal`, a `null` and the other fields in it are not applied (a body whose `sex` and `weight_kg` are absent or `null` is never refused for consent: clearing needs no consent, D316). **D332 (not served yet):** also `PUT /v1/me/status` with a status other than `normal` without a consent to a policy version that names the status (`normal` is never refused). **D336 (not served yet):** also `GET /v1/age` (RYFT Age) while the account's current consent is not to a policy version that names RYFT Age, whatever the enforcement mode (`warn` and `off` act as `on`); no version names it yet, so until the January version every account gets it. If `User.consent.policy_version` already equals `GET /v1/config` → `privacy_policy_version`, that version does not name RYFT Age: show nothing, do not show the consent screen again. |
 | `consent_changed` | `409` | `POST /v1/me/consent` only (D319): another grant or a withdrawal of this account (another device, an earlier request still on its way) was recorded after this request read the account, so **nothing was recorded**, and a withdrawal is never undone by a grant sent before it. Read `GET /v1/me` again. If its `consent` still does not match `GET /v1/config` → `privacy_policy_version`, keep the consent screen and let the user agree again (a new request); never send the same request again on your own. Builds without the case read it as no code: an error on the consent step, which the user taps again. |
 | `import_in_progress` | `429` | `POST /v1/train/import` while another import of this account is still running (this device's earlier request, or another device): wait `Retry-After` (10) seconds and send the same request again. It is safe: nothing of this request was processed. |
 | `import_not_enabled` | `403` | `POST /v1/train/import` for an account the feature flag `train.import` is off for (`GET /v1/config` → `flags`): hide the import; it is not an error to retry. Nothing of the request was read. |
@@ -160,8 +161,8 @@ Connections routes, which it does not call.
 | --- | --- | --- | --- |
 | `400` | — | Malformed JSON (a raw 0x00 byte in the body included), unknown body field (in `POST /v1/train/import` also `origin` and `import_source` on a session), malformed date / UUID in query or path, a path or query holding `%00` or bytes that are not UTF-8 | Fix the request: sent again unchanged it fails the same way. A client bug, not for the user to fix; log `request_id`. Do not retry. |
 | `401` | — | The token is missing, malformed, expired, not signed by the project, or not a signed-in user's token, or the account was deleted (checked before routing, so any `/v1/*` path). `/v1/admin/*` has its own rules (Admin routes → Who may call): there a `401` also means a valid token that is not an operator's. | Refresh the session and send the request again once; a second `401` means sign in again (Authentication). A `503` is never a reason to sign out. |
-| `403` | `invite_required`, `consent_required`, `import_not_enabled`, `app_attest_required`, `mfa_required`, or none | Changing a built-in exercise, plan or behavior; and the `code`s of the table above: `invite_required` (no beta access), `consent_required` (sync, import, a connection's start or confirm, a recovery check-in or a session RPE without consent to the current policy; since D306, a `PATCH /v1/me` that sets `sex` or `weight_kg` to a value without consent to a policy version that names them; a `null` is never refused, D316), `import_not_enabled` (the import is off for the account), `app_attest_required` (under `APP_ATTEST=on`, no valid app token); on `/v1/admin/*` only: `mfa_required` (no recent second factor), or no `code` for a route that needs the admin key | Without a `code` the target is a built-in: do not retry, drop the edit. With a `code`, act on it as in the `code` table: `invite_required` shows the invite screen, `consent_required` the consent screen and then sends again, `import_not_enabled` hides the import, `app_attest_required` gets a new app token and sends again once, keeping a refused write queued (never "drop the edit"). `mfa_required` is never sent to the app: the operator's page runs the TOTP challenge and sends again. |
-| `404` | `app_attest_key_unknown`, `unknown_provider`, or none | Resource does not exist or is not the user's (`/v1/workouts/{id}`, exercises, plans, sessions), or unknown route or method; `POST /v1/app-attest/token` only: `app_attest_key_unknown` (the `key_id` is not one of the account's keys); `POST /v1/me/connections/{provider}/start` and `/confirm` only: `unknown_provider` (the provider is not served or not enabled for the account) | Branch on the `code` first. `app_attest_key_unknown`: drop the `key_id`, attest a new key, then get a token. `unknown_provider`: hide that provider's Connect entry. Without a `code` the resource is gone or not the user's: do not retry, drop the local reference and refresh the list. An unknown route or method is a `404` too: the app is newer than the server (on `POST /v1/app-attest/challenge`: App Attest is not live, send no app token). **Exception, the recovery writes and status** (`PUT /v1/recovery/checkins/{date}`, `GET /v1/recovery/status`, `PUT /v1/workouts/{id}/rpe`; served from 2026-11-27 behind `recovery.checkin`): a `404` without a `code` there means the feature is off for the account or the server is older: hide it, and never drop the workout or other local data. |
+| `403` | `invite_required`, `consent_required`, `import_not_enabled`, `app_attest_required`, `mfa_required`, or none | Changing a built-in exercise, plan or behavior; and the `code`s of the table above: `invite_required` (no beta access), `consent_required` (sync, import, a connection's start or confirm, a recovery check-in or a session RPE without consent to the current policy; since D306, a `PATCH /v1/me` that sets `sex` or `weight_kg` to a value without consent to a policy version that names them; a `null` is never refused, D316; D336, `GET /v1/age` without a consent to a version that names RYFT Age), `import_not_enabled` (the import is off for the account), `app_attest_required` (under `APP_ATTEST=on`, no valid app token); on `/v1/admin/*` only: `mfa_required` (no recent second factor), or no `code` for a route that needs the admin key | Without a `code` the target is a built-in: do not retry, drop the edit. With a `code`, act on it as in the `code` table: `invite_required` shows the invite screen, `consent_required` the consent screen and then sends again, `import_not_enabled` hides the import, `app_attest_required` gets a new app token and sends again once, keeping a refused write queued (never "drop the edit"). `mfa_required` is never sent to the app: the operator's page runs the TOTP challenge and sends again. |
+| `404` | `app_attest_key_unknown`, `unknown_provider`, or none | Resource does not exist or is not the user's (`/v1/workouts/{id}`, exercises, plans, sessions), or unknown route or method; `POST /v1/app-attest/token` only: `app_attest_key_unknown` (the `key_id` is not one of the account's keys); `POST /v1/me/connections/{provider}/start` and `/confirm` only: `unknown_provider` (the provider is not served or not enabled for the account) | Branch on the `code` first. `app_attest_key_unknown`: drop the `key_id`, attest a new key, then get a token. `unknown_provider`: hide that provider's Connect entry. Without a `code` the resource is gone or not the user's: do not retry, drop the local reference and refresh the list. An unknown route or method is a `404` too: the app is newer than the server (on `POST /v1/app-attest/challenge`: App Attest is not live, send no app token). **Exception, the recovery writes and status** (`PUT /v1/recovery/checkins/{date}`, `GET /v1/recovery/status`, `PUT /v1/workouts/{id}/rpe`; served from 2026-11-27 behind `recovery.checkin`): a `404` without a `code` there means the feature is off for the account or the server is older: hide it, and never drop the workout or other local data. **The same for `GET /v1/age`** (RYFT Age, D336, behind `age.enabled`): hide it. |
 | `409` | `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` is never sent to the app. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. |
 | `410` | `connect_expired` | `POST /v1/me/connections/{provider}/confirm` only (Connections): more than 10 minutes after the callback (a repeat of a confirm that worked included); the grant waiting for it is dropped. | Do not resend it. Read `GET /v1/me/connections`: connected, done; not connected, start again. |
 | `413` | — | Request body over the limit (32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB otherwise). | Do not resend unchanged. `POST /v1/sync`: send smaller pages. Anywhere else the app broke a limit it knows: split or shorten the request. |
@@ -1229,7 +1230,7 @@ and `weight_measured_at` are not accepted in the body (unknown fields are `400`)
 Returns the updated `User`. `422` on an unknown zone, an out-of-range value,
 `sleep_base_min` together with `sleep_base_manual: false`, or `max_hr` together with
 `max_hr_manual: false` (and, from D304, an unknown `goal` or `sex`, or a `weight_kg` outside 25–350); `500` if the update itself fails. Changing a setting does **not** rescore history; follow with
-`POST /v1/recompute`. The goal step sends the following body and receives the changed fields shown below.
+`POST /v1/recompute`. **RYFT Age (D336, not served yet):** `birth_year` is the calendar age's input, so changing it moves the age of the next `GET /v1/age`, and a `birth_year` that makes the account under 18 erases the RYFT Age weekly values of every week that falls before its 18th year, in the same request (`GET /v1/age` answers `unavailable` while it is under 18). The goal step sends the following body and receives the changed fields shown below.
 The example assumes the account has consented to a policy version that covers sex and weight.
 
 <!-- type: model.UserPatch -->
@@ -1669,7 +1670,7 @@ the last answer (and compiled-in defaults) when offline.
 { "flags": { "train.enabled": true, "sleep.planner": true, "today.redesign": false,
              "coach.enabled": false, "push.enabled": false, "physiology.card": false,
              "train.import": false, "analytics.enabled": true, "connect.garmin": false,
-             "sync.fitness_types": false },
+             "sync.fitness_types": false, "age.enabled": false },
   "evaluated_at": "2026-11-20T06:12:00Z", "ttl_sec": 21600,
   "privacy_policy_version": "2026-10-26", "privacy_policy_url": "https://ryftlab.de/privacy",
   "analytics": { "host": "https://eu.i.posthog.com", "project_key": "phc_…" },
@@ -1728,6 +1729,9 @@ user and flag, so raising a rollout only adds users. The operator sets flags
 | `recovery.checkin` | off (enabled, 0 %: on only for allow-listed testers, and only after a published privacy version names the check-in; no percentage rollout without a new decision; served from 2026-11-27, D295) |
 | `app.structure_v2` | off (enabled, 0 %, an empty allow-list: on only for allow-listed testers; from 2026-11-28, D314) |
 | `today.recommendation` | off (enabled, 0 %, an empty allow-list; D331, D332). The strain target, sleep regularity, social jetlag, the status switch and the Nutrition sick mode; the status itself needs a privacy version that names it |
+| `age.enabled` | off (enabled, 0 %, an empty allow-list; D336, migration 0084; not served yet). RYFT Age (`GET /v1/age`): an age in years from the last 91 days; it needs a privacy version that names RYFT Age |
+
+`age.enabled` (D336; not served yet) gates RYFT Age ([`GET /v1/age`](#get-v1age--ryft-age-d333d336-served-behind-the-flag)): while it is off for the account the route answers `404` without a `code`, the server computes and stores nothing for it, and the app shows no RYFT Age entry. The endpoint checks it too, so the app offers RYFT Age only while it is `true` in the last answer. Turning it off keeps the account's weekly values stored (unread, unwritten); they are available on request. A server without it omits the key: use the compiled default, off. The flag does not depend on RYFT Plus, and on is not enough: the account also needs a consent to a privacy version that names RYFT Age (`403 consent_required`).
 
 `app.structure_v2` (D314; migration 0072) is the app's switch for its new structure (app #155: the new tabs, Profile behind the avatar, Quick log). No endpoint checks it, and every route answers the same whatever its value; the app shows the new structure only while it is `true` in its last answer, and the old one when it is `false` or absent (a server before 2026-11-28). Turning it off returns the app to the old structure at its next config (within `ttl_sec`) and deletes nothing.
 
@@ -1864,8 +1868,8 @@ newest grant keeps the first `granted_at`; a grant of any other version, also an
 one than the user's newest grant, becomes the current consent. `409 consent_changed` when another grant or a
 withdrawal of the account was recorded after this request read it: nothing is recorded (Errors; D319). `DELETE` withdraws it (`204`, also when there was none): from then on
 `POST /v1/sync` answers `403 consent_required`, at once, and no day is scored any more
-(stored scores stay readable). Withdrawing deletes nothing; the
-app offers export and deletion next to it (`DELETE /v1/me`). Every grant and withdrawal
+(stored scores stay readable). Withdrawing deletes nothing, **with one exception (D336, not served yet): it erases the RYFT Age weekly values** (`GET /v1/age` → `history`, derived data that a withdrawal would otherwise leave stored and unreadable, since `GET /v1/age` answers `403` without a consent that names RYFT Age); the
+app offers export and deletion next to it (`DELETE /v1/me`), and the export of those values first. Every grant and withdrawal
 is kept with its time, policy version and app version.
 
 ### `POST /v1/me/invite` — redeem an invite code
@@ -2215,7 +2219,7 @@ scored days in `[from, to]`, oldest first; days that were never scored are absen
 | `calibrating_reason` | string? | Why `calibrating` is `true`: `short_history`, `no_hrv` or `no_rhr` (closed enum, rule below). `null` when `calibrating` is `false` and on a day that was never scored. Also `null` on a calibrating row scored before this field existed (until it is rescored) or written by an older scoring image after a rollback: treat that as "unknown", not as a fourth reason. |
 | `scoring_state` | string | `scored`, `pending` (data newer than the score: scoring is queued or running), `waiting_for_sleep` (today: no night uploaded yet), `stale` (today: no new data for over 20 h). Past days are `scored` or `pending`. Closed enum, as `SyncStatus.today.state`. |
 | `coverage` | `ScoreCoverage?` | What the day's night and heart rate are based on, and whether the night is complete: `status` `provisional` or `final`. `null` on a day that was never scored and on rows scored before 2026-10-31 (until rescored): read `null` as **final, nothing known**. See **Coverage and provisional scores** below. |
-| `details` | object | Free-form scoring breakdown. Not part of the typed contract, but these keys stay as they are for clients that already read them: `baseline_days`, `trimp`, `hr_minutes`, `zone_minutes`, `sleep_start`, `sleep_end` (local RFC 3339), `sleep_stages`, `sleep_has_stages`, `recovery`. Prefer the typed fields: `baseline_days`, `DayDetail.strain`, `DayDetail.sleep`. |
+| `details` | object | Free-form scoring breakdown. Not part of the typed contract, but these keys stay as they are for clients that already read them: `baseline_days`, `trimp`, `hr_minutes`, `zone_minutes`, `sleep_start`, `sleep_end` (local RFC 3339), `sleep_stages`, `sleep_has_stages`, `recovery`. Prefer the typed fields: `baseline_days`, `DayDetail.strain`, `DayDetail.sleep`. **New (D334, D336; not served yet): `heart_zone_minutes` and `hr_minutes_awake`**, two whole minutes next to `zone_minutes` (which keeps its five zones, unchanged), RYFT Age's basis: `heart_zone_minutes` (0–2,880) counts a minute at 40–59 % of the heart-rate reserve once and at 60 % or more twice; `hr_minutes_awake` (0–1,440) is the minutes of heart rate outside the day's main night. **Present only on a row of model 2026.11.3 or later and only while the account's current consent is to a policy version that names RYFT Age** (stored and served alike); otherwise absent, never `0` for "unknown" (a `0` is a real day). Not typed fields: no `DailyScore` property, the app does not read them. After a grant to a version that names RYFT Age the app sends `POST /v1/recompute` for the last 180 days (**The days it reads** under `GET /v1/age`). |
 | `computed_at` | timestamp | When the row was last scored. |
 | `model_version` | string? | The scoring model that computed it (`GET /v1/model`), e.g. `2026.10.1`; `null` for rows scored before versions existed, until they are rescored. A row whose version differs from `GET /v1/model` → `current` will move when it is rescored. |
 | `training_load` | `TrainingLoad?` | D304, D308. Cardio and muscular load over the last 7 days against the last 28, with the optimal band. Computed on read for every scored day, including today so far. `null` on the never-scored placeholder of `GET /v1/days/{day}`. See **Training load** below. Not `CoachingBriefing.training_load`. |
@@ -2911,7 +2915,511 @@ at most 400 days). At most one request per user per minute: a second one gets `4
 `Retry-After`. Responds `202 {"status":"queued","from":"…","to":"…"}`; scoring
 rebuilds the days oldest first; a 90-day range takes a few seconds. `422` on bad dates, an
 inverted or too-large range; `503` if the queue is down. Use it after `PATCH /v1/me`
-and after the first big backfill.
+and after the first big backfill, **and (D334, D336) after a grant to a privacy version that names RYFT Age: send it for the last 180 days**, so the days scored before the grant get their heart-zone minutes (`DailyScore.details`, **The days it reads** under `GET /v1/age`).
+
+### `GET /v1/age` — RYFT Age (D333–D336, served behind the flag)
+
+RYFT Age is the user's calendar age plus or minus the years that their habits and fitness are worth by a published formula (`docs/RYFT_AGE.md`; D333–D335). Every year traces to one input the user can see and change: resting heart rate, steps, sleep, heart-zone minutes and, when there is a reading or enough nights, cardio fitness (VO₂ max) and sleep regularity. It compares the user's habits with what is typical, in years. It is information, not a measurement of the body and not a medical statement, and it says nothing about how long anyone lives: the app's copy stays with years and habits. In copy the feature is called "RYFT Age". Nothing about it depends on RYFT Plus.
+
+**Served.** Behind the flag `age.enabled` (`GET /v1/config`; enabled at 0 % with an empty allow-list: allow-listed testers only). **Not served yet:** the contract comes first so that the app can build against it. A server before the implementation answers `404` without a `code` (an unknown route), exactly like the flag being off: on that `404` hide RYFT Age and drop nothing local. RYFT Age needs a consent to a privacy policy version that names it, and **no version names it yet** (the January version will, D336): until that version is in force, every account that gets past checks 1–5 below receives `403 consent_required`, and no age is computed or stored for anyone.
+
+The request has no body and no query parameter (an unknown parameter is ignored). It is an api route under the Conventions: bearer token, rate limits, App Attest, and the beta gate (`403 invite_required`; `GET /v1/age` is **not** among the routes the code table lists as open). While it answers, the server may store the account's weekly values (`history` below). That is invisible: the same request twice gives the same answer while the account's days do not change.
+
+**The checks, in this order** (D336):
+
+| # | Check | Answer |
+| --- | --- | --- |
+| 1 | The bearer token and App Attest (Conventions) | `401`, or `403 app_attest_required`, as on every route |
+| 2 | The beta gate | `403 invite_required` |
+| 3 | `flags["age.enabled"]` is off for the account | `404` without a `code` |
+| 4 | The account has no `birth_year` | `200`, `status` `locked`, `locked.reason` `birth_year_missing`. No health data is read. The card asks for the birth year (`PATCH /v1/me`). |
+| 5 | The account is under 18 on the window's last day: the year of `window.to` (the last finished local day, yesterday) minus `birth_year` is below 18 | `200` with the body **exactly** `{"status":"unavailable"}`: no other key. No health table is read and nothing is computed or stored. Show nothing: no card, no entry, no explanation. |
+| 6 | The account's current consent is not to a policy version that names RYFT Age | `403` with `code` `consent_required`, **whatever `CONSENT_ENFORCE` says** (`warn` and `off` act as `on`, as for `sex` and `weight_kg`, D306) |
+| 7 | The computation | `200`: `locked` with `locked.reason` `not_enough_data` and its progress, or `preliminary`, or `ok`. A failed read of the stored days is `503` with `Retry-After: 5` (never an age from partial data) and nothing is stored. |
+
+Checks 4 and 5 come before 6 on purpose: an account under 18 sees nothing, not a consent screen for a feature it cannot have, and neither check reads health data. An account without a birth year may be under 18; it sees the locked card that asks for the year.
+
+**The statuses.** `status` is **open** in responses: an unknown value shows no card.
+
+| `status` | Meaning | What is in the body |
+| --- | --- | --- |
+| `ok` | An age from at least 5 valid weeks. | Every field. |
+| `preliminary` | An age from 2 to 4 valid weeks: shown with a wider range, `confidence` at best `medium`, and no `trend`. | Every field; `trend` is `null`. |
+| `locked` | No age yet. `locked.reason` says why; for `not_enough_data` `locked.progress` and `window` say how far the account is. | `status`, `floor_applied` (`false`), `locked`, `window` (`not_enough_data` only), `components` and `options` (`[]`), `history`; every other field `null`. |
+| `unavailable` | Under 18. | `status` only. |
+
+`RyftAge`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `status` | string | `ok`, `preliminary`, `locked` or `unavailable` (above). **Open.** |
+| `age` | number? | Years, one decimal, never below 18.0: `max(18, chronological_age + delta)`. `null` while `locked`. |
+| `chronological_age` | int? | The calendar age: the year of `window.to` minus `birth_year`, so up to one year above the real age (RYFT knows only the year). At least 18 whenever it is not `null`. `null` while `locked`. |
+| `delta` | number? | Years, one decimal: what the inputs are worth together. **Positive: older than the calendar age; negative: younger.** Equal to the sum of `components[].years` exactly (the sum is made in tenths, no rounding drift). Not changed by the floor. `null` while `locked`. |
+| `interval` | `RyftAgeInterval?` | The range the age could lie in, `low` ≤ `age` ≤ `high` (years, one decimal, each at least 18.0), `level` the confidence level of the range, always `90` (a whole-number percent). From resampling the counted days (D335): the same account and window give the same range, a preliminary age a wider one. It shows the spread of the data; `confidence` shows what the data cannot say; show both. `null` while `locked`. |
+| `confidence` | string? | `high`, `medium` or `low` (**closed**; said in words, never as a percent). One point for each of `resting_hr`, `steps`, `sleep_duration` and `heart_zone_minutes` whose `quality` is `estimated` or `missing` or whose `state` is `limited`, and one for a `preliminary` age; 0 points is `high`, 1 `medium`, 2 or more `low`. `vo2max` and `sleep_regularity` never lower it. `null` while `locked`. |
+| `trend` | number? | Years, one decimal: the `delta` of the 4 newest weeks minus the `delta` of all 13. **Negative: the last four weeks are worth more years younger than the 13-week number.** `null` while `preliminary`, and unless at least 3 of the 4 newest weeks are valid. Only inputs both windows have count in both (like with like). |
+| `window` | `RyftAgeWindow?` | The days the age rests on. `null` for `birth_year_missing`. |
+| `floor_applied` | bool | `true` when `chronological_age + delta` is below 18, so `age` is 18.0 and not that sum. `delta` and `components` are not changed by it (they still add up). The what-if cannot show a change in an age that is at the floor: do not offer it then. |
+| `locked` | `RyftAgeLocked?` | `null` unless `status` is `locked`. |
+| `components` | `[RyftAgeComponent]` | **Always all six inputs, in this fixed order:** `resting_hr`, `steps`, `sleep_duration`, `heart_zone_minutes`, `vo2max`, `sleep_regularity`; `[]` while `locked`. |
+| `options` | `[RyftAgeOption]` | The what-if: 0 to 3 options, best first. `[]` while `locked`. |
+| `history` | `[RyftAgeWeek]` | Every stored closed week, newest first, at most 52. The account's own export (below). Present, possibly `[]`, in every answer except `unavailable`. |
+| `model_version` | string? | The scoring model that computed the headline (`GET /v1/model`), e.g. `2026.11.3`. `null` while `locked`. |
+
+Numbers may arrive without their decimal point (`-3` for `-3.0`): decode every number with a fraction as a double. All ages, `delta`, the range bounds, `trend` and every `years` are **rounded to one decimal, half away from zero**, and the app shows them as given: it does not add, round or derive them again.
+
+`RyftAgeWindow`: `from`, `to` (`YYYY-MM-DD`, local days; `to` is the last finished local day, **yesterday, never today**, whose steps and heart rate are still arriving), `days` (91), `weeks` (13: seven-day blocks counted back from `to`), `valid_weeks` (blocks with at least 2 complete days), `counted_days` (the complete days that lie in valid weeks: every mean and the range run over them). A **complete day** has steps (more than 0) and a main night: a measured night, or the morning check-in when the day has none. Heart rate is not needed. `ok` needs `valid_weeks` ≥ 5, `preliminary` 2 to 4, fewer is `locked`.
+
+`RyftAgeLocked`: `reason` (string, **open**; `birth_year_missing` or `not_enough_data` in v1: a missing input never locks, it is a component with `state` `missing`) and `progress` (`RyftAgeProgress?`, `null` for `birth_year_missing`): `valid_weeks` (what the account has, as `window.valid_weeks`), `weeks_for_preliminary` (2) and `weeks_for_full` (5), the numbers of valid weeks needed. "1 of 2 weeks" and "4 more weeks to a full age" come from these three.
+
+**`RyftAgeComponent`** (each of the six; also the items of `RyftAgeWeek.components`):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `input` | string | `resting_hr`, `steps`, `sleep_duration`, `heart_zone_minutes`, `vo2max`, `sleep_regularity`. **Open:** a later model may add an input; ignore one you do not know. |
+| `value` | number? | The value the formula used (table below); `null` exactly when `quality` is `missing`. |
+| `unit` | string | `bpm`, `steps_per_day`, `min`, `min_per_week`, `ml_kg_min`, `min`. **Open**; always present, also when `value` is `null`. |
+| `years` | number | Years, in tenths, **positive: older, negative: younger**; `0.0` for a `missing` input. The six `years` add up exactly to `delta`. |
+| `state` | string | `ok`, `limited` or `missing` (**closed**). `limited` only for `heart_zone_minutes`: the watch was worn little during the day, so the number may be low; what was measured still counts and can only take years away, so the age is shown anyway. `missing`: the input is not counted (0 years, the published weights unchanged, which is why `confidence` drops). |
+| `quality` | string | `measured`, `estimated` or `missing` (**closed**). `estimated`: at least a quarter of the counted nights are from the morning check-in, whose time is time in bed, not time asleep (`sleep_duration` and `sleep_regularity` only). `missing` exactly when `state` is `missing`. |
+| `source` | string? | Where the number came from: `apple_health` (data the user's devices wrote to Apple Health, whatever the device; no device name is ever given), `check_in` (the morning check-in), `both` (nights from both). **Open.** `null` exactly when `quality` is `missing`. |
+| `needs` | `[string]` | What would make the input better or present, so the app can say so: any of `sex`, `weight`, `vo2max_reading`, `consent`, `watch_resting_hr`, `watch_sleep`, `more_nights`, `more_days`, `daytime_heart_rate` (table below). Closed on the server in v1, **open for the app**: ignore a value you do not know. `[]` when there is nothing to do. |
+| `expected` | number? | `vo2max` only: the VO₂ max expected for the account's age, sex and weight, in ml/kg/min, one decimal, so the app can show "38.0 against 35.8 expected". **Omitted** on every other input, and on a `vo2max` whose `value` is `null`. |
+
+What each input is, its `value` and where it pays:
+
+| `input` | `value` | `unit` | 0 years at | Source |
+| --- | --- | --- | --- | --- |
+| `resting_hr` | the mean resting heart rate of the counted days that have one, one decimal; `missing` with fewer than 4 such days | `bpm` | 60 or below; only adds years above | `apple_health` |
+| `steps` | the mean steps a day, whole; always present | `steps_per_day` | 8,000; years younger above, flat from 9,000; older below | `apple_health` |
+| `sleep_duration` | the mean main night in whole minutes: the asleep time of a measured night, the time in bed of a check-in; always present | `min` | 360 to 540 (6 to 9 hours); older outside | `apple_health`, `check_in` or `both` |
+| `heart_zone_minutes` | 7 × the mean of `details.heart_zone_minutes` over the counted days that hold the key, whole minutes a week; `missing` with fewer than 4 such days, or with no heart rate and no counted workout at all | `min_per_week` | below 115; years younger from there, flat from 500 | `apple_health` |
+| `vo2max` | the latest plausible reading (10 to 100) in the window, one decimal. Needs `sex` `female` or `male` and a weight; `unspecified` is `missing`, no value is guessed. | `ml_kg_min` | the `expected` value; younger above it, older below | `apple_health` |
+| `sleep_regularity` | the SD of the sleep midpoint over the counted nights, one decimal; `missing` with fewer than 7 nights | `min` | 30 or below; only adds years above, capped at 120 | `apple_health`, `check_in` or `both` |
+
+`needs`:
+
+| Value | On | Means |
+| --- | --- | --- |
+| `sex` | `vo2max` | The profile has no `sex`, or `unspecified`: it needs `female` or `male` (`PATCH /v1/me`). |
+| `weight` | `vo2max` | No weight (typed, or a HealthKit weigh-in as `GET /v1/me` resolves it). |
+| `vo2max_reading` | `vo2max` | No plausible VO₂ max reading in the 91 days (a watch that estimates it, or a workout it can estimate it from). |
+| `consent` | `vo2max` | The account's consent does not let RYFT read sex, weight or the reading. Cannot arise from a published privacy text (every version that names RYFT Age also names the profile and the fitness data); handled anyway. |
+| `watch_resting_hr` | `resting_hr` | Fewer than 4 counted days with a resting heart rate: it comes from a watch or another device that writes one. |
+| `watch_sleep` | `sleep_duration`, `sleep_regularity` | The nights are mostly from the morning check-in; a device that records sleep makes them `measured`. |
+| `more_nights` | `sleep_regularity` | Fewer than 7 counted nights. |
+| `more_days` | `heart_zone_minutes` | Fewer than 4 counted days carry the value: a new account, or days scored before the account's consent (a rescore fills them, below). |
+| `daytime_heart_rate` | `heart_zone_minutes` | `limited` or `missing`: little or no heart rate outside the main night. |
+
+**`RyftAgeOption`** (the what-if, `options[]`): `input` (`steps`, `sleep_duration` or `heart_zone_minutes`; **open**), `current` (the component's `value`), `target` (the value to reach), `unit` (as the component), `years_gained` (years, one decimal, at least 0.1, positive: younger) and `age` (the age it gives: the headline `age` minus `years_gained`, not below 18.0; one decimal). The target is the fewest whole steps of the user's own week-to-week spread away from `current` that gain at least 0.1 years (the spread of the weekly means, with a floor of 500 steps, 15 minutes of sleep and 30 heart-zone minutes a week), rounded (steps to 100, sleep to 5 minutes, heart-zone minutes to 5 a week), and never beyond where the formula stops paying (9,000 steps; 360 or 540 minutes of sleep; 500 minutes a week). **Never an option for `resting_hr`, `vo2max` or `sleep_regularity`** (not habits one sets a target for), none for an input that is `missing` or already at its plateau. At most one per input and 3 in all, best first: most years gained for the effort (the number of the user's own spreads away), which is not the order of `years_gained`. **The what-if is static:** it changes one input and recomputes. More activity also lowers resting heart rate over time, which it does not show; the app says so next to the options. `[]` is a normal answer.
+
+**`RyftAgeWeek`** (`history[]`: the weekly values RYFT stores; the account's own export, GDPR Art. 15 and 20). A row is the result the model gave for the 91 days that end on a Sunday (the account's timezone), a **closed week**: `week_end` (that Sunday), `window_from` (its first day), `status` (`ok` or `preliminary`; a `locked` week is never stored), `age`, `chronological_age`, `delta`, `interval` (`RyftAgeInterval`; always present in v1, typed optional because the table allows `null`), `confidence`, `valid_weeks`, `floor_applied`, `components` (the six, as above), `model_version`, `computed_at` (when this row was last computed). It carries **every stored value but the internal check digest**, rounded as the headline is. Newest `week_end` first, at most the newest 52 closed weeks. The first read stores up to 12 closed weeks back (the ones with at least 2 valid weeks); after that history grows by one a week. A row is recomputed when one of its days changes (late data, a deletion in Apple Health, a rescore, a changed profile) or when the model moves, so `computed_at` moves and the numbers may; on a Monday the newest row equals the headline. **The app's data export includes `history`** (and the headline) from this route. Withdrawing the consent erases every row at once, so the app offers the export before the withdrawal; changing the birth year to one that makes a week fall before the account's 18th year erases those weeks; deleting the account erases them. While the flag is off for the account the weeks stay stored but this route is `404`: they are available on request (privacy text, section 9).
+
+**The days it reads: heart-zone minutes** (D334). RYFT Age's heart-zone minutes need a number per day that no earlier model stored, so from **model 2026.11.3** a scored day's `details` (`DailyScore.details`, free-form and not typed) carries two whole numbers: `heart_zone_minutes` (0 to 2,880) and `hr_minutes_awake` (0 to 1,440). `heart_zone_minutes`: a minute with the heart rate at 40 to 59 % of the heart-rate reserve counts once, at 60 % or more twice, with the same resting and maximum heart rate as strain; a recorded workout that has only an average heart rate counts at that average for its whole length, clipped to the day. `hr_minutes_awake`: the minutes of heart rate outside the day's main night; it tells a watch worn only in bed from a quiet day. **Both keys are present only on rows of model 2026.11.3 or later and only while the account's current consent is to a policy version that names RYFT Age, stored and served alike; otherwise they are absent, never `0` for "unknown"** (a `0` is a real day with none). The app does not read them; they are listed because they are in the response. **The app's to-do:** after a grant (`POST /v1/me/consent`) to a version that names RYFT Age, send `POST /v1/recompute` for the last 180 days (`from` = today − 179, `to` = today): days scored before the grant have no value until they are scored again, and until they are, `heart_zone_minutes` is `missing` with `needs` `more_days`. The operator rescores everyone once after the January version is in force.
+
+**Examples.** The bodies are `http` blocks until the server has the model types (`model.RyftAge`, `RyftAgeComponent`, `RyftAgeOption`, `RyftAgeWeek`). Each answer is complete: the six inputs add up to `delta` in every example, and each `history` is what that account would have stored.
+
+An `ok` age with `high` confidence, the worked example of `docs/RYFT_AGE.md` (resting heart rate 60, 9,000 steps, 7.0 hours, 420 heart-zone minutes: steps −0.6, heart-zone minutes −2.4, together −3.0), a 29-year-old whose VO₂ max sits at the expected value. The account has 5 valid weeks, so the `history` holds the three `preliminary` weeks on the way and the first `ok` one. Today is Monday 2026-11-30, so the newest row equals the headline. The one option crosses heart-zone minutes 420 → 480; steps are at their plateau and sleep is inside 6 to 9 hours.
+
+```http
+GET /v1/age
+
+HTTP/2 200
+content-type: application/json
+
+{ "status": "ok", "age": 26.0, "chronological_age": 29, "delta": -3.0,
+  "interval": { "low": 25.9, "high": 27.6, "level": 90 }, "confidence": "high", "trend": -0.4,
+  "window": { "from": "2026-08-31", "to": "2026-11-29", "days": 91, "weeks": 13, "valid_weeks": 5, "counted_days": 33 },
+  "floor_applied": false, "locked": null,
+  "components": [
+    { "input": "resting_hr", "value": 60.0, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "steps", "value": 9000, "unit": "steps_per_day", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "sleep_duration", "value": 420, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "heart_zone_minutes", "value": 420, "unit": "min_per_week", "years": -2.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "vo2max", "value": 47.6, "unit": "ml_kg_min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 47.6 },
+    { "input": "sleep_regularity", "value": 24.0, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+  ],
+  "options": [
+    { "input": "heart_zone_minutes", "current": 420, "target": 480, "unit": "min_per_week", "years_gained": 0.2, "age": 25.8 }
+  ],
+  "history": [
+    { "week_end": "2026-11-29", "window_from": "2026-08-31", "status": "ok", "age": 26.0, "chronological_age": 29, "delta": -3.0,
+      "interval": { "low": 25.9, "high": 27.6, "level": 90 }, "confidence": "high", "valid_weeks": 5, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 60.0, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 9000, "unit": "steps_per_day", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 420, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 420, "unit": "min_per_week", "years": -2.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": 47.6, "unit": "ml_kg_min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 47.6 },
+        { "input": "sleep_regularity", "value": 24.0, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-30T07:04:12Z" },
+    { "week_end": "2026-11-22", "window_from": "2026-08-24", "status": "preliminary", "age": 26.2, "chronological_age": 29, "delta": -2.8,
+      "interval": { "low": 25.9, "high": 28.3, "level": 90 }, "confidence": "medium", "valid_weeks": 4, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 60.8, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 8800, "unit": "steps_per_day", "years": -0.5, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 425, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 395, "unit": "min_per_week", "years": -2.3, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": 47.6, "unit": "ml_kg_min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 47.6 },
+        { "input": "sleep_regularity", "value": 27.0, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-23T06:41:09Z" },
+    { "week_end": "2026-11-15", "window_from": "2026-08-17", "status": "preliminary", "age": 26.8, "chronological_age": 29, "delta": -2.2,
+      "interval": { "low": 26.4, "high": 29.4, "level": 90 }, "confidence": "medium", "valid_weeks": 3, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 61.5, "unit": "bpm", "years": 0.1, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 8300, "unit": "steps_per_day", "years": -0.2, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 430, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 340, "unit": "min_per_week", "years": -2.2, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": 47.6, "unit": "ml_kg_min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 47.6 },
+        { "input": "sleep_regularity", "value": 31.0, "unit": "min", "years": 0.1, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-16T07:12:30Z" },
+    { "week_end": "2026-11-08", "window_from": "2026-08-10", "status": "preliminary", "age": 27.2, "chronological_age": 29, "delta": -1.8,
+      "interval": { "low": 26.6, "high": 30.6, "level": 90 }, "confidence": "medium", "valid_weeks": 2, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 62.0, "unit": "bpm", "years": 0.1, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 8100, "unit": "steps_per_day", "years": -0.1, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 410, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 300, "unit": "min_per_week", "years": -2.1, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": 47.6, "unit": "ml_kg_min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 47.6 },
+        { "input": "sleep_regularity", "value": 35.0, "unit": "min", "years": 0.3, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-09T06:55:48Z" }
+  ],
+  "model_version": "2026.11.3" }
+```
+
+A `preliminary` age: 2 valid weeks and 6 counted days, a 41-year-old, resting heart rate 68, 4,500 steps, 5.5 hours, 60 minutes (resting heart rate +0.4, steps +2.2, sleep +0.8, together +3.4: older than the calendar age). No `trend`, a wide range, `medium` confidence at best. VO₂ max has no reading and regularity has too few nights, so both are `missing` with their `needs`. All three options are open, ranked by years gained for the effort: sleep, then steps, then heart-zone minutes, although heart-zone minutes gain more years than steps (they are 3 spreads away, steps 1). Today is Wednesday, so the headline's window ends yesterday and the stored Sunday row differs from it.
+
+```http
+HTTP/2 200
+content-type: application/json
+
+{ "status": "preliminary", "age": 44.4, "chronological_age": 41, "delta": 3.4,
+  "interval": { "low": 42.7, "high": 46.1, "level": 90 }, "confidence": "medium", "trend": null,
+  "window": { "from": "2026-09-02", "to": "2026-12-01", "days": 91, "weeks": 13, "valid_weeks": 2, "counted_days": 6 },
+  "floor_applied": false, "locked": null,
+  "components": [
+    { "input": "resting_hr", "value": 68.0, "unit": "bpm", "years": 0.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "steps", "value": 4500, "unit": "steps_per_day", "years": 2.2, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "sleep_duration", "value": 330, "unit": "min", "years": 0.8, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "heart_zone_minutes", "value": 60, "unit": "min_per_week", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"] },
+    { "input": "sleep_regularity", "value": null, "unit": "min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["more_nights"] }
+  ],
+  "options": [
+    { "input": "sleep_duration", "current": 330, "target": 350, "unit": "min", "years_gained": 0.5, "age": 43.9 },
+    { "input": "steps", "current": 4500, "target": 5200, "unit": "steps_per_day", "years_gained": 0.4, "age": 44.0 },
+    { "input": "heart_zone_minutes", "current": 60, "target": 150, "unit": "min_per_week", "years_gained": 0.5, "age": 43.9 }
+  ],
+  "history": [
+    { "week_end": "2026-11-29", "window_from": "2026-08-31", "status": "preliminary", "age": 44.3, "chronological_age": 41, "delta": 3.3,
+      "interval": { "low": 42.5, "high": 46.2, "level": 90 }, "confidence": "medium", "valid_weeks": 2, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 67.5, "unit": "bpm", "years": 0.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 4400, "unit": "steps_per_day", "years": 2.2, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 335, "unit": "min", "years": 0.7, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 55, "unit": "min_per_week", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"] },
+        { "input": "sleep_regularity", "value": null, "unit": "min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["more_nights"] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-30T06:58:44Z" }
+  ],
+  "model_version": "2026.11.3" }
+```
+
+A user with no watch at night, a morning check-in only: resting heart rate and heart-zone minutes are `missing`, sleep and regularity are `estimated` from the check-in (`source` `check_in`), steps come from the phone. Three points, so `low` confidence; the age is still shown.
+
+```http
+HTTP/2 200
+content-type: application/json
+
+{ "status": "ok", "age": 33.8, "chronological_age": 32, "delta": 1.8,
+  "interval": { "low": 32.5, "high": 35.3, "level": 90 }, "confidence": "low", "trend": 0.3,
+  "window": { "from": "2026-09-01", "to": "2026-11-30", "days": 91, "weeks": 13, "valid_weeks": 5, "counted_days": 31 },
+  "floor_applied": false, "locked": null,
+  "components": [
+    { "input": "resting_hr", "value": null, "unit": "bpm", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["watch_resting_hr"] },
+    { "input": "steps", "value": 6800, "unit": "steps_per_day", "years": 0.7, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "sleep_duration", "value": 450, "unit": "min", "years": 0.0, "state": "ok", "quality": "estimated", "source": "check_in", "needs": ["watch_sleep"] },
+    { "input": "heart_zone_minutes", "value": null, "unit": "min_per_week", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["daytime_heart_rate"] },
+    { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"] },
+    { "input": "sleep_regularity", "value": 52.0, "unit": "min", "years": 1.1, "state": "ok", "quality": "estimated", "source": "check_in", "needs": ["watch_sleep"] }
+  ],
+  "options": [
+    { "input": "steps", "current": 6800, "target": 7400, "unit": "steps_per_day", "years_gained": 0.4, "age": 33.4 }
+  ],
+  "history": [
+    { "week_end": "2026-11-29", "window_from": "2026-08-31", "status": "ok", "age": 33.8, "chronological_age": 32, "delta": 1.8,
+      "interval": { "low": 32.5, "high": 35.3, "level": 90 }, "confidence": "low", "valid_weeks": 5, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": null, "unit": "bpm", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["watch_resting_hr"] },
+        { "input": "steps", "value": 6800, "unit": "steps_per_day", "years": 0.7, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 450, "unit": "min", "years": 0.0, "state": "ok", "quality": "estimated", "source": "check_in", "needs": ["watch_sleep"] },
+        { "input": "heart_zone_minutes", "value": null, "unit": "min_per_week", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["daytime_heart_rate"] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"] },
+        { "input": "sleep_regularity", "value": 52.0, "unit": "min", "years": 1.1, "state": "ok", "quality": "estimated", "source": "check_in", "needs": ["watch_sleep"] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-30T06:31:27Z" },
+    { "week_end": "2026-11-22", "window_from": "2026-08-24", "status": "preliminary", "age": 34.1, "chronological_age": 32, "delta": 2.1,
+      "interval": { "low": 32.6, "high": 36.0, "level": 90 }, "confidence": "low", "valid_weeks": 4, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": null, "unit": "bpm", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["watch_resting_hr"] },
+        { "input": "steps", "value": 6600, "unit": "steps_per_day", "years": 0.9, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 452, "unit": "min", "years": 0.0, "state": "ok", "quality": "estimated", "source": "check_in", "needs": ["watch_sleep"] },
+        { "input": "heart_zone_minutes", "value": null, "unit": "min_per_week", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["daytime_heart_rate"] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"] },
+        { "input": "sleep_regularity", "value": 55.0, "unit": "min", "years": 1.2, "state": "ok", "quality": "estimated", "source": "check_in", "needs": ["watch_sleep"] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-23T07:20:05Z" },
+    { "week_end": "2026-11-15", "window_from": "2026-08-17", "status": "preliminary", "age": 34.3, "chronological_age": 32, "delta": 2.3,
+      "interval": { "low": 32.5, "high": 36.6, "level": 90 }, "confidence": "low", "valid_weeks": 3, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": null, "unit": "bpm", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["watch_resting_hr"] },
+        { "input": "steps", "value": 6500, "unit": "steps_per_day", "years": 0.9, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 445, "unit": "min", "years": 0.0, "state": "ok", "quality": "estimated", "source": "check_in", "needs": ["watch_sleep"] },
+        { "input": "heart_zone_minutes", "value": null, "unit": "min_per_week", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["daytime_heart_rate"] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"] },
+        { "input": "sleep_regularity", "value": 58.0, "unit": "min", "years": 1.4, "state": "ok", "quality": "estimated", "source": "check_in", "needs": ["watch_sleep"] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-16T06:47:51Z" },
+    { "week_end": "2026-11-08", "window_from": "2026-08-10", "status": "preliminary", "age": 34.7, "chronological_age": 32, "delta": 2.7,
+      "interval": { "low": 32.5, "high": 37.7, "level": 90 }, "confidence": "low", "valid_weeks": 2, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": null, "unit": "bpm", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["watch_resting_hr"] },
+        { "input": "steps", "value": 6300, "unit": "steps_per_day", "years": 1.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 455, "unit": "min", "years": 0.0, "state": "ok", "quality": "estimated", "source": "check_in", "needs": ["watch_sleep"] },
+        { "input": "heart_zone_minutes", "value": null, "unit": "min_per_week", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["daytime_heart_rate"] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"] },
+        { "input": "sleep_regularity", "value": 62.0, "unit": "min", "years": 1.7, "state": "ok", "quality": "estimated", "source": "check_in", "needs": ["watch_sleep"] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-09T07:03:16Z" }
+  ],
+  "model_version": "2026.11.3" }
+```
+
+An account with no `sex` (or `unspecified`) and no weight: no fitness component. `vo2max` is `missing` with `value` `null` (also when the account has a reading: without them the expected value cannot be known), `years` `0.0` and `needs` `["sex", "weight"]`. Nothing else changes, and `confidence` stays `high` (VO₂ max never lowers it).
+
+```http
+HTTP/2 200
+content-type: application/json
+
+{ "status": "ok", "age": 33.6, "chronological_age": 36, "delta": -2.4,
+  "interval": { "low": 32.7, "high": 35.0, "level": 90 }, "confidence": "high", "trend": -0.1,
+  "window": { "from": "2026-09-03", "to": "2026-12-02", "days": 91, "weeks": 13, "valid_weeks": 5, "counted_days": 33 },
+  "floor_applied": false, "locked": null,
+  "components": [
+    { "input": "resting_hr", "value": 54.8, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "steps", "value": 11200, "unit": "steps_per_day", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "sleep_duration", "value": 455, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "heart_zone_minutes", "value": 330, "unit": "min_per_week", "years": -2.2, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["sex", "weight"] },
+    { "input": "sleep_regularity", "value": 38.0, "unit": "min", "years": 0.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+  ],
+  "options": [
+    { "input": "heart_zone_minutes", "current": 330, "target": 380, "unit": "min_per_week", "years_gained": 0.1, "age": 33.5 }
+  ],
+  "history": [
+    { "week_end": "2026-11-29", "window_from": "2026-08-31", "status": "ok", "age": 33.7, "chronological_age": 36, "delta": -2.3,
+      "interval": { "low": 32.8, "high": 35.2, "level": 90 }, "confidence": "high", "valid_weeks": 5, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 54.6, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 11000, "unit": "steps_per_day", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 452, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 320, "unit": "min_per_week", "years": -2.1, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["sex", "weight"] },
+        { "input": "sleep_regularity", "value": 39.0, "unit": "min", "years": 0.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-30T06:12:09Z" },
+    { "week_end": "2026-11-22", "window_from": "2026-08-24", "status": "preliminary", "age": 33.8, "chronological_age": 36, "delta": -2.2,
+      "interval": { "low": 32.7, "high": 35.7, "level": 90 }, "confidence": "medium", "valid_weeks": 4, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 54.9, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 10600, "unit": "steps_per_day", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 450, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 310, "unit": "min_per_week", "years": -2.1, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["sex", "weight"] },
+        { "input": "sleep_regularity", "value": 41.0, "unit": "min", "years": 0.5, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-23T06:44:33Z" },
+    { "week_end": "2026-11-15", "window_from": "2026-08-17", "status": "preliminary", "age": 33.9, "chronological_age": 36, "delta": -2.1,
+      "interval": { "low": 32.6, "high": 36.1, "level": 90 }, "confidence": "medium", "valid_weeks": 3, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 55.2, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 10200, "unit": "steps_per_day", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 448, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 300, "unit": "min_per_week", "years": -2.1, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["sex", "weight"] },
+        { "input": "sleep_regularity", "value": 42.0, "unit": "min", "years": 0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-16T07:01:58Z" },
+    { "week_end": "2026-11-08", "window_from": "2026-08-10", "status": "preliminary", "age": 34.1, "chronological_age": 36, "delta": -1.9,
+      "interval": { "low": 32.5, "high": 36.8, "level": 90 }, "confidence": "medium", "valid_weeks": 2, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 55.5, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 9800, "unit": "steps_per_day", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 445, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 290, "unit": "min_per_week", "years": -2.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["sex", "weight"] },
+        { "input": "sleep_regularity", "value": 44.0, "unit": "min", "years": 0.7, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-09T06:38:21Z" }
+  ],
+  "model_version": "2026.11.3" }
+```
+
+Heart-zone minutes `limited` (a watch worn mostly at night): the value counts, the component says its number may be low (`needs` `daytime_heart_rate`), and `confidence` is `medium`. This 35-year-old has a VO₂ max above the expected value for her age, sex and weight (38.0 against 35.8, −0.8 years).
+
+```http
+HTTP/2 200
+content-type: application/json
+
+{ "status": "ok", "age": 32.7, "chronological_age": 35, "delta": -2.3,
+  "interval": { "low": 31.6, "high": 34.3, "level": 90 }, "confidence": "medium", "trend": -0.2,
+  "window": { "from": "2026-09-04", "to": "2026-12-03", "days": 91, "weeks": 13, "valid_weeks": 5, "counted_days": 32 },
+  "floor_applied": false, "locked": null,
+  "components": [
+    { "input": "resting_hr", "value": 57.0, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "steps", "value": 7500, "unit": "steps_per_day", "years": 0.3, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "sleep_duration", "value": 480, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "heart_zone_minutes", "value": 250, "unit": "min_per_week", "years": -1.9, "state": "limited", "quality": "measured", "source": "apple_health", "needs": ["daytime_heart_rate"] },
+    { "input": "vo2max", "value": 38.0, "unit": "ml_kg_min", "years": -0.8, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 35.8 },
+    { "input": "sleep_regularity", "value": 33.0, "unit": "min", "years": 0.1, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+  ],
+  "options": [
+    { "input": "steps", "current": 7500, "target": 8200, "unit": "steps_per_day", "years_gained": 0.4, "age": 32.3 },
+    { "input": "heart_zone_minutes", "current": 250, "target": 290, "unit": "min_per_week", "years_gained": 0.1, "age": 32.6 }
+  ],
+  "history": [
+    { "week_end": "2026-11-29", "window_from": "2026-08-31", "status": "ok", "age": 32.9, "chronological_age": 35, "delta": -2.1,
+      "interval": { "low": 31.8, "high": 34.6, "level": 90 }, "confidence": "medium", "valid_weeks": 5, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 57.2, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 7400, "unit": "steps_per_day", "years": 0.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 478, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 240, "unit": "min_per_week", "years": -1.9, "state": "limited", "quality": "measured", "source": "apple_health", "needs": ["daytime_heart_rate"] },
+        { "input": "vo2max", "value": 38.0, "unit": "ml_kg_min", "years": -0.8, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 35.8 },
+        { "input": "sleep_regularity", "value": 34.0, "unit": "min", "years": 0.2, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-30T06:20:41Z" },
+    { "week_end": "2026-11-22", "window_from": "2026-08-24", "status": "preliminary", "age": 33.3, "chronological_age": 35, "delta": -1.7,
+      "interval": { "low": 32.0, "high": 35.4, "level": 90 }, "confidence": "low", "valid_weeks": 4, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 57.5, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 7300, "unit": "steps_per_day", "years": 0.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 475, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 225, "unit": "min_per_week", "years": -1.6, "state": "limited", "quality": "measured", "source": "apple_health", "needs": ["daytime_heart_rate"] },
+        { "input": "vo2max", "value": 38.0, "unit": "ml_kg_min", "years": -0.8, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 35.8 },
+        { "input": "sleep_regularity", "value": 36.0, "unit": "min", "years": 0.3, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-23T06:59:12Z" },
+    { "week_end": "2026-11-15", "window_from": "2026-08-17", "status": "preliminary", "age": 33.9, "chronological_age": 35, "delta": -1.1,
+      "interval": { "low": 32.3, "high": 36.4, "level": 90 }, "confidence": "low", "valid_weeks": 3, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 57.8, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 7200, "unit": "steps_per_day", "years": 0.5, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 470, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 210, "unit": "min_per_week", "years": -1.4, "state": "limited", "quality": "measured", "source": "apple_health", "needs": ["daytime_heart_rate"] },
+        { "input": "vo2max", "value": 37.5, "unit": "ml_kg_min", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 35.8 },
+        { "input": "sleep_regularity", "value": 38.0, "unit": "min", "years": 0.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-16T07:08:37Z" },
+    { "week_end": "2026-11-08", "window_from": "2026-08-10", "status": "preliminary", "age": 34.3, "chronological_age": 35, "delta": -0.7,
+      "interval": { "low": 32.3, "high": 37.4, "level": 90 }, "confidence": "low", "valid_weeks": 2, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 58.0, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 7000, "unit": "steps_per_day", "years": 0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 470, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 200, "unit": "min_per_week", "years": -1.2, "state": "limited", "quality": "measured", "source": "apple_health", "needs": ["daytime_heart_rate"] },
+        { "input": "vo2max", "value": 37.5, "unit": "ml_kg_min", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 35.8 },
+        { "input": "sleep_regularity", "value": 41.0, "unit": "min", "years": 0.5, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-09T06:52:03Z" }
+  ],
+  "model_version": "2026.11.3" }
+```
+
+The floor: a 19-year-old in a first `preliminary` age, on the best case of the four core inputs (steps −0.6, heart-zone minutes −2.7, together −3.3), would be 15.7 by the sum, so `age` is 18.0, `floor_applied` is `true`, and `delta` and `components` still add up. The range's lower bound is 18.0 as well. Nothing is left to improve, so `options` is `[]`.
+
+```http
+HTTP/2 200
+content-type: application/json
+
+{ "status": "preliminary", "age": 18.0, "chronological_age": 19, "delta": -3.3,
+  "interval": { "low": 18.0, "high": 19.0, "level": 90 }, "confidence": "medium", "trend": null,
+  "window": { "from": "2026-08-31", "to": "2026-11-29", "days": 91, "weeks": 13, "valid_weeks": 2, "counted_days": 6 },
+  "floor_applied": true, "locked": null,
+  "components": [
+    { "input": "resting_hr", "value": 56.0, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "steps", "value": 9500, "unit": "steps_per_day", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "sleep_duration", "value": 480, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "heart_zone_minutes", "value": 520, "unit": "min_per_week", "years": -2.7, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+    { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"] },
+    { "input": "sleep_regularity", "value": null, "unit": "min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["more_nights"] }
+  ],
+  "options": [],
+  "history": [
+    { "week_end": "2026-11-29", "window_from": "2026-08-31", "status": "preliminary", "age": 18.0, "chronological_age": 19, "delta": -3.3,
+      "interval": { "low": 18.0, "high": 19.0, "level": 90 }, "confidence": "medium", "valid_weeks": 2, "floor_applied": true,
+      "components": [
+        { "input": "resting_hr", "value": 56.0, "unit": "bpm", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 9500, "unit": "steps_per_day", "years": -0.6, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 480, "unit": "min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 520, "unit": "min_per_week", "years": -2.7, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"] },
+        { "input": "sleep_regularity", "value": null, "unit": "min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["more_nights"] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-30T07:15:22Z" }
+  ],
+  "model_version": "2026.11.3" }
+```
+
+Locked, no birth year (no health data was read):
+
+```http
+HTTP/2 200
+content-type: application/json
+
+{ "status": "locked", "age": null, "chronological_age": null, "delta": null, "interval": null, "confidence": null, "trend": null,
+  "window": null, "floor_applied": false,
+  "locked": { "reason": "birth_year_missing", "progress": null },
+  "components": [], "options": [], "history": [], "model_version": null }
+```
+
+Locked, not enough data: 1 valid week so far, 2 needed for a preliminary age and 5 for a full one. `history` is `[]` here; an account that once had an age and then stopped syncing still lists its stored weeks.
+
+```http
+HTTP/2 200
+content-type: application/json
+
+{ "status": "locked", "age": null, "chronological_age": null, "delta": null, "interval": null, "confidence": null, "trend": null,
+  "window": { "from": "2026-08-31", "to": "2026-11-29", "days": 91, "weeks": 13, "valid_weeks": 1, "counted_days": 3 },
+  "floor_applied": false,
+  "locked": { "reason": "not_enough_data", "progress": { "valid_weeks": 1, "weeks_for_preliminary": 2, "weeks_for_full": 5 } },
+  "components": [], "options": [], "history": [], "model_version": null }
+```
+
+Under 18: exactly this body, nothing else.
+
+```http
+HTTP/2 200
+content-type: application/json
+
+{"status":"unavailable"}
+```
+
+The flag is off for the account (or the server is older): a `404` without a `code`. Hide RYFT Age.
+
+```http
+HTTP/2 404
+content-type: application/json
+
+{ "error": "…", "request_id": "01a14ffa-eb7c-73e3-9cf9-262c70d5ed9c" }
+```
+
+The account's consent is not to a version that names RYFT Age (until the January version, every account):
+
+```http
+HTTP/2 403
+content-type: application/json
+
+{ "error": "…", "code": "consent_required", "request_id": "01a14ffb-0a52-7c3d-8e47-5b0d1e8c7a10" }
+```
+
+**What the app does.**
+
+- Offer RYFT Age only while `flags["age.enabled"]` is `true` in the last `GET /v1/config`, and treat a `404` without a `code` as "off": hide it, drop nothing local.
+- `403 consent_required`: when `User.consent.policy_version` differs from `GET /v1/config` → `privacy_policy_version`, show the consent screen, `POST /v1/me/consent`, send the request again, then `POST /v1/recompute` for the last 180 days (above). When it already equals it, that version does not name RYFT Age: **show nothing and do not loop** (the January version is the first that does). Never show the age, a number from it or a placeholder before the consent.
+- Decode `locked`, `unavailable` and a status you do not know without failing the screen; for `unavailable` show nothing at all. For `locked` show the card with the progress (`not_enough_data`) or the birth-year prompt (`birth_year_missing`).
+- Show each component from `years`, `state`, `quality` and `source` (and `needs` for what to do next), never from the value alone; mark `estimated` and `limited` as such; show `confidence` and `interval` together. Never compute or re-round a figure.
+- Copy says years and habits ("your habits are worth 3.0 years younger than your calendar age"); it makes no medical statement and no claim about how long anyone lives, and it says RYFT Age compares the user's habits with what is typical. The what-if says it is static.
+- The data export reads `history` from this route. Offer the export before the consent is withdrawn: the withdrawal erases the weekly values.
+- Analytics events, push payloads and logs carry no RYFT Age value (the server's rule too, D336).
 
 ### Train — exercises, plans, sessions
 
@@ -4488,6 +4996,176 @@ struct StatusPut: Codable {      // PUT /v1/me/status
     var until: String? = nil     // nil = open; ≤ today + 180; normal paints "no status" over [from, until]
 }
 
+// ---- RYFT Age (D333–D336; GET /v1/age, behind flags["age.enabled"]; not served yet) ----
+// The open sets are structs, not enums, so a value a later server adds still decodes (the app ignores or hides it).
+
+struct RyftAgeStatus: RawRepresentable, Codable, Hashable {   // RyftAge.status, RyftAgeWeek.status: OPEN; an unknown value shows no card
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    init(from decoder: Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+    func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(rawValue) }
+    static let ok = RyftAgeStatus(rawValue: "ok")
+    static let preliminary = RyftAgeStatus(rawValue: "preliminary")
+    static let locked = RyftAgeStatus(rawValue: "locked")
+    static let unavailable = RyftAgeStatus(rawValue: "unavailable")   // under 18: the body is {"status":"unavailable"} and nothing else
+}
+
+struct RyftAgeLockedReason: RawRepresentable, Codable, Hashable {   // RyftAgeLocked.reason: closed on the server in v1, OPEN for the app
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    init(from decoder: Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+    func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(rawValue) }
+    static let birthYearMissing = RyftAgeLockedReason(rawValue: "birth_year_missing")   // card asks for the birth year; progress is nil
+    static let notEnoughData = RyftAgeLockedReason(rawValue: "not_enough_data")         // progress says how far
+}
+
+struct RyftAgeInput: RawRepresentable, Codable, Hashable {   // RyftAgeComponent.input, RyftAgeOption.input: OPEN
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    init(from decoder: Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+    func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(rawValue) }
+    static let restingHr = RyftAgeInput(rawValue: "resting_hr")
+    static let steps = RyftAgeInput(rawValue: "steps")
+    static let sleepDuration = RyftAgeInput(rawValue: "sleep_duration")
+    static let heartZoneMinutes = RyftAgeInput(rawValue: "heart_zone_minutes")
+    static let vo2max = RyftAgeInput(rawValue: "vo2max")
+    static let sleepRegularity = RyftAgeInput(rawValue: "sleep_regularity")
+    static let all: [RyftAgeInput] = [.restingHr, .steps, .sleepDuration, .heartZoneMinutes, .vo2max, .sleepRegularity]   // the fixed order of components
+}
+
+struct RyftAgeSource: RawRepresentable, Codable, Hashable {   // RyftAgeComponent.source: OPEN; nil exactly when the input is missing; never a device name
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    init(from decoder: Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+    func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(rawValue) }
+    static let appleHealth = RyftAgeSource(rawValue: "apple_health")
+    static let checkIn = RyftAgeSource(rawValue: "check_in")
+    static let both = RyftAgeSource(rawValue: "both")
+}
+
+struct RyftAgeNeed: RawRepresentable, Codable, Hashable {   // RyftAgeComponent.needs[]: closed on the server in v1, OPEN for the app: ignore one you do not know
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    init(from decoder: Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
+    func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(rawValue) }
+    static let sex = RyftAgeNeed(rawValue: "sex")                                    // vo2max: female or male
+    static let weight = RyftAgeNeed(rawValue: "weight")                              // vo2max
+    static let vo2maxReading = RyftAgeNeed(rawValue: "vo2max_reading")              // vo2max: no reading in the 91 days
+    static let consent = RyftAgeNeed(rawValue: "consent")                            // vo2max: cannot arise from a published text
+    static let watchRestingHr = RyftAgeNeed(rawValue: "watch_resting_hr")            // resting_hr
+    static let watchSleep = RyftAgeNeed(rawValue: "watch_sleep")                     // sleep_duration, sleep_regularity: mostly check-in nights
+    static let moreNights = RyftAgeNeed(rawValue: "more_nights")                     // sleep_regularity: fewer than 7
+    static let moreDays = RyftAgeNeed(rawValue: "more_days")                         // heart_zone_minutes: fewer than 4 days carry the value
+    static let daytimeHeartRate = RyftAgeNeed(rawValue: "daytime_heart_rate")        // heart_zone_minutes: limited or missing
+}
+
+enum RyftAgeConfidence: String, Codable { case high, medium, low }           // closed; null while locked; words, never a percent
+enum RyftAgeState: String, Codable { case ok, limited, missing }              // closed; limited only for heart_zone_minutes
+enum RyftAgeQuality: String, Codable { case measured, estimated, missing }    // closed; missing exactly when state is missing
+
+struct RyftAgeInterval: Codable {   // the 90 % range of the age: low <= age <= high, one decimal, each >= 18.0
+    let low: Double
+    let high: Double
+    let level: Int                  // 90
+}
+
+struct RyftAgeWindow: Codable {     // the days the age rests on; to = yesterday, never today
+    let from: String                // YYYY-MM-DD
+    let to: String
+    let days: Int                   // 91
+    let weeks: Int                  // 13
+    let validWeeks: Int             // blocks with >= 2 complete days: ok >= 5, preliminary 2-4
+    let countedDays: Int            // complete days in valid weeks
+}
+
+struct RyftAgeProgress: Codable {   // RyftAgeLocked.progress
+    let validWeeks: Int
+    let weeksForPreliminary: Int    // 2
+    let weeksForFull: Int           // 5
+}
+
+struct RyftAgeLocked: Codable {     // RyftAge.locked, non-nil only while locked
+    let reason: RyftAgeLockedReason
+    let progress: RyftAgeProgress?  // nil for birth_year_missing
+}
+
+struct RyftAgeComponent: Codable {  // RyftAge.components (always six, fixed order) and RyftAgeWeek.components
+    let input: RyftAgeInput
+    let value: Double?              // nil exactly when quality is missing; steps, minutes and minutes a week arrive as whole numbers
+    let unit: String                // open: bpm, steps_per_day, min, min_per_week, ml_kg_min, min
+    let years: Double               // tenths; + older, - younger; the six add up exactly to delta; 0 when missing
+    let state: RyftAgeState
+    let quality: RyftAgeQuality
+    let source: RyftAgeSource?
+    let needs: [RyftAgeNeed]
+    var expected: Double? = nil     // vo2max only (ml/kg/min); omitted on every other input and when value is nil
+}
+
+struct RyftAgeOption: Codable {     // RyftAge.options: the static what-if, at most 3, best first
+    let input: RyftAgeInput         // steps, sleep_duration or heart_zone_minutes
+    let current: Double
+    let target: Double
+    let unit: String
+    let yearsGained: Double         // one decimal, >= 0.1, positive = younger
+    let age: Double                 // the age it gives: age - yearsGained, not below 18.0
+}
+
+struct RyftAgeWeek: Codable {       // RyftAge.history: a stored closed week; the export (Art. 15, 20), every stored value but the digest
+    let weekEnd: String             // the Sunday the 91 days end on
+    let windowFrom: String
+    let status: RyftAgeStatus       // ok or preliminary; a locked week is never stored
+    let age: Double
+    let chronologicalAge: Int
+    let delta: Double
+    let interval: RyftAgeInterval?  // always present in v1; the table allows nil
+    let confidence: RyftAgeConfidence
+    let validWeeks: Int
+    let floorApplied: Bool
+    let components: [RyftAgeComponent]
+    let modelVersion: String
+    let computedAt: Date
+}
+
+struct RyftAge: Codable {           // GET /v1/age
+    let status: RyftAgeStatus
+    var age: Double? = nil                  // one decimal, >= 18.0; nil while locked
+    var chronologicalAge: Int? = nil        // year of window.to minus birth_year; nil while locked
+    var delta: Double? = nil                // + older, - younger than chronologicalAge; the components add up to it
+    var interval: RyftAgeInterval? = nil
+    var confidence: RyftAgeConfidence? = nil   // nil while locked
+    var trend: Double? = nil                // nil while preliminary or with fewer than 3 of the 4 newest weeks valid; negative = recent weeks are younger
+    var window: RyftAgeWindow? = nil        // nil for birth_year_missing
+    var floorApplied: Bool = false          // age is 18.0 although chronologicalAge + delta is lower
+    var locked: RyftAgeLocked? = nil
+    var components: [RyftAgeComponent] = [] // six when ok or preliminary, else []
+    var options: [RyftAgeOption] = []
+    var history: [RyftAgeWeek] = []         // newest first, at most 52; absent only for unavailable
+    var modelVersion: String? = nil
+
+    enum CodingKeys: String, CodingKey {
+        case status, age, chronologicalAge, delta, interval, confidence, trend, window, floorApplied, locked,
+             components, options, history, modelVersion
+    }
+    // {"status":"unavailable"} has no other key, so every other field is read with a default.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        status = try c.decode(RyftAgeStatus.self, forKey: .status)
+        age = try c.decodeIfPresent(Double.self, forKey: .age)
+        chronologicalAge = try c.decodeIfPresent(Int.self, forKey: .chronologicalAge)
+        delta = try c.decodeIfPresent(Double.self, forKey: .delta)
+        interval = try c.decodeIfPresent(RyftAgeInterval.self, forKey: .interval)
+        confidence = try c.decodeIfPresent(RyftAgeConfidence.self, forKey: .confidence)
+        trend = try c.decodeIfPresent(Double.self, forKey: .trend)
+        window = try c.decodeIfPresent(RyftAgeWindow.self, forKey: .window)
+        floorApplied = try c.decodeIfPresent(Bool.self, forKey: .floorApplied) ?? false
+        locked = try c.decodeIfPresent(RyftAgeLocked.self, forKey: .locked)
+        components = try c.decodeIfPresent([RyftAgeComponent].self, forKey: .components) ?? []
+        options = try c.decodeIfPresent([RyftAgeOption].self, forKey: .options) ?? []
+        history = try c.decodeIfPresent([RyftAgeWeek].self, forKey: .history) ?? []
+        modelVersion = try c.decodeIfPresent(String.self, forKey: .modelVersion)
+    }
+}
+
 // ---- Fitness training load (D304, D308) ----
 
 enum LoadState: String, Codable { case below, optimal, above }   // closed; LoadPart.state is null while daysWithData < 21
@@ -5523,6 +6201,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-11-30 | **RYFT Age (contract)** (D333–D336; RFT-141; platform PR `docs: RYFT Age, the contract`, branch `docs/ryft-age-contract`; the head-architect's brief of 2026-11-30, no `API_REQUESTS.md` entry). Additive; docs only, so the app can build it before the server has it: no v1 field renamed, removed or retyped. **New route:** [`GET /v1/age`](#get-v1age--ryft-age-d333d336-served-behind-the-flag), behind `flags["age.enabled"]` (enabled at 0 %, an empty allow-list; `404` without a `code` while it is off or the server is older). **The checks, in this order (D336):** `401`/App Attest, the beta gate (`403 invite_required`), the flag (`404`), no `birth_year` (`200 locked`, `birth_year_missing`), under 18 on the window's last day (`200`, the body exactly `{"status":"unavailable"}`), consent (`403 consent_required` whatever `CONSENT_ENFORCE` says), then `200` `locked` `not_enough_data` with progress, `preliminary` or `ok`; a failed read is `503` with `Retry-After: 5`. **Fields (`RyftAge`):** `status` (`ok`, `preliminary`, `locked`, `unavailable`; open), `age`, `chronological_age`, `delta` (+ older, − younger), `interval` (`low`, `high`, `level` 90), `confidence` (`high`/`medium`/`low`, closed, `null` while locked), `trend` (`null` while preliminary or with fewer than 3 of the 4 newest weeks valid), `window` (`from`, `to` = yesterday, `days` 91, `weeks` 13, `valid_weeks`, `counted_days`), `floor_applied`, `locked` (`reason` `birth_year_missing`/`not_enough_data`, open; `progress`: `valid_weeks`, `weeks_for_preliminary` 2, `weeks_for_full` 5), `components` (always the six inputs in the fixed order `resting_hr`, `steps`, `sleep_duration`, `heart_zone_minutes`, `vo2max`, `sleep_regularity`; each `input`, `value`, `unit`, `years`, `state` `ok`/`limited`/`missing`, `quality` `measured`/`estimated`/`missing`, `source` `apple_health`/`check_in`/`both`, `needs`, and `expected` on `vo2max`), `options` (at most 3: `input`, `current`, `target`, `unit`, `years_gained`, `age`; static), `history` (`RyftAgeWeek`: every stored closed week, at most 52, every stored value but the digest: the export, Art. 15 and 20) and `model_version`. Ages, `delta`, the range, `trend` and every `years` are rounded to one decimal, half away from zero; the six `years` add up exactly to `delta`, also at the floor of 18. **Behaviour:** `GET /v1/age` is not in the beta gate's open list; the floor of 18 (`floor_applied`) leaves `delta` and the components unchanged; `history` is present in every answer but `unavailable`; the server may store the weekly values while it answers, which the app cannot see. **Changes to existing routes, all additive or a stated exception:** `GET /v1/config` lists `age.enabled`; `DailyScore.details` gains `heart_zone_minutes` and `hr_minutes_awake` (whole minutes next to `zone_minutes`, which keeps its five zones; from model 2026.11.3 and only while the account's consent names RYFT Age, absent otherwise, never `0` for unknown; not typed fields); **`DELETE /v1/me/consent` now erases the RYFT Age weekly values** (until now a withdrawal deleted nothing), and `PATCH /v1/me` with a `birth_year` that makes the account under 18 erases the weeks before its 18th year. **Old builds:** never call the route and ignore the new `details` keys and the flag. **The app:** offer RYFT Age only while `flags["age.enabled"]` is `true`; hide it on a `404` without a `code`; show nothing for `unavailable` and an unknown `status`; show the locked card from `locked` (the birth-year prompt, or the progress); on `403 consent_required` show the consent screen only when `User.consent.policy_version` differs from `privacy_policy_version`, else show nothing and do not loop; after a grant to a version that names RYFT Age send `POST /v1/recompute` for the last 180 days; show the age with its range and `confidence` together, each component from `years`, `state`, `quality` and `source`, `needs` as what to do next, `estimated` and `limited` marked as such; never compute or round a figure itself; say the what-if is static; do not offer it while `floor_applied`; copy stays with years and habits, makes no medical statement and no claim about how long anyone lives; add `history` to the data export and offer the export before a consent is withdrawn; no RYFT Age value in analytics events, push or logs. **Privacy (not in this change):** RYFT Age needs a privacy version that names it; **the January version must name RYFT Age** (D336 has the lines), and until it is in force and added to the server's list of naming versions every account gets `403 consent_required` and nothing is computed or stored. **Swift:** `RyftAge`, `RyftAgeStatus`, `RyftAgeLockedReason`, `RyftAgeInput`, `RyftAgeSource`, `RyftAgeNeed` (open sets, structs), `RyftAgeConfidence`, `RyftAgeState`, `RyftAgeQuality` (closed), `RyftAgeInterval`, `RyftAgeWindow`, `RyftAgeProgress`, `RyftAgeLocked`, `RyftAgeComponent`, `RyftAgeOption`, `RyftAgeWeek`. The examples are `http` blocks until the server has the model types (`model.RyftAge`, `RyftAgeComponent`, `RyftAgeOption`, `RyftAgeWeek`). |
 | 2026-11-30 | **M3 and the status switch served behind `today.recommendation`** (D331, D332). Migrations 0081 and 0082 add the flag at 0 % and the status periods table. The day reads compute the target and both sleep measures. Status affects day reads, Trends, the live coaching briefing, the Nutrition guidance and `n2r.budget` only with the flag and naming consent. Access and removal remain available: `GET` and `DELETE /v1/me/status` are outside the beta gate (the `invite_required` row lists them). A merge drops a moved period that overlaps one of the target's whole. The status policy list awaits the January privacy version. |
 | 2026-11-30 | **[Push](#push-notifications): alerts with health values are deliver-now-or-never (D327 I8).** `MORNING_SCORE`, `SESSION_SCORED` and `PR` go out with `apns-expiration: 0`: a phone offline at send time does not get them later. `SYNC_STALE` and the silent refresh keep their expiration. Payloads, keys and texts are unchanged. **The app:** nothing; the values are in the app when it is opened. **Swift:** none. |
 | 2026-11-30 | **`POST /v1/devices/{id}/push` binds a token and install to one account (D327).** Registration atomically removes any other account's binding of the same token or install ID, even when the install gets a new token. Registering the same install again replaces the account's token. A registration sent before its account signed out of the install and arriving after another account registered it answers `204` and changes nothing (the older access token loses). So does an account's own registration that would move its token to another install ID when it was sent with an older access token than the one that bound the token. Request and response shapes are unchanged; the app needs no change. |
