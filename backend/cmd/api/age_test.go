@@ -433,11 +433,13 @@ func TestAgeWriteLogReasons(t *testing.T) {
 	for err, want := range map[error]string{
 		store.ErrAgeBusy: "busy", store.ErrAgeConsentChanged: "consent_changed",
 		store.ErrAgeBirthYearChanged: "birth_year_changed", store.ErrAgeProfileChanged: "profile_changed",
-		context.Canceled: "canceled", fmt.Errorf("RYFT Age store operation failed: %w", context.DeadlineExceeded): "canceled",
+		context.Canceled: "canceled", fmt.Errorf("RYFT Age store operation failed: %w", context.Canceled): "canceled",
+		// The save's own budget ran out: a slow database reaches ryft_errors.
+		context.DeadlineExceeded: "timeout", fmt.Errorf("RYFT Age store operation failed: %w", context.DeadlineExceeded): "timeout",
 		errors.New("private row data"): "error",
 	} {
 		got, level := ageWriteFailure(err)
-		if got != want || (level == slog.LevelError) != (want == "error") {
+		if got != want || (level == slog.LevelError) != (want == "error" || want == "timeout") {
 			t.Fatalf("got %s %s, want %s", got, level, want)
 		}
 	}

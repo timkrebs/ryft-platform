@@ -485,8 +485,9 @@ var (
 
 // sweepRyftAgeWeeks takes the versions that name RYFT Age from the caller (no second list in SQL). It selects up to
 // limit accounts that hold weeks or day keys their cutoff refuses, then deletes and strips per account (one round
-// trip, one transaction each). Idempotent: a swept account no longer matches. It stops at ctx's deadline and says
-// so; the accounts left are the next tick's.
+// trip, one transaction each). Idempotent: a swept account no longer matches. An account that fails does not stop the
+// others (the first error is returned after all of them); ctx's deadline does, and says so: the accounts left are
+// the next tick's.
 func (s *Store) sweepRyftAgeWeeks(ctx context.Context, namingVersions []string, limit int) error {
 	if namingVersions == nil {
 		namingVersions = []string{} // nil would go as NULL
@@ -499,15 +500,25 @@ func (s *Store) sweepRyftAgeWeeks(ctx context.Context, namingVersions []string, 
 	if err != nil {
 		return ageSweepError(ctx, err)
 	}
+	// One account that fails (a lock, a row a statement refuses) must not keep the others' data past its cutoff:
+	// every selected account is tried, the first failure is returned at the end and the tick step still fails. A
+	// deadline ends the loop, since every later account would fail with it.
+	var first error
 	for _, id := range accounts {
 		batch := &pgx.Batch{}
 		batch.Queue(ageSweepWeeks, id, namingVersions, model.RyftAgeAdultYears)
 		batch.Queue(ageSweepDays, id, namingVersions, model.RyftAgeAdultYears)
 		if err := s.pool.SendBatch(ctx, batch).Close(); err != nil {
-			return ageSweepError(ctx, err)
+			err = ageSweepError(ctx, err)
+			if ctx.Err() != nil {
+				return err
+			}
+			if first == nil {
+				first = err
+			}
 		}
 	}
-	return nil
+	return first
 }
 
 // ageSweepError is a sweep failure without its cause's text (it can hold values): the fixed store error, or, when

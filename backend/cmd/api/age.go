@@ -77,8 +77,9 @@ func (h *handler) getAgeAt(w http.ResponseWriter, r *http.Request, now time.Time
 	}
 	if snapshot.Prune || len(save.Weeks) > 0 || len(save.Delete) > 0 {
 		save.NamesAge = names
-		// The save outlives a client that hangs up and ends after ageSaveBudget, so a disconnect is not a failed write
-		// and a slow statement cannot hold the response (the lock wait is 500 ms inside it).
+		// The save outlives a client that hangs up and ends after ageSaveBudget, so a disconnect is not a failed write.
+		// It does hold the response: a slow database delays it by up to ageSaveBudget (the lock wait is 500 ms inside
+		// it), and a save that runs out of budget is an ERROR line (reason timeout), not a cancel.
 		sctx, cancel := httpx.Detach(ctx, ageSaveBudget)
 		err := h.st.SaveRyftAgeWeeks(sctx, save)
 		cancel()
@@ -139,7 +140,9 @@ func (h *handler) ageReadFailed(ctx context.Context, w http.ResponseWriter, reas
 	httpx.WriteError(w, http.StatusServiceUnavailable, "RYFT Age is temporarily unavailable")
 }
 
-// ageWriteFailure maps a failed save to its closed reason and log level. Only "error" is ERROR.
+// ageWriteFailure maps a failed save to its closed reason and log level. "error" and "timeout" are ERROR: the save's
+// own budget ran out, which is a slow database and must reach ryft_errors. A context.Canceled (the server stopped;
+// the save no longer follows the client) stays "canceled" at WARN.
 func ageWriteFailure(err error) (string, slog.Level) {
 	switch {
 	case errors.Is(err, store.ErrAgeBusy):
@@ -150,7 +153,9 @@ func ageWriteFailure(err error) (string, slog.Level) {
 		return "birth_year_changed", slog.LevelWarn
 	case errors.Is(err, store.ErrAgeProfileChanged):
 		return "profile_changed", slog.LevelWarn
-	case isCanceled(err):
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout", slog.LevelError
+	case errors.Is(err, context.Canceled):
 		return ageCanceled, slog.LevelWarn
 	default:
 		return "error", slog.LevelError

@@ -272,7 +272,10 @@ Migration 0085 adds `GRANT UPDATE (details) ON daily_scores TO ryft_api` (D336),
 grant: `ryft_api` keeps `SELECT` and `DELETE` on the table and may change no other column.
 The API uses it to strip the per-day keys `heart_zone_minutes` and `hr_minutes_awake` from
 `details` at a consent withdrawal, at a birth-year change and in its tick's sweep. The RLS
-policy of 0009 already admits `ryft_api` for every command. Check once after the migrate
+policy of 0009 already admits `ryft_api` for every command. The same file builds the partial
+index `daily_scores_ryft_age_keys` on `(user_id, day) WHERE details ?| array['heart_zone_minutes',
+'hr_minutes_awake']`, so the sweep reads only the day rows that hold a key (built while it matches no
+row, in the migrator's transaction under `lock_timeout` 5 s). Check once after the migrate
 job: `SELECT has_column_privilege('ryft_api', 'public.daily_scores', 'details', 'UPDATE'),
 has_table_privilege('ryft_api', 'public.daily_scores', 'UPDATE');` (→ `true`, `false`).
 

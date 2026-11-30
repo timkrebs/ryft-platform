@@ -4011,16 +4011,19 @@ column.
 their cutoff refuses (no birth year or a current consent that does not name RYFT Age: everything; otherwise what
 lies before 1 January of birth year + 19), then deletes and strips per account by its primary key (one round trip
 and one transaction each), under a deadline of its own of 8 s inside the tick's 45 s. A swept account no longer
-matches, so a backlog is worked off over the next ticks, and a tick that finds nothing writes nothing. It reads each
-account's own day rows once per tick, whatever the consent (there is no index on the day keys): at some hundred
-thousand accounts add a partial index on `daily_scores (user_id, day)` for the two keys (DECISIONS first).
+matches, so a backlog is worked off over the next ticks, and a tick that finds nothing writes nothing. It reads only
+the day rows that hold either key, through the partial index `daily_scores_ryft_age_keys` (migration 0085, built
+while it matches no row): an account with no key costs the tick no day row. The store writes the index's predicate
+in the same form (`hasHeartZoneKeysSQL`); the two change together. One account that fails does not stop the others:
+the sweep goes through every selected account, then returns the first error.
 
 **A failing sweep is a failing tick.** The sweep's error makes the tick `result` `error`, and "RYFT · Tick missing"
 (a tick of `result` ok for 45 minutes) opens on it, so the alert reads: Logs Explorer `jsonPayload.message="tick: step
 failed" AND jsonPayload.step="ryft age sweep"`. `err` is `RYFT Age store operation failed` (a database error: the
 cause is in no log, by design; read the database's own log or run the sweep's `SELECT` by hand) or `the RYFT Age
 sweep ran out of time, the next tick goes on` (the backlog or the database is slow: the next tick continues; if it
-repeats, the accounts' day rows have outgrown the deadline: the index above).
+repeats, the accounts' day rows have outgrown the deadline: check that `daily_scores_ryft_age_keys` exists and that
+the sweep's `SELECT` uses it with `EXPLAIN`).
 
 **After every deploy that carries this PR (and the first one, which carries migration 0085):** the sweep is the
 canary, because it is the one step whose failure takes the tick down. First check the grant as the database owner:

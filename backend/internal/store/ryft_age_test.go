@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -427,6 +428,72 @@ func TestRyftAgeSweepReportsItsDeadline(t *testing.T) {
 	err := st.sweepRyftAgeWeeks(ctx, nil, ageSweepBatch)
 	if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "ran out of time") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// An account whose statements fail does not keep the others past their cutoff: the sweep goes through all of them,
+// returns the first error (the tick step fails) and the next tick finds only the broken account again.
+func TestRyftAgeSweepGoesPastAFailingAccount(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	var users []uuid.UUID
+	for range 4 {
+		user := uuid.New()
+		users = append(users, user)
+		if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+			t.Fatal(err)
+		}
+		seedAgeWeek(t, pool, user, "2026-11-29") // no birth year, no consent: nothing may stay
+		seedHeartZoneDay(t, pool, user, "2026-11-28")
+	}
+	// The first account in the sweep's order (ORDER BY id) is the one whose delete fails.
+	bad := slices.MinFunc(users, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	if _, err := pool.Exec(ctx, `CREATE FUNCTION age_sweep_refuses() RETURNS trigger LANGUAGE plpgsql AS
+		$$ BEGIN RAISE EXCEPTION 'private row data'; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `CREATE TRIGGER age_sweep_refuses BEFORE DELETE ON ryft_age_weeks
+		FOR EACH ROW WHEN (OLD.user_id = '`+bad.String()+`') EXECUTE FUNCTION age_sweep_refuses()`); err != nil {
+		t.Fatal(err)
+	}
+	err := st.sweepRyftAgeWeeks(ctx, nil, ageSweepBatch)
+	if err == nil || strings.Contains(err.Error(), "private row data") || !strings.Contains(err.Error(), "store operation failed") {
+		t.Fatalf("the sweep must return the fixed store error, got %v", err)
+	}
+	var weeks int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks`).Scan(&weeks); err != nil || weeks != 1 {
+		t.Fatalf("the other accounts must be swept, only the broken one's week stays: %d weeks, %v", weeks, err)
+	}
+	for user, got := range heartZoneDays(t, pool) {
+		if user != bad {
+			t.Fatalf("an account after the failing one kept day keys: %v", got)
+		}
+	}
+	if _, err := pool.Exec(ctx, `DROP TRIGGER age_sweep_refuses ON ryft_age_weeks`); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.sweepRyftAgeWeeks(ctx, nil, ageSweepBatch); err != nil {
+		t.Fatalf("the next tick finishes the broken account: %v", err)
+	}
+}
+
+// D336: migration 0085's partial index holds the sweep's day predicate, both day keys, so the planner can use it on a
+// large table. (Which index a near-empty test table's plan picks is not stable, the primary key serves the same
+// columns, so the test pins the index's definition, not a plan.)
+func TestRyftAgeSweepDayPredicateHasItsIndex(t *testing.T) {
+	_, pool := testStore(t)
+	var def string
+	if err := pool.QueryRow(context.Background(),
+		`SELECT indexdef FROM pg_indexes WHERE tablename='daily_scores' AND indexname='daily_scores_ryft_age_keys'`).Scan(&def); err != nil {
+		t.Fatalf("the sweep's partial index: %v", err)
+	}
+	for _, want := range []string{"(user_id, day)", "?|", "heart_zone_minutes", "hr_minutes_awake"} {
+		if !strings.Contains(def, want) {
+			t.Fatalf("daily_scores_ryft_age_keys lacks %q: %s", want, def)
+		}
+	}
+	if !strings.Contains(hasHeartZoneKeysSQL, "?|") {
+		t.Fatalf("the sweep's predicate %q is not the index's", hasHeartZoneKeysSQL)
 	}
 }
 
