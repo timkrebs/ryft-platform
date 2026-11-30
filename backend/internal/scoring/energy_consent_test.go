@@ -108,9 +108,10 @@ func TestEngineRestingNeedsNamingConsent(t *testing.T) {
 	}
 }
 
-// A withdrawal that commits after the day was computed and before its row is stored must leave no resting total:
-// the row is stored under the consent lock, after the grant it was computed under is checked again (D319).
-// The withdrawal here holds the lock and has not committed, so the row cannot be stored before it does.
+// A withdrawal that commits after the day was computed and before its row is stored must not let the pass store its
+// resting total: the row is stored under the consent lock, after the grant it was computed under is checked again
+// (D319). The pass skipped the total, so it keeps the one stored before (retained data, D310; Codex round 2), and
+// does not clear it. The withdrawal here holds the lock and has not committed, so the row cannot be stored before it.
 func TestEngineRestingWithdrawalBetweenComputeAndPersist(t *testing.T) {
 	admin := os.Getenv("RYFT_TEST_POSTGRES_URL")
 	if admin == "" {
@@ -121,6 +122,22 @@ func TestEngineRestingWithdrawalBetweenComputeAndPersist(t *testing.T) {
 	defer cancel()
 	user := restingUser(t, st, namingPolicy)
 	restingSamples(t, st, user, model.SampleBasalEnergy, "kcal", 100, 75)
+	if err := engine.ComputeDay(ctx, user, restingDay); err != nil {
+		t.Fatal(err)
+	}
+	if _, resting := storedDay(t, st, user); resting == nil || *resting != 175 {
+		t.Fatalf("resting_kcal before the withdrawal = %v, want 175", resting)
+	}
+	// Another basal sample, so the pass below computes a total (225) other than the stored one.
+	base, err := time.Parse(dayLayout, restingDay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := base.Add(10 * time.Hour)
+	if _, err := st.UpsertSamples(ctx, user, []model.Sample{{Type: model.SampleBasalEnergy, Start: at,
+		End: at.Add(15 * time.Minute), Value: 50, Unit: "kcal", Source: "watch"}}); err != nil {
+		t.Fatal(err)
+	}
 
 	// A withdrawal as RevokeConsent writes it, under the apply lock, not committed.
 	w, err := pool.Begin(ctx)
@@ -149,8 +166,8 @@ func TestEngineRestingWithdrawalBetweenComputeAndPersist(t *testing.T) {
 		t.Fatalf("scoring after the withdrawal: %v", err)
 	}
 	active, resting := storedDay(t, st, user)
-	if resting != nil {
-		t.Fatalf("resting_kcal = %d, stored after the grant it was computed under was withdrawn", *resting)
+	if resting == nil || *resting != 175 {
+		t.Fatalf("resting_kcal = %v, want the stored 175: neither the withdrawn pass's total nor cleared", resting)
 	}
 	if active == nil || *active != 50 {
 		t.Fatal("the rest of the day must still be stored")
