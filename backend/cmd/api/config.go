@@ -115,6 +115,18 @@ func (a admin) putFlag(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 422, msg)
 		return
 	}
+	// A deleted account's id is refused (D328): DeleteUser removed it from every list, a PUT must not put it back.
+	deleted, err := a.h.st.DeletedUserIDs(r.Context(), in.AllowUserIDs)
+	if err != nil {
+		metrics.AdminRequests.WithLabelValues("error").Inc()
+		httpx.Fail(w, r, err)
+		return
+	}
+	if len(deleted) > 0 {
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteError(w, http.StatusBadRequest, "allow_user_ids holds a deleted account: "+deleted[0].String())
+		return
+	}
 	f, created, err := a.h.st.PutFlag(r.Context(), model.FeatureFlag{Key: key, Enabled: *in.Enabled,
 		RolloutPct: *in.RolloutPct, AllowUserIDs: in.AllowUserIDs})
 	if err != nil {
