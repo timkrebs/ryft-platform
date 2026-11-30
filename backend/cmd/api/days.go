@@ -290,10 +290,6 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, r, err)
 			return
 		}
-		if err := h.withDayEnergy(ctx, user, day, day, now, scores); err != nil {
-			httpx.Fail(w, r, err)
-			return
-		}
 		out.Score = scores[0]
 		load, err := h.st.DayLoadOf(ctx, user.ID, day)
 		if err != nil {
@@ -329,6 +325,15 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Score.ScoringState = states[0].ScoringState
+	if len(scores) > 0 {
+		// Net energy last: its diary read runs after every required read of the route (D310).
+		energy := []model.DailyScore{out.Score}
+		if err := h.withDayEnergy(ctx, user, day, day, now, energy); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		out.Score.Energy = energy[0].Energy
+	}
 	httpx.WriteJSON(w, 200, out)
 }
 

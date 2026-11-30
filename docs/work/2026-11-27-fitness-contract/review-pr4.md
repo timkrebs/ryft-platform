@@ -28,3 +28,19 @@ Six findings, triaged by the architect. Each is reproduced by a test first (comm
 | 4 | medium | The diary read can make the day routes wait or fail | `TestDaysDoNotWaitOnTheDiary` (Postgres) | **Fixed.** The flags read and the diary totals share a 2 s child deadline after the required reads; any failure or timeout is intake unknown with the fixed warn line (the flags read could fail the route before). D310 |
 | 5 | medium | Basal history from before 0076 is unscored | none | **Accepted** (D310): the only accounts with such samples have the operator-only flag on, none today. Recovery path: `POST /v1/recompute` per account (OPERATIONS.md → Rescoring) before the flag goes on for an account that already has samples |
 | 6 | medium | A deletion across a timezone change | none | **Accepted** (D310): a deletion queues the date in the current zone only; the old date cannot be known (`users.tz` is the current zone), a guess widens the contract's `days_touched`/`queued_days` for every deletion, and the staleness is the one every column of a past day has after a zone change (no rescore on a change); the fix is a rescore on timezone change, its own decision |
+
+## Verify pass on the round-1 fixes (2026-11-30, 36ed4f3..7722a02)
+
+code-reviewer and security-privacy-reviewer, read-only. **No blockers** from either. The privacy reviewer found no
+path that stores or serves basal energy, weight or sex without a current consent to a version that names it, and
+agrees with both accepted risks (5, 6). Lead's decisions in brackets.
+
+| # | From | Severity | Finding | Decision |
+| --- | --- | --- | --- | --- |
+| V1 | both | should-fix | The estimate uses the last manual weigh-in even when the profile's `weight_kg` shows a newer HealthKit one (policy §3: the newest weigh-in counts); API.md implies otherwise | **Fixed.** The day routes read the weigh-in with the profile's own selection (`currentWeighIn`, shared with `GET /v1/me`); the estimate uses it only when it is the manual one, else none and `resting` stays in `missing`. HealthKit weight still never feeds it. `TestRestingInputsNeedProfileBodyConsent` covers both cases; API.md and D310 say so |
+| V2 | code | should-fix | `resting_grant_test.go` regrants another version, so comparing grants by id is not pinned | **Fixed.** `TestUpsertDailyScoreRestingNeedsCurrentGrant` regrants 2026-11-28 after the final withdrawal, stores with the old grant and expects NULL (and the new grant's id stores the total) |
+| V3 | code | nit | `energy.go` and D310 say the diary runs after the required reads; in `/v1/days/{day}` it runs before `DayLoadOf` and the sleep reads | **Fixed** (moved, response unchanged). In `GET /v1/days/{day}` the energy step now runs last, after the scoring-state read, so the diary read follows `DayLoadOf`, `SessionSummaries` and the sleep reads |
+| V4 | code | nit | `ryft_resting_energy_skipped_total` counts before the commit; a redelivered failed upsert counts twice | **Fixed.** `restingUnderGrant` returns the reason; `UpsertDailyScore` counts it once, after the transaction commits |
+| V5 | code | nit | `TestRestingInputsNeedProfileBodyConsent`'s Fatalf prints booleans | **Fixed.** It prints the weight, the sex and the estimate, not booleans |
+| V6 | privacy | nit | A stored measured total is still served after a withdrawal, the estimate is not; say so in API.md | **Fixed** (reworded). API.md's net energy section, its changelog entry and D310 say a total stored under a consent is still served after a withdrawal (retained data, policy §8) and the estimate is not |
+| V7 | privacy | nit | No runbook for erasing health data on request after a withdrawal (policy §8); it must cover `daily_scores` | **Out of scope.** One line in `docs/STATUS.md`'s open list: the runbook must cover `daily_scores`, including `resting_kcal` |

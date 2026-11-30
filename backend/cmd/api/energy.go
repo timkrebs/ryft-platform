@@ -9,15 +9,23 @@ import (
 	"github.com/timkrebs/ryft/internal/scoring"
 )
 
-// restingInputs are the profile values the Henry estimate reads. The profile's manual weight and sex are body
-// data the privacy text names from policy 2026-11-28 (model.NamesProfileBody, the list the profile gate and ingest's
-// Fitness gate read), so they are read only while the account's current consent is to a policy version that names
-// them; otherwise only the birth year is passed, which yields no estimate (D310). HealthKit weigh-ins never feed
-// it: they stay behind sync.fitness_types.
-func restingInputs(u model.User) scoring.RestingInputs {
+// namesProfileBody is whether the account's current consent is to a policy version that names profile body data
+// (model.NamesProfileBody, the list the profile gate and ingest's Fitness gate read). A withdrawn consent is not.
+func namesProfileBody(u model.User) bool {
+	return u.Consent != nil && model.NamesProfileBody(u.Consent.PolicyVersion)
+}
+
+// restingInputs are the profile values the Henry estimate reads. The weight and sex are body data the privacy text
+// names from policy 2026-11-28, so they are read only while the account's current consent is to a version that
+// names them; otherwise only the birth year is passed, which yields no estimate (D310). current is the newest
+// weigh-in the profile serves (h.currentWeighIn): the estimate uses it only when it is the manual one. When a newer
+// HealthKit weigh-in exists there is no estimate rather than a stale one, and a HealthKit weight never feeds it: it
+// stays behind sync.fitness_types.
+func restingInputs(u model.User, current *scoring.WeighIn) scoring.RestingInputs {
 	in := scoring.RestingInputs{BirthYear: u.BirthYear}
-	if u.Consent != nil && model.NamesProfileBody(u.Consent.PolicyVersion) {
-		in.WeightKG, in.Sex = u.WeightManualKG, u.Sex
+	if namesProfileBody(u) && current != nil && current.Source == model.WeightSourceManual {
+		kg := current.KG
+		in.WeightKG, in.Sex = &kg, u.Sex
 	}
 	return in
 }
@@ -71,12 +79,33 @@ func (h *handler) diaryIntake(ctx context.Context, user model.User, from, to str
 	return byDay, true
 }
 
+// estimateInputs are the Henry estimate's inputs for rows. The weigh-in is read only when a row has no measured
+// resting total and the consent names profile body data; the read has its own deadline, and a failure or a timeout
+// is no estimate (the newest weigh-in cannot be told), with one fixed warn line, never a failed route.
+func (h *handler) estimateInputs(ctx context.Context, user model.User, rows []model.DailyScore) scoring.RestingInputs {
+	needed := false
+	for _, row := range rows {
+		needed = needed || row.RestingKcal == nil
+	}
+	if !needed || !namesProfileBody(user) {
+		return restingInputs(user, nil)
+	}
+	ctx, cancel := context.WithTimeout(ctx, energyDiaryTimeout)
+	defer cancel()
+	current, err := h.currentWeighIn(ctx, user)
+	if err != nil {
+		h.log.WarnContext(ctx, "net energy: weight unavailable")
+		return restingInputs(user, nil)
+	}
+	return restingInputs(user, current)
+}
+
 func (h *handler) withDayEnergy(ctx context.Context, user model.User, from, to string, now time.Time, rows []model.DailyScore) error {
 	if len(rows) == 0 {
 		return nil
 	}
 	byDay, diaryOn := h.diaryIntake(ctx, user, from, to)
-	inputs := restingInputs(user)
+	inputs := h.estimateInputs(ctx, user, rows)
 	for i := range rows {
 		row := &rows[i]
 		partial, elapsed := energyDayProgress(row.Day, now)

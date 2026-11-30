@@ -79,4 +79,19 @@ func TestUpsertDailyScoreRestingNeedsCurrentGrant(t *testing.T) {
 	}
 	put(t, user, second)
 	check(t, "a withdrawn grant", nil)
+
+	// A regrant of the SAME version after the withdrawal is another grant too (its own id): the total computed
+	// under the withdrawn one is not stored, which pins the comparison by id and not by policy version.
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	third := current(t, user)
+	if third.PolicyVersion != second.PolicyVersion || third.ID == second.ID {
+		t.Fatalf("the regrant must be the same version under another id: %q id %d, then %q id %d",
+			second.PolicyVersion, second.ID, third.PolicyVersion, third.ID)
+	}
+	put(t, user, second)
+	check(t, "a regrant of the same version", nil)
+	put(t, user, third)
+	check(t, "the regranted consent", &resting)
 }

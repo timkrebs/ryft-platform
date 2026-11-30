@@ -1199,36 +1199,41 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		err = write(s.pool, nil)
 		return w, err
 	}
+	var skipped string
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		resting, err := restingUnderGrant(ctx, tx, userID, row.RestingGrant, d.RestingKcal)
+		resting, why, err := restingUnderGrant(ctx, tx, userID, row.RestingGrant, d.RestingKcal)
 		if err != nil {
 			return err
 		}
+		skipped = why // set again by a retried attempt, never added up
 		return write(tx, resting)
 	})
+	// Counted once the row is committed: a failed or rolled-back write is retried by the caller and would count twice.
+	if err == nil && skipped != "" {
+		metrics.RestingEnergy.WithLabelValues(skipped).Inc()
+	}
 	return w, err
 }
 
 // restingUnderGrant is the resting total to store: total while grant is still the user's current consent, else
-// nil. It takes lockApply first, the lock a withdrawal and a grant take, so a withdrawal either committed before
-// the check (nil) or waits for the transaction that stores the row. A nil grant keeps nothing.
-func restingUnderGrant(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model.Consent, total *int) (*int, error) {
+// nil with the reason it was not kept (the label of ryft_resting_energy_skipped_total, which the caller counts once
+// the row is committed). It takes lockApply first, the lock a withdrawal and a grant take, so a withdrawal either
+// committed before the check (nil) or waits for the transaction that stores the row. A nil grant keeps nothing.
+func restingUnderGrant(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model.Consent, total *int) (kept *int, skipped string, err error) {
 	if grant == nil {
-		metrics.RestingEnergy.WithLabelValues("no_grant").Inc()
-		return nil, nil
+		return nil, "no_grant", nil
 	}
 	if _, err := tx.Exec(ctx, lockApply, user); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	current, err := currentConsent(ctx, tx, user)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !sameGrant(current, grant) {
-		metrics.RestingEnergy.WithLabelValues("consent_changed").Inc()
-		return nil, nil
+		return nil, "consent_changed", nil
 	}
-	return total, nil
+	return total, "", nil
 }
 
 // ScoredDaysAfter returns up to n stored days in (after, through], oldest

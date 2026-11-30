@@ -189,6 +189,7 @@ Training load (branch `feat/training-load`, D308) serves the Fitness training lo
 PR 4 (branch `feat/net-energy`, D310; PR 3 is on main as #267, D307): `GET /v1/days` and `GET /v1/days/{day}` serve `DailyScore.energy`, assembled on read: diary intake (only while `nutrition.enabled` or `nutrition.diary_enabled` is on), the stored `active_kcal` and a new stored `resting_kcal` (migration 0076, was 0070, the day's `basal_energy`), net, `missing`, `confidence`, `partial_day`. The Henry estimate is pinned but gets only `birth_year` until PR 1's weight and sex are on main; with the flag off every day shows `resting` missing and `net_kcal: null`. No model bump.
 
 Open: the other implementation PRs (plan.md, about 9–10 days). The bundled privacy update (basal energy, heart-rate recovery, body mass from Apple Health, sex, weight, goal) must be live before the flag goes on. The app sends the types only while the flag is `true`. Reviews: `docs/work/2026-11-27-fitness-contract/review.md`.
+- V7 (#270, `docs/work/2026-11-27-fitness-contract/review-pr4.md`): write the runbook for erasing health data on request after a consent withdrawal (policy §8); it must cover `daily_scores`, including `resting_kcal`.
 
 ## The sync button: the sync status is served (2026-11-27, D297, D301)
 

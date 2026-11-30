@@ -8450,7 +8450,14 @@ items are recorded here instead of another review round.
   version in `model.NamesProfileBody` (the list the profile gate and ingest's Fitness gate read; no second list), and
   only the `birth_year` otherwise, which gives no estimate. A withdrawn consent reads as not naming. The birth year
   is not profile body data (it is older than this list) and stays. HealthKit `body_mass` samples never feed the
-  estimate: they stay behind `sync.fitness_types`. Until the flag is on for an account, `resting_source:
+  estimate: they stay behind `sync.fitness_types`. **The weight is the newest weigh-in the profile serves** (verify
+  pass V1, 2026-11-30): the day routes read it with the profile's own selection (`currentWeighIn`, shared with
+  `GET /v1/me`; policy §3, the newest weigh-in counts), and the estimate uses it only when that weigh-in is the manual
+  one. When a newer HealthKit weigh-in exists there is no estimate and `resting` stays in `missing`, not one from an
+  older manual weight. The read runs only for a day without a measured total and under a naming consent, shares the
+  2 s deadline, and a failure is no estimate with a fixed warn line. The weight is the profile's one-decimal one.
+  A measured total stored under a consent is still served after a withdrawal (retained data, policy §8); the estimate
+  is not. Until the flag is on for an account, `resting_source:
   "healthkit"` cannot occur; `"estimated"` occurs for an account that consented to 2026-11-28 and set weight and
   birth year.
 - **`missing` is in lexicographic order** (`active`, `intake`, `resting`): the contract says "sorted", which in the
@@ -8466,7 +8473,7 @@ items are recorded here instead of another review round.
     `UpsertDailyScore` then stores the total under `lockApply`, the lock a withdrawal takes (as `PutCheckin`,
     D300): it re-reads the current consent and stores `resting_kcal` only while it is still the grant the day was computed
     under (`ScoreRow.RestingGrant`, compared by id as `requireGrant` does, so a regrant is another grant). If the grant
-    changed, the row is stored with `resting_kcal` NULL (`ryft_resting_energy_skipped_total{reason="consent_changed"}`),
+    changed, the row is stored with `resting_kcal` NULL (`ryft_resting_energy_skipped_total{reason="consent_changed"}`, counted once the row is committed),
     **not** failed or dropped: the rest of the row rests on the admission check scoring has always made when it loads the user
     (D78), a window the withdrawal already had for every other column, and a resting total is the one column
     whose basis is a specific policy version. A total with no grant is stored NULL too (`no_grant`, a bug). After
