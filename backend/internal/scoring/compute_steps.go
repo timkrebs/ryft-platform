@@ -30,6 +30,8 @@ type dayScore struct {
 	rec                      RecoveryResult
 	strain                   strainDay
 	steps, kcal, restingKcal *int
+	// activeGrant is the consent strain.active was computed under (activeGrant); nil: not computed.
+	activeGrant *model.Consent
 	// restingGrant is the consent restingKcal was computed under (restingGrant); nil: not computed.
 	restingGrant *model.Consent
 }
@@ -233,6 +235,7 @@ func (e *Engine) strainRHROn(ctx context.Context, userID uuid.UUID, day string, 
 // workouts with the cross-source duplicates among them.
 type strainDay struct {
 	hr       StrainResult
+	active   *int
 	dups     map[uuid.UUID]uuid.UUID // the day's hidden duplicate → primary
 	strength strengthDay
 	workouts []model.Workout // hidden duplicates included
@@ -243,7 +246,8 @@ type strainDay struct {
 
 // strain scores the day's heart rate, decides its cross-source duplicates,
 // scores its strength sessions and stores every workout's load, in that order.
-func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64) (strainDay, error) {
+// Active time only when granted (activeGrant != nil): otherwise it stays nil.
+func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, granted bool) (strainDay, error) {
 	var out strainDay
 	dayStart, dayEnd := localDay(d)
 	hrSamples, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, dayStart, dayEnd)
@@ -251,7 +255,8 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 		return out, err
 	}
 	hr := DedupSources(hrSamples)
-	out.hr = Strain(hrPoints(hr), rhr, maxHR)
+	points := hrPoints(hr)
+	out.hr = Strain(points, rhr, maxHR)
 
 	// Cross-source duplicates before the sessions: a session attaches to a
 	// workout the user sees, so the hiding must be decided first (D147, D60;
@@ -268,6 +273,11 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	// from its own window (GET /v1/workouts/{id} still answers for a hidden one).
 	if out.workouts, err = e.st.WorkoutsBetween(ctx, userID, dayStart, dayEnd); err != nil {
 		return out, err
+	}
+	if granted {
+		if out.active, err = e.activeTime(ctx, userID, out, points, rhr, maxHR, dayStart, dayEnd); err != nil {
+			return out, err
+		}
 	}
 	// Which workouts the curve above covers, from the same de-duplicated samples
 	// Strain integrated: this date's, and the day before's that reach past
@@ -500,6 +510,7 @@ func scoreRow(p dayScore) store.ScoreRow {
 	version := ModelVersion
 	row := model.DailyScore{
 		Day: p.day, Readiness: readiness, State: state, Recovery: recovery, Strain: strain, Steps: p.steps, ActiveKcal: p.kcal,
+		ActiveMin:        p.strain.active,
 		RestingKcal:      p.restingKcal,
 		SleepPerformance: s.performance,
 		SleepNeedMin:     &need, SleepActualMin: actual, SleepDebtMin: &s.debt,
@@ -516,7 +527,7 @@ func scoreRow(p dayScore) store.ScoreRow {
 		row.StrengthMin, row.VolumeKG = &minutes, &volume
 	}
 	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load,
-		HRWorkouts: p.strain.hrWorkouts, RestingGrant: p.restingGrant}
+		HRWorkouts: p.strain.hrWorkouts, ActiveGrant: p.activeGrant, RestingGrant: p.restingGrant}
 }
 
 // persist stores the day's row and reports whether its history inputs changed

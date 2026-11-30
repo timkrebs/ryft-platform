@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -319,11 +320,26 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 		gate.Consent(w, r, h.beta, model.User{}, "ingest")
 		return true
 	}
-	counts, sourceErr, err := h.st.WriteHealthKitRecords(ctx, userID, grant, req)
+	// The event that announces queued days to scoring, written into the outbox in their transaction (D101).
+	eventFailed := false
+	emit := func(tx pgx.Tx, days []string) error {
+		m, err := events.Ingested(model.IngestedEvent{UserID: userID, Days: days, Reason: "sync", RequestID: requestID(r)}, "")
+		if err != nil {
+			return err
+		}
+		err = outbox.Insert(ctx, tx, "ingest", m)
+		eventFailed = err != nil
+		return err
+	}
+	// A workout moved under its id: the dates it left are queued and announced with the write (D311).
+	counts, movedDays, sourceErr, err := h.st.WriteHealthKitRecords(ctx, userID, grant, req, store.Moved{Loc: loc, Emit: emit})
 	if consentChanged(err) {
 		return
 	}
 	if err != nil {
+		if eventFailed {
+			metrics.EventsPublished.WithLabelValues("sync", "error").Inc()
+		}
 		h.fail(w, r, err)
 		return
 	}
@@ -337,20 +353,13 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	// transaction (D101, D-b) after the records are stored. A failure is a 503, not
 	// swallowed: the records are idempotent, the app sends the request again, and a
 	// deletion that already happened comes back as unknown_id.
+	// The moved workouts' old dates are queued and announced by the write already: they stay out
+	// of the apply (no second queue update and event for them) and join its days in the response.
 	reqDays := touchedDays(&req, loc)
 	var applied store.Applied
-	eventFailed := false
 	if len(reqDays) > 0 || len(req.Deleted) > 0 || req.Cursor != nil {
 		applied, err = h.st.ApplyHealthKit(ctx, userID, grant, req.DeviceID, req.Cursor, store.Apply{Days: reqDays, Deleted: req.Deleted, Loc: loc, Fold: foldRequest(req.Workouts),
-			Emit: func(tx pgx.Tx, days []string) error {
-				m, err := events.Ingested(model.IngestedEvent{UserID: userID, Days: days, Reason: "sync", RequestID: requestID(r)}, "")
-				if err != nil {
-					return err
-				}
-				err = outbox.Insert(ctx, tx, "ingest", m)
-				eventFailed = err != nil
-				return err
-			}})
+			Emit: emit})
 		if consentChanged(err) {
 			return
 		}
@@ -366,10 +375,10 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	if applied.FoldSkipped {
 		h.log.WarnContext(ctx, "workout fold skipped, too many workouts in scope", "workouts", len(req.Workouts), "limit", store.FoldMaxRows)
 	}
-	if len(applied.Days) > 0 {
+	if len(applied.Days) > 0 || len(movedDays) > 0 {
 		h.outbox.Flush(ctx) // before the answer: nothing runs after it (D219)
 	}
-	days := applied.Days
+	days := slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(applied.Days), movedDays...))))
 	if days == nil {
 		days = []string{}
 	}
@@ -402,7 +411,8 @@ const (
 // ryft-direct-<provider> of a direct connection (D257: a sync can neither mimic one
 // nor overwrite its rows; counted unknown_type), workouts claiming that source or a
 // Train session's ryft-session (counted unknown_type), Fitness samples outside their
-// plausibility bound (D312; counted unknown_type), and records outside the window.
+// plausibility bound or with an oversized unit (D312; counted unknown_type), and
+// records outside the window.
 func screen(req *model.SyncRequest, now time.Time) model.SyncIgnored {
 	var ig model.SyncIgnored
 	outside := func(start, end time.Time) bool {
@@ -557,7 +567,11 @@ func touchedDays(req *model.SyncRequest, loc *time.Location) []string {
 		add(s.End)
 	}
 	for _, w := range req.Workouts {
-		add(w.Start)
+		// Active time counts a workout on every local date it overlaps (D311), also a whole 23-hour day that
+		// start, start + 24 h and the end all miss: model.LocalDatesOverlapping steps by calendar date.
+		for _, d := range model.LocalDatesOverlapping(w.Start, w.End, loc) {
+			set[d] = struct{}{}
+		}
 		add(w.Start.Add(24 * time.Hour)) // tomorrow's sleep need depends on today's strain
 	}
 	out := make([]string, 0, len(set))

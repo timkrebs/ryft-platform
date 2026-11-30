@@ -198,6 +198,80 @@ two or more gives `low`. Drop confidence one step, to a minimum of `low`, if any
 logged item lacks kcal. A day with logged items and no energy total has an
 incomplete subtotal of zero; a day whose meals have no items is complete at zero.
 
+## Fitness tiles (VO2 max, heart-rate recovery, active time)
+
+On a stored day, the API reads the caller's samples by start time in the caller's local calendar
+(D311). All windows include the first local midnight and exclude the last. PostgreSQL hands the rules
+below one number per local day (the newest plausible VO₂ max, the mean of the plausible recovery
+readings) instead of every reading; the results are the same (D311, Codex round 3 on #271).
+
+- **VO₂ max (`vo2max`)** is the latest reading in ml/kg/min from the start of day − 29 to the
+  start of day + 1. The larger value wins when two readings share a start time. Without a reading,
+  the tile is `null`.
+- **7-day change (`vo2max_delta_7d`)** is the shown value minus the value **shown for day − 7**: that
+  day's own `vo2max` by the rule above (the latest reading from the start of day − 36 to the start of
+  day − 6), from whichever source it came. It is the change the user saw: a switch to a second device
+  with a different estimate shows as a change, as both values were shown. Both values are rounded to
+  one decimal as shown before subtracting, so the change is exactly the difference of the two tiles.
+  `null` when day − 7 had no value, `null` when day − 7 has no stored score (no tile was ever published
+  for it, so there is nothing the user saw to compare with; `TestVO2MaxDeltaNeedsAScoredWeekAgo`, Codex
+  round 2 on #271), and `null` unless the shown reading falls from the start of
+  day − 6 to the start of day + 1 (an older reading alone is not a change). This replaced a
+  same-source comparison before the model shipped (Codex round 1 on #271, finding 10): `API.md`
+  promised "the same value as of 7 days earlier", and the same-source rule answered `null` or a
+  different number after a device switch (`TestVO2MaxDeltaAgainstPublishedValue`).
+- **Heart-rate recovery (`hrr_bpm`)** is the mean of the day's plausible `heart_rate_recovery`
+  readings, rounded to one decimal in bpm. The tile is `null` without a usable reading.
+- **Plausibility bounds** (D307 leaves the range check to the readers): a VO₂ max reading counts only
+  from **10 to 100 ml/kg/min** and a recovery reading only from **0 to 120 bpm**, both inclusive
+  (`vo2MaxMin`/`vo2MaxMax`, `hrrMin`/`hrrMax` in `fitness_tiles.go`; `TestVO2MaxOn`, `TestHRRMean`,
+  `TestHRRMeanCountsZero`). A reading outside them is ignored as if it had not arrived. HealthKit's
+  estimates lie around 15–90 ml/kg/min and the one-minute drop around 5–80 bpm, so the bounds drop
+  only sensor or unit errors. Recovery's lower bound is **0**, the bound ingest stores (D312): a 0 bpm
+  drop is a stored reading and counts in the mean (it was 1 before the model shipped; Codex round 1
+  on #271, finding 11). NaN and negative values stay out.
+- **Active time (`active_min`)** uses the same de-duplicated heart rate, resting heart rate and
+  maximum heart rate as day Strain. From each sample at 50% of heart-rate reserve or higher, count
+  up to the next sample, capped at five minutes. Nonpositive gaps contribute zero. Heart rate
+  contributes zero when maximum heart rate is at or below resting heart rate. Combine those
+  intervals with every visible workout that **overlaps** the local day, clip to the day and count
+  overlapping time once: this date's workouts (with the duplicates this pass decides) and those that
+  started up to **48 hours** before midnight (`activeLookback` = `dupMargin` + `dupLongest`, the longest
+  workout the duplicate decision sees whole) and run past it, visible as their own date's pass stored
+  them. A 23:20–00:40 run counts 40 minutes on each date
+  (`TestEngineActiveMinutesClipAWorkoutAcrossMidnight`). Round the total to whole minutes. With fewer
+  than two heart-rate points and no workout, the result is `null`. With data but no credited time, it is zero.
+  A workout's dates are queued for rescoring on add, move, delete and fold, and a Train session's on an
+  edit or delete: every local date its interval overlaps (`model.LocalDatesOverlapping`, stepped by
+  calendar date, so a whole 23-hour spring-forward day is included; an end at midnight adds no date;
+  only the dates whose midnight is at most 48 hours after the start, the horizon active time counts,
+  plus the end date), plus the date 24 hours after the start (sleep need), and for a move or an edit the
+  old interval's too (D311). **Edge:** a workout longer than 48 hours is not counted on a date whose
+  midnight is more than 48 hours after its start; completing a Train session announces only its start
+  date (`session.completed`), so a session completed across midnight has its end date rescored only
+  when something else queues it.
+- **Active time needs a consent that names it.** Scoring computes and stores `active_min` only when the
+  user's current consent is to a policy version in `model.NamesProfileBody` (2026-11-28 names active
+  time, 2026-11-26 does not), whatever `CONSENT_ENFORCE` says; otherwise the column is `NULL`
+  (`activeGrant`, `TestActiveGrant`, `TestEngineActiveTimeNeedsANamingConsent`). The rest of the
+  day is scored as before. A later consent to an older version clears it on the day's next pass.
+  The grant travels with the row: `UpsertDailyScore` takes the consent lock and stores `active_min`
+  only while that grant is still the current consent, else `NULL` (a withdrawal during the pass
+  stores nothing; `store.ScoreRow.ActiveGrant`, Codex round 2 on #271).
+  The golden users consent to 2026-11-28, so the files pin active time.
+
+Model **2026.11.2** stores active time when scoring a day. Older rows have `null` until rescored, and the
+day routes serve `active_min` only from rows of model 2026.11.2 or later (`scoring.ActiveMinModel`,
+`ModelAtLeast`): after a rollback, an older image's rescore keeps the column a newer pass wrote under its
+own older `model_version`, and that value is not served. The sample-based fields reflect late arrivals
+and deletions on the next read. A never-scored day has `null` for all four tiles.
+
+**Consent.** All four tiles (`vo2max`, `vo2max_delta_7d`, `hrr_bpm`, `active_min`) are served only
+while the caller's current consent is to a policy version that covers them (`model.NamesProfileBody`,
+the list ingest's Fitness gate reads), whatever `CONSENT_ENFORCE` says; otherwise they are `null` and
+no VO₂ max or recovery sample is read (Codex round 1 on #271, finding 7; `vo2max` since round 2: the
+2026-11-28 policy lists the VO₂ tile and its change as computed).
+
 ## Strength (Train, M3b)
 
 Logged strength sessions (`PUT /v1/sessions/{id}`, completed with `…/complete`) become a
@@ -928,7 +1002,7 @@ older 21 days give chronic 40.6 / 4 = 10.15 → **10.2**, band 8.2–13.3, ratio
 
 ## Model version
 
-`internal/scoring/version.go` names the model, `ModelVersion = "2026.11.1"`
+`internal/scoring/version.go` names the model, `ModelVersion = "2026.11.2"`
 (year.month.n). Scoring writes it on every `daily_scores` row and every workout it puts
 a load on (`model_version`, migration 0018); rows scored before 2026-10-20 have `null`
 until they are rescored. `GET /v1/model` serves it with the changelog
@@ -975,6 +1049,7 @@ digest and the field digest did not (CI runs it: the `golden-guard` job).
 
 | Version | Date | What moved | Decisions |
 | --- | --- | --- | --- |
+| 2026.11.2 | 2026-11-27 | Active time. Scoring persists the union of visible workout time and time in heart-rate zones as `daily_scores.active_min`. The sample-based tiles are computed on read. `affects`: `[]`. | D311 |
 | 2026.11.1 | 2026-11-27 | Recovery without a watch: the check-in estimate (`scoring.CheckinScore`, stored on `recovery_checkins` with its version) and the session-RPE coaching load (`energy.RatedWorkout`); see Check-in recovery. No `daily_scores`, workout or session value moves: the golden files change only in `model_version`. `affects`: `[]`. | D292, D293, D294, D298 |
 | 2026.10.3 | 2026-10-31 | Workouts: one activity, one workout. Same-source copies (same activity, both ends within 120 s, overlap ≥ 50 % of the shorter) are folded to the last upload by ingest; cross-source recordings (same activity or either `other`, overlap ≥ 80 % of the shorter) are shown once, primary by specific activity, own heart rate, length, id. Moves `details.workouts`, which workout carries a session's muscular load (that workout's `strain`, `session_id`, `muscular_load`; `sessions.workout_id`) and the new `workouts.duplicate_of`. `affects`: `[]`, no trend metric (day strain counts the muscular load once whichever workout carries it). | D146, D147 |
 | 2026.10.2 | 2026-10-26 | Strength: the e1RM reference is the best of the 90 days before a session's end, its own sets always included; the history ends at the session's last set when that is after `ended_at`; assisted bodyweight sets count with the support taken off and hold no record; `pct_1rm` targets use the same 90-day e1RM. `affects`: `strain` and `volume_kg` directly; `sleep`, `sleep_quality`, `recovery` and `readiness` through the next night's need (3 min per strain point) and the readiness penalty. | D134, D135, D138 |
