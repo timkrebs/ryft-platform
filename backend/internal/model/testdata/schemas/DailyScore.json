@@ -5,6 +5,10 @@
       "nullable": true,
       "type": "integer"
     },
+    "athlete_status": {
+      "nullable": true,
+      "type": "string"
+    },
     "baseline_days": {
       "type": "integer"
     },
@@ -116,6 +120,14 @@
       "nullable": true,
       "type": "integer"
     },
+    "sleep_regularity": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "social_jetlag_min": {
+      "nullable": true,
+      "type": "integer"
+    },
     "spo2": {
       "nullable": true,
       "type": "number"
@@ -130,6 +142,10 @@
     "strain": {
       "nullable": true,
       "type": "number"
+    },
+    "strain_target": {
+      "$ref": "StrainTarget",
+      "nullable": true
     },
     "strength_min": {
       "nullable": true,
@@ -146,6 +162,7 @@
   },
   "required": [
     "active_kcal",
+    "athlete_status",
     "baseline_days",
     "baseline_hrv_days",
     "baseline_rhr_days",
@@ -174,10 +191,13 @@
     "sleep_need_strain_min",
     "sleep_performance",
     "sleep_quality",
+    "sleep_regularity",
+    "social_jetlag_min",
     "spo2",
     "state",
     "steps",
     "strain",
+    "strain_target",
     "strength_min",
     "training_load",
     "volume_kg"

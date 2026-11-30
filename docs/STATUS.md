@@ -1,5 +1,12 @@
 # RYFT platform — status
 
+## M3 implementation (behind today.recommendation)
+
+The day reads compute the strain target, sleep regularity and social jetlag. The status switch stores local-day
+periods, marks Trends and makes the live Nutrition plan protective for sick days. Migrations 0080 and 0081 ship
+the flag at 0 % and add the status table. Setting a non-normal status and applying stored periods require a
+privacy version that names the data. Status history and removal remain available. See D331 and D332.
+
 ## Nutrition ETL after #272's writes: the Foundation counts, the next SR Legacy heads (2026-11-29, D325)
 
 The user ran #272's image, apply and eight jobs on 2026-11-29 (results: the root `docs/work/2026-11-26-nutrition-portions-v2/plan.md`).

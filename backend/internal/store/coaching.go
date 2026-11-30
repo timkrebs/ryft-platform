@@ -377,7 +377,7 @@ func readCoachNights(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, end 
 // loadCoaching builds the days of the coaching load, readiness and plan. withRecovery says the flag recovery.checkin
 // is on: only then do a current check-in count for readiness where the HRV path yields UNKNOWN (D294) and a
 // session RPE for the load of a workout without heart rate or power (D293).
-func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last, asOf time.Time, profile *coachingProfile, withRecovery bool) (coachingData, error) {
+func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last, asOf time.Time, profile *coachingProfile, withRecovery bool, sickDay string) (coachingData, error) {
 	var out coachingData
 	if profile == nil || profile.birthYear == nil {
 		return out, nil
@@ -533,12 +533,14 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			lost = &v
 		}
 		plan := periodization.Plan(periodization.Input{Profile: profile.GoalProfile, Day: day, Sex: p.Sex, Mass: lastMass, FFM: ffm,
-			Base: adapt.Base, NetExercise: netWorkout, Minutes: minutes, PeakReserve: peak, Availability: ea, Readiness: ready, ReadinessReasons: reasons,
+			Base: adapt.Base, NetExercise: netWorkout, Minutes: minutes, PeakReserve: peak, Availability: ea, Readiness: ready, ReadinessReasons: reasons, StatusSick: key == sickDay,
 			SweatRate:   coachingVal(profile.SweatRate, coachingVal(p.SweatRateLPH, .8)),
 			SweatSodium: coachingVal(profile.Parameters.SweatSodium, coachingVal(profile.GoalProfile.SweatSodium, coachingVal(p.SweatSodiumMgL, 900))), Session: f.Session, LostMass: lost, WeightChange: adapt.WeightChange})
 		state := coachingPlanDay{Plan: plan, Load: energy.Load(out.days), Readiness: ready, Reasons: reasons,
 			Physiology: phys, Adaptive: adapt, Recovery: recovery, Feedback: f, Source: source, Sport: sport}
-		if saved, ok := frozen[key]; ok && key != asOf.In(p.Location).Format(time.DateOnly) {
+		// The live briefing can still describe yesterday. In that case a
+		// current status must protect the plan even if yesterday was frozen.
+		if saved, ok := frozen[key]; ok && key != sickDay && key != asOf.In(p.Location).Format(time.DateOnly) {
 			state.Plan = saved.plan(withRecovery)
 		}
 		out.plans[key] = state

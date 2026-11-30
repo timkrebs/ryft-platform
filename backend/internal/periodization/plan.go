@@ -40,6 +40,7 @@ type Input struct {
 	LostMass                                     *float64
 	Availability                                 model.Availability
 	Readiness                                    string
+	StatusSick                                   bool
 	ReadinessReasons                             []string // with Readiness (journal_sick keeps a lifestyle drop protective)
 	WeightChange                                 *float64
 }
@@ -79,7 +80,7 @@ func SessionClass(in Input) string {
 func Plan(in Input) model.CoachingPlan {
 	class := SessionClass(in)
 	risk := in.Availability.State
-	protective := protectiveReadiness(in.Readiness, in.ReadinessReasons)
+	protective := in.StatusSick || protectiveReadiness(in.Readiness, in.ReadinessReasons)
 	blockDeficit := risk != AvailabilityGreen || class == Race || class == CarbLoad || protective
 	if in.WeightChange != nil && *in.WeightChange < -.014*in.Mass {
 		blockDeficit = true

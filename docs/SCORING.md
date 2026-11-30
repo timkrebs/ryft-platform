@@ -887,7 +887,7 @@ integers and rounds half up. Example, pinned in `trainingload_test.go`: acute 13
 older 21 days give chronic 40.6 / 4 = 10.15 → **10.2**, band 8.2–13.3, ratio 1.29, `optimal`
 (binary floating point gave 10.1, 13.1 and `above`).
 
-## Strain target (M3; D331, not served yet)
+## Strain target (M3; D331, served behind the flag)
 
 `DailyScore.strain_target` for day D (API.md → **Today: strain target, sleep regularity, status**). A pure function
 of D's recovery and the `training_load` of **D − 1**, computed on read; no stored number moves and the model
@@ -952,7 +952,7 @@ Both parts have a state unless the row says otherwise:
 | muscular 150.0, cardio without a state (20 data days) | muscular 140.0 | −10.0 (muscular only) | `neutral` (band 112.0–182.0) |
 | neither part has a state | | `null` | `null` |
 
-## Sleep regularity and social jetlag (M3; D331, not served yet)
+## Sleep regularity and social jetlag (M3; D331, served behind the flag)
 
 `DailyScore.sleep_regularity` and `social_jetlag_min`, pure functions computed on read. Input: for each day, the
 main night stored with it, `details.sleep_start` and `details.sleep_end` (local RFC 3339). A night is placed on the

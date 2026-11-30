@@ -56,3 +56,17 @@ func TestRecoveryConfoundersAndRaceFuel(t *testing.T) {
 		t.Fatalf("taper: %+v", out)
 	}
 }
+
+func TestStatusSickProtectsEvenWithGreenReadiness(t *testing.T) {
+	in := Input{Profile: model.GoalProfile{Goal: FatLoss}, Mass: 70, Base: 2500,
+		Availability: model.Availability{State: AvailabilityGreen}, Readiness: ReadinessOptimal}
+	normal := Plan(in)
+	in.StatusSick = true
+	sick := Plan(in)
+	if normal.DeficitSuspended || normal.EnergyKcal != 2125 || normal.CarbsG >= 4.5*in.Mass {
+		t.Fatalf("unrestricted plan: %+v", normal)
+	}
+	if !sick.DeficitSuspended || sick.EnergyKcal != in.Base || sick.CarbsG != 4.5*in.Mass {
+		t.Fatalf("protective plan: %+v", sick)
+	}
+}

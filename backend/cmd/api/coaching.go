@@ -47,7 +47,7 @@ func (h *handler) coachingRoutes(api *http.ServeMux) {
 		nutritionAnswer(w, r, 200, out, err)
 	})))
 	api.HandleFunc("GET /v1/coaching/daily-briefing", h.nutritionGate(h.n2rConsent(func(w http.ResponseWriter, r *http.Request) {
-		out, err := h.st.CoachingBriefing(r.Context(), userOf(r).ID, h.coachingNow())
+		out, err := h.st.CoachingBriefing(r.Context(), userOf(r).ID, h.coachingNow(), h.statusPolicy())
 		nutritionAnswer(w, r, 200, out, err)
 	})))
 }

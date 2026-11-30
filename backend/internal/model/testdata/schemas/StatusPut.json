@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "nullable": true,
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "until": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "from",
+    "status",
+    "until"
+  ],
+  "title": "StatusPut",
+  "type": "object"
+}

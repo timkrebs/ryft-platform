@@ -235,6 +235,9 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("GET /v1/model", h.modelInfo)
 	api.HandleFunc("GET /v1/me", h.me)
 	api.HandleFunc("GET /v1/me/sync", h.syncStatus)
+	api.HandleFunc("GET /v1/me/status", h.getStatus)
+	api.HandleFunc("PUT /v1/me/status", h.putStatus)
+	api.HandleFunc("DELETE /v1/me/status", h.deleteStatus)
 	api.HandleFunc("GET "+nutritionDiaryExportPath, h.exportNutritionDiary)
 	api.HandleFunc("PATCH /v1/me", h.patchMe)
 	api.HandleFunc("POST /v1/me/apple-authorization", h.appleAuthorization)
@@ -392,6 +395,7 @@ type handler struct {
 	// sync.fitness_types in /v1/config; nil is model.NamesProfileBody.
 	profilePolicyNames func(string) bool
 	profileClock       func() time.Time
+	statusPolicyNames  func(string) bool // nil uses model.NamesAthleteStatus
 	// emails answers the confirmed email of an account, for a code bound to an email; nil: no code binds.
 	emails inviteEmails
 	// binding says whether email-bound invites work now (the Supabase project confirms emails); nil: they do not.
