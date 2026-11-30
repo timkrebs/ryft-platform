@@ -895,25 +895,28 @@ version stays. It reuses the Fitness load (above) instead of a second load model
 fitness-fatigue model (D331 says why).
 
 **Recovery.** `DailyScore.recovery` (`wearable`); else, while `recovery.checkin` is on for the account, the
-`recovery_score` of D's current check-in (`checkin`); else none. A `wearable` recovery on a `calibrating` day gives
-none. A day with a status (D332) gives none.
+`recovery_score` of D's current check-in (`checkin`, 0–100); else none. A `wearable` recovery on a day calibrating
+with `calibrating_reason` `short_history` or `null` gives none (`no_hrv` and `no_rhr` do not end by waiting, so they
+do not withhold it). A day with an athlete status (D332) gives none.
 
 **Base range.** In tenths of a strain point, exact integers: `min = 40 + recovery`, `max = 80 + recovery`, so the
 range is centred on `6 + 0.1 · recovery` and 4.0 wide. `recovery_high` ≥ 67, `recovery_medium` 34–66,
 `recovery_low` < 34 (the thresholds of `DailyScore.recovery`'s colours).
 
-**Form.** From `training_load` on D − 1, both parts added in tenths: `acute = cardio.acute_7d + muscular.acute_7d`,
-`chronic = cardio.chronic_28d_weekly + muscular.chronic_28d_weekly` (the one-decimal values served, so the sum is
-exact). `form = chronic − acute`. `null` (with `form_state`) when the cardio part's `days_with_data` < 21; the
-muscular days do not gate it (a non-lifter has a muscular load of 0). `form_state`: with `chronic` 0, `neutral` at
+**Form.** From `training_load` on D − 1 (computed for D − 1 whether or not it has a score row), adding in tenths
+the parts whose `state` is not null (≥ 21 data days): `acute` = their `acute_7d`, `chronic` = their
+`chronic_28d_weekly` (the one-decimal values served, so the sum is exact). A part without a state is left out: a
+first week of lifting has a chronic load of about a quarter of its acute load and would read as overload.
+`form = chronic − acute`. `null` (with `form_state`) when neither part has a state. The sum's state can differ from
+each part's (the Fitness tiles show the parts, Today the whole). `form_state`: with `chronic` 0, `neutral` at
 `acute` 0, else `fatigued`; otherwise the band of the Fitness load, edges `round1(0.8 · chronic)` and
 `round1(1.3 · chronic)` with the same integer half-up rounding: `fatigued` above the upper edge, `fresh` below the
 lower edge, `neutral` on or between them.
 
 **Shift.** `fatigued` −15 tenths; `fresh` +10 tenths only with `recovery_high`; otherwise 0. Then both ends are
-clamped to 0–210 tenths (a guard: with recovery 1–100 it never binds). `reasons`: the recovery reason, then
+clamped to 0–210 tenths (a guard: with recovery 0–100 it never binds; recovery 0 and `fatigued` is 2.5–6.5). `reasons`: the recovery reason, then
 `load_above_usual` (fatigued) or `load_below_usual` (fresh and shifted). The constants are a RYFT heuristic: the
-centre maps recovery 34 / 67 to 9.4 / 12.7, so a green day's range covers the app's moderate band 10–14 and
+centre maps recovery 34 / 67 to 9.4 / 12.7, so a green day's range overlaps the app's moderate band 10–14 and
 reaches into high, a red day's stays light to moderate; 1.5 points down for a week of more than 1.3 × the usual
 load, 1 point up for an under-loaded week on a green morning.
 
@@ -931,6 +934,9 @@ Test vectors, pinned in `strain_target_test.go`:
 | 33 | `fatigued` | 5.8–9.8 | `recovery_low`, `load_above_usual` |
 | 100 | `fresh` | 15.0–19.0 | `recovery_high`, `load_below_usual` |
 | 1 | `fatigued` | 2.6–6.6 | `recovery_low`, `load_above_usual` |
+| 0 (check-in) | `fatigued` | 2.5–6.5 | `recovery_low`, `load_above_usual` |
+
+Both parts have a state unless the row says otherwise:
 
 | combined acute | combined chronic | `form` | `form_state` |
 | --- | --- | --- | --- |
@@ -942,7 +948,9 @@ Test vectors, pinned in `strain_target_test.go`:
 | 13.3 / 13.4 / 8.1 | 10.2 | −3.1 / −3.2 / 2.1 | `neutral` / `fatigued` / `fresh` (band 8.2–13.3) |
 | 0.0 | 0.0 | 0.0 | `neutral` |
 | 12.5 | 0.0 | −12.5 | `fatigued` |
-| any, cardio `days_with_data` 20 on D − 1 | | `null` | `null` |
+| cardio 760.0 + muscular 120.0 without a state (5 days since the first session) | cardio 600.0 + muscular 30.0 | −160.0 (cardio only) | `neutral` (band 480.0–780.0; with muscular, 880.0 against 630.0 and an upper edge of 819.0, it would be `fatigued`) |
+| muscular 150.0, cardio without a state (20 data days) | muscular 140.0 | −10.0 (muscular only) | `neutral` (band 112.0–182.0) |
+| neither part has a state | | `null` | `null` |
 
 ## Sleep regularity and social jetlag (M3; D331, not served yet)
 
@@ -974,9 +982,10 @@ sleep reaches.
 
 **Social jetlag** for D, over the nights of D − 27 … D: a night is a **weekend night** when its day (the day it
 ends on) is a Saturday or a Sunday, else a weekday night. Its midpoint is `start + (end − start) / 2` on the wall
-clock, modulo 1440 (fractional minutes kept). Each group's midpoint is the circular mean (the angle of the mean unit
+clock, taken modulo 1440 into 0 ≤ m < 1440 (a non-negative modulo: Go's `%` and `math.Mod` keep the sign of a
+negative start; fractional minutes kept). Each group's midpoint is the circular mean (the angle of the mean unit
 vector; no mean when its length is below 1e-6). `social_jetlag_min = round(min(d, 1440 − d))` with `d = |weekend −
-weekday| mod 1440`. `null` with fewer than 2 weekend or 5 weekday nights, or without a mean in either group. It is
+weekday|` (both in 0–1440, so 0 ≤ d < 1440). `null` with fewer than 2 weekend or 5 weekday nights, or without a mean in either group. It is
 Wittmann et al. (2006)'s MSF − MSW with the weekend standing in for free days and without the sleep-debt correction.
 
 | Nights | `social_jetlag_min` |
