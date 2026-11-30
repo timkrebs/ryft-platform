@@ -1074,6 +1074,10 @@ type ScoreRow struct {
 	// given; nil is stored as an empty list, never as NULL (NULL is a row
 	// rolled up before 0075).
 	HRWorkouts []uuid.UUID
+	// ActiveGrant is the consent the day's DailyScore.ActiveMin was computed under, the one whose policy version
+	// names active time. UpsertDailyScore stores active_min only while it still is the account's current consent,
+	// checked under the consent lock (D311); nil: no value is stored.
+	ActiveGrant *model.Consent
 	// RestingGrant is the consent the day's DailyScore.RestingKcal was computed under, the one whose policy
 	// version names basal energy. UpsertDailyScore stores the resting total only while it still is the account's
 	// current consent, checked under the consent lock (D310, D319); nil: the total was skipped, and the stored one is
@@ -1127,13 +1131,20 @@ func inputColumns(inputs []string) []string {
 // after follows, D112). The baselines are stored with the day (D11), so trends and insights read the one
 // definition recovery scored against.
 //
-// The resting total is the one column that depends on a particular consent (a policy version that names basal
-// energy), so it is stored under the consent lock: with RestingGrant, the write takes lockApply (the lock a
-// withdrawal takes) and stores resting_kcal, a total or NULL (no usable samples), only while that grant is still the
-// current consent. A pass that skipped the total (no RestingGrant, or one that is no longer current) stores the rest
-// of the row and keeps the stored resting_kcal: it neither stores its own total nor clears a newer one (D310, Codex
-// round 2; a skipped total is counted, ryft_resting_energy_skipped_total). The other columns keep the admission
-// check scoring made when it loaded the user (D78), as before.
+// Two columns depend on a particular consent, so they are stored under the consent lock: with a value for either,
+// the write runs in a transaction that takes lockApply (the lock a withdrawal and a grant take) once, reads the
+// current consent once, and checks each against its own grant.
+//
+//   - Active minutes (a policy version that names active time): active_min is kept only while ActiveGrant is still
+//     the current consent (D311); otherwise the row is stored with active_min NULL.
+//   - The resting total (a policy version that names basal energy): with RestingGrant, resting_kcal, a total or
+//     NULL (no usable samples), is stored only while that grant is still the current consent. A pass that skipped
+//     the total (no RestingGrant, or one that is no longer current) keeps the stored resting_kcal: it neither stores
+//     its own total nor clears a newer one (D310, Codex round 2; a skipped total is counted,
+//     ryft_resting_energy_skipped_total).
+//
+// Without either it stays a single statement. The other columns keep the admission check scoring made when it
+// loaded the user (D78), as before.
 func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row ScoreRow) (ScoreWrite, error) {
 	var w ScoreWrite
 	d, n, l := row.DailyScore, row.Sleep, row.Load
@@ -1160,10 +1171,10 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 	if hrWorkouts == nil {
 		hrWorkouts = []uuid.UUID{} // a nil slice would go as NULL: "rolled up before 0075"
 	}
-	// keep: the pass skipped the resting total (no grant, or not the current one under the lock), so an existing row
-	// keeps its resting_kcal and a new row has none; otherwise resting is stored, NULL included (the pass was
-	// authorized and found no usable samples).
-	write := func(q querier, resting *int, keep bool) error {
+	// active: the active minutes to store (nil: NULL). keep: the pass skipped the resting total (no grant, or not the
+	// current one under the lock), so an existing row keeps its resting_kcal and a new row has none; otherwise resting
+	// is stored, NULL included (the pass was authorized and found no usable samples).
+	write := func(q querier, active, resting *int, keep bool) error {
 		return q.QueryRow(ctx, `WITH old AS (SELECT recovery, `+historyColumns+`
 		  FROM daily_scores WHERE user_id=$1 AND day=$2::date)
 		INSERT INTO daily_scores
@@ -1173,9 +1184,9 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 zone_minutes, trimp, hr_min, hrv_baseline_ms, rhr_baseline, baseline_days, steps, active_kcal,
 		 muscular_trimp, strength_min, volume_kg, nap_min, sleep_quality, sleep_consistency,
 		 sleep_need_base_min, sleep_need_strain_min, sleep_need_debt_min, sleep_need_nap_min, model_version,
-		 baseline_hrv_days, baseline_rhr_days, calibrating_reason, hr_workouts, resting_kcal, computed_at)
+		 baseline_hrv_days, baseline_rhr_days, calibrating_reason, hr_workouts, active_min, resting_kcal, computed_at)
 		VALUES ($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-		 $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47::uuid[],$48,now())
+		 $25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40,$41,$42,$43,$44,$45,$46,$47::uuid[],$48,$49,now())
 		ON CONFLICT (user_id, day) DO UPDATE SET
 		 readiness=EXCLUDED.readiness, state=EXCLUDED.state, recovery=EXCLUDED.recovery,
 		 strain=EXCLUDED.strain, sleep_performance=EXCLUDED.sleep_performance,
@@ -1194,8 +1205,8 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 sleep_need_debt_min=EXCLUDED.sleep_need_debt_min, sleep_need_nap_min=EXCLUDED.sleep_need_nap_min,
 		 model_version=EXCLUDED.model_version, baseline_hrv_days=EXCLUDED.baseline_hrv_days,
 		 baseline_rhr_days=EXCLUDED.baseline_rhr_days, calibrating_reason=EXCLUDED.calibrating_reason,
-		 hr_workouts=EXCLUDED.hr_workouts,
-		 resting_kcal=CASE WHEN $49::boolean THEN daily_scores.resting_kcal ELSE EXCLUDED.resting_kcal END, computed_at=now()
+		 hr_workouts=EXCLUDED.hr_workouts, active_min=EXCLUDED.active_min,
+		 resting_kcal=CASE WHEN $50::boolean THEN daily_scores.resting_kcal ELSE EXCLUDED.resting_kcal END, computed_at=now()
 		RETURNING (SELECT recovery FROM old) IS NULL AND recovery IS NOT NULL,
 		 NOT EXISTS (SELECT 1 FROM old o WHERE (`+oldHistoryInputs+`) IS NOT DISTINCT FROM (`+newHistoryInputs+`))`,
 			userID, d.Day, d.Recovery, d.Strain, d.SleepPerformance, d.SleepNeedMin, d.SleepActualMin, d.SleepDebtMin,
@@ -1204,48 +1215,54 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 			zones, l.TRIMP, l.HRMin, d.HRVBaselineMS, d.RHRBaseline, d.BaselineDays, d.Steps, d.ActiveKcal,
 			l.MuscularTRIMP, d.StrengthMin, d.VolumeKG, d.NapMin, d.SleepQuality, d.SleepConsistency,
 			d.SleepNeedBaseMin, d.SleepNeedStrainMin, d.SleepNeedDebtMin, d.SleepNeedNapMin, d.ModelVersion,
-			d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts, resting, keep).Scan(&w.FirstRecovery, &w.InputsChanged)
+			d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts, active, resting, keep).Scan(&w.FirstRecovery, &w.InputsChanged)
 	}
-	if row.RestingGrant == nil {
-		// Skipped: the pass had no grant to read basal energy under, so it says nothing about the stored total
-		// (a pass admitted before a regrant must not erase the newer one). A total without a grant is a bug.
-		err = write(s.pool, nil, true)
-		if err == nil && d.RestingKcal != nil {
+	// A resting total without a grant is a bug: counted, never stored.
+	noGrantTotal := row.RestingGrant == nil && d.RestingKcal != nil
+	if d.ActiveMin == nil && row.RestingGrant == nil {
+		// No consent-bound value: no active minutes, and the resting total skipped (the pass had no grant to read
+		// basal energy under, so it says nothing about the stored total; a pass admitted before a regrant must not
+		// erase the newer one).
+		err = write(s.pool, nil, nil, true)
+		if err == nil && noGrantTotal {
 			metrics.RestingEnergy.WithLabelValues("no_grant").Inc()
 		}
 		return w, err
 	}
 	var skipped bool
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		current, err := grantIsCurrent(ctx, tx, userID, row.RestingGrant)
+		current, err := consentUnderLock(ctx, tx, userID)
 		if err != nil {
 			return err
 		}
-		skipped = !current // set again by a retried attempt, never added up
-		if skipped {
-			return write(tx, nil, true)
+		var active *int
+		if d.ActiveMin != nil && row.ActiveGrant != nil && sameGrant(current, row.ActiveGrant) {
+			active = d.ActiveMin
 		}
-		return write(tx, d.RestingKcal, false)
+		// skipped is set again by a retried attempt, never added up.
+		skipped = row.RestingGrant != nil && !sameGrant(current, row.RestingGrant)
+		if row.RestingGrant == nil || skipped {
+			return write(tx, active, nil, true)
+		}
+		return write(tx, active, d.RestingKcal, false)
 	})
 	// Counted once the row is committed: a failed or rolled-back write is retried by the caller and would count twice.
+	if err == nil && noGrantTotal {
+		metrics.RestingEnergy.WithLabelValues("no_grant").Inc()
+	}
 	if err == nil && skipped && d.RestingKcal != nil {
 		metrics.RestingEnergy.WithLabelValues("consent_changed").Inc()
 	}
 	return w, err
 }
 
-// grantIsCurrent says whether grant is still the user's current consent. It takes lockApply first, the lock a
-// withdrawal and a grant take, so a withdrawal either committed before the check (false) or waits for the
-// transaction that stores the row.
-func grantIsCurrent(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model.Consent) (bool, error) {
+// consentUnderLock is the user's current consent, read after taking lockApply, the lock a withdrawal and a grant
+// take: a withdrawal either committed before the read or waits for the transaction that stores the row.
+func consentUnderLock(ctx context.Context, tx pgx.Tx, user uuid.UUID) (*model.Consent, error) {
 	if _, err := tx.Exec(ctx, lockApply, user); err != nil {
-		return false, err
+		return nil, err
 	}
-	current, err := currentConsent(ctx, tx, user)
-	if err != nil {
-		return false, err
-	}
-	return sameGrant(current, grant), nil
+	return currentConsent(ctx, tx, user)
 }
 
 // ScoredDaysAfter returns up to n stored days in (after, through], oldest
@@ -1369,7 +1386,7 @@ func (s *Store) DailyScores(ctx context.Context, userID uuid.UUID, from, to stri
 		strength_min, volume_kg, sleep_performance, sleep_need_min,
 		sleep_need_base_min, sleep_need_strain_min, sleep_need_debt_min, sleep_need_nap_min, nap_min, sleep_quality, sleep_consistency,
 		sleep_actual_min, sleep_debt_min, hrv_ms, rhr, resp_rate, spo2, hrv_baseline_ms, rhr_baseline, baseline_days,
-		baseline_hrv_days, baseline_rhr_days, calibrating, calibrating_reason, details, computed_at, model_version
+		baseline_hrv_days, baseline_rhr_days, calibrating, calibrating_reason, details, computed_at, model_version, active_min
 		FROM daily_scores WHERE user_id=$1 AND day >= $2::date AND day <= $3::date ORDER BY day`, userID, from, to)
 	if err != nil {
 		return nil, err
@@ -1383,7 +1400,7 @@ func (s *Store) DailyScores(ctx context.Context, userID uuid.UUID, from, to stri
 			&d.SleepActualMin,
 			&d.SleepDebtMin, &d.HRVms, &d.RHR, &d.RespRate, &d.SpO2, &d.HRVBaselineMS, &d.RHRBaseline,
 			&d.BaselineDays, &d.BaselineHRVDays, &d.BaselineRHRDays, &d.Calibrating, &d.CalibratingReason,
-			&details, &d.ComputedAt, &d.ModelVersion)
+			&details, &d.ComputedAt, &d.ModelVersion, &d.ActiveMin)
 		if err != nil {
 			return d, err
 		}

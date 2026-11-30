@@ -45,11 +45,12 @@ func energyDayProgress(day string, now time.Time) (partial bool, elapsed float64
 	return true, float64(now.Sub(midnight)) / float64(nextMidnight.Sub(midnight))
 }
 
-// energyDiaryTimeout bounds all of net energy's optional reads together, the diary's (the flags and its totals) and
-// the weigh-in's (D310; one deadline, Codex round 2). Each is an ordinary indexed read that answers in milliseconds;
+// optionalReadTimeout bounds one group of a day route's optional reads together: net energy's, the diary's (the
+// flags and its totals) and the weigh-in's (D310; one deadline, Codex round 2), and the Fitness tiles' (D311, Codex
+// round 4 on #271), each group under its own deadline. Each is an ordinary indexed read that answers in milliseconds;
 // two seconds leaves room for a cold pooled connection and is still far below the app's own request timeout, so
 // reads that do not answer cost a day route two seconds at most and the parts they feed, never the route.
-const energyDiaryTimeout = 2 * time.Second
+const optionalReadTimeout = 2 * time.Second
 
 // diaryIntake reads the diary's energy totals per local date for [from, to] when the account has the diary on
 // (nutrition.enabled or nutrition.diary_enabled). ok is false when intake is unknown: the diary is off, or a read
@@ -102,7 +103,7 @@ func (h *handler) withDayEnergy(ctx context.Context, user model.User, from, to s
 		return nil
 	}
 	// One deadline for the optional reads together, so a route waits for them once, not once per read.
-	optional, cancel := context.WithTimeout(ctx, energyDiaryTimeout)
+	optional, cancel := context.WithTimeout(ctx, optionalReadTimeout)
 	byDay, diaryOn := h.diaryIntake(optional, user, from, to)
 	inputs := h.estimateInputs(optional, user, rows)
 	cancel()

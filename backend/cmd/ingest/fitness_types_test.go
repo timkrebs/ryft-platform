@@ -70,6 +70,63 @@ func TestConnectionsRefuseGatedTypes(t *testing.T) {
 	}
 }
 
+// RFT-126 / SV1: one sample with an oversized unit among good ones is dropped and counted, the sync is a 200 and the
+// good ones are stored.
+func TestSyncDropsOversizedFitnessUnit(t *testing.T) {
+	pool := testPool(t)
+	ingestPool, _ := foldRolePool(t, pool, "ryft_ingest")
+	ctx := context.Background()
+	const policy = "2026-11-28"
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := &handler{st: store.New(ingestPool), log: log, outbox: outbox.New(ingestPool, "ingest", nil, log),
+		beta: config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: policy}}
+	const apiKey = "fitness-unit-test-0123456789"
+	srv := newMux(h, log, auth.NewAPIKey(apiKey, uuid.New()), http.NotFoundHandler())
+	admin := store.New(pool)
+	e := &delEnv{t: t, pool: pool, st: admin}
+	user := e.newUser()
+	if err := admin.GrantConsent(ctx, user.ID, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := admin.PutFlag(ctx, model.FeatureFlag{Key: model.FlagSyncFitnessTypes, Enabled: true,
+		AllowUserIDs: []uuid.UUID{user.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	at := base()
+	vo2, vo2Long, hrr, hrrLong, steps := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	long := strings.Repeat("u", maxFitnessUnitLen+1)
+	payload := model.SyncRequest{DeviceID: uuid.New(), Samples: []model.Sample{
+		{Type: model.SampleVO2Max, ID: &vo2, Start: at, End: at, Value: 46, Unit: "ml/kg/min", Source: "Watch"},
+		{Type: model.SampleVO2Max, ID: &vo2Long, Start: at, End: at, Value: 47, Unit: long, Source: "Watch"},
+		{Type: model.SampleHeartRateRecovery, ID: &hrr, Start: at, End: at, Value: 31, Unit: "bpm", Source: "Watch"},
+		{Type: model.SampleHeartRateRecovery, ID: &hrrLong, Start: at, End: at, Value: 32, Unit: long, Source: "Watch"},
+		{Type: model.SampleSteps, ID: &steps, Start: at, End: at, Value: 10, Unit: "count", Source: "Watch"},
+	}}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/sync", strings.NewReader(string(body)))
+	req.Header.Set("Authorization", "Bearer "+apiKey+":"+user.ID.String())
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /v1/sync returned %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var out model.SyncResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Accepted.Samples != 3 || out.Ignored.Samples != (model.IgnoredCounts{UnknownType: 2}) {
+		t.Fatalf("accepted %d samples, ignored %+v, want 3 and 2 unknown_type", out.Accepted.Samples, out.Ignored.Samples)
+	}
+	for id, want := range map[uuid.UUID]int{vo2: 1, hrr: 1, steps: 1, vo2Long: 0, hrrLong: 0} {
+		if got := e.hasSample(user, id); got != want {
+			t.Errorf("sample %s stored %d times, want %d", id, got, want)
+		}
+	}
+}
+
 func TestSyncFitnessTypes(t *testing.T) {
 	pool := testPool(t)
 	ingestPool, _ := foldRolePool(t, pool, "ryft_ingest")
