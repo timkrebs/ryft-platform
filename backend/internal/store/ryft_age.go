@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,6 +26,9 @@ var (
 	ErrAgeBirthYearChanged = errors.New("RYFT Age birth year changed")
 	ErrAgeProfileChanged   = errors.New("RYFT Age profile changed") // sex or weight, between the snapshot and the save
 	ErrAgeBusy             = errors.New("RYFT Age writer busy")
+
+	// ErrAgeNotAdult: under the lock, the account's current birth year fails the adult rule for the window's end.
+	ErrAgeNotAdult = errors.New("RYFT Age not available for the birth year")
 )
 
 // RyftAgeEnabled evaluates the account’s age.enabled flag.
@@ -133,33 +137,11 @@ func readAgeWeeks(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to time.
 		user, from.Format(time.DateOnly)).Scan(&out.Prune); err != nil {
 		return err
 	}
-	rows, err := tx.Query(ctx, `SELECT week_end::text, window_from::text, status, chronological_age, age, delta,
-		interval_low, interval_high, confidence, valid_weeks, components, model_version, inputs_digest, computed_at
-		FROM ryft_age_weeks WHERE user_id=$1 AND week_end BETWEEN $2::date AND $3::date
-		ORDER BY week_end DESC LIMIT 52`, user, from.Format(time.DateOnly), to.Format(time.DateOnly))
+	weeks, err := queryAgeWeeks(ctx, tx, user, from.Format(time.DateOnly), to.Format(time.DateOnly))
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var w AgeWeekRow
-		var low, high *float64
-		var parts []byte
-		if err := rows.Scan(&w.WeekEnd, &w.WindowFrom, &w.Status, &w.ChronologicalAge, &w.Age, &w.Delta,
-			&low, &high, &w.Confidence, &w.ValidWeeks, &parts, &w.ModelVersion, &w.Digest, &w.ComputedAt); err != nil {
-			return err
-		}
-		if err := json.Unmarshal(parts, &w.Components); err != nil {
-			return err
-		}
-		if len(w.Components) != 6 {
-			return errors.New("invalid RYFT Age components")
-		}
-		if low != nil && high != nil {
-			w.Interval = &model.RyftAgeInterval{Low: *low, High: *high, Level: 90}
-		}
-		w.FloorApplied = float64(w.ChronologicalAge)+w.Delta < 18
-		w.ComputedAt = w.ComputedAt.UTC()
+	for _, w := range weeks {
 		end, err := time.Parse(time.DateOnly, w.WeekEnd)
 		if err != nil {
 			return err
@@ -167,9 +149,44 @@ func readAgeWeeks(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to time.
 		if end.Before(out.Oldest) {
 			out.Oldest = end
 		}
-		out.Weeks = append(out.Weeks, w)
 	}
-	return rows.Err()
+	out.Weeks = weeks
+	return nil
+}
+
+// queryAgeWeeks reads the stored weeks in [from, to] (dates), newest first, at most 52.
+func queryAgeWeeks(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string) ([]AgeWeekRow, error) {
+	rows, err := tx.Query(ctx, `SELECT week_end::text, window_from::text, status, chronological_age, age, delta,
+		interval_low, interval_high, confidence, valid_weeks, components, model_version, inputs_digest, computed_at
+		FROM ryft_age_weeks WHERE user_id=$1 AND week_end BETWEEN $2::date AND $3::date
+		ORDER BY week_end DESC LIMIT 52`, user, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	weeks := []AgeWeekRow{}
+	for rows.Next() {
+		var w AgeWeekRow
+		var low, high *float64
+		var parts []byte
+		if err := rows.Scan(&w.WeekEnd, &w.WindowFrom, &w.Status, &w.ChronologicalAge, &w.Age, &w.Delta,
+			&low, &high, &w.Confidence, &w.ValidWeeks, &parts, &w.ModelVersion, &w.Digest, &w.ComputedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(parts, &w.Components); err != nil {
+			return nil, err
+		}
+		if len(w.Components) != 6 {
+			return nil, errors.New("invalid RYFT Age components")
+		}
+		if low != nil && high != nil {
+			w.Interval = &model.RyftAgeInterval{Low: *low, High: *high, Level: 90}
+		}
+		w.FloorApplied = float64(w.ChronologicalAge)+w.Delta < 18
+		w.ComputedAt = w.ComputedAt.UTC()
+		weeks = append(weeks, w)
+	}
+	return weeks, rows.Err()
 }
 
 func readAgeDays(ctx context.Context, tx pgx.Tx, in AgeRead, from time.Time, days map[string]ryftage.Day) error {
@@ -270,7 +287,8 @@ func readAgeFitness(ctx context.Context, tx pgx.Tx, in AgeRead, from time.Time, 
 }
 
 // AgeWrite contains the due weeks, deletions and the grant admitting the save. Basis is AgeSnapshot.Basis of the
-// read the weeks were computed from; the zero value matches no account that has a birth year.
+// read the weeks were computed from; the zero value matches no account that has a birth year. End is the window's
+// end (the year of the adult rule), Through the newest closed week (the history's end), Prune AgeSnapshot.Prune.
 type AgeWrite struct {
 	User      uuid.UUID
 	Grant     *model.Consent
@@ -280,12 +298,18 @@ type AgeWrite struct {
 	Weeks     []AgeWeekRow
 	Delete    []string
 	KeepFrom  string
+	Through   string
+	End       time.Time
+	Prune     bool
 }
 
-// SaveRyftAgeWeeks is the write-on-read transaction (D336, D100). Under lockApply it rechecks the grant and the
-// profile the weeks were computed from, then sends every upsert and the delete in one round trip, so the lock is
-// not held across one trip per week.
-func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) error {
+// SaveRyftAgeWeeks is the write-on-read transaction (D336, D100). The route runs it before every answer that holds
+// a health value, also when no week is due. Under lockApply it rechecks the grant, the adult rule with the current
+// birth year and the profile the weeks were computed from; then it sends every upsert and the delete in one round
+// trip (only when there is something to write), so the lock is not held across one trip per week, and reads the
+// history back in the same transaction: the route answers with committed weeks only. On any error the route sends
+// no health value: a withdrawal or a birth-year correction may have committed during its read (Codex round 1, #293).
+func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) ([]AgeWeekRow, error) {
 	batch := &pgx.Batch{}
 	for _, row := range in.Weeks {
 		// The rule holds for every stored week (the CHECK at 18 is only the legal floor under it).
@@ -293,11 +317,14 @@ func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) error {
 			continue
 		}
 		if err := queueAgeWeek(batch, in.User, row); err != nil {
-			return ageStoreError{err}
+			return nil, ageStoreError{err}
 		}
 	}
-	batch.Queue(deleteRyftAgeWeeks+` AND (week_end < $2::date OR week_end = ANY($3::text[]::date[]))`,
-		in.User, in.KeepFrom, in.Delete)
+	if in.Prune || len(in.Weeks) > 0 || len(in.Delete) > 0 {
+		batch.Queue(deleteRyftAgeWeeks+` AND (week_end < $2::date OR week_end = ANY($3::text[]::date[]))`,
+			in.User, in.KeepFrom, in.Delete)
+	}
+	var history []AgeWeekRow
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '500ms'`); err != nil {
 			return err
@@ -315,22 +342,42 @@ func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) error {
 		if err != nil {
 			return err
 		}
-		if !now.has[2] || now.birth != in.BirthYear {
+		if !now.has[2] || !model.RyftAgeAdult(in.End.Year(), now.birth) {
+			return ErrAgeNotAdult
+		}
+		if now.birth != in.BirthYear {
 			return ErrAgeBirthYearChanged
 		}
 		if now != in.Basis {
 			return ErrAgeProfileChanged
 		}
-		return tx.SendBatch(ctx, batch).Close()
+		if batch.Len() > 0 {
+			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+				return err
+			}
+		}
+		weeks, err := queryAgeWeeks(ctx, tx, in.User, in.KeepFrom, in.Through)
+		if err != nil {
+			return err
+		}
+		// The writer and the sweep keep the rule for every stored week; a row that fails it is never shown.
+		history = slices.DeleteFunc(weeks, func(w AgeWeekRow) bool {
+			end, err := time.Parse(time.DateOnly, w.WeekEnd)
+			return err != nil || !model.RyftAgeAdult(end.Year(), now.birth)
+		})
+		return nil
 	})
 	var pgErr *pgconn.PgError
 	switch {
-	case err == nil, errors.Is(err, ErrAgeConsentChanged), errors.Is(err, ErrAgeBirthYearChanged), errors.Is(err, ErrAgeProfileChanged):
-		return err
+	case err == nil:
+		return history, nil
+	case errors.Is(err, ErrAgeConsentChanged), errors.Is(err, ErrAgeNotAdult), errors.Is(err, ErrAgeBirthYearChanged),
+		errors.Is(err, ErrAgeProfileChanged):
+		return nil, err
 	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
-		return ErrAgeBusy
+		return nil, ErrAgeBusy
 	default:
-		return ageStoreError{err}
+		return nil, ageStoreError{err}
 	}
 }
 
@@ -388,12 +435,15 @@ func eraseRyftAge(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
 }
 
 // ageProfile is what the RYFT Age weeks and day keys derive from beyond the days themselves: the three profile
-// fields D336 treats as "a change erases". Comparable by value.
+// fields D336 treats as "a change erases", and the manual weight's measured_at (weightAt, Unix µs, 0 without one): it
+// decides whether the manual or the HealthKit weight is current, so a same-value manual entry that overtakes a
+// different HealthKit weight changes the weight the weeks use (Codex round 1, #293). Comparable by value.
 type ageProfile struct {
-	sex    string
-	weight float64
-	birth  int
-	has    [3]bool // sex, weight, birth year set
+	sex      string
+	weight   float64
+	weightAt int64
+	birth    int
+	has      [3]bool // sex, weight, birth year set
 }
 
 // AgeProfile is ageProfile for the route, which only carries it from a read to the save (opaque outside the package).
@@ -402,9 +452,10 @@ type AgeProfile = ageProfile
 func ageProfileOf(ctx context.Context, q querier, user uuid.UUID) (ageProfile, error) {
 	var sex *string
 	var weight *float64
+	var weightAt *time.Time
 	var birth *int
-	if err := q.QueryRow(ctx, `SELECT sex, weight_manual_kg::double precision, birth_year FROM users WHERE id=$1`, user).
-		Scan(&sex, &weight, &birth); err != nil {
+	if err := q.QueryRow(ctx, `SELECT sex, weight_manual_kg::double precision, weight_manual_at, birth_year FROM users WHERE id=$1`,
+		user).Scan(&sex, &weight, &weightAt, &birth); err != nil {
 		return ageProfile{}, err
 	}
 	var p ageProfile
@@ -413,6 +464,9 @@ func ageProfileOf(ctx context.Context, q querier, user uuid.UUID) (ageProfile, e
 	}
 	if weight != nil {
 		p.weight, p.has[1] = *weight, true
+	}
+	if weightAt != nil {
+		p.weightAt = weightAt.UnixMicro()
 	}
 	if birth != nil {
 		p.birth, p.has[2] = *birth, true

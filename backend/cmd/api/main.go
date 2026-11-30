@@ -398,6 +398,7 @@ type handler struct {
 	profilePolicyNames func(string) bool
 	profileClock       func() time.Time
 	agePolicyNames     func(string) bool // nil uses model.NamesRyftAge
+	ageSaveBudget      time.Duration     // 0 uses the const ageSaveBudget; tests force a timeout with it
 	statusPolicyNames  func(string) bool // nil uses model.NamesAthleteStatus
 	// emails answers the confirmed email of an account, for a code bound to an email; nil: no code binds.
 	emails inviteEmails

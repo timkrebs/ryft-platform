@@ -9600,3 +9600,22 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   ryft_age_weeks;` and the sweep's strip statement with the naming versions written out (OPERATIONS → RYFT Age)
   once, then daily until the roll-forward, whose first tick takes over. PR A: revert; every reader ignores the
   keys, and a day loses them at its next rescore (`details` is replaced whole).
+- **Codex round 1 on PR B (#293, 2026-12-01), lead.** (1) *Recheck at the answer, not only at the write.* The
+  route ran the save only when a week was due, and served its answer whatever the save said, so a withdrawal or a
+  birth-year correction that committed during the read still got a health value. Now **every answer with a value
+  runs the save**, also with nothing due: under `lockApply` it rechecks the grant, the adult rule with the
+  **current** birth year (`ErrAgeNotAdult`) and the profile, writes only when there is something to write, and
+  reads the history back in its own transaction. Any refusal sends **no value**: a changed grant answers `403
+  consent_required`, a birth year that now fails the rule `unavailable`, everything else (busy, a birth year or a
+  profile corrected but still adult, a timeout, an error) `503` with `Retry-After: 5`. This replaces "busy, a
+  changed grant or birth year, or a failed write: the response is still served" above. Cost: every answer takes
+  `lockApply` for one short transaction (500 ms lock wait), so a `GET` that meets a long sync apply of the same
+  account is a `503` it retries. (2) *The manual weight's time is part of the profile basis.* `ageProfile` carries
+  `weight_manual_at` (µs): a same-value manual weigh-in can overtake a different HealthKit weight, so it is a
+  change; a `PATCH` that sends `weight_kg` again now erases the weeks, and a save from before it is refused. (3)
+  *`history` comes from committed rows* (read under the lock after the write), never from the plan; a save that
+  times out answers `503`. (4) *0085's plain `CREATE INDEX` on `daily_scores`* is accepted under D284's
+  convention (as #269's 0078, D309): the migrator runs each file in a transaction, so no `CONCURRENTLY`; the
+  build holds a SHARE lock on `daily_scores` (scoring's writes wait) for one pass over a beta-size table that
+  writes no entry; `lock_timeout` 5 s bounds the wait. Revisit with a separate maintenance step before
+  `daily_scores` is large.

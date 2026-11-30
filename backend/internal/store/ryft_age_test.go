@@ -24,6 +24,90 @@ func seedAgeWeek(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, day string) {
 	}
 }
 
+// saveAge saves with the window of these tests unless the write names one: End 2026-11-30, Through KeepFrom.
+func saveAge(t *testing.T, st *Store, in AgeWrite) error {
+	t.Helper()
+	if in.End.IsZero() {
+		in.End = time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	}
+	if in.Through == "" {
+		in.Through = in.KeepFrom
+	}
+	_, err := st.SaveRyftAgeWeeks(context.Background(), in)
+	return err
+}
+
+// Codex round 1 (#293): the save runs on every answer, also with no week due. Under lockApply it refuses a grant
+// withdrawn after the read, a birth year that now fails the adult rule and one corrected since the read, and it
+// answers with the weeks committed in its own transaction.
+func TestRyftAgeSaveRechecksWithoutDueWeeksAndReturnsCommittedHistory(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	birth, maxHR := 1996, 190
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{BirthYear: &birth}, &maxHR); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	write := func() AgeWrite {
+		t.Helper()
+		current, _, err := st.GetUser(ctx, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		basis, err := ageProfileOf(ctx, pool, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return AgeWrite{User: user, Grant: current.Consent, BirthYear: birth, Basis: basis, NamesAge: model.NamesProfileBody,
+			KeepFrom: "2025-12-07", Through: "2026-11-29", End: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)}
+	}
+	due := write()
+	due.Weeks = []AgeWeekRow{{RyftAgeWeek: model.RyftAgeWeek{
+		WeekEnd: "2026-11-29", WindowFrom: "2026-08-31", Status: "ok", ChronologicalAge: 30, Age: 29.04, Delta: -0.96,
+		Confidence: "high", ValidWeeks: 5, Components: make([]model.RyftAgeComponent, 6), ModelVersion: "2026.11.3",
+		ComputedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+	}, Digest: []byte{1}}}
+	history, err := st.SaveRyftAgeWeeks(ctx, due)
+	if err != nil || len(history) != 1 || history[0].WeekEnd != "2026-11-29" || history[0].Age != 29.04 {
+		t.Fatalf("a save answers with its committed week: %v %+v", err, history)
+	}
+	// Nothing due: no write, the same committed history, read under the lock.
+	if history, err = st.SaveRyftAgeWeeks(ctx, write()); err != nil || len(history) != 1 {
+		t.Fatalf("a read with no week due answers with the stored week: %v %d", err, len(history))
+	}
+	held := write()
+	if err := st.RevokeConsent(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if history, err = st.SaveRyftAgeWeeks(ctx, held); !errors.Is(err, ErrAgeConsentChanged) || history != nil {
+		t.Fatalf("a withdrawal after the read, no week due: %v %d", err, len(history))
+	}
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	held = write()
+	minor := 2010
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{BirthYear: &minor}, &maxHR); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveRyftAgeWeeks(ctx, held); !errors.Is(err, ErrAgeNotAdult) {
+		t.Fatalf("a birth year that fails the rule after the read: %v", err)
+	}
+	older := 1990
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{BirthYear: &older}, &maxHR); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveRyftAgeWeeks(ctx, held); !errors.Is(err, ErrAgeBirthYearChanged) {
+		t.Fatalf("a birth year corrected after the read: %v", err)
+	}
+}
+
 func TestRyftAgeWeekLifecycle(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := context.Background()
@@ -240,7 +324,7 @@ func TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks(t *testing.T) {
 			in.Weeks[0].Digest = []byte{2}
 			want = in.Weeks[0].ComputedAt
 		}
-		if err := st.SaveRyftAgeWeeks(ctx, in); err != nil {
+		if err := saveAge(t, st, in); err != nil {
 			t.Fatal(err)
 		}
 		var at time.Time
@@ -260,7 +344,7 @@ func TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks(t *testing.T) {
 	}
 	in.Weeks[0].Components[0].Years = 0.25
 	in.Weeks[0].ComputedAt = in.Weeks[0].ComputedAt.Add(time.Minute)
-	if err := st.SaveRyftAgeWeeks(ctx, in); err != nil {
+	if err := saveAge(t, st, in); err != nil {
 		t.Fatal(err)
 	}
 	years, at := componentYears()
@@ -269,7 +353,7 @@ func TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks(t *testing.T) {
 	}
 	stored := at
 	in.Weeks[0].ComputedAt = in.Weeks[0].ComputedAt.Add(time.Minute)
-	if err := st.SaveRyftAgeWeeks(ctx, in); err != nil {
+	if err := saveAge(t, st, in); err != nil {
 		t.Fatal(err)
 	}
 	if years, at = componentYears(); years != "0.25" || !at.Equal(stored) {
@@ -283,32 +367,32 @@ func TestRyftAgeWriteRechecksAndUpsertsOnlyChangedWeeks(t *testing.T) {
 	if _, err := lock.Exec(ctx, lockApply, user); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveRyftAgeWeeks(ctx, in); !errors.Is(err, ErrAgeBusy) {
+	if err := saveAge(t, st, in); !errors.Is(err, ErrAgeBusy) {
 		t.Fatalf("held apply lock: %v", err)
 	}
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
 	in.BirthYear--
-	if err := st.SaveRyftAgeWeeks(ctx, in); !errors.Is(err, ErrAgeBirthYearChanged) {
+	if err := saveAge(t, st, in); !errors.Is(err, ErrAgeBirthYearChanged) {
 		t.Fatalf("wrong birth year: %v", err)
 	}
 	in.BirthYear++
 	in.Weeks[0].Age = 17.12345
 	in.Weeks[0].Digest = []byte{3}
-	if err := st.SaveRyftAgeWeeks(ctx, in); err == nil || strings.Contains(err.Error(), "17.12345") {
+	if err := saveAge(t, st, in); err == nil || strings.Contains(err.Error(), "17.12345") {
 		t.Fatalf("expected a value-free store error: %v", err)
 	}
 	if err := st.RevokeConsent(ctx, user); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveRyftAgeWeeks(ctx, in); !errors.Is(err, ErrAgeConsentChanged) {
+	if err := saveAge(t, st, in); !errors.Is(err, ErrAgeConsentChanged) {
 		t.Fatalf("withdrawn grant: %v", err)
 	}
 	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveRyftAgeWeeks(ctx, in); !errors.Is(err, ErrAgeConsentChanged) {
+	if err := saveAge(t, st, in); !errors.Is(err, ErrAgeConsentChanged) {
 		t.Fatalf("the old grant must stay refused after re-grant: %v", err)
 	}
 }
@@ -367,17 +451,33 @@ func TestRyftAgeSaveRechecksSexAndWeight(t *testing.T) {
 		if _, err := st.UpdateUser(ctx, user, patchOf(t, tc.patch), &maxHR); err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if err := st.SaveRyftAgeWeeks(ctx, held); !errors.Is(err, ErrAgeProfileChanged) || weeks() != 0 {
+		if err := saveAge(t, st, held); !errors.Is(err, ErrAgeProfileChanged) || weeks() != 0 {
 			t.Fatalf("%s: the save of an older snapshot must be refused and write nothing: %v, %d weeks", tc.name, err, weeks())
 		}
-		if err := st.SaveRyftAgeWeeks(ctx, snapshot()); err != nil || weeks() != 1 {
+		if err := saveAge(t, st, snapshot()); err != nil || weeks() != 1 {
 			t.Fatalf("%s: a snapshot read after the PATCH saves: %v, %d weeks", tc.name, err, weeks())
 		}
 		if _, err := pool.Exec(ctx, `DELETE FROM ryft_age_weeks WHERE user_id=$1`, user); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := st.SaveRyftAgeWeeks(ctx, AgeWrite{User: user, Grant: snapshot().Grant, BirthYear: 1996, NamesAge: model.NamesProfileBody,
+	// Codex round 1 (#293): a manual weight of the same value with a later measured_at can overtake a HealthKit weight
+	// of another value, so it changes the weight the weeks use: it erases them, and the older snapshot's save is refused.
+	if err := saveAge(t, st, snapshot()); err != nil || weeks() != 1 {
+		t.Fatalf("seed: %v %d", err, weeks())
+	}
+	held := snapshot()
+	if _, err := st.UpdateUserAt(ctx, user, patchOf(t, `{"weight_kg":72}`), &maxHR, time.Now().Add(time.Hour),
+		model.NamesProfileBody); err != nil {
+		t.Fatal(err)
+	}
+	if weeks() != 0 {
+		t.Fatal("a re-entered manual weight must erase the weeks")
+	}
+	if err := saveAge(t, st, held); !errors.Is(err, ErrAgeProfileChanged) || weeks() != 0 {
+		t.Fatalf("a save from before the re-entry must be refused: %v, %d weeks", err, weeks())
+	}
+	if err := saveAge(t, st, AgeWrite{User: user, Grant: snapshot().Grant, BirthYear: 1996, NamesAge: model.NamesProfileBody,
 		Weeks: snapshot().Weeks, KeepFrom: day}); !errors.Is(err, ErrAgeProfileChanged) {
 		t.Fatalf("a save without its snapshot's profile must be refused: %v", err)
 	}

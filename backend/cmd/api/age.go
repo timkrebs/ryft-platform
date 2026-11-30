@@ -46,9 +46,7 @@ func (h *handler) getAgeAt(w http.ResponseWriter, r *http.Request, now time.Time
 	}
 	end := ryftage.CivilDate(now.In(loc)).AddDate(0, 0, -1)
 	if !model.RyftAgeAdult(end.Year(), *user.BirthYear) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `{"status":"unavailable"}`)
+		ageUnavailable(w)
 		return
 	}
 	names := h.agePolicy()
@@ -75,20 +73,56 @@ func (h *handler) getAgeAt(w http.ResponseWriter, r *http.Request, now time.Time
 		h.ageReadFailed(ctx, w, ageReadCompute, err)
 		return
 	}
-	if snapshot.Prune || len(save.Weeks) > 0 || len(save.Delete) > 0 {
-		save.NamesAge = names
-		// The save outlives a client that hangs up and ends after ageSaveBudget, so a disconnect is not a failed write.
-		// It does hold the response: a slow database delays it by up to ageSaveBudget (the lock wait is 500 ms inside
-		// it), and a save that runs out of budget is an ERROR line (reason timeout), not a cancel.
-		sctx, cancel := httpx.Detach(ctx, ageSaveBudget)
-		err := h.st.SaveRyftAgeWeeks(sctx, save)
-		cancel()
-		if err != nil {
-			reason, level := ageWriteFailure(err)
-			h.log.Log(ctx, level, "ryft age weeks not saved", "reason", reason)
-		}
+	save.NamesAge, save.End, save.Prune = names, end, snapshot.Prune
+	// Every answer with a health value goes through the save, also when no week is due: under lockApply it rechecks
+	// the grant, the adult rule and the profile (a withdrawal or a correction may have committed during the read) and
+	// returns the committed history (Codex round 1, #293). The save outlives a client that hangs up and ends after
+	// the budget, so a disconnect is not a failed write. It holds the response: a slow database delays it by up to the
+	// budget (the lock wait is 500 ms inside it), and a save that runs out of budget is an ERROR line (reason
+	// timeout), not a cancel.
+	sctx, cancel := httpx.Detach(ctx, h.ageBudget())
+	committed, err := h.st.SaveRyftAgeWeeks(sctx, save)
+	cancel()
+	if err != nil {
+		h.ageSaveFailed(ctx, w, r, err)
+		return
+	}
+	headline.History = make([]model.RyftAgeWeek, 0, len(committed))
+	for _, row := range committed {
+		headline.History = append(headline.History, ryftage.RoundedWeek(row.RyftAgeWeek))
 	}
 	httpx.WriteJSON(w, http.StatusOK, headline)
+}
+
+// ageSaveFailed answers a save that did not commit, without a health value: the consent response for a changed
+// grant, `unavailable` for a birth year that now fails the adult rule, else 503 with a fixed text (busy, a birth
+// year or profile that changed during the read, a timeout: the next read computes it again). One line with a closed
+// reason, never the error.
+func (h *handler) ageSaveFailed(ctx context.Context, w http.ResponseWriter, r *http.Request, err error) {
+	reason, level := ageWriteFailure(err)
+	h.log.Log(ctx, level, "ryft age weeks not saved", "reason", reason)
+	switch {
+	case errors.Is(err, store.ErrAgeConsentChanged):
+		ageConsentRequired(w, r)
+	case errors.Is(err, store.ErrAgeNotAdult):
+		ageUnavailable(w)
+	default:
+		w.Header().Set("Retry-After", "5")
+		httpx.WriteError(w, http.StatusServiceUnavailable, "RYFT Age is temporarily unavailable")
+	}
+}
+
+func ageUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, `{"status":"unavailable"}`)
+}
+
+func (h *handler) ageBudget() time.Duration {
+	if h.ageSaveBudget > 0 {
+		return h.ageSaveBudget
+	}
+	return ageSaveBudget
 }
 
 func ageWeight(manual, healthKit store.AgeWeight) *float64 {
@@ -149,6 +183,8 @@ func ageWriteFailure(err error) (string, slog.Level) {
 		return "busy", slog.LevelWarn
 	case errors.Is(err, store.ErrAgeConsentChanged):
 		return "consent_changed", slog.LevelWarn
+	case errors.Is(err, store.ErrAgeNotAdult):
+		return "not_adult", slog.LevelWarn
 	case errors.Is(err, store.ErrAgeBirthYearChanged):
 		return "birth_year_changed", slog.LevelWarn
 	case errors.Is(err, store.ErrAgeProfileChanged):
@@ -172,7 +208,7 @@ func ageResponse(user model.User, snapshot store.AgeSnapshot, end, now time.Time
 	last := ryftage.ClosedWeek(end)
 	save := store.AgeWrite{
 		User: user.ID, Grant: user.Consent, BirthYear: snapshot.Profile.BirthYear, Basis: snapshot.Basis,
-		KeepFrom: last.AddDate(0, 0, -7*(ryftage.HistoryWeeks-1)).Format(time.DateOnly),
+		KeepFrom: last.AddDate(0, 0, -7*(ryftage.HistoryWeeks-1)).Format(time.DateOnly), Through: last.Format(time.DateOnly),
 	}
 	stored := make(map[string]store.AgeWeekRow, len(snapshot.Weeks))
 	for _, row := range snapshot.Weeks {

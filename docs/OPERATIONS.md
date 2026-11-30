@@ -3999,7 +3999,7 @@ the weekly rows (`ryft_age_weeks`) and the per-day keys `heart_zone_minutes` and
 | Consent withdrawal (`DELETE /v1/me/consent`) | all deleted, in its transaction | all stripped, in the same transaction |
 | `PATCH /v1/me` that changes `sex`, `weight_kg` (either can be cleared) or `birth_year` (it can be changed, never cleared) | all deleted, in its transaction; rebuilt on the next read | a birth year change strips the days the new year fails |
 | The API tick, `ryft age sweep`, every 15 minutes | deleted for an account whose current grant does not name RYFT Age or that has no birth year, and for a week that fails the rule | stripped by the same two conditions, by the day's year |
-| `GET /v1/age` saving its due weeks | refused, nothing written, when the grant, the birth year, the sex or the weight changed since the read (`ryft age weeks not saved`, reasons below) | none |
+| `GET /v1/age` saving its due weeks (on every answer with a value, also with none due) | refused, nothing written and no value sent, when the grant, the birth year, the sex or the weight (or its time) changed since the read (`ryft age weeks not saved`, reasons in OBSERVABILITY.md) | none |
 | Account merge | the source account's rows are dropped (counted); the destination recomputes on read | the source account is erased with its day rows |
 | `age.enabled` off | kept, unread and unwritten | untouched: the day keys are a day measure of their own for consenting adults, not tied to the flag |
 

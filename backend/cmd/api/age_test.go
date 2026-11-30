@@ -192,10 +192,19 @@ func TestAgeReadFailureOfAGoneClientIsCanceled(t *testing.T) {
 	}
 }
 
-type ageQueryTrace struct{ queries []string }
+// ageQueryTrace records the route's statements. onLock, when set, runs once just before the save sends lockApply:
+// a write that commits after the route's read and before its save.
+type ageQueryTrace struct {
+	queries []string
+	onLock  func()
+}
 
 func (a *ageQueryTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	a.queries = append(a.queries, data.SQL)
+	if hook := a.onLock; hook != nil && strings.Contains(data.SQL, "pg_advisory_xact_lock(7419005") {
+		a.onLock = nil
+		hook()
+	}
 	return ctx
 }
 func (*ageQueryTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -378,6 +387,65 @@ func TestAgeGatesAndSyntheticSmokeDays(t *testing.T) {
 		checkAgeLog(t, logs.String(), response.Body.Bytes())
 	}
 
+	// Codex round 1 (#293): with no week due, a withdrawal or a birth-year correction that commits after the read
+	// still stops the health payload (the save rechecks both under lockApply on every answer), and a save that runs
+	// out of its budget answers 503, never a history the database may not hold.
+	var settled model.RyftAge
+	if err := json.Unmarshal(run(current, 200, `"status":"ok"`).Body.Bytes(), &settled); err != nil || len(settled.History) == 0 {
+		t.Fatalf("expected the committed history: %v", err)
+	}
+	var stored int
+	if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, user).Scan(&stored); err != nil ||
+		stored != len(settled.History) {
+		t.Fatalf("history %d, stored %d: %v", len(settled.History), stored, err)
+	}
+	noPayload := func(out *httptest.ResponseRecorder) {
+		t.Helper()
+		if strings.Contains(out.Body.String(), `"history"`) || strings.Contains(out.Body.String(), `"age"`) {
+			t.Fatalf("a refused save sent a health value: %s", out.Body)
+		}
+	}
+	trace.onLock = func() {
+		if err := db.RevokeConsent(context.Background(), user); err != nil {
+			t.Error(err)
+		}
+	}
+	noPayload(run(current, 403, "consent_required"))
+	if err := db.GrantConsent(t.Context(), user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	if current, _, err = db.GetUser(t.Context(), user); err != nil {
+		t.Fatal(err)
+	}
+	trace.onLock = func() {
+		if _, err := db.UpdateUser(context.Background(), user, model.UserPatch{BirthYear: &minor}, ptr(190)); err != nil {
+			t.Error(err)
+		}
+	}
+	if out := run(current, 200, "unavailable"); out.Body.String() != `{"status":"unavailable"}` {
+		t.Fatalf("a birth year that fails the rule after the read: %s", out.Body)
+	}
+	if _, err := db.UpdateUser(t.Context(), user, model.UserPatch{BirthYear: &adult}, ptr(190)); err != nil {
+		t.Fatal(err)
+	}
+	held, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := held.Exec(t.Context(), `SELECT pg_advisory_xact_lock(7419005, hashtext($1::text))`, user); err != nil {
+		t.Fatal(err)
+	}
+	h.ageSaveBudget = 100 * time.Millisecond // inside the 500 ms lock wait: the budget ends the save
+	noPayload(run(current, 503, "temporarily unavailable"))
+	h.ageSaveBudget = 0
+	if err := held.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), `"reason":"timeout"`) || !strings.Contains(logs.String(), `"reason":"not_adult"`) ||
+		!strings.Contains(logs.String(), `"reason":"consent_changed"`) {
+		t.Fatalf("expected the three save reasons: %s", logs.String())
+	}
+
 	options := muxOptions{log: log, verifier: nutritionVerifier{}, ready: func(context.Context) error { return nil },
 		tick: http.NotFoundHandler(), gate: config.ModeOn, attest: config.AppAttest{Mode: config.ModeOff}, authMode: config.AuthAPIKey, clients: httpx.NewClientKeys(1)}
 	gated := newMux(h, options)
@@ -431,7 +499,7 @@ func checkAgeLog(t *testing.T, logs string, body []byte) {
 
 func TestAgeWriteLogReasons(t *testing.T) {
 	for err, want := range map[error]string{
-		store.ErrAgeBusy: "busy", store.ErrAgeConsentChanged: "consent_changed",
+		store.ErrAgeBusy: "busy", store.ErrAgeConsentChanged: "consent_changed", store.ErrAgeNotAdult: "not_adult",
 		store.ErrAgeBirthYearChanged: "birth_year_changed", store.ErrAgeProfileChanged: "profile_changed",
 		context.Canceled: "canceled", fmt.Errorf("RYFT Age store operation failed: %w", context.Canceled): "canceled",
 		// The save's own budget ran out: a slow database reaches ryft_errors.

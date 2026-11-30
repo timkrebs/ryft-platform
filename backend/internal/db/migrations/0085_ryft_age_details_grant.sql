@@ -11,6 +11,13 @@
 -- the table that writes no entry. The pass holds a SHARE lock on daily_scores (scoring's writes wait), which is
 -- short while the table is small.
 --
+-- Locks and size (as D284's 0058 and #269's 0078): the migrator runs each file in a transaction, so CREATE INDEX
+-- CONCURRENTLY is not available; plain CREATE INDEX holds a SHARE lock on daily_scores (blocks writes, not reads:
+-- scoring's upserts wait) for the build. daily_scores is a beta cohort's days, a build of well under a second.
+-- Accepted in D336 (Codex round 1 on #293); revisit with a separate maintenance step before daily_scores is large.
+-- lock_timeout bounds the wait for the lock, not the build: a build that cannot start fails the migrate job and the
+-- old revision keeps serving.
+--
 -- Additive. Rollback re-pins the previous api image and leaves the grant and the index in place (unused by it).
 -- The migrator runs this in a transaction (so no CONCURRENTLY). Bound the wait for the table lock (D116).
 SET LOCAL lock_timeout = '5s';
