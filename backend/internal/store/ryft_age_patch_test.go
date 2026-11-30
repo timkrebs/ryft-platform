@@ -49,7 +49,7 @@ func TestUpdateUserErasesAgeWeeksOnlyOnAChange(t *testing.T) {
 		erased     bool
 	}{
 		{"timezone only", `{"tz":"UTC"}`, false},
-		{"goal only", `{"goal":"general_fitness"}`, false},
+		{"goal only", `{"goal":"endurance"}`, false},
 		{"the same sex", `{"sex":"female"}`, false},
 		{"another sex", `{"sex":"male"}`, true},
 		{"sex cleared", `{"sex":null}`, true},
