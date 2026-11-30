@@ -243,9 +243,22 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 }
 
 // withFitnessTiles attaches the latest readings to stored scores (oldest day first, D311).
+//
+// The 7-day change, recovery and active time are derived for the Fitness tiles (D304) and are served only while
+// the caller's current consent is to a policy version that covers them: model.NamesProfileBody, the list ingest's
+// Fitness gate reads, whatever CONSENT_ENFORCE says. Otherwise the three are null and no recovery sample is read.
+// VO₂ max is a stored reading synced before D304 and stays readable. active_min is served only from rows of
+// scoring.ActiveMinModel or later: a rollback's older image leaves the column as a newer pass wrote it.
 func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []model.DailyScore) error {
 	if len(rows) == 0 {
 		return nil
+	}
+	u := userOf(r)
+	covered := u.Consent != nil && h.profilePolicy()(u.Consent.PolicyVersion)
+	for i := range rows {
+		if !covered || rows[i].ModelVersion == nil || !scoring.ModelAtLeast(*rows[i].ModelVersion, scoring.ActiveMinModel) {
+			rows[i].ActiveMin = nil
+		}
 	}
 	first, err := time.ParseInLocation(dayLayout, rows[0].Day, loc)
 	if err != nil {
@@ -255,15 +268,17 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 	if err != nil {
 		return err
 	}
-	ctx, userID := r.Context(), userOf(r).ID
+	ctx, userID := r.Context(), u.ID
 	end := last.AddDate(0, 0, 1)
 	vo2, err := h.st.SamplesBetween(ctx, userID, model.SampleVO2Max, first.AddDate(0, 0, -37), end)
 	if err != nil {
 		return err
 	}
-	hrr, err := h.st.SamplesBetween(ctx, userID, model.SampleHeartRateRecovery, first, end)
-	if err != nil {
-		return err
+	var hrr []model.Sample
+	if covered {
+		if hrr, err = h.st.SamplesBetween(ctx, userID, model.SampleHeartRateRecovery, first, end); err != nil {
+			return err
+		}
 	}
 
 	// The sample reader orders by start. Search just the relevant days' readings
@@ -283,6 +298,9 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 		end := start.AddDate(0, 0, 1)
 		row.VO2Max, row.VO2MaxDelta7D = scoring.VO2MaxOn(row.Day, loc, between(vo2, start.AddDate(0, 0, -36), end))
 		row.HRRBpm = scoring.HRRMean(row.Day, loc, between(hrr, start, end))
+		if !covered {
+			row.VO2MaxDelta7D, row.HRRBpm = nil, nil
+		}
 	}
 	return nil
 }

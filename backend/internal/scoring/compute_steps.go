@@ -268,9 +268,20 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	if out.workouts, err = e.st.WorkoutsBetween(ctx, userID, dayStart, dayEnd); err != nil {
 		return out, err
 	}
+	// Active time takes every visible workout that overlaps the day, clipped to it (D311): this date's, with the
+	// duplicates just decided, and the earlier dates' that run past midnight, visible as their own pass stored it.
 	var workouts [][2]time.Time
 	for _, w := range out.workouts {
 		if _, hidden := out.dups[w.ID]; !hidden {
+			workouts = append(workouts, [2]time.Time{w.Start, w.End})
+		}
+	}
+	earlier, err := e.st.VisibleWorkoutsBetween(ctx, userID, dayStart.Add(-dupLongest), dayStart)
+	if err != nil {
+		return out, err
+	}
+	for _, w := range earlier {
+		if w.End.After(dayStart) {
 			workouts = append(workouts, [2]time.Time{w.Start, w.End})
 		}
 	}

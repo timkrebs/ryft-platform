@@ -223,15 +223,17 @@ func deleteSleep(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []uuid.UU
 // deleteWorkouts never removes a ryft-session workout (the training log's own row; scoring
 // re-creates it). The days follow the fold's rule (planFold): the day, the next (tomorrow's
 // sleep need depends on today's strain) and, when a Train session sits on the row, the day
-// before (MatchWorkout looks +-12 h).
+// before (MatchWorkout looks +-12 h); and the date it ends on, since active time counts it on every date it
+// overlaps (D311).
 func deleteWorkouts(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []uuid.UUID, days *daySet) (int, error) {
-	var at time.Time
+	var at, end time.Time
 	var hasSession bool
 	return deleteRows(ctx, tx, "workouts", `DELETE FROM workouts WHERE user_id=$1 AND id = ANY($2) AND source <> $3
-				RETURNING start_at, session_id IS NOT NULL`,
-		[]any{userID, ids, model.SessionSource}, []any{&at, &hasSession}, func() {
+				RETURNING start_at, end_at, session_id IS NOT NULL`,
+		[]any{userID, ids, model.SessionSource}, []any{&at, &end, &hasSession}, func() {
 			days.addTime(at)
 			days.addTime(at.Add(24 * time.Hour))
+			days.addTime(end)
 			if hasSession {
 				days.addTime(at.Add(-24 * time.Hour))
 			}

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -319,11 +320,26 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 		gate.Consent(w, r, h.beta, model.User{}, "ingest")
 		return true
 	}
-	counts, sourceErr, err := h.st.WriteHealthKitRecords(ctx, userID, grant, req)
+	// The event that announces queued days to scoring, written into the outbox in their transaction (D101).
+	eventFailed := false
+	emit := func(tx pgx.Tx, days []string) error {
+		m, err := events.Ingested(model.IngestedEvent{UserID: userID, Days: days, Reason: "sync", RequestID: requestID(r)}, "")
+		if err != nil {
+			return err
+		}
+		err = outbox.Insert(ctx, tx, "ingest", m)
+		eventFailed = err != nil
+		return err
+	}
+	// A workout moved under its id: the dates it left are queued and announced with the write (D311).
+	counts, movedDays, sourceErr, err := h.st.WriteHealthKitRecords(ctx, userID, grant, req, store.Moved{Loc: loc, Emit: emit})
 	if consentChanged(err) {
 		return
 	}
 	if err != nil {
+		if eventFailed {
+			metrics.EventsPublished.WithLabelValues("sync", "error").Inc()
+		}
 		h.fail(w, r, err)
 		return
 	}
@@ -337,20 +353,16 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	// transaction (D101, D-b) after the records are stored. A failure is a 503, not
 	// swallowed: the records are idempotent, the app sends the request again, and a
 	// deletion that already happened comes back as unknown_id.
+	// The moved workouts' old dates are queued already; they join the request's days so the
+	// response names them.
 	reqDays := touchedDays(&req, loc)
+	if len(movedDays) > 0 {
+		reqDays = slices.Compact(slices.Sorted(slices.Values(append(reqDays, movedDays...))))
+	}
 	var applied store.Applied
-	eventFailed := false
 	if len(reqDays) > 0 || len(req.Deleted) > 0 || req.Cursor != nil {
 		applied, err = h.st.ApplyHealthKit(ctx, userID, grant, req.DeviceID, req.Cursor, store.Apply{Days: reqDays, Deleted: req.Deleted, Loc: loc, Fold: foldRequest(req.Workouts),
-			Emit: func(tx pgx.Tx, days []string) error {
-				m, err := events.Ingested(model.IngestedEvent{UserID: userID, Days: days, Reason: "sync", RequestID: requestID(r)}, "")
-				if err != nil {
-					return err
-				}
-				err = outbox.Insert(ctx, tx, "ingest", m)
-				eventFailed = err != nil
-				return err
-			}})
+			Emit: emit})
 		if consentChanged(err) {
 			return
 		}
@@ -552,6 +564,7 @@ func touchedDays(req *model.SyncRequest, loc *time.Location) []string {
 	for _, w := range req.Workouts {
 		add(w.Start)
 		add(w.Start.Add(24 * time.Hour)) // tomorrow's sleep need depends on today's strain
+		add(w.End)                       // active time counts it on every date it overlaps (D311)
 	}
 	out := make([]string, 0, len(set))
 	for d := range set {

@@ -96,7 +96,7 @@ func TestDaysFitnessTiles(t *testing.T) {
 	}
 	checkScore := func(score model.DailyScore) {
 		t.Helper()
-		if score.Day != day || score.VO2Max == nil || *score.VO2Max != 48 || score.VO2MaxDelta7D == nil || *score.VO2MaxDelta7D != 2.6 ||
+		if score.Day != day || score.VO2Max == nil || *score.VO2Max != 48 || score.VO2MaxDelta7D == nil || *score.VO2MaxDelta7D != 2.5 || // 48.0 − 45.5, as shown (finding 10)
 			score.HRRBpm == nil || *score.HRRBpm != 32.6 || score.ActiveMin == nil || *score.ActiveMin != 24 {
 			t.Errorf("want the caller's fitness tiles on %s, got %+v", day, score)
 		}

@@ -93,6 +93,7 @@ func planFold(ctx context.Context, rows []foldRow, loc *time.Location) (groups [
 			// +-24 absolute hours, not the neighbouring local date: on a clock-change day the
 			// neighbour can be missed, as in ApplySync and touchedDays (D178).
 			add(d.Start.Add(24 * time.Hour))
+			add(d.End) // active time counts it on every date it overlaps (D311)
 			if session[d.ID] {
 				add(d.Start.Add(-24 * time.Hour))
 			}

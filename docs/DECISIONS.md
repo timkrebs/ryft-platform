@@ -8426,15 +8426,18 @@ items are recorded here instead of another review round.
   One user-scoped VO₂ max query covers the span from 37 days before the first score to midnight
   after the last. One user-scoped recovery query covers the scored rows' span, with the same end.
   The sample reads keep a fixed query count even across long ranges. Late and deleted samples show
-  on the next request. Same-start VO₂ max ties take the larger reading, and the change uses the
-  original readings before rounding. The never-scored placeholder has four `null` fitness fields.
+  on the next request. Same-start VO₂ max ties take the larger reading, and the change used the
+  original readings before rounding (the shown, rounded values since the amendment below). The
+  never-scored placeholder has four `null` fitness fields.
 - **Bounds and sources.** As D307 promised, the readers filter implausible values. VO₂ max counts from
-  10 to 100 ml/kg/min and recovery from 1 to 120 bpm, both inclusive; a value outside is ignored. The
-  tile shows the newest reading from any source. The 7-day change compares it only with an earlier
-  reading from the same source, so a second device's different estimate is not shown as a change.
+  10 to 100 ml/kg/min and recovery from 1 to 120 bpm (0 since the amendment below), both inclusive; a
+  value outside is ignored. The tile shows the newest reading from any source. The 7-day change compared
+  it only with an earlier reading from the same source (replaced by the amendment below: the value shown
+  for day − 7).
 - **The read uses the samples already stored for the caller.** The ingest flag and policy gate
   control storage (D307). A day request can return the caller's stored readings after the flag
-  turns off. The feature adds no sample-value logging.
+  turns off (the derived fields only under a covering grant since the amendment below). The feature
+  adds no sample-value logging.
 - **Active time belongs in the scoring pass.** It already has the de-duplicated heart-rate points
   and reserve used for day Strain, plus the day's workouts and duplicate decisions. Counting the
   union of visible workout time and zone time there keeps raw heart rate off the unbounded day
@@ -8447,7 +8450,37 @@ items are recorded here instead of another review round.
   and the brief asked for all four on read. Each half takes the cheaper path: the readings on read, and
   active time in the pass, because `GET /v1/days` has no range cap and raw heart rate per request would be
   unbounded.
-- **Known edges.** Workouts count on the day they start (the pass's `WorkoutsBetween`), so the minutes
-  after midnight of a late workout count on the next day only through its heart rate. After a rollback to
-  an older scoring image, that image's upsert does not write `active_min`, so a re-scored row keeps the newer
-  value, possibly stale, until the next 2026.11.2 pass. Accepted: it is one display field, and a rollback is followed by a rescore anyway.
+- **Known edges** (as first merged; both closed by the amendment below). Workouts counted on the day they
+  start, so the minutes after midnight of a late workout counted on the next day only through its heart
+  rate. After a rollback to an older scoring image, that image's upsert does not write `active_min`, so a
+  re-scored row keeps the newer value, possibly stale, under the older `model_version`.
+- **Amended after Codex's review of #271 (round 1, five findings, each first reproduced by a test committed
+  red; `docs/work/2026-11-27-fitness-contract/review-pr5.md`).** None moves a shipped number: model
+  2026.11.2 is this PR's own, so no version bump; the goldens are regenerated for the changed active time.
+  - **Consent on read (7).** `vo2max_delta_7d`, `hrr_bpm` and `active_min` are derived for the Fitness
+    tiles and are served only while the caller's current consent (the auth middleware's read) is to a policy
+    version that covers them: `model.NamesProfileBody`, the one list ingest's Fitness gate and the profile
+    gate read; no second list. Otherwise they are `null`, whatever `CONSENT_ENFORCE` says, and the recovery
+    samples are not read. `vo2max` is a stored reading synced and counted since 2026-10-31, before D304, and
+    stays readable as stored. The storage gate (D307) is unchanged; this closes the read side: a stored
+    recovery reading from a covered period is not served under a withdrawal or a non-covering version.
+    Smoke is unaffected: it asserts none of the three, and the local stack consents to 2026-11-28.
+  - **Active time across midnight (8).** The pass counts every visible workout that overlaps the local day,
+    clipped to it: this date's (with the duplicates it decides) and those that started up to `dupLongest`
+    (36 h) before midnight and run past it, visible as their own date's pass stored them. On the ingest side a
+    workout queues its end date besides its start and the next date (`touchedDays`, the deletion and the
+    same-source fold), and a workout **moved** under its id queues the dates it left (old start, the next,
+    old end, and the day before when a session sits on it): `movedWorkoutDays` reads the stored times under
+    the apply lock before the upsert, and the write's own transaction queues them and writes their ingested
+    event, so a failed apply and an identical re-send (which moves nothing) cannot lose them. Edge: a workout
+    longer than 36 h that started before the lookback is not counted on its later dates.
+  - **Rollback (9).** The routes serve `active_min` only from rows whose `model_version` is
+    `scoring.ActiveMinModel` (2026.11.2) or later, compared as numbers (`ModelAtLeast`): the column an older
+    image left behind is `null` until a 2026.11.2 pass rescores the row.
+  - **VO₂ change (10).** The change is from the value **shown for day − 7** (that day's own `vo2max`, any
+    source), both rounded as shown, as `API.md` promised ("the same value as of 7 days earlier"). The
+    same-source rule above is replaced: a device switch is a change the user saw, and the shown change is
+    exactly the difference of the two tiles (the 0.1 rounding gap is gone). The window is day − 36 to
+    day − 6, as before, and the change still needs a reading in the last 7 days.
+  - **Recovery 0 bpm (11).** The reader's lower bound is 0, the bound ingest stores (D312); NaN and
+    negatives stay out.

@@ -12,45 +12,50 @@ import (
 // value outside is ignored as if it had not arrived: HealthKit's VO₂ max
 // estimates lie around 15-90 ml/kg/min, a one-minute recovery drop around
 // 5-80 bpm; the bounds leave room on both sides and drop only sensor or unit errors.
+// Recovery takes 0 like ingest (D312 stores 0-120 bpm): a 0 bpm drop is a reading.
 const (
 	vo2MaxMin, vo2MaxMax = 10.0, 100.0 // ml/kg/min
-	hrrMin, hrrMax       = 1.0, 120.0  // bpm
+	hrrMin, hrrMax       = 0.0, 120.0  // bpm
 )
 
 // VO2MaxOn returns the latest reading in the 30 calendar days ending on day,
-// and its change from the value seven days earlier if a new reading arrived.
-// The earlier value is taken from the latest reading's source, so two devices
-// with different estimates do not make a change out of their difference.
+// and, if a reading arrived in the last 7 of them, its change from the value
+// shown for day − 7: that day's own VO2MaxOn value, from whichever source, so
+// the change is the difference of the two values the user saw (both rounded,
+// as shown). Nil when nothing was shown for day − 7.
 func VO2MaxOn(day string, loc *time.Location, readings []model.Sample) (vo2, delta *float64) {
 	start, err := time.ParseInLocation(dayLayout, day, loc)
 	if err != nil {
 		return nil, nil
 	}
-	end := start.AddDate(0, 0, 1)
-	previousEnd := start.AddDate(0, 0, -6)
-	latest := latestVO2Max(readings, start.AddDate(0, 0, -29), end, nil)
+	latest := shownVO2Max(readings, start)
 	if latest == nil {
 		return nil, nil
 	}
 	vo2 = fitnessDecimal(latest.Value)
-	if !latest.Start.Before(previousEnd) {
-		if previous := latestVO2Max(readings, start.AddDate(0, 0, -36), previousEnd, &latest.Source); previous != nil {
-			delta = fitnessDecimal(latest.Value - previous.Value)
-		}
+	weekAgo := start.AddDate(0, 0, -7)
+	if latest.Start.Before(weekAgo.AddDate(0, 0, 1)) {
+		return vo2, nil // no reading in the last 7 days: an older reading alone is not a change
+	}
+	if previous := shownVO2Max(readings, weekAgo); previous != nil {
+		delta = fitnessDecimal(*vo2 - *fitnessDecimal(previous.Value))
 	}
 	return vo2, delta
 }
 
-// latestVO2Max is the newest plausible reading with start in [from, to), from
-// source only when one is given.
-func latestVO2Max(readings []model.Sample, from, to time.Time, source *string) *model.Sample {
+// shownVO2Max is the reading the tile shows on the local day starting at
+// start: the newest plausible one from the start of day − 29 to the start of
+// day + 1.
+func shownVO2Max(readings []model.Sample, start time.Time) *model.Sample {
+	return latestVO2Max(readings, start.AddDate(0, 0, -29), start.AddDate(0, 0, 1))
+}
+
+// latestVO2Max is the newest plausible reading with start in [from, to).
+func latestVO2Max(readings []model.Sample, from, to time.Time) *model.Sample {
 	var latest *model.Sample
 	for i := range readings {
 		s := &readings[i]
 		if s.Start.Before(from) || !s.Start.Before(to) || !(s.Value >= vo2MaxMin && s.Value <= vo2MaxMax) {
-			continue
-		}
-		if source != nil && s.Source != *source {
 			continue
 		}
 		if latest == nil || s.Start.After(latest.Start) || (s.Start.Equal(latest.Start) && s.Value > latest.Value) {

@@ -39,9 +39,10 @@ func TestVO2MaxOn(t *testing.T) {
 			reading("2026-11-26 17:00", 48.04), reading("2026-11-25 17:00", 51), reading("2026-11-26 17:00", 47),
 		}, ptrTo(48.0), nil},
 		{"only a ten-day-old reading", []model.Sample{reading("2026-11-17 12:00", 45.46)}, ptrTo(45.5), nil},
-		{"day minus six is recent, delta uses unrounded readings", []model.Sample{
+		// Day − 7 showed 46.5 (46.46 at 23:59), today 48.0 (48.04): the change is 1.5 as shown, not round(1.58).
+		{"day minus six is recent, the change is between the shown values", []model.Sample{
 			reading("2026-11-18 17:00", 45.46), reading("2026-11-21 00:00", 48.04), reading("2026-11-20 23:59", 46.46),
-		}, ptrTo(48.0), ptrTo(1.6)},
+		}, ptrTo(48.0), ptrTo(1.5)},
 		{"day minus seven is outside the recent window", []model.Sample{
 			reading("2026-11-18 12:00", 45), reading("2026-11-20 23:59", 47),
 		}, ptrTo(47.0), nil},
@@ -64,13 +65,15 @@ func TestVO2MaxOn(t *testing.T) {
 			reading("2026-11-27 12:00", math.NaN()),
 		}, ptrTo(100.0), ptrTo(90.0)},
 		{"only implausible readings", []model.Sample{reading("2026-11-27 12:00", 0)}, nil, nil},
-		{"the change compares the latest reading's own source", []model.Sample{
+		// Day − 7 showed the ring's 52 (newer than the watch's 45): the change is from 52, whatever the source
+		// (Codex round 1 on #271, finding 10; before, the same-source rule answered +1.0).
+		{"the change is from the value shown seven days earlier, whatever its source", []model.Sample{
 			sourced(reading("2026-11-15 12:00", 45), "Watch"), sourced(reading("2026-11-18 12:00", 52), "Ring"),
 			sourced(reading("2026-11-27 12:00", 46), "Watch"),
-		}, ptrTo(46.0), ptrTo(1.0)},
-		{"no earlier reading from the latest's source", []model.Sample{
+		}, ptrTo(46.0), ptrTo(-6.0)},
+		{"a source switch is a change", []model.Sample{
 			sourced(reading("2026-11-18 12:00", 52), "Ring"), sourced(reading("2026-11-27 12:00", 46), "Watch"),
-		}, ptrTo(46.0), nil},
+		}, ptrTo(46.0), ptrTo(-6.0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			vo2, delta := VO2MaxOn("2026-11-27", loc, tc.readings)
@@ -156,7 +159,7 @@ func TestHRRMean(t *testing.T) {
 		reading("2026-11-28 00:00", 42), reading("2026-11-27 13:00", -25), reading("2026-11-27 14:00", 0),
 		reading("2026-11-27 15:00", math.NaN()), reading("2026-11-27 16:00", math.Inf(1)),
 		reading("2026-11-27 17:00", math.Inf(-1)), reading("2026-11-29 18:00", 0),
-		// The bounds are inclusive; 0.9 and 121 are dropped (D311).
+		// The bounds are inclusive, 0 to 120 bpm as ingest stores them; 121 and more are dropped (D311, D312).
 		reading("2026-12-01 12:00", 1), reading("2026-12-01 13:00", 120), reading("2026-12-01 14:00", 0.9),
 		reading("2026-12-01 15:00", 121), reading("2026-12-02 12:00", 900), reading("2026-12-02 13:00", math.MaxFloat64),
 	}
@@ -164,8 +167,9 @@ func TestHRRMean(t *testing.T) {
 		day  string
 		want *float64
 	}{
-		{"2026-11-26", ptrTo(80.0)}, {"2026-11-27", ptrTo(33.6)}, {"2026-11-28", ptrTo(42.0)},
-		{"2026-11-29", nil}, {"2026-11-30", nil}, {"2026-12-01", ptrTo(60.5)}, {"2026-12-02", nil},
+		// 2026-11-27: 30, 37.16 and the 0 bpm reading; 2026-12-01: 1, 120 and 0.9.
+		{"2026-11-26", ptrTo(80.0)}, {"2026-11-27", ptrTo(22.4)}, {"2026-11-28", ptrTo(42.0)},
+		{"2026-11-29", ptrTo(0.0)}, {"2026-11-30", nil}, {"2026-12-01", ptrTo(40.6)}, {"2026-12-02", nil},
 	} {
 		t.Run(tc.day, func(t *testing.T) {
 			checkFitnessTile(t, "hrr_bpm", HRRMean(tc.day, loc, readings), tc.want)
@@ -208,6 +212,23 @@ func TestActiveMinutes(t *testing.T) {
 				t.Error("ActiveMinutes reordered the caller's points")
 			}
 		})
+	}
+}
+
+// active_min is served from rows of ActiveMinModel or later (Codex round 1 on #271, finding 9); the parts compare
+// as numbers, and a version that does not parse never qualifies.
+func TestModelAtLeast(t *testing.T) {
+	for _, c := range []struct {
+		version string
+		want    bool
+	}{
+		{ActiveMinModel, true}, {ModelVersion, true}, {"2026.11.1", false}, {"2026.10.3", false},
+		{"2026.11.10", true}, {"2026.12.1", true}, {"2027.1.1", true},
+		{"", false}, {"2026.11", false}, {"2026.11.2.1", false}, {"2026.11.02", false}, {"2026.11.x", false}, {"v2026.11.2", false},
+	} {
+		if got := ModelAtLeast(c.version, ActiveMinModel); got != c.want {
+			t.Errorf("ModelAtLeast(%q, %q) = %v, want %v", c.version, ActiveMinModel, got, c.want)
+		}
 	}
 }
 

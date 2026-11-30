@@ -167,30 +167,50 @@ On a stored day, the API reads the caller's samples by start time in the caller'
 - **VO₂ max (`vo2max`)** is the latest reading in ml/kg/min from the start of day − 29 to the
   start of day + 1. The larger value wins when two readings share a start time. Without a reading,
   the tile is `null`.
-- **7-day change (`vo2max_delta_7d`)** is that reading minus the latest reading **from the same
-  source** from the start of day − 36 to the start of day − 6. Same source, so two devices with
-  different estimates do not produce a change out of their difference. Both readings must exist,
-  and the latest must fall from the start of day − 6 to the start of day + 1. Round the current value
-  and the difference to one decimal after subtracting the original readings. The shown change can
-  therefore differ by 0.1 from the difference of the two rounded values.
+- **7-day change (`vo2max_delta_7d`)** is the shown value minus the value **shown for day − 7**: that
+  day's own `vo2max` by the rule above (the latest reading from the start of day − 36 to the start of
+  day − 6), from whichever source it came. It is the change the user saw: a switch to a second device
+  with a different estimate shows as a change, as both values were shown. Both values are rounded to
+  one decimal as shown before subtracting, so the change is exactly the difference of the two tiles.
+  `null` when day − 7 had no value, and `null` unless the shown reading falls from the start of
+  day − 6 to the start of day + 1 (an older reading alone is not a change). This replaced a
+  same-source comparison before the model shipped (Codex round 1 on #271, finding 10): `API.md`
+  promised "the same value as of 7 days earlier", and the same-source rule answered `null` or a
+  different number after a device switch (`TestVO2MaxDeltaAgainstPublishedValue`).
 - **Heart-rate recovery (`hrr_bpm`)** is the mean of the day's plausible `heart_rate_recovery`
   readings, rounded to one decimal in bpm. The tile is `null` without a usable reading.
 - **Plausibility bounds** (D307 leaves the range check to the readers): a VO₂ max reading counts only
-  from **10 to 100 ml/kg/min** and a recovery reading only from **1 to 120 bpm**, both inclusive
-  (`vo2MaxMin`/`vo2MaxMax`, `hrrMin`/`hrrMax` in `fitness_tiles.go`; `TestVO2MaxOn`, `TestHRRMean`).
-  A reading outside them is ignored as if it had not arrived. HealthKit's estimates lie around
-  15–90 ml/kg/min and the one-minute drop around 5–80 bpm, so the bounds drop only sensor or unit errors.
+  from **10 to 100 ml/kg/min** and a recovery reading only from **0 to 120 bpm**, both inclusive
+  (`vo2MaxMin`/`vo2MaxMax`, `hrrMin`/`hrrMax` in `fitness_tiles.go`; `TestVO2MaxOn`, `TestHRRMean`,
+  `TestHRRMeanCountsZero`). A reading outside them is ignored as if it had not arrived. HealthKit's
+  estimates lie around 15–90 ml/kg/min and the one-minute drop around 5–80 bpm, so the bounds drop
+  only sensor or unit errors. Recovery's lower bound is **0**, the bound ingest stores (D312): a 0 bpm
+  drop is a stored reading and counts in the mean (it was 1 before the model shipped; Codex round 1
+  on #271, finding 11). NaN and negative values stay out.
 - **Active time (`active_min`)** uses the same de-duplicated heart rate, resting heart rate and
   maximum heart rate as day Strain. From each sample at 50% of heart-rate reserve or higher, count
   up to the next sample, capped at five minutes. Nonpositive gaps contribute zero. Heart rate
   contributes zero when maximum heart rate is at or below resting heart rate. Combine those
-  intervals with the day's visible workouts, clip to the local day and count overlapping time once.
-  Round the total to whole minutes. With fewer than two heart-rate points and no workout, the
-  result is `null`. With data but no credited time, it is zero.
+  intervals with every visible workout that **overlaps** the local day, clip to the day and count
+  overlapping time once: this date's workouts (with the duplicates this pass decides) and those that
+  started up to 36 hours before midnight (`dupLongest`) and run past it, visible as their own date's
+  pass stored them. A 23:20–00:40 run counts 40 minutes on each date
+  (`TestEngineActiveMinutesClipAWorkoutAcrossMidnight`). Round the total to whole minutes. With fewer
+  than two heart-rate points and no workout, the result is `null`. With data but no credited time, it is zero.
+  A workout's dates are queued for rescoring on add, move and delete: its start date, the next, and its
+  end date, and for a move the old ones too (D311).
 
-Model **2026.11.2** stores active time when scoring a day. Older rows have `null` until rescored.
-The sample-based fields reflect late arrivals and deletions on the next read. A never-scored day
-has `null` for all four tiles.
+Model **2026.11.2** stores active time when scoring a day. Older rows have `null` until rescored, and the
+day routes serve `active_min` only from rows of model 2026.11.2 or later (`scoring.ActiveMinModel`,
+`ModelAtLeast`): after a rollback, an older image's rescore keeps the column a newer pass wrote under its
+own older `model_version`, and that value is not served. The sample-based fields reflect late arrivals
+and deletions on the next read. A never-scored day has `null` for all four tiles.
+
+**Consent.** `vo2max_delta_7d`, `hrr_bpm` and `active_min` are derived for the Fitness tiles (D304) and
+are served only while the caller's current consent is to a policy version that covers them
+(`model.NamesProfileBody`, the list ingest's Fitness gate reads), whatever `CONSENT_ENFORCE` says;
+otherwise they are `null` and no recovery sample is read. `vo2max`, a stored reading synced before
+D304, stays readable (Codex round 1 on #271, finding 7).
 
 ## Strength (Train, M3b)
 
