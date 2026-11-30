@@ -60,8 +60,35 @@ type DailyScore struct {
 	// The scoring model that computed the row; nil before versions existed.
 	ModelVersion *string `json:"model_version"`
 	// Set by the api on read: scored, pending, waiting_for_sleep (today), stale (today).
-	ScoringState string     `json:"scoring_state"`
-	Energy       *DayEnergy `json:"energy"` // assembled on read for a stored day
+	ScoringState string `json:"scoring_state"`
+	// Computed on read for scored days; nil on the never-scored placeholder.
+	TrainingLoad *TrainingLoad `json:"training_load"`
+	Energy       *DayEnergy    `json:"energy"` // assembled on read for a stored day
+}
+
+// Fitness training-load states, a closed enum.
+const (
+	LoadStateBelow   = "below"
+	LoadStateOptimal = "optimal"
+	LoadStateAbove   = "above"
+)
+
+// TrainingLoad is the Fitness view's rolling load for one scored day.
+type TrainingLoad struct {
+	Cardio   LoadPart `json:"cardio"`
+	Muscular LoadPart `json:"muscular"`
+}
+
+// LoadPart describes acute load relative to the weekly average of the chronic window.
+type LoadPart struct {
+	Acute7D          float64  `json:"acute_7d"`
+	Chronic28DWeekly float64  `json:"chronic_28d_weekly"`
+	Ratio            *float64 `json:"ratio"`
+	OptimalLow       *float64 `json:"optimal_low"`
+	OptimalHigh      *float64 `json:"optimal_high"`
+	State            *string  `json:"state"`
+	DaysWithData     int      `json:"days_with_data"`
+	WindowDays       int      `json:"window_days"`
 }
 
 // Resting sources, missing parts and confidence levels are closed enums in v1.

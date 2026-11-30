@@ -53,6 +53,10 @@ var goldenSections = []struct{ section, key string }{
 // goldenIDColumns hold ids; the files have labels in their place.
 var goldenIDColumns = []string{"id", "session_id", "duplicate_of", "workout_id", "plan_day_id", "device_id"}
 
+// goldenIDListColumns hold lists of ids (daily_scores.hr_workouts, D321); the
+// files have the labels in their place, in the stored order.
+var goldenIDListColumns = []string{"hr_workouts"}
+
 // goldenFile is one user's file: the rows of each table, oldest first, and
 // the syncs in the order they were sent.
 type goldenFile struct {

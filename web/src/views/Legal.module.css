@@ -28,10 +28,13 @@
   gap: 12px;
 }
 
+/* Each item has its own line, and the version links sit in a grid whose columns depend on the
+   width alone (rem, not text): the header's line count must not change when Satoshi replaces the
+   fallback font, or everything below it shifts (web D13; CLS budget 0.05). Every new privacy
+   version adds a link, so this cannot rest on one list happening to fit a line. */
 .meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 18px;
+  display: grid;
+  gap: 4px;
   margin: 0;
   font-size: var(--type-callout);
   color: var(--text-secondary);
@@ -96,8 +99,13 @@
   box-shadow: 0 0 0 var(--hairline) var(--separator);
 }
 
-.meta > span + span::before {
-  content: '·';
-  margin-right: 18px;
-  color: var(--text-tertiary);
+.previous {
+  display: grid;
+  gap: 2px;
+}
+
+.versions {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr));
+  gap: 2px 12px;
 }

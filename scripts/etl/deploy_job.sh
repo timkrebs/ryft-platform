@@ -88,7 +88,7 @@ run gcloud builds submit "$context" --project "$GCP_PROJECT" --tag "$image"
 run gcloud run jobs deploy "$name" --project "$GCP_PROJECT" --region "$region" \
   --image "$image" --service-account "$JOB_SERVICE_ACCOUNT" --cpu 2 --memory 4Gi \
   --tasks 1 --parallelism 1 --max-retries 1 --task-timeout 1800s \
-  --args=--source=all,--full,--write "${db_flags[@]}"
+  --args=--source=all,--full "${db_flags[@]}"
 run gcloud run jobs add-iam-policy-binding "$name" --project "$GCP_PROJECT" --region "$region" \
   --member "serviceAccount:$SCHEDULER_SERVICE_ACCOUNT" --role roles/run.invoker
 

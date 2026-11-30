@@ -2704,17 +2704,27 @@ signs in with a password. It is the service account `ryft-smoke@ryftlab-prod.iam
 - **The smoke account's consent.** A smoke token never writes consent: `POST` and `DELETE
   /v1/me/consent` are `403 smoke_route`. Consent is a person's act, and a machine credential neither
   gives nor withdraws it. So the smoke no longer probes the consent gate (it reports `not probed`),
-  and `SMOKE_EXPECT_GATES=on` checks the invite gate only. The preflight (before migrate) and the
-  smoke stop when the smoke account has no unrevoked consent: "the smoke account has no consent for
-  <version>: record it with scripts/sql/consent_smoke_account.sql". A consent for another version
-  than the one in force (the preflight compares with `PRIVACY_POLICY_VERSION` in the commit's
-  `config.env`) only warns, "! the smoke account's consent is for …", because the sync's gate takes
-  any unrevoked consent. So a consent recorded ahead of a bump, or for a bump that is reverted, blocks
-  nothing. When the version moves, record the account's consent for the new version before the
-  merge, in the SQL editor as `postgres`, with `scripts/sql/consent_smoke_account.sql`. Replace
-  `<PRIVACY_POLICY_VERSION>` with the new `YYYY-MM-DD`, paste the whole file and run it. Expect
-  `1 row`: that `policy_version`, `revoked_at` empty, `app_version` `operator-sql`. The script acts
-  only on the bound account, re-checks its email, and inserts nothing on a rerun.
+  and `SMOKE_EXPECT_GATES=on` checks the invite gate only. The consent gate is an exact match: the
+  account's newest unrevoked consent must equal the serving revision's `PRIVACY_POLICY_VERSION`, or
+  the smoke sync gets `403 consent_required`. So the preflight (before migrate, against the commit's
+  `config.env`) and the smoke fail, with the operator's hint, when the account has no unrevoked
+  consent ("the smoke account has no consent for <version>: record it with
+  scripts/sql/consent_smoke_account.sql") and when its consent is for any other version ("the smoke
+  account's consent is for <old>, the commit being deployed asks for <new> … run
+  scripts/sql/consent_smoke_account.sql with <new>"). A failed preflight changes nothing; a failed
+  post-rollout smoke rolls the deploy back. The script makes the version you give the account's only
+  current consent: it revokes the account's other unrevoked rows and adds one for that version
+  (the smoke account is synthetic, D286; nobody's consent is withdrawn). Run it in the SQL editor
+  as `postgres`, replacing `<PRIVACY_POLICY_VERSION>` with `YYYY-MM-DD`, pasting the whole file.
+  Expect `1 row`: that `policy_version`, `revoked_at` empty, `app_version` `operator-sql`. It acts
+  only on the bound account, re-checks its email, and a rerun changes nothing.
+  - **Forward**, for a PR that moves `PRIVACY_POLICY_VERSION`: run it with the NEW version right
+    before the merge, and merge nothing else in between. Until the new revision serves, the old one
+    refuses the smoke sync (its gate sees a consent for a version it does not serve), so a push that
+    deploys something else in that window fails its smoke and rolls back.
+  - **Back**, after a rollback or a revert of that merge (the old revision serves the old version):
+    run it with the OLD version. The old version becomes current again as a new row and the newer one
+    is revoked. Until then every smoke against the old revision fails.
 - **What a smoke token can reach.** Only the routes `smoke_prod.sh` calls with it. Anything else is
   `403 smoke_route` (`DELETE /v1/me`, consent, export, merge, train import, nutrition, the admin
   routes), and an unbound or missing account is `401 smoke_unbound`. If a new smoke step calls a
@@ -3993,7 +4003,10 @@ checks that the live `/privacy` shows it (**GCP → Deploy, roll back, rotate �
 compose) and `scripts/check_policy_in_force.sh` (the version in `deploy/run/config.env` is listed,
 has an English page, and on a pull request that page is `status: published`). The same PR decides the
 connections' consent cutoff, `CONNECT_MIN_POLICY_VERSION` (D259): **Direct connections → Moving the
-consent cutoff**.
+consent cutoff**. A text that still names goal, sex, weight and the Fitness HealthKit types also adds
+`<version>` to `profileBodyPolicyVersions` in `backend/internal/model/account.go` (an exact-match list,
+D315), with the test in `account_test.go`; without it, both gates (`PATCH /v1/me` `sex`/`weight_kg` and
+`sync.fitness_types`) close for every account that consents to the new version.
 
 What to watch after the merge's deploy (read-only, from the repository root):
 
@@ -4402,7 +4415,11 @@ scripts/user.sh <from> --merge-into <to>                # shows the plan again, 
 
 Where both accounts have the same row (a sample, a device id, a session id, a journal
 day, a custom exercise's slug), the kept account's wins and the other's is counted as
-dropped. A consent and beta access are copied only when the kept account has none.
+dropped. Beta access is copied only when the kept account has none. A consent is copied only when the kept account
+has never granted or withdrawn one. A kept account that withdrew stays withdrawn (`consent: withdrawn`, D320), and
+the user grants again in the app. A kept account's active grant stays (`consent: kept`). If `from` has withdrawn
+(SQL editor: `SELECT granted_at, revoked_at FROM consents WHERE user_id = '<from>' ORDER BY id DESC LIMIT 1` shows a
+`revoked_at` later than `to`'s grant), do not merge until the user grants again under `to`.
 Merging the account with more scored days into the smaller one is refused (`409`) unless
 `--force`. A second run answers `404` (from is gone). Both accounts may have held copies of one
 workout under different ids; new syncs fold them on their own, but there is no Cloud Run runner for
@@ -5057,6 +5074,18 @@ it is on, `GET /v1/config` → `analytics` is set (GCP → **PostHog's project k
 in. Testers first, by the allow-list; `{"enabled": false, "rollout_pct": 100}` is the kill switch.
 Nothing on the server checks the flag, so it takes effect at the app's next config.
 
+**`app.structure_v2`: the app's new structure (app #155, D314).** Ships dark (migration 0072: enabled, 0 %, an
+empty allow-list). Nothing on the server checks it; the app shows the new tabs, Profile behind the avatar and Quick
+log only while it is on. Testers first, by the allow-list (`PUT` replaces the whole flag, so send the IDs already on
+it too); `{"enabled": false, "rollout_pct": 100}` is the kill switch, effective at the app's next config (within six
+hours). Rollback needs no data step.
+
+```bash
+adm "$API/v1/admin/flags" | jq '.[] | select(.key=="app.structure_v2")'     # who is on it now
+adm -X PUT "$API/v1/admin/flags/app.structure_v2" \
+  -d '{"enabled": true, "rollout_pct": 0, "allow_user_ids": ["<uuid>"]}'
+```
+
 **`recovery.checkin`: the morning check-in and the session RPE (D291–D295, D298, D299).** The flag ships dark
 (migration 0066: enabled, 0 %, an empty allow-list) and stays so until a published privacy version names the
 check-in; no percentage rollout, neither for the beta at large nor for the Nutrition pilot, without a new decision.
@@ -5239,9 +5268,14 @@ scripts/seed_demo.py`.
   has no key of its own: only what every line has and what logx adds from the request,
   as on every line. Cloud Monitoring's `ryft_notices` counts it, `feedback received`
   and `admin auth rejected` by their message alone, and its alert names the policy and
-  that message, no key of the line (GCP → 14a.9). Paths carry dates and resource ids (`/v1/days/2026-10-19`,
-  `/v1/workouts/<uuid>`), so the lines still show when someone used the app and which
-  days they opened: personal data, read and kept as below.
+  that message, no key of the line (GCP → 14a.9). A path that holds a date logs a
+  placeholder whoever answers (the mux's redirect of an unclean path, a 401, 429, gate,
+  404/405; `privateLogPath`, D300, D305): `/v1/days/{day}`, `/v1/journal/{day}`,
+  `/v1/recovery/checkins/{date}`, `/v1/coaching/feedback/{date}`, `/v1/workouts/{id}/rpe`;
+  nutrition logs `/v1/nutrition`. A handler behind some of them logs its route pattern
+  with the method (`PUT /v1/coaching/feedback/{date}`). A path that is no route logs as sent.
+  Other paths carry resource ids (`/v1/workouts/<uuid>`), and every line has its time,
+  so the lines still show when someone used the app: personal data, read and kept as below.
 - **Never logged:** health values (no score, sample, sleep or workout value, baseline,
   learned sleep need or readiness state, neither as a field nor in an error's text: a
   body that does not decode is named by its field and type, not by its value), request
@@ -5256,7 +5290,8 @@ scripts/seed_demo.py`.
 - **Tests pin it:** `TestEngineLogsNoHealthValues` (scoring at debug level, every
   line's keys allowlisted), `TestSyncLogsCountsOnly` and
   `TestSyncErrorPathsLogNoHealthData` (ingest), `TestWritesLogNoBodies`,
-  `TestErrorPathsLogNoBodies` and `TestTrainImportLogsCountsOnly` (api), `TestSyncStripsNULBeforeTheDatabase` and
+  `TestErrorPathsLogNoBodies`, `TestTrainImportLogsCountsOnly`, `TestPrivateLogPath` and
+  `TestPrivatePathsLogNoDateOrWorkoutID` (api), `TestSyncStripsNULBeforeTheDatabase` and
   `TestWritesRefuseNULBeforeTheDatabase` (a NUL removed, or refused with `422`/`400`,
   logs no text), `TestDecodeErrorsQuoteNoValues` (events), `TestJSONErrorDropsTheValue`
   (logx), `TestTransportErrorsHideTheDeviceToken` (apns), `TestAdminErrorsHoldNoBody`

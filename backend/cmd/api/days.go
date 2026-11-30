@@ -112,11 +112,141 @@ func (h *handler) days(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	if err := h.withTrainingLoad(r, loc, rows); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
 	if err := h.withDayEnergy(ctx, user, from, to, now, rows); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, 200, rows)
+}
+
+// withTrainingLoad fills scored rows (oldest first, as DailyScores returns them)
+// from one shared lookback: the 27 days before the first row through the last
+// (docs/API.md → Training load; SCORING.md → Training load (Fitness); D308).
+// The span follows the rows, not the request, so a wide ?from= reads no more
+// than the scored days need. A fixed number of queries per request: the day
+// values (with each row's hr_workouts), the flag, the workouts (with rating
+// and stored trimp) and the first completed session.
+//
+// A workout's average-heart-rate load or rating is its fallback (D324), added
+// only when no score row's trimp holds its curve: no row read lists it in
+// hr_workouts, the workouts whose window that rollup integrated (scoring's
+// HRCoveredWorkouts), and no row from before 0075 might hold it
+// (scoring.HRCoverage).
+// The day values are read through the day after the last row, so a workout
+// across midnight sees the next date's list whatever the requested end
+// (D321).
+func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []model.DailyScore) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	ctx, userID := r.Context(), userOf(r).ID
+	// Stored days are valid dates. Step in UTC before turning the bounds into
+	// local midnights, independent of the length of a local day.
+	first, err := time.Parse(dayLayout, rows[0].Day)
+	if err != nil {
+		return fmt.Errorf("training load first day: %w", err)
+	}
+	last, err := time.Parse(dayLayout, rows[len(rows)-1].Day)
+	if err != nil {
+		return fmt.Errorf("training load last day: %w", err)
+	}
+	to := last.Format(dayLayout)
+	// Postgres has no year 0: the lookback of a row in year 1 starts at 0001-01-01.
+	minDay := time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+	first = first.AddDate(0, 0, 1-scoring.TrainingLoadWindowDays)
+	if first.Before(minDay) {
+		first = minDay
+	}
+	firstDay := first.Format(dayLayout)
+	// The workout read is padded by a day on each side, so no timezone or DST
+	// transition can cut off an edge date; the local date key decides below.
+	start := time.Date(first.Year(), first.Month(), first.Day()-1, 0, 0, 0, 0, loc)
+	end := time.Date(last.Year(), last.Month(), last.Day()+2, 0, 0, 0, 0, loc)
+	// Through the day after the last row: its hr_workouts decides for a workout
+	// of the last date that crosses midnight. Its load is not summed: the rows
+	// below take only dates up to their own (TrainingLoadOn).
+	stored, err := h.st.TrainingLoadDays(ctx, userID, firstDay, last.AddDate(0, 0, 1).Format(dayLayout))
+	if err != nil {
+		return fmt.Errorf("read training load days: %w", err)
+	}
+	// Ratings count only while recovery.checkin is on for the account: the flag
+	// is the kill switch for counting them anywhere (D298, D299), so with it off
+	// the load is heart rate and sessions alone. The workouts are read either
+	// way: an average-heart-rate workout carries load whatever the flag says.
+	ratingsOn, err := h.st.RecoveryEnabled(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("read training load rating flag: %w", err)
+	}
+	workouts, err := h.st.TrainingLoadWorkouts(ctx, userID, start, end)
+	if err != nil {
+		return fmt.Errorf("read training load workouts: %w", err)
+	}
+	firstSession, err := h.st.FirstCompletedSessionStart(ctx, userID)
+	if err != nil {
+		return fmt.Errorf("read first completed session: %w", err)
+	}
+	firstSessionDay := ""
+	if firstSession != nil {
+		firstSessionDay = firstSession.In(loc).Format(dayLayout)
+	}
+	inputs := make(map[string]scoring.TrainingLoadDay, len(stored))
+	rolled := make([]scoring.HRCoverageDay, 0, len(stored))
+	for _, d := range stored {
+		if d.Day <= to {
+			inputs[d.Day] = scoring.TrainingLoadDay{
+				CardioTRIMP: d.TRIMP, HasHR: d.HRMin > 0, MuscularTRIMP: d.MuscularTRIMP,
+			}
+		}
+		rolled = append(rolled, scoring.HRCoverageDay{Day: d.Day, TRIMP: d.TRIMP, Listed: d.HRListed, Workouts: d.HRWorkouts})
+	}
+	cov := scoring.NewHRCoverage(rolled)
+	// The workouts whose load depends on their heart rate: the visible, non-Train
+	// ones with an avg_hr (its stored load counts when no rollup integrated its
+	// curve) and the rated ones without (the rating counts then). A Train
+	// session's workout carries its load in the muscular part (its sets), so
+	// neither adds cardio (D308).
+	for _, workout := range workouts {
+		if workout.SessionID != nil || workout.Source == model.SessionSource {
+			continue
+		}
+		day := workout.Start.In(loc).Format(dayLayout)
+		if day < firstDay || day > to {
+			continue
+		}
+		rated := ratingsOn && workout.SessionRPE != nil && scoring.ValidWorkoutRPE(*workout.SessionRPE)
+		if workout.AvgHR == nil && !rated {
+			continue
+		}
+		// A workout counts on its local date whether or not the date has a score
+		// row: a phone-only day is exactly the case the rating is for.
+		input := inputs[day]
+		if rated {
+			input.HasRating = true
+		}
+		// No rollup integrated a curve for it: its load is the average-heart-rate
+		// one scoring stored (null: not scored yet), or the rating's.
+		if !cov.Covers(workout.Workout, loc) {
+			switch {
+			case workout.AvgHR != nil:
+				if workout.TRIMP != nil {
+					input.CardioTRIMP += *workout.TRIMP
+				}
+				input.HasHR = true
+			case rated:
+				input.RatedTRIMP += scoring.RatedWorkoutTRIMP(workout.End.Sub(workout.Start).Minutes(), *workout.SessionRPE)
+			}
+		}
+		inputs[day] = input
+	}
+	for i := range rows {
+		load := scoring.TrainingLoadOn(rows[i].Day, inputs, firstSessionDay)
+		rows[i].TrainingLoad = &load
+	}
+	return nil
 }
 
 // day is the Today / Sleep "Day" / Strain view: the score, last night in
@@ -156,6 +286,10 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 	out := model.DayDetail{Workouts: workouts,
 		Score: model.DailyScore{Day: day, State: model.StateCalibrating, Details: map[string]any{}}}
 	if len(scores) > 0 {
+		if err := h.withTrainingLoad(r, loc, scores); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
 		if err := h.withDayEnergy(ctx, user, day, day, now, scores); err != nil {
 			httpx.Fail(w, r, err)
 			return

@@ -12,5 +12,5 @@ One code-reviewer pass on `origin/feat/sync-fitness-types...HEAD`, 2026-11-27. N
 | n3 | nit | A stored day after local today (travel west) is `partial_day: false` with a full estimate | Counted as partial with nothing elapsed |
 
 Checked and sound (reviewer): user scoping, the diary guard (test renames the meals table), existing nutrition routes
-unchanged, Henry coefficients, confidence/missing/rounding/DST tests, no health values in logs, migration 0070 and its
+unchanged, Henry coefficients, confidence/missing/rounding/DST tests, no health values in logs, migration 0070 (now 0076) and its
 grant parity, idempotent rescore, goldens and no model bump, response shape.
