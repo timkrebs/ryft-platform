@@ -1919,10 +1919,13 @@ content-type: application/json
 
 **The write paints `[from, until]`** (an open `until`: every day from `from` on) with the status; `normal` paints
 "no status". Whatever was stored on those days is replaced: a period that started earlier ends the day before `from`;
-one that lies inside the range is removed; one that runs past `until` starts the day after it. A painted status
-period that touches or overlaps a period of the same status outside the range is joined with it into one. So:
+one that lies inside the range is removed; one that runs past `until` starts the day after it, unless it has the
+same status: then `until` ends it (nothing of it is left after `until`). A period of the same status that ends on
+the day before `from` or covers it is joined with the painted one (it keeps its earlier start). So:
 
 - `PUT {"status":"sick"}`: sick from today, open; whatever covered today and later is replaced.
+- `PUT {"status":"sick","until":"2026-12-03"}` while sick since 2026-11-28 with no end: one period, sick
+  2026-11-28 to 2026-12-03 (this is how an end date is set on a running status).
 - `PUT {"status":"normal"}`: no status from today on: the period that covers today ends yesterday (one that started
   today is removed) and every later one is removed; past days keep theirs.
 - `PUT {"status":"normal","from":"2026-11-10","until":"2026-11-14"}`: removes the status of those five days only

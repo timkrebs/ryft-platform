@@ -8644,7 +8644,9 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   have kept data the user can neither see nor export, Art. 15/20); they are kept until the user removes them or the
   account, like the journal.
 - **`PUT` paints a range.** `PUT /v1/me/status {status, from?, until?}` replaces whatever covered `[from, until]`
-  (truncating or splitting neighbours, joining a touching period of the same status), so the same body twice gives
+  (truncating or splitting neighbours; a same-status period ending on `from − 1` or covering `from` is joined, and
+  the part of a same-status period after `until` is dropped, so `PUT sick until X` sets an end date on a running sick
+  period instead of re-joining it; found reviewing Codex's draft), so the same body twice gives
   the same periods (D100's spirit for a non-event write) and periods never overlap. `normal` paints "no status" over
   the range by the same rule (code-reviewer on #281: one rule, and a wrong past entry can be corrected without
   `DELETE`ing the history). A status may start 30 days back ("sick since Monday"), never forward; `normal` may start
