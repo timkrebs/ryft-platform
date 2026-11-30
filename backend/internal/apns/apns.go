@@ -100,6 +100,11 @@ const (
 	PushBackground = "background"
 )
 
+// Immediately as a Notification's Expiration sends apns-expiration 0: APNs
+// tries the device once and does not store the notification for a device that
+// is offline (deliver now or never, D327).
+var Immediately = time.Unix(0, 0)
+
 // Notification is one request to one device.
 type Notification struct {
 	Token      string // device token, hex
@@ -107,6 +112,8 @@ type Notification struct {
 	PushType   string // PushAlert or PushBackground
 	Payload    []byte // the JSON body ({"aps": …})
 	CollapseID string // replaces an undelivered earlier notification with the same id
+	// Expiration is when APNs stops trying a device that is offline; zero sends
+	// no header (APNs' default), Immediately sends 0.
 	Expiration time.Time
 	// BeforeResend, when set, runs before the request goes again after
 	// ExpiredProviderToken. Its error stops the resend; Send returns it with

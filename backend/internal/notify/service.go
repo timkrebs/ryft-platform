@@ -145,7 +145,7 @@ func (s *Service) morning(ctx context.Context, ev model.ScoredEvent) error {
 	}
 	return s.deliver(ctx, &r, model.NotifyMorningScore, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
 		m := Morning(ev.Day, *score.Recovery, score.Readiness, score.State, r.Loc, lang)
-		return m.Payload(), m.Category + "-" + ev.Day, m.Expires
+		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	})
 }
 
@@ -203,7 +203,7 @@ func (s *Service) session(ctx context.Context, ev model.SessionScoredEvent) erro
 		} else {
 			m = Session(ev.Day, ev.SessionID.String(), n.Title, strain, len(n.PRs), now, lang)
 		}
-		return m.Payload(), m.Category + "-" + ev.SessionID.String()[:8], m.Expires
+		return m.Payload(), m.Category + "-" + ev.SessionID.String()[:8], m.Expiration()
 	})
 }
 
@@ -244,7 +244,7 @@ func (s *Service) CheckStale(ctx context.Context) error {
 		uctx := logx.WithFields(ctx, &f)
 		if err := s.deliver(uctx, &r, model.NotifySyncStale, day, apns.PushAlert, func(string) ([]byte, string, time.Time) {
 			m := Stale(day, hours, now)
-			return m.Payload(), m.Category + "-" + day, m.Expires
+			return m.Payload(), m.Category + "-" + day, m.Expiration()
 		}); err != nil {
 			s.Log.ErrorContext(uctx, "sync stale", "err", err)
 		}

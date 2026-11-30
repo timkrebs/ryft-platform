@@ -507,6 +507,80 @@ func TestSessionNotifications(t *testing.T) {
 	}
 }
 
+// D327: an alert with health values goes out deliver-now-or-never
+// (apns-expiration 0), so APNs never stores it for an offline phone whose token
+// another account may take over. Silent refreshes and SYNC_STALE keep theirs.
+func TestExpirationPerKind(t *testing.T) {
+	morningAt := time.Date(2026, 10, 19, 7, 30, 0, 0, berlin)
+	sessionAt := time.Date(2026, 10, 19, 19, 0, 0, 0, berlin)
+	ended, strain := sessionAt.Add(-20*time.Minute), 11.2
+	notice := store.SessionNotice{Title: "Upper A", Status: model.SessionCompleted, EndedAt: &ended, Strain: &strain,
+		PRs: []store.PRNotice{{ExerciseEN: "Bench press", ExerciseDE: "Bankdrücken", Kind: model.PRE1RM, Value: 101.3}}}
+	session := events.NotifyMessage{SessionScored: &model.SessionScoredEvent{UserID: uuid.New(), SessionID: uuid.New(), Day: "2026-10-19"}}
+
+	// expect checks every push of a kind (category prefix of the collapse id).
+	expect := func(t *testing.T, sent []apns.Notification, prefix string, want time.Time) {
+		t.Helper()
+		n := 0
+		for _, s := range sent {
+			if strings.HasPrefix(s.CollapseID, prefix) {
+				n++
+				if !s.Expiration.Equal(want) {
+					t.Errorf("%s: expiration %v, want %v", s.CollapseID, s.Expiration, want)
+				}
+			}
+		}
+		if n == 0 {
+			t.Errorf("no %s push sent: %+v", prefix, sent)
+		}
+	}
+
+	t.Run("morning score and its refresh", func(t *testing.T) {
+		s, _, ap := service(morningAt, model.NotificationPrefs{})
+		if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, ap.sent, model.NotifyMorningScore+"-", apns.Immediately)
+		expect(t, ap.sent, "refresh-", morningAt.Add(6*time.Hour))
+	})
+	t.Run("session scored", func(t *testing.T) {
+		s, st, ap := service(sessionAt, model.NotificationPrefs{})
+		st.session = notice
+		if err := s.Handle(context.Background(), session); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, ap.sent, model.NotifySessionScored+"-", apns.Immediately)
+	})
+	t.Run("record", func(t *testing.T) {
+		s, st, ap := service(sessionAt, model.NotificationPrefs{Categories: map[string]bool{model.NotifySessionScored: false}})
+		st.session = notice
+		if err := s.Handle(context.Background(), session); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, ap.sent, model.NotifyPR+"-", apns.Immediately)
+	})
+	t.Run("sync stale", func(t *testing.T) {
+		now := time.Date(2026, 10, 19, 12, 0, 0, 0, berlin)
+		s, st, ap := service(now, model.NotificationPrefs{})
+		old := now.Add(-21 * time.Hour)
+		r := st.recipient
+		r.LastSample = &old
+		st.stale = []store.Recipient{r}
+		if err := s.CheckStale(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, ap.sent, model.NotifySyncStale+"-", now.Add(6*time.Hour))
+	})
+	t.Run("refresh after sync", func(t *testing.T) {
+		now := time.Date(2026, 10, 21, 8, 0, 0, 0, berlin)
+		s, st, ap := service(now, model.NotificationPrefs{})
+		if err := s.Handle(context.Background(), events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: st.recipient.ID, Day: "2026-10-21"}}); err != nil {
+			t.Fatal(err)
+		}
+		expect(t, ap.sent, "refresh-", now.Add(6*time.Hour))
+	})
+}
+
 func TestCheckStale(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, berlin)
 	s, st, ap := service(now, model.NotificationPrefs{})

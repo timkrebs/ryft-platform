@@ -111,6 +111,24 @@ func TestSendAlert(t *testing.T) {
 	}
 }
 
+// D327: Immediately sends apns-expiration 0 (deliver now or never); no
+// expiration sends no header.
+func TestExpirationHeader(t *testing.T) {
+	f, c := newFake(t)
+	for _, exp := range []time.Time{Immediately, {}} {
+		if _, err := c.Send(context.Background(), Notification{Token: "abc", Env: Sandbox, PushType: PushAlert,
+			Payload: []byte(`{}`), Expiration: exp}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := f.requests[0].Header.Values("apns-expiration"); len(got) != 1 || got[0] != "0" {
+		t.Errorf("Immediately: apns-expiration %q, want [\"0\"]", got)
+	}
+	if got := f.requests[1].Header.Values("apns-expiration"); len(got) != 0 {
+		t.Errorf("zero: apns-expiration %q, want none", got)
+	}
+}
+
 func TestBackgroundPriorityAndGoneTokens(t *testing.T) {
 	f, c := newFake(t)
 	res, _ := c.Send(context.Background(), Notification{Token: "abc", Env: Production, PushType: PushBackground, Payload: []byte(`{}`)})

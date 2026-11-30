@@ -1802,9 +1802,11 @@ An alert's payload:
 
 `category` is the `UNNotificationCategory` identifier, `thread-id` groups by category,
 `mutable-content` lets a Notification Service Extension attach the ring. A notification
-replaces an undelivered one of the same category and day (`apns-collapse-id`) and
-expires at the end of the local day (`MORNING_SCORE`), after 12 h (`SESSION_SCORED`,
-`PR`) or 6 h (`SYNC_STALE`). Arguments are formatted for the registered `locale`:
+replaces an undelivered one of the same category and day (`apns-collapse-id`). An alert
+with health values (`MORNING_SCORE`, `SESSION_SCORED`, `PR`) is deliver-now-or-never
+(`apns-expiration: 0`, D327): APNs does not keep it for a phone that is offline, so it
+cannot arrive later, after another account took over the install. `SYNC_STALE`
+expires after 6 h. Arguments are formatted for the registered `locale`:
 `82%` / `82 %`, `11.2` / `11,2`, exercise names in English or German.
 
 The keys, as the app ships them in `Localizable.xcstrings` (`%@` and positional
@@ -5267,6 +5269,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-11-30 | **[Push](#push-notifications): alerts with health values are deliver-now-or-never (D327 I8).** `MORNING_SCORE`, `SESSION_SCORED` and `PR` go out with `apns-expiration: 0`: a phone offline at send time does not get them later. `SYNC_STALE` and the silent refresh keep their expiration. Payloads, keys and texts are unchanged. **The app:** nothing; the values are in the app when it is opened. **Swift:** none. |
 | 2026-11-30 | **`POST /v1/devices/{id}/push` binds a token and install to one account (D327).** Registration atomically removes any other account's binding of the same token or install ID, even when the install gets a new token. Registering the same install again replaces the account's token. A registration sent before its account signed out of the install and arriving after another account registered it answers `204` and changes nothing (the older access token loses). So does an account's own registration that would move its token to another install ID when it was sent with an older access token than the one that bound the token. Request and response shapes are unchanged; the app needs no change. |
 | 2026-11-30 | **Admin only: `PUT /v1/admin/flags/{key}` refuses a deleted account's id (400, names it)** (D328). **Fields:** none. **The app:** nothing. **Swift:** none. |
 | 2026-11-30 | **`POST /v1/sync`: the `unit` of a `vo2max` or `heart_rate_recovery` sample is at most 32 bytes** (D311 amended; platform PR #271, Codex round 3). A longer one drops that sample and counts it in `ignored.samples.unknown_type`, like a sample outside its bound; the rest of the request is stored and the answer is `200`, never a `422` (app request SV1, RFT-126). No shape change. **The app:** nothing to do; it sends `ml/kg/min` and `bpm`. The Fitness tiles on `GET /v1/days` and `GET /v1/days/{day}` are unchanged. |

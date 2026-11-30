@@ -8817,12 +8817,26 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   when its `iat` is older than the token's stored `auth_iat`: moved back, the row would carry the older `iat`,
   and a signed-out account's delayed `POST` newer than that, but older than the binding it replaced, would take
   the token (Codex round 3 of #283). A newer sign-in of the first account takes the install back. Server-only: the app sends nothing new.
+- **I8.** An alert that shows health values (`MORNING_SCORE`: recovery and readiness; `SESSION_SCORED`: strain;
+  `PR`: the record) goes out with `apns-expiration: 0`, deliver now or never (`apns.Immediately`,
+  `Message.Expiration`). Otherwise APNs stores an alert it accepted for an offline phone and delivers it when the
+  phone comes back, possibly after another account took over the install's token, past I6's check. Silent
+  refreshes (6 hours) and the value-free `SYNC_STALE` (6 hours) keep their expiration. Cost: a phone that is
+  offline at send time never gets that day's score or session alert; the app shows the values when opened, and
+  the silent refresh still arrives later (Codex round 4 of #283, the architect's choice).
 - A refused or failed `POST` (for example, an invite gate or an offline install) leaves the previous account's
   binding in place until registration by the new account succeeds. The claim-on-authenticate in open PR #231
   covers that case and is compatible with device uniqueness.
 - **Accepted risks** (privacy review of #283, round 1):
   - *Check to APNs.* A handoff in the instant between I6's read and APNs taking the push still delivers that one
     push to the install. Closing it needs a lock held across the APNs call; the window is one round trip.
+  - *An online phone right after the handoff* (I8). APNs passes an alert straight to an online phone, so an
+    alert for account A that APNs takes just before B registers on the same install (or the same token) reaches
+    B's lock screen with A's values. `apns-expiration: 0` closes only the stored-while-offline path. The window is
+    that same round trip plus the device's delivery.
+  - *Open product option, the user's decision:* alerts with generic text ("Your morning score is ready") and the
+    values fetched in the app after it is opened under the signed-in account. That closes every handoff path for
+    health values, at the cost of the values on the lock screen. Not done here: alert texts are unchanged.
   - *A delayed `POST` after the sign-out but before the next account registers.* It binds the install to the
     signed-out account again (no newer binding to order against), until the next account registers there. That
     is the outcome of a sign-out `DELETE` that never arrived (offline at sign-out), which no server can tell
