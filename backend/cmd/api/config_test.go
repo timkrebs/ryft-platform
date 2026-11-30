@@ -40,7 +40,8 @@ func TestRemoteConfig(t *testing.T) {
 	want := map[string]bool{"train.enabled": true, "sleep.planner": true, "today.redesign": false,
 		"coach.enabled": false, "push.enabled": false, "physiology.card": false, "train.import": false,
 		"analytics.enabled": false, model.FlagNutrition: false, model.FlagNutritionDiary: false, "connect.garmin": false,
-		model.FlagRecoveryCheckin: false, model.FlagSyncFitnessTypes: false, "app.structure_v2": false}
+		model.FlagRecoveryCheckin: false, model.FlagSyncFitnessTypes: false, "app.structure_v2": false,
+		model.FlagTodayRecommendation: false}
 	if c.TTLSec != 21600 || len(c.Flags) != len(want) {
 		t.Fatalf("config %+v", c)
 	}

@@ -9,7 +9,7 @@ import (
 // TrendSummary wraps a metric's points with the window's mean (one decimal),
 // minimum and maximum; all three are nil when there are no points.
 func TrendSummary(metric, rng, from, to string, points []model.TrendPoint, baseline *float64) model.Trend {
-	t := model.Trend{Metric: metric, Range: rng, From: from, To: to, Points: points, Baseline: baseline}
+	t := model.Trend{Metric: metric, Range: rng, From: from, To: to, Points: points, Baseline: baseline, StatusPeriods: []model.StatusPeriod{}}
 	if t.Points == nil {
 		t.Points = []model.TrendPoint{}
 	}

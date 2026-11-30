@@ -69,9 +69,9 @@ func (s *Store) ScoredDays(ctx context.Context, id uuid.UUID) (int, error) {
 // merge. The transaction is then rolled back whole and run once more: the pass has finished or is waiting
 // behind the merge's locks by then.
 func (s *Store) MergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool) (MergeResult, error) {
-	res, err := s.mergeUsers(ctx, from, to, dryRun)
+	res, err := s.mergeUsers(ctx, from, to, dryRun, namesAthleteStatus)
 	if isDeadlock(err) {
-		res, err = s.mergeUsers(ctx, from, to, dryRun)
+		res, err = s.mergeUsers(ctx, from, to, dryRun, namesAthleteStatus)
 	}
 	return res, err
 }
@@ -82,7 +82,7 @@ func isDeadlock(err error) bool {
 	return errors.As(err, &pg) && pg.Code == "40P01"
 }
 
-func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool) (MergeResult, error) {
+func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool, namesStatus func(string) bool) (MergeResult, error) {
 	var res MergeResult
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -115,7 +115,7 @@ func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool)
 		}
 	}
 	m := merger{ctx: ctx, tx: tx, from: from, to: to}
-	if err := m.run(&res); err != nil {
+	if err := m.run(&res, namesStatus); err != nil {
 		return res, err
 	}
 	if dryRun {
@@ -192,6 +192,23 @@ func (m merger) move(table, keep, rule string) (MergeTable, error) {
 	return t, nil
 }
 
+// moveStatusPeriods checks the destination's existing grant before any consent
+// is copied. An overlapping destination period wins the entire source period.
+func (m merger) moveStatusPeriods(namesStatus func(string) bool) (MergeTable, error) {
+	consent, err := currentConsent(m.ctx, m.tx, m.to)
+	if err != nil {
+		return MergeTable{}, err
+	}
+	const table = "athlete_status_periods"
+	if consent == nil || !namesStatus(consent.PolicyVersion) {
+		n, err := m.count(`SELECT count(*) FROM athlete_status_periods WHERE user_id=$1`, m.from)
+		return MergeTable{Table: table, Dropped: n, Rule: "destination consent required"}, err
+	}
+	return m.move(table, `NOT EXISTS (SELECT 1 FROM athlete_status_periods t WHERE t.user_id=$2
+		AND (t.until_date IS NULL OR t.until_date >= s.from_date)
+		AND (s.until_date IS NULL OR s.until_date >= t.from_date))`, "overlap: destination period kept")
+}
+
 // columns lists a table's columns in order, for copies that change user_id.
 func (m merger) columns(table string) ([]string, error) {
 	rows, err := m.tx.Query(m.ctx, `SELECT attname::text FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0
@@ -239,7 +256,7 @@ func (m merger) ids(q string) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
-func (m merger) run(res *MergeResult) error {
+func (m merger) run(res *MergeResult, namesStatus func(string) bool) error {
 	if err := m.tx.QueryRow(m.ctx, `SELECT min(t) FROM (
 		  SELECT min(start_at) AS t FROM samples WHERE user_id = $1
 		  UNION ALL SELECT min(start_at) FROM sleep_segments WHERE user_id = $1
@@ -287,6 +304,11 @@ func (m merger) run(res *MergeResult) error {
 		"same wake day: to's kept")); err != nil {
 		return err
 	}
+	periods, err := m.moveStatusPeriods(namesStatus)
+	if err != nil {
+		return statusStoreError{err}
+	}
+	res.Tables = append(res.Tables, periods)
 	if err := add(m.move("devices", `NOT EXISTS (SELECT 1 FROM devices t WHERE t.user_id = $2 AND t.id = s.id)`,
 		"same device id: to's kept")); err != nil {
 		return err

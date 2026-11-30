@@ -133,7 +133,8 @@ func (h *handler) days(w http.ResponseWriter, r *http.Request) {
 }
 
 // withTrainingLoad fills scored rows (oldest first, as DailyScores returns them)
-// from one shared lookback: the 27 days before the first row through the last
+// from one shared lookback: 27 days before the first row, or 28 while
+// today.recommendation uses the load of the preceding day, through the last
 // (docs/API.md → Training load; SCORING.md → Training load (Fitness); D308).
 // The span follows the rows, not the request, so a wide ?from= reads no more
 // than the scored days need. A fixed number of queries per request: the day
@@ -166,7 +167,15 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 	to := last.Format(dayLayout)
 	// Postgres has no year 0: the lookback of a row in year 1 starts at 0001-01-01.
 	minDay := time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
-	first = first.AddDate(0, 0, 1-scoring.TrainingLoadWindowDays)
+	todayOn, err := h.st.TodayRecommendationEnabled(ctx, userID)
+	if err != nil {
+		return err
+	}
+	lookbackDays := 1 - scoring.TrainingLoadWindowDays
+	if todayOn {
+		lookbackDays--
+	}
+	first = first.AddDate(0, 0, lookbackDays)
 	if first.Before(minDay) {
 		first = minDay
 	}
@@ -254,6 +263,9 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 	for i := range rows {
 		load := scoring.TrainingLoadOn(rows[i].Day, inputs, firstSessionDay)
 		rows[i].TrainingLoad = &load
+	}
+	if todayOn {
+		return h.withTodayRecommendation(r, rows, firstDay, ratingsOn, inputs, firstSessionDay)
 	}
 	return nil
 }

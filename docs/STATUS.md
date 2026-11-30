@@ -1,5 +1,14 @@
 # RYFT platform — status
 
+## M3 implementation (behind today.recommendation)
+
+The day reads compute the strain target, sleep regularity and social jetlag. The status switch stores local-day
+periods, marks Trends and makes the Nutrition plan protective for sick days. Migrations 0081 and 0082 (renumbered
+after #283's 0079/0080) ship the flag at 0 % and add the status table. Setting a non-normal status and applying stored periods require a
+privacy version that names the data. Status history and removal remain available. Frozen Nutrition plans hold no
+status: readers apply the sick mode per date under the flag and the naming grant. A status write must be made under
+the same grant that admitted the request. See D331 and D332 (Codex round 1).
+
 ## C1 PR 6: muscle freshness is served (2026-11-27, D309)
 
 Done (branch `feat/muscle-freshness`): `GET /v1/days/{day}` serves `DayDetail.muscles` as the D304 contract says. It is `null` before the account's first completed session, then 18 entries. The model is pure (`internal/scoring/freshness.go`, pinned in `freshness_test.go`, SCORING.md → Muscle freshness): hard sets (primary × 1, secondary × ½, cardio × 0.3), a decay per muscle size, 40 right after ten primary sets. It reads one store query (`internal/store/freshness.go`, `MuscleHistory`), scoped to the user on every joined table. Review: `docs/work/2026-11-27-muscle-freshness/review.md` (with Codex round 1: the next local date's first instant on a skipped midnight, and a read bounded to 90 days through a new index). It is computed on read: no model version, no new HealthKit type, so the D304 guard is untouched. Migration 0078 adds the index `session_sets_user_completed` (a plain `CREATE INDEX`, SHARE lock on `session_sets` for the build). Merge runs `deploy.yml`'s migrate job (0078), then rolls the api with the new field; nothing else changes. Open: the constants are a heuristic for the beta to tune.

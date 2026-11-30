@@ -46,6 +46,25 @@ POLICY=$(curl -fsS "$API_URL/v1/config" -H "Authorization: Bearer $API_KEY" | py
 curl -fsS -o /dev/null -X POST "$API_URL/v1/me/consent" -H "Authorization: Bearer $API_KEY" \
   -H 'Content-Type: application/json' -d "{\"policy_version\":\"$POLICY\",\"app_version\":\"smoke\"}"
 
+if [ "$AUTH_MODE" = apikey ]; then
+  (
+    echo "→ athlete status flag and consent gates (throwaway account)"
+    STATUS_KEY="${API_KEY%%:*}:$(python3 -c 'import uuid; print(uuid.uuid4())')"
+    trap 'curl -sS -o /dev/null -X DELETE "$API_URL/v1/me" -H "Authorization: Bearer $STATUS_KEY" || true' EXIT
+    put_status() {
+      curl -sS -o /dev/null -w '%{http_code}' -X PUT "$API_URL/v1/me/status" -H "Authorization: Bearer $STATUS_KEY" \
+        -H 'Content-Type: application/json' -d "$1"
+    }
+    CODE=$(put_status '{"status":"sick"}')
+    case "$CODE" in
+      403|404) ;;
+      *) echo "✗ PUT /v1/me/status with sick: $CODE, want 403 or 404"; exit 1 ;;
+    esac
+    CODE=$(put_status '{"status":"normal"}')
+    [ "$CODE" = 200 ] || { echo "✗ PUT /v1/me/status with normal: $CODE, want 200"; exit 1; }
+  )
+fi
+
 # Compose sets no APP_ATTEST_TOKEN_KEYS: the App Attest routes answer 501 (D247). Local only, the
 # deployed api has a ring once the warn PR pins it.
 if [ "$AUTH_MODE" = apikey ]; then

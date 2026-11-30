@@ -252,6 +252,7 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		// Recovery without a watch (0064, 0065, D295): the morning check-ins and the session ratings, the
 		// ratings before the workouts they name (the foreign key cascades too).
 		`DELETE FROM recovery_checkins WHERE user_id=$1`,
+		deleteStatusPeriods,
 		`DELETE FROM workout_ratings WHERE user_id=$1`,
 		// Train: sessions cascade to their exercises and sets; plans to
 		// their days, exercises and enrolments.
@@ -272,6 +273,9 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		`DELETE FROM users WHERE id=$1`,
 	} {
 		if _, err := tx.Exec(ctx, q, id); err != nil {
+			if q == deleteStatusPeriods {
+				return statusStoreError{err}
+			}
 			return fmt.Errorf("%s: %w", q, err)
 		}
 	}

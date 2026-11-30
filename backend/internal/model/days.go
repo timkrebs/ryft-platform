@@ -66,9 +66,37 @@ type DailyScore struct {
 	// Set by the api on read: scored, pending, waiting_for_sleep (today), stale (today).
 	ScoringState string `json:"scoring_state"`
 	// Computed on read for scored days; nil on the never-scored placeholder.
-	TrainingLoad *TrainingLoad `json:"training_load"`
-	Energy       *DayEnergy    `json:"energy"` // assembled on read for a stored day
+	TrainingLoad    *TrainingLoad `json:"training_load"`
+	Energy          *DayEnergy    `json:"energy"` // assembled on read for a stored day
+	StrainTarget    *StrainTarget `json:"strain_target"`
+	SleepRegularity *int          `json:"sleep_regularity"`
+	SocialJetlagMin *int          `json:"social_jetlag_min"`
+	AthleteStatus   *string       `json:"athlete_status"`
 }
+
+// StrainTarget is a day's recommended strain range and the inputs that explain it.
+type StrainTarget struct {
+	Min            float64  `json:"min"`
+	Max            float64  `json:"max"`
+	Recovery       int      `json:"recovery"`
+	RecoverySource string   `json:"recovery_source"`
+	Form           *float64 `json:"form"`
+	FormState      *string  `json:"form_state"`
+	Reasons        []string `json:"reasons"`
+}
+
+// Strain target form states and reason values (D331).
+const (
+	FormFresh    = "fresh"
+	FormNeutral  = "neutral"
+	FormFatigued = "fatigued"
+
+	ReasonRecoveryHigh   = "recovery_high"
+	ReasonRecoveryMedium = "recovery_medium"
+	ReasonRecoveryLow    = "recovery_low"
+	ReasonLoadAboveUsual = "load_above_usual"
+	ReasonLoadBelowUsual = "load_below_usual"
+)
 
 // Fitness training-load states, a closed enum.
 const (

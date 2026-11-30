@@ -78,7 +78,11 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		if !ok {
 			return nil
 		}
-		saved := frozenPlan{CoachingPlan: state.Plan}
+		// The row holds no athlete status (D332): the plan and its protective variant, both read without the status
+		// gate, are the same whatever the status; a reader picks the variant per date (frozenPlan). The evaluation's
+		// adherence is therefore measured against the status-independent plan.
+		protectiveOff := state.Protective
+		saved := frozenPlan{CoachingPlan: state.Plan, Protective: &protectiveOff}
 		on, err := recoveryOn(ctx, tx, user)
 		if err != nil {
 			return err
@@ -88,9 +92,15 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 			if err != nil {
 				return err
 			}
-			if shown, ok := live.Coaching.plans[key]; ok && !reflect.DeepEqual(shown.Plan, state.Plan) {
-				off := state.Plan
-				saved = frozenPlan{CoachingPlan: shown.Plan, RecoveryOff: &off}
+			if shown, ok := live.Coaching.plans[key]; ok {
+				if !reflect.DeepEqual(shown.Plan, state.Plan) {
+					off := state.Plan
+					saved.CoachingPlan, saved.RecoveryOff = shown.Plan, &off
+				}
+				if !reflect.DeepEqual(shown.Protective, protectiveOff) {
+					protective := shown.Protective
+					saved.Protective, saved.ProtectiveRecoveryOff = &protective, &protectiveOff
+				}
 			}
 		}
 		projection := score.N2R(h.input(key, false))

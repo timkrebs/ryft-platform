@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "current": {
+      "$ref": "StatusPeriod",
+      "nullable": true
+    },
+    "periods": {
+      "items": {
+        "$ref": "StatusPeriod"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "status": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "current",
+    "periods",
+    "status"
+  ],
+  "title": "StatusState",
+  "type": "object"
+}

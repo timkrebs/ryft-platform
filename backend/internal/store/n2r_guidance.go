@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,16 +15,22 @@ import (
 
 // N2RGuidance evaluates the account's current waking day and finds matching foods.
 func (s *Store) N2RGuidance(ctx context.Context, user uuid.UUID, now time.Time) (model.N2RGuidance, error) {
-	b, err := s.coachingBriefing(ctx, user, now, false)
+	// The guidance's cards come from the same live plan as the briefing's, so the
+	// sick mode (D332) applies here too.
+	b, err := s.coachingBriefing(ctx, user, now, namesAthleteStatus, false)
 	return model.N2RGuidance{Date: b.Date, Score: b.N2R, Biometrics: b.Biometrics, Cards: b.Cards}, err
 }
 
 // CoachingBriefing reuses the existing score and food guidance transaction.
-func (s *Store) CoachingBriefing(ctx context.Context, user uuid.UUID, now time.Time) (model.CoachingBriefing, error) {
-	return s.coachingBriefing(ctx, user, now, true)
+func (s *Store) CoachingBriefing(ctx context.Context, user uuid.UUID, now time.Time, policyOverride ...func(string) bool) (model.CoachingBriefing, error) {
+	namesStatus := namesAthleteStatus
+	if len(policyOverride) != 0 { // the api's test hook; production passes none or the published list
+		namesStatus = policyOverride[0]
+	}
+	return s.coachingBriefing(ctx, user, now, namesStatus, true)
 }
 
-func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.Time, briefing bool) (model.CoachingBriefing, error) {
+func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.Time, namesStatus func(string) bool, briefing bool) (model.CoachingBriefing, error) {
 	out := model.CoachingBriefing{Cards: []model.N2RGuidanceCard{}, Readiness: periodization.ReadinessUnknown, Reasons: []string{}}
 	err := s.nutritionTx(ctx, user, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		p, err := readN2RProfile(ctx, tx, user, false)
@@ -54,7 +61,7 @@ func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 		if briefing {
 			fromDate = parseN2RDay(out.Date, p.Location).AddDate(0, 0, -1).Format(time.DateOnly)
 		}
-		h, err := readN2RHistory(ctx, tx, user, *p, fromDate, today, now)
+		h, err := readN2RHistory(ctx, tx, user, *p, fromDate, today, now, namesStatus)
 		if err != nil {
 			return err
 		}
@@ -104,6 +111,10 @@ func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 			}
 			out.Plan = &state.Plan
 			out.Readiness, out.Reasons, out.Load = state.Readiness, state.Reasons, state.Load
+			if h.Coaching.sick[out.Date] && !slices.Contains(out.Reasons, model.ReasonStatusSick) {
+				// Only next to the plan it explains (D332).
+				out.Reasons = append(slices.Clip(out.Reasons), model.ReasonStatusSick)
+			}
 			out.Cards = append(coachingCards(state, result, now, h.Coaching.days, h.Coaching.plans[previous.Format(time.DateOnly)].Plan), out.Cards...)
 			if briefing {
 				yesterday := parseN2RDay(out.Date, p.Location).AddDate(0, 0, -1).Format(time.DateOnly)

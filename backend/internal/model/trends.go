@@ -34,15 +34,16 @@ type TrendPoint struct {
 
 // Trend is one metric over a 7/30/90-day window for the Trends charts.
 type Trend struct {
-	Metric   string       `json:"metric"`
-	Range    string       `json:"range"` // 7d | 30d | 90d
-	From     string       `json:"from"`
-	To       string       `json:"to"`
-	Points   []TrendPoint `json:"points"` // days with a value only, oldest first
-	Avg      *float64     `json:"avg"`
-	Min      *float64     `json:"min"`
-	Max      *float64     `json:"max"`
-	Baseline *float64     `json:"baseline"` // hrv / rhr only: 30-day baseline as of the last scored day
+	Metric        string         `json:"metric"`
+	Range         string         `json:"range"` // 7d | 30d | 90d
+	From          string         `json:"from"`
+	To            string         `json:"to"`
+	Points        []TrendPoint   `json:"points"` // days with a value only, oldest first
+	Avg           *float64       `json:"avg"`
+	Min           *float64       `json:"min"`
+	Max           *float64       `json:"max"`
+	StatusPeriods []StatusPeriod `json:"status_periods"`
+	Baseline      *float64       `json:"baseline"` // hrv / rhr only: 30-day baseline as of the last scored day
 }
 
 // Insight severities, most urgent first.

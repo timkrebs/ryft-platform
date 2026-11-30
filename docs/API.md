@@ -28,8 +28,8 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Sleep — Planner | three bedtimes for a wake time, the need behind them | `GET /v1/sleep/plan?wake=07:00` |
 | Strain | day strain, zones, TRIMP, steps, active kcal, activities (a workout two sources recorded is listed once, `also_recorded_by`) | `GET /v1/days/{day}` → `score.strain`, `strain`, `workouts` |
 | Strain — workout | HR curve, zones, avg/max HR, TRIMP, strain | `GET /v1/workouts/{id}` |
-| Today — strain target (M3; D331, not served yet) | today's recommended strain range from today's recovery and the training load up to yesterday, why, and the sleep regularity and social jetlag beside it | `GET /v1/days/{day}` → `score.strain_target`, `score.sleep_regularity`, `score.social_jetlag_min`, `score.athlete_status`; `GET /v1/days?from&to` per day (**Today: strain target, sleep regularity, status** under `GET /v1/days`); behind `flags["today.recommendation"]` |
-| Today / Profile — status switch (D332, not served yet) | normal, sick, injured, travelling, on a break, with an optional end date; anything but normal hides the strain target, marks the days in Trends, and `sick` is the Nutrition sick mode | `GET`/`PUT`/`DELETE /v1/me/status`; `DailyScore.athlete_status`; `Trend.status_periods`; behind `flags["today.recommendation"]` |
+| Today — strain target (M3; D331, served behind the flag) | today's recommended strain range from today's recovery and the training load up to yesterday, why, and the sleep regularity and social jetlag beside it | `GET /v1/days/{day}` → `score.strain_target`, `score.sleep_regularity`, `score.social_jetlag_min`, `score.athlete_status`; `GET /v1/days?from&to` per day (**Today: strain target, sleep regularity, status** under `GET /v1/days`); behind `flags["today.recommendation"]` |
+| Today / Profile — status switch (D332, served behind the flag) | normal, sick, injured, travelling, on a break, with an optional end date; anything but normal hides the strain target, marks the days in Trends, and `sick` is the Nutrition sick mode | `GET`/`PUT`/`DELETE /v1/me/status`; `DailyScore.athlete_status`; `Trend.status_periods`; behind `flags["today.recommendation"]` |
 | Fitness — load tiles (D304, D308) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
 | Nutrition — net energy (D304, D310) | intake, active and resting energy and the day's balance, what is missing, how sure it is, whether the day is still going | `GET /v1/days/{day}` → `score.energy`; `GET /v1/days?from&to` → `energy` per day (**Net energy** under `GET /v1/days`) |
 | Fitness — VO₂ max, heart-rate recovery, active time, zones, muscle freshness (D304, D309) | VO₂ max with its 7-day change, heart-rate recovery, active minutes, active kcal, the five heart-rate zones, a freshness figure per muscle | `GET /v1/days/{day}` → `score.vo2max`, `vo2max_delta_7d`, `hrr_bpm`, `active_min`, `score.active_kcal`, `strain.zone_min`, `muscles` (**Fitness tiles** under `GET /v1/days`) |
@@ -101,7 +101,7 @@ not on the message. Closed enum:
 
 | `code` | Status | Do |
 | --- | --- | --- |
-| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
+| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
 | `consent_required` | `403` | `POST /v1/sync`, `POST /v1/train/import`, `POST /v1/me/connections/{provider}/start` or `/confirm`, and (behind the flag `recovery.checkin`) `PUT /v1/recovery/checkins/{date}` or `PUT /v1/workouts/{id}/rpe` without a consent to the current privacy policy (`GET /v1/config` → `privacy_policy_version`): show the consent screen, `POST /v1/me/consent`, then send again. Reads keep working. **D306:** also `PATCH /v1/me` whose body sets `sex` or `weight_kg` to a value without a consent to a policy version that names them; the whole request is refused, so `goal`, a `null` and the other fields in it are not applied (a body whose `sex` and `weight_kg` are absent or `null` is never refused for consent: clearing needs no consent, D316). **D332 (not served yet):** also `PUT /v1/me/status` with a status other than `normal` without a consent to a policy version that names the status (`normal` is never refused). |
 | `consent_changed` | `409` | `POST /v1/me/consent` only (D319): another grant or a withdrawal of this account (another device, an earlier request still on its way) was recorded after this request read the account, so **nothing was recorded**, and a withdrawal is never undone by a grant sent before it. Read `GET /v1/me` again. If its `consent` still does not match `GET /v1/config` → `privacy_policy_version`, keep the consent screen and let the user agree again (a new request); never send the same request again on your own. Builds without the case read it as no code: an error on the consent step, which the user taps again. |
 | `import_in_progress` | `429` | `POST /v1/train/import` while another import of this account is still running (this device's earlier request, or another device): wait `Retry-After` (10) seconds and send the same request again. It is safe: nothing of this request was processed. |
@@ -1727,7 +1727,7 @@ user and flag, so raising a rollout only adds users. The operator sets flags
 | `nutrition.diary_enabled` | off (disabled at 0% until the diary cohort is authorized) |
 | `recovery.checkin` | off (enabled, 0 %: on only for allow-listed testers, and only after a published privacy version names the check-in; no percentage rollout without a new decision; served from 2026-11-27, D295) |
 | `app.structure_v2` | off (enabled, 0 %, an empty allow-list: on only for allow-listed testers; from 2026-11-28, D314) |
-| `today.recommendation` | off (enabled, 0 %, an empty allow-list; not served yet: from the M3 implementation, D331, D332). The strain target, sleep regularity, social jetlag, the status switch and the Nutrition sick mode; the status itself needs a privacy version that names it |
+| `today.recommendation` | off (enabled, 0 %, an empty allow-list; D331, D332). The strain target, sleep regularity, social jetlag, the status switch and the Nutrition sick mode; the status itself needs a privacy version that names it |
 
 `app.structure_v2` (D314; migration 0072) is the app's switch for its new structure (app #155: the new tabs, Profile behind the avatar, Quick log). No endpoint checks it, and every route answers the same whatever its value; the app shows the new structure only while it is `true` in its last answer, and the old one when it is `false` or absent (a server before 2026-11-28). Turning it off returns the app to the old structure at its next config (within `ttl_sec`) and deletes nothing.
 
@@ -1880,7 +1880,7 @@ An account that already has access gets `204` without using the code. Only for a
 `Retry-After: 5` (and no `code`) when the account's email cannot be checked right now: send the same request
 again. The request and the app's handling do not change (Admin routes → Invites for a person has the rules).
 
-### `GET` · `PUT` · `DELETE /v1/me/status` — the status switch (D332, not served yet)
+### `GET` · `PUT` · `DELETE /v1/me/status` — the status switch (D332, served behind the flag)
 
 One status per account: `normal`, `sick`, `injured`, `travelling` or `on_break` ("on a break"), with an optional end
 date. Anything but normal hides the strain target (`DailyScore.strain_target` is `null`), marks the days in Trends
@@ -1890,7 +1890,8 @@ says something about the user's health, so storing one needs consent to a privac
 
 **Served** behind the flag `today.recommendation` (`GET /v1/config`), enabled at 0 %. While the flag is off for the
 account, `PUT` with a status other than `normal` answers `404` without a `code` (hide the switch; drop nothing local);
-`GET`, `PUT` with `normal` and `DELETE` keep working, so a stored status can always be seen and removed. A server
+`GET`, `PUT` with `normal` and `DELETE` keep working, so a stored status can always be seen and removed. `GET` and
+`DELETE` are also outside the beta gate (never `invite_required`), like the Nutrition export; `PUT` is not. A server
 older than the implementation answers every route here `404` without a `code` (an unknown route).
 
 **Stored periods count only while both hold:** the flag is on for the account **and** its current consent is to a
@@ -1902,10 +1903,8 @@ not name it) they count nowhere: `DailyScore.athlete_status` is `null`, the stra
 The status is kept as **periods**: `from` and `until` are local days (`users.tz`), both inclusive; `until: null`
 means "until I change it". A period whose `until` has passed ends by itself: the next day is normal, with no request.
 
-```http
-HTTP/2 200
-content-type: application/json
-
+<!-- type: model.StatusState -->
+```json
 { "status": "sick",
   "current": { "status": "sick", "from": "2026-11-29", "until": "2026-12-03", "updated_at": "2026-11-29T07:42:10Z" },
   "periods": [
@@ -1927,10 +1926,8 @@ gets the time of that write).
 
 **`PUT /v1/me/status`** with `StatusPut` → `200 StatusState`:
 
-```http
-PUT /v1/me/status
-content-type: application/json
-
+<!-- type: model.StatusPut -->
+```json
 { "status": "sick", "from": "2026-11-29", "until": "2026-12-03" }
 ```
 
@@ -1967,7 +1964,8 @@ The same body twice leaves the same periods (only `updated_at` moves): retrying 
 **`DELETE /v1/me/status`** → `204`: removes every stored period (today becomes normal, the marks in Trends go). It
 is idempotent and works whatever the flag. Account deletion erases the periods. An account merge moves them only
 when the target account's consent names the status (else they are dropped, as the target never agreed to store
-them), and the target's own periods win where they overlap. The app's data export takes them from `GET`.
+them), and the target's own periods win where they overlap: a moved period that overlaps one of the target's is
+dropped whole. `GET` and `DELETE` are outside the beta gate. The app's data export takes them from `GET`.
 
 ### `GET /v1/me/sync` — what the server has, and what it is doing with it
 
@@ -2222,10 +2220,10 @@ scored days in `[from, to]`, oldest first; days that were never scored are absen
 | `model_version` | string? | The scoring model that computed it (`GET /v1/model`), e.g. `2026.10.1`; `null` for rows scored before versions existed, until they are rescored. A row whose version differs from `GET /v1/model` → `current` will move when it is rescored. |
 | `training_load` | `TrainingLoad?` | D304, D308. Cardio and muscular load over the last 7 days against the last 28, with the optimal band. Computed on read for every scored day, including today so far. `null` on the never-scored placeholder of `GET /v1/days/{day}`. See **Training load** below. Not `CoachingBriefing.training_load`. |
 | `energy` | `DayEnergy?` | D304, D310. Intake, active and resting energy and the day's net balance (see **Net energy** below). **Assembled on read.** |
-| `strain_target` | `StrainTarget?` | D331, not served yet. Today's recommended strain range (0–21) from the day's recovery and the training load up to the day before. **Computed on read.** `null` while `flags["today.recommendation"]` is off for the account, without a recovery, on a wearable day still calibrating with `short_history`, and on a day whose `athlete_status` is not `null`. **Today: strain target, sleep regularity, status** below. |
-| `sleep_regularity` | int? | D331, not served yet. 0–100: how alike the main sleep windows of the last 8 nights were, compared each night with the night before (an approximation of the Sleep Regularity Index). Needs 4 such pairs. Not `sleep_consistency`. `null` while the flag is off. |
-| `social_jetlag_min` | int? | D331, not served yet. Minutes between the sleep midpoint of weekend nights (waking on Saturday or Sunday) and that of weekday nights, over the 28 nights ending on `day`. Needs 2 weekend and 5 weekday nights. `null` while the flag is off. |
-| `athlete_status` | string? | D332, not served yet. The status the user set for `day` (`sick`, `injured`, `travelling`, `on_break`; **open**: show an unknown value like `on_break`), `null` for normal. Set with `PUT /v1/me/status`. `null` while the flag is off. Not `state`, `scoring_state` or `coverage.status`. |
+| `strain_target` | `StrainTarget?` | D331, served behind the flag. Today's recommended strain range (0–21) from the day's recovery and the training load up to the day before. **Computed on read.** `null` while `flags["today.recommendation"]` is off for the account, without a recovery, on a wearable day calibrating with `short_history` or a null reason, and on a day whose `athlete_status` is not `null`. **Today: strain target, sleep regularity, status** below. |
+| `sleep_regularity` | int? | D331, served behind the flag. 0–100: how alike the main sleep windows of the last 8 nights were, compared each night with the night before (an approximation of the Sleep Regularity Index). Needs 4 such pairs. Not `sleep_consistency`. `null` while the flag is off. |
+| `social_jetlag_min` | int? | D331, served behind the flag. Minutes between the sleep midpoint of weekend nights (waking on Saturday or Sunday) and that of weekday nights, over the 28 nights ending on `day`. Needs 2 weekend and 5 weekday nights. `null` while the flag is off. |
+| `athlete_status` | string? | D332, served behind the flag. The status the user set for `day` (`sick`, `injured`, `travelling`, `on_break`; **open**: show an unknown value like `on_break`), `null` for normal. Set with `PUT /v1/me/status`. `null` while the flag is off or the current consent version does not name the status. Not `state`, `scoring_state` or `coverage.status`. |
 | `vo2max` | number? | D304, from the platform PR `days: VO2 max with its 7-day change, heart-rate recovery, active time`. ml/kg/min: the newest `vo2max` reading in the 30 days up to the day's end; `null` without one. **`null` unless the account's current consent is to a privacy policy version that covers the Fitness types** (see `active_min`): without it the server does not read the account's `vo2max` samples for this field. |
 | `vo2max_delta_7d` | number? | D304, from the platform PR `days: VO2 max with its 7-day change, heart-rate recovery, active time`. `vo2max` minus the same value as of 7 days earlier; `null` when either is `null`, and **`null` unless a `vo2max` reading lies within the last 7 days up to the day's end** (an older reading alone is not a change). The earlier value is the `vo2max` the same rule gives for the day 7 days earlier, from whichever source it came (a switch to another device's estimate is a change), and both are taken as shown, with one decimal, so the change is exactly the difference of the two values (D311). **Also `null` when the day 7 days earlier has no stored score** (no `daily_scores` row, so the app was never shown a `vo2max` for it), even if a reading lies in its window. **`null` unless the account's current consent is to a privacy policy version that covers the Fitness types** (see below). |
 | `hrr_bpm` | number? | D304, from the platform PR `days: VO2 max with its 7-day change, heart-rate recovery, active time`. Heart-rate recovery in bpm: the mean of the day's `heart_rate_recovery` samples (the 1-minute drop after a workout) from 0 to 120 bpm, both inclusive (0 counts); `null` without one. **`null` unless the account's current consent is to a privacy policy version that covers the Fitness types** (see below). |
@@ -2493,7 +2491,7 @@ The adult resting estimate and its pro-rating for today are defined in [Net ener
 
 `vo2max` was synced and counted in `samples_7d` before, and is read here for the first time, and only for an account whose current consent covers the Fitness types.
 
-#### Today: strain target, sleep regularity, status (M3; D331, D332, not served yet)
+#### Today: strain target, sleep regularity, status (M3; D331, D332, served behind the flag)
 
 Four optional `DailyScore` fields on the existing reads, `GET /v1/days?from&to` and `GET /v1/days/{day}` (`score`):
 `strain_target`, `sleep_regularity`, `social_jetlag_min` and `athlete_status`. All four are **computed on read** from stored
@@ -2504,10 +2502,8 @@ off, and on a server that does not have them, all four are `null` or absent: dec
 served for every returned day, past days included, so the Strain tab can show yesterday's target against yesterday's
 strain.
 
-```http
-HTTP/2 200
-content-type: application/json
-
+<!-- type: model.DayDetail shape -->
+```json
 { "score": { "day": "2026-12-01", "recovery": 72, "strain": 4.1, "calibrating": false, …,
     "strain_target": { "min": 9.7, "max": 13.7, "recovery": 72, "recovery_source": "wearable",
                        "form": -210, "form_state": "fatigued", "reasons": ["recovery_high", "load_above_usual"] },
@@ -2516,10 +2512,8 @@ content-type: application/json
 
 A day with a status: no target, the other two as usual.
 
-```http
-HTTP/2 200
-content-type: application/json
-
+<!-- type: model.DayDetail shape -->
+```json
 { "score": { "day": "2026-12-02", "recovery": 41, …,
     "strain_target": null, "sleep_regularity": 64, "social_jetlag_min": null, "athlete_status": "sick", … }, … }
 ```
@@ -2853,7 +2847,7 @@ the whole duration counts at that intensity and in that zone.
 ```json
 { "metric": "hrv", "range": "7d", "from": "2026-10-12", "to": "2026-10-18",
   "points": [ {"day":"2026-10-12","value":47.4}, {"day":"2026-10-13","value":50.8}, … ],
-  "avg": 51.7, "min": 47.1, "max": 57.6, "baseline": 52.3 }
+  "avg": 51.7, "min": 47.1, "max": 57.6, "baseline": 52.3, "status_periods": [] }
 ```
 
 | Field | Type | Notes |
@@ -2863,7 +2857,7 @@ the whole duration counts at that intensity and in that zone.
 | `avg` | number? | Mean of `points`, one decimal. `null` without points. |
 | `min`, `max` | number? | `null` without points. |
 | `baseline` | number? | `hrv` and `rhr` only: the 30-day baseline stored on the most recent day in the window that has one (= that day's `hrv_baseline_ms` / `rhr_baseline`). `null` for other metrics. |
-| `status_periods` | `[StatusPeriod]` | D332, not served yet. The status periods (`GET /v1/me/status`) that overlap `[from, to]`, unclipped, newest `from` first (as `GET /v1/me/status`), so the chart can mark sick, injured, travelling and break days for every metric. `[]` without one and while `flags["today.recommendation"]` is off; absent on an older server (decode as optional). |
+| `status_periods` | `[StatusPeriod]` | D332, served behind the flag. The status periods (`GET /v1/me/status`) that overlap `[from, to]`, unclipped, newest `from` first (as `GET /v1/me/status`), so the chart can mark sick, injured, travelling and break days for every metric. `[]` without an overlapping period, while the flag is off, or without a current consent version that names the status; absent on an older server (decode as optional). |
 
 **`metric=hrv` with two HRV metrics** (Connections, from the platform PR `connect/scoring`): `points` holds only
 the days whose HRV metric (`coverage.hrv_metric`, absent = `sdnn`) is the one of the newest day in the window that
@@ -3941,12 +3935,14 @@ it and for `ACUTE_LIFESTYLE_SUPPRESSION` from a check-in says what the user repo
 freshness lower than usual", "you noted feeling sick"), never a cause in the body ("your nervous system is
 fatigued" is out).
 
-**The status `sick` is the Nutrition sick mode** (D332, not served yet). While the status (`GET /v1/me/status`) of the
+**The status `sick` is the Nutrition sick mode** (D332, served behind the flag). While the status (`GET /v1/me/status`) of the
 briefing's `local_date` (which can still be yesterday before the expected bedtime) is `sick` and
-`flags["today.recommendation"]` is on for the account, the plan is protective whatever the readiness:
+`flags["today.recommendation"]` is on and the account’s current consent version names the status, the plan is protective whatever the readiness:
 no deficit (`deficit_suspended: true` for a fat-loss goal) and the carbohydrate floor, as for `journal_sick` above,
 and `readiness_reasons` gains `status_sick` (last, once). `readiness` and `readiness_display` do not change.
 `injured`, `travelling` and `on_break` change nothing in the plan. The journal's one-day "Feeling sick" stays as it is.
+Today's live plan feeds `n2r.budget` on the Nutrition routes, so on a sick day their energy and carbohydrate targets
+follow the same protective plan; a past day's frozen plan does not change.
 
 **`readiness_display`, the neutral name** (decided 2026-11-27, D294). `CoachingBriefing` gains `readiness_display`
 (string, always present from 2026-11-27 on, on every briefing and independent of the flag): the name to show and to key
@@ -4451,7 +4447,7 @@ struct DailyScore: Codable, Identifiable {
     var vo2maxDelta7D: Double? = nil        // wire key vo2max_delta_7d: .convertFromSnakeCase yields vo2maxDelta7D (capital D)
     var hrrBpm: Double? = nil
     var activeMin: Int? = nil
-    // M3 (D331, D332): not served yet; null while flags["today.recommendation"] is off
+    // M3 (D331, D332): served behind the flag; null while flags["today.recommendation"] is off
     var strainTarget: StrainTarget? = nil
     var sleepRegularity: Int? = nil         // 0–100; not sleepConsistency
     var socialJetlagMin: Int? = nil
@@ -4459,13 +4455,13 @@ struct DailyScore: Codable, Identifiable {
     var id: String { day }
 }
 
-// ---- Today: strain target and status (M3; D331, D332, not served yet) ----
+// ---- Today: strain target and status (M3; D331, D332, served behind the flag) ----
 
 enum FormState: String, Codable { case fresh, neutral, fatigued }     // closed; null exactly when form is
 
 struct StrainTarget: Codable {   // DailyScore.strainTarget
     let min: Double              // 0–21, one decimal
-    let max: Double              // min + 4.0 except at the scale's ends
+    let max: Double              // min + 4.0
     let recovery: Int
     let recoverySource: RecoverySource   // Recovery without a watch's enum; here wearable or checkin, never none
     let form: Double?            // chronic − acute of the parts with a state, as of the day before; null with neither
@@ -4706,7 +4702,7 @@ struct Trend: Codable {
     let min: Double?
     let max: Double?
     let baseline: Double?
-    var statusPeriods: [StatusPeriod]? = nil   // D332, not served yet; [] while today.recommendation is off
+    var statusPeriods: [StatusPeriod]? = nil   // D332, served behind the flag; [] without flag or naming consent
 }
 
 struct Insight: Codable, Identifiable {
@@ -5527,6 +5523,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-11-30 | **M3 and the status switch served behind `today.recommendation`** (D331, D332). Migrations 0081 and 0082 add the flag at 0 % and the status periods table. The day reads compute the target and both sleep measures. Status affects day reads, Trends, the live coaching briefing, the Nutrition guidance and `n2r.budget` only with the flag and naming consent. Access and removal remain available: `GET` and `DELETE /v1/me/status` are outside the beta gate (the `invite_required` row lists them). A merge drops a moved period that overlaps one of the target's whole. The status policy list awaits the January privacy version. |
 | 2026-11-30 | **[Push](#push-notifications): alerts with health values are deliver-now-or-never (D327 I8).** `MORNING_SCORE`, `SESSION_SCORED` and `PR` go out with `apns-expiration: 0`: a phone offline at send time does not get them later. `SYNC_STALE` and the silent refresh keep their expiration. Payloads, keys and texts are unchanged. **The app:** nothing; the values are in the app when it is opened. **Swift:** none. |
 | 2026-11-30 | **`POST /v1/devices/{id}/push` binds a token and install to one account (D327).** Registration atomically removes any other account's binding of the same token or install ID, even when the install gets a new token. Registering the same install again replaces the account's token. A registration sent before its account signed out of the install and arriving after another account registered it answers `204` and changes nothing (the older access token loses). So does an account's own registration that would move its token to another install ID when it was sent with an older access token than the one that bound the token. Request and response shapes are unchanged; the app needs no change. |
 | 2026-11-30 | **`MuscleFreshness.last_trained_at` looks back 90 days; a past day ends at the first instant of the next date** (D309, #269 after review). No shape change: no field, route, status code or enum moves. **Behaviour:** `last_trained_at` is the latest working set in the 90 days up to the evaluation time; a muscle last trained before that has `null` ("not trained recently"), where the first #269 head looked through the whole history. `freshness`, `state` and `sets_7d` do not move (they read 14 and 7 days). For a past day the evaluation time is the first instant of the next local date also where that midnight does not exist (America/Santiago, the first Sunday of September): the day keeps its last hour. **The app:** nothing to do; `null` already reads as no recent training. |

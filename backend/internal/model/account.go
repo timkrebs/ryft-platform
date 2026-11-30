@@ -86,6 +86,22 @@ func NamesProfileBody(version string) bool {
 	return false
 }
 
+// Space-separated policy versions whose text names athlete status (D332).
+// The January privacy PR adds the first version in the same PR as its text.
+// Every later privacy policy PR must add its version here too: a missing version
+// closes the status gate for every account consenting to it.
+const athleteStatusPolicyVersions = ""
+
+// NamesAthleteStatus reports whether the policy version covers athlete status.
+func NamesAthleteStatus(version string) bool {
+	for named := range strings.FieldsSeq(athleteStatusPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
 // Where User.max_hr comes from; closed in v1.
 const (
 	HRSourceDefault   = "default"   // 190, nothing known

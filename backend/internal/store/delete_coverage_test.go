@@ -161,6 +161,11 @@ func TestDeleteUserLeavesNoUserKeyedRow(t *testing.T) {
 		if err != nil || !created {
 			t.Fatalf("seed nutrition meal for %s: created=%t, err=%v", user, created, err)
 		}
+		// A status period (D332, migration 0082), inserted directly: no privacy version names the status yet.
+		if _, err := pool.Exec(ctx, `INSERT INTO athlete_status_periods (user_id, status, from_date, until_date)
+			VALUES ($1, 'sick', '2026-11-29', '2026-12-03')`, user); err != nil {
+			t.Fatalf("seed status period for %s: %v", user, err)
+		}
 	}
 	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: "test.delete_coverage", AllowUserIDs: []uuid.UUID{a, b}}); err != nil {
 		t.Fatalf("seed feature flag allow-list: %v", err)

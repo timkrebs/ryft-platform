@@ -28,6 +28,8 @@ var gateOpen = map[string]bool{
 	"POST /v1/me/consent": true, "DELETE /v1/me/consent": true, "POST /v1/feedback": true,
 	"GET " + nutritionDiaryExportPath: true,
 	"POST /v1/app-attest/challenge":   true, "POST /v1/app-attest/keys": true, "POST /v1/app-attest/token": true,
+	// Reading and erasing the status stay open like the diary export (D332); setting it is a feature.
+	"GET /v1/me/status": true, "DELETE /v1/me/status": true,
 }
 
 // DELETE /v1/me/connections/{provider} is open too (isDisconnect): ending a connection is never gated.

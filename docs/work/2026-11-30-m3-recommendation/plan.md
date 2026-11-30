@@ -1,6 +1,6 @@
 # M3 strain target + status switch (RFT-145, RFT-166) — plan, 2026-11-30
 
-Brief: head-architect, 2026-11-30. D331 (M3), D332 (status). Migrations 0080 (flag), 0081 (status periods).
+Brief: head-architect, 2026-11-30. D331 (M3), D332 (status). Migrations 0081 (flag), 0082 (status periods); renumbered from 0080/0081 after #283 took 0079/0080.
 
 ## Tickets
 1. **Contract PR** (#281, `docs/m3-recommendation-contract`): API.md sections, changelog, Swift mirror, D331, D332,

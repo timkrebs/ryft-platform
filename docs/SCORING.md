@@ -926,6 +926,14 @@ the user was shown it and, when a check-in's readiness changed it, the plan with
 a past day's N2R equals that of an account that never had the flag. The saved N2R projection, the evaluation row
 and the calibration are computed as if the flag were off.
 
+**The athlete status's sick mode** (D332): on a date whose status is `sick` (with `today.recommendation` on and a
+current grant naming the status) the plan is the protective one — no fat-loss deficit, carbohydrate ≥ 4.5 g/kg and
+no train-low, whatever the readiness (`periodization.Input.StatusSick`; `TestStatusSickProtectsEvenWithGreenReadiness`,
+`TestStatusSickNeverTrainsLow`). The saved plan never holds the status: the tick saves the status-independent plan
+and its protective variant (`protective`, `protective_recovery_off`) for every day, and the reader picks the variant
+per date at read time, so the flag, a withdrawal or deleting the status reach past days too. The evaluation row
+measures adherence against the status-independent plan.
+
 ### Session RPE
 
 A workout the user rates 1–10 (halves; `PUT /v1/workouts/{id}/rpe`) has Foster's **session load**
@@ -1058,7 +1066,7 @@ integers and rounds half up. Example, pinned in `trainingload_test.go`: acute 13
 older 21 days give chronic 40.6 / 4 = 10.15 → **10.2**, band 8.2–13.3, ratio 1.29, `optimal`
 (binary floating point gave 10.1, 13.1 and `above`).
 
-## Strain target (M3; D331, not served yet)
+## Strain target (M3; D331, served behind the flag)
 
 `DailyScore.strain_target` for day D (API.md → **Today: strain target, sleep regularity, status**). A pure function
 of D's recovery and the `training_load` of **D − 1**, computed on read; no stored number moves and the model
@@ -1123,7 +1131,7 @@ Both parts have a state unless the row says otherwise:
 | muscular 150.0, cardio without a state (20 data days) | muscular 140.0 | −10.0 (muscular only) | `neutral` (band 112.0–182.0) |
 | neither part has a state | | `null` | `null` |
 
-## Sleep regularity and social jetlag (M3; D331, not served yet)
+## Sleep regularity and social jetlag (M3; D331, served behind the flag)
 
 `DailyScore.sleep_regularity` and `social_jetlag_min`, pure functions computed on read. Input: for each day, the
 main night stored with it, `details.sleep_start` and `details.sleep_end` (local RFC 3339). A night is placed on the

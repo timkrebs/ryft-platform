@@ -51,7 +51,7 @@ var (
 	betaTables    = []string{"consents", "beta_invite_codes", "user_sources", "feedback", "admin_audit", "score_queue", "outbox", "admin_accounts", "beta_invite_uses",
 		"app_attest_keys", "app_attest_challenges", "smoke_account",
 		"connections", "connection_tokens", "connection_pending", "connection_states", "connection_deregistrations", "provider_inbox",
-		"recovery_checkins", "workout_ratings"}
+		"recovery_checkins", "workout_ratings", "athlete_status_periods"}
 )
 
 // trainTables are migration 0011's.
@@ -104,7 +104,8 @@ var grants = map[string]map[string][]string{
 		"connections": crud, "connection_tokens": crud, "connection_pending": crud, "connection_deregistrations": crud,
 		"connection_states": {"SELECT", "INSERT", "DELETE"}, "provider_inbox": {"DELETE"},
 		// 0064, 0065 (D291–D293): the api alone writes a check-in and a rating; no other service reads a check-in.
-		"recovery_checkins": crud, "workout_ratings": crud,
+		// 0082 (D332): the api alone reads and writes the status periods.
+		"recovery_checkins": crud, "workout_ratings": crud, "athlete_status_periods": crud,
 		"exercises": crud, "plans": crud, "plan_days": crud, "plan_exercises": crud, "plan_enrollments": crud,
 		"sessions": crud, "session_exercises": crud, "session_sets": crud, "personal_records": crud,
 	},
