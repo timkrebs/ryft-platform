@@ -1,5 +1,19 @@
 # RYFT platform — status
 
+## RFT-141 RYFT Age: three PRs ready (2026-11-30, D333–D336)
+
+- **#290** `docs: RYFT Age, the contract`: the `GET /v1/age` contract, the day's `heart_zone_minutes` and
+  `hr_minutes_awake`, D333–D336, `docs/RYFT_AGE.md`, and the January privacy lines (`docs/work/2026-11-30-ryft-age-platform/`).
+- **#292** `scoring: heart-zone minutes per day`: model 2026.11.3. The values are stored only under a consent that
+  names RYFT Age, for adults (19 calendar years after the birth year).
+- **#293** `age: the model, the weekly rows and GET /v1/age`: migrations 0083–0085, behind `age.enabled` at 0 %.
+- Merge them in this order: #290, then #292, then #293. After each merge, merge `main` into the next PR; the shared hunks are identical.
+- **Open:**
+  - The paper check against Supplementary Table 1: the PDF can't be read from `plattform/`.
+  - The `limited` threshold (300 awake heart-rate minutes) on the owner's own two weeks.
+  - The January privacy version, which must name RYFT Age (and add itself to `NamesRyftAge` and `NamesProfileBody`).
+  - The rescore after that version is in force.
+
 ## M3 implementation (behind today.recommendation)
 
 The day reads compute the strain target, sleep regularity and social jetlag. The status switch stores local-day

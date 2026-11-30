@@ -235,10 +235,20 @@ type handler struct {
 	loadUser func(context.Context, auth.Principal) (model.User, error)
 	// namesFitness reports whether the policy covers the new sample types; nil is model.NamesProfileBody.
 	namesFitness func(string) bool
+	// now is the clock of the upload window (screen); nil is time.Now (tests pin it to fixed dates).
+	now func() time.Time
 
 	expMu  sync.Mutex // the cached sync-to-score estimate
 	expSec int
 	expAt  time.Time
+}
+
+// clock is the time the upload window is measured from.
+func (h *handler) clock() time.Time {
+	if h.now != nil {
+		return h.now()
+	}
+	return time.Now()
 }
 
 // admitted says whether user may upload: beta access (BETA_GATE) and a consent
@@ -292,7 +302,7 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 		}
 		gated = dropGated(&req, pilot, fitness)
 	}
-	ignored, logged := screen(&req, time.Now())
+	ignored, logged := screen(&req, h.clock())
 	ignored.Samples.UnknownType += gated
 	if len(logged) > 0 {
 		attrs := make([]slog.Attr, 0, len(logged))

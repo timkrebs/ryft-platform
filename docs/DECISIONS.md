@@ -9147,3 +9147,456 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   to the connect owner for Garmin phase 2 (D259); the merge's transactional recheck is D302's follow-up; the APNs
   token's ownership is #231.
 - No migration, no API change in this PR (#284 carries its own API.md entry). Rollback: revert; the tests go.
+
+## D333 — RYFT Age, model v1: the published formula as pure functions, the window and what is left out (2026-11-30)
+
+- **Context:** RFT-141. The user fixed the formula on 18 November: the paper's four core inputs, VO₂max and sleep
+  regularity when available, the paper's weights, no input of RYFT's own. What remained open was how RYFT's stored
+  days become the formula's inputs.
+- **Decision: the mapping.** One pure function per input in `internal/scoring` (a sibling file `ryft_age.go`), each
+  returning `ln R` (the published ratio's logarithm) so the years are `10 · w · ln R` and the table tests read like
+  §3; the delta is their sum and the age `max(18, calendar_age + delta)`:
+
+  | Function | Input | `ln R` | `w` |
+  |---|---|---|---|
+  | `AgeRHR(bpm)` | mean resting HR | 0 to 60; 60–70: `(r−60)/10 · ln 1.08`; above 70: `ln 1.08 + (r−70)/20 · (ln 1.33 − ln 1.08)`, no cap | 0.7066 |
+  | `AgeSteps(steps)` | mean steps a day | `(min(s, 9000) − 8000)/1000 · ln 0.88`, no floor | 0.4773 |
+  | `AgeSleep(hours)` | mean main-night sleep | below 6: `(6 − h) · ln 1.20`; above 9: `(h − 9) · ln 1.34`; else 0 | 0.8790 |
+  | `AgeZone(minPerWeek)` | heart-zone minutes a week | linear between (115, 0), (245, ln 0.76), (418, ln 0.71), (500, ln 0.68); 0 below 115, flat from 500 | 0.6950 |
+  | `AgeVO2(measured, age, female, kg)` | latest VO₂max | `(m − e)/3.5 · ln 0.88`, `e = 79.9 − 0.39·age − 13.7·female − 0.127·kg·2.2046226`, no cap | 1.0 |
+  | `AgeRegularity(sdMin)` | SD of the sleep midpoint | linear between (30, 0), (60, ln 1.16), (90, ln 1.52), (120, ln 2.11); 0 to 30, capped at 120 | 1.0 |
+
+  `delta` is the sum of the counted components, unrounded. A missing input contributes **0 years** with the
+  published weights unchanged (no renormalisation; §5 names the bias) and is reported `missing`.
+- **Left out, and why.**
+  - **Insulin resistance** (the paper's third optional input): it needs the paper's prediction model from blood
+    markers, which RYFT neither has nor collects.
+  - **Strength:** no strength term in the paper's model; adding one would be RYFT's own weight (the user's decision:
+    none).
+  - **HRV:** not an input of the paper's model; and an HRV level is device- and person-relative (RYFT scores it only
+    against the user's own baseline, log-space z), so it has no published per-unit ratio to plug in.
+- **Decision: the window.** `E` (the window's end) is a finished local day: never today, whose steps and heart rate
+  are still arriving. The window is **13 weeks = 91 days, E − 90 … E**, cut into **seven-day blocks counted back from
+  E**: block k is `E − 7k − 6 … E − 7k`, k = 0 … 12. The weekly rows (D336) use E = the last day of an ISO week
+  (Sunday in the account's timezone), so for stored rows the blocks are the calendar weeks Monday–Sunday. RYFT
+  differs by one day from the science file's "90 days" on purpose: 13 whole blocks, so every week has the same
+  seven days to become valid (a 90-day window would leave a 6-day block). The window length is a RYFT data rule,
+  not a paper constant.
+  - **Complete day:** `daily_scores.steps` is not null and above 0 (a step source arrived and counted something;
+    a 0-step day is a phone left on a desk, not a day of data), **and** the day has a main night: a measured one
+    (`details.sleep_start`/`sleep_end` and `sleep_actual_min > 0`) or, when it has none, the morning check-in stored
+    for that wake day (`recovery_checkins.wake_date`, superseded or not). Heart rate is not required (18 November).
+    A measured night wins over a check-in for the same day even when the night has no recovery: D291's "wearable
+    night" (which needs a recovery) decides the recovery tier; here only the night's length and timing matter, and
+    asleep time is the better measure of both.
+  - **Valid week:** a block with **≥ 2 complete days** (the paper's rule via §4).
+  - **Status:** **full** with ≥ 5 valid weeks (the paper's five weeks), **preliminary** with 2–4 (RYFT, 18 November),
+    **locked** with 0–1, carrying the progress: `valid_weeks` and the weeks still needed (2 for preliminary, 5 for
+    full). Also locked: no `birth_year`. **Unavailable** (nothing computed, nothing stored, §8): **year(E) −
+    `birth_year` < 19** (lead, 2026-11-30). The birth date is a year only, so in the year someone turns 18 they can
+    be 17 on any of its days; from the year they turn 19 they are certainly 18 on E. The shown calendar age is
+    therefore at least 19; the formula's floor stays 18 (§3).
+  - **Counted days:** the complete days that lie in valid weeks. Every mean runs over the counted days only, so all
+    components describe the same days and the bootstrap (D335) resamples one unit. A complete day alone in its block
+    is not counted (the paper's weekly rule; one day is not a week).
+  - **Calendar age** = year(E) − `birth_year`. At most one year high (§5); E's year, so the first week of January
+    moves it.
+- **Decision: each input from the counted days.**
+  - **Resting HR:** mean of `daily_scores.rhr` over the counted days that have one; **missing** with fewer than 4
+    (the fewest counted days a shown age can have: 2 valid weeks × 2 days).
+  - **Steps:** mean of `daily_scores.steps` (every counted day has steps).
+  - **Sleep:** mean hours of the counted days' nights: a measured night's `sleep_actual_min` (asleep), a check-in's
+    `sleep_duration_min` (time in bed as reported).
+  - **Heart-zone minutes a week:** 7 × the mean of `details.heart_zone_minutes` (D334) over the counted days that
+    hold the key in a row of model ≥ 2026.11.3; **missing** with fewer than 4 such days. A day of an older model is
+    not a day with 0 minutes.
+  - **VO₂max:** the latest plausible reading (10–100 ml/kg/min, the fitness tile's bounds) whose start lies in the
+    window; ties at one start time take the larger value (as the tile). Needs `sex` `female` (1) or `male` (0) and
+    `weight_kg`, both read only under the consent that names them (D306, D315). `unspecified`, `null`, no weight or
+    no reading: **missing**. No value is guessed for `unspecified`: that would be an input of RYFT's own.
+  - **Sleep regularity:** each counted night's midpoint, `SleepMidpointMin(start, end, offset)` (measured night: the
+    zone's offset at the midpoint; check-in: `tz_offset_sec`), moved onto a noon-to-noon axis, `a = (m + 720) mod
+    1440`, so 23:50 and 00:10 are 20 minutes apart (`SleepMidpointMin` itself counts from midnight; the science file's
+    "noon-to-noon" needs this shift). The sample SD (n − 1) of `a` over the counted nights, then capped at 120 by the
+    formula. **Missing** with fewer than **7 nights**: the source (MESA) measured regularity over one week of
+    actigraphy, so fewer nights than one week is below its own basis. Edge: a sleeper whose midpoints straddle noon
+    (night shifts) reads irregular; documented, not corrected.
+- **Decision: quality and state per input.** `quality` ∈ `measured`, `estimated`, `missing`; `state` ∈ `ok`,
+  `limited`, `missing` (only heart-zone minutes can be `limited`, D334).
+
+  | Input | `measured` | `estimated` | `missing` |
+  |---|---|---|---|
+  | Resting HR | ≥ 4 counted days with a value | — | otherwise |
+  | Steps | always (complete days need steps) | — | — |
+  | Sleep | check-in nights < 25 % of the counted nights | check-in nights ≥ 25 % | — (complete days need a night) |
+  | Heart-zone minutes | ≥ 4 counted days with the key, and some heart rate or a counted workout (D334) | — | otherwise |
+  | VO₂max | a reading, sex `female`/`male`, a weight | — | otherwise |
+  | Regularity | ≥ 7 nights, check-in nights < 25 % | ≥ 7 nights, check-in nights ≥ 25 % | < 7 nights |
+
+  **Basis of 25 %:** a check-in is time in bed, about 1 h more than time asleep at a typical 85–90 % sleep efficiency
+  over 8 h. A quarter of the nights moves the mean by at most ~15 min; that costs nothing inside 6–9 h and at most
+  0.4 years below 6 h (`0.25 h · ln 1.20 · 8.79`) or 0.64 above 9 h. From a quarter on, the label says so.
+- **Pins** (`ryft_age_test.go`): every §7 vector, ±0.005; and the window:
+
+  | Case (E = Sunday 2026-11-29, window 2026-08-31 … 2026-11-29) | Expect |
+  |---|---|
+  | 13 blocks × 2 complete days | full, 13 valid weeks, 26 counted days |
+  | 5 valid weeks, the other 8 blocks with 1 complete day each | full; the 8 single days are not counted |
+  | 4 valid weeks | preliminary |
+  | 2 valid weeks (4 complete days) | preliminary, 4 counted days |
+  | 1 valid week | locked, `valid_weeks` 1, needs 1 more for preliminary, 4 for full |
+  | a day with 9,000 steps and heart rate but no night and no check-in | not complete |
+  | a day with steps and a check-in only | complete; its sleep is the check-in's time in bed |
+  | a day with a measured night and a check-in | complete; the measured night's asleep time |
+  | a day with 0 steps and a night | not complete |
+  | resting HR on 3 of 26 counted days | resting HR `missing`, 0 years |
+  | `birth_year` 1990 | calendar age 36 |
+  | `birth_year` 2008 / 2007 | `unavailable` (2026 − 2008 = 18: possibly 17 on E) / calendar age 19 |
+  | `birth_year` 2008, E = 2027-01-03 | calendar age 19 (the year of E) |
+  | 59 measured nights + 1 check-in / 46 + 14 / 45 + 15 | sleep `measured` / `measured` / `estimated` |
+  | midpoints 23:50 and 00:10 on alternate nights, 14 nights | SD 10.4 min (n − 1: `sqrt(14·100/13)`), regularity 0 years |
+  | 6 counted nights | regularity `missing` |
+  | sex `unspecified`, a reading and a weight | VO₂max `missing`, 0 years |
+- **Rejected:** calendar weeks for the live value too (a mid-week E then has a partial first block); means over all
+  days that hold an input (components from different days, and a day without a night is often a day the watch was
+  off); a guessed VO₂max term for `unspecified`; renormalising the weights over the inputs present (the weights were
+  estimated for the four together; a renormalised set is a weight of RYFT's own); availability from year(E) −
+  `birth_year` ≥ 18 (a 17-year-old could get an age for up to a year).
+
+## D334 — Heart-zone minutes per day: the integration, the coverage key, `limited`, model 2026.11.3 (2026-11-30)
+
+- **Context:** the formula needs minutes a week at a moderate or vigorous effort by Fitbit's rule (§5: a minute at
+  40–59 % of heart-rate reserve counts 1, at ≥ 60 % counts 2). RYFT stores `zone_minutes` (five zones from 50 %), so
+  the 40–49 % band is not in any stored number: the value must be computed when a day is scored, and the history
+  needs a rescore.
+- **Decision: the daily value.** In the day's strain step, from **the same points Strain integrates** (the local
+  day's heart rate after `DedupSources`, sorted) with **the same `rhr` and `maxHR`** (`strainRHR`: the day's resting
+  HR, else the baseline mean, else 60):
+  1. Each interval is `strainInterval`'s: from a point to the next, **capped at 5 minutes** (`maxSampleGap`), at the
+     point's reserve `clamp((bpm − rhr)/(maxHR − rhr), 0, 1)`. Weight **1** for `0.40 ≤ hrr < 0.60`, **2** for
+     `hrr ≥ 0.60`, else 0. The day's last point credits nothing (no next point in the day), exactly as for
+     `zone_minutes`. `maxHR ≤ rhr`: the curve credits 0.
+  2. **Average-only workouts** (`LoadFromAverage`'s case) count: a **visible** workout (not a hidden duplicate,
+     `d.dups`) with `avg_hr`, **not covered** by the day's curve (fewer than two of the day's de-duplicated samples
+     in `[Start, WorkoutWindowEnd)`, the `HRCoveredWorkouts` test), overlapping the local day: this date's and the
+     earlier dates' visible workouts that run past midnight (the active-time lookback, 48 h, D311). It contributes
+     its duration **clipped to the day** at the weight of its average's reserve (same `rhr`/`maxHR`). Where two such
+     workouts overlap, the time counts once at the higher weight. A curve interval whose point lies inside a counted
+     average-only workout's window is not added (the average replaces it; there is at most one such point, since two
+     would make the workout covered). Basis: the 18 November hint "recorded workouts count in full"; a logged run
+     with an average heart rate is real effort, and the formula's input can only earn years.
+  3. A workout with neither samples nor `avg_hr` (a logged strength session, a rating): 0. RPE never counts
+     (D293 stands).
+  4. **Rounding:** the sum in fractional minutes, rounded once to a whole number, half away from zero
+     (`math.Round`, as `active_min`).
+  - **Across midnight:** each date integrates its own samples, so a sampled run loses the one interval that spans
+    midnight (≤ 5 min), as `zone_minutes` does today; an average-only run is clipped and counts on both dates (as
+    `active_min`).
+- **Decision: the keys.** Two integers in `daily_scores.details`, present on every row of model ≥ 2026.11.3 that is
+  stored under the gate below (0 is a value; an absent key means an older model, no naming grant, or a day before
+  the account's adult rule holds): **`heart_zone_minutes`** (next to `zone_minutes`, which keeps its five zones
+  unchanged; lead, 2026-11-30: a neutral key, because the brand rule keeps another maker's feature name out of code
+  and the API as well as copy) and **`hr_minutes_awake`**: the heart-rate minutes (the same intervals, unweighted,
+  every reserve) whose point lies **outside the day's main night** `[sleep_start, sleep_end)`; without a measured
+  night, all of them. `hr_minutes` cannot do this job: it includes the night, so a watch worn only in bed reads 420+
+  minutes. The evening part of the next night counts as awake (that night belongs to the next date), at most the
+  time between bedtime and midnight. User-facing name: **"heart-zone minutes"** ("Herzzonen-Minuten"), RYFT's own
+  words; the brand rule forbids the source's feature name in copy.
+- **Decision: `limited`.** A counted day is **heart-rate covered** when `hr_minutes_awake ≥ 300`. Heart-zone minutes
+  are **`limited`** when **fewer than half** of the counted days with the key are covered (`2 · covered <
+  counted`), and **`missing`** when the window has fewer than 4 counted days with the key, or when every one of them
+  has `hr_minutes = 0` and `heart_zone_minutes = 0` (no heart rate and no counted workout: nothing could be
+  measured). Otherwise `ok`. A `limited` component still counts its measured minutes (it can only earn years, so it
+  never hides the age; 18 November).
+  - **Basis of 300 min (5 h):** a RYFT heuristic between the two cases it must separate. A watch worn only in bed
+    leaves at most the evening before bedtime awake (≈ 60 min in the pin below, rarely above 120); a watch worn all
+    day credits `16 h × 60 × 5/c` minutes at a background cadence of c minutes (the 5-minute cap), i.e. 960 at c ≤ 5
+    and 480 even at a sparse c = 10. 300 sits 2.5 × above the first and 1.6 × below the second, and leaves room for a
+    two-hour charging break (420 at c = 10). Production was not read (headless); the threshold is checked on the
+    user's own two weeks before testers (plan step 5), and moving it moves only a label, never a stored number.
+  - **Basis of "half":** below half of the days covered, more than half of the window's daytime effort can be
+    unseen, so the weekly number may be under half of the true one; at or above half the label would mostly be
+    noise.
+- **Decision: the version.** **`ModelVersion = "2026.11.3"`**, `affects: []` (no stored score or trend metric moves;
+  two new `details` keys). A reader of the keys accepts rows of model ≥ 2026.11.3 only (`ModelAtLeast`, as
+  `ActiveMinModel`); `details` is replaced whole on every upsert, so an older image's rescore drops the keys. Golden
+  files change in `details` and `model_version` only: bump, then `make golden-update`, reviewed diff in PR A. The
+  science needs only that a day without the grant has **no key**, never a 0; the storage gate is D336's (below).
+  - **changelog.json** (date = PR A's merge day, ≥ 2026-11-27):
+    - `summary_en`: "Heart-zone minutes. Once you have agreed to the privacy policy that covers them (adults only),
+      each day records your heart-zone minutes: a minute with your heart rate at 40 to 59 % of your heart-rate
+      reserve counts once, a minute at 60 % or more counts twice, with the same resting and maximum heart rate as
+      strain. A workout recorded with only an average heart rate counts at that average for its whole length. The
+      day also records how many minutes of heart rate it has outside your main sleep, so a watch worn little during
+      the day can be told apart from a quiet day. No existing score changes."
+    - `summary_de`: "Herzzonen-Minuten. Sobald du der Datenschutzerklärung zugestimmt hast, die sie abdeckt (nur für
+      Erwachsene), hält jeder Tag deine Herzzonen-Minuten fest: Eine Minute mit Herzfrequenz bei 40 bis 59 % deiner
+      Herzfrequenzreserve zählt einfach, eine Minute bei 60 % oder mehr doppelt, mit derselben Ruhe- und
+      Maximalherzfrequenz wie bei der Belastung. Ein Training, für das nur eine durchschnittliche Herzfrequenz
+      vorliegt, zählt mit diesem Durchschnitt über seine ganze Dauer. Außerdem hält der Tag fest, wie viele Minuten
+      Herzfrequenz außerhalb deines Hauptschlafs vorliegen, damit eine tagsüber wenig getragene Uhr von einem
+      ruhigen Tag unterschieden werden kann. Kein bestehender Score ändert sich."
+    - `affects`: `[]`.
+  - **Two rescores.** After PR A's deploy the **routine** rescore of a model bump runs (SCORING.md → Model version;
+    OPERATIONS.md → Rescoring): it moves `model_version` and fills no key, because no account has a naming grant
+    before January. The rescore that **fills the keys** runs once the January privacy version is in force: every
+    account with consent, 400 days, per account with its own token:
+
+    ```bash
+    curl -fsS -X POST https://api.ryftlab.de/v1/recompute -H "Authorization: Bearer $ACCESS_TOKEN" \
+      -H 'Content-Type: application/json' \
+      -d "{\"from\":\"$(date -v-399d +%F 2>/dev/null || date -d '-399 days' +%F)\",\"to\":\"$(date +%F)\"}"
+    ```
+
+    Locally: `RESCORE_LOCAL=1 scripts/rescore_all.sh 400`. The age needs 91 days for its current value; 400 also
+    fills the weekly history. A naming grant after that rescore is covered by the app's `POST /v1/recompute` for
+    180 days (D336). Until a day is rescored under a grant it has no key and the component reads `missing` (never
+    0 minutes).
+- **Pins** (`rhr` 60, `maxHR` 190, reserve 130; one sample a minute unless stated):
+
+  | Case | `heart_zone_minutes` | `hr_minutes_awake` |
+  |---|---|---|
+  | 61 samples, 60 min at 118.5 bpm (45 %) | 60 | 60 |
+  | the same at 131.5 bpm (55 %) | 60 | 60 |
+  | the same at 144.5 bpm (65 %) | 120 | 60 |
+  | 30 min at 118.5 then 30 min at 144.5 (61 samples) | 90 | 60 |
+  | boundaries: 112 bpm (exactly 40 %) / 138 bpm (exactly 60 %) / 111 bpm (39.2 %), one minute each | 1 / 2 / 0 | |
+  | two samples 30 s apart, the first at 45 % / 20 s apart | 1 (0.5 rounds up) / 0 | |
+  | samples at 12:00 (65 %) and 12:12: the gap capped at 5 min | 10 | 5 |
+  | `maxHR` ≤ `rhr` | 0 | (minutes still counted) |
+  | **sparse day:** night 23:00–07:00 without samples; a sample every 15 min 07:00–22:00 (61) at 86 bpm (20 %), those at 12:00 and 12:15 at 118.5 | 10 | 300 (covered: the boundary) |
+  | the same from 07:15 (60 samples) | 10 | 295 (not covered) |
+  | **night-only watch:** night 23:00–07:00, a sample every 5 min 00:00–07:00 and 23:00–23:55 at 60 bpm | 0 | 60 (`hr_minutes` 480; not covered) |
+  | **run across midnight, sampled:** a sample a minute 23:20:00–00:40:00 at 151 bpm (70 %), nothing else | D: 78, D+1: 80 (the 23:59→00:00 interval is lost, as in `zone_minutes`) | D: 39, D+1: 40 |
+  | **run across midnight, average only:** 23:20–00:40, `avg_hr` 144.5, no samples | D: 80, D+1: 80 | 0 |
+  | average-only 10:00–10:30 at 125 bpm (50 %), one sample at 10:10 (151) and one at 11:00 | 30 (the 10:10 interval replaced) | 5 |
+  | the same workout with only a sample each minute 10:00–10:30 at 151 (31 samples: covered) | 60 (the curve; the average ignored) | 30 |
+  | an average-only workout hidden as a duplicate | 0 from it | |
+  | window: 40 counted days, 20 covered / 19 covered | `ok` / `limited` | |
+  | window: 60 counted days, `hr_minutes` 0 and 0 minutes on all | `missing`, 0 years | |
+  | window: 60 counted days, the key on 3 (before the rescore) | `missing` | |
+- **The storage gate** (D336, lead, 2026-11-30): a day measure of its own for **consenting adults**. The scoring
+  pass computes both keys only with a grant whose version is in `model.NamesRyftAge` **and** a `birth_year` with
+  `year(day) − birth_year ≥ 19` (D333's rule, by the day's year); `UpsertDailyScore` rechecks both under `lockApply`
+  with the grant, as `active_min` (D311). Without either the keys are absent and every other value is unchanged. Not
+  tied to `age.enabled`. Served on the day routes (typed `DailyScore.heart_zone_minutes`, `hr_minutes_awake`) only
+  while the current consent names RYFT Age; stripped at a withdrawal, by the api's sweep and at a birth-year change
+  that fails the rule (D336).
+- **The name** (lead, 2026-11-30): the brief's name for the measure is another maker's feature name, and the brand
+  rule keeps such names out of code and the API, not only out of copy. The key and the component are
+  `heart_zone_minutes`; the copy says "heart-zone minutes".
+- **Rejected:** deriving the value from `zone_minutes` (no 40–49 % band); a fixed daytime clock window such as
+  08:00–20:00 (misses early and late training, and a different wake time is not less wear); D291's "8 distinct
+  hours" day-watch rule (a watch worn only in bed covers hours 23–06, eight hours); hiding or locking the age on thin
+  coverage (decided 18 November).
+
+## D335 — RYFT Age: confidence, the interval, the trend and the what-if (2026-11-30)
+
+- **The headline is live** (lead, 2026-11-30): the window ending **yesterday** (E = the last finished local day),
+  computed on every read from the stored day rows and never stored; the trend and the what-if come from it. The
+  weekly rows (D336) are the same computation with E = a Sunday; on a Monday the two coincide. A user who changes a
+  habit sees it the next day, not after the week closes.
+- **Confidence** (words, never a percentage; §6's proposal, made exact). One **point** for each core input (resting
+  HR, steps, sleep, heart-zone minutes) whose quality is `estimated` or `missing` or whose state is `limited`, and one
+  for a `preliminary` status. **0 points → `high`, 1 → `medium`, ≥ 2 → `low`**; `locked` and `unavailable` have
+  none (`null`). VO₂max and regularity never add a point. The proposal left "preliminary and one input limited"
+  open; counting both makes it `low` (two independent reasons for doubt).
+
+  | Status | Resting HR | Sleep | Heart-zone minutes | Optional inputs | Confidence |
+  |---|---|---|---|---|---|
+  | full | measured | measured | ok | both present | high |
+  | full | measured | measured | ok | both missing | high |
+  | full | measured | measured | limited | — | medium |
+  | full | measured | estimated | ok | — | medium |
+  | full | missing | measured | ok | — | medium |
+  | full | measured | measured | missing | — | medium |
+  | preliminary | measured | measured | ok | — | medium |
+  | full | missing | measured | limited | — | low |
+  | full | measured | estimated | limited | — | low |
+  | preliminary | measured | measured | limited | — | low |
+  | full | missing | estimated | missing | — | low |
+  | locked / unavailable | — | — | — | — | `null` |
+
+- **The interval:** a **90 % percentile bootstrap over the counted days**, `B = 1000` (`behavior.Resamples`).
+  - Order fixed so a test can pin it: the counted days sorted by date ascending; generator xorshift64* as
+    `behavior.Effect`, seeded with **FNV-64a over the account id's 16 bytes, the bytes `ryft-age` and E as
+    `YYYY-MM-DD`**, `| 1`: the same account and week give the same range; the next week has its own seed.
+  - Each resample draws n = (counted days) indexes with replacement (`below(n)`, n draws in sequence) and recomputes
+    **every day-mean** (steps, sleep, resting HR over the drawn days that have one, heart-zone minutes over the drawn
+    days with the key) and the **regularity SD** over the drawn nights (repeats included, n − 1), then the delta.
+  - What an input is and its state are decided once on the full data: a resample never adds or drops an input. A
+    counted input that a resample happens to draw no day for (resting HR on few days) takes its point value in that
+    resample. VO₂max is one reading, not a mean: constant across resamples.
+  - The range is `sorted[50]` and `sorted[949]` (`B·5/100`, `B·95/100 − 1`, as `behavior.Effect`), widened to contain
+    the point (a plateau can leave the point at the edge of the resampled spread), then `max(18, calendar_age + ·)`.
+    A preliminary age gets its wider range from its fewer days; no extra widening.
+- **Rounding and the sum.** Internally unrounded. The age, the delta, both bounds and the trend are rounded to 0.1
+  year (half away from zero). The components are shown in tenths that **sum exactly to the rounded delta**: each
+  floored to a tenth, then the missing tenths go to the largest remainders (ties in the order resting HR, steps,
+  sleep, heart-zone minutes, VO₂max, regularity). Worked example: steps −0.610, zone −2.388 → delta −3.0, shown
+  steps −0.6, zone −2.4. §7 row 4: resting HR 0.435, steps 2.136, sleep 0.801 → delta 3.4, shown 0.4, 2.2, 0.8 (the
+  one tenth goes to steps, remainder .36 against .35 and .01). With the floor of 18 the components still sum to the
+  delta, and the response says the floor applied.
+- **The trend:** `trend = delta(4 newest blocks) − delta(13 blocks)`, both unrounded, then rounded to 0.1;
+  negative means the last four weeks are worth more years younger than the 13-week number. **None** while the age is
+  preliminary, and none unless **≥ 3 of the 4 newest blocks are valid** (the 28-day window's own minimum: most of its
+  weeks, so it is not a two-week mean). **Like with like:** an input counts in both deltas only when both windows
+  have it (VO₂max: a reading inside the 28 days; regularity: ≥ 7 nights in them); otherwise it is left out of both.
+  The short window uses the same counted-day rule on its 4 blocks. Pins: 13-block delta −1.20, 4-block −1.62 →
+  −0.4; a VO₂max reading only 60 days back → left out of both; 2 of the 4 newest blocks valid → `null`.
+- **The what-if:** a pure function of the counted days, over **steps, sleep and heart-zone minutes only**; never
+  resting HR, VO₂max or regularity (not behaviours one sets a target for).
+  - **The unit** per behaviour is the user's own **week-to-week spread**: the sample SD (n − 1) of the valid weeks'
+    means (steps a day; hours of sleep; heart-zone minutes a week = 7 × the week's daily mean), with a **floor**:
+    500 steps a day (half the formula's 1,000-step step; about five minutes of walking), 15 minutes of sleep (the
+    resolution people set bedtimes to), 30 heart-zone minutes a week (one brisk 30-minute walk, or 15 vigorous
+    minutes). `unit = max(SD, floor)`; an SD of zero gives the floor.
+  - **The target:** `current + n · unit` (sleep below 6 h up, above 9 h down; inside 6–9 h no option), with **n the
+    smallest whole number ≥ 1 whose target gains ≥ 0.1 years** (the screen's precision; this carries heart-zone
+    minutes below 115 across the flat start), **capped at the plateau** (9,000 steps; 6.0 or 9.0 h; 500 min). The
+    target is rounded before its gain is computed (steps to 100, sleep to 5 min, heart-zone minutes to 5 a week), so
+    the shown target and the shown years match. Capped with a gain below 0.1 years, or already on the plateau: no
+    option.
+  - **Rank** by **gain per effort**, effort = `(target − current)/unit` (n, or less when capped); ties by gain, then
+    steps, heart-zone minutes, sleep. At most three (one per behaviour). Each option: the behaviour, the current
+    value, the target, the years it gains and the age it gives. The copy says the what-if is static (§5): more
+    activity also lowers resting HR later, which it does not show.
+  - Pins:
+
+    | Case | Option |
+    |---|---|
+    | steps 6,000, weekly SD 800 | 6,800, n 1, gains 0.488 (0.8 · 0.127833 · 4.773) |
+    | sleep 5.5 h, weekly SD 0.25 h | 5.75 h (345 min), n 1, gains 0.401 (0.25 · 0.182322 · 8.790) |
+    | sleep 5.6 h, weekly SD 0.3 h | 5.9 h = 354 min rounds to 355 (5.917 h): gains 0.507, not 0.481 (the rounding rule) |
+    | heart-zone 150/week, weekly SD 40 | 190, n 1, gains 0.587 (−0.5135 → −1.1004) |
+    | steps 6,000/800, sleep 5.5/0.25, zone 150/40 together | ranked zone 0.587, steps 0.488, sleep 0.401 |
+    | heart-zone 50, SD 10 (floor 30) | 80 and 110 gain 0, 140 gains 0.367 → n 3, per effort 0.122 |
+    | steps 8,800, SD 900 | capped at 9,000, gains 0.122, effort 0.222, per effort 0.549 |
+    | steps 8,900 | capped, gains 0.061 < 0.1: no option |
+    | sleep 9.5 h, SD 0 (floor 15 min) | 9.25 h, gains 0.643 |
+    | sleep 7.5 h | no option |
+    | steps SD 0 | unit 500 |
+- **Rejected:** a confidence percentage (false precision); renormalising the bootstrap per resample (an input that
+  appears and vanishes inside one interval); a trend while preliminary (two windows that overlap almost entirely);
+  population-based effort units (the user's own spread is the honest measure of what a week can move); a resting-HR
+  option (not a behaviour; it follows activity with a lag the static model cannot show).
+
+## D336 — RYFT Age: the weekly rows, `GET /v1/age`, the gates, consent, deletion and export (RFT-141, 2026-11-30)
+
+- **Context:** RFT-141 serves RYFT Age (`GET /v1/age`) behind a new flag: an age in years from 91 days of
+  stored habits and fitness, with the years per input, a range, a confidence, a what-if and a weekly history
+  (the model, the window rules and the confidence are D333–D335). This entry decides storage, the writer, the
+  gates, consent, the storage of the per-day heart-zone values, deletion, merge, export and rollback. Design:
+  `docs/work/2026-11-30-ryft-age-platform/design.md`; the review and the lead's resolutions: `review.md` there.
+- **Adults only, by the year: `year(D) − birth_year ≥ 19`.** Everything RYFT Age computes or stores for a date D
+  needs a `birth_year` that passes this rule: the headline (D = E = yesterday), each weekly row (D = `week_end`),
+  each per-day value (D = the day). The birth date is a year only, so in the year someone turns 18 they can be 17
+  on any of its days; from the year they turn 19 they are certainly 18 on every day (lead, 2026-11-30). The shown
+  calendar age is therefore at least 19. The `CHECK`s below stay at 18: they pin the legal line as a database
+  fact, the rule keeps a year's margin above it.
+- **One row per account and closed week, `ryft_age_weeks`** (migration 0083): keyed `(user_id, week_end)`, the
+  week's last local day (v1: the ISO Sunday; the table does not fix the weekday and each row records its window,
+  so D333's rules can move without a migration); `status` (`ok`/`preliminary` only), `chronological_age`, `age`,
+  `delta` and the interval as unrounded doubles, `confidence`, `valid_weeks`, `components` (jsonb, the Go type),
+  `model_version`, `inputs_digest`, `computed_at`. A foreign key to `users` with cascade; `ryft_api` alone, CRUD;
+  RLS as 0082. **`CHECK (chronological_age >= 18 AND age >= 18)`** makes "nothing stored under 18" a database fact.
+  No sex, weight or birth year is copied into a row or hashed into its digest (a clear, D316, must not survive
+  elsewhere). Locked results, the live headline, the what-if and the trend are never stored.
+- **The api writes on read** (not scoring, not a tick): scoring has no grant on check-ins (D293) and a day sits in
+  13 weekly windows; a tick would compute for accounts that never look, inside its 45 s budget. `GET /v1/age`
+  reads one snapshot (the rows, at most 454 day rows' input columns, the check-in nights, the newest VO₂ max in
+  each week's window, the profile; no raw heart rate), backfills up to twelve closed weeks on the first read, and
+  runs the model only for **due** weeks: no row; another `model_version` (equality, so a rollback recomputes
+  too); an `inputs_digest` that no longer matches (SHA-256 of the week's gated day values and VO₂ max reading;
+  **no profile field**: sex, weight and birth year take few values, so a digest over them could be guessed back);
+  or a fitness component that, recomputed from the current profile, differs from the stored one (a HealthKit
+  weight or `sync.fitness_types` that changed without a `PATCH`). The bootstrap is seeded as D335 (FNV-64a over
+  the account id's 16 bytes, the bytes `ryft-age` and `week_end` as `YYYY-MM-DD`), so equal inputs give an equal
+  row. The write takes `lockApply` with `lock_timeout` 500 ms, rechecks the admitting grant (`sameGrant`) against
+  `NamesRyftAge` and the birth year, upserts the due weeks, deletes considered weeks that no longer have an age and
+  rows beyond the newest 52. Busy, a changed grant or birth year, or a failed write: the response is still served,
+  nothing is saved, one fixed line `ryft age weeks not saved` with a closed `reason`. A failed input read is
+  `503`, nothing written. **No event:** nothing consumes the rows (no outbox row, no topic); idempotent by the
+  conditional upsert (D100).
+- **Order of the checks:** the beta gate (middleware; the route is not in `gateOpen`), the flag's `404` without a
+  code, `200 locked` `birth_year_missing` (`history: []`; reads no health table and not `ryft_age_weeks`, pinned
+  by a query tracer), `200 unavailable` while year(yesterday) − `birth_year` < 19 (body `{"status":"unavailable"}`
+  only; no health table read), `403 consent_required` (ignores `CONSENT_ENFORCE`), then `locked`
+  `not_enough_data` with progress, `preliminary` or `ok`. The route has no query parameter and ignores unknown
+  ones, as every route of the API, so there is no `400` step. The two account checks precede consent because a
+  minor must see nothing, not a consent screen, and a hidden feature does not ask for consent first (D332).
+- **Consent:** one new code list, `model.NamesRyftAge`, empty until the January version adds itself in the same PR
+  as its text (D306, D332); every version in it is also in `NamesProfileBody` (a test). Per input: VO₂ max only
+  under a `NamesProfileBody` consent (D311), sex and weight as D306/D315 resolve them, check-in nights only while
+  `recovery.checkin` is on (D299); otherwise the fitness component is `missing` with `needs`. Nothing depends on
+  RYFT Plus.
+- **The per-day heart-zone values are a day measure of their own for consenting adults.** `heart_zone_minutes`
+  and `hr_minutes_awake` (D334) are stored only while the scoring pass holds a current grant to a `NamesRyftAge`
+  version **and** the account's birth year passes the rule for that day (`year(day) − birth_year ≥ 19`);
+  `UpsertDailyScore` rechecks both under `lockApply` with the grant (D311's mechanism, beside `active_min`; a
+  birth-year `PATCH` takes the same lock). They are **not tied to `age.enabled`**: a rollout switch must neither
+  create nor erase health data, so the values are kept for consenting adults whether or not RYFT Age is shown to
+  them; privacy §3 names them, and §2's "not yet available" covers RYFT Age only. Served on the day routes as
+  typed optional `DailyScore.heart_zone_minutes` and `hr_minutes_awake` only while the current consent names RYFT
+  Age, so the app's export carries them. Why gated at all: 2026-11-28 does not name the values, storing is
+  processing, and D311 P1 gated `active_min` on the same grounds. Days scored before the grant fill when rescored:
+  the app sends `POST /v1/recompute` for 180 days after a naming grant, and the owner rescores every account once
+  the January version is in force; the rescore after PR A's deploy is the routine one and fills no day (no
+  account has a naming grant before January).
+- **Erasure.** A withdrawal (`RevokeConsent`, in its transaction under `lockApply`) **deletes the account's weekly
+  rows and strips both day keys** (`details - 'heart_zone_minutes' - 'hr_minutes_awake'`): derived values that a
+  `403` hides would be data the user can neither see nor export (D332's blocker). These are the two exceptions to
+  "a withdrawal deletes nothing". The strip needs **migration 0085: `GRANT UPDATE (details) ON daily_scores TO
+  ryft_api`**, a column grant only: in `roles_test.go` `ryft_api`'s table-level set on `daily_scores` stays
+  `SELECT, DELETE`, and the column cases gain `UPDATE` on `details` (true) while `coverage` and every other column
+  stay false. **Any `PATCH /v1/me` that changes `sex`, `weight_kg` or `birth_year`** deletes all the account's
+  weekly rows in its transaction (it holds `lockApply`, as for sex and weight today, D315, and now for the birth
+  year); a birth-year change also strips the day keys of every day the new year fails (all of them when it is
+  cleared). The rows are rebuilt on the next read. The **sweep**, one idempotent step of the api's tick with the
+  version list passed from Go, deletes the weekly rows and strips the day keys of every account without a current
+  naming grant or without a birth year, and of every week and day that fails the rule; it is the net for a policy
+  rollback (D319), a rollback image and any other writer of `users`. **The flag off** keeps the rows, unread and
+  unwritten, and leaves the day keys alone. **A merge** drops `from`'s rows (counted; derived) and `to`'s
+  recompute after the caller's rescore. **Deletion:** `eraseUser` and the cascade; D330's catalog test covers the
+  table by its foreign key.
+- **Export:** `history[]` lists every stored row (at most 52) with every stored value but the digest, a one-way
+  check value that holds no data of its own; the app's export reads it, and the per-day values with the day
+  routes' typed fields. While the flag is off for an account, its weeks are available on request: OPERATIONS →
+  RYFT Age carries one SQL that returns one account's rows in the `history` shape (PR B), so the operator answers
+  an Art. 15 request without code.
+- **No outflow:** no age, delta, interval, status, component, input value, week date or birth year in log
+  attributes, error strings (`ageStoreError` hides a CHECK violation's row), metric labels, traces, push, admin
+  views or analytics events. No new production metric or policy: write failures log at `ERROR` (`ryft_errors`), the
+  sweep fails its tick step (policy 3). **Accepted:** the access line's status and response size tell
+  `unavailable` and `birth_year_missing` apart from an age; that is the operator's own access log, as for every
+  route, and holds no value.
+- **The January privacy version** names RYFT Age in §2 (until it ships; RYFT Age only), §3 (what is computed and
+  from which inputs: the birth year always, the morning check-in as a sleep source, sex and weight for VO₂ max;
+  the per-day heart-zone minutes and the heart-rate wear time outside sleep as a day measure of their own), §5
+  (explicit consent), §8 (what a weekly row holds, at most 52, deleted at a withdrawal and at a change of sex,
+  weight or birth year; the per-day values kept like the day scores until account deletion or a withdrawal), §9
+  (the export with the per-day values; the digest not exported), §11 (from the year one turns 19), §12
+  (information, not a decision) and §13; the lines are in `privacy-note.md` beside the design. Its PR adds its
+  version to `NamesRyftAge` and `NamesProfileBody`; PR B (the erasure and 0085) is in production before it.
+- **Flag:** `age.enabled`, enabled at 0 % with an empty allow-list (migration 0084, `ON CONFLICT DO NOTHING`).
+- **Rejected:** scoring as the writer (no check-in grant, 13× write amplification); a weekly tick (budget, computes
+  for everyone); keeping rows or day keys after a withdrawal (D332's way for user input; these are derived);
+  storing the per-day values for everyone (D311 P1) or from the year one turns 18; tying them to the flag; profile
+  fields in the digest (guessable; a clear must not survive in a hash); timestamps for staleness (a scoring commit
+  racing the snapshot is missed; the digest is not); a `400` for unknown query parameters (the API ignores them).
+- **The contract's choices** (api-contract-owner, accepted by the lead, 2026-11-30): the age rule is judged by the
+  year of `window.to` (yesterday), the same year D333's calendar age uses, so 1 January opens no gap; `DELETE
+  /v1/me/consent` erasing the weekly rows and stripping the day keys are the two exceptions to "a withdrawal
+  deletes nothing"; `source` is `apple_health` (a direct connection too), `check_in` or `both`, never a device
+  name; `confidence`, `state` and `quality` are closed, `status`, the locked reason, `input`, `source`, `needs` and
+  `unit` open; `needs` has nine values (`sex`, `weight`, `vo2max_reading`, `consent`, `watch_resting_hr`,
+  `watch_sleep`, `more_nights`, `more_days`, `daytime_heart_rate`); sleep and its targets are in minutes; an
+  option's `age` is the headline `age` minus its `years_gained`, not below 18.0; a missing input gets no option;
+  `history` is in every answer but `unavailable`, rounded, and `[]` for `birth_year_missing`.
+- **Sick or injured periods (D332) stay in the window in v1** (lead): the status has its own consent, and a sick
+  week is still a week of data. Revisited with the user's own two weeks.
+- **Rollback:** PR B: the flag off, revert, deploy; the table, the flag row and 0085's grant stay (additive, no
+  down-migration). An older image erases nothing on a withdrawal, so the operator runs `DELETE FROM
+  ryft_age_weeks;` and the sweep's strip statement with the naming versions written out (OPERATIONS → RYFT Age)
+  once, then daily until the roll-forward, whose first tick takes over. PR A: revert; every reader ignores the
+  keys, and a day loses them at its next rescore (`details` is replaced whole).
