@@ -26,7 +26,8 @@ from download import (CLIENT_HEADERS, SHA256_PATTERN, check_digest, extract_usda
 from extract import connection, off_projection, off_rows, usda_rows
 from import_pg import connect, load_batch
 from transform import (BLS_CSV_PATH, STAPLES, BlsNotes, Food, ImportNotes, Reject, Skip, bls_csv_rows, bls_food,
-                       bls_input_digest, bls_row_food, load_curation, off_food, usda_food, verify_bls_extract)
+                       bls_input_digest, bls_row_food, load_curation, off_food, usda_food, usda_version,
+                       verify_bls_extract)
 
 PIPELINE_VERSION = "py-etl4"
 USDA_KINDS = ("foundation_food", "sr_legacy_food")
@@ -216,7 +217,7 @@ def stage_kind(stack: ExitStack, client: httpx.Client, kind: str, official: dict
 def prepare_usda(usda: StagedUSDA, limit: int | None, batch_size: int, memory_mb: int) -> Prepared:
     """Read, normalise and count one staged USDA kind. No database."""
     tag = "foundation" if usda.kind == "foundation_food" else "sr-legacy"
-    version = f"{PIPELINE_VERSION}:staples{STAPLES['version']}:{tag}:{usda.digest}"
+    version = usda_version(PIPELINE_VERSION, tag, usda.digest)
     notes = ImportNotes()
     with connection(usda.directory, memory_mb) as db:
         return prepare(usda_rows(db, usda.files, limit, batch_size, data_type=usda.kind),

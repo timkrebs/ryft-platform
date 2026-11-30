@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,14 +22,18 @@ import (
 
 // dayScore is a day as its steps leave it, for the row (scoreRow).
 type dayScore struct {
-	day         string
-	loc         *time.Location
-	night       overnight
-	base        baselineSet
-	sleep       sleepScores
-	rec         RecoveryResult
-	strain      strainDay
-	steps, kcal *int
+	day                      string
+	loc                      *time.Location
+	night                    overnight
+	base                     baselineSet
+	sleep                    sleepScores
+	rec                      RecoveryResult
+	strain                   strainDay
+	steps, kcal, restingKcal *int
+	// activeGrant is the consent strain.active was computed under (activeGrant); nil: not computed.
+	activeGrant *model.Consent
+	// restingGrant is the consent restingKcal was computed under (restingGrant); nil: not computed.
+	restingGrant *model.Consent
 }
 
 // admitted loads the user and refuses one without consent (ErrNoConsent,
@@ -230,6 +235,7 @@ func (e *Engine) strainRHROn(ctx context.Context, userID uuid.UUID, day string, 
 // workouts with the cross-source duplicates among them.
 type strainDay struct {
 	hr       StrainResult
+	active   *int
 	dups     map[uuid.UUID]uuid.UUID // the day's hidden duplicate → primary
 	strength strengthDay
 	workouts []model.Workout // hidden duplicates included
@@ -240,7 +246,8 @@ type strainDay struct {
 
 // strain scores the day's heart rate, decides its cross-source duplicates,
 // scores its strength sessions and stores every workout's load, in that order.
-func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64) (strainDay, error) {
+// Active time only when granted (activeGrant != nil): otherwise it stays nil.
+func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, granted bool) (strainDay, error) {
 	var out strainDay
 	dayStart, dayEnd := localDay(d)
 	hrSamples, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, dayStart, dayEnd)
@@ -248,7 +255,8 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 		return out, err
 	}
 	hr := DedupSources(hrSamples)
-	out.hr = Strain(hrPoints(hr), rhr, maxHR)
+	points := hrPoints(hr)
+	out.hr = Strain(points, rhr, maxHR)
 
 	// Cross-source duplicates before the sessions: a session attaches to a
 	// workout the user sees, so the hiding must be decided first (D147, D60;
@@ -265,6 +273,11 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	// from its own window (GET /v1/workouts/{id} still answers for a hidden one).
 	if out.workouts, err = e.st.WorkoutsBetween(ctx, userID, dayStart, dayEnd); err != nil {
 		return out, err
+	}
+	if granted {
+		if out.active, err = e.activeTime(ctx, userID, out, points, rhr, maxHR, dayStart, dayEnd); err != nil {
+			return out, err
+		}
 	}
 	// Which workouts the curve above covers, from the same de-duplicated samples
 	// Strain integrated: this date's, and the day before's that reach past
@@ -344,17 +357,53 @@ func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64) Str
 	return StrainResult{}
 }
 
-// activity sums the day's steps and active energy over the local calendar day
+// activity sums the day's steps and active and basal energy over the local calendar day
 // with one source per hour (DayTotal), so a phone and a watch that both count
 // are not counted twice (SCORING.md → Steps and active energy); nil without
 // samples, not 0, so "no data" stays apart from a day without steps.
-func (e *Engine) activity(ctx context.Context, userID uuid.UUID, d time.Time) (steps, kcal *int, err error) {
+//
+// The resting total is read only when restingGranted: basal energy is scored under a consent whose policy version
+// names it (restingGrant), not because a sample happens to be stored (D310).
+func (e *Engine) activity(ctx context.Context, userID uuid.UUID, d time.Time, restingGranted bool) (steps, kcal, restingKcal *int, err error) {
 	dayStart, dayEnd := localDay(d)
 	if steps, err = e.dayTotal(ctx, userID, model.SampleSteps, dayStart, dayEnd); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	kcal, err = e.dayTotal(ctx, userID, model.SampleActiveEnergy, dayStart, dayEnd)
-	return steps, kcal, err
+	if kcal, err = e.dayTotal(ctx, userID, model.SampleActiveEnergy, dayStart, dayEnd); err != nil {
+		return nil, nil, nil, err
+	}
+	if restingGranted {
+		if restingKcal, err = e.restingTotal(ctx, userID, dayStart, dayEnd); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return steps, kcal, restingKcal, nil
+}
+
+// restingGrant is the consent the day's measured resting total may be scored under: the user's current one when its
+// policy version names basal energy (model.NamesProfileBody, the list ingest's Fitness gate reads), else nil. It
+// does not depend on CONSENT_ENFORCE: a missing or older consent scores no resting energy in any mode (D310).
+func restingGrant(u model.User) *model.Consent {
+	if u.Consent == nil || !model.NamesProfileBody(u.Consent.PolicyVersion) {
+		return nil
+	}
+	return u.Consent
+}
+
+// restingTotal is the day's basal_energy total in kcal with DayTotal's one source per hour; nil when there is
+// none or it is implausible (PlausibleRestingKcal). Samples in another unit than kcal are left out before
+// the sources are compared, so a kJ source cannot win an hour from a kcal one (ingest drops them too, D310).
+func (e *Engine) restingTotal(ctx context.Context, userID uuid.UUID, from, to time.Time) (*int, error) {
+	xs, err := e.st.SamplesBetween(ctx, userID, model.SampleBasalEnergy, from, to)
+	if err != nil {
+		return nil, err
+	}
+	xs = slices.DeleteFunc(xs, func(x model.Sample) bool { return x.Unit != "kcal" })
+	if len(xs) == 0 {
+		return nil, nil
+	}
+	n := DayTotal(xs)
+	return PlausibleRestingKcal(&n), nil
 }
 
 // readinessOf is the Today headline, its penalty for yesterday's strain and
@@ -461,6 +510,8 @@ func scoreRow(p dayScore) store.ScoreRow {
 	version := ModelVersion
 	row := model.DailyScore{
 		Day: p.day, Readiness: readiness, State: state, Recovery: recovery, Strain: strain, Steps: p.steps, ActiveKcal: p.kcal,
+		ActiveMin:        p.strain.active,
+		RestingKcal:      p.restingKcal,
 		SleepPerformance: s.performance,
 		SleepNeedMin:     &need, SleepActualMin: actual, SleepDebtMin: &s.debt,
 		HRVms: p.night.hrv, RHR: p.night.rhr, RespRate: p.night.resp, SpO2: p.night.spo2,
@@ -475,7 +526,8 @@ func scoreRow(p dayScore) store.ScoreRow {
 		minutes, volume := st.Minutes, math.Round(st.VolumeKG*10)/10
 		row.StrengthMin, row.VolumeKG = &minutes, &volume
 	}
-	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load, HRWorkouts: p.strain.hrWorkouts}
+	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load,
+		HRWorkouts: p.strain.hrWorkouts, ActiveGrant: p.activeGrant, RestingGrant: p.restingGrant}
 }
 
 // persist stores the day's row and reports whether its history inputs changed

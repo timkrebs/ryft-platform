@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -127,7 +128,7 @@ func seedUser(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) {
 		t.Fatal(err)
 	}
 	rate(t, pool, id, rated, 7)
-	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day) VALUES ($1, current_date)`, id); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, resting_kcal) VALUES ($1, current_date, 1400)`, id); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.RegisterPushToken(ctx, id, device, model.PushRegistration{Token: hexToken(id), Env: "sandbox", Locale: "en"}); err != nil {
@@ -403,6 +404,32 @@ func TestDeleteUserRemovesTheIDFromEveryAllowList(t *testing.T) {
 		if fmt.Sprint(f.AllowUserIDs) != fmt.Sprint(after[key].AllowUserIDs) || !f.UpdatedAt.Equal(after[key].UpdatedAt) {
 			t.Errorf("%s changed on a second deletion: %v %v, was %v %v", key, f.AllowUserIDs, f.UpdatedAt,
 				after[key].AllowUserIDs, after[key].UpdatedAt)
+		}
+	}
+}
+
+func TestDeletedUserIDs(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	live, neverSeen, first, second := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: live}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO deleted_users (id) VALUES ($1), ($2)`, second, first); err != nil {
+		t.Fatal(err)
+	}
+	want := []uuid.UUID{first, second}
+	got, err := st.DeletedUserIDs(ctx, []uuid.UUID{live, first, neverSeen, second})
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("DeletedUserIDs = %v, %v; want %v, nil", got, err, want)
+	}
+}
+
+func TestDeletedUserIDsEmpty(t *testing.T) {
+	st := &Store{} // There is no pool to query for an empty allow-list.
+	for _, ids := range [][]uuid.UUID{nil, {}} {
+		if got, err := st.DeletedUserIDs(context.Background(), ids); err != nil || len(got) != 0 {
+			t.Errorf("DeletedUserIDs(%#v) = %v, %v; want empty result", ids, got, err)
 		}
 	}
 }

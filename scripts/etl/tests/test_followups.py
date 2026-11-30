@@ -351,6 +351,93 @@ class PortionHeadTests(unittest.TestCase):
         label = clean_portion("cubic inch", "1", 17.0)
         self.assertEqual((label.en, label.de, label.short_en, label.short_de), ("17 g",) * 4)
 
+    # D325: the next pass. A quart is named, never converted (liquid or dry is not in the text).
+    NEXT_HEADS = (
+        ("ear, medium", "1", "1 ear, medium", "1 Kolben, mittel"), ("ears", "2", "2 ears", "2 Kolben"),
+        ("roast", "1", "1 roast", "1 Braten"), ("roasts", "2", "2 roasts", "2 Braten"),
+        ("quart", "1", "1 US quart", "1 US-Quart"), ("quarts", "2", "2 US quarts", "2 US-Quart"),
+        ("roast, boneless", "1", "1 roast, boneless", "1 Braten, ohne Knochen"),
+    )
+
+    def test_the_next_heads_get_german_labels(self):
+        for text, amount, en, de in self.NEXT_HEADS:
+            with self.subTest(text=text, amount=amount):
+                label = clean_portion(text, amount, 900.0, food="Corn, sweet, yellow, raw")
+                self.assertEqual((label.en, label.de, label.short_en, label.short_de, label.unmapped), (en, de, en, de, False))
+                self.assertLess(label.order, 100)
+                self.assertNotIn("ml", label.en)
+
+    # Codex round 1 on #277: "ear" is a corn cob only on corn. A pig's ear keeps its source label, English only.
+    SWEET_CORN = "Corn, sweet, yellow, raw"
+    PORK_EAR = "Pork, fresh, variety meats and by-products, ears, frozen, raw"
+
+    def test_an_ear_is_a_kolben_only_for_corn(self):
+        for food in (self.SWEET_CORN, "Corn, sweet, white, cooked, boiled, drained, without salt", "Corn on the cob"):
+            with self.subTest(food=food):
+                label = clean_portion("ear, medium", "1", 90.0, food=food)
+                self.assertEqual((label.en, label.de, label.unmapped), ("1 ear, medium", "1 Kolben, mittel", False))
+        for food in (self.PORK_EAR, "Popcorn, air-popped", "Beef, corned beef, brisket, cooked", "Cornmeal, whole-grain", None):
+            with self.subTest(food=food):
+                label = clean_portion("1 ear", "1", 113.0, food=food)  # usda_measures puts the amount in the text
+                self.assertEqual((label.en, label.de, label.short_en, label.short_de, label.unmapped),
+                                 ("1 ear", None, None, None, True))
+                self.assertIsNone(label.order)
+
+    def test_an_ear_through_a_usda_food(self):
+        corn = usda_food({"fdc_id": "999101", "description": self.SWEET_CORN, "nutrients": FDC_NUTRIENTS,
+                          "portions": [sr_row(1, "ear, medium (6-3/4\" to 7-1/2\" long)", 90.0)]}, "v")
+        self.assertEqual([(p.labels, p.short_label_de) for p in corn.portions],
+                         [({"en": "1 ear, medium", "de": "1 Kolben, mittel"}, "1 Kolben, mittel")])
+        notes = ImportNotes()
+        pork = usda_food({"fdc_id": "999102", "description": self.PORK_EAR, "nutrients": FDC_NUTRIENTS,
+                          "portions": [sr_row(1, "ear", 113.0)]}, "v", notes)
+        self.assertEqual([(p.labels, p.short_label_de) for p in pork.portions], [({"en": "1 ear"}, None)])
+        self.assertEqual(notes.summary()["unmapped_heads"], [{"head": "ear", "count": 1}])
+
+    def test_roast_quart_and_inch_do_not_depend_on_the_food(self):
+        # Checked for the same ambiguity: a roast is a joint of meat ("Braten") on every food that has the head, a
+        # quart is named and not converted, an inch reads in grams. None of the three changes meaning with the food.
+        for text, food in (("roast", self.PORK_EAR), ("quart", "Strawberries, raw"), ("inch cube", "Cheese, cheddar")):
+            with self.subTest(text=text):
+                self.assertEqual(clean_portion(text, "1", 50.0, food=food), clean_portion(text, "1", 50.0))
+                self.assertFalse(clean_portion(text, "1", 50.0).unmapped)
+
+    def test_an_inch_reads_in_grams_like_a_cubic_inch(self):
+        for text in ("1 inch cube", "1 inch slice", "2 inches"):
+            with self.subTest(text=text):
+                label = clean_portion(text, None, 17.0)
+                self.assertEqual((label.en, label.de, label.short_en, label.short_de, label.unmapped), ("17 g",) * 4 + (False,))
+        self.assertEqual(clean_portion("cubic inch", "1", 17.0).en, "17 g")  # "cubic inch" still wins over "inch"
+
+    def test_the_next_heads_leave_the_unmapped_count(self):
+        notes = ImportNotes()
+        modifiers = ("ear, large", "quart", "roast", "inch cube", "dollop")
+        tally: dict = {}
+        portions = usda_measures([sr_row(i, text, 100.0 + i) for i, text in enumerate(modifiers, 1)], None, tally,
+                                 food=self.SWEET_CORN)
+        notes.record("999002", portions, tally, False)
+        summary = notes.summary()
+        self.assertEqual(summary["portions"]["unmapped_head"], 1)
+        self.assertEqual(summary["unmapped_heads"], [{"head": "dollop", "count": 1}])
+
+    def test_the_usda_version_names_the_label_tables(self):
+        # A relabel under an unchanged version is a `conflict` in merge_catalog.sql; usda2 makes it `updated`.
+        digest = "a" * 64
+        self.assertEqual(transform.USDA_TRANSFORM_VERSION, "usda2")
+        for tag in ("foundation", "sr-legacy"):
+            with self.subTest(tag=tag):
+                version = transform.usda_version("py-etl4", tag, digest)
+                self.assertEqual(version, f"py-etl4:staples3:{tag}:usda2:{digest}")
+                self.assertLessEqual(len(version), transform.DATASET_VERSION_LIMIT)
+                self.assertNotEqual(version, f"py-etl4:staples3:{tag}:{digest}")  # #272's version
+        with self.assertRaises(ValueError):
+            transform.usda_version("py-etl4" + "x" * 10, "foundation", digest)
+
+    def test_words_that_only_start_like_a_head_stay_unmapped(self):
+        for text in ("roasted", "earth", "quartered"):
+            with self.subTest(text=text):
+                self.assertTrue(clean_portion(f"1 {text}", None, 10.0).unmapped)
+
     def test_no_word_belongs_to_two_heads(self):
         words = [word for head in (*transform.SIZES, *transform.UNITS) for word in head.words]
         self.assertEqual([word for word, count in Counter(words).items() if count > 1], [])

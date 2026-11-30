@@ -4,6 +4,38 @@
 
 Done (branch `feat/muscle-freshness`): `GET /v1/days/{day}` serves `DayDetail.muscles` as the D304 contract says. It is `null` before the account's first completed session, then 18 entries. The model is pure (`internal/scoring/freshness.go`, pinned in `freshness_test.go`, SCORING.md → Muscle freshness): hard sets (primary × 1, secondary × ½, cardio × 0.3), a decay per muscle size, 40 right after ten primary sets. It reads one store query (`internal/store/freshness.go`, `MuscleHistory`), scoped to the user on every joined table. Review: `docs/work/2026-11-27-muscle-freshness/review.md` (with Codex round 1: the next local date's first instant on a skipped midnight, and a read bounded to 90 days through a new index). It is computed on read: no model version, no new HealthKit type, so the D304 guard is untouched. Migration 0078 adds the index `session_sets_user_completed` (a plain `CREATE INDEX`, SHARE lock on `session_sets` for the build). Merge runs `deploy.yml`'s migrate job (0078), then rolls the api with the new field; nothing else changes. Open: the constants are a heuristic for the beta to tune.
 
+## Aikido RFT-78 and RFT-74 triaged (2026-11-30, D330)
+
+- **RFT-78 (incomplete deletion): refuted.** Account deletion reaches every user-keyed table (explicit or by cascade),
+  Supabase auth, the Apple grant and the provider grants. What stays is bounded and decided (triage:
+  `docs/work/2026-11-30-aikido/triage.md`). PR `store/delete-coverage-guard` adds `store/delete_coverage_test.go`: a
+  new table holding a user id now fails CI unless it has a foreign key to `users` or a written reason. Tests only; the
+  merge rolls nothing.
+- **RFT-74 (data authenticity): one real gap, PR #284.** A synced workout could claim the reserved `ryft-direct-` or
+  `ryft-session` source; it is now ignored and counted `ignored.workouts.unknown_type`. The merge rolls `ingest`.
+- Open for others: a provider's deregistration notice after a withdrawal (connect owner, Garmin phase 2), the merge's
+  transactional recheck (D302), the APNs token's ownership (#231), automatic erasure after a withdrawal (B-6).
+
+## Nutrition ETL after #272's writes: the Foundation counts, the next SR Legacy heads (2026-11-29, D325)
+
+The user ran #272's image, apply and eight jobs on 2026-11-29 (results: the root `docs/work/2026-11-26-nutrition-portions-v2/plan.md`).
+- **Foundation 0 inserted / 40 updated / 379 unchanged is correct.** #272's "at least 29 inserted" was wrong. It was
+  498 − 469 *processed* rows. The write is keyed by FDC ID (`(provider, external_id)`), and the checksum leaves out
+  the release, so an FDC ID already in `nutrition.food_sources` is never `inserted`. All 419 accepted IDs were there:
+  498 is `processed`, 419 `accepted`. Earlier Foundation writes could already have read 2026-10-29, and a new ID
+  among the rejects is never written. The 40 `updated` are known IDs whose content changed, mostly #272's relabelled
+  portions. To see the ZIP of each Foundation row's last content change (read-only, as the owner in the SQL editor;
+  `unchanged` rows keep the version of the write that last changed them):
+  `SELECT dataset_version, count(*), min(imported_at), max(imported_at) FROM nutrition.food_sources WHERE provider='usda' AND dataset_version LIKE '%:foundation:%' GROUP BY 1 ORDER BY 2 DESC;`
+  Compare the digest at the end with the 2026-10-29 dry run's `sha256`.
+- **Next portion heads** (PR `etl/sr-legacy-heads-2`, `etl: map the next SR Legacy portion heads`): `ear` (Kolben,
+  only on corn: other ears, pork's, keep the English source label), `roast` (Braten), `quart` (US-Quart, named, not converted: liquid or dry), `inch` (grams, like `cubic inch`), with
+  plurals. Labels only, no grams. The USDA version gains `usda2` (`py-etl4:staples3:<kind>:usda2:<sha256>`). Without
+  it the relabelled rows would be `conflict` (same version, new checksum) and nothing would be relabelled. Expected SR Legacy `unmapped_head`: 1,332 minus these eight spellings' counts
+  in `sr-legacy-unmapped-heads.json` (this session could not read it). No image and no jobs now; the heads ship
+  with the next ETL image, whose writes show the relabelled foods as `updated`. Rule (D325): never run an older
+  image's write after a newer one; it would put the old labels back.
+
 ## Training load: the fallback follows each rollup (2026-11-29, D308, D321, D324, PR #268)
 
 Done (branch `feat/training-load`): `DailyScore.training_load` on both day reads, computed on read. Migration **0075**
@@ -170,7 +202,14 @@ PR 3 (branch `feat/sync-fitness-types`, D307): `POST /v1/sync` knows `basal_ener
 
 Training load (branch `feat/training-load`, D308) serves the Fitness training load on both day reads, computed on read with no flag or scoring model bump (migration 0075 since D321: see the top entry).
 
+PR 4 (branch `feat/net-energy`, D310; PR 3 is on main as #267, D307): `GET /v1/days` and `GET /v1/days/{day}` serve `DailyScore.energy`, assembled on read: diary intake (only while `nutrition.enabled` or `nutrition.diary_enabled` is on), the stored `active_kcal` and a new stored `resting_kcal` (migration 0076, was 0070, the day's `basal_energy`), net, `missing`, `confidence`, `partial_day`. The Henry estimate is pinned but gets only `birth_year` until PR 1's weight and sex are on main; with the flag off every day shows `resting` missing and `net_kcal: null`. No model bump.
+
 Open: the other implementation PRs (plan.md, about 9–10 days). The bundled privacy update (basal energy, heart-rate recovery, body mass from Apple Health, sex, weight, goal) must be live before the flag goes on. The app sends the types only while the flag is `true`. Reviews: `docs/work/2026-11-27-fitness-contract/review.md`.
+- V7 (#270, `docs/work/2026-11-27-fitness-contract/review-pr4.md`): write the runbook for erasing health data on request after a consent withdrawal (policy §8); it must cover `daily_scores`, including `resting_kcal`.
+
+PR 5 (branch `feat/fitness-tiles`, D311) implements VO₂ max, its 7-day change, heart-rate recovery and active time on both day routes. Migration 0077 (was 0071) adds active minutes for model 2026.11.2. Older rows show `active_min: null` until rescored. After the deploy, each account rescores itself with `POST /v1/recompute` using its own token (OPERATIONS.md → Rescoring; there is no bulk runner on Cloud Run, D246). Until the bundled privacy update is live and `sync.fitness_types` is on, `hrr_bpm` stays `null`. Review: `docs/work/2026-11-27-fitness-contract/review-pr5.md`.
+Since the verify pass (2026-11-30): scoring stores `active_min` only under a current consent to 2026-11-28 (or a later version that names it), else `NULL`. Open: a grant of 2026-11-28 does not rescore the days already scored without it; they keep `active_min: null` until scored again (D311). Either rescore an account after its grant (`POST /v1/recompute` with its token) or decide whether the consent route should queue that rescore.
+Since Codex round 2 (2026-11-30, D311): all four tiles, `vo2max` included, are `null` without a covering consent; `vo2max_delta_7d` is `null` when day − 7 has no stored score; a workout's or Train edit's every overlapped local date is queued (DST-safe); `active_min` is rechecked under the consent lock when stored. Open: a Train session completed across midnight, and an imported session, queue only their start date (`session.completed` carries one `Day`), so the end date's active time waits for the next sync of that date.
 
 ## The sync button: the sync status is served (2026-11-27, D297, D301)
 

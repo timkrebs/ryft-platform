@@ -1,16 +1,21 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 const dayLayout = "2006-01-02"
@@ -47,7 +52,10 @@ func (h *handler) dateRange(r *http.Request) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	now := time.Now().In(loc)
+	return dateRangeAt(r, time.Now().In(loc))
+}
+
+func dateRangeAt(r *http.Request, now time.Time) (string, string, error) {
 	from, to := r.URL.Query().Get("from"), r.URL.Query().Get("to")
 	if to == "" {
 		to = now.Format(dayLayout)
@@ -85,12 +93,19 @@ func writeRangeError(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (h *handler) days(w http.ResponseWriter, r *http.Request) {
-	from, to, err := h.dateRange(r)
+	ctx, user := r.Context(), userOf(r)
+	loc, err := h.location(r)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	now := time.Now().In(loc)
+	from, to, err := dateRangeAt(r, now)
 	if err != nil {
 		writeRangeError(w, r, err)
 		return
 	}
-	rows, err := h.st.DailyScores(r.Context(), userOf(r).ID, from, to)
+	rows, err := h.st.DailyScores(ctx, user.ID, from, to)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -98,14 +113,19 @@ func (h *handler) days(w http.ResponseWriter, r *http.Request) {
 	if rows == nil {
 		rows = []model.DailyScore{}
 	}
-	today, loc, err := h.localToday(r)
-	if err == nil {
-		err = h.withScoringStates(r.Context(), userOf(r).ID, today, rows)
+	if err := h.withScoringStates(ctx, user.ID, now, rows); err != nil {
+		httpx.Fail(w, r, err)
+		return
 	}
-	if err == nil {
-		err = h.withTrainingLoad(r, loc, rows)
+	if err := h.withTrainingLoad(r, loc, rows); err != nil {
+		httpx.Fail(w, r, err)
+		return
 	}
-	if err != nil {
+	if err := h.withFitnessTiles(r, loc, rows); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if err := h.withDayEnergy(ctx, user, from, to, now, rows); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
@@ -238,34 +258,155 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 	return nil
 }
 
+// withFitnessTiles attaches the Fitness tiles to stored scores (oldest day first, D304, D311).
+//
+// VO₂ max and its 7-day change, recovery and active time are served only while the caller's current consent is to
+// a policy version that covers them: model.NamesProfileBody, the list ingest's Fitness gate reads, whatever
+// CONSENT_ENFORCE says. Otherwise the four are null and no VO₂ max or recovery sample is read. The 7-day change is
+// also null unless day − 7 has a stored score, the one place the tiles are attached: without one the user was never
+// shown a value for it. The stored days come from one extra read, ScoredDaysAfter over the span first − 7 to
+// last − 7, so the query count stays fixed. active_min is served only from rows of scoring.ActiveMinModel or later:
+// a rollback's older image leaves the column as a newer pass wrote it.
+func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []model.DailyScore) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	u := userOf(r)
+	covered := u.Consent != nil && h.profilePolicy()(u.Consent.PolicyVersion)
+	if !covered {
+		for i := range rows {
+			rows[i].VO2Max, rows[i].VO2MaxDelta7D, rows[i].HRRBpm, rows[i].ActiveMin = nil, nil, nil, nil
+		}
+		return nil
+	}
+	for i := range rows {
+		if rows[i].ModelVersion == nil || !scoring.ModelAtLeast(*rows[i].ModelVersion, scoring.ActiveMinModel) {
+			rows[i].ActiveMin = nil
+		}
+	}
+	first, err := time.ParseInLocation(dayLayout, rows[0].Day, loc)
+	if err != nil {
+		return err
+	}
+	last, err := time.ParseInLocation(dayLayout, rows[len(rows)-1].Day, loc)
+	if err != nil {
+		return err
+	}
+	// Bounded reads (Codex round 3 on #271): PostgreSQL returns at most one number per local day the tiles need, the
+	// newest plausible VO₂ max of each day in day − 36 … day of every row (the windows of the day and of day − 7) and
+	// the mean of the plausible recovery readings of each row's day; no unit, source or other free text. The newest
+	// reading of a window of whole days is the newest of its days' newest, and HRRMean of a day's one mean is that
+	// mean, so scoring gives the values it gave on every reading.
+	var vo2Days, hrrDays []store.DayRange
+	needed := map[string]bool{}
+	for i := range rows {
+		start, err := time.ParseInLocation(dayLayout, rows[i].Day, loc)
+		if err != nil {
+			return err
+		}
+		hrrDays = append(hrrDays, store.DayRange{From: start, To: start.AddDate(0, 0, 1)})
+		for back := 36; back >= 0; back-- {
+			d := start.AddDate(0, 0, -back)
+			if key := d.Format(dayLayout); !needed[key] {
+				needed[key] = true
+				vo2Days = append(vo2Days, store.DayRange{From: d, To: d.AddDate(0, 0, 1)})
+			}
+		}
+	}
+	// The tile reads are optional (Codex round 4 on #271, D311): one shared deadline for the three, like net energy's
+	// (optionalReadTimeout), so a slow scan of a dense history holds a pooled connection two seconds at most and never
+	// fails the route. On a timeout or an error the response carries VO₂ max, its 7-day change and recovery as null,
+	// with one fixed warn line (the error could carry database values). active_min comes from the stored row, not
+	// from these reads, and stays.
+	ctx, cancel := context.WithTimeout(r.Context(), optionalReadTimeout)
+	defer cancel()
+	vo2, hrr, scored, err := h.fitnessTileReads(ctx, u.ID, vo2Days, hrrDays, first, last)
+	if err != nil {
+		reason := "read_error"
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reason = "deadline"
+		}
+		h.log.WarnContext(r.Context(), "fitness tiles unavailable", "reason", reason)
+		for i := range rows {
+			rows[i].VO2Max, rows[i].VO2MaxDelta7D, rows[i].HRRBpm = nil, nil, nil
+		}
+		return nil
+	}
+
+	// The sample reader orders by start. Search just the relevant days' readings
+	// for each score, even when the request spans years.
+	between := func(readings []model.Sample, from, to time.Time) []model.Sample {
+		byStart := func(s model.Sample, t time.Time) int { return s.Start.Compare(t) }
+		i, _ := slices.BinarySearchFunc(readings, from, byStart)
+		j, _ := slices.BinarySearchFunc(readings, to, byStart)
+		return readings[i:j]
+	}
+	for i := range rows {
+		row := &rows[i]
+		start, err := time.ParseInLocation(dayLayout, row.Day, loc)
+		if err != nil {
+			return err
+		}
+		end := start.AddDate(0, 0, 1)
+		weekAgoScored := scored[start.AddDate(0, 0, -7).Format(dayLayout)]
+		row.VO2Max, row.VO2MaxDelta7D = scoring.VO2MaxOn(row.Day, loc, between(vo2, start.AddDate(0, 0, -36), end), weekAgoScored)
+		row.HRRBpm = scoring.HRRMean(row.Day, loc, between(hrr, start, end))
+	}
+	return nil
+}
+
+// fitnessTileReads are withFitnessTiles' three reads under ctx: the newest plausible VO₂ max of each of vo2Days, the
+// mean plausible recovery of each of hrrDays (the plausible ranges are scoring's, applied in SQL), and the stored
+// scores in first − 7 … last − 7, the days the 7-day change may compare with.
+func (h *handler) fitnessTileReads(ctx context.Context, userID uuid.UUID, vo2Days, hrrDays []store.DayRange, first, last time.Time) (vo2, hrr []model.Sample, scored map[string]bool, err error) {
+	vo2Lo, vo2Hi := scoring.VO2MaxBounds()
+	if vo2, err = h.st.LatestSamplePerDay(ctx, userID, model.SampleVO2Max, vo2Days, vo2Lo, vo2Hi); err != nil {
+		return nil, nil, nil, err
+	}
+	hrrLo, hrrHi := scoring.HRRBounds()
+	if hrr, err = h.st.MeanSamplePerDay(ctx, userID, model.SampleHeartRateRecovery, hrrDays, hrrLo, hrrHi); err != nil {
+		return nil, nil, nil, err
+	}
+	// At most one stored score per day.
+	span := int(last.Sub(first).Hours()/24) + 2
+	stored, err := h.st.ScoredDaysAfter(ctx, userID, first.AddDate(0, 0, -8).Format(dayLayout), last.AddDate(0, 0, -7).Format(dayLayout), span)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	scored = make(map[string]bool, len(stored))
+	for _, day := range stored {
+		scored[day] = true
+	}
+	return vo2, hrr, scored, nil
+}
+
 // day is the Today / Sleep "Day" / Strain view: the score, last night in
 // detail with its stage timeline, the day's heart-rate load and its workouts.
 func (h *handler) day(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	userID := userOf(r).ID
+	ctx, user := r.Context(), userOf(r)
 	day := r.PathValue("day")
 	loc, err := h.location(r)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
+	now := time.Now().In(loc)
 	d, err := time.ParseInLocation(dayLayout, day, loc)
 	if err != nil {
 		httpx.WriteError(w, 400, "day must be YYYY-MM-DD")
 		return
 	}
-	end := d.AddDate(0, 0, 1)
-	scores, err := h.st.DailyScores(ctx, userID, day, day)
+	scores, err := h.st.DailyScores(ctx, user.ID, day, day)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	nights, err := h.st.SleepNights(ctx, userID, day, day)
+	nights, err := h.st.SleepNights(ctx, user.ID, day, day)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	workouts, err := h.st.RatedWorkoutsBetween(ctx, userID, d, end)
+	workouts, err := h.st.RatedWorkoutsBetween(ctx, user.ID, d, d.AddDate(0, 0, 1))
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -280,15 +421,19 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 			httpx.Fail(w, r, err)
 			return
 		}
+		if err := h.withFitnessTiles(r, loc, scores); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
 		out.Score = scores[0]
-		load, err := h.st.DayLoadOf(ctx, userID, day)
+		load, err := h.st.DayLoadOf(ctx, user.ID, day)
 		if err != nil {
 			httpx.Fail(w, r, err)
 			return
 		}
 		out.Strain = scoring.DayStrainFrom(load)
 		if out.Strain != nil {
-			sessions, err := h.st.SessionSummaries(ctx, userID, d, end, model.SessionCompleted, true)
+			sessions, err := h.st.SessionSummaries(ctx, user.ID, d, d.AddDate(0, 0, 1), model.SessionCompleted, true)
 			if err != nil {
 				httpx.Fail(w, r, err)
 				return
@@ -300,7 +445,7 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 		if s, ok := scoring.NightSummary(nights[0]); ok {
 			// The night as scoring took it: one source, morning naps split off.
 			from, to := scoring.DaySleepWindow(d)
-			segs, err := h.st.SleepEndingBetween(ctx, userID, from, to)
+			segs, err := h.st.SleepEndingBetween(ctx, user.ID, from, to)
 			if err != nil {
 				httpx.Fail(w, r, err)
 				return
@@ -314,10 +459,10 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 	// d.AddDate). The clock is the api's (coachingNow) so a test can move it; in production it is time.Now.
 	civil, _ := time.Parse(dayLayout, day) // ParseInLocation accepted it
 	at := scoring.DayStartIn(civil.Year(), civil.Month(), civil.Day()+1, loc)
-	if now := h.coachingNow(); day == now.In(loc).Format(dayLayout) {
-		at = now
+	if clock := h.coachingNow(); day == clock.In(loc).Format(dayLayout) {
+		at = clock
 	}
-	hist, err := h.st.MuscleHistory(ctx, userID, at.Add(-scoring.FreshnessLookback), at.Add(-scoring.FreshnessWindow), at)
+	hist, err := h.st.MuscleHistory(ctx, user.ID, at.Add(-scoring.FreshnessLookback), at.Add(-scoring.FreshnessWindow), at)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -325,13 +470,21 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 	if hist.HasCompletedSession {
 		out.Muscles = scoring.MuscleFreshnessAt(hist.Sets, hist.Last, at)
 	}
-	today := time.Now().In(loc).Format(dayLayout)
 	states := []model.DailyScore{out.Score}
-	if err := h.withScoringStates(ctx, userID, today, states); err != nil {
+	if err := h.withScoringStates(ctx, user.ID, now, states); err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 	out.Score.ScoringState = states[0].ScoringState
+	if len(scores) > 0 {
+		// Net energy last: its diary read runs after every required read of the route (D310).
+		energy := []model.DailyScore{out.Score}
+		if err := h.withDayEnergy(ctx, user, day, day, now, energy); err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		out.Score.Energy = energy[0].Energy
+	}
 	httpx.WriteJSON(w, 200, out)
 }
 

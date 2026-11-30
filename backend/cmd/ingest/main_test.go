@@ -84,6 +84,33 @@ func TestValidateBetaFields(t *testing.T) {
 	}
 }
 
+// The units of the Fitness tiles' types are capped (Codex round 3 on #271), so the day routes never meet an oversized
+// one stored from now on. Such a sample is dropped and counted unknown_type, never a 422 (RFT-126: the app does not
+// retry a 422, one bad record would refuse the whole sync). Other types keep their unit unchecked.
+func TestScreenDropsOversizedFitnessUnit(t *testing.T) {
+	now := time.Now()
+	sample := func(typ, unit string) model.Sample {
+		return model.Sample{Type: typ, Start: now, End: now, Value: 40, Unit: unit}
+	}
+	limit, over := strings.Repeat("u", maxFitnessUnitLen), strings.Repeat("u", maxFitnessUnitLen+1)
+	req := model.SyncRequest{DeviceID: uuid.New(), Samples: []model.Sample{
+		sample(model.SampleVO2Max, limit), sample(model.SampleVO2Max, over),
+		sample(model.SampleHeartRateRecovery, limit), sample(model.SampleHeartRateRecovery, over),
+		sample(model.SampleSteps, over)}}
+	if err := validate(&req); err != nil {
+		t.Fatalf("an oversized unit must not be refused: %v", err)
+	}
+	ig := screen(&req, now)
+	if ig.Samples != (model.IgnoredCounts{UnknownType: 2}) || len(req.Samples) != 3 {
+		t.Fatalf("ignored %+v, kept %d samples, want 2 unknown_type and 3 kept", ig.Samples, len(req.Samples))
+	}
+	for _, s := range req.Samples {
+		if s.Type != model.SampleSteps && len(s.Unit) > maxFitnessUnitLen {
+			t.Fatalf("a %s sample with a %d-byte unit was kept", s.Type, len(s.Unit))
+		}
+	}
+}
+
 func TestScreen(t *testing.T) {
 	now := time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) time.Time { return now.Add(d) }
@@ -93,7 +120,7 @@ func TestScreen(t *testing.T) {
 			{Type: model.SampleSteps, Start: at(30 * time.Hour), End: at(30 * time.Hour)},
 			{Type: model.SampleSteps, Start: at(-401 * 24 * time.Hour), End: at(-401 * 24 * time.Hour)},
 			{Type: model.SampleSteps, Start: at(23 * time.Hour), End: at(23 * time.Hour)},
-			{Type: model.SampleBasalEnergy, Start: now, End: now},
+			{Type: model.SampleBasalEnergy, Start: now, End: now, Unit: "kcal"},
 			{Type: model.SampleHeartRateRecovery, Start: now, End: now},
 			{Type: model.SampleHeartRateRecovery, Start: now, End: now, WasUserEntered: true},
 			{Type: model.SampleBasalEnergy, Start: now, End: now, Source: "ryft-direct-garmin"},
@@ -115,10 +142,10 @@ func TestScreen(t *testing.T) {
 	}
 	// D312: the Fitness types' per-sample bounds drop and count, both ends inclusive; validate refuses none of them.
 	bounded := model.SyncRequest{DeviceID: uuid.New(), Samples: []model.Sample{
-		{Type: model.SampleBasalEnergy, Start: now, End: now, Value: 0},
-		{Type: model.SampleBasalEnergy, Start: now, End: now, Value: 5000},
-		{Type: model.SampleBasalEnergy, Start: now, End: now, Value: 5000.1},
-		{Type: model.SampleBasalEnergy, Start: now, End: now, Value: -0.1},
+		{Type: model.SampleBasalEnergy, Start: now, End: now, Unit: "kcal", Value: 0},
+		{Type: model.SampleBasalEnergy, Start: now, End: now, Unit: "kcal", Value: 5000},
+		{Type: model.SampleBasalEnergy, Start: now, End: now, Unit: "kcal", Value: 5000.1},
+		{Type: model.SampleBasalEnergy, Start: now, End: now, Unit: "kcal", Value: -0.1},
 		{Type: model.SampleHeartRateRecovery, Start: now, End: now, Value: 120},
 		{Type: model.SampleHeartRateRecovery, Start: now, End: now, Value: 120.5},
 		{Type: model.SampleHeartRateRecovery, Start: now, End: now, Value: -1},
@@ -207,5 +234,52 @@ func TestMainAppAttestConfig(t *testing.T) {
 	}
 	if !said || strings.Contains(out, key[:12]) || strings.Contains(out, exempt) {
 		t.Fatalf("want one app attest line without the key or the account:\n%s", out)
+	}
+}
+
+// A workout's end date is touched too (Codex round 1 on #271, finding 8): active time counts the workout clipped to
+// each local date it overlaps. A 25-hour ride from 23:00 ends two dates later, past start + 24 h. In Berlin, so the
+// dates are local ones.
+func TestTouchedDaysIncludeAWorkoutsEndDate(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 26, 23, 0, 0, 0, loc)
+	req := model.SyncRequest{Workouts: []model.Workout{{ID: uuid.New(), Activity: "cycling", Start: start,
+		End: start.Add(25*time.Hour + 30*time.Minute), Source: "W"}}}
+	got := touchedDays(&req, loc)
+	want := []string{"2026-11-26", "2026-11-27", "2026-11-28"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("touchedDays = %v, want %v (start, the day after for the sleep need, and the end date)", got, want)
+	}
+}
+
+// A workout that covers a whole local day touches that day even when start, start + 24 h and the end all miss it
+// (Codex round 2 on #271, finding 3): Europe/Berlin springs forward on 2026-03-29, a 23-hour day, so a workout from
+// 23:30 on the 28th to 01:00 on the 30th has start + 24 h on the 30th and no touched date on the 29th. The dates it
+// overlaps come from model.LocalDatesOverlapping.
+func TestTouchedDaysIncludeEveryDateAWorkoutOverlaps(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		start, end time.Time
+		want       []string
+	}{
+		{"covering the 23-hour day", time.Date(2026, 3, 28, 23, 30, 0, 0, loc), time.Date(2026, 3, 30, 1, 0, 0, 0, loc),
+			[]string{"2026-03-28", "2026-03-29", "2026-03-30"}},
+		{"covering the 25-hour day", time.Date(2026, 10, 24, 23, 30, 0, 0, loc), time.Date(2026, 10, 26, 0, 30, 0, 0, loc),
+			[]string{"2026-10-24", "2026-10-25", "2026-10-26"}},
+		{"ending at midnight adds no date of its own; the day after for the sleep need stays",
+			time.Date(2026, 3, 28, 22, 0, 0, 0, loc), time.Date(2026, 3, 29, 0, 0, 0, 0, loc), []string{"2026-03-28", "2026-03-29"}},
+	}
+	for _, c := range cases {
+		req := model.SyncRequest{Workouts: []model.Workout{{ID: uuid.New(), Activity: "hiking", Start: c.start, End: c.end, Source: "W"}}}
+		if got := touchedDays(&req, loc); strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: touchedDays = %v, want %v", c.name, got, c.want)
+		}
 	}
 }

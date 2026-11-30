@@ -61,17 +61,17 @@ func TestHealthKitWithdrawalHonoredByBothSyncStages(t *testing.T) {
 	}}
 	old := grant()
 	withdraw()
-	if _, _, err := ingest.WriteHealthKitRecords(ctx, user, old, req); !errors.Is(err, ErrHealthKitConsentChanged) {
+	if _, _, _, err := ingest.WriteHealthKitRecords(ctx, user, old, req, Moved{}); !errors.Is(err, ErrHealthKitConsentChanged) {
 		t.Fatalf("stale grant wrote health records: %v", err)
 	}
 	count(`SELECT count(*) FROM devices WHERE user_id=$1`, 0)
 	count(`SELECT count(*) FROM samples WHERE user_id=$1`, 0)
 	count(`SELECT count(*) FROM user_sources WHERE user_id=$1`, 0)
 	active := grant()
-	if _, _, err := ingest.WriteHealthKitRecords(ctx, user, old, req); !errors.Is(err, ErrHealthKitConsentChanged) {
+	if _, _, _, err := ingest.WriteHealthKitRecords(ctx, user, old, req, Moved{}); !errors.Is(err, ErrHealthKitConsentChanged) {
 		t.Fatalf("new consent revived a withdrawn grant: %v", err)
 	}
-	if got, sourceErr, err := ingest.WriteHealthKitRecords(ctx, user, active, req); err != nil || sourceErr != nil || got.Samples != 1 {
+	if got, _, sourceErr, err := ingest.WriteHealthKitRecords(ctx, user, active, req, Moved{}); err != nil || sourceErr != nil || got.Samples != 1 {
 		t.Fatalf("current grant: %+v, %v, %v", got, sourceErr, err)
 	}
 	withdraw()
