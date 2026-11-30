@@ -16,11 +16,13 @@ type ScoredEvent struct {
 	RequestID string    `json:"request_id,omitempty"`
 }
 
-// RefreshEvent is published (routing key refresh) when scoring has finished the
-// days a sync queued (scoring → notify: a silent push so the app refetches; D92).
+// RefreshEvent is published (routing key refresh) when scoring finishes the days
+// queued by a sync, import or direct connection change (scoring → notify: a
+// silent push so the app refetches; D92).
 type RefreshEvent struct {
 	UserID    uuid.UUID `json:"user_id"`
-	Day       string    `json:"day"` // the newest day the sync touched
+	Day       string    `json:"day"`              // the newest day the ingested event touched
+	Reason    string    `json:"reason,omitempty"` // the ingested event's reason
 	RequestID string    `json:"request_id,omitempty"`
 }
 

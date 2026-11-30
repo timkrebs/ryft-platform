@@ -1,5 +1,17 @@
 # RYFT platform — status
 
+## Aikido RFT-78 and RFT-74 triaged (2026-11-30, D330)
+
+- **RFT-78 (incomplete deletion): refuted.** Account deletion reaches every user-keyed table (explicit or by cascade),
+  Supabase auth, the Apple grant and the provider grants. What stays is bounded and decided (triage:
+  `docs/work/2026-11-30-aikido/triage.md`). PR `store/delete-coverage-guard` adds `store/delete_coverage_test.go`: a
+  new table holding a user id now fails CI unless it has a foreign key to `users` or a written reason. Tests only; the
+  merge rolls nothing.
+- **RFT-74 (data authenticity): one real gap, PR #284.** A synced workout could claim the reserved `ryft-direct-` or
+  `ryft-session` source; it is now ignored and counted `ignored.workouts.unknown_type`. The merge rolls `ingest`.
+- Open for others: a provider's deregistration notice after a withdrawal (connect owner, Garmin phase 2), the merge's
+  transactional recheck (D302), the APNs token's ownership (#231), automatic erasure after a withdrawal (B-6).
+
 ## Nutrition ETL after #272's writes: the Foundation counts, the next SR Legacy heads (2026-11-29, D325)
 
 The user ran #272's image, apply and eight jobs on 2026-11-29 (results: the root `docs/work/2026-11-26-nutrition-portions-v2/plan.md`).
@@ -186,7 +198,10 @@ PR 3 (branch `feat/sync-fitness-types`, D307): `POST /v1/sync` knows `basal_ener
 
 Training load (branch `feat/training-load`, D308) serves the Fitness training load on both day reads, computed on read with no flag or scoring model bump (migration 0075 since D321: see the top entry).
 
+PR 4 (branch `feat/net-energy`, D310; PR 3 is on main as #267, D307): `GET /v1/days` and `GET /v1/days/{day}` serve `DailyScore.energy`, assembled on read: diary intake (only while `nutrition.enabled` or `nutrition.diary_enabled` is on), the stored `active_kcal` and a new stored `resting_kcal` (migration 0076, was 0070, the day's `basal_energy`), net, `missing`, `confidence`, `partial_day`. The Henry estimate is pinned but gets only `birth_year` until PR 1's weight and sex are on main; with the flag off every day shows `resting` missing and `net_kcal: null`. No model bump.
+
 Open: the other implementation PRs (plan.md, about 9–10 days). The bundled privacy update (basal energy, heart-rate recovery, body mass from Apple Health, sex, weight, goal) must be live before the flag goes on. The app sends the types only while the flag is `true`. Reviews: `docs/work/2026-11-27-fitness-contract/review.md`.
+- V7 (#270, `docs/work/2026-11-27-fitness-contract/review-pr4.md`): write the runbook for erasing health data on request after a consent withdrawal (policy §8); it must cover `daily_scores`, including `resting_kcal`.
 
 ## The sync button: the sync status is served (2026-11-27, D297, D301)
 
