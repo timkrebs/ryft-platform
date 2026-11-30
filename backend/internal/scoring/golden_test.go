@@ -56,6 +56,9 @@ import (
 // goldenNewestFirst is how many of the last days are scored again newest first.
 const goldenNewestFirst = 10
 
+// goldenPolicy is the users' consent: the first policy version that names active time (TestActiveGrant pins it).
+const goldenPolicy = "2026-11-28"
+
 // goldenRun stores the user's month the way ingest and the api do, scores it
 // in two phases and checks idempotence and order. It returns the user's file
 // and how to read it again (with the same labels).
@@ -78,7 +81,8 @@ func goldenRun(t *testing.T, st *store.Store, pool *pgxpool.Pool, engine *Engine
 	if _, err := st.UpdateUser(ctx, user, patch, estimate); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.GrantConsent(ctx, user, "golden", nil); err != nil {
+	// A policy version that names active time (model.NamesProfileBody), so the files pin active_min (D311).
+	if err := st.GrantConsent(ctx, user, goldenPolicy, nil); err != nil {
 		t.Fatal(err)
 	}
 

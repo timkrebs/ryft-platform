@@ -331,11 +331,26 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 		gate.Consent(w, r, h.beta, model.User{}, "ingest")
 		return true
 	}
-	counts, sourceErr, err := h.st.WriteHealthKitRecords(ctx, userID, grant, req)
+	// The event that announces queued days to scoring, written into the outbox in their transaction (D101).
+	eventFailed := false
+	emit := func(tx pgx.Tx, days []string) error {
+		m, err := events.Ingested(model.IngestedEvent{UserID: userID, Days: days, Reason: "sync", RequestID: requestID(r)}, "")
+		if err != nil {
+			return err
+		}
+		err = outbox.Insert(ctx, tx, "ingest", m)
+		eventFailed = err != nil
+		return err
+	}
+	// A workout moved under its id: the dates it left are queued and announced with the write (D311).
+	counts, movedDays, sourceErr, err := h.st.WriteHealthKitRecords(ctx, userID, grant, req, store.Moved{Loc: loc, Emit: emit})
 	if consentChanged(err) {
 		return
 	}
 	if err != nil {
+		if eventFailed {
+			metrics.EventsPublished.WithLabelValues("sync", "error").Inc()
+		}
 		h.fail(w, r, err)
 		return
 	}
@@ -349,20 +364,13 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	// transaction (D101, D-b) after the records are stored. A failure is a 503, not
 	// swallowed: the records are idempotent, the app sends the request again, and a
 	// deletion that already happened comes back as unknown_id.
+	// The moved workouts' old dates are queued and announced by the write already: they stay out
+	// of the apply (no second queue update and event for them) and join its days in the response.
 	reqDays := touchedDays(&req, loc)
 	var applied store.Applied
-	eventFailed := false
 	if len(reqDays) > 0 || len(req.Deleted) > 0 || req.Cursor != nil {
 		applied, err = h.st.ApplyHealthKit(ctx, userID, grant, req.DeviceID, req.Cursor, store.Apply{Days: reqDays, Deleted: req.Deleted, Loc: loc, Fold: foldRequest(req.Workouts),
-			Emit: func(tx pgx.Tx, days []string) error {
-				m, err := events.Ingested(model.IngestedEvent{UserID: userID, Days: days, Reason: "sync", RequestID: requestID(r)}, "")
-				if err != nil {
-					return err
-				}
-				err = outbox.Insert(ctx, tx, "ingest", m)
-				eventFailed = err != nil
-				return err
-			}})
+			Emit: emit})
 		if consentChanged(err) {
 			return
 		}
@@ -378,10 +386,10 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	if applied.FoldSkipped {
 		h.log.WarnContext(ctx, "workout fold skipped, too many workouts in scope", "workouts", len(req.Workouts), "limit", store.FoldMaxRows)
 	}
-	if len(applied.Days) > 0 {
+	if len(applied.Days) > 0 || len(movedDays) > 0 {
 		h.outbox.Flush(ctx) // before the answer: nothing runs after it (D219)
 	}
-	days := applied.Days
+	days := slices.Compact(slices.Sorted(slices.Values(append(slices.Clone(applied.Days), movedDays...))))
 	if days == nil {
 		days = []string{}
 	}
@@ -409,11 +417,13 @@ const (
 )
 
 // screen drops the records the server does not store and counts them, per record and
-// in this order: unknown sample types and sleep stages, and samples or sleep whose
-// source is the reserved ryft-direct-<provider> (D257), as unknown_type; invalid
+// in this order: unknown sample types and sleep stages, records whose source is the
+// reserved ryft-direct-<provider> (D257), and workouts claiming a Train session's
+// ryft-session (RFT-74), as unknown_type; invalid
 // content (D326: no start, end before start, body_mass out of range, a workout
 // without id or duration) as invalid; records outside the window as outside_window;
-// implausible or user-entered Fitness samples (D312) as unknown_type. One record never
+// implausible, oversized-unit or user-entered Fitness samples (D312) as unknown_type.
+// Reserved sources and Fitness units stay unknown_type, not invalid (D326). One record never
 // refuses the page (the app keeps its anchor until a 200). Optional fields that are
 // out of bounds are cleared on a stored record, not counted in the response: an
 // over-long source_bundle_id, app_version and os_version, and a workout's
@@ -477,6 +487,11 @@ func screen(req *model.SyncRequest, now time.Time) (model.SyncIgnored, map[strin
 	workouts := req.Workouts[:0]
 	for _, wk := range req.Workouts {
 		switch {
+		// A workout's source is the client's word, like a sample's: it may name neither a direct connection nor
+		// the Train session's own workouts (model.SessionSource, scoring's alone; a sync can never delete one,
+		// 0029), else a sync could mimic either (RFT-74).
+		case connect.IsReservedSource(wk.Source) || wk.Source == model.SessionSource:
+			ig.Workouts.UnknownType++
 		case wk.ID == uuid.Nil, !wk.End.After(wk.Start):
 			invalid(&ig.Workouts, "workouts")
 		case outside(wk.Start, wk.End):
@@ -558,7 +573,11 @@ func touchedDays(req *model.SyncRequest, loc *time.Location) []string {
 		add(s.End)
 	}
 	for _, w := range req.Workouts {
-		add(w.Start)
+		// Active time counts a workout on every local date it overlaps (D311), also a whole 23-hour day that
+		// start, start + 24 h and the end all miss: model.LocalDatesOverlapping steps by calendar date.
+		for _, d := range model.LocalDatesOverlapping(w.Start, w.End, loc) {
+			set[d] = struct{}{}
+		}
 		add(w.Start.Add(24 * time.Hour)) // tomorrow's sleep need depends on today's strain
 	}
 	out := make([]string, 0, len(set))

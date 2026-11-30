@@ -14,7 +14,7 @@ import (
 // Codex's second round on #270 (D310).
 
 // The optional reads of net energy, the diary's (flags and totals) and the weigh-in's, share one deadline: a day route
-// waits energyDiaryTimeout at most for all of them together, not once per read. Both are blocked here by a lock on
+// waits optionalReadTimeout at most for all of them together, not once per read. Both are blocked here by a lock on
 // feature_flags (the diary's flags read and the weigh-in's sync.fitness_types read): with a deadline per read the
 // route waited twice.
 func TestDayEnergyOptionalReadsShareOneDeadline(t *testing.T) {
@@ -46,8 +46,8 @@ func TestDayEnergyOptionalReadsShareOneDeadline(t *testing.T) {
 	if err := h.withDayEnergy(ctx, user, day, day, now, rows); err != nil {
 		t.Fatal(err)
 	}
-	if took := time.Since(start); took > energyDiaryTimeout+energyDiaryTimeout/2 {
-		t.Fatalf("the optional reads took %v, want one deadline of %v for all of them", took, energyDiaryTimeout)
+	if took := time.Since(start); took > optionalReadTimeout+optionalReadTimeout/2 {
+		t.Fatalf("the optional reads took %v, want one deadline of %v for all of them", took, optionalReadTimeout)
 	}
 	if rows[0].Energy == nil || rows[0].Energy.IntakeKcal != nil || rows[0].Energy.RestingKcal != nil {
 		t.Fatal("intake and the estimate must read as unknown when their reads ran out of time")

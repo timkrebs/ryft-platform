@@ -96,6 +96,33 @@ func TestScreenBetaFields(t *testing.T) {
 	}
 }
 
+// The units of the Fitness tiles' types are capped (Codex round 3 on #271), so the day routes never meet an oversized
+// one stored from now on. Such a sample is dropped and counted unknown_type, never a 422 (RFT-126: the app does not
+// retry a 422, one bad record would refuse the whole sync). Other types keep their unit unchecked.
+func TestScreenDropsOversizedFitnessUnit(t *testing.T) {
+	now := time.Now()
+	sample := func(typ, unit string) model.Sample {
+		return model.Sample{Type: typ, Start: now, End: now, Value: 40, Unit: unit}
+	}
+	limit, over := strings.Repeat("u", maxFitnessUnitLen), strings.Repeat("u", maxFitnessUnitLen+1)
+	req := model.SyncRequest{DeviceID: uuid.New(), Samples: []model.Sample{
+		sample(model.SampleVO2Max, limit), sample(model.SampleVO2Max, over),
+		sample(model.SampleHeartRateRecovery, limit), sample(model.SampleHeartRateRecovery, over),
+		sample(model.SampleSteps, over)}}
+	if err := validate(&req); err != nil {
+		t.Fatalf("an oversized unit must not be refused: %v", err)
+	}
+	ig, _ := screen(&req, now)
+	if ig.Samples != (model.IgnoredCounts{UnknownType: 2}) || len(req.Samples) != 3 {
+		t.Fatalf("ignored %+v, kept %d samples, want 2 unknown_type and 3 kept", ig.Samples, len(req.Samples))
+	}
+	for _, s := range req.Samples {
+		if s.Type != model.SampleSteps && len(s.Unit) > maxFitnessUnitLen {
+			t.Fatalf("a %s sample with a %d-byte unit was kept", s.Type, len(s.Unit))
+		}
+	}
+}
+
 func TestScreen(t *testing.T) {
 	now := time.Date(2026, 10, 21, 9, 0, 0, 0, time.UTC)
 	at := func(d time.Duration) time.Time { return now.Add(d) }
@@ -228,7 +255,10 @@ func TestScreenInvalidRecords(t *testing.T) {
 		{"missing id", model.Workout{Start: now, End: end}, invalid, "invalid_workouts"},
 		{"equal times", model.Workout{ID: id, Start: now, End: now}, invalid, "invalid_workouts"},
 		{"reversed times", model.Workout{ID: id, Start: end, End: now}, invalid, "invalid_workouts"},
-		{"a reserved source is not screened for workouts", model.Workout{ID: id, Start: now, End: end, Source: reserved}, kept, ""},
+		// RFT-74 (#284): a reserved source is unknown_type for workouts too, screened before invalid (D326).
+		{"reserved source", model.Workout{ID: id, Start: now, End: end, Source: reserved}, unknown, ""},
+		{"session source", model.Workout{ID: id, Start: now, End: end, Source: model.SessionSource}, unknown, ""},
+		{"reserved source before invalid", model.Workout{ID: id, Start: now, End: now, Source: reserved}, unknown, ""},
 		{"offset lower bound", model.Workout{ID: id, Start: now, End: end, TZOffsetSec: offset(-64800)}, kept, ""},
 		{"offset upper bound", model.Workout{ID: id, Start: now, End: end, TZOffsetSec: offset(64800)}, kept, ""},
 		// An out-of-range offset is optional data: cleared (stored null, as when the app sends none), never a drop (D326).
@@ -567,5 +597,52 @@ func TestMainAppAttestConfig(t *testing.T) {
 	}
 	if !said || strings.Contains(out, key[:12]) || strings.Contains(out, exempt) {
 		t.Fatalf("want one app attest line without the key or the account:\n%s", out)
+	}
+}
+
+// A workout's end date is touched too (Codex round 1 on #271, finding 8): active time counts the workout clipped to
+// each local date it overlaps. A 25-hour ride from 23:00 ends two dates later, past start + 24 h. In Berlin, so the
+// dates are local ones.
+func TestTouchedDaysIncludeAWorkoutsEndDate(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 26, 23, 0, 0, 0, loc)
+	req := model.SyncRequest{Workouts: []model.Workout{{ID: uuid.New(), Activity: "cycling", Start: start,
+		End: start.Add(25*time.Hour + 30*time.Minute), Source: "W"}}}
+	got := touchedDays(&req, loc)
+	want := []string{"2026-11-26", "2026-11-27", "2026-11-28"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("touchedDays = %v, want %v (start, the day after for the sleep need, and the end date)", got, want)
+	}
+}
+
+// A workout that covers a whole local day touches that day even when start, start + 24 h and the end all miss it
+// (Codex round 2 on #271, finding 3): Europe/Berlin springs forward on 2026-03-29, a 23-hour day, so a workout from
+// 23:30 on the 28th to 01:00 on the 30th has start + 24 h on the 30th and no touched date on the 29th. The dates it
+// overlaps come from model.LocalDatesOverlapping.
+func TestTouchedDaysIncludeEveryDateAWorkoutOverlaps(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name       string
+		start, end time.Time
+		want       []string
+	}{
+		{"covering the 23-hour day", time.Date(2026, 3, 28, 23, 30, 0, 0, loc), time.Date(2026, 3, 30, 1, 0, 0, 0, loc),
+			[]string{"2026-03-28", "2026-03-29", "2026-03-30"}},
+		{"covering the 25-hour day", time.Date(2026, 10, 24, 23, 30, 0, 0, loc), time.Date(2026, 10, 26, 0, 30, 0, 0, loc),
+			[]string{"2026-10-24", "2026-10-25", "2026-10-26"}},
+		{"ending at midnight adds no date of its own; the day after for the sleep need stays",
+			time.Date(2026, 3, 28, 22, 0, 0, 0, loc), time.Date(2026, 3, 29, 0, 0, 0, 0, loc), []string{"2026-03-28", "2026-03-29"}},
+	}
+	for _, c := range cases {
+		req := model.SyncRequest{Workouts: []model.Workout{{ID: uuid.New(), Activity: "hiking", Start: c.start, End: c.end, Source: "W"}}}
+		if got := touchedDays(&req, loc); strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: touchedDays = %v, want %v", c.name, got, c.want)
+		}
 	}
 }
