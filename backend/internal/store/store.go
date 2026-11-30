@@ -1072,7 +1072,8 @@ type ScoreRow struct {
 	HRWorkouts []uuid.UUID
 	// RestingGrant is the consent the day's DailyScore.RestingKcal was computed under, the one whose policy
 	// version names basal energy. UpsertDailyScore stores the resting total only while it still is the account's
-	// current consent, checked under the consent lock (D310, D319); nil: no resting total is stored.
+	// current consent, checked under the consent lock (D310, D319); nil: the total was skipped, and the stored one is
+	// kept.
 	RestingGrant *model.Consent
 }
 
@@ -1124,9 +1125,11 @@ func inputColumns(inputs []string) []string {
 //
 // The resting total is the one column that depends on a particular consent (a policy version that names basal
 // energy), so it is stored under the consent lock: with RestingGrant, the write takes lockApply (the lock a
-// withdrawal takes) and stores resting_kcal only while that grant is still the current consent; otherwise the
-// rest of the row is stored with resting_kcal NULL (counted, ryft_resting_energy_skipped_total). The other columns
-// keep the admission check scoring made when it loaded the user (D78), as before.
+// withdrawal takes) and stores resting_kcal, a total or NULL (no usable samples), only while that grant is still the
+// current consent. A pass that skipped the total (no RestingGrant, or one that is no longer current) stores the rest
+// of the row and keeps the stored resting_kcal: it neither stores its own total nor clears a newer one (D310, Codex
+// round 2; a skipped total is counted, ryft_resting_energy_skipped_total). The other columns keep the admission
+// check scoring made when it loaded the user (D78), as before.
 func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row ScoreRow) (ScoreWrite, error) {
 	var w ScoreWrite
 	d, n, l := row.DailyScore, row.Sleep, row.Load
@@ -1153,7 +1156,10 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 	if hrWorkouts == nil {
 		hrWorkouts = []uuid.UUID{} // a nil slice would go as NULL: "rolled up before 0075"
 	}
-	write := func(q querier, resting *int) error {
+	// keep: the pass skipped the resting total (no grant, or not the current one under the lock), so an existing row
+	// keeps its resting_kcal and a new row has none; otherwise resting is stored, NULL included (the pass was
+	// authorized and found no usable samples).
+	write := func(q querier, resting *int, keep bool) error {
 		return q.QueryRow(ctx, `WITH old AS (SELECT recovery, `+historyColumns+`
 		  FROM daily_scores WHERE user_id=$1 AND day=$2::date)
 		INSERT INTO daily_scores
@@ -1184,7 +1190,8 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 sleep_need_debt_min=EXCLUDED.sleep_need_debt_min, sleep_need_nap_min=EXCLUDED.sleep_need_nap_min,
 		 model_version=EXCLUDED.model_version, baseline_hrv_days=EXCLUDED.baseline_hrv_days,
 		 baseline_rhr_days=EXCLUDED.baseline_rhr_days, calibrating_reason=EXCLUDED.calibrating_reason,
-		 hr_workouts=EXCLUDED.hr_workouts, resting_kcal=EXCLUDED.resting_kcal, computed_at=now()
+		 hr_workouts=EXCLUDED.hr_workouts,
+		 resting_kcal=CASE WHEN $49::boolean THEN daily_scores.resting_kcal ELSE EXCLUDED.resting_kcal END, computed_at=now()
 		RETURNING (SELECT recovery FROM old) IS NULL AND recovery IS NOT NULL,
 		 NOT EXISTS (SELECT 1 FROM old o WHERE (`+oldHistoryInputs+`) IS NOT DISTINCT FROM (`+newHistoryInputs+`))`,
 			userID, d.Day, d.Recovery, d.Strain, d.SleepPerformance, d.SleepNeedMin, d.SleepActualMin, d.SleepDebtMin,
@@ -1193,47 +1200,48 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 			zones, l.TRIMP, l.HRMin, d.HRVBaselineMS, d.RHRBaseline, d.BaselineDays, d.Steps, d.ActiveKcal,
 			l.MuscularTRIMP, d.StrengthMin, d.VolumeKG, d.NapMin, d.SleepQuality, d.SleepConsistency,
 			d.SleepNeedBaseMin, d.SleepNeedStrainMin, d.SleepNeedDebtMin, d.SleepNeedNapMin, d.ModelVersion,
-			d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts, resting).Scan(&w.FirstRecovery, &w.InputsChanged)
+			d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts, resting, keep).Scan(&w.FirstRecovery, &w.InputsChanged)
 	}
-	if d.RestingKcal == nil {
-		err = write(s.pool, nil)
+	if row.RestingGrant == nil {
+		// Skipped: the pass had no grant to read basal energy under, so it says nothing about the stored total
+		// (a pass admitted before a regrant must not erase the newer one). A total without a grant is a bug.
+		err = write(s.pool, nil, true)
+		if err == nil && d.RestingKcal != nil {
+			metrics.RestingEnergy.WithLabelValues("no_grant").Inc()
+		}
 		return w, err
 	}
-	var skipped string
+	var skipped bool
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		resting, why, err := restingUnderGrant(ctx, tx, userID, row.RestingGrant, d.RestingKcal)
+		current, err := grantIsCurrent(ctx, tx, userID, row.RestingGrant)
 		if err != nil {
 			return err
 		}
-		skipped = why // set again by a retried attempt, never added up
-		return write(tx, resting)
+		skipped = !current // set again by a retried attempt, never added up
+		if skipped {
+			return write(tx, nil, true)
+		}
+		return write(tx, d.RestingKcal, false)
 	})
 	// Counted once the row is committed: a failed or rolled-back write is retried by the caller and would count twice.
-	if err == nil && skipped != "" {
-		metrics.RestingEnergy.WithLabelValues(skipped).Inc()
+	if err == nil && skipped && d.RestingKcal != nil {
+		metrics.RestingEnergy.WithLabelValues("consent_changed").Inc()
 	}
 	return w, err
 }
 
-// restingUnderGrant is the resting total to store: total while grant is still the user's current consent, else
-// nil with the reason it was not kept (the label of ryft_resting_energy_skipped_total, which the caller counts once
-// the row is committed). It takes lockApply first, the lock a withdrawal and a grant take, so a withdrawal either
-// committed before the check (nil) or waits for the transaction that stores the row. A nil grant keeps nothing.
-func restingUnderGrant(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model.Consent, total *int) (kept *int, skipped string, err error) {
-	if grant == nil {
-		return nil, "no_grant", nil
-	}
+// grantIsCurrent says whether grant is still the user's current consent. It takes lockApply first, the lock a
+// withdrawal and a grant take, so a withdrawal either committed before the check (false) or waits for the
+// transaction that stores the row.
+func grantIsCurrent(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model.Consent) (bool, error) {
 	if _, err := tx.Exec(ctx, lockApply, user); err != nil {
-		return nil, "", err
+		return false, err
 	}
 	current, err := currentConsent(ctx, tx, user)
 	if err != nil {
-		return nil, "", err
+		return false, err
 	}
-	if !sameGrant(current, grant) {
-		return nil, "consent_changed", nil
-	}
-	return total, "", nil
+	return sameGrant(current, grant), nil
 }
 
 // ScoredDaysAfter returns up to n stored days in (after, through], oldest

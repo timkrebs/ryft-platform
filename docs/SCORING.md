@@ -167,7 +167,9 @@ de-duplication, start-day assignment and rounding as `active_kcal`; a total outs
 0–20 000 kcal (`MaxRestingKcal`) is stored as missing (a broken source). Only samples
 in kcal count, and only while the account's current consent is to a policy version that
 names basal energy (`model.NamesProfileBody`); the consent is checked again under the
-consent lock when the row is stored, and a changed grant stores the total as missing (D310).
+consent lock when the row is stored. A pass under a grant that changed, or without one, skips
+the total: the row keeps the total it held (none for a new row); only a pass under the current
+grant stores its total, or clears it when it found no usable samples (D310).
 A measured total takes precedence over a resting estimate. The diary contributes the known
 energy subtotal when it is enabled and the day has a logged meal. Net energy is
 intake minus the sum of active and resting energy, when all three are known.

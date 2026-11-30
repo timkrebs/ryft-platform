@@ -45,20 +45,18 @@ func energyDayProgress(day string, now time.Time) (partial bool, elapsed float64
 	return true, float64(now.Sub(midnight)) / float64(nextMidnight.Sub(midnight))
 }
 
-// energyDiaryTimeout bounds the two reads intake needs, the flags and the diary's totals, together (D310). Both are
-// ordinary indexed reads that answer in milliseconds; two seconds leaves room for a cold pooled connection and is
-// still far below the app's own request timeout, so a diary that does not answer costs a day route two seconds at
-// most and its intake, never the route.
+// energyDiaryTimeout bounds all of net energy's optional reads together, the diary's (the flags and its totals) and
+// the weigh-in's (D310; one deadline, Codex round 2). Each is an ordinary indexed read that answers in milliseconds;
+// two seconds leaves room for a cold pooled connection and is still far below the app's own request timeout, so
+// reads that do not answer cost a day route two seconds at most and the parts they feed, never the route.
 const energyDiaryTimeout = 2 * time.Second
 
 // diaryIntake reads the diary's energy totals per local date for [from, to] when the account has the diary on
 // (nutrition.enabled or nutrition.diary_enabled). ok is false when intake is unknown: the diary is off, or a read
 // failed or ran out of time. It never returns an error: the day routes did not touch the nutrition schema before
 // net energy and must not fail on it, so a failure is one fixed warn line (the error could carry private database
-// values) and intake reads as unknown. It runs after the routes' required reads, with its own deadline.
+// values) and intake reads as unknown. It runs after the routes' required reads, under the deadline withDayEnergy sets.
 func (h *handler) diaryIntake(ctx context.Context, user model.User, from, to string) (byDay map[string]model.NutritionDaily, ok bool) {
-	ctx, cancel := context.WithTimeout(ctx, energyDiaryTimeout)
-	defer cancel()
 	all, err := h.st.Flags(ctx)
 	if err != nil {
 		h.log.WarnContext(ctx, "net energy: diary totals unavailable")
@@ -80,8 +78,9 @@ func (h *handler) diaryIntake(ctx context.Context, user model.User, from, to str
 }
 
 // estimateInputs are the Henry estimate's inputs for rows. The weigh-in is read only when a row has no measured
-// resting total and the consent names profile body data; the read has its own deadline, and a failure or a timeout
-// is no estimate (the newest weigh-in cannot be told), with one fixed warn line, never a failed route.
+// resting total and the consent names profile body data; the read runs under the deadline withDayEnergy sets, and a
+// failure or a timeout is no estimate (the newest weigh-in cannot be told), with one fixed warn line, never a failed
+// route.
 func (h *handler) estimateInputs(ctx context.Context, user model.User, rows []model.DailyScore) scoring.RestingInputs {
 	needed := false
 	for _, row := range rows {
@@ -90,8 +89,6 @@ func (h *handler) estimateInputs(ctx context.Context, user model.User, rows []mo
 	if !needed || !namesProfileBody(user) {
 		return restingInputs(user, nil)
 	}
-	ctx, cancel := context.WithTimeout(ctx, energyDiaryTimeout)
-	defer cancel()
 	current, err := h.currentWeighIn(ctx, user)
 	if err != nil {
 		h.log.WarnContext(ctx, "net energy: weight unavailable")
@@ -104,8 +101,11 @@ func (h *handler) withDayEnergy(ctx context.Context, user model.User, from, to s
 	if len(rows) == 0 {
 		return nil
 	}
-	byDay, diaryOn := h.diaryIntake(ctx, user, from, to)
-	inputs := h.estimateInputs(ctx, user, rows)
+	// One deadline for the optional reads together, so a route waits for them once, not once per read.
+	optional, cancel := context.WithTimeout(ctx, energyDiaryTimeout)
+	byDay, diaryOn := h.diaryIntake(optional, user, from, to)
+	inputs := h.estimateInputs(optional, user, rows)
+	cancel()
 	for i := range rows {
 		row := &rows[i]
 		partial, elapsed := energyDayProgress(row.Day, now)

@@ -8473,7 +8473,7 @@ items are recorded here instead of another review round.
     `UpsertDailyScore` then stores the total under `lockApply`, the lock a withdrawal takes (as `PutCheckin`,
     D300): it re-reads the current consent and stores `resting_kcal` only while it is still the grant the day was computed
     under (`ScoreRow.RestingGrant`, compared by id as `requireGrant` does, so a regrant is another grant). If the grant
-    changed, the row is stored with `resting_kcal` NULL (`ryft_resting_energy_skipped_total{reason="consent_changed"}`, counted once the row is committed),
+    changed, the row is stored without the pass's total (`ryft_resting_energy_skipped_total{reason="consent_changed"}`, counted once the row is committed; NULL then, the stored total kept since Codex round 2 below),
     **not** failed or dropped: the rest of the row rests on the admission check scoring has always made when it loads the user
     (D78), a window the withdrawal already had for every other column, and a resting total is the one column
     whose basis is a specific policy version. A total with no grant is stored NULL too (`no_grant`, a bug). After
@@ -8509,6 +8509,32 @@ items are recorded here instead of another review round.
     staleness, and resting energy adds none of its own. The right fix is a rescore when the timezone changes. It
     needs its own decision; the recompute path above clears a stale day by hand. Bounded to the days around a
     change of zone and to an account that deletes `basal_energy` samples.
+- **Codex round 2 (2026-11-30, on 0a8b13c), four findings.** The architect's rule for consent races, applied here: whatever
+  is **persisted** is rechecked under the consent lock at write time; a **read-only, unstored** computation in a request
+  or a scoring pass that was admitted before the withdrawal committed may finish (in-flight semantics, as D320's overlap).
+  - **Accepted: a Henry estimate in an in-flight day request after a withdrawal** (high). The request read the user,
+    with the naming consent, before the withdrawal committed; the estimate is computed on read, never stored, and
+    returned only to the same user. The next request reads the withdrawn consent and has no estimate.
+  - **Accepted: basal samples read by a scoring pass admitted before a withdrawal** (medium). The read is in flight;
+    what it would persist goes through the locked grant check in `UpsertDailyScore`, which stores nothing of it.
+  - **A skipped resting total keeps the column** (medium, fixed). Before, a pass whose grant was no longer current, or
+    that had none, stored `resting_kcal` NULL: a withdrawal in flight erased the total stored under the grant (data
+    §8 retains), and a pass admitted before a regrant that finished after the regrant's pass erased the newer total.
+    Now `UpsertDailyScore` tells **skipped** (no `RestingGrant`, or not the current consent under `lockApply`: the
+    row's other columns are stored and `resting_kcal` keeps what it held, NULL for a new row) from **authorized**
+    (the grant is current under the lock: the pass's total is stored, NULL included when it found no usable samples,
+    so a deletion of the day's samples clears it). Every pass with a grant now takes the lock, with or without a
+    total: telling a stale "none" from a current one needs it. `ryft_resting_energy_skipped_total` still counts only
+    a computed total that was not stored. Residual: a day keeps its stored total after a withdrawal until the next
+    pass under a grant or the account's deletion (retained data, as the paragraph on serving after withdrawal says;
+    under `CONSENT_ENFORCE=on` no sample deletion can arrive without a consent). Pinned by
+    `TestUpsertDailyScoreRestingNeedsCurrentGrant` (a superseded pass with or without a total, and one without a grant,
+    leave the regrant's newer total) and `TestEngineRestingWithdrawalBetweenComputeAndPersist` (the stored 175 stays,
+    neither the withdrawn pass's 225 nor NULL).
+  - **One deadline for the optional reads** (medium, fixed). The diary's reads and the weigh-in's each had their own
+    2 s, so a route could wait 4 s. `withDayEnergy` now sets one `energyDiaryTimeout` context for both; a read that
+    finds it spent degrades like a timeout (its fixed warn line). Pinned by `TestDayEnergyOptionalReadsShareOneDeadline`
+    (a lock on `feature_flags` blocks both reads; the step must end within 1.5 × the deadline).
 
 ## D325 — The next SR Legacy portion heads (ear, roast, quart, inch); #272's Foundation expectation corrected (2026-11-29; amends D313)
 After #272's writes (2026-11-29) SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before D313). This pass maps
