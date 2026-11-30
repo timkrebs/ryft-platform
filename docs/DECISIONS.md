@@ -8579,3 +8579,36 @@ the heads the brief named from that run's `unmapped_heads`, each decided on its 
   takes as `updated`, so the labels go back. Not guarded in code: the ETL writes are manual, run by one operator, and
   no schedule runs an old image. **The rule: never run an older image's write after a newer one.** To undo a label
   change, revert it in the code and run a new image (its own `USDA_TRANSFORM_VERSION` bump), not the old image.
+
+## D330 — Aikido RFT-78 and RFT-74: deletion is complete and now enforced by the catalog; a synced workout may not claim a reserved source (2026-11-30)
+Two Aikido "AI code analysis" findings without a file or line. A read-only Codex audit of `origin/main` (692fca4),
+then each hit read again in the code. The triage is in `docs/work/2026-11-30-aikido/triage.md`.
+- **RFT-78, incomplete data deletion: refuted.** Every table holding an account's data in `public` and `nutrition`
+  is erased by `eraseUser` or by an `ON DELETE CASCADE` chain to `users`. Supabase auth, the Apple grant and the
+  provider grants follow with retries (D39, D257). What stays is bounded and decided: the tombstone (D39), the admin
+  audit and allow-list (D88, 0032), the deregistration queue (≤30 days, D257), published events (≤7 days, DLQ 14),
+  logs (14 days). PostHog's random id is not linked to the account. A withdrawal keeps data until deletion or a
+  request (privacy §8; automatic erasure is the privacy bundle's open B-6).
+- **But the coverage was a convention.** `owned()` in `delete_test.go` is a hand-kept list that misses the whole
+  `nutrition` schema. **Decision:** `store/delete_coverage_test.go` walks `pg_catalog`. Every uuid column that names
+  a user, or references `users`, must be anchored by a foreign key into `users` (directly or through anchored tables;
+  any delete action, because `NO ACTION` fails loudly instead of leaking). Otherwise it must be listed with its
+  reason in `erasedWithoutForeignKey` (`outbox.user_id`, `feature_flags.allow_user_ids`) or `keptOnPurpose`
+  (`admin_audit.target_user`/`actor_user`, `admin_accounts.user_id`, `connection_deregistrations.user_id`). A
+  second test deletes a seeded account and requires 0 rows in every such column, with the other account unchanged.
+  **A new table that holds a user id now needs a foreign key or a written reason.** Text-keyed data (an invite's
+  email, a provider's user id) stays covered by the explicit statements and their own tests.
+- **RFT-74, data authenticity: one real gap, fixed in #284.** `POST /v1/sync` screened the reserved
+  `ryft-direct-` source for samples and sleep (D257) but not for workouts. It also let a client label a workout
+  `ryft-session`, the source only scoring writes. Such a workout is now counted `ignored.workouts.unknown_type`.
+  Every other boundary authenticates and fails closed: Google OIDC on pushes and ticks verified in Go (D218), the
+  Supabase JWKS on `/v1`, the admin key or aal2 TOTP, and an HMAC or the adapter's signature over the raw body on
+  webhooks. The `ParseUnverified` of Apple's `id_token` reads a token received directly from Apple's token endpoint
+  over TLS, which OIDC Core §3.1.3.7(6) allows; issuer, audience and the account's linked Apple identity are checked.
+- **Codex's other hits** (14), with the verdicts in the triage: accepted or bounded (the outbox row of an account
+  erased meanwhile, ≤7 days; in-memory caches; a millisecond withdrawal race; a personal record surviving a failed
+  refresh after a session delete), by design (unredeemed invite codes are the operator's record, D161; the device
+  hint, D91's `account_hint`), or owned elsewhere: a provider's deregistration notice dropped after a withdrawal goes
+  to the connect owner for Garmin phase 2 (D259); the merge's transactional recheck is D302's follow-up; the APNs
+  token's ownership is #231.
+- No migration, no API change in this PR (#284 carries its own API.md entry). Rollback: revert; the tests go.
