@@ -22,19 +22,24 @@ type MuscleHistory struct {
 	Last                map[string]time.Time // per muscle, the latest working set in (lookback, until)
 }
 
-// muscleHistorySQL reads the account's working sets of (lookback, until) once (the CTE is referenced twice,
-// so Postgres materializes it), through session_sets_user_completed (0078): a working set is completed, not
-// a warm-up, in a completed session, on an exercise the user can see. The rows are the recent sets (kind
-// 's'), the latest time per muscle (kind 'm', the muscle in primary_muscles[1]) and one row 'c' when the
-// account has completed a session, at any time.
-const muscleHistorySQL = `WITH work AS (
-		SELECT st.id, st.completed_at, x.kind, x.primary_muscles, x.secondary_muscles
-		FROM session_sets st
-		JOIN session_exercises e ON e.user_id = st.user_id AND e.id = st.session_exercise_id
+// muscleHistorySQL reads the account's working sets of (lookback, until) once: a working set is completed,
+// not a warm-up, in a completed session, on an exercise the user can see. The sets of the range are their own
+// MATERIALIZED CTE, so Postgres reads session_sets by that predicate alone (session_sets_user_completed, 0078)
+// and never drives the read from the account's session_exercises, whatever it estimates for the joins (the
+// lookup per entry it chose without statistics on exercises touches the whole history). work is referenced
+// twice, so it is materialized too. The rows are the recent sets (kind 's'), the latest time per muscle (kind
+// 'm', the muscle in primary_muscles[1]) and one row 'c' when the account has completed a session, at any time.
+const muscleHistorySQL = `WITH ranged AS MATERIALIZED (
+		SELECT session_exercise_id, completed_at
+		FROM session_sets
+		WHERE user_id = $1 AND NOT is_warmup AND completed_at IS NOT NULL AND completed_at > $4 AND completed_at < $2),
+	work AS (
+		SELECT st.completed_at, x.kind, x.primary_muscles, x.secondary_muscles
+		FROM ranged st
+		JOIN session_exercises e ON e.user_id = $1 AND e.id = st.session_exercise_id
 		JOIN sessions s ON s.user_id = e.user_id AND s.id = e.session_id
 		JOIN exercises x ON x.id = e.exercise_id AND (x.user_id IS NULL OR x.user_id = $1)
-		WHERE st.user_id = $1 AND s.status = 'completed' AND NOT st.is_warmup
-		  AND st.completed_at IS NOT NULL AND st.completed_at > $4 AND st.completed_at < $2)
+		WHERE s.status = 'completed')
 	SELECT 's', w.completed_at, w.kind, w.primary_muscles, w.secondary_muscles
 		FROM work w WHERE w.completed_at > $3
 	UNION ALL

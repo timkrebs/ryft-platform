@@ -43,4 +43,8 @@ new table.
    partial: completed, not warm-up), the CTE bounded to `(until − 90 d, until)` (`scoring.FreshnessLookback`), so
    `last_trained_at` is `null` after 90 days (D309, SCORING.md, API.md: additive wording and a changelog entry).
    `TestMuscleHistoryPlan` seeds four years for eight accounts, `ANALYZE`s and fails unless `EXPLAIN` reads
-   `session_sets` through the new index. No local Postgres in this session: the plan check runs in CI.
+   `session_sets` through the new index. No local Postgres in this session: the plan check runs in CI. Its first
+   CI run (a79bb05) failed as it should have: without statistics on `exercises` (2 rows guessed) the planner drove
+   from the account's `session_exercises` and probed `session_sets_exercise` per entry, the whole history again.
+   The range is now its own `MATERIALIZED` CTE, so `session_sets` is read by its own predicate whatever the join
+   estimates, and the test `ANALYZE`s `exercises` as production's autovacuum does.

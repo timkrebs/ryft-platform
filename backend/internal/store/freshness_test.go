@@ -176,7 +176,8 @@ func TestMuscleHistoryPlan(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := pool.Exec(ctx, `ANALYZE sessions, session_exercises, session_sets`); err != nil {
+	// Statistics as production has them (autovacuum); without them on exercises the planner guessed 2 rows.
+	if _, err := pool.Exec(ctx, `ANALYZE exercises, sessions, session_exercises, session_sets`); err != nil {
 		t.Fatal(err)
 	}
 
