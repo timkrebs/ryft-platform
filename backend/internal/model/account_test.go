@@ -13,6 +13,7 @@ import (
 func TestNamesProfileBody(t *testing.T) {
 	for version, want := range map[string]bool{
 		"2026-11-28":  true,
+		"2026-12-01":  true,
 		"2026-11-26":  false,
 		"2026-10-26":  false,
 		"":            false,
@@ -42,7 +43,7 @@ func TestSensitivePolicyVersionsMatchPublishedPrivacy(t *testing.T) {
 	}{
 		{"profile body", profileBodyPolicyVersions, "2026-11-28", NamesProfileBody},
 		{"athlete status", athleteStatusPolicyVersions, "", NamesAthleteStatus},
-		{"RYFT Age", ryftAgePolicyVersions, "", NamesRyftAge},
+		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", NamesRyftAge},
 	} {
 		t.Run(policy.category, func(t *testing.T) {
 			versions := strings.Fields(policy.versions)

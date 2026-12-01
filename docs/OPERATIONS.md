@@ -3953,10 +3953,36 @@ Undo: revert that PR, which sets both back together.
 
 **After a scoring rule or constant changed** (`SCORING.md`), history is rescored per account:
 `POST /v1/recompute` with that account's own access token (API.md; up to 400 days, one request a
-minute), as in **Upgrading** below. Cloud Run has no bulk runner: `scripts/rescore_all.sh` runs
-`scoring rescore` through kubectl only, and no Cloud Run job runs the subcommand (D246). Locally:
-`RESCORE_LOCAL=1 scripts/rescore_all.sh 30` (each user's last 30 days, oldest first; the log shows
-`user rescored … n of N`, then `rescore done`).
+minute), as in **Upgrading** below. `scripts/rescore_all.sh` runs `scoring rescore` through kubectl
+only (the cluster is gone, D246). Locally: `RESCORE_LOCAL=1 scripts/rescore_all.sh 30` (each user's
+last 30 days, oldest first; the log shows `user rescored … n of N`, then `rescore done`).
+
+**Every account on GCP: a one-off Cloud Run job (D337).** `scoring rescore` runs as a Cloud Run job
+(`CLOUD_RUN_JOB`: no push identity, no `GCP_PROJECT`; `DATABASE_URL` and the password are all it
+reads) with the live scoring image, scoring's own service account and database role. The operator
+creates it, runs it once and deletes it; nothing in git or Terraform keeps it. In zsh, from the
+repository root on an up-to-date main, after the deploy that should be rescored for:
+
+```bash
+P=ryftlab-prod R=europe-west1
+IMG=$(gcloud run services describe scoring --region=$R --project=$P --format='value(spec.template.spec.containers[0].image)')
+DBURL=$(gcloud run services describe scoring --region=$R --project=$P --format=json \
+  | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="DATABASE_URL") | .value')   # no password in it
+PWV=$(sed -n 's/.*name: db-password-scoring, key: "\([0-9]*\)".*/\1/p' deploy/run/scoring.yaml)  # the pinned version
+gcloud run jobs create rescore --region=$R --project=$P --image="$IMG" \
+  --service-account=ryft-scoring@ryftlab-prod.iam.gserviceaccount.com \
+  --set-env-vars="^|^DATABASE_URL=$DBURL|LOG_LEVEL=info" \
+  --set-secrets="PGPASSWORD=db-password-scoring:$PWV" \
+  --args=rescore,-days,400 --max-retries=0 --task-timeout=3600s --cpu=1 --memory=512Mi
+gcloud run jobs execute rescore --region=$R --project=$P --wait
+gcloud run jobs delete rescore --region=$R --project=$P --quiet
+```
+
+`execute --wait` ends with the execution's result; the log's last line is `rescore done` with
+`users`, `skipped` (no consent), `failed` and `model_version` (Logs Explorer:
+`resource.type="cloud_run_job" AND resource.labels.job_name="rescore"`). A `failed` above 0 exits 1:
+rerun the execute (a rescore is idempotent), then delete. It writes only what scoring writes on a
+sync, under the same gates (consent, the RYFT Age grant for the day keys).
 
 Days scored before their history (a backfill newest first, a late sample) need no rescore by hand:
 scoring re-scores the days after a changed day itself, a retried event included (log `rescored days
@@ -4038,11 +4064,24 @@ Both `true`. Then watch the first tick after the deploy (within 15 minutes; `gcl
 `ryft age sweep`. A step that fails on the first tick with a grant that reads `false` is migration 0085 not applied
 (the deploy's migrate job): fix that, do not roll the api back for it.
 
-After the January naming version takes effect, rescore the last 400 days for each account
-with a covering grant using the per-account command in Rescoring. Days scored before the
-grant gain the two day keys on rescore. The app queues its own 180-day recompute when
-the user grants consent. Account merges drop the source account's derived weeks and the
-destination's history recomputes when read after its rescore.
+**Going live (D337).** The first naming version is **2026-12-01**. Its merge puts it into force
+and asks every user to consent again. Days scored before an account's grant gain the two day keys
+only on a rescore, and **the app does not rescore on a grant** (it only syncs; its Profile →
+"Rescore the last 90 days" sends `POST /v1/recompute` for 90 days). So, in this order:
+1. Before the merge: the smoke account's consent to 2026-12-01 (`scripts/sql/consent_smoke_account.sql`,
+   **Forward**), then the merge, with nothing else merged in between; `deploy.yml` rolls the services
+   with the new version and ships the page.
+2. Each tester consents in the app (the consent sheet opens at the next start).
+3. Rescore every account: **Rescoring → Every account on GCP**, after the consents that should get
+   the keys (an account without the new grant is rescored without them; run it again later for
+   late consents, or let that tester tap "Rescore the last 90 days").
+4. `age.enabled` to 100 % (**Feature flags**): `adm -X PUT "$API/v1/admin/flags/age.enabled" -d
+   '{"enabled": true, "rollout_pct": 100}'`. Kill switch: `{"enabled": false, "rollout_pct": 100}`.
+   The app has no RYFT Age screen yet (app RFT-142), so until it ships the flag only opens
+   `GET /v1/age` to clients that call it.
+
+Account merges drop the source account's derived weeks and the destination's history recomputes
+when read after its rescore.
 
 **Export on request (GDPR Art. 15) while the flag is off.** The account's weeks are not
 readable in the app then. Run this as the database owner in the Supabase SQL editor,

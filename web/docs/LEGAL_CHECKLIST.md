@@ -126,6 +126,14 @@ goal, sex and weight and what is computed from them and from training (D306-D311
 #137) and the Quick log action (D314); §13 a dated change line. No new `TODO(user)`. `CONNECT_MIN_POLICY_VERSION`
 moves to 2026-11-28 (health processing changed). Merge order and the gate line: D315.
 
+**2026-12-01 (D337): RYFT Age.** Privacy only (terms stay 2026-11-26). Against 2026-11-28: §2, §3 name RYFT Age
+(its inputs, an estimate in years, not a diagnosis) and the heart-zone minutes per day with heart-rate minutes outside
+sleep, and the new uses of birth year, sex, weight and the morning check-in; §5 the legal basis; §8 the weekly values
+(at most 52) and their deletion at a withdrawal or a profile change; §9 the export; §11 adults only (19 calendar years
+after the birth year); §12 not a diagnosis; §13 a dated change line. No new `TODO(user)`. The version joins
+`model.NamesRyftAge` and `model.NamesProfileBody`; `CONNECT_MIN_POLICY_VERSION` moves to 2026-12-01 (a new purpose).
+Before the merge, the smoke account's consent moves forward (OPERATIONS.md → `consent_smoke_account.sql`).
+
 ## 5. Before the merge, and after
 
 Since 2026-11-27 (the user's rule): the pages are published as they are, and the open points below do not block the
