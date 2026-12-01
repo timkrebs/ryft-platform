@@ -5,7 +5,10 @@
         "http://localhost:8080/",
         "http://localhost:8080/science",
         "http://localhost:8080/beta",
-        "http://localhost:8080/privacy"
+        "http://localhost:8080/privacy",
+        "http://localhost:8080/privacy/2026-12-01",
+        "http://localhost:8080/privacy/2026-11-28",
+        "http://localhost:8080/privacy/2026-11-26"
       ],
       "numberOfRuns": 3,
       "settings": {
