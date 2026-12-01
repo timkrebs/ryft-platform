@@ -272,6 +272,41 @@ the list ingest's Fitness gate reads), whatever `CONSENT_ENFORCE` says; otherwis
 no VO₂ max or recovery sample is read (Codex round 1 on #271, finding 7; `vo2max` since round 2: the
 2026-11-28 policy lists the VO₂ tile and its change as computed).
 
+## Heart-zone minutes per day (D334, D336; model 2026.11.3)
+
+RYFT Age's activity input (D333) is weekly minutes at a moderate or vigorous effort by the source's rule: a minute
+at 40–59 % of heart-rate reserve counts 1, at ≥ 60 % counts 2. `zone_minutes` starts at 50 %, so the value is
+computed when the day is scored (`scoring.heartZoneMinutes`, `heart_zone.go`), in the strain step:
+
+- **The curve:** the same points Strain integrates (the local day's heart rate after `DedupSources`, sorted) with the
+  same `rhr` (`strainRHR`) and `maxHR`. Each interval runs from a point to the next, capped at 5 minutes
+  (`maxSampleGap`), at the point's reserve `clamp((bpm − rhr)/(maxHR − rhr), 0, 1)`: weight 1 for `0.40 ≤ hrr <
+  0.60`, 2 for `hrr ≥ 0.60`. The day's last point credits nothing; `maxHR ≤ rhr` credits nothing.
+- **Average-only workouts:** a visible workout (not a hidden duplicate) with `avg_hr` and fewer than two of the day's
+  de-duplicated samples in `[start, WorkoutWindowEnd)` (the `HRCoveredWorkouts` rule), this date's or an earlier
+  date's that runs past midnight (the active-time lookback, 48 h), counts its duration clipped to the day at its
+  average's weight; overlapping ones count the time once at the higher weight, and a curve interval whose point lies
+  in such a workout's window is replaced by it. No samples and no average (a logged strength session): 0; RPE never
+  counts (D293).
+- **Rounding:** the fractional minutes summed, rounded once, half away from zero.
+- **Across midnight:** each date integrates its own samples (a sampled run loses the ≤ 5-minute interval that spans
+  midnight, as `zone_minutes`); an average-only run is clipped and counts on both dates.
+- **`hr_minutes_awake`:** the same intervals, unweighted, whose point lies outside the day's main night
+  `[sleep_start, sleep_end)` (all of them without a measured night). It tells a watch worn only in bed (≈ 60 awake
+  minutes) from a quiet day; RYFT Age calls a counted day **heart-rate covered** at ≥ 300 and the component
+  `limited` when fewer than half of the counted days are covered (a RYFT heuristic, D334; it moves a label only).
+
+**The storage gate (D336, review S-B1):** both keys are written to `daily_scores.details` only when the day's pass
+holds a current consent to a version in `model.NamesRyftAge` **and** the account has a birth year with
+`model.RyftAgeAdult(year(day), birth_year)`, i.e. `year(day) − birth_year ≥ 19` by the day's local calendar year
+(`scoring.heartZoneGrant`, `TestHeartZoneGrantAdultRule`: born 2008, no key through 2026-12-31, keys from 2027-01-01).
+The grant travels with the row (`store.ScoreRow.HeartZoneGrant`); `UpsertDailyScore` rechecks the grant and the birth
+year under `lockApply`, as `active_min`. Otherwise the keys are **absent** (never 0) and every other value is
+unchanged. Not tied to `age.enabled` or `CONSENT_ENFORCE`. Pins: `TestHeartZoneMinutes` (every row of D334's table);
+the wiring (the night, the 48-h lookback, hidden duplicates, `rhr`/`maxHR`) `TestHeartZoneOverlappingWorkouts` and,
+on Postgres, `TestEngineHeartZoneWiring` (140 heart-zone and 59 awake minutes on one day).
+No golden user's consent names RYFT Age, so the golden files carry no key.
+
 ## Strength (Train, M3b)
 
 Logged strength sessions (`PUT /v1/sessions/{id}`, completed with `…/complete`) become a
@@ -1178,7 +1213,7 @@ Wittmann et al. (2006)'s MSF − MSW with the weekend standing in for free days 
 
 ## Model version
 
-`internal/scoring/version.go` names the model, `ModelVersion = "2026.11.2"`
+`internal/scoring/version.go` names the model, `ModelVersion = "2026.11.3"`
 (year.month.n). Scoring writes it on every `daily_scores` row and every workout it puts
 a load on (`model_version`, migration 0018); rows scored before 2026-10-20 have `null`
 until they are rescored. `GET /v1/model` serves it with the changelog
@@ -1225,6 +1260,7 @@ digest and the field digest did not (CI runs it: the `golden-guard` job).
 
 | Version | Date | What moved | Decisions |
 | --- | --- | --- | --- |
+| 2026.11.3 | 2026-11-30 | Heart-zone minutes per day: `details.heart_zone_minutes` and `details.hr_minutes_awake` (see Heart-zone minutes per day), written only under a consent that names RYFT Age (`model.NamesRyftAge`, empty until January) and for `year(day) − birth_year ≥ 19`. No stored score or trend metric moves; the golden files change only in `model_version` (no golden consent names RYFT Age). Rescore: the routine one after the deploy (moves `model_version`, fills no key); the one that fills the keys runs once the January version is in force (every consenting account, 400 days; OPERATIONS → Rescoring). `affects`: `[]`. | D334, D336 |
 | 2026.11.2 | 2026-11-27 | Active time. Scoring persists the union of visible workout time and time in heart-rate zones as `daily_scores.active_min`. The sample-based tiles are computed on read. `affects`: `[]`. | D311 |
 | 2026.11.1 | 2026-11-27 | Recovery without a watch: the check-in estimate (`scoring.CheckinScore`, stored on `recovery_checkins` with its version) and the session-RPE coaching load (`energy.RatedWorkout`); see Check-in recovery. No `daily_scores`, workout or session value moves: the golden files change only in `model_version`. `affects`: `[]`. | D292, D293, D294, D298 |
 | 2026.10.3 | 2026-10-31 | Workouts: one activity, one workout. Same-source copies (same activity, both ends within 120 s, overlap ≥ 50 % of the shorter) are folded to the last upload by ingest; cross-source recordings (same activity or either `other`, overlap ≥ 80 % of the shorter) are shown once, primary by specific activity, own heart rate, length, id. Moves `details.workouts`, which workout carries a session's muscular load (that workout's `strain`, `session_id`, `muscular_load`; `sessions.workout_id`) and the new `workouts.duplicate_of`. `affects`: `[]`, no trend metric (day strain counts the muscular load once whichever workout carries it). | D146, D147 |

@@ -296,35 +296,47 @@ func (e *Engine) scoreDay(ctx context.Context, userID uuid.UUID, day string) (bo
 // this order: the golden files score every month twice (D149) and the
 // strength pass must follow the duplicate pass (strain).
 func (e *Engine) computeDay(ctx context.Context, userID uuid.UUID, day string) (bool, error) {
-	user, loc, err := e.admitted(ctx, userID)
+	p, err := e.scoreSteps(ctx, userID, day)
 	if err != nil {
 		return false, err
+	}
+	return e.persist(ctx, userID, p)
+}
+
+// scoreSteps is computeDay up to the row: every step but persist, so the day as UpsertDailyScore receives it, before
+// the store's own gates (TestEngineHeartZoneWiring). The strain step's workout writes (duplicate marks, loads) happen
+// here too.
+func (e *Engine) scoreSteps(ctx context.Context, userID uuid.UUID, day string) (dayScore, error) {
+	user, loc, err := e.admitted(ctx, userID)
+	if err != nil {
+		return dayScore{}, err
 	}
 	d, err := time.ParseInLocation(dayLayout, day, loc)
 	if err != nil {
-		return false, fmt.Errorf("bad day %q: %w", day, err)
+		return dayScore{}, fmt.Errorf("bad day %q: %w", day, err)
 	}
 	p := dayScore{day: day, loc: loc}
 	if p.night, err = e.loadNight(ctx, userID, d); err != nil {
-		return false, err
+		return p, err
 	}
 	hist, err := e.st.ScoreHistory(ctx, userID, day, baselineDays)
 	if err != nil {
-		return false, err
+		return p, err
 	}
 	p.base = baselines(hist, p.night.sleep, d)
 	p.sleep = sleepNeed(user.SleepBaseMin, hist, p.base, p.night, loc)
 	p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
 	p.activeGrant = activeGrant(user)
-	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), p.activeGrant != nil); err != nil {
-		return false, err
+	p.heartZoneGrant = heartZoneGrant(user, d)
+	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), &p); err != nil {
+		return p, err
 	}
 	// Resting energy only under a consent that names it; persist stores it only while that grant is current.
 	p.restingGrant = restingGrant(user)
 	if p.steps, p.kcal, p.restingKcal, err = e.activity(ctx, userID, d, p.restingGrant != nil); err != nil {
-		return false, err
+		return p, err
 	}
-	return e.persist(ctx, userID, p)
+	return p, nil
 }
 
 func hrPoints(samples []model.Sample) []HRPoint {

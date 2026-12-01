@@ -1,5 +1,12 @@
 [
   {
+    "version": "2026.11.3",
+    "date": "2026-11-30",
+    "summary_en": "Heart-zone minutes. Once you have agreed to the privacy policy that covers them (adults only), each day records your heart-zone minutes: a minute with your heart rate at 40 to 59 % of your heart-rate reserve counts once, a minute at 60 % or more counts twice, with the same resting and maximum heart rate as strain. A workout recorded with only an average heart rate counts at that average for its whole length. The day also records how many minutes of heart rate it has outside your main sleep, so a watch worn little during the day can be told apart from a quiet day. No existing score changes.",
+    "summary_de": "Herzzonen-Minuten. Sobald du der Datenschutzerklärung zugestimmt hast, die sie abdeckt (nur für Erwachsene), hält jeder Tag deine Herzzonen-Minuten fest: Eine Minute mit Herzfrequenz bei 40 bis 59 % deiner Herzfrequenzreserve zählt einfach, eine Minute bei 60 % oder mehr doppelt, mit derselben Ruhe- und Maximalherzfrequenz wie bei der Belastung. Ein Training, für das nur eine durchschnittliche Herzfrequenz vorliegt, zählt mit diesem Durchschnitt über seine ganze Dauer. Außerdem hält der Tag fest, wie viele Minuten Herzfrequenz außerhalb deines Hauptschlafs vorliegen, damit eine tagsüber wenig getragene Uhr von einem ruhigen Tag unterschieden werden kann. Kein bestehender Score ändert sich.",
+    "affects": []
+  },
+  {
     "version": "2026.11.2",
     "date": "2026-11-27",
     "summary_en": "Active time. Each day now records your active minutes: your workouts plus every minute with your heart rate in zone 1 or higher, with overlapping time counted once. It is recorded once you have agreed to the privacy policy version that includes active time. No existing score changes.",

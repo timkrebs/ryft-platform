@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -1078,6 +1079,8 @@ type ScoreRow struct {
 	// names active time. UpsertDailyScore stores active_min only while it still is the account's current consent,
 	// checked under the consent lock (D311); nil: no value is stored.
 	ActiveGrant *model.Consent
+	// HeartZoneGrant is the grant the two D334 keys were computed under.
+	HeartZoneGrant *model.Consent
 	// RestingGrant is the consent the day's DailyScore.RestingKcal was computed under, the one whose policy
 	// version names basal energy. UpsertDailyScore stores the resting total only while it still is the account's
 	// current consent, checked under the consent lock (D310, D319); nil: the total was skipped, and the stored one is
@@ -1137,13 +1140,19 @@ func inputColumns(inputs []string) []string {
 //
 //   - Active minutes (a policy version that names active time): active_min is kept only while ActiveGrant is still
 //     the current consent (D311); otherwise the row is stored with active_min NULL.
+//
 //   - The resting total (a policy version that names basal energy): with RestingGrant, resting_kcal, a total or
 //     NULL (no usable samples), is stored only while that grant is still the current consent. A pass that skipped
 //     the total (no RestingGrant, or one that is no longer current) keeps the stored resting_kcal: it neither stores
 //     its own total nor clears a newer one (D310, Codex round 2; a skipped total is counted,
 //     ryft_resting_energy_skipped_total).
 //
-// Without either it stays a single statement. The other columns keep the admission check scoring made when it
+//   - The heart-zone day keys (D334, D336; details.heart_zone_minutes and hr_minutes_awake): kept only while
+//     HeartZoneGrant is still the current consent, its version names RYFT Age, and the account's birth year (read
+//     under the same lock) satisfies model.RyftAgeAdult for the day's year; otherwise both keys are dropped and
+//     every other value of the row is stored as it is.
+//
+// Without any it stays a single statement. The other columns keep the admission check scoring made when it
 // loaded the user (D78), as before.
 func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row ScoreRow) (ScoreWrite, error) {
 	var w ScoreWrite
@@ -1151,10 +1160,6 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 	// A pgx integer encoding error can include the argument's value.
 	if d.RestingKcal != nil && (*d.RestingKcal < math.MinInt32 || *d.RestingKcal > math.MaxInt32) {
 		return w, errors.New("resting energy total exceeds integer range")
-	}
-	details, err := json.Marshal(d.Details)
-	if err != nil {
-		return w, err
 	}
 	// The jsonb parameters go as strings: in pgx's exec mode (the transaction pooler, D221) a
 	// []byte goes as bytea, which a jsonb column refuses; a nil *string is NULL.
@@ -1174,7 +1179,21 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 	// active: the active minutes to store (nil: NULL). keep: the pass skipped the resting total (no grant, or not the
 	// current one under the lock), so an existing row keeps its resting_kcal and a new row has none; otherwise resting
 	// is stored, NULL included (the pass was authorized and found no usable samples).
-	write := func(q querier, active, resting *int, keep bool) error {
+	write := func(q querier, active, resting *int, keep, keepHeartZone bool) error {
+		detailFields := d.Details
+		if !keepHeartZone {
+			_, hasZones := detailFields["heart_zone_minutes"]
+			_, hasAwake := detailFields["hr_minutes_awake"]
+			if hasZones || hasAwake {
+				detailFields = maps.Clone(detailFields)
+				delete(detailFields, "heart_zone_minutes")
+				delete(detailFields, "hr_minutes_awake")
+			}
+		}
+		details, err := json.Marshal(detailFields)
+		if err != nil {
+			return err
+		}
 		return q.QueryRow(ctx, `WITH old AS (SELECT recovery, `+historyColumns+`
 		  FROM daily_scores WHERE user_id=$1 AND day=$2::date)
 		INSERT INTO daily_scores
@@ -1219,11 +1238,13 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 	}
 	// A resting total without a grant is a bug: counted, never stored.
 	noGrantTotal := row.RestingGrant == nil && d.RestingKcal != nil
-	if d.ActiveMin == nil && row.RestingGrant == nil {
+	heartZoneAdmitted := row.HeartZoneGrant != nil && namesRyftAge(row.HeartZoneGrant.PolicyVersion) && hasHeartZoneKeys(d.Details)
+	var err error
+	if d.ActiveMin == nil && row.RestingGrant == nil && !heartZoneAdmitted {
 		// No consent-bound value: no active minutes, and the resting total skipped (the pass had no grant to read
 		// basal energy under, so it says nothing about the stored total; a pass admitted before a regrant must not
 		// erase the newer one).
-		err = write(s.pool, nil, nil, true)
+		err = write(s.pool, nil, nil, true, false)
 		if err == nil && noGrantTotal {
 			metrics.RestingEnergy.WithLabelValues("no_grant").Inc()
 		}
@@ -1239,12 +1260,20 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		if d.ActiveMin != nil && row.ActiveGrant != nil && sameGrant(current, row.ActiveGrant) {
 			active = d.ActiveMin
 		}
+		// D334, D336: the two day keys stay only while the admitting grant is still current and names RYFT Age, and
+		// the birth year, read under the same lock, makes the account certainly 18 on that day.
+		keepHeartZone := false
+		if heartZoneAdmitted && sameGrant(current, row.HeartZoneGrant) && namesRyftAge(current.PolicyVersion) {
+			if keepHeartZone, err = adultOnDay(ctx, tx, userID, d.Day); err != nil {
+				return err
+			}
+		}
 		// skipped is set again by a retried attempt, never added up.
 		skipped = row.RestingGrant != nil && !sameGrant(current, row.RestingGrant)
 		if row.RestingGrant == nil || skipped {
-			return write(tx, active, nil, true)
+			return write(tx, active, nil, true, keepHeartZone)
 		}
-		return write(tx, active, d.RestingKcal, false)
+		return write(tx, active, d.RestingKcal, false, keepHeartZone)
 	})
 	// Counted once the row is committed: a failed or rolled-back write is retried by the caller and would count twice.
 	if err == nil && noGrantTotal {
@@ -1254,6 +1283,36 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		metrics.RestingEnergy.WithLabelValues("consent_changed").Inc()
 	}
 	return w, err
+}
+
+// namesRyftAge defaults to the published policy list. Store tests inject a naming policy.
+var namesRyftAge = model.NamesRyftAge
+
+// hasHeartZoneKeys reports whether details carries either D334 day key.
+func hasHeartZoneKeys(details map[string]any) bool {
+	_, zone := details["heart_zone_minutes"]
+	_, awake := details["hr_minutes_awake"]
+	return zone || awake
+}
+
+// adultOnDay reports whether the account's birth year makes it certainly 18 on day (YYYY-MM-DD, model.RyftAgeAdult).
+// No birth year is no; a day that does not parse is an error (the write would fail on it anyway). The read is
+// serialized with a birth-year PATCH by lockApply, which UpdateUserAt takes for a birth-year change from the RYFT Age
+// route's PR on (D336); no policy version names RYFT Age before that PR is in production (privacy-note.md), so no key
+// can be admitted without it.
+func adultOnDay(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string) (bool, error) {
+	var birth *int
+	if err := tx.QueryRow(ctx, `SELECT birth_year FROM public.users WHERE id=$1`, user).Scan(&birth); err != nil {
+		return false, ageStoreError{err}
+	}
+	if birth == nil {
+		return false, nil
+	}
+	d, err := time.Parse(time.DateOnly, day)
+	if err != nil {
+		return false, errors.New("the day of a score row is not a date")
+	}
+	return model.RyftAgeAdult(d.Year(), *birth), nil
 }
 
 // consentUnderLock is the user's current consent, read after taking lockApply, the lock a withdrawal and a grant

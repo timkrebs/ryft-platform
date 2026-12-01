@@ -49,6 +49,14 @@
       "$ref": "DayEnergy",
       "nullable": true
     },
+    "heart_zone_minutes": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "hr_minutes_awake": {
+      "nullable": true,
+      "type": "integer"
+    },
     "hrr_bpm": {
       "nullable": true,
       "type": "number"
@@ -193,6 +201,8 @@
     "day",
     "details",
     "energy",
+    "heart_zone_minutes",
+    "hr_minutes_awake",
     "hrr_bpm",
     "hrv_baseline_ms",
     "hrv_ms",
