@@ -9659,3 +9659,34 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
 - **The app:** its consent screen takes the version from `/v1/config` and asks again on `consent_required`, so a new
   version needs no app change. Its summary list of data types names neither RYFT Age nor heart-zone minutes; the
   conservative step is to add them to that line in RFT-142's build. The RYFT Age screen itself is RFT-142.
+
+## D338 — Train writes need a current consent; Train deletes and reads do not (2026-12-01)
+
+- **Found:** a Codex review of the app's #171. Only `POST /v1/train/import` (D140) checked consent among the Train
+  routes; `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` and the exercise and plan writes stored data
+  without one, so a phone whose local gate lagged a withdrawal on another device could still upload workouts.
+- **Decision:** `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`,
+  `PUT /v1/sessions/{id}` and `POST /v1/sessions/{id}/complete` answer `403 consent_required` without a consent to
+  the current policy. The gate is a wrapper (`trainConsent`) around the route, so it runs before the body is read
+  (D129), and `CONSENT_ENFORCE=warn` acts as `on`, as for the import, the recovery writes and nutrition: no app build
+  that sends these lacks the consent screen.
+- **Open on purpose:** every Train `DELETE` (`/v1/exercises/{id}`, `/v1/plans/{id}`, `/v1/plans/enrollment`,
+  `/v1/sessions/{id}`) and every read. The existing rule: nutrition gates `POST`/`PUT`/`PATCH` only, withdrawing
+  deletes nothing, and the app's ADR 0008 sends `DELETE` as erasure without a consent. Deleting one's own data after
+  a withdrawal must keep working.
+- **The app:** no change. `APIClient` maps `403 consent_required` to the gate on every route; `TrainSyncService`
+  holds every `403` (an exercise is passed over and resent) and replays after consent.
+- **Not closed here:** the window between the gate and the commit (D300 re-checks the grant inside the recovery
+  write's transaction). A withdrawal landing in that window lets one write through; the same holds for the import.
+  A follow-up if the Train writes ever need D300's guarantee. A session that passed the gate is still scored after
+  the withdrawal (scoring does not check consent), as for an import in the same window.
+- **Consequences:** without a consent the gate answers before the path and the body are validated (a malformed `{id}`
+  gets `403`, not `400`). Discarding through `PUT /v1/sessions/{id}` (`status: discarded`) and archiving through
+  `PATCH /v1/exercises/{id}` (`archived: true`) are writes and are refused too; `DELETE` removes the same data
+  without a consent. `DELETE /v1/sessions/{id}` rescores the session's days: a side effect of the erasure, kept.
+- **One wrapper:** the Train writes and the recovery writes share the gate (warn acts as on), so neither silently
+  follows the other's helper; the import and nutrition keep their inline checks.
+- **Follow-ups (not here):** other health-data writes without a consent check: `PUT /v1/journal/{day}`,
+  `POST`/`PATCH /v1/behaviors`, `PATCH /v1/me` beyond `sex`/`weight_kg` (`max_hr`, `sleep_base_min`, `birth_year`),
+  and `POST /v1/recompute` after a withdrawal.
+- **Rejected:** gating `DELETE` too (it would lock a user out of erasing their own sessions after withdrawing).

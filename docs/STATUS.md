@@ -1,5 +1,15 @@
 # RYFT platform — status
 
+## Train writes need a consent (2026-12-01, D338)
+
+- **Done:** `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`,
+  `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` answer `403 consent_required` without a current consent
+  (warn acts as on), before the body is read. Train `DELETE`s and reads stay open. Found by a Codex review of the
+  app's #171. API.md changelog 2026-12-01. The app needs no change.
+- **On merge:** `deploy.yml` rolls `api`; no migration, no flag, no site change. Nothing for the operator to run.
+- **Open:** follow-ups in D338 (journal, behaviors, the rest of `PATCH /v1/me`, `POST /v1/recompute` after a
+  withdrawal); the gate→commit window (D300's in-transaction re-check) is not closed for Train.
+
 ## RFT-141 RYFT Age goes live: privacy 2026-12-01 (2026-12-01, D337)
 
 - **PR `legal: privacy 2026-12-01 names RYFT Age`:** the page, `privacy-versions.json`, `PRIVACY_POLICY_VERSION` and
