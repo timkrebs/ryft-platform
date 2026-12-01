@@ -39,12 +39,12 @@ const (
 )
 
 func (h *handler) recoveryRoutes(api *http.ServeMux) {
-	api.HandleFunc("PUT /v1/recovery/checkins/{date}", recoveryRoute(h.recoveryFlag(h.recoveryConsent(h.putCheckin))))
+	api.HandleFunc("PUT /v1/recovery/checkins/{date}", recoveryRoute(h.recoveryFlag(h.writeConsent(h.putCheckin))))
 	api.HandleFunc("GET /v1/recovery/checkins/{date}", recoveryRoute(h.getCheckin))
 	api.HandleFunc("DELETE /v1/recovery/checkins/{date}", recoveryRoute(h.deleteCheckin))
 	api.HandleFunc("GET /v1/recovery/checkins", recoveryRoute(h.listCheckins))
 	api.HandleFunc("GET /v1/recovery/status", recoveryRoute(h.recoveryFlag(h.recoveryStatus)))
-	api.HandleFunc("PUT /v1/workouts/{id}/rpe", recoveryRoute(h.recoveryFlag(h.recoveryConsent(h.putWorkoutRPE))))
+	api.HandleFunc("PUT /v1/workouts/{id}/rpe", recoveryRoute(h.recoveryFlag(h.writeConsent(h.putWorkoutRPE))))
 	api.HandleFunc("DELETE /v1/workouts/{id}/rpe", recoveryRoute(h.deleteWorkoutRPE))
 }
 
@@ -75,17 +75,19 @@ func (h *handler) recoveryFlag(fn http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// recoveryConsent is the consent gate of the two writes: they store health data. CONSENT_ENFORCE=warn acts as on.
-func (h *handler) recoveryConsent(fn http.HandlerFunc) http.HandlerFunc {
+// writeConsent is the consent gate of the writes that store health or training data (the recovery writes, D300, and the
+// Train writes, D338): a user without a current consent gets 403 consent_required before the body is read.
+// CONSENT_ENFORCE=warn acts as on (writeConsentBeta); off serves the write.
+func (h *handler) writeConsent(fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if gate.Consent(w, r, h.recoveryBeta(), userOf(r), "api") {
+		if gate.Consent(w, r, h.writeConsentBeta(), userOf(r), "api") {
 			fn(w, r)
 		}
 	}
 }
 
-// recoveryBeta is the gate configuration of the two writes: warn acts as on.
-func (h *handler) recoveryBeta() config.Beta {
+// writeConsentBeta is the gate configuration of those writes: warn acts as on.
+func (h *handler) writeConsentBeta() config.Beta {
 	b := h.beta
 	if b.Consent == config.ModeWarn {
 		b.Consent = config.ModeOn
@@ -96,7 +98,7 @@ func (h *handler) recoveryBeta() config.Beta {
 // recoveryGrant is the consent that admitted the caller, for the store to check again in its write transaction
 // (D300); nil when consent is not enforced.
 func (h *handler) recoveryGrant(r *http.Request) *model.Consent {
-	if h.recoveryBeta().Consent != config.ModeOn {
+	if h.writeConsentBeta().Consent != config.ModeOn {
 		return nil
 	}
 	return userOf(r).Consent
@@ -108,7 +110,7 @@ func (h *handler) recoveryConsentChanged(w http.ResponseWriter, r *http.Request,
 	if !errors.Is(err, store.ErrHealthKitConsentChanged) {
 		return false
 	}
-	gate.Consent(w, r, h.recoveryBeta(), model.User{}, "api")
+	gate.Consent(w, r, h.writeConsentBeta(), model.User{}, "api")
 	return true
 }
 

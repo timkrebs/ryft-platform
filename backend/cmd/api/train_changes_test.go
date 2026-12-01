@@ -3,14 +3,22 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/auth"
+	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/scoring"
 )
 
 // The training import's changes to the routes beside it (design §9, §10, T3, T4, T8, T11, T12).
@@ -226,4 +234,208 @@ func sameEnrollment(a, b model.Enrollment) bool {
 func userIDOf(token string) uuid.UUID {
 	_, id, _ := strings.Cut(token, ":")
 	return uuid.MustParse(id)
+}
+
+// ---- the consent gate of the Train writes (D338) ----------------------------------------------
+// The Train writes need a current consent, CONSENT_ENFORCE=warn acting as on; the deletes and the reads do not.
+// Postgres (RYFT_TEST_POSTGRES_URL) except the first test.
+
+// trainConsentRig is the real route table with a handler that can write Train rows.
+func trainConsentRig(t *testing.T) (*nutritionRig, *handler) {
+	t.Helper()
+	var h *handler
+	rig := newNutritionRig(t, func(captured *handler) {
+		captured.bus = &benchBus{}
+		captured.cache = newInsightCache()
+		captured.engine = scoring.NewEngine(captured.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		h = captured
+	})
+	return rig, h
+}
+
+func (rig *nutritionRig) text(query string, args ...any) string {
+	rig.t.Helper()
+	var s string
+	if err := rig.pool.QueryRow(context.Background(), query, args...).Scan(&s); err != nil {
+		rig.t.Fatalf("%s: %v", query, err)
+	}
+	return s
+}
+
+// ok sends a request that must succeed (the set-up of a case, made while the user is consented).
+func (rig *nutritionRig) ok(user uuid.UUID, method, path string, body any) {
+	rig.t.Helper()
+	if resp := rig.do(user, method, path, body); resp.Code/100 != 2 {
+		rig.t.Fatalf("%s %s: %d %s", method, path, resp.Code, resp.Body)
+	}
+}
+
+func trainExercise(id uuid.UUID, name string) map[string]any {
+	return map[string]any{"id": id, "name": name, "kind": "bodyweight", "primary_muscles": []string{"lats"}, "load_type": "bodyweight"}
+}
+
+func trainPlan(id uuid.UUID, name string) model.Plan {
+	p := twoDayPlan()
+	p.ID, p.Name = id, name
+	return p
+}
+
+func trainSession(id uuid.UUID, title string) map[string]any {
+	return map[string]any{"id": id, "title": title, "started_at": daysAgo(1), "status": "in_progress"}
+}
+
+// The gate needs no database: every request carries a body that does not parse, which a handler that is reached
+// answers with 400 before it touches its store (there is none). Without consent, on and warn answer 403
+// consent_required first, so the body is never read; with CONSENT_ENFORCE=off the write is served (reaches the handler).
+func TestTrainWritesRefuseWithoutConsentBeforeTheBody(t *testing.T) {
+	id := uuid.New().String()
+	for _, mode := range []config.Mode{config.ModeOn, config.ModeWarn, config.ModeOff} {
+		want := http.StatusForbidden
+		if mode == config.ModeOff {
+			want = http.StatusBadRequest
+		}
+		h := &handler{log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+			beta: config.Beta{Gate: config.ModeOff, Consent: mode, PrivacyPolicyVersion: nutritionPolicy}}
+		mux := newMux(h, muxOptions{log: h.log, verifier: nutritionVerifier{}, ready: func(context.Context) error { return nil },
+			tick: http.NotFoundHandler(), gate: h.beta.Gate, attest: config.AppAttest{Mode: config.ModeOff}, authMode: config.AuthAPIKey,
+			clients:  httpx.NewClientKeys(1),
+			loadUser: func(_ context.Context, p auth.Principal) (model.User, error) { return model.User{ID: p.UserID}, nil }})
+		srv := httpx.Instrument(h.log, nil, httpx.Recover(httpx.SecurityHeaders(mux)))
+		for _, c := range []struct{ method, path string }{
+			{http.MethodPost, "/v1/exercises"},
+			{http.MethodPatch, "/v1/exercises/" + id},
+			{http.MethodPut, "/v1/plans/" + id},
+			{http.MethodPost, "/v1/plans/" + id + "/enroll"},
+			{http.MethodPut, "/v1/sessions/" + id},
+			{http.MethodPost, "/v1/sessions/" + id + "/complete"},
+		} {
+			t.Run(c.method+" "+c.path+"/consent "+string(mode), func(t *testing.T) {
+				req := httptest.NewRequest(c.method, c.path, strings.NewReader("{not json"))
+				req.Header.Set("Authorization", "Bearer "+uuid.NewString())
+				resp := httptest.NewRecorder()
+				srv.ServeHTTP(resp, req)
+				if resp.Code != want || (want == http.StatusForbidden && errorCode(t, resp.Body.Bytes()) != model.CodeConsentRequired) {
+					t.Fatalf("%d %s, want %d", resp.Code, resp.Body, want)
+				}
+			})
+		}
+	}
+}
+
+func TestTrainWritesNeedConsent(t *testing.T) {
+	rig, h := trainConsentRig(t)
+	const (
+		exName   = `SELECT name_en FROM exercises WHERE user_id=$1`
+		exCount  = `SELECT count(*)::text FROM exercises WHERE user_id=$1`
+		planName = `SELECT name FROM plans WHERE user_id=$1`
+		enrolled = `SELECT count(*)::text FROM plan_enrollments WHERE user_id=$1`
+		title    = `SELECT title FROM sessions WHERE user_id=$1`
+		status   = `SELECT status FROM sessions WHERE user_id=$1`
+	)
+	// The rows a case starts from, made while the user is consented.
+	exercise := func(user, id uuid.UUID) {
+		rig.ok(user, http.MethodPost, "/v1/exercises", trainExercise(id, "Band pull-up"))
+	}
+	plan := func(user, id uuid.UUID) {
+		rig.ok(user, http.MethodPut, "/v1/plans/"+id.String(), trainPlan(id, "Upper / Lower"))
+	}
+	session := func(user, id uuid.UUID) {
+		rig.ok(user, http.MethodPut, "/v1/sessions/"+id.String(), trainSession(id, "Pull"))
+	}
+	newExercise := func(id uuid.UUID) any { return trainExercise(id, "Band pull-up") }
+	rename := func(uuid.UUID) any { return map[string]any{"name": "Assisted pull-up"} }
+	replan := func(id uuid.UUID) any { return trainPlan(id, "Push / Pull") }
+	retitle := func(id uuid.UUID) any { return trainSession(id, "Pull (edited)") }
+	for _, c := range []struct {
+		name, method, path string
+		setup              func(user, id uuid.UUID)
+		body               func(id uuid.UUID) any
+		state              string // a query of one text column, of the user's rows
+		status             int    // the answer of the consented write
+	}{
+		{"POST /v1/exercises", http.MethodPost, "/v1/exercises", nil, newExercise, exCount, http.StatusCreated},
+		{"PATCH /v1/exercises/{id}", http.MethodPatch, "/v1/exercises/%s", exercise, rename, exName, http.StatusOK},
+		{"PUT /v1/plans/{id}", http.MethodPut, "/v1/plans/%s", plan, replan, planName, http.StatusOK},
+		{"POST /v1/plans/{id}/enroll", http.MethodPost, "/v1/plans/%s/enroll", plan, nil, enrolled, http.StatusCreated},
+		{"PUT /v1/sessions/{id}", http.MethodPut, "/v1/sessions/%s", session, retitle, title, http.StatusOK},
+		{"POST /v1/sessions/{id}/complete", http.MethodPost, "/v1/sessions/%s/complete", session, nil, status, http.StatusOK},
+	} {
+		for _, mode := range []config.Mode{config.ModeOn, config.ModeWarn} { // warn acts as on for these writes
+			t.Run(c.name+"/consent "+string(mode), func(t *testing.T) {
+				h.beta.Consent = mode
+				user, id := rig.account(), uuid.New()
+				if c.setup != nil {
+					c.setup(user, id)
+				}
+				path := c.path
+				if strings.Contains(path, "%s") {
+					path = fmt.Sprintf(path, id)
+				}
+				var body any
+				if c.body != nil {
+					body = c.body(id)
+				}
+				before := rig.text(c.state, user)
+
+				// Withdrawn: 403 consent_required, and the row is as it was.
+				if err := rig.st.RevokeConsent(context.Background(), user); err != nil {
+					t.Fatal(err)
+				}
+				resp := rig.do(user, c.method, path, body)
+				if resp.Code != http.StatusForbidden || errorCode(t, resp.Body.Bytes()) != model.CodeConsentRequired {
+					t.Fatalf("without consent: %d %s", resp.Code, resp.Body)
+				}
+				if got := rig.text(c.state, user); got != before {
+					t.Fatalf("a refused write changed %q to %q", before, got)
+				}
+
+				// Granted: the normal path, and the row changed.
+				if err := rig.st.GrantConsent(context.Background(), user, nutritionPolicy, nil); err != nil {
+					t.Fatal(err)
+				}
+				if resp := rig.do(user, c.method, path, body); resp.Code != c.status {
+					t.Fatalf("with consent: %d %s, want %d", resp.Code, resp.Body, c.status)
+				}
+				if got := rig.text(c.state, user); got == before {
+					t.Fatalf("the consented write left %q as it was", before)
+				}
+			})
+		}
+	}
+}
+
+// Deleting or archiving one's own data needs no consent: none of the four DELETEs answers consent_required.
+func TestTrainDeletesNeedNoConsent(t *testing.T) {
+	rig, h := trainConsentRig(t)
+	for _, mode := range []config.Mode{config.ModeOn, config.ModeWarn} {
+		t.Run("consent "+string(mode), func(t *testing.T) {
+			h.beta.Consent = mode
+			user := rig.account()
+			exID, planID, enrolledID, sessID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+			rig.ok(user, http.MethodPost, "/v1/exercises", trainExercise(exID, "Band pull-up"))
+			rig.ok(user, http.MethodPut, "/v1/plans/"+planID.String(), trainPlan(planID, "Upper / Lower"))
+			rig.ok(user, http.MethodPut, "/v1/plans/"+enrolledID.String(), trainPlan(enrolledID, "Push / Pull"))
+			rig.ok(user, http.MethodPost, "/v1/plans/"+enrolledID.String()+"/enroll", nil)
+			rig.ok(user, http.MethodPut, "/v1/sessions/"+sessID.String(), trainSession(sessID, "Pull"))
+			if err := rig.st.RevokeConsent(context.Background(), user); err != nil {
+				t.Fatal(err)
+			}
+			for _, c := range []struct {
+				path        string
+				query, want string // the row after the delete, as one text column
+			}{
+				{"/v1/exercises/" + exID.String(), `SELECT archived::text FROM exercises WHERE user_id=$1`, "true"},
+				{"/v1/plans/" + planID.String(), `SELECT count(*)::text FROM plans WHERE user_id=$1 AND name='Upper / Lower'`, "0"},
+				{"/v1/plans/enrollment", `SELECT status FROM plan_enrollments WHERE user_id=$1`, "paused"},
+				{"/v1/sessions/" + sessID.String(), `SELECT count(*)::text FROM sessions WHERE user_id=$1`, "0"},
+			} {
+				if resp := rig.do(user, http.MethodDelete, c.path, nil); resp.Code != http.StatusNoContent {
+					t.Errorf("DELETE %s without consent: %d %s", c.path, resp.Code, resp.Body)
+				}
+				if got := rig.text(c.query, user); got != c.want {
+					t.Errorf("DELETE %s: the row is %q, want %q", c.path, got, c.want)
+				}
+			}
+		})
+	}
 }
