@@ -1,0 +1,12 @@
+[
+  {"id": "F1-foster", "ask": "session_rpe_load for (60 min, 8), (45.4 min, 7), (45.5 min, 7.5), (0 min, 5), (30 min, 0.5)"},
+  {"id": "F2-rated-fitness", "ask": "RatedWorkoutTRIMP, one decimal, for 60 min at RPE 3, 5, 8, 10; 60 min at RPE 2.5; 45.5 min at RPE 7; 60 min at RPE 11"},
+  {"id": "F3-rated-coaching", "ask": "coaching rated TRIMP, whole number, for 60 min at RPE 8: unspecified, male, female; 60 min at RPE 3 unspecified"},
+  {"id": "T1-load-pin", "ask": "one part. Dates D-6 … D (the last 7) sum to 13.2 in total; the older 21 dates D-27 … D-7 sum to 27.4 in total; all 28 dates are data days. acute, chronic weekly, band edges, ratio, state"},
+  {"id": "T2-few-days", "ask": "one part with 20 data days: daily load 10 on each of D-19 … D, none before. acute, chronic weekly, band edges, ratio, state"},
+  {"id": "T3-zero-chronic", "ask": "one part with 28 data days all 0 load, then the same with 5.0 load on D only. acute, chronic, band, ratio, state for each"},
+  {"id": "T4-edges", "ask": "one part, 28 data days, chronic weekly exactly 10.2 (28-day sum 40.8). Acute 13.3, then 13.4, then 8.1, then 8.2: state each"},
+  {"id": "U1-target", "ask": "strain target min, max, reasons for recovery 72 with no form; 72 neutral; 72 fatigued; 72 fresh; 67 fresh; 66 fresh; 50 neutral; 33 fatigued; 100 fresh; 1 fatigued; 0 fatigued"},
+  {"id": "U2-form", "ask": "form and form_state for combined acute/chronic (tenths given as decimals): 810.0/600.0, 780.0/600.0, 480.0/600.0, 479.9/600.0, 0.0/0.0, 12.5/0.0"},
+  {"id": "U3-parts", "ask": "form and form_state: cardio has a state (acute 760.0, chronic 600.0), muscular has no state (acute 120.0, chronic 30.0)"}
+]

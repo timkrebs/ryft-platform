@@ -1,0 +1,11 @@
+[
+  {"id": "K1", "bed": "23:00", "wake": "04:00", "quality": 3, "freshness": 3, "prior_checkins": [], "prior_midpoints": [], "n2r": null, "sleep_base": {"min": 460, "source": "default"}},
+  {"id": "K2", "bed": "23:00", "wake": "07:00", "quality": 9, "freshness": 9, "prior_checkins": [], "prior_midpoints": [], "n2r": null, "sleep_base": {"min": 460, "source": "default"}},
+  {"id": "K3", "bed": "23:00", "wake": "06:30", "quality": 7, "freshness": 6, "prior_checkins": [], "prior_midpoints": [], "n2r": null, "sleep_base": {"min": 460, "source": "default"}},
+  {"id": "K4", "bed": "23:00", "wake": "07:00", "quality": 5, "freshness": 5, "prior_checkins": "14 check-ins, each quality 6 freshness 6", "prior_midpoints": [], "n2r": null, "sleep_base": {"min": 460, "source": "default"}},
+  {"id": "K5", "bed": "23:00", "wake": "06:30", "quality": 7, "freshness": 6, "prior_checkins": [], "prior_midpoints": [], "n2r": 50, "sleep_base": {"min": 460, "source": "default"}},
+  {"id": "K6", "bed": "23:00", "wake": "06:30", "quality": 7, "freshness": 6, "prior_checkins": [], "prior_midpoints_local": ["02:45", "02:45", "02:45"], "n2r": 50, "sleep_base": {"min": 460, "source": "default"}, "note": "today's midpoint is 02:45"},
+  {"id": "K7", "bed": "00:00", "wake": "06:15", "quality": 4, "freshness": 4, "prior_checkins": "5 check-ins: (8,8), (7,8), (8,7), (9,8), (8,8)", "prior_midpoints_local": ["03:00", "03:30", "04:00"], "n2r": null, "sleep_base": {"min": 480, "source": "manual"}, "note": "today's midpoint 03:07:30"},
+  {"id": "K8-duration-table", "ask": "duration only, L = 450: minutes 300, 375, 450, 570, 630, 720, 900; and minutes 400 with sleep_base 480 manual; and minutes 400 with sleep_base 700 learned; and minutes 400 with sleep_base 300 default"},
+  {"id": "K9-regularity-midnight", "ask": "regularity only: prior midpoints 23:50, 23:50, 23:50; today 00:10. And prior 03:00 ×3, today 03:25; and today 05:00; and today 04:15"}
+]

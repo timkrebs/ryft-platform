@@ -1,0 +1,10 @@
+[
+  {"id": "H1-moderate", "samples": "one sample a minute from minute 600 to minute 630 inclusive at 112 bpm (HRR 0.40)", "night": null},
+  {"id": "H2-vigorous", "samples": "one sample a minute from minute 600 to minute 620 inclusive at 144.5 bpm (HRR 0.65)", "night": null},
+  {"id": "H3-below", "samples": "one sample a minute from minute 600 to minute 660 inclusive at 111 bpm", "night": null},
+  {"id": "H4-gaps", "samples": [[600, 150], [610, 150], [611, 90]], "night": null},
+  {"id": "H5-average-only", "samples": [], "workouts": [{"start": 1000, "end": 1045, "avg_hr": 150}], "night": null},
+  {"id": "H6-overlap", "samples": [], "workouts": [{"start": 1000, "end": 1060, "avg_hr": 120}, {"start": 1030, "end": 1090, "avg_hr": 150}], "night": null},
+  {"id": "H7-night", "samples": "one sample every 5 minutes from minute 0 to minute 480 inclusive at 55 bpm, then one a minute from 600 to 630 inclusive at 150 bpm", "night": {"start": -60, "end": 420}},
+  {"id": "H8-workout-before-midnight", "samples": [], "workouts": [{"start": -20, "end": 40, "avg_hr": 150, "note": "started 23:40 the day before, ended 00:40"}], "night": null}
+]
