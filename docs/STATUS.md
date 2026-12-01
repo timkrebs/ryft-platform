@@ -23,8 +23,7 @@
 - **Open:**
   - The paper check against Supplementary Table 1: the PDF can't be read from `plattform/`.
   - The `limited` threshold (300 awake heart-rate minutes) on the owner's own two weeks.
-  - The January privacy version, which must name RYFT Age (and add itself to `NamesRyftAge` and `NamesProfileBody`).
-  - The rescore after that version is in force.
+  - ~~The privacy version that names RYFT Age~~: 2026-12-01 (D337, above); the rescore after it is in force.
 
 ## M3 implementation (behind today.recommendation)
 

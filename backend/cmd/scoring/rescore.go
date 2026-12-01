@@ -17,8 +17,9 @@ import (
 
 // rescore recomputes the last -days days of every user with the current
 // scoring rules, oldest first so the baselines build up, then exits. It runs
-// inside the scoring pod with scoring's own role and credentials
-// (scripts/rescore_all.sh); no user tokens, no admin key, no recompute gate.
+// with scoring's own role and credentials, on GCP as a one-off Cloud Run job
+// (docs/OPERATIONS.md → Rescoring, D337), locally through scripts/rescore_all.sh;
+// no user tokens, no admin key, no recompute gate.
 func rescore(args []string) int {
 	fs := flag.NewFlagSet("rescore", flag.ContinueOnError)
 	days := fs.Int("days", scoring.MaxRangeDays, "days back from each user's local today (max 400)")

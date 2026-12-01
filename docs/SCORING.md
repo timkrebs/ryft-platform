@@ -1087,7 +1087,7 @@ number, so the scoring model version stays the same. The current day includes lo
     no `trimp` holds no curve's load and covers nothing, so a phone-only date keeps its ratings. A date
     without a row covers nothing. **The backfill is required after the deploy:** training load is new on
     main, so every row is NULL then, and on dates with heart rate the ratings and average-heart-rate loads
-    are withheld until the row is rescored. Production has no bulk runner (D246), so it is per account,
+    are withheld until the row is rescored. Production has no standing bulk runner (D246; a one-off job since D337, OPERATIONS.md → Rescoring → Every account on GCP), else it is per account,
     with that account's own access token, once (OPERATIONS.md → Rescoring; up to 400 calendar days, one
     request a minute):
 
@@ -1302,7 +1302,7 @@ digest and the field digest did not (CI runs it: the `golden-guard` job).
 
 | Version | Date | What moved | Decisions |
 | --- | --- | --- | --- |
-| 2026.11.3 | 2026-11-30 | Heart-zone minutes per day: `details.heart_zone_minutes` and `details.hr_minutes_awake` (see Heart-zone minutes per day), written only under a consent that names RYFT Age (`model.NamesRyftAge`, empty until January) and for `year(day) − birth_year ≥ 19`. No stored score or trend metric moves; the golden files change only in `model_version` (no golden consent names RYFT Age). Rescore: the routine one after the deploy (moves `model_version`, fills no key); the one that fills the keys runs once the January version is in force (every consenting account, 400 days; OPERATIONS → Rescoring). `affects`: `[]`. | D334, D336 |
+| 2026.11.3 | 2026-11-30 | Heart-zone minutes per day: `details.heart_zone_minutes` and `details.hr_minutes_awake` (see Heart-zone minutes per day), written only under a consent that names RYFT Age (`model.NamesRyftAge`, empty until 2026-12-01, D337) and for `year(day) − birth_year ≥ 19`. No stored score or trend metric moves; the golden files change only in `model_version` (no golden consent names RYFT Age). Rescore: the routine one after the deploy (moves `model_version`, fills no key); the one that fills the keys runs once 2026-12-01 is in force (every consenting account, 400 days; OPERATIONS → Rescoring). `affects`: `[]`. | D334, D336 |
 | 2026.11.2 | 2026-11-27 | Active time. Scoring persists the union of visible workout time and time in heart-rate zones as `daily_scores.active_min`. The sample-based tiles are computed on read. `affects`: `[]`. | D311 |
 | 2026.11.1 | 2026-11-27 | Recovery without a watch: the check-in estimate (`scoring.CheckinScore`, stored on `recovery_checkins` with its version) and the session-RPE coaching load (`energy.RatedWorkout`); see Check-in recovery. No `daily_scores`, workout or session value moves: the golden files change only in `model_version`. `affects`: `[]`. | D292, D293, D294, D298 |
 | 2026.10.3 | 2026-10-31 | Workouts: one activity, one workout. Same-source copies (same activity, both ends within 120 s, overlap ≥ 50 % of the shorter) are folded to the last upload by ingest; cross-source recordings (same activity or either `other`, overlap ≥ 80 % of the shorter) are shown once, primary by specific activity, own heart rate, length, id. Moves `details.workouts`, which workout carries a session's muscular load (that workout's `strain`, `session_id`, `muscular_load`; `sessions.workout_id`) and the new `workouts.duplicate_of`. `affects`: `[]`, no trend metric (day strain counts the muscular load once whichever workout carries it). | D146, D147 |
@@ -1373,4 +1373,4 @@ moves the value slightly but never doubles it.
 
 Changing these rules changes stored scores, so it bumps the model version (above).
 After a deploy, rescore history (`OPERATIONS.md` → Rescoring): `scoring rescore` for every user
-with consent, which Cloud Run has no runner for yet (D246), or `POST /v1/recompute` per account.
+with consent, as a one-off Cloud Run job (D337), or `POST /v1/recompute` per account.

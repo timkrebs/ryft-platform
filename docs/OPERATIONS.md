@@ -4006,9 +4006,9 @@ keep it.
 
 Migration 0084 ships `age.enabled` at 0% with an empty allow-list. A flag-off account gets
 `404`. An adult smoke account on the allow-list gets `403 consent_required` until the
-January privacy text and its naming version ship together (D336). The smoke (`scripts/smoke.sh`, the Go smoke of
+account consents to a version that names RYFT Age (2026-12-01 is the first, D337). The smoke (`scripts/smoke.sh`, the Go smoke of
 the deploy) expects `403 consent_required` only while the current `PRIVACY_POLICY_VERSION` is not in
-`model.NamesRyftAge`, and `200` with a `status` once it is, so the January deploy needs no change to the smoke.
+`model.NamesRyftAge`, and `200` with a `status` once it is, so a naming version's deploy needs no change to the smoke.
 
 The API recalculates the headline through yesterday and saves due closed weeks on read.
 Everything RYFT Age computes or stores for a date needs a birth year with
@@ -4074,7 +4074,8 @@ only on a rescore, and **the app does not rescore on a grant** (it only syncs; i
 2. Each tester consents in the app (the consent sheet opens at the next start).
 3. Rescore every account: **Rescoring → Every account on GCP**, after the consents that should get
    the keys (an account without the new grant is rescored without them; run it again later for
-   late consents, or let that tester tap "Rescore the last 90 days").
+   late consents, or let that tester tap "Rescore the last 90 days", which leaves the window's
+   oldest day without the keys).
 4. `age.enabled` to 100 % (**Feature flags**): `adm -X PUT "$API/v1/admin/flags/age.enabled" -d
    '{"enabled": true, "rollout_pct": 100}'`. Kill switch: `{"enabled": false, "rollout_pct": 100}`.
    The app has no RYFT Age screen yet (app RFT-142), so until it ships the flag only opens
@@ -4112,8 +4113,9 @@ names cannot drift from the contract.
 To roll back, turn off the flag, revert and deploy through the normal workflow; the table,
 the flag row and 0085's grant stay. An older API erases nothing at a withdrawal, so as the
 database owner run once after the deploy, and daily until the roll-forward (its first tick
-takes over), the sweep's two statements with the naming versions written out (an empty list
-before January: `ARRAY[]::text[]`). Each deletes or strips what the sweep would: everything of an account
+takes over), the sweep's two statements with the naming versions written out: every version in
+`ryftAgePolicyVersions` (`backend/internal/model/account.go`) of the commit you roll back **from**, today
+`ARRAY['2026-12-01']::text[]` (an empty list would erase every account's weeks and keys). Each deletes or strips what the sweep would: everything of an account
 without a birth year or without a current consent that names RYFT Age, and for the others whatever lies before
 1 January of birth year + 19 (the rule `year − birth year ≥ 19`):
 
@@ -4124,7 +4126,7 @@ WITH cut AS (
                 OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
                                               WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
                                               ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
-                               WHERE cur.policy_version = ANY (ARRAY[]::text[]))
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01']::text[]))
               THEN 'infinity'::date
               ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
   FROM users u)
@@ -4137,7 +4139,7 @@ WITH cut AS (
                 OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
                                               WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
                                               ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
-                               WHERE cur.policy_version = ANY (ARRAY[]::text[]))
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01']::text[]))
               THEN 'infinity'::date
               ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
   FROM users u)

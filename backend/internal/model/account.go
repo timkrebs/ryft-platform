@@ -87,7 +87,7 @@ func NamesProfileBody(version string) bool {
 }
 
 // Space-separated policy versions whose text names athlete status (D332).
-// The January privacy PR adds the first version in the same PR as its text.
+// A later privacy PR adds the first version in the same PR as its text (2026-12-01 does not name it, D337).
 // Every later privacy policy PR must add its version here too: a missing version
 // closes the status gate for every account consenting to it.
 const athleteStatusPolicyVersions = ""

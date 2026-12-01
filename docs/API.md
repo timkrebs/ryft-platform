@@ -1960,7 +1960,7 @@ The same body twice leaves the same periods (only `updated_at` moves): retrying 
 1. `400` on a malformed body or date; `422` as in the table.
 2. `404` without a `code` for a status other than `normal` while the flag is off (above).
 3. `403 consent_required` for a status other than `normal` unless the account's consent is to a privacy policy
-   version that names the status (none does yet: the January version will; D332). The check ignores
+   version that names the status (none does yet: a later version will, 2026-12-01 does not; D332, D337). The check ignores
    `CONSENT_ENFORCE` (`warn` and `off` act as `on`, as for `sex` and `weight_kg`) and is repeated inside the write,
    so a consent withdrawn in between refuses it. `normal` is never refused for consent: removing a status needs no
    consent, as clearing `sex` (D316).
