@@ -74,20 +74,6 @@ export async function LegalPage({
                   ? format(t.legal.inForce, { date: date(data.effective) })
                   : t.legal.notInForce}
               </span>
-              <span className={styles.previous}>
-                <span>{t.legal.previous}:</span>
-                {older.length === 0 ? (
-                  <span>{t.legal.none}</span>
-                ) : (
-                  <span className={styles.versions}>
-                    {older.map((v) => (
-                      <a key={v} href={localePath(locale, docPath(doc, v))}>
-                        {v}
-                      </a>
-                    ))}
-                  </span>
-                )}
-              </span>
             </p>
           )}
           {version && version !== current && (
@@ -99,6 +85,25 @@ export async function LegalPage({
         <Prose>
           <Content components={mdxComponents} />
         </Prose>
+        {/* The earlier versions follow the text, not the header: every new version adds a link, and
+            in the header each one pushed the text, and with it the page's largest paint, further
+            down (privacy 2026-12-01 wrapped the list to a second row and broke the LCP budget). */}
+        {isVersioned(doc) && (
+          <p className={`${styles.meta} ${styles.previous}`}>
+            <span>{t.legal.previous}:</span>
+            {older.length === 0 ? (
+              <span>{t.legal.none}</span>
+            ) : (
+              <span className={styles.versions}>
+                {older.map((v) => (
+                  <a key={v} href={localePath(locale, docPath(doc, v))}>
+                    {v}
+                  </a>
+                ))}
+              </span>
+            )}
+          </p>
+        )}
         {doc === 'support' && <SupportExtras locale={locale} />}
       </Container>
     </PageShell>
