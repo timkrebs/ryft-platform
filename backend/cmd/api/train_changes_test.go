@@ -16,6 +16,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/db"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
@@ -250,7 +251,18 @@ func trainConsentRig(t *testing.T) (*nutritionRig, *handler) {
 		captured.engine = scoring.NewEngine(captured.st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 		h = captured
 	})
+	// The built-in catalog (back squat, …): the plans and sessions below use it, as the bench does.
+	if err := db.Seed(context.Background(), rig.pool, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatal(err)
+	}
 	return rig, h
+}
+
+// sub is rig for a subtest: its helpers fail t, not the parent (a parent's FailNow from a subtest panics).
+func (rig *nutritionRig) sub(t *testing.T) *nutritionRig {
+	c := *rig
+	c.t = t
+	return &c
 }
 
 func (rig *nutritionRig) text(query string, args ...any) string {
@@ -323,7 +335,7 @@ func TestTrainWritesRefuseWithoutConsentBeforeTheBody(t *testing.T) {
 }
 
 func TestTrainWritesNeedConsent(t *testing.T) {
-	rig, h := trainConsentRig(t)
+	base, h := trainConsentRig(t)
 	const (
 		exName   = `SELECT name_en FROM exercises WHERE user_id=$1`
 		exCount  = `SELECT count(*)::text FROM exercises WHERE user_id=$1`
@@ -333,13 +345,13 @@ func TestTrainWritesNeedConsent(t *testing.T) {
 		status   = `SELECT status FROM sessions WHERE user_id=$1`
 	)
 	// The rows a case starts from, made while the user is consented.
-	exercise := func(user, id uuid.UUID) {
+	exercise := func(rig *nutritionRig, user, id uuid.UUID) {
 		rig.ok(user, http.MethodPost, "/v1/exercises", trainExercise(id, "Band pull-up"))
 	}
-	plan := func(user, id uuid.UUID) {
+	plan := func(rig *nutritionRig, user, id uuid.UUID) {
 		rig.ok(user, http.MethodPut, "/v1/plans/"+id.String(), trainPlan(id, "Upper / Lower"))
 	}
-	session := func(user, id uuid.UUID) {
+	session := func(rig *nutritionRig, user, id uuid.UUID) {
 		rig.ok(user, http.MethodPut, "/v1/sessions/"+id.String(), trainSession(id, "Pull"))
 	}
 	newExercise := func(id uuid.UUID) any { return trainExercise(id, "Band pull-up") }
@@ -348,7 +360,7 @@ func TestTrainWritesNeedConsent(t *testing.T) {
 	retitle := func(id uuid.UUID) any { return trainSession(id, "Pull (edited)") }
 	for _, c := range []struct {
 		name, method, path string
-		setup              func(user, id uuid.UUID)
+		setup              func(rig *nutritionRig, user, id uuid.UUID)
 		body               func(id uuid.UUID) any
 		state              string // a query of one text column, of the user's rows
 		status             int    // the answer of the consented write
@@ -363,9 +375,10 @@ func TestTrainWritesNeedConsent(t *testing.T) {
 		for _, mode := range []config.Mode{config.ModeOn, config.ModeWarn} { // warn acts as on for these writes
 			t.Run(c.name+"/consent "+string(mode), func(t *testing.T) {
 				h.beta.Consent = mode
+				rig := base.sub(t)
 				user, id := rig.account(), uuid.New()
 				if c.setup != nil {
-					c.setup(user, id)
+					c.setup(rig, user, id)
 				}
 				path := c.path
 				if strings.Contains(path, "%s") {
@@ -406,10 +419,11 @@ func TestTrainWritesNeedConsent(t *testing.T) {
 
 // Deleting or archiving one's own data needs no consent: none of the four DELETEs answers consent_required.
 func TestTrainDeletesNeedNoConsent(t *testing.T) {
-	rig, h := trainConsentRig(t)
+	base, h := trainConsentRig(t)
 	for _, mode := range []config.Mode{config.ModeOn, config.ModeWarn} {
 		t.Run("consent "+string(mode), func(t *testing.T) {
 			h.beta.Consent = mode
+			rig := base.sub(t)
 			user := rig.account()
 			exID, planID, enrolledID, sessID := uuid.New(), uuid.New(), uuid.New(), uuid.New()
 			rig.ok(user, http.MethodPost, "/v1/exercises", trainExercise(exID, "Band pull-up"))
