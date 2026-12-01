@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "valid_weeks": {
+      "type": "integer"
+    },
+    "weeks_for_full": {
+      "type": "integer"
+    },
+    "weeks_for_preliminary": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "valid_weeks",
+    "weeks_for_full",
+    "weeks_for_preliminary"
+  ],
+  "title": "RyftAgeProgress",
+  "type": "object"
+}

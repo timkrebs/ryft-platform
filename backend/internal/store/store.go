@@ -254,6 +254,7 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		// ratings before the workouts they name (the foreign key cascades too).
 		`DELETE FROM recovery_checkins WHERE user_id=$1`,
 		deleteStatusPeriods,
+		deleteRyftAgeWeeks,
 		`DELETE FROM workout_ratings WHERE user_id=$1`,
 		// Train: sessions cascade to their exercises and sets; plans to
 		// their days, exercises and enrolments.
@@ -274,6 +275,9 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		`DELETE FROM users WHERE id=$1`,
 	} {
 		if _, err := tx.Exec(ctx, q, id); err != nil {
+			if q == deleteRyftAgeWeeks {
+				return ageStoreError{err}
+			}
 			if q == deleteStatusPeriods {
 				return statusStoreError{err}
 			}
@@ -428,17 +432,37 @@ func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatc
 		}
 		return u, err
 	}
-	if !p.SetsProfileBody() {
+	// D336: a change of sex, weight or birth year (a clear included) erases the account's RYFT Age weeks in this
+	// transaction, so the lock that serializes the patch with the weekly writer and the scoring upsert is taken
+	// for every patch that names one of the three.
+	touchesAge := p.Sex.Set || p.WeightKG.Set || p.BirthYear != nil
+	if !p.SetsProfileBody() && !touchesAge {
 		return update(s.pool)
 	}
 	var u model.User
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := requireProfileConsent(ctx, tx, id, namesProfileBody); err != nil {
+		if p.SetsProfileBody() {
+			if err := requireProfileConsent(ctx, tx, id, namesProfileBody); err != nil {
+				return err
+			}
+		} else if _, err := tx.Exec(ctx, lockApply, id); err != nil {
 			return err
 		}
-		var err error
-		u, err = update(tx)
-		return err
+		before, err := ageProfileOf(ctx, tx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if u, err = update(tx); err != nil {
+			return err
+		}
+		after, err := ageProfileOf(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		return eraseAgeAfterProfileChange(ctx, tx, id, before, after)
 	})
 	return u, err
 }

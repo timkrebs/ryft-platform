@@ -270,6 +270,12 @@ func (m merger) run(res *MergeResult, namesStatus func(string) bool) error {
 		}
 		return err
 	}
+	// D336: history is derived. The destination recomputes from its own days.
+	ageWeeks, err := m.exec(deleteRyftAgeWeeks, m.from)
+	if err != nil {
+		return ageStoreError{err}
+	}
+	res.Tables = append(res.Tables, MergeTable{Table: "ryft_age_weeks", Dropped: ageWeeks, Rule: "derived"})
 	// Raw data: the same record from both accounts is one record.
 	if err := add(m.move("samples", `NOT EXISTS (SELECT 1 FROM samples t WHERE t.user_id = $2 AND t.type = s.type
 		AND t.start_at = s.start_at AND t.end_at = s.end_at AND t.source = s.source)

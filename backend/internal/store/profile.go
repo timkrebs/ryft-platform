@@ -33,7 +33,11 @@ func requireProfileConsent(ctx context.Context, tx pgx.Tx, user uuid.UUID, names
 
 // FitnessTypesEnabled evaluates the account's sync.fitness_types flag. A missing row is off.
 func (s *Store) FitnessTypesEnabled(ctx context.Context, user uuid.UUID) (bool, error) {
-	f, err := scanFlag(s.pool.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1`, model.FlagSyncFitnessTypes))
+	return fitnessTypesOn(ctx, s.pool, user)
+}
+
+func fitnessTypesOn(ctx context.Context, q querier, user uuid.UUID) (bool, error) {
+	f, err := scanFlag(q.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1`, model.FlagSyncFitnessTypes))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -43,9 +47,13 @@ func (s *Store) FitnessTypesEnabled(ctx context.Context, user uuid.UUID) (bool, 
 // HealthKitWeighIn returns the newest HealthKit body mass and its measurement time.
 // A nil weight means the account has no eligible sample.
 func (s *Store) HealthKitWeighIn(ctx context.Context, user uuid.UUID) (*float64, time.Time, error) {
+	return healthKitWeighIn(ctx, s.pool, user)
+}
+
+func healthKitWeighIn(ctx context.Context, q querier, user uuid.UUID) (*float64, time.Time, error) {
 	var kg float64
 	var measuredAt time.Time
-	err := s.pool.QueryRow(ctx, `SELECT value, start_at FROM samples
+	err := q.QueryRow(ctx, `SELECT value, start_at FROM samples
 		WHERE user_id=$1 AND type='body_mass' AND origin='healthkit' AND start_at <= now()
 		  AND unit='kg' AND value BETWEEN 25 AND 350
 		ORDER BY start_at DESC, id DESC LIMIT 1`, user).Scan(&kg, &measuredAt)

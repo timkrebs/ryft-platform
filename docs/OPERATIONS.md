@@ -3462,7 +3462,7 @@ data stops, without a closing notice.
 | --- | --- | --- |
 | RYFT · Uptime check failing (critical) | a check fails from 2 of its 3 locations for 10 minutes | the check's page (which location, which status or TLS error). `ryft-site-*`: Firebase Hosting and the `site` job of `deploy.yml` (Deploy, roll back, rotate → The site). `ryft-api-ready`, `ryft-ingest-ready`: the service's revisions and its log; `/health/ready` is the database behind it, so Supabase's status next |
 | RYFT · 5xx over 2 % (api, ingest) (critical) | 5xx above 2 % of a service's requests over 10 minutes, at least 3, held 10 minutes | Logs Explorer: `resource.type="cloud_run_revision" resource.labels.service_name="<service>" httpRequest.status>=500` (Cloud Run's request log; from `edge = "built"` on it keeps api's and ingest's 5xx only, which is all this needs, D242), then the service's ERROR lines (the dashboard's logs panel). A deploy just before: roll back (Deploy, roll back, rotate) |
-| RYFT · Tick missing (critical; only while the tick runs) | a service without a tick of `result` ok for 45 minutes (three ticks), held 5 | Logs Explorer `jsonPayload.message="tick"` for the service: `result` error and its `err` name the step (the outbox sweep, the purges, the reconcile, a database that is down). No line at all: the Scheduler job `ryft-tick` (`gcloud scheduler jobs describe ryft-tick --location=europe-west1 --project=ryftlab-prod`), then the subscription `tick-<service>`. A `LOG_LEVEL` above `info` silences the line, and this policy with it |
+| RYFT · Tick missing (critical; only while the tick runs) | a service without a tick of `result` ok for 45 minutes (three ticks), held 5 | Logs Explorer `jsonPayload.message="tick"` for the service: `result` error and its `err` name the step (the outbox sweep, the purges, the reconcile, a database that is down); `jsonPayload.message="tick: step failed"` names it in `step`, and `step="ryft age sweep"` is OPERATIONS → RYFT Age (the grant check and the canary after a deploy). No line at all: the Scheduler job `ryft-tick` (`gcloud scheduler jobs describe ryft-tick --location=europe-west1 --project=ryftlab-prod`), then the subscription `tick-<service>`. A `LOG_LEVEL` above `info` silences the line, and this policy with it |
 | RYFT · Dead letters held (warning) | a hold subscription (`dlq-*-hold`) holds a letter, held 5 minutes | `scripts/dlq.sh --project ryftlab-prod list`, the cause in the consumer's log by `messageId` (**Dead letters and the outbox**; `dlq-ingest-hold`: **Direct connections → The inbox's dead letters**) |
 | RYFT · Event backlog over 15 minutes (warning) | an event subscription's oldest unacked event is over 15 minutes old, held 5 | the consumer's request log (429, 5xx) and its max instances; it dead-letters after 20 attempts, and then the policy above fires. `ingest-inbox-received` is ingest's own consumer of the provider inbox (D257): its 5xx are a database error, and the rows wait `pending` (**Direct connections → Connected but no data**) |
 | RYFT · Notices: feedback, admin access, connections (warning; D244, D257) | a line of one kind in the last 5 minutes, held 1: on api `feedback received`, `admin signed in` (an operator session begun, per instance), `admin auth rejected` but for `reason` `missing` and `expired`, `connect capacity`, `connect no data`, `connect deregistration stuck`; on ingest `connect inbox failed`. The four connection kinds come at most once a day each (the tick of 06:00–06:14 UTC) while their condition holds. One incident per kind; it stays one while the lines keep coming | by the kind in the subject. **feedback received**: `/admin` → Feedback, or `scripts/beta_report.sh feedback` (GCP 14a.8); Resolve it once read. **admin signed in**: if it wasn't you, **Beta → Admin sign-in → Lost phone, or any doubt about the admin account**, at once, then `/admin` → Audit. **admin auth rejected**: Logs Explorer `resource.labels.service_name="api" jsonPayload.message="admin auth rejected"`, its `reason`: `not_a_token` a scanner or a wrong key; `signature`, `unknown_key` a forged or foreign token; `role`, `not_admin`, `not_allowed` a valid token that isn't an operator's; any other reason (`malformed`, `issuer`, `audience`, `key_mismatch`, …, `internal/auth/supabase.go`) a token that isn't one of the project's. Many, or ongoing: the admin routes' per-address limit answers them with `429` (**Beta → Admin sign-in**). **connect capacity**: **Direct connections → The cap**. **connect no data**: **Direct connections → Connected but no data** (the dashboard RYFT · Connections first). **connect deregistration stuck**: **Direct connections → The deregistration queue**. **connect inbox failed**: **Direct connections → Failed inbox rows** |
@@ -3975,6 +3975,141 @@ Run runner either (D246). Locally: `podman compose exec -T scoring /app learn-ba
 ends with `learn-baselines done` and the counts `applied` (the baseline moved; that user's last
 7 days were rescored), `kept`, `insufficient` and `failed`. Users who set their baseline by hand
 keep it.
+
+## RYFT Age
+
+Migration 0084 ships `age.enabled` at 0% with an empty allow-list. A flag-off account gets
+`404`. An adult smoke account on the allow-list gets `403 consent_required` until the
+January privacy text and its naming version ship together (D336). The smoke (`scripts/smoke.sh`, the Go smoke of
+the deploy) expects `403 consent_required` only while the current `PRIVACY_POLICY_VERSION` is not in
+`model.NamesRyftAge`, and `200` with a `status` once it is, so the January deploy needs no change to the smoke.
+
+The API recalculates the headline through yesterday and saves due closed weeks on read.
+Everything RYFT Age computes or stores for a date needs a birth year with
+`year(date) - birth_year >= 19` (D336): the year-only birth date cannot tell 17 from 18 in
+the year someone turns 18, so the app sees `unavailable` until the calendar year of
+yesterday is 19 years past the birth year.
+
+**What erases what (D336).** Two kinds of derived data need a consent that names RYFT Age:
+the weekly rows (`ryft_age_weeks`) and the per-day keys `heart_zone_minutes` and
+`hr_minutes_awake` in `daily_scores.details`.
+
+| Event | Weekly rows | Day keys |
+|---|---|---|
+| Consent withdrawal (`DELETE /v1/me/consent`) | all deleted, in its transaction | all stripped, in the same transaction |
+| `PATCH /v1/me` that changes `sex`, `weight_kg` (either can be cleared) or `birth_year` (it can be changed, never cleared) | all deleted, in its transaction; rebuilt on the next read | a birth year change strips the days the new year fails |
+| The API tick, `ryft age sweep`, every 15 minutes | deleted for an account whose current grant does not name RYFT Age or that has no birth year, and for a week that fails the rule | stripped by the same two conditions, by the day's year |
+| `GET /v1/age` saving its due weeks (on every answer with a value, also with none due) | refused, nothing written and no value sent, when the grant, the birth year, the sex or the weight (or its time) changed since the read (`ryft age weeks not saved`, reasons in OBSERVABILITY.md) | none |
+| Account merge | the source account's rows are dropped (counted); the destination recomputes on read | the source account is erased with its day rows |
+| `age.enabled` off | kept, unread and unwritten | untouched: the day keys are a day measure of their own for consenting adults, not tied to the flag |
+
+The strip is the API's only write to `daily_scores` and reaches `details` alone (migration
+0085, `GRANT UPDATE (details) ON daily_scores TO ryft_api`). It leaves every other key and
+column.
+
+**The sweep (`ryft age sweep`).** It selects, from `users`, up to 100 accounts that still hold a week or a day key
+their cutoff refuses (no birth year or a current consent that does not name RYFT Age: everything; otherwise what
+lies before 1 January of birth year + 19), then deletes and strips per account by its primary key (one round trip
+and one transaction each), under a deadline of its own of 8 s inside the tick's 45 s. A swept account no longer
+matches, so a backlog is worked off over the next ticks, and a tick that finds nothing writes nothing. It reads only
+the day rows that hold either key, through the partial index `daily_scores_ryft_age_keys` (migration 0085, built
+while it matches no row): an account with no key costs the tick no day row. The store writes the index's predicate
+in the same form (`hasHeartZoneKeysSQL`); the two change together. One account that fails does not stop the others:
+the sweep goes through every selected account, then returns the first error.
+
+**A failing sweep is a failing tick.** The sweep's error makes the tick `result` `error`, and "RYFT · Tick missing"
+(a tick of `result` ok for 45 minutes) opens on it, so the alert reads: Logs Explorer `jsonPayload.message="tick: step
+failed" AND jsonPayload.step="ryft age sweep"`. `err` is `RYFT Age store operation failed` (a database error: the
+cause is in no log, by design; read the database's own log or run the sweep's `SELECT` by hand) or `the RYFT Age
+sweep ran out of time, the next tick goes on` (the backlog or the database is slow: the next tick continues; if it
+repeats, the accounts' day rows have outgrown the deadline: check that `daily_scores_ryft_age_keys` exists and that
+the sweep's `SELECT` uses it with `EXPLAIN`).
+
+**After every deploy that carries this PR (and the first one, which carries migration 0085):** the sweep is the
+canary, because it is the one step whose failure takes the tick down. First check the grant as the database owner:
+
+```sql
+SELECT has_column_privilege('ryft_api', 'public.daily_scores', 'details', 'UPDATE') AS strip,
+       has_table_privilege('ryft_api', 'public.ryft_age_weeks', 'DELETE')            AS weeks;
+```
+
+Both `true`. Then watch the first tick after the deploy (within 15 minutes; `gcloud scheduler jobs run ryft-tick
+--location=europe-west1 --project=ryftlab-prod` forces one): `tick` with `result` ok and no `tick: step failed` for
+`ryft age sweep`. A step that fails on the first tick with a grant that reads `false` is migration 0085 not applied
+(the deploy's migrate job): fix that, do not roll the api back for it.
+
+After the January naming version takes effect, rescore the last 400 days for each account
+with a covering grant using the per-account command in Rescoring. Days scored before the
+grant gain the two day keys on rescore. The app queues its own 180-day recompute when
+the user grants consent. Account merges drop the source account's derived weeks and the
+destination's history recomputes when read after its rescore.
+
+**Export on request (GDPR Art. 15) while the flag is off.** The account's weeks are not
+readable in the app then. Run this as the database owner in the Supabase SQL editor,
+replacing `<user-id>`; it returns one JSON array in the `history` shape of `API.md` (newest
+first, rounded as the API rounds, the check digest never selected). `components` come out
+as stored, with unrounded years: the fuller answer, the app's tenths are their
+presentation. The per-day keys are in the account's day rows (`details`) for the same
+request.
+
+```sql
+SELECT coalesce(jsonb_agg(jsonb_build_object(
+         'week_end', week_end, 'window_from', window_from, 'status', status,
+         'age', round(age::numeric, 1), 'chronological_age', chronological_age,
+         'delta', round(delta::numeric, 1),
+         'interval', CASE WHEN interval_low IS NULL THEN NULL
+                          ELSE jsonb_build_object('low', round(interval_low::numeric, 1),
+                                                  'high', round(interval_high::numeric, 1), 'level', 90) END,
+         'confidence', confidence, 'valid_weeks', valid_weeks,
+         'floor_applied', chronological_age + delta < 18,
+         'components', components, 'model_version', model_version, 'computed_at', computed_at
+       ) ORDER BY week_end DESC), '[]'::jsonb) AS history
+FROM ryft_age_weeks WHERE user_id = '<user-id>'::uuid;
+```
+
+A store test runs this statement and decodes its answer into the `history` type, so the
+names cannot drift from the contract.
+
+To roll back, turn off the flag, revert and deploy through the normal workflow; the table,
+the flag row and 0085's grant stay. An older API erases nothing at a withdrawal, so as the
+database owner run once after the deploy, and daily until the roll-forward (its first tick
+takes over), the sweep's two statements with the naming versions written out (an empty list
+before January: `ARRAY[]::text[]`). Each deletes or strips what the sweep would: everything of an account
+without a birth year or without a current consent that names RYFT Age, and for the others whatever lies before
+1 January of birth year + 19 (the rule `year − birth year ≥ 19`):
+
+```sql
+WITH cut AS (
+  SELECT u.id AS user_id,
+         CASE WHEN u.birth_year IS NULL
+                OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
+                                              WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
+                                              ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
+                               WHERE cur.policy_version = ANY (ARRAY[]::text[]))
+              THEN 'infinity'::date
+              ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
+  FROM users u)
+DELETE FROM ryft_age_weeks w USING cut
+WHERE w.user_id = cut.user_id AND w.week_end < cut.cutoff;
+
+WITH cut AS (
+  SELECT u.id AS user_id,
+         CASE WHEN u.birth_year IS NULL
+                OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
+                                              WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
+                                              ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
+                               WHERE cur.policy_version = ANY (ARRAY[]::text[]))
+              THEN 'infinity'::date
+              ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
+  FROM users u)
+UPDATE daily_scores d SET details = d.details - 'heart_zone_minutes' - 'hr_minutes_awake'
+FROM cut
+WHERE d.user_id = cut.user_id AND d.day < cut.cutoff
+  AND d.details ?| array['heart_zone_minutes', 'hr_minutes_awake'];
+```
+
+`DELETE FROM ryft_age_weeks;` alone is always safe too (the weeks are derived) if you do not need to keep the
+eligible ones.
 
 ## Beta
 

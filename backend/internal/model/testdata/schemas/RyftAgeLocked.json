@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "progress": {
+      "$ref": "RyftAgeProgress",
+      "nullable": true
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "progress",
+    "reason"
+  ],
+  "title": "RyftAgeLocked",
+  "type": "object"
+}

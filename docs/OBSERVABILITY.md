@@ -466,7 +466,7 @@ pod logs has the `gcloud logging read` queries.
 | `metrics server` | `err` | the `/metrics` port could not be bound or its server failed (compose); the service runs on without it |
 | `panic` | `task` (a server), `check` (a ready check: `db`, `auth`) or `step` (a tick step), `panic`, `stack` | a server's panic: counted in `ryft_goroutine_panics_total`, the service shuts down in order and exits 2. A check's: counted there too, the service runs on. A tick step's: counted in `ryft_http_panics_total` (`route="POST /internal/tick"`), the tick goes on with its next step |
 | `tick` | `result` (`ok`, `error`), `message_id`, `took` | one per tick handled (`ryft_ticks_total`). On Cloud Run the log-based metric `ryft_ticks` counts these lines by `result` alone (D236; policy 3, Tick missing): renaming the message or the key, or changing its values, is a change to `infra/gcp/monitoring.tf` too |
-| `tick: step failed` | `step`, `err`, `took` | a step returned an error or panicked; the tick goes on. `step` is a closed set: `db ping`, `outbox sweep`, `scoring pass`, `stale check`, `account reconcile`, `invite settings`, `invite email purge`, `app attest purge`, `finally`; api's `connect purge`, `connect gauges` (8 s each), `connect refresh`, `connect deregister` (25 s each; in that order, last in the tick: a step past its own deadline fails with `the step ran out of its <d>, the next tick goes on` and the next one starts) and ingest's `connect inbox` |
+| `tick: step failed` | `step`, `err`, `took` | a step returned an error or panicked; the tick goes on. `step` is a closed set: `db ping`, `outbox sweep`, `scoring pass`, `stale check`, `account reconcile`, `invite settings`, `invite email purge`, `app attest purge`, `ryft age sweep` (api; its own 8 s, up to 100 accounts per tick: past it the step fails with `the RYFT Age sweep ran out of time, the next tick goes on`), `finally`; api's `connect purge`, `connect gauges` (8 s each), `connect refresh`, `connect deregister` (25 s each; in that order, last in the tick: a step past its own deadline fails with `the step ran out of its <d>, the next tick goes on` and the next one starts) and ingest's `connect inbox` |
 | `tick: the budget is spent, step skipped` | `step`, `budget` | the tick's budget (45 s; scoring 240 s) ended before that step began |
 | `tick: the final step failed` | `err` | the metrics push at the end of the tick failed: `otlp push: HTTP <status>: …` or the transport's error (only with the push configured, which nothing committed does: The OTLP push (dormant) above) |
 | `tick: the previous one still runs, skipping this one` | `message_id` | a tick arrived while one runs in this instance (`result="overlap"`) |
@@ -492,6 +492,8 @@ pod logs has the `gcloud logging read` queries.
 | `app attest key attested` | none | api: a key was attested and stored (`201`) |
 | `app attest purged` | `challenges`, `keys` | the tick's step `app attest purge` removed expired challenges or keys unused for 90 days (D245); only when it removed any |
 | `app attest purge failed` | `err` | warn: that step's query failed; the step reports it as `tick: step failed` too |
+| `ryft age weeks not saved` | `reason` | The save (which every answer with a value runs, also with no week due, D336) did not commit, so the request sends no value: `consent_changed` answers `403 consent_required`, `not_adult` (the birth year now fails the rule) `200 unavailable`, every other reason `503` with `Retry-After: 5` (no second line). `reason` is a closed set: `busy` (the account's apply lock was held: the save waits 500 ms), `consent_changed`, `not_adult`, `birth_year_changed`, `profile_changed` (sex, weight or the manual weight's time changed between the read and the save), `canceled` (the server stopped: the save no longer follows a client that hangs up) log at WARN; `timeout` (the save's own 3 s ran out: a slow database, and the response waited for it) and `error` log at ERROR and are the two in `ryft_errors`. |
+| `ryft age unavailable` | `reason` | `GET /v1/age` answered `503` (fixed text, `Retry-After: 5`). `reason` is a closed set: `flag`, `location`, `snapshot`, `compute` (ERROR, one line per failed request, never the error: it can hold a value) and `canceled` (WARN: the client's request context ended it). |
 
 **Direct connections** (D257; api and ingest). The lines the signals above count, and the ones the
 runbooks read (OPERATIONS → Direct connections). Never a token, a state, a code, a ticket, a provider
@@ -545,6 +547,16 @@ gcloud logging read "resource.type=\"cloud_run_revision\" AND jsonPayload.reques
 Reading it takes a Logging read role on `ryftlab-prod`; treat every such grant as access to the
 users' personal data (OPERATIONS → Data protection (logs)). The runbook is OPERATIONS → Beta →
 Admin sign-in → Tracing a request.
+
+The API tick's `ryft age sweep` erases ineligible weekly rows and strips the per-day
+heart-zone keys of accounts whose current consent does not name RYFT Age, that lack a
+birth year, or whose day or week fails the adult rule. A failure uses the existing
+`tick: step failed` line (`step="ryft age sweep"`) and the tick alert (D336: the failed
+step makes the tick `result` error, so "RYFT · Tick missing" opens on it; OPERATIONS → RYFT Age
+has the grant check and the first-tick canary); the error text is fixed and holds no row
+value. The withdrawal, the profile patch and the daily write fail the same way, with the
+fixed text `RYFT Age store operation failed`. Age values, input values, week dates and
+birth years are excluded from logs, error strings and metric labels.
 
 ## Nutrition
 

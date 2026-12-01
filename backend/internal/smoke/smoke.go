@@ -41,6 +41,9 @@ type Config struct {
 	HTTP                 *http.Client
 	Log                  *slog.Logger
 	Now                  func() time.Time
+	// NamesAge says whether a policy version covers RYFT Age; default model.NamesRyftAge. The smoke account consents
+	// to the current version, so with the flag on GET /v1/age answers 403 consent_required only while this is false.
+	NamesAge func(string) bool
 }
 
 // Result is what a passing run saw.
@@ -62,6 +65,9 @@ func Run(ctx context.Context, c Config) (Result, error) {
 	}
 	if c.Now == nil {
 		c.Now = time.Now
+	}
+	if c.NamesAge == nil {
+		c.NamesAge = model.NamesRyftAge
 	}
 	if c.Wait <= 0 {
 		c.Wait = 60 * time.Second
@@ -112,6 +118,9 @@ func Run(ctx context.Context, c Config) (Result, error) {
 		if err := cl.do(ctx, http.MethodPost, c.APIURL+"/v1/me/consent", body, nil); err != nil {
 			return res, fmt.Errorf("POST /v1/me/consent: %w", err)
 		}
+	}
+	if err := cl.checkAge(ctx, c.APIURL, me, conf.Flags[model.FlagRyftAge], c.NamesAge(conf.PrivacyPolicyVersion)); err != nil {
+		return res, err
 	}
 	var info model.ModelInfo
 	if err := cl.do(ctx, http.MethodGet, c.APIURL+"/v1/model", nil, &info); err != nil {
@@ -282,4 +291,42 @@ func (c client) status(ctx context.Context, method, url string) (int, error) {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 	return resp.StatusCode, nil
+}
+
+// checkAge verifies the launch gates (D336) on the dedicated smoke account, which has consented to the current
+// policy version: flag off 404; flag on 403 consent_required while that version does not name RYFT Age (covers),
+// else 200 with a status (the version of January makes the check a 200 without a deploy of the smoke).
+func (c client) checkAge(ctx context.Context, api string, me model.User, enabled, covers bool) error {
+	want := http.StatusNotFound
+	if enabled {
+		want = http.StatusForbidden
+		if covers {
+			want = http.StatusOK
+		}
+		if me.BirthYear == nil {
+			if err := c.do(ctx, http.MethodPatch, api+"/v1/me", map[string]int{"birth_year": 1990}, nil); err != nil {
+				return errors.New("set the synthetic smoke account's birth year")
+			}
+		}
+	}
+	resp, err := c.request(ctx, http.MethodGet, api+"/v1/age", nil)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Code   string `json:"code"`
+		Status string `json:"status"`
+	}
+	// Nothing of the body goes into the error.
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != want {
+		return fmt.Errorf("GET /v1/age: expected launch gate HTTP %d, got %d", want, resp.StatusCode)
+	}
+	switch {
+	case want == http.StatusForbidden && out.Code != model.CodeConsentRequired,
+		want == http.StatusNotFound && out.Code != "",
+		want == http.StatusOK && out.Status == "":
+		return fmt.Errorf("GET /v1/age: HTTP %d without the expected body", want)
+	}
+	return nil
 }

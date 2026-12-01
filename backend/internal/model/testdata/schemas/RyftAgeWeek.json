@@ -1,0 +1,67 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "age": {
+      "type": "number"
+    },
+    "chronological_age": {
+      "type": "integer"
+    },
+    "components": {
+      "items": {
+        "$ref": "RyftAgeComponent"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "computed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "confidence": {
+      "type": "string"
+    },
+    "delta": {
+      "type": "number"
+    },
+    "floor_applied": {
+      "type": "boolean"
+    },
+    "interval": {
+      "$ref": "RyftAgeInterval",
+      "nullable": true
+    },
+    "model_version": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "valid_weeks": {
+      "type": "integer"
+    },
+    "week_end": {
+      "type": "string"
+    },
+    "window_from": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "age",
+    "chronological_age",
+    "components",
+    "computed_at",
+    "confidence",
+    "delta",
+    "floor_applied",
+    "interval",
+    "model_version",
+    "status",
+    "valid_weeks",
+    "week_end",
+    "window_from"
+  ],
+  "title": "RyftAgeWeek",
+  "type": "object"
+}

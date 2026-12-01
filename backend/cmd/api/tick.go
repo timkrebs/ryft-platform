@@ -24,6 +24,7 @@ type tickSteps struct {
 	attest    func(context.Context) error // purgeAppAttest
 	coaching  func(context.Context) error
 	wearables func(context.Context) error
+	ageSweep  func(context.Context) error // D336: erase weeks outside their grant or age gate
 	n2r       func(context.Context) error // bounded morning nutrition calibration (D268)
 	connect   []eventbus.Tick             // connectAPI.ticks (D257): purge, gauges (the daily notices), refresh, deregister; each under its own deadline (database steps 8 s, provider steps 25 s), the database ones first
 }
@@ -45,6 +46,15 @@ func (s tickSteps) ticks() []eventbus.Tick {
 		{Name: "invite settings", Run: func(ctx context.Context) error { s.settings(ctx); return nil }},
 		{Name: "invite email purge", Run: s.purge},
 		{Name: "app attest purge", Run: s.attest},
+	}
+	if s.ageSweep != nil {
+		// Its own deadline inside the tick's 45 s, like the connect database steps (dbStepBudget): a sweep that runs
+		// out ends itself and leaves the rest of the tick; the accounts it did not reach are the next tick's.
+		steps = append(steps, eventbus.Tick{Name: "ryft age sweep", Run: func(ctx context.Context) error {
+			sctx, cancel := context.WithTimeout(ctx, dbStepBudget)
+			defer cancel()
+			return s.ageSweep(sctx)
+		}})
 	}
 	if s.wearables != nil {
 		steps = append(steps, eventbus.Tick{Name: "wearable inbox", Run: s.wearables})

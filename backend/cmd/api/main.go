@@ -174,6 +174,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		n2r:       h.refreshN2R,
 		coaching:  h.refreshCoaching,
 		wearables: h.processWearables,
+		ageSweep:  st.SweepRyftAgeWeeks,
 
 		connect: h.conn.ticks(),
 	}.ticks()...)
@@ -233,6 +234,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("POST /v1/me/connections/{provider}/confirm", h.conn.confirm)
 	api.HandleFunc("DELETE /v1/me/connections/{provider}", h.conn.disconnect)
 	api.HandleFunc("GET /v1/model", h.modelInfo)
+	api.HandleFunc("GET /v1/age", h.getAge) // RYFT Age and its beta gate (D333–D336)
 	api.HandleFunc("GET /v1/me", h.me)
 	api.HandleFunc("GET /v1/me/sync", h.syncStatus)
 	api.HandleFunc("GET /v1/me/status", h.getStatus)
@@ -396,6 +398,7 @@ type handler struct {
 	profilePolicyNames func(string) bool
 	profileClock       func() time.Time
 	agePolicyNames     func(string) bool // nil uses model.NamesRyftAge
+	ageSaveBudget      time.Duration     // 0 uses the const ageSaveBudget; tests force a timeout with it
 	statusPolicyNames  func(string) bool // nil uses model.NamesAthleteStatus
 	// emails answers the confirmed email of an account, for a code bound to an email; nil: no code binds.
 	emails inviteEmails

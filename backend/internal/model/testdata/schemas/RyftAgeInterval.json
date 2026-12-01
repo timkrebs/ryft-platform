@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "high": {
+      "type": "number"
+    },
+    "level": {
+      "type": "integer"
+    },
+    "low": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "high",
+    "level",
+    "low"
+  ],
+  "title": "RyftAgeInterval",
+  "type": "object"
+}
