@@ -501,7 +501,7 @@ func eraseAgeAfterProfileChange(ctx context.Context, tx pgx.Tx, user uuid.UUID, 
 }
 
 // SweepRyftAgeWeeks is the api tick's step (D336): it deletes the weekly rows and strips the day keys that the
-// account's current consent or birth year no longer admits.
+// account's current consent or birth year no longer admits, and those computed before its last withdrawal.
 func (s *Store) SweepRyftAgeWeeks(ctx context.Context) error {
 	return s.sweepRyftAgeWeeks(ctx, model.RyftAgePolicyVersions(), ageSweepBatch)
 }
@@ -520,21 +520,37 @@ func ageCutoffSQL(names, years string) string {
 		THEN 'infinity'::date ELSE make_date(u.birth_year + ` + years + `::int, 1, 1) END`
 }
 
+// ageWithdrawnSQL is the time of the most recent withdrawal of the account u (a row of users in the enclosing query),
+// NULL without one. A withdrawal recorded by a revision before #293 (a rollback) revoked the grant and erased nothing;
+// after a re-grant the cutoff alone admits those weeks and day keys again. So every week and every day key computed
+// before the last withdrawal goes, whatever the current grant (Codex round 2, #293): a withdrawal on this revision
+// leaves none behind, and every write after it stores a later computed_at (daily_scores: the upsert's now(), under
+// lockApply, after the grant it admits the keys under; ryft_age_weeks: the api's clock when it computed the week, so
+// a skew can only drop a row early, and the next read rebuilds it).
+const ageWithdrawnSQL = `(SELECT max(c.revoked_at) FROM public.consents c WHERE c.user_id=u.id AND c.kind='health_processing')`
+
+// ageLimitsSQL selects, for the account u, its cutoff (ageCutoffSQL) and its last withdrawal (ageWithdrawnSQL).
+func ageLimitsSQL(names, years string) string {
+	return `SELECT ` + ageCutoffSQL(names, years) + ` AS cutoff, ` + ageWithdrawnSQL + ` AS withdrawn`
+}
+
 var (
-	// The accounts that still hold something their cutoff refuses ($1 the naming versions, $2 the years, $3 the
-	// limit). The accounts come from users first; each probe is a range of that one account's primary key
-	// (week_end, day), so a tick reads the accounts' own rows only.
+	// The accounts that still hold something their cutoff or their last withdrawal refuses ($1 the naming versions,
+	// $2 the years, $3 the limit). The accounts come from users first; each probe is a range of that one account's
+	// primary key (week_end, day), so a tick reads the accounts' own rows only.
 	ageSweepSelect = `SELECT u.id FROM public.users u
-		CROSS JOIN LATERAL (SELECT ` + ageCutoffSQL("$1", "$2") + ` AS cutoff) k
-		WHERE EXISTS (SELECT 1 FROM ryft_age_weeks w WHERE w.user_id=u.id AND w.week_end < k.cutoff)
-		   OR EXISTS (SELECT 1 FROM daily_scores d WHERE d.user_id=u.id AND d.day < k.cutoff AND d.` + hasHeartZoneKeysSQL + `)
+		CROSS JOIN LATERAL (` + ageLimitsSQL("$1", "$2") + `) k
+		WHERE EXISTS (SELECT 1 FROM ryft_age_weeks w WHERE w.user_id=u.id AND (w.week_end < k.cutoff OR w.computed_at < k.withdrawn))
+		   OR EXISTS (SELECT 1 FROM daily_scores d WHERE d.user_id=u.id AND d.` + hasHeartZoneKeysSQL + `
+		              AND (d.day < k.cutoff OR d.computed_at < k.withdrawn))
 		ORDER BY u.id LIMIT $3`
-	// The per-account statements ($1 the account, $2 the naming versions, $3 the years) read the account's cutoff
-	// again in their own snapshot, so a grant or a PATCH since the select is honoured.
-	ageSweepWeeks = `DELETE FROM ryft_age_weeks WHERE user_id=$1 AND week_end <
-		(SELECT ` + ageCutoffSQL("$2", "$3") + ` FROM public.users u WHERE u.id=$1)`
-	ageSweepDays = `UPDATE daily_scores d SET ` + stripHeartZoneKeys + ` WHERE d.user_id=$1 AND d.` + hasHeartZoneKeysSQL + `
-		AND d.day < (SELECT ` + ageCutoffSQL("$2", "$3") + ` FROM public.users u WHERE u.id=$1)`
+	// The per-account statements ($1 the account, $2 the naming versions, $3 the years) read the account's limits
+	// again in their own snapshot, so a grant, a withdrawal or a PATCH since the select is honoured.
+	ageSweepWeeks = `DELETE FROM ryft_age_weeks w USING (` + ageLimitsSQL("$2", "$3") + ` FROM public.users u WHERE u.id=$1) k
+		WHERE w.user_id=$1 AND (w.week_end < k.cutoff OR w.computed_at < k.withdrawn)`
+	ageSweepDays = `UPDATE daily_scores d SET ` + stripHeartZoneKeys + `
+		FROM (` + ageLimitsSQL("$2", "$3") + ` FROM public.users u WHERE u.id=$1) k
+		WHERE d.user_id=$1 AND d.` + hasHeartZoneKeysSQL + ` AND (d.day < k.cutoff OR d.computed_at < k.withdrawn)`
 )
 
 // sweepRyftAgeWeeks takes the versions that name RYFT Age from the caller (no second list in SQL). It selects up to

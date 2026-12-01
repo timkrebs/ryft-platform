@@ -9619,3 +9619,12 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   build holds a SHARE lock on `daily_scores` (scoring's writes wait) for one pass over a beta-size table that
   writes no entry; `lock_timeout` 5 s bounds the wait. Revisit with a separate maintenance step before
   `daily_scores` is large.
+- **Codex round 2 on PR B (#293, 2026-12-01), lead.** *A withdrawal recorded during a rollback.* A revision
+  before #293 revokes the grant and erases nothing; a re-grant after the roll-forward but before the next tick made
+  the account eligible again, and the sweep kept the old weeks and day keys for good. The sweep now also erases
+  every week and strips every day key **computed before the account's last withdrawal** (`max(revoked_at)` of its
+  `health_processing` consents), whatever the current grant. No migration: both tables already have `computed_at`
+  (`daily_scores`: the upsert's `now()`, under `lockApply`, after the grant that admits the keys;
+  `ryft_age_weeks`: the api's clock at computation, so a skew can only drop a week early, and the next read
+  rebuilds it). Left open: between the re-grant and that tick, a `GET` may still show such a week (an unchanged
+  digest is not rewritten); the next tick erases it.

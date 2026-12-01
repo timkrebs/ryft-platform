@@ -254,6 +254,70 @@ func TestRyftAgeSweepKeepsOnlyEligibleWeeks(t *testing.T) {
 	}
 }
 
+// Codex round 2 (#293): during a rollback to a revision before #293 a withdrawal revokes the grant and erases
+// nothing. A re-grant after the roll-forward, before the tick, makes the account eligible again; the sweep must
+// still erase every week and day key computed before that withdrawal and keep what was computed after the re-grant.
+func TestRyftAgeSweepErasesWhatALegacyWithdrawalLeft(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE users SET birth_year=1990 WHERE id=$1`, user); err != nil {
+		t.Fatal(err)
+	}
+	seedAgeWeek(t, pool, user, "2026-11-15")
+	seedHeartZoneDay(t, pool, user, "2026-11-10")
+	// The legacy RevokeConsent: the revocation and the revision, no erase.
+	if _, err := pool.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
+		WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, bumpConsentRev, user); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	seedAgeWeek(t, pool, user, "2026-11-29")
+	seedHeartZoneDay(t, pool, user, "2026-11-25")
+	for range 2 {
+		if err := st.sweepRyftAgeWeeks(ctx, []string{"2026-11-28"}, ageSweepBatch); err != nil {
+			t.Fatal(err)
+		}
+		var weeks []string
+		rows, err := pool.Query(ctx, `SELECT week_end::text FROM ryft_age_weeks WHERE user_id=$1 ORDER BY week_end`, user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for rows.Next() {
+			var w string
+			if err := rows.Scan(&w); err != nil {
+				t.Fatal(err)
+			}
+			weeks = append(weeks, w)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(weeks, []string{"2026-11-29"}) {
+			t.Fatalf("the sweep must erase the week computed before the withdrawal and keep the later one: %v", weeks)
+		}
+		if got := heartZoneDays(t, pool)[user]; !slices.Equal(got, []string{"2026-11-25"}) {
+			t.Fatalf("the sweep must strip the day keys stored before the withdrawal and keep the later ones: %v", got)
+		}
+		var kept int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM daily_scores WHERE user_id=$1 AND details->>'hr_minutes' = '700'`,
+			user).Scan(&kept); err != nil || kept != 2 {
+			t.Fatalf("the strip must leave the other details (got %d): %v", kept, err)
+		}
+	}
+}
+
 // seedHeartZoneDay stores a day row with both D334 keys and one other details key.
 func seedHeartZoneDay(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, day string) {
 	t.Helper()
