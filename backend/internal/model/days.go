@@ -38,29 +38,34 @@ type DailyScore struct {
 	SleepActualMin   *int     `json:"sleep_actual_min"`
 	SleepDebtMin     *int     `json:"sleep_debt_min"`
 	// The need term by term (M4): need = base + strain + debt − nap credit.
-	SleepNeedBaseMin   *int           `json:"sleep_need_base_min"`
-	SleepNeedStrainMin *int           `json:"sleep_need_strain_min"`
-	SleepNeedDebtMin   *int           `json:"sleep_need_debt_min"`
-	SleepNeedNapMin    *int           `json:"sleep_need_nap_min"` // yesterday's naps, credited to last night
-	NapMin             *int           `json:"nap_min"`            // naps that day (credited to the next night)
-	SleepQuality       *int           `json:"sleep_quality"`
-	SleepConsistency   *int           `json:"sleep_consistency"`
-	HRVms              *float64       `json:"hrv_ms"`
-	RHR                *float64       `json:"rhr"`
-	RespRate           *float64       `json:"resp_rate"`
-	SpO2               *float64       `json:"spo2"`
-	VO2Max             *float64       `json:"vo2max"`
-	VO2MaxDelta7D      *float64       `json:"vo2max_delta_7d"`
-	HRRBpm             *float64       `json:"hrr_bpm"`
-	HRVBaselineMS      *float64       `json:"hrv_baseline_ms"`    // 30-day baseline hrv_ms is scored against
-	RHRBaseline        *float64       `json:"rhr_baseline"`       // 30-day baseline rhr is scored against
-	BaselineDays       int            `json:"baseline_days"`      // nights behind the baselines, 0..30; typed, details' copy stays frozen (D20)
-	BaselineHRVDays    *int           `json:"baseline_hrv_days"`  // of the 30 scored days before, those with an HRV; nil: not known
-	BaselineRHRDays    *int           `json:"baseline_rhr_days"`  // … with a resting HR; baseline_days = min of the two
-	Calibrating        bool           `json:"calibrating"`        // baseline_days < 7, exactly (D20)
-	CalibratingReason  *string        `json:"calibrating_reason"` // Calibrating* when calibrating; nil otherwise or not known
-	Details            map[string]any `json:"details"`
-	ComputedAt         time.Time      `json:"computed_at"`
+	SleepNeedBaseMin   *int     `json:"sleep_need_base_min"`
+	SleepNeedStrainMin *int     `json:"sleep_need_strain_min"`
+	SleepNeedDebtMin   *int     `json:"sleep_need_debt_min"`
+	SleepNeedNapMin    *int     `json:"sleep_need_nap_min"` // yesterday's naps, credited to last night
+	NapMin             *int     `json:"nap_min"`            // naps that day (credited to the next night)
+	SleepQuality       *int     `json:"sleep_quality"`
+	SleepConsistency   *int     `json:"sleep_consistency"`
+	HRVms              *float64 `json:"hrv_ms"`
+	RHR                *float64 `json:"rhr"`
+	RespRate           *float64 `json:"resp_rate"`
+	SpO2               *float64 `json:"spo2"`
+	VO2Max             *float64 `json:"vo2max"`
+	VO2MaxDelta7D      *float64 `json:"vo2max_delta_7d"`
+	HRRBpm             *float64 `json:"hrr_bpm"`
+	HRVBaselineMS      *float64 `json:"hrv_baseline_ms"`    // 30-day baseline hrv_ms is scored against
+	RHRBaseline        *float64 `json:"rhr_baseline"`       // 30-day baseline rhr is scored against
+	BaselineDays       int      `json:"baseline_days"`      // nights behind the baselines, 0..30; typed, details' copy stays frozen (D20)
+	BaselineHRVDays    *int     `json:"baseline_hrv_days"`  // of the 30 scored days before, those with an HRV; nil: not known
+	BaselineRHRDays    *int     `json:"baseline_rhr_days"`  // … with a resting HR; baseline_days = min of the two
+	Calibrating        bool     `json:"calibrating"`        // baseline_days < 7, exactly (D20)
+	CalibratingReason  *string  `json:"calibrating_reason"` // Calibrating* when calibrating; nil otherwise or not known
+	// The two D334 day keys, typed (D336) so the app's export carries them (DailyScore has no details). Set by the
+	// api on read from details under the same rule as the keys: the current consent names RYFT Age and the row is
+	// of the heart-zone model or later; nil otherwise, never 0 for "unknown".
+	HeartZoneMinutes *int           `json:"heart_zone_minutes"`
+	HRMinutesAwake   *int           `json:"hr_minutes_awake"`
+	Details          map[string]any `json:"details"`
+	ComputedAt       time.Time      `json:"computed_at"`
 	// The scoring model that computed the row; nil before versions existed.
 	ModelVersion *string `json:"model_version"`
 	// Set by the api on read: scored, pending, waiting_for_sleep (today), stale (today).

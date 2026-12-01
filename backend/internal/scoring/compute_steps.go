@@ -32,6 +32,9 @@ type dayScore struct {
 	steps, kcal, restingKcal *int
 	// activeGrant is the consent strain.active was computed under (activeGrant); nil: not computed.
 	activeGrant *model.Consent
+	// heartZoneGrant is the consent the two D334 keys were computed under (heartZoneGrant: it names RYFT Age and the
+	// birth year passes model.RyftAgeAdult for the day); nil: not computed, the keys are absent.
+	heartZoneGrant *model.Consent
 	// restingGrant is the consent restingKcal was computed under (restingGrant); nil: not computed.
 	restingGrant *model.Consent
 }
@@ -234,11 +237,12 @@ func (e *Engine) strainRHROn(ctx context.Context, userID uuid.UUID, day string, 
 // strainDay is the day's load: its heart rate, its strength sessions, and its
 // workouts with the cross-source duplicates among them.
 type strainDay struct {
-	hr       StrainResult
-	active   *int
-	dups     map[uuid.UUID]uuid.UUID // the day's hidden duplicate → primary
-	strength strengthDay
-	workouts []model.Workout // hidden duplicates included
+	hr                 StrainResult
+	active             *int
+	heartZone, hrAwake int
+	dups               map[uuid.UUID]uuid.UUID // the day's hidden duplicate → primary
+	strength           strengthDay
+	workouts           []model.Workout // hidden duplicates included
 	// hrWorkouts are the workouts, of this date or reaching into it from the day
 	// before, whose window hr's curve covers (HRCoveredWorkouts, D321).
 	hrWorkouts []uuid.UUID
@@ -246,8 +250,9 @@ type strainDay struct {
 
 // strain scores the day's heart rate, decides its cross-source duplicates,
 // scores its strength sessions and stores every workout's load, in that order.
-// Active time only when granted (activeGrant != nil): otherwise it stays nil.
-func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, granted bool) (strainDay, error) {
+// Active time only when granted (p.activeGrant != nil): otherwise it stays nil. The heart-zone minutes and
+// hr_minutes_awake (D334) only under p.heartZoneGrant, from the same points, rhr and maxHR as Strain.
+func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, p *dayScore) (strainDay, error) {
 	var out strainDay
 	dayStart, dayEnd := localDay(d)
 	hrSamples, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, dayStart, dayEnd)
@@ -274,9 +279,20 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	if out.workouts, err = e.st.WorkoutsBetween(ctx, userID, dayStart, dayEnd); err != nil {
 		return out, err
 	}
-	if granted {
-		if out.active, err = e.activeTime(ctx, userID, out, points, rhr, maxHR, dayStart, dayEnd); err != nil {
+	if p.activeGrant != nil || p.heartZoneGrant != nil {
+		workouts, err := e.visibleOverlappingWorkouts(ctx, userID, out, dayStart)
+		if err != nil {
 			return out, err
+		}
+		if p.activeGrant != nil {
+			var windows [][2]time.Time
+			for _, w := range workouts {
+				windows = append(windows, [2]time.Time{w.Start, w.End})
+			}
+			out.active = ActiveMinutes(points, rhr, maxHR, windows, dayStart, dayEnd)
+		}
+		if p.heartZoneGrant != nil {
+			out.heartZone, out.hrAwake = heartZoneMinutes(points, workouts, rhr, maxHR, dayStart, dayEnd, p.night.sleep)
 		}
 	}
 	// Which workouts the curve above covers, from the same de-duplicated samples
@@ -459,6 +475,10 @@ func dayDetails(p dayScore, penalty int) map[string]any {
 		"muscular_trimp":    math.Round(strength.TRIMP),
 		"strength_week":     strength.Week,
 	}
+	if p.heartZoneGrant != nil {
+		details["heart_zone_minutes"] = p.strain.heartZone
+		details["hr_minutes_awake"] = p.strain.hrAwake
+	}
 	if !sleep.Start.IsZero() {
 		details["sleep_start"] = sleep.Start.In(p.loc).Format(time.RFC3339)
 		details["sleep_end"] = sleep.End.In(p.loc).Format(time.RFC3339)
@@ -527,7 +547,7 @@ func scoreRow(p dayScore) store.ScoreRow {
 		row.StrengthMin, row.VolumeKG = &minutes, &volume
 	}
 	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load,
-		HRWorkouts: p.strain.hrWorkouts, ActiveGrant: p.activeGrant, RestingGrant: p.restingGrant}
+		HRWorkouts: p.strain.hrWorkouts, ActiveGrant: p.activeGrant, HeartZoneGrant: p.heartZoneGrant, RestingGrant: p.restingGrant}
 }
 
 // persist stores the day's row and reports whether its history inputs changed
