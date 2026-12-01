@@ -1,5 +1,17 @@
 # RYFT platform — status
 
+## RFT-141 RYFT Age goes live: privacy 2026-12-01 (2026-12-01, D337)
+
+- **PR `legal: privacy 2026-12-01 names RYFT Age`:** the page, `privacy-versions.json`, `PRIVACY_POLICY_VERSION` and
+  `CONNECT_MIN_POLICY_VERSION` (config.env, compose), the version in `NamesRyftAge` and `NamesProfileBody`. The merge
+  puts it into force; every user consents again.
+- **The owner, in order:** (1) right before the merge, `scripts/sql/consent_smoke_account.sql` with `2026-12-01`
+  (SQL editor as `postgres`), then merge, nothing else in between; (2) consent in the app; (3) the rescore job
+  (OPERATIONS.md → Rescoring → Every account on GCP); (4) `age.enabled` to 100 % (OPERATIONS.md → RYFT Age → Going live).
+- **Open:** the app has no RYFT Age screen and its consent summary names neither RYFT Age nor heart-zone minutes
+  (app RFT-142); the `limited` threshold on the owner's 90 days (docs/work/2026-12-01-ryft-age-go-live/threshold.md);
+  the legal review (RFT-155).
+
 ## RFT-141 RYFT Age: three PRs ready (2026-11-30, D333–D336)
 
 - **#290** `docs: RYFT Age, the contract`: the `GET /v1/age` contract, the day's `heart_zone_minutes` and
@@ -11,8 +23,7 @@
 - **Open:**
   - The paper check against Supplementary Table 1: the PDF can't be read from `plattform/`.
   - The `limited` threshold (300 awake heart-rate minutes) on the owner's own two weeks.
-  - The January privacy version, which must name RYFT Age (and add itself to `NamesRyftAge` and `NamesProfileBody`).
-  - The rescore after that version is in force.
+  - ~~The privacy version that names RYFT Age~~: 2026-12-01 (D337, above); the rescore after it is in force.
 
 ## M3 implementation (behind today.recommendation)
 

@@ -9628,3 +9628,34 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   `ryft_age_weeks`: the api's clock at computation, so a skew can only drop a week early, and the next read
   rebuilds it). Left open: between the re-grant and that tick, a `GET` may still show such a week (an unchanged
   digest is not rewritten); the next tick erases it.
+
+## D337 — RYFT Age goes live: privacy 2026-12-01 names it, a one-off Cloud Run job rescores, the flag to 100 % (RFT-141, 2026-12-01)
+
+- **Context:** RYFT Age is on main (#290, #292, #293), dark behind `age.enabled` at 0 % and computing nothing until an
+  account consents to a version in `model.NamesRyftAge` (empty). The owner, the only tester, wants it on for every
+  account at once, and legal review does not block (the conservative wording is taken; the review stays RFT-155).
+- **Decision: the version.** Privacy **2026-12-01**, published, with the lines of
+  `docs/work/2026-11-30-ryft-age-platform/privacy-note.md` (§2, §3, §5, §8, §9, §11, §12, §13), the RYFT Age inputs named
+  one by one and "an estimate, not a diagnosis". It is added to `NamesRyftAge` (the first) **and** `NamesProfileBody`
+  (else every account consenting to it would lose the profile body gates; `TestRyftAgePoliciesNameProfileBody` pins
+  it). `athleteStatusPolicyVersions` stays empty (the text does not name athlete status). Two deviations from the
+  note, both on the conservative side: §2 says the heart-zone minutes per day are kept from the consent on whether or
+  not RYFT Age is available (they are computed under the grant alone, D336), and §9 promises the day keys and weekly
+  rows in the export only "where the app includes them, and otherwise on request" (the shipped app has no RYFT Age
+  and may not carry unknown day keys into its export file).
+- **Decision: `CONNECT_MIN_POLICY_VERSION` moves to 2026-12-01.** The runbook's rule (D259): a new purpose of health
+  data moves the cutoff. No effect today (`CONNECT_PROVIDERS` is empty).
+- **Decision: the rescore is a one-off Cloud Run job.** No route rescores another account (`POST /v1/recompute` takes
+  the account's own token), `rescore_all.sh` needs the gone cluster, and the shipped app does **not** recompute on a
+  grant (it only syncs; OPERATIONS.md said otherwise, corrected). `scoring rescore` was built to run as a job
+  (`CLOUD_RUN_JOB`, D246's config), so the operator creates `rescore` from the live scoring image with scoring's
+  account, role and pinned password, executes it once and deletes it (OPERATIONS.md → Rescoring → Every account on
+  GCP). Not kept in git or Terraform: a standing job would be a second scoring writer to keep in step with every
+  deploy, for a step that runs once per model or policy change. Rejected: a new admin route (a write path into every
+  account for a one-off), keeping the job (drift).
+- **Order:** smoke account's consent forward → merge (deploy) → the testers consent in the app → the rescore job →
+  `age.enabled` to 100 %. The flag before the consent would harm nothing (`403 consent_required`), but the app has no
+  RYFT Age screen yet (app RFT-142), so the flag changes nothing a user sees until that build.
+- **The app:** its consent screen takes the version from `/v1/config` and asks again on `consent_required`, so a new
+  version needs no app change. Its summary list of data types names neither RYFT Age nor heart-zone minutes; the
+  conservative step is to add them to that line in RFT-142's build. The RYFT Age screen itself is RFT-142.

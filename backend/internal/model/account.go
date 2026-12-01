@@ -74,7 +74,7 @@ const FlagSyncFitnessTypes = "sync.fitness_types"
 // sync.fitness_types in /v1/sync). 2026-11-28 is the first (D315).
 // Every later privacy policy PR must add its version here, in the same PR as its text:
 // a version missing from this list closes both gates for every account consenting to it.
-const profileBodyPolicyVersions = "2026-11-28"
+const profileBodyPolicyVersions = "2026-11-28 2026-12-01"
 
 // NamesProfileBody reports whether the policy version covers the profile body data.
 func NamesProfileBody(version string) bool {
@@ -87,7 +87,7 @@ func NamesProfileBody(version string) bool {
 }
 
 // Space-separated policy versions whose text names athlete status (D332).
-// The January privacy PR adds the first version in the same PR as its text.
+// A later privacy PR adds the first version in the same PR as its text (2026-12-01 does not name it, D337).
 // Every later privacy policy PR must add its version here too: a missing version
 // closes the status gate for every account consenting to it.
 const athleteStatusPolicyVersions = ""
@@ -103,8 +103,8 @@ func NamesAthleteStatus(version string) bool {
 }
 
 // Space-separated policy versions whose text names RYFT Age (D336).
-// Add each naming version in the same PR as its privacy text.
-const ryftAgePolicyVersions = ""
+// Add each naming version in the same PR as its privacy text. 2026-12-01 is the first (D337).
+const ryftAgePolicyVersions = "2026-12-01"
 
 // RyftAgePolicyVersions returns the naming versions for the API's sweep.
 func RyftAgePolicyVersions() []string { return strings.Fields(ryftAgePolicyVersions) }
