@@ -345,15 +345,16 @@ func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string
 	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR, d.Location())
 }
 
-// workoutLoads stores each workout's load (workoutLoad) with its strain.
+// workoutLoads stores each workout's load (workoutLoad): its strain and zone
+// minutes, and the trimp the training load adds for it.
 func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64, loc *time.Location) error {
 	for _, w := range workouts {
 		around, err := e.workoutSamples(ctx, userID, w, loc)
 		if err != nil {
 			return err
 		}
-		load := workoutLoad(w, around, rhr, maxHR, loc)
-		if err := e.st.SetWorkoutLoad(ctx, userID, w.ID, strainOf(load, w), load.TRIMP, load.ZoneMinutes, ModelVersion); err != nil {
+		load, trimp := workoutLoad(w, around, rhr, maxHR, loc)
+		if err := e.st.SetWorkoutLoad(ctx, userID, w.ID, strainOf(load, w), trimp, load.ZoneMinutes, ModelVersion); err != nil {
 			return err
 		}
 	}
@@ -392,29 +393,35 @@ func (e *Engine) workoutSamples(ctx context.Context, userID uuid.UUID, w model.W
 	return around, nil
 }
 
-// workoutLoad is a workout's load from the heart-rate samples around it. With a
-// usable interval inside its window (WorkoutSamples, ownCurve) its own curve is
-// the load (D9), and HRCoveredWorkouts lists it: the day's TRIMP holds it.
-// Otherwise it is the workout's average heart rate (D9) over the part of its
-// duration the dates' curves do not credit: a span from a point before its start
-// or from its last point inside, which crosses its start or end (curveSpansIn,
-// one date at a time, as each rollup integrates), is in the day's TRIMP, so the
-// average stands in only for the rest (RFT-186 F3). Such a workout is not
-// listed and the training load adds this load, so each minute counts once.
-// Without a span inside it is the average over the whole duration, as before;
-// without an average it is zero. around must hold the samples within
-// maxSampleGap of the window and, for its last point, the next one of that
-// point's date (workoutSamples).
-func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64, loc *time.Location) StrainResult {
+// workoutLoad is a workout's load from the heart-rate samples around it: the
+// result whose strain and zone minutes its row shows, and the trimp its row
+// stores (workouts.trimp, what the training load adds for a workout no score
+// row lists, D321).
+//
+// With a usable interval inside its window (WorkoutSamples, sampledWorkout) its
+// own curve is both (D9), and HRCoveredWorkouts lists it: the day's TRIMP holds
+// it. Otherwise the result is the workout's average heart rate over its whole
+// duration (D9, as shown), and the trimp is that average over only the part of
+// the duration the dates' curves do not credit: a span from a point before its
+// start or from its last point inside, which crosses its start or end
+// (curveSpansIn, one date at a time, as each rollup integrates), is in the
+// day's TRIMP already (RFT-186 F3). Such a workout is not listed and the
+// training load adds this trimp, so each minute counts once. Without a span
+// inside, the trimp is the result's; without an average both are zero. around
+// must hold the samples within maxSampleGap of the window and, for its last
+// point, the next one of that point's date (workoutSamples).
+func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64, loc *time.Location) (StrainResult, float64) {
 	inWindow := hrPoints(WorkoutSamples(w, around))
 	switch {
 	case hasHeartRateInterval(inWindow):
-		return Strain(inWindow, rhr, maxHR)
+		load := Strain(inWindow, rhr, maxHR)
+		return load, load.TRIMP
 	case w.AvgHR != nil:
+		dur := w.End.Sub(w.Start)
 		spans := curveSpansIn(hrPoints(collapseHeartRate(DedupSources(around))), loc)
-		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start)-credited(spans, w.Start, w.End))
+		return LoadFromAverage(*w.AvgHR, rhr, maxHR, dur), LoadFromAverage(*w.AvgHR, rhr, maxHR, dur-credited(spans, w.Start, w.End)).TRIMP
 	}
-	return StrainResult{}
+	return StrainResult{}, 0
 }
 
 // activity sums the day's steps and active and basal energy over the local calendar day

@@ -14,12 +14,14 @@ import (
 
 // RFT-186 F3: each minute of a workout counts once in the training load, from the date's curve where it credits the
 // minute, else from the workout's average heart rate. The curve credits each usable interval (heartRateInterval) from
-// its point for at most maxSampleGap (curveSpans, as Strain integrates), also across a workout's start or end. A
-// workout with its own curve (a usable interval with both points inside its window, ownCurve) stores that curve and is
-// listed (HRCoveredWorkouts), so the api does not add it: the day's trimp holds it. Every other workout stores its
-// average over only the part of its window no span credits and is not listed, so the api adds it (cmd/api/days.go,
-// unchanged). Before the fix such a workout stored its average over the whole duration, which repeated the part a
-// span crossing its boundary had put into the day's trimp.
+// its point for at most maxSampleGap (curveSpansIn, as Strain integrates), also across a workout's start or end. A
+// workout with its own curve (a usable interval with both points inside its window, sampledWorkout) stores that curve
+// and is listed (HRCoveredWorkouts), so the api does not add it: the day's trimp holds it. Every other workout keeps
+// its strain and zone minutes from its average over the whole duration (D9, unchanged), but stores as its trimp the
+// average over only the part of its window no span credits; it is not listed, so the api adds that trimp
+// (cmd/api/days.go, unchanged). Before the fix the trimp was the average over the whole duration, which repeated the
+// part a span crossing its boundary had put into the day's trimp. Heart-zone minutes keep the D339 rule
+// (TestHeartZoneD339OnTheReviewCase).
 //
 // Rest 60, max 190 (reserve 130). 150 bpm: reserve 69.2 %, 1.17110 TRIMP a minute, weight 2; 130 bpm: 53.8 %, 0.51512
 // a minute, weight 1.
@@ -47,34 +49,50 @@ func reviewCase() (model.Workout, []model.Sample) {
 	return w, []model.Sample{bpmAt(overlapAt(18, 0), 0), bpmAt(overlapAt(18, 7), 150), bpmAt(overlapAt(18, 12), 140)}
 }
 
+// workoutRow is what workoutLoads stores for a workout: the load whose strain and zone minutes its row shows, and
+// its trimp.
+type workoutRow struct {
+	load  StrainResult
+	trimp float64
+}
+
 // dateCardio is one date's cardio TRIMP as the api's withTrainingLoad composes it (cmd/api/days.go): the row's trimp
-// (the date's Strain), plus the stored load of each workout no row lists (HRCoverage.Covers), from what the scoring
+// (the date's Strain), plus the stored trimp of each workout no row lists (HRCoverage.Covers), from what the scoring
 // pass stores (HRCoveredWorkouts, workoutLoad).
-func dateCardio(samples []model.Sample, workouts []model.Workout) (cardio float64, listed []uuid.UUID, rows []StrainResult) {
+func dateCardio(samples []model.Sample, workouts []model.Workout) (cardio float64, listed []uuid.UUID, rows []workoutRow) {
 	hr := collapseHeartRate(DedupSources(samples))
 	day := Strain(hrPoints(hr), overlapRHR, overlapMaxHR)
 	listed = HRCoveredWorkouts(hr, workouts)
 	cov := NewHRCoverage([]HRCoverageDay{{Day: "2026-10-14", TRIMP: day.TRIMP, Listed: true, Workouts: listed}})
 	cardio = day.TRIMP
 	for _, w := range workouts {
-		row := workoutLoad(w, samples, overlapRHR, overlapMaxHR, time.UTC)
-		rows = append(rows, row)
+		load, trimp := workoutLoad(w, samples, overlapRHR, overlapMaxHR, time.UTC)
+		rows = append(rows, workoutRow{load, trimp})
 		if !cov.Covers(w, time.UTC) {
-			cardio += row.TRIMP
+			cardio += trimp
 		}
 	}
 	return cardio, listed, rows
 }
 
+func zoneTotal(z [5]float64) (sum float64) {
+	for _, m := range z {
+		sum += m
+	}
+	return sum
+}
+
 // TestTrainingLoadCountsTheReviewCaseOnce: the review's day.
 //
 //   - 18:00–18:07, the zero reading: the day's trimp holds nothing for it (no usable interval); the workout's average
-//     stands in for it: 7 × 0.51512 = 3.606, the workout row's whole load (trimp 3.606, strain 0.9).
+//     stands in for it: 7 × 0.51512 = 3.606, the workout's stored trimp.
 //   - 18:07–18:10: once, as the first 3 of the 5 minutes the day's trimp credits from the 18:07 point (18:07–18:12 at
 //     150 bpm, 5 × 1.17110 = 5.856).
 //
-// The workout is not listed (no curve of its own), so the api adds its row: 5.856 + 3.606 = 9.461, acute 9.5. Before
-// the fix the row was the average over all 10 minutes (5.151): 11.007, acute 11.0, 18:07–18:10 counted twice.
+// The workout is not listed (no curve of its own), so the api adds its trimp: 5.856 + 3.606 = 9.461, acute 9.5. Before
+// the fix the trimp was the average over all 10 minutes (5.151): 11.007, acute 11.0, 18:07–18:10 counted twice. The
+// row's strain and zone minutes stay the average over all 10 minutes (D9): TRIMP 5.151, strain 21 × (1 − e^(−5.151/80))
+// = 1.31 → 1.3, 10 zone minutes (53.8 % of reserve, the 50–60 % zone).
 func TestTrainingLoadCountsTheReviewCaseOnce(t *testing.T) {
 	w, samples := reviewCase()
 	cardio, listed, rows := dateCardio(samples, []model.Workout{w})
@@ -88,8 +106,33 @@ func TestTrainingLoadCountsTheReviewCaseOnce(t *testing.T) {
 	if load.Cardio.Acute7D != 9.5 {
 		t.Errorf("acute load %v, want 9.5", load.Cardio.Acute7D)
 	}
-	if want := 7 * perMinute(130); math.Abs(rows[0].TRIMP-want) > 1e-9 || rows[0].Minutes != 7 || rows[0].Score != 0.9 {
-		t.Errorf("workout row: trimp %v over %v min, strain %v; want %v over 7, 0.9", rows[0].TRIMP, rows[0].Minutes, rows[0].Score, want)
+	row := rows[0]
+	if want := 7 * perMinute(130); math.Abs(row.trimp-want) > 1e-9 || math.Round(row.trimp*1000)/1000 != 3.606 {
+		t.Errorf("stored trimp %v, want %v (3.606, 18:00–18:07)", row.trimp, want)
+	}
+	if strainOf(row.load, w) != 1.3 || row.load.Minutes != 10 || zoneTotal(row.load.ZoneMinutes) != 10 || row.load.ZoneMinutes[0] != 10 {
+		t.Errorf("shown load: strain %v over %v min, zones %v; want 1.3 over 10, [10 0 0 0 0]", strainOf(row.load, w), row.load.Minutes, row.load.ZoneMinutes)
+	}
+}
+
+// TestFullyCreditedAverageWorkout: an average-only workout the day's curve credits end to end, 18:01–18:09 at an
+// average of 130 with readings at 18:00, 18:05 and 18:10 (150): no interval has both points inside the window, so it
+// is not listed; the spans 18:00–18:05 and 18:05–18:10 credit all 8 minutes. Its stored trimp is 0 and the date's
+// cardio is the curve alone, 10 × 1.17110 = 11.711 (before the fix 11.711 + 8 × 0.51512 = 15.832). Its strain and zone
+// minutes are the average over all 8 minutes: TRIMP 4.121, strain 21 × (1 − e^(−4.121/80)) = 1.054 → 1.1, 8 zone
+// minutes.
+func TestFullyCreditedAverageWorkout(t *testing.T) {
+	avg := 130.0
+	w := model.Workout{ID: uuid.New(), Activity: "running", Start: overlapAt(18, 1), End: overlapAt(18, 9), AvgHR: &avg, Source: "watch"}
+	samples := []model.Sample{bpmAt(overlapAt(18, 0), 150), bpmAt(overlapAt(18, 5), 150), bpmAt(overlapAt(18, 10), 150)}
+	cardio, listed, rows := dateCardio(samples, []model.Workout{w})
+	row := rows[0]
+	if len(listed) != 0 || row.trimp != 0 || math.Abs(cardio-10*perMinute(150)) > 1e-9 {
+		t.Errorf("listed %v, stored trimp %v, cardio %v; want none, 0, %v", listed, row.trimp, cardio, 10*perMinute(150))
+	}
+	full := LoadFromAverage(avg, overlapRHR, overlapMaxHR, 8*time.Minute)
+	if row.load != full || strainOf(row.load, w) != 1.1 || zoneTotal(row.load.ZoneMinutes) != 8 {
+		t.Errorf("shown load %+v (strain %v), want the average over 8 minutes %+v, strain 1.1", row.load, strainOf(row.load, w), full)
 	}
 }
 
@@ -130,15 +173,24 @@ func TestTrainingLoadCountsEachMinuteOnce(t *testing.T) {
 			5 * perMinute(150), 0, 5 * perMinute(150)},
 	} {
 		cardio, listed, rows := dateCardio(c.samples, []model.Workout{c.w})
-		if len(listed) == 1 != c.listed || math.Abs(cardio-c.cardio) > 1e-9 || math.Abs(rows[0].TRIMP-c.row) > 1e-9 {
+		if len(listed) == 1 != c.listed || math.Abs(cardio-c.cardio) > 1e-9 || math.Abs(rows[0].trimp-c.row) > 1e-9 {
 			t.Errorf("%s: listed %t, cardio %v, row %v; want %t, %v, %v (before the fix: cardio %v)",
-				c.name, len(listed) == 1, cardio, rows[0].TRIMP, c.listed, c.cardio, c.row, c.before)
+				c.name, len(listed) == 1, cardio, rows[0].trimp, c.listed, c.cardio, c.row, c.before)
+		}
+		// The strain and zone minutes it shows: an unlisted average-only workout's are its average over the whole
+		// duration (D9, unchanged); a listed one's are its curve's, whose trimp it stores.
+		if !c.listed && c.w.AvgHR != nil {
+			if full := LoadFromAverage(*c.w.AvgHR, overlapRHR, overlapMaxHR, c.w.End.Sub(c.w.Start)); rows[0].load != full {
+				t.Errorf("%s: shown load %+v, want the whole average %+v", c.name, rows[0].load, full)
+			}
+		} else if rows[0].load.TRIMP != rows[0].trimp {
+			t.Errorf("%s: shown trimp %v, stored %v; want equal", c.name, rows[0].load.TRIMP, rows[0].trimp)
 		}
 	}
 }
 
 // TestHRCoveredWorkoutsOwnCurveOnly: only a workout whose own curve the date holds is listed; one the curve reaches
-// across its boundary is not (its row is the average for the rest, which the training load must add).
+// across its boundary is not (its trimp is the average for the rest, which the training load must add).
 func TestHRCoveredWorkoutsOwnCurveOnly(t *testing.T) {
 	w, review := reviewCase()
 	for _, c := range []struct {
@@ -161,36 +213,37 @@ func TestHRCoveredWorkoutsOwnCurveOnly(t *testing.T) {
 
 // TestCurveSpansPerDate: an interval from one local date to the next is in neither date's trimp, so it does not
 // reduce a workout's average. A run 23:58–00:30 (Berlin) without its own curve: 23:55 has no later point on its
-// date, 00:10's next is 03:00: only 00:10–00:15 is credited, the row is the average for 27 minutes.
+// date, 00:10's next is 03:00: only 00:10–00:15 is credited, the stored trimp is the average for 27 minutes.
 func TestCurveSpansPerDate(t *testing.T) {
 	at := func(day, h, m int) time.Time { return time.Date(2026, 11, day, h, m, 0, 0, berlin) }
 	avg := 130.0
 	w := model.Workout{ID: uuid.New(), Start: at(10, 23, 58), End: at(11, 0, 30), AvgHR: &avg}
 	samples := []model.Sample{bpmAt(at(10, 23, 55), 150), bpmAt(at(11, 0, 10), 150), bpmAt(at(11, 3, 0), 90)}
-	got := workoutLoad(w, samples, overlapRHR, overlapMaxHR, berlin)
-	if want := 27 * perMinute(130); math.Abs(got.TRIMP-want) > 1e-9 {
-		t.Errorf("row %v over %v min, want %v over 27", got.TRIMP, got.Minutes, want)
+	load, trimp := workoutLoad(w, samples, overlapRHR, overlapMaxHR, berlin)
+	if want := 27 * perMinute(130); math.Abs(trimp-want) > 1e-9 || load.Minutes != 32 {
+		t.Errorf("stored trimp %v, shown over %v min; want %v (27 minutes), shown over 32", trimp, load.Minutes, want)
 	}
 }
 
-// TestHeartZoneAverageForUncoveredTime: the heart-zone minutes split the same way. The review's day: the curve
-// 18:07–18:12 at weight 2 (10) and the average (weight 1) for 18:00–18:07, the part of the window the curve does not
-// credit (7): 17. Before the fix the average took the whole window (10) and the curve only 18:10–18:12 (4): 14.
-func TestHeartZoneAverageForUncoveredTime(t *testing.T) {
+// TestHeartZoneD339OnTheReviewCase pins that F3 leaves the heart-zone minutes on the D339 rule: an average-only
+// workout counts at its average for its whole length, clipped to the day, and a sample interval counts only outside
+// it. The review's day: the average (weight 1) for 18:00–18:10 (10) and the curve 18:07–18:12 at weight 2 only for
+// 18:10–18:12 (4): 14, no minute twice. The awake minutes are the curve's whole 5.
+func TestHeartZoneD339OnTheReviewCase(t *testing.T) {
 	w, samples := reviewCase()
 	day := time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)
 	zones, awake, measured := heartZoneMinutes(hrPoints(collapseHeartRate(samples)), []model.Workout{w}, overlapRHR, overlapMaxHR,
 		day, day.AddDate(0, 0, 1), SleepTotals{})
-	if zones != 17 || awake != 5 || !measured {
-		t.Errorf("zones %d, awake %d, measured %t; want 17, 5, true", zones, awake, measured)
+	if zones != 14 || awake != 5 || !measured {
+		t.Errorf("zones %d, awake %d, measured %t; want 14, 5, true", zones, awake, measured)
 	}
 }
 
 // TestEngineWorkoutAverageForUncoveredTime stores the "point inside, its next far after the end" case through the
 // Engine: a run 18:00–19:00 (UTC) with an average of 150, heart rate at 18:30 and 23:30 only, resting HR 55. The
-// date's trimp credits 18:30–18:35; the run is not listed and stores its average for the other 55 minutes, which
-// needs the 23:30 point beyond its sample window (workoutSamples). Opt-in like every engine test
-// (RYFT_TEST_POSTGRES_URL).
+// date's trimp credits 18:30–18:35; the run is not listed and stores as its trimp its average for the other 55
+// minutes, which needs the 23:30 point beyond its sample window (workoutSamples); its strain and zone minutes stay the
+// average over all 60. Opt-in like every engine test (RYFT_TEST_POSTGRES_URL).
 func TestEngineWorkoutAverageForUncoveredTime(t *testing.T) {
 	st, engine, user := engineStore(t) // UTC
 	ctx := context.Background()
@@ -215,6 +268,10 @@ func TestEngineWorkoutAverageForUncoveredTime(t *testing.T) {
 	got, err := st.Workout(ctx, user, w.ID)
 	if err != nil || got.TRIMP == nil || *got.TRIMP != want {
 		t.Errorf("stored trimp %v (%v), want %v: the average for the 55 minutes the day's curve does not credit", got.TRIMP, err, want)
+	}
+	full := LoadFromAverage(avg, 55, float64(u.MaxHR), time.Hour)
+	if got.Strain == nil || *got.Strain != full.Score || len(got.ZoneMinutes) != 5 || zoneTotal([5]float64(got.ZoneMinutes)) != 60 {
+		t.Errorf("stored strain %v, zones %v; want %v over all 60 minutes", got.Strain, got.ZoneMinutes, full.Score)
 	}
 	rows, err := st.TrainingLoadDays(ctx, user, "2026-11-10", "2026-11-10")
 	if err != nil || len(rows) != 1 || len(rows[0].HRWorkouts) != 0 {

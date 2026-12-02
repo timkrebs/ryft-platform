@@ -10014,13 +10014,21 @@ All three are computed on read: no stored number moves, no model version, no res
    occurrence. `DayStartIn` uses the same rule. Consecutive days' windows tile on every date, and days without a
    transition are unchanged. Before this, in America/Santiago on 2026-09-06 a 40-minute block ending 20:30 counted as
    that day's nap and in the next night.
-11. **Each heart-rate minute once** (review item 3). A workout with a usable interval of its own inside its window is
-   listed in `hr_workouts`, and its row is that curve. Any other workout's row is its average over its duration minus
-   the time the date's curve already credits (each interval up to 5 minutes, within one local date). It stays unlisted,
-   and the training load adds it unchanged (`cmd/api/days.go` untouched). Heart-zone minutes use the same split. Review
-   case (a workout ending 18:10; readings 0 at 18:00, positive at 18:07 and 18:12): cardio TRIMP 11.0 → 9.46, acute
-   load 11 → 9.5. Left: an own-curve workout gets no average for an uncovered head, tail or a gap over 5 minutes (D9).
-   A span across local midnight counts on neither date's curve, and the average covers it.
+11. **Each heart-rate minute once in the training load** (review item 3). A workout without its own heart-rate curve
+   keeps `strain` and `zone_minutes` from its average over its whole length (D9). Its `workouts.trimp`, which is all the
+   training load adds for an unlisted workout (`cmd/api/days.go` untouched), is the average's TRIMP only over the time
+   the date's curve does not credit (each interval up to 5 minutes, within one local date). Review case: a workout
+   ending 18:10, with readings 0 at 18:00 and positive at 18:07 and 18:12. Cardio TRIMP goes 11.0 → 9.46. The row keeps
+   strain 1.3, and its trimp is 3.6 over 7 minutes. `GET /v1/workouts/{id}` `trimp` can therefore be below what
+   `strain` implies, down to 0 (API.md). Heart-zone minutes stay on D339, which never counted a minute twice. A first
+   version split them too: rejected, because it moved a contract rule and a RYFT Age input the finding did not touch.
+   Left: an own-curve workout gets no average for an uncovered head, tail or a gap over 5 minutes (D9). A span across
+   local midnight counts on neither date's curve, and the average covers it. Two overlapping average-only workouts not
+   marked as duplicates are both added (as before).
+12. **One night rule in SQL** (code review of the fix round). `store.wearableNightSQL` (D291) builds the night from the
+   same clock times (`(day − 1) 20:00` to `day 13:00` local). Before, it added hours to local midnight, and on clock-change
+   days it would disagree with item 10. A rebuild marker stays set while an unstored week in its range still waits for
+   a rescore (D339), so a week the rescore makes valid is rebuilt then.
 
 Scoring advances to **2026.12.2**. The first model with the input provenance that RYFT Age admits stays
 **2026.12.1** (D339). The existing window boundaries, the revision column and `age_rebuild_from` (0093) cover the data

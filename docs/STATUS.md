@@ -10,9 +10,11 @@
   serves the week (`window: null`). Golden files moved by `model_version` only (CI's Postgres run confirmed).
 - **Fix round (architect's Codex review).** A check-in delete records the earliest erased week
   (`users.age_rebuild_from`, 0093), and the next read rebuilds back to it. Sleep cutoffs use the clock time of the
-  civil date, so a skipped midnight no longer counts one block on two days. A workout without its own curve averages
-  only the time the day curve does not credit, so no minute counts twice in the training load. Goldens: only user-b's 5
-  average-only rides move (workout trimp, strain and zone minutes). No Sleep, Recovery or day Strain changes.
+  civil date (scoring and `wearableNightSQL`), so a skipped midnight no longer counts one block on two days. A workout
+  without its own curve stores as `trimp` only the average for time the day curve does not credit, so no minute counts
+  twice in the training load. Its strain and zone minutes and the heart-zone minutes are unchanged. Goldens: only
+  user-b's 5 average-only rides' `trimp` move (30.6→29.0, 28.7→26.1, 55.5→52.8, 46.0→44.1, 86.6→82.9). No Sleep,
+  Recovery or day Strain change.
 - **Open (owner).** The fitness-flag race with a weight re-send (D351 item 8) and a rebuild when an account consents
   after a rescore (item 6c) are described, not built. The iOS lead acknowledges the held headline (`status` `ok` or
   `preliminary` with `window: null`, API.md).

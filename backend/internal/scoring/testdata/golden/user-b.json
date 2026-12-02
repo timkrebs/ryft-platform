@@ -2737,7 +2737,7 @@
       "source": "Garmin Connect",
       "start_at": "2026-10-05T11:02:00+00:00",
       "strain": 6.7,
-      "trimp": 30.6,
+      "trimp": 29,
       "zone_minutes": [57, 0, 0, 0, 0]
     },
     {
@@ -2800,7 +2800,7 @@
       "source": "Garmin Connect",
       "start_at": "2026-10-12T10:45:00+00:00",
       "strain": 6.3,
-      "trimp": 28.7,
+      "trimp": 26.1,
       "zone_minutes": [45, 0, 0, 0, 0]
     },
     {
@@ -2884,7 +2884,7 @@
       "source": "Garmin Connect",
       "start_at": "2026-10-19T11:14:00+00:00",
       "strain": 10.5,
-      "trimp": 55.5,
+      "trimp": 52.8,
       "zone_minutes": [0, 62, 0, 0, 0]
     },
     {
@@ -2947,7 +2947,7 @@
       "source": "Garmin Connect",
       "start_at": "2026-10-26T11:19:00+00:00",
       "strain": 9.2,
-      "trimp": 46,
+      "trimp": 44.1,
       "zone_minutes": [70, 0, 0, 0, 0]
     },
     {
@@ -3010,7 +3010,7 @@
       "source": "Garmin Connect",
       "start_at": "2026-11-02T12:14:00+00:00",
       "strain": 13.9,
-      "trimp": 86.6,
+      "trimp": 82.9,
       "zone_minutes": [0, 0, 70, 0, 0]
     }
   ]
