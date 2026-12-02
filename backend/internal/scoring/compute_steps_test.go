@@ -322,3 +322,36 @@ func TestDayDetailsRestingHRProvenance(t *testing.T) {
 		}
 	}
 }
+
+func TestInBedOnlySleepScores(t *testing.T) {
+	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	sleep := SummarizeSleep([]model.SleepSegment{seg("phone", model.SleepInBed, day.Add(-time.Hour), 475)})
+	for _, tc := range []struct {
+		name string
+		rhr  *float64
+		want int
+	}{
+		{"phone_only", nil, 0},
+		{"resting_hr_only", ptrTo(60.0), 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := dayScore{loc: time.UTC, night: overnight{sleep: sleep, rhr: tc.rhr}}
+			p.sleep = sleepNeed(480, nil, p.base, p.night, time.UTC)
+			p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
+			row := scoreRow(p)
+			summary, ok := NightSummary(row.Sleep)
+			if !row.SleepEstimated || !ok || !summary.SleepEstimated || summary.TotalMin != 427 {
+				t.Fatalf("expected estimated Sleep on both day and night, got day flag %t and summary %+v", row.SleepEstimated, summary)
+			}
+			if deref(row.SleepActualMin) != 427 || deref(row.SleepPerformance) != 89 || deref(row.SleepQuality) != 89 {
+				t.Fatalf("sleep actual/performance/quality = %d/%d/%d, want 427/89/89", deref(row.SleepActualMin), deref(row.SleepPerformance), deref(row.SleepQuality))
+			}
+			if got := deref(row.Recovery); got != tc.want || (row.Recovery == nil) != (tc.want == 0) {
+				t.Errorf("recovery = %d, want %d (0 means null)", got, tc.want)
+			}
+			if got := deref(row.Readiness); got != tc.want || (row.Readiness == nil) != (tc.want == 0) {
+				t.Errorf("readiness = %d, want %d (0 means null)", got, tc.want)
+			}
+		})
+	}
+}

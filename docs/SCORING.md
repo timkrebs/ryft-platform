@@ -148,8 +148,8 @@ here first.
 
 **No heart rate** (`no-heart-rate-source`, info): data arrived in the last 7 days but no
 heart rate (an iPhone alone, or a tracker that does not share it with Apple Health).
-Strain, recovery and readiness all start from heart rate, so the card says what is
-missing instead of leaving the user with empty scores.
+The card explains which scores a heart-rate source can help fill. Time in bed alone
+gives estimated Sleep and leaves Recovery and Readiness empty.
 
 ## Steps and active energy
 
@@ -750,6 +750,12 @@ night window covers), also from one source. Pauses under **30 min** join one nap
 counts from **20 min** asleep; the day's total is capped at **90 min**. That is
 `daily_scores.nap_min` (`0` without naps).
 
+A night recorded only as time in bed estimates asleep minutes at 90 % of that time. The night still
+has sleep need, debt, performance and quality, and carries `sleep_estimated: true`.
+Estimated sleep performance drops out of both Recovery and Readiness. Recovery renormalises
+over available HRV, resting HR and respiratory rate. Without those signals both scores are null.
+Readiness with any Recovery uses the same path as a night without sleep, including the overreach penalty.
+
 **Need, term by term.**
 
 | Term | Value | Column |
@@ -781,9 +787,9 @@ around the same times → 85, ± 45 min → 55.
 per user and Sunday; skipped when the last estimate is younger than 6 days):
 
 1. take the last **30** scored days up to today;
-2. a night *qualifies* when that morning's recovery is **≥ 67** and the day before had a
+2. a measured night *qualifies* when that morning's recovery is **≥ 67** and the day before had a
    strain **< 10** (no score that day counts as easy);
-3. with at least **14** nights of sleep and **7** qualifying ones, the estimate is the
+3. with at least **14** measured nights and **7** qualifying ones, the estimate is the
    median minutes asleep of the qualifying nights, clamped to **360–570**;
 4. it is stored as `sleep_base_learned_min` / `_at`. Unless the user set the baseline by
    hand (`sleep_base_source = manual`, which wins), it becomes `sleep_base_min` with
@@ -882,7 +888,7 @@ a week without data does not shorten it). Three counts come out of that window:
 
 | Count | What it is | Stored as |
 | --- | --- | --- |
-| `W` | days in the window with data: an overnight HRV, a resting HR or a respiratory rate, a strain (heart-rate minutes or a logged session), a night's sleep, steps or active energy (`store.History.HasData`, from `store.dataColumns`), 0–30. A day with only an SpO2, a nap, time in bed, a single heart-rate sample or a workout without heart rate does not count: rare, and it errs toward `short_history` | not stored |
+| `W` | days in the window with data: an overnight HRV, a resting HR or a respiratory rate, a strain (heart-rate minutes or a logged session), a measured night's sleep, steps or active energy (`store.History.HasData`), 0–30. A day with only an SpO2, a nap, estimated sleep, a single heart-rate sample or a workout without heart rate does not count: rare, and it errs toward `short_history` | not stored |
 | `H` | of them, days with an overnight HRV (`hrv_ms > 0`): the N of the ln-HRV baseline | `baseline_hrv_days` (migration 0027) |
 | `R` | of them, days with a resting HR (`rhr > 0`): the N of the resting-HR baseline | `baseline_rhr_days` (0027) |
 
@@ -1296,7 +1302,7 @@ of D's recovery and the `training_load` of **D − 1**, computed on read; no sto
 version stays. It reuses the Fitness load (above) instead of a second load model: no 42-day/7-day
 fitness-fatigue model (D331 says why).
 
-**Recovery.** `DailyScore.recovery` (`wearable`); else, while `recovery.checkin` is on for the account, the
+**Recovery.** `DailyScore.recovery` on a wearable night (D291); otherwise, while `recovery.checkin` is on, the
 `recovery_score` of D's current check-in (`checkin`, 0–100); else none. A `wearable` recovery on a day calibrating
 with `calibrating_reason` `short_history` or `null` gives none (`no_hrv` and `no_rhr` do not end by waiting, so they
 do not withhold it). A day with an athlete status (D332) gives none.
@@ -1401,7 +1407,7 @@ Wittmann et al. (2006)'s MSF − MSW with the weekend standing in for free days 
 
 ## Model version
 
-`internal/scoring/version.go` names the model, `ModelVersion = "2026.12.2"`
+`internal/scoring/version.go` names the model, `ModelVersion = "2026.12.3"`
 (year.month.n). Scoring writes it on every `daily_scores` row and every workout it puts
 a load on (`model_version`, migration 0018); rows scored before 2026-10-20 have `null`
 until they are rescored. `GET /v1/model` serves it with the changelog
@@ -1449,6 +1455,7 @@ digest and the field digest did not (CI runs it: the `golden-guard` job).
 
 | Version | Date | What moved | Decisions |
 | --- | --- | --- | --- |
+| 2026.12.3 | 2026-12-02 | Time in bed alone gives estimated Sleep. Recovery and Readiness use the available measured signals. Today uses the wearable-night rule for its strain target. | D340 |
 | 2026.12.2 | 2026-12-02 | Latest positive resting HR, one highest-BPM reading per timestamp after source selection, no measured minutes from zero-only heart rate, and union-based ranking of in-bed-only sources. Rescore chunks walk civil dates and scoring resolves each date's local bounds. Sleep and nap cutoffs are the civil date's local clock times (a skipped time is the transition, a repeated one its first occurrence), so consecutive days' windows tile across DST (RFT-186 F2); this moves `sleep`, nap credit and sleep need (and the Sleep and Recovery that follow) only on days with a local clock change. Workout `trimp` is unchanged (RFT-186 F3's split was reverted, D351 item 3). The input-admission floor stays at 2026.12.1. Rescore 455 days after the deploy (RYFT Age stays on meanwhile: 2026.12.1 days are admitted). | D351 |
 | 2026.12.1 | 2026-12-02 | Heart-zone keys are absent without heart rate (a 0 reading or a 0 average is missing, not measured; two samples at one instant do not hide a workout's average), and overlapping average-only workouts and sampled time count once. RYFT Age's heart-zone average leaves out days without heart rate; steps and sleep still use them. RYFT Age uses each day’s own resting heart rate and, for in-bed-only nights, the union of the time-in-bed records (`details.sleep_in_bed_union_min`: overlapping records count once; the sleep columns keep the sum). Details record both kinds of provenance. The two day keys and RYFT Age’s resting HR and device sleep inputs require this model or later. Rescore 455 days before enabling RYFT Age; a stored RYFT Age week is kept as stored until its window is rescored. `affects`: `[]`. | D339 |
 | 2026.11.3 | 2026-11-30 | Heart-zone minutes per day: `details.heart_zone_minutes` and `details.hr_minutes_awake` (see Heart-zone minutes per day), written only under a consent that names RYFT Age (`model.NamesRyftAge`, empty until 2026-12-01, D337) and for `year(day) − birth_year ≥ 19`. No stored score or trend metric moves; the golden files change only in `model_version` (no golden consent names RYFT Age). Rescore: the routine one after the deploy (moves `model_version`, fills no key); the one that fills the keys runs once 2026-12-01 is in force (every consenting account, 400 days; OPERATIONS → Rescoring). `affects`: `[]`. | D334, D336 |

@@ -136,16 +136,17 @@ func NightSummary(n store.SleepNight) (s model.SleepSummary, ok bool) {
 		quality = *n.Quality
 	}
 	return model.SleepSummary{
-		Start:        n.Start.UTC(),
-		End:          n.End.UTC(),
-		TotalMin:     total,
-		InBedMin:     inBed,
-		Efficiency:   SleepEfficiency(total, inBed),
-		Stages:       SleepStageBreakdown(val(n.DeepMin), val(n.LightMin), val(n.REMMin), val(n.AwakeMin), inBed),
-		Quality:      quality,
-		QualityLabel: SleepQualityLabel(quality),
-		Restorative:  restorative,
-		HasStages:    n.HasStages,
+		Start:          n.Start.UTC(),
+		End:            n.End.UTC(),
+		TotalMin:       total,
+		InBedMin:       inBed,
+		Efficiency:     SleepEfficiency(total, inBed),
+		Stages:         SleepStageBreakdown(val(n.DeepMin), val(n.LightMin), val(n.REMMin), val(n.AwakeMin), inBed),
+		Quality:        quality,
+		QualityLabel:   SleepQualityLabel(quality),
+		Restorative:    restorative,
+		HasStages:      n.HasStages,
+		SleepEstimated: n.InBedOnly,
 	}, true
 }
 
@@ -380,7 +381,7 @@ func LearnedSleepBase(hist []store.History) (int, bool) {
 	nights := 0
 	var mins []int
 	for _, h := range hist {
-		if h.SleepActualMin == nil || *h.SleepActualMin <= 0 {
+		if h.SleepInBedOnly || h.SleepActualMin == nil || *h.SleepActualMin <= 0 {
 			continue
 		}
 		nights++

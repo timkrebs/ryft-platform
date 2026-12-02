@@ -38,7 +38,7 @@ func TestTodayRecommendationReads(t *testing.T) {
 			VALUES ($1,$2::date,0,0,'{}'::uuid[],jsonb_build_object('sleep_start',$3::text,'sleep_end',$4::text))`,
 			u, date(offset), date(offset-1)+"T23:00:00+01:00", date(offset)+"T07:00:00+01:00")
 	}
-	exec(`UPDATE daily_scores SET recovery=72,trimp=500,hr_min=60,calibrating_reason='no_hrv',
+	exec(`UPDATE daily_scores SET recovery=72,sleep_has_stages=true,trimp=500,hr_min=60,calibrating_reason='no_hrv',
 		baseline_hrv_days=0,baseline_rhr_days=10 WHERE user_id=$1 AND day=$2::date`, u, day)
 	exec(`INSERT INTO athlete_status_periods (user_id,status,from_date,until_date)
 		VALUES ($1,'sick',$2::date,$3::date), ($1,'on_break',$4::date,$4::date)`,
@@ -114,22 +114,22 @@ func TestTodayRecommendationReads(t *testing.T) {
 		reason   *string
 		recovery *int
 	}{
-		{1, ptr(model.CalibratingShortHistory), nil},
+		{1, ptr(model.CalibratingShortHistory), ptr(50)},
 		{2, ptr(model.CalibratingShortHistory), ptr(72)},
 		{3, nil, ptr(72)},
 		{4, ptr(model.CalibratingNoRHR), ptr(72)},
 		{5, nil, nil},
 	} {
-		exec(`INSERT INTO daily_scores (user_id,day,recovery,calibrating_reason,baseline_hrv_days,baseline_rhr_days)
-			VALUES ($1,$2::date,$3,$4,0,0)`, u, date(test.offset), test.recovery, test.reason)
+		exec(`INSERT INTO daily_scores (user_id,day,recovery,calibrating_reason,baseline_hrv_days,baseline_rhr_days,sleep_has_stages)
+			VALUES ($1,$2::date,$3,$4,0,0,$5)`, u, date(test.offset), test.recovery, test.reason, test.offset >= 2 && test.offset <= 4)
 	}
 	exec(`INSERT INTO recovery_checkins (user_id,wake_date,bedtime,wake_time,tz_offset_sec,perceived_sleep_quality,
 		perceived_freshness,soreness,sleep_duration_min,recovery_score,components,model_version)
-		VALUES ($1,$2::date,$3,$4,0,1,1,false,480,0,'{}'::jsonb,'test.1')`,
+		VALUES ($1,$2::date,$3,$4,0,1,1,false,480,60,'{}'::jsonb,'test.1')`,
 		u, date(1), base.Add(23*time.Hour), base.Add(31*time.Hour))
 	checkin := assertDay(1).StrainTarget
-	if checkin == nil || checkin.RecoverySource != model.RecoverySourceCheckin || checkin.Recovery != 0 {
-		t.Fatalf("calibrating day with check-in recovery of zero: %+v", checkin)
+	if checkin == nil || checkin.RecoverySource != model.RecoverySourceCheckin || checkin.Recovery != 60 {
+		t.Fatalf("calibrating day with check-in recovery of 60: %+v", checkin)
 	}
 	for _, offset := range []int{2, 3, 5} {
 		if target := assertDay(offset).StrainTarget; target != nil {
@@ -142,5 +142,16 @@ func TestTodayRecommendationReads(t *testing.T) {
 	rr.flags(nil, nil)
 	if target := assertDay(1).StrainTarget; target != nil {
 		t.Fatalf("check-in flag off: %+v", target)
+	}
+}
+
+func TestTargetRecoveryForDayWearer(t *testing.T) {
+	day := model.DailyScore{Day: "2026-12-02", Recovery: ptr(50)}
+	got, source, ok := targetRecovery(day, map[string]int{day.Day: 60})
+	if got != 60 || source != model.RecoverySourceCheckin || !ok {
+		t.Errorf("target recovery = %d (%s, %t), want 60 (checkin, true)", got, source, ok)
+	}
+	if _, _, ok := targetRecovery(day, nil); ok {
+		t.Error("non-wearable night without a check-in supplied target recovery")
 	}
 }

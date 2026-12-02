@@ -44,7 +44,7 @@ func TestScoreHistoryHasData(t *testing.T) {
 	if dataIn("") {
 		t.Fatal("a stored row without data has data")
 	}
-	for _, c := range dataColumns {
+	for _, c := range append(slices.Clone(dataColumns), "sleep_actual_min") {
 		if !dataIn(c) {
 			t.Errorf("a row with only %s set has no data", c)
 		}
@@ -53,6 +53,13 @@ func TestScoreHistoryHasData(t *testing.T) {
 		if dataIn(c) {
 			t.Errorf("a row with only %s set has data; it is not in dataColumns", c)
 		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE daily_scores SET sleep_actual_min = 427,
+		details = '{"sleep_in_bed_only":true}' WHERE user_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if dataIn("") || !dataIn("rhr") {
+		t.Error("in-bed-only sleep should count only when another input is present")
 	}
 }
 
@@ -70,7 +77,8 @@ func TestHistoryInputsCoverHistory(t *testing.T) {
 		// or by presence ("col IS NULL": the steps a day gains with every sync
 		// change no later day), or a day gaining only that would move W without a
 		// re-score of the days after it.
-		"HasData": nil,
+		"HasData":        {"sleep_actual_min", sleepInBedOnlyInput},
+		"SleepInBedOnly": {sleepInBedOnlyInput},
 	}
 	for _, c := range dataColumns {
 		switch {
@@ -111,7 +119,7 @@ func TestHistoryInputsCoverHistory(t *testing.T) {
 	}
 	// The old row's CTE selects each column once, presence entries included.
 	if got := inputColumns(historyInputs); !slices.Equal(got, []string{"hrv_ms", "rhr", "resp_rate", "strain",
-		"sleep_need_min", "sleep_actual_min", "sleep_start", "sleep_end", "nap_min", "steps", "active_kcal", "resting_kcal"}) {
+		"sleep_need_min", "sleep_actual_min", "sleep_start", "sleep_end", "nap_min", "steps", "active_kcal", "resting_kcal", "details"}) {
 		t.Errorf("inputColumns: %v", got)
 	}
 }

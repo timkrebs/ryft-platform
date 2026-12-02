@@ -361,14 +361,15 @@ latest stored baseline. No extra tables or rollups: 90 rows per request.
 **Recovery (1–100).** Sub-scores map a z-score through `100 / (1 + e^(-1.2 z))`
 (z=0 → 50, +1 → 77, −1 → 23). Weights: HRV 0.45, resting HR 0.25 (lower is better),
 sleep performance 0.25, respiratory rate 0.05 (higher is worse — the illness tell).
-Missing signals drop out and the weights renormalise. Bands: ≥67 green, 34–66 yellow,
+Missing signals and estimated sleep performance drop out and the weights renormalise.
+With only estimated sleep and no overnight HRV, resting HR or respiratory rate, Recovery is null. Bands: ≥67 green, 34–66 yellow,
 <34 red.
 
 **Readiness (1–100) and state.** The Today screen's headline:
 `round(0.6 · recovery + 0.4 · sleep performance)`, minus an overreach penalty when
 yesterday's strain was above 14 on a recovery below 50 — 0 points at strain 14
-ramping linearly to 10 at strain 21. Without a night of sleep, readiness is
-recovery alone (the weights renormalise); without recovery it is `null`. `state` is
+ramping linearly to 10 at strain 21. With missing or estimated sleep, Readiness starts from Recovery alone
+and applies the same penalty. Without Recovery it is `null`. `state` is
 the word under the greeting: `balanced` ≥ 67, `strained` 34–66, `depleted` < 34,
 `calibrating` while fewer than 7 nights of baseline exist or there is no readiness.
 Both are stored on `daily_scores` (migration 0002); the penalty is in
@@ -393,7 +394,8 @@ day it started; the day's strain counts only that day's samples.
 **Sleep.** `need = base + min(60, 3 · yesterday's strain) + min(60, 0.3 · debt) −
 yesterday's naps (≤ 90)`, each term stored on `daily_scores`, where debt is the shortfall
 over the last 7 nights with 0.7/day decay. `performance = actual / need`, capped at 100.
-If a source records only `inbed` (old firmware), 90 % of it counts as asleep. The night
+If a source records only `inbed`, Sleep estimates asleep minutes at 90 % of time in bed and marks them
+with `sleep_estimated`. The night
 is the longest block of sleep in its window; other blocks ending from 10:00, and sleep
 ending 13:00–20:00, are naps. `base` is learned weekly from good nights unless the user
 set it. Details, quality and consistency: [`SCORING.md`](SCORING.md) → Sleep.

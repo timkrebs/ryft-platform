@@ -25,10 +25,11 @@ import (
 // (constant heart rate per stretch makes it arithmetic), and written down
 // there: nothing is snapshotted from the code.
 type sourceFixture struct {
-	Name  string   `json:"name"`
-	Notes []string `json:"notes"`
-	TZ    string   `json:"tz"`
-	Days  []struct {
+	SleepBaseMin *int     `json:"sleep_base_min"`
+	Name         string   `json:"name"`
+	Notes        []string `json:"notes"`
+	TZ           string   `json:"tz"`
+	Days         []struct {
 		Day    string `json:"day"`
 		Repeat int    `json:"repeat"` // the same data on this many days, ending on Day
 		Series []struct {
@@ -65,19 +66,22 @@ type sourceFixture struct {
 }
 
 type dayExpect struct {
-	HRHours       map[string]int `json:"hr_hours"`
-	RHR           float64        `json:"rhr"`
-	HRMin         float64        `json:"hr_min"`
-	ZoneMin       [5]float64     `json:"zone_min"`
-	Strain        *float64       `json:"strain"` // null: no heart rate, no strain
-	Steps         int            `json:"steps"`
-	ActiveKcal    int            `json:"active_kcal"`
-	SleepSource   string         `json:"sleep_source"` // "": no night
-	AsleepMin     int            `json:"asleep_min"`
-	HasStages     bool           `json:"has_stages"`
-	WorkoutSource string         `json:"workout_source"`
-	ReadinessNull bool           `json:"readiness_null"`
-	State         string         `json:"state"` // checked by the engine test when set
+	SleepEstimated   bool           `json:"sleep_estimated"`
+	SleepPerformance *int           `json:"sleep_performance"`
+	RecoveryNull     bool           `json:"recovery_null"`
+	HRHours          map[string]int `json:"hr_hours"`
+	RHR              float64        `json:"rhr"`
+	HRMin            float64        `json:"hr_min"`
+	ZoneMin          [5]float64     `json:"zone_min"`
+	Strain           *float64       `json:"strain"` // null: no heart rate, no strain
+	Steps            int            `json:"steps"`
+	ActiveKcal       int            `json:"active_kcal"`
+	SleepSource      string         `json:"sleep_source"` // "": no night
+	AsleepMin        int            `json:"asleep_min"`
+	HasStages        bool           `json:"has_stages"`
+	WorkoutSource    string         `json:"workout_source"`
+	ReadinessNull    bool           `json:"readiness_null"`
+	State            string         `json:"state"` // checked by the engine test when set
 	// calibrating_reason, checked by the engine test when set ("none": null).
 	CalibratingReason string `json:"calibrating_reason"`
 }
@@ -265,6 +269,10 @@ func checkFixtureDay(t *testing.T, d fixtureDay, all []model.Sample, segs []mode
 			want, e.AsleepMin, e.HasStages)
 	}
 
+	if sleep.InBedOnly != e.SleepEstimated {
+		t.Errorf("%ssleep estimated %t, want %t", at, sleep.InBedOnly, e.SleepEstimated)
+	}
+
 	for _, w := range d.workouts {
 		from, to := SampleWindow(w.Start, WorkoutWindowEnd(w))
 		in := WorkoutSamples(w, samplesOf(all, model.SampleHeartRate, from, to))
@@ -345,7 +353,7 @@ func TestEngineSourceFixtures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st, engine, user := engineStore(t)
 			ctx := context.Background()
-			if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &f.TZ}, nil); err != nil {
+			if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &f.TZ, SleepBaseMin: f.SleepBaseMin}, nil); err != nil {
 				t.Fatal(err)
 			}
 			days := f.expand(t)
@@ -401,6 +409,15 @@ func checkEngineDay(t *testing.T, s model.DailyScore, e dayExpect) {
 	}
 	if want := e.AsleepMin; (want == 0) != (s.SleepActualMin == nil) || (want > 0 && *s.SleepActualMin != want) {
 		t.Errorf("%sstored sleep %v, want %d", at, s.SleepActualMin, want)
+	}
+	if s.SleepEstimated != e.SleepEstimated {
+		t.Errorf("%sstored sleep estimated %t, want %t", at, s.SleepEstimated, e.SleepEstimated)
+	}
+	if e.SleepPerformance != nil && deref(s.SleepPerformance) != *e.SleepPerformance {
+		t.Errorf("%ssleep performance %d, want %d", at, deref(s.SleepPerformance), *e.SleepPerformance)
+	}
+	if e.RecoveryNull && s.Recovery != nil {
+		t.Errorf("%srecovery %d, want none", at, *s.Recovery)
 	}
 	if e.ReadinessNull && s.Readiness != nil {
 		t.Errorf("%sreadiness %d, want none", at, *s.Readiness)

@@ -74,7 +74,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Content type | Requests and responses are `application/json`, UTF-8. Request bodies reject unknown fields (`400`). Max request body 32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB for everything else (`413`). |
 | Text | Strings never contain U+0000 (NUL), which the database cannot store: a `\u0000` in a string of a request body is `422`, `%00` in the path or query `400` (Errors → **NUL**). Strip it from every string the app sends (typed text and HealthKit-derived names); `POST /v1/sync` removes it itself and accepts the page. |
 | Keys | `snake_case`. The app decodes with `.convertFromSnakeCase`. |
-| Timestamps | RFC 3339 strings, e.g. `"2026-10-18T05:12:00Z"`; fractional seconds may appear. |
+| Timestamps | RFC 3339 strings, e.g. `"2026-10-18T04:55:00Z"`; fractional seconds may appear. |
 | Days | `YYYY-MM-DD`, a calendar day in the user's timezone (`users.tz`, see `GET /v1/me`). The night that *ends* on day D belongs to D. |
 | Nullability | A field typed `T?` below is `null` when unknown; a few `Workout` fields are *omitted* instead (noted per field), so decode every `T?` as optional. Fields not marked `?` are always present and non-null. |
 | UUIDs | Every id in the body of `POST /v1/train/import` (plan, day, plan exercise, exercise, session, set, `exercise_id`, `plan_day_id`, `plan_exercise_id`) is parsed as a UUID, so **upper or lower case is accepted** (Swift's `JSONEncoder` writes upper case) and means the same id: comparisons, `id_taken`, `newer_on_server` and the stored value do not depend on the case sent. Every id the server writes, `results[].id` of `POST /v1/train/import` included, is **lower case**; compare ids as UUIDs, not as strings. |
@@ -2191,6 +2191,16 @@ scored days in `[from, to]`, oldest first; days that were never scored are absen
   "details": { … }, "computed_at": "2026-10-18T07:15:02.123456Z" }
 ```
 
+An in-bed-only night still reports Sleep, including estimated actual minutes, performance and quality, plus sleep
+need and debt. Recovery uses the available HRV, resting heart rate and respiratory rate. Without those signals,
+Recovery and Readiness are both `null`. Readiness uses Recovery without a sleep-performance term on these nights.
+
+<!-- type: model.DailyScore shape -->
+```json
+{ "day": "2026-12-02", "sleep_estimated": true, "sleep_actual_min": 427, "sleep_performance": 89,
+  "sleep_need_min": 480, "sleep_debt_min": 0, "sleep_quality": 89, "recovery": null, "readiness": null }
+```
+
 `DailyScore`:
 
 | Field | Type | Notes |
@@ -2214,6 +2224,7 @@ scored days in `[from, to]`, oldest first; days that were never scored are absen
 | `sleep_quality` | int? | 0–100, the night's quality (`DayDetail.sleep.quality`, `SCORING.md` → Sleep): `0.6·performance + 0.2·efficiency + 0.2·restorative`. `null` without a night. |
 | `sleep_consistency` | int? | 0–100: how regular bedtime and wake time were over the last 7 nights, `100 − 0.5·(σ bedtime + σ wake time)` in minutes. Needs 5 nights with data, else `null`. |
 | `sleep_actual_min` | int? | Minutes asleep last night. |
+| `sleep_estimated` | bool? | Present as `true` when asleep minutes are estimated from time in bed alone. |
 | `sleep_debt_min` | int? | Decayed shortfall of the 7 nights before last night. |
 | `hrv_ms` | number? | Overnight mean SDNN, ms; RMSSD instead on a day whose `coverage.hrv_metric` is `rmssd` (Connections, from the platform PR `connect/scoring`). Never compare values of different metrics. |
 | `rhr` | number? | Resting HR, bpm. |
@@ -2564,8 +2575,8 @@ A day with a status: no target, the other two as usual.
 | `form_state` | string? | `fresh`, `neutral` or `fatigued` (**closed**), from the combined loads against the `training_load` band (below). `null` exactly when `form` is. |
 | `reasons` | `[string]` | Why the range is where it is, recovery first: `recovery_high` (≥ 67), `recovery_medium` (34–66), `recovery_low` (< 34); then `load_above_usual` (`form_state` `fatigued`), `load_below_usual` (`fresh` with `recovery_high`: the range moved up). **Open**: ignore a value you don't know. |
 
-**When it is `null`:** the flag is off for the account; the day has no recovery (neither `DailyScore.recovery` nor,
-while `recovery.checkin` is on, a current check-in); the recovery is a wearable one on a day that is `calibrating`
+**When it is `null`:** the flag is off for the account; the day has neither a wearable night nor,
+while `recovery.checkin` is on, a current check-in; the recovery is a wearable one on a day that is `calibrating`
 with `calibrating_reason` `short_history` or `null` (fewer than 7 nights of baseline, or a reason not known); or the
 day has an `athlete_status`. `no_hrv` and `no_rhr` do not withhold it: waiting does not end them, and a check-in
 recovery is used whatever the day's `calibrating` (a phone-only account is always calibrating). Then the app shows
@@ -2573,8 +2584,8 @@ the fixed band, labelled as a band.
 
 **How it is computed** (a pure function, `SCORING.md` → **Strain target**; pinned by its tests):
 
-1. The recovery: `DailyScore.recovery` when it is not `null` (`wearable`); else, while `recovery.checkin` is on, the
-   `recovery_score` of the day's current, not superseded check-in (`checkin`); else no target.
+1. The recovery is `DailyScore.recovery` on a wearable night (D291). Otherwise, while `recovery.checkin` is on,
+   use the day's current check-in (`checkin`). Without either source there is no target.
 2. The base range is centred on `6 + 0.1 × recovery` and 4 wide: `min = 4 + 0.1 × recovery`, `max = 8 + 0.1 ×
    recovery` (recovery 72: 11.2–15.2; 50: 9.0–13.0; 20: 6.0–10.0).
 3. The load: `training_load` as of the **day before** `day` (so today's training never moves today's target),
@@ -2638,12 +2649,12 @@ malformed day. `sleep` is `null` when no sleep was recorded for the night ending
 ```json
 {
   "start": "2026-10-17T21:00:00Z", "end": "2026-10-18T05:12:00Z",
-  "total_min": 468, "in_bed_min": 492, "efficiency": 95,
-  "stages": [ {"stage":"deep","min":112,"pct":24}, {"stage":"light","min":261,"pct":56},
-              {"stage":"rem","min":95,"pct":20},  {"stage":"awake","min":10,"pct":2} ],
-  "quality": 91, "quality_label": "good", "restorative": 100, "has_stages": true,
-  "need": { "base": 460, "strain": 37, "debt": 41, "nap_credit": 0, "total": 538 },
-  "segments": [ {"stage":"light","start":"2026-10-17T21:12:00Z","end":"2026-10-17T21:40:00Z"}, … ]
+  "total_min": 427, "in_bed_min": 475, "efficiency": 90, "sleep_estimated": true,
+  "stages": [ {"stage":"deep","min":0,"pct":0}, {"stage":"light","min":0,"pct":0},
+              {"stage":"rem","min":0,"pct":0}, {"stage":"awake","min":0,"pct":0} ],
+  "quality": 89, "quality_label": "good", "restorative": 89, "has_stages": false,
+  "need": { "base": 480, "strain": 0, "debt": 0, "nap_credit": 0, "total": 480 },
+  "segments": []
 }
 ```
 
@@ -2651,6 +2662,7 @@ malformed day. `sleep` is `null` when no sleep was recorded for the night ending
 | --- | --- | --- |
 | `start`, `end` | timestamp | First and last sleep segment of the night (including `inbed`). |
 | `total_min` | int | Minutes asleep (= `score.sleep_actual_min`). |
+| `sleep_estimated` | bool? | Present as `true` when `total_min` is estimated from time in bed alone. Also served on `SleepDay`. |
 | `in_bed_min` | int | Recorded time in bed; without an `inbed` record, the span `start`→`end`; never less than asleep + awake. |
 | `efficiency` | int | `round(100 · total_min / in_bed_min)`, 0–100. |
 | `stages` | `[SleepStage]` | Always four entries in this order: `deep`, `light`, `rem`, `awake`. HealthKit `core` is reported as `light`. |
@@ -2731,9 +2743,9 @@ default today. `422` on another `range`, `400` on a malformed `to`.
 ```json
 {
   "range": "week", "from": "2026-10-12", "to": "2026-10-18", "nights": 7,
-  "days": [ { "day": "2026-10-12", "start": "…", "end": "…", "total_min": 475, "in_bed_min": 511,
-              "efficiency": 93, "stages": [ … ], "quality": 93, "quality_label": "good", "restorative": 96,
-              "has_stages": true, "consistency": 84, "nap_min": 0 }, … ],
+  "days": [ { "day": "2026-10-12", "start": "…", "end": "…", "total_min": 427, "in_bed_min": 475,
+              "efficiency": 90, "stages": [ … ], "quality": 89, "quality_label": "good", "restorative": 89,
+              "has_stages": false, "sleep_estimated": true, "consistency": 84, "nap_min": 0 }, … ],
   "avg_total_min": 455, "avg_in_bed_min": 486, "avg_efficiency": 94, "avg_quality": 90, "avg_consistency": 83,
   "avg_stages": [ {"stage":"deep","min":85,"pct":19}, … ],
   "bedtimes": [ { "day": "2026-10-12", "bed": "2026-10-11T21:08:00Z", "wake": "2026-10-12T05:01:00Z" }, … ]
@@ -5037,6 +5049,7 @@ struct DailyScore: Codable, Identifiable {
     let sleepPerformance: Int?
     let sleepNeedMin: Int?
     let sleepActualMin: Int?
+    let sleepEstimated: Bool?
     let sleepDebtMin: Int?
     let sleepNeedBaseMin: Int?
     let sleepNeedStrainMin: Int?
@@ -5390,6 +5403,7 @@ struct SleepDetail: Codable {
     let start: Date
     let end: Date
     let totalMin: Int
+    let sleepEstimated: Bool?
     let inBedMin: Int
     let efficiency: Int
     let stages: [SleepStage]
@@ -5444,6 +5458,7 @@ struct SleepDay: Codable, Identifiable {
     let start: Date
     let end: Date
     let totalMin: Int
+    let sleepEstimated: Bool?
     let inBedMin: Int
     let efficiency: Int
     let stages: [SleepStage]
@@ -6355,6 +6370,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-12-02 | **Estimated Sleep (D340, RFT-176).** `DailyScore`, `SleepDetail` and `SleepDay` add optional `sleep_estimated`, present as `true` on nights recorded only as time in bed. `recovery` and `readiness` are now `null` more often, including phone-only nights with no HRV, resting heart rate or respiratory rate. The daily strain target follows the wearable-night rule and uses an eligible check-in on other nights when enabled. **Swift:** `sleepEstimated: Bool?` on all three shapes. |
 | 2026-12-02 | **RYFT Age follow-ups (D351, RFT-186).** Model 2026.12.2 uses the latest positive resting heart rate and collapses simultaneous heart-rate readings. Zero-only heart-rate days count as missing, and time-in-bed-only source ranking uses the union. A deleted check-in immediately invalidates weeks whose windows include it. If the live headline lacks data during a rescore, the latest held closed week can supply the headline, with `locked`, `window` and `trend` null and `options` empty: `status` `ok` or `preliminary` with `window: null` marks it. `GET /v1/workouts/{id}`: `hr[]` holds one point per instant (the higher of two simultaneous readings), and an `avg_hr`/`max_hr` derived from the curve when the workout has none follows it. No field, route or code changes. **Numbers that move (model 2026.12.2, behaviour only):** (1) **Sleep cutoffs on clock-change days.** The night window (D−1 20:00 to D 13:00) and the nap window (to D 20:00) are the civil date plus those local clock times, not hours elapsed from local midnight. On a date with a clock change in the account's zone (for example Europe/Berlin 2026-03-29 and 2026-10-25, or America/Santiago 2026-09-06, where midnight is skipped), `sleep`, nap credit and sleep need, and what follows from them (the Sleep and Recovery scores), can differ from before; a block can no longer count both as one day's nap and in the next night. Other days are unchanged. `Workout.trimp` and heart-zone minutes are unchanged. (2) **History after a check-in delete:** the erased weeks of `RyftAgeWeek` are rebuilt on the next eligible age read back to the earliest erased week (within the 52 stored weeks), not only the newest 12. **The app:** treat `window: null` on a non-locked age as the held headline (no window progress, no what-if); expect the numbers above to move after the rescore. **Swift:** none; the mirror already decodes these nullable fields. |
 | 2026-12-02 | **`SessionExercise.shown_target_kg` (D352, RFT-188).** `PUT /v1/sessions/{id}` accepts the optional target shown during the session, and every `Session` echoes it as a number or null. The server stores it but `PlanTarget.target_kg` doesn't use it yet: every attempt, a late-synced one too, is replayed in start order under the existing rule (D349), so `target_kg` is the same with or without the field. **Old builds:** behavior stays the same and saves without the field keep any stored value. **The app:** after a `Session` response carries the key, send the `target_kg` from `GET /v1/plans/today` that was displayed for the exercise. **Swift:** `SessionExercise.shownTargetKg: Double?`. |
 | 2026-12-02 | **Served numbers as shown (D349, RFT-173).** No field, route, code or shape changes; three served values follow their documented rule, computed on read, so nothing stored moves and there is no model version. **`PlanTarget.target_kg`** (`GET /v1/plans/today`, kind `kg` with a linear progression): each attempt whose session starts from this release on is scored against the weight it was shown (the 2.5 kg-rounded target), so lifting the shown weight counts as met; before, a target off the grid (e.g. `target_value` 101, or `increment_kg` 1) showed a rounded weight but needed the unrounded one, and doing what was shown ended in a 10 % deload. The deload is 10 % off the shown weight. Attempts whose session started before keep the old rule, so the target served right after the release is the one served before it; the rule changes the next targets only. **`hrr_bpm`:** the sum of the readings divided by their number, rounded once to one decimal, half away from zero, now in exact decimal arithmetic (19.8, 18.0, 18.3 and 18.1 served 18.5, now 18.6); on a day whose midnight is skipped (America/Santiago in September) the readings are the day's from 01:00 to midnight, no longer 23:00 the evening before to 23:00. **`DayEnergy.resting_kcal` today** (`partial_day: true`): on a day whose midnight is skipped (the day starts at 01:00, e.g. America/Santiago in September) the elapsed share runs from 01:00, no longer an hour ahead. **The app:** nothing to do; show the values as served. **Swift:** none. |

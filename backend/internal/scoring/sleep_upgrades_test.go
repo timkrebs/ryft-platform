@@ -147,6 +147,11 @@ func TestLearnedSleepBase(t *testing.T) {
 	if got, ok := LearnedSleepBase(long); !ok || got != 570 {
 		t.Fatalf("clamped to 570: %d %v", got, ok)
 	}
+	estimated := slices.Clone(hist)
+	estimated[0].SleepInBedOnly = true
+	if got, ok := LearnedSleepBase(estimated[:14]); ok {
+		t.Errorf("13 measured nights and one estimated night learned %d min; want no estimate", got)
+	}
 }
 
 // nights with bedtimes and wake times offset by ±spread minutes around 23:00 and 07:00.

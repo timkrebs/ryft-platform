@@ -200,6 +200,14 @@ func sleepNeed(baseMin int, hist []store.History, b baselineSet, n overnight, lo
 	return s
 }
 
+// measuredSleepPerformance is the sleep input shared by Recovery and Readiness (D340).
+func measuredSleepPerformance(sleep SleepTotals, performance *int) *int {
+	if sleep.InBedOnly {
+		return nil
+	}
+	return performance
+}
+
 // recoveryOf scores the night's signals against their baselines (Recovery).
 func recoveryOf(n overnight, b baselineSet, sleepPerf *int) RecoveryResult {
 	return Recovery(RecoveryInputs{
@@ -207,7 +215,7 @@ func recoveryOf(n overnight, b baselineSet, sleepPerf *int) RecoveryResult {
 		LnHRVBase:        b.lnHRVBase,
 		RHRBase:          b.rhrBase,
 		RespBase:         b.respBase,
-		SleepPerformance: sleepPerf,
+		SleepPerformance: measuredSleepPerformance(n.sleep, sleepPerf),
 	})
 }
 
@@ -509,7 +517,7 @@ func sleepNight(day string, sleep SleepTotals, perf *int) store.SleepNight {
 	start, end, inBed := sleep.Start.UTC(), sleep.End.UTC(), InBedMinutes(sleep)
 	return store.SleepNight{Day: day, Start: &start, End: &end, TotalMin: &sleep.AsleepMin,
 		InBedMin: &inBed, DeepMin: &sleep.DeepMin, LightMin: &sleep.CoreMin, REMMin: &sleep.REMMin,
-		AwakeMin: &sleep.AwakeMin, HasStages: sleep.HasStages, Performance: perf}
+		AwakeMin: &sleep.AwakeMin, HasStages: sleep.HasStages, InBedOnly: sleep.InBedOnly, Performance: perf}
 }
 
 // calibration is the counts behind baseline_days, and why the day calibrates.
@@ -534,7 +542,7 @@ func scoreRow(p dayScore) store.ScoreRow {
 	if p.rec.Score > 0 {
 		recovery = &p.rec.Score
 	}
-	readiness, penalty, state := readinessOf(p.rec, s.performance, p.base.yesterdayStrain)
+	readiness, penalty, state := readinessOf(p.rec, measuredSleepPerformance(sleep, s.performance), p.base.yesterdayStrain)
 	strain, load := strainScore(p.strain.hr, p.strain.strength)
 	var actual *int
 	if sleep.AsleepMin > 0 {
@@ -547,8 +555,8 @@ func scoreRow(p dayScore) store.ScoreRow {
 		Day: p.day, Readiness: readiness, State: state, Recovery: recovery, Strain: strain, Steps: p.steps, ActiveKcal: p.kcal,
 		ActiveMin:        p.strain.active,
 		RestingKcal:      p.restingKcal,
-		SleepPerformance: s.performance,
-		SleepNeedMin:     &need, SleepActualMin: actual, SleepDebtMin: &s.debt,
+		SleepPerformance: s.performance, SleepEstimated: sleep.InBedOnly,
+		SleepNeedMin: &need, SleepActualMin: actual, SleepDebtMin: &s.debt,
 		HRVms: p.night.hrv, RHR: p.night.rhr, RespRate: p.night.resp, SpO2: p.night.spo2,
 		HRVBaselineMS: HRVBaselineMS(p.base.lnHRVBase), RHRBaseline: RHRBaseline(p.base.rhrBase),
 		BaselineDays: min(hrvDays, rhrDays), BaselineHRVDays: &hrvDays, BaselineRHRDays: &rhrDays,

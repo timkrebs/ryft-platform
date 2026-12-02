@@ -1,5 +1,12 @@
 [
   {
+    "version": "2026.12.3",
+    "date": "2026-12-02",
+    "summary_en": "When your device records only time in bed, Sleep is marked as estimated. Recovery and Readiness use the readings you have and stay empty when there are none. A morning check-in can guide your strain target on days without a wearable night.",
+    "summary_de": "Wenn dein Gerät nur die Zeit im Bett erfasst, wird dein Schlaf als geschätzt gekennzeichnet. Recovery und Readiness nutzen deine vorhandenen Messwerte und bleiben ohne solche Werte leer. Dein Morgen-Check-in kann dir ohne nächtliche Wearable-Daten ein Strain-Ziel geben.",
+    "affects": ["readiness", "recovery"]
+  },
+  {
     "version": "2026.12.2",
     "date": "2026-12-02",
     "summary_en": "A resting heart rate of 0 no longer counts as a reading: a day's resting heart rate, and with it Recovery and Readiness, uses its last real value. Heart-rate readings of 0 add no minutes to Strain, and two readings at the same moment count once, the higher one. When devices record only time in bed, overlapping records count once when choosing the night's source. On a day whose midnight is skipped by a clock change, every score now covers exactly that day. On days with a clock change, the night and naps use the usual local times (the night ends between 20:00 the evening before and 13:00, naps end between 10:00 and 20:00), so a stretch of sleep counts on one day only.",

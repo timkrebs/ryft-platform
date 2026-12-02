@@ -9752,6 +9752,19 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
     scored before 2026.12.1**; it is served as stored. So a partial or failed rescore loses no week: the same command
     again finishes it. Weeks not stored are computed as before.
 
+## D340 — Time in bed alone estimates Sleep (RFT-176, 2026-12-02)
+
+- **Rule.** Keep the 90 % fallback for Sleep and expose `sleep_estimated`. Exclude that performance from Recovery
+  and Readiness, and exclude estimated nights from the learned sleep base. A day with only estimated sleep does not
+  add to calibration's `W`. The Today target uses D291's wearable-night rule and the eligible check-in fallback.
+- **R2/P3.** 475 minutes in bed gives 427 estimated asleep and 89 performance. Recovery and Readiness go from
+  89 to null. With resting HR 60 alone and no baseline, both scores are 50. A current check-in of 60 drives the
+  target on a non-wearable night.
+- **What moves.** Recovery, Readiness, their calibration reason, and the learned base can change. Today selects its
+  target on read. RYFT Age keeps the stored in-bed union under D339. Whether to change the 90 % estimate remains open.
+- **Rollback.** Revert D340 and rescore with the restored model to restore the previous scores and history inputs.
+  The optional API field can be absent, and the existing JSON keys need no migration.
+
 ## D344 — Coaching macros fit the energy budget (RFT-173, 2026-12-02)
 
 - **Context.** The full class carbohydrate target could raise the day's energy above expenditure while the plan
