@@ -4002,6 +4002,35 @@ ends with `learn-baselines done` and the counts `applied` (the baseline moved; t
 7 days were rescored), `kept`, `insufficient` and `failed`. Users who set their baseline by hand
 keep it.
 
+### Nutrition-to-Recovery nights (api n2r-recompute)
+
+After the API deploy with N2R 1.1.0, use the live API image and database role to refresh stored nights beyond
+the regular tick's two-day range. The job includes today in each account's local calendar and handles 1–120
+days (default 60). It runs oldest first for dates with daily scores, under the current policy and Nutrition
+rollout. The database supplies the flag state. Dates through an account's last calibrated date can be rewritten
+without tuning caffeine again. Run this one-off job from the repository root after deployment.
+
+```bash
+P=ryftlab-prod R=europe-west1
+IMG=$(gcloud run services describe api --region=$R --project=$P --format='value(spec.template.spec.containers[0].image)')
+DBURL=$(gcloud run services describe api --region=$R --project=$P --format=json \
+  | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="DATABASE_URL") | .value')
+POLICY=$(gcloud run services describe api --region=$R --project=$P --format=json \
+  | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="PRIVACY_POLICY_VERSION") | .value')
+PWV=$(sed -n 's/.*name: db-password-api, key: "\([0-9]*\)".*/\1/p' deploy/run/api.yaml)
+gcloud run jobs create n2r-recompute --region=$R --project=$P --image="$IMG" \
+  --service-account=ryft-api@ryftlab-prod.iam.gserviceaccount.com \
+  --set-env-vars="^|^DATABASE_URL=$DBURL|PRIVACY_POLICY_VERSION=$POLICY|LOG_LEVEL=info" \
+  --set-secrets="PGPASSWORD=db-password-api:$PWV" \
+  --args=n2r-recompute,-days,60 --max-retries=0 --task-timeout=3600s --cpu=1 --memory=512Mi
+gcloud run jobs execute n2r-recompute --region=$R --project=$P --wait
+gcloud run jobs delete n2r-recompute --region=$R --project=$P --quiet
+```
+
+Look for `n2r recomputed` with `user_id` and `nights` for each eligible account, then `n2r recompute done`
+with `accounts`, `nights`, `failed` and `n2r_version`. If an account fails, the job exits 1. Retry the execution
+before deleting the job. A retry rewrites the same nights and respects the last calibrated date.
+
 ## RYFT Age
 
 Migration 0084 ships `age.enabled` at 0% with an empty allow-list. A flag-off account gets

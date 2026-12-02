@@ -76,7 +76,7 @@ func (s *Store) RefreshN2RNights(ctx context.Context, now time.Time, policy stri
 			if !enabled(night.UserID) {
 				continue
 			}
-			if err := s.refreshN2RNight(ctx, night, now, policy); err != nil {
+			if _, err := s.refreshN2RNight(ctx, night, now, policy); err != nil {
 				result = errors.Join(result, err)
 			}
 			count++
@@ -92,9 +92,58 @@ func (s *Store) RefreshN2RNights(ctx context.Context, now time.Time, policy stri
 	return result
 }
 
-func (s *Store) refreshN2RNight(ctx context.Context, night dueNight, now time.Time, policy string) error {
+// RecomputeN2RNights rewrites the daily-score wake dates in the account's last days
+// of local time, oldest first. The caller applies the Nutrition rollout gate.
+func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int, now time.Time, policy string) (nights int, eligible bool, err error) {
+	var dates []string
+	err = s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		var zone string
+		err := tx.QueryRow(ctx, `SELECT u.tz FROM users u
+			JOIN nutrition.n2r_profiles p ON p.user_id=u.id WHERE u.id=$1`, user).Scan(&zone)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		eligible, err = coachingConsent(ctx, tx, user, policy)
+		if err != nil || !eligible {
+			return err
+		}
+		loc, err := time.LoadLocation(zone)
+		if err != nil {
+			return err
+		}
+		today := now.In(loc)
+		rows, err := tx.Query(ctx, `SELECT day::text FROM daily_scores
+			WHERE user_id=$1 AND day BETWEEN $2::date AND $3::date ORDER BY day`, user,
+			today.AddDate(0, 0, 1-days).Format(time.DateOnly), today.Format(time.DateOnly))
+		if err != nil {
+			return err
+		}
+		dates, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		return 0, eligible, err
+	}
+	for _, date := range dates {
+		written, err := s.refreshN2RNight(ctx, dueNight{UserID: user, Date: date}, now, policy)
+		if err != nil {
+			// Leave subsequent dates for a retry so calibration sees the refreshed evidence in order.
+			return nights, eligible, err
+		}
+		if written {
+			nights++
+		}
+	}
+	return nights, eligible, nil
+}
+
+func (s *Store) refreshN2RNight(ctx context.Context, night dueNight, now time.Time, policy string) (bool, error) {
 	user := night.UserID
-	return s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	var written bool
+	err := s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		if consented, err := coachingConsent(ctx, tx, user, policy); err != nil || !consented {
 			return err
 		}
@@ -117,10 +166,18 @@ func (s *Store) refreshN2RNight(ctx context.Context, night dueNight, now time.Ti
 		}
 		input := h.input(intake, true)
 		var savedHalf float64
-		err = tx.QueryRow(ctx, `SELECT effective_caffeine_half_life_h FROM nutrition.daily_biometric_baselines
-			WHERE user_id=$1 AND wake_date=$2::date`, user, night.Date).Scan(&savedHalf)
+		var savedVersion *string
+		err = tx.QueryRow(ctx, `SELECT effective_caffeine_half_life_h,n2r_score_breakdown->>'version'
+			FROM nutrition.daily_biometric_baselines
+			WHERE user_id=$1 AND wake_date=$2::date`, user, night.Date).Scan(&savedHalf, &savedVersion)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
+		}
+		// A 1.0.0 night of a coaching day without an explicit setting saved the retired coaching half-life
+		// (evaluation.Recovery, C-03): its refresh takes the N2R calibration instead. Every other saved night keeps
+		// its snapshot, as before (D346).
+		if (savedVersion == nil || *savedVersion == "1.0.0") && input.Coaching != nil && input.Profile.CaffeineHalfH == nil {
+			savedHalf = 0
 		}
 		if savedHalf > 0 {
 			input.CalibratedHalfH = savedHalf
@@ -130,11 +187,9 @@ func (s *Store) refreshN2RNight(ctx context.Context, night dueNight, now time.Ti
 		if err != nil {
 			return err
 		}
-		// Use a fixed five-hour exposure scale across nights, including settings changes.
+		// Use a fixed five-hour exposure scale across nights and settings changes for every account (D346).
 		input.CalibratedHalfH = 0
 		input.Profile.CaffeineHalfH = nil
-		input.CoachingHalfH = nil
-		input.AlcoholSensitivity = 1
 		comparison := score.N2R(input)
 		_, err = tx.Exec(ctx, `INSERT INTO nutrition.daily_biometric_baselines AS baseline
 			(user_id,wake_date,ln_rmssd_7d_mean,ln_rmssd_7d_sd,ln_rmssd_7d_cv,swc,ln_rmssd_delta,rhr_delta,change,
@@ -151,17 +206,16 @@ func (s *Store) refreshN2RNight(ctx context.Context, night dueNight, now time.Ti
 		if err != nil {
 			return err
 		}
+		written = true
 		if p.LastCalibratedDay != nil && p.LastCalibratedDay.Format(time.DateOnly) >= night.Date {
 			return nil
 		}
 		if comparison.CaffeineBedMg == nil || b.RMSSDDelta == nil && b.RHRDelta == nil {
 			return nil
 		}
-		if input.Coaching != nil {
-			return nil
-		}
 		return tuneN2R(ctx, tx, user, *p, wake)
 	})
+	return written && err == nil, err
 }
 
 func tuneN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, wake time.Time) error {

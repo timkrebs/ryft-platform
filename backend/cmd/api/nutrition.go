@@ -368,11 +368,7 @@ func (h *handler) refreshN2R(ctx context.Context) error {
 	if err != nil {
 		return errors.New("read nutrition rollout")
 	}
-	var active bool
-	for _, f := range all {
-		active = active || f.Key == model.FlagNutrition && f.Enabled && (f.RolloutPct > 0 || len(f.AllowUserIDs) > 0)
-	}
-	if !active {
+	if !nutritionRolloutActive(all) {
 		return nil
 	}
 	err = h.st.RefreshN2RNights(ctx, time.Now(), h.beta.PrivacyPolicyVersion, func(user uuid.UUID) bool { return flags.Enabled(all, model.FlagNutrition, user) })
@@ -380,6 +376,15 @@ func (h *handler) refreshN2R(ctx context.Context) error {
 		return errors.New("nutrition calibration pass failed")
 	}
 	return nil
+}
+
+func nutritionRolloutActive(all []model.FeatureFlag) bool {
+	for _, f := range all {
+		if f.Key == model.FlagNutrition && f.Enabled && (f.RolloutPct > 0 || len(f.AllowUserIDs) > 0) {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *handler) nutritionGoals(w http.ResponseWriter, r *http.Request) {

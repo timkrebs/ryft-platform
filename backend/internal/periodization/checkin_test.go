@@ -1,6 +1,7 @@
 package periodization
 
 import (
+	"math"
 	"slices"
 	"testing"
 	"time"
@@ -158,8 +159,8 @@ func TestReadinessWithCheckin(t *testing.T) {
 
 // fatLoss is a fat-loss account on a rest day: 80 kg, 64 kg FFM, base 2400,
 // availability green. Unprotected: the deficit min(500, 0.15·2400 = 360) and
-// 3.5 g/kg carbohydrate (280 g); protected: no deficit and the 4.5 g/kg floor
-// (360 g).
+// the energy budget leaves 235.6 g of carbohydrate after 166.4 g protein and
+// 48 g fat. The protective plan has no deficit and requires 360 g carbohydrate.
 func fatLoss(readiness string, reasons []string) model.CoachingPlan {
 	return Plan(Input{Profile: model.GoalProfile{Goal: FatLoss}, Day: bed, Mass: 80, FFM: 64, Base: 2400, Sex: "male",
 		Availability: model.Availability{State: AvailabilityGreen}, Readiness: readiness, ReadinessReasons: reasons})
@@ -183,11 +184,11 @@ func TestCheckinReadinessPlans(t *testing.T) {
 		{"check-in lifestyle, alcohol and sick", ReadinessLifestyle, []string{"alcohol_above_035gkg", ConfounderJournalSick, lowRatings}, true},
 	} {
 		p := fatLoss(c.readiness, c.reasons)
-		carbs := 3.5 * 80.
+		carbs := 235.6
 		if c.protected {
 			carbs = 4.5 * 80
 		}
-		if p.DeficitSuspended != c.protected || p.CarbsG != carbs || p.TrainLow {
+		if p.DeficitSuspended != c.protected || math.Abs(p.CarbsG-carbs) > 1e-8 || p.TrainLow {
 			t.Errorf("%s: deficit suspended %v, carbs %v; want %v, %v", c.name, p.DeficitSuspended, p.CarbsG, c.protected, carbs)
 		}
 	}

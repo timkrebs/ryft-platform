@@ -6,9 +6,11 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/muktihari/fit/encoder"
 	"github.com/muktihari/fit/profile/mesgdef"
 	"github.com/muktihari/fit/profile/typedef"
@@ -54,5 +56,54 @@ func TestFITAndPartnerNotification(t *testing.T) {
 	ds, err = DecodeDelivery("garmin", garmin)
 	if err != nil || len(ds) != 2 || ds[0].Workouts[0].ExternalID != "71" || ds[1].RemoteID != "71" {
 		t.Fatalf("Garmin: %+v %v", ds, err)
+	}
+}
+
+func TestWorkoutModelCarriesTrainFacts(t *testing.T) {
+	start := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	id := uuid.New()
+	w := Workout{Provider: Manual, ExternalID: "session", Sport: "strength", Start: start, End: start.Add(time.Hour),
+		MuscularLoad: 13, SessionID: &id}
+	preferred := Workout{Provider: HealthKit, ExternalID: "watch", Sport: "strength", Start: start, End: w.End}
+	got := Reconcile([]Workout{w, preferred})
+	if len(got) != 1 || got[0].ExternalID != preferred.ExternalID {
+		t.Fatalf("reconciled workouts: %+v", got)
+	}
+	for _, tc := range []struct {
+		w    Workout
+		load float64
+	}{{w, 13}, {got[0], 13}, {got[0].Slice(start, start.Add(30*time.Minute)), 6.5}} {
+		m := tc.w.Model()
+		if m.MuscularLoad == nil || *m.MuscularLoad != tc.load || m.SessionID == nil || *m.SessionID != id {
+			t.Fatalf("missing or incorrect Train facts: %+v", m)
+		}
+	}
+	with, err := json.Marshal(w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.MuscularLoad, w.SessionID = 0, nil
+	without, err := json.Marshal(w)
+	if err != nil || !bytes.Equal(with, without) {
+		t.Fatalf("Train facts changed the partner JSON: %v", err)
+	}
+}
+
+// Review of D345: a piece keeps its share of the load (strain from TRIMP × share, so the same load rate), and a
+// partner copy that wins deduplication takes the dropped copy's strain.
+func TestReconcileSlicesAndCarriesStrain(t *testing.T) {
+	start := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	// TRIMP of strain 8 is −80·ln(13/21) = 38.37; half of it is strain 21·(1 − (13/21)^0.5) = 4.48.
+	walk := Workout{Provider: HealthKit, ExternalID: "walk", Sport: "walking", Start: start, End: start.Add(2 * time.Hour), Strain: 8}
+	fit := Workout{Provider: GarminFIT, ExternalID: "fit", Sport: "walking", Start: start, End: start.Add(time.Hour)}
+	got := Reconcile([]Workout{walk, fit})
+	if len(got) != 2 || got[1].Strain < 4.47 || got[1].Strain > 4.49 {
+		t.Fatalf("sliced strain: %+v", got)
+	}
+	ride := Workout{Provider: HealthKit, ExternalID: "ride", Sport: "cycling", Start: start, End: start.Add(2 * time.Hour), Strain: 14}
+	file := Workout{Provider: GarminFIT, ExternalID: "file", Sport: "cycling", Start: start, End: start.Add(2 * time.Hour), WorkKJ: 900}
+	got = Reconcile([]Workout{ride, file})
+	if len(got) != 1 || got[0].Provider != GarminFIT || got[0].Strain != 14 || got[0].WorkKJ != 900 {
+		t.Fatalf("carried strain: %+v", got)
 	}
 }

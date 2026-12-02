@@ -9,22 +9,21 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-const n2rVersion = "1.0.0"
+// N2RVersion identifies the version of the Nutrition-to-Recovery model (D347).
+const N2RVersion = "1.1.0"
 
 // N2RInput groups one intake day's evidence and relevant training and diet history.
 type N2RInput struct {
-	Profile            model.N2RProfile
-	BaseKcal           float64
-	Start, End         time.Time
-	Bedtime            *time.Time
-	Meals, PriorMeals  []model.NutritionMeal
-	Workouts           []model.Workout
-	Glucose            map[uuid.UUID]model.NutritionMealGlucoseScore
-	Omega              []OmegaDay
-	CalibratedHalfH    float64
-	Coaching           *model.CoachingPlan
-	AlcoholSensitivity float64
-	CoachingHalfH      *float64
+	Profile           model.N2RProfile
+	BaseKcal          float64
+	Start, End        time.Time
+	Bedtime           *time.Time
+	Meals, PriorMeals []model.NutritionMeal
+	Workouts          []model.Workout
+	Glucose           map[uuid.UUID]model.NutritionMealGlucoseScore
+	Omega             []OmegaDay
+	CalibratedHalfH   float64
+	Coaching          *model.CoachingPlan
 }
 
 func numberPtr(v float64) *float64 { return &v }
@@ -42,11 +41,8 @@ func N2R(in N2RInput) model.N2RScore {
 		b.CarbTarget = in.Coaching.CarbsG
 		b.WorkoutEnergy = in.Coaching.NetExercise
 	}
-	out := model.N2RScore{Version: n2rVersion, Budget: b, Bedtime: in.Bedtime,
+	out := model.N2RScore{Version: N2RVersion, Budget: b, Bedtime: in.Bedtime,
 		CaffeineHalfH: max(orDefault(p.CaffeineHalfH, DefaultCaffeineHalfH), in.CalibratedHalfH), Tags: []string{}}
-	if in.CoachingHalfH != nil && p.CaffeineHalfH == nil {
-		out.CaffeineHalfH = *in.CoachingHalfH
-	}
 	meals := slices.Clone(in.Meals)
 	slices.SortFunc(meals, compareMeals)
 	var quality qualityTotals
@@ -78,7 +74,7 @@ func N2R(in N2RInput) model.N2RScore {
 	}
 	out.OmegaDepot = omegaEWMA(omega)
 	out.Glucose = contextualGlucose(meals, in.Glucose, windows, in.Bedtime)
-	autonomic(&out, meals, p, strengthDay, in.AlcoholSensitivity)
+	autonomic(&out, meals, p, strengthDay)
 	if !unlock(out.LoggedKcal, b.EnergyTarget) {
 		return out
 	}

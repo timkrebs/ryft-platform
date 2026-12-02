@@ -9,9 +9,6 @@ import (
 
 const (
 	omegaDays             = 14
-	omegaBaseline         = 250.0
-	omegaOptimum          = 1000.0
-	omegaBaselinePoints   = 7.0
 	proteinKcalPerGram    = 4
 	carbKcalPerGram       = 4
 	adequateFuel          = .75
@@ -40,16 +37,6 @@ func omegaEWMA(days []OmegaDay) *float64 {
 		return nil
 	}
 	return numberPtr(weighted / weights)
-}
-
-func omegaPoints(mg *float64) *float64 {
-	if mg == nil {
-		return nil
-	}
-	if *mg <= omegaBaseline {
-		return numberPtr(omegaBaselinePoints * *mg / omegaBaseline)
-	}
-	return numberPtr(min(qualityComponentMax, omegaBaselinePoints+(qualityComponentMax-omegaBaselinePoints)*(*mg-omegaBaseline)/(omegaOptimum-omegaBaseline)))
 }
 
 // EPAIntake excludes under-logged days and days with incomplete EPA or DHA snapshots.

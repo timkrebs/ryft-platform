@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -27,7 +28,12 @@ import (
 	"github.com/timkrebs/ryft/internal/store"
 )
 
-func main() { app.Main(spec()) }
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "n2r-recompute" {
+		os.Exit(n2rRecompute(os.Args[2:]))
+	}
+	app.Main(spec())
+}
 
 // spec is the api on app's lifecycle (A2), as the other three services run: the settings
 // before anything connects, the port behind the start gate before the pool, the metrics

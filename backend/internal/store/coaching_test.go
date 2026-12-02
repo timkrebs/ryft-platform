@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition"
@@ -159,5 +160,89 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	check(st.DeleteCoachingGoal(ctx, athlete))
 	if n := countRows(t, root, "SELECT count(*) FROM nutrition.model_evaluation_logs WHERE user_id=$1", athlete); n != 0 {
 		t.Fatalf("opt-out evaluation rows: %d", n)
+	}
+}
+
+func TestLatestFrozenTDEEFillsForecastGapC26(t *testing.T) {
+	day := utc("2026-11-20T00:00:00Z")
+	frozen := map[string]frozenCoachDay{
+		"2026-11-16": {tdee: 2700},
+		"2026-11-18": {tdee: 2600},
+		"2026-11-20": {tdee: 2800},
+	}
+	if got := latestFrozenTDEE(frozen, day, coachingHistoryDays); got != 2600 {
+		t.Errorf("latest frozen TDEE = %g, want 2600", got)
+	}
+	frozen["2026-11-19"] = frozenCoachDay{}
+	if got := latestFrozenTDEE(frozen, day, 2); got != 2600 {
+		t.Errorf("zero-valued row hid the previous TDEE: %g", got)
+	}
+	if got := latestFrozenTDEE(frozen, day, 1); got != 0 {
+		t.Errorf("TDEE outside lookback: %g", got)
+	}
+}
+
+func TestCoachingREC1DoesNotTuneCaffeineOrAlcohol(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := context.Background()
+	day := utc("2026-11-20T00:00:00Z")
+	seedCoachingN2R(t, st, root, user, day.AddDate(0, 0, -22))
+	if _, err := root.Exec(ctx, `UPDATE nutrition.user_goal_profiles SET caffeine_half_h=5,alcohol_sensitivity=1 WHERE user_id=$1`, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Exec(ctx, `INSERT INTO nutrition.model_evaluation_logs
+		(user_id,day,goal,model_version,workout_source,sport,intake_confidence,cycling_power_kcal,
+		 caffeine_exposure,hrv_delta,confounder_attributed,adherence)
+		SELECT $1,$2::date-i,'FAT_LOSS_RECOMP','1.0.0','none','none',0,0,
+		 75*(i%2),-.2*(i%2),false,'{}'::jsonb FROM generate_series(0,20) i`, user, day.Format(time.DateOnly)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		p, err := readCoachingProfile(ctx, tx, user, true)
+		if err != nil {
+			return err
+		}
+		return tuneCoaching(ctx, tx, user, day.Format(time.DateOnly), day, *p, model.CoachingFeedback{})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var caffeine, alcohol float64
+	var calibrated bool
+	if err := root.QueryRow(ctx, `SELECT caffeine_half_h,alcohol_sensitivity,last_calibrated=$2::date
+		FROM nutrition.user_goal_profiles WHERE user_id=$1`, user, day.Format(time.DateOnly)).Scan(&caffeine, &alcohol, &calibrated); err != nil {
+		t.Fatal(err)
+	}
+	if caffeine != 5 || alcohol != 1 || !calibrated {
+		t.Fatalf("evaluation changed a retired setting or did not run: %g, %g, %v", caffeine, alcohol, calibrated)
+	}
+}
+
+func TestCoachingBaseSurvivesMissingFrozenForecast(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := context.Background()
+	now := utc("2026-11-20T21:00:00Z")
+	day := now.Format(time.DateOnly)
+	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
+	if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_energy_states
+		(user_id,day,goal,model_version,workout_source,sport,tdee_kcal,projected_kcal,gme,tissue_density,plan,captured_at)
+		VALUES($1,$2::date-2,'FAT_LOSS_RECOMP','1.0.0','none','none',2600,2600,.239,7700,'{}',$3)`,
+		user, day, now.AddDate(0, 0, -2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		p, err := readN2RProfile(ctx, tx, user, false)
+		if err != nil {
+			return err
+		}
+		h, err := readN2RHistoryWith(ctx, tx, user, *p, day, day, now, false)
+		if err != nil {
+			return err
+		}
+		if base := h.Coaching.plans[day].Adaptive.Base; base != 2600 {
+			t.Fatalf("base after a missing forecast: %g, want 2600", base)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }

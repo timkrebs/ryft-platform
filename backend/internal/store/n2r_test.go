@@ -107,7 +107,7 @@ func TestN2RPostgresMorningGuidanceAndIsolation(t *testing.T) {
 	if err := st.RevokeConsent(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.refreshN2RNight(ctx, due, now, policy); err != nil {
+	if _, err := st.refreshN2RNight(ctx, due, now, policy); err != nil {
 		t.Fatal(err)
 	}
 	var unchanged bool

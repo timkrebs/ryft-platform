@@ -149,6 +149,13 @@ func positive(v total, target float64) *float64 {
 	return &result
 }
 
+func omegaPoints(mg *float64) *float64 {
+	if mg == nil {
+		return nil
+	}
+	return positive(total{amount: *mg}, epaDHATargetMg)
+}
+
 func negative(v total, optimal, poor float64) *float64 {
 	if v.missing || !validAmount(v.amount) {
 		return nil
@@ -165,12 +172,16 @@ func fatPct(fat, kcal total) total {
 }
 
 func (q qualityTotals) breakdown() model.NutritionQualityBreakdown {
+	var omegaMg *float64
+	if !q.epaDHA.missing {
+		omegaMg = numberPtr(q.epaDHA.amount * gramsToMilligrams)
+	}
 	return model.NutritionQualityBreakdown{
 		NonStarchyVegG:        positive(q.vegetables, vegetableTargetG),
 		WholeFruitG:           positive(q.fruit, fruitTargetG),
 		FiberG:                positive(q.fiber, fiberTargetG),
 		NutsLegumesG:          positive(q.nutsLegumes, nutsLegumesTargetG),
-		Omega3EPADHAMg:        positive(total{amount: q.epaDHA.amount * gramsToMilligrams, missing: q.epaDHA.missing}, epaDHATargetMg),
+		Omega3EPADHAMg:        omegaPoints(omegaMg),
 		UnsaturatedFatKcalPct: positive(fatPct(q.unsaturated, q.energy), unsaturatedTargetPct),
 		AddedSugarG:           negative(q.sugar, addedSugarOptimalG, addedSugarPoorG),
 		RedProcessedMeatG:     negative(q.meat, meatOptimalG, meatPoorG),

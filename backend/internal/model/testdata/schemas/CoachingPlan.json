@@ -10,6 +10,10 @@
     "deficit_suspended": {
       "type": "boolean"
     },
+    "deficit_suspended_reason": {
+      "nullable": true,
+      "type": "string"
+    },
     "energy_target_kcal": {
       "type": "number"
     },
@@ -37,6 +41,7 @@
     "availability",
     "carb_target_g",
     "deficit_suspended",
+    "deficit_suspended_reason",
     "energy_target_kcal",
     "fat_target_g",
     "net_exercise_kcal",

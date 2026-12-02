@@ -130,7 +130,7 @@ func TestFrozenPlanDoesNotOutliveTheKillSwitch(t *testing.T) {
 	// The stored night of W (its intake day is D): the same for both accounts.
 	stored := map[uuid.UUID]string{}
 	for _, u := range []uuid.UUID{a, b} {
-		if err := st.refreshN2RNight(ctx, dueNight{UserID: u, Date: wDay}, later, policy); err != nil {
+		if _, err := st.refreshN2RNight(ctx, dueNight{UserID: u, Date: wDay}, later, policy); err != nil {
 			t.Fatal(err)
 		}
 		var breakdown string

@@ -9690,3 +9690,64 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   `POST`/`PATCH /v1/behaviors`, `PATCH /v1/me` beyond `sex`/`weight_kg` (`max_hr`, `sleep_base_min`, `birth_year`),
   and `POST /v1/recompute` after a withdrawal.
 - **Rejected:** gating `DELETE` too (it would lock a user out of erasing their own sessions after withdrawing).
+
+## D344 — Coaching macros fit the energy budget (RFT-173, 2026-12-02)
+
+- **Context.** The full class carbohydrate target could raise the day's energy above expenditure while the plan
+  still showed a calorie deficit (C-01, D271).
+- **Decision.** Set the energy target first, then fit protein, the fat floor and the carbohydrate floor. Use
+  a 3 g/kg carbohydrate floor for moderate and key days, a 4.5 g/kg floor for protective and RED or YELLOW days,
+  and the full class target for race and taper days, and never less than 130 g (the adult carbohydrate RDA, added
+  after the scoring-scientist's review: a 60 kg rest day at FFM 45 and base 1,300 otherwise got 78 g). Pause a
+  fat-loss deficit when the floors require it and raise energy only as needed to fit them. Publish the first
+  applicable reason in the open `deficit_suspended_reason` field. [Training-to-Nutrition plan](SCORING.md#training-to-nutrition-plan)
+- **Rejected.** Letting the full class target raise energy on ordinary training days; capping energy at maintenance
+  and cutting carbohydrate below its floor (the floors are guardrails, the raise is reported).
+- **What moves.** New coaching plans (`coachingModelVersion` 1.1.0), the budgets they feed in N2R and new adherence
+  calculations. Plans frozen under D295 stay as served.
+
+## D345 — N2R carb tiers use intensity-weighted minutes (RFT-173, 2026-12-02)
+
+- **Context.** Long easy workouts inherited high carb targets and short walks could trigger ultra (C-02, C-23).
+- **Decision.** Invert measured strain and use the resulting rate to weight each workout against RYFT's strain
+  model at 60% heart-rate reserve (0.7317 TRIMP/min), capped at 1; unknown intensity weighs 0.5, HIIT or strength
+  load ≥ 12 without strain 1; a strain of 0 with a heart rate is a measured 0. Count the highest active weight
+  during overlaps. A turnaround is two demanding sessions: the first starts on the day and opens a refuel window,
+  the next is a later workout that opens one too (or the planned `next_workout_start_at`), less than ten hours
+  after; it extends the first workout's window to four hours and raises a `high` day to `ultra`, never a lighter
+  day (the scoring-scientist's review: a 65-minute easy jog and a walk 8 h later had gone from low to ultra).
+  Under coaching, reconciliation slices strain with the TRIMP share and carries the Apple copy's strain to the
+  partner file that replaces it. Sweat sodium uses wall-clock minutes. [Nutrition-to-Recovery scoring](SCORING.md#nutrition-to-recovery)
+- **Rejected.** Using unweighted duration alone for tiers; counting any closely spaced workouts as a turnaround;
+  a 50% HRR reference (it would put a 90-minute easy ride in `high`); 0 for unknown intensity (a run without heart
+  rate would count as rest).
+- **Open.** Partner workouts that have no Apple copy carry no strain (weight 0.5); "hiking" maps to "walking" under
+  coaching and leaves the endurance list (verdict on C-24).
+- **What moves.** N2R's load tier, carbohydrate target outside coaching, fuel multiplier and stored score.
+
+## D346 — Coaching shares N2R calibration and carries workout and forecast evidence (RFT-173, 2026-12-02)
+
+- **Context.** Coaching kept a second set of caffeine and alcohol coefficients, lost Train's strength data in
+  workout conversion, and lost its learned expenditure when yesterday's forecast was absent (C-03, C-27, C-24, C-26).
+- **Decision.** Use the N2R caffeine calibration for all enrolled accounts, with a five-hour exposure reference
+  and measured exposures only. Alcohol uses the common rule. Coaching calibration continues for energy and
+  sweat. Keep Train muscular load and the session link on the reconciled workout. Use the most recent positive
+  frozen expenditure in the prior 45 calendar days.
+- **Rejected.** Continuing the separate coaching regression, counting a missing exposure as zero, or falling back
+  immediately to the prior estimate when yesterday has no forecast.
+- **What moves.** N2R caffeine settings and nightly scores, workout refuel allowances and new coaching plans. A
+  1.0.0 night of a coaching day without an explicit half-life saved the retired coaching value, so its refresh
+  takes the N2R calibration; every other saved night keeps its snapshot. `user_goal_profiles.caffeine_half_h` and
+  `alcohol_sensitivity` stay in the schema, unread and unwritten (no migration).
+
+## D347 — Share the omega-3 scale and refresh older N2R nights (RFT-173, 2026-12-02)
+
+- **Context.** EPA+DHA scored differently between N2R and the Nutrition Score, and the tick only refreshed the
+  last two local wake dates (C-04, D268).
+- **Decision.** Use the Nutrition Score's EPA+DHA scale in N2R, with linear points from zero to 10 at 250 mg.
+  Release N2R and coaching 1.1.0 and keep the Nutrition Score at 1.0.0. The API's one-off
+  `n2r-recompute` command uses the tick's consent and flag gates and refreshes daily-score wake dates in
+  chronological order. [Rescoring runbook](OPERATIONS.md#nutrition-to-recovery-nights-api-n2r-recompute)
+- **Rejected.** Keeping a separate point scale or advancing the Nutrition Score version for shared code.
+- **What moves.** N2R omega-3 points, scores and stored night breakdowns. The owner's job refreshes the selected
+  history with the current model.

@@ -43,8 +43,8 @@ type Evidence struct {
 
 // Parameters holds bounded individual model coefficients.
 type Parameters struct {
-	GME, Density, Caffeine, Alcohol float64
-	SweatRate, SweatSodium          *float64
+	GME, Density           float64
+	SweatRate, SweatSodium *float64
 }
 
 // EnergyParameters updates efficiency or tissue density given persistent error and sufficient evidence.
@@ -114,123 +114,8 @@ func smoothed(old *float64, next, lo, hi float64) *float64 {
 	return &next
 }
 
-// Night pairs exposure and recovery observations for one night.
-type Night struct {
-	Caffeine, Alcohol, Late float64
-	HRV, RHR, SWS           *float64
-}
-
-// Recovery updates caffeine and alcohol coefficients using measured outcomes and joint exposure.
-func Recovery(p Parameters, nights []Night) Parameters {
-	if len(nights) < 21 {
-		return p
-	}
-	// Fit caffeine, alcohol and late-meal exposure jointly. Exposure is standardized
-	// to practical changes in dose before solving the small ridge system.
-	changes := make([][3]float64, 0, 3)
-	for _, measure := range []func(Night) *float64{
-		func(n Night) *float64 { return n.HRV },
-		func(n Night) *float64 {
-			if n.RHR == nil {
-				return nil
-			}
-			v := -*n.RHR / 30
-			return &v
-		},
-		func(n Night) *float64 {
-			if n.SWS == nil {
-				return nil
-			}
-			v := *n.SWS / 60
-			return &v
-		},
-	} {
-		if b, ok := regress(nights, measure); ok {
-			changes = append(changes, b)
-		}
-	}
-	for i := 0; i < 2; i++ {
-		negative, positive := 0, 0
-		for _, c := range changes {
-			if c[i] < -.03 {
-				negative++
-			}
-			if c[i] > .03 {
-				positive++
-			}
-		}
-		if negative == 0 && positive == 0 || negative == positive {
-			continue
-		}
-		step := 1.
-		if positive > negative {
-			step = -1
-		}
-		if i == 0 {
-			p.Caffeine = clamp(p.Caffeine+.125*step, 2.5, 9)
-		} else {
-			p.Alcohol = clamp(p.Alcohol+.025*step, .8, 1.5)
-		}
-	}
-	return p
-}
-
-func regress(nights []Night, value func(Night) *float64) ([3]float64, bool) {
-	var rows [][4]float64
-	var mean [4]float64
-	for _, n := range nights {
-		if y := value(n); y != nil {
-			row := [4]float64{n.Caffeine / 75, n.Alcohol / .35, n.Late / 6, *y}
-			rows = append(rows, row)
-			for i, x := range row {
-				mean[i] += x
-			}
-		}
-	}
-	var b [3]float64
-	if len(rows) < 14 {
-		return b, false
-	}
-	for i := range mean {
-		mean[i] /= float64(len(rows))
-	}
-	var a [3][4]float64
-	for _, row := range rows {
-		for i := 0; i < 3; i++ {
-			for j := 0; j < 4; j++ {
-				a[i][j] += (row[i] - mean[i]) * (row[j] - mean[j])
-			}
-		}
-	}
-	for i := 0; i < 3; i++ {
-		a[i][i] += .5
-	}
-	for i := 0; i < 3; i++ {
-		pivot := a[i][i]
-		if pivot <= 0 {
-			return b, false
-		}
-		for j := i; j < 4; j++ {
-			a[i][j] /= pivot
-		}
-		for k := 0; k < 3; k++ {
-			if k == i {
-				continue
-			}
-			m := a[k][i]
-			for j := i; j < 4; j++ {
-				a[k][j] -= m * a[i][j]
-			}
-		}
-	}
-	for i := range b {
-		b[i] = a[i][3]
-	}
-	return b, true
-}
-
 // DefaultParameters returns cohort priors before individualized estimation.
 func DefaultParameters() Parameters {
-	return Parameters{GME: energy.DefaultGME, Density: energy.DefaultTissueDensity, Caffeine: 5, Alcohol: 1}
+	return Parameters{GME: energy.DefaultGME, Density: energy.DefaultTissueDensity}
 }
 func clamp(v, lo, hi float64) float64 { return min(hi, max(lo, v)) }

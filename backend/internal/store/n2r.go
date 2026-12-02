@@ -278,8 +278,6 @@ func (h n2rHistory) inputSource(date string, measuredBed bool) (score.N2RInput, 
 		Workouts: h.Workouts, Glucose: h.Glucose, Omega: history, CalibratedHalfH: h.Profile.Calibrated}
 	if state, ok := h.Coaching.plans[date]; ok {
 		input.Coaching = &state.Plan
-		input.AlcoholSensitivity = h.Coaching.profile.Alcohol
-		input.CoachingHalfH = &h.Coaching.profile.Caffeine
 		input.Profile.BodyMassKG = state.Physiology.MassKG
 	}
 	return input, source

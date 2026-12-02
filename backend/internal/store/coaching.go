@@ -32,13 +32,13 @@ type coachingProfile struct {
 func readCoachingProfile(ctx context.Context, tx pgx.Tx, user uuid.UUID, lock bool) (*coachingProfile, error) {
 	var p coachingProfile
 	var data []byte
-	sql := `SELECT p.settings,p.active_from,p.switched_on,p.gme,p.tissue_density,coalesce(p.caffeine_half_h,5),
-		p.alcohol_sensitivity,p.sweat_rate_lph,p.sweat_sodium_mg_l,p.last_calibrated,u.birth_year,u.max_hr
+	sql := `SELECT p.settings,p.active_from,p.switched_on,p.gme,p.tissue_density,
+		p.sweat_rate_lph,p.sweat_sodium_mg_l,p.last_calibrated,u.birth_year,u.max_hr
 		FROM nutrition.user_goal_profiles p JOIN users u ON u.id=p.user_id WHERE p.user_id=$1`
 	if lock {
 		sql += " FOR UPDATE OF p"
 	}
-	err := tx.QueryRow(ctx, sql, user).Scan(&data, &p.active, &p.switched, &p.GME, &p.Density, &p.Caffeine, &p.Alcohol,
+	err := tx.QueryRow(ctx, sql, user).Scan(&data, &p.active, &p.switched, &p.GME, &p.Density,
 		&p.SweatRate, &p.Parameters.SweatSodium, &p.calibrated, &p.birthYear, &p.maxHR)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -180,7 +180,7 @@ type coachingData struct {
 func readWorkoutFacts(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to time.Time, ratings bool) ([]wearables.Workout, error) {
 	rows, err := tx.Query(ctx, `SELECT source_provider,external_id,coalesce(parent_workout_id,''),'' AS label,'' AS bundle,
 		was_user_entered,start_at,end_at,tz_offset_sec,sport_type,duration_sec,active_kcal_raw,mechanical_work_kj,distance_m,avg_hr,max_hr,
-		normalized_power_w,ftp_w,rr_intervals_available,0::float8,0::float8
+		normalized_power_w,ftp_w,rr_intervals_available,0::float8,0::float8,0::float8,NULL::uuid
 		FROM nutrition.canonical_workouts WHERE user_id=$1 AND start_at >= $2 AND end_at <= $3
 		UNION ALL
 		SELECT CASE WHEN w.source=$4 THEN 'MANUAL' ELSE 'APPLE_HEALTHKIT' END,w.id::text,'',w.source,coalesce(w.coaching_source_bundle_id,''),
@@ -188,7 +188,7 @@ func readWorkoutFacts(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to t
 		extract(epoch from w.end_at-w.start_at)::float8,coalesce(w.energy_kcal,0),0,coalesce(w.distance_m,0),coalesce(w.avg_hr,0),
 		coalesce(w.max_hr,0),0,0,false,coalesce(w.strain,0),
 		CASE WHEN $5::bool THEN coalesce((SELECT r.session_rpe::float8 FROM public.workout_ratings r
-			WHERE r.user_id=w.user_id AND r.workout_id=w.id),0) ELSE 0 END
+			WHERE r.user_id=w.user_id AND r.workout_id=w.id),0) ELSE 0 END,coalesce(w.muscular_load,0),w.session_id
 		FROM public.workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.end_at <= $3`,
 		user, from, to, model.SessionSource, ratings)
 	if err != nil {
@@ -197,7 +197,7 @@ func readWorkoutFacts(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to t
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (wearables.Workout, error) {
 		var w wearables.Workout
 		err := row.Scan(&w.Provider, &w.ExternalID, &w.ParentID, &w.Source, &w.Bundle, &w.UserEntered, &w.Start, &w.End, &w.OffsetSec, &w.Sport, &w.DurationSec,
-			&w.RawKcal, &w.WorkKJ, &w.DistanceM, &w.AvgHR, &w.MaxHR, &w.NormalizedPower, &w.FTP, &w.HasRR, &w.Strain, &w.RPE)
+			&w.RawKcal, &w.WorkKJ, &w.DistanceM, &w.AvgHR, &w.MaxHR, &w.NormalizedPower, &w.FTP, &w.HasRR, &w.Strain, &w.RPE, &w.MuscularLoad, &w.SessionID)
 		if w.Source == "" {
 			w.Source = string(w.Provider)
 		}
@@ -537,7 +537,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		if day.Before(first) || key < active || phys.RMR <= 0 {
 			continue
 		}
-		prev := frozen[day.AddDate(0, 0, -1).Format(time.DateOnly)].tdee
+		prev := latestFrozenTDEE(frozen, day, coachingHistoryDays)
 		var switched time.Time
 		if profile.switched != nil {
 			switched = parseN2RDay(profile.switched.Format(time.DateOnly), p.Location)
@@ -584,6 +584,15 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		out.plans[key] = state
 	}
 	return out, nil
+}
+
+func latestFrozenTDEE(frozen map[string]frozenCoachDay, day time.Time, maxDays int) float64 {
+	for offset := 1; offset <= maxDays; offset++ {
+		if tdee := frozen[day.AddDate(0, 0, -offset).Format(time.DateOnly)].tdee; tdee > 0 {
+			return tdee
+		}
+	}
+	return 0
 }
 
 func coachingVal(v *float64, fallback float64) float64 {

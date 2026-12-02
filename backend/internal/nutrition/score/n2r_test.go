@@ -45,19 +45,19 @@ func expectNear(t *testing.T, name string, got, want float64) {
 func TestN2RStrainAndExemptions(t *testing.T) {
 	meal := knownMeal(atHour(10), 1600, 400, 100, 2500)
 	for _, tc := range []struct {
-		name, strain                                      string
-		minutes                                           int
-		wantCarb, wantNa, wantSugar, wantFuel, wantEnergy float64
+		name, strain                                                   string
+		minutes                                                        int
+		strainValue, wantCarb, wantNa, wantSugar, wantFuel, wantEnergy float64
 	}{
-		{"rest", "low", 0, 245, 0, 0, 1, 2000},
-		{"moderate", "moderate", 60, 350, 720, 0, 1, 2400},
-		{"endurance", "high", 90, 560, 1080, 70, .95, 2400},
-		{"ultra", "ultra", 151, 700, 1812, 100, .892857142857, 2400},
+		{"rest", "low", 0, 0, 245, 0, 0, 1, 2000},
+		{"moderate", "moderate", 60, 0, 350, 720, 0, 1, 2400},
+		{"endurance", "high", 90, 18, 560, 1080, 70, .95, 2400},
+		{"ultra", "ultra", 151, 18, 700, 1812, 100, .892857142857, 2400},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in := N2RInput{Profile: model.N2RProfile{BodyMassKG: 70}, BaseKcal: 2000, Start: n2rDay, End: atHour(24), Meals: []model.NutritionMeal{meal}}
 			if tc.minutes > 0 {
-				in.Workouts = []model.Workout{{Activity: "running", Start: atHour(8), End: atHour(8).Add(time.Duration(tc.minutes) * time.Minute), EnergyKcal: numberPtr(400)}}
+				in.Workouts = []model.Workout{{Activity: "running", Start: atHour(8), End: atHour(8).Add(time.Duration(tc.minutes) * time.Minute), EnergyKcal: numberPtr(400), Strain: numberPtr(tc.strainValue)}}
 			}
 			got := N2R(in)
 			if got.Budget.Strain != tc.strain {
@@ -89,7 +89,9 @@ func TestN2RQuickTurnaroundAndGICoverage(t *testing.T) {
 	upcoming := in
 	upcoming.Workouts = []model.Workout{first}
 	upcoming.Profile.NextWorkoutAt = &second.Start
-	if got := N2R(upcoming); got.Budget.Strain != "ultra" || got.CoveredCarb != 192 {
+	// The planned session still extends the window, but the run alone (120 min of unknown intensity, 60 load
+	// minutes) is a moderate day, which a turnaround does not raise (D345).
+	if got := N2R(upcoming); got.Budget.Strain != "moderate" || got.CoveredCarb != 192 {
 		t.Fatalf("scheduled training did not extend the window: %+v", got)
 	}
 	second.Start, second.End = atHour(20), atHour(21) // exactly ten hours
@@ -169,7 +171,7 @@ func TestN2RUnlockDepotAndFloor(t *testing.T) {
 		t.Fatalf("perfect day: %+v", got)
 	}
 	expectNear(t, "EWMA ignores day 14", *omegaEWMA([]OmegaDay{{0, 250}, {1, 1000}, {14, 99999}}), (250+1000*13.0/15)/(1+13.0/15))
-	for _, tc := range []struct{ mg, points float64 }{{0, 0}, {250, 7}, {625, 8.5}, {1000, 10}, {4000, 10}} {
+	for _, tc := range []struct{ mg, points float64 }{{0, 0}, {125, 5}, {250, 10}, {625, 10}, {1000, 10}, {4000, 10}} {
 		expectNear(t, "omega curve", *omegaPoints(&tc.mg), tc.points)
 	}
 	bed := atHour(23)
@@ -230,5 +232,38 @@ func TestN2RMorningCalibrationAndGuidance(t *testing.T) {
 	cards = Guidance(GuidanceInput{Now: atHour(12), Score: model.N2RScore{Bedtime: &bed, CaffeineHalfH: 5}, Meals: []model.NutritionMeal{meal}})
 	if len(cards) != 1 || cards[0].Code != GuideCaffeine {
 		t.Fatalf("compound caffeine dose: %+v", cards)
+	}
+}
+
+func TestN2RUsesSameCalibrationWithCoaching(t *testing.T) {
+	bed := atHour(23)
+	meal := knownMeal(atHour(17), 800, 70, 0, 100)
+	meal.Items[0].Nutrients["caffeine"] = model.NutritionSnapValue{Amount: 100, Unit: "mg"}
+	meal.Items[0].Nutrients["alcohol"] = model.NutritionSnapValue{Amount: 35, Unit: "g"}
+	in := N2RInput{Profile: model.N2RProfile{BodyMassKG: 70}, BaseKcal: 2000, Start: n2rDay, End: atHour(24),
+		Bedtime: &bed, Meals: []model.NutritionMeal{meal}}
+	for _, tc := range []struct{ calibrated, want float64 }{{0, 5}, {6, 6}} {
+		in.CalibratedHalfH = tc.calibrated
+		in.Coaching = nil
+		standalone := N2R(in)
+		in.Coaching = &model.CoachingPlan{EnergyKcal: 2000}
+		got := N2R(in)
+		expectNear(t, "effective half-life", got.CaffeineHalfH, tc.want)
+		expectNear(t, "caffeine at bedtime", *got.CaffeineBedMg, 100*math.Pow(.5, 6/tc.want))
+		expectNear(t, "alcohol penalty", got.AlcoholPenalty, standalone.AlcoholPenalty)
+	}
+}
+
+func TestN2RUsesNutritionOmegaScaleC04(t *testing.T) {
+	for _, tc := range []struct{ mg, want float64 }{{500, 10}, {250, 10}, {125, 5}} {
+		meal := knownMeal(atHour(12), 800, 100, 0, 100)
+		meal.Items[0].Nutrients["epa"] = model.NutritionSnapValue{Amount: tc.mg / 2000, Unit: "g"}
+		meal.Items[0].Nutrients["dha"] = model.NutritionSnapValue{Amount: tc.mg / 2000, Unit: "g"}
+		meals := []model.NutritionMeal{meal}
+		nutrition := Daily(meals, 2000, nil, nil)
+		n2r := N2R(N2RInput{Profile: model.N2RProfile{BodyMassKG: 70}, BaseKcal: 2000,
+			Start: n2rDay, End: atHour(24), Meals: meals})
+		expectNear(t, "Nutrition EPA+DHA", *nutrition.Breakdown.Omega3EPADHAMg, tc.want)
+		expectNear(t, "N2R EPA+DHA", *n2r.Components.Omega3EPADHAMg, tc.want)
 	}
 }

@@ -1,5 +1,14 @@
 # RYFT platform — status
 
+## RFT-173 Nutrition and coaching audit fixes (2026-12-02, D344–D347)
+
+- **Done.** Coaching fits macros to its energy target and reports why a calorie deficit pauses. N2R uses intensity
+  and duration for carbohydrate targets, keeps strength refuelling under coaching, shares the Nutrition Score's
+  omega-3 scale and uses the same caffeine calibration for every account. Coaching carries the latest available
+  frozen expenditure through a missing day. N2R and coaching are version 1.1.0.
+- **On merge.** After the API deploy, create and execute the one-off job with `--args=n2r-recompute,-days,60`,
+  then delete it after a successful run. [Exact Cloud Run commands](OPERATIONS.md#nutrition-to-recovery-nights-api-n2r-recompute)
+
 ## Train writes need a consent (2026-12-01, D338)
 
 - **Done:** `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`,

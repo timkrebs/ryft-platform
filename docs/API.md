@@ -710,13 +710,17 @@ HTTP/1.1 204 No Content
 
 When enrolled with current consent, `GET /v1/nutrition/daily` and each summary row include `n2r`, a versioned `model.N2RScore` object. Its `n2r_score` is nullable until logging reaches the calorie threshold and all quality components can be scored. `quality_score`, `glucose_score` and individual components can be nullable depending on coverage.
 
+The `budget.strain` load tier counts overlapping workouts once at the highest intensity. It is `moderate` from 30 intensity-weighted workout minutes, `high` from 75 or after a qualifying high-strain endurance workout, `ultra` above 150 or, on a day that is otherwise `high`, when a workout opens a refuel window and another such workout (or the profile's `next_workout_start_at`) starts less than ten hours after it ends, and `low` otherwise. The rule and its constants are in `SCORING.md` → Nutrition-to-Recovery (D345).
+
+The same caffeine calibration applies to every enrolled account. Alcohol uses the same dose and timing rules for every account.
+
 `GET /v1/nutrition/guidance/current` includes the current waking day's N2R breakdown, morning biometrics when available and prioritized cards. Live guidance uses the account timezone and expected bedtime, including the previous waking day before an early-morning bedtime. Food suggestions may be empty when the catalog lacks a match. An unenrolled account receives empty cards and a null score.
 
 <!-- type: model.N2RGuidance shape -->
 ```json
 {
   "local_date": "2026-11-24",
-  "score": {"version": "1.0.0", "n2r_score": null, "quality_score": null, "budget": {"energy_target_kcal": 2400, "strain": "high", "carb_target_g": 560}, "fuel_multiplier": 0.85, "tags": ["underfueled_high_strain"]},
+  "score": {"version": "1.1.0", "n2r_score": null, "quality_score": null, "budget": {"energy_target_kcal": 2400, "strain": "high", "carb_target_g": 560}, "fuel_multiplier": 0.85, "tags": ["underfueled_high_strain"]},
   "morning_biometrics": {"wake_date": "2026-11-24", "ln_rmssd_7d_mean": 3.9, "ln_rmssd_7d_sd": 0.16, "ln_rmssd_7d_cv": 4.10, "swc": 0.032, "ln_rmssd_delta": -0.17, "rhr_delta": 3.0, "change": "moderate"},
   "cards": [{"code": "POST_WORKOUT_ENDURANCE_REFEED", "actions": ["Refuel with fast-digesting carbohydrates."], "targets": {"carb_min_g": 56, "carb_max_g": 84}, "foods": []}]
 }
@@ -756,7 +760,12 @@ The signed-in, allow-listed Nutrition account uses the same v1 auth, App Attest 
 {"local_date":"2026-11-24","plan":null,"readiness":"UNKNOWN","readiness_display":"UNKNOWN","readiness_reasons":[],"training_load":{"acute_7d":0,"chronic_28d_weekly":0,"acwr":null,"tsb":0},"n2r":null,"yesterday_n2r":null,"morning_biometrics":null,"cards":[],"recovery":null}
 ```
 
-The plan includes `energy_target_kcal`, `protein_target_g`, `carb_target_g`, `fat_target_g`, estimated `net_exercise_kcal`, `session_class`, `deficit_suspended`, `train_low`, availability evidence and optional fueling. Its energy and carb targets also feed `n2r.budget` in existing Nutrition routes. Availability can be `UNKNOWN`, `GREEN`, `YELLOW` or `RED`. The colors are product guardrails for calorie deficits. The probability used in the evaluation is a shadow score. Athlete-facing medical diagnosis and injury predictions are outside this contract.
+The plan includes `energy_target_kcal`, `protein_target_g`, `carb_target_g`, `fat_target_g`, estimated `net_exercise_kcal`, `session_class`, `deficit_suspended`, `deficit_suspended_reason`, `train_low`, availability evidence and optional fueling. The reason is null when no deficit is suspended. On new plans the first applicable reason wins in this order, `availability`, `race_window`, `protective`, `rapid_weight_loss` and `macro_floors`. This is an open set. Older saved plans can lack a reason. Its energy and carb targets also feed `n2r.budget` in existing Nutrition routes. Availability can be `UNKNOWN`, `GREEN`, `YELLOW` or `RED`. The colors are product guardrails for calorie deficits. The probability used in the evaluation is a shadow score. Athlete-facing medical diagnosis and injury predictions are outside this contract.
+
+<!-- type: model.CoachingPlan -->
+```json
+{"energy_target_kcal":2398,"protein_target_g":208,"carb_target_g":270,"fat_target_g":54,"net_exercise_kcal":300,"session_class":"KEY_HIGH_INTENSITY","deficit_suspended":true,"deficit_suspended_reason":"macro_floors","train_low":false,"availability":{"state":"GREEN","markers":[]}}
+```
 
 HealthKit accepts optional workout `tz_offset_sec`, `was_user_entered` and source bundle ID. Additional quantities use `body_mass` in kilograms. The app can send an optional `cursor` object with `stream`, `sequence` and opaque `value`. Cursor progress is monotonic per account, device and stream. HealthKit HRV keeps its SDNN units and metric identity. The app may continue using its existing sync endpoint and local anchors.
 
@@ -4510,8 +4519,8 @@ the check-in has no `n2r` part (an excerpt: `…` stands for fields that do not 
   "readiness": "LOW_RECOVERY_UNEXPLAINED", "readiness_display": "LOW_RECOVERY_UNEXPLAINED",
   "readiness_reasons": ["checkin_low_quality_and_freshness"],
   "training_load": { "acute_7d": 151.3, "chronic_28d_weekly": 37.8, "acwr": 4.0, "tsb": -113.5 },
-  "n2r": { "version": "1.0.0", "n2r_score": null, …, "bedtime": "2026-11-26T22:00:00Z", "bedtime_source": "expected", "tags": [] },
-  "yesterday_n2r": { "version": "1.0.0", "n2r_score": null, …, "bedtime": "2026-11-26T00:40:00Z", "bedtime_source": "checkin", "tags": [] },
+  "n2r": { "version": "1.1.0", "n2r_score": null, …, "bedtime": "2026-11-26T22:00:00Z", "bedtime_source": "expected", "tags": [] },
+  "yesterday_n2r": { "version": "1.1.0", "n2r_score": null, …, "bedtime": "2026-11-26T00:40:00Z", "bedtime_source": "checkin", "tags": [] },
   "morning_biometrics": null, "cards": [ … ],
   "recovery": { "date": "2026-11-26", "source": "checkin", "confidence": "low", "recovery_score": 31, "needs_checkin": false,
                 "checkin": { "date": "2026-11-26", "bedtime": "2026-11-26T00:40:00Z", "wake_time": "2026-11-26T05:40:00Z", "tz_offset_sec": 3600,
@@ -5225,6 +5234,37 @@ struct LoadPart: Codable {   // TrainingLoad.cardio / .muscular; decode every fi
     let state: LoadState?
     let daysWithData: Int
     let windowDays: Int          // 28
+}
+
+struct CoachingPlan: Codable {
+    let energyTargetKcal: Double
+    let proteinTargetG: Double
+    let carbTargetG: Double
+    let fatTargetG: Double
+    let netExerciseKcal: Double
+    let sessionClass: String
+    let deficitSuspended: Bool
+    let deficitSuspendedReason: String?  // open set, including future reasons
+    let trainLow: Bool
+    let availability: Availability
+    let fueling: Fueling?
+
+    struct Availability: Codable {
+        let state: String
+        let energyKcalPerKgFfm: Double?
+        let carbsGPerKg: Double?
+        let markers: [String]?
+    }
+
+    struct Fueling: Codable {
+        let carbsMinGPerH: Double
+        let carbsMaxGPerH: Double
+        let glucoseFructoseRatio: String?
+        let preRaceMinG: Double?
+        let preRaceMaxG: Double?
+        let postWorkoutFluidsL: Double?
+        let sweatSodiumMg: Double?
+    }
 }
 
 struct TrainingLoad: Codable {   // DailyScore.trainingLoad; not CoachingBriefing.training_load
@@ -6247,6 +6287,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-12-02 | **Nutrition and coaching 1.1.0 (D344–D347, RFT-173).** Coaching adds nullable `plan.deficit_suspended_reason` to explain why a deficit pauses. Swift mirrors it as `CoachingPlan.deficitSuspendedReason` (`String?`). N2R `budget.strain` reports a load tier based on duration and intensity with a qualifying turnaround rule. See [Nutrition-to-Recovery](#nutrition-to-recovery) for the thresholds. |
 | 2026-12-01 | **Train writes need a consent (D338).** Additive: a refusal the existing code already names; no field, route, code or shape is new or changed. The six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}` and `POST /v1/sessions/{id}/complete` answer `403` `consent_required` (the Errors body) without a consent to the policy in force, before the body is read, with `CONSENT_ENFORCE=warn` acting as `on` (as `POST /v1/train/import`, D140); nothing is written. The consent check comes before any validation of the path or body: a malformed `{id}` gets `403`, not `400` or `404`. Discarding (`PUT /v1/sessions/{id}` with `status: discarded`) and archiving (`PATCH /v1/exercises/{id}` with `archived: true`) are writes and are refused too; to remove one's own data without a consent use the `DELETE`s. **Never refused for consent:** every Train `DELETE` (`/v1/exercises/{id}` archive, `/v1/plans/{id}`, `/v1/plans/enrollment`, `/v1/sessions/{id}`) and every Train read: deleting one's own data needs no consent. A `403` without a `code` on these routes is still the built-in rule. **Old builds:** a build that sends these writes without a consent gets the `403`; one that reads it as an error without handling the code keeps the write queued or shows an error until the user consents. **The app:** nothing new; `APIClient` maps `403 consent_required` to the consent gate, `TrainSyncService` holds every `403` and sends again after the consent, and `DELETE` goes without consent (its ADR 0008). **Swift:** none (`APIErrorCode.consentRequired` exists). |
 | 2026-12-01 | **Privacy 2026-12-01 names RYFT Age** (D337; RFT-141). No field, route or code changes. `GET /v1/config` → `privacy_policy_version` becomes `2026-12-01` with the merge, so every account is asked to consent again (`403 consent_required` on sync until it does, as for every new version). It is the first version that names RYFT Age: a consent to it opens `GET /v1/age` past the consent check and stores `DailyScore.heart_zone_minutes` and `hr_minutes_awake` for adults; it also names the profile body data (`sex`, `weight_kg`, the Fitness types). **The app:** nothing new to decode; the consent screen's summary of data types should name RYFT Age and heart-zone minutes in the build that ships RYFT Age (RFT-142), and that build sends `POST /v1/recompute` for 180 days after the grant (already in the contract). |
 | 2026-12-01 | **`GET /v1/age` (RYFT Age, not served yet): checked again before it answers** (D336, Codex round 1 on the platform PR). Behaviour only, no field or code changes. The server checks the consent and `birth_year` again under the account's lock before every answer with a value: a withdrawal or a `birth_year` change that lands while it computes gives `403 consent_required` or `{"status":"unavailable"}`, a check it cannot finish in time `503` with `Retry-After: 5`; `history` holds only stored weeks. `PATCH /v1/me` with a `weight_kg` sent again, even with the same value, erases the stored weekly values (a new manual weigh-in can make it the current weight). **The app:** nothing new; the answers are the ones it already handles. |

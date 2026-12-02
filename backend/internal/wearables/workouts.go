@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -53,6 +55,9 @@ type Workout struct {
 	// RPE is the user's session RPE of the workout (D293; 0 = unrated), set by the store from workout_ratings while
 	// the flag recovery.checkin is on, never part of a partner payload. Reconcile carries it to the copy it keeps.
 	RPE float64 `json:"-"`
+	// These Train measurements come from public.workouts and are local to the store.
+	MuscularLoad float64    `json:"-"`
+	SessionID    *uuid.UUID `json:"-"`
 }
 
 func finiteIn(n, lo, hi float64) bool { return n >= lo && n <= hi }
@@ -142,14 +147,27 @@ func (w Workout) Priority() int {
 func (w Workout) Slice(start, end time.Time) Workout {
 	share := end.Sub(start).Seconds() / w.End.Sub(w.Start).Seconds()
 	w.DurationSec, w.RawKcal, w.WorkKJ, w.DistanceM = w.Seconds()*share, w.RawKcal*share, w.WorkKJ*share, w.DistanceM*share
+	w.MuscularLoad *= share
+	w.Strain = sliceStrain(w.Strain, share)
 	w.Start, w.End = start, end
 	return w
+}
+
+// sliceStrain is the strain of a share of a workout: its TRIMP scales with the share, and strain is
+// 21·(1 − e^(−TRIMP/80)) (SCORING.md), so the piece's strain is 21·(1 − (1 − strain/21)^share) whatever the
+// scale constant. A piece keeps the workout's load rate, so N2R's intensity weight (D345) does not change.
+func sliceStrain(strain, share float64) float64 {
+	if strain <= 0 || share >= 1 {
+		return strain
+	}
+	return 21 * (1 - math.Pow(1-min(strain, 20.9)/21, share))
 }
 
 // Model adapts a reconciled interval to the existing N2R workout input.
 func (w Workout) Model() model.Workout {
 	return model.Workout{Activity: Sport(w.Sport), Start: w.Start, End: w.End, Source: w.Source, AvgHR: positive(w.AvgHR),
-		MaxHR: positive(w.MaxHR), DistanceM: positive(w.DistanceM), Strain: positive(w.Strain)}
+		MaxHR: positive(w.MaxHR), DistanceM: positive(w.DistanceM), Strain: positive(w.Strain),
+		MuscularLoad: positive(w.MuscularLoad), SessionID: w.SessionID}
 }
 
 func positive(v float64) *float64 {
@@ -206,13 +224,36 @@ func Reconcile(input []Workout) []Workout {
 				math.Abs(hi.Start.Sub(w.Start).Seconds()) <= startTolerance.Seconds() &&
 				math.Abs(hi.Seconds()-w.Seconds()) <= durationTolerance*max(hi.Seconds(), w.Seconds()) {
 				// The same session: the selected copy keeps its measurements and takes the user's rating of a
-				// dropped copy when it has none (D293), so the rating counts once whichever copy wins. Heart rate or
+				// dropped copy when it has none (D293). Train's load and session link also survive deduplication. Heart rate or
 				// power on the selected copy still win over it (energy.RatedWorkout).
-				if hi.RPE == 0 && w.RPE > 0 {
-					chosen[j].RPE = w.RPE
+				rating := hi.RPE == 0 && w.RPE > 0
+				load := hi.MuscularLoad <= 0 && w.MuscularLoad > 0
+				session := hi.SessionID == nil && w.SessionID != nil
+				// A partner file carries no strain; the dropped Apple copy's strain is the session's intensity (D345).
+				strain := hi.Strain <= 0 && w.Strain > 0
+				if rating || load || session || strain {
+					if strain {
+						hi.Strain = w.Strain
+					}
+					if rating {
+						hi.RPE = w.RPE
+					}
+					if load {
+						hi.MuscularLoad = w.MuscularLoad
+					}
+					if session {
+						hi.SessionID = w.SessionID
+					}
+					chosen[j] = hi
 					for k := range result {
-						if owner[k] == j {
-							result[k].RPE = w.RPE
+						if owner[k] != j {
+							continue
+						}
+						result[k].RPE = hi.RPE
+						result[k].SessionID = hi.SessionID
+						if load || strain {
+							piece := hi.Slice(result[k].Start, result[k].End)
+							result[k].MuscularLoad, result[k].Strain = piece.MuscularLoad, piece.Strain
 						}
 					}
 				}
