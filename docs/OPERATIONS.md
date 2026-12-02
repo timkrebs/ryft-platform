@@ -3973,10 +3973,25 @@ gcloud run jobs create rescore --region=$R --project=$P --image="$IMG" \
   --service-account=ryft-scoring@ryftlab-prod.iam.gserviceaccount.com \
   --set-env-vars="^|^DATABASE_URL=$DBURL|LOG_LEVEL=info" \
   --set-secrets="PGPASSWORD=db-password-scoring:$PWV" \
-  --args=rescore,-days,400 --max-retries=0 --task-timeout=3600s --cpu=1 --memory=512Mi
+  --args=rescore,-days,455 --max-retries=0 --task-timeout=3600s --cpu=1 --memory=512Mi
 gcloud run jobs execute rescore --region=$R --project=$P --wait
 gcloud run jobs delete rescore --region=$R --project=$P --quiet
 ```
+
+**Why 455 days (D339).** `-days` counts dates back from each user's local today, today included; it takes 1 to 455
+and defaults to 455. RYFT Age keeps 52 weekly rows, each from a 91-day window: the read ends yesterday, its newest
+closed week is the Sunday on or before that (up to 6 days earlier), the oldest kept week ends 357 days before it, and
+its window starts 90 days before that, which is at most 454 days before today, so 455 dates
+(`ryftage.RescoreDays`, pinned by a test). The scoring engine takes at most 400 days per call (`MaxRangeDays`), so the
+job runs each user's range as consecutive chunks of at most 400 days, oldest first (455 days: a chunk of 400, then
+one of 55; the log line `user rescored` carries `chunks`).
+
+**Stored weeks wait for their window.** The age read leaves a stored week as it is, neither rewriting nor deleting
+it, while any of its 91 window days still has a day row scored before model 2026.12.1; a week that was never stored is
+computed from what exists. Until the rescore has reached a week's window, the app sees the week as stored; once it
+has, the next read rewrites it under the new model (and deletes it only if its inputs now say so). A run that stopped
+part way (a `failed` above 0, a job timeout) is retried with the same command: the weeks whose windows the earlier
+run completed are rewritten, the others keep waiting, and rescoring is idempotent.
 
 `execute --wait` ends with the execution's result; the log's last line is `rescore done` with
 `users`, `skipped` (no consent), `failed` and `model_version` (Logs Explorer:

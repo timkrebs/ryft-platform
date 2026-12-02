@@ -23,7 +23,7 @@ func TestBootstrapPercentilesAreDeterministic(t *testing.T) {
 		}
 		in.Days[day.Format(time.DateOnly)] = d
 	}
-	out := in.Evaluate(account, sunday, "2026.11.3", true)
+	out := in.Evaluate(account, sunday, FirstZoneModel, true)
 	// Fixed reference from the date-ordered draws, including the sample SD.
 	for _, pair := range [][2]float64{
 		{*out.Age, 36.144416977776}, {out.Interval.Low, 35.837320177433}, {out.Interval.High, 36.445527741161},
@@ -32,7 +32,7 @@ func TestBootstrapPercentilesAreDeterministic(t *testing.T) {
 			t.Errorf("got %.12f, want %.12f", pair[0], pair[1])
 		}
 	}
-	repeat := in.Evaluate(account, sunday, "2026.11.3", false)
+	repeat := in.Evaluate(account, sunday, FirstZoneModel, false)
 	if *out.Interval != *repeat.Interval || out.Interval.Level != 90 {
 		t.Fatal("the interval must stay identical between headline and history")
 	}

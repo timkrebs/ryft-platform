@@ -9691,6 +9691,67 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   and `POST /v1/recompute` after a withdrawal.
 - **Rejected:** gating `DELETE` too (it would lock a user out of erasing their own sessions after withdrawing).
 
+## D339 — RYFT Age inputs as documented: missing heart rate, carried resting HR, in-bed nights, no minute twice (RFT-173, 2026-12-02)
+
+- **B-14, missing heart rate.** Six days at 60 heart-zone minutes and six days without heart rate gave 210 min/week
+  (−1.394 years) when the missing days were stored as zero. The measured days alone give 420 min/week (−2.388 years).
+  Both day keys require a positive sample interval or a counted average-only workout, plus the existing grant and
+  adult rule. A lone sample supplies no interval. A stored zero now represents a day with heart-rate data.
+- **B-3, own resting HR.** The sequence 70, carried 70, 62, carried 62 gave four measured days at 66 bpm.
+  Scoring marks the two carries with `details.rhr_carried: true`, so RYFT Age counts two own readings and reports
+  `missing` with `watch_resting_hr`. Recovery still uses `daily_scores.rhr`, including the previous day's value.
+- **B-4, in-bed-only nights.** A device recording only 390 min in bed gave 351 min measured and +0.240 years.
+  Scoring marks the fallback with `details.sleep_in_bed_only: true` and stores next to it
+  `details.sleep_in_bed_union_min`, the union of the night's in-bed intervals. RYFT Age reads only that union
+  (390 min, 0 years in this case; amended in the review round below) and keeps the device start, end and `apple_health` source. Sleep and regularity
+  are estimated when at least a quarter of nights are in-bed-only or check-ins. A check-in fills a day that
+  lacks an admitted device night. `sleep_actual_min` and the 0.9 fallback still serve Recovery and Sleep.
+  Estimated, not missing (scoring-scientist, 2026-12-02): an in-bed night carries what a check-in carries, with
+  recorded rather than recalled times, and dropping it would lock in-bed-only users out for nothing; time in bed,
+  not 0.9 × in bed, keeps one documented bias instead of a second unvalidated constant. "Never measured" is about
+  the night; `quality` labels the window, as it does for check-ins. In-bed nights from a fixed sleep schedule can
+  make regularity look better; the 25 % estimated rule is the guard (RYFT_AGE.md §10).
+- **B-15, disjoint minutes.** The vigorous workout from 00:01 to 23:59 and vigorous samples at 00:00 and 00:10
+  gave 2,886 weighted minutes. Clipping the workout to the day and subtracting the union of average-only workouts
+  from capped sample intervals gives 2,878. Overlapping workouts use the highest weight. Sampled awake time
+  uses the same intervals as before. Weighted minutes are bounded by twice the local day's length.
+- **The hint for a missing component (lead).** With the zeros gone, an iPhone-only window has no zone values at all.
+  Fewer than 4 counted days with any heart rate (a zone value, or `hr_minutes` on a day scored without the grant)
+  says `daytime_heart_rate`; heart rate on 4 or more days but fewer values says `more_days` (scored before the
+  consent; a rescore fills them). A window whose days all hold a measured 0 is `limited` with 0 years, no longer
+  `missing`: a 0 is now a measurement, and both cost one confidence point.
+- **Model 2026.12.1.** The API and RYFT Age require this model for the two day keys. RYFT Age also requires it
+  for resting HR and device nights because earlier rows lack provenance. Steps and the check-in fallback are
+  still available from older days. The paper’s constants and all current trend metrics stay the same
+  (`affects: []`). The two new booleans are stored in the existing `details` JSON, present only when true.
+  The change needs no migration.
+- **Rescore.** After deploy and before turning on `age.enabled`, run the one-off 455-day Cloud Run rescore
+  (OPERATIONS.md → Rescoring → Every account on GCP, referenced in RYFT_AGE.md §12). The next eligible age read
+  rebuilds the weekly rows using the rescored days and the new model version.
+- **Rollback.** Revert the PR and deploy the older image. Its RYFT Age reader ignores both provenance keys,
+  accepts heart-zone values present under the old floor and uses persisted resting HR and asleep minutes as before.
+  Its day API passes the provenance keys through as free-form details. An older scoring pass replaces
+  `details` and restores the old rules on each day it rescored. **Deploying forward again** after such a rollback
+  leaves 2026.11.3 rows that the new reader takes no resting HR, device night or zone keys from: a stored week
+  recomputed from them would turn locked; the guard below keeps such a week as stored until the 455-day rescore,
+  which runs again before anyone reads RYFT Age (harmless while `age.enabled` is off with an empty allow-list).
+- **Review round (the architect's Codex review of #301, 2026-12-02).** Four rules, each at one choke point:
+  - *A missing reading is not a measurement.* A heart-rate sample interval counts for the zones, the awake time and
+    "has heart rate" only with a reading above 0 and a positive duration (`heartRateInterval`); a workout average
+    only when above 0. Sync accepts `avg_hr = 0` and samples with a 0 or omitted value; before, such a day stored a
+    measured 0 and halved the RYFT Age mean (B-14 again). Strain and the other scores keep their rules.
+  - *Samples cover a workout only with a usable interval* (`sampledWorkout`): two samples at one instant no longer
+    drop a valid average (a 30-minute vigorous workout gave nothing instead of 60 weighted minutes).
+  - *In-bed time once.* Storage allows overlapping same-source in-bed segments (23:00–05:00 and 00:00–06:00 summed
+    to 720 for a 420-minute night, +7.7 years on the sleep component). RYFT Age uses `sleep_in_bed_union_min`;
+    without it the row is not a device night. `in_bed_min`, Sleep and Recovery stay as they are.
+  - *The rescore covers the retained history.* The oldest retained week ends 357 days before the newest closed
+    Sunday (which is 1–7 days before today) and needs 91 days of inputs: 455 dates back from the local today
+    (`ryftage.RescoreDays`). `rescore -days` takes 1–455 (default 455) and runs the engine in chunks of at most 400
+    (D22's cap stays). **A stored week is neither rewritten nor deleted while its 91-day window holds a day row
+    scored before 2026.12.1**; it is served as stored. So a partial or failed rescore loses no week: the same command
+    again finishes it. Weeks not stored are computed as before.
+
 ## D344 — Coaching macros fit the energy budget (RFT-173, 2026-12-02)
 
 - **Context.** The full class carbohydrate target could raise the day's energy above expenditure while the plan
@@ -9775,3 +9836,59 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
 - **Rejected.** Keeping a separate point scale or advancing the Nutrition Score version for shared code.
 - **What moves.** N2R omega-3 points, scores and stored night breakdowns. The owner's job refreshes the selected
   history with the current model.
+
+## D348 — RYFT Age: the same manual weight sent again erases the weeks only when it changes the weight they use (amends D336, Codex round 1 item 2; 2026-12-02)
+
+- **Found:** `TestUpdateUserErasesAgeWeeksOnlyOnAChange` failed once on main (4ba727e, the `pooler` job; P1's
+  session saw it too): "the same weight: 0 weeks left, want 2". Every manual weigh-in stores its request time in
+  whole seconds (`weight_manual_at`, D306), and since #293 the "changed" check compares that time too. So the same
+  weight sent again erased the weeks whenever it landed in a later second than the stored one. The test passed only
+  when its first `PATCH` and its eighth case fell in the same second; behind PgBouncer they cross the boundary more
+  often. In production the request times are always seconds apart, so **every** re-entry of an unchanged weight
+  erased the account's weeks: up to 52 stored, of which the next `GET /v1/age` rebuilds only the last 12
+  (`ryftage.BackfillWeeks`). No loss so far: the shipped app sends no `weight_kg`.
+- **Decision:** one rule in one place (`store.ageInputsChanged`, called by `eraseAgeAfterProfileChange`): a `PATCH`
+  erases when the sex, the birth year or **the weight the weeks use** changes. That weight is the reading `GET /v1/age`
+  picks (`ageWeight`: `scoring.CurrentWeighIn` of the manual entry and, with `sync.fitness_types` on as in
+  `readAgeFitness`, the newest HealthKit weigh-in; the newest, manual on a tie), to the tenth, computed before and after
+  the `PATCH` against the same HealthKit reading (`store.usedWeightTenths`). Codex's case (a same-value entry overtaking
+  a different HealthKit weight) changes it; a re-send that overtakes nothing does not.
+- **Amended after the architect's review of #303 (item 1, 2026-12-02):** the first version still treated every set,
+  clear and new manual value as a change. With no manual weight and HealthKit 70.0, `{"weight_kg":70.04}` (stored as
+  70.0) erased every week though the weight the weeks use stayed 70.0; a clear over a HealthKit weight of the same tenth,
+  and a new value under a newer HealthKit weight, did the same. Now the set, clear and replacement cases follow the
+  same rule: they erase only when the used weight changes or disappears. **No unconditional purge on clear:** the
+  privacy text 2026-12-01 deletes the weeks "at once when you … change your sex or weight in your profile" (Section 8),
+  and the profile's weight is "the newest weigh-in … whether you entered it or Apple Health has it" (Section 3). The
+  weeks store the weight as that value and nothing of its source (the components and the digest take
+  `Profile.WeightKG` only), so a clear that leaves the same value leaves no trace of the removed entry in them. A clear
+  that changes the value, or leaves no weight, still erases at once. `sex` keeps its own rule (no fallback source).
+- **Amended for item 2 (the save guard):** the save compared the profile tuple, which a series of `PATCH`es can
+  restore: a read computes from HealthKit 70, a `PATCH` sets 75 (erase), sync deletes the sample, a `PATCH` clears
+  (erase), and the read's save found the tuple it saw and wrote a week from the deleted weight back (also on `main`).
+  Migration **0091** adds `users.age_rev` (a counter, no health value); every erasing `PATCH` advances it under
+  `lockApply`, `ageProfileOf` reads it into the profile the snapshot carries, and the save's `now != in.Basis` refuses
+  a moved revision (`ErrAgeProfileChanged`, `503`, the next read recomputes). Not covered, for the owner: a
+  `sync.fitness_types` change racing a read (flag writes take no consent lock).
+- **Unchanged:** the save's recheck (`now != in.Basis`) still compares the time, so a save computed before a
+  same-value re-entry is refused (`503`, the next read retries). That costs a retry, not data. Weeks whose HealthKit
+  weight or flag changed without a `PATCH` are recomputed through the digest (`fitnessCurrent`), as before.
+- **Tests:** `TestUpdateUserSameWeightLaterKeepsAgeWeeks` fixes the request times (its first case fails on every run
+  without the rule) and pins the flag, the overtake, the same tenth, a HealthKit weight that stays newer and a tie
+  (the manual entry wins it).
+  `TestRyftAgeSaveRechecksSexAndWeight` now seeds the HealthKit weight its Codex comment describes; it had asserted
+  an erase with none. The flaky case keeps its body and becomes deterministic.
+  `TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges` (item 1: initial set, clear and replacement with
+  HealthKit on, each kept and erased, and with the flag off) and `TestRyftAgeSaveRefusedAfterErasesThatRestoreTheProfile`
+  (item 2: a snapshot held across set, HealthKit deletion, clear) failed on `af38cb2c` (commit `773af698`).
+- **Amended after the architect's narrow review of the fix round (privacy, high; 2026-12-02): a clear always erases.**
+  The "no unconditional purge on clear" above was wrong. Weeks saved with a manual 80 kg, then a newer HealthKit
+  70 kg synced, then the manual entry cleared: the clear compared 70 to 70 and kept the weeks, but their VO₂max
+  components still held the expected value computed from the cleared 80 kg, and the operator export reads those
+  components directly. The weeks do keep more of the weight than its rounded value. Now a `PATCH` that **clears** a
+  set manual weight always erases the weeks and advances `age_rev`, whatever the fallback weight
+  (`ageInputsChanged`, before the used-weight comparison). Deleting an input deletes what was derived from it. Setting,
+  re-sending or replacing a weight keeps the used-weight rule (to the tenth); a `null` with no manual weight set
+  erases nothing. Test: `TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges` gains the review's 80 →
+  HealthKit 70 → clear case (erased), flips the clear over the same HealthKit weight to erased, adds a re-send of an
+  unchanged weight (kept) and a clear with no manual entry (kept), and asserts `age_rev` advances exactly on an erase.

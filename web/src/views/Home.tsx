@@ -1,431 +1,392 @@
 import { PageShell } from '@/components/chrome';
-import { Check, MoonGlyph, PulseGlyph } from '@/components/icons';
-import { InsightCard } from '@/components/insight';
-import { DotRow, GlowLabel, GlowTile, OrbitGauge, Ruler, Sparkline } from '@/components/instruments';
-import { Mark } from '@/components/Mark';
-import { DeviceFrame } from '@/components/Screenshot';
-import {
-  ButtonLink,
-  Card,
-  Container,
-  Group,
-  GroupRow,
-  IconDisc,
-  Label,
-  SampleNote,
-  Section,
-} from '@/components/ui';
-import { localePath, messages, type Locale } from '@/lib/i18n';
+import { Label, SampleNote } from '@/components/ui';
+import { format, localePath, messages, type Locale } from '@/lib/i18n';
 import styles from './Home.module.css';
 
-// Sample numbers for the hero: the ones the app's previews and Today board use.
-const SAMPLE = { readiness: 84, recovery: 82, sleep: 94, strain: 12.4, hrv: [14, 6, 12, 5, 10, 3, 8] };
+const SCORES = {
+  readiness: { value: '84', unit: '/ 100', bars: [36, 49, 40, 65, 81, 67, 88] },
+  recovery: { value: '82', unit: '/ 100', bars: [38, 55, 49, 58, 76, 60, 85] },
+  strain: { value: '12.4', unit: '/ 21', bars: [43, 65, 58, 82, 49, 34, 62] },
+  sleep: { value: '7:48', unit: 'h', bars: [56, 64, 50, 72, 69, 79, 85] },
+};
 const SCORE_IDS = ['readiness', 'recovery', 'strain', 'sleep'] as const;
-// The three steps' glyphs: the watch's pulse, RYFT's orbit mark, the night.
-const STEP_GLYPHS = [<PulseGlyph key="pulse" />, <Mark key="mark" size={18} />, <MoonGlyph key="moon" />];
 
 export function HomePage({ locale }: { locale: Locale }) {
-  const t = messages(locale).home;
+  const { home: t, nav } = messages(locale);
+  const c = t.redesign;
   const link = (path: string) => localePath(locale, path);
+  const beta = link('/beta');
+  const science = link('/science');
+
   return (
-    <PageShell locale={locale} path="/">
-      <Hero locale={locale} />
-      <Container>
-        <Section id="how" label={t.how.label} title={t.how.title} intro={<p>{t.how.intro}</p>}>
-          <ol className={styles.steps}>
-            {t.how.steps.map((step, i) => (
-              <li key={step.title}>
-                <Card as="div" className={styles.step}>
-                  <IconDisc>{STEP_GLYPHS[i]}</IconDisc>
-                  <h3>{step.title}</h3>
-                  <p>{step.body}</p>
-                </Card>
-              </li>
-            ))}
-          </ol>
-        </Section>
-
-        <Section id="scores" label={t.scores.label} title={t.scores.title} intro={<p>{t.scores.intro}</p>}>
-          <div className={styles.scores}>
-            {SCORE_IDS.map((id) => (
-              <ScoreCard key={id} locale={locale} id={id} />
-            ))}
+    <PageShell locale={locale} path="/" landing>
+      <section className={styles.hero} aria-labelledby="hero-title">
+        <div className={styles.paper} aria-hidden="true" data-landing-paper />
+        <div className={styles.heroLayout}>
+          <div className={styles.heroCopy}>
+            <Label className={styles.label}>{c.heroLabel}</Label>
+            <h1 id="hero-title">
+              <Title lines={c.titleLines} />
+            </h1>
+            <p className={styles.lead}>{c.heroLead}</p>
+            <div className={styles.actions}>
+              <a className={styles.primary} href={beta}>
+                {t.hero.primary}
+              </a>
+              <a className={styles.outline} href="#scores">
+                {c.heroAction}
+              </a>
+            </div>
           </div>
-          <p className={styles.disclaimer}>
-            <Mark size={18} />
-            <span>{t.scores.disclaimer}</span>
-          </p>
-        </Section>
-
-        <Section id="features" label={t.features.label} title={t.features.title}>
-          <div className={styles.features}>
-            <article className={styles.feature}>
-              <TrainSample locale={locale} />
-              <h3>{t.features.train.title}</h3>
-              <p>{t.features.train.body}</p>
-            </article>
-            <article className={styles.feature}>
-              <JournalSample locale={locale} />
-              <h3>{t.features.journal.title}</h3>
-              <p>{t.features.journal.body}</p>
-            </article>
-            <article className={styles.feature}>
-              <InsightsSample locale={locale} />
-              <h3>{t.features.insights.title}</h3>
-              <p>{t.features.insights.body}</p>
-            </article>
-          </div>
-        </Section>
-
-        <Section id="principles" label={t.principles.label} title={t.principles.title}>
-          <Group as="ol" className={styles.principles}>
-            {t.principles.items.map((p) => (
-              <GroupRow key={p.title}>
-                <h3>{p.title}</h3>
-                <p>{p.body}</p>
-              </GroupRow>
-            ))}
-          </Group>
-        </Section>
-
-        <Section id="privacy" label={t.privacy.label} title={t.privacy.title}>
-          <ul className={styles.facts}>
-            {t.privacy.items.map((f) => (
-              <li key={f.title}>
-                <Card className={styles.fact}>
-                  <h3>{f.title}</h3>
-                  <p>{f.body}</p>
-                </Card>
-              </li>
+          <ul className={styles.heroFacts}>
+            {c.facts.map((fact) => (
+              <li key={fact}>{fact}</li>
             ))}
           </ul>
-          <p>
-            <ButtonLink href={link('/privacy')} variant="secondary">
-              {t.privacy.link}
-            </ButtonLink>
-          </p>
-        </Section>
+        </div>
+      </section>
 
-        <Section id="faq" label={t.faq.label} title={t.faq.title}>
-          <Group as="div" className={styles.faq}>
-            {t.faq.items.map((item) => (
-              <details key={item.q} className={styles.question}>
+      <section id="scores" className={styles.section} aria-labelledby="scores-title">
+        <div className={styles.frame}>
+          <div className={styles.intro}>
+            <div>
+              <Label className={styles.label}>{t.scores.label}</Label>
+              <h2 id="scores-title">
+                <Title lines={c.scoresTitle} />
+              </h2>
+            </div>
+            <p>{c.scoresIntro}</p>
+          </div>
+          <ScoreExplorer locale={locale} />
+          <SampleNote>
+            {c.scoresNote} {t.scores.disclaimer}
+          </SampleNote>
+        </div>
+      </section>
+
+      <section id="features" className={styles.features} aria-labelledby="features-title">
+        <div className={styles.frame}>
+          <div className={styles.intro}>
+            <div>
+              <Label className={styles.label}>{c.featuresLabel}</Label>
+              <h2 id="features-title">
+                <Title lines={c.featuresTitle} />
+              </h2>
+            </div>
+            <p>{c.featuresIntro}</p>
+          </div>
+          <FeatureCards locale={locale} />
+          <SampleNote>{c.featuresNote}</SampleNote>
+        </div>
+      </section>
+
+      <section id="how" className={styles.section} aria-labelledby="how-title">
+        <div className={styles.split}>
+          <div>
+            <Label className={styles.label}>{t.how.label}</Label>
+            <h2 id="how-title">
+              <Title lines={c.howTitle} />
+            </h2>
+            <p>{c.howIntro}</p>
+          </div>
+          <div className={styles.disclosures}>
+            {t.how.steps.map((step, index) => (
+              <details key={step.title} name="setup-step" open={index === 0}>
                 <summary>
-                  <span>{item.q}</span>
+                  <span className={styles.step} aria-hidden="true">
+                    0{index + 1}
+                  </span>
+                  <span>{c.howSteps[index]}</span>
                 </summary>
-                <p>{item.a}</p>
+                <p>{step.body}</p>
               </details>
             ))}
-          </Group>
-        </Section>
+          </div>
+        </div>
+      </section>
 
-        <section className={styles.cta} aria-labelledby="cta-title">
-          <Mark size={40} />
-          <h2 id="cta-title">{t.cta.title}</h2>
-          <p>{t.cta.body}</p>
-          <ButtonLink href={link('/beta')}>{t.cta.button}</ButtonLink>
-        </section>
-      </Container>
+      <section id="science" className={styles.frame} aria-labelledby="science-title">
+        <div className={styles.science}>
+          {/* eslint-disable-next-line @next/next/no-img-element -- Pre-rendered local artwork. */}
+          <img src="/art/wave.webp" width={1280} height={853} alt="" loading="lazy" decoding="async" />
+          <div>
+            <Label className={styles.label}>{nav.science}</Label>
+            <h2 id="science-title">
+              <Title lines={c.scienceTitle} />
+            </h2>
+            <p>{c.scienceIntro}</p>
+            <a className={styles.outline} href={science}>
+              {c.scienceLink}
+            </a>
+          </div>
+        </div>
+        <div className={styles.privacy} id="privacy">
+          <div>
+            <Label className={styles.label}>{t.privacy.label}</Label>
+            <h3>{c.privacyTitle}</h3>
+          </div>
+          <p>{c.privacyIntro}</p>
+          <a className={styles.textLink} href={link('/privacy')}>
+            {t.privacy.link}
+          </a>
+        </div>
+        <div className={styles.disclosures}>
+          <details id="principles">
+            <summary>{t.principles.title}</summary>
+            <dl className={styles.principles}>
+              {t.principles.items.map(({ title, body }) => (
+                <div key={title}>
+                  <dt>{title}</dt>
+                  <dd>{body}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+          <details>
+            <summary>{t.privacy.title}</summary>
+            <dl className={styles.principles}>
+              {t.privacy.items.map(({ title, body }) => (
+                <div key={title}>
+                  <dt>{title}</dt>
+                  <dd>{body}</dd>
+                </div>
+              ))}
+            </dl>
+          </details>
+        </div>
+      </section>
+
+      <section id="faq" className={styles.section} aria-labelledby="faq-title">
+        <div className={styles.split}>
+          <div>
+            <Label className={styles.label}>{t.faq.label}</Label>
+            <h2 id="faq-title">{c.faqTitle}</h2>
+            <p>{c.faqIntro}</p>
+          </div>
+          <div className={styles.disclosures}>
+            {t.faq.items.map(({ q, a }) => (
+              <details key={q}>
+                <summary>{q}</summary>
+                <p>{a}</p>
+              </details>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className={styles.closing} aria-labelledby="cta-title">
+        <Label className={styles.label}>{c.betaLabel}</Label>
+        <h2 id="cta-title">{c.betaTitle}</h2>
+        <p>{c.betaIntro}</p>
+        <a className={styles.primary} href={beta}>
+          {t.cta.button}
+        </a>
+      </section>
     </PageShell>
   );
 }
 
-/** The hero: the title and the two ways in, and Today drawn the way the app draws it (sample data). */
-function Hero({ locale }: { locale: Locale }) {
-  const t = messages(locale);
-  const h = t.home.hero;
-  const today = t.home.today;
+function Title({ lines }: { lines: string[] }) {
   return (
-    <Container className={styles.hero}>
-      <div className={styles.heroText}>
-        <Label>{h.eyebrow}</Label>
-        <h1>{h.title}</h1>
-        <p className={styles.lead}>{h.lead}</p>
-        <div className={styles.actions}>
-          <ButtonLink href={localePath(locale, '/beta')}>{h.primary}</ButtonLink>
-          <ButtonLink href="#how" variant="secondary">
-            {h.secondary}
-          </ButtonLink>
-        </div>
-        <ul className={styles.heroFacts}>
-          {h.facts.map((f) => (
-            <li key={f}>{f}</li>
-          ))}
-        </ul>
-      </div>
-      <figure className={styles.today}>
-        <DeviceFrame className={styles.todayFrame}>
-          <div className={styles.todayScreen}>
-            <div className={styles.todayHead}>
-              <p className={styles.greeting}>{today.greeting}</p>
-              <p className={styles.state}>{today.state}</p>
-            </div>
-            <OrbitGauge
-              readiness={SAMPLE.readiness}
-              recovery={SAMPLE.recovery}
-              sleep={SAMPLE.sleep}
-              strain={SAMPLE.strain}
-              label={`${today.readiness}: ${SAMPLE.readiness}`}
-            />
-            <p className={styles.band}>
-              <span>{today.readinessBand}</span>
-              <span className={styles.delta}>
-                <svg viewBox="0 0 10 9" width="10" height="9" aria-hidden="true" focusable="false">
-                  <path d="M5 0 10 9H0Z" />
-                </svg>
-                {today.delta}
-              </span>
-            </p>
-            <Ruler
-              min={0}
-              max={100}
-              value={SAMPLE.readiness}
-              zone={[67, 100]}
-              ticks={61}
-              labels={today.scale}
-            />
-            <div className={styles.tiles}>
-              <GlowTile metric="recovery">
-                <div className={styles.tileHead}>
-                  <GlowLabel>{today.recovery}</GlowLabel>
-                  <Sparkline values={SAMPLE.hrv} />
-                </div>
-                <p className={styles.tileValue}>
-                  <span className={styles.number}>{SAMPLE.recovery}</span>
-                  <span className={styles.unit}>%</span>
-                  <span className={styles.tileBand}>{today.recoveryBand}</span>
-                </p>
-              </GlowTile>
-              <GlowTile metric="sleep">
-                <div className={styles.tileHead}>
-                  <GlowLabel>{today.sleep}</GlowLabel>
-                  <DotRow marks={['full', 'missed', 'noData', 'full', 'missed', 'full', 'today']} />
-                </div>
-                <p className={styles.tileValue}>
-                  <span className={styles.number}>{today.sleepValue}</span>
-                  <span className={styles.unit}>{today.sleepUnit}</span>
-                </p>
-              </GlowTile>
-            </div>
-            <GlowTile metric="strain">
-              <div className={styles.strainRow}>
-                <GlowLabel>{today.strain}</GlowLabel>
-                <p className={styles.tileValue}>
-                  <span className={styles.number}>{SAMPLE.strain}</span>
-                  <span className={styles.unit}>{today.strainNote}</span>
-                </p>
-              </div>
-              <Ruler
-                min={0}
-                max={21}
-                value={SAMPLE.strain}
-                zone={[10, 14]}
-                ticks={43}
-                tint="strain"
-                compact
-              />
-            </GlowTile>
-          </div>
-        </DeviceFrame>
-        <figcaption>
-          <SampleNote>{today.sample}</SampleNote>
-        </figcaption>
-      </figure>
-    </Container>
+    <>
+      {lines[0]}
+      <br />
+      {lines[1]}
+    </>
   );
 }
 
-function ScoreCard({ locale, id }: { locale: Locale; id: (typeof SCORE_IDS)[number] }) {
-  const t = messages(locale).home.scores;
-  const s = t.items[id];
-  const weighted = id === 'recovery' || id === 'readiness';
-  // The legend: readiness and recovery bands are recovery's teal, amber and coral; sleep and strain
-  // are their own colour at rising strength (brief §1, "Die Ringe sind die Legende").
-  const tones =
-    id === 'strain'
-      ? ['strain1', 'strain2', 'strain3', 'strain4']
-      : id === 'sleep'
-        ? ['sleep1', 'sleep2', 'sleep3']
-        : ['good', 'mid', 'low'];
+function ScoreExplorer({ locale }: { locale: Locale }) {
+  const { scores: t, redesign: c } = messages(locale).home;
+  const notes = {
+    readiness: c.scoreHigh,
+    recovery: c.scoreHigh,
+    strain: c.scoreModerate,
+    sleep: c.scoreAsleep,
+  };
   return (
-    <article className={styles.score} aria-labelledby={`score-${id}`}>
-      <header className={styles.scoreHeader}>
-        <h3 id={`score-${id}`}>{s.name}</h3>
-        <p className={styles.range}>
-          <span className="visually-hidden">{t.range}: </span>
-          {s.range}
-        </p>
-      </header>
-      <p className={styles.measures}>{s.measures}</p>
-      <div>
-        <Label as="h3" className={styles.scoreLabel}>
-          {t.inputs}
-        </Label>
-        <ul className={styles.inputs}>
-          {s.inputs.map(([name, weight]) => (
-            <li key={name}>
-              <span>{name}</span>
-              <span className={styles.weight}>{weight}</span>
-              {weighted && (
-                <svg viewBox="0 0 100 2" preserveAspectRatio="none" aria-hidden="true" className={styles.bar}>
-                  <rect width="100" height="2" className={styles.barTrack} />
-                  <rect width={Number.parseFloat(weight)} height="2" className={styles.barFill} />
-                </svg>
-              )}
-            </li>
-          ))}
-        </ul>
-        <p className={styles.note}>{s.note}</p>
-      </div>
-      <div>
-        <Label as="h3" className={styles.scoreLabel}>
-          {t.bands}
-        </Label>
-        <dl className={styles.bands}>
-          {s.bands.map(([range, word], i) => (
-            <div key={range} className={styles.band}>
-              <dt>
-                <span className={`${styles.dot} ${styles[`dot-${tones[i]}`]}`} />
-                {range}
-              </dt>
-              <dd>{word}</dd>
-            </div>
-          ))}
-        </dl>
-      </div>
-      <p className={styles.more}>
-        <a href={`${localePath(locale, '/science')}#${id}`}>
-          {t.more}
-          <span className="visually-hidden">: {s.name}</span> →
-        </a>
-      </p>
-    </article>
-  );
-}
-
-/** Train: the rest timer and a set list, as the app draws them (sample data). */
-function TrainSample({ locale }: { locale: Locale }) {
-  const t = messages(locale);
-  const s = t.home.features.train.sample;
-  const sets = [
-    { n: 1, kg: 80, reps: 5, done: true },
-    { n: 2, kg: 80, reps: 5, done: true },
-    { n: 3, kg: 80, reps: 5, done: false },
-  ];
-  return (
-    <figure className={styles.panel}>
-      <Card className={styles.rest}>
-        <Label>{s.rest}</Label>
-        <p className={styles.restTime}>{s.time}</p>
-        <p className={styles.caption}>{s.next}</p>
-        <p className={styles.restActions} aria-hidden="true">
-          <span className={styles.chip}>{s.back}</span>
-          <span className={styles.chip}>{s.forward}</span>
-          <span className={styles.skip}>{s.skip}</span>
-        </p>
-      </Card>
-      <Card className={styles.sets}>
-        <div className={styles.exercise}>
-          <p className={styles.exerciseName}>{s.exercise}</p>
-          <p className={styles.caption}>{s.plan}</p>
-        </div>
-        <table className={styles.setTable}>
-          <thead>
-            <tr>
-              <th scope="col">{s.set}</th>
-              <th scope="col">{s.kg}</th>
-              <th scope="col">{s.reps}</th>
-              <td />
-            </tr>
-          </thead>
-          <tbody>
-            {sets.map((row) => (
-              <tr key={row.n}>
-                <th scope="row">{row.n}</th>
-                <td>{row.kg}</td>
-                <td>{row.reps}</td>
-                <td>
-                  <span className={row.done ? styles.checkDone : styles.checkOpen} aria-hidden="true">
-                    <Check size={14} />
-                  </span>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </Card>
-      <figcaption>
-        <SampleNote>{t.a11y.sampleData}</SampleNote>
-      </figcaption>
-    </figure>
-  );
-}
-
-function JournalSample({ locale }: { locale: Locale }) {
-  const t = messages(locale);
-  const j = t.home.features.journal;
-  return (
-    <figure className={styles.panel}>
-      <Card className={styles.journalCard}>
-        <p className={styles.journalWord}>
-          <span className={styles.journalDot} aria-hidden="true" />
-          {j.card}
-        </p>
-        <p className={styles.journalBehavior}>{j.behavior}</p>
-        <p className={styles.journalEffect}>{j.effect}</p>
-        {/* −16 … +4 points across 200 px: zero at 160, the interval −12.1 … −4.6, the mean −8.4. */}
-        <svg viewBox="0 0 200 24" className={styles.interval} aria-hidden="true">
-          <line x1="0" x2="200" y1="12" y2="12" className={styles.intervalAxis} strokeWidth="1" />
-          <line
-            x1="160"
-            x2="160"
-            y1="3"
-            y2="21"
-            className={styles.intervalZero}
-            strokeWidth="1"
-            strokeDasharray="2 2"
-          />
-          <line
-            x1="39"
-            x2="114"
-            y1="12"
-            y2="12"
-            className={styles.intervalRange}
-            strokeWidth="4"
-            strokeLinecap="round"
-          />
-          <circle cx="76" cy="12" r="5" className={styles.intervalPoint} />
-        </svg>
-        <p className={styles.journalMeta}>{j.interval}</p>
-        <p className={styles.journalMeta}>{j.days}</p>
-      </Card>
-      <figcaption>
-        <SampleNote>{t.a11y.sampleData}</SampleNote>
-      </figcaption>
-    </figure>
-  );
-}
-
-/** Insights: the cards as the app draws them, the first of them the recovery glow (sample data). */
-function InsightsSample({ locale }: { locale: Locale }) {
-  const t = messages(locale);
-  const cards = t.home.features.insights.cards;
-  const severities = ['warn', 'notice', 'info'] as const;
-  return (
-    <figure className={styles.panel}>
-      {cards.map((c, i) => (
-        <InsightCard
-          key={c.title}
-          severity={severities[i]}
-          word={c.word}
-          title={c.title}
-          body={c.body}
-          glow={i === cards.length - 1}
+    <fieldset className={styles.scoreExplorer}>
+      <legend className="visually-hidden">{c.scoresLabel}</legend>
+      {SCORE_IDS.map((id) => (
+        <input
+          key={id}
+          className={styles.scoreChoice}
+          type="radio"
+          name="home-score"
+          id={'score-choice-' + id}
+          data-score={id}
+          aria-controls={'score-panel-' + id}
+          defaultChecked={id === 'readiness'}
         />
       ))}
-      <figcaption>
-        <SampleNote>{t.a11y.sampleData}</SampleNote>
-      </figcaption>
-    </figure>
+      <div className={styles.scoreGrid}>
+        {SCORE_IDS.map((id) => {
+          const { value, unit, bars } = SCORES[id];
+          return (
+            <label
+              key={id}
+              id={'score-' + id}
+              className={styles.score}
+              data-score={id}
+              htmlFor={'score-choice-' + id}
+            >
+              <span className={styles.scoreName}>{t.items[id].name}</span>
+              <span className={styles.scoreValue}>
+                {value}
+                <small>{unit}</small>
+              </span>
+              <span className={styles.scoreNote}>{notes[id]}</span>
+              <Bars values={bars} className={styles.spark} />
+            </label>
+          );
+        })}
+      </div>
+      {SCORE_IDS.map((id) => {
+        const score = t.items[id];
+        return (
+          <section
+            key={id}
+            id={'score-panel-' + id}
+            className={styles.scorePanel}
+            data-panel={id}
+            aria-label={score.name}
+          >
+            <div className={styles.scoreDetail}>
+              <h3>{score.measures}</h3>
+              <a className={styles.textLink} href={localePath(locale, '/science') + '#' + id}>
+                {format(c.formula, { name: score.name })}
+              </a>
+            </div>
+            <details className={styles.formula}>
+              <summary>{c.scoreDetails}</summary>
+              <div className={styles.formulaBody}>
+                <div>
+                  <h4>{t.inputs}</h4>
+                  <ul>
+                    {score.inputs.map(([input, weight]) => (
+                      <li key={input}>
+                        <span>{input}</span>
+                        <span>{weight}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {score.note && <p>{score.note}</p>}
+                </div>
+                <div>
+                  <h4>{t.bands}</h4>
+                  <dl>
+                    {score.bands.map(([range, description]) => (
+                      <div key={range}>
+                        <dt>{range}</dt>
+                        <dd>{description}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              </div>
+            </details>
+          </section>
+        );
+      })}
+    </fieldset>
+  );
+}
+
+function Bars({ values, className }: { values: number[]; className: string }) {
+  return (
+    <svg
+      className={className}
+      viewBox="0 0 70 40"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      {values.map((value, index) => (
+        <rect key={index} x={index * 10} y={40 - value * 0.4} width="6" height={value * 0.4} rx="1" />
+      ))}
+    </svg>
+  );
+}
+
+function FeatureCards({ locale }: { locale: Locale }) {
+  const { features: t, redesign: c } = messages(locale).home;
+  const set = t.train.sample;
+  const j = t.journal;
+  return (
+    <div className={styles.featureGrid}>
+      <article className={styles.feature} data-feature="train">
+        <div className={styles.featureVisual} aria-hidden="true">
+          <div className={styles.mini}>
+            <div className={styles.sampleHeading}>
+              <span>{set.exercise}</span>
+              <span>{c.sampleSets}</span>
+            </div>
+            <div className={styles.sampleRow}>
+              <span>{set.set}</span>
+              <span>{set.kg}</span>
+              <span>{set.reps}</span>
+            </div>
+            {[1, 2, 3].map((n) => (
+              <div className={styles.sampleRow} key={n}>
+                <span>0{n}</span>
+                <span>80 kg</span>
+                <span>5</span>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className={styles.featureCopy}>
+          <h3>{t.train.title}</h3>
+          <p>{t.train.body}</p>
+        </div>
+      </article>
+      <article className={styles.feature} data-feature="journal">
+        <div className={styles.featureVisual} aria-hidden="true">
+          <div className={styles.mini}>
+            <div className={styles.sampleHeading}>
+              <span>{j.card}</span>
+              <span>{j.behavior}</span>
+            </div>
+            <p className={styles.sampleNumber}>
+              −8.4 <small>{c.samplePoints}</small>
+            </p>
+            <p className={styles.sampleDescription}>{c.sampleRecovery}</p>
+            <div className={styles.interval}>
+              <span />
+            </div>
+            <div className={styles.sampleScale}>
+              <span>−12.1</span>
+              <span>−4.6</span>
+            </div>
+          </div>
+        </div>
+        <div className={styles.featureCopy}>
+          <h3>{j.title}</h3>
+          <p>{j.body}</p>
+        </div>
+      </article>
+      <article className={styles.feature} data-feature="insights">
+        <div className={styles.featureVisual} aria-hidden="true">
+          <div className={styles.mini}>
+            <div className={styles.sampleHeading}>
+              <span>{c.sampleHrv}</span>
+              <span>{c.sampleDays}</span>
+            </div>
+            <p className={styles.sampleNumber}>
+              58 <small>{c.sampleHrvUnit}</small>
+            </p>
+            <Bars values={[32, 39, 35, 50, 45, 62, 83]} className={styles.miniBars} />
+            <div className={styles.sampleScale}>
+              <span>{c.sampleFirstDay}</span>
+              <span>{c.sampleLastDay}</span>
+            </div>
+          </div>
+        </div>
+        <div className={styles.featureCopy}>
+          <h3>{t.insights.title}</h3>
+          <p>{t.insights.body}</p>
+        </div>
+      </article>
+    </div>
   );
 }

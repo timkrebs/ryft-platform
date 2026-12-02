@@ -309,3 +309,16 @@ func TestScoreRow(t *testing.T) {
 		t.Errorf("a day without data: %+v", empty)
 	}
 }
+
+func TestDayDetailsRestingHRProvenance(t *testing.T) {
+	for _, carried := range []bool{false, true} {
+		row := scoreRow(dayScore{night: overnight{rhr: ptrTo(70.0), rhrCarried: carried}})
+		if row.RHR == nil || *row.RHR != 70 {
+			t.Fatal("resting HR must remain in the score")
+		}
+		flag, present := row.Details["rhr_carried"]
+		if present != carried || (present && flag != true) {
+			t.Fatalf("rhr_carried = %v, present=%t, want present=%t", flag, present, carried)
+		}
+	}
+}
