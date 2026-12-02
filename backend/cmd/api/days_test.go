@@ -134,6 +134,86 @@ func TestDaysFitnessTiles(t *testing.T) {
 	}
 }
 
+// TestDaysFitnessTilesHRRDayAndRounding pins the architect's review of #305, findings 2 and 3, through PostgreSQL and
+// both day routes. America/Santiago springs forward at 00:00 on 2026-09-06: the day starts at the transition, so it
+// serves the 60 bpm at 23:30 on 09-06, not the 20 bpm at 23:30 on 09-05 (the window ran 23:00 to 23:00). On 09-07,
+// 19.8, 18.0, 18.3 and 18.1 average to 18.55 and round half away from zero to 18.6; avg(double precision) gave
+// 18.549999999999997 and 18.5.
+func TestDaysFitnessTilesHRRDayAndRounding(t *testing.T) {
+	pool := testPool(t)
+	st := store.New(pool)
+	ctx := context.Background()
+	const zone, skipped, next = "America/Santiago", "2026-09-06", "2026-09-07"
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := st.EnsureUser(ctx, store.Identity{ID: uuid.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u, err = st.UpdateUser(ctx, u.ID, model.UserPatch{TZ: ptr(zone)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	u.Consent = grantConsentTo(t, st, u.ID, "2026-11-28")
+	for _, date := range []string{skipped, next} {
+		row := model.DailyScore{Day: date, State: model.StateCalibrating, ModelVersion: ptr(scoring.ModelVersion)}
+		if _, err := st.UpsertDailyScore(ctx, u.ID, store.ScoreRow{DailyScore: row, ActiveGrant: u.Consent}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hrr := func(wall string, value float64) model.Sample {
+		t.Helper()
+		at, err := time.ParseInLocation("2006-01-02 15:04", wall, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return model.Sample{Type: model.SampleHeartRateRecovery, Start: at, End: at, Value: value, Unit: "bpm", Source: "Watch"}
+	}
+	if _, err := st.UpsertSamples(ctx, u.ID, []model.Sample{
+		hrr("2026-09-05 23:30", 20), hrr("2026-09-06 23:30", 60),
+		hrr(next+" 08:00", 19.8), hrr(next+" 09:00", 18.0), hrr(next+" 10:00", 18.3), hrr(next+" 11:00", 18.1),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	h := &handler{st: st}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/days", h.days)
+	mux.HandleFunc("GET /v1/days/{day}", h.day)
+	get := func(path string, out any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, asUser(httptest.NewRequest(http.MethodGet, path, nil), u))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d %s", path, rec.Code, rec.Body.String())
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(route, day string, got *float64, want float64) {
+		t.Helper()
+		if got == nil {
+			t.Errorf("%s, %s: hrr_bpm null, want %v", route, day, want)
+		} else if *got != want {
+			t.Errorf("%s, %s: hrr_bpm %v, want %v", route, day, *got, want)
+		}
+	}
+	var rows []model.DailyScore
+	get("/v1/days?from="+skipped+"&to="+next, &rows)
+	if len(rows) != 2 || rows[0].Day != skipped || rows[1].Day != next {
+		t.Fatalf("want the two stored rows, got %+v", rows)
+	}
+	check("/v1/days", skipped, rows[0].HRRBpm, 60)
+	check("/v1/days", next, rows[1].HRRBpm, 18.6)
+	for day, want := range map[string]float64{skipped: 60, next: 18.6} {
+		var detail model.DayDetail
+		get("/v1/days/"+day, &detail)
+		check("/v1/days/{day}", day, detail.Score.HRRBpm, want)
+	}
+}
+
 // grantConsentTo records a real grant to the policy version and returns the account's current consent as the
 // handlers read it (its id is what ScoreRow.ActiveGrant is compared by).
 func grantConsentTo(t *testing.T, st *store.Store, user uuid.UUID, version string) *model.Consent {

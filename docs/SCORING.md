@@ -187,7 +187,9 @@ For unspecified, missing or unknown sex, take the mean of the two equations
 for the age band. The estimate requires age 18 or older, a birth year and a
 positive weight. The weight and sex are the profile's manual ones and are read only
 under a consent that names them (the same list); a HealthKit weight never feeds it. Multiply by `239.006` kcal/MJ. For today, multiply by the
-elapsed fraction between the two local midnights, accounting for DST. Past
+elapsed fraction between the first instants of today's and tomorrow's local dates
+(`DayStartIn`), accounting for DST: a day that starts at 01:00 because its midnight is
+skipped (America/Santiago) is 23 hours from 01:00 (D349, `TestEnergyDayProgressSkippedMidnight`). Past
 days use the full estimate. Round the resulting estimate and the diary subtotal
 to whole kcal, with halves rounded away from zero.
 
@@ -220,8 +222,11 @@ readings) instead of every reading; the results are the same (D311, Codex round 
   same-source comparison before the model shipped (Codex round 1 on #271, finding 10): `API.md`
   promised "the same value as of 7 days earlier", and the same-source rule answered `null` or a
   different number after a device switch (`TestVO2MaxDeltaAgainstPublishedValue`).
-- **Heart-rate recovery (`hrr_bpm`)** is the mean of the day's plausible `heart_rate_recovery`
-  readings, rounded to one decimal in bpm. The tile is `null` without a usable reading.
+- **Heart-rate recovery (`hrr_bpm`)** uses the day's plausible `heart_rate_recovery` readings in bpm.
+  It is the sum of the readings divided by their number, rounded once to one decimal, half away from zero
+  (the day routes average and round in PostgreSQL `numeric`: 19.8, 18.0, 18.3 and 18.1 give 18.6).
+  The day is the local date from its first instant (`DayBoundsIn`): a day whose midnight is skipped
+  starts at the transition (`TestHRRMeanSkippedMidnight`). The tile is `null` without a usable reading.
 - **Plausibility bounds** (D307 leaves the range check to the readers): a VO₂ max reading counts only
   from **10 to 100 ml/kg/min** and a recovery reading only from **0 to 120 bpm**, both inclusive
   (`vo2MaxMin`/`vo2MaxMax`, `hrrMin`/`hrrMax` in `fitness_tiles.go`; `TestVO2MaxOn`, `TestHRRMean`,
@@ -465,10 +470,17 @@ record. The insight `pr` reports one set today or yesterday, of a session logged
   above); none without a logged set of the exercise in that window, so a plan never
   prescribes a share of a max from long ago.
 - `kg`: `target_value`, moved by a linear progression replayed over the history of that
-  plan exercise (oldest first): after an attempt with at least the prescribed number of
-  completed working sets at the top of the rep range (`reps_max`) and at least the
-  target, + `increment_kg`; after a miss the same target; after `deload_after` misses in
-  a row (default 3) 10 % less. Other progression types keep `target_value`.
+  plan exercise (oldest first). Each attempt is compared with the weight it was shown
+  (the target rounded to 2.5 kg). An attempt is met when at least the prescribed number
+  of completed working sets reach `reps_max` or more at the shown weight or higher,
+  with a 0.01 kg tolerance. A met attempt adds `increment_kg` to the unrounded target.
+  A miss repeats the shown weight. After `deload_after` misses in a row (default 3), the
+  new target is 10 % below the shown weight, rounded to 2.5 kg (`TestNextTargetKGAsShown`).
+  An attempt whose session started before the plan's `progression_as_shown_from`
+  (migration 0092: the migration's instant for plans that existed, none for later ones)
+  keeps the rule it was shown under: compared with the unrounded target, the
+  deload 10 % off it. So no target a user has already seen moves
+  (`TestNextTargetKGLegacyHistory`). Other progression types keep `target_value`.
 - `rpe`, `bodyweight`: no kg target.
 
 An attempt is a completed session whose exercise names the plan exercise

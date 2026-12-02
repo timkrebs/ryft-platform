@@ -208,6 +208,48 @@ func TestHRRMean(t *testing.T) {
 	}
 }
 
+// TestHRRMeanSumsThenRounds pins audit B-16: an incremental mean of 11 and nineteen 10s gave 10.04999… → 10.0;
+// the sum divided by the count is 10.05, half away from zero 10.1.
+func TestHRRMeanSumsThenRounds(t *testing.T) {
+	const day = "2026-11-27"
+	start := fitnessTileTime(t, time.UTC, day+" 12:00")
+	readings := []model.Sample{{Start: start, Value: 11}}
+	for minute := 1; minute < 20; minute++ {
+		readings = append(readings, model.Sample{Start: start.Add(time.Duration(minute) * time.Minute), Value: 10})
+	}
+	checkFitnessTile(t, "hrr_bpm", HRRMean(day, time.UTC, readings), ptrTo(10.1))
+}
+
+// TestHRRMeanSkippedMidnight pins the architect's review of #305, finding 2: America/Santiago springs forward at
+// 00:00 on 2026-09-06, and the day ran 23:00 on 09-05 to 23:00 on 09-06 (ParseInLocation and AddDate). It runs
+// from the transition (01:00 on 09-06) to midnight: the 60 bpm at 23:30 on 09-06, not the 20 bpm at 23:30 on 09-05.
+func TestHRRMeanSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	readings := []model.Sample{
+		{Start: fitnessTileTime(t, loc, "2026-09-05 23:30").UTC(), Value: 20},
+		{Start: fitnessTileTime(t, loc, "2026-09-06 23:30").UTC(), Value: 60},
+	}
+	checkFitnessTile(t, "hrr_bpm 2026-09-05", HRRMean("2026-09-05", loc, readings), ptrTo(20.0))
+	checkFitnessTile(t, "hrr_bpm 2026-09-06", HRRMean("2026-09-06", loc, readings), ptrTo(60.0))
+
+	start, end, err := DayBoundsIn("2026-09-06", loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := start.Format("2006-01-02 15:04 -07"); got != "2026-09-06 01:00 -03" {
+		t.Errorf("start %s, want 2026-09-06 01:00 -03 (the transition)", got)
+	}
+	if got := end.Format("2006-01-02 15:04 -07"); got != "2026-09-07 00:00 -03" {
+		t.Errorf("end %s, want 2026-09-07 00:00 -03", got)
+	}
+	if _, _, err := DayBoundsIn("2026-13-01", loc); err == nil {
+		t.Error("DayBoundsIn accepted month 13")
+	}
+}
+
 func TestActiveMinutes(t *testing.T) {
 	day := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
 	at := func(minute int) time.Time { return day.Add(time.Duration(minute) * time.Minute) }

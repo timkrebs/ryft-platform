@@ -9892,3 +9892,77 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   erases nothing. Test: `TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges` gains the review's 80 →
   HealthKit 70 → clear case (erased), flips the clear over the same HealthKit weight to erased, adds a re-send of an
   unchanged weight (kept) and a clear with no manual entry (kept), and asserts `age_rev` advances exactly on an erase.
+
+## D349 — Served numbers as shown: plan targets scored against the shown weight, HRR rounded once, the day share from the local date (RFT-173, 2026-12-02)
+
+Metrics audit part B, findings B-13 (S1), B-16 and B-17 (`docs/work/2026-12-01-metrics-audit/findings-b-body.md`).
+All three are computed on read: no stored number moves, no model version, no rescore, no `changelog.json` entry
+(`TestChangelog` ties every entry to a model version); the `API.md` changelog has the line.
+
+- **B-13, the rule (chosen with the scoring-scientist).** The weight a plan shows for a session is the weight the
+  session is scored against. `NextTargetKG` keeps the unrounded target as an accumulator, never served or compared:
+  before each replayed attempt `shown = round25(target)`, and the attempt is met with at least `sets` completed working
+  sets at `reps_max` or more and `weight ≥ shown − 0.01` (the tolerance absorbs float noise; the grid is 2.5 kg wide).
+  A met attempt adds `increment_kg` to the unrounded target; the deload is `round25(shown × 0.9)`, 10 % off the weight
+  the user was shown and missed. Before, 3 × 5 at `target_value` 100 with `increment_kg` 1 and the user lifting what
+  was shown served 100, 100, 100, 100, 90 (the second attempt compared 100 with 101); now 100, 100, 102.5, 102.5,
+  105, 105, so an increment below 1.25 kg still moves about 1 kg a session on average. `target_value` 101 with 2.5
+  now serves 100, 102.5, 105 … instead of 100 for ever and a deload to 90. **Rejected:** rounding the target itself
+  after every step (an increment below 1.25 kg would round back and never move: 100 + 1 → 100) and serving the
+  unrounded target with one decimal (breaks the 2.5 kg plate grid `API.md` and `SCORING.md` promise, and plates
+  cannot load 101 kg). The existing `TestNextTargetKG` cases are unchanged; `TestNextTargetKGAsShown` pins both
+  sequences and a deload that tells "shown" from "unrounded" (start 101.25: shown 102.5, deload 92.5, not 90).
+  Plans whose targets stay on the 2.5 kg grid serve what they served. Others move to what the rule gives: mostly a
+  higher target or no deload, but not always (a deload from shown 115 is 102.5, was 105 from 116; a target that
+  rounds up, 111.3 → 112.5, now needs 112.5, where 111.5 counted before).
+- **B-16, one rounding rule.** `hrr_bpm` is the sum of the day's plausible readings divided by their number, rounded
+  once to one decimal **half away from zero** (`round1`, the rule of every served one-decimal figure in `API.md` and
+  the audit's specs; the app shows the value as served and does not round it again). `HRRMean`'s incremental mean
+  gave 10.04999… for one 11 and nineteen 10s and 10.0; it now sums, divides and rounds: 10.1
+  (`TestHRRMeanSumsThenRounds`). **The served tile does not change:** the day routes read one PostgreSQL
+  `avg()` per day (`store.MeanSamplePerDay`, Codex round 3 on #271), already the sum divided by the count, and pass
+  `HRRMean` that single value; the audit's "served from `days.go:367`" missed that (code review of this PR). The fix
+  makes the Go rule the one documented, for any caller that hands it raw readings.
+- **B-17, the local day.** `energyDayProgress` (today's pro-rated resting estimate) takes the day's start and the next
+  day's start from `scoring.DayStartIn`, not `time.Date(…, 0, 0, …)`, which resolves a skipped midnight to 23:00 the
+  day before. America/Santiago, 2026-09-06, 12:00: elapsed 11/23 = 0.478, was 12/23 = 0.522
+  (`TestEnergyDayProgressSkippedMidnight`).
+
+**Amended after the architect's review of #305 (one fix round, 2026-12-02).** Each finding has a test that failed on
+`5788d74c` (the two through PostgreSQL in a commit of their own, before the fixes).
+
+- **Finding 1 (high): the B-13 rule only for attempts from its release on.** `NextTargetKG` replays every attempt on
+  each read; the logged sets do not record the weight the user saw, so replaying old history under the new rule moved
+  targets already shown. Start 150 kg, +1 kg, deload after 3, the user lifting every target `main` served (4 × 150,
+  4 × 135, 3 × 122.5): the new rule turned the last nine into misses and served 112.5, `main` 122.5. **The rule:**
+  migration 0092 adds `plans.progression_as_shown_from timestamptz NOT NULL`, the migration's one instant for every
+  existing plan (built-ins included; `DEFAULT now()` on the add, a fast default, no rewrite), then `-infinity` as the
+  default: a plan made later has no legacy attempts, also one re-created with the same id or restored by import
+  after its sessions (code review of the round). `PlanExerciseAttempts` marks an attempt `Legacy` when its session started before that instant; a legacy attempt
+  is compared with the unrounded target and deloads 10 % off it (`main`'s rule, line for line), any other with the
+  shown weight. Legacy attempts give exactly the state `main` reached, and the first new attempt is compared with
+  round25 of that state, which is what `main` served: the target served right after the deploy is the one served
+  before it, whichever revision served it. The sequence above serves 122.5, and an attempt at it after the cutover
+  steps to 125 where the old rule deloaded to 110 (`TestNextTargetKGLegacyHistory`,
+  `TestPlanTargetKeepsTheRuleItWasShownUnder`, which also pins 112.5 for the same history on a plan made after
+  0092). The test is when the session started: one started before the deploy and synced after it is legacy. Server-only: not in the API, never written by a handler, the import
+  or the seed; a plan edit keeps it. **Rejected:** storing the shown prescription with each attempt (it needs the
+  server to snapshot a target at session start or completion, which the app does not report, and sessions also arrive
+  by import and sync) and a cutover constant in code (it must not precede the deploy, whose time the merge decides).
+  **Limit:** the column is set when the migrate job runs, minutes before the api revision rolls. A session that
+  starts in between is scored under the new rule against round25 of the legacy state, which is what the old revision
+  showed; only a second attempt of the same plan exercise inside the window could have been shown a different weight.
+  If the roll fails and the old revision keeps serving, its attempts after the migration count as new once the new
+  revision runs, so from the second of them on a target may differ from what that revision showed; nothing before
+  the migration is re-scored. `deploy.yml` rolls the services right after the migrate job.
+- **Finding 2 (medium): the recovery day from `DayStartIn`.** `scoring.DayBoundsIn(day, loc)` is `DayStartIn` of the
+  date and the next; the day routes build the SQL windows (`MeanSamplePerDay`), select the readings and `HRRMean`
+  filters them with it. America/Santiago, 2026-09-06 (midnight skipped): the day ran 23:00 on 09-05 to 23:00 on
+  09-06 and served the 20 bpm of 09-05 23:30; now 01:00 to midnight, the 60 bpm of 09-06 23:30; 09-05 lost its own
+  23:30 reading and gets it back (`TestHRRMeanSkippedMidnight`, `TestDaysFitnessTilesHRRDayAndRounding`). VO₂ max and
+  the other served places that still build days from `ParseInLocation`/`AddDate` are a follow-up.
+- **Finding 3 (low): the served mean rounded in `numeric`.** `MeanSamplePerDay` answers
+  `round(avg(value::numeric), 1)`: half away from zero on the exact decimal mean. `avg(double precision)` of 19.8,
+  18.0, 18.3 and 18.1 gave 18.549999999999997 and 18.5; now 18.6. So B-16's "the served tile does not change" no
+  longer holds: such a day moves by 0.1 bpm. `HRRMean` on raw readings (no production caller; the routes hand it the
+  one rounded mean per day) still divides in `float64` and would give 18.5 there: left for the owner.

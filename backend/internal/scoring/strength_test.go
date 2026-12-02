@@ -1,6 +1,7 @@
 package scoring
 
 import (
+	"fmt"
 	"math"
 	"testing"
 	"time"
@@ -252,4 +253,98 @@ func TestNextTargetKG(t *testing.T) {
 	if NextTargetKG(rpe, linear, nil, 140) != nil {
 		t.Error("rpe targets have no kg")
 	}
+}
+
+func TestNextTargetKGAsShown(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		target, inc float64
+		shown       []float64
+		next        float64
+	}{
+		{"sub-grid increment", 100, 1, []float64{100, 100, 102.5, 102.5, 105, 105}, 105},
+		{"off-grid starting target", 101, 2.5, []float64{100, 102.5, 105, 107.5, 110, 112.5}, 115},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pe := model.PlanExercise{Sets: 3, RepsMin: 5, RepsMax: 5, TargetKind: model.TargetKG, TargetValue: kg(tc.target)}
+			linear := &model.Progression{Type: model.ProgressionLinear, IncrementKG: kg(tc.inc)}
+			var attempts []store.Attempt
+			for i, want := range tc.shown {
+				shown := NextTargetKG(pe, linear, attempts, 0)
+				if shown == nil {
+					t.Fatalf("session %d: missing target", i+1)
+				}
+				if *shown != want {
+					t.Errorf("session %d: shown %g kg, want %g kg", i+1, *shown, want)
+				}
+				attempts = append(attempts, attempt(3, 5, *shown))
+			}
+			next := NextTargetKG(pe, linear, attempts, 0)
+			if next == nil {
+				t.Fatal("missing next target")
+			}
+			if *next != tc.next {
+				t.Errorf("next target = %g kg, want %g kg", *next, tc.next)
+			}
+		})
+	}
+
+	t.Run("deload from shown target", func(t *testing.T) {
+		linear := &model.Progression{Type: model.ProgressionLinear, IncrementKG: kg(1)}
+		for _, tc := range []struct {
+			target, shown, want float64
+		}{
+			{101, 100, 90},
+			{101.25, 102.5, 92.5}, // A deload from 101.25 kg would round to 90 kg.
+		} {
+			pe := model.PlanExercise{Sets: 3, RepsMin: 5, RepsMax: 5, TargetKind: model.TargetKG, TargetValue: kg(tc.target)}
+			miss := attempt(3, 4, tc.shown)
+			next := NextTargetKG(pe, linear, []store.Attempt{miss, miss, miss}, 0)
+			if next == nil {
+				t.Fatalf("starting target %g kg: missing deload target", tc.target)
+			}
+			if *next != tc.want {
+				t.Errorf("starting target %g kg: deload = %g kg, want %g kg", tc.target, *next, tc.want)
+			}
+		}
+	})
+}
+
+// TestNextTargetKGLegacyHistory pins the cutover (D349, the architect's review of #305, finding 1): attempts logged
+// before the plan's progression_as_shown_from keep the rule they were shown under. Start 150 kg, increment 1 kg,
+// deload after 3 misses; the user lifts every target main served: 4 sessions at 150, 4 at 135, 3 at 122.5. main
+// serves 122.5 next; replaying that history under the new rule turned the last nine into misses and served 112.5.
+func TestNextTargetKGLegacyHistory(t *testing.T) {
+	pe := model.PlanExercise{Sets: 3, RepsMin: 5, RepsMax: 5, TargetKind: model.TargetKG, TargetValue: kg(150)}
+	three := 3
+	linear := &model.Progression{Type: model.ProgressionLinear, IncrementKG: kg(1), DeloadAfter: &three}
+	var attempts []store.Attempt
+	for i, want := range []float64{150, 150, 150, 150, 135, 135, 135, 135, 122.5, 122.5, 122.5} {
+		shown := NextTargetKG(pe, linear, attempts, 0)
+		if shown == nil {
+			t.Fatalf("legacy session %d: missing target", i+1)
+		}
+		if *shown != want {
+			t.Fatalf("legacy session %d: shown %g kg, want %g kg", i+1, *shown, want)
+		}
+		a := attempt(3, 5, *shown)
+		a.Legacy = true
+		attempts = append(attempts, a)
+	}
+	if next := NextTargetKG(pe, linear, attempts, 0); next == nil || *next != 122.5 {
+		t.Fatalf("after the legacy history: next %s, want 122.5 kg (what main serves)", kgString(next))
+	}
+	// From the cutover on, an attempt at the shown 122.5 kg is met (the unrounded target is 123.5): the third miss
+	// and a deload to 110 under the old rule, a step to 125 under the new one.
+	attempts = append(attempts, attempt(3, 5, 122.5))
+	if next := NextTargetKG(pe, linear, attempts, 0); next == nil || *next != 125 {
+		t.Fatalf("first attempt after the cutover at the shown 122.5 kg: next %s, want 125 kg", kgString(next))
+	}
+}
+
+func kgString(v *float64) string {
+	if v == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%g kg", *v)
 }

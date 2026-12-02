@@ -30,8 +30,9 @@ func restingInputs(u model.User, current *scoring.WeighIn) scoring.RestingInputs
 	return in
 }
 
-// energyDayProgress uses calendar midnights in now's location for DST days. A
-// stored day after local today (the user travelled west) has not started here.
+// energyDayProgress uses the first instant of each local date, including days with
+// skipped or repeated midnights (D349). A stored day after local today (the user travelled
+// west) has not started here.
 func energyDayProgress(day string, now time.Time) (partial bool, elapsed float64) {
 	today := now.Format(dayLayout)
 	if day > today {
@@ -40,9 +41,11 @@ func energyDayProgress(day string, now time.Time) (partial bool, elapsed float64
 	if day != today {
 		return false, 1
 	}
-	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
-	nextMidnight := midnight.AddDate(0, 0, 1)
-	return true, float64(now.Sub(midnight)) / float64(nextMidnight.Sub(midnight))
+	year, month, dayOfMonth := now.Date()
+	loc := now.Location()
+	start := scoring.DayStartIn(year, month, dayOfMonth, loc)
+	end := scoring.DayStartIn(year, month, dayOfMonth+1, loc)
+	return true, float64(now.Sub(start)) / float64(end.Sub(start))
 }
 
 // optionalReadTimeout bounds one group of a day route's optional reads together: net energy's, the diary's (the

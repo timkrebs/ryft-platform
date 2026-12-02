@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -105,4 +107,68 @@ func TestPct1RMTargetUsesTheLast90Days(t *testing.T) {
 	if kg := target(); kg == nil || *kg != want {
 		t.Fatalf("80 %% of the last 90 days' best (5 × 100 kg): %v, want %v (not of the old 140 kg)", kg, want)
 	}
+}
+
+// D349, the architect's review of #305, finding 1: sessions that started before the plan's
+// progression_as_shown_from (0092: the migration's instant, -infinity for plans made later) keep the rule they were
+// shown under. Start 150 kg, increment 1 kg, deload after
+// 3 misses; the user lifted every target the old rule served (4 × 150, 4 × 135, 3 × 122.5): the plan still serves
+// 122.5, not the 112.5 a replay under the new rule gives. A session after the cutover at the shown 122.5 is met: 125.
+func TestPlanTargetKeepsTheRuleItWasShownUnder(t *testing.T) {
+	b := newBench(t, defaultBeta())
+	_, token := b.user("UTC", true)
+	start, inc, three := 150.0, 1.0, 3
+	pe := model.PlanExercise{ID: uuid.New(), ExerciseID: squatID, Sets: 3, RepsMin: 5, RepsMax: 5,
+		TargetKind: model.TargetKG, TargetValue: &start, RestSec: 180}
+	p := model.Plan{ID: uuid.New(), Name: "Linear", Goal: "strength", DaysPerWeek: 1,
+		Progression: &model.Progression{Type: model.ProgressionLinear, IncrementKG: &inc, DeloadAfter: &three},
+		Days:        []model.PlanDay{{ID: uuid.New(), Name: "A", Exercises: []model.PlanExercise{pe}}}}
+	b.want(b.call(token, http.MethodPut, "/v1/plans/"+p.ID.String(), p), http.StatusCreated, nil)
+	b.want(b.call(token, http.MethodPost, "/v1/plans/"+p.ID.String()+"/enroll", nil), http.StatusCreated, nil)
+	target := func() *float64 {
+		t.Helper()
+		var today model.PlanToday
+		b.want(b.call(token, http.MethodGet, "/v1/plans/today", nil), http.StatusOK, &today)
+		if len(today.Targets) != 1 {
+			t.Fatalf("targets: %+v", today.Targets)
+		}
+		return today.Targets[0].TargetKG
+	}
+	session := func(back int, w float64) model.ImportSession {
+		s := done(daysAgo(back), squatID, w, w, w)
+		s.Exercises[0].PlanExerciseID = &pe.ID
+		return s
+	}
+	cutover := func(at time.Time) {
+		t.Helper()
+		if _, err := b.pool.Exec(context.Background(), `UPDATE plans SET progression_as_shown_from = $2 WHERE id = $1`,
+			p.ID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var history []model.ImportSession
+	for k, w := range []float64{150, 150, 150, 150, 135, 135, 135, 135, 122.5, 122.5, 122.5} {
+		history = append(history, session(40-k, w))
+	}
+	b.imports(token, request(nil, history...))
+	// A plan made after 0092 has no cutover (-infinity): the same history under the new rule.
+	if kg := target(); kg == nil || *kg != 112.5 {
+		t.Fatalf("a new plan, the same history under the new rule: %s, want 112.5 kg", kgOrNull(kg))
+	}
+	// A plan that existed at 0092: the migration's instant, after this history.
+	cutover(daysAgo(20))
+	if kg := target(); kg == nil || *kg != 122.5 {
+		t.Fatalf("after the legacy history: %s, want 122.5 kg (the old rule's target)", kgOrNull(kg))
+	}
+	b.imports(token, request(nil, session(2, 122.5)))
+	if kg := target(); kg == nil || *kg != 125 {
+		t.Fatalf("a session after the cutover at the shown 122.5 kg: %s, want 125 kg", kgOrNull(kg))
+	}
+}
+
+func kgOrNull(v *float64) string {
+	if v == nil {
+		return "null"
+	}
+	return strconv.FormatFloat(*v, 'g', -1, 64) + " kg"
 }
