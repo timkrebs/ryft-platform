@@ -263,7 +263,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/notify` | decides what RYFT pushes, to whom and when. | apns, events, logx, metrics, model, store | 5 files |
 | `internal/nutrition` | validates catalog and meal inputs and computes food nutrient snapshots. | model | 3 files |
 | `internal/nutrition/importer` | streams and validates versioned food datasets for the Nutrition catalog. | model, nutrition | 1 file |
-| `internal/nutrition/score` | computes nutrition quality, glucose impact, contextual recovery and guidance from timestamped inputs. | model | 4 files |
+| `internal/nutrition/score` | computes nutrition quality, glucose impact, contextual recovery and guidance from timestamped inputs. | model | 5 files |
 | `internal/periodization` | turns training and nutrition observations into bounded daily targets. | energy, model | 2 files |
 | `internal/ratelimit` | owns the in-memory token bucket per user and the platform's per-request-class limits. | none | 2 files |
 | `internal/retry` | owns start-up retry with backoff and jitter for dependencies that may not be up yet. | none | 1 file |
