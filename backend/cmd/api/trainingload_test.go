@@ -508,17 +508,27 @@ func TestDaysFitnessRPEUsesProfileSex(t *testing.T) {
 	const day = "2026-11-12"
 	lr.exec(`INSERT INTO daily_scores (user_id, day, hr_workouts) VALUES ($1, $2::date, '{}')`, lr.user, day)
 	lr.workout(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC), 60, "phone", nil, nil, 8)
-	for _, tc := range []struct {
-		sex  *string
-		want float64
-	}{
-		{nil, 123.1},
-		{ptr("male"), 115.1},
-		{ptr("female"), 128.8},
-	} {
-		lr.exec(`UPDATE users SET sex=$2 WHERE id=$1`, lr.user, tc.sex)
-		if got := lr.cardio(day).Acute7D; got != tc.want {
-			t.Errorf("Fitness rating load = %.1f, want %.1f", got, tc.want)
+	check := func(consent string, male, female float64) {
+		t.Helper()
+		for _, tc := range []struct {
+			name string
+			sex  *string
+			want float64
+		}{
+			{"unset", nil, 123.1},
+			{"male", ptr("male"), male},
+			{"female", ptr("female"), female},
+		} {
+			lr.exec(`UPDATE users SET sex=$2 WHERE id=$1`, lr.user, tc.sex)
+			if got := lr.cardio(day).Acute7D; got != tc.want {
+				t.Errorf("%s, sex %s: Fitness rating load = %.1f, want %.1f", consent, tc.name, got, tc.want)
+			}
 		}
 	}
+	// The rig's consent (the nutrition policy) does not name profile body data: the sex is not read (D310).
+	check("without profile-body consent", 123.1, 123.1)
+	if err := lr.st.GrantConsent(context.Background(), lr.user, "2026-12-01", nil); err != nil {
+		t.Fatal(err)
+	}
+	check("with profile-body consent", 115.1, 128.8)
 }

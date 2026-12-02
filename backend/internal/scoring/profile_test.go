@@ -121,3 +121,36 @@ func TestDominantIsCycling(t *testing.T) {
 		}
 	}
 }
+
+// TestStrainSexNeedsProfileBodyConsent pins D310 for the strain sex: a female profile scores the S1 vector (60 min at
+// 75 % of reserve, rest 60, max 190) and a 60-minute RPE 8 workout at the midpoint unless the current consent names
+// profile body data.
+func TestStrainSexNeedsProfileBodyConsent(t *testing.T) {
+	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	const rhr, maxHR, runBPM = 60, 190, 157.5
+	female := ptrTo("female")
+	for _, tc := range []struct {
+		name    string
+		consent *model.Consent
+		strain  float64
+		rated   float64
+	}{
+		{"no consent", nil, 14.9, 123.1},
+		{"consent before profile body", &model.Consent{PolicyVersion: "2026-10-26"}, 14.9, 123.1},
+		{"consent naming profile body", &model.Consent{PolicyVersion: "2026-12-01"}, 15.3, 128.8},
+		{"first version naming it", &model.Consent{PolicyVersion: "2026-11-28"}, 15.3, 128.8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sex := StrainSex(model.User{Sex: female, Consent: tc.consent})
+			if got := Strain(hrSeries(start, 60, runBPM), rhr, maxHR, sex).Score; got != tc.strain {
+				t.Errorf("S1 strain = %.1f, want %.1f", got, tc.strain)
+			}
+			if got := math.Round(RatedWorkoutTRIMP(60, 8, sex)*10) / 10; got != tc.rated {
+				t.Errorf("60-minute RPE 8 TRIMP = %.1f, want %.1f", got, tc.rated)
+			}
+		})
+	}
+	if StrainSex(model.User{Consent: &model.Consent{PolicyVersion: "2026-12-01"}}) != nil {
+		t.Error("an unset sex must stay nil under the consent")
+	}
+}

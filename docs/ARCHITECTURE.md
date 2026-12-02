@@ -383,7 +383,9 @@ Both are stored on `daily_scores` (migration 0002); the penalty is in
 integrated over time (each sample credits up to 5 minutes). Intensity
 `i = max(0, HRR − 0.25) / 0.75` so sitting earns nothing. TRIMP per minute is
 Banister's `i · a · e^(b i)` with coefficients for your sex (male 0.64 / 1.92, female 0.86 / 1.67).
-RYFT uses the midpoint 0.75 / 1.795 when unspecified. The score is `21 · (1 − e^(−TRIMP/80))`.
+The profile's sex counts only while the current consent names the profile body (D310's gate); without it, or
+when sex is unspecified, RYFT uses its own midpoint 0.75 / 1.795. A sex change moves stored days only after a
+recompute or rescore (D343). The score is `21 · (1 − e^(−TRIMP/80))`.
 At the male calibration anchors, sitting gives 0.0, a 60-minute walk at 40 % HRR gives 2.8,
 a 60-minute run at 75 % gives 14.4 and a two-hour race effort at 85 % gives 20.4. Each workout gets its own strain over its window.
 When the workout has an average HR and no usable curve, its load uses that average for the duration.
@@ -400,7 +402,8 @@ day it started; the day's strain counts only that day's samples.
 yesterday's naps (≤ 90)`, each term stored on `daily_scores`, where debt is the shortfall
 over the previous 7 calendar nights with 0.7/day decay. A missing night contributes zero. `performance = actual / need`, capped at 100.
 If a source records only `inbed`, Sleep estimates asleep minutes at 90 % of time in bed and marks them
-with `sleep_estimated`. The night
+with `sleep_estimated`; that estimate stays out of Recovery and Readiness, which then use the available HRV,
+resting HR and respiratory rate and are `null` without any (D340). The night
 is the longest block of sleep in its window; other blocks ending from 10:00, and sleep
 ending 13:00–20:00, are naps. `base` is learned weekly from good nights unless the user
 set it. Details, quality and consistency: [`SCORING.md`](SCORING.md) → Sleep.

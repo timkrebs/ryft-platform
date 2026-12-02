@@ -260,7 +260,7 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 				}
 				input.HasHR = true
 			case rated:
-				input.RatedTRIMP += scoring.RatedWorkoutTRIMP(workout.End.Sub(workout.Start).Minutes(), *workout.SessionRPE, user.Sex)
+				input.RatedTRIMP += scoring.RatedWorkoutTRIMP(workout.End.Sub(workout.Start).Minutes(), *workout.SessionRPE, scoring.StrainSex(user))
 			}
 		}
 		inputs[day] = input

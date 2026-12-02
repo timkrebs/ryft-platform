@@ -164,8 +164,8 @@ func (h *handler) syncStatus(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, 200, s)
 }
 
-// Window of the sync status's pending days (D297): scoring a past day rescores up to baselineDays (30) stored days
-// after it in the same pass, today included, so a day queued within syncRescoreWindow holds the button.
+// Window of the sync status's pending days (D297): scoring a past day rescores the 30 calendar days after it (the
+// baseline window before each day, D341) in the same pass, today included, so a day queued within syncRescoreWindow holds the button.
 const (
 	syncPastDays      = 30
 	syncRescoreWindow = 10 * time.Minute

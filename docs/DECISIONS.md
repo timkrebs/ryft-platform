@@ -9761,7 +9761,11 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   89 to null. With resting HR 60 alone and no baseline, both scores are 50. A current check-in of 60 drives the
   target on a non-wearable night.
 - **What moves.** Recovery, Readiness, their calibration reason, and the learned base can change. Today selects its
-  target on read. RYFT Age keeps the stored in-bed union under D339. Whether to change the 90 % estimate remains open.
+  target on read; the strain target is `null` on a day without a recovery and without an eligible check-in (the app
+  keeps its fixed band). The MORNING_SCORE push needs a recovery (`notify/service.go` counts the day `stale`
+  without one), so it stops on in-bed-only nights without HRV, resting HR or respiratory rate, the usual
+  phone-only case. RYFT Age keeps the stored in-bed union under D339. Whether to change the 90 % estimate remains
+  open.
 - **Rollback.** Revert D340 and rescore with the restored model to restore the previous scores and history inputs.
   The optional API field can be absent, and the existing JSON keys need no migration.
 
@@ -9792,14 +9796,20 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
 
 - **Rule.** One set of coefficients feeds coaching and scoring. Day and workout TRIMP and the Fitness RPE
   fallback use 0.64 / 1.92 for male, 0.86 / 1.67 for female and RYFT’s 0.75 / 1.795 midpoint otherwise.
-  The effective intensity floor and scale of 80 stay fixed.
+  The profile's sex counts only while the current consent names the profile body (`model.NamesProfileBody`,
+  D310's gate); without it the midpoint applies. The effective intensity floor and scale of 80 stay fixed.
 - **S1.** At 75 % heart-rate reserve for 60 minutes (resting HR 60, max HR 190), male gives 92.07 TRIMP and
   14.4 Strain, female gives 104.73 and 15.3, and the midpoint gives 99.27 and 14.9.
 - **What moves.** Women's Strain rises by about a point in S1. It can raise the next night's need by the existing
   three minutes per point and increase the Readiness penalty. Workout loads and Fitness load can rise too.
-  Profile edits affect stored values on recompute or rescore. The Fitness rating fallback reads the current profile.
+  A sex change (or a consent change that lets sex count) moves stored days and workout loads only after a
+  recompute or rescore; the Fitness rating fallback reads the current sex at once. Nutrition's strain budget
+  (`nutrition/score/strain_budget.go`) still compares workout strain with the male curve's 0.7317 TRIMP/min at
+  60 % HRR, so the same session's higher Strain for women and unspecified accounts raises its intensity weight and
+  can move their refuel and carb targets.
 - **Open.** The scoring scientist calibrated the scale of 80 and its anchors on the male curve. Validation of the
-  anchors on the female curve remains open.
+  anchors on the female curve remains open. A per-sex reference in Nutrition's strain budget is the Nutrition
+  owner's call.
 - **Rollback.** Revert the scoring change and rescore with the restored model to return to the male curve.
 
 ## D344 — Coaching macros fit the energy budget (RFT-173, 2026-12-02)

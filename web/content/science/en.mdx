@@ -24,7 +24,7 @@ When a watch and a second tracker record the same workout, it is shown once, and
 
 HRV, respiratory rate and blood oxygen each use one source per night. When the source that tracked your sleep has readings of that type, the average uses only those readings. Otherwise the source with the most readings of that type supplies the average, with ties settled by source name. Resting heart rate uses the latest available reading from that day or the previous day.
 
-If your phone records only time in bed, Sleep is estimated and Recovery and Readiness stay empty. An info card explains which scores a heart-rate source can help fill.
+If your phone records only time in bed, Sleep is estimated and that estimate does not count toward Recovery and Readiness. They use whatever HRV, resting heart rate and respiratory rate you have, and stay empty only when none of these exists. An info card explains which scores a heart-rate source can help fill.
 
 <h2 id="baselines">Baselines and calibration</h2>
 
@@ -81,7 +81,7 @@ Below 25 % of your reserve (sitting, an easy stroll) earns nothing. Each minute 
 
 <Formula tex={String.raw`\text{TRIMP} = \sum_{\text{minutes}} i \cdot a\, e^{b\, i}, \qquad \text{Strain} = 21 \cdot \left(1 - e^{-\text{TRIMP}/80}\right)`} />
 
-The coefficients (a and b) are 0.64 and 1.92 for male, and 0.86 and 1.67 for female. When sex is unspecified, RYFT uses their midpoint, 0.75 and 1.795. Each sample credits up to 5 minutes.
+The coefficients (a and b) are Banister's 0.64 and 1.92 for male, and 0.86 and 1.67 for female. Your profile's sex counts only once you have agreed to the privacy policy version that covers your profile details. Without that, or when sex is unspecified, RYFT uses the midpoint of the two, 0.75 and 1.795: RYFT's own choice, not a published value. The scale (80) was set on the male curve; checking it for the female curve is open. Like a changed maximum heart rate, a changed sex does not rescore past days by itself. Each sample credits up to 5 minutes.
 
 | Day | Male | Female | Midpoint |
 | --- | --- | --- | --- |

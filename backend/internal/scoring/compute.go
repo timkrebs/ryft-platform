@@ -345,7 +345,7 @@ func (e *Engine) scoreSteps(ctx context.Context, userID uuid.UUID, day string) (
 	p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
 	p.activeGrant = activeGrant(user)
 	p.heartZoneGrant = heartZoneGrant(user, d)
-	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), user.Sex, &p); err != nil {
+	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), StrainSex(user), &p); err != nil {
 		return p, err
 	}
 	// Resting energy only under a consent that names it; persist stores it only while that grant is current.

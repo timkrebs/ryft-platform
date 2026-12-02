@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
 	"github.com/timkrebs/ryft/internal/wearables"
 )
@@ -25,6 +26,16 @@ func ValidSex(sex string) bool {
 		return true
 	}
 	return false
+}
+
+// StrainSex is the sex the Banister heart-rate weighting may read: the profile's while the account's current consent
+// names profile body data (model.NamesProfileBody, as restingGrant and the profile gate), else nil, which scores at
+// the documented midpoint (D310). A withdrawn consent is nil too.
+func StrainSex(u model.User) *string {
+	if u.Consent == nil || !model.NamesProfileBody(u.Consent.PolicyVersion) {
+		return nil
+	}
+	return u.Sex
 }
 
 // ValidWeightKG reports whether a weigh-in is in the accepted 25–350 kg (NaN is not).
