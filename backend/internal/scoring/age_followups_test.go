@@ -18,15 +18,24 @@ func TestLatestPositiveRestingHR(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"type":"resting_hr"}`), &omitted); err != nil {
 		t.Fatal(err)
 	}
+	at := func(h int, v float64) model.Sample {
+		return model.Sample{Start: time.Date(2026, 12, 1, h, 0, 0, 0, time.UTC), Value: v}
+	}
+	late := omitted
+	late.Start = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
 		samples []model.Sample
 		want    *float64
 	}{
 		{"omitted", []model.Sample{omitted}, nil},
-		{"omitted after valid", []model.Sample{{Value: 80}, omitted}, ptrTo(80.0)},
-		{"zero after valid", []model.Sample{{Value: 73}, {Value: 80}, {Value: 0}}, ptrTo(80.0)},
-		{"only zeros", []model.Sample{{Value: 0}, {Value: 0}}, nil},
+		{"omitted after valid", []model.Sample{at(6, 80), late}, ptrTo(80.0)},
+		{"zero after valid", []model.Sample{at(5, 80), at(6, 73), at(7, 0)}, ptrTo(73.0)},
+		{"only zeros", []model.Sample{at(5, 0), at(6, 0)}, nil},
+		// Two sources at one instant: the highest, in either row order.
+		{"tie 58 then 61", []model.Sample{at(5, 70), at(6, 58), at(6, 61)}, ptrTo(61.0)},
+		{"tie 61 then 58", []model.Sample{at(5, 70), at(6, 61), at(6, 58)}, ptrTo(61.0)},
+		{"tie with a zero", []model.Sample{at(6, 0), at(6, 61), at(6, 0)}, ptrTo(61.0)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := lastRestingHR(tc.samples)

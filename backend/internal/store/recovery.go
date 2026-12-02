@@ -335,11 +335,17 @@ func (s *Store) PutCheckin(ctx context.Context, user uuid.UUID, grant *model.Con
 // 14 days. The day falls back to whatever else it has; yesterday's N2R returns to the expected bedtime (D293).
 func (s *Store) DeleteCheckin(ctx context.Context, user uuid.UUID, date string, now time.Time, score CheckinScorer) error {
 	return s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, lockCheckin, user); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `DELETE FROM recovery_checkins WHERE user_id=$1 AND wake_date=$2::date`, user, date)
 		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		if err := eraseAgeWeeksForCheckin(ctx, tx, user, date); err != nil {
 			return err
 		}
 		ru, err := readRecoveryUser(ctx, tx, user)

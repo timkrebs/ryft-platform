@@ -398,14 +398,21 @@ func (e *Engine) latestRestingHR(ctx context.Context, userID uuid.UUID, from, to
 	return lastRestingHR(xs)
 }
 
+// lastRestingHR is the latest positive reading (to a tenth). Readings at that same instant (two sources) give the
+// highest, so the result never depends on row order (D351).
 func lastRestingHR(xs []model.Sample) *float64 {
-	for i := len(xs) - 1; i >= 0; i-- {
-		bpm := math.Round(xs[i].Value*10) / 10
-		if bpm > 0 {
-			return &bpm
+	var best *float64
+	var at time.Time
+	for _, x := range xs {
+		bpm := math.Round(x.Value*10) / 10
+		if bpm <= 0 {
+			continue
+		}
+		if best == nil || x.Start.After(at) || x.Start.Equal(at) && bpm > *best {
+			best, at = &bpm, x.Start
 		}
 	}
-	return nil
+	return best
 }
 
 func deref[T int | float64](p *T) T {

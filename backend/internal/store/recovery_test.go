@@ -776,8 +776,8 @@ func TestDeleteCheckinErasesAffectedAgeWeeksAndRejectsAnOldSave(t *testing.T) {
 	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
 		t.Fatal(err)
 	}
-	adult := 1996
-	if _, err := st.UpdateUser(ctx, user, model.UserPatch{BirthYear: &adult}, nil); err != nil {
+	adult, maxHR := 1996, 190
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{BirthYear: &adult}, &maxHR); err != nil {
 		t.Fatal(err)
 	}
 	u, _, err := st.GetUser(ctx, user)

@@ -9971,9 +9971,11 @@ All three are computed on read: no stored number moves, no model version, no res
 
 1. **Resting HR.** Daily scoring takes the latest positive same-day reading, with the previous date's latest
    positive reading as a carry for daily scores. RYFT Age admits only a day's own positive stored RHR. Both a
-   sync value of zero and an omitted value represent missing data.
+   sync value of zero and an omitted value represent missing data. Two positive readings at that latest instant
+   (two sources) give the higher, so a rescore cannot flip between them by row order (review of RFT-186).
 2. **Rescore dates.** Enumerate civil dates in UTC and resolve local bounds with `DayStartIn` when scoring
-   each date, including skipped midnights. The job bounds history propagation to each chunk, since the next
+   each date, including skipped midnights; the neighbouring days (yesterday's night and naps, the carried resting HR,
+   the strength week, the VO₂max tile's 30 and 7 days) step by local date too. The job bounds history propagation to each chunk, since the next
    chunk explicitly scores its own dates. Keep the 455-day range for the oldest retained week's inputs.
 3. **Check-in deletion.** Under the apply lock, delete the age rows whose stored inclusive windows contain the
    wake date and advance `users.age_rev` in the same transaction. The revision prevents a save prepared from
@@ -9984,7 +9986,8 @@ All three are computed on read: no stored number moves, no model version, no res
 5. **Sleep sources.** A source with time in bed and no asleep minutes ranks by the exact union of its in-bed
    intervals. Staged nights retain their existing ranking, Sleep and Recovery calculations.
 6. **Missing and held data.** (a) Nonpositive BPM cannot start a measured interval, so zero-only days give
-   the same missing-input hint as days without HR. (b) If the live window lacks enough data during a rescore,
+   the same missing-input hint as days without HR. Left: `workoutdup.CrossSourceDuplicates` still counts two samples
+   of a workout's own source as coverage (a duplicate mark, not a RYFT Age input). (b) If the live window lacks enough data during a rescore,
    the latest held closed week can supply the headline, using the age and status committed to history. Trend,
    live window counts and what-if options are unavailable while held. (c) Consent grants keep their existing
    flow. A catch-up needs an ordered, durable rescore tied to the grant and bounded to 455 dates.

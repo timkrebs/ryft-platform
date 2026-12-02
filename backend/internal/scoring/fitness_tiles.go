@@ -35,7 +35,8 @@ func HRRBounds() (lo, hi float64) { return hrrMin, hrrMax }
 // a day without one published no value), and without it the change is nil
 // whatever readings lie in that day's window.
 func VO2MaxOn(day string, loc *time.Location, readings []model.Sample, weekAgoScored bool) (vo2, delta *float64) {
-	start, err := time.ParseInLocation(dayLayout, day, loc)
+	// Local day starts resolved per date: a skipped midnight starts its day at 01:00 (D351).
+	start, _, err := DayBoundsIn(day, loc)
 	if err != nil {
 		return nil, nil
 	}
@@ -44,8 +45,8 @@ func VO2MaxOn(day string, loc *time.Location, readings []model.Sample, weekAgoSc
 		return nil, nil
 	}
 	vo2 = fitnessDecimal(latest.Value)
-	weekAgo := start.AddDate(0, 0, -7)
-	if latest.Start.Before(weekAgo.AddDate(0, 0, 1)) {
+	weekAgo := scoringDayOffset(start, -7)
+	if latest.Start.Before(scoringDayOffset(weekAgo, 1)) {
 		return vo2, nil // no reading in the last 7 days: an older reading alone is not a change
 	}
 	if !weekAgoScored {
@@ -61,7 +62,7 @@ func VO2MaxOn(day string, loc *time.Location, readings []model.Sample, weekAgoSc
 // start: the newest plausible one from the start of day − 29 to the start of
 // day + 1.
 func shownVO2Max(readings []model.Sample, start time.Time) *model.Sample {
-	return latestVO2Max(readings, start.AddDate(0, 0, -29), start.AddDate(0, 0, 1))
+	return latestVO2Max(readings, scoringDayOffset(start, -29), scoringDayOffset(start, 1))
 }
 
 // latestVO2Max is the newest plausible reading with start in [from, to).
