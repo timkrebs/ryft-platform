@@ -9980,6 +9980,11 @@ All three are computed on read: no stored number moves, no model version, no res
 3. **Check-in deletion.** Under the apply lock, delete the age rows whose stored inclusive windows contain the
    wake date and advance `users.age_rev` in the same transaction. The revision prevents a save prepared from
    an earlier snapshot from writing the erased weeks back. A repeated delete leaves the revision alone.
+   The same statement records the earliest erased week in `users.age_rebuild_from` (0093, `LEAST` with one already
+   there). The next read reaches back to it, clamped to the 52-week keep range. A save clears it, behind the same
+   revision guard, only when its read saw it. Otherwise a delete on the oldest week's Sunday would erase 13 rows and move
+   the rebuild boundary (12 weeks or the oldest stored row) past them, so they would never come back (the architect's
+   Codex review of #306, item 1). The profile erase keeps its 12-week rebuild (D348).
 4. **Simultaneous heart rate.** After hourly source selection, keep the highest BPM at each timestamp. This
    preserves a positive reading in the presence of zero and resolves competing positives independent of row
    order. Day and workout Strain, heart-zone minutes, active minutes and workout coverage use the same collapse.
@@ -10000,7 +10005,23 @@ All three are computed on read: no stored number moves, no model version, no res
    only a held week keeps the old component, and holds end with the rescore. The full fix serialises effective
    flag changes with profile writes and age saves (a per-account revision bump on every flag write, including
    creation, deletion and rollout changes): more than this ticket; left for the owner.
-9. **Rollback.** Every current rollback target includes the `age_rev` guard deployed with #303.
+9. **Rollback.** Every current rollback target includes the `age_rev` guard deployed with #303. 0093 is additive and a
+   nullable column. An earlier revision never reads or clears it, so a marker set before a rollback still works after
+   the roll forward.
+10. **Sleep cutoffs by the clock** (review item 2). Night (D−1 20:00 to D 13:00) and nap (to D 20:00) cutoffs are the
+   civil date plus a fixed local clock time, not elapsed hours from the day's start. `localClockIn` gives the first
+   instant whose clock reads at or after the time: a skipped time goes to the transition, a repeated one to its first
+   occurrence. `DayStartIn` uses the same rule. Consecutive days' windows tile on every date, and days without a
+   transition are unchanged. Before this, in America/Santiago on 2026-09-06 a 40-minute block ending 20:30 counted as
+   that day's nap and in the next night.
+11. **Each heart-rate minute once** (review item 3). A workout with a usable interval of its own inside its window is
+   listed in `hr_workouts`, and its row is that curve. Any other workout's row is its average over its duration minus
+   the time the date's curve already credits (each interval up to 5 minutes, within one local date). It stays unlisted,
+   and the training load adds it unchanged (`cmd/api/days.go` untouched). Heart-zone minutes use the same split. Review
+   case (a workout ending 18:10; readings 0 at 18:00, positive at 18:07 and 18:12): cardio TRIMP 11.0 → 9.46, acute
+   load 11 → 9.5. Left: an own-curve workout gets no average for an uncovered head, tail or a gap over 5 minutes (D9).
+   A span across local midnight counts on neither date's curve, and the average covers it.
 
 Scoring advances to **2026.12.2**. The first model with the input provenance that RYFT Age admits stays
-**2026.12.1** (D339). The existing window boundaries and revision column cover the data changes.
+**2026.12.1** (D339). The existing window boundaries, the revision column and `age_rebuild_from` (0093) cover the data
+changes.

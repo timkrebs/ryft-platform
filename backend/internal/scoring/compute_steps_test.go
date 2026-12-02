@@ -199,7 +199,7 @@ func TestWorkoutLoad(t *testing.T) {
 		{"fewer than two samples: its average", withAvg(150), hr[:1], 13.2, 79.5},
 		{"neither: no load", run, nil, 0, 0},
 	} {
-		got := workoutLoad(c.w, c.around, 48, 190)
+		got := workoutLoad(c.w, c.around, 48, 190, time.UTC)
 		if got.Score != c.strain || math.Round(got.TRIMP*10)/10 != c.trimp {
 			t.Errorf("%s: strain %v trimp %v, want %v %v", c.name, got.Score, got.TRIMP, c.strain, c.trimp)
 		}

@@ -72,9 +72,10 @@ func RangeDays(from, to string) (int, error) {
 const (
 	baselineDays = 30
 	debtDays     = 7
-	// A "night" for local day D is any sleep ending between D-1 20:00 and D 13:00.
-	nightStartOffset = -4 * time.Hour
-	nightEndOffset   = 13 * time.Hour
+	// A "night" for local day D is any sleep ending between D-1 20:00 and D 13:00
+	// on the local clock (NightWindow).
+	nightFromHour = 20 // on the day before
+	nightToHour   = 13
 )
 
 // ErrNoConsent means the user has withdrawn (or never given) consent to processing

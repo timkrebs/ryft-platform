@@ -10,14 +10,19 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// HRCoveredWorkouts lists the workouts whose window the date's integrated
-// heart-rate curve covers: a usable interval from the date's source-selected
-// and timestamp-deduplicated samples inside [Start, WorkoutWindowEnd).
-// Without one, workoutLoad falls back to the workout's average, which the day's
-// TRIMP does not hold. The training load adds that fallback, or a rating, only
-// for a workout no score row lists (daily_scores.hr_workouts, D321), so it
-// follows what each rollup integrated rather than a recount of the live
-// samples.
+// HRCoveredWorkouts lists the workouts whose own curve the date's integrated
+// heart-rate curve holds: a usable interval from the date's source-selected and
+// timestamp-deduplicated samples with both points inside [Start,
+// WorkoutWindowEnd) (ownCurve). workoutLoad stores that curve as the workout's
+// load, so the day's TRIMP already holds all of it. Every other workout's
+// stored load is its average heart rate for only the part of its window the
+// day's curve does not credit (curveSpansIn: a span crossing its start or end
+// is the day's, RFT-186 F3), so the day's TRIMP holds none of it. The training
+// load adds that load, or a rating, only for a workout no score row lists
+// (daily_scores.hr_workouts, D321), so it follows what each rollup integrated
+// rather than a recount of the live samples, and with that split each minute
+// counts once: from the curve where the date's curve credits it, else from the
+// average.
 //
 // workouts may reach into the date from the day before; each date judges its
 // own samples only, so a workout across midnight is covered by a date that
@@ -28,7 +33,7 @@ func HRCoveredWorkouts(day []model.Sample, workouts []model.Workout) []uuid.UUID
 	out := []uuid.UUID{}
 	points := hrPoints(day)
 	for _, w := range workouts {
-		if sampledWorkout(points, w) {
+		if ownCurve(points, w) {
 			out = append(out, w.ID)
 		}
 	}

@@ -312,7 +312,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 		return out, err
 	}
 	out.hrWorkouts = HRCoveredWorkouts(hr, append(before, out.workouts...))
-	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR); err != nil {
+	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR, d.Location()); err != nil {
 		return out, err
 	}
 	return out, e.crossingLoads(ctx, userID, day, d, before, maxHR)
@@ -342,22 +342,17 @@ func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string
 	if err != nil {
 		return err
 	}
-	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR)
+	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR, d.Location())
 }
 
 // workoutLoads stores each workout's load (workoutLoad) with its strain.
-func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64) error {
+func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64, loc *time.Location) error {
 	for _, w := range workouts {
-		// Each workout loads its own window rather than filtering the day's
-		// samples (D22): a 23:20–00:40 run must count its minutes after midnight too,
-		// and match the curve GET /v1/workouts/{id} draws (same whole-hour
-		// window, same source per hour).
-		from, to := SampleWindow(w.Start, WorkoutWindowEnd(w))
-		around, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, from, to)
+		around, err := e.workoutSamples(ctx, userID, w, loc)
 		if err != nil {
 			return err
 		}
-		load := workoutLoad(w, around, rhr, maxHR)
+		load := workoutLoad(w, around, rhr, maxHR, loc)
 		if err := e.st.SetWorkoutLoad(ctx, userID, w.ID, strainOf(load, w), load.TRIMP, load.ZoneMinutes, ModelVersion); err != nil {
 			return err
 		}
@@ -365,17 +360,59 @@ func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []
 	return nil
 }
 
-// workoutLoad is a workout's load from the heart-rate samples around it (cut
-// to its window, WorkoutSamples). Without a usable interval inside it there is no
-// curve to integrate, so the load comes from the workout's average heart rate
-// over its whole duration (D9); without either it is zero.
-func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64) StrainResult {
+// workoutSamples is the heart rate workoutLoad reads for w. Each workout loads
+// its own window rather than filtering the day's samples (D22): a 23:20–00:40
+// run must count its minutes after midnight too, and match the curve
+// GET /v1/workouts/{id} draws (same whole-hour window, same source per hour).
+// Widened by maxSampleGap on both sides, in whole hours (each hour's source is
+// the one the day's strain chose): a point up to 5 minutes before the start
+// credits into the window. A last point that may credit into the window does so
+// only if its date has a later point (Strain then credits up to 5 minutes from
+// it), so the read goes on to the end of that point's date.
+func (e *Engine) workoutSamples(ctx context.Context, userID uuid.UUID, w model.Workout, loc *time.Location) ([]model.Sample, error) {
+	from, to := SampleWindow(w.Start.Add(-maxSampleGap), WorkoutWindowEnd(w).Add(maxSampleGap))
+	around, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, from, to)
+	// Only an average-heart-rate workout without its own curve reads the spans.
+	if err != nil || len(around) == 0 || w.AvgHR == nil || hasHeartRateInterval(hrPoints(WorkoutSamples(w, around))) {
+		return around, err
+	}
+	pts := collapseHeartRate(DedupSources(around))
+	last := pts[len(pts)-1]
+	if last.Value <= 0 || !last.Start.Before(w.End) || last.Start.Add(maxSampleGap).Before(w.Start) {
+		return around, nil
+	}
+	l := last.Start.In(loc)
+	if dateEnd := DayStartIn(l.Year(), l.Month(), l.Day()+1, loc); dateEnd.After(to) {
+		more, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, to, dateEnd)
+		if err != nil {
+			return nil, err
+		}
+		around = append(around, more...)
+	}
+	return around, nil
+}
+
+// workoutLoad is a workout's load from the heart-rate samples around it. With a
+// usable interval inside its window (WorkoutSamples, ownCurve) its own curve is
+// the load (D9), and HRCoveredWorkouts lists it: the day's TRIMP holds it.
+// Otherwise it is the workout's average heart rate (D9) over the part of its
+// duration the dates' curves do not credit: a span from a point before its start
+// or from its last point inside, which crosses its start or end (curveSpansIn,
+// one date at a time, as each rollup integrates), is in the day's TRIMP, so the
+// average stands in only for the rest (RFT-186 F3). Such a workout is not
+// listed and the training load adds this load, so each minute counts once.
+// Without a span inside it is the average over the whole duration, as before;
+// without an average it is zero. around must hold the samples within
+// maxSampleGap of the window and, for its last point, the next one of that
+// point's date (workoutSamples).
+func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64, loc *time.Location) StrainResult {
 	inWindow := hrPoints(WorkoutSamples(w, around))
 	switch {
 	case hasHeartRateInterval(inWindow):
 		return Strain(inWindow, rhr, maxHR)
 	case w.AvgHR != nil:
-		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start))
+		spans := curveSpansIn(hrPoints(collapseHeartRate(DedupSources(around))), loc)
+		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start)-credited(spans, w.Start, w.End))
 	}
 	return StrainResult{}
 }

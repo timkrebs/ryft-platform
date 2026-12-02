@@ -15,9 +15,24 @@ import (
 // (compute.go); the api service assembles the views on read.
 
 // NightWindow is the span in which a sleep segment must end to count for local
-// day d (midnight in the user's zone): d-1 20:00 to d 13:00.
+// day d (the day's first instant in the user's zone): d-1 20:00 to d 13:00 on
+// the local clock (sleepCutoff), so a DST day's windows still meet the next
+// day's at 20:00.
 func NightWindow(d time.Time) (from, to time.Time) {
-	return d.Add(nightStartOffset), d.Add(nightEndOffset)
+	return sleepCutoff(d, -1, nightFromHour), sleepCutoff(d, 0, nightToHour)
+}
+
+// sleepCutoff is hour:00 on the local clock of the civil date days after the
+// one that starts at d, in d's location (localClockIn: a skipped clock time is
+// the transition, a repeated one its first occurrence). The cutoffs come from
+// the date and the documented clock times, not from hours elapsed since d, so
+// the windows of consecutive days tile without a gap or an overlap across a
+// transition (RFT-186 F2). d's date is the one d + 12 h falls on: DayStartIn's
+// start and time.ParseInLocation's (which puts a skipped midnight an hour early,
+// on the date before) then name the same day.
+func sleepCutoff(d time.Time, days, hour int) time.Time {
+	y, m, day := d.Add(12 * time.Hour).Date()
+	return localClockIn(y, m, day+days, hour, d.Location())
 }
 
 // Sleep quality bands (SleepQuality); the brand board shows 82 % as "Good", so a stricter 85 split cannot be
@@ -237,9 +252,9 @@ const (
 	planEffFloor    = 85
 )
 
-// NapWindow is where a day's naps end: 10:00 to 20:00 local on day d.
+// NapWindow is where a day's naps end: 10:00 to 20:00 local on day d (sleepCutoff).
 func NapWindow(d time.Time) (from, to time.Time) {
-	return d.Add(napFromHour * time.Hour), d.Add(napToHour * time.Hour)
+	return sleepCutoff(d, 0, napFromHour), sleepCutoff(d, 0, napToHour)
 }
 
 // sleepBlocks groups segments (start order) into blocks separated by gaps of

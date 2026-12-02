@@ -8,10 +8,15 @@
   civil dates (a skipped midnight). A deleted check-in erases the weeks whose window holds it and advances
   `age_rev`; a PATCH judges HealthKit weigh-in eligibility after the lock. A locked headline next to a held week
   serves the week (`window: null`). Golden files moved by `model_version` only (CI's Postgres run confirmed).
+- **Fix round (architect's Codex review).** A check-in delete records the earliest erased week
+  (`users.age_rebuild_from`, 0093), and the next read rebuilds back to it. Sleep cutoffs use the clock time of the
+  civil date, so a skipped midnight no longer counts one block on two days. A workout without its own curve averages
+  only the time the day curve does not credit, so no minute counts twice in the training load. Goldens: only user-b's 5
+  average-only rides move (workout trimp, strain and zone minutes). No Sleep, Recovery or day Strain changes.
 - **Open (owner).** The fitness-flag race with a weight re-send (D351 item 8) and a rebuild when an account consents
   after a rescore (item 6c) are described, not built. The iOS lead acknowledges the held headline (`status` `ok` or
   `preliminary` with `window: null`, API.md).
-- **On merge.** `deploy.yml` rolls the services (no migration); then the one-off rescore job with
+- **On merge.** `deploy.yml` runs the migrate job (0093, an additive nullable column) and rolls the services; then the one-off rescore job with
   `--args=rescore,-days,455` per OPERATIONS.md → Rescoring → Every account on GCP. `age.enabled` stays on
   meanwhile (2026.12.1 days are admitted; zero resting HR is rejected at read time already).
 

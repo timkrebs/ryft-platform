@@ -60,7 +60,9 @@ func TestHeartZoneMinutes(t *testing.T) {
 		{name: "sampled after midnight", points: points(0, 40, 1, 151), zones: 80, awake: 40},
 		{name: "average before midnight", workouts: []model.Workout{crossLater}, zones: 80},
 		{name: "average after midnight", workouts: []model.Workout{cross}, zones: 80},
-		{name: "average replaces curve", points: append(points(610, 610, 1, 151), points(660, 660, 1, 151)...), workouts: []model.Workout{workout}, zones: 30, awake: 5},
+		// 10:10 credits 10:10–10:15 at 151 (weight 2, 10); the average (weight 1) only the 25 minutes the curve does
+		// not reach (RFT-186 F3; the average took all 30 before): 35.
+		{name: "average for the uncredited rest", points: append(points(610, 610, 1, 151), points(660, 660, 1, 151)...), workouts: []model.Workout{workout}, zones: 35, awake: 5},
 		{name: "covered workout", points: points(600, 630, 1, 151), workouts: []model.Workout{workout}, zones: 60, awake: 30},
 		{name: "overlap uses higher weight", workouts: []model.Workout{workout, overlap}, zones: 60},
 		{name: "no samples or workouts", noHeartRate: true},
@@ -156,13 +158,22 @@ func TestHeartZoneWorkoutEdges(t *testing.T) {
 			"nearly full day", []HRPoint{{at(0), high}, {at(10), high}},
 			[]model.Workout{{Start: at(1), End: at(1439), AvgHR: &high}}, 2878, 5,
 		},
+		// The curve credits 00:00–00:05 at weight 2 and covers the whole workout, so its average (weight 0) has no
+		// time left (RFT-186 F3: the curve's minutes inside a workout count once, from the curve): 10.
 		{
 			"sample begins inside the workout", []HRPoint{{at(0), high}, {at(10), high}},
-			[]model.Workout{{Start: at(0), End: at(2), AvgHR: &low}}, 6, 5,
+			[]model.Workout{{Start: at(0), End: at(2), AvgHR: &low}}, 10, 5,
 		},
+		// Both workouts lie inside the credited 00:00–00:05: 10, whatever their averages.
 		{
 			"sample spans overlapping workouts", []HRPoint{{at(0), high}, {at(5), high}},
-			[]model.Workout{{Start: at(1), End: at(3), AvgHR: &low}, {Start: at(2), End: at(4), AvgHR: &high}}, 8, 5,
+			[]model.Workout{{Start: at(1), End: at(3), AvgHR: &low}, {Start: at(2), End: at(4), AvgHR: &high}}, 10, 5,
+		},
+		// The curve credits 00:00–00:05 (10); the averages count from 00:05, the higher weight where they overlap:
+		// 00:05–00:08 at weight 2 (6): 16.
+		{
+			"averages after the credited span", []HRPoint{{at(0), high}, {at(5), high}},
+			[]model.Workout{{Start: at(1), End: at(6), AvgHR: &low}, {Start: at(2), End: at(8), AvgHR: &high}}, 16, 5,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

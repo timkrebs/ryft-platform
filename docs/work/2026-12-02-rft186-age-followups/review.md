@@ -25,3 +25,20 @@ Scope: `git diff origin/main` with the item 3 and 7 fixes. No blockers.
 Lock order (lockApply before lockCheckin everywhere; no reverse), `age_rev` bump on every real delete, grants, the
 compute_steps day bounds, `ComputeRangeChunk`, the three Postgres tests fail on origin/main by desk-check, staged sleep
 nights unchanged, goldens move by `model_version` only.
+
+# Fix round: architect's Codex review of 30d385a5 (hand-backs, 2026-12-02)
+- **F1 (backend-engineer):** `users.age_rebuild_from` (0093). The check-in delete sets it to LEAST(it, the earliest
+  erased week) in the same statement as the `age_rev` bump; ReadRyftAge extends `Oldest` to it (clamped to the 52-week
+  keep range) and sets `Rebuild`; the save clears it under the revision guard (`AgeWrite.ClearRebuild`). Tests:
+  `cmd/api/age_rebuild_test.go` (end to end through getAgeAt, compiles on 30d385a5), `store/ryft_age_rebuild_test.go`
+  (marker, stale read refused, clamp, no-marker save). Not run by the agent: no Postgres.
+- **F2 (scoring-scientist):** cutoffs = civil date + local clock time (`localClockIn`: the first instant whose clock
+  reads at or after it). Fails before: `TestSleepWindowsTileAcrossTransitions`, `TestSkippedMidnightSegmentCountsOnce`
+  (Santiago 2026-09-06: nap 70 → 30, 2026-09-07 need 410 → 450). Engine test `TestEngineSkippedMidnightSleep` needs DB.
+- **F3 (scoring-scientist):** a workout with its own in-window interval is listed and its row is that curve; any other
+  workout's row is the average over its duration minus the time the day curve already credits (≤5 min per interval,
+  per local date); zone minutes use the same split. Review case: cardio TRIMP 11.0 → 9.46, acute 11 → 9.5; row 5.15/10
+  min → 3.61/7 min. Remaining (stated in D351): no average for the uncovered head/tail of an own-curve workout (D9);
+  spans across local midnight credited to neither day's curve.
+- **Golden (desk run, not regenerated):** only user-b's 5 average-only rides move (workout trimp/strain/zone minutes:
+  the pre-ride reading's 3–4 min were counted twice). No Sleep, Recovery or day Strain change.

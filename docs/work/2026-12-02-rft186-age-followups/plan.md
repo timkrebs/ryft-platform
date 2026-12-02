@@ -25,3 +25,17 @@ the diff. Store integration tests run only in CI (no local Postgres).
 ## Owner, after merge (not in this PR)
 deploy.yml rolls the services; then the rescore job (OPERATIONS → Rescoring → Every account on GCP), `-days 455`
 unless the review says otherwise.
+
+## Fix round: architect's Codex review of 30d385a5 (2026-12-02)
+One round, commits on top, no force push. Tests first (each fails on 30d385a5).
+- **F1 (backend-engineer)**: a check-in delete erases Age weeks and the next read rebuilds only back to the oldest
+  surviving row or 12 weeks. Fix: the delete records the earliest erased week (`users.age_rebuild_from`, migration
+  0093) with the `age_rev` bump; the next read's range reaches back to it (within the 52-week retention); a successful
+  save clears it under the same revision guard. Test: 26 stored weeks, delete the oldest week's Sunday check-in, the
+  next read rebuilds all 13.
+- **F2 (scoring-scientist)**: night and nap cutoffs from the civil date and their clock times, not elapsed hours from
+  the day start. Test: America/Santiago 2026-09-06, a 40-minute block ending 20:30 counts in one window only.
+- **F3 (scoring-scientist)**: workout coverage from the intervals the day curve integrated (crossing the boundary
+  included); the average-HR fallback only for uncovered time. Test: the training-load total for 18:00(0)/18:07/18:12
+  with a workout ending 18:10 counts 18:07–18:10 once. `cmd/api/days.go` is RFT-188's: not touched.
+- Goldens: no stored Sleep, Recovery or Strain change outside these cases. Lead: D351, STATUS, review.md, CI ×2.

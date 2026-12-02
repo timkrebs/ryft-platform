@@ -31,7 +31,8 @@ func TestHRCoveredWorkouts(t *testing.T) {
 	}{
 		{"two samples inside", []model.Sample{hrAt("w", z(10, 10, 10)), hrAt("w", z(10, 10, 20))},
 			[]model.Workout{early}, []uuid.UUID{early.ID}},
-		// Strain has no pair inside the window: workoutLoad falls back to the average, so the fallback must count.
+		// Strain has no pair inside the window: workoutLoad stores the average for the time the day's curve does not
+		// credit (10:04–11:00, RFT-186 F3), so the training load adds it.
 		{"one inside, one outside", []model.Sample{hrAt("w", z(10, 9, 59)), hrAt("w", z(10, 10, 30))},
 			[]model.Workout{early}, []uuid.UUID{}},
 		// The window is [Start, End + 1µs): a sample at the start and one exactly at the end both count.
