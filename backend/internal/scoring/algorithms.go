@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"time"
 
@@ -332,11 +333,17 @@ func LoadFromAverage(avgHR, rhr, maxHR float64, dur time.Duration) StrainResult 
 // SleepTotals is one night's sleep from the one source picked for it (D40).
 // HasStages says whether the segments carry stages: without it the stage
 // minutes are zero because they are unknown, not because the night had none.
+// InBedOnly marks an asleep total inferred from time in bed (D339).
+// InBedMin sums the in-bed records (every Sleep and Recovery total uses it);
+// InBedUnionMin is their union, at most InBedMin, so overlapping records of
+// one source count once where RYFT Age reads an in-bed-only night (D339).
 type SleepTotals struct {
 	Start, End                                    time.Time
 	InBedMin, AsleepMin, DeepMin, REMMin, CoreMin int
 	AwakeMin                                      int
+	InBedUnionMin                                 int
 	HasStages                                     bool
+	InBedOnly                                     bool
 }
 
 // SummarizeSleep collapses HealthKit segments into totals. Stage segments are
@@ -344,6 +351,7 @@ type SleepTotals struct {
 // as a fallback when a source (older Garmin firmware) records no stages.
 func SummarizeSleep(segs []model.SleepSegment) SleepTotals {
 	var t SleepTotals
+	var inBed [][2]time.Time
 	for _, s := range segs {
 		mins := int(math.Round(s.End.Sub(s.Start).Minutes()))
 		if mins <= 0 {
@@ -358,6 +366,7 @@ func SummarizeSleep(segs []model.SleepSegment) SleepTotals {
 		switch s.Stage {
 		case model.SleepInBed:
 			t.InBedMin += mins
+			inBed = append(inBed, [2]time.Time{s.Start, s.End})
 		case model.SleepAwake:
 			t.AwakeMin += mins
 		case model.SleepDeep:
@@ -379,8 +388,28 @@ func SummarizeSleep(segs []model.SleepSegment) SleepTotals {
 	if t.AsleepMin == 0 && t.InBedMin > 0 {
 		// No asleep data at all: assume ~90% efficiency on time in bed.
 		t.AsleepMin = int(float64(t.InBedMin) * 0.9)
+		t.InBedOnly = true
 	}
+	t.InBedUnionMin = min(inBedUnionMinutes(inBed), t.InBedMin)
 	return t
+}
+
+// inBedUnionMinutes is the rounded length of the union of the in-bed intervals: overlapping records of one source
+// count once (D339). Rounded once, on the union's duration.
+func inBedUnionMinutes(spans [][2]time.Time) int {
+	slices.SortFunc(spans, func(a, b [2]time.Time) int { return a[0].Compare(b[0]) })
+	var total time.Duration
+	var from, to time.Time
+	for i, s := range spans {
+		if i > 0 && !s[0].After(to) {
+			to = maxTime(to, s[1])
+			continue
+		}
+		total += to.Sub(from)
+		from, to = s[0], s[1]
+	}
+	total += to.Sub(from)
+	return int(math.Round(total.Minutes()))
 }
 
 // SleepNeed = personal baseline + strain top-up + a share of accumulated debt.

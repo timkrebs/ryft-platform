@@ -234,3 +234,76 @@ func TestReadinessState(t *testing.T) {
 		}
 	}
 }
+
+// TestSummarizeSleepInBedUnion pins InBedUnionMin (D339, review A2): RYFT Age reads an in-bed-only night as the union
+// of its in-bed intervals, so overlapping records of one source count once. InBedMin, AsleepMin and every Sleep and
+// Recovery total keep the sum (the other scores stay the same). 23:00–05:00 and 00:00–06:00 sum to 720 minutes but
+// cover 23:00–06:00, 420; the asleep estimate stays 0.9 × 720 = 648. A disjoint pair (23:00–01:00, 02:00–06:00) is
+// 120 + 240 = 360 both ways; a nested pair is the outer one; a night with stages has no in-bed records, so 0.
+func TestSummarizeSleepInBedUnion(t *testing.T) {
+	// at(h, m) is h:m on 2026-12-01; h ≥ 24 is the next morning.
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 1, h, m, 0, 0, time.UTC) }
+	bed := func(from, to time.Time) model.SleepSegment {
+		return model.SleepSegment{Start: from, End: to, Stage: model.SleepInBed, Source: "watch"}
+	}
+	for _, tc := range []struct {
+		name                 string
+		segments             []model.SleepSegment
+		inBed, union, asleep int
+	}{
+		{"overlapping", []model.SleepSegment{bed(at(23, 0), at(29, 0)), bed(at(24, 0), at(30, 0))}, 720, 420, 648},
+		{"overlapping, later first", []model.SleepSegment{bed(at(24, 0), at(30, 0)), bed(at(23, 0), at(29, 0))}, 720, 420, 648},
+		{"disjoint", []model.SleepSegment{bed(at(23, 0), at(25, 0)), bed(at(26, 0), at(30, 0))}, 360, 360, 324},
+		{"nested", []model.SleepSegment{bed(at(23, 0), at(30, 0)), bed(at(24, 0), at(25, 0))}, 480, 420, 432},
+		{"touching", []model.SleepSegment{bed(at(23, 0), at(26, 0)), bed(at(26, 0), at(30, 0))}, 420, 420, 378},
+		{"staged", []model.SleepSegment{{Start: at(23, 0), End: at(30, 0), Stage: model.SleepCore}}, 0, 0, 420},
+		{"no night", nil, 0, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sleep := SummarizeSleep(tc.segments)
+			if sleep.InBedMin != tc.inBed || sleep.InBedUnionMin != tc.union || sleep.AsleepMin != tc.asleep {
+				t.Fatalf("in bed %d, union %d, asleep %d; want %d, %d, %d",
+					sleep.InBedMin, sleep.InBedUnionMin, sleep.AsleepMin, tc.inBed, tc.union, tc.asleep)
+			}
+			row := scoreRow(dayScore{loc: time.UTC, night: overnight{sleep: sleep}})
+			got, present := row.Details["sleep_in_bed_union_min"]
+			if present != sleep.InBedOnly || (present && got != tc.union) {
+				t.Fatalf("sleep_in_bed_union_min = %v (present %t), want %d only on an in-bed-only night (%t)",
+					got, present, tc.union, sleep.InBedOnly)
+			}
+		})
+	}
+}
+
+func TestSummarizeSleepInBedOnly(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
+	end := start.Add(390 * time.Minute)
+	bed := model.SleepSegment{Start: start, End: end, Stage: model.SleepInBed}
+	for _, tc := range []struct {
+		name      string
+		segments  []model.SleepSegment
+		asleep    int
+		inBedOnly bool
+	}{
+		{"in bed only", []model.SleepSegment{bed}, 351, true},
+		{"un-staged asleep", []model.SleepSegment{bed, {Start: start, End: end, Stage: model.SleepAsleep}}, 390, false},
+		{"staged asleep", []model.SleepSegment{bed, {Start: start, End: end, Stage: model.SleepCore}}, 390, false},
+		{"no night", nil, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sleep := SummarizeSleep(tc.segments)
+			if sleep.AsleepMin != tc.asleep || sleep.InBedOnly != tc.inBedOnly {
+				t.Fatalf("asleep=%d in-bed-only=%t, want %d and %t", sleep.AsleepMin, sleep.InBedOnly, tc.asleep, tc.inBedOnly)
+			}
+			row := scoreRow(dayScore{loc: time.UTC, night: overnight{sleep: sleep}})
+			flag, present := row.Details["sleep_in_bed_only"]
+			if present != tc.inBedOnly || (present && flag != true) {
+				t.Fatalf("sleep_in_bed_only = %v, present=%t, want present=%t", flag, present, tc.inBedOnly)
+			}
+			if tc.inBedOnly && (row.Sleep.InBedMin == nil || *row.Sleep.InBedMin != 390 ||
+				row.SleepActualMin == nil || *row.SleepActualMin != 351) {
+				t.Fatal("the sleep columns must still store 390 min in bed and 351 min estimated asleep")
+			}
+		})
+	}
+}

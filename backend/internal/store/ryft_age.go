@@ -58,14 +58,27 @@ type AgeWeight struct {
 // AgeSnapshot contains the gated inputs and current history from one transaction.
 type AgeSnapshot struct {
 	ryftage.Inputs
-	Weeks     []AgeWeekRow
-	Oldest    time.Time
-	Prune     bool
-	Manual    AgeWeight
-	HealthKit AgeWeight
+	Weeks []AgeWeekRow
+	// Unrescored holds the dates (YYYY-MM-DD) of day rows scored before ryftage.FirstZoneModel: their zone, resting
+	// HR and sleep inputs are not admitted (D339), so a window holding one is not yet the window a rescore leaves.
+	Unrescored map[string]bool
+	Oldest     time.Time
+	Prune      bool
+	Manual     AgeWeight
+	HealthKit  AgeWeight
 	// Basis is the sex, weight and birth year the snapshot was read with. The save hands it back and compares it
 	// under lockApply, so a PATCH between the two is not undone by a write of weeks computed before it (D336).
 	Basis AgeProfile
+}
+
+// WindowRescored reports whether no day of the 91-day window ending on week is an unrescored row.
+func (s AgeSnapshot) WindowRescored(week time.Time) bool {
+	for i := range ryftage.WindowDays {
+		if s.Unrescored[week.AddDate(0, 0, -i).Format(time.DateOnly)] {
+			return false
+		}
+	}
+	return true
 }
 
 // AgeRead describes the account and consent admitted by the route.
@@ -75,7 +88,8 @@ type AgeRead struct {
 	End                        time.Time
 	Location                   *time.Location
 	NamesAge, NamesProfileBody func(string) bool
-	HasZoneModel               func(string) bool
+	// HasZoneModel identifies the model floor for heart-zone keys and input provenance (D339).
+	HasZoneModel func(string) bool
 }
 
 // ReadRyftAge reads the gated inputs from a single snapshot (D336).
@@ -106,7 +120,7 @@ func (s *Store) ReadRyftAge(ctx context.Context, in AgeRead) (AgeSnapshot, error
 			return err
 		}
 		from := out.Oldest.AddDate(0, 0, 1-ryftage.WindowDays)
-		if err := readAgeDays(ctx, tx, in, from, out.Days); err != nil {
+		if err := readAgeDays(ctx, tx, in, from, &out); err != nil {
 			return err
 		}
 		checkIn, err := recoveryOn(ctx, tx, in.User)
@@ -189,9 +203,10 @@ func queryAgeWeeks(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to stri
 	return weeks, rows.Err()
 }
 
-func readAgeDays(ctx context.Context, tx pgx.Tx, in AgeRead, from time.Time, days map[string]ryftage.Day) error {
-	rows, err := tx.Query(ctx, `SELECT day::text, COALESCE(steps,0), rhr, sleep_actual_min, sleep_start, sleep_end,
-		model_version, (details->>'heart_zone_minutes')::int, COALESCE((details->>'hr_minutes_awake')::int,0),
+func readAgeDays(ctx context.Context, tx pgx.Tx, in AgeRead, from time.Time, out *AgeSnapshot) error {
+	rows, err := tx.Query(ctx, `SELECT day::text, COALESCE(steps,0), rhr, sleep_actual_min, (details->>'sleep_in_bed_union_min')::int, sleep_start, sleep_end,
+		model_version, details @> '{"rhr_carried":true}'::jsonb, details @> '{"sleep_in_bed_only":true}'::jsonb,
+		(details->>'heart_zone_minutes')::int, COALESCE((details->>'hr_minutes_awake')::int,0),
 		COALESCE((details->>'hr_minutes')::int,0)
 		FROM daily_scores WHERE user_id=$1 AND day BETWEEN $2::date AND $3::date`,
 		in.User, from.Format(time.DateOnly), in.End.Format(time.DateOnly))
@@ -200,28 +215,59 @@ func readAgeDays(ctx context.Context, tx pgx.Tx, in AgeRead, from time.Time, day
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var key string
-		var version *string
-		var d ryftage.Day
-		var minutes *int
-		var start, end *time.Time
-		if err := rows.Scan(&key, &d.Steps, &d.RestingHR, &minutes, &start, &end,
-			&version, &d.ZoneMinutes, &d.AwakeHR, &d.AllHR); err != nil {
+		var row ageDayRow
+		if err := rows.Scan(&row.key, &row.day.Steps, &row.day.RestingHR, &row.minutes, &row.inBedUnion, &row.start, &row.end,
+			&row.version, &row.rhrCarried, &row.sleepInBedOnly, &row.day.ZoneMinutes, &row.day.AwakeHR, &row.day.AllHR); err != nil {
 			return err
 		}
-		// A day key is read only from a row of the heart-zone model on a day that passes the adult rule: a key that
-		// the writer and the sweep should have dropped is never counted (D336).
-		if day, err := time.Parse(time.DateOnly, key); err != nil || !model.RyftAgeAdult(day.Year(), in.BirthYear) ||
-			version == nil || !in.HasZoneModel(*version) {
-			d.ZoneMinutes, d.AwakeHR = nil, 0
+		if row.version == nil || !in.HasZoneModel(*row.version) {
+			if out.Unrescored == nil {
+				out.Unrescored = map[string]bool{}
+			}
+			out.Unrescored[row.key] = true
 		}
-		if minutes != nil && *minutes > 0 && start != nil && end != nil && end.After(*start) {
-			_, offset := start.Add(end.Sub(*start) / 2).In(in.Location).Zone()
-			d.Night = &ryftage.Night{Minutes: *minutes, Start: start.UTC(), End: end.UTC(), OffsetSec: offset}
-		}
-		days[key] = d
+		out.Days[row.key] = admitAgeDay(row, in)
 	}
 	return rows.Err()
+}
+
+type ageDayRow struct {
+	key                        string
+	version                    *string
+	day                        ryftage.Day
+	minutes, inBedUnion        *int
+	start, end                 *time.Time
+	rhrCarried, sleepInBedOnly bool
+}
+
+// admitAgeDay reads the inputs whose provenance model 2026.12.1 established (D339).
+func admitAgeDay(row ageDayRow, in AgeRead) ryftage.Day {
+	d := row.day
+	if row.version == nil || !in.HasZoneModel(*row.version) {
+		d.RestingHR, d.ZoneMinutes, d.AwakeHR = nil, nil, 0
+		return d
+	}
+	// The writer and sweep enforce the same adult rule for each day's heart-zone keys (D336).
+	if day, err := time.Parse(time.DateOnly, row.key); err != nil || !model.RyftAgeAdult(day.Year(), in.BirthYear) {
+		d.ZoneMinutes, d.AwakeHR = nil, 0
+	}
+	if row.rhrCarried {
+		d.RestingHR = nil
+	}
+	minutes := row.minutes
+	if row.sleepInBedOnly {
+		// in_bed_min sums overlapping same-source segments (720 for a 420-minute night); the writer stores the union
+		// of the night's in-bed intervals next to the marker. Without it the night is not a device night (a check-in
+		// may still fill it).
+		minutes = row.inBedUnion
+	}
+	if minutes != nil && *minutes > 0 && row.start != nil && row.end != nil && row.end.After(*row.start) {
+		_, offset := row.start.Add(row.end.Sub(*row.start) / 2).In(in.Location).Zone()
+		d.Night = &ryftage.Night{
+			Minutes: *minutes, Start: row.start.UTC(), End: row.end.UTC(), OffsetSec: offset, InBedOnly: row.sleepInBedOnly,
+		}
+	}
+	return d
 }
 
 func readAgeCheckins(ctx context.Context, tx pgx.Tx, in AgeRead, from time.Time, days map[string]ryftage.Day) error {

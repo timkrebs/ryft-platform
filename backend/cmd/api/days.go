@@ -572,10 +572,9 @@ func endDay(r *http.Request, loc *time.Location) (time.Time, error) {
 	return t, nil
 }
 
-// applyHeartZone is the D334/D336 read gate on both day routes: the two day keys stay in details, and are copied
-// to the typed DailyScore fields, only while the caller's current consent names RYFT Age and the row is of the
-// heart-zone model or later; otherwise both are absent and null. One rule for all four, so a typed field is null
-// exactly when its key is absent (a value that is not a whole number counts as absent).
+// applyHeartZone serves the two detail keys and their typed fields on both day routes. It requires a current
+// consent naming RYFT Age (D336) and a model with reliable zone keys (D339). A missing or invalid whole number
+// yields an absent key and a null typed field.
 func (h *handler) applyHeartZone(u model.User, rows []model.DailyScore) {
 	covered := u.Consent != nil && h.agePolicy()(u.Consent.PolicyVersion)
 	for i := range rows {

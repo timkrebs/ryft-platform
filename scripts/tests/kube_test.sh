@@ -106,11 +106,11 @@ expect 0 'KUBE_QUIET=1 kube_context kind-ryft'; [ ! -s "$t/err" ] || fail "KUBE_
 
 # rescore_all.sh: the days are checked and the cluster is named before anything runs.
 rescore() { rm -f "$t/calls"; touch "$t/calls"; local rc=0; sh "$ROOT/scripts/rescore_all.sh" "$@" > "$t/out" 2> "$t/err" || rc=$?; return "$rc"; }
-for args in "" "30" "abc" "0" "401" "30 40" "--days 3"; do
+for args in "" "30" "abc" "0" "456" "30 40" "--days 3"; do
   rc=0; read -ra words <<< "$args"; rescore ${words[@]+"${words[@]}"} || rc=$?
   [ "$rc" = 2 ] && [ -z "$(calls)" ] || fail "rescore_all.sh $args without a context: $rc, $(calls) $(cat "$t/err")"
 done
-for args in "abc --context kind-ryft" "401 --context kind-ryft"; do
+for args in "abc --context kind-ryft" "456 --context kind-ryft"; do
   rc=0; read -ra words <<< "$args"; rescore "${words[@]}" || rc=$?
   [ "$rc" = 2 ] && [ -z "$(calls)" ] || fail "rescore_all.sh $args: $rc, $(calls)"
 done
@@ -119,7 +119,7 @@ rescore 30 --context kind-ryft || fail "rescore_all.sh 30 --context kind-ryft: $
 --context kind-ryft -n ryft-scoring exec deploy/scoring -- /app rescore -days 30" ] || fail "rescore calls: $(calls)"
 grep -q 'on kind-ryft' "$t/err" || fail "rescore does not name the cluster: $(cat "$t/err")"
 KUBE_CONTEXT=kind-ryft rescore || fail "rescore_all.sh with KUBE_CONTEXT: $(cat "$t/err")"
-calls | grep -qx -- '--context kind-ryft -n ryft-scoring exec deploy/scoring -- /app rescore -days 400' || fail "default days: $(calls)"
+calls | grep -qx -- '--context kind-ryft -n ryft-scoring exec deploy/scoring -- /app rescore -days 455' || fail "default days: $(calls)"
 RESCORE_LOCAL=1 CONTAINER=podman rescore 7 || fail "RESCORE_LOCAL: $(cat "$t/err")"
 [ "$(calls)" = "podman compose exec -T scoring /app rescore -days 7" ] || fail "RESCORE_LOCAL calls: $(calls)"
 # The compose stack is not a cluster: a context named with it is a mistake, not ignored.

@@ -77,7 +77,10 @@ func TestDigestCanonical(t *testing.T) {
 		"night start": func(in *Inputs) {
 			setDay(in, func(d *Day) { d.Night = &Night{Minutes: 420, Start: d.Night.Start.Add(time.Minute), End: d.Night.End} })
 		},
-		"check-in":        func(in *Inputs) { setDay(in, func(d *Day) { n := *d.Night; n.CheckIn = true; d.Night = &n }) },
+		"check-in": func(in *Inputs) { setDay(in, func(d *Day) { n := *d.Night; n.CheckIn = true; d.Night = &n }) },
+		"in-bed-only night": func(in *Inputs) {
+			setDay(in, func(d *Day) { n := *d.Night; n.InBedOnly = true; d.Night = &n })
+		},
 		"zone minutes":    func(in *Inputs) { setDay(in, func(d *Day) { d.ZoneMinutes = ptr(61) }) },
 		"zone key absent": func(in *Inputs) { setDay(in, func(d *Day) { d.ZoneMinutes = nil }) },
 		"awake HR":        func(in *Inputs) { setDay(in, func(d *Day) { d.AwakeHR++ }) },
