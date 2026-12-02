@@ -28,7 +28,7 @@
 # manual run, then checks ryftlab.de and www live (web/scripts/check-hosting.mjs; on every run from
 # main's tip, deployed or not). The repository variable SITE_DEPLOY switches it: anything but `on`
 # runs only `site-off`, a notice, until runbook step 10 sets it. A dispatch therefore deploys the
-# site too (after a change of SUPPORT_EMAIL or TESTFLIGHT_URL, say). DEPLOY_HOLD_SERVICES does not
+# site too (after a change of SUPPORT_EMAIL, TESTFLIGHT_URL or BETA_OPEN, say). DEPLOY_HOLD_SERVICES does not
 # hold the site, except that `site` refuses to publish a new PRIVACY_POLICY_VERSION while the
 # services are held (the api would still ask for the old one); SITE_DEPLOY off holds it.
 #

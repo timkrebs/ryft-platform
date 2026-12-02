@@ -847,5 +847,10 @@ invite nobody to join. The launch content shows only when the build has BOTH `NE
 (`isBetaOpen` in `src/lib/site.ts`, `tests/beta.test.ts`, `tests/output.test.ts` against the
 export). The sources section stays: it names Google Health only as a data source in a limit of one
 tracker, which is a fact about what reaches Apple Health, not an offer to sign in. The word
-"Google" is therefore absent from the rest of the pre-launch page, not from the page. Going live
-is two repository variables and a deploy; `src/views/Open.tsx` and the home page are unchanged.
+"Google" is therefore absent from the rest of the pre-launch page, not from the page. The
+TestFlight button on `/open` (the universal-link fallback) follows the same predicate. Going live
+is two repository variables and a deploy, but only after the legal texts allow it: privacy §2/§3
+and terms §2/§4 (and support) still say the beta is by invitation and Sign in with Google is not
+offered, so their new texts (for privacy, the owner's decision on a new version) merge first and
+`BETA_OPEN` is set after (the owner's steps, platform `docs/STATUS.md`). No check ties the two
+together; the home page is unchanged.

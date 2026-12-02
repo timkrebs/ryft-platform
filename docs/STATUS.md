@@ -3,12 +3,19 @@
 ## RFT-196 German legal pages and public beta (2026-12-02, web D27)
 
 - **Done.** German privacy, terms, Impressum and support drafts, plus public beta pages in English
-  and German. Hosting serves the seven German paths and redirects older English-only paths.
+  and German. A German draft is served only at its permalink (`/de/privacy/2026-12-01`,
+  `/de/terms/2026-11-26`, `/de/impressum/2026-11-27`, `/de/support/2026-11-26`), noindex and linked
+  from nowhere; `/de/privacy`, `/de/terms`, `/de/impressum` and `/de/support` keep the 301 to English
+  until the page is published (#312 r1). The beta pages and `/open` show pre-launch copy unless
+  the build has both `BETA_OPEN=1` and `TESTFLIGHT_URL`.
 - **Open.** The owner publishes the German drafts after legal review (which language binds:
-  RFT-156). The beta pages show 1 January 2027 until the repository variable `TESTFLIGHT_URL`
-  supplies the join link at build time. Privacy §2/§3, terms §2/§4 and support still say
-  "invited testers" and "Google sign-in not offered yet": they need the owner's new texts (and,
-  for privacy, his decision on a new version) before the public link goes live.
+  RFT-156): `status: published` and `effective` per file, in a PR; the alias, links, sitemap and
+  hreflang follow. Privacy §2/§3, terms §2/§4 and support (EN and DE) still say "invited testers"
+  and "Google sign-in not offered yet": the owner's new texts (for privacy, his decision on a new
+  version) merge before `BETA_OPEN` is set. The English support page's deletion and withdrawal
+  paragraph is shorter than privacy §8 (the German one now follows §8): the owner's call.
+  Launch: `gh variable set TESTFLIGHT_URL --body '<public link>'`, `gh variable set BETA_OPEN
+  --body 1`, then a green `gh workflow run ci.yml --ref main` and `gh workflow run deploy.yml --ref main`.
 - **On merge.** The site job in `deploy.yml` ships the static export when `SITE_DEPLOY` is on.
   The privacy version and consent stay as they are.
 
