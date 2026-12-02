@@ -177,3 +177,16 @@ func BenchmarkImpacts75x90(b *testing.B) {
 		Impacts(user, behaviors, answers, mornings)
 	}
 }
+
+func TestEditableSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 6, 1, 30, 0, 0, loc)
+	for day, want := range map[string]bool{"2026-08-22": false, "2026-08-23": true, "2026-09-05": true, "2026-09-06": true, "2026-09-07": false} {
+		if got := Editable(day, now); got != want {
+			t.Errorf("Editable(%s) = %t, want %t", day, got, want)
+		}
+	}
+}

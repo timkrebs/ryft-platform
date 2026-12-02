@@ -2499,3 +2499,18 @@ make cloudrun-check                   # what CI's manifests job checks in deploy
 
 Roll back: OPERATIONS → GCP → Deploy, roll back, rotate. Rescore after a model change: OPERATIONS → Rescoring.
 Run `make smoke-supabase` only with the dedicated test user.
+
+## RFT-188 Served day windows and shown targets (2026-12-02, D352)
+
+- **Done.** Served windows follow local dates (a skipped midnight's hour resolves to the transition in
+  Santiago and Cairo alike), the day's Strain lists the sessions in scoring's window, sessions store their shown
+  target (not used by the progression yet), and HRR tiles use the SQL mean directly.
+- **Open.** The app can begin sending the target after a Session response carries the key. Run the PostgreSQL
+  and live Swift contract checks against a local stack. **For the owner:** a late-synced attempt is still judged
+  against the replay's weight, not the one it was shown; fixing that needs the progression state and plan revision
+  stored with each prescription (D352). A rollback past #305 has no repair in the runbook and is the owner's call.
+- **On merge.** `deploy.yml` runs the migrate job to apply 0094 (a nullable column) and rolls the API. No
+  rescore and nothing for the user to run. To check it:
+  `gh run list --workflow deploy.yml --branch main --limit 1` (green), then
+  `curl -sS -o /dev/null -w '%{http_code}\n' https://api.ryftlab.de/health/ready` (200). Once the app sends the field, never roll back past this PR
+  (OPERATIONS → GCP → Deploy, roll back, rotate).

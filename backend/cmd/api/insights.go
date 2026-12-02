@@ -78,11 +78,10 @@ func (c *insightCache) forget(user uuid.UUID) {
 	}
 }
 
-// todayIn is midnight of now's day in loc: the user's today, which is not UTC's
-// for the hours around midnight (the cards' day, the cache key).
+// todayIn is the user’s civil date in loc, represented in UTC for date arithmetic.
 func todayIn(now time.Time, loc *time.Location) time.Time {
-	local := now.In(loc)
-	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
+	day, _ := time.Parse(dayLayout, now.In(loc).Format(dayLayout))
+	return day
 }
 
 // insights is the Insights screen: rule-based cards about today, computed from
@@ -120,7 +119,7 @@ func (h *handler) insights(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Records of today and yesterday (the only ones a card is about).
-	recent, err := h.st.PRsSince(r.Context(), userOf(r).ID, today.AddDate(0, 0, -1))
+	recent, err := h.st.PRsSince(r.Context(), userOf(r).ID, dayStartOffset(today, -1, loc))
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -141,12 +140,12 @@ func (h *handler) insights(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	peaks, err := h.st.WorkoutPeakHR(r.Context(), u.ID, today.AddDate(0, 0, -(insights.MaxHRWindow-1)), u.TZ)
+	peaks, err := h.st.WorkoutPeakHR(r.Context(), u.ID, dayStartOffset(today, -(insights.MaxHRWindow-1), loc), u.TZ)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
-	sources, err := h.st.UserSources(r.Context(), u.ID, today.AddDate(0, 0, -(insights.SourceWindow-1)))
+	sources, err := h.st.UserSources(r.Context(), u.ID, dayStartOffset(today, -(insights.SourceWindow-1), loc))
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

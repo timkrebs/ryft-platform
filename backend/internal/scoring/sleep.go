@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/timkrebs/ryft/internal/localday"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 )
@@ -521,15 +522,16 @@ func TonightPlan(base int, today string, hist []store.History, wake time.Time) m
 }
 
 // NextWake resolves a local "HH:MM" to the next time it occurs after now
-// (today or tomorrow, in now's location).
+// (today or tomorrow, in now's location). A skipped midnight uses the start of the day.
 func NextWake(hhmm string, now time.Time) (time.Time, error) {
 	t, err := time.Parse("15:04", hhmm)
 	if err != nil || len(hhmm) != 5 {
 		return time.Time{}, fmt.Errorf("wake must be HH:MM")
 	}
-	w := time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), 0, 0, now.Location())
+	y, m, d := now.Date()
+	w := localday.ClockIn(y, m, d, t.Hour(), t.Minute(), now.Location())
 	if !w.After(now) {
-		w = time.Date(now.Year(), now.Month(), now.Day()+1, t.Hour(), t.Minute(), 0, 0, now.Location())
+		w = localday.ClockIn(y, m, d+1, t.Hour(), t.Minute(), now.Location())
 	}
 	return w, nil
 }

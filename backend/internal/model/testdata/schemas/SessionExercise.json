@@ -26,6 +26,10 @@
       },
       "nullable": true,
       "type": "array"
+    },
+    "shown_target_kg": {
+      "nullable": true,
+      "type": "number"
     }
   },
   "required": [
@@ -34,7 +38,8 @@
     "notes",
     "plan_exercise_id",
     "position",
-    "sets"
+    "sets",
+    "shown_target_kg"
   ],
   "title": "SessionExercise",
   "type": "object"

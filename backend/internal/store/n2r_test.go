@@ -201,3 +201,21 @@ func TestN2RPGVectorGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestServedN2RInputSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := n2rHistory{Profile: n2rProfile{Location: loc}, served: true}
+	in := h.input("2026-09-06", false)
+	start, end := time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC), time.Date(2026, 9, 7, 3, 0, 0, 0, time.UTC)
+	if !in.Start.Equal(start) || !in.End.Equal(end) {
+		t.Errorf("served window = [%s, %s), want [%s, %s)", in.Start, in.End, start, end)
+	}
+	h.served = false
+	in = h.input("2026-09-06", false)
+	if !in.Start.Equal(start.Add(-time.Hour)) || !in.End.Equal(end.Add(-time.Hour)) {
+		t.Errorf("stored inputs use legacy boundaries, got [%s, %s)", in.Start, in.End)
+	}
+}

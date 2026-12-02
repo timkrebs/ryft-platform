@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -143,7 +144,8 @@ func TestDaysFitnessTilesHRRDayAndRounding(t *testing.T) {
 	pool := testPool(t)
 	st := store.New(pool)
 	ctx := context.Background()
-	const zone, skipped, next = "America/Santiago", "2026-09-06", "2026-09-07"
+	const zone = "America/Santiago"
+	const previous, skipped, next, half, edges = "2026-09-05", "2026-09-06", "2026-09-07", "2026-09-08", "2026-09-09"
 	loc, err := time.LoadLocation(zone)
 	if err != nil {
 		t.Fatal(err)
@@ -156,7 +158,7 @@ func TestDaysFitnessTilesHRRDayAndRounding(t *testing.T) {
 		t.Fatal(err)
 	}
 	u.Consent = grantConsentTo(t, st, u.ID, "2026-11-28")
-	for _, date := range []string{skipped, next} {
+	for _, date := range []string{previous, skipped, next, half, edges} {
 		row := model.DailyScore{Day: date, State: model.StateCalibrating, ModelVersion: ptr(scoring.ModelVersion)}
 		if _, err := st.UpsertDailyScore(ctx, u.ID, store.ScoreRow{DailyScore: row, ActiveGrant: u.Consent}); err != nil {
 			t.Fatal(err)
@@ -170,10 +172,22 @@ func TestDaysFitnessTilesHRRDayAndRounding(t *testing.T) {
 		}
 		return model.Sample{Type: model.SampleHeartRateRecovery, Start: at, End: at, Value: value, Unit: "bpm", Source: "Watch"}
 	}
-	if _, err := st.UpsertSamples(ctx, u.ID, []model.Sample{
+	readings := []model.Sample{
 		hrr("2026-09-05 23:30", 20), hrr("2026-09-06 23:30", 60),
 		hrr(next+" 08:00", 19.8), hrr(next+" 09:00", 18.0), hrr(next+" 10:00", 18.3), hrr(next+" 11:00", 18.1),
-	}); err != nil {
+	}
+	// One 11 and nineteen 10s average to 10.05 and round once to 10.1.
+	for i := range 20 {
+		value := 10.0
+		if i == 0 {
+			value = 11
+		}
+		readings = append(readings, hrr(fmt.Sprintf("%s 08:%02d", half, i), value))
+	}
+	// The plausible range is inclusive (scoring.HRRBounds, 0–120 bpm, D312): 0 and 120 count, 121 is ignored, so
+	// the mean is 60 (it was TestHRRMeanCountsZero's case before HRRMean went, D352).
+	readings = append(readings, hrr(edges+" 08:00", 0), hrr(edges+" 09:00", 120), hrr(edges+" 10:00", 121))
+	if _, err := st.UpsertSamples(ctx, u.ID, readings); err != nil {
 		t.Fatal(err)
 	}
 
@@ -201,13 +215,16 @@ func TestDaysFitnessTilesHRRDayAndRounding(t *testing.T) {
 		}
 	}
 	var rows []model.DailyScore
-	get("/v1/days?from="+skipped+"&to="+next, &rows)
-	if len(rows) != 2 || rows[0].Day != skipped || rows[1].Day != next {
-		t.Fatalf("want the two stored rows, got %+v", rows)
+	get("/v1/days?from="+previous+"&to="+edges, &rows)
+	if len(rows) != 5 {
+		t.Fatalf("want five stored rows, got %+v", rows)
 	}
-	check("/v1/days", skipped, rows[0].HRRBpm, 60)
-	check("/v1/days", next, rows[1].HRRBpm, 18.6)
-	for day, want := range map[string]float64{skipped: 60, next: 18.6} {
+	for i, want := range []float64{20, 60, 18.6, 10.1, 60} {
+		day := []string{previous, skipped, next, half, edges}[i]
+		if rows[i].Day != day {
+			t.Fatalf("day = %s, want %s", rows[i].Day, day)
+		}
+		check("/v1/days", day, rows[i].HRRBpm, want)
 		var detail model.DayDetail
 		get("/v1/days/"+day, &detail)
 		check("/v1/days/{day}", day, detail.Score.HRRBpm, want)

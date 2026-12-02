@@ -226,11 +226,12 @@ readings) instead of every reading; the results are the same (D311, Codex round 
   It is the sum of the readings divided by their number, rounded once to one decimal, half away from zero
   (the day routes average and round in PostgreSQL `numeric`: 19.8, 18.0, 18.3 and 18.1 give 18.6).
   The day is the local date from its first instant (`DayBoundsIn`): a day whose midnight is skipped
-  starts at the transition (`TestHRRMeanSkippedMidnight`). The tile is `null` without a usable reading.
+  starts at the transition (`TestDaysFitnessTilesHRRDayAndRounding`, `TestDayBoundsIn`; the mean is PostgreSQL's
+  alone since D352). The tile is `null` without a usable reading.
 - **Plausibility bounds** (D307 leaves the range check to the readers): a VO₂ max reading counts only
   from **10 to 100 ml/kg/min** and a recovery reading only from **0 to 120 bpm**, both inclusive
-  (`vo2MaxMin`/`vo2MaxMax`, `hrrMin`/`hrrMax` in `fitness_tiles.go`; `TestVO2MaxOn`, `TestHRRMean`,
-  `TestHRRMeanCountsZero`). A reading outside them is ignored as if it had not arrived. HealthKit's
+  (`vo2MaxMin`/`vo2MaxMax`, `hrrMin`/`hrrMax` in `fitness_tiles.go`; `TestVO2MaxOn`,
+  `TestDaysFitnessTilesHRRDayAndRounding`). A reading outside them is ignored as if it had not arrived. HealthKit's
   estimates lie around 15–90 ml/kg/min and the one-minute drop around 5–80 bpm, so the bounds drop
   only sensor or unit errors. Recovery's lower bound is **0**, the bound ingest stores (D312): a 0 bpm
   drop is a stored reading and counts in the mean (it was 1 before the model shipped; Codex round 1
@@ -486,6 +487,28 @@ record. The insight `pr` reports one set today or yesterday, of a session logged
 An attempt is a completed session whose exercise names the plan exercise
 (`plan_exercise_id`), or — when it names none — the same exercise on a session started
 from that plan day.
+
+**The shown weight is stored, not used (D352).** A session exercise carries `shown_target_kg`, the
+weight the app showed when the session started. The replay does not read it: every attempt, including one
+synced late, is replayed in start order against the replay's own weight, the rule above
+(`TestNextTargetKGIgnoresShown`). So a session synced late can still be judged against a weight it was
+not shown: a plan at 100 kg with `increment_kg` 5 and `deload_after` 2, two sessions both shown and
+met at 100 kg, the first synced after the second, replays as 100 met → 105, then 100 against 105, a miss
+(one of two): the next target is 105 kg and the late session is not credited.
+A rule on the shown weight alone cannot fix that without a worse error. The shown weight is rounded
+to 2.5 kg, so it carries neither the unrounded target, the miss streak nor the plan revision it was served
+under, and the replay rebases on the current `target_value` (an edit is retroactive), so a snapshot from
+before an edit cannot be told apart from a current one. The RFT-188 review sequence
+(`TestNextTargetKGLateSyncAfterDeload`): `target_value` 101, `increment_kg` 1, `deload_after` 1; B (shown
+100) meets 100 → 102.5 is served; C (shown 102.5) lifts 100 → miss → 92.5 is served; then A (started
+before B, shown 100) misses and syncs late. Crediting B against its shown 100 advanced from 100 to 101,
+then C's shown 102.5 was no longer a weight that replay produced, C counted as met at 100, and the
+plan served 102.5 instead of 92.5. Judging every attempt against its shown weight and deloading
+off the shown weight loses a plan edit (100 → 80 replayed from the old 100); deloading off the replay's
+weight ends the review sequence at 80 instead of 92.5. The replay above gives 92.5 (A misses 100 → 90;
+B meets 90 → 91; C meets 90 → 92 → 92.5). Using the field needs the progression state and plan
+revision stored with each prescription (a token the app echoes, or a server-side prescription log): a
+later model change.
 
 **Assisted sets** (model 2026.10.2, D134). `Set.assist_kg` is the support a `bodyweight`
 set had: an assistance machine's counterweight or a band, in kg (validation keeps it to

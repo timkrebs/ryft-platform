@@ -53,13 +53,14 @@ func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 				out.Recovery = &status
 			}
 		}
-		previous := parseN2RDay(today, p.Location).AddDate(0, 0, -1)
-		if bed := expectedBedtime(previous, *p); bed != nil && !now.After(*bed) {
+		calendar := n2rCalendar{loc: p.Location, served: true}
+		previous := calendar.date(today).AddDate(0, 0, -1)
+		if bed := calendar.expectedBedtime(previous, p.ExpectedBedtime); bed != nil && !now.After(*bed) {
 			out.Date = previous.Format(time.DateOnly)
 		}
 		fromDate := out.Date
 		if briefing {
-			fromDate = parseN2RDay(out.Date, p.Location).AddDate(0, 0, -1).Format(time.DateOnly)
+			fromDate = addDays(out.Date, -1)
 		}
 		h, err := readN2RHistory(ctx, tx, user, *p, fromDate, today, now, namesStatus)
 		if err != nil {
@@ -73,7 +74,7 @@ func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 		result := score.N2R(in)
 		result.BedtimeSource = bedtimeSource
 		out.N2R = &result
-		out.Biometrics, err = morningN2R(ctx, tx, user, in.Start, now)
+		out.Biometrics, err = morningN2R(ctx, tx, user, calendar.date(out.Date), p.Location, now)
 		if err != nil {
 			return err
 		}
@@ -117,7 +118,7 @@ func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 			}
 			out.Cards = append(coachingCards(state, result, now, h.Coaching.days, h.Coaching.plans[previous.Format(time.DateOnly)].Plan), out.Cards...)
 			if briefing {
-				yesterday := parseN2RDay(out.Date, p.Location).AddDate(0, 0, -1).Format(time.DateOnly)
+				yesterday := addDays(out.Date, -1)
 				if yesterday >= fromDate {
 					r := h.n2r(yesterday, true)
 					out.Yesterday = &r

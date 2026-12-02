@@ -158,98 +158,6 @@ func TestVO2MaxDeltaAgainstPublishedValue(t *testing.T) {
 	}
 }
 
-// A 0 bpm recovery is a stored, plausible reading (ingest keeps 0–120, API.md → POST /v1/sync) and counts in the
-// mean (Codex round 1 on #271, finding 11). NaN and negative values stay out.
-func TestHRRMeanCountsZero(t *testing.T) {
-	loc, err := time.LoadLocation("Europe/Berlin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reading := func(wall string, value float64) model.Sample {
-		return model.Sample{Start: fitnessTileTime(t, loc, wall).UTC(), Value: value}
-	}
-	readings := []model.Sample{
-		reading("2026-11-27 09:00", 0), reading("2026-11-27 18:00", 30),
-		reading("2026-11-27 19:00", math.NaN()), reading("2026-11-27 20:00", -1),
-		reading("2026-11-28 09:00", 0),
-	}
-	checkFitnessTile(t, "hrr_bpm", HRRMean("2026-11-27", loc, readings), ptrTo(15.0))
-	checkFitnessTile(t, "hrr_bpm", HRRMean("2026-11-28", loc, readings), ptrTo(0.0))
-}
-
-func TestHRRMean(t *testing.T) {
-	loc, err := time.LoadLocation("Europe/Berlin")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reading := func(wall string, value float64) model.Sample {
-		return model.Sample{Start: fitnessTileTime(t, loc, wall).UTC(), Value: value}
-	}
-	readings := []model.Sample{
-		reading("2026-11-26 23:59", 80), reading("2026-11-27 00:00", 30), reading("2026-11-27 23:59", 37.16),
-		reading("2026-11-28 00:00", 42), reading("2026-11-27 13:00", -25), reading("2026-11-27 14:00", 0),
-		reading("2026-11-27 15:00", math.NaN()), reading("2026-11-27 16:00", math.Inf(1)),
-		reading("2026-11-27 17:00", math.Inf(-1)), reading("2026-11-29 18:00", 0),
-		// The bounds are inclusive, 0 to 120 bpm as ingest stores them; 121 and more are dropped (D311, D312).
-		reading("2026-12-01 12:00", 1), reading("2026-12-01 13:00", 120), reading("2026-12-01 14:00", 0.9),
-		reading("2026-12-01 15:00", 121), reading("2026-12-02 12:00", 900), reading("2026-12-02 13:00", math.MaxFloat64),
-	}
-	for _, tc := range []struct {
-		day  string
-		want *float64
-	}{
-		// 2026-11-27: 30, 37.16 and the 0 bpm reading; 2026-12-01: 1, 120 and 0.9.
-		{"2026-11-26", ptrTo(80.0)}, {"2026-11-27", ptrTo(22.4)}, {"2026-11-28", ptrTo(42.0)},
-		{"2026-11-29", ptrTo(0.0)}, {"2026-11-30", nil}, {"2026-12-01", ptrTo(40.6)}, {"2026-12-02", nil},
-	} {
-		t.Run(tc.day, func(t *testing.T) {
-			checkFitnessTile(t, "hrr_bpm", HRRMean(tc.day, loc, readings), tc.want)
-		})
-	}
-}
-
-// TestHRRMeanSumsThenRounds pins audit B-16: an incremental mean of 11 and nineteen 10s gave 10.04999… → 10.0;
-// the sum divided by the count is 10.05, half away from zero 10.1.
-func TestHRRMeanSumsThenRounds(t *testing.T) {
-	const day = "2026-11-27"
-	start := fitnessTileTime(t, time.UTC, day+" 12:00")
-	readings := []model.Sample{{Start: start, Value: 11}}
-	for minute := 1; minute < 20; minute++ {
-		readings = append(readings, model.Sample{Start: start.Add(time.Duration(minute) * time.Minute), Value: 10})
-	}
-	checkFitnessTile(t, "hrr_bpm", HRRMean(day, time.UTC, readings), ptrTo(10.1))
-}
-
-// TestHRRMeanSkippedMidnight pins the architect's review of #305, finding 2: America/Santiago springs forward at
-// 00:00 on 2026-09-06, and the day ran 23:00 on 09-05 to 23:00 on 09-06 (ParseInLocation and AddDate). It runs
-// from the transition (01:00 on 09-06) to midnight: the 60 bpm at 23:30 on 09-06, not the 20 bpm at 23:30 on 09-05.
-func TestHRRMeanSkippedMidnight(t *testing.T) {
-	loc, err := time.LoadLocation("America/Santiago")
-	if err != nil {
-		t.Fatal(err)
-	}
-	readings := []model.Sample{
-		{Start: fitnessTileTime(t, loc, "2026-09-05 23:30").UTC(), Value: 20},
-		{Start: fitnessTileTime(t, loc, "2026-09-06 23:30").UTC(), Value: 60},
-	}
-	checkFitnessTile(t, "hrr_bpm 2026-09-05", HRRMean("2026-09-05", loc, readings), ptrTo(20.0))
-	checkFitnessTile(t, "hrr_bpm 2026-09-06", HRRMean("2026-09-06", loc, readings), ptrTo(60.0))
-
-	start, end, err := DayBoundsIn("2026-09-06", loc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := start.Format("2006-01-02 15:04 -07"); got != "2026-09-06 01:00 -03" {
-		t.Errorf("start %s, want 2026-09-06 01:00 -03 (the transition)", got)
-	}
-	if got := end.Format("2006-01-02 15:04 -07"); got != "2026-09-07 00:00 -03" {
-		t.Errorf("end %s, want 2026-09-07 00:00 -03", got)
-	}
-	if _, _, err := DayBoundsIn("2026-13-01", loc); err == nil {
-		t.Error("DayBoundsIn accepted month 13")
-	}
-}
-
 func TestActiveMinutes(t *testing.T) {
 	day := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
 	at := func(minute int) time.Time { return day.Add(time.Duration(minute) * time.Minute) }
@@ -315,4 +223,29 @@ func checkFitnessTile[T comparable](t *testing.T, field string, got, want *T) {
 	case got != nil && *got != *want:
 		t.Errorf("%s = %v, want %v", field, *got, *want)
 	}
+}
+
+func TestVO2MaxOnSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sample := func(wall string, value float64) model.Sample {
+		return model.Sample{Start: fitnessTileTime(t, loc, wall), Value: value}
+	}
+	readings := []model.Sample{sample("2026-09-05 23:30", 35), sample("2026-09-06 01:30", 40), sample("2026-09-06 23:30", 45)}
+	for _, tc := range []struct {
+		day  string
+		want float64
+	}{{"2026-09-05", 35}, {"2026-09-06", 45}} {
+		got, _ := VO2MaxOn(tc.day, loc, readings, false)
+		checkFitnessTile(t, tc.day, got, &tc.want)
+	}
+	// September 5 at 23:30 is outside the seven days starting on September 6.
+	older := sample("2026-09-01 12:00", 30)
+	_, delta := VO2MaxOn("2026-09-12", loc, []model.Sample{older, readings[0]}, true)
+	checkFitnessTile(t, "delta without a new reading", delta, nil)
+	// The same reading is outside the 30 days starting on September 6.
+	got, _ := VO2MaxOn("2026-10-05", loc, readings[:1], false)
+	checkFitnessTile(t, "before the 30-day window", got, nil)
 }

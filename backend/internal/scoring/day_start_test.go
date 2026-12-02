@@ -56,3 +56,19 @@ func TestDayStartIn(t *testing.T) {
 		}
 	}
 }
+
+// DayBoundsIn is the skipped-midnight day from the transition to the next midnight, and refuses a date that is not
+// one (it was TestHRRMeanSkippedMidnight's guard before HRRMean went, D352).
+func TestDayBoundsIn(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end, err := DayBoundsIn("2026-09-06", loc)
+	if err != nil || !start.Equal(time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC)) || !end.Equal(time.Date(2026, 9, 7, 3, 0, 0, 0, time.UTC)) {
+		t.Fatalf("2026-09-06 = [%v, %v) (%v), want [04:00Z, next day 03:00Z)", start.UTC(), end.UTC(), err)
+	}
+	if _, _, err := DayBoundsIn("2026-13-01", loc); err == nil {
+		t.Error("DayBoundsIn accepted month 13")
+	}
+}

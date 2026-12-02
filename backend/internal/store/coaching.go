@@ -402,7 +402,7 @@ func readCoachNights(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, end 
 // is on: only then do a current check-in count for readiness where the HRV path yields UNKNOWN (D294) and a
 // session RPE for the load of a workout without heart rate or power (D293). namesStatus is the status gate's policy
 // list (sickStatusDays): nil for a status-independent read.
-func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last, asOf time.Time, profile *coachingProfile, withRecovery bool, namesStatus func(string) bool) (coachingData, error) {
+func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last, asOf time.Time, profile *coachingProfile, withRecovery bool, namesStatus func(string) bool, calendar n2rCalendar) (coachingData, error) {
 	var out coachingData
 	if profile == nil || profile.birthYear == nil {
 		return out, nil
@@ -410,7 +410,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 	out.profile = profile
 	start := first.AddDate(0, 0, -coachingHistoryDays)
 	firstKey, lastKey := start.Format(time.DateOnly), last.Format(time.DateOnly)
-	workouts, err := readWorkoutFacts(ctx, tx, user, start.Add(-48*time.Hour), asOf, withRecovery)
+	workouts, err := readWorkoutFacts(ctx, tx, user, calendar.start(start, 0).Add(-48*time.Hour), asOf, withRecovery)
 	if err != nil {
 		return out, err
 	}
@@ -425,7 +425,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 	if err != nil {
 		return out, err
 	}
-	weights, err := readWeights(ctx, tx, user, start, asOf, p.Location)
+	weights, err := readWeights(ctx, tx, user, calendar.start(start, 0), asOf, p.Location)
 	if err != nil {
 		return out, err
 	}
@@ -460,7 +460,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 	lastMass := p.BodyMassKG
 	for day := start; !day.After(last); day = day.AddDate(0, 0, 1) {
 		key := day.Format(time.DateOnly)
-		next := day.AddDate(0, 0, 1)
+		from, next := calendar.start(day, 0), calendar.start(day, 1)
 		f := feedback[key]
 		i := intakes[key]
 		input := energy.Day{Date: day, Intake: i.kcal, Carbs: i.carb, Protein: i.protein, Fat: i.fat, Fasting: f.Fasting, IntakeConfirmed: f.IntakeComplete}
@@ -484,10 +484,10 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		minutes, peak, power := 0., 0., 0.
 		source, sport := "none", "none"
 		for _, w := range workouts {
-			if !w.Start.Before(next) || !day.Before(w.End) {
+			if !w.Start.Before(next) || !from.Before(w.End) {
 				continue
 			}
-			clip := w.Slice(maxTimeForCoach(day, w.Start), minTimeForCoach(next, w.End))
+			clip := w.Slice(maxTimeForCoach(from, w.Start), minTimeForCoach(next, w.End))
 			x := energy.RatedWorkout(clip, phys, w.RPE)
 			input.NetExercise += x.NetKcal
 			input.Load += x.Load()
@@ -503,13 +503,13 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		}
 		input.HighStrain = peak >= .75 || minutes >= 90
 		if key == lastKey {
-			if morning, err := morningN2R(ctx, tx, user, day, asOf); err != nil {
+			if morning, err := morningN2R(ctx, tx, user, day, p.Location, asOf); err != nil {
 				return out, err
 			} else if morning != nil {
 				bio = *morning
 			}
 			if prior.RMSSDCV == nil {
-				if previous, err := morningN2R(ctx, tx, user, day.AddDate(0, 0, -1), asOf); err != nil {
+				if previous, err := morningN2R(ctx, tx, user, day.AddDate(0, 0, -1), p.Location, asOf); err != nil {
 					return out, err
 				} else if previous != nil {
 					prior = *previous
@@ -549,11 +549,11 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		prev := latestFrozenTDEE(frozen, day)
 		var switched time.Time
 		if profile.switched != nil {
-			switched = parseN2RDay(profile.switched.Format(time.DateOnly), p.Location)
+			switched = calendar.date(profile.switched.Format(time.DateOnly))
 		}
 		priorTDEE := phys.RMR * energy.BaselineActivity
 		if lastMass > 0 && key >= active && profile.RaceDate != nil {
-			race, parseErr := time.ParseInLocation(time.DateOnly, *profile.RaceDate, p.Location)
+			race, parseErr := time.ParseInLocation(time.DateOnly, *profile.RaceDate, calendar.dateLocation())
 			if parseErr == nil && !day.Before(race.AddDate(0, 0, -2)) && day.Before(race.AddDate(0, 0, 26)) {
 				switched = maxTimeForCoach(switched, race.AddDate(0, 0, -2))
 			}
@@ -561,7 +561,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		adapt := energy.Learn(out.days, priorTDEE, prev, profile.Density, switched)
 		ready, reasons := periodization.ReadinessWithCheckin(recovery, ea, checkins[key])
 		netWorkout := input.NetExercise
-		if planned, ok := plannedExerciseKcal(f.Session, minutes, day, asOf, phys); ok {
+		if planned, ok := plannedExerciseKcal(f.Session, minutes, next, asOf, phys); ok {
 			netWorkout = planned
 		}
 		var lost *float64
@@ -598,8 +598,8 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 // only while nothing measured exists for the day, and it counts from the session's start on: a plan that dropped
 // out at the start would shrink the budget while the fueling card is still active (D344, review). The day closing
 // ends it, as does any measured workout.
-func plannedExerciseKcal(s *model.PlannedSession, measuredMinutes float64, day, asOf time.Time, phys energy.Physiology) (float64, bool) {
-	if s == nil || measuredMinutes != 0 || s.Class == periodization.Rest || !asOf.Before(day.AddDate(0, 0, 1)) {
+func plannedExerciseKcal(s *model.PlannedSession, measuredMinutes float64, dayEnd, asOf time.Time, phys energy.Physiology) (float64, bool) {
+	if s == nil || measuredMinutes != 0 || s.Class == periodization.Rest || !asOf.Before(dayEnd) {
 		return 0, false
 	}
 	w := wearables.Workout{Sport: s.Sport, Start: s.Start, End: s.Start.Add(time.Duration(s.Minutes * float64(time.Minute)))}

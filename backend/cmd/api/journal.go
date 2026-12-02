@@ -258,7 +258,7 @@ func (h *handler) behaviorImpact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().In(loc)
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc)
+	today := todayIn(now, loc)
 	list, err := h.behaviorsFor(r)
 	if err != nil {
 		httpx.Fail(w, r, err)

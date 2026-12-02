@@ -114,10 +114,10 @@ func Evaluate(h History) []model.Insight {
 	return out
 }
 
-// NewHistory lays scored days onto the calendar: n days ending at today (local
-// midnight), oldest first, with empty Days where nothing was scored. bedtimes
+// NewHistory lays scored days onto the calendar: n days ending at today’s local date, oldest first, with empty Days where nothing was scored. bedtimes
 // maps a day to the start of the night that ended on it.
 func NewHistory(today time.Time, n int, scores []model.DailyScore, bedtimes map[string]time.Time) History {
+	today, _ = time.Parse(time.DateOnly, today.Format(time.DateOnly))
 	byDay := make(map[string]model.DailyScore, len(scores))
 	for _, s := range scores {
 		byDay[s.Day] = s
