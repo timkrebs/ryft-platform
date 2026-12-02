@@ -18,3 +18,17 @@ Nits:
 2. **`tenths` duplicates `scoring.RoundWeightKG`** (store cannot import scoring: cycle). The comment names it. **Kept.**
 3. **The changelog's "it may re-send" leaves out the cost:** a re-send during a `GET /v1/age` still makes that read `503` (the Basis recheck). **Fixed:** said in the changelog row.
 4. **Over-erase when the digest hasn't caught up with a newer HealthKit weight:** harmless, the safe direction. **Kept.**
+
+## The architect's review (Codex, against origin/main, head af38cb2c): the one fix round
+
+1. **[high] Setting the same effective weight can erase all history** (`ryft_age.go` 519–529). **Reproduced** in
+   `773af698` (CI `test` and `pooler`: four keep-cases erased, "0 weeks left, want 2"). **Fixed** in `4dfcdf8b`:
+   `ageInputsChanged` compares the weight RYFT Age uses (`usedWeightTenths`, mirroring `ageWeight` /
+   `scoring.CurrentWeighIn`) before and after, against the same HealthKit reading, for set, clear, replacement and
+   re-send. No unconditional purge on clear: privacy 2026-12-01 §8 deletes on a change of the profile weight, §3 makes
+   that the newest weigh-in, and the weeks hold only its value (D348).
+2. **[high] An in-flight Age read can restore weeks after a weight clear** (`ryft_age.go` 340–357). **Reproduced** in
+   `773af698` (the held save returned nil and wrote 1 week). **Fixed** in `4dfcdf8b`: migration 0091 `users.age_rev`,
+   advanced by every erasing PATCH under `lockApply`, read into `ageProfile`, so the save's `now != in.Basis` refuses it.
+
+Out of scope, to the owner: a `sync.fitness_types` change racing a weight resend (flag writes take no consent lock).

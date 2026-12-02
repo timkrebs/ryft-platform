@@ -17,15 +17,17 @@ Other candidates I checked and ruled out:
 ## Fix
 
 One rule in one place, `store.ageInputsChanged`, called by `eraseAgeAfterProfileChange`: a PATCH erases when the sex, the birth year or **the weight the weeks use** changes.
-- A changed manual value, a set or a clear erases as before.
-- If only the manual weight's time moved, it erases only when that flips which reading is current against a HealthKit weigh-in (`scoring.CurrentWeighIn`, with `sync.fitness_types` on, as `readAgeFitness`) whose value differs to the tenth. That is the #293 case.
-- The save's own recheck (`now != in.Basis`) is unchanged and still conservative: a race costs a `503` retry, not data.
+- That weight is the reading `GET /v1/age` picks (`scoring.CurrentWeighIn` of the manual entry and, with `sync.fitness_types` on, the newest HealthKit weigh-in), to the tenth, before and after the PATCH (`store.usedWeightTenths`). A set, clear, replacement or re-send erases only when it changes or disappears; the #293 overtake still erases.
+- **After the architect's review (item 1):** a set, clear or replacement that leaves that weight as it was (70.04 over a Health 70.0, a clear over the same Health weight) no longer erases. No unconditional purge on clear: privacy 2026-12-01 §8 deletes on a change of the profile weight, which §3 defines as the newest weigh-in, and the weeks hold only its value.
+- **Item 2:** migration **0091** adds `users.age_rev`. Every erasing PATCH advances it under `lockApply`; the save's recheck (`now != in.Basis`) now includes it, so PATCHes that restore the profile a read saw still refuse that read's save (`503`, the next read recomputes). This gap was also on `main`.
+- Not covered (to the owner): a `sync.fitness_types` change racing a read; flag writes take no consent lock.
 
 ## Tests
 
 - **New:** `TestUpdateUserSameWeightLaterKeepsAgeWeeks` uses fixed request times, so its first case fails on **every** run without the fix. It also pins the flag gate, the overtake that erases, the same tenth, and a HealthKit weight that stays newer.
 - **Changed:** `TestRyftAgeSaveRechecksSexAndWeight` asserted an erase with no HealthKit weight seeded, which was the bug. It now seeds the HealthKit weight its Codex comment describes.
 - **Unchanged:** the flaky case keeps its body and is now deterministic.
+- **Review round:** `TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges` (initial set, clear, replacement with HealthKit on, kept and erased; flag off) and `TestRyftAgeSaveRefusedAfterErasesThatRestoreTheProfile` (a snapshot held across set, HealthKit deletion, clear). Both failed on `af38cb2c` in CI (`773af698`) and pass with the fix.
 - **Not run locally:** local Postgres and PgBouncer need approval in this headless session, so the `-count=200` loop could not run here. `go vet`, gofmt and `make lint` are green; the Postgres tests run in CI's `test` and `pooler` jobs (the pooler job runs twice on this PR).
 
 ## Contract
@@ -34,4 +36,4 @@ One rule in one place, `store.ageInputsChanged`, called by `eraseAgeAfterProfile
 
 ## On merge
 
-`deploy.yml`: the migrate job runs with no new migration; the backend services roll to the new image; the site job is unaffected (no `web/` change). Nothing for the owner to run.
+`deploy.yml`: the migrate job applies **0091** (`ALTER TABLE users ADD COLUMN age_rev bigint NOT NULL DEFAULT 0`: additive, constant default, no rewrite, `lock_timeout` 5 s), then the backend services roll to the new image; the site job is unaffected (no `web/` change). Rollback: re-pin the previous image; it never reads the column, which stays. Nothing for the owner to run.
