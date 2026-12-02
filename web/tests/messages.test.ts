@@ -19,7 +19,18 @@ describe('UI strings', () => {
 
   it('use only {placeholders} the views fill', () => {
     // Every placeholder the views fill ({holder} is split out by the Licences view).
-    const known = new Set(['year', 'holder', 'n', 'license', 'version', 'date', 'model', 'values', 'today']);
+    const known = new Set([
+      'year',
+      'holder',
+      'n',
+      'license',
+      'version',
+      'date',
+      'model',
+      'values',
+      'today',
+      'name',
+    ]);
     for (const [key, value] of enKeys) {
       for (const [, name] of value.matchAll(/\{(\w+)\}/g))
         expect(known.has(name), `${key}: {${name}}`).toBe(true);

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -76,6 +77,193 @@ func TestUpdateUserErasesAgeWeeksOnlyOnAChange(t *testing.T) {
 		}
 		if _, err := pool.Exec(ctx, `DELETE FROM ryft_age_weeks WHERE user_id=$1`, user); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+// D336: the same manual weight entered again only moves its time, so the weeks stay, unless the re-entry overtakes a
+// newer HealthKit weigh-in of another value (sync.fitness_types on): the weight the weeks use then changes. The request
+// times are fixed: TestUpdateUserErasesAgeWeeksOnlyOnAChange raced the clock there (its first PATCH and "the same
+// weight" a second apart erased the weeks), and this fails on every run without the rule.
+func TestUpdateUserSameWeightLaterKeepsAgeWeeks(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
+	maxHR := 190
+	patch := func(at time.Duration, body string) {
+		t.Helper()
+		if _, err := st.UpdateUserAt(ctx, user, patchOf(t, body), &maxHR, start.Add(at), model.NamesProfileBody); err != nil {
+			t.Fatal(err)
+		}
+	}
+	healthKit := func(at time.Duration, kg float64) {
+		t.Helper()
+		id, when := uuid.New(), start.Add(at)
+		if _, err := st.UpsertSamples(ctx, user, []model.Sample{{ID: &id, Type: model.SampleBodyMass,
+			Start: when, End: when, Value: kg, Unit: "kg", Source: "Scale"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fitnessTypes := func() {
+		t.Helper()
+		if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagSyncFitnessTypes, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	patch(0, `{"birth_year":2000,"sex":"female","weight_kg":70}`)
+	for _, tc := range []struct {
+		name   string
+		before func()
+		at     time.Duration
+		erased bool
+	}{
+		{"an hour later", func() {}, time.Hour, false},
+		{"over a newer HealthKit weight, sync.fitness_types off", func() { healthKit(2*time.Hour, 72) }, 3 * time.Hour, false},
+		{"over a newer HealthKit weight of another value", func() { fitnessTypes(); healthKit(4*time.Hour, 72) }, 5 * time.Hour, true},
+		{"over a newer HealthKit weight of the same tenth", func() { healthKit(6*time.Hour, 70.04) }, 7 * time.Hour, false},
+		{"under a HealthKit weight that stays newer", func() { healthKit(9*time.Hour, 72) }, 8 * time.Hour, false},
+		// A tie goes to the manual entry (scoring.CurrentWeighIn), so it overtakes the HealthKit 72 of the case above.
+		{"at the same second as the HealthKit weight", func() {}, 9 * time.Hour, true},
+	} {
+		seedAgeWeek(t, pool, user, "2026-11-29")
+		seedAgeWeek(t, pool, user, "2026-11-22")
+		tc.before()
+		patch(tc.at, `{"weight_kg":70}`)
+		want := 2
+		if tc.erased {
+			want = 0
+		}
+		var got int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, user).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Fatalf("%s: %d weeks left, want %d", tc.name, got, want)
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM ryft_age_weeks WHERE user_id=$1`, user); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// D348 (the architect's review of #303, item 1): a weight PATCH erases the weeks exactly when the weight they use
+// changes to the tenth: the current reading (scoring.CurrentWeighIn of the manual entry and, with sync.fitness_types on,
+// the newest Apple Health weigh-in). A set, a re-send or a replacement that leaves that weight as it was keeps them; a
+// clear of a manual entry always erases (the weeks may hold values derived from it). An erase advances age_rev. Each
+// case is a fresh account; its steps run before the weeks are seeded, its PATCH after.
+func TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	start := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
+	maxHR := 190
+	type step struct {
+		at       time.Duration
+		manual   string  // a PATCH body, or "" for an Apple Health weigh-in
+		healthKG float64 // the weigh-in's value
+	}
+	set := func(at time.Duration, body string) step { return step{at: at, manual: body} }
+	health := func(at time.Duration, kg float64) step { return step{at: at, healthKG: kg} }
+	for _, tc := range []struct {
+		name    string
+		flagOff bool
+		steps   []step
+		patch   step
+		erased  bool
+	}{
+		// The review's case: no manual weight, Apple Health 70.0; 70.04 is stored as 70.0.
+		{"a first manual weight equal to the Health one", false,
+			[]step{health(time.Hour, 70)}, set(2*time.Hour, `{"weight_kg":70.04}`), false},
+		// A clear always erases (the architect's narrow review of #303): weeks saved with the manual 80 hold values
+		// derived from it, though the newer Health 70 leaves the used weight as it was.
+		{"a manual weight cleared under a newer Health weight", false,
+			[]step{set(time.Hour, `{"weight_kg":80}`), health(2*time.Hour, 70)}, set(3*time.Hour, `{"weight_kg":null}`), true},
+		{"a manual weight cleared over the same Health weight", false,
+			[]step{health(time.Hour, 70), set(2*time.Hour, `{"weight_kg":70}`)}, set(3*time.Hour, `{"weight_kg":null}`), true},
+		{"a manual weight sent again", false,
+			[]step{health(time.Hour, 70), set(2*time.Hour, `{"weight_kg":72}`)}, set(3*time.Hour, `{"weight_kg":72}`), false},
+		{"a weight cleared with no manual entry", false,
+			[]step{health(time.Hour, 70)}, set(2*time.Hour, `{"weight_kg":null}`), false},
+		{"a manual weight replaced by the Health one's value", false,
+			[]step{set(time.Hour, `{"weight_kg":72}`), health(2*time.Hour, 70)}, set(3*time.Hour, `{"weight_kg":70}`), false},
+		{"a manual weight replaced under a newer Health weight", false,
+			[]step{set(time.Hour, `{"weight_kg":72}`), health(3*time.Hour, 70)}, set(2*time.Hour, `{"weight_kg":74}`), false},
+		{"a first manual weight of another value", false,
+			[]step{health(time.Hour, 70)}, set(2*time.Hour, `{"weight_kg":72}`), true},
+		{"a manual weight cleared over another Health weight", false,
+			[]step{health(time.Hour, 70), set(2*time.Hour, `{"weight_kg":72}`)}, set(3*time.Hour, `{"weight_kg":null}`), true},
+		{"a manual weight replaced by another value", false,
+			[]step{health(time.Hour, 70), set(2*time.Hour, `{"weight_kg":72}`)}, set(3*time.Hour, `{"weight_kg":74}`), true},
+		{"a manual weight overtaking another Health weight", false,
+			[]step{set(time.Hour, `{"weight_kg":72}`), health(2*time.Hour, 70)}, set(3*time.Hour, `{"weight_kg":74}`), true},
+		{"a first manual weight, sync.fitness_types off", true,
+			[]step{health(time.Hour, 70)}, set(2*time.Hour, `{"weight_kg":70}`), true},
+		{"a manual weight cleared, sync.fitness_types off", true,
+			[]step{health(time.Hour, 70), set(2*time.Hour, `{"weight_kg":70}`)}, set(3*time.Hour, `{"weight_kg":null}`), true},
+	} {
+		user := uuid.New()
+		if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+			t.Fatal(err)
+		}
+		allow := []uuid.UUID{user}
+		if tc.flagOff {
+			allow = nil
+		}
+		if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagSyncFitnessTypes, Enabled: true, AllowUserIDs: allow}); err != nil {
+			t.Fatal(err)
+		}
+		run := func(s step) {
+			t.Helper()
+			if s.manual != "" {
+				if _, err := st.UpdateUserAt(ctx, user, patchOf(t, s.manual), &maxHR, start.Add(s.at), model.NamesProfileBody); err != nil {
+					t.Fatalf("%s: %v", tc.name, err)
+				}
+				return
+			}
+			id, when := uuid.New(), start.Add(s.at)
+			if _, err := st.UpsertSamples(ctx, user, []model.Sample{{ID: &id, Type: model.SampleBodyMass,
+				Start: when, End: when, Value: s.healthKG, Unit: "kg", Source: "Scale"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run(set(0, `{"birth_year":2000,"sex":"female"}`))
+		for _, s := range tc.steps {
+			run(s)
+		}
+		seedAgeWeek(t, pool, user, "2026-11-29")
+		seedAgeWeek(t, pool, user, "2026-11-22")
+		rev := func() int64 {
+			t.Helper()
+			var r int64
+			if err := pool.QueryRow(ctx, `SELECT age_rev FROM users WHERE id=$1`, user).Scan(&r); err != nil {
+				t.Fatal(err)
+			}
+			return r
+		}
+		revBefore := rev()
+		run(tc.patch)
+		want, wantRev := 2, revBefore
+		if tc.erased {
+			want, wantRev = 0, revBefore+1
+		}
+		var got int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, user).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s: %d weeks left, want %d", tc.name, got, want)
+		}
+		if r := rev(); r != wantRev {
+			t.Errorf("%s: age_rev %d, want %d", tc.name, r, wantRev)
 		}
 	}
 }
