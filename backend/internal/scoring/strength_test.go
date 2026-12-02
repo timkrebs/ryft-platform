@@ -348,3 +348,61 @@ func kgString(v *float64) string {
 	}
 	return fmt.Sprintf("%g kg", *v)
 }
+
+func TestNextTargetKGDelayedSync(t *testing.T) {
+	start, inc, small, two := 100.0, 5.0, 1.25, 2
+	pe := model.PlanExercise{TargetKind: model.TargetKG, TargetValue: &start, Sets: 3, RepsMax: 5}
+	attempt := func(weight float64, shown *float64, legacy bool) store.Attempt {
+		reps, at := 5, time.Now()
+		set := model.Set{Reps: &reps, WeightKG: &weight, CompletedAt: &at}
+		return store.Attempt{Legacy: legacy, ShownKG: shown, Sets: []model.Set{set, set, set}}
+	}
+	at100 := attempt(100, &start, false)
+	without := attempt(100, nil, false)
+	at102 := attempt(102.5, ptrTo(102.5), false)
+	for _, tc := range []struct {
+		name      string
+		increment *float64
+		attempts  []store.Attempt
+		want      float64
+	}{
+		// Both sessions met the shown 100 kg. They each prescribe 105 kg next.
+		{"both met", &inc, []store.Attempt{at100, at100}, 105},
+		{"without field", &inc, []store.Attempt{without, without}, 105},
+		// The second and third sessions both missed their shown 100 kg.
+		{"deload from shown", &inc, []store.Attempt{at100, attempt(95, &start, false), attempt(95, &start, false)}, 90},
+		// The next miss reveals whether the late second session was credited.
+		{"shown clears the miss streak", &inc, []store.Attempt{at100, at100, attempt(95, nil, false)}, 105},
+		{"no field keeps the miss streak", &inc, []store.Attempt{without, without, attempt(95, nil, false)}, 95},
+		{"matching shown keeps fractional steps", &small, []store.Attempt{at100, at102, at102}, 105},
+		{"legacy wins", &inc, []store.Attempt{at100, attempt(100, &start, true), attempt(100, &start, true)}, 95},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := &model.Progression{Type: model.ProgressionLinear, IncrementKG: tc.increment, DeloadAfter: &two}
+			got := NextTargetKG(pe, prog, tc.attempts, 0)
+			if got == nil || *got != tc.want {
+				t.Fatalf("target = %v, want %g", got, tc.want)
+			}
+		})
+	}
+	// The plan's target was lowered from 100 to 80 after two sessions shown 100: 100 was never served under the
+	// edited plan, so the attempts replay from 80 (both met: 85, then 90), as without the field.
+	edited := 80.0
+	lowered := model.PlanExercise{TargetKind: model.TargetKG, TargetValue: &edited, Sets: 3, RepsMax: 5}
+	for _, tc := range []struct {
+		name     string
+		attempts []store.Attempt
+		want     float64
+	}{
+		{"plan edit ignores an older shown", []store.Attempt{at100, at100}, 90},
+		{"plan edit without field", []store.Attempt{without, without}, 90},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prog := &model.Progression{Type: model.ProgressionLinear, IncrementKG: &inc, DeloadAfter: &two}
+			got := NextTargetKG(lowered, prog, tc.attempts, 0)
+			if got == nil || *got != tc.want {
+				t.Fatalf("target = %v, want %g", got, tc.want)
+			}
+		})
+	}
+}

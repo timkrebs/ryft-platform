@@ -451,9 +451,9 @@ func (h *handler) sessions(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	a, _ := time.ParseInLocation(dayLayout, from, loc)
-	b, _ := time.ParseInLocation(dayLayout, to, loc)
-	list, err := h.st.SessionSummaries(r.Context(), userOf(r).ID, a, b.AddDate(0, 0, 1), status, false)
+	start, _, _ := scoring.DayBoundsIn(from, loc)
+	_, end, _ := scoring.DayBoundsIn(to, loc)
+	list, err := h.st.SessionSummaries(r.Context(), userOf(r).ID, start, end, status, false)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return

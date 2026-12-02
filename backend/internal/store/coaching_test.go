@@ -253,7 +253,7 @@ func TestPlannedExerciseCountsFromTheStartUntilMeasured(t *testing.T) {
 		{"no session", nil, 0, "2026-12-02T07:00:00Z", false},
 		{"a rest session", &rest, 0, "2026-12-02T07:00:00Z", false},
 	} {
-		got, ok := plannedExerciseKcal(tc.session, tc.measured, day, utc(tc.asOf), phys)
+		got, ok := plannedExerciseKcal(tc.session, tc.measured, day.AddDate(0, 0, 1), utc(tc.asOf), phys)
 		if ok != tc.counts || ok && got <= 0 {
 			t.Errorf("%s: counts=%v kcal=%g, want counts=%v", tc.name, ok, got, tc.counts)
 		}

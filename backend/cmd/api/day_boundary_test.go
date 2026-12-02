@@ -45,8 +45,8 @@ func TestTodayInAtTheDayBoundary(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			loc, now := boundaryClock(t, c.tz, c.now)
 			got := todayIn(now, loc)
-			if got.Format(dayLayout) != c.want || got.Location() != loc || got.Hour() != 0 || got.Minute() != 0 {
-				t.Fatalf("todayIn(%s in %s) = %s, want midnight of %s there", c.now, c.tz, got, c.want)
+			if got.Format(dayLayout) != c.want || got.Location() != time.UTC || got.Hour() != 0 || got.Minute() != 0 {
+				t.Fatalf("todayIn(%s in %s) = %s, want civil date %s in UTC", c.now, c.tz, got, c.want)
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/timkrebs/ryft/internal/apns"
+	"github.com/timkrebs/ryft/internal/localday"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -111,11 +112,12 @@ func Morning(day string, recovery int, readiness *int, state string, loc *time.L
 	if key == "" {
 		key = "MORNING_SCORE_BODY_CALIBRATING"
 	}
-	end, _ := time.ParseInLocation("2006-01-02", day, loc)
+	date, _ := time.Parse(time.DateOnly, day)
+	end := localday.DayStartIn(date.Year(), date.Month(), date.Day()+1, loc)
 	return Message{Category: model.NotifyMorningScore, Day: day,
 		TitleKey: "MORNING_SCORE_TITLE", TitleArgs: []string{pct(recovery, lang)},
 		BodyKey: key, BodyArgs: []string{strconv.Itoa(r)},
-		URL: site + "/day/" + day, Expires: end.AddDate(0, 0, 1)}
+		URL: site + "/day/" + day, Expires: end}
 }
 
 // Session is SESSION_SCORED: the session's title, its strain and how many

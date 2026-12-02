@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"testing"
@@ -171,4 +173,56 @@ func kgOrNull(v *float64) string {
 		return "null"
 	}
 	return strconv.FormatFloat(*v, 'g', -1, 64) + " kg"
+}
+
+func TestSessionShownTargetSavesAndImportIgnores(t *testing.T) {
+	b := newBench(t, defaultBeta())
+	_, token := b.user("UTC", true)
+	s := done(daysAgo(2), squatID, 100).ToSession()
+	s.Status = model.SessionInProgress
+	path := "/v1/sessions/" + s.ID.String()
+	body := func(v any, present bool) map[string]any {
+		t.Helper()
+		var out map[string]any
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatal(err)
+		}
+		exercise := out["exercises"].([]any)[0].(map[string]any)
+		delete(exercise, "shown_target_kg")
+		if present {
+			exercise["shown_target_kg"] = v
+		}
+		return out
+	}
+	check := func(rec *httptest.ResponseRecorder, status int, want any) {
+		t.Helper()
+		var out struct{ Exercises []map[string]any }
+		b.want(rec, status, &out)
+		got, ok := out.Exercises[0]["shown_target_kg"]
+		if !ok || got != want {
+			t.Fatalf("shown_target_kg = %v (present %t), want %v", got, ok, want)
+		}
+	}
+	check(b.call(token, http.MethodPut, path, body(float64(100), true)), http.StatusCreated, float64(100))
+	check(b.call(token, http.MethodPut, path, body(nil, false)), http.StatusOK, float64(100))
+	check(b.call(token, http.MethodPut, path, body(nil, true)), http.StatusOK, float64(100))
+	check(b.call(token, http.MethodPut, path, body(float64(501), true)), http.StatusOK, nil)
+	check(b.call(token, http.MethodGet, path, nil), http.StatusOK, nil)
+
+	s = done(daysAgo(2), squatID, 100).ToSession()
+	importBody := body(float64(100), true)
+	delete(importBody, "origin")
+	delete(importBody, "import_source")
+	var imported model.TrainImportResponse
+	b.want(b.call(token, http.MethodPost, "/v1/train/import", map[string]any{
+		"source": model.ImportSourceAlphaProgression, "sessions": []any{importBody},
+	}), http.StatusOK, &imported)
+	if got := statuses(imported); !slices.Equal(got, []string{"session created"}) {
+		t.Fatalf("import = %v, want session created", got)
+	}
+	check(b.call(token, http.MethodGet, "/v1/sessions/"+s.ID.String(), nil), http.StatusOK, nil)
 }

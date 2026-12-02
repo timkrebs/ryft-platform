@@ -321,3 +321,16 @@ func TestChangelog(t *testing.T) {
 		}
 	}
 }
+
+func TestNextWakeAtSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 5, 23, 30, 0, 0, loc)
+	want := time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC)
+	got, err := NextWake("00:00", now)
+	if err != nil || !got.Equal(want) {
+		t.Fatalf("midnight wake = %s (%v), want %s", got, err, want)
+	}
+}

@@ -9966,3 +9966,30 @@ All three are computed on read: no stored number moves, no model version, no res
   18.0, 18.3 and 18.1 gave 18.549999999999997 and 18.5; now 18.6. So B-16's "the served tile does not change" no
   longer holds: such a day moves by 0.1 bpm. `HRRMean` on raw readings (no production caller; the routes hand it the
   one rounded mean per day) still divides in `float64` and would give 18.5 there: left for the owner.
+
+## D352 — Served day windows from the local date, the shown target (RFT-188, 2026-12-02)
+
+- **Served day windows.** Keep calendar arithmetic on civil dates in UTC and resolve each instant boundary
+  from its date in the user's zone. September 6 in Santiago begins at 01:00 and ends at the next midnight.
+  Fitness tiles, workout and session lists, Sleep Planner and ranges, Insights, journal ranges, morning
+  notifications, and live Nutrition-to-Recovery and coaching reads use these dates. The day hypnogram keeps
+  the scoring engine's midnight so it shows the night used for the stored score. The stored coaching
+  forecasts, caffeine calibration, check-in scoring and import dependencies retain their original windows.
+- **Shown target.** The app can send the target it displayed once a session response carries the key.
+  Migration 0094 stores it on the exercise. An old build's omitted or null value preserves it and an
+  out-of-range number clears it. Imports ignore it. Replay credits a delayed attempt against its displayed
+  target when that target is one the replay served before (a late sync). A displayed target the replay never
+  served comes from before an edit of the plan's target and is ignored (code review: otherwise lowering a plan
+  from 100 to 80 kg would be lost). The unrounded accumulator is kept when the displayed and replayed targets
+  agree, and legacy attempts keep the pre-0092 rule. Existing sessions start with a null target and replay as
+  before. The finding's sequence (100 kg + 5, both met at 100, the first synced late) now credits both: the next
+  target is 105 kg with no miss counted.
+- **Not moved.** `GET /v1/days`' default `from` stays today − 29 (now stepped on the civil date), whatever `to`.
+- **Overlap with RFT-186 (#306).** Both fix `scoring.VO2MaxOn` the same way. Whichever merges second takes either
+  version.
+- **Rollbacks.** The Operations runbook records the cutoff procedure for a rollback past #305. Roll forward
+  once an app sends the new field because an older revision rejects that save.
+- **Heart-rate recovery.** The day tiles take the day's PostgreSQL mean directly, with one decimal rounding in
+  SQL. The raw floating-point `HRRMean` helper is removed.
+- **What moves.** Served boundaries and the progression target computed on read. No stored score or model
+  version moves and no rescore is needed.

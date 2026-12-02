@@ -3724,12 +3724,21 @@ read; nothing is stored, so keep the save queued and send it again after the con
 { "id": "a7f2…", "title": "Upper A", "started_at": "2026-10-18T17:02:00Z", "ended_at": null,
   "status": "in_progress", "plan_day_id": "…", "notes": "", "bodyweight_kg": 80, "device_id": "…",
   "exercises": [ { "id": "…", "exercise_id": "053b5627…", "plan_exercise_id": "…", "position": 0, "notes": "",
+                   "shown_target_kg": 100,
                    "sets": [ { "id": "…", "set_index": 0, "reps": 5, "weight_kg": 100, "assist_kg": null, "rpe": 8,
                                "duration_sec": null, "distance_m": null, "is_warmup": false,
                                "completed_at": "2026-10-18T17:09:30Z", "updated_at": "2026-10-18T17:09:31Z" } ] } ] }
 ```
 
 Rules:
+
+- Send a session exercise's `shown_target_kg` only after a `Session` response from
+  this server carries the key, even if its value is null. Servers that do not know
+  the key reject it with `400`. Send the `target_kg` from `GET /v1/plans/today` as
+  displayed when the session ran. An omitted or null value keeps the stored value.
+  A number greater than 0 and at most 500 is stored. Any other number clears it
+  without refusing the save. Every `Session` response includes the key as a number
+  or null.
 
 - **Merge while `in_progress`.** Exercises and sets are matched by `id`. Ones in the body
   are inserted or updated; ones the server has but the body leaves out are **kept** (an
@@ -3781,6 +3790,7 @@ Rules:
 | `SessionExercise.plan_exercise_id` | uuid? | The plan exercise it fulfils, for progression; optional. |
 | `SessionExercise.position` | int | |
 | `SessionExercise.notes` | string | |
+| `SessionExercise.shown_target_kg` | number? | The plan target shown for this exercise, in kg. |
 | `SessionExercise.sets` | `[Set]` | Ordered by `set_index`. |
 
 `Set`:
@@ -3935,6 +3945,7 @@ sessions is `200` with `results: []`.
   at a plan of **this request** ([T5](#t5)).
 - A set without `updated_at` takes its `completed_at` (not the time of the request), so a
   resend is identical.
+- Imports ignore `shown_target_kg` because those sessions were never shown a RYFT target.
 - Ignored on input, as for `PUT`: `workout_id`, `muscular_trimp`, `strain`, `volume_kg`, `prs`
   and the session's `updated_at`. The set's `updated_at` is content (below).
 
@@ -6119,6 +6130,7 @@ struct SessionExercise: Codable, Identifiable {
     let planExerciseId: UUID?
     let position: Int
     let notes: String
+    let shownTargetKg: Double?
     let sets: [SessionSet]
 }
 
@@ -6299,6 +6311,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-12-02 | **`SessionExercise.shown_target_kg` (D352, RFT-188).** `PUT /v1/sessions/{id}` accepts the optional target shown during the session, and every `Session` echoes it as a number or null. Linear progression uses the shown weight when a delayed sync changes the replay target (the shown weight must be one the plan served before; a weight from before an edit of the plan's target is ignored). Without the field, replay follows the existing rule. **Old builds:** behavior stays the same and saves without the field keep any stored value. **The app:** after a `Session` response carries the key, send the `target_kg` from `GET /v1/plans/today` that was displayed for the exercise. **Swift:** `SessionExercise.shownTargetKg: Double?`. |
 | 2026-12-02 | **Served numbers as shown (D349, RFT-173).** No field, route, code or shape changes; three served values follow their documented rule, computed on read, so nothing stored moves and there is no model version. **`PlanTarget.target_kg`** (`GET /v1/plans/today`, kind `kg` with a linear progression): each attempt whose session starts from this release on is scored against the weight it was shown (the 2.5 kg-rounded target), so lifting the shown weight counts as met; before, a target off the grid (e.g. `target_value` 101, or `increment_kg` 1) showed a rounded weight but needed the unrounded one, and doing what was shown ended in a 10 % deload. The deload is 10 % off the shown weight. Attempts whose session started before keep the old rule, so the target served right after the release is the one served before it; the rule changes the next targets only. **`hrr_bpm`:** the sum of the readings divided by their number, rounded once to one decimal, half away from zero, now in exact decimal arithmetic (19.8, 18.0, 18.3 and 18.1 served 18.5, now 18.6); on a day whose midnight is skipped (America/Santiago in September) the readings are the day's from 01:00 to midnight, no longer 23:00 the evening before to 23:00. **`DayEnergy.resting_kcal` today** (`partial_day: true`): on a day whose midnight is skipped (the day starts at 01:00, e.g. America/Santiago in September) the elapsed share runs from 01:00, no longer an hour ahead. **The app:** nothing to do; show the values as served. **Swift:** none. |
 | 2026-12-02 | **`PATCH /v1/me`: the same `weight_kg` sent again keeps the RYFT Age weekly values** (D348; amends the 2026-12-01 row below). Behaviour only, no field, route or code changes. A `weight_kg` set, sent again or replaced erases the stored weekly values only when the weight `GET /v1/me` serves (the one RYFT Age uses) changes value to the tenth: a re-send that overtakes a newer Apple Health weight of another value does; `70.04` set over an Apple Health `70.0` does not. A `null` that clears a manual weight always erases them, whatever weight remains: a stored week may hold values derived from the cleared entry. Before, every such `PATCH` erased them, and the next `GET /v1/age` rebuilt only the last 12 of up to 52 weeks. `sex` and `birth_year` are unchanged. A re-send that lands while a `GET /v1/age` computes can still make that read answer `503` with `Retry-After: 5` (the server's recheck before it answers). **The app:** nothing; it may re-send the weight. **Swift:** none. |
 | 2026-12-02 | **Nutrition and coaching 1.1.0 (D344–D347, RFT-173).** Coaching adds nullable `plan.deficit_suspended_reason` to explain why a deficit pauses. Swift mirrors it as `CoachingPlan.deficitSuspendedReason` (`String?`). N2R `budget.strain` reports a load tier based on duration and intensity with a qualifying turnaround rule. See [Nutrition-to-Recovery](#nutrition-to-recovery) for the thresholds. |

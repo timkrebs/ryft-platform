@@ -739,3 +739,29 @@ func TestDuplicateSessionScoredSendsOnce(t *testing.T) {
 		t.Fatalf("three deliveries, one push per device: %d sent", len(ap.sent))
 	}
 }
+
+func TestMorningExpiresAtSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, day := range []string{"2026-09-05", "2026-09-06"} {
+		want := time.Date(2026, 9, 6+i, 4-i, 0, 0, 0, time.UTC)
+		if got := Morning(day, 80, nil, model.StateBalanced, loc, "en").Expires; !got.Equal(want) {
+			t.Errorf("%s expiry = %s, want %s", day, got, want)
+		}
+	}
+}
+
+func TestQuietUntilSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefs := model.NotificationPrefs{QuietHours: &model.QuietHours{From: "22:00", To: "00:00"}}
+	now := time.Date(2026, 9, 5, 23, 30, 0, 0, loc)
+	want := time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC)
+	if got, quiet := QuietUntil(prefs, now); !quiet || !got.Equal(want) {
+		t.Fatalf("quiet until %s (%t), want %s", got, quiet, want)
+	}
+}

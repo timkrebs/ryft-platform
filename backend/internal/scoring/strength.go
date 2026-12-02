@@ -475,7 +475,13 @@ func round25(x float64) float64 { return math.Round(x/2.5) * 2.5 }
 //     A miss repeats the shown weight. After deload_after misses in a row (default 3),
 //     the new target is 10 % below the shown weight, rounded to 2.5 kg (D349).
 //     A Legacy attempt (before the plan's cutover) is compared with the unrounded
-//     target and deloads 10 % off it, the rule it was shown under;
+//     target and deloads 10 % off it, the rule it was shown under.
+//     If an attempt carries the weight the app showed (shown_target_kg) and it differs
+//     from the replay's rounded weight by more than 0.01 kg but equals a weight the
+//     replay served before (a session synced late, D352), the attempt is judged and
+//     deloaded from the shown weight, and a met attempt advances from it. A miss keeps
+//     the replay target until a deload. A shown weight the replay never served (the
+//     plan's target was edited since) is ignored;
 //   - rpe, bodyweight: nil.
 func NextTargetKG(pe model.PlanExercise, prog *model.Progression, attempts []store.Attempt, e1rm float64) *float64 {
 	switch pe.TargetKind {
@@ -499,30 +505,37 @@ func NextTargetKG(pe model.PlanExercise, prog *model.Progression, attempts []sto
 			deloadAfter = *prog.DeloadAfter
 		}
 		misses := 0
+		// The rounded targets the replay has served so far. A delayed sync can only have shown one of them; a
+		// shown weight outside them predates an edit of the plan's target and is not used.
+		served := []float64{round25(target)}
 		for _, a := range attempts {
 			// A legacy attempt (started before the plan's cutover, 0092) keeps the rule it was shown
 			// under: compared with the unrounded target, the deload 10 % off it. Replaying it under
 			// the new rule would move targets the user has already seen (D349).
 			ref := round25(target)
+			base := target
 			if a.Legacy {
 				ref = target
+			} else if a.ShownKG != nil && !nearKG(*a.ShownKG, ref) && slices.ContainsFunc(served, func(v float64) bool { return nearKG(v, *a.ShownKG) }) {
+				ref, base = *a.ShownKG, *a.ShownKG // a delayed sync: judged against what the app showed (D352)
 			}
 			if attemptMet(pe, a, ref) {
-				target += *prog.IncrementKG
+				target = base + *prog.IncrementKG
 				misses = 0
-				continue
-			}
-			misses++
-			if misses >= deloadAfter {
+			} else if misses++; misses >= deloadAfter {
 				target = round25(ref * 0.9)
 				misses = 0
 			}
+			served = append(served, round25(target))
 		}
 		v := round25(target)
 		return &v
 	}
 	return nil
 }
+
+// nearKG: two weights within the 0.01 kg tolerance attemptMet uses.
+func nearKG(a, b float64) bool { return math.Abs(a-b) <= 0.01 }
 
 // attemptMet: at least the prescribed number of completed working sets with
 // reps ≥ reps_max at ≥ the shown weight, with a 0.01 kg tolerance.

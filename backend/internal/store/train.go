@@ -366,7 +366,7 @@ func fillSessions(ctx context.Context, q querier, userID uuid.UUID, list []model
 	for k, x := range list {
 		ids[k], at[x.ID] = x.ID, k
 	}
-	rows, err := q.Query(ctx, `SELECT session_id, id, exercise_id, plan_exercise_id, position, notes FROM session_exercises
+	rows, err := q.Query(ctx, `SELECT session_id, id, exercise_id, plan_exercise_id, position, notes, shown_target_kg FROM session_exercises
 		WHERE user_id=$1 AND session_id = ANY($2) ORDER BY session_id, position, id`, userID, ids)
 	if err != nil {
 		return err
@@ -377,7 +377,7 @@ func fillSessions(ctx context.Context, q querier, userID uuid.UUID, list []model
 	}
 	exs, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (exRow, error) {
 		var e exRow
-		err := r.Scan(&e.session, &e.ID, &e.ExerciseID, &e.PlanExerciseID, &e.Position, &e.Notes)
+		err := r.Scan(&e.session, &e.ID, &e.ExerciseID, &e.PlanExerciseID, &e.Position, &e.Notes, &e.ShownTargetKG)
 		e.Sets = []model.Set{}
 		return e, err
 	})
@@ -633,12 +633,13 @@ func writeSessionAs(ctx context.Context, tx pgx.Tx, userID uuid.UUID, x model.Se
 		// A session exercise id is unique per user; one that belongs to another
 		// of the user's sessions is not taken over (the WHERE), which the row
 		// count below turns into an error.
-		b.Queue(`INSERT INTO session_exercises (user_id, id, session_id, exercise_id, plan_exercise_id, position, notes)
-			VALUES ($1,$2,$3,$4,$5,$6,$7)
+		b.Queue(`INSERT INTO session_exercises (user_id, id, session_id, exercise_id, plan_exercise_id, position, notes, shown_target_kg)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,CASE WHEN $8::float8 > 0 AND $8::float8 <= 500 THEN $8::float8::numeric END)
 			ON CONFLICT (user_id, id) DO UPDATE SET exercise_id=EXCLUDED.exercise_id, plan_exercise_id=EXCLUDED.plan_exercise_id,
-			  position=EXCLUDED.position, notes=EXCLUDED.notes, updated_at=now()
+			  position=EXCLUDED.position, notes=EXCLUDED.notes, updated_at=now(),
+			  shown_target_kg=CASE WHEN $8::float8 IS NULL THEN session_exercises.shown_target_kg ELSE EXCLUDED.shown_target_kg END
 			WHERE session_exercises.session_id = EXCLUDED.session_id`,
-			userID, e.ID, x.ID, e.ExerciseID, e.PlanExerciseID, e.Position, e.Notes)
+			userID, e.ID, x.ID, e.ExerciseID, e.PlanExerciseID, e.Position, e.Notes, e.ShownTargetKG)
 		for _, st := range e.Sets {
 			setIDs = append(setIDs, st.ID)
 			b.Queue(`INSERT INTO session_sets (user_id, id, session_exercise_id, set_index, reps, weight_kg, rpe, duration_sec,
@@ -851,6 +852,7 @@ func (s *Store) ExerciseSessions(ctx context.Context, userID, exerciseID uuid.UU
 
 // Attempt is one completed session's sets for a plan exercise.
 type Attempt struct {
+	ShownKG   *float64 // target the app displayed during this attempt
 	StartedAt time.Time
 	Sets      []model.Set
 	// Legacy: the session started before its plan's progression_as_shown_from (0092), so the
@@ -863,7 +865,7 @@ type Attempt struct {
 // that name none, the same exercise on a session started from its plan day.
 func (s *Store) PlanExerciseAttempts(ctx context.Context, userID uuid.UUID, pe model.PlanExercise, planDayID uuid.UUID) ([]Attempt, error) {
 	rows, err := s.pool.Query(ctx, `SELECT s.started_at, COALESCE(s.started_at < (SELECT p.progression_as_shown_from
-		  FROM plan_days d JOIN plans p ON p.id = d.plan_id WHERE d.id = $3), false), e.id, `+setColumns+`
+		  FROM plan_days d JOIN plans p ON p.id = d.plan_id WHERE d.id = $3), false), e.id, e.shown_target_kg, `+setColumns+`
 		FROM sessions s
 		JOIN session_exercises e ON e.user_id = s.user_id AND e.session_id = s.id
 		JOIN session_sets st ON st.user_id = e.user_id AND st.session_exercise_id = e.id
@@ -878,13 +880,17 @@ func (s *Store) PlanExerciseAttempts(ctx context.Context, userID uuid.UUID, pe m
 	_, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (struct{}, error) {
 		var started time.Time
 		var legacy bool
+		var shown *float64
 		var ex uuid.UUID
 		var st model.Set
-		if err := r.Scan(append([]any{&started, &legacy, &ex}, setFields(&st)...)...); err != nil {
+		if err := r.Scan(append([]any{&started, &legacy, &ex, &shown}, setFields(&st)...)...); err != nil {
 			return struct{}{}, err
 		}
 		if len(out) == 0 || ex != last {
-			out = append(out, Attempt{StartedAt: started, Legacy: legacy})
+			if legacy {
+				shown = nil
+			}
+			out = append(out, Attempt{StartedAt: started, Legacy: legacy, ShownKG: shown})
 			last = ex
 		}
 		out[len(out)-1].Sets = append(out[len(out)-1].Sets, st)

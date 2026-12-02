@@ -353,3 +353,17 @@ func TestNoHeartRateSource(t *testing.T) {
 		t.Fatal("nothing arrived at all (or unknown): no card, the app shows its own empty state")
 	}
 }
+
+func TestNewHistorySkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	today := time.Date(2026, 9, 7, 0, 0, 0, 0, loc)
+	history := NewHistory(today, 3, nil, nil)
+	for i, want := range []string{"2026-09-05", "2026-09-06", "2026-09-07"} {
+		if got := history.Days[i].Day; got != want {
+			t.Errorf("day %d = %s, want %s", i, got, want)
+		}
+	}
+}

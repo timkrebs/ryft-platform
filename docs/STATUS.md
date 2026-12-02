@@ -2499,3 +2499,15 @@ make cloudrun-check                   # what CI's manifests job checks in deploy
 
 Roll back: OPERATIONS → GCP → Deploy, roll back, rotate. Rescore after a model change: OPERATIONS → Rescoring.
 Run `make smoke-supabase` only with the dedicated test user.
+
+## RFT-188 Served day windows and shown targets (2026-12-02, D352)
+
+- **Done.** Served windows follow local dates, sessions can carry their shown target for progression, and HRR
+  tiles use the SQL mean directly. Operations documents the rollback cutoff.
+- **Open.** The app can begin sending the target after a Session response carries the key. Run the PostgreSQL
+  and live Swift contract checks against a local stack.
+- **On merge.** `deploy.yml` runs the migrate job to apply 0094 (a nullable column) and rolls the API. No
+  rescore and nothing for the user to run. To check it:
+  `gh run list --workflow deploy.yml --branch main --limit 1` (green), then
+  `curl -sS -o /dev/null -w '%{http_code}\n' https://api.ryftlab.de/health/ready` (200). Once the app sends the field, never roll back past this PR
+  (OPERATIONS → GCP → Deploy, roll back, rotate).
