@@ -9702,11 +9702,28 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   erased the account's weeks: up to 52 stored, of which the next `GET /v1/age` rebuilds only the last 12
   (`ryftage.BackfillWeeks`). No loss so far: the shipped app sends no `weight_kg`.
 - **Decision:** one rule in one place (`store.ageInputsChanged`, called by `eraseAgeAfterProfileChange`): a `PATCH`
-  erases when the sex, the birth year or **the weight the weeks use** changes. A different manual value, a set or a
-  clear is a change as before. When only the manual weight's time moved, it is a change only if it flips which reading
-  is current (`scoring.CurrentWeighIn`: the newest, manual on a tie) and the HealthKit reading differs from the manual
-  one to the tenth. That is Codex's case (a same-value entry overtaking a different HealthKit weight); HealthKit counts
-  only with `sync.fitness_types` on, as in `readAgeFitness`.
+  erases when the sex, the birth year or **the weight the weeks use** changes. That weight is the reading `GET /v1/age`
+  picks (`ageWeight`: `scoring.CurrentWeighIn` of the manual entry and, with `sync.fitness_types` on as in
+  `readAgeFitness`, the newest HealthKit weigh-in; the newest, manual on a tie), to the tenth, computed before and after
+  the `PATCH` against the same HealthKit reading (`store.usedWeightTenths`). Codex's case (a same-value entry overtaking
+  a different HealthKit weight) changes it; a re-send that overtakes nothing does not.
+- **Amended after the architect's review of #303 (item 1, 2026-12-02):** the first version still treated every set,
+  clear and new manual value as a change. With no manual weight and HealthKit 70.0, `{"weight_kg":70.04}` (stored as
+  70.0) erased every week though the weight the weeks use stayed 70.0; a clear over a HealthKit weight of the same tenth,
+  and a new value under a newer HealthKit weight, did the same. Now the set, clear and replacement cases follow the
+  same rule: they erase only when the used weight changes or disappears. **No unconditional purge on clear:** the
+  privacy text 2026-12-01 deletes the weeks "at once when you … change your sex or weight in your profile" (Section 8),
+  and the profile's weight is "the newest weigh-in … whether you entered it or Apple Health has it" (Section 3). The
+  weeks store the weight as that value and nothing of its source (the components and the digest take
+  `Profile.WeightKG` only), so a clear that leaves the same value leaves no trace of the removed entry in them. A clear
+  that changes the value, or leaves no weight, still erases at once. `sex` keeps its own rule (no fallback source).
+- **Amended for item 2 (the save guard):** the save compared the profile tuple, which a series of `PATCH`es can
+  restore: a read computes from HealthKit 70, a `PATCH` sets 75 (erase), sync deletes the sample, a `PATCH` clears
+  (erase), and the read's save found the tuple it saw and wrote a week from the deleted weight back (also on `main`).
+  Migration **0091** adds `users.age_rev` (a counter, no health value); every erasing `PATCH` advances it under
+  `lockApply`, `ageProfileOf` reads it into the profile the snapshot carries, and the save's `now != in.Basis` refuses
+  a moved revision (`ErrAgeProfileChanged`, `503`, the next read recomputes). Not covered, for the owner: a
+  `sync.fitness_types` change racing a read (flag writes take no consent lock).
 - **Unchanged:** the save's recheck (`now != in.Basis`) still compares the time, so a save computed before a
   same-value re-entry is refused (`503`, the next read retries). That costs a retry, not data. Weeks whose HealthKit
   weight or flag changed without a `PATCH` are recomputed through the digest (`fitnessCurrent`), as before.
@@ -9715,3 +9732,6 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   (the manual entry wins it).
   `TestRyftAgeSaveRechecksSexAndWeight` now seeds the HealthKit weight its Codex comment describes; it had asserted
   an erase with none. The flaky case keeps its body and becomes deterministic.
+  `TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges` (item 1: initial set, clear and replacement with
+  HealthKit on, each kept and erased, and with the flag off) and `TestRyftAgeSaveRefusedAfterErasesThatRestoreTheProfile`
+  (item 2: a snapshot held across set, HealthKit deletion, clear) failed on `af38cb2c` (commit `773af698`).
