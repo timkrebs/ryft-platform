@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -480,7 +481,11 @@ func ageProfileOf(ctx context.Context, q querier, user uuid.UUID) (ageProfile, e
 // new year fails. A birth year cannot be cleared (PATCH /v1/me has no null for it: model.UserPatch.BirthYear is a
 // plain pointer), so it is set in both profiles whenever it differs.
 func eraseAgeAfterProfileChange(ctx context.Context, tx pgx.Tx, user uuid.UUID, before, after ageProfile) error {
-	if before == after {
+	changed, err := ageInputsChanged(ctx, tx, user, before, after)
+	if err != nil {
+		return ageStoreError{err}
+	}
+	if !changed {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, deleteRyftAgeWeeks, user); err != nil {
@@ -498,6 +503,38 @@ func eraseAgeAfterProfileChange(ctx context.Context, tx pgx.Tx, user uuid.UUID, 
 		return ageStoreError{err}
 	}
 	return nil
+}
+
+// ageInputsChanged is the one rule for "a change" in D336 (D348): the sex, the birth year or the weight the weeks use
+// differs after the PATCH. Every manual weigh-in carries its request time, so the same weight entered again always moves
+// weightAt, and comparing the profiles alone erased the weeks (52 kept, 12 rebuilt) on an unchanged weight. The new
+// time counts only when it changes which reading is current (scoring.CurrentWeighIn: the newest, manual on a tie)
+// and that reading's value: a HealthKit weigh-in of another value that the re-entry overtakes (Codex round 1, #293).
+// HealthKit counts only with sync.fitness_types on, as in readAgeFitness; a flag change without a PATCH is the
+// digest's case, not an erase.
+func ageInputsChanged(ctx context.Context, tx pgx.Tx, user uuid.UUID, before, after ageProfile) (bool, error) {
+	if before == after {
+		return false, nil
+	}
+	retimed := before
+	retimed.weightAt = after.weightAt
+	if retimed != after {
+		return true, nil // sex, birth year, the manual weight's value, or a set or clear of one of them
+	}
+	// Only the time of an unchanged manual weight moved (both sides hold a weight: a set or clear differs above).
+	on, err := fitnessTypesOn(ctx, tx, user)
+	if err != nil || !on {
+		return false, err
+	}
+	kg, at, err := healthKitWeighIn(ctx, tx, user)
+	if err != nil || kg == nil {
+		return false, err
+	}
+	healthKitWasCurrent := at.After(time.UnixMicro(before.weightAt))
+	healthKitIsCurrent := at.After(time.UnixMicro(after.weightAt))
+	// The weeks use the current reading to the tenth (scoring.RoundWeightKG, which store cannot import).
+	tenths := func(kg float64) float64 { return math.Round(kg * 10) }
+	return healthKitWasCurrent != healthKitIsCurrent && tenths(*kg) != tenths(after.weight), nil
 }
 
 // SweepRyftAgeWeeks is the api tick's step (D336): it deletes the weekly rows and strips the day keys that the

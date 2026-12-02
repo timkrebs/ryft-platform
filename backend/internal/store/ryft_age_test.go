@@ -527,11 +527,25 @@ func TestRyftAgeSaveRechecksSexAndWeight(t *testing.T) {
 	}
 	// Codex round 1 (#293): a manual weight of the same value with a later measured_at can overtake a HealthKit weight
 	// of another value, so it changes the weight the weeks use: it erases them, and the older snapshot's save is refused.
+	// Without that HealthKit weight the re-entry changes nothing (TestUpdateUserSameWeightLaterKeepsAgeWeeks).
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := st.UpdateUserAt(ctx, user, patchOf(t, `{"weight_kg":72}`), &maxHR, now.Add(-2*time.Hour),
+		model.NamesProfileBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagSyncFitnessTypes, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	hkID, hkAt := uuid.New(), now.Add(-time.Hour)
+	if _, err := st.UpsertSamples(ctx, user, []model.Sample{{ID: &hkID, Type: model.SampleBodyMass,
+		Start: hkAt, End: hkAt, Value: 75, Unit: "kg", Source: "Scale"}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := saveAge(t, st, snapshot()); err != nil || weeks() != 1 {
 		t.Fatalf("seed: %v %d", err, weeks())
 	}
 	held := snapshot()
-	if _, err := st.UpdateUserAt(ctx, user, patchOf(t, `{"weight_kg":72}`), &maxHR, time.Now().Add(time.Hour),
+	if _, err := st.UpdateUserAt(ctx, user, patchOf(t, `{"weight_kg":72}`), &maxHR, now.Add(time.Hour),
 		model.NamesProfileBody); err != nil {
 		t.Fatal(err)
 	}

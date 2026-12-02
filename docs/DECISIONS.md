@@ -9690,3 +9690,27 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   `POST`/`PATCH /v1/behaviors`, `PATCH /v1/me` beyond `sex`/`weight_kg` (`max_hr`, `sleep_base_min`, `birth_year`),
   and `POST /v1/recompute` after a withdrawal.
 - **Rejected:** gating `DELETE` too (it would lock a user out of erasing their own sessions after withdrawing).
+
+## D348 — RYFT Age: the same manual weight sent again erases the weeks only when it changes the weight they use (amends D336, Codex round 1 item 2; 2026-12-02)
+
+- **Found:** `TestUpdateUserErasesAgeWeeksOnlyOnAChange` failed once on main (4ba727e, the `pooler` job; P1's
+  session saw it too): "the same weight: 0 weeks left, want 2". Every manual weigh-in stores its request time in
+  whole seconds (`weight_manual_at`, D306), and since #293 the "changed" check compares that time too. So the same
+  weight sent again erased the weeks whenever it landed in a later second than the stored one. The test passed only
+  when its first `PATCH` and its eighth case fell in the same second; behind PgBouncer they cross the boundary more
+  often. In production the request times are always seconds apart, so **every** re-entry of an unchanged weight
+  erased the account's weeks: up to 52 stored, of which the next `GET /v1/age` rebuilds only the last 12
+  (`ryftage.BackfillWeeks`). No loss so far: the shipped app sends no `weight_kg`.
+- **Decision:** one rule in one place (`store.ageInputsChanged`, called by `eraseAgeAfterProfileChange`): a `PATCH`
+  erases when the sex, the birth year or **the weight the weeks use** changes. A different manual value, a set or a
+  clear is a change as before. When only the manual weight's time moved, it is a change only if it flips which reading
+  is current (`scoring.CurrentWeighIn`: the newest, manual on a tie) and the HealthKit reading differs from the manual
+  one to the tenth. That is Codex's case (a same-value entry overtaking a different HealthKit weight); HealthKit counts
+  only with `sync.fitness_types` on, as in `readAgeFitness`.
+- **Unchanged:** the save's recheck (`now != in.Basis`) still compares the time, so a save computed before a
+  same-value re-entry is refused (`503`, the next read retries). That costs a retry, not data. Weeks whose HealthKit
+  weight or flag changed without a `PATCH` are recomputed through the digest (`fitnessCurrent`), as before.
+- **Tests:** `TestUpdateUserSameWeightLaterKeepsAgeWeeks` fixes the request times (its first case fails on every run
+  without the rule) and pins the flag, the overtake, the same tenth and a HealthKit weight that stays newer.
+  `TestRyftAgeSaveRechecksSexAndWeight` now seeds the HealthKit weight its Codex comment describes; it had asserted
+  an erase with none. The flaky case keeps its body and becomes deterministic.
