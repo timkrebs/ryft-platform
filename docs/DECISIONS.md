@@ -9811,7 +9811,8 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   male curve's 0.7317 TRIMP/min at 60 % HRR, so the same session's higher midpoint Strain raises its intensity
   weight and can move refuel and carb targets.
 - **When the policy ships.** The privacy policy PR (the owner's) adds the §3 sentence that names sex for strain
-  and adds its version to `NamesSexInStrain` in the same PR; a rescore then moves accounts consenting to that
+  and adds its version to `NamesSexInStrain` in the same PR (and updates the published-versions pin in
+  `scoring/profile_test.go`, which fails until it does); a rescore then moves accounts consenting to that
   version and with a profile sex to their curve (men back to 14.4, women to 15.3 in S1). The 13 Dec–1 Jan model
   freeze applies to that rescore's timing; the owner decides when it runs.
 - **Open.** The scoring scientist calibrated the scale of 80 and its anchors on the male curve. Validation of the
@@ -9819,7 +9820,8 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   owner's call. Once sex counts, a sex change (or a consent that lets it count) moves stored days and workout
   loads only after a recompute or rescore, while the Fitness rating fallback reads the current sex at once. Sex is
   not re-checked under the consent lock at save (accepted, review round 2 item 3). Coaching's load reads sex from
-  the n2r profile outside `StrainSex`; that is pre-existing and out of scope here (item 4).
+  the n2r profile outside `StrainSex` and without a consent check, and neither privacy text names sex for training
+  load; that is pre-existing, out of scope here (item 4) and needs its own ticket.
 - **Rollback.** Revert the scoring change and rescore with the restored model to return to the male curve.
 
 ## D344 — Coaching macros fit the energy budget (RFT-173, 2026-12-02)

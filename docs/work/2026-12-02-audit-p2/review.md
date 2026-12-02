@@ -70,3 +70,13 @@ Rules sound; walk terminates; SQL valid on PG 11+; `overnightMean` deterministic
 | 2 | should | a sex change leaves strain computed with the old sex until a rescore | documented (D343: recompute after a sex change); §8 wording with the policy PR |
 | 3 | nit | sex not re-checked under the consent lock at save | accepted, noted in D343 |
 | 4 | nit | coaching load reads sex from the n2r profile, outside `StrainSex` (pre-existing) | out of scope, noted |
+
+## Round 3
+
+- **Fix (8850ffe8):** `model.NamesSexInStrain`, an empty list of policy versions; `StrainSex` reads the sex only
+  under it, so every account scores at the midpoint today. CI on c2fb254 had `TestDaysServeTrainingLoad` still on
+  the male curve; now 437.4 / 113.4 / 109.3 (lead's hand check: RPE 10 270.876, RPE 8 123.08, + 10.04 + 33.37).
+- **security-privacy-reviewer, re-verification:** blocker cleared. Every Strain/workout-load/Fitness path goes
+  through `StrainSex`; nil under every published version; tests catch a listed version without the profile-body
+  text and pin the open path; user texts claim no use of sex today. Remaining: coaching's n2r sex read without a
+  consent check (medium, pre-existing: its own ticket, D343); D343 now says the policy PR also updates the test pin.
