@@ -349,7 +349,9 @@ func kgString(v *float64) string {
 	return fmt.Sprintf("%g kg", *v)
 }
 
-func TestNextTargetKGDelayedSync(t *testing.T) {
+// D352 stores shown_target_kg but the replay does not use it (RFT-188 review): every case gives the D349 answer,
+// with or without the field. Plan 100 kg, +5 kg, deload after two misses, 3×5.
+func TestNextTargetKGIgnoresShown(t *testing.T) {
 	start, inc, small, two := 100.0, 5.0, 1.25, 2
 	pe := model.PlanExercise{TargetKind: model.TargetKG, TargetValue: &start, Sets: 3, RepsMax: 5}
 	attempt := func(weight float64, shown *float64, legacy bool) store.Attempt {
@@ -358,7 +360,6 @@ func TestNextTargetKGDelayedSync(t *testing.T) {
 		return store.Attempt{Legacy: legacy, ShownKG: shown, Sets: []model.Set{set, set, set}}
 	}
 	at100 := attempt(100, &start, false)
-	without := attempt(100, nil, false)
 	at102 := attempt(102.5, ptrTo(102.5), false)
 	for _, tc := range []struct {
 		name      string
@@ -366,43 +367,71 @@ func TestNextTargetKGDelayedSync(t *testing.T) {
 		attempts  []store.Attempt
 		want      float64
 	}{
-		// Both sessions met the shown 100 kg. They each prescribe 105 kg next.
-		{"both met", &inc, []store.Attempt{at100, at100}, 105},
-		{"without field", &inc, []store.Attempt{without, without}, 105},
-		// The second and third sessions both missed their shown 100 kg.
-		{"deload from shown", &inc, []store.Attempt{at100, attempt(95, &start, false), attempt(95, &start, false)}, 90},
-		// The next miss reveals whether the late second session was credited.
-		{"shown clears the miss streak", &inc, []store.Attempt{at100, at100, attempt(95, nil, false)}, 105},
-		{"no field keeps the miss streak", &inc, []store.Attempt{without, without, attempt(95, nil, false)}, 95},
-		{"matching shown keeps fractional steps", &small, []store.Attempt{at100, at102, at102}, 105},
-		{"legacy wins", &inc, []store.Attempt{at100, attempt(100, &start, true), attempt(100, &start, true)}, 95},
+		// Two sessions both shown and met 100 kg, the first synced after the second. In start order the first meets
+		// 100 → 105, the second is judged against 105 and misses (one of two): 105, the late sync is not credited.
+		{"both met, first synced late", &inc, []store.Attempt{at100, at100}, 105},
+		// 100 met → 105; two misses at 95 against 105 → 90 % of 105 = 94.5 → 95 (not 90 off the shown 100).
+		{"deload from the replay weight", &inc, []store.Attempt{at100, attempt(95, &start, false), attempt(95, &start, false)}, 95},
+		// The second at100 missed 105, so the next miss is the second in a row: 94.5 → 95.
+		{"the miss streak stays", &inc, []store.Attempt{at100, at100, attempt(95, nil, false)}, 95},
+		// +1.25: 100 met → 101.25 (shows 102.5); 102.5 met → 102.5; 102.5 met → 103.75 → 105.
+		{"fractional steps", &small, []store.Attempt{at100, at102, at102}, 105},
+		// Legacy: two misses against the unrounded 105 → 94.5 → 95.
+		{"legacy", &inc, []store.Attempt{at100, attempt(100, &start, true), attempt(100, &start, true)}, 95},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			prog := &model.Progression{Type: model.ProgressionLinear, IncrementKG: tc.increment, DeloadAfter: &two}
-			got := NextTargetKG(pe, prog, tc.attempts, 0)
-			if got == nil || *got != tc.want {
-				t.Fatalf("target = %v, want %g", got, tc.want)
+			if got := NextTargetKG(pe, prog, tc.attempts, 0); got == nil || *got != tc.want {
+				t.Fatalf("target = %s, want %g kg", kgString(got), tc.want)
+			}
+			without := make([]store.Attempt, len(tc.attempts))
+			for i, a := range tc.attempts {
+				a.ShownKG = nil
+				without[i] = a
+			}
+			if got := NextTargetKG(pe, prog, without, 0); got == nil || *got != tc.want {
+				t.Fatalf("without shown_target_kg: target = %s, want %g kg", kgString(got), tc.want)
 			}
 		})
 	}
-	// The plan's target was lowered from 100 to 80 after two sessions shown 100: 100 was never served under the
-	// edited plan, so the attempts replay from 80 (both met: 85, then 90), as without the field.
+	// The plan's target was lowered from 100 to 80 after two sessions shown 100: the attempts replay from 80
+	// (both met: 85, then 90). The edit is not lost.
 	edited := 80.0
 	lowered := model.PlanExercise{TargetKind: model.TargetKG, TargetValue: &edited, Sets: 3, RepsMax: 5}
-	for _, tc := range []struct {
-		name     string
-		attempts []store.Attempt
-		want     float64
-	}{
-		{"plan edit ignores an older shown", []store.Attempt{at100, at100}, 90},
-		{"plan edit without field", []store.Attempt{without, without}, 90},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			prog := &model.Progression{Type: model.ProgressionLinear, IncrementKG: &inc, DeloadAfter: &two}
-			got := NextTargetKG(lowered, prog, tc.attempts, 0)
-			if got == nil || *got != tc.want {
-				t.Fatalf("target = %v, want %g", got, tc.want)
-			}
-		})
+	prog := &model.Progression{Type: model.ProgressionLinear, IncrementKG: &inc, DeloadAfter: &two}
+	if got := NextTargetKG(lowered, prog, []store.Attempt{at100, at100}, 0); got == nil || *got != 90 {
+		t.Fatalf("plan edit ignores an older shown: target = %s, want 90 kg", kgString(got))
+	}
+}
+
+// RFT-188 review: a late sync must not resurrect a target from an unrelated served history. Plan 101 kg, +1 kg,
+// deload after one miss; every session was shown the target served at its start:
+//
+//	B (shown 100) meets 100 → served 102.5 (accumulator 102); C (shown 102.5) lifts 100 → miss → served 92.5;
+//	then A (started before B, shown 100, lifted 95) syncs late.
+//
+// The replay ignores shown_target_kg (option b of the review, D352): A misses 100 → 90; B is judged against 90 and
+// meets → 91; C is judged against round(91) = 90 and meets → 92 → 92.5. The late-sync clause of 8766ed51 judged B
+// against its shown 100, advanced from it to 101, then ignored C's shown 102.5 (never served by this replay), so C
+// counted as met at 100 and the plan served 102.5 instead of a value from the deloaded line.
+func TestNextTargetKGLateSyncAfterDeload(t *testing.T) {
+	start, inc, one := 101.0, 1.0, 1
+	pe := model.PlanExercise{TargetKind: model.TargetKG, TargetValue: &start, Sets: 3, RepsMax: 5}
+	prog := &model.Progression{Type: model.ProgressionLinear, IncrementKG: &inc, DeloadAfter: &one}
+	attempt := func(weight, shown float64) store.Attempt {
+		reps, at := 5, time.Now()
+		set := model.Set{Reps: &reps, WeightKG: &weight, CompletedAt: &at}
+		return store.Attempt{ShownKG: &shown, Sets: []model.Set{set, set, set}}
+	}
+	a, b, c := attempt(95, 100), attempt(100, 100), attempt(100, 102.5)
+	// What the app was served before A arrived: B alone, then B and C.
+	if got := NextTargetKG(pe, prog, []store.Attempt{b}, 0); got == nil || *got != 102.5 {
+		t.Fatalf("after B: %s, want 102.5 kg", kgString(got))
+	}
+	if got := NextTargetKG(pe, prog, []store.Attempt{b, c}, 0); got == nil || *got != 92.5 {
+		t.Fatalf("after B, C: %s, want 92.5 kg", kgString(got))
+	}
+	if got := NextTargetKG(pe, prog, []store.Attempt{a, b, c}, 0); got == nil || *got != 92.5 {
+		t.Fatalf("after the late A: %s, want 92.5 kg (not 102.5)", kgString(got))
 	}
 }

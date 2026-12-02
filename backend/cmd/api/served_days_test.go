@@ -111,6 +111,36 @@ func TestServedListsSkippedMidnight(t *testing.T) {
 	}
 }
 
+// The Strain breakdown lists the sessions behind its stored muscular load: scoring's day (midnight as
+// time.ParseInLocation answers it, 23:00 the evening before in Santiago on 2026-09-06), not the served civil
+// day (the architect's review of #308, finding 2). A session at 23:30 on 09-05 feeds the stored 09-06 load.
+func TestDayStrainSessionsScoringWindow(t *testing.T) {
+	rig := newRecoveryRig(t)
+	user := rig.user()
+	ctx := context.Background()
+	if _, err := rig.pool.Exec(ctx, `UPDATE users SET tz='America/Santiago' WHERE id=$1`, user); err != nil {
+		t.Fatal(err)
+	}
+	_, start := boundaryClock(t, "America/Santiago", "2026-09-05T23:30:00-04:00")
+	session := uuid.New()
+	if _, err := rig.st.SaveSession(ctx, user, model.Session{ID: session, StartedAt: start, Status: model.SessionInProgress}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.CompleteSession(ctx, user, session, store.Completion{EndedAt: start.Add(45 * time.Minute), MuscularTRIMP: 40}); err != nil {
+		t.Fatal(err)
+	}
+	trimp := 40.0
+	row := model.DailyScore{Day: "2026-09-06", State: model.StateCalibrating, ModelVersion: ptr(scoring.ModelVersion)}
+	if _, err := rig.st.UpsertDailyScore(ctx, user, store.ScoreRow{DailyScore: row, Load: store.DayLoad{MuscularTRIMP: &trimp}}); err != nil {
+		t.Fatal(err)
+	}
+	var out model.DayDetail
+	rig.call(user, http.MethodGet, "/v1/days/2026-09-06", nil, http.StatusOK, &out)
+	if out.Strain == nil || len(out.Strain.Sessions) != 1 || out.Strain.Sessions[0].ID != session {
+		t.Fatalf("strain %+v, want the 23:30 session behind the stored muscular load", out.Strain)
+	}
+}
+
 func TestVO2TilesSkippedMidnight(t *testing.T) {
 	ctx := context.Background()
 	st := store.New(testPool(t))

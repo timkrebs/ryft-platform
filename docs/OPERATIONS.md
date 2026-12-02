@@ -2919,31 +2919,18 @@ instead, because the role has the new password, `$REV` logs in with the old one,
 trips for the whole role); or the smoke still fails on `$REV` (the cause isn't the code: the
 database, Supabase, Pub/Sub).
 
-For Train progression (D349, D352), roll forward if the alternative is a revision that predates #305
-(`e894ffc`). That revision compares every attempt with the unrounded target and deloads 10 % off it.
-The 0092 cutoff stays in the database. After a roll forward, sessions started during the rollback
-window are judged under the shown rule, although the user was shown targets under the old rule. That includes
-plans created in the window, whose cutoff is `-infinity`. If you must roll back past #305, write down the window
-(`<start>` and `<end>` in ISO 8601 UTC) and, after the roll forward, run this as the schema owner (`postgres`, the
-migrate job's database role):
-
-```sql
-UPDATE public.plans p SET progression_as_shown_from = '<end>'::timestamptz
-WHERE p.progression_as_shown_from < '<end>'::timestamptz AND EXISTS (
-  SELECT 1 FROM public.sessions s JOIN public.plan_days d ON d.plan_id = p.id
-  WHERE s.status = 'completed' AND s.started_at >= '<start>'::timestamptz AND s.started_at < '<end>'::timestamptz
-    AND (s.plan_day_id = d.id OR EXISTS (
-      SELECT 1 FROM public.session_exercises e JOIN public.plan_exercises x ON x.id = e.plan_exercise_id
-      WHERE e.user_id = s.user_id AND e.session_id = s.id AND x.plan_day_id = d.id)));
-```
-
-It moves the cutoff of each plan with a completed session in the window to the window's end, so those sessions
-replay under the old rule they were shown under. The cost: sessions of those plans between the original cutoff and
-`<start>` become legacy too, and their plan's next target can move by up to one 2.5 kg step. Prefer a roll forward.
-Once the app sends `shown_target_kg`, roll forward
-and never roll back past RFT-188. An older API rejects the unknown field with `400` on
-`PUT /v1/sessions/{id}`. New sessions that carry the shown target supply their own reference weight.
-Sessions from builds without the field still need the cutoff, so keep the column.
+For Train progression (D349, D352), roll forward; don't roll back past #305 (`e894ffc`). That older revision
+compares every attempt with the unrounded target and deloads 10 % off it. Sessions started while it runs are shown
+targets under that rule, but once #305 or later is back they replay under the shown rule: the 0092 cutoff
+(`plans.progression_as_shown_from`) is one instant per plan and stays where 0092 put it (a plan created in the window
+has `-infinity`). Those plans' next targets can then move by up to one 2.5 kg step, or a deload can come one miss
+early or late. Don't move the cutoff to cover the window: it is plan-wide, so it would reclassify the plan's attempts
+from before the window too, and move targets the user has already been served. This runbook has no repair for it: a
+rollback past #305 is the owner's decision. Write down the window (`<start>` and `<end>`, ISO 8601 UTC) and tell the
+owner. Replaying the window correctly needs a separate record of rollback intervals that the replay reads, and
+nothing records them yet. Once the app sends `shown_target_kg`, also never roll back past RFT-188: an older API
+rejects the unknown field with `400` on `PUT /v1/sessions/{id}`. The replay stores the field but doesn't use it yet
+(D352).
 
 **The hold.** It replaces D175's hold on EKS:
 

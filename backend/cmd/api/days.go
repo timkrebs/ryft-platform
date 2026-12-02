@@ -453,7 +453,10 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Strain = scoring.DayStrainFrom(load)
 		if out.Strain != nil {
-			sessions, err := h.st.SessionSummaries(ctx, user.ID, start, end, model.SessionCompleted, true)
+			// The sessions behind the stored muscular load: the scoring engine's legacy day (from midnight as
+			// time.ParseInLocation answers it), as for the hypnogram below, not the civil day (D352).
+			d, _ := time.ParseInLocation(dayLayout, day, loc)
+			sessions, err := h.st.SessionSummaries(ctx, user.ID, d, d.AddDate(0, 0, 1), model.SessionCompleted, true)
 			if err != nil {
 				httpx.Fail(w, r, err)
 				return

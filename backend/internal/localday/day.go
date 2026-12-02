@@ -32,17 +32,15 @@ func DayStartIn(year int, month time.Month, day int, loc *time.Location) time.Ti
 }
 
 // ClockIn resolves a wall time on a civil date. Where the clock skips midnight, midnight and the times in the
-// skipped hour resolve to the day's first instant (the transition), not to the date before.
+// skipped hour resolve to the day's first instant (the transition). time.Date resolves those wall times either an
+// hour early, on the date before (America/Santiago), or an hour late (Africa/Cairo: 00:30 becomes 01:30), so the
+// requested wall time is compared with the wall clock at the day's first instant before time.Date is asked.
 func ClockIn(year int, month time.Month, day, hour, minute int, loc *time.Location) time.Time {
 	start := DayStartIn(year, month, day, loc)
-	if hour == 0 && minute == 0 {
+	if sh, sm, _ := start.Clock(); hour*60+minute <= sh*60+sm {
 		return start
 	}
-	at := time.Date(year, month, day, hour, minute, 0, 0, loc)
-	if at.Before(start) {
-		return start
-	}
-	return at
+	return time.Date(year, month, day, hour, minute, 0, 0, loc)
 }
 
 // civilDate is t's local date as midnight UTC, for comparisons.

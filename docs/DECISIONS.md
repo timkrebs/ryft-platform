@@ -9973,23 +9973,39 @@ All three are computed on read: no stored number moves, no model version, no res
   from its date in the user's zone. September 6 in Santiago begins at 01:00 and ends at the next midnight.
   Fitness tiles, workout and session lists, Sleep Planner and ranges, Insights, journal ranges, morning
   notifications, and live Nutrition-to-Recovery and coaching reads use these dates. The day hypnogram keeps
-  the scoring engine's midnight so it shows the night used for the stored score. The stored coaching
-  forecasts, caffeine calibration, check-in scoring and import dependencies retain their original windows.
-- **Shown target.** The app can send the target it displayed once a session response carries the key.
-  Migration 0094 stores it on the exercise. An old build's omitted or null value preserves it and an
-  out-of-range number clears it. Imports ignore it. Replay credits a delayed attempt against its displayed
-  target when that target is one the replay served before (a late sync). A displayed target the replay never
-  served comes from before an edit of the plan's target and is ignored (code review: otherwise lowering a plan
-  from 100 to 80 kg would be lost). The unrounded accumulator is kept when the displayed and replayed targets
-  agree, and legacy attempts keep the pre-0092 rule. Existing sessions start with a null target and replay as
-  before. The finding's sequence (100 kg + 5, both met at 100, the first synced late) now credits both: the next
-  target is 105 kg with no miss counted.
+  the scoring engine's midnight so it shows the night used for the stored score. The day's `strain.sessions`
+  uses the scoring window for the same reason: it lists the sessions behind the stored muscular load
+  (architect's review, finding 2). The stored coaching forecasts, caffeine calibration, check-in scoring and
+  import dependencies keep their original windows. A wall time on a day whose midnight is skipped is compared
+  with the day's first instant before `time.Date` resolves it. Go resolves skipped times an hour early in
+  Santiago and an hour late in Cairo (2026-04-24: 00:30 became 01:30), so both now resolve to the transition
+  (finding 3).
+- **Shown target: stored, not used (amended after the architect's review, finding 1).** The app can send the
+  target it displayed once a session response carries the key. Migration 0094 stores it on the exercise. An old
+  build's omitted or null value preserves it, and an out-of-range number clears it. Imports ignore it.
+  `NextTargetKG` does not read it and is the #305 (D349) rule again. The first version credited a late attempt
+  against its displayed target when the replay had served that weight before. The review found a sequence with
+  no plan edit where that loses a served target: `target_value` 101, +1 kg, deload after one miss; B meets 100
+  (102.5 served), C lifts 100 against 102.5 (92.5 served), then an earlier missed A syncs. The rule advanced B
+  from the rounded 100, no longer recognised C's 102.5, credited C's miss, and served 102.5. A rounded snapshot
+  carries neither the unrounded target, the miss streak nor the plan revision that produced it. Every rule on it
+  alone that the scoring-scientist and the lead checked either loses a plan edit (a deload off a shown weight from
+  before the edit) or a served target (a deload off the replay weight ends that sequence at 80). So this PR takes
+  option (b): store the field and leave the late-sync improvement out. The replay gives that sequence 92.5
+  (`TestNextTargetKGLateSyncAfterDeload`). A late attempt is still judged against the replay's weight, not the
+  one it was shown: in the original case (100 kg + 5, both met at 100, the first synced late) the next target is
+  105 kg with one miss counted. **For the owner:** fixing that needs the progression state and plan revision
+  stored with each prescription, either a token the app echoes or a server-side prescription log. That is a
+  contract and model change for a later ticket.
 - **Not moved.** `GET /v1/days`' default `from` stays today − 29 (now stepped on the civil date), whatever `to`.
 - **Overlap with RFT-186 (#306).** Both fix `scoring.VO2MaxOn` the same way. Whichever merges second takes either
   version.
-- **Rollbacks.** The Operations runbook records the cutoff procedure for a rollback past #305. Roll forward
-  once an app sends the new field because an older revision rejects that save.
+- **Rollbacks (amended, finding 4).** The runbook no longer moves the 0092 cutoff. The cutoff is plan-wide, so
+  moving it also reclassified the plan's attempts from before the window (one went from 102.5 next to 90). A
+  rollback past #305 is the owner's decision: after a roll forward, the window's sessions replay under the
+  shown rule, and repairing that needs a separate record of rollback intervals. Roll forward once an app sends
+  the new field, because an older revision rejects that save.
 - **Heart-rate recovery.** The day tiles take the day's PostgreSQL mean directly, with one decimal rounding in
   SQL. The raw floating-point `HRRMean` helper is removed.
-- **What moves.** Served boundaries and the progression target computed on read. No stored score or model
+- **What moves.** Served boundaries only; the progression target is the one main serves. No stored score or model
   version moves and no rescore is needed.

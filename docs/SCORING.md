@@ -488,17 +488,27 @@ An attempt is a completed session whose exercise names the plan exercise
 (`plan_exercise_id`), or — when it names none — the same exercise on a session started
 from that plan day.
 
-For a session started at or after the cutoff, replay uses `shown_target_kg` when it differs from
-the replay's rounded target by more than 0.01 kg and equals a rounded target the replay served
-before that attempt: a session synced late (D352). A shown weight the replay never served comes from
-before an edit of the plan's target and is ignored (`TestNextTargetKGDelayedSync`, "plan edit").
-For example, a repeating plan at 100 kg with `increment_kg` 5 and two sessions both shown 100 kg and
-both met, the first synced after the second: both count as met and the next target is 105 kg. Without
-the field, the second is judged against 105 kg, misses, and the next target is still 105 kg with one miss
-counted. A met attempt advances from the reported weight by `increment_kg`. A miss keeps the replay target and counts toward a deload, which rounds
-90 % of the reported weight to 2.5 kg. An absent value or a value within 0.01 kg uses the replay
-as above, including the unrounded accumulator for fractional increments. Legacy attempts retain
-the pre-cutoff rule.
+**The shown weight is stored, not used (D352).** A session exercise carries `shown_target_kg`, the
+weight the app showed when the session started. The replay does not read it: every attempt, including one
+synced late, is replayed in start order against the replay's own weight, the rule above
+(`TestNextTargetKGIgnoresShown`). So a session synced late can still be judged against a weight it was
+not shown: a plan at 100 kg with `increment_kg` 5 and `deload_after` 2, two sessions both shown and
+met at 100 kg, the first synced after the second, replays as 100 met → 105, then 100 against 105, a miss
+(one of two): the next target is 105 kg and the late session is not credited.
+A rule on the shown weight alone cannot fix that without a worse error. The shown weight is rounded
+to 2.5 kg, so it carries neither the unrounded target, the miss streak nor the plan revision it was served
+under, and the replay rebases on the current `target_value` (an edit is retroactive), so a snapshot from
+before an edit cannot be told apart from a current one. The RFT-188 review sequence
+(`TestNextTargetKGLateSyncAfterDeload`): `target_value` 101, `increment_kg` 1, `deload_after` 1; B (shown
+100) meets 100 → 102.5 is served; C (shown 102.5) lifts 100 → miss → 92.5 is served; then A (started
+before B, shown 100) misses and syncs late. Crediting B against its shown 100 advanced from 100 to 101,
+then C's shown 102.5 was no longer a weight that replay produced, C counted as met at 100, and the
+plan served 102.5 instead of 92.5. Judging every attempt against its shown weight and deloading
+off the shown weight loses a plan edit (100 → 80 replayed from the old 100); deloading off the replay's
+weight ends the review sequence at 80 instead of 92.5. The replay above gives 92.5 (A misses 100 → 90;
+B meets 90 → 91; C meets 90 → 92 → 92.5). Using the field needs the progression state and plan
+revision stored with each prescription (a token the app echoes, or a server-side prescription log): a
+later model change.
 
 **Assisted sets** (model 2026.10.2, D134). `Set.assist_kg` is the support a `bodyweight`
 set had: an assistance machine's counterweight or a band, in kg (validation keeps it to
