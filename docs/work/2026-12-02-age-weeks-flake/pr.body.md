@@ -18,7 +18,8 @@ Other candidates I checked and ruled out:
 
 One rule in one place, `store.ageInputsChanged`, called by `eraseAgeAfterProfileChange`: a PATCH erases when the sex, the birth year or **the weight the weeks use** changes.
 - That weight is the reading `GET /v1/age` picks (`scoring.CurrentWeighIn` of the manual entry and, with `sync.fitness_types` on, the newest HealthKit weigh-in), to the tenth, before and after the PATCH (`store.usedWeightTenths`). A set, clear, replacement or re-send erases only when it changes or disappears; the #293 overtake still erases.
-- **After the architect's review (item 1):** a set, clear or replacement that leaves that weight as it was (70.04 over a Health 70.0, a clear over the same Health weight) no longer erases. No unconditional purge on clear: privacy 2026-12-01 §8 deletes on a change of the profile weight, which §3 defines as the newest weigh-in, and the weeks hold only its value.
+- **After the architect's review (item 1):** a set, re-send or replacement that leaves that weight as it was (70.04 over a Health 70.0) no longer erases.
+- **After the narrow review of that round (privacy):** a PATCH that **clears** a set manual weight always erases the weeks and advances `age_rev`, whatever the fallback weight. Weeks saved with a manual 80 kg keep VO₂max components derived from it after a newer Health 70 kg, which the operator export reads; deleting the input deletes what was derived from it.
 - **Item 2:** migration **0091** adds `users.age_rev`. Every erasing PATCH advances it under `lockApply`; the save's recheck (`now != in.Basis`) now includes it, so PATCHes that restore the profile a read saw still refuse that read's save (`503`, the next read recomputes). This gap was also on `main`.
 - Not covered (to the owner): a `sync.fitness_types` change racing a read; flag writes take no consent lock.
 
@@ -27,7 +28,7 @@ One rule in one place, `store.ageInputsChanged`, called by `eraseAgeAfterProfile
 - **New:** `TestUpdateUserSameWeightLaterKeepsAgeWeeks` uses fixed request times, so its first case fails on **every** run without the fix. It also pins the flag gate, the overtake that erases, the same tenth, and a HealthKit weight that stays newer.
 - **Changed:** `TestRyftAgeSaveRechecksSexAndWeight` asserted an erase with no HealthKit weight seeded, which was the bug. It now seeds the HealthKit weight its Codex comment describes.
 - **Unchanged:** the flaky case keeps its body and is now deterministic.
-- **Review round:** `TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges` (initial set, clear, replacement with HealthKit on, kept and erased; flag off) and `TestRyftAgeSaveRefusedAfterErasesThatRestoreTheProfile` (a snapshot held across set, HealthKit deletion, clear). Both failed on `af38cb2c` in CI (`773af698`) and pass with the fix.
+- **Review round:** `TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges` (initial set, clear, replacement with HealthKit on, kept and erased; flag off) and `TestRyftAgeSaveRefusedAfterErasesThatRestoreTheProfile` (a snapshot held across set, HealthKit deletion, clear). Both failed on `af38cb2c` in CI (`773af698`) and pass with the fix. The narrow review adds the 80 → Health 70 → clear case (erased), flips the clear over the same Health weight to erased, adds a re-send (kept) and a clear with no manual entry (kept), and asserts `age_rev` advances exactly on an erase.
 - **Not run locally:** local Postgres and PgBouncer need approval in this headless session, so the `-count=200` loop could not run here. `go vet`, gofmt and `make lint` are green; the Postgres tests run in CI's `test` and `pooler` jobs (the pooler job runs twice on this PR).
 
 ## Contract

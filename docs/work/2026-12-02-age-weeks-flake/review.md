@@ -31,4 +31,13 @@ Nits:
    `773af698` (the held save returned nil and wrote 1 week). **Fixed** in `4dfcdf8b`: migration 0091 `users.age_rev`,
    advanced by every erasing PATCH under `lockApply`, read into `ageProfile`, so the save's `now != in.Basis` refuses it.
 
+## The architect's narrow review of the fix round (head 36b86137)
+
+1. **[high, privacy] Clearing a manual weight can retain weeks derived from it** (`ryft_age.go` 527–548): manual 80,
+   newer HealthKit 70, clear → 70 = 70, weeks kept with VO₂max components from 80 (the operator export reads them).
+   **Fixed:** `ageInputsChanged` returns a change for any clear of a set manual weight, before the used-weight
+   comparison; the erase advances `age_rev`. D348 amended (the "no unconditional purge" reasoning withdrawn).
+2. **[medium] A fallback that becomes eligible during the lock wait** and 3. **[medium] an automatic rollback with
+   `age.enabled` on:** to the owner, not this PR.
+
 Out of scope, to the owner: a `sync.fitness_types` change racing a weight resend (flag writes take no consent lock).

@@ -518,14 +518,17 @@ func eraseAgeAfterProfileChange(ctx context.Context, tx pgx.Tx, user uuid.UUID, 
 // differs after the PATCH. For the weight that is the reading GET /v1/age picks (cmd/api ageWeight with
 // scoring.CurrentWeighIn: the newest of the manual entry and, with sync.fitness_types on as in readAgeFitness, the
 // newest HealthKit weigh-in, manual on a tie), to the tenth, before and after, against the same HealthKit reading. A
-// set, a clear, a new value or a new time of the manual entry erases only when that weight changes: the weeks hold
-// nothing of the weight but that value, so one that stays leaves no trace of the old entry in them. The privacy text
-// (2026-12-01, Section 8: "deleted at once when you ... change your sex or weight in your profile") asks no more; its
-// profile weight is the newest weigh-in (Section 3). Comparing the profiles alone erased the weeks (52 kept, 12
-// rebuilt) on every re-entry, and on a set or clear that left the weight as it was (the architect's review of #303).
+// set, a new value or a new time of the manual entry erases only when that weight changes, so a re-entry keeps the
+// weeks (comparing the profiles alone erased them, 52 kept and 12 rebuilt, on every re-entry). A clear of a manual
+// entry always erases, whatever weight remains: a week saved before the PATCH may hold values derived from the
+// cleared entry (the VO₂max components' expected value, which the operator export reads) though the fallback weight
+// now matches, and deleting the input deletes what was derived from it (the architect's narrow review of #303).
 // A HealthKit or flag change without a PATCH is the digest's case, not an erase.
 func ageInputsChanged(ctx context.Context, tx pgx.Tx, user uuid.UUID, before, after ageProfile) (bool, error) {
 	if before.has[0] != after.has[0] || before.sex != after.sex || before.has[2] != after.has[2] || before.birth != after.birth {
+		return true, nil
+	}
+	if before.has[1] && !after.has[1] {
 		return true, nil
 	}
 	if before.has[1] == after.has[1] && before.weight == after.weight && before.weightAt == after.weightAt {

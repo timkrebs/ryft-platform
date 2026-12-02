@@ -9735,3 +9735,14 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   `TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges` (item 1: initial set, clear and replacement with
   HealthKit on, each kept and erased, and with the flag off) and `TestRyftAgeSaveRefusedAfterErasesThatRestoreTheProfile`
   (item 2: a snapshot held across set, HealthKit deletion, clear) failed on `af38cb2c` (commit `773af698`).
+- **Amended after the architect's narrow review of the fix round (privacy, high; 2026-12-02): a clear always erases.**
+  The "no unconditional purge on clear" above was wrong. Weeks saved with a manual 80 kg, then a newer HealthKit
+  70 kg synced, then the manual entry cleared: the clear compared 70 to 70 and kept the weeks, but their VO₂max
+  components still held the expected value computed from the cleared 80 kg, and the operator export reads those
+  components directly. The weeks do keep more of the weight than its rounded value. Now a `PATCH` that **clears** a
+  set manual weight always erases the weeks and advances `age_rev`, whatever the fallback weight
+  (`ageInputsChanged`, before the used-weight comparison). Deleting an input deletes what was derived from it. Setting,
+  re-sending or replacing a weight keeps the used-weight rule (to the tenth); a `null` with no manual weight set
+  erases nothing. Test: `TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges` gains the review's 80 →
+  HealthKit 70 → clear case (erased), flips the clear over the same HealthKit weight to erased, adds a re-send of an
+  unchanged weight (kept) and a clear with no manual entry (kept), and asserts `age_rev` advances exactly on an erase.
