@@ -940,7 +940,10 @@ the Today screen has the reason within a pass of the deploy. Older days keep `nu
 
 N2R 1.1.0 combines food quality, CGM impact, fuel adequacy and penalties based on dose and timing.
 The same nighttime caffeine calibration applies to every enrolled account. It uses a fixed five-hour reference
-exposure. Alcohol uses the common dose and timing rules. The EPA+DHA depot uses the Nutrition Score's scale,
+exposure. A night adds a calibration pair only when every item logged up to bedtime has a known caffeine amount;
+a night with an item of unknown amount still shows its partial subtotal but adds no pair and does not move the
+tuning watermark (an explicit 0 mg on another item is no evidence of a true zero, D346). Alcohol uses the common
+dose and timing rules. The EPA+DHA depot uses the Nutrition Score's scale,
 with linear points from zero to 10 at 250 mg. [Calibration and context rules](architecture/nutrition/10-nutrition-to-recovery.md)
 
 For carbohydrate targets, load minutes sum duration weighted by workout intensity within the local date.
@@ -954,11 +957,14 @@ missing. With no strain, recorded HIIT and strength sessions with muscular load 
 Other workouts with unknown intensity have weight 0.5, a RYFT heuristic (about 48% heart-rate reserve). Under
 coaching, a piece of a workout split during reconciliation keeps its share of the TRIMP
 (`21 × (1 − (1 − strain/21)^share)`, the same rate), and a partner file that replaces the Apple copy of the same
-session takes that copy's strain.
+session takes that copy's strain. Coaching keeps a stored NULL strain (missing) apart from a measured 0.
+Pieces of the same activity at most one minute apart (`sessionJoinGap`) are one session for qualification,
+refuel windows and turnaround, with strain combined as `21 × (1 − Π(1 − strainᵢ/21))`; load minutes and energy
+still sum per piece.
 
 | Load tier | Rule in descending priority | Carbohydrate |
 | --- | --- | --- |
-| `ultra` | More than 150 load minutes, or a turnaround on a day that is otherwise `high`: a workout starting that day opens a refuel window, and another workout that also opens one, or the scheduled `next_workout_start_at`, starts less than 10 hours after its end | 10 g/kg |
+| `ultra` | More than 150 load minutes with at least one session that opens a refuel window, or a turnaround on a day that is otherwise `high`: a workout starting that day opens a refuel window, and another workout that also opens one, or the scheduled `next_workout_start_at`, starts less than 10 hours after its end | 10 g/kg |
 | `high` | At least 75 load minutes, or an intense endurance workout of at least 45 minutes starting that day | 8 g/kg |
 | `moderate` | At least 30 load minutes | 5 g/kg |
 | `low` | All other days | 3.5 g/kg |
@@ -975,6 +981,8 @@ The coaching plan fits protein, carbohydrate and fat to the day's energy target.
 D344 updates the plan introduced by D271.
 
 1. Maintenance `M = Base + 0.72 × NetExercise`. Base is the estimated expenditure without the exercise contribution.
+   Until a workout is measured on the day, `NetExercise` is the planned session's projected exercise, from before
+   its start until the local day ends. Base starts from the most recent positive frozen expenditure of any age.
 2. Start the target `T` at maintenance. Hypertrophy adds `Base × adjustment` (default 10%, configurable 5–15%).
    Fat loss subtracts `min(500, Base × adjustment)` (default 15%, configurable 10–20%) if the deficit is allowed.
 3. With RED availability, set `T = max(T, optimum(sex) × FFM + NetExercise)`. The optimum is 40 kcal/kg FFM for
@@ -986,8 +994,9 @@ D344 updates the plan introduced by D271.
    Protective, RED and YELLOW days raise `Cc` to at least 4.5 g/kg.
 6. The carbohydrate floor `Cf` is the largest applicable value: 130 g on every day (the adult RDA for
    carbohydrate, Institute of Medicine DRI 2005), at least 4.5 g/kg on protective, RED or YELLOW days, `Cc` on RACE
-   and TAPER_CARB_LOAD, and `min(Cc, 3.0 × mass)` on MODERATE and KEY_HIGH_INTENSITY. `Cc` is raised to `Cf` when
-   it is lower. The 3.0 g/kg training floor is a RYFT heuristic aligned with the availability marker for less than
+   and TAPER_CARB_LOAD, `min(Cc, 3.0 × mass)` on MODERATE and KEY_HIGH_INTENSITY, and the planned session's
+   minimum fueling (the fueling card's lower rate, 30 or 60 g/h, × the session's hours), so the card never asks
+   for more than the day holds. `Cc` is raised to `Cf` when it is lower. The 3.0 g/kg training floor is a RYFT heuristic aligned with the availability marker for less than
    3 g/kg on high-strain days.
 7. The fat floor `Ff(T) = max(0.6 × mass, 0.20 × T / 9)` is in grams. Protein and carbohydrate provide 4 kcal/g.
    Fat provides 9 kcal/g.

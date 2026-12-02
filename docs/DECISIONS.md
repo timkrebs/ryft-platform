@@ -9700,7 +9700,13 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   and the full class target for race and taper days, and never less than 130 g (the adult carbohydrate RDA, added
   after the scoring-scientist's review: a 60 kg rest day at FFM 45 and base 1,300 otherwise got 78 g). Pause a
   fat-loss deficit when the floors require it and raise energy only as needed to fit them. Publish the first
-  applicable reason in the open `deficit_suspended_reason` field. [Training-to-Nutrition plan](SCORING.md#training-to-nutrition-plan)
+  applicable reason in the open `deficit_suspended_reason` field. The day's carbohydrate floor also covers the
+  planned session's minimum fueling (30 or 60 g/h × hours): the fueling card is computed before the macro fit, so
+  it can never ask for more carbohydrate than the day holds (the architect's review, H1: 223 g budgeted against
+  240 g during a four-hour key ride). A planned session counts as projected exercise from its start until measured
+  exercise replaces it or the local day ends; before, it dropped out at its start while the card stayed active.
+  The 130 g floor is the adult RDA (Institute of Medicine, Dietary Reference Intakes for Energy, Carbohydrate,
+  Fiber, Fat, Fatty Acids, Cholesterol, Protein, and Amino Acids, 2005). [Training-to-Nutrition plan](SCORING.md#training-to-nutrition-plan)
 - **Rejected.** Letting the full class target raise energy on ordinary training days; capping energy at maintenance
   and cutting carbohydrate below its floor (the floors are guardrails, the raise is reported).
 - **What moves.** New coaching plans (`coachingModelVersion` 1.1.0), the budgets they feed in N2R and new adherence
@@ -9716,8 +9722,16 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   the next is a later workout that opens one too (or the planned `next_workout_start_at`), less than ten hours
   after; it extends the first workout's window to four hours and raises a `high` day to `ultra`, never a lighter
   day (the scoring-scientist's review: a 65-minute easy jog and a walk 8 h later had gone from low to ultra).
+  `ultra` from load alone also needs a qualifying session on the day: a 301-minute walk of unknown intensity
+  caps at `high` (the architect's review, M1). Reconciliation slices one recording into contiguous pieces, so
+  pieces of the same activity at most one minute apart (`sessionJoinGap`) are one session for qualification,
+  refuel windows and turnaround; their strain combines as the product of `1 − strain/21` (the inverse of the
+  slice), and load and energy still sum per piece (a 122-minute run split 61 + 61 had become a zero-gap
+  turnaround, 105 g → 406 g).
   Under coaching, reconciliation slices strain with the TRIMP share and carries the Apple copy's strain to the
-  partner file that replaces it. Sweat sodium uses wall-clock minutes. [Nutrition-to-Recovery scoring](SCORING.md#nutrition-to-recovery)
+  partner file that replaces it; coaching keeps SQL NULL and a measured 0 strain apart through the query,
+  reconciliation and the model (`StrainKnown`, M2), so a measured 0 with a heart rate weighs 0 as in plain N2R.
+  Sweat sodium uses wall-clock minutes. [Nutrition-to-Recovery scoring](SCORING.md#nutrition-to-recovery)
 - **Rejected.** Using unweighted duration alone for tiers; counting any closely spaced workouts as a turnaround;
   a 50% HRR reference (it would put a 90-minute easy ride in `high`); 0 for unknown intensity (a run without heart
   rate would count as rest).
@@ -9732,12 +9746,18 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
 - **Decision.** Use the N2R caffeine calibration for all enrolled accounts, with a five-hour exposure reference
   and measured exposures only. Alcohol uses the common rule. Coaching calibration continues for energy and
   sweat. Keep Train muscular load and the session link on the reconciled workout. Use the most recent positive
-  frozen expenditure in the prior 45 calendar days.
+  frozen expenditure of any age: inside the 45-day window from the loaded rows, before it from one indexed
+  lookup on the primary key (the architect's review, M3: a 46-day consent lapse had restarted from the prior).
+  A measured exposure is a complete one: a night's calibration pair (`caffeine_calibration_mg`) is written only
+  when every item logged up to bedtime has a known caffeine amount; another item's explicit 0 mg is no evidence
+  of a true zero (H2). The display subtotal stays partial. A saved half-life is kept only from a 1.1.0 night:
+  a night with no version or at 1.0.0 has no recorded provenance and is rebuilt from the current N2R calibration,
+  whatever the account's enrolment or setting is now (M5).
 - **Rejected.** Continuing the separate coaching regression, counting a missing exposure as zero, or falling back
   immediately to the prior estimate when yesterday has no forecast.
-- **What moves.** N2R caffeine settings and nightly scores, workout refuel allowances and new coaching plans. A
-  1.0.0 night of a coaching day without an explicit half-life saved the retired coaching value, so its refresh
-  takes the N2R calibration; every other saved night keeps its snapshot. `user_goal_profiles.caffeine_half_h` and
+- **What moves.** N2R caffeine settings and nightly scores, workout refuel allowances and new coaching plans.
+  Accounts whose logs leave caffeine out of ordinary foods add fewer calibration pairs and stay nearer the 5 h
+  prior (learning less, never from a false zero). `user_goal_profiles.caffeine_half_h` and
   `alcohol_sensitivity` stay in the schema, unread and unwritten (no migration).
 
 ## D347 — Share the omega-3 scale and refresh older N2R nights (RFT-173, 2026-12-02)
@@ -9746,8 +9766,12 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   last two local wake dates (C-04, D268).
 - **Decision.** Use the Nutrition Score's EPA+DHA scale in N2R, with linear points from zero to 10 at 250 mg.
   Release N2R and coaching 1.1.0 and keep the Nutrition Score at 1.0.0. The API's one-off
-  `n2r-recompute` command uses the tick's consent and flag gates and refreshes daily-score wake dates in
-  chronological order. [Rescoring runbook](OPERATIONS.md#nutrition-to-recovery-nights-api-n2r-recompute)
+  `n2r-recompute` command uses the tick's consent and flag gates and rebuilds each account in one transaction:
+  it resets the learned half-life, its watermark and every saved calibration exposure (older code saved partial
+  caffeine subtotals, H2), then rewrites the daily-score wake dates in chronological order with tuning, so the
+  half-life is relearned only from complete pairs. The reset's update holds the profile row the tick locks, so the
+  tick waits and sees the finished account (the architect's review, M4); a failure rolls the account back and a
+  rerun gives the same result. [Rescoring runbook](OPERATIONS.md#nutrition-to-recovery-nights-api-n2r-recompute)
 - **Rejected.** Keeping a separate point scale or advancing the Nutrition Score version for shared code.
 - **What moves.** N2R omega-3 points, scores and stored night breakdowns. The owner's job refreshes the selected
   history with the current model.

@@ -4005,10 +4005,17 @@ keep it.
 ### Nutrition-to-Recovery nights (api n2r-recompute)
 
 After the API deploy with N2R 1.1.0, use the live API image and database role to refresh stored nights beyond
-the regular tick's two-day range. The job includes today in each account's local calendar and handles 1–120
-days (default 60). It runs oldest first for dates with daily scores, under the current policy and Nutrition
-rollout. The database supplies the flag state. Dates through an account's last calibrated date can be rewritten
-without tuning caffeine again. Run this one-off job from the repository root after deployment.
+the regular tick's two-day range. The job includes today in each account's local calendar and handles 30–120
+days (default 60; at least the 29-day tuning lookback and today, so every pair tuning reads is rewritten). It runs oldest first for dates with daily scores, under the current policy and Nutrition
+rollout. The database supplies the flag state. Each account is rebuilt in one transaction: the job first resets
+its learned caffeine half-life, the calibration watermark and every saved calibration exposure (all wake dates,
+not only the window), then rewrites each night oldest first with tuning, so the half-life is relearned only from
+complete pairs (D346, D347). The reset holds the profile row the API's minute tick locks: the tick waits (it may log
+`nutrition calibration pass failed` on its 8 s timeout and retries next minute) and sees the finished account.
+Each account has two minutes; one that runs out is rolled back and counted in `failed`. Nights older than `-days`
+keep their scores but lose their calibration pairs; N2R exists since 2026-11-24 (D268), so the default 60
+covers all of it. Rewritten nights carry the job's start as `processed_at`, so each later night of the rebuild
+sees the earlier ones. Run this one-off job from the repository root after deployment.
 
 ```bash
 P=ryftlab-prod R=europe-west1
@@ -4031,7 +4038,8 @@ Look for `n2r recomputed` with `user_id` and `nights` for each eligible account,
 with `accounts`, `nights`, `no_consent`, `failed` and `n2r_version`. An enrolled account without a consent to the
 policy in force is skipped (`n2r recompute skipped, no consent`) and counted in `no_consent`: after a new privacy
 version, run the job again (create, execute, delete) once those accounts have consented. If an account fails, the job exits 1. Retry the execution
-before deleting the job. A retry rewrites the same nights and respects the last calibrated date.
+before deleting the job. A failed account is rolled back whole; a retry rebuilds it from the same reset and gives
+the same result.
 
 ## RYFT Age
 

@@ -72,3 +72,37 @@ of a 1.0.0 night: accepted; coaching exists only for the owner, who is still enr
 1,901 / 2,776 / 3,651 / 2,730 kcal (the audit's table), C-02 gives B7 high 560 g and B8 ultra 700 g, C-23 fails, the
 floors and RDA tests fail. C-04 (old points 8 / 7 / 3.5) and C-24 (0 g) were run red by Codex. The Postgres-guarded
 store tests (C-03 REC1, the coaching calibration, C-26 store, the recompute) did not run locally; CI runs them.
+
+## Architect (Codex, adversarial, `--base origin/main`, on f94eb8b) and the one fix round
+
+| # | Finding | Reproduced on f94eb8b | Fix (one rule, one choke point) | Test |
+|---|---|---|---|---|
+| H1 | Fueling minimum above the day's carbs | Yes: 223 g budgeted vs 240 g during a 4-h key ride (60 kg, FFM 45, base 1,700), and the planned exercise dropped out at the start | `periodization.Plan`: the fueling card is computed first and the carb floor includes `CarbMinGPerH × hours`; `store.plannedExerciseKcal`: the planned session counts from before its start until a measured workout or the day's end | `TestCarbTargetCoversSessionFuelingMinimum`, `TestPlannedExerciseCountsFromTheStartUntilMeasured` |
+| H2 | Sparse caffeine logs as true zeros | Yes (score level): a 0 mg item + a coffee without amount gave a non-nil comparison value, which f94eb8b persisted as the pair | `score.CaffeineCalibrationMg`: the pair is written only when every item to bedtime has a known caffeine amount; tuning gates on it | `TestCaffeineCalibrationMgNeedsCompleteExposure`; CI: `TestN2RCalibrationIgnoresIncompleteCaffeineLog` |
+| M1 | Ultra without a qualifying session; fragments as two workouts | Yes: 301-min walk → ultra 700 g; 61 + 61 split run → ultra, 406 g (unsplit: high, 105 g) | `workoutBudget`: ultra from load needs a qualifying session; `joinSessions` merges same-activity pieces ≤ 1 min apart before qualification, windows and turnaround | `TestUltraNeedsQualifyingSessionM1`, `TestReconciledFragmentsAreOneSessionM1` |
+| M2 | Measured zero strain dropped by coaching | Yes (unit): `Model()` returned nil for a measured 0 | `wearables.Workout.StrainKnown` from `w.strain IS NOT NULL`; Model, Slice and Reconcile carry it | `TestMeasuredZeroStrainSurvives`; CI: `TestCoachingKeepsMeasuredZeroStrain` |
+| M3 | Learned expenditure resets after 45 days | Yes: 46-day gap → 0, want 2,450 | `readEarlierFrozenTDEE` (PK lookup, `LIMIT 1`) seeds `latestFrozenTDEE`, no age limit | `TestLatestFrozenTDEEReachesPastTheWindow`; CI: `TestCoachingBaseSurvivesMissingFrozenForecast` (2 and 46 days) |
+| M4 | Live tick ahead of the recompute | Not locally (needs Postgres); by code: f94eb8b committed one night per transaction (`n2r_calibration.go:133`), so the tick could tune in between | `RecomputeN2RNights`: one transaction per account; `resetN2RCalibration` first (locks the profile row the tick locks), then the nights oldest first with tuning | CI: `TestN2RRecomputeRebuildsCalibration`, `TestN2RRecomputeHoldsAccountLock` |
+| M5 | Retired half-life relabelled 1.1.0 | Yes: kept 7 h after unenrolment / explicit setting | `keptN2RHalfLife`: NULL/1.0.0 rows never contribute; a rebuild ignores every saved value | `TestKeptN2RHalfLifeByRecordedProvenance` |
+
+The 130 g floor is the adult RDA (IOM DRI 2005), cited in D344 and SCORING.md. Consequence of H2 for the owner:
+foods imported without a caffeine value (most OFF items) make the night incomplete, so calibration learns more
+slowly and stays nearer the 5 h prior.
+
+### code-reviewer on the fix round (read-only, uncommitted diff on f94eb8b)
+
+No blockers; all seven findings addressed; UNION column count (24) and lock order (profile, then baselines) checked.
+Should-fix: (1) the rebuild transaction has no time limit and the tick (8 s) waits on the profile row; (2)
+`TestN2RRecomputeHoldsAccountLock` passes on the old code too (M4's red test is `TestN2RRecomputeRebuildsCalibration`);
+(3) `processed_at=now()` is the transaction start, so inside one rebuild transaction a rewritten night is hidden from
+the next nights' coaching history (`processed_at<=asOf`); (4) the reset clears pairs of the whole account while
+`-days` may be shorter than the 29-day tuning lookback. Nits: hiking > 60 min qualifies at any intensity; H2 is strict
+(catalog items without a caffeine key); `joinPiece` keeps the first piece's AvgHR.
+
+Lead's disposition: (1) fixed in part: each account's rebuild gets two minutes (`recomputeAccountTimeout`), so a
+stuck account cannot hold its profile row for the whole job; the tick still waits on the row during a rebuild
+(8 s, retried next minute, one-off job, coaching only for the owner): `SKIP LOCKED` in the tick is left for the
+owner. (2) kept as an extra guard; M4's red test is `TestN2RRecomputeRebuildsCalibration`. (3) fixed: a rebuild
+stamps its nights with the job's `now` (`coalesce($17, now())`; the tick unchanged). (4) fixed: `-days` is 30–120
+(29-day lookback and today). Nits: hiking left as D345's endurance rule (open in D345); H2's strictness accepted and
+reported to the owner; AvgHR of a joined session unused by the tier rules, left.
