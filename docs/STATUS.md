@@ -1,5 +1,21 @@
 # RYFT platform — status
 
+## RFT-173 RYFT Age daily inputs (2026-12-02, D339)
+
+- **Done.** Model 2026.12.1 counts heart-zone minutes only on days with heart rate and removes overlaps between
+  workout averages and sampled time. RYFT Age uses each day's own resting HR and treats in-bed-only device nights
+  as time in bed. See RYFT_AGE.md §12 for the cutoff on older rows.
+- **On deploy.** Before enabling `age.enabled`, the owner runs the one-off Cloud Run job with
+  `--args=rescore,-days,455` per OPERATIONS.md → Rescoring → Every account on GCP (455 days cover the 52 retained
+  weeks and their 91-day windows; a failed run is repeated as is, stored weeks wait for their window). The next
+  eligible age read rebuilds weekly rows. No migration.
+- **Review round (architect's Codex review).** Zero heart-rate readings and zero workout averages count as missing;
+  equal-timestamp samples keep a workout's average; RYFT Age uses the union of overlapping in-bed segments
+  (`details.sleep_in_bed_union_min`); the rescore covers 455 days in ≤ 400-day chunks. D339 amended.
+- **Open.** The golden files were moved by hand (model version, and the `rhr_carried` / `sleep_in_bed_only` keys the
+  generator's users get); CI's Postgres-backed `TestGoldenScores` and engine tests are the check. `age.enabled`
+  stays off until the rescore has finished.
+
 ## Train writes need a consent (2026-12-01, D338)
 
 - **Done:** `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`,

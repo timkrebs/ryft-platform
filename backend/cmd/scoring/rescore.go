@@ -11,24 +11,28 @@ import (
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/db"
 	"github.com/timkrebs/ryft/internal/httpx"
+	"github.com/timkrebs/ryft/internal/ryftage"
 	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
-// rescore recomputes the last -days days of every user with the current
-// scoring rules, oldest first so the baselines build up, then exits. It runs
+// rescore recomputes the last -days dates of every user with the current
+// scoring rules, oldest first so the baselines build up, then exits. The default,
+// ryftage.RescoreDays (455), reaches the oldest window of the RYFT Age history; the
+// engine takes at most scoring.MaxRangeDays per call, so the range runs in chunks
+// (rescoreChunks). It runs
 // with scoring's own role and credentials, on GCP as a one-off Cloud Run job
 // (docs/OPERATIONS.md → Rescoring, D337), locally through scripts/rescore_all.sh;
 // no user tokens, no admin key, no recompute gate.
 func rescore(args []string) int {
 	fs := flag.NewFlagSet("rescore", flag.ContinueOnError)
-	days := fs.Int("days", scoring.MaxRangeDays, "days back from each user's local today (max 400)")
+	days := fs.Int("days", ryftage.RescoreDays, "dates back from each user's local today, today included (max 455)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
 	log := httpx.Logger("scoring-rescore")
-	if *days < 1 || *days > scoring.MaxRangeDays {
-		log.Error("days must be 1-400", "days", *days)
+	if *days < 1 || *days > ryftage.RescoreDays {
+		log.Error("days must be 1-455", "days", *days)
 		return 2
 	}
 	ctx, st, engine, done, err := offline(log)
@@ -55,14 +59,19 @@ func rescore(args []string) int {
 			skipped++
 			continue
 		}
-		today := time.Now().In(loc)
-		from := today.AddDate(0, 0, -(*days - 1)).Format("2006-01-02")
-		if err := engine.ComputeRange(ctx, id, from, today.Format("2006-01-02")); err != nil {
-			log.Warn("rescore user", "user_id", id, "err", err)
+		chunks := rescoreChunks(time.Now().In(loc), *days)
+		var rerr error
+		for _, c := range chunks {
+			if rerr = engine.ComputeRange(ctx, id, c.from, c.to); rerr != nil {
+				break
+			}
+		}
+		if rerr != nil {
+			log.Warn("rescore user", "user_id", id, "err", rerr)
 			failed++
 			continue
 		}
-		log.Info("user rescored", "user_id", id, "from", from, "n", i+1, "of", len(users))
+		log.Info("user rescored", "user_id", id, "from", chunks[0].from, "chunks", len(chunks), "n", i+1, "of", len(users))
 	}
 	log.Info("rescore done", "users", len(users), "skipped", skipped, "failed", failed, "model_version", scoring.ModelVersion,
 		"took", time.Since(start).Round(time.Second).String())
@@ -70,6 +79,25 @@ func rescore(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// dayRange is an inclusive range of local dates, YYYY-MM-DD.
+type dayRange struct{ from, to string }
+
+// rescoreChunks splits the last days dates up to and including today into consecutive ranges of at most
+// scoring.MaxRangeDays dates (the engine's cap, D22), oldest first, with no gap and no overlap.
+func rescoreChunks(today time.Time, days int) []dayRange {
+	last := ryftage.CivilDate(today)
+	var chunks []dayRange
+	for from := last.AddDate(0, 0, -(days - 1)); !from.After(last); {
+		to := from.AddDate(0, 0, scoring.MaxRangeDays-1)
+		if to.After(last) {
+			to = last
+		}
+		chunks = append(chunks, dayRange{from.Format(time.DateOnly), to.Format(time.DateOnly)})
+		from = to.AddDate(0, 0, 1)
+	}
+	return chunks
 }
 
 // offline opens the database for a one-off subcommand with scoring's own role. It reads

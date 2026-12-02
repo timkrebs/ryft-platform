@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/ryftage"
 )
 
 func seedAgeWeek(t *testing.T, pool *pgxpool.Pool, user uuid.UUID, day string) {
@@ -753,5 +755,177 @@ func TestCurrentConsentSQLHoldsItsUserParameterOnce(t *testing.T) {
 	cutoff := ageCutoffSQL("$2", "$3")
 	if strings.Contains(cutoff, "$1") || strings.Count(cutoff, "user_id=u.id") != 1 {
 		t.Fatalf("the cutoff must take the account from the enclosing users row only: %s", cutoff)
+	}
+}
+
+const ageInputModel = "2026.12.1"
+
+func admitTestAgeDay(row ageDayRow) ryftage.Day {
+	return admitAgeDay(row, AgeRead{
+		BirthYear: 1990,
+		Location:  time.UTC,
+		HasZoneModel: func(version string) bool {
+			switch version {
+			case "2026.11.3":
+				return ryftage.FirstZoneModel == "2026.11.3"
+			case ageInputModel, "2026.12.2":
+				return true
+			default:
+				return false
+			}
+		},
+	})
+}
+
+func ageTestRow(day time.Time) ageDayRow {
+	start, end := day.Add(30*time.Minute), day.Add(7*time.Hour)
+	return ageDayRow{
+		key:     day.Format(time.DateOnly),
+		version: ptr(ageInputModel),
+		day:     ryftage.Day{Steps: 8000, ZoneMinutes: ptr(60), AwakeHR: 300, AllHR: 600},
+		minutes: ptr(390), start: &start, end: &end,
+	}
+}
+
+func TestAgeDayInputModelFloor(t *testing.T) {
+	day := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	for _, version := range []*string{nil, ptr("garbage"), ptr("2026.11.3"), ptr(ageInputModel), ptr("2026.12.2")} {
+		row := ageTestRow(day)
+		row.version, row.day.RestingHR = version, ptr(62.0)
+		d := admitTestAgeDay(row)
+		want := version != nil && (*version == ageInputModel || *version == "2026.12.2")
+		if (d.ZoneMinutes != nil) != want || (d.AwakeHR == 300) != want ||
+			(d.RestingHR != nil) != want || (d.Night != nil) != want || d.Steps != 8000 {
+			label := "<nil>"
+			if version != nil {
+				label = *version
+			}
+			t.Errorf("model %s: zone=%t, awake=%d, resting HR=%t, night=%t, steps=%d; want daily inputs admitted=%t and steps=8000",
+				label, d.ZoneMinutes != nil, d.AwakeHR, d.RestingHR != nil, d.Night != nil, d.Steps, want)
+		}
+	}
+}
+
+// Overlapping same-source in-bed segments sum to more than the night (720 for a 420-minute night): an in-bed-only
+// night takes the union the writer stored in details, never in_bed_min (D339). Without a union there is no device night.
+func TestAgeInBedOnlyNightUsesTheStoredUnion(t *testing.T) {
+	day := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		union      *int
+		wantNight  bool
+		wantMinute int
+	}{
+		{"union below the summed segments", ptr(420), true, 420},
+		{"no union", nil, false, 0},
+		{"zero union", ptr(0), false, 0},
+		{"negative union", ptr(-5), false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := ageTestRow(day)
+			row.minutes, row.sleepInBedOnly, row.inBedUnion = ptr(351), true, tc.union
+			d := admitTestAgeDay(row)
+			if (d.Night != nil) != tc.wantNight || d.Night != nil && (d.Night.Minutes != tc.wantMinute || !d.Night.InBedOnly) {
+				t.Fatalf("night = %+v; want present=%t with %d minutes", d.Night, tc.wantNight, tc.wantMinute)
+			}
+		})
+	}
+}
+
+// A week's window is the 91 days [week-90, week]: an unrescored day on its first or last date holds the week back,
+// one a day before the window or a day after the week does not.
+func TestAgeWindowRescoredIsTheWeeksNinetyOneDays(t *testing.T) {
+	week := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		day   time.Time
+		ready bool
+	}{
+		{"the week's own date", week, false},
+		{"the window's first date", week.AddDate(0, 0, -90), false},
+		{"a day before the window", week.AddDate(0, 0, -91), true},
+		{"a day after the week", week.AddDate(0, 0, 1), true},
+	} {
+		s := AgeSnapshot{Unrescored: map[string]bool{tc.day.Format(time.DateOnly): true}}
+		if got := s.WindowRescored(week); got != tc.ready {
+			t.Errorf("%s: WindowRescored = %t, want %t", tc.name, got, tc.ready)
+		}
+	}
+	if !(AgeSnapshot{}).WindowRescored(week) {
+		t.Error("no unrescored day must be rescored")
+	}
+}
+
+func TestAgeRestingHRUsesOwnReadings(t *testing.T) {
+	sunday := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	in := ryftage.Inputs{Days: map[string]ryftage.Day{}, Profile: ryftage.Profile{BirthYear: 1990}}
+	var ownReadings int
+	for i, bpm := range []float64{70, 70, 62, 62} {
+		day := sunday.AddDate(0, 0, -(1-i/2)*7-1+i%2)
+		row := ageTestRow(day)
+		row.day.RestingHR = ptr(bpm)
+		row.rhrCarried = i%2 == 1
+		d := admitTestAgeDay(row)
+		if d.RestingHR != nil {
+			ownReadings++
+		}
+		in.Days[row.key] = d
+	}
+	resting := in.Evaluate(uuid.Nil, sunday, ageInputModel, false).Components[0]
+	if ownReadings != 2 || resting.State != "missing" || resting.Value != nil || !slices.Equal(resting.Needs, []string{"watch_resting_hr"}) {
+		var value float64
+		if resting.Value != nil {
+			value = *resting.Value
+		}
+		t.Fatalf("%d admitted readings: state=%s quality=%s value=%g needs=%v", ownReadings, resting.State, resting.Quality, value, resting.Needs)
+	}
+}
+
+func TestAgeInBedOnlySleep(t *testing.T) {
+	sunday := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name                             string
+		inBedOnly, checkIns, measuredMin int
+		quality, source                  string
+		wantMinutes                      float64
+	}{
+		{"every night in bed only", 8, 0, 390, "estimated", "apple_health", 390},
+		{"below a quarter", 1, 0, 420, "measured", "apple_health", 416.25},
+		{"quarter from both", 1, 1, 420, "estimated", "both", 412.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := ryftage.Inputs{Days: map[string]ryftage.Day{}, Profile: ryftage.Profile{BirthYear: 1990}}
+			for i := range 8 {
+				day := sunday.AddDate(0, 0, -(i/4)*7-i%4)
+				row := ageTestRow(day)
+				row.minutes = ptr(tc.measuredMin)
+				if i < tc.inBedOnly {
+					row.minutes, row.inBedUnion, row.sleepInBedOnly = ptr(351), ptr(390), true
+				}
+				d := admitTestAgeDay(row)
+				if i >= tc.inBedOnly && i < tc.inBedOnly+tc.checkIns {
+					d.Night = &ryftage.Night{Minutes: 390, Start: *row.start, End: *row.end, CheckIn: true}
+				}
+				if !d.Night.Start.Equal(*row.start) || !d.Night.End.Equal(*row.end) {
+					t.Fatal("night clock times moved")
+				}
+				in.Days[row.key] = d
+			}
+			out := in.Evaluate(uuid.Nil, sunday, ageInputModel, false)
+			sleep, regularity := out.Components[2], out.Components[5]
+			if *sleep.Value != tc.wantMinutes || math.Abs(sleep.Years) > 0.00001 || *regularity.Value != 0 {
+				t.Errorf("sleep = %g minutes and %.3f years, regularity = %g; want %g minutes, 0 years and 0 regularity",
+					*sleep.Value, sleep.Years, *regularity.Value, tc.wantMinutes)
+			}
+			var wantNeeds []string
+			if tc.quality == "estimated" {
+				wantNeeds = []string{"watch_sleep"}
+			}
+			for _, c := range []model.RyftAgeComponent{sleep, regularity} {
+				if c.Quality != tc.quality || *c.Source != tc.source || !slices.Equal(c.Needs, wantNeeds) {
+					t.Errorf("%s quality=%s source=%s needs=%v; want %s %s %v", c.Input, c.Quality, *c.Source, c.Needs, tc.quality, tc.source, wantNeeds)
+				}
+			}
+		})
 	}
 }

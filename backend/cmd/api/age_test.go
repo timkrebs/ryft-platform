@@ -151,6 +151,91 @@ func TestAgeHistoryRetainsAtMost52ClosedWeeks(t *testing.T) {
 	}
 }
 
+// D339: a stored week is neither rewritten nor deleted while its 91-day window still holds a day row scored before
+// the input model (admitAgeDay drops such a day's resting HR, zone minutes and night, so the week would lock and be
+// deleted). It is served as stored; weeks whose windows are fully rescored are re-evaluated as usual.
+func TestAgeKeepsStoredWeeksUntilTheirWindowIsRescored(t *testing.T) {
+	end := ageTestSunday.AddDate(0, 0, 6)
+	last := ryftage.ClosedWeek(end)
+	oldest := last.AddDate(0, 0, -7*(ryftage.HistoryWeeks-1))
+	user := model.User{ID: uuid.New(), BirthYear: ptr(1990)}
+	now := end.AddDate(0, 0, 1)
+
+	// 455 dates of day rows, the oldest week's window start included; the first rescored date is the oldest one
+	// that a rescore of the newest `rescored` dates has reached.
+	snapshotWith := func(weeks []store.AgeWeekRow, rescored int) store.AgeSnapshot {
+		s := store.AgeSnapshot{Oldest: oldest, Weeks: weeks, Unrescored: map[string]bool{}, Inputs: ryftage.Inputs{
+			Profile: ryftage.Profile{BirthYear: *user.BirthYear}, Days: map[string]ryftage.Day{},
+		}}
+		for i := range ryftage.RescoreDays {
+			day := end.AddDate(0, 0, -i)
+			key := day.Format(time.DateOnly)
+			if i < rescored {
+				s.Days[key] = ageTestDay(day)
+				continue
+			}
+			s.Days[key] = ryftage.Day{Steps: 7427} // what admitAgeDay leaves of a day scored by an older model
+			s.Unrescored[key] = true
+		}
+		return s
+	}
+
+	_, first, err := ageResponse(user, snapshotWith(nil, ryftage.RescoreDays), end, now)
+	if err != nil || len(first.Weeks) != ryftage.HistoryWeeks {
+		t.Fatalf("setup: %d weeks, %v", len(first.Weeks), err)
+	}
+	stored := make([]store.AgeWeekRow, len(first.Weeks))
+	for i, row := range first.Weeks {
+		row.ModelVersion = "2026.11.1" // the previous model: due once the window is rescored
+		stored[i] = row
+	}
+
+	t.Run("nothing rescored", func(t *testing.T) {
+		out, save, err := ageResponse(user, snapshotWith(stored, 0), end, now)
+		if err != nil || len(save.Delete) != 0 || len(save.Weeks) != 0 || len(out.History) != ryftage.HistoryWeeks {
+			t.Fatalf("delete=%v rewritten=%d history=%d err=%v; want the 52 stored weeks served untouched",
+				save.Delete, len(save.Weeks), len(out.History), err)
+		}
+		for i, week := range out.History {
+			if week.WeekEnd != stored[i].WeekEnd {
+				t.Fatalf("history[%d] = %s, want the stored %s", i, week.WeekEnd, stored[i].WeekEnd)
+			}
+		}
+	})
+
+	t.Run("a partial rescore", func(t *testing.T) {
+		const rescored = 200
+		want := map[string]bool{}
+		for _, row := range stored {
+			week, _ := time.Parse(time.DateOnly, row.WeekEnd)
+			// The window [week-90, week] is rescored when its first date is among the newest 200 dates.
+			if int(end.Sub(week.AddDate(0, 0, -(ryftage.WindowDays-1)))/(24*time.Hour)) < rescored {
+				want[row.WeekEnd] = true
+			}
+		}
+		if len(want) == 0 || len(want) == ryftage.HistoryWeeks {
+			t.Fatalf("setup: %d of 52 weeks rescored; the case needs some of each", len(want))
+		}
+		out, save, err := ageResponse(user, snapshotWith(stored, rescored), end, now)
+		if err != nil || len(save.Delete) != 0 || len(out.History) != ryftage.HistoryWeeks || len(save.Weeks) != len(want) {
+			t.Fatalf("delete=%v rewritten=%d history=%d err=%v; want %d weeks rewritten, none deleted",
+				save.Delete, len(save.Weeks), len(out.History), err, len(want))
+		}
+		for _, row := range save.Weeks {
+			if !want[row.WeekEnd] {
+				t.Errorf("week %s was rewritten while its window holds an unrescored day", row.WeekEnd)
+			}
+		}
+	})
+
+	t.Run("everything rescored", func(t *testing.T) {
+		out, save, err := ageResponse(user, snapshotWith(stored, ryftage.RescoreDays), end, now)
+		if err != nil || len(save.Delete) != 0 || len(save.Weeks) != ryftage.HistoryWeeks || len(out.History) != ryftage.HistoryWeeks {
+			t.Fatalf("delete=%v rewritten=%d history=%d err=%v; want all 52 weeks re-evaluated", save.Delete, len(save.Weeks), len(out.History), err)
+		}
+	})
+}
+
 func TestAgeReadFailureUsesFixedError(t *testing.T) {
 	pool, err := pgxpool.New(t.Context(), "postgres://api@127.0.0.1:1/ryft")
 	if err != nil {

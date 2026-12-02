@@ -1,5 +1,12 @@
 [
   {
+    "version": "2026.12.1",
+    "date": "2026-12-02",
+    "summary_en": "Heart-zone minutes and RYFT Age. A day without heart-rate data now shows no heart-zone value instead of 0, and a missing reading no longer counts as a measured 0. The heart-zone average in RYFT Age leaves out days without heart rate, while steps and sleep still use those days. When a workout recorded with only an average heart rate overlaps measured heart rate, each minute counts once. RYFT Age uses only the resting heart rate measured on the day itself. A night recorded only as time in bed counts in RYFT Age with that time in bed, with overlapping time-in-bed records counted once, and, like a morning check-in, can mark your sleep as estimated. Your other scores stay the same.",
+    "summary_de": "Herzzonen-Minuten und RYFT Age. An einem Tag ohne Herzfrequenzdaten steht jetzt kein Herzzonen-Wert statt 0, und ein fehlender Messwert zählt nicht mehr als gemessene 0. Der Herzzonen-Durchschnitt in RYFT Age lässt Tage ohne Herzfrequenz aus, Schritte und Schlaf nutzen diese Tage weiterhin. Wenn sich ein Training, für das nur eine durchschnittliche Herzfrequenz vorliegt, mit gemessener Herzfrequenz überschneidet, zählt jede Minute einmal. RYFT Age verwendet nur den Ruhepuls, der am jeweiligen Tag selbst gemessen wurde. Eine Nacht, für die nur die Zeit im Bett erfasst wurde, zählt in RYFT Age mit dieser Zeit im Bett, wobei sich überschneidende Einträge zur Zeit im Bett nur einmal zählen, und kann wie ein morgendlicher Check-in deinen Schlaf als geschätzt kennzeichnen. Deine anderen Scores bleiben gleich.",
+    "affects": []
+  },
+  {
     "version": "2026.11.3",
     "date": "2026-11-30",
     "summary_en": "Heart-zone minutes. Once you have agreed to the privacy policy that covers them (adults only), each day records your heart-zone minutes: a minute with your heart rate at 40 to 59 % of your heart-rate reserve counts once, a minute at 60 % or more counts twice, with the same resting and maximum heart rate as strain. A workout recorded with only an average heart rate counts at that average for its whole length. The day also records how many minutes of heart rate it has outside your main sleep, so a watch worn little during the day can be told apart from a quiet day. No existing score changes.",
