@@ -102,6 +102,41 @@ func TestStrainScale(t *testing.T) {
 	}
 }
 
+// TestStrainCalibrationSentences pins the calibration sentences of ARCHITECTURE.md → Strain and the science page
+// ("sitting all day ≈ 0, an hour's brisk walk ≈ 2, a 60-min run at 75 % HRR ≈ 14, a two-hour race effort ≈ 20") to
+// the exact values the production function gives today, plus the 5-minute gap credit (RFT-173, A-03, A-17).
+// Resting HR 60, max HR 190 (reserve 130 bpm), one sample a minute; bpm = 60 + HRR · 130.
+//   - sitting: 16 h at 70 bpm (HRR 0.077, below the 0.25 floor) → TRIMP 0 → 0.0
+//   - walk: 60 min at 112 bpm (HRR 0.40) → i = 0.2, 60 · 0.2 · 0.64 · e^0.384 = 11.28 → 21(1 − e^(−11.29/80)) = 2.8
+//     ("≈ 2" in the docs names no intensity; at 35 % HRR it is 1.7)
+//   - run: 60 min at 157.5 bpm (HRR 0.75) → i = 0.667, 60 · 0.667 · 0.64 · e^1.28 = 92.07 → 14.4
+//   - race: 120 min at 170.5 bpm (HRR 0.85) → i = 0.8, 120 · 0.8 · 0.64 · e^1.536 = 285.4 → 20.4
+//   - gap: two samples 10 min apart at HRR 0.75 → the first is credited for min(10, 5) = 5 min, TRIMP 7.67 → 1.9
+//     (the docs' "gaps > 5 min credit nothing" is A-03; the code credits up to 5 min of every gap, as intended)
+func TestStrainCalibrationSentences(t *testing.T) {
+	start := time.Date(2026, 10, 18, 8, 0, 0, 0, time.UTC)
+	const rhr, maxHR = 60.0, 190.0
+	bpm := func(hrr float64) float64 { return rhr + hrr*(maxHR-rhr) }
+	cases := []struct {
+		name    string
+		pts     []HRPoint
+		strain  float64
+		minutes float64
+	}{
+		{"sitting all day", hrSeries(start, 16*60, bpm(0.077)), 0.0, 960},
+		{"an hour's walk at 40 % HRR", hrSeries(start, 60, bpm(0.40)), 2.8, 60},
+		{"a 60-min run at 75 % HRR", hrSeries(start, 60, bpm(0.75)), 14.4, 60},
+		{"a two-hour race at 85 % HRR", hrSeries(start, 120, bpm(0.85)), 20.4, 120},
+		{"two samples 10 min apart at 75 % HRR", []HRPoint{{start, bpm(0.75)}, {start.Add(10 * time.Minute), bpm(0.75)}}, 1.9, 5},
+	}
+	for _, c := range cases {
+		r := Strain(c.pts, rhr, maxHR)
+		if r.Score != c.strain || math.Abs(r.Minutes-c.minutes) > 1e-9 {
+			t.Errorf("%s: strain %.1f over %.1f min, want %.1f over %.0f min (TRIMP %.2f)", c.name, r.Score, r.Minutes, c.strain, c.minutes, r.TRIMP)
+		}
+	}
+}
+
 func TestStrainIgnoresGaps(t *testing.T) {
 	start := time.Date(2026, 10, 18, 8, 0, 0, 0, time.UTC)
 	pts := []HRPoint{{start, 160}, {start.Add(3 * time.Hour), 160}} // watch off for 3h

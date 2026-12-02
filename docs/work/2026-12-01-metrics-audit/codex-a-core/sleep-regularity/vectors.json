@@ -1,0 +1,15 @@
+[
+  {"id": "G1-same", "metric": "sleep_regularity", "D": "2026-11-30", "nights": "D-7 … D, every night 23:00–07:00"},
+  {"id": "G2-60-later", "metric": "sleep_regularity", "D": "2026-11-30", "nights": "D-7 … D, each night 60 min later than the one before, the first 23:00–07:00 (so 23:00–07:00, 00:00–08:00, 01:00–09:00, …)"},
+  {"id": "G3-135-later", "metric": "sleep_regularity", "D": "2026-11-30", "nights": "D-7 … D, each night 135 min later than the one before, the first 23:00–07:00"},
+  {"id": "G4-alternating", "metric": "sleep_regularity", "D": "2026-11-30", "nights": "D-7 … D alternating 22:00–06:00 and 02:00–10:00, starting with 22:00–06:00 on D-7"},
+  {"id": "G5-day-night", "metric": "sleep_regularity", "D": "2026-11-30", "nights": "D-7 … D alternating 23:00–07:00 and 10:00–18:00 (the 10:00–18:00 window lies on that day's clock), starting with 23:00–07:00 on D-7"},
+  {"id": "G6-four-pairs", "metric": "sleep_regularity", "D": "2026-11-30", "nights": "only D-4 … D, all 23:00–07:00"},
+  {"id": "G7-three-pairs", "metric": "sleep_regularity", "D": "2026-11-30", "nights": "only D-3 … D, all 23:00–07:00"},
+  {"id": "G8-gap", "metric": "sleep_regularity", "D": "2026-11-30", "nights": "D-7 … D except D-4, which has no night; D-7..D-5 are 23:00–07:00, D-3..D are 00:00–08:00"},
+  {"id": "J1-90", "metric": "social_jetlag_min", "D": "2026-11-30", "nights": "every day D-27 … D has a night; nights ending on a weekday 23:00–07:00, nights ending on Saturday or Sunday 00:30–08:30"},
+  {"id": "J2-midnight", "metric": "social_jetlag_min", "D": "2026-11-30", "nights": "every day D-27 … D; weekday nights 19:50–03:50 (midpoint 23:50), weekend nights 20:20–04:20 (midpoint 00:20)"},
+  {"id": "J3-one-weekend", "metric": "social_jetlag_min", "D": "2026-11-30", "nights": "weekday nights D-27 … D all 23:00–07:00; only one weekend night (the newest Sunday) 01:00–09:00; other weekend days have no night"},
+  {"id": "J4-four-weekdays", "metric": "social_jetlag_min", "D": "2026-11-30", "nights": "all weekend days D-27 … D have 23:00–07:00; only four weekday nights, all 23:00–07:00"},
+  {"id": "J5-no-mean", "metric": "social_jetlag_min", "D": "2026-11-30", "nights": "weekday nights every weekday D-27 … D at 23:00–07:00; exactly two weekend nights, one with midpoint 00:00 (20:00–04:00) and one with midpoint 12:00 (08:00–16:00); other weekend days none"}
+]
