@@ -246,7 +246,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 3 files |
 | `internal/connect/fake` | is the one provider adapter of phase 1 (D257), a provider with no network, for tests, compose and make smoke. | connect, model | 1 file |
 | `internal/db` | owns the Postgres pool, the embedded migrations, the service roles' passwords, the built-in seeds and the services' wait for the schema. | behavior, metrics, model, retry, train | 30 files (Postgres) |
-| `internal/energy` | models exercise expenditure, training load and energy balance. | model, wearables | 2 files |
+| `internal/energy` | models exercise expenditure, training load and energy balance. | model, wearables | 3 files |
 | `internal/evaluation` | computes forecast errors and bounded calibration updates. | energy, model | 2 files |
 | `internal/eventbus` | owns building a service's Pub/Sub transport from its configuration: the Bus, the push verifier, the push and tick handlers and the wait sender. | auth, config, events, events/pubsub | 1 file |
 | `internal/events` | owns the five trigger events the services exchange, their encoding, and what a handler's error means. | logx, metrics, model | 1 file |
@@ -267,7 +267,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/periodization` | turns training and nutrition observations into bounded daily targets. | energy, model | 2 files |
 | `internal/ratelimit` | owns the in-memory token bucket per user and the platform's per-request-class limits. | none | 2 files |
 | `internal/retry` | owns start-up retry with backoff and jitter for dependencies that may not be up yet. | none | 1 file |
-| `internal/ryftage` | computes RYFT Age from a window of gated daily inputs. | behavior, model | 6 files |
+| `internal/ryftage` | computes RYFT Age from a window of gated daily inputs. | behavior, model | 7 files |
 | `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, events, metrics, model, periodization, scoring/workoutdup, store, train, wearables | 42 files (Postgres) |
 | `internal/scoring/workoutdup` | owns the two rules that make one activity one workout: the same-source fold and the cross-source duplicate mark. | model | 1 file |
 | `internal/sealed` | encrypts the few secrets the platform stores (Apple refresh tokens, direct connections' tokens and PKCE verifiers) with AES-256-GCM. | none | 1 file |

@@ -1,0 +1,28 @@
+{
+  "resting": [
+    {"id": "m35-80", "sex": "male", "weight_kg": 80, "birth_year": 1991, "day_year": 2026, "elapsed": 1},
+    {"id": "f25-60", "sex": "female", "weight_kg": 60, "birth_year": 2001, "day_year": 2026, "elapsed": 1},
+    {"id": "u65-70", "sex": "unspecified", "weight_kg": 70, "birth_year": 1961, "day_year": 2026, "elapsed": 1},
+    {"id": "nosex-45-90", "sex": null, "weight_kg": 90, "birth_year": 1981, "day_year": 2026, "elapsed": 1},
+    {"id": "m29-band", "sex": "male", "weight_kg": 75, "birth_year": 1997, "day_year": 2026, "elapsed": 1},
+    {"id": "m30-band", "sex": "male", "weight_kg": 75, "birth_year": 1996, "day_year": 2026, "elapsed": 1},
+    {"id": "f59-band", "sex": "female", "weight_kg": 65, "birth_year": 1967, "day_year": 2026, "elapsed": 1},
+    {"id": "f60-band", "sex": "female", "weight_kg": 65, "birth_year": 1966, "day_year": 2026, "elapsed": 1},
+    {"id": "age17", "sex": "male", "weight_kg": 70, "birth_year": 2009, "day_year": 2026, "elapsed": 1},
+    {"id": "age18", "sex": "female", "weight_kg": 55, "birth_year": 2008, "day_year": 2026, "elapsed": 1},
+    {"id": "w0", "sex": "male", "weight_kg": 0, "birth_year": 1990, "day_year": 2026, "elapsed": 1},
+    {"id": "nobirth", "sex": "male", "weight_kg": 80, "birth_year": null, "day_year": 2026, "elapsed": 1},
+    {"id": "half-day", "sex": "male", "weight_kg": 80, "birth_year": 1991, "day_year": 2026, "elapsed": 0.5},
+    {"id": "dst-23h", "sex": "female", "weight_kg": 70, "birth_year": 1980, "day_year": 2026, "elapsed": 0.4782608696},
+    {"id": "elapsed-over", "sex": "female", "weight_kg": 70, "birth_year": 1980, "day_year": 2026, "elapsed": 1.2}
+  ],
+  "net": [
+    {"id": "all-high", "intake_kcal": 2400.4, "meals": 3, "diary_on": true, "intake_complete": true, "active_kcal": 600, "measured_resting": 1700, "estimated_resting": 1650, "partial_day": false},
+    {"id": "est-medium", "intake_kcal": 2100.5, "meals": 2, "diary_on": true, "intake_complete": true, "active_kcal": 450, "measured_resting": null, "estimated_resting": 1650, "partial_day": false},
+    {"id": "est-1meal-today", "intake_kcal": 900, "meals": 1, "diary_on": true, "intake_complete": true, "active_kcal": 200, "measured_resting": null, "estimated_resting": 800, "partial_day": true},
+    {"id": "incomplete-drop", "intake_kcal": 1800, "meals": 3, "diary_on": true, "intake_complete": false, "active_kcal": 300, "measured_resting": 1600, "estimated_resting": null, "partial_day": false},
+    {"id": "no-active", "intake_kcal": 1800, "meals": 3, "diary_on": true, "intake_complete": true, "active_kcal": null, "measured_resting": 1600, "estimated_resting": null, "partial_day": false},
+    {"id": "diary-off", "intake_kcal": 1800, "meals": 3, "diary_on": false, "intake_complete": true, "active_kcal": 300, "measured_resting": 1600, "estimated_resting": null, "partial_day": false},
+    {"id": "no-meals", "intake_kcal": 0, "meals": 0, "diary_on": true, "intake_complete": true, "active_kcal": 300, "measured_resting": 1600, "estimated_resting": null, "partial_day": false}
+  ]
+}

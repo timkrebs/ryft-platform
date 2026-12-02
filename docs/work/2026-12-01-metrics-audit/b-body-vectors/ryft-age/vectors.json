@@ -1,0 +1,63 @@
+{
+  "single": [
+    {"id": "rhr-59.9", "input": "resting_hr", "value": 59.9},
+    {"id": "rhr-75", "input": "resting_hr", "value": 75},
+    {"id": "rhr-120", "input": "resting_hr", "value": 120},
+    {"id": "steps-0", "input": "steps", "value": 0},
+    {"id": "steps-7999", "input": "steps", "value": 7999},
+    {"id": "steps-8000", "input": "steps", "value": 8000},
+    {"id": "steps-12000", "input": "steps", "value": 12000},
+    {"id": "sleep-3", "input": "sleep_hours", "value": 3},
+    {"id": "sleep-6", "input": "sleep_hours", "value": 6},
+    {"id": "sleep-9", "input": "sleep_hours", "value": 9},
+    {"id": "sleep-9.25", "input": "sleep_hours", "value": 9.25},
+    {"id": "zone-0", "input": "zone_minutes_week", "value": 0},
+    {"id": "zone-114", "input": "zone_minutes_week", "value": 114},
+    {"id": "zone-180", "input": "zone_minutes_week", "value": 180},
+    {"id": "zone-331.5", "input": "zone_minutes_week", "value": 331.5},
+    {"id": "zone-459", "input": "zone_minutes_week", "value": 459},
+    {"id": "zone-600", "input": "zone_minutes_week", "value": 600},
+    {"id": "reg-0", "input": "regularity_sd_min", "value": 0},
+    {"id": "reg-29", "input": "regularity_sd_min", "value": 29},
+    {"id": "reg-75", "input": "regularity_sd_min", "value": 75},
+    {"id": "reg-105", "input": "regularity_sd_min", "value": 105},
+    {"id": "reg-200", "input": "regularity_sd_min", "value": 200}
+  ],
+  "totals": [
+    {"id": "worked", "rhr": 60, "steps": 9000, "sleep_hours": 7.0, "zone": 420},
+    {"id": "older", "rhr": 68, "steps": 4500, "sleep_hours": 5.5, "zone": 60},
+    {"id": "younger", "rhr": 58, "steps": 8500, "sleep_hours": 7.2, "zone": 200},
+    {"id": "mixed", "rhr": 72, "steps": 10500, "sleep_hours": 9.5, "zone": 260}
+  ],
+  "vo2": [
+    {"id": "m29", "sex": "male", "age": 29, "weight_kg": 75, "measured": 55},
+    {"id": "f35", "sex": "female", "age": 35, "weight_kg": 60, "measured": 38},
+    {"id": "m45", "sex": "male", "age": 45, "weight_kg": 90, "measured": 40},
+    {"id": "f62", "sex": "female", "age": 62, "weight_kg": 82.5, "measured": 21.3}
+  ],
+  "age": [
+    {"id": "floor", "calendar_age": 19, "delta": -3},
+    {"id": "plain", "calendar_age": 40, "delta": 2.25},
+    {"id": "edge", "calendar_age": 21, "delta": -3}
+  ],
+  "eligibility": [
+    {"id": "turns-18", "window_end": "2026-11-30", "birth_year": 2008},
+    {"id": "turns-19", "window_end": "2026-11-30", "birth_year": 2007},
+    {"id": "new-year", "window_end": "2027-01-01", "birth_year": 2008},
+    {"id": "eve", "window_end": "2026-12-31", "birth_year": 2008}
+  ],
+  "confidence": [
+    {"id": "c1", "status": "full", "resting_hr": "measured", "steps": "measured", "sleep": "measured", "zone": "ok", "vo2": "missing"},
+    {"id": "c2", "status": "full", "resting_hr": "measured", "steps": "measured", "sleep": "estimated", "zone": "limited", "vo2": "measured"},
+    {"id": "c3", "status": "preliminary", "resting_hr": "measured", "steps": "measured", "sleep": "measured", "zone": "ok", "vo2": "missing"},
+    {"id": "c4", "status": "full", "resting_hr": "missing", "steps": "measured", "sleep": "measured", "zone": "ok", "vo2": "missing"},
+    {"id": "c5", "status": "preliminary", "resting_hr": "missing", "steps": "measured", "sleep": "estimated", "zone": "missing", "vo2": "measured"}
+  ],
+  "rounding": [
+    {"id": "r-worked", "years": {"resting_hr": 0, "steps": -0.6101, "sleep": 0, "zone": -2.3882, "vo2max": null, "sleep_regularity": null}},
+    {"id": "r-older", "years": {"resting_hr": 0.4353, "steps": 2.1364, "sleep": 0.8014, "zone": 0, "vo2max": null, "sleep_regularity": null}},
+    {"id": "r-mixed-sign", "years": {"resting_hr": 0.66, "steps": -0.36, "sleep": 0.27, "zone": -1.94, "vo2max": -1.04, "sleep_regularity": 0.36}},
+    {"id": "r-missing", "years": {"resting_hr": null, "steps": 1.05, "sleep": 0.05, "zone": null, "vo2max": null, "sleep_regularity": null}},
+    {"id": "r-ties", "years": {"resting_hr": 0.15, "steps": 0.15, "sleep": 0.15, "zone": -0.15, "vo2max": null, "sleep_regularity": null}}
+  ]
+}

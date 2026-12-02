@@ -1,0 +1,49 @@
+{
+  "sessions": [
+    {"id": "squat-5x5", "bodyweight_kg": 80, "exercises": [
+      {"name": "back squat", "load_type": "weight", "kind": "barbell", "primary": ["quads", "glutes"], "secondary": ["hamstrings", "lower_back", "adductors"], "unilateral": false,
+       "history": [{"days_before_end": 30, "weight": 120, "reps": 3}],
+       "sets": [{"weight": 100, "reps": 5}, {"weight": 100, "reps": 5}, {"weight": 100, "reps": 5}, {"weight": 100, "reps": 5}, {"weight": 100, "reps": 5}, {"weight": 60, "reps": 8, "warmup": true}]}
+    ]},
+    {"id": "old-peak-outside-window", "bodyweight_kg": 80, "exercises": [
+      {"name": "back squat", "load_type": "weight", "kind": "barbell", "primary": ["quads", "glutes"], "secondary": ["hamstrings", "lower_back", "adductors"], "unilateral": false,
+       "history": [{"days_before_end": 200, "weight": 140, "reps": 5}, {"days_before_end": 90, "weight": 130, "reps": 5}],
+       "sets": [{"weight": 100, "reps": 5}, {"weight": 100, "reps": 5}]}
+    ]},
+    {"id": "epley-cap", "bodyweight_kg": 70, "exercises": [
+      {"name": "leg press", "load_type": "weight", "kind": "machine", "primary": ["quads"], "secondary": ["glutes"], "unilateral": false,
+       "history": [],
+       "sets": [{"weight": 150, "reps": 20}, {"weight": 180, "reps": 10}]}
+    ]},
+    {"id": "unilateral-db", "bodyweight_kg": 70, "exercises": [
+      {"name": "split squat", "load_type": "weight", "kind": "dumbbell", "primary": ["quads"], "secondary": ["glutes"], "unilateral": true,
+       "history": [],
+       "sets": [{"weight": 20, "reps": 10}, {"weight": 24, "reps": 8}]}
+    ]},
+    {"id": "assisted-pullup", "bodyweight_kg": 80, "exercises": [
+      {"name": "pull-up", "load_type": "bodyweight", "kind": "bodyweight", "load_factor": 1.0, "bodyweight_factor": 1.0, "primary": ["lats"], "secondary": ["biceps"], "unilateral": false,
+       "history": [],
+       "sets": [{"assist": 30, "reps": 8}, {"assist": 30, "reps": 8}, {"assist": 30, "reps": 8}]}
+    ]},
+    {"id": "plank-and-row", "bodyweight_kg": 75, "exercises": [
+      {"name": "plank", "load_type": "time", "kind": "bodyweight", "primary": ["abs"], "secondary": ["obliques"], "unilateral": false, "history": [],
+       "sets": [{"duration_sec": 45}, {"duration_sec": 60}]},
+      {"name": "rowing", "load_type": "distance", "kind": "cardio", "primary": ["lats", "quads"], "secondary": ["biceps"], "unilateral": false, "history": [],
+       "sets": [{"distance_m": 500}, {"distance_m": 250}]}
+    ]}
+  ],
+  "records": [
+    {"id": "rec-weight", "load_type": "weight", "sets": [
+      {"index": 0, "weight": 100, "reps": 5},
+      {"index": 1, "weight": 110, "reps": 2},
+      {"index": 2, "weight": 90, "reps": 12},
+      {"index": 3, "weight": 100, "reps": 15},
+      {"index": 4, "weight": 60, "reps": 20, "warmup": true}
+    ]},
+    {"id": "rec-bodyweight", "load_type": "bodyweight", "sets": [
+      {"index": 0, "added": 0, "reps": 10},
+      {"index": 1, "added": 10, "reps": 6},
+      {"index": 2, "added": 0, "assist": 20, "reps": 14}
+    ]}
+  ]
+}
