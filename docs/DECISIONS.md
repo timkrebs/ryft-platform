@@ -9751,3 +9751,38 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
     (D22's cap stays). **A stored week is neither rewritten nor deleted while its 91-day window holds a day row
     scored before 2026.12.1**; it is served as stored. So a partial or failed rescore loses no week: the same command
     again finishes it. Weeks not stored are computed as before.
+
+## D349 — Served numbers as shown: plan targets scored against the shown weight, HRR rounded once, the day share from the local date (RFT-173, 2026-12-02)
+
+Metrics audit part B, findings B-13 (S1), B-16 and B-17 (`docs/work/2026-12-01-metrics-audit/findings-b-body.md`).
+All three are computed on read: no stored number moves, no model version, no rescore, no `changelog.json` entry
+(`TestChangelog` ties every entry to a model version); the `API.md` changelog has the line.
+
+- **B-13, the rule (chosen with the scoring-scientist).** The weight a plan shows for a session is the weight the
+  session is scored against. `NextTargetKG` keeps the unrounded target as an accumulator, never served or compared:
+  before each replayed attempt `shown = round25(target)`, and the attempt is met with at least `sets` completed working
+  sets at `reps_max` or more and `weight ≥ shown − 0.01` (the tolerance absorbs float noise; the grid is 2.5 kg wide).
+  A met attempt adds `increment_kg` to the unrounded target; the deload is `round25(shown × 0.9)`, 10 % off the weight
+  the user was shown and missed. Before, 3 × 5 at `target_value` 100 with `increment_kg` 1 and the user lifting what
+  was shown served 100, 100, 100, 100, 90 (the second attempt compared 100 with 101); now 100, 100, 102.5, 102.5,
+  105, 105, so an increment below 1.25 kg still moves about 1 kg a session on average. `target_value` 101 with 2.5
+  now serves 100, 102.5, 105 … instead of 100 for ever and a deload to 90. **Rejected:** rounding the target itself
+  after every step (an increment below 1.25 kg would round back and never move: 100 + 1 → 100) and serving the
+  unrounded target with one decimal (breaks the 2.5 kg plate grid `API.md` and `SCORING.md` promise, and plates
+  cannot load 101 kg). The existing `TestNextTargetKG` cases are unchanged; `TestNextTargetKGAsShown` pins both
+  sequences and a deload that tells "shown" from "unrounded" (start 101.25: shown 102.5, deload 92.5, not 90).
+  Plans whose targets stay on the 2.5 kg grid serve what they served. Others move to what the rule gives: mostly a
+  higher target or no deload, but not always (a deload from shown 115 is 102.5, was 105 from 116; a target that
+  rounds up, 111.3 → 112.5, now needs 112.5, where 111.5 counted before).
+- **B-16, one rounding rule.** `hrr_bpm` is the sum of the day's plausible readings divided by their number, rounded
+  once to one decimal **half away from zero** (`round1`, the rule of every served one-decimal figure in `API.md` and
+  the audit's specs; the app shows the value as served and does not round it again). `HRRMean`'s incremental mean
+  gave 10.04999… for one 11 and nineteen 10s and 10.0; it now sums, divides and rounds: 10.1
+  (`TestHRRMeanSumsThenRounds`). **The served tile does not change:** the day routes read one PostgreSQL
+  `avg()` per day (`store.MeanSamplePerDay`, Codex round 3 on #271), already the sum divided by the count, and pass
+  `HRRMean` that single value; the audit's "served from `days.go:367`" missed that (code review of this PR). The fix
+  makes the Go rule the one documented, for any caller that hands it raw readings.
+- **B-17, the local day.** `energyDayProgress` (today's pro-rated resting estimate) takes the day's start and the next
+  day's start from `scoring.DayStartIn`, not `time.Date(…, 0, 0, …)`, which resolves a skipped midnight to 23:00 the
+  day before. America/Santiago, 2026-09-06, 12:00: elapsed 11/23 = 0.478, was 12/23 = 0.522
+  (`TestEnergyDayProgressSkippedMidnight`).

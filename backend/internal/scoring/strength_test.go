@@ -253,3 +253,58 @@ func TestNextTargetKG(t *testing.T) {
 		t.Error("rpe targets have no kg")
 	}
 }
+
+func TestNextTargetKGAsShown(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		target, inc float64
+		shown       []float64
+		next        float64
+	}{
+		{"sub-grid increment", 100, 1, []float64{100, 100, 102.5, 102.5, 105, 105}, 105},
+		{"off-grid starting target", 101, 2.5, []float64{100, 102.5, 105, 107.5, 110, 112.5}, 115},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pe := model.PlanExercise{Sets: 3, RepsMin: 5, RepsMax: 5, TargetKind: model.TargetKG, TargetValue: kg(tc.target)}
+			linear := &model.Progression{Type: model.ProgressionLinear, IncrementKG: kg(tc.inc)}
+			var attempts []store.Attempt
+			for i, want := range tc.shown {
+				shown := NextTargetKG(pe, linear, attempts, 0)
+				if shown == nil {
+					t.Fatalf("session %d: missing target", i+1)
+				}
+				if *shown != want {
+					t.Errorf("session %d: shown %g kg, want %g kg", i+1, *shown, want)
+				}
+				attempts = append(attempts, attempt(3, 5, *shown))
+			}
+			next := NextTargetKG(pe, linear, attempts, 0)
+			if next == nil {
+				t.Fatal("missing next target")
+			}
+			if *next != tc.next {
+				t.Errorf("next target = %g kg, want %g kg", *next, tc.next)
+			}
+		})
+	}
+
+	t.Run("deload from shown target", func(t *testing.T) {
+		linear := &model.Progression{Type: model.ProgressionLinear, IncrementKG: kg(1)}
+		for _, tc := range []struct {
+			target, shown, want float64
+		}{
+			{101, 100, 90},
+			{101.25, 102.5, 92.5}, // A deload from 101.25 kg would round to 90 kg.
+		} {
+			pe := model.PlanExercise{Sets: 3, RepsMin: 5, RepsMax: 5, TargetKind: model.TargetKG, TargetValue: kg(tc.target)}
+			miss := attempt(3, 4, tc.shown)
+			next := NextTargetKG(pe, linear, []store.Attempt{miss, miss, miss}, 0)
+			if next == nil {
+				t.Fatalf("starting target %g kg: missing deload target", tc.target)
+			}
+			if *next != tc.want {
+				t.Errorf("starting target %g kg: deload = %g kg, want %g kg", tc.target, *next, tc.want)
+			}
+		}
+	})
+}

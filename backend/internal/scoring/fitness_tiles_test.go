@@ -208,6 +208,18 @@ func TestHRRMean(t *testing.T) {
 	}
 }
 
+// TestHRRMeanSumsThenRounds pins audit B-16: an incremental mean of 11 and nineteen 10s gave 10.04999… → 10.0;
+// the sum divided by the count is 10.05, half away from zero 10.1.
+func TestHRRMeanSumsThenRounds(t *testing.T) {
+	const day = "2026-11-27"
+	start := fitnessTileTime(t, time.UTC, day+" 12:00")
+	readings := []model.Sample{{Start: start, Value: 11}}
+	for minute := 1; minute < 20; minute++ {
+		readings = append(readings, model.Sample{Start: start.Add(time.Duration(minute) * time.Minute), Value: 10})
+	}
+	checkFitnessTile(t, "hrr_bpm", HRRMean(day, time.UTC, readings), ptrTo(10.1))
+}
+
 func TestActiveMinutes(t *testing.T) {
 	day := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
 	at := func(minute int) time.Time { return day.Add(time.Duration(minute) * time.Minute) }

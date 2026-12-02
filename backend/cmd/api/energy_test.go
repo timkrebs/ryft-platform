@@ -44,6 +44,18 @@ func TestEnergyDayProgress(t *testing.T) {
 	}
 }
 
+func TestEnergyDayProgressSkippedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 9, 6, 12, 0, 0, 0, loc)
+	want := float64(11*time.Hour) / float64(23*time.Hour)
+	if partial, elapsed := energyDayProgress("2026-09-06", now); !partial || elapsed != want {
+		t.Fatalf("partial and elapsed = %v, %v, want true, %v", partial, elapsed, want)
+	}
+}
+
 func TestDaysServeEnergy(t *testing.T) {
 	rig := newNutritionRig(t)
 	ctx := context.Background()

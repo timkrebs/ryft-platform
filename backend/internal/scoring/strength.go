@@ -469,9 +469,11 @@ func round25(x float64) float64 { return math.Round(x/2.5) * 2.5 }
 //
 //   - pct_1rm: target_value % of the current e1RM (nil without one);
 //   - kg: target_value, moved by a linear progression over the attempts so far
-//     (oldest first): +increment after an attempt with every prescribed set at
-//     the top of the rep range and at least the target, the same after a
-//     miss, 10 % less after deload_after misses in a row (default 3);
+//     (oldest first). Each attempt needs at least the prescribed number of
+//     completed working sets at reps_max or higher and at the shown (rounded)
+//     weight or higher. A met attempt adds the increment to the unrounded target.
+//     A miss repeats the shown weight. After deload_after misses in a row (default 3),
+//     the new target is 10 % below the shown weight, rounded to 2.5 kg (D349);
 //   - rpe, bodyweight: nil.
 func NextTargetKG(pe model.PlanExercise, prog *model.Progression, attempts []store.Attempt, e1rm float64) *float64 {
 	switch pe.TargetKind {
@@ -496,14 +498,15 @@ func NextTargetKG(pe model.PlanExercise, prog *model.Progression, attempts []sto
 		}
 		misses := 0
 		for _, a := range attempts {
-			if attemptMet(pe, a, target) {
+			shown := round25(target)
+			if attemptMet(pe, a, shown) {
 				target += *prog.IncrementKG
 				misses = 0
 				continue
 			}
 			misses++
 			if misses >= deloadAfter {
-				target = round25(target * 0.9)
+				target = round25(shown * 0.9)
 				misses = 0
 			}
 		}
@@ -514,14 +517,14 @@ func NextTargetKG(pe model.PlanExercise, prog *model.Progression, attempts []sto
 }
 
 // attemptMet: at least the prescribed number of completed working sets with
-// reps ≥ reps_max at ≥ target kg.
-func attemptMet(pe model.PlanExercise, a store.Attempt, target float64) bool {
+// reps ≥ reps_max at ≥ the shown weight, with a 0.01 kg tolerance.
+func attemptMet(pe model.PlanExercise, a store.Attempt, shown float64) bool {
 	n := 0
 	for _, st := range a.Sets {
 		if st.CompletedAt == nil || st.IsWarmup || st.WeightKG == nil {
 			continue
 		}
-		if reps(st) >= pe.RepsMax && *st.WeightKG >= target-0.01 {
+		if reps(st) >= pe.RepsMax && *st.WeightKG >= shown-0.01 {
 			n++
 		}
 	}

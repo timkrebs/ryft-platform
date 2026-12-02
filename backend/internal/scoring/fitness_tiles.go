@@ -80,14 +80,15 @@ func latestVO2Max(readings []model.Sample, from, to time.Time) *model.Sample {
 }
 
 // HRRMean returns the mean of the plausible heart-rate recovery readings
-// (hrrMin-hrrMax bpm) whose start falls on the local day.
+// (hrrMin-hrrMax bpm) whose start falls on the local day: the sum divided by
+// the count, rounded once (D349), as PostgreSQL's avg in MeanSamplePerDay.
 func HRRMean(day string, loc *time.Location, readings []model.Sample) *float64 {
 	start, err := time.ParseInLocation(dayLayout, day, loc)
 	if err != nil {
 		return nil
 	}
 	end := start.AddDate(0, 0, 1)
-	var mean float64
+	var sum float64
 	var count int
 	for _, s := range readings {
 		// The negated range test also drops NaN.
@@ -95,12 +96,12 @@ func HRRMean(day string, loc *time.Location, readings []model.Sample) *float64 {
 			continue
 		}
 		count++
-		mean += (s.Value - mean) / float64(count)
+		sum += s.Value
 	}
 	if count == 0 {
 		return nil
 	}
-	return fitnessDecimal(mean)
+	return fitnessDecimal(sum / float64(count))
 }
 
 // fitnessDecimal rounds a (bounded, so finite) tile value to one decimal.
