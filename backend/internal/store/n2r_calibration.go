@@ -14,7 +14,7 @@ import (
 	"github.com/timkrebs/ryft/internal/nutrition/score"
 )
 
-func morningN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, wake time.Time, asOf time.Time) (*model.N2RBiometrics, error) {
+func morningN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, wake time.Time, loc *time.Location, asOf time.Time) (*model.N2RBiometrics, error) {
 	key := wake.Format(time.DateOnly)
 	rows, err := tx.Query(ctx, `SELECT calendar.day::date::text,
 		coalesce(native.rmssd,CASE WHEN to_jsonb(d)->>'hrv_metric'='rmssd' THEN d.hrv_ms END),
@@ -26,7 +26,7 @@ func morningN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, wake time.Time, 
 			(array_agg(n.rhr ORDER BY n.wake_at DESC,n.provider) FILTER(WHERE n.rhr IS NOT NULL))[1] AS rhr
 			FROM nutrition.wearable_nights n WHERE n.user_id=$1 AND n.wake_at >= (calendar.day::date::timestamp AT TIME ZONE $4)
 			AND n.wake_at < ((calendar.day::date+1)::timestamp AT TIME ZONE $4) AND n.wake_at<=$3) native ON true
-		WHERE d.day IS NOT NULL OR native.rmssd IS NOT NULL OR native.rhr IS NOT NULL ORDER BY calendar.day`, user, key, asOf, wake.Location().String())
+		WHERE d.day IS NOT NULL OR native.rmssd IS NOT NULL OR native.rhr IS NOT NULL ORDER BY calendar.day`, user, key, asOf, loc.String())
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +197,7 @@ func refreshN2RNightTx(ctx context.Context, tx pgx.Tx, night dueNight, now time.
 		return false, err
 	}
 	wake := parseN2RDay(night.Date, p.Location)
-	b, err := morningN2R(ctx, tx, user, wake, now)
+	b, err := morningN2R(ctx, tx, user, wake, p.Location, now)
 	if err != nil || b == nil {
 		return false, err
 	}

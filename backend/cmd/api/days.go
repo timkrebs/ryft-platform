@@ -62,7 +62,10 @@ func dateRangeAt(r *http.Request, now time.Time) (string, string, error) {
 		to = now.Format(dayLayout)
 	}
 	if from == "" {
-		from = now.AddDate(0, 0, -29).Format(dayLayout)
+		// 30 days ending today (API.md), stepped on the civil date: now − 29 days at the same wall clock can
+		// land in a skipped hour and on the day before (D352).
+		today, _ := time.Parse(dayLayout, now.Format(dayLayout))
+		from = today.AddDate(0, 0, -29).Format(dayLayout)
 	}
 	for _, d := range []string{from, to} {
 		if _, err := time.Parse(dayLayout, d); err != nil {
@@ -298,38 +301,25 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 			rows[i].ActiveMin = nil
 		}
 	}
-	first, err := time.ParseInLocation(dayLayout, rows[0].Day, loc)
-	if err != nil {
-		return err
-	}
-	last, err := time.ParseInLocation(dayLayout, rows[len(rows)-1].Day, loc)
-	if err != nil {
-		return err
-	}
 	// Bounded reads (Codex round 3 on #271): PostgreSQL returns at most one number per local day the tiles need, the
 	// newest plausible VO₂ max of each day in day − 36 … day of every row (the windows of the day and of day − 7) and
-	// the mean of the plausible recovery readings of each row's day; no unit, source or other free text. The newest
-	// reading of a window of whole days is the newest of its days' newest, and HRRMean of a day's one mean is that
-	// mean, so scoring gives the values it gave on every reading.
-	// The recovery day is scoring.DayBoundsIn's (D349, the architect's review of #305, finding 2): a skipped local
-	// midnight starts it at the transition, in the SQL mean, the selection below and HRRMean alike.
+	// the mean of the plausible recovery readings of each row's day, rounded once in SQL. Both reads use the
+	// same civil day bounds (D349, D352).
 	var vo2Days, hrrDays []store.DayRange
-	needed := map[string]bool{}
-	for i := range rows {
-		start, err := time.ParseInLocation(dayLayout, rows[i].Day, loc)
+	dates := make([]time.Time, len(rows))
+	needed := map[time.Time]bool{}
+	for i, row := range rows {
+		d, err := time.Parse(dayLayout, row.Day)
 		if err != nil {
 			return err
 		}
-		hrrFrom, hrrTo, err := scoring.DayBoundsIn(rows[i].Day, loc)
-		if err != nil {
-			return err
-		}
-		hrrDays = append(hrrDays, store.DayRange{From: hrrFrom, To: hrrTo})
+		dates[i] = d
+		hrrDays = append(hrrDays, store.DayRange{From: dayStartOffset(d, 0, loc), To: dayStartOffset(d, 1, loc)})
 		for back := 36; back >= 0; back-- {
-			d := start.AddDate(0, 0, -back)
-			if key := d.Format(dayLayout); !needed[key] {
+			key := d.AddDate(0, 0, -back)
+			if !needed[key] {
 				needed[key] = true
-				vo2Days = append(vo2Days, store.DayRange{From: d, To: d.AddDate(0, 0, 1)})
+				vo2Days = append(vo2Days, store.DayRange{From: dayStartOffset(key, 0, loc), To: dayStartOffset(key, 1, loc)})
 			}
 		}
 	}
@@ -340,7 +330,7 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 	// from these reads, and stays.
 	ctx, cancel := context.WithTimeout(r.Context(), optionalReadTimeout)
 	defer cancel()
-	vo2, hrr, scored, err := h.fitnessTileReads(ctx, u.ID, vo2Days, hrrDays, first, last)
+	vo2, hrr, scored, err := h.fitnessTileReads(ctx, u.ID, vo2Days, hrrDays, dates[0], dates[len(dates)-1])
 	if err != nil {
 		reason := "read_error"
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -362,21 +352,27 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 		return readings[i:j]
 	}
 	for i := range rows {
-		row := &rows[i]
-		start, err := time.ParseInLocation(dayLayout, row.Day, loc)
-		if err != nil {
-			return err
-		}
-		end := start.AddDate(0, 0, 1)
-		weekAgoScored := scored[start.AddDate(0, 0, -7).Format(dayLayout)]
-		row.VO2Max, row.VO2MaxDelta7D = scoring.VO2MaxOn(row.Day, loc, between(vo2, start.AddDate(0, 0, -36), end), weekAgoScored)
-		hrrFrom, hrrTo, err := scoring.DayBoundsIn(row.Day, loc)
-		if err != nil {
-			return err
-		}
-		row.HRRBpm = scoring.HRRMean(row.Day, loc, between(hrr, hrrFrom, hrrTo))
+		row, d := &rows[i], dates[i]
+		bounds := hrrDays[i]
+		weekAgoScored := scored[d.AddDate(0, 0, -7).Format(dayLayout)]
+		row.VO2Max, row.VO2MaxDelta7D = scoring.VO2MaxOn(row.Day, loc, between(vo2, dayStartOffset(d, -36, loc), bounds.To), weekAgoScored)
+		row.HRRBpm = meanAtDayStart(hrr, bounds.From)
 	}
 	return nil
+}
+
+// dayStartOffset resolves a civil date after applying the offset to its day.
+func dayStartOffset(day time.Time, offset int, loc *time.Location) time.Time {
+	return scoring.DayStartIn(day.Year(), day.Month(), day.Day()+offset, loc)
+}
+
+// meanAtDayStart finds the day’s rounded SQL mean in the ordered rows.
+func meanAtDayStart(means []model.Sample, start time.Time) *float64 {
+	i, ok := slices.BinarySearchFunc(means, start, func(s model.Sample, t time.Time) int { return s.Start.Compare(t) })
+	if !ok {
+		return nil
+	}
+	return &means[i].Value
 }
 
 // fitnessTileReads are withFitnessTiles' three reads under ctx: the newest plausible VO₂ max of each of vo2Days, the
@@ -415,7 +411,7 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().In(loc)
-	d, err := time.ParseInLocation(dayLayout, day, loc)
+	start, end, err := scoring.DayBoundsIn(day, loc)
 	if err != nil {
 		httpx.WriteError(w, 400, "day must be YYYY-MM-DD")
 		return
@@ -430,7 +426,7 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	workouts, err := h.st.RatedWorkoutsBetween(ctx, user.ID, d, d.AddDate(0, 0, 1))
+	workouts, err := h.st.RatedWorkoutsBetween(ctx, user.ID, start, end)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -457,6 +453,9 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 		}
 		out.Strain = scoring.DayStrainFrom(load)
 		if out.Strain != nil {
+			// The sessions behind the stored muscular load: the scoring engine's legacy day (from midnight as
+			// time.ParseInLocation answers it), as for the hypnogram below, not the civil day (D352).
+			d, _ := time.ParseInLocation(dayLayout, day, loc)
 			sessions, err := h.st.SessionSummaries(ctx, user.ID, d, d.AddDate(0, 0, 1), model.SessionCompleted, true)
 			if err != nil {
 				httpx.Fail(w, r, err)
@@ -467,7 +466,8 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(nights) > 0 {
 		if s, ok := scoring.NightSummary(nights[0]); ok {
-			// The night as scoring took it: one source, morning naps split off.
+			// Keep the scoring engine’s legacy midnight so the hypnogram matches the stored night.
+			d, _ := time.ParseInLocation(dayLayout, day, loc)
 			from, to := scoring.DaySleepWindow(d)
 			segs, err := h.st.SleepEndingBetween(ctx, user.ID, from, to)
 			if err != nil {
@@ -478,11 +478,8 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 			out.Sleep = &model.SleepDetail{SleepSummary: s, Need: scoring.NeedOf(out.Score), Segments: scoring.Hypnogram(night)}
 		}
 	}
-	// Muscle freshness (D309): today at the request time, any other day at its end, the first instant of
-	// the next civil date (DayStartIn: time.Date puts a skipped local midnight an hour early, and so does
-	// d.AddDate). The clock is the api's (coachingNow) so a test can move it; in production it is time.Now.
-	civil, _ := time.Parse(dayLayout, day) // ParseInLocation accepted it
-	at := scoring.DayStartIn(civil.Year(), civil.Month(), civil.Day()+1, loc)
+	// Muscle freshness (D309): today at the request time, any other day at its end.
+	at := end
 	if clock := h.coachingNow(); day == clock.In(loc).Format(dayLayout) {
 		at = clock
 	}
@@ -526,13 +523,17 @@ func (h *handler) sleepPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	today := now.Format(dayLayout)
-	tomorrow := time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, loc).Format(dayLayout)
+	tomorrow := sleepPlanHistoryEnd(now)
 	hist, err := h.st.ScoreHistory(r.Context(), userOf(r).ID, tomorrow, 7)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, 200, scoring.TonightPlan(userOf(r).SleepBaseMin, today, hist, wake))
+}
+
+func sleepPlanHistoryEnd(now time.Time) string {
+	return todayIn(now, now.Location()).AddDate(0, 0, 1).Format(dayLayout)
 }
 
 // sleepRanges are the Sleep screen's Week / Month tabs, in days ending at `to`.
@@ -568,14 +569,13 @@ func (h *handler) sleepRange(w http.ResponseWriter, r *http.Request) {
 }
 
 // endDay parses the optional ?to=YYYY-MM-DD that anchors a range, default
-// today; the result is local midnight.
+// today; the result is a civil date in UTC.
 func endDay(r *http.Request, loc *time.Location) (time.Time, error) {
 	v := r.URL.Query().Get("to")
 	if v == "" {
-		now := time.Now().In(loc)
-		return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, loc), nil
+		return todayIn(time.Now(), loc), nil
 	}
-	t, err := time.ParseInLocation(dayLayout, v, loc)
+	t, err := time.Parse(dayLayout, v)
 	if err != nil {
 		return t, fmt.Errorf("to must be YYYY-MM-DD")
 	}

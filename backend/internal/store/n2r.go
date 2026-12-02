@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/timkrebs/ryft/internal/energy"
+	"github.com/timkrebs/ryft/internal/localday"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition"
 	"github.com/timkrebs/ryft/internal/nutrition/score"
@@ -101,6 +102,7 @@ func (s *Store) DeleteN2RProfile(ctx context.Context, user uuid.UUID) error {
 }
 
 type n2rHistory struct {
+	served   bool
 	Profile  n2rProfile
 	Meals    map[string][]model.NutritionMeal
 	Workouts []model.Workout
@@ -118,15 +120,52 @@ func parseN2RDay(date string, loc *time.Location) time.Time {
 	return day
 }
 
-func expectedBedtime(day time.Time, p n2rProfile) *time.Time {
-	clock, err := time.Parse("15:04", p.ExpectedBedtime)
+// Read-only plans use civil dates. Forecast capture, check-in scoring and
+// calibration keep their original local instants so their stored results stay stable.
+type n2rCalendar struct {
+	loc    *time.Location
+	served bool
+}
+
+func (c n2rCalendar) date(key string) time.Time {
+	if c.served {
+		day, _ := time.Parse(time.DateOnly, key)
+		return day
+	}
+	return parseN2RDay(key, c.loc)
+}
+
+func (c n2rCalendar) dateLocation() *time.Location {
+	if c.served {
+		return time.UTC
+	}
+	return c.loc
+}
+
+func (c n2rCalendar) start(day time.Time, offset int) time.Time {
+	if c.served {
+		return localday.DayStartIn(day.Year(), day.Month(), day.Day()+offset, c.loc)
+	}
+	if offset == 0 {
+		return day
+	}
+	return day.AddDate(0, 0, offset)
+}
+
+func (c n2rCalendar) expectedBedtime(day time.Time, clockText string) *time.Time {
+	clock, err := time.Parse("15:04", clockText)
 	if err != nil {
 		return nil
 	}
 	if clock.Hour() < 12 {
 		day = day.AddDate(0, 0, 1)
 	}
-	bed := time.Date(day.Year(), day.Month(), day.Day(), clock.Hour(), clock.Minute(), 0, 0, p.Location)
+	y, m, d := day.Date()
+	if c.served {
+		bed := localday.ClockIn(y, m, d, clock.Hour(), clock.Minute(), c.loc)
+		return &bed
+	}
+	bed := time.Date(y, m, d, clock.Hour(), clock.Minute(), 0, 0, c.loc)
 	return &bed
 }
 
@@ -150,22 +189,23 @@ func readN2RHistory(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile
 	if err != nil {
 		return n2rHistory{}, err
 	}
-	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, on, namesStatus)
+	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, on, true, namesStatus)
 }
 
 // readN2RHistoryWith is the status-independent history (the freeze, the evaluation, the calibration) with the flag
 // recovery.checkin decided by the caller: with recovery off no check-in bedtime, no check-in readiness and no rating
 // counts (the kill switch, D295).
 func readN2RHistoryWith(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, recovery bool) (n2rHistory, error) {
-	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, recovery, nil)
+	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, recovery, false, nil)
 }
 
-func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, recovery bool, namesStatus func(string) bool) (n2rHistory, error) {
+func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, recovery, served bool, namesStatus func(string) bool) (n2rHistory, error) {
 	if p.NextWorkoutAt != nil && p.NextWorkoutAt.Before(asOf) {
 		p.NextWorkoutAt = nil
 	}
-	h := n2rHistory{Profile: p, Meals: map[string][]model.NutritionMeal{}, Omega: map[string]float64{}}
-	first, last := parseN2RDay(from, p.Location), parseN2RDay(to, p.Location)
+	h := n2rHistory{Profile: p, served: served, Meals: map[string][]model.NutritionMeal{}, Omega: map[string]float64{}}
+	calendar := n2rCalendar{loc: p.Location, served: served}
+	first, last := calendar.date(from), calendar.date(to)
 	history := first.AddDate(0, 0, -n2rLookback)
 	start := history.AddDate(0, 0, -1)
 	meals, err := n2rMeals(ctx, tx, user, start.Format(time.DateOnly), to, asOf)
@@ -180,7 +220,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 		return h, err
 	}
 	h.BaseKcal = goals.Targets["energy_kcal"]
-	h.Workouts, err = listWorkoutsBetween(ctx, tx, user, start, last.AddDate(0, 0, 2), false, false)
+	h.Workouts, err = listWorkoutsBetween(ctx, tx, user, calendar.start(start, 0), calendar.start(last, 2), false, false)
 	if err != nil {
 		return h, err
 	}
@@ -189,7 +229,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	if err != nil {
 		return h, err
 	}
-	h.Coaching, err = loadCoaching(ctx, tx, user, p, history, last, asOf, coaching, recovery, namesStatus)
+	h.Coaching, err = loadCoaching(ctx, tx, user, p, history, last, asOf, coaching, recovery, namesStatus, calendar)
 	if err != nil {
 		return h, err
 	}
@@ -204,7 +244,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 		}
 		h.Workouts = nil
 		for _, w := range h.Coaching.workouts {
-			if w.End.After(start) {
+			if w.End.After(calendar.start(start, 0)) {
 				m := w.Model()
 				if state, ok := h.Coaching.plans[w.Start.In(p.Location).Format(time.DateOnly)]; ok {
 					net := energy.Workout(w, state.Physiology).NetKcal
@@ -220,7 +260,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	}
 	for d := history; !d.After(last); d = d.AddDate(0, 0, 1) {
 		key := d.Format(time.DateOnly)
-		target := score.EnergyTarget(h.BaseKcal, h.Workouts, d, d.AddDate(0, 0, 1))
+		target := score.EnergyTarget(h.BaseKcal, h.Workouts, calendar.start(d, 0), calendar.start(d, 1))
 		if state, ok := h.Coaching.plans[key]; ok {
 			target = state.Plan.EnergyKcal
 		}
@@ -258,8 +298,9 @@ func (h n2rHistory) n2r(date string, measuredBed bool) model.N2RScore {
 // morning's check-in (checkin), else the profile's expected bedtime (expected); empty without any. Only a night
 // that has passed (measuredBed) takes a measured or reported one.
 func (h n2rHistory) inputSource(date string, measuredBed bool) (score.N2RInput, string) {
-	day := parseN2RDay(date, h.Profile.Location)
-	bed := expectedBedtime(day, h.Profile)
+	calendar := n2rCalendar{loc: h.Profile.Location, served: h.served}
+	day := calendar.date(date)
+	bed := calendar.expectedBedtime(day, h.Profile.ExpectedBedtime)
 	source := ""
 	if bed != nil {
 		source = model.N2RBedtimeExpected
@@ -273,7 +314,7 @@ func (h n2rHistory) inputSource(date string, measuredBed bool) (score.N2RInput, 
 			history = append(history, score.OmegaDay{Age: age, Mg: mg})
 		}
 	}
-	input := score.N2RInput{Profile: h.Profile.N2RProfile, BaseKcal: h.BaseKcal, Start: day, End: day.AddDate(0, 0, 1),
+	input := score.N2RInput{Profile: h.Profile.N2RProfile, BaseKcal: h.BaseKcal, Start: calendar.start(day, 0), End: calendar.start(day, 1),
 		Bedtime: bed, Meals: h.Meals[date], PriorMeals: h.Meals[day.AddDate(0, 0, -1).Format(time.DateOnly)],
 		Workouts: h.Workouts, Glucose: h.Glucose, Omega: history, CalibratedHalfH: h.Profile.Calibrated}
 	if state, ok := h.Coaching.plans[date]; ok {

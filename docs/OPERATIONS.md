@@ -2919,6 +2919,19 @@ instead, because the role has the new password, `$REV` logs in with the old one,
 trips for the whole role); or the smoke still fails on `$REV` (the cause isn't the code: the
 database, Supabase, Pub/Sub).
 
+For Train progression (D349, D352), roll forward; don't roll back past #305 (`e894ffc`). That older revision
+compares every attempt with the unrounded target and deloads 10 % off it. Sessions started while it runs are shown
+targets under that rule, but once #305 or later is back they replay under the shown rule: the 0092 cutoff
+(`plans.progression_as_shown_from`) is one instant per plan and stays where 0092 put it (a plan created in the window
+has `-infinity`). Those plans' next targets can then move by up to one 2.5 kg step, or a deload can come one miss
+early or late. Don't move the cutoff to cover the window: it is plan-wide, so it would reclassify the plan's attempts
+from before the window too, and move targets the user has already been served. This runbook has no repair for it: a
+rollback past #305 is the owner's decision. Write down the window (`<start>` and `<end>`, ISO 8601 UTC) and tell the
+owner. Replaying the window correctly needs a separate record of rollback intervals that the replay reads, and
+nothing records them yet. Once the app sends `shown_target_kg`, also never roll back past RFT-188: an older API
+rejects the unknown field with `400` on `PUT /v1/sessions/{id}`. The replay stores the field but doesn't use it yet
+(D352).
+
 **The hold.** It replaces D175's hold on EKS:
 
 ```bash

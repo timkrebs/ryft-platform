@@ -40,11 +40,11 @@ func Slug(name string) string { return strings.ReplaceAll(train.Slug(name), "-",
 // Editable says whether day can be saved at now (the user's local time): not in
 // the future, at most EditableDays back.
 func Editable(day string, now time.Time) bool {
-	d, err := time.ParseInLocation("2006-01-02", day, now.Location())
+	d, err := time.Parse(time.DateOnly, day)
 	if err != nil {
 		return false
 	}
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	today, _ := time.Parse(time.DateOnly, now.Format(time.DateOnly))
 	return !d.After(today) && !d.Before(today.AddDate(0, 0, -EditableDays))
 }
 

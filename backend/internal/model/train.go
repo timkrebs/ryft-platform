@@ -147,6 +147,7 @@ type SessionExercise struct {
 	ID             uuid.UUID  `json:"id"`
 	ExerciseID     uuid.UUID  `json:"exercise_id"`
 	PlanExerciseID *uuid.UUID `json:"plan_exercise_id"`
+	ShownTargetKG  *float64   `json:"shown_target_kg"`
 	Position       int        `json:"position"`
 	Notes          string     `json:"notes"`
 	Sets           []Set      `json:"sets"`

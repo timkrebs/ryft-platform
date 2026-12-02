@@ -475,7 +475,12 @@ func round25(x float64) float64 { return math.Round(x/2.5) * 2.5 }
 //     A miss repeats the shown weight. After deload_after misses in a row (default 3),
 //     the new target is 10 % below the shown weight, rounded to 2.5 kg (D349).
 //     A Legacy attempt (before the plan's cutover) is compared with the unrounded
-//     target and deloads 10 % off it, the rule it was shown under;
+//     target and deloads 10 % off it, the rule it was shown under.
+//     The weight the app showed (Attempt.ShownKG, shown_target_kg) is not used: a
+//     rounded snapshot carries neither the unrounded accumulator, the miss streak nor
+//     the plan revision it was served under, so no rule on it alone keeps both a late
+//     sync and a plan edit right (RFT-188 review, D352). A late-synced attempt is
+//     replayed in start order against the replay's weight;
 //   - rpe, bodyweight: nil.
 func NextTargetKG(pe model.PlanExercise, prog *model.Progression, attempts []store.Attempt, e1rm float64) *float64 {
 	switch pe.TargetKind {

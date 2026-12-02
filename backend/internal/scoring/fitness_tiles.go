@@ -35,34 +35,33 @@ func HRRBounds() (lo, hi float64) { return hrrMin, hrrMax }
 // a day without one published no value), and without it the change is nil
 // whatever readings lie in that day's window.
 func VO2MaxOn(day string, loc *time.Location, readings []model.Sample, weekAgoScored bool) (vo2, delta *float64) {
-	// Local day starts resolved per date: a skipped midnight starts its day at 01:00 (D351).
-	start, _, err := DayBoundsIn(day, loc)
+	start, err := time.Parse(dayLayout, day)
 	if err != nil {
 		return nil, nil
 	}
-	latest := shownVO2Max(readings, start)
+	latest := shownVO2Max(readings, start, loc)
 	if latest == nil {
 		return nil, nil
 	}
 	vo2 = fitnessDecimal(latest.Value)
-	weekAgo := scoringDayOffset(start, -7)
-	if latest.Start.Before(scoringDayOffset(weekAgo, 1)) {
+	weekAgo := start.AddDate(0, 0, -7)
+	if latest.Start.Before(DayStartIn(start.Year(), start.Month(), start.Day()-6, loc)) {
 		return vo2, nil // no reading in the last 7 days: an older reading alone is not a change
 	}
 	if !weekAgoScored {
 		return vo2, nil
 	}
-	if previous := shownVO2Max(readings, weekAgo); previous != nil {
+	if previous := shownVO2Max(readings, weekAgo, loc); previous != nil {
 		delta = fitnessDecimal(*vo2 - *fitnessDecimal(previous.Value))
 	}
 	return vo2, delta
 }
 
-// shownVO2Max is the reading the tile shows on the local day starting at
-// start: the newest plausible one from the start of day − 29 to the start of
+// shownVO2Max is the reading the tile shows for a civil date: the newest plausible one from the start of day − 29 to the start of
 // day + 1.
-func shownVO2Max(readings []model.Sample, start time.Time) *model.Sample {
-	return latestVO2Max(readings, scoringDayOffset(start, -29), scoringDayOffset(start, 1))
+func shownVO2Max(readings []model.Sample, day time.Time, loc *time.Location) *model.Sample {
+	return latestVO2Max(readings, DayStartIn(day.Year(), day.Month(), day.Day()-29, loc),
+		DayStartIn(day.Year(), day.Month(), day.Day()+1, loc))
 }
 
 // latestVO2Max is the newest plausible reading with start in [from, to).
@@ -78,31 +77,6 @@ func latestVO2Max(readings []model.Sample, from, to time.Time) *model.Sample {
 		}
 	}
 	return latest
-}
-
-// HRRMean returns the mean of the plausible heart-rate recovery readings
-// (hrrMin-hrrMax bpm) whose start falls on the local day: the sum divided by
-// the count, rounded once (D349), as MeanSamplePerDay in PostgreSQL. The day is DayBoundsIn's, the window the
-// day routes read with.
-func HRRMean(day string, loc *time.Location, readings []model.Sample) *float64 {
-	start, end, err := DayBoundsIn(day, loc)
-	if err != nil {
-		return nil
-	}
-	var sum float64
-	var count int
-	for _, s := range readings {
-		// The negated range test also drops NaN.
-		if s.Start.Before(start) || !s.Start.Before(end) || !(s.Value >= hrrMin && s.Value <= hrrMax) {
-			continue
-		}
-		count++
-		sum += s.Value
-	}
-	if count == 0 {
-		return nil
-	}
-	return fitnessDecimal(sum / float64(count))
 }
 
 // fitnessDecimal rounds a (bounded, so finite) tile value to one decimal.

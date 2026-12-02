@@ -259,6 +259,11 @@ func (s *Store) ImportSession(ctx context.Context, userID uuid.UUID, source stri
 		return ImportOutcome{}, err
 	}
 	in.Status, in.Origin, in.ImportSource = model.SessionCompleted, model.OriginImport, &source // what the rules compare (D126)
+	// Import records have no target displayed by RYFT.
+	in.Exercises = slices.Clone(in.Exercises)
+	for i := range in.Exercises {
+		in.Exercises[i].ShownTargetKG = nil
+	}
 	day := localDay(in.StartedAt, loc)
 	var out ImportOutcome
 	err = s.unit(ctx, func(tx pgx.Tx) error {

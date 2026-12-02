@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -33,9 +32,9 @@ func (h *handler) workouts(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	a, _ := time.ParseInLocation(dayLayout, from, loc)
-	b, _ := time.ParseInLocation(dayLayout, to, loc)
-	rows, err := h.st.ListWorkoutsBetween(r.Context(), userOf(r).ID, a, b.AddDate(0, 0, 1), hidden)
+	start, _, _ := scoring.DayBoundsIn(from, loc)
+	_, end, _ := scoring.DayBoundsIn(to, loc)
+	rows, err := h.st.ListWorkoutsBetween(r.Context(), userOf(r).ID, start, end, hidden)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
