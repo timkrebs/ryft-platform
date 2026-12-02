@@ -67,7 +67,7 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A phone-only workout on a local date without a score row (Oct 23, 00:30
-	// Berlin): it still counts, 60 min at RPE 10 → 261.925, and as a data day.
+	// Berlin): it still counts, 60 min at RPE 10 → 270.876 (midpoint), and as a data day.
 	addWorkout(a, midnightWorkout.AddDate(0, 0, -2), "phone", nil, 10)
 	addWorkout(a, curveWorkout.Add(12*time.Hour+30*time.Minute), "phone", nil, 2.5)
 	// A rated Train session's workout without heart rate (Oct 25, 17:00 Berlin):
@@ -77,7 +77,7 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Sept 27, 23:30 Berlin: inside the padded workout read, before the lookback
-	// of the first row (Sept 28): dropped, else 261.9 would move its chronic load.
+	// of the first row (Sept 28): dropped, else 270.9 would move its chronic load.
 	addWorkout(a, time.Date(2026, 9, 27, 21, 30, 0, 0, time.UTC), "phone", nil, 10)
 	addWorkout(b, midnightWorkout, "watch", nil, 10)
 
@@ -107,13 +107,15 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 	part := func(acute, chronic float64, days int) model.LoadPart {
 		return model.LoadPart{Acute7D: acute, Chronic28DWeekly: chronic, DaysWithData: days, WindowDays: 28}
 	}
-	// Cardio acute is 261.925 (Oct 23, unscored) + 10.04 + 33.37 + 115.112… =
-	// 420.447; Sept 28 (16.21) contributes only to the first row's chronic window.
-	// Data days: Oct 23 (rating), 24 (heart rate), 25 (ratings), and on the
-	// second row Oct 26 (the 2.5 rating: no load, but data).
+	// Cardio acute is 270.876 (Oct 23, unscored, RPE 10) + 10.04 + 33.37 + 123.08 (RPE 8) =
+	// 437.37, the ratings at the midpoint coefficients 0.75/1.795 that every account uses
+	// while no policy version names sex for Strain (D343; the male curve gave 261.925 +
+	// … + 115.112 = 420.447). Sept 28 (16.21) contributes only to the first row's
+	// chronic window. Data days: Oct 23 (rating), 24 (heart rate), 25 (ratings), and on
+	// the second row Oct 26 (the 2.5 rating: no load, but data).
 	for i, want := range []model.TrainingLoad{
-		{Cardio: part(420.4, 109.2, 3), Muscular: part(13.4, 3.4, 1)},
-		{Cardio: part(420.4, 105.1, 4), Muscular: part(13.4, 3.4, 2)},
+		{Cardio: part(437.4, 113.4, 3), Muscular: part(13.4, 3.4, 1)},
+		{Cardio: part(437.4, 109.3, 4), Muscular: part(13.4, 3.4, 2)},
 	} {
 		got := rows[i].TrainingLoad
 		if got == nil || !reflect.DeepEqual(*got, want) {
@@ -502,33 +504,34 @@ func TestDaysLookbackStopsAtYearOne(t *testing.T) {
 	}
 }
 
-func TestDaysFitnessRPEUsesProfileSex(t *testing.T) {
+// The profile sex is stored but not read for the rated-workout load while no published privacy text names it as a
+// Strain input (model.NamesSexInStrain, D310): every sex scores the midpoint under every published consent.
+func TestDaysFitnessRPEIgnoresProfileSex(t *testing.T) {
 	lr := newLoadRig(t)
 	lr.flags(nil, []uuid.UUID{lr.user})
 	const day = "2026-11-12"
 	lr.exec(`INSERT INTO daily_scores (user_id, day, hr_workouts) VALUES ($1, $2::date, '{}')`, lr.user, day)
 	lr.workout(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC), 60, "phone", nil, nil, 8)
-	check := func(consent string, male, female float64) {
+	check := func(consent string) {
 		t.Helper()
-		for _, tc := range []struct {
-			name string
-			sex  *string
-			want float64
-		}{
-			{"unset", nil, 123.1},
-			{"male", ptr("male"), male},
-			{"female", ptr("female"), female},
-		} {
-			lr.exec(`UPDATE users SET sex=$2 WHERE id=$1`, lr.user, tc.sex)
-			if got := lr.cardio(day).Acute7D; got != tc.want {
-				t.Errorf("%s, sex %s: Fitness rating load = %.1f, want %.1f", consent, tc.name, got, tc.want)
+		for _, sex := range []*string{nil, ptr("male"), ptr("female"), ptr("unspecified")} {
+			lr.exec(`UPDATE users SET sex=$2 WHERE id=$1`, lr.user, sex)
+			name := "unset"
+			if sex != nil {
+				name = *sex
+			}
+			if got := lr.cardio(day).Acute7D; got != 123.1 {
+				t.Errorf("%s, sex %s: Fitness rating load = %.1f, want the midpoint 123.1", consent, name, got)
 			}
 		}
 	}
-	// The rig's consent (the nutrition policy) does not name profile body data: the sex is not read (D310).
-	check("without profile-body consent", 123.1, 123.1)
-	if err := lr.st.GrantConsent(context.Background(), lr.user, "2026-12-01", nil); err != nil {
-		t.Fatal(err)
+	// The rig's consent (the nutrition policy) and the published versions before and after profile body data:
+	// the sex is not read (D310).
+	check("rig consent")
+	for _, version := range []string{"2026-10-26", "2026-11-28", "2026-12-01"} {
+		if err := lr.st.GrantConsent(context.Background(), lr.user, version, nil); err != nil {
+			t.Fatal(err)
+		}
+		check("consent " + version)
 	}
-	check("with profile-body consent", 115.1, 128.8)
 }

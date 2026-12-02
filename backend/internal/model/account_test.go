@@ -44,6 +44,7 @@ func TestSensitivePolicyVersionsMatchPublishedPrivacy(t *testing.T) {
 		{"profile body", profileBodyPolicyVersions, "2026-11-28", NamesProfileBody},
 		{"athlete status", athleteStatusPolicyVersions, "", NamesAthleteStatus},
 		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", NamesRyftAge},
+		{"sex in Strain", sexInStrainPolicyVersions, "", NamesSexInStrain},
 	} {
 		t.Run(policy.category, func(t *testing.T) {
 			versions := strings.Fields(policy.versions)
@@ -68,6 +69,21 @@ func TestSensitivePolicyVersionsMatchPublishedPrivacy(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The Strain sex is read from the profile, so a version naming it must name profile body data too. No published
+// version names it yet, so nothing may match today.
+func TestSexInStrainPoliciesNameProfileBody(t *testing.T) {
+	for _, version := range strings.Fields(sexInStrainPolicyVersions) {
+		if !NamesProfileBody(version) {
+			t.Errorf("sex-in-Strain policy %s must also cover profile body", version)
+		}
+	}
+	for _, version := range []string{"2026-10-26", "2026-11-28", "2026-12-01", "", "x"} {
+		if NamesSexInStrain(version) {
+			t.Errorf("NamesSexInStrain(%q) = true, but no published privacy text names it", version)
+		}
 	}
 }
 

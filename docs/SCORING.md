@@ -721,10 +721,12 @@ import skips a file workout that overlaps a session logged in RYFT (it has them 
 Strain credits effective intensity `i = max(0, HRR − 0.25) / 0.75`. Each minute at that intensity
 adds `i × a × exp(b × i)` to TRIMP. The day and workout paths use the shared Banister coefficients
 `a / b`: 0.64 / 1.92 for male and 0.86 / 1.67 for female. The profile's `sex` counts only while the
-account's current consent is to a policy version that names the profile body (`model.NamesProfileBody`, the
-gate D310 uses for weight and sex; a withdrawn consent reads as not naming). RYFT uses the midpoint 0.75 / 1.795
-without that consent and when the profile sex is unspecified, absent or unrecognised. The midpoint is RYFT's
-choice. The conversion `21 × (1 − exp(−TRIMP / 80))` retains its existing scale.
+account's current consent is to a policy version that names sex for strain (`model.NamesSexInStrain`; a withdrawn
+consent reads as not naming). That list is empty today, so **every account is scored at the midpoint** 0.75 / 1.795
+until a privacy policy version names sex for strain; the profile-body consent (`model.NamesProfileBody`, D310)
+does not open it. The midpoint also applies when the profile sex is unspecified, absent or unrecognised. The
+midpoint is RYFT's choice. When a policy version is added to the list, a rescore moves the accounts consenting to
+it to their curve. The conversion `21 × (1 − exp(−TRIMP / 80))` retains its existing scale.
 
 | Example (resting HR 60, max HR 190) | Male Strain | Female Strain | Midpoint Strain |
 | --- | ---: | ---: | ---: |
@@ -1193,8 +1195,9 @@ For the **coaching load** (acute 7 d, chronic 28 d, ACWR, TSB; `energy.Load`) a 
 heart rate (no heart-rate reserve: no TRIMP) nor power (no TSS) counts on the TRIMP scale (`energy.RatedWorkout`,
 D293): Banister's TRIMP with `r = RPE / 10` in place of the heart-rate-reserve fraction,
 `minutes × r × a × e^(b·r)`, with the heart-rate path's constants for the sex (Banister 1991: 0.64/1.92 male,
-0.86/1.67 female; RYFT's midpoint of 0.75/1.795 otherwise, and also without a consent that names the profile body,
-D310; read at once, see **Heart-rate strain**). Reading RPE × 10 as the reserve percentage is a **RYFT
+0.86/1.67 female; RYFT's midpoint of 0.75/1.795 otherwise, and also without a consent to a policy version that
+names sex for strain, `model.NamesSexInStrain`, empty today, so the midpoint for every account for now; read at
+once, see **Heart-rate strain**). Reading RPE × 10 as the reserve percentage is a **RYFT
 heuristic**. A flat AU → TRIMP factor was rejected: TRIMP per AU is `0.075·e^(0.1795·RPE)` with the default
 constants (0.13 at RPE 3, 0.32 at 8), so one factor overstates easy sessions up to 2.3×.
 
@@ -1477,7 +1480,7 @@ digest and the field digest did not (CI runs it: the `golden-guard` job).
 
 | Version | Date | What moved | Decisions |
 | --- | --- | --- | --- |
-| 2026.12.3 | 2026-12-02 | Time in bed alone gives estimated Sleep. Recovery and Readiness use the available measured signals. Today uses the wearable-night rule for its strain target. Baselines and Sleep history follow calendar dates. Each overnight signal uses one source. Strain and Fitness workout loads use the profile sex while the current consent names the profile body (D310), else the midpoint; a sex change moves stored days only after a recompute or rescore. Rescore 455 days after the deploy. | D340, D341, D342, D343 |
+| 2026.12.3 | 2026-12-02 | Time in bed alone gives estimated Sleep. Recovery and Readiness use the available measured signals. Today uses the wearable-night rule for its strain target. Baselines and Sleep history follow calendar dates. Each overnight signal uses one source. Strain and Fitness workout loads use the profile sex only under a policy version that names sex for strain (`model.NamesSexInStrain`, empty today), else the midpoint, so every account moves to the midpoint for now (S1: men 14.4 → 14.9, women 14.4 → 14.9); once sex counts, a sex change moves stored days only after a recompute or rescore. Rescore 455 days after the deploy. | D340, D341, D342, D343 |
 | 2026.12.2 | 2026-12-02 | Latest positive resting HR, one highest-BPM reading per timestamp after source selection, no measured minutes from zero-only heart rate, and union-based ranking of in-bed-only sources. Rescore chunks walk civil dates and scoring resolves each date's local bounds. Sleep and nap cutoffs are the civil date's local clock times (a skipped time is the transition, a repeated one its first occurrence), so consecutive days' windows tile across DST (RFT-186 F2); this moves `sleep`, nap credit and sleep need (and the Sleep and Recovery that follow) only on days with a local clock change. Workout `trimp` is unchanged (RFT-186 F3's split was reverted, D351 item 3). The input-admission floor stays at 2026.12.1. Rescore 455 days after the deploy (RYFT Age stays on meanwhile: 2026.12.1 days are admitted). | D351 |
 | 2026.12.1 | 2026-12-02 | Heart-zone keys are absent without heart rate (a 0 reading or a 0 average is missing, not measured; two samples at one instant do not hide a workout's average), and overlapping average-only workouts and sampled time count once. RYFT Age's heart-zone average leaves out days without heart rate; steps and sleep still use them. RYFT Age uses each day’s own resting heart rate and, for in-bed-only nights, the union of the time-in-bed records (`details.sleep_in_bed_union_min`: overlapping records count once; the sleep columns keep the sum). Details record both kinds of provenance. The two day keys and RYFT Age’s resting HR and device sleep inputs require this model or later. Rescore 455 days before enabling RYFT Age; a stored RYFT Age week is kept as stored until its window is rescored. `affects`: `[]`. | D339 |
 | 2026.11.3 | 2026-11-30 | Heart-zone minutes per day: `details.heart_zone_minutes` and `details.hr_minutes_awake` (see Heart-zone minutes per day), written only under a consent that names RYFT Age (`model.NamesRyftAge`, empty until 2026-12-01, D337) and for `year(day) − birth_year ≥ 19`. No stored score or trend metric moves; the golden files change only in `model_version` (no golden consent names RYFT Age). Rescore: the routine one after the deploy (moves `model_version`, fills no key); the one that fills the keys runs once 2026-12-01 is in force (every consenting account, 400 days; OPERATIONS → Rescoring). `affects`: `[]`. | D334, D336 |

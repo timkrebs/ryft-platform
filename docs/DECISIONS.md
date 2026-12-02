@@ -9796,20 +9796,30 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
 
 - **Rule.** One set of coefficients feeds coaching and scoring. Day and workout TRIMP and the Fitness RPE
   fallback use 0.64 / 1.92 for male, 0.86 / 1.67 for female and RYFT’s 0.75 / 1.795 midpoint otherwise.
-  The profile's sex counts only while the current consent names the profile body (`model.NamesProfileBody`,
-  D310's gate); without it the midpoint applies. The effective intensity floor and scale of 80 stay fixed.
+  The profile's sex counts only once the account's current consent is to a policy version that names sex for
+  strain (`model.NamesSexInStrain`); that list is empty today, so every account gets the midpoint until then.
+  The profile-body consent (`model.NamesProfileBody`, D310) does not open it: its §3 lists sex's uses as resting
+  energy and RYFT Age only, and an Art. 9(2)(a) consent must name the purpose (security-privacy review, round 2).
+  The effective intensity floor and scale of 80 stay fixed.
 - **S1.** At 75 % heart-rate reserve for 60 minutes (resting HR 60, max HR 190), male gives 92.07 TRIMP and
   14.4 Strain, female gives 104.73 and 15.3, and the midpoint gives 99.27 and 14.9.
-- **What moves.** Women's Strain rises by about a point in S1. It can raise the next night's need by the existing
-  three minutes per point and increase the Readiness penalty. Workout loads and Fitness load can rise too.
-  A sex change (or a consent change that lets sex count) moves stored days and workout loads only after a
-  recompute or rescore; the Fitness rating fallback reads the current sex at once. Nutrition's strain budget
-  (`nutrition/score/strain_budget.go`) still compares workout strain with the male curve's 0.7317 TRIMP/min at
-  60 % HRR, so the same session's higher Strain for women and unspecified accounts raises its intensity weight and
-  can move their refuel and carb targets.
+- **What moves now.** Every account moves to the midpoint: men's Strain rises by about 0.5 in S1 (14.4 → 14.9),
+  women's by about 0.5 as well (from the male curve's 14.4 to the midpoint's 14.9, not to 15.3). A 60-minute
+  rated workout at RPE 8 counts 123.1 TRIMP in Fitness for everyone. The higher Strain can raise the next night's
+  need by the existing three minutes per point and increase the Readiness penalty; workout loads and Fitness load
+  rise too. Nutrition's strain budget (`nutrition/score/strain_budget.go`) still compares workout strain with the
+  male curve's 0.7317 TRIMP/min at 60 % HRR, so the same session's higher midpoint Strain raises its intensity
+  weight and can move refuel and carb targets.
+- **When the policy ships.** The privacy policy PR (the owner's) adds the §3 sentence that names sex for strain
+  and adds its version to `NamesSexInStrain` in the same PR; a rescore then moves accounts consenting to that
+  version and with a profile sex to their curve (men back to 14.4, women to 15.3 in S1). The 13 Dec–1 Jan model
+  freeze applies to that rescore's timing; the owner decides when it runs.
 - **Open.** The scoring scientist calibrated the scale of 80 and its anchors on the male curve. Validation of the
   anchors on the female curve remains open. A per-sex reference in Nutrition's strain budget is the Nutrition
-  owner's call.
+  owner's call. Once sex counts, a sex change (or a consent that lets it count) moves stored days and workout
+  loads only after a recompute or rescore, while the Fitness rating fallback reads the current sex at once. Sex is
+  not re-checked under the consent lock at save (accepted, review round 2 item 3). Coaching's load reads sex from
+  the n2r profile outside `StrainSex`; that is pre-existing and out of scope here (item 4).
 - **Rollback.** Revert the scoring change and rescore with the restored model to return to the male curve.
 
 ## D344 — Coaching macros fit the energy budget (RFT-173, 2026-12-02)

@@ -7,12 +7,14 @@
   night without overnight signals has both `null` (R2/P3: 89/89 → null/null). Today's strain target uses the
   wearable-night rule, else the eligible check-in. Baselines, `W`, debt and the planner use calendar days (D2 60 →
   42, D5 126 → 0). HRV, respiratory rate and SpO₂ each come from one source per night (66.9 → 70 or 42). Strain uses
-  Banister's coefficients by sex, only under the profile-body consent, else the midpoint (S1: 14.4 / 15.3 / 14.9).
+  Banister's coefficients by sex only under a policy version that names sex for strain (`model.NamesSexInStrain`,
+  empty), so every account gets the midpoint for now (S1: men and women 14.4 → 14.9; 15.3 for women only later).
   Golden files regenerated on CI's Postgres and reviewed value by value (`docs/work/2026-12-02-audit-p2`).
 - **Open.** The strain scale's anchors on the female curve (D343). Nutrition's strain budget still uses the male
   reference, so women's and unspecified accounts' refuel targets move (D343, owner's call). The MORNING_SCORE push
-  stops on phone-only in-bed nights (D340). The privacy policy's list of what sex is used for (2026-12-01 §3) names
-  resting energy and RYFT Age, not strain: the next policy version should add it. The iOS app must show a `null`
+  stops on phone-only in-bed nights (D340). The privacy policy PR that names sex for strain (the §3 sentence plus
+  its version in `NamesSexInStrain`, D343) is the owner's; sex counts only after it and a rescore, whose timing
+  under the 13 Dec–1 Jan model freeze the owner decides. The iOS app must show a `null`
   recovery/readiness as "no score" and label `sleep_estimated` nights.
 - **On merge.** `deploy.yml` runs the migrate job (no new migration) and rolls the services; then the one-off job
   with `--args=rescore,-days,455` per OPERATIONS.md → Rescoring → Every account on GCP. No flag change.

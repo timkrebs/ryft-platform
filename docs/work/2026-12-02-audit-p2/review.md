@@ -52,3 +52,21 @@ Rules sound; walk terminates; SQL valid on PG 11+; `overnightMean` deterministic
 | 3 | should | a sex change re-scores nothing; Fitness RPE uses the current sex at once | document in API.md (recompute after a sex change, as after max HR) |
 | 4 | nit | wearable-night `EXISTS` per row in `DailyScores` | accepted (bounded, indexed) |
 | 5 | nit | stale comment `cmd/api/syncstatus.go:167` | fix |
+
+## Round 2
+
+- **CI (first run):** `TestEngineSourceFixtures/watch_ring_overnight` (the fixture had no steps or energy; fixed);
+  `TestEngineRescoreBehindSeesAStaleCount` (expected the stored-row window; under D341 10-10 holds 11 HRV nights,
+  not 20; fixed). Golden files regenerated on CI's Postgres (temporary workflow, run 46968073035, removed again).
+- **scoring-scientist on the golden diff:** every move explained. All six golden users have no sex, so A-01 moves
+  them to the midpoint; user-a day 16 (phone night) recovery 66 → 56 from the resting HR alone, readiness 70 → 56
+  (A-07); user-b's debt after the missing day 9 (A-05), e.g. 361 → 254. A-23 moves nothing (no golden user has two
+  overnight sources); no other field moved.
+- **security-privacy-reviewer on sex in strain:**
+
+| # | Level | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | blocker | `StrainSex` opens under `NamesProfileBody` (2026-11-28, 2026-12-01), whose §3 lists sex's uses as resting energy and RYFT Age only; an Art. 9(2)(a) consent must name the purpose | fix: a separate, empty list of policy versions that name sex for strain; everyone at the midpoint until a policy PR adds the version and the §3 sentence |
+| 2 | should | a sex change leaves strain computed with the old sex until a rescore | documented (D343: recompute after a sex change); §8 wording with the policy PR |
+| 3 | nit | sex not re-checked under the consent lock at save | accepted, noted in D343 |
+| 4 | nit | coaching load reads sex from the n2r profile, outside `StrainSex` (pre-existing) | out of scope, noted |
