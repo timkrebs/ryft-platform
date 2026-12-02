@@ -153,6 +153,101 @@ func TestUpdateUserSameWeightLaterKeepsAgeWeeks(t *testing.T) {
 	}
 }
 
+// D348 (the architect's review of #303, item 1): a weight PATCH erases the weeks exactly when the weight they use
+// changes to the tenth: the current reading (scoring.CurrentWeighIn of the manual entry and, with sync.fitness_types on,
+// the newest Apple Health weigh-in). A set, a clear or a replacement that leaves that weight as it was keeps them; the
+// privacy text (2026-12-01, Section 8) deletes them when the weight in the profile changes, and the weeks hold no more
+// than that weight. Each case is a fresh account; its steps run before the weeks are seeded, its PATCH after.
+func TestUpdateUserWeightErasesAgeWeeksOnlyWhenTheUsedWeightChanges(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	start := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
+	maxHR := 190
+	type step struct {
+		at       time.Duration
+		manual   string  // a PATCH body, or "" for an Apple Health weigh-in
+		healthKG float64 // the weigh-in's value
+	}
+	set := func(at time.Duration, body string) step { return step{at: at, manual: body} }
+	health := func(at time.Duration, kg float64) step { return step{at: at, healthKG: kg} }
+	for _, tc := range []struct {
+		name    string
+		flagOff bool
+		steps   []step
+		patch   step
+		erased  bool
+	}{
+		// The review's case: no manual weight, Apple Health 70.0; 70.04 is stored as 70.0.
+		{"a first manual weight equal to the Health one", false,
+			[]step{health(time.Hour, 70)}, set(2*time.Hour, `{"weight_kg":70.04}`), false},
+		{"a manual weight cleared over the same Health weight", false,
+			[]step{health(time.Hour, 70), set(2*time.Hour, `{"weight_kg":70}`)}, set(3*time.Hour, `{"weight_kg":null}`), false},
+		{"a manual weight replaced by the Health one's value", false,
+			[]step{set(time.Hour, `{"weight_kg":72}`), health(2*time.Hour, 70)}, set(3*time.Hour, `{"weight_kg":70}`), false},
+		{"a manual weight replaced under a newer Health weight", false,
+			[]step{set(time.Hour, `{"weight_kg":72}`), health(3*time.Hour, 70)}, set(2*time.Hour, `{"weight_kg":74}`), false},
+		{"a first manual weight of another value", false,
+			[]step{health(time.Hour, 70)}, set(2*time.Hour, `{"weight_kg":72}`), true},
+		{"a manual weight cleared over another Health weight", false,
+			[]step{health(time.Hour, 70), set(2*time.Hour, `{"weight_kg":72}`)}, set(3*time.Hour, `{"weight_kg":null}`), true},
+		{"a manual weight replaced by another value", false,
+			[]step{health(time.Hour, 70), set(2*time.Hour, `{"weight_kg":72}`)}, set(3*time.Hour, `{"weight_kg":74}`), true},
+		{"a manual weight overtaking another Health weight", false,
+			[]step{set(time.Hour, `{"weight_kg":72}`), health(2*time.Hour, 70)}, set(3*time.Hour, `{"weight_kg":74}`), true},
+		{"a first manual weight, sync.fitness_types off", true,
+			[]step{health(time.Hour, 70)}, set(2*time.Hour, `{"weight_kg":70}`), true},
+		{"a manual weight cleared, sync.fitness_types off", true,
+			[]step{health(time.Hour, 70), set(2*time.Hour, `{"weight_kg":70}`)}, set(3*time.Hour, `{"weight_kg":null}`), true},
+	} {
+		user := uuid.New()
+		if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+			t.Fatal(err)
+		}
+		allow := []uuid.UUID{user}
+		if tc.flagOff {
+			allow = nil
+		}
+		if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagSyncFitnessTypes, Enabled: true, AllowUserIDs: allow}); err != nil {
+			t.Fatal(err)
+		}
+		run := func(s step) {
+			t.Helper()
+			if s.manual != "" {
+				if _, err := st.UpdateUserAt(ctx, user, patchOf(t, s.manual), &maxHR, start.Add(s.at), model.NamesProfileBody); err != nil {
+					t.Fatalf("%s: %v", tc.name, err)
+				}
+				return
+			}
+			id, when := uuid.New(), start.Add(s.at)
+			if _, err := st.UpsertSamples(ctx, user, []model.Sample{{ID: &id, Type: model.SampleBodyMass,
+				Start: when, End: when, Value: s.healthKG, Unit: "kg", Source: "Scale"}}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run(set(0, `{"birth_year":2000,"sex":"female"}`))
+		for _, s := range tc.steps {
+			run(s)
+		}
+		seedAgeWeek(t, pool, user, "2026-11-29")
+		seedAgeWeek(t, pool, user, "2026-11-22")
+		run(tc.patch)
+		want := 2
+		if tc.erased {
+			want = 0
+		}
+		var got int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, user).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			t.Errorf("%s: %d weeks left, want %d", tc.name, got, want)
+		}
+	}
+}
+
 // D336: a birth year change also strips the two day keys of every day the new year fails, and nothing else. 2007
 // is 19 in 2026 and 18 in 2025; 2008 is 18 in 2026.
 func TestUpdateUserBirthYearStripsDayKeysItFails(t *testing.T) {
