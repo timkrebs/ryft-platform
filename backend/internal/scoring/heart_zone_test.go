@@ -89,6 +89,59 @@ func TestHeartZoneMinutes(t *testing.T) {
 	}
 }
 
+// TestHeartZoneMissingIsNotMeasured pins D339's choke point in heartZoneMinutes (review A1, A4): a sample interval
+// counts (zones, awake time, hasHeartRate) only when its first point has BPM > 0 and the next point is later; a
+// workout average only when AvgHR > 0. A 0 is a missing reading (an omitted value decodes as 0), not a measured low
+// heart rate: stored as heart_zone_minutes 0 it would halve RYFT Age's weekly mean (six real 60-minute days and six
+// such days give 210 min/week instead of 420). Valid readings below the 40 % threshold are a measured 0 and keep
+// hasHeartRate. Rest 60, max 190 (reserve 130); 144.5 bpm is 65 % (weight 2), 80 bpm is 15 % (weight 0).
+func TestHeartZoneMissingIsNotMeasured(t *testing.T) {
+	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	at := func(min int) time.Time { return day.Add(time.Duration(min) * time.Minute) }
+	points := func(first, last int, bpm float64) []HRPoint {
+		var out []HRPoint
+		for i := first; i <= last; i++ {
+			out = append(out, HRPoint{T: at(i), BPM: bpm})
+		}
+		return out
+	}
+	zero, vigorous := 0.0, 144.5
+	noAverage := model.Workout{ID: uuid.New(), Start: at(600), End: at(660), AvgHR: &zero}
+	// A4: 30 vigorous minutes 10:00–10:30 count twice, 60.
+	run := model.Workout{ID: uuid.New(), Start: at(600), End: at(630), AvgHR: &vigorous}
+	gap := points(0, 60, 144.5)
+	gap[30].BPM = 0 // the interval 00:30–00:31 is missing: 59 minutes at weight 2
+	for _, tc := range []struct {
+		name         string
+		points       []HRPoint
+		workouts     []model.Workout
+		zones, awake int
+		heartRate    bool
+	}{
+		{name: "zero samples", points: points(0, 60, 0)},
+		{name: "zero average", workouts: []model.Workout{noAverage}},
+		{name: "zero samples and a zero average", points: points(600, 660, 0), workouts: []model.Workout{noAverage}},
+		// Missing ≠ measured low: an hour at 15 % HRR is a measured 0.
+		{name: "valid readings below the zones", points: points(0, 60, 80), awake: 60, heartRate: true},
+		{name: "valid average below the zones", workouts: []model.Workout{{Start: at(600), End: at(660), AvgHR: ptrTo(80.0)}}, heartRate: true},
+		{name: "a missing interval in a sampled hour", points: gap, zones: 118, awake: 59, heartRate: true},
+		// Zero samples inside a workout are no coverage: its average counts.
+		{name: "zero samples do not hide the average", points: points(600, 630, 0), workouts: []model.Workout{run}, zones: 60, heartRate: true},
+		// A4: two samples at one instant are no interval, so they do not hide the average either.
+		{name: "equal-timestamp samples keep the average", points: []HRPoint{{at(610), 150}, {at(610), 150}}, workouts: []model.Workout{run}, zones: 60, heartRate: true},
+		// A valid interval later in the workout is coverage even after a zero-length pair at its start.
+		{name: "a later valid interval covers the workout", points: []HRPoint{{at(605), 150}, {at(605), 150}, {at(610), 150}, {at(611), 150}},
+			workouts: []model.Workout{run}, zones: 12, awake: 6, heartRate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			zones, awake, hasHeartRate := heartZoneMinutes(tc.points, tc.workouts, 60, 190, day, at(1440), SleepTotals{})
+			if zones != tc.zones || awake != tc.awake || hasHeartRate != tc.heartRate {
+				t.Errorf("got %d/%d, heart rate %t; want %d/%d, heart rate %t", zones, awake, hasHeartRate, tc.zones, tc.awake, tc.heartRate)
+			}
+		})
+	}
+}
+
 func TestHeartZoneWorkoutEdges(t *testing.T) {
 	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	at := func(min int) time.Time { return day.Add(time.Duration(min) * time.Minute) }

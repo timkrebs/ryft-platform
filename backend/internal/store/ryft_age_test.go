@@ -723,6 +723,56 @@ func TestAgeDayInputModelFloor(t *testing.T) {
 	}
 }
 
+// Overlapping same-source in-bed segments sum to more than the night (720 for a 420-minute night): an in-bed-only
+// night takes the union the writer stored in details, never in_bed_min (D339). Without a union there is no device night.
+func TestAgeInBedOnlyNightUsesTheStoredUnion(t *testing.T) {
+	day := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		union      *int
+		wantNight  bool
+		wantMinute int
+	}{
+		{"union below the summed segments", ptr(420), true, 420},
+		{"no union", nil, false, 0},
+		{"zero union", ptr(0), false, 0},
+		{"negative union", ptr(-5), false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			row := ageTestRow(day)
+			row.minutes, row.sleepInBedOnly, row.inBedUnion = ptr(351), true, tc.union
+			d := admitTestAgeDay(row)
+			if (d.Night != nil) != tc.wantNight || d.Night != nil && (d.Night.Minutes != tc.wantMinute || !d.Night.InBedOnly) {
+				t.Fatalf("night = %+v; want present=%t with %d minutes", d.Night, tc.wantNight, tc.wantMinute)
+			}
+		})
+	}
+}
+
+// A week's window is the 91 days [week-90, week]: an unrescored day on its first or last date holds the week back,
+// one a day before the window or a day after the week does not.
+func TestAgeWindowRescoredIsTheWeeksNinetyOneDays(t *testing.T) {
+	week := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		day   time.Time
+		ready bool
+	}{
+		{"the week's own date", week, false},
+		{"the window's first date", week.AddDate(0, 0, -90), false},
+		{"a day before the window", week.AddDate(0, 0, -91), true},
+		{"a day after the week", week.AddDate(0, 0, 1), true},
+	} {
+		s := AgeSnapshot{Unrescored: map[string]bool{tc.day.Format(time.DateOnly): true}}
+		if got := s.WindowRescored(week); got != tc.ready {
+			t.Errorf("%s: WindowRescored = %t, want %t", tc.name, got, tc.ready)
+		}
+	}
+	if !(AgeSnapshot{}).WindowRescored(week) {
+		t.Error("no unrescored day must be rescored")
+	}
+}
+
 func TestAgeRestingHRUsesOwnReadings(t *testing.T) {
 	sunday := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
 	in := ryftage.Inputs{Days: map[string]ryftage.Day{}, Profile: ryftage.Profile{BirthYear: 1990}}
@@ -767,7 +817,7 @@ func TestAgeInBedOnlySleep(t *testing.T) {
 				row := ageTestRow(day)
 				row.minutes = ptr(tc.measuredMin)
 				if i < tc.inBedOnly {
-					row.minutes, row.inBedMinutes, row.sleepInBedOnly = ptr(351), ptr(390), true
+					row.minutes, row.inBedUnion, row.sleepInBedOnly = ptr(351), ptr(390), true
 				}
 				d := admitTestAgeDay(row)
 				if i >= tc.inBedOnly && i < tc.inBedOnly+tc.checkIns {

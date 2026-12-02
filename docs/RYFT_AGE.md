@@ -216,10 +216,26 @@ to its delta. The window, heart-zone, confidence, trend and what-if pins are in 
 sleep in RYFT Age. An older score row can still supply steps, and a morning check-in can fill its night.
 The model’s `affects` list is empty because the tracked trend metrics keep their existing inputs.
 
-After this PR deploys and before switching on `age.enabled`, the owner rescores 400 days for every account using
+After this PR deploys and before switching on `age.enabled`, the owner rescores 455 days for every account using
 [OPERATIONS.md → Rescoring → Every account on GCP](OPERATIONS.md#rescoring), the one-off
-Cloud Run job with `--args=rescore,-days,400`. The two day heart-zone values fill for consenting adults on days
+Cloud Run job with `--args=rescore,-days,455`. The two day heart-zone values fill for consenting adults on days
 with heart-rate data. The next eligible age read rebuilds weekly rows under the new model using the rescored days.
 After a later naming grant the app asks for its last 180 days. The paper’s constants are unchanged.
 Until a day is rescored it gives RYFT Age steps (and a check-in night) only, so the flag stays off until the rescore
-has finished. The same holds after a rollback and a new deploy forward: rescore the 400 days again first (D339).
+has finished. The same holds after a rollback and a new deploy forward: rescore the 455 days again first (D339).
+
+**Why 455.** The history keeps 52 weeks and each week reads a 91-day window. Counting back from today, the oldest
+kept week’s window starts at most 454 days earlier (6 days from yesterday to its closed week, 357 days to the oldest
+week, 90 days to the window’s start): 455 dates, `ryftage.RescoreDays`. The engine takes at most 400 days per call,
+so the job rescores the range in chunks, oldest first.
+
+**A stored week waits for its window.** A day scored before 2026.12.1 gives no resting heart rate, zone minutes or
+device night, so a week computed from it would read as missing and lock. The age read therefore leaves a stored week
+as stored (neither rewritten nor deleted) while any day of its 91-day window is still such a row. A week that was
+never stored is computed as usual. After a partial rescore the weeks whose windows are complete are rewritten under
+the new model on the next read and the others keep waiting; the owner finishes with the same command.
+
+**In-bed nights.** A night that has only in-bed intervals counts the union of those intervals
+(`details.sleep_in_bed_union_min`, stored with `sleep_in_bed_only`), never the sum of the segments (`in_bed_min`),
+because overlapping segments of one source would sum to far more than the night. A day without the union has no
+device night; a check-in can still fill it.

@@ -58,14 +58,27 @@ type AgeWeight struct {
 // AgeSnapshot contains the gated inputs and current history from one transaction.
 type AgeSnapshot struct {
 	ryftage.Inputs
-	Weeks     []AgeWeekRow
-	Oldest    time.Time
-	Prune     bool
-	Manual    AgeWeight
-	HealthKit AgeWeight
+	Weeks []AgeWeekRow
+	// Unrescored holds the dates (YYYY-MM-DD) of day rows scored before ryftage.FirstZoneModel: their zone, resting
+	// HR and sleep inputs are not admitted (D339), so a window holding one is not yet the window a rescore leaves.
+	Unrescored map[string]bool
+	Oldest     time.Time
+	Prune      bool
+	Manual     AgeWeight
+	HealthKit  AgeWeight
 	// Basis is the sex, weight and birth year the snapshot was read with. The save hands it back and compares it
 	// under lockApply, so a PATCH between the two is not undone by a write of weeks computed before it (D336).
 	Basis AgeProfile
+}
+
+// WindowRescored reports whether no day of the 91-day window ending on week is an unrescored row.
+func (s AgeSnapshot) WindowRescored(week time.Time) bool {
+	for i := range ryftage.WindowDays {
+		if s.Unrescored[week.AddDate(0, 0, -i).Format(time.DateOnly)] {
+			return false
+		}
+	}
+	return true
 }
 
 // AgeRead describes the account and consent admitted by the route.
@@ -107,7 +120,7 @@ func (s *Store) ReadRyftAge(ctx context.Context, in AgeRead) (AgeSnapshot, error
 			return err
 		}
 		from := out.Oldest.AddDate(0, 0, 1-ryftage.WindowDays)
-		if err := readAgeDays(ctx, tx, in, from, out.Days); err != nil {
+		if err := readAgeDays(ctx, tx, in, from, &out); err != nil {
 			return err
 		}
 		checkIn, err := recoveryOn(ctx, tx, in.User)
@@ -190,8 +203,8 @@ func queryAgeWeeks(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to stri
 	return weeks, rows.Err()
 }
 
-func readAgeDays(ctx context.Context, tx pgx.Tx, in AgeRead, from time.Time, days map[string]ryftage.Day) error {
-	rows, err := tx.Query(ctx, `SELECT day::text, COALESCE(steps,0), rhr, sleep_actual_min, in_bed_min, sleep_start, sleep_end,
+func readAgeDays(ctx context.Context, tx pgx.Tx, in AgeRead, from time.Time, out *AgeSnapshot) error {
+	rows, err := tx.Query(ctx, `SELECT day::text, COALESCE(steps,0), rhr, sleep_actual_min, (details->>'sleep_in_bed_union_min')::int, sleep_start, sleep_end,
 		model_version, details @> '{"rhr_carried":true}'::jsonb, details @> '{"sleep_in_bed_only":true}'::jsonb,
 		(details->>'heart_zone_minutes')::int, COALESCE((details->>'hr_minutes_awake')::int,0),
 		COALESCE((details->>'hr_minutes')::int,0)
@@ -203,11 +216,17 @@ func readAgeDays(ctx context.Context, tx pgx.Tx, in AgeRead, from time.Time, day
 	defer rows.Close()
 	for rows.Next() {
 		var row ageDayRow
-		if err := rows.Scan(&row.key, &row.day.Steps, &row.day.RestingHR, &row.minutes, &row.inBedMinutes, &row.start, &row.end,
+		if err := rows.Scan(&row.key, &row.day.Steps, &row.day.RestingHR, &row.minutes, &row.inBedUnion, &row.start, &row.end,
 			&row.version, &row.rhrCarried, &row.sleepInBedOnly, &row.day.ZoneMinutes, &row.day.AwakeHR, &row.day.AllHR); err != nil {
 			return err
 		}
-		days[row.key] = admitAgeDay(row, in)
+		if row.version == nil || !in.HasZoneModel(*row.version) {
+			if out.Unrescored == nil {
+				out.Unrescored = map[string]bool{}
+			}
+			out.Unrescored[row.key] = true
+		}
+		out.Days[row.key] = admitAgeDay(row, in)
 	}
 	return rows.Err()
 }
@@ -216,7 +235,7 @@ type ageDayRow struct {
 	key                        string
 	version                    *string
 	day                        ryftage.Day
-	minutes, inBedMinutes      *int
+	minutes, inBedUnion        *int
 	start, end                 *time.Time
 	rhrCarried, sleepInBedOnly bool
 }
@@ -237,7 +256,10 @@ func admitAgeDay(row ageDayRow, in AgeRead) ryftage.Day {
 	}
 	minutes := row.minutes
 	if row.sleepInBedOnly {
-		minutes = row.inBedMinutes
+		// in_bed_min sums overlapping same-source segments (720 for a 420-minute night); the writer stores the union
+		// of the night's in-bed intervals next to the marker. Without it the night is not a device night (a check-in
+		// may still fill it).
+		minutes = row.inBedUnion
 	}
 	if minutes != nil && *minutes > 0 && row.start != nil && row.end != nil && row.end.After(*row.start) {
 		_, offset := row.start.Add(row.end.Sub(*row.start) / 2).In(in.Location).Zone()

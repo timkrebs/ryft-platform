@@ -483,6 +483,8 @@ func dayDetails(p dayScore, penalty int) map[string]any {
 	}
 	if sleep.InBedOnly {
 		details["sleep_in_bed_only"] = true
+		// RYFT Age's minutes for this night: the in-bed records' union, not their sum (D339).
+		details["sleep_in_bed_union_min"] = sleep.InBedUnionMin
 	}
 	if p.heartZoneGrant != nil && p.strain.hasHeartRate {
 		details["heart_zone_minutes"] = p.strain.heartZone

@@ -224,6 +224,13 @@ func ageResponse(user model.User, snapshot store.AgeSnapshot, end, now time.Time
 			}
 			continue
 		}
+		// One rule: a stored week waits while its window holds a day row an older model scored (D339). Its inputs read
+		// as missing, so a rewrite would be wrong and a lock would delete a week the rescore will make right. It is
+		// served as stored; the rescore job (docs/OPERATIONS.md → Rescoring) ends the wait.
+		if found && !snapshot.WindowRescored(week) {
+			headline.History = append(headline.History, ryftage.RoundedWeek(old.RyftAgeWeek))
+			continue
+		}
 		digest, err := snapshot.Digest(week)
 		if err != nil {
 			return model.RyftAge{}, store.AgeWrite{}, err

@@ -1434,6 +1434,7 @@
         "sleep_end": "2026-10-21T06:48:00+02:00",
         "sleep_has_stages": false,
         "sleep_in_bed_only": true,
+        "sleep_in_bed_union_min": 457,
         "sleep_stages": {
           "awake": 0,
           "core": 0,

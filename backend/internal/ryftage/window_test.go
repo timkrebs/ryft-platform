@@ -327,3 +327,23 @@ func TestTrendUsesOnlyCommonInputs(t *testing.T) {
 		t.Fatal("preliminary trend")
 	}
 }
+
+// RescoreDays covers, for every weekday the read can fall on, the dates from the oldest kept week's window start
+// through today, and not one date more than the worst weekday needs.
+func TestRescoreDaysCoversTheRetainedHistory(t *testing.T) {
+	widest := 0
+	for offset := range 7 {
+		today := time.Date(2026, 12, 2+offset, 0, 0, 0, 0, time.UTC)
+		end := today.AddDate(0, 0, -1)
+		oldestWeek := ClosedWeek(end).AddDate(0, 0, -7*(HistoryWeeks-1))
+		first := windowStart(oldestWeek, windowWeeks)
+		need := int(today.Sub(first)/(24*time.Hour)) + 1
+		if need > RescoreDays {
+			t.Errorf("today %s needs %d dates back to %s; RescoreDays = %d", today.Format(time.DateOnly), need, first.Format(time.DateOnly), RescoreDays)
+		}
+		widest = max(widest, need)
+	}
+	if widest != RescoreDays || RescoreDays != 455 {
+		t.Errorf("widest need = %d, RescoreDays = %d; want both 455", widest, RescoreDays)
+	}
+}

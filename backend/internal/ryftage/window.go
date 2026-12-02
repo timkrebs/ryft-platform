@@ -18,6 +18,13 @@ const (
 	fullMin        = 5
 )
 
+// RescoreDays is how many local dates, counted back from today, a rescore must cover so that every stored week has
+// a rescored window (D339). The read ends yesterday, the newest closed week is the Sunday on or before it (up to
+// 6 days earlier), the oldest kept week ends 7*(HistoryWeeks-1) days before that, and its window starts
+// WindowDays-1 days before its end. Counted from today (the read's end plus one) the worst case is
+// (HistoryWeeks-1)*7 + WindowDays + 7 = 455 dates.
+const RescoreDays = 7*(HistoryWeeks-1) + WindowDays + 7
+
 // FirstZoneModel is the floor for reliable heart-zone keys and provenance of resting HR and device sleep.
 // Earlier models may store unknown zeroes, overlapping minutes and unmarked estimates (D339).
 const FirstZoneModel = model.RyftAgeInputModel

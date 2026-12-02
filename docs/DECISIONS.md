@@ -9701,8 +9701,9 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   Scoring marks the two carries with `details.rhr_carried: true`, so RYFT Age counts two own readings and reports
   `missing` with `watch_resting_hr`. Recovery still uses `daily_scores.rhr`, including the previous day's value.
 - **B-4, in-bed-only nights.** A device recording only 390 min in bed gave 351 min measured and +0.240 years.
-  Scoring marks the fallback with `details.sleep_in_bed_only: true`. RYFT Age reads the stored `in_bed_min`
-  (390 min, 0 years in this case) and keeps the device start, end and `apple_health` source. Sleep and regularity
+  Scoring marks the fallback with `details.sleep_in_bed_only: true` and stores next to it
+  `details.sleep_in_bed_union_min`, the union of the night's in-bed intervals. RYFT Age reads only that union
+  (390 min, 0 years in this case; amended in the review round below) and keeps the device start, end and `apple_health` source. Sleep and regularity
   are estimated when at least a quarter of nights are in-bed-only or check-ins. A check-in fills a day that
   lacks an admitted device night. `sleep_actual_min` and the 0.9 fallback still serve Recovery and Sleep.
   Estimated, not missing (scoring-scientist, 2026-12-02): an in-bed night carries what a check-in carries, with
@@ -9724,7 +9725,7 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   still available from older days. The paper’s constants and all current trend metrics stay the same
   (`affects: []`). The two new booleans are stored in the existing `details` JSON, present only when true.
   The change needs no migration.
-- **Rescore.** After deploy and before turning on `age.enabled`, run the one-off 400-day Cloud Run rescore
+- **Rescore.** After deploy and before turning on `age.enabled`, run the one-off 455-day Cloud Run rescore
   (OPERATIONS.md → Rescoring → Every account on GCP, referenced in RYFT_AGE.md §12). The next eligible age read
   rebuilds the weekly rows using the rescored days and the new model version.
 - **Rollback.** Revert the PR and deploy the older image. Its RYFT Age reader ignores both provenance keys,
@@ -9732,5 +9733,21 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   Its day API passes the provenance keys through as free-form details. An older scoring pass replaces
   `details` and restores the old rules on each day it rescored. **Deploying forward again** after such a rollback
   leaves 2026.11.3 rows that the new reader takes no resting HR, device night or zone keys from: a stored week
-  recomputed from them can turn locked and be deleted, and only 12 weeks are rebuilt. So the 400-day rescore runs
-  again before anyone reads RYFT Age (harmless while `age.enabled` is off with an empty allow-list).
+  recomputed from them would turn locked; the guard below keeps such a week as stored until the 455-day rescore,
+  which runs again before anyone reads RYFT Age (harmless while `age.enabled` is off with an empty allow-list).
+- **Review round (the architect's Codex review of #301, 2026-12-02).** Four rules, each at one choke point:
+  - *A missing reading is not a measurement.* A heart-rate sample interval counts for the zones, the awake time and
+    "has heart rate" only with a reading above 0 and a positive duration (`heartRateInterval`); a workout average
+    only when above 0. Sync accepts `avg_hr = 0` and samples with a 0 or omitted value; before, such a day stored a
+    measured 0 and halved the RYFT Age mean (B-14 again). Strain and the other scores keep their rules.
+  - *Samples cover a workout only with a usable interval* (`sampledWorkout`): two samples at one instant no longer
+    drop a valid average (a 30-minute vigorous workout gave nothing instead of 60 weighted minutes).
+  - *In-bed time once.* Storage allows overlapping same-source in-bed segments (23:00–05:00 and 00:00–06:00 summed
+    to 720 for a 420-minute night, +7.7 years on the sleep component). RYFT Age uses `sleep_in_bed_union_min`;
+    without it the row is not a device night. `in_bed_min`, Sleep and Recovery stay as they are.
+  - *The rescore covers the retained history.* The oldest retained week ends 357 days before the newest closed
+    Sunday (which is 1–7 days before today) and needs 91 days of inputs: 455 dates back from the local today
+    (`ryftage.RescoreDays`). `rescore -days` takes 1–455 (default 455) and runs the engine in chunks of at most 400
+    (D22's cap stays). **A stored week is neither rewritten nor deleted while its 91-day window holds a day row
+    scored before 2026.12.1**; it is served as stored. So a partial or failed rescore loses no week: the same command
+    again finishes it. Weeks not stored are computed as before.
