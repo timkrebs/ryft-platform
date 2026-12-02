@@ -9975,7 +9975,8 @@ All three are computed on read: no stored number moves, no model version, no res
   notifications, and live Nutrition-to-Recovery and coaching reads use these dates. The day hypnogram keeps
   the scoring engine's midnight so it shows the night used for the stored score. The day's `strain.sessions`
   uses the scoring window for the same reason: it lists the sessions behind the stored muscular load
-  (architect's review, finding 2). The stored coaching forecasts, caffeine calibration, check-in scoring and
+  (architect's review, finding 2). On such a day the two lists of one response can differ: a Santiago session at
+  23:30 on 09-05 is in 09-06's `strain.sessions`, its workout in 09-05's `workouts`. The stored coaching forecasts, caffeine calibration, check-in scoring and
   import dependencies keep their original windows. A wall time on a day whose midnight is skipped is compared
   with the day's first instant before `time.Date` resolves it. Go resolves skipped times an hour early in
   Santiago and an hour late in Cairo (2026-04-24: 00:30 became 01:30), so both now resolve to the transition
