@@ -1,0 +1,13 @@
+[
+  {"id": "M1", "ask": "estimated max HR sent in 2026 for birth years 1991, 2006, 1966, 1981, 1920, 2010"},
+  {"id": "M2", "ask": "a user born 1981 sent the birth year in 2026: the max HR used for a day in 2030"},
+  {"id": "C1", "W": 0, "H": 0, "R": 0, "day_hrv": false, "day_rhr": false},
+  {"id": "C2", "W": 30, "H": 0, "R": 24, "day_hrv": false, "day_rhr": true},
+  {"id": "C3", "W": 30, "H": 0, "R": 24, "day_hrv": true, "day_rhr": true},
+  {"id": "C4", "W": 30, "H": 28, "R": 0, "day_hrv": true, "day_rhr": false},
+  {"id": "C5", "W": 30, "H": 0, "R": 0, "day_hrv": false, "day_rhr": false},
+  {"id": "C6", "W": 6, "H": 0, "R": 0, "day_hrv": false, "day_rhr": false},
+  {"id": "C7", "W": 30, "H": 3, "R": 30, "day_hrv": true, "day_rhr": true},
+  {"id": "C8", "W": 12, "H": 12, "R": 7, "day_hrv": true, "day_rhr": true},
+  {"id": "C9", "W": 30, "H": 1, "R": 0, "day_hrv": true, "day_rhr": false}
+]
