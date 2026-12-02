@@ -74,7 +74,7 @@ func lateMeal(m model.NutritionMeal, hours, target float64, strengthDay bool) (p
 	return latePenaltyScale * math.Pow((lateWindowH-hours)/lateWindowH, lateTimingExponent) * (adjusted / target) * (1 + lateSaturatedFatWeight*fatFraction + lateSugarWeight*sugarFraction), fatFraction >= lateSaturatedFatTagFraction
 }
 
-func autonomic(out *model.N2RScore, meals []model.NutritionMeal, p model.N2RProfile, strengthDay bool, alcoholSensitivity float64) {
+func autonomic(out *model.N2RScore, meals []model.NutritionMeal, p model.N2RProfile, strengthDay bool) {
 	var lastAlcohol time.Time
 	var alcoholG, residual float64
 	var caffeineObserved, lateSat bool
@@ -104,10 +104,7 @@ func autonomic(out *model.N2RScore, meals []model.NutritionMeal, p model.N2RProf
 		out.Tags = append(out.Tags, "alcohol_above_035gkg")
 	}
 	if out.Bedtime != nil && !lastAlcohol.IsZero() {
-		if alcoholSensitivity < .8 || alcoholSensitivity > 1.5 {
-			alcoholSensitivity = 1
-		}
-		out.AlcoholPenalty = clamp(alcoholPenalty(out.AlcoholGKG, hoursToBed(*out.Bedtime, lastAlcohol), p.Sex)*alcoholSensitivity, maxAlcoholPenalty)
+		out.AlcoholPenalty = alcoholPenalty(out.AlcoholGKG, hoursToBed(*out.Bedtime, lastAlcohol), p.Sex)
 	}
 	if caffeineObserved {
 		out.CaffeineBedMg = numberPtr(residual)
@@ -121,4 +118,25 @@ func autonomic(out *model.N2RScore, meals []model.NutritionMeal, p model.N2RProf
 	}
 	out.LateMealPenalty = min(maxLatePenalty, out.LateMealPenalty)
 	out.AutoPenalty = min(maxAutoPenalty, out.AlcoholPenalty+out.CaffeinePenalty+out.LateMealPenalty)
+}
+
+// CaffeineCalibrationMg is the exposure a night contributes to the caffeine calibration: the score's bedtime
+// residual, only when every item logged up to bedtime has a known caffeine amount. The residual of a night with an
+// item of unknown amount is a partial subtotal (shown, never learned from): another item's explicit 0 mg is not
+// evidence of a true zero (D346). Nil keeps the night out of the calibration pairs.
+func CaffeineCalibrationMg(s model.N2RScore, meals []model.NutritionMeal) *float64 {
+	if s.CaffeineBedMg == nil || s.Bedtime == nil {
+		return nil
+	}
+	for _, m := range meals {
+		if m.ConsumedAt.After(*s.Bedtime) {
+			continue
+		}
+		for _, item := range m.Items {
+			if _, ok := nutrient(item, "caffeine", "mg"); !ok {
+				return nil
+			}
+		}
+	}
+	return s.CaffeineBedMg
 }

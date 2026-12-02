@@ -18,7 +18,7 @@ import (
 	"github.com/timkrebs/ryft/internal/periodization"
 )
 
-const coachingModelVersion = "1.0.0"
+const coachingModelVersion = "1.1.0"
 
 type coachingDue struct {
 	Owner uuid.UUID
@@ -260,23 +260,19 @@ func writeCoachingEvaluation(ctx context.Context, tx pgx.Tx, user uuid.UUID, day
 }
 
 func tuneCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, date string, now time.Time, p coachingProfile, f model.CoachingFeedback) error {
-	rows, err := tx.Query(ctx, `SELECT energy_bias,intake_confidence,cycling_power_kcal,predicted_kg,actual_kg,
-		coalesce(caffeine_exposure,0),coalesce(alcohol_dose,0),coalesce(late_meal_penalty,0),hrv_delta,rhr_delta,sws_min
+	rows, err := tx.Query(ctx, `SELECT energy_bias,intake_confidence,cycling_power_kcal,predicted_kg,actual_kg
 		FROM nutrition.model_evaluation_logs WHERE user_id=$1 AND day BETWEEN $2::date-29 AND $2::date ORDER BY day`, user, date)
 	if err != nil {
 		return err
 	}
 	var evidence []evaluation.Evidence
-	var nights []evaluation.Night
 	for rows.Next() {
 		var e evaluation.Evidence
-		var n evaluation.Night
-		if err := rows.Scan(&e.Bias, &e.Confidence, &e.PowerKcal, &e.PredictedKG, &e.ActualKG, &n.Caffeine, &n.Alcohol, &n.Late, &n.HRV, &n.RHR, &n.SWS); err != nil {
+		if err := rows.Scan(&e.Bias, &e.Confidence, &e.PowerKcal, &e.PredictedKG, &e.ActualKG); err != nil {
 			rows.Close()
 			return err
 		}
 		evidence = append(evidence, e)
-		nights = append(nights, n)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -287,10 +283,10 @@ func tuneCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, date string, n
 		race, err := time.Parse(time.DateOnly, *p.RaceDate)
 		transition = transition || err == nil && !now.Before(race.AddDate(0, 0, -2)) && now.Before(race.AddDate(0, 0, 26))
 	}
-	updated := evaluation.Sweat(evaluation.Recovery(evaluation.EnergyParameters(p.Parameters, evidence, transition), nights), f)
-	_, err = tx.Exec(ctx, `UPDATE nutrition.user_goal_profiles SET gme=$3,tissue_density=$4,caffeine_half_h=$5,
-		alcohol_sensitivity=$6,sweat_rate_lph=$7,sweat_sodium_mg_l=$8,last_calibrated=$2::date WHERE user_id=$1`,
-		user, date, updated.GME, updated.Density, updated.Caffeine, updated.Alcohol, updated.SweatRate, updated.SweatSodium)
+	updated := evaluation.Sweat(evaluation.EnergyParameters(p.Parameters, evidence, transition), f)
+	_, err = tx.Exec(ctx, `UPDATE nutrition.user_goal_profiles SET gme=$3,tissue_density=$4,
+		sweat_rate_lph=$5,sweat_sodium_mg_l=$6,last_calibrated=$2::date WHERE user_id=$1`,
+		user, date, updated.GME, updated.Density, updated.SweatRate, updated.SweatSodium)
 	return err
 }
 

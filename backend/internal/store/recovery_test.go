@@ -756,7 +756,7 @@ func TestStoredN2RNightIgnoresACheckinBedtime(t *testing.T) {
 	if _, err := st.PutCheckin(ctx, a, nil, "2026-10-19", rep, now, fakeScorer); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.refreshN2RNight(ctx, dueNight{UserID: a, Date: "2026-10-19"}, now, policy); err != nil {
+	if _, err := st.refreshN2RNight(ctx, dueNight{UserID: a, Date: "2026-10-19"}, now, policy); err != nil {
 		t.Fatal(err)
 	}
 	var bedtime time.Time

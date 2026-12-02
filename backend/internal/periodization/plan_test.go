@@ -83,3 +83,126 @@ func TestStatusSickNeverTrainsLow(t *testing.T) {
 		t.Fatal("a sick day trains low")
 	}
 }
+
+func TestPlanFitsInsideEnergyTargetC01(t *testing.T) {
+	for _, tc := range []struct {
+		class, goal                       string
+		minutes, net, kcal, p, carbs, fat float64
+	}{
+		{Rest, FatLoss, 0, 0, 1694.90, 135.20, 194.03, 42.00},
+		{Moderate, FatLoss, 75, 600, 2126.90, 135.20, 290.18, 47.26},
+		{Key, FatLoss, 100, 900, 2342.90, 135.20, 333.38, 52.06},
+		{Moderate, Marathon, 75, 600, 2426.00, 126.00, 359.20, 53.91},
+	} {
+		t.Run(tc.goal+"/"+tc.class, func(t *testing.T) {
+			const base = 1994
+			got := Plan(Input{Profile: model.GoalProfile{Goal: tc.goal}, Sex: "female", Mass: 70, FFM: 52,
+				Base: base, NetExercise: tc.net, Minutes: tc.minutes, Readiness: ReadinessOptimal,
+				Availability: model.Availability{State: AvailabilityGreen}})
+			if got.SessionClass != tc.class || got.DeficitSuspended || got.DeficitSuspendedReason != nil {
+				t.Fatalf("unexpected plan status: %+v", got)
+			}
+			for _, target := range []struct {
+				name      string
+				got, want float64
+			}{
+				{"energy", got.EnergyKcal, tc.kcal}, {"protein", got.ProteinG, tc.p},
+				{"carbs", got.CarbsG, tc.carbs}, {"fat", got.FatG, tc.fat},
+				{"macro sum", 4*got.ProteinG + 4*got.CarbsG + 9*got.FatG, got.EnergyKcal},
+			} {
+				if math.Abs(target.got-target.want) > .01 {
+					t.Errorf("%s = %.5f, want %.2f", target.name, target.got, target.want)
+				}
+			}
+			if got.EnergyKcal > base+tc.net {
+				t.Errorf("target %.2f exceeds expenditure %.2f", got.EnergyKcal, base+tc.net)
+			}
+		})
+	}
+}
+
+func TestPlanSuspendsDeficitWhenFloorsDoNotFit(t *testing.T) {
+	got := Plan(Input{Profile: model.GoalProfile{Goal: FatLoss}, Sex: "male", Mass: 90, FFM: 80,
+		Base: 1700, NetExercise: 300, Minutes: 100, Readiness: ReadinessOptimal,
+		Availability: model.Availability{State: AvailabilityGreen}})
+	if !got.DeficitSuspended || got.DeficitSuspendedReason == nil || *got.DeficitSuspendedReason != "macro_floors" {
+		t.Fatalf("deficit must be suspended because of the macro floors: %+v", got)
+	}
+	if math.Abs(got.EnergyKcal-2398) > .01 || math.Abs(4*got.ProteinG+4*got.CarbsG+9*got.FatG-got.EnergyKcal) > .01 {
+		t.Fatalf("macro floors do not fit: %+v", got)
+	}
+}
+
+func TestPlanDeficitSuspensionReasonPriority(t *testing.T) {
+	loss := -2.
+	in := Input{Profile: model.GoalProfile{Goal: FatLoss}, Mass: 70, FFM: 52, Base: 1700,
+		Availability: model.Availability{State: AvailabilityYellow}, Readiness: ReadinessOptimal,
+		WeightChange: &loss, StatusSick: true, Session: &model.PlannedSession{Class: CarbLoad}}
+	check := func(want string) {
+		t.Helper()
+		got := Plan(in)
+		if !got.DeficitSuspended || got.DeficitSuspendedReason == nil || *got.DeficitSuspendedReason != want {
+			t.Fatalf("want suspension reason %q, got %+v", want, got)
+		}
+	}
+	check("availability")
+	in.Availability.State = AvailabilityGreen
+	check("race_window")
+	in.Session = nil
+	check("protective")
+	in.StatusSick = false
+	check("rapid_weight_loss")
+	in.WeightChange = nil
+	in.Mass, in.FFM, in.Base, in.Minutes = 90, 80, 2500, 100
+	check("macro_floors")
+	if got := Plan(in); got.EnergyKcal != 2500 {
+		t.Fatalf("maintenance can hold the floors: %+v", got)
+	}
+}
+
+// Review (scoring-scientist): a REST day keeps the 130 g carbohydrate RDA. 60 kg, FFM 45, base 1300: the deficit
+// target 1105 cannot hold 117 g protein (468 kcal), 130 g carbohydrate (520) and 36 g fat (324) = 1312 kcal, nor
+// can maintenance (1300), so the deficit is suspended and the target is the floors, 1312.
+func TestPlanRestDayKeepsCarbohydrateRDA(t *testing.T) {
+	got := Plan(Input{Profile: model.GoalProfile{Goal: FatLoss}, Sex: "female", Mass: 60, FFM: 45, Base: 1300,
+		Readiness: ReadinessOptimal, Availability: model.Availability{State: AvailabilityGreen}})
+	if got.SessionClass != Rest || !got.DeficitSuspended || got.DeficitSuspendedReason == nil || *got.DeficitSuspendedReason != "macro_floors" {
+		t.Fatalf("rest day below the carbohydrate RDA: %+v", got)
+	}
+	for _, c := range []struct {
+		name      string
+		got, want float64
+	}{{"energy", got.EnergyKcal, 1312}, {"carbs", got.CarbsG, 130}, {"protein", got.ProteinG, 117}, {"fat", got.FatG, 36}} {
+		if math.Abs(c.got-c.want) > .01 {
+			t.Errorf("%s = %.4f, want %.2f", c.name, c.got, c.want)
+		}
+	}
+}
+
+// The day's carbohydrate target never falls below the minimum fueling of the session it prescribes (H1, D344): a
+// 60 kg athlete on a 1,700 kcal base with a four-hour key ride needs at least 240 g during the ride, whether the
+// planned exercise estimate still counts (before the start) or has dropped out (after it).
+func TestCarbTargetCoversSessionFuelingMinimum(t *testing.T) {
+	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	session := &model.PlannedSession{Class: Key, Sport: "cycling", Start: start, Minutes: 240}
+	for name, net := range map[string]float64{"before the start (planned exercise counts)": 1500, "after the start (no exercise yet)": 0} {
+		out := Plan(Input{Profile: model.GoalProfile{Goal: FatLoss}, Day: start.Truncate(24 * time.Hour), Mass: 60, FFM: 45, Base: 1700,
+			NetExercise: net, Session: session, Availability: model.Availability{State: AvailabilityGreen}, Readiness: ReadinessOptimal})
+		if out.Fuel == nil {
+			t.Fatalf("%s: no fueling plan", name)
+		}
+		minimum := out.Fuel.CarbMinGPerH * 4
+		if minimum != 240 {
+			t.Fatalf("%s: fueling minimum %v", name, minimum)
+		}
+		if out.CarbsG < minimum {
+			t.Fatalf("%s: carbs %.0f g below the session's fueling minimum %.0f g: %+v", name, out.CarbsG, minimum, out)
+		}
+		if math.Abs(out.EnergyKcal-4*(out.CarbsG+out.ProteinG)-9*out.FatG) > 1e-8 {
+			t.Fatalf("%s: macros do not sum to the energy target: %+v", name, out)
+		}
+		if net == 0 && (!out.DeficitSuspended || out.DeficitSuspendedReason == nil || *out.DeficitSuspendedReason != deficitMacroFloors) {
+			t.Fatalf("%s: the deficit must be suspended for the floors: %+v", name, out)
+		}
+	}
+}

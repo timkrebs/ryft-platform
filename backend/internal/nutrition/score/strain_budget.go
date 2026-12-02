@@ -2,6 +2,7 @@ package score
 
 import (
 	"cmp"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -10,9 +11,9 @@ import (
 )
 
 const (
-	lowMinutes            = 30
-	highMinutes           = 75
-	ultraMinutes          = 150
+	moderateLoadMinutes   = 30
+	highLoadMinutes       = 75
+	ultraLoadMinutes      = 150
 	highIntensityStrain   = 12.0
 	highStrengthLoad      = 12.0
 	strengthMinutes       = 45
@@ -32,6 +33,17 @@ const (
 	enduranceRefuelGPerKG = 1.0
 	longRefuelGPerKG      = 1.5
 	quickRefuelGPerKGH    = 1.2
+
+	strainCeiling     = 21.0
+	maxInvertedStrain = 20.9
+	strainTRIMPScale  = 80.0
+	// At 60% heart-rate reserve, i = (0.60 - 0.25) / 0.75. The RYFT model's
+	// i × 0.64 × exp(1.92 × i) gives 0.7317 TRIMP/min at that boundary.
+	moderateToVigorousTRIMPPerMinute = 0.7317
+	unknownIntensityWeight           = 0.5
+	// Reconciliation slices one recording into contiguous pieces; pieces of one activity closer than this are one
+	// session (D345).
+	sessionJoinGap = time.Minute
 )
 
 type refuelWindow struct {
@@ -64,6 +76,66 @@ func intervalTraining(w model.Workout) bool {
 	return w.Activity == "hiit" || w.Activity == "high_intensity_interval_training"
 }
 
+// qualifies says whether a workout opens a refuel window (doc 10): a high-load or HIIT session over 45 minutes, or an
+// endurance session over 60 minutes.
+func qualifies(w model.Workout) bool {
+	mins := w.End.Sub(w.Start).Minutes()
+	return mins > strengthMinutes && (intense(w) || intervalTraining(w)) || mins > enduranceMinutes && endurance(w)
+}
+
+// measuredStrain is the workout's strain when it was measured: a positive value, or 0 with a heart rate (a stored 0
+// without heart rate means no measurement, D345).
+func measuredStrain(w model.Workout) (float64, bool) {
+	if w.Strain == nil || !validAmount(*w.Strain) {
+		return 0, false
+	}
+	return *w.Strain, *w.Strain > 0 || w.AvgHR != nil && *w.AvgHR > 0
+}
+
+func workoutIntensityWeight(w model.Workout, minutes float64) float64 {
+	if strain, ok := measuredStrain(w); ok {
+		trimp := -strainTRIMPScale * math.Log1p(-min(strain, maxInvertedStrain)/strainCeiling)
+		return min(1, trimp/minutes/moderateToVigorousTRIMPPerMinute)
+	}
+	if intervalTraining(w) || intense(w) {
+		return 1
+	}
+	return unknownIntensityWeight
+}
+
+type loadEdge struct {
+	at     time.Time
+	weight float64
+	delta  int
+}
+
+// loadMinutes integrates the highest active workout weight between consecutive time boundaries (D345).
+func loadMinutes(edges []loadEdge) float64 {
+	slices.SortFunc(edges, func(a, b loadEdge) int { return a.at.Compare(b.at) })
+	counts := make(map[float64]int)
+	var previous time.Time
+	var minutes, highest float64
+	for _, edge := range edges {
+		if highest > 0 {
+			minutes += edge.at.Sub(previous).Minutes() * highest
+		}
+		previous = edge.at
+		counts[edge.weight] += edge.delta
+		if counts[edge.weight] > 0 {
+			highest = max(highest, edge.weight)
+			continue
+		}
+		delete(counts, edge.weight)
+		if edge.weight == highest {
+			highest = 0
+			for weight := range counts {
+				highest = max(highest, weight)
+			}
+		}
+	}
+	return minutes
+}
+
 func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, start, end time.Time) (model.N2RBudget, []refuelWindow, bool) {
 	work := slices.DeleteFunc(slices.Clone(workouts), func(w model.Workout) bool {
 		return w.DuplicateOf != nil || !w.Start.Before(w.End)
@@ -75,33 +147,47 @@ func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, s
 		return cmp.Compare(a.ID.String(), b.ID.String())
 	})
 	var windows []refuelWindow
-	var quick, strengthDay, highEndurance bool
+	var quick, strengthDay, highEndurance, qualified bool
 	var b model.N2RBudget
-	var segments [][2]time.Time
-	for i, w := range work {
+	var edges []loadEdge
+	var wallEnd time.Time
+	// Load, energy and wall-clock minutes sum over the reconciled pieces.
+	for _, w := range work {
 		belongs := !w.Start.Before(start) && w.Start.Before(end)
-		within := minTime(w.End, end).Sub(maxTime(w.Start, start))
-		if within > 0 {
-			segments = append(segments, [2]time.Time{maxTime(w.Start, start), minTime(w.End, end)})
+		from, to := maxTime(w.Start, start), minTime(w.End, end)
+		if from.Before(to) {
+			weight := workoutIntensityWeight(w, w.End.Sub(w.Start).Minutes())
+			edges = append(edges, loadEdge{from, weight, 1}, loadEdge{to, weight, -1})
+			if to.After(wallEnd) {
+				b.WorkoutMinutes += to.Sub(maxTime(from, wallEnd)).Minutes()
+				wallEnd = to
+			}
 		}
 		if belongs {
 			b.WorkoutEnergy += orDefault(w.EnergyKcal, 0)
 			strengthDay = strengthDay || strength(w)
 		}
-		fast := p.NextWorkoutAt != nil && !p.NextWorkoutAt.Before(w.End) && p.NextWorkoutAt.Sub(w.End) < quickTurnaround
-		for _, next := range work[i+1:] {
-			if next.Start.Before(w.End) {
-				continue
-			}
-			fast = fast || next.Start.Sub(w.End) < quickTurnaround
-			break
-		}
-		quick = quick || belongs && fast
+	}
+	// Qualification, refuel windows and turnaround judge sessions, not pieces.
+	sessions := joinSessions(work)
+	for i, w := range sessions {
+		belongs := !w.Start.Before(start) && w.Start.Before(end)
 		mins := w.End.Sub(w.Start).Minutes()
 		highEndurance = highEndurance || belongs && endurance(w) && intense(w) && mins >= strengthMinutes
-		if !(mins > strengthMinutes && (intense(w) || intervalTraining(w)) || mins > enduranceMinutes && endurance(w)) {
+		if !qualifies(w) {
 			continue
 		}
+		qualified = qualified || belongs
+		// A turnaround is two demanding sessions less than ten hours apart: a later completed workout counts only
+		// when it qualifies too; a planned next session (`next_workout_start_at`) counts as the user declared it.
+		fast := p.NextWorkoutAt != nil && !p.NextWorkoutAt.Before(w.End) && p.NextWorkoutAt.Sub(w.End) < quickTurnaround
+		for _, next := range sessions[i+1:] {
+			if fast || !next.Start.Before(w.End.Add(quickTurnaround)) {
+				break
+			}
+			fast = !next.Start.Before(w.End) && qualifies(next)
+		}
+		quick = quick || belongs && fast
 		period, kg := standardRefuel, strengthRefuelGPerKG
 		if endurance(w) {
 			kg = enduranceRefuelGPerKG
@@ -120,21 +206,17 @@ func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, s
 		b.CarbAllowance += budget
 		windows = append(windows, refuelWindow{w.Start, until, w.End.Add(standardRefuel), budget})
 	}
-	var last time.Time
-	for _, segment := range segments {
-		if segment[1].After(last) {
-			b.WorkoutMinutes += segment[1].Sub(maxTime(segment[0], last)).Minutes()
-			last = segment[1]
-		}
-	}
+	load := loadMinutes(edges)
 	kg := lowCarbGPerKG
 	b.Strain = "low"
 	switch {
-	case b.WorkoutMinutes > ultraMinutes || quick:
+	// Ultra needs a qualifying session on the day, however long the aggregate load; the turnaround raises a day that
+	// is already high, never a lighter one (D345).
+	case load > ultraLoadMinutes && qualified || quick && (load >= highLoadMinutes || highEndurance):
 		kg, b.Strain = ultraCarbGPerKG, "ultra"
-	case b.WorkoutMinutes >= highMinutes || highEndurance:
+	case load >= highLoadMinutes || highEndurance:
 		kg, b.Strain = highCarbGPerKG, "high"
-	case b.WorkoutMinutes >= lowMinutes:
+	case load >= moderateLoadMinutes:
 		kg, b.Strain = moderateCarbGPerKG, "moderate"
 	}
 	b.CarbTarget = p.BodyMassKG * kg
@@ -147,6 +229,56 @@ func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, s
 	}
 	slices.SortStableFunc(windows, func(a, b refuelWindow) int { return a.end.Compare(b.end) })
 	return b, windows, strengthDay
+}
+
+// joinSessions merges the contiguous or overlapping pieces of one activity (reconciliation slices a recording into
+// such pieces) into one session each, ordered by start. The result is for qualification and turnaround only: energy
+// and load stay with the pieces. work must be sorted by start.
+func joinSessions(work []model.Workout) []model.Workout {
+	var sessions []model.Workout
+	open := make(map[string]int) // activity -> the latest session of it
+	for _, w := range work {
+		if i, ok := open[w.Activity]; ok && !w.Start.After(sessions[i].End.Add(sessionJoinGap)) && sameSession(sessions[i], w) {
+			sessions[i] = joinPiece(sessions[i], w)
+			continue
+		}
+		open[w.Activity] = len(sessions)
+		sessions = append(sessions, w)
+	}
+	return sessions
+}
+
+// sameSession is false for two different strength sessions that happen to touch.
+func sameSession(a, b model.Workout) bool {
+	return a.SessionID == nil || b.SessionID == nil || *a.SessionID == *b.SessionID
+}
+
+// joinPiece adds a piece to its session. Strain combines the way reconciliation slices it: the pieces' TRIMP shares
+// add, so 1 - strain/21 multiplies; muscular load adds.
+func joinPiece(s, w model.Workout) model.Workout {
+	s.End = maxTime(s.End, w.End)
+	s.Strain = joinAmounts(s.Strain, w.Strain, func(a, b float64) float64 {
+		return strainCeiling * (1 - (1-min(a, maxInvertedStrain)/strainCeiling)*(1-min(b, maxInvertedStrain)/strainCeiling))
+	})
+	s.MuscularLoad = joinAmounts(s.MuscularLoad, w.MuscularLoad, func(a, b float64) float64 { return a + b })
+	if s.AvgHR == nil {
+		s.AvgHR = w.AvgHR
+	}
+	if s.SessionID == nil {
+		s.SessionID = w.SessionID
+	}
+	return s
+}
+
+func joinAmounts(a, b *float64, f func(a, b float64) float64) *float64 {
+	switch {
+	case a == nil || !validAmount(*a):
+		return b
+	case b == nil || !validAmount(*b):
+		return a
+	}
+	v := f(*a, *b)
+	return &v
 }
 
 // EnergyTarget applies the same day attribution used by the full strain budget.

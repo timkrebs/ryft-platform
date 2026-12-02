@@ -32,13 +32,13 @@ type coachingProfile struct {
 func readCoachingProfile(ctx context.Context, tx pgx.Tx, user uuid.UUID, lock bool) (*coachingProfile, error) {
 	var p coachingProfile
 	var data []byte
-	sql := `SELECT p.settings,p.active_from,p.switched_on,p.gme,p.tissue_density,coalesce(p.caffeine_half_h,5),
-		p.alcohol_sensitivity,p.sweat_rate_lph,p.sweat_sodium_mg_l,p.last_calibrated,u.birth_year,u.max_hr
+	sql := `SELECT p.settings,p.active_from,p.switched_on,p.gme,p.tissue_density,
+		p.sweat_rate_lph,p.sweat_sodium_mg_l,p.last_calibrated,u.birth_year,u.max_hr
 		FROM nutrition.user_goal_profiles p JOIN users u ON u.id=p.user_id WHERE p.user_id=$1`
 	if lock {
 		sql += " FOR UPDATE OF p"
 	}
-	err := tx.QueryRow(ctx, sql, user).Scan(&data, &p.active, &p.switched, &p.GME, &p.Density, &p.Caffeine, &p.Alcohol,
+	err := tx.QueryRow(ctx, sql, user).Scan(&data, &p.active, &p.switched, &p.GME, &p.Density,
 		&p.SweatRate, &p.Parameters.SweatSodium, &p.calibrated, &p.birthYear, &p.maxHR)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -180,15 +180,15 @@ type coachingData struct {
 func readWorkoutFacts(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to time.Time, ratings bool) ([]wearables.Workout, error) {
 	rows, err := tx.Query(ctx, `SELECT source_provider,external_id,coalesce(parent_workout_id,''),'' AS label,'' AS bundle,
 		was_user_entered,start_at,end_at,tz_offset_sec,sport_type,duration_sec,active_kcal_raw,mechanical_work_kj,distance_m,avg_hr,max_hr,
-		normalized_power_w,ftp_w,rr_intervals_available,0::float8,0::float8
+		normalized_power_w,ftp_w,rr_intervals_available,0::float8,false,0::float8,0::float8,NULL::uuid
 		FROM nutrition.canonical_workouts WHERE user_id=$1 AND start_at >= $2 AND end_at <= $3
 		UNION ALL
 		SELECT CASE WHEN w.source=$4 THEN 'MANUAL' ELSE 'APPLE_HEALTHKIT' END,w.id::text,'',w.source,coalesce(w.coaching_source_bundle_id,''),
 		coalesce(w.coaching_user_entered,false),w.start_at,w.end_at,coalesce(w.coaching_tz_offset_sec,0),w.activity,
 		extract(epoch from w.end_at-w.start_at)::float8,coalesce(w.energy_kcal,0),0,coalesce(w.distance_m,0),coalesce(w.avg_hr,0),
-		coalesce(w.max_hr,0),0,0,false,coalesce(w.strain,0),
+		coalesce(w.max_hr,0),0,0,false,coalesce(w.strain,0),w.strain IS NOT NULL,
 		CASE WHEN $5::bool THEN coalesce((SELECT r.session_rpe::float8 FROM public.workout_ratings r
-			WHERE r.user_id=w.user_id AND r.workout_id=w.id),0) ELSE 0 END
+			WHERE r.user_id=w.user_id AND r.workout_id=w.id),0) ELSE 0 END,coalesce(w.muscular_load,0),w.session_id
 		FROM public.workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.end_at <= $3`,
 		user, from, to, model.SessionSource, ratings)
 	if err != nil {
@@ -197,7 +197,7 @@ func readWorkoutFacts(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to t
 	out, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (wearables.Workout, error) {
 		var w wearables.Workout
 		err := row.Scan(&w.Provider, &w.ExternalID, &w.ParentID, &w.Source, &w.Bundle, &w.UserEntered, &w.Start, &w.End, &w.OffsetSec, &w.Sport, &w.DurationSec,
-			&w.RawKcal, &w.WorkKJ, &w.DistanceM, &w.AvgHR, &w.MaxHR, &w.NormalizedPower, &w.FTP, &w.HasRR, &w.Strain, &w.RPE)
+			&w.RawKcal, &w.WorkKJ, &w.DistanceM, &w.AvgHR, &w.MaxHR, &w.NormalizedPower, &w.FTP, &w.HasRR, &w.Strain, &w.StrainKnown, &w.RPE, &w.MuscularLoad, &w.SessionID)
 		if w.Source == "" {
 			w.Source = string(w.Provider)
 		}
@@ -441,6 +441,15 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 	if err != nil {
 		return out, err
 	}
+	// The learned expenditure of a gap longer than the window still seeds the first day after it. The row only
+	// serves latestFrozenTDEE: its date lies before the first day the loop plans or reads a forecast for.
+	if earlier, tdee, err := readEarlierFrozenTDEE(ctx, tx, user, firstKey, asOf); err != nil {
+		return out, err
+	} else if tdee > 0 {
+		if _, ok := frozen[earlier]; !ok {
+			frozen[earlier] = frozenCoachDay{tdee: tdee}
+		}
+	}
 	if out.sick, err = sickStatusDays(ctx, tx, user, firstKey, lastKey, namesStatus); err != nil {
 		return out, err
 	}
@@ -537,7 +546,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		if day.Before(first) || key < active || phys.RMR <= 0 {
 			continue
 		}
-		prev := frozen[day.AddDate(0, 0, -1).Format(time.DateOnly)].tdee
+		prev := latestFrozenTDEE(frozen, day)
 		var switched time.Time
 		if profile.switched != nil {
 			switched = parseN2RDay(profile.switched.Format(time.DateOnly), p.Location)
@@ -552,9 +561,8 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		adapt := energy.Learn(out.days, priorTDEE, prev, profile.Density, switched)
 		ready, reasons := periodization.ReadinessWithCheckin(recovery, ea, checkins[key])
 		netWorkout := input.NetExercise
-		if f.Session != nil && minutes == 0 && f.Session.Class != periodization.Rest && f.Session.Start.After(asOf) {
-			w := wearables.Workout{Sport: f.Session.Sport, Start: f.Session.Start, End: f.Session.Start.Add(time.Duration(f.Session.Minutes * float64(time.Minute)))}
-			netWorkout = energy.Workout(w, phys).NetKcal
+		if planned, ok := plannedExerciseKcal(f.Session, minutes, day, asOf, phys); ok {
+			netWorkout = planned
 		}
 		var lost *float64
 		if f.PreMass != nil && f.PostMass != nil {
@@ -584,6 +592,44 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		out.plans[key] = state
 	}
 	return out, nil
+}
+
+// plannedExerciseKcal is the projected exercise of the day's planned session. It stands in for measured exercise
+// only while nothing measured exists for the day, and it counts from the session's start on: a plan that dropped
+// out at the start would shrink the budget while the fueling card is still active (D344, review). The day closing
+// ends it, as does any measured workout.
+func plannedExerciseKcal(s *model.PlannedSession, measuredMinutes float64, day, asOf time.Time, phys energy.Physiology) (float64, bool) {
+	if s == nil || measuredMinutes != 0 || s.Class == periodization.Rest || !asOf.Before(day.AddDate(0, 0, 1)) {
+		return 0, false
+	}
+	w := wearables.Workout{Sport: s.Sport, Start: s.Start, End: s.Start.Add(time.Duration(s.Minutes * float64(time.Minute)))}
+	return energy.Workout(w, phys).NetKcal, true
+}
+
+// latestFrozenTDEE is the most recent positive learned expenditure frozen before day, whatever its age: the rolling
+// window does not forget it (D346, review). Days without a forecast, or with a zero one, are skipped.
+func latestFrozenTDEE(frozen map[string]frozenCoachDay, day time.Time) float64 {
+	before, latest, tdee := day.Format(time.DateOnly), "", 0.
+	for key, d := range frozen {
+		if key < before && key > latest && d.tdee > 0 {
+			latest, tdee = key, d.tdee
+		}
+	}
+	return tdee
+}
+
+// readEarlierFrozenTDEE reads the latest positive expenditure frozen before day, for a gap longer than the window
+// loadCoaching reads. It uses the table's primary key (user_id, day) backwards and stops at the first match.
+func readEarlierFrozenTDEE(ctx context.Context, tx pgx.Tx, user uuid.UUID, before string, asOf time.Time) (string, float64, error) {
+	var day string
+	var tdee float64
+	err := tx.QueryRow(ctx, `SELECT day::text,tdee_kcal FROM nutrition.daily_energy_states
+		WHERE user_id=$1 AND day<$2::date AND tdee_kcal>0 AND captured_at<=$3 ORDER BY day DESC LIMIT 1`,
+		user, before, asOf).Scan(&day, &tdee)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", 0, nil
+	}
+	return day, tdee, err
 }
 
 func coachingVal(v *float64, fallback float64) float64 {

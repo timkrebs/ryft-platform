@@ -1,5 +1,21 @@
 # RYFT platform — status
 
+## RFT-173 Nutrition and coaching audit fixes (2026-12-02, D344–D347)
+
+- **Done.** Coaching fits macros to its energy target and reports why a calorie deficit pauses. N2R uses intensity
+  and duration for carbohydrate targets, keeps strength refuelling under coaching, shares the Nutrition Score's
+  omega-3 scale and uses the same caffeine calibration for every account. Coaching carries the latest available
+  frozen expenditure through a missing day. N2R and coaching are version 1.1.0. The architect's review round
+  (H1–M5): carbohydrate covers the session's fueling, the planned session counts until measured, ultra needs a
+  qualifying session, fragments are one session, a measured 0 strain survives, learned expenditure has no age
+  limit, calibration learns only from complete caffeine logs, and the recompute rebuilds each account's
+  calibration in one transaction.
+- **Open (owner).** Calibration now needs a caffeine value on every item before bedtime, so it learns more slowly
+  from foods imported without one. The tick waits on an account's profile row while the recompute rebuilds it
+  (`SKIP LOCKED` in the tick not done).
+- **On merge.** After the API deploy, create and execute the one-off job with `--args=n2r-recompute,-days,60`,
+  then delete it after a successful run. [Exact Cloud Run commands](OPERATIONS.md#nutrition-to-recovery-nights-api-n2r-recompute)
+
 ## RFT-173 RYFT Age daily inputs (2026-12-02, D339)
 
 - **Done.** Model 2026.12.1 counts heart-zone minutes only on days with heart rate and removes overlaps between

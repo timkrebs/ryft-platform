@@ -69,16 +69,17 @@ type Availability struct {
 
 // CoachingPlan holds the daily energy and macro targets for a goal.
 type CoachingPlan struct {
-	EnergyKcal       float64      `json:"energy_target_kcal"`
-	ProteinG         float64      `json:"protein_target_g"`
-	CarbsG           float64      `json:"carb_target_g"`
-	FatG             float64      `json:"fat_target_g"`
-	NetExercise      float64      `json:"net_exercise_kcal"`
-	SessionClass     string       `json:"session_class"`
-	DeficitSuspended bool         `json:"deficit_suspended"`
-	TrainLow         bool         `json:"train_low"`
-	Fuel             *FuelingPlan `json:"fueling,omitempty"`
-	Availability     Availability `json:"availability"`
+	EnergyKcal             float64      `json:"energy_target_kcal"`
+	ProteinG               float64      `json:"protein_target_g"`
+	CarbsG                 float64      `json:"carb_target_g"`
+	FatG                   float64      `json:"fat_target_g"`
+	NetExercise            float64      `json:"net_exercise_kcal"`
+	SessionClass           string       `json:"session_class"`
+	DeficitSuspended       bool         `json:"deficit_suspended"`
+	DeficitSuspendedReason *string      `json:"deficit_suspended_reason"`
+	TrainLow               bool         `json:"train_low"`
+	Fuel                   *FuelingPlan `json:"fueling,omitempty"`
+	Availability           Availability `json:"availability"`
 }
 
 // CoachingLoad gives the relative volumes of recent and longer-term training.

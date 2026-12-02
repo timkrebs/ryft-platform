@@ -22,11 +22,22 @@ const (
 	CarbLoad = "TAPER_CARB_LOAD"
 	Race     = "RACE"
 
-	kcalCarbsProtein = 4
-	kcalFat          = 9
-	fatShare         = .20
-	fatPerKG         = .60
-	maximumDeficit   = 500
+	kcalCarbsProtein          = 4
+	kcalFat                   = 9
+	fatShare                  = .20
+	fatPerKG                  = .60
+	maximumDeficit            = 500
+	protectiveCarbFloorGPerKG = 4.5
+	// minimumCarbG is the adult RDA for carbohydrate (Institute of Medicine DRI, 2005), the brain's glucose need;
+	// trainingCarbFloorGPerKG is a RYFT heuristic aligned with the availability marker for less than 3 g/kg on
+	// high-strain days.
+	minimumCarbG            = 130.0
+	trainingCarbFloorGPerKG = 3.0
+	deficitAvailability     = "availability"
+	deficitRaceWindow       = "race_window"
+	deficitProtective       = "protective"
+	deficitRapidWeightLoss  = "rapid_weight_loss"
+	deficitMacroFloors      = "macro_floors"
 )
 
 // Input combines the plan’s goal, evidence and user preferences for a calendar day.
@@ -76,32 +87,47 @@ func SessionClass(in Input) string {
 	return Rest
 }
 
-// Plan computes energy and macro targets while enforcing the availability guardrail.
+// Plan fits macros to the energy target and applies the availability guardrail (D344).
 func Plan(in Input) model.CoachingPlan {
 	class := SessionClass(in)
 	risk := in.Availability.State
 	protective := in.StatusSick || protectiveReadiness(in.Readiness, in.ReadinessReasons)
-	blockDeficit := risk != AvailabilityGreen || class == Race || class == CarbLoad || protective
-	if in.WeightChange != nil && *in.WeightChange < -.014*in.Mass {
-		blockDeficit = true
+	goal := in.Profile.Goal
+	reason := ""
+	if goal == FatLoss {
+		switch {
+		case risk != AvailabilityGreen:
+			reason = deficitAvailability
+		case class == Race || class == CarbLoad:
+			reason = deficitRaceWindow
+		case protective:
+			reason = deficitProtective
+		case in.WeightChange != nil && *in.WeightChange < -.014*in.Mass:
+			reason = deficitRapidWeightLoss
+		}
 	}
-	out := model.CoachingPlan{SessionClass: class, NetExercise: in.NetExercise, Availability: in.Availability,
-		DeficitSuspended: in.Profile.Goal == FatLoss && blockDeficit}
+	out := model.CoachingPlan{SessionClass: class, NetExercise: in.NetExercise, Availability: in.Availability}
+	if reason != "" {
+		out.DeficitSuspended, out.DeficitSuspendedReason = true, &reason
+	}
 	if in.Base <= 0 || in.Mass <= 0 {
 		return out
 	}
-	kcal := in.Base + energy.Compensation*in.NetExercise
-	goal := in.Profile.Goal
-	switch goal {
-	case Hypertrophy:
+	maintenance := in.Base + energy.Compensation*in.NetExercise
+	redFloor := 0.
+	if risk == AvailabilityRed {
+		redFloor = optimum(in.Sex)*in.FFM + in.NetExercise
+	}
+	kcal := maintenance
+	deficit := goal == FatLoss && reason == ""
+	switch {
+	case goal == Hypertrophy:
 		kcal += in.Base * value(in.Profile.GoalAdjustment, .10)
-	case FatLoss:
-		if !blockDeficit {
-			kcal -= min(maximumDeficit, in.Base*value(in.Profile.GoalAdjustment, .15))
-		}
+	case deficit:
+		kcal -= min(maximumDeficit, in.Base*value(in.Profile.GoalAdjustment, .15))
 	}
 	if risk == AvailabilityRed {
-		kcal = max(kcal, optimum(in.Sex)*in.FFM+in.NetExercise)
+		kcal = max(kcal, redFloor)
 	}
 	protein := 1.8 * in.Mass
 	if goal == Hypertrophy {
@@ -110,17 +136,65 @@ func Plan(in Input) model.CoachingPlan {
 	if goal == FatLoss && in.FFM > 0 {
 		protein = 2.6 * in.FFM
 	}
-	carb := carbsPerKG(class, in.Profile.Recreational) * in.Mass
+	classCarb := carbsPerKG(class, in.Profile.Recreational) * in.Mass
+	carbFloor := 0.
 	if protective || risk == AvailabilityRed || risk == AvailabilityYellow {
-		carb = max(carb, 4.5*in.Mass)
+		carbFloor = protectiveCarbFloorGPerKG * in.Mass
+		classCarb = max(classCarb, carbFloor)
 	}
-	macroKcal := (carb + protein) * kcalCarbsProtein
-	kcal = max(kcal, macroKcal/(1-fatShare), macroKcal+fatPerKG*in.Mass*kcalFat)
+	switch class {
+	case Race, CarbLoad:
+		carbFloor = classCarb
+	case Moderate, Key:
+		carbFloor = max(carbFloor, min(classCarb, trainingCarbFloorGPerKG*in.Mass))
+	}
+	// Every day keeps at least the adult reference intake of carbohydrate (130 g, the DRI's RDA), REST and
+	// ZONE2_LOW included (D344, review).
+	carbFloor = max(carbFloor, minimumCarbG)
+	// The day's carbohydrate also covers the session's minimum fueling (D344, review): the card prescribes at least
+	// that much during the work, whatever the exercise estimate says at the time.
+	out.Fuel = fueling(in, class)
+	carbFloor = max(carbFloor, fuelingMinimumG(in, out.Fuel))
+	classCarb = max(classCarb, carbFloor)
+	proteinKcal := protein * kcalCarbsProtein
+	proteinAndCarbFloorKcal := proteinKcal + kcalCarbsProtein*carbFloor
+	fatMassFloorKcal := fatPerKG * in.Mass * kcalFat
+	// The smallest target that fits both the per-kg fat floor and the percentage floor.
+	minimumKcal := max(proteinAndCarbFloorKcal+fatMassFloorKcal, proteinAndCarbFloorKcal/(1-fatShare))
+	if kcal < minimumKcal {
+		if deficit {
+			// A deficit is possible only with GREEN availability, so no RED floor applies here.
+			kcal = maintenance
+		}
+		kcal = max(kcal, minimumKcal)
+		if goal == FatLoss && reason == "" {
+			reason = deficitMacroFloors
+			out.DeficitSuspended, out.DeficitSuspendedReason = true, &reason
+		}
+	}
+	fatFloorKcal := max(fatMassFloorKcal, fatShare*kcal)
+	carb := max(carbFloor, min(classCarb, (kcal-proteinKcal-fatFloorKcal)/kcalCarbsProtein))
 	// A protective day never trains low (a sick status with optimal readiness, D332).
 	out.TrainLow = in.Profile.TrainLow && risk == AvailabilityGreen && in.Readiness == ReadinessOptimal && class == Zone2 && !protective
-	out.EnergyKcal, out.ProteinG, out.CarbsG, out.FatG = kcal, protein, carb, (kcal-macroKcal)/kcalFat
-	out.Fuel = fueling(in, class)
+	out.EnergyKcal, out.ProteinG, out.CarbsG, out.FatG = kcal, protein, carb, (kcal-proteinKcal-kcalCarbsProtein*carb)/kcalFat
 	return out
+}
+
+// fuelingMinimumG is the carbohydrate the fueling plan prescribes at its minimum rate for the whole session.
+func fuelingMinimumG(in Input, f *model.FuelingPlan) float64 {
+	if f == nil {
+		return 0
+	}
+	return f.CarbMinGPerH * sessionMinutes(in) / 60
+}
+
+// sessionMinutes is the longer of the measured minutes and the planned session.
+func sessionMinutes(in Input) float64 {
+	minutes := in.Minutes
+	if in.Session != nil {
+		minutes = max(minutes, in.Session.Minutes)
+	}
+	return minutes
 }
 
 func carbsPerKG(class string, recreational bool) float64 {
@@ -144,10 +218,7 @@ func carbsPerKG(class string, recreational bool) float64 {
 }
 
 func fueling(in Input, class string) *model.FuelingPlan {
-	minutes := in.Minutes
-	if in.Session != nil {
-		minutes = max(minutes, in.Session.Minutes)
-	}
+	minutes := sessionMinutes(in)
 	if minutes < 60 && class != Race {
 		return nil
 	}
