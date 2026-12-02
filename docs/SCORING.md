@@ -223,8 +223,10 @@ readings) instead of every reading; the results are the same (D311, Codex round 
   promised "the same value as of 7 days earlier", and the same-source rule answered `null` or a
   different number after a device switch (`TestVO2MaxDeltaAgainstPublishedValue`).
 - **Heart-rate recovery (`hrr_bpm`)** uses the day's plausible `heart_rate_recovery` readings in bpm.
-  It is the sum of the readings divided by their number, rounded once to one decimal, half away from zero.
-  The tile is `null` without a usable reading.
+  It is the sum of the readings divided by their number, rounded once to one decimal, half away from zero
+  (the day routes average and round in PostgreSQL `numeric`: 19.8, 18.0, 18.3 and 18.1 give 18.6).
+  The day is the local date from its first instant (`DayBoundsIn`): a day whose midnight is skipped
+  starts at the transition (`TestHRRMeanSkippedMidnight`). The tile is `null` without a usable reading.
 - **Plausibility bounds** (D307 leaves the range check to the readers): a VO₂ max reading counts only
   from **10 to 100 ml/kg/min** and a recovery reading only from **0 to 120 bpm**, both inclusive
   (`vo2MaxMin`/`vo2MaxMax`, `hrrMin`/`hrrMax` in `fitness_tiles.go`; `TestVO2MaxOn`, `TestHRRMean`,
@@ -474,7 +476,11 @@ record. The insight `pr` reports one set today or yesterday, of a session logged
   with a 0.01 kg tolerance. A met attempt adds `increment_kg` to the unrounded target.
   A miss repeats the shown weight. After `deload_after` misses in a row (default 3), the
   new target is 10 % below the shown weight, rounded to 2.5 kg (`TestNextTargetKGAsShown`).
-  Other progression types keep `target_value`.
+  An attempt whose session started before the plan's `progression_as_shown_from`
+  (migration 0092: the migration's instant for plans that existed, the creation time for
+  later ones) keeps the rule it was shown under: compared with the unrounded target, the
+  deload 10 % off it. So no target a user has already seen moves
+  (`TestNextTargetKGLegacyHistory`). Other progression types keep `target_value`.
 - `rpe`, `bodyweight`: no kg target.
 
 An attempt is a completed session whose exercise names the plan exercise

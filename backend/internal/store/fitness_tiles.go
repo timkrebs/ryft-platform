@@ -49,7 +49,7 @@ func (s *Store) LatestSamplePerDay(ctx context.Context, userID uuid.UUID, typ st
 }
 
 // MeanSamplePerDay is, for each day with at least one sample of typ whose value lies in [lo, hi] (NaN is outside),
-// the mean of those values, computed in PostgreSQL: one row per such day, ordered by day, as a Sample whose Start
+// the mean of those values rounded to one decimal, computed in PostgreSQL: one row per such day, ordered by day, as a Sample whose Start
 // and End are the day's From and whose Value is the mean. No unit, source or other free text is read (the Fitness
 // tiles' recovery, Codex round 3 on #271).
 func (s *Store) MeanSamplePerDay(ctx context.Context, userID uuid.UUID, typ string, days []DayRange, lo, hi float64) ([]model.Sample, error) {
@@ -57,7 +57,9 @@ func (s *Store) MeanSamplePerDay(ctx context.Context, userID uuid.UUID, typ stri
 		return nil, nil
 	}
 	from, to := dayBounds(days)
-	rows, err := s.pool.Query(ctx, `SELECT d.lo, avg(x.value)
+	// The mean is taken and rounded to one decimal in numeric, half away from zero (D349, the architect's review of
+	// #305, finding 3): avg(double precision) of 19.8, 18.0, 18.3 and 18.1 is 18.549999999999997 and rounds to 18.5.
+	rows, err := s.pool.Query(ctx, `SELECT d.lo, round(avg(x.value::numeric), 1)::float8
 		FROM unnest($3::timestamptz[], $4::timestamptz[]) AS d(lo, hi)
 		JOIN samples x ON x.user_id = $1 AND x.type = $2 AND x.start_at >= d.lo AND x.start_at < d.hi
 			AND x.value >= $5 AND x.value <= $6

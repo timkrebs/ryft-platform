@@ -81,13 +81,13 @@ func latestVO2Max(readings []model.Sample, from, to time.Time) *model.Sample {
 
 // HRRMean returns the mean of the plausible heart-rate recovery readings
 // (hrrMin-hrrMax bpm) whose start falls on the local day: the sum divided by
-// the count, rounded once (D349), as PostgreSQL's avg in MeanSamplePerDay.
+// the count, rounded once (D349), as MeanSamplePerDay in PostgreSQL. The day is DayBoundsIn's, the window the
+// day routes read with.
 func HRRMean(day string, loc *time.Location, readings []model.Sample) *float64 {
-	start, err := time.ParseInLocation(dayLayout, day, loc)
+	start, end, err := DayBoundsIn(day, loc)
 	if err != nil {
 		return nil
 	}
-	end := start.AddDate(0, 0, 1)
 	var sum float64
 	var count int
 	for _, s := range readings {

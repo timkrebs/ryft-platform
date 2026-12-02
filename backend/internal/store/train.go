@@ -853,13 +853,17 @@ func (s *Store) ExerciseSessions(ctx context.Context, userID, exerciseID uuid.UU
 type Attempt struct {
 	StartedAt time.Time
 	Sets      []model.Set
+	// Legacy: the session started before its plan's progression_as_shown_from (0092), so the
+	// progression scores it under the rule it was shown under, against the unrounded target (D349).
+	Legacy bool
 }
 
 // PlanExerciseAttempts returns the completed sessions that worked on a plan
 // exercise, oldest first: session exercises that name it, or, for sessions
 // that name none, the same exercise on a session started from its plan day.
 func (s *Store) PlanExerciseAttempts(ctx context.Context, userID uuid.UUID, pe model.PlanExercise, planDayID uuid.UUID) ([]Attempt, error) {
-	rows, err := s.pool.Query(ctx, `SELECT s.started_at, e.id, `+setColumns+`
+	rows, err := s.pool.Query(ctx, `SELECT s.started_at, COALESCE(s.started_at < (SELECT p.progression_as_shown_from
+		  FROM plan_days d JOIN plans p ON p.id = d.plan_id WHERE d.id = $3), false), e.id, `+setColumns+`
 		FROM sessions s
 		JOIN session_exercises e ON e.user_id = s.user_id AND e.session_id = s.id
 		JOIN session_sets st ON st.user_id = e.user_id AND st.session_exercise_id = e.id
@@ -873,13 +877,14 @@ func (s *Store) PlanExerciseAttempts(ctx context.Context, userID uuid.UUID, pe m
 	var last uuid.UUID
 	_, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (struct{}, error) {
 		var started time.Time
+		var legacy bool
 		var ex uuid.UUID
 		var st model.Set
-		if err := r.Scan(append([]any{&started, &ex}, setFields(&st)...)...); err != nil {
+		if err := r.Scan(append([]any{&started, &legacy, &ex}, setFields(&st)...)...); err != nil {
 			return struct{}{}, err
 		}
 		if len(out) == 0 || ex != last {
-			out = append(out, Attempt{StartedAt: started})
+			out = append(out, Attempt{StartedAt: started, Legacy: legacy})
 			last = ex
 		}
 		out[len(out)-1].Sets = append(out[len(out)-1].Sets, st)

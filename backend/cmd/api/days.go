@@ -311,6 +311,8 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 	// the mean of the plausible recovery readings of each row's day; no unit, source or other free text. The newest
 	// reading of a window of whole days is the newest of its days' newest, and HRRMean of a day's one mean is that
 	// mean, so scoring gives the values it gave on every reading.
+	// The recovery day is scoring.DayBoundsIn's (D349, the architect's review of #305, finding 2): a skipped local
+	// midnight starts it at the transition, in the SQL mean, the selection below and HRRMean alike.
 	var vo2Days, hrrDays []store.DayRange
 	needed := map[string]bool{}
 	for i := range rows {
@@ -318,7 +320,11 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 		if err != nil {
 			return err
 		}
-		hrrDays = append(hrrDays, store.DayRange{From: start, To: start.AddDate(0, 0, 1)})
+		hrrFrom, hrrTo, err := scoring.DayBoundsIn(rows[i].Day, loc)
+		if err != nil {
+			return err
+		}
+		hrrDays = append(hrrDays, store.DayRange{From: hrrFrom, To: hrrTo})
 		for back := 36; back >= 0; back-- {
 			d := start.AddDate(0, 0, -back)
 			if key := d.Format(dayLayout); !needed[key] {
@@ -364,7 +370,11 @@ func (h *handler) withFitnessTiles(r *http.Request, loc *time.Location, rows []m
 		end := start.AddDate(0, 0, 1)
 		weekAgoScored := scored[start.AddDate(0, 0, -7).Format(dayLayout)]
 		row.VO2Max, row.VO2MaxDelta7D = scoring.VO2MaxOn(row.Day, loc, between(vo2, start.AddDate(0, 0, -36), end), weekAgoScored)
-		row.HRRBpm = scoring.HRRMean(row.Day, loc, between(hrr, start, end))
+		hrrFrom, hrrTo, err := scoring.DayBoundsIn(row.Day, loc)
+		if err != nil {
+			return err
+		}
+		row.HRRBpm = scoring.HRRMean(row.Day, loc, between(hrr, hrrFrom, hrrTo))
 	}
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -144,7 +145,7 @@ func TestPlanTargetKeepsTheRuleItWasShownUnder(t *testing.T) {
 	}
 	b.imports(token, request(nil, history...))
 	if kg := target(); kg == nil || *kg != 122.5 {
-		t.Fatalf("after the legacy history: %v, want 122.5 kg (the old rule's target)", kg)
+		t.Fatalf("after the legacy history: %s, want 122.5 kg (the old rule's target)", kgOrNull(kg))
 	}
 	if _, err := b.pool.Exec(context.Background(), `UPDATE plans SET progression_as_shown_from = $2 WHERE id = $1`,
 		p.ID, daysAgo(5)); err != nil {
@@ -152,6 +153,13 @@ func TestPlanTargetKeepsTheRuleItWasShownUnder(t *testing.T) {
 	}
 	b.imports(token, request(nil, session(2, 122.5)))
 	if kg := target(); kg == nil || *kg != 125 {
-		t.Fatalf("a session after the cutover at the shown 122.5 kg: %v, want 125 kg", kg)
+		t.Fatalf("a session after the cutover at the shown 122.5 kg: %s, want 125 kg", kgOrNull(kg))
 	}
+}
+
+func kgOrNull(v *float64) string {
+	if v == nil {
+		return "null"
+	}
+	return strconv.FormatFloat(*v, 'g', -1, 64) + " kg"
 }

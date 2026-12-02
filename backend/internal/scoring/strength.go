@@ -473,7 +473,9 @@ func round25(x float64) float64 { return math.Round(x/2.5) * 2.5 }
 //     completed working sets at reps_max or higher and at the shown (rounded)
 //     weight or higher. A met attempt adds the increment to the unrounded target.
 //     A miss repeats the shown weight. After deload_after misses in a row (default 3),
-//     the new target is 10 % below the shown weight, rounded to 2.5 kg (D349);
+//     the new target is 10 % below the shown weight, rounded to 2.5 kg (D349).
+//     A Legacy attempt (before the plan's cutover) is compared with the unrounded
+//     target and deloads 10 % off it, the rule it was shown under;
 //   - rpe, bodyweight: nil.
 func NextTargetKG(pe model.PlanExercise, prog *model.Progression, attempts []store.Attempt, e1rm float64) *float64 {
 	switch pe.TargetKind {
@@ -498,15 +500,21 @@ func NextTargetKG(pe model.PlanExercise, prog *model.Progression, attempts []sto
 		}
 		misses := 0
 		for _, a := range attempts {
-			shown := round25(target)
-			if attemptMet(pe, a, shown) {
+			// A legacy attempt (started before the plan's cutover, 0092) keeps the rule it was shown
+			// under: compared with the unrounded target, the deload 10 % off it. Replaying it under
+			// the new rule would move targets the user has already seen (D349).
+			ref := round25(target)
+			if a.Legacy {
+				ref = target
+			}
+			if attemptMet(pe, a, ref) {
 				target += *prog.IncrementKG
 				misses = 0
 				continue
 			}
 			misses++
 			if misses >= deloadAfter {
-				target = round25(shown * 0.9)
+				target = round25(ref * 0.9)
 				misses = 0
 			}
 		}

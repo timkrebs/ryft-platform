@@ -194,8 +194,10 @@ func TestDaysFitnessTilesHRRDayAndRounding(t *testing.T) {
 	}
 	check := func(route, day string, got *float64, want float64) {
 		t.Helper()
-		if got == nil || *got != want {
-			t.Errorf("%s, %s: hrr_bpm %v, want %v", route, day, got, want)
+		if got == nil {
+			t.Errorf("%s, %s: hrr_bpm null, want %v", route, day, want)
+		} else if *got != want {
+			t.Errorf("%s, %s: hrr_bpm %v, want %v", route, day, *got, want)
 		}
 	}
 	var rows []model.DailyScore
