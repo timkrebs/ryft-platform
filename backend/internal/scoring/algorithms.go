@@ -332,11 +332,13 @@ func LoadFromAverage(avgHR, rhr, maxHR float64, dur time.Duration) StrainResult 
 // SleepTotals is one night's sleep from the one source picked for it (D40).
 // HasStages says whether the segments carry stages: without it the stage
 // minutes are zero because they are unknown, not because the night had none.
+// InBedOnly marks an asleep total inferred from time in bed (D339).
 type SleepTotals struct {
 	Start, End                                    time.Time
 	InBedMin, AsleepMin, DeepMin, REMMin, CoreMin int
 	AwakeMin                                      int
 	HasStages                                     bool
+	InBedOnly                                     bool
 }
 
 // SummarizeSleep collapses HealthKit segments into totals. Stage segments are
@@ -379,6 +381,7 @@ func SummarizeSleep(segs []model.SleepSegment) SleepTotals {
 	if t.AsleepMin == 0 && t.InBedMin > 0 {
 		// No asleep data at all: assume ~90% efficiency on time in bed.
 		t.AsleepMin = int(float64(t.InBedMin) * 0.9)
+		t.InBedOnly = true
 	}
 	return t
 }

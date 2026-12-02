@@ -72,7 +72,7 @@ func TestHeartZoneOverlappingWorkouts(t *testing.T) {
 		// Without the night: 389 one-minute steps, the 07:59 step capped at 5 (maxSampleGap), and the 59.
 		{"no night", workouts, SleepTotals{}, wiringZones, 453},
 	} {
-		zones, awake := heartZoneMinutes(points, tc.workouts, 52, 190, dayStart, dayEnd, tc.sleep)
+		zones, awake, _ := heartZoneMinutes(points, tc.workouts, 52, 190, dayStart, dayEnd, tc.sleep)
 		if zones != tc.zones || awake != tc.awake {
 			t.Errorf("%s: got %d/%d, want %d/%d", tc.name, zones, awake, tc.zones, tc.awake)
 		}
@@ -140,5 +140,56 @@ func TestEngineHeartZoneWiring(t *testing.T) {
 	_, awake := stored.Details["hr_minutes_awake"]
 	if zone || awake || workoutsDetail(t, stored) != 1 || stored.Details["hr_minutes"] == nil {
 		t.Fatalf("stored details %v: want both keys dropped by the store's own list, the rest kept", stored.Details)
+	}
+}
+
+func TestEngineAgeInputDetails(t *testing.T) {
+	st, engine, user := engineStore(t)
+	ctx := t.Context()
+	policy := "2026-12-01"
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{BirthYear: ptrTo(1990)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	s := &stepSeed{t: t, st: st, user: user, loc: time.UTC}
+	s.samples(model.SampleSteps, "count", 8000, "2026-11-29 12:00")
+	s.samples(model.SampleRestingHR, "count/min", 70, "2026-11-28 09:00")
+	s.samples(model.SampleRestingHR, "count/min", 62, "2026-11-30 09:00")
+	seg := model.SleepSegment{Start: s.at("2026-11-29 00:30"), End: s.at("2026-11-29 07:00"), Stage: model.SleepInBed, Source: "watch"}
+	if _, err := st.UpsertSleep(ctx, user, []model.SleepSegment{seg}); err != nil {
+		t.Fatal(err)
+	}
+	s.sleep("2026-11-30 00:30", "2026-11-30 07:00")
+
+	for _, day := range []string{"2026-11-29", "2026-11-30"} {
+		if err := engine.ComputeDay(ctx, user, day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := scoresByDay(t, st, user, "2026-11-29", "2026-11-30")
+	carry, own := rows["2026-11-29"], rows["2026-11-30"]
+	if carry.Steps == nil || *carry.Steps != 8000 {
+		t.Fatal("steps were lost")
+	}
+	for _, key := range []string{"heart_zone_minutes", "hr_minutes_awake"} {
+		if _, ok := carry.Details[key]; ok {
+			t.Errorf("%s present on a granted day without heart rate", key)
+		}
+	}
+	if carry.RHR == nil || *carry.RHR != 70 || carry.Details["rhr_carried"] != true {
+		t.Error("did not preserve and mark the previous day's resting heart rate")
+	}
+	if carry.SleepActualMin == nil || *carry.SleepActualMin != 351 || carry.Details["sleep_in_bed_only"] != true {
+		t.Error("did not preserve and mark the in-bed-only sleep estimate")
+	}
+	if own.RHR == nil || *own.RHR != 62 || own.SleepActualMin == nil || *own.SleepActualMin != 390 {
+		t.Fatal("the day's own readings were lost")
+	}
+	for _, key := range []string{"rhr_carried", "sleep_in_bed_only"} {
+		if _, ok := own.Details[key]; ok {
+			t.Errorf("%s present on a day with its own resting heart rate and measured sleep", key)
+		}
 	}
 }

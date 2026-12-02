@@ -9690,3 +9690,47 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   `POST`/`PATCH /v1/behaviors`, `PATCH /v1/me` beyond `sex`/`weight_kg` (`max_hr`, `sleep_base_min`, `birth_year`),
   and `POST /v1/recompute` after a withdrawal.
 - **Rejected:** gating `DELETE` too (it would lock a user out of erasing their own sessions after withdrawing).
+
+## D339 — RYFT Age inputs as documented: missing heart rate, carried resting HR, in-bed nights, no minute twice (RFT-173, 2026-12-02)
+
+- **B-14, missing heart rate.** Six days at 60 heart-zone minutes and six days without heart rate gave 210 min/week
+  (−1.394 years) when the missing days were stored as zero. The measured days alone give 420 min/week (−2.388 years).
+  Both day keys require a positive sample interval or a counted average-only workout, plus the existing grant and
+  adult rule. A lone sample supplies no interval. A stored zero now represents a day with heart-rate data.
+- **B-3, own resting HR.** The sequence 70, carried 70, 62, carried 62 gave four measured days at 66 bpm.
+  Scoring marks the two carries with `details.rhr_carried: true`, so RYFT Age counts two own readings and reports
+  `missing` with `watch_resting_hr`. Recovery still uses `daily_scores.rhr`, including the previous day's value.
+- **B-4, in-bed-only nights.** A device recording only 390 min in bed gave 351 min measured and +0.240 years.
+  Scoring marks the fallback with `details.sleep_in_bed_only: true`. RYFT Age reads the stored `in_bed_min`
+  (390 min, 0 years in this case) and keeps the device start, end and `apple_health` source. Sleep and regularity
+  are estimated when at least a quarter of nights are in-bed-only or check-ins. A check-in fills a day that
+  lacks an admitted device night. `sleep_actual_min` and the 0.9 fallback still serve Recovery and Sleep.
+  Estimated, not missing (scoring-scientist, 2026-12-02): an in-bed night carries what a check-in carries, with
+  recorded rather than recalled times, and dropping it would lock in-bed-only users out for nothing; time in bed,
+  not 0.9 × in bed, keeps one documented bias instead of a second unvalidated constant. "Never measured" is about
+  the night; `quality` labels the window, as it does for check-ins. In-bed nights from a fixed sleep schedule can
+  make regularity look better; the 25 % estimated rule is the guard (RYFT_AGE.md §10).
+- **B-15, disjoint minutes.** The vigorous workout from 00:01 to 23:59 and vigorous samples at 00:00 and 00:10
+  gave 2,886 weighted minutes. Clipping the workout to the day and subtracting the union of average-only workouts
+  from capped sample intervals gives 2,878. Overlapping workouts use the highest weight. Sampled awake time
+  uses the same intervals as before. Weighted minutes are bounded by twice the local day's length.
+- **The hint for a missing component (lead).** With the zeros gone, an iPhone-only window has no zone values at all.
+  Fewer than 4 counted days with any heart rate (a zone value, or `hr_minutes` on a day scored without the grant)
+  says `daytime_heart_rate`; heart rate on 4 or more days but fewer values says `more_days` (scored before the
+  consent; a rescore fills them). A window whose days all hold a measured 0 is `limited` with 0 years, no longer
+  `missing`: a 0 is now a measurement, and both cost one confidence point.
+- **Model 2026.12.1.** The API and RYFT Age require this model for the two day keys. RYFT Age also requires it
+  for resting HR and device nights because earlier rows lack provenance. Steps and the check-in fallback are
+  still available from older days. The paper’s constants and all current trend metrics stay the same
+  (`affects: []`). The two new booleans are stored in the existing `details` JSON, present only when true.
+  The change needs no migration.
+- **Rescore.** After deploy and before turning on `age.enabled`, run the one-off 400-day Cloud Run rescore
+  (OPERATIONS.md → Rescoring → Every account on GCP, referenced in RYFT_AGE.md §12). The next eligible age read
+  rebuilds the weekly rows using the rescored days and the new model version.
+- **Rollback.** Revert the PR and deploy the older image. Its RYFT Age reader ignores both provenance keys,
+  accepts heart-zone values present under the old floor and uses persisted resting HR and asleep minutes as before.
+  Its day API passes the provenance keys through as free-form details. An older scoring pass replaces
+  `details` and restores the old rules on each day it rescored. **Deploying forward again** after such a rollback
+  leaves 2026.11.3 rows that the new reader takes no resting HR, device night or zone keys from: a stored week
+  recomputed from them can turn locked and be deleted, and only 12 weeks are rebuilt. So the 400-day rescore runs
+  again before anyone reads RYFT Age (harmless while `age.enabled` is off with an empty allow-list).

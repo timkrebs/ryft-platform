@@ -25,12 +25,12 @@ func heartZoneGrant(u model.User, day time.Time) *model.Consent {
 }
 
 // heartZoneMinutes uses the sorted, de-duplicated points that Strain uses (D334).
-func heartZoneMinutes(points []HRPoint, workouts []model.Workout, rhr, maxHR float64, dayStart, dayEnd time.Time, sleep SleepTotals) (zones, awake int) {
+// hasHeartRate distinguishes a measured zero from a day without a usable interval or average (D339).
+func heartZoneMinutes(points []HRPoint, workouts []model.Workout, rhr, maxHR float64, dayStart, dayEnd time.Time, sleep SleepTotals) (zones, awake int, hasHeartRate bool) {
 	type edge struct {
 		at             time.Time
 		weight, change int
 	}
-	var averages []model.Workout
 	var edges []edge
 	if maxHR > rhr {
 		for _, w := range workouts {
@@ -41,17 +41,10 @@ func heartZoneMinutes(points []HRPoint, workouts []model.Workout, rhr, maxHR flo
 			if first >= 0 && first+1 < len(points) && points[first+1].T.Before(WorkoutWindowEnd(w)) {
 				continue
 			}
-			start, end := w.Start, w.End
-			if start.Before(dayStart) {
-				start = dayStart
-			}
-			if end.After(dayEnd) {
-				end = dayEnd
-			}
+			start, end := maxTime(w.Start, dayStart), minTime(w.End, dayEnd)
 			if !end.After(start) {
 				continue
 			}
-			averages = append(averages, w)
 			weight := heartZoneWeight((*w.AvgHR - rhr) / (maxHR - rhr))
 			edges = append(edges, edge{start, weight, 1}, edge{end, weight, -1})
 		}
@@ -59,9 +52,12 @@ func heartZoneMinutes(points []HRPoint, workouts []model.Workout, rhr, maxHR flo
 	slices.SortFunc(edges, func(a, b edge) int { return a.at.Compare(b.at) })
 	var whole, awakeTime time.Duration
 	var active [3]int
+	var averageSpans [][2]time.Time
 	for i, edge := range edges {
-		if i > 0 {
-			dt := edge.at.Sub(edges[i-1].at)
+		if i > 0 && active[0]+active[1]+active[2] > 0 {
+			start := edges[i-1].at
+			dt := edge.at.Sub(start)
+			averageSpans = append(averageSpans, [2]time.Time{start, edge.at})
 			if active[2] > 0 {
 				whole += 2 * dt
 			} else if active[1] > 0 {
@@ -70,23 +66,34 @@ func heartZoneMinutes(points []HRPoint, workouts []model.Workout, rhr, maxHR flo
 		}
 		active[edge.weight] += edge.change
 	}
+	hasHeartRate = len(edges) > 0
 	for i, p := range points[:max(0, len(points)-1)] {
 		dt := min(points[i+1].T.Sub(p.T), maxSampleGap)
 		if dt <= 0 {
 			continue
 		}
+		hasHeartRate = true
 		if sleep.Start.IsZero() || p.T.Before(sleep.Start) || !p.T.Before(sleep.End) {
 			awakeTime += dt
 		}
-		if maxHR <= rhr || slices.ContainsFunc(averages, func(w model.Workout) bool {
-			return !p.T.Before(w.Start) && p.T.Before(WorkoutWindowEnd(w))
-		}) {
+		if maxHR <= rhr {
 			continue
+		}
+		// Subtract each intersection with the average-only spans, including workouts at weight zero.
+		for len(averageSpans) > 0 && !averageSpans[0][1].After(p.T) {
+			averageSpans = averageSpans[1:]
+		}
+		end := p.T.Add(dt)
+		for _, span := range averageSpans {
+			if !span[0].Before(end) {
+				break
+			}
+			dt -= minTime(end, span[1]).Sub(maxTime(p.T, span[0]))
 		}
 		_, hrr := strainInterval(p, points[i+1], rhr, maxHR)
 		whole += time.Duration(heartZoneWeight(hrr)) * dt
 	}
-	return int(math.Round(whole.Minutes())), int(math.Round(awakeTime.Minutes()))
+	return int(math.Round(whole.Minutes())), int(math.Round(awakeTime.Minutes())), hasHeartRate
 }
 
 func heartZoneWeight(hrr float64) int {

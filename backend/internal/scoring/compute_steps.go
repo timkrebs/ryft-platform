@@ -70,11 +70,12 @@ type overnight struct {
 	sleep                SleepTotals
 	napMin, napYesterday int
 	hrv, resp, spo2, rhr *float64
+	rhrCarried           bool
 }
 
 // loadNight reads the sleep ending in yesterday's and today's sleep windows,
 // the HRV, respiratory rate and SpO2 around the night (overnightWindow), and
-// the day's last resting HR.
+// the day's last resting HR or its carry from yesterday.
 func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (overnight, error) {
 	// Yesterday's naps lower last night's need (D66), so both days' sleep.
 	from, _ := DaySleepWindow(d.AddDate(0, 0, -1))
@@ -88,21 +89,22 @@ func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (
 	n.hrv = e.mean(ctx, userID, model.SampleHRVSDNN, from, to)
 	n.resp = e.mean(ctx, userID, model.SampleRespiratoryRate, from, to)
 	n.spo2 = e.mean(ctx, userID, model.SampleSpO2, from, to)
-	n.rhr = e.restingHR(ctx, userID, d)
+	n.rhr, n.rhrCarried = e.restingHR(ctx, userID, d)
 	return n, nil
 }
 
 // restingHR is the last resting HR of the day that starts at d, else of the
-// day before.
-func (e *Engine) restingHR(ctx context.Context, userID uuid.UUID, d time.Time) *float64 {
+// day before. It reports whether the value came from the day before.
+func (e *Engine) restingHR(ctx context.Context, userID uuid.UUID, d time.Time) (rhr *float64, carried bool) {
 	dayStart, dayEnd := localDay(d)
 	if rhr := e.last(ctx, userID, model.SampleRestingHR, dayStart, dayEnd); rhr != nil {
-		return rhr
+		return rhr, false
 	}
 	// A watch writes the resting HR later in the day (SCORING.md →
 	// Calibrating and its reason), so a morning score takes yesterday's
 	// last. Yesterday by the calendar, which is 23 or 25 h around DST.
-	return e.last(ctx, userID, model.SampleRestingHR, dayStart.AddDate(0, 0, -1), dayStart)
+	rhr = e.last(ctx, userID, model.SampleRestingHR, dayStart.AddDate(0, 0, -1), dayStart)
+	return rhr, rhr != nil
 }
 
 // splitSleep is the night of the day that starts at d and its nap credit, and
@@ -224,7 +226,7 @@ func strainRHR(rhr *float64, b baselineSet) float64 {
 // baselines reads no sleep). For a workout of that day stored again from the
 // next one (crossingLoads).
 func (e *Engine) strainRHROn(ctx context.Context, userID uuid.UUID, day string, d time.Time) (float64, error) {
-	if rhr := e.restingHR(ctx, userID, d); rhr != nil {
+	if rhr, _ := e.restingHR(ctx, userID, d); rhr != nil {
 		return *rhr, nil
 	}
 	hist, err := e.st.ScoreHistory(ctx, userID, day, baselineDays)
@@ -240,6 +242,7 @@ type strainDay struct {
 	hr                 StrainResult
 	active             *int
 	heartZone, hrAwake int
+	hasHeartRate       bool
 	dups               map[uuid.UUID]uuid.UUID // the day's hidden duplicate → primary
 	strength           strengthDay
 	workouts           []model.Workout // hidden duplicates included
@@ -292,7 +295,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 			out.active = ActiveMinutes(points, rhr, maxHR, windows, dayStart, dayEnd)
 		}
 		if p.heartZoneGrant != nil {
-			out.heartZone, out.hrAwake = heartZoneMinutes(points, workouts, rhr, maxHR, dayStart, dayEnd, p.night.sleep)
+			out.heartZone, out.hrAwake, out.hasHeartRate = heartZoneMinutes(points, workouts, rhr, maxHR, dayStart, dayEnd, p.night.sleep)
 		}
 	}
 	// Which workouts the curve above covers, from the same de-duplicated samples
@@ -475,7 +478,13 @@ func dayDetails(p dayScore, penalty int) map[string]any {
 		"muscular_trimp":    math.Round(strength.TRIMP),
 		"strength_week":     strength.Week,
 	}
-	if p.heartZoneGrant != nil {
+	if p.night.rhrCarried {
+		details["rhr_carried"] = true
+	}
+	if sleep.InBedOnly {
+		details["sleep_in_bed_only"] = true
+	}
+	if p.heartZoneGrant != nil && p.strain.hasHeartRate {
 		details["heart_zone_minutes"] = p.strain.heartZone
 		details["hr_minutes_awake"] = p.strain.hrAwake
 	}

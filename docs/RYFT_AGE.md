@@ -2,8 +2,8 @@
 
 The project doc for RYFT Age: what the number is, where every constant comes from, how RYFT computes it from the
 user's days, and the vectors the code is pinned to. Decisions: D333 (the model and the window), D334 (heart-zone
-minutes per day, model 2026.11.3), D335 (confidence, interval, trend, what-if), D336 (storage, the gates, consent,
-erasure); their full texts with every pin are in `docs/DECISIONS.md` (the scientist's drafts are in
+minutes per day), D335 (confidence, interval, trend, what-if), D336 (storage, the gates, consent, erasure) and
+D339 (daily input provenance and heart-zone integration, model 2026.12.1); their full texts with every pin are in `docs/DECISIONS.md` (the scientist's drafts are in
 `docs/work/2026-11-30-ryft-age-platform/science-decisions.md`; where they differ, `DECISIONS.md` wins). The reference
 this doc was written from is `docs/work/2026-11-18-ryft-age/science-and-data.md`.
 
@@ -77,28 +77,32 @@ weight for them would be RYFT's own.
 
 | Input | What RYFT uses (over the counted days, section 5) | Quality |
 |---|---|---|
-| Resting HR | mean of `daily_scores.rhr` (HealthKit's daily value) | `measured` with ≥ 4 days, else `missing` |
+| Resting HR | mean of each day’s own `daily_scores.rhr` from model ≥ 2026.12.1. Carried values are excluded | `measured` with ≥ 4 own readings, else `missing` |
 | Steps | mean of `daily_scores.steps` (de-duplicated across iPhone and watch) | `measured` |
-| Sleep | mean of the main night: asleep minutes of a measured night; time in bed of a morning check-in on a day without one | `measured`; `estimated` when check-in nights are ≥ 25 % |
-| Heart-zone minutes | 7 × the mean of `details.heart_zone_minutes` (rows of model ≥ 2026.11.3) | `measured` with ≥ 4 days (state `ok` or `limited`), else `missing` |
+| Sleep | mean of the main night. Use asleep minutes of a measured device night and time in bed of an in-bed-only night or morning check-in. Device nights require model ≥ 2026.12.1 | `estimated` when in-bed-only nights and check-ins together are ≥ 25 %, otherwise `measured` |
+| Heart-zone minutes | 7 × the mean of `details.heart_zone_minutes` from model ≥ 2026.12.1, over days that hold a value. Days without heart rate are excluded | `measured` with ≥ 4 days (state `ok` or `limited`), else `missing` |
 | VO₂max | the latest plausible reading (10–100) in the window, with `sex` (`female`/`male`), `weight_kg` and the calendar age | `measured`, or `missing` without any of them (`unspecified` included) |
-| Sleep regularity | sample SD of each counted night's midpoint on a noon-to-noon axis (`SleepMidpointMin` shifted by 12 h) | `measured` with ≥ 7 nights; `estimated` with check-in nights ≥ 25 %; else `missing` |
+| Sleep regularity | sample SD of each counted night's midpoint on a noon-to-noon axis (`SleepMidpointMin` shifted by 12 h) | `measured` with ≥ 7 nights; `estimated` when in-bed-only nights and check-ins together are ≥ 25 %; else `missing` |
 | Calendar age | year of the window's end − `birth_year`; at least 19 (section 5) | — |
 
 A missing input counts **0 years** with the published weights unchanged and is listed as not counted. That favours
 the user for resting HR and sleep (they can only add years) and not for heart-zone minutes (they can only take years
 away); the weights were estimated for the four together. Hence the lower confidence (section 6).
 
-**Heart-zone minutes per day** (D334, model 2026.11.3). Computed when a day is scored, from the heart-rate samples and
-the resting and maximum heart rate that day strain uses: each interval from a sample to the next, capped at 5
-minutes, weighs 1 at 40–59 % of heart-rate reserve and 2 at ≥ 60 %. A visible workout recorded with only an average
-heart rate (and not covered by two samples of the day) counts its duration, clipped to the day, at its average's
-weight. Rounded once to whole minutes. Stored next to it: `hr_minutes_awake`, the heart-rate minutes outside the
-day's main night. A day is **heart-rate covered** with `hr_minutes_awake ≥ 300`; the component is **`limited`** when
-fewer than half of the counted days are covered. A limited component still counts what was measured (it can only
-take years away, so it never hides the age); the hint says that recorded workouts count in full. Both values are a
-day measure of their own for consenting adults (D336): stored only under a consent that names RYFT Age and for a
-day with `year(day) − birth_year ≥ 19`, whether or not RYFT Age is shown, and removed again at a withdrawal.
+**Heart-zone minutes per day** (D334, D339, model 2026.12.1). Scoring uses the heart-rate samples and the resting
+and maximum heart rate that day strain uses. Each sample interval is capped at 5 minutes and weighs 1 at 40–59 %
+of heart-rate reserve or 2 at ≥ 60 %. A visible workout with an average heart rate and fewer than two samples in
+its window counts at its average's weight, clipped to the day. Inside those workout spans each minute counts once
+at the highest overlapping workout weight. Sample intervals count only for the time outside those spans.
+The total is rounded once.
+
+A day with neither a positive sample interval nor a counted average-only workout has no value and is excluded from
+the mean. With data, 0 means no minutes reached a qualifying zone. Scoring also stores `hr_minutes_awake`, the
+sampled heart-rate minutes outside the day's main night. A day is **heart-rate covered** at ≥ 300 awake minutes.
+The component is **`limited`** when fewer than half of days with a value are covered. A limited component still
+counts the measured minutes. Both day values require a consent that names RYFT Age and
+`year(day) − birth_year ≥ 19` (D336). They are available independently of the RYFT Age flag and are removed
+at withdrawal.
 
 **Sleep regularity** places the midpoint (minutes after local midnight) on a noon-to-noon axis,
 `(m + 720) mod 1440`, so nights either side of midnight are close; the SD is the sample SD (n − 1). A sleeper whose
@@ -110,8 +114,9 @@ midpoint moves across noon (night shifts) reads irregular: documented, not corre
   of an ISO week in the account's timezone) for the weekly rows.
 - **13 weeks, 91 days**, E − 90 … E, in seven-day blocks counted back from E. (The reference file says 90 days; 91 is
   13 whole weeks, so every week has the same seven days to become valid.)
-- **A complete day** has steps (above 0) and a main night: measured, or a morning check-in when it has none.
-  Heart rate is not required.
+- **A complete day** has steps (above 0) and a main night. A device night from model 2026.12.1 or later takes
+  precedence, including an in-bed-only night. A morning check-in can fill a day without an admitted device night.
+  Heart rate is optional.
 - **A valid week** has at least 2 complete days.
 - **Full** with ≥ 5 valid weeks; **preliminary** with 2–4 (wider range, `medium` confidence at best); **locked** with
   fewer, showing the valid weeks and how many more are needed; locked too without a birth year. **Unavailable**
@@ -175,6 +180,7 @@ one-input recomputation does not show.
 | A complete day needs no heart rate (the paper asks for activity, sleep and heart rate) | More people get an age, some with fewer inputs | Missing inputs are named, confidence drops |
 | A missing core input counts 0 years with the published weights | Favourable for resting HR and sleep, unfavourable for heart-zone minutes | Lower confidence; the input is listed as not counted |
 | A check-in night is time in bed, not time asleep | Sleep reads longer; it matters only near 6 and 9 h | `estimated` from a quarter of the nights |
+| An in-bed-only device night uses time in bed with the device’s original start and end | Sleep duration uses time in bed and the midpoint is preserved; in-bed nights from a fixed sleep schedule can make regularity look better than it is | `apple_health` for device nights, `estimated` from a quarter of nights in bed only or from check-ins combined |
 | A preliminary age from 2 valid weeks | An age sooner, on fewer days | `preliminary`, a wider range, at most `medium` |
 | A 91-day window in 13 whole weeks | — | Documented |
 | Age from the birth year only | Up to one year off; moves the expected VO₂max by up to 0.39 ml/kg/min (0.14 years); RYFT Age starts only in the year the user turns 19 | Documented |
@@ -206,10 +212,14 @@ to its delta. The window, heart-zone, confidence, trend and what-if pins are in 
 
 ## 12. Model version and rescore
 
-Heart-zone minutes and `hr_minutes_awake` arrive with **model 2026.11.3** (`affects: []`: no stored score moves). They
-are stored only under a consent that names RYFT Age, so the routine rescore after that deploy moves the model version
-and fills no day. The rescore that fills them runs once the January privacy version is in force: every account with
-consent, 400 days (`OPERATIONS.md` → Rescoring); after a later grant the app asks for its last 180 days. Until a day is
-rescored under a grant it has no value, and the component counts it as missing, never as 0 minutes. RYFT Age itself
-is computed from stored days; a change to any constant in this doc moves the age and follows the bump rule in
-`SCORING.md`.
+**Model 2026.12.1 (D339)** sets the floor for the two heart-zone fields, each day’s own resting heart rate and device
+sleep in RYFT Age. An older score row can still supply steps, and a morning check-in can fill its night.
+The model’s `affects` list is empty because the tracked trend metrics keep their existing inputs.
+
+After this PR deploys and before switching on `age.enabled`, the owner rescores 400 days for every account using
+[OPERATIONS.md → Rescoring → Every account on GCP](OPERATIONS.md#rescoring), the one-off
+Cloud Run job with `--args=rescore,-days,400`. The two day heart-zone values fill for consenting adults on days
+with heart-rate data. The next eligible age read rebuilds weekly rows under the new model using the rescored days.
+After a later naming grant the app asks for its last 180 days. The paper’s constants are unchanged.
+Until a day is rescored it gives RYFT Age steps (and a check-in night) only, so the flag stays off until the rescore
+has finished. The same holds after a rollback and a new deploy forward: rescore the 400 days again first (D339).

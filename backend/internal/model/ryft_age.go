@@ -5,6 +5,10 @@ import "time"
 // FlagRyftAge controls GET /v1/age (D336).
 const FlagRyftAge = "age.enabled"
 
+// RyftAgeInputModel is the first scoring model with reliable heart-zone keys and provenance
+// for resting heart rate and device sleep (D339).
+const RyftAgeInputModel = "2026.12.1"
+
 // RyftAge is the live window response from GET /v1/age.
 type RyftAge struct {
 	Status           string             `json:"status"`

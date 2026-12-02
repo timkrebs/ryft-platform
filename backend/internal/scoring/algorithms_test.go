@@ -199,3 +199,36 @@ func TestReadinessState(t *testing.T) {
 		}
 	}
 }
+
+func TestSummarizeSleepInBedOnly(t *testing.T) {
+	start := time.Date(2026, 12, 1, 0, 30, 0, 0, time.UTC)
+	end := start.Add(390 * time.Minute)
+	bed := model.SleepSegment{Start: start, End: end, Stage: model.SleepInBed}
+	for _, tc := range []struct {
+		name      string
+		segments  []model.SleepSegment
+		asleep    int
+		inBedOnly bool
+	}{
+		{"in bed only", []model.SleepSegment{bed}, 351, true},
+		{"un-staged asleep", []model.SleepSegment{bed, {Start: start, End: end, Stage: model.SleepAsleep}}, 390, false},
+		{"staged asleep", []model.SleepSegment{bed, {Start: start, End: end, Stage: model.SleepCore}}, 390, false},
+		{"no night", nil, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sleep := SummarizeSleep(tc.segments)
+			if sleep.AsleepMin != tc.asleep || sleep.InBedOnly != tc.inBedOnly {
+				t.Fatalf("asleep=%d in-bed-only=%t, want %d and %t", sleep.AsleepMin, sleep.InBedOnly, tc.asleep, tc.inBedOnly)
+			}
+			row := scoreRow(dayScore{loc: time.UTC, night: overnight{sleep: sleep}})
+			flag, present := row.Details["sleep_in_bed_only"]
+			if present != tc.inBedOnly || (present && flag != true) {
+				t.Fatalf("sleep_in_bed_only = %v, present=%t, want present=%t", flag, present, tc.inBedOnly)
+			}
+			if tc.inBedOnly && (row.Sleep.InBedMin == nil || *row.Sleep.InBedMin != 390 ||
+				row.SleepActualMin == nil || *row.SleepActualMin != 351) {
+				t.Fatal("the sleep columns must still store 390 min in bed and 351 min estimated asleep")
+			}
+		})
+	}
+}

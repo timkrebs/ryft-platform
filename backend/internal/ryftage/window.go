@@ -8,7 +8,7 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// D333–D336 window sizes, display thresholds and source model floor.
+// D333–D336 window sizes and display thresholds.
 const (
 	windowWeeks    = 13
 	WindowDays     = windowWeeks * 7
@@ -16,8 +16,11 @@ const (
 	HistoryWeeks   = 52
 	preliminaryMin = 2
 	fullMin        = 5
-	FirstZoneModel = "2026.11.3"
 )
+
+// FirstZoneModel is the floor for reliable heart-zone keys and provenance of resting HR and device sleep.
+// Earlier models may store unknown zeroes, overlapping minutes and unmarked estimates (D339).
+const FirstZoneModel = model.RyftAgeInputModel
 
 // Day contains only the inputs the read admitted, indexed by civil date.
 type Day struct {
@@ -36,6 +39,7 @@ type Night struct {
 	End       time.Time
 	OffsetSec int
 	CheckIn   bool
+	InBedOnly bool
 }
 
 // Midpoint returns the night midpoint in minutes on the noon-to-noon axis (D333).
@@ -126,9 +130,11 @@ func (in Inputs) latestVO2(w model.RyftAgeWindow) *Reading {
 }
 
 type summary struct {
-	steps, sleep, rhr, zone, sd                 float64
-	nights, checkIn, rhrDays, zoneDays, covered int
-	hasHeartRate                                bool
+	steps, sleep, rhr, zone, sd                                  float64
+	nights, checkIn, estimatedNights, rhrDays, zoneDays, covered int
+	// hrDays counts the days with any heart rate (a zone value, or heart-rate minutes on a day scored without the
+	// grant): it tells "no heart rate" (daytime_heart_rate) from "not scored under the consent yet" (more_days), D339.
+	hrDays int
 }
 
 // summarize also handles repeated days in a bootstrap draw. Welford's method
@@ -143,6 +149,9 @@ func summarize(days []Day) summary {
 		if d.Night.CheckIn {
 			s.checkIn++
 		}
+		if d.Night.CheckIn || d.Night.InBedOnly {
+			s.estimatedNights++
+		}
 		x := d.Night.Midpoint()
 		diff := x - midpoint
 		midpoint += diff / float64(s.nights)
@@ -151,10 +160,12 @@ func summarize(days []Day) summary {
 			s.rhrDays++
 			s.rhr += *d.RestingHR
 		}
+		if d.ZoneMinutes != nil || d.AllHR > 0 {
+			s.hrDays++
+		}
 		if d.ZoneMinutes != nil {
 			s.zoneDays++
 			s.zone += float64(*d.ZoneMinutes)
-			s.hasHeartRate = s.hasHeartRate || d.AllHR > 0 || *d.ZoneMinutes > 0
 			if d.AwakeHR >= 300 {
 				s.covered++
 			}
@@ -216,7 +227,7 @@ func components(s summary, p Profile, chronological int, reading *Reading) []mod
 	} else {
 		out[regularity].Needs = []string{"more_nights"}
 	}
-	if 4*s.checkIn >= s.nights {
+	if 4*s.estimatedNights >= s.nights {
 		for _, i := range []int{sleep, regularity} {
 			if out[i].Value != nil {
 				out[i].Quality = "estimated"
@@ -225,10 +236,11 @@ func components(s summary, p Profile, chronological int, reading *Reading) []mod
 		}
 	}
 	switch {
+	case s.zoneDays < 4 && s.hrDays < 4:
+		// A day without any heart rate has no value (D339): an iPhone-only window needs a watch, not more days.
+		out[zone].Needs = []string{"daytime_heart_rate"}
 	case s.zoneDays < 4:
 		out[zone].Needs = []string{"more_days"}
-	case !s.hasHeartRate:
-		out[zone].Needs = []string{"daytime_heart_rate"}
 	default:
 		setValue(&out[zone], s.zone, health, years(zone, AgeZone(s.zone)))
 		if 2*s.covered < s.zoneDays {
