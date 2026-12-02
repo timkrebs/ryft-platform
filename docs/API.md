@@ -2449,8 +2449,8 @@ The daily load behind it:
     (`0` while it is not scored yet). The day's TRIMP does not hold it, because the day integrates samples only. A
     session rating never adds on top. This holds **whether the ratings flag is on or off.**
   - Without an `avg_hr`, and with a valid session RPE (1-10): the rating's TRIMP, on `strain.trimp`'s scale and its
-    0.25 heart-rate-reserve floor, so a rating below 3 adds no load (it still makes a data day); `sex` does not enter
-    the load. Ratings count only while `recovery.checkin` is on for the account (the flag is their kill switch,
+    0.25 heart-rate-reserve floor, so a rating below 3 adds no load (it still makes a data day). The calculation uses current profile sex,
+    with midpoint coefficients when unspecified. Ratings count only while `recovery.checkin` is on for the account (the flag is their kill switch,
     **Recovery without a watch**).
 
   Whether a curve was integrated is what each day's scoring run recorded with that day's TRIMP, never a recount of
@@ -2688,7 +2688,7 @@ malformed day. `sleep` is `null` when no sleep was recorded for the night ending
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `trimp` | int | Banister TRIMP for the whole day. |
+| `trimp` | int | Banister TRIMP for the whole day, using the profile sex or the midpoint if unspecified. |
 | `hr_min` | int | Minutes of usable heart-rate data (watch worn). |
 | `zone_min` | `[int]` | Five entries: minutes at 50–60, 60–70, 70–80, 80–90 and ≥ 90 % of heart-rate reserve. |
 | `steps` | int? | Same as `score.steps`, for the Strain screen. |
@@ -2876,7 +2876,7 @@ Returns every `Workout` field plus:
 | `HRSample.t` | timestamp | |
 | `HRSample.bpm` | int | Rounded bpm. |
 | `zone_min` | `[int]?` | Five entries, minutes in the heart-rate-reserve zones (as `DayStrain`). `null` until scored. |
-| `trimp` | int? | Banister TRIMP of the workout. `null` until scored. |
+| `trimp` | int? | Banister TRIMP of the workout, using the profile sex or the midpoint if unspecified. `null` until scored. |
 | `strain` | number? | 0–21. Omitted until scored. |
 
 A workout logged without heart-rate samples is scored from `avg_hr` and duration:
@@ -6374,6 +6374,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-12-02 | **Profile sex in Strain (D343, RFT-183).** Day and workout heart-rate loads use the profile sex when scored, with midpoint coefficients when unspecified. The Fitness rating fallback uses the current profile on read. Stored Strain and workout TRIMP can move after recompute or rescore. Existing fields and Swift types cover these values. |
 | 2026-12-02 | **One source per overnight signal (D342, A-23).** Overnight SDNN, respiratory rate and SpO₂ come from the sleep source when it recorded that signal. Otherwise the source with the most readings supplies it, with ties ordered by name. Values can change on nights with several devices. Existing fields and Swift types cover these values. |
 | 2026-12-02 | **Calendar windows for Sleep and Recovery (D341, RFT-177).** Baselines use the previous 30 calendar days. Sleep debt and planner efficiency use seven calendar nights. A missing night contributes zero debt. Stored baseline values can be `null` more often when older readings fall outside the window. Existing fields and Swift types cover these values. |
 | 2026-12-02 | **Estimated Sleep (D340, RFT-176).** `DailyScore`, `SleepDetail` and `SleepDay` add optional `sleep_estimated`, present as `true` on nights recorded only as time in bed. `recovery` and `readiness` are now `null` more often, including phone-only nights with no HRV, resting heart rate or respiratory rate. The daily strain target follows the wearable-night rule and uses an eligible check-in on other nights when enabled. **Swift:** `sleepEstimated: Bool?` on all three shapes. |

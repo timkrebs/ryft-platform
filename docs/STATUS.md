@@ -1,5 +1,17 @@
 # RYFT platform — status
 
+## RFT-176, RFT-177, RFT-183 Core scores: in-bed-only nights first (2026-12-02, D340–D343)
+
+- **Done.** Model 2026.12.3 marks Sleep estimated when the device records only time in bed. On phone-only nights
+  without overnight signals, Recovery and Readiness are empty. Today uses the wearable-night rule or the eligible
+  check-in. Gaps can change baselines, `W`, debt and need now that their windows follow calendar dates. HRV,
+  respiratory rate and SpO₂ each use one source on multi-device nights. Women's heart-rate Strain rises with the
+  female coefficients, and unspecified profiles move to the midpoint.
+- **Open.** Regenerate the scoring goldens with PostgreSQL and review the diff. The scoring scale's female anchors
+  still need validation (D343).
+- **On merge.** `deploy.yml` rolls the services. Run the one-off job with `--args=rescore,-days,455` per
+  OPERATIONS.md → Rescoring → Every account on GCP to update stored history.
+
 ## RFT-186 RYFT Age follow-ups before testers (2026-12-02, D351, PR #306)
 
 - **Done.** Model 2026.12.2: the latest positive resting HR (a 0 or an omitted value is no reading; ties take the

@@ -39,11 +39,11 @@ func ValidWorkoutRPE(rpe float64) bool {
 }
 
 // RatedWorkoutTRIMP maps session RPE onto the same scale as day strain.
-func RatedWorkoutTRIMP(minutes, rpe float64) float64 {
+func RatedWorkoutTRIMP(minutes, rpe float64, sex *string) float64 {
 	if !ValidWorkoutRPE(rpe) || !(minutes > 0) {
 		return 0
 	}
-	return minutes * trimpPerMinute(rpe/10)
+	return minutes * trimpPerMinute(rpe/10, sex)
 }
 
 // TrainingLoadOn computes load over the local calendar dates ending on day.

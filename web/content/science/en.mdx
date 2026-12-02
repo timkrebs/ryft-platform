@@ -77,18 +77,18 @@ Strain measures the load your heart carried, from heart-rate reserve (HRR): wher
 
 <Formula tex={String.raw`\text{HRR} = \frac{\text{HR} - \text{HR}_{\text{rest}}}{\text{HR}_{\max} - \text{HR}_{\text{rest}}}, \qquad i = \frac{\max(0,\ \text{HRR} - 0.25)}{0.75}`} />
 
-Below 25 % of your reserve (sitting, an easy stroll) earns nothing. Each minute adds Banister's training impulse, and the day's total is compressed onto 0–21, so the last points are much harder to earn than the first:
+Below 25 % of your reserve (sitting, an easy stroll) earns nothing. Each minute adds Banister's training impulse, and the day's total is compressed onto 0–21, so the last points are much harder to earn than the first.
 
-<Formula tex={String.raw`\text{TRIMP} = \sum_{\text{minutes}} i \cdot 0.64\, e^{1.92\, i}, \qquad \text{Strain} = 21 \cdot \left(1 - e^{-\text{TRIMP}/80}\right)`} />
+<Formula tex={String.raw`\text{TRIMP} = \sum_{\text{minutes}} i \cdot a\, e^{b\, i}, \qquad \text{Strain} = 21 \cdot \left(1 - e^{-\text{TRIMP}/80}\right)`} />
 
-Gaps of more than 5 minutes between samples count nothing: the watch was off. Calibration points:
+The coefficients (a and b) are 0.64 and 1.92 for male, and 0.86 and 1.67 for female. When sex is unspecified, RYFT uses their midpoint, 0.75 and 1.795. Each sample credits up to 5 minutes.
 
-| Day | Strain |
-| --- | --- |
-| Sitting all day | ≈ 0 |
-| An hour's brisk walk | ≈ 2 |
-| A 60-minute run at 75 % HRR | ≈ 14 |
-| A two-hour race effort | ≈ 20 |
+| Day | Male | Female | Midpoint |
+| --- | --- | --- | --- |
+| Sitting all day | 0.0 | 0.0 | 0.0 |
+| A 60-minute walk at 40 % HRR | 2.8 | 3.5 | 3.1 |
+| A 60-minute run at 75 % HRR | 14.4 | 15.3 | 14.9 |
+| A two-hour race effort at 85 % HRR | 20.4 | 20.6 | 20.5 |
 
 The same integration counts minutes in five zones of heart-rate reserve: 50–60, 60–70, 70–80, 80–90 and 90 % and above. Each workout gets its own strain over its own window.
 

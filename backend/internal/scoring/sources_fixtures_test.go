@@ -246,7 +246,7 @@ func checkFixtureDay(t *testing.T, d fixtureDay, all []model.Sample, segs []mode
 	if rhr != e.RHR {
 		t.Errorf("%sresting heart rate %v, want %v", at, rhr, e.RHR)
 	}
-	s := Strain(hrPoints(hr), rhr, DefaultMaxHR)
+	s := Strain(hrPoints(hr), rhr, DefaultMaxHR, ptrTo("male"))
 	if math.Abs(s.Minutes-e.HRMin) > 1e-6 || !zonesNear(s.ZoneMinutes, e.ZoneMin) {
 		t.Errorf("%s%.2f heart-rate minutes, zones %v; want %v, %v", at, s.Minutes, s.ZoneMinutes, e.HRMin, e.ZoneMin)
 	}
@@ -363,7 +363,13 @@ func TestEngineSourceFixtures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st, engine, user := engineStore(t)
 			ctx := context.Background()
-			if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &f.TZ, SleepBaseMin: f.SleepBaseMin}, nil); err != nil {
+			// These source fixtures pin the original male calibration.
+			if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+				t.Fatal(err)
+			}
+			patch := model.UserPatch{TZ: &f.TZ, SleepBaseMin: f.SleepBaseMin}
+			patch.Sex.Set, patch.Sex.Value = true, ptrTo("male")
+			if _, err := st.UpdateUser(ctx, user, patch, nil); err != nil {
 				t.Fatal(err)
 			}
 			days := f.expand(t)

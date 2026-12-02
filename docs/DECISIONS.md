@@ -9788,6 +9788,20 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   Comparing readings from different devices on successive nights remains open.
 - **Rollback.** Revert the source selection and rescore with the restored model to return to pooled readings.
 
+## D343 — Use the profile sex for heart-rate strain (RFT-183, 2026-12-02)
+
+- **Rule.** One set of coefficients feeds coaching and scoring. Day and workout TRIMP and the Fitness RPE
+  fallback use 0.64 / 1.92 for male, 0.86 / 1.67 for female and RYFT’s 0.75 / 1.795 midpoint otherwise.
+  The effective intensity floor and scale of 80 stay fixed.
+- **S1.** At 75 % heart-rate reserve for 60 minutes (resting HR 60, max HR 190), male gives 92.07 TRIMP and
+  14.4 Strain, female gives 104.73 and 15.3, and the midpoint gives 99.27 and 14.9.
+- **What moves.** Women's Strain rises by about a point in S1. It can raise the next night's need by the existing
+  three minutes per point and increase the Readiness penalty. Workout loads and Fitness load can rise too.
+  Profile edits affect stored values on recompute or rescore. The Fitness rating fallback reads the current profile.
+- **Open.** The scoring scientist calibrated the scale of 80 and its anchors on the male curve. Validation of the
+  anchors on the female curve remains open.
+- **Rollback.** Revert the scoring change and rescore with the restored model to return to the male curve.
+
 ## D344 — Coaching macros fit the energy budget (RFT-173, 2026-12-02)
 
 - **Context.** The full class carbohydrate target could raise the day's energy above expenditure while the plan

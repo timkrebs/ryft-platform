@@ -114,8 +114,8 @@ func TestEngineCrossingWorkoutFollowsADeletionAfterMidnight(t *testing.T) {
 	}
 	maxHR := float64(u.MaxHR)
 	round := func(v float64) float64 { return math.Round(v*10) / 10 } // as SetWorkoutLoad stores it
-	curve := round(Strain([]HRPoint{{T: z(10, 23, 50), BPM: 150}, {T: z(11, 0, 10), BPM: 150}}, 55, maxHR).TRIMP)
-	average := round(LoadFromAverage(avg, 55, maxHR, 40*time.Minute).TRIMP)
+	curve := round(Strain([]HRPoint{{T: z(10, 23, 50), BPM: 150}, {T: z(11, 0, 10), BPM: 150}}, 55, maxHR, nil).TRIMP)
+	average := round(LoadFromAverage(avg, 55, maxHR, 40*time.Minute, nil).TRIMP)
 	if curve <= 0 || average <= 0 || curve == average {
 		t.Fatalf("curve %v, average %v: want two different positive loads", curve, average)
 	}

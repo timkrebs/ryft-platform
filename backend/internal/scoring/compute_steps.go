@@ -273,7 +273,7 @@ type strainDay struct {
 // scores its strength sessions and stores every workout's load, in that order.
 // Active time only when granted (p.activeGrant != nil): otherwise it stays nil. The heart-zone minutes and
 // hr_minutes_awake (D334) only under p.heartZoneGrant, from the same points, rhr and maxHR as Strain.
-func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, p *dayScore) (strainDay, error) {
+func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, sex *string, p *dayScore) (strainDay, error) {
 	var out strainDay
 	dayStart, dayEnd := localDay(d)
 	hrSamples, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, dayStart, dayEnd)
@@ -282,7 +282,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	}
 	hr := collapseHeartRate(DedupSources(hrSamples))
 	points := hrPoints(hr)
-	out.hr = Strain(points, rhr, maxHR)
+	out.hr = Strain(points, rhr, maxHR, sex)
 
 	// Cross-source duplicates before the sessions: a session attaches to a
 	// workout the user sees, so the hiding must be decided first (D147, D60;
@@ -326,10 +326,10 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 		return out, err
 	}
 	out.hrWorkouts = HRCoveredWorkouts(hr, append(before, out.workouts...))
-	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR); err != nil {
+	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR, sex); err != nil {
 		return out, err
 	}
-	return out, e.crossingLoads(ctx, userID, day, d, before, maxHR)
+	return out, e.crossingLoads(ctx, userID, day, d, before, maxHR, sex)
 }
 
 // crossingLoads stores again the load of the day before's workouts whose
@@ -341,7 +341,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 // its stored load instead of the average heart rate's. Each workout keeps the
 // resting HR of its own start date (strainRHROn), so the number is the one
 // that date's rollup stores, whichever of the two is scored last.
-func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string, d time.Time, before []model.Workout, maxHR float64) error {
+func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string, d time.Time, before []model.Workout, maxHR float64, sex *string) error {
 	dayStart, _ := localDay(d)
 	var crossing []model.Workout
 	for _, w := range before {
@@ -356,11 +356,11 @@ func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string
 	if err != nil {
 		return err
 	}
-	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR)
+	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR, sex)
 }
 
 // workoutLoads stores each workout's load (workoutLoad) with its strain.
-func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64) error {
+func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64, sex *string) error {
 	for _, w := range workouts {
 		// Each workout loads its own window rather than filtering the day's
 		// samples (D22): a 23:20–00:40 run must count its minutes after midnight too,
@@ -371,7 +371,7 @@ func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []
 		if err != nil {
 			return err
 		}
-		load := workoutLoad(w, around, rhr, maxHR)
+		load := workoutLoad(w, around, rhr, maxHR, sex)
 		if err := e.st.SetWorkoutLoad(ctx, userID, w.ID, strainOf(load, w), load.TRIMP, load.ZoneMinutes, ModelVersion); err != nil {
 			return err
 		}
@@ -383,13 +383,13 @@ func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []
 // to its window, WorkoutSamples). Without a usable interval inside it there is no
 // curve to integrate, so the load comes from the workout's average heart rate
 // over its whole duration (D9); without either it is zero.
-func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64) StrainResult {
+func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64, sex *string) StrainResult {
 	inWindow := hrPoints(WorkoutSamples(w, around))
 	switch {
 	case hasHeartRateInterval(inWindow):
-		return Strain(inWindow, rhr, maxHR)
+		return Strain(inWindow, rhr, maxHR, sex)
 	case w.AvgHR != nil:
-		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start))
+		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start), sex)
 	}
 	return StrainResult{}
 }

@@ -31,7 +31,7 @@ func TestRatedWorkoutTRIMP(t *testing.T) {
 		{"negative duration", -1, 8, 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := RatedWorkoutTRIMP(tt.minutes, tt.rpe)
+			got := RatedWorkoutTRIMP(tt.minutes, tt.rpe, ptrTo("male"))
 			if math.Round(got*10)/10 != tt.want || (tt.want == 0 && got != 0) {
 				t.Errorf("TRIMP = %.4f, want %.1f", got, tt.want)
 			}

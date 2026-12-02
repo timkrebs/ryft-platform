@@ -106,9 +106,9 @@ func TestDedupSourcesPreservesOrder(t *testing.T) {
 func TestDedupSourcesStopsInterleavedSourcesDistortingStrain(t *testing.T) {
 	watch := series(model.SampleHeartRate, "Watch", t0, 60, time.Minute, 150)
 	other := series(model.SampleHeartRate, "Band", t0.Add(30*time.Second), 20, 3*time.Minute, 60)
-	alone := Strain(hrPoints(watch), 50, 190)
-	mixed := Strain(hrPoints(append(append([]model.Sample{}, watch...), other...)), 50, 190)
-	dedup := Strain(hrPoints(DedupSources(append(append([]model.Sample{}, watch...), other...))), 50, 190)
+	alone := Strain(hrPoints(watch), 50, 190, nil)
+	mixed := Strain(hrPoints(append(append([]model.Sample{}, watch...), other...)), 50, 190, nil)
+	dedup := Strain(hrPoints(DedupSources(append(append([]model.Sample{}, watch...), other...))), 50, 190, nil)
 	if mixed.TRIMP >= alone.TRIMP {
 		t.Fatalf("the mix should understate the load: mixed %.1f, alone %.1f", mixed.TRIMP, alone.TRIMP)
 	}

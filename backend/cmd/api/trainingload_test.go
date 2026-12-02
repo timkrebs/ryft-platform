@@ -22,7 +22,7 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 	rr := newRecoveryRig(t)
 	ctx := context.Background()
 	a, b := rr.user(), rr.user()
-	if _, err := rr.pool.Exec(ctx, `UPDATE users SET tz='Europe/Berlin' WHERE id=$1`, a); err != nil {
+	if _, err := rr.pool.Exec(ctx, `UPDATE users SET tz='Europe/Berlin', sex='male' WHERE id=$1`, a); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rr.pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, trimp, hr_min, muscular_trimp, hr_workouts) VALUES
@@ -333,7 +333,7 @@ func TestDaysAgreeOnAWorkoutAcrossMidnightWhateverTheEnd(t *testing.T) {
 		// load is D's trimp (none) alone. Read through D alone, the old count never saw Nov 11 and added 115.1.
 		{"two samples after midnight", lr, true, 0},
 		// No samples anywhere: no row lists it, so the rating counts on D, in every read.
-		{"no samples", plain, false, round1(scoring.RatedWorkoutTRIMP(60, 8))},
+		{"no samples", plain, false, round1(scoring.RatedWorkoutTRIMP(60, 8, nil))},
 	} {
 		c.rig.workout(start, 60, "phone", nil, nil, 8)
 		if c.hr {
@@ -376,7 +376,7 @@ func TestDaysCompetingSourcesAcrossMidnightCountOnce(t *testing.T) {
 	}
 	want := round1(before + after)
 	if c := lr.cardio("2026-11-11"); c.Acute7D != want || c.DaysWithData != 2 {
-		t.Errorf("cardio %+v, want acute %v over 2 data days (not %v more from the rating)", c, want, round1(scoring.RatedWorkoutTRIMP(30, 8)))
+		t.Errorf("cardio %+v, want acute %v over 2 data days (not %v more from the rating)", c, want, round1(scoring.RatedWorkoutTRIMP(30, 8, nil)))
 	}
 }
 
@@ -396,7 +396,7 @@ func TestDaysOneSampleEachSideOfMidnightKeepsTheFallback(t *testing.T) {
 	if a, b := lr.dayTRIMP("2026-11-10"), lr.dayTRIMP("2026-11-11"); a != 0 || b != 0 {
 		t.Fatalf("trimp %v and %v, want none (one sample a date)", a, b)
 	}
-	want := round1(scoring.RatedWorkoutTRIMP(20, 8))
+	want := round1(scoring.RatedWorkoutTRIMP(20, 8, nil))
 	for _, day := range []string{"2026-11-10", "2026-11-11"} {
 		if c := lr.cardio(day); c.Acute7D != want {
 			t.Errorf("%s: cardio %+v, want acute %v (the rating, once)", day, c, want)
@@ -446,7 +446,7 @@ func TestDaysLateSamplesReplaceTheFallbackAtTheRescore(t *testing.T) {
 	t0 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
 	id := lr.workout(t0, 60, "phone", nil, nil, 8)
 	lr.score("2026-11-10")
-	rated := round1(scoring.RatedWorkoutTRIMP(60, 8))
+	rated := round1(scoring.RatedWorkoutTRIMP(60, 8, nil))
 	if c := lr.cardio("2026-11-10"); c.Acute7D != rated {
 		t.Errorf("scored without heart rate: cardio %+v, want acute %v (the rating)", c, rated)
 	}
@@ -479,7 +479,7 @@ func TestDaysRowsBeforeTheListWithholdTheFallbackOnlyOverACurve(t *testing.T) {
 	// Nov 12 has none: both add.
 	lr.workout(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC), 60, "phone", nil, nil, 8)
 	lr.workout(time.Date(2026, 11, 12, 15, 0, 0, 0, time.UTC), 60, "watch", &avg, &stored, 0)
-	want := round1(40 + scoring.RatedWorkoutTRIMP(60, 8) + stored)
+	want := round1(40 + scoring.RatedWorkoutTRIMP(60, 8, nil) + stored)
 	if c := lr.cardio("2026-11-12"); c.Acute7D != want || c.DaysWithData != 2 {
 		t.Errorf("cardio %+v, want acute %v (Nov 10's trimp, Nov 12's rating and average) over 2 data days", c, want)
 	}
@@ -499,5 +499,26 @@ func TestDaysLookbackStopsAtYearOne(t *testing.T) {
 	lr.call(lr.user, http.MethodGet, "/v1/days/0001-01-15", nil, 200, &detail)
 	if detail.Score.TrainingLoad == nil || detail.Score.TrainingLoad.Cardio.Acute7D != 12 {
 		t.Errorf("year-1 day: %+v", detail.Score.TrainingLoad)
+	}
+}
+
+func TestDaysFitnessRPEUsesProfileSex(t *testing.T) {
+	lr := newLoadRig(t)
+	lr.flags(nil, []uuid.UUID{lr.user})
+	const day = "2026-11-12"
+	lr.exec(`INSERT INTO daily_scores (user_id, day, hr_workouts) VALUES ($1, $2::date, '{}')`, lr.user, day)
+	lr.workout(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC), 60, "phone", nil, nil, 8)
+	for _, tc := range []struct {
+		sex  *string
+		want float64
+	}{
+		{nil, 123.1},
+		{ptr("male"), 115.1},
+		{ptr("female"), 128.8},
+	} {
+		lr.exec(`UPDATE users SET sex=$2 WHERE id=$1`, lr.user, tc.sex)
+		if got := lr.cardio(day).Acute7D; got != tc.want {
+			t.Errorf("Fitness rating load = %.1f, want %.1f", got, tc.want)
+		}
 	}
 }

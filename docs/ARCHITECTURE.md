@@ -269,7 +269,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/ratelimit` | owns the in-memory token bucket per user and the platform's per-request-class limits. | none | 2 files |
 | `internal/retry` | owns start-up retry with backoff and jitter for dependencies that may not be up yet. | none | 1 file |
 | `internal/ryftage` | computes RYFT Age from a window of gated daily inputs. | behavior, model | 7 files |
-| `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, events, localday, metrics, model, periodization, scoring/workoutdup, store, train, wearables | 44 files (Postgres) |
+| `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, energy, events, localday, metrics, model, periodization, scoring/workoutdup, store, train, wearables | 44 files (Postgres) |
 | `internal/scoring/workoutdup` | owns the two rules that make one activity one workout: the same-source fold and the cross-source duplicate mark. | model | 1 file |
 | `internal/sealed` | encrypts the few secrets the platform stores (Apple refresh tokens, direct connections' tokens and PKCE verifiers) with AES-256-GCM. | none | 1 file |
 | `internal/smoke` | owns the Go end-to-end smoke against a running stack. | model | 1 file |
@@ -380,12 +380,13 @@ Both are stored on `daily_scores` (migration 0002); the penalty is in
 `details.readiness_penalty`.
 
 **Strain (0–21).** Heart-rate reserve `HRR = (HR − RHR) / (maxHR − RHR)` per sample,
-integrated over time (gaps > 5 min credit nothing — the watch was off). Intensity
-`i = max(0, HRR − 0.25) / 0.75` so sitting earns nothing; TRIMP per minute is
-Banister's `i · 0.64 · e^(1.92 i)`; score `21 · (1 − e^(−TRIMP/80))`. Calibration:
-sitting all day ≈ 0, an hour's brisk walk ≈ 2, a 60-min run at 75 % HRR ≈ 14, a
-two-hour race effort ≈ 20. Each workout gets its own strain over its window; if a
-workout has no HR samples the average HR × duration is used.
+integrated over time (each sample credits up to 5 minutes). Intensity
+`i = max(0, HRR − 0.25) / 0.75` so sitting earns nothing. TRIMP per minute is
+Banister's `i · a · e^(b i)` with coefficients for your sex (male 0.64 / 1.92, female 0.86 / 1.67).
+RYFT uses the midpoint 0.75 / 1.795 when unspecified. The score is `21 · (1 − e^(−TRIMP/80))`.
+At the male calibration anchors, sitting gives 0.0, a 60-minute walk at 40 % HRR gives 2.8,
+a 60-minute run at 75 % gives 14.4 and a two-hour race effort at 85 % gives 20.4. Each workout gets its own strain over its window.
+When the workout has an average HR and no usable curve, its load uses that average for the duration.
 
 **Strain detail.** Integration also yields minutes in five HRR zones (50–60, 60–70,
 70–80, 80–90, ≥ 90 %). Scoring stores zones + TRIMP on each workout row and on the

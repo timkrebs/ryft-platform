@@ -145,8 +145,8 @@ func TestSleepNeedStep(t *testing.T) {
 		performance, total int // performance -1: none
 	}{
 		{"no night: a need, no performance", 0, overnight{}, 0, 0, -1, 480},
-		// 16.5 is the strain the engine case stores for 60 min at 165 bpm.
-		{"yesterday's strain and nap", 16.5, night, 50, 60, 100, 470},
+		// 16.9 is the strain the engine case stores for 60 min at 165 bpm.
+		{"yesterday's strain and nap", 16.9, night, 51, 60, 100, 471},
 	} {
 		s := sleepNeed(480, nil, baselineSet{yesterdayStrain: c.yStrain}, c.n, time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))
 		perf := -1
@@ -199,7 +199,7 @@ func TestWorkoutLoad(t *testing.T) {
 		{"fewer than two samples: its average", withAvg(150), hr[:1], 13.2, 79.5},
 		{"neither: no load", run, nil, 0, 0},
 	} {
-		got := workoutLoad(c.w, c.around, 48, 190)
+		got := workoutLoad(c.w, c.around, 48, 190, ptrTo("male"))
 		if got.Score != c.strain || math.Round(got.TRIMP*10)/10 != c.trimp {
 			t.Errorf("%s: strain %v trimp %v, want %v %v", c.name, got.Score, got.TRIMP, c.strain, c.trimp)
 		}

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/timkrebs/ryft/internal/energy"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -249,9 +250,9 @@ const (
 //
 // Effective intensity i = max(0, HRR - hrrFloor) / (1 - hrrFloor), so a sedentary
 // day scores ~0 and a day with walking and stairs 3-6.
-// TRIMP per minute = i * 0.64 * e^(1.92*i)   (Banister, male coefficients;
-// use 0.86 / 1.67 for female). Score = 21 * (1 - e^(-TRIMP/trimpScale)).
-func Strain(points []HRPoint, rhr, maxHR float64) StrainResult {
+// TRIMP per minute = i * a * e^(b*i), with Banister’s sex-specific coefficients
+// and RYFT’s midpoint when unspecified (D343). Score = 21 * (1 - e^(-TRIMP/trimpScale)).
+func Strain(points []HRPoint, rhr, maxHR float64, sex *string) StrainResult {
 	var res StrainResult
 	if len(points) < 2 || maxHR <= rhr {
 		return res
@@ -264,7 +265,7 @@ func Strain(points []HRPoint, rhr, maxHR float64) StrainResult {
 		dt, hrr := strainInterval(points[i], points[i+1], rhr, maxHR)
 		mins := dt.Minutes()
 		res.Minutes += mins
-		res.TRIMP += mins * trimpPerMinute(hrr)
+		res.TRIMP += mins * trimpPerMinute(hrr, sex)
 		if z := hrrZone(hrr); z >= 0 {
 			res.ZoneMinutes[z] += mins
 		}
@@ -292,9 +293,10 @@ func hrrZone(hrr float64) int {
 	return -1
 }
 
-func trimpPerMinute(hrr float64) float64 {
+func trimpPerMinute(hrr float64, sex *string) float64 {
+	a, b := energy.BanisterCoefficients(deref(sex))
 	i := math.Max(0, hrr-hrrFloor) / (1 - hrrFloor)
-	return i * 0.64 * math.Exp(1.92*i)
+	return i * a * math.Exp(b*i)
 }
 
 // StrainFromTRIMP compresses an unbounded TRIMP onto 0..21, rounded to one
@@ -306,21 +308,21 @@ func StrainFromTRIMP(trimp float64) float64 {
 
 // StrainFromAverage estimates a workout's strain when only avg HR and duration
 // are known (e.g. a workout logged without continuous HR samples).
-func StrainFromAverage(avgHR, rhr, maxHR float64, dur time.Duration) float64 {
-	return LoadFromAverage(avgHR, rhr, maxHR, dur).Score
+func StrainFromAverage(avgHR, rhr, maxHR float64, dur time.Duration, sex *string) float64 {
+	return LoadFromAverage(avgHR, rhr, maxHR, dur, sex).Score
 }
 
 // LoadFromAverage is StrainFromAverage with the full result: the whole duration
 // is credited at the average's intensity and, from 50 % of heart-rate reserve up, to the average's zone, so an
 // average-only workout at that effort still has zone minutes (D9).
-func LoadFromAverage(avgHR, rhr, maxHR float64, dur time.Duration) StrainResult {
+func LoadFromAverage(avgHR, rhr, maxHR float64, dur time.Duration, sex *string) StrainResult {
 	var res StrainResult
 	if maxHR <= rhr || dur <= 0 {
 		return res
 	}
 	hrr := clamp((avgHR-rhr)/(maxHR-rhr), 0, 1)
 	res.Minutes = dur.Minutes()
-	res.TRIMP = res.Minutes * trimpPerMinute(hrr)
+	res.TRIMP = res.Minutes * trimpPerMinute(hrr, sex)
 	if z := hrrZone(hrr); z >= 0 {
 		res.ZoneMinutes[z] = res.Minutes
 	}

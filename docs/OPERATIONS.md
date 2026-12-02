@@ -3970,6 +3970,8 @@ minute), as in **Upgrading** below. `scripts/rescore_all.sh` runs `scoring resco
 only (the cluster is gone, D246). Locally: `RESCORE_LOCAL=1 scripts/rescore_all.sh 30` (each user's
 last 30 days, oldest first; the log shows `user rescored … n of N`, then `rescore done`).
 
+Model 2026.12.3 needs the same one-off 455-day rescore after deploy as 2026.12.2.
+
 **Every account on GCP: a one-off Cloud Run job (D337).** `scoring rescore` runs as a Cloud Run job
 (`CLOUD_RUN_JOB`: no push identity, no `GCP_PROJECT`; `DATABASE_URL` and the password are all it
 reads) with the live scoring image, scoring's own service account and database role. The operator

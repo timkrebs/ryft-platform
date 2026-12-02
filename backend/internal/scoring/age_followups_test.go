@@ -65,7 +65,7 @@ func TestRangeDatesAcrossSkippedMidnight(t *testing.T) {
 func TestSameTimestampHeartRateUsesHighestReading(t *testing.T) {
 	at := time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC)
 	after := at.Add(5 * time.Minute)
-	wantStrain := Strain([]HRPoint{{at, 150}, {after, 100}}, 60, 190)
+	wantStrain := Strain([]HRPoint{{at, 150}, {after, 100}}, 60, 190, nil)
 	for _, values := range [][]float64{{150, 100, 0}, {0, 100, 150}} {
 		var samples []model.Sample
 		for _, bpm := range values {
@@ -73,7 +73,7 @@ func TestSameTimestampHeartRateUsesHighestReading(t *testing.T) {
 		}
 		samples = append(samples, model.Sample{Start: after, Value: 100})
 		points := hrPoints(collapseHeartRate(samples))
-		gotStrain := Strain(points, 60, 190)
+		gotStrain := Strain(points, 60, 190, nil)
 		zones, awake, measured := heartZoneMinutes(points, nil, 60, 190, at, at.Add(time.Hour), SleepTotals{})
 		if zones != 10 || awake != 5 || !measured || gotStrain != wantStrain {
 			t.Errorf("same instant %v: zone=%d awake=%d measured=%t strain_matches=%t; want 10, 5, true, true",
@@ -85,7 +85,7 @@ func TestSameTimestampHeartRateUsesHighestReading(t *testing.T) {
 func TestZeroOnlyHeartRateHasNoMeasuredMinutes(t *testing.T) {
 	at := time.Date(2026, 9, 6, 12, 0, 0, 0, time.UTC)
 	points := []HRPoint{{at, 0}, {at.Add(5 * time.Minute), 0}}
-	got := Strain(points, 60, 190)
+	got := Strain(points, 60, 190, nil)
 	if got != (StrainResult{}) {
 		t.Fatalf("zero-only strain: minutes=%g, want no measured minutes, as with no samples", got.Minutes)
 	}
