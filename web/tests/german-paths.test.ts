@@ -106,14 +106,16 @@ describe('the German front matter reader', () => {
   });
 });
 
-/** The specifiers an ES module imports or re-exports statically, and its dynamic import()s. */
+/**
+ * The specifiers an ES module imports or re-exports statically, its dynamic import()s and
+ * require()s. Comments are scanned too, on purpose: stripping them without a full tokenizer can
+ * swallow real code (a '/*' inside a string), and an import-like comment only fails closed.
+ */
 function specifiers(source: string): string[] {
-  const code = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"`])\/\/.*$/gm, '$1');
-  const found = [
-    ...code.matchAll(/\b(?:import|export)\s+(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]/g),
-    ...code.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g),
+  return [
+    ...source.matchAll(/\b(?:import|export)\s+(?:[^'";]*?\s+from\s+)?['"]([^'"]+)['"]/g),
+    ...source.matchAll(/\b(?:import|require)\(\s*['"]([^'"]+)['"]\s*\)/g),
   ].map((m) => m[1]);
-  return found;
 }
 
 describe('scripts/check-hosting.mjs', () => {
@@ -142,21 +144,22 @@ describe('scripts/check-hosting.mjs', () => {
     );
   });
 
-  it('the walker sees bare, relative, re-exported and dynamic imports', () => {
+  it('the walker sees bare, relative, re-exported, dynamic and required imports', () => {
     expect(
       specifiers(
         [
+          "const glob = '**/*.gz'; // a '/*' in a string hides nothing below",
           "import a from 'gray-matter';",
           "import { b } from './b.mjs';",
           "import './side.mjs';",
           "export { c } from '../c.mjs';",
           "const d = await import('left-pad');",
-          "// import x from 'commented';",
+          "const f = require('yaml');",
           'import {',
           '  e,',
           "} from 'node:fs';",
         ].join('\n'),
       ),
-    ).toEqual(['gray-matter', './b.mjs', './side.mjs', '../c.mjs', 'node:fs', 'left-pad']);
+    ).toEqual(['gray-matter', './b.mjs', './side.mjs', '../c.mjs', 'node:fs', 'left-pad', 'yaml']);
   });
 });
