@@ -37,3 +37,13 @@
 | A3 | high | 400-day rescore leaves up to 55 input days of the 52-week history unrescored; a read rewrites or deletes stored weeks from partial data | reproduced (`TestAgeKeepsStoredWeeksUntilTheirWindowIsRescored`: 52 deletes); fixed: `ryftage.RescoreDays` 455, rescore in ≤ 400-day chunks, a stored week is served as stored until its window is rescored |
 | A4 | medium | `heart_zone.go`: two samples at one instant count as coverage, the workout average is dropped, no interval remains | reproduced (same test: 0 for 60); fixed: `sampledWorkout` needs a usable interval |
 | — | text | changelog EN/DE: the heart-zone average leaves out days without heart rate; steps and sleep still use them | fixed |
+
+## code-reviewer on the fix round: no blocker
+
+| # | Severity | Finding | Outcome |
+|---|---|---|---|
+| R1 | should-fix | SCORING.md (2026.12.1 row and its rescore note) and `scripts/rescore_all.sh` still say 400 days | fixed |
+| R2 | nit | `ryftage/window.go` `hrDays` counts `AllHR > 0` (Strain's `hr_minutes` still counts 0 readings): a zero-only day hints `more_days`, not `daytime_heart_rate` | left (a hint only; Strain unchanged by rule) → owner |
+| R3 | nit | before the rescore, a Sunday `end` whose stored week is held can show a locked headline next to that week's stored age | left (pre-rescore only, flag off) → owner |
+| R4 | nit | API.md `heart_zone_minutes` row still defines "no heart rate" without the reading-above-0 rule | fixed |
+| R5 | nit | accounts the job skips (no consent) keep weeks whose window reaches days 401–455 until they age out (≤ 8 weeks) or the job reruns | left, bounded → owner |

@@ -6,7 +6,7 @@
 # baselines build up as they would have. The last log line names the model
 # version every row now carries (internal/scoring/version.go, GET /v1/model).
 #
-#   KUBE_CONTEXT=<context> scripts/rescore_all.sh [days]   # a cluster, named; days 1 to 400, default 400
+#   KUBE_CONTEXT=<context> scripts/rescore_all.sh [days]   # a cluster, named; days 1 to 455, default 455
 #   scripts/rescore_all.sh [days] --context <context>
 #   RESCORE_LOCAL=1 scripts/rescore_all.sh 30              # the compose stack
 #
@@ -25,9 +25,10 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
-DAYS=${DAYS:-400}
+# 455 is ryftage.RescoreDays: the 52 retained RYFT Age weeks and their 91-day windows (D339).
+DAYS=${DAYS:-455}
 case $DAYS in '' | 0* | *[!0-9]* | ?????*) usage ;; esac
-[ "$DAYS" -le 400 ] || usage
+[ "$DAYS" -le 455 ] || usage
 VERSION=$(sed -n 's/^const ModelVersion = "\(.*\)"$/\1/p' "$(dirname "$0")/../backend/internal/scoring/version.go")
 if [ "${RESCORE_LOCAL:-}" = 1 ]; then
   # The compose stack is not a cluster: a named context would be ignored, and an operator who
