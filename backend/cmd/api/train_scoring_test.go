@@ -110,7 +110,8 @@ func TestPct1RMTargetUsesTheLast90Days(t *testing.T) {
 }
 
 // D349, the architect's review of #305, finding 1: sessions that started before the plan's
-// progression_as_shown_from (0092) keep the rule they were shown under. Start 150 kg, increment 1 kg, deload after
+// progression_as_shown_from (0092: the migration's instant, -infinity for plans made later) keep the rule they were
+// shown under. Start 150 kg, increment 1 kg, deload after
 // 3 misses; the user lifted every target the old rule served (4 × 150, 4 × 135, 3 × 122.5): the plan still serves
 // 122.5, not the 112.5 a replay under the new rule gives. A session after the cutover at the shown 122.5 is met: 125.
 func TestPlanTargetKeepsTheRuleItWasShownUnder(t *testing.T) {
@@ -138,18 +139,26 @@ func TestPlanTargetKeepsTheRuleItWasShownUnder(t *testing.T) {
 		s.Exercises[0].PlanExerciseID = &pe.ID
 		return s
 	}
-	// The history predates the plan row, so its column (now() on insert) is after every session.
+	cutover := func(at time.Time) {
+		t.Helper()
+		if _, err := b.pool.Exec(context.Background(), `UPDATE plans SET progression_as_shown_from = $2 WHERE id = $1`,
+			p.ID, at); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var history []model.ImportSession
 	for k, w := range []float64{150, 150, 150, 150, 135, 135, 135, 135, 122.5, 122.5, 122.5} {
 		history = append(history, session(40-k, w))
 	}
 	b.imports(token, request(nil, history...))
+	// A plan made after 0092 has no cutover (-infinity): the same history under the new rule.
+	if kg := target(); kg == nil || *kg != 112.5 {
+		t.Fatalf("a new plan, the same history under the new rule: %s, want 112.5 kg", kgOrNull(kg))
+	}
+	// A plan that existed at 0092: the migration's instant, after this history.
+	cutover(daysAgo(20))
 	if kg := target(); kg == nil || *kg != 122.5 {
 		t.Fatalf("after the legacy history: %s, want 122.5 kg (the old rule's target)", kgOrNull(kg))
-	}
-	if _, err := b.pool.Exec(context.Background(), `UPDATE plans SET progression_as_shown_from = $2 WHERE id = $1`,
-		p.ID, daysAgo(5)); err != nil {
-		t.Fatal(err)
 	}
 	b.imports(token, request(nil, session(2, 122.5)))
 	if kg := target(); kg == nil || *kg != 125 {

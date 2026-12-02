@@ -477,8 +477,8 @@ record. The insight `pr` reports one set today or yesterday, of a session logged
   A miss repeats the shown weight. After `deload_after` misses in a row (default 3), the
   new target is 10 % below the shown weight, rounded to 2.5 kg (`TestNextTargetKGAsShown`).
   An attempt whose session started before the plan's `progression_as_shown_from`
-  (migration 0092: the migration's instant for plans that existed, the creation time for
-  later ones) keeps the rule it was shown under: compared with the unrounded target, the
+  (migration 0092: the migration's instant for plans that existed, none for later ones)
+  keeps the rule it was shown under: compared with the unrounded target, the
   deload 10 % off it. So no target a user has already seen moves
   (`TestNextTargetKGLegacyHistory`). Other progression types keep `target_value`.
 - `rpe`, `bodyweight`: no kg target.

@@ -9850,15 +9850,17 @@ All three are computed on read: no stored number moves, no model version, no res
   each read; the logged sets do not record the weight the user saw, so replaying old history under the new rule moved
   targets already shown. Start 150 kg, +1 kg, deload after 3, the user lifting every target `main` served (4 × 150,
   4 × 135, 3 × 122.5): the new rule turned the last nine into misses and served 112.5, `main` 122.5. **The rule:**
-  migration 0092 adds `plans.progression_as_shown_from timestamptz NOT NULL DEFAULT now()`, the migration's one
-  instant for every existing plan (built-ins included; a fast default, no rewrite) and the creation time of a later
-  one. `PlanExerciseAttempts` marks an attempt `Legacy` when its session started before that instant; a legacy attempt
+  migration 0092 adds `plans.progression_as_shown_from timestamptz NOT NULL`, the migration's one instant for every
+  existing plan (built-ins included; `DEFAULT now()` on the add, a fast default, no rewrite), then `-infinity` as the
+  default: a plan made later has no legacy attempts, also one re-created with the same id or restored by import
+  after its sessions (code review of the round). `PlanExerciseAttempts` marks an attempt `Legacy` when its session started before that instant; a legacy attempt
   is compared with the unrounded target and deloads 10 % off it (`main`'s rule, line for line), any other with the
   shown weight. Legacy attempts give exactly the state `main` reached, and the first new attempt is compared with
   round25 of that state, which is what `main` served: the target served right after the deploy is the one served
   before it, whichever revision served it. The sequence above serves 122.5, and an attempt at it after the cutover
   steps to 125 where the old rule deloaded to 110 (`TestNextTargetKGLegacyHistory`,
-  `TestPlanTargetKeepsTheRuleItWasShownUnder`). Server-only: not in the API, never written by a handler, the import
+  `TestPlanTargetKeepsTheRuleItWasShownUnder`, which also pins 112.5 for the same history on a plan made after
+  0092). The test is when the session started: one started before the deploy and synced after it is legacy. Server-only: not in the API, never written by a handler, the import
   or the seed; a plan edit keeps it. **Rejected:** storing the shown prescription with each attempt (it needs the
   server to snapshot a target at session start or completion, which the app does not report, and sessions also arrive
   by import and sync) and a cutover constant in code (it must not precede the deploy, whose time the merge decides).
@@ -9877,5 +9879,5 @@ All three are computed on read: no stored number moves, no model version, no res
 - **Finding 3 (low): the served mean rounded in `numeric`.** `MeanSamplePerDay` answers
   `round(avg(value::numeric), 1)`: half away from zero on the exact decimal mean. `avg(double precision)` of 19.8,
   18.0, 18.3 and 18.1 gave 18.549999999999997 and 18.5; now 18.6. So B-16's "the served tile does not change" no
-  longer holds: such a day moves by 0.1 bpm. `HRRMean` on raw readings (no production caller) still divides in
-  `float64`.
+  longer holds: such a day moves by 0.1 bpm. `HRRMean` on raw readings (no production caller; the routes hand it the
+  one rounded mean per day) still divides in `float64` and would give 18.5 there: left for the owner.
