@@ -30,6 +30,23 @@ calibration path remains.
 - C-01: no red flag. REST/ZONE2 have no carbohydrate floor: 60 kg, FFM 45, base 1,300 → 78 g, below the 130 g/day
   reference intake.
 
+## code-reviewer (read-only, PR #302 at fb8647cc)
+
+No blockers. Plan floors, load sweep, turnaround, Reconcile, store SQL types, contract and test inserts checked
+sound.
+
+**Should-fix**
+1. `cmd/api/n2r_recompute.go` + `RecomputeN2RNights`: accounts without a consent to the current policy (2026-12-01
+   asks everyone again) are skipped silently and not counted; their older nights stay 1.0.0 after the job is
+   deleted. Count `no_consent`, and tell the owner to rerun after re-consents.
+2. `n2r_recompute.go`: the failure log drops `err`; `scoring rescore` logs it.
+
+**Nits**
+- `wearables/workouts.go` `Model()`: `positive(w.Strain)` makes a measured 0 nil under coaching (0.5) while the
+  non-coaching path gives 0.
+- `plan.go`: `race_window` is unreachable for FAT_LOSS (RACE/carb-load only for race goals).
+- `n2r_calibration.go`: dropping a 1.0.0 night's half-life depends on today's coaching state, not that night's.
+
 ## Lead's disposition
 
 | # | Finding | Done | Test |
@@ -43,6 +60,13 @@ calibration path remains.
 | note | REST carbohydrate | 130 g/day floor (adult RDA) on every day | `TestPlanRestDayKeepsCarbohydrateRDA` (60 kg → 1,312 kcal, 130 g, `macro_floors`) |
 | note | Sparse caffeine logs enter as 0 mg | Pre-existing, not in scope: left open | — |
 | note | 120-day cap | N2R exists since 2026-11-24 (D268), so 60 days covers all of it | — |
+
+code-reviewer: **1** fixed (`RecomputeN2RNights` returns `enrolled`; the job logs `n2r recompute skipped, no
+consent` and counts `no_consent` in the done line; OPERATIONS.md says to rerun after re-consents). **2** fixed (`err`
+logged). Nit `Model()` strain 0: kept as nil on purpose: under coaching `readWorkoutFacts` reads
+`coalesce(w.strain,0)` and partner rows a literal 0, so a 0 there is not a measurement. Nit `race_window` for fat
+loss: unreachable today, kept in the open set (harmless if a fat-loss race date is ever allowed). Nit coaching state
+of a 1.0.0 night: accepted; coaching exists only for the owner, who is still enrolled.
 
 "Fails before" checked by the lead with the old `plan.go` and `strain_budget.go` under the new tests: C-01 gives
 1,901 / 2,776 / 3,651 / 2,730 kcal (the audit's table), C-02 gives B7 high 560 g and B8 ultra 700 g, C-23 fails, the

@@ -4028,7 +4028,9 @@ gcloud run jobs delete n2r-recompute --region=$R --project=$P --quiet
 ```
 
 Look for `n2r recomputed` with `user_id` and `nights` for each eligible account, then `n2r recompute done`
-with `accounts`, `nights`, `failed` and `n2r_version`. If an account fails, the job exits 1. Retry the execution
+with `accounts`, `nights`, `no_consent`, `failed` and `n2r_version`. An enrolled account without a consent to the
+policy in force is skipped (`n2r recompute skipped, no consent`) and counted in `no_consent`: after a new privacy
+version, run the job again (create, execute, delete) once those accounts have consented. If an account fails, the job exits 1. Retry the execution
 before deleting the job. A retry rewrites the same nights and respects the last calibrated date.
 
 ## RYFT Age

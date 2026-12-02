@@ -47,9 +47,10 @@ func n2rRecompute(args []string) int {
 		return 2
 	}
 	log := httpx.Logger("api-n2r-recompute")
-	var accounts, nights, failed int
+	var accounts, nights, noConsent, failed int
 	defer func() {
-		log.Info("n2r recompute done", "accounts", accounts, "nights", nights, "failed", failed, "n2r_version", score.N2RVersion)
+		log.Info("n2r recompute done", "accounts", accounts, "nights", nights, "no_consent", noConsent, "failed", failed,
+			"n2r_version", score.N2RVersion)
 	}()
 	cfg, err := config.Load("api")
 	if err != nil {
@@ -95,17 +96,22 @@ func n2rRecompute(args []string) int {
 		if !flags.Enabled(all, model.FlagNutrition, user) {
 			continue
 		}
-		count, eligible, err := st.RecomputeN2RNights(ctx, user, days, now, beta.PrivacyPolicyVersion)
+		count, enrolled, eligible, err := st.RecomputeN2RNights(ctx, user, days, now, beta.PrivacyPolicyVersion)
 		nights += count
-		if err != nil {
+		switch {
+		case err != nil:
+			// A database error carries no health values (as scoring rescore logs it).
 			accounts++
 			failed++
-			log.Error("n2r recompute account failed", "user_id", user, "nights", count)
-			continue
-		}
-		if eligible {
+			log.Error("n2r recompute account failed", "user_id", user, "nights", count, "err", err)
+		case eligible:
 			accounts++
 			log.Info("n2r recomputed", "user_id", user, "nights", count)
+		case enrolled:
+			// Enrolled without a consent to the policy in force: nothing is written; run the job again after the
+			// account consents (OPERATIONS.md).
+			noConsent++
+			log.Info("n2r recompute skipped, no consent", "user_id", user)
 		}
 	}
 	if failed > 0 || ctx.Err() != nil {

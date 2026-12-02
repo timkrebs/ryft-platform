@@ -32,17 +32,20 @@ func TestN2RRecomputeRewritesPastNight(t *testing.T) {
 		VALUES($1,'2026-11-18','unavailable',0,0,6.125,'{"version":"1.0.0"}')`, user); err != nil {
 		t.Fatal(err)
 	}
-	for _, u := range []uuid.UUID{user, unenrolled} {
-		if n, eligible, err := st.RecomputeN2RNights(ctx, u, 4, now, policy); err != nil || n != 0 || eligible {
-			t.Fatalf("account without profile or consent: %d, %v, %v", n, eligible, err)
+	for _, c := range []struct {
+		user     uuid.UUID
+		enrolled bool
+	}{{user, true}, {unenrolled, false}} {
+		if n, enrolled, eligible, err := st.RecomputeN2RNights(ctx, c.user, 4, now, policy); err != nil || n != 0 || eligible || enrolled != c.enrolled {
+			t.Fatalf("account without profile or consent: %d, enrolled %v, eligible %v, %v", n, enrolled, eligible, err)
 		}
 	}
 	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if n, eligible, err := st.RecomputeN2RNights(ctx, user, 4, now, policy); err != nil || n != 2 || !eligible {
-			t.Fatalf("recompute: %d nights, eligible %v, %v", n, eligible, err)
+		if n, enrolled, eligible, err := st.RecomputeN2RNights(ctx, user, 4, now, policy); err != nil || n != 2 || !enrolled || !eligible {
+			t.Fatalf("recompute: %d nights, enrolled %v, eligible %v, %v", n, enrolled, eligible, err)
 		}
 	}
 	// Both nights are rewritten at 1.1.0; the account has no coaching plan, so the saved night keeps its

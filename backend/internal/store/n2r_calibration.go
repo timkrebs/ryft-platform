@@ -94,7 +94,9 @@ func (s *Store) RefreshN2RNights(ctx context.Context, now time.Time, policy stri
 
 // RecomputeN2RNights rewrites the daily-score wake dates in the account's last days
 // of local time, oldest first. The caller applies the Nutrition rollout gate.
-func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int, now time.Time, policy string) (nights int, eligible bool, err error) {
+// enrolled says the account has an N2R profile (an account without one has nothing to recompute); eligible says it
+// also has a consent to policy, so its nights were refreshed.
+func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int, now time.Time, policy string) (nights int, enrolled, eligible bool, err error) {
 	var dates []string
 	err = s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		var zone string
@@ -106,6 +108,7 @@ func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int
 		if err != nil {
 			return err
 		}
+		enrolled = true
 		eligible, err = coachingConsent(ctx, tx, user, policy)
 		if err != nil || !eligible {
 			return err
@@ -125,19 +128,19 @@ func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int
 		return err
 	})
 	if err != nil {
-		return 0, eligible, err
+		return 0, enrolled, eligible, err
 	}
 	for _, date := range dates {
 		written, err := s.refreshN2RNight(ctx, dueNight{UserID: user, Date: date}, now, policy)
 		if err != nil {
 			// Leave subsequent dates for a retry so calibration sees the refreshed evidence in order.
-			return nights, eligible, err
+			return nights, enrolled, eligible, err
 		}
 		if written {
 			nights++
 		}
 	}
-	return nights, eligible, nil
+	return nights, enrolled, eligible, nil
 }
 
 func (s *Store) refreshN2RNight(ctx context.Context, night dueNight, now time.Time, policy string) (bool, error) {
