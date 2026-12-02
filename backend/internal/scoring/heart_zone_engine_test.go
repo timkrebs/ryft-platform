@@ -147,7 +147,7 @@ func TestEngineAgeInputDetails(t *testing.T) {
 	st, engine, user := engineStore(t)
 	ctx := t.Context()
 	policy := "2026-12-01"
-	if _, err := st.UpdateUser(ctx, user, model.UserPatch{BirthYear: ptrTo(1990)}, nil); err != nil {
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{MaxHR: ptrTo(190), BirthYear: ptrTo(1990)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
