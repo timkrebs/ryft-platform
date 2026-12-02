@@ -332,6 +332,10 @@ day's strain line up.
 one: per hour for heart rate, steps and active energy, and per night for sleep. See
 [`SCORING.md`](SCORING.md).
 
+**Overnight sources.** HRV (SDNN), respiratory rate and SpO₂ each use one source's mean. Prefer the
+night's sleep source when it has samples of that type. Otherwise choose the largest sample count
+for that type in the window, with ties ordered by source name. Resting HR uses the latest eligible reading.
+
 **Baselines.** Each overnight signal is compared to the last 30 calendar days before it.
 HRV is compared in log space (it is log-normally distributed). With fewer than 7
 days the row is flagged `calibrating` and a population SD is used instead of yours;

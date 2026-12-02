@@ -191,3 +191,35 @@ func TestDayTotalCountsOverlappingDevicesOnce(t *testing.T) {
 		t.Fatal("no samples, no steps")
 	}
 }
+
+func TestOvernightMeanFromOneSource(t *testing.T) {
+	var hrv []model.Sample
+	for range 3 {
+		hrv = append(hrv, model.Sample{Source: "watch", Value: 42})
+	}
+	for range 24 {
+		hrv = append(hrv, model.Sample{Source: "ring", Value: 70})
+	}
+	for _, tc := range []struct {
+		name        string
+		xs          []model.Sample
+		sleepSource *string
+		want        float64
+	}{
+		{"ring_sleep", hrv, ptrTo("ring"), 70},
+		{"watch_sleep", hrv, ptrTo("watch"), 42},
+		{"no_sleep", hrv, nil, 70},
+		{"winner_has_no_hrv", hrv, ptrTo("phone"), 70},
+		{"tie", []model.Sample{{Source: "watch", Value: 15}, {Source: "ring", Value: 12}}, nil, 12},
+		{"empty_source_name", []model.Sample{{Source: "", Value: 96}, {Source: "ring", Value: 94}, {Source: "ring", Value: 94}}, ptrTo(""), 96},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := overnightMean(tc.xs, tc.sleepSource); got == nil || *got != tc.want {
+				t.Errorf("mean = %.1f, want %.1f", deref(got), tc.want)
+			}
+		})
+	}
+	if got := overnightMean(nil, ptrTo("watch")); got != nil {
+		t.Errorf("empty signal = %v, want nil", got)
+	}
+}

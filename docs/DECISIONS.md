@@ -9777,6 +9777,17 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   The planner changes on read. The decay and window lengths stay fixed. Recalibration of the decay remains open.
 - **Rollback.** Revert the calendar bounds and rescore with the restored model. Both models read the same rows.
 
+## D342 — Use one source per overnight signal (A-23, 2026-12-02)
+
+- **Rule.** For each of SDNN, respiratory rate and SpO₂, average the sleep winner's samples in the overnight
+  window. If that source has none or the night has no sleep record, use the source with the most samples of
+  that type, with ties ordered by source name. Resting HR continues to use D351.
+- **Vector.** Three watch readings at 42 ms and 24 ring readings at 70 ms previously gave 66.9 ms.
+  Ring sleep gives 70.0 ms, watch sleep gives 42.0 ms, and a night without sleep gives 70.0 ms.
+- **What moves.** Overnight readings, their baselines, Recovery and Readiness may change on multi-device nights.
+  Comparing readings from different devices on successive nights remains open.
+- **Rollback.** Revert the source selection and rescore with the restored model to return to pooled readings.
+
 ## D344 — Coaching macros fit the energy budget (RFT-173, 2026-12-02)
 
 - **Context.** The full class carbohydrate target could raise the day's energy above expenditure while the plan

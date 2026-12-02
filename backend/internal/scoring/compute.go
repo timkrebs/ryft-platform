@@ -375,17 +375,42 @@ func (e *Engine) dayTotal(ctx context.Context, userID uuid.UUID, typ string, fro
 	return &n, nil
 }
 
-func (e *Engine) mean(ctx context.Context, userID uuid.UUID, typ string, from, to time.Time) *float64 {
+func (e *Engine) mean(ctx context.Context, userID uuid.UUID, typ string, from, to time.Time, sleepSource *string) *float64 {
 	xs, err := e.st.SamplesBetween(ctx, userID, typ, from, to)
-	if err != nil || len(xs) == 0 {
+	if err != nil {
 		return nil
 	}
-	var sum float64
-	for _, x := range xs {
-		sum += x.Value
+	return overnightMean(xs, sleepSource)
+}
+
+// overnightMean chooses one source for this signal (D342).
+func overnightMean(xs []model.Sample, sleepSource *string) *float64 {
+	if len(xs) == 0 {
+		return nil
 	}
-	m := math.Round(sum/float64(len(xs))*10) / 10
-	return &m
+	type readings struct {
+		sum   float64
+		count int
+	}
+	bySource := make(map[string]readings)
+	for _, x := range xs {
+		r := bySource[x.Source]
+		r.sum += x.Value
+		r.count++
+		bySource[x.Source] = r
+	}
+	best, chosen := "", readings{}
+	for source, r := range bySource {
+		if sleepSource != nil && source == *sleepSource {
+			chosen = r
+			break
+		}
+		if r.count > chosen.count || r.count == chosen.count && source < best {
+			best, chosen = source, r
+		}
+	}
+	mean := math.Round(chosen.sum/float64(chosen.count)*10) / 10
+	return &mean
 }
 
 func (e *Engine) latestRestingHR(ctx context.Context, userID uuid.UUID, from, to time.Time) *float64 {

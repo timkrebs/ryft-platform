@@ -2,9 +2,9 @@
   {
     "version": "2026.12.3",
     "date": "2026-12-02",
-    "summary_en": "When your device records only time in bed, Sleep is marked as estimated. Recovery and Readiness use the readings you have and stay empty when there are none. A morning check-in can guide your strain target on days without a wearable night. Your baselines use the last 30 calendar days. Sleep debt and the planner use the last seven calendar nights.",
-    "summary_de": "Wenn dein Gerät nur die Zeit im Bett erfasst, wird dein Schlaf als geschätzt gekennzeichnet. Recovery und Readiness nutzen deine vorhandenen Messwerte und bleiben ohne solche Werte leer. Dein Morgen-Check-in kann dir ohne nächtliche Wearable-Daten ein Strain-Ziel geben. Deine Basiswerte nutzen die letzten 30 Kalendertage. Schlafdefizit und Schlafplaner nutzen die letzten sieben Kalendernächte.",
-    "affects": ["readiness", "recovery", "sleep", "sleep_quality"]
+    "summary_en": "When your device records only time in bed, Sleep is marked as estimated. Recovery and Readiness use the readings you have and stay empty when there are none. A morning check-in can guide your strain target on days without a wearable night. Your baselines use the last 30 calendar days. Sleep debt and the planner use the last seven calendar nights. Your overnight HRV, breathing rate and blood oxygen each use readings from one device.",
+    "summary_de": "Wenn dein Gerät nur die Zeit im Bett erfasst, wird dein Schlaf als geschätzt gekennzeichnet. Recovery und Readiness nutzen deine vorhandenen Messwerte und bleiben ohne solche Werte leer. Dein Morgen-Check-in kann dir ohne nächtliche Wearable-Daten ein Strain-Ziel geben. Deine Basiswerte nutzen die letzten 30 Kalendertage. Schlafdefizit und Schlafplaner nutzen die letzten sieben Kalendernächte. Für deine nächtliche HRV, Atemfrequenz und Sauerstoffsättigung zählen jeweils die Messwerte eines Geräts.",
+    "affects": ["hrv", "readiness", "recovery", "sleep", "sleep_quality"]
   },
   {
     "version": "2026.12.2",

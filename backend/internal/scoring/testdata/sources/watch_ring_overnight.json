@@ -1,0 +1,284 @@
+{
+  "name": "Watch and ring overnight",
+  "notes": [
+    "Each night has three watch HRV readings at 42 ms and 24 ring readings at 70 ms. The pooled mean was 66.9 ms.",
+    "The sleep winner supplies HRV and respiratory rate. Without sleep, the denser ring supplies HRV and the ring wins the respiratory-rate tie by name. Only the ring supplies blood oxygen."
+  ],
+  "tz": "UTC",
+  "days": [
+    {
+      "day": "2026-10-18",
+      "repeat": 1,
+      "series": [
+        {
+          "type": "hrv_sdnn",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "00:00",
+          "to": "03:00",
+          "every_s": 3600,
+          "value": 42
+        },
+        {
+          "type": "hrv_sdnn",
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "from": "00:00",
+          "to": "04:00",
+          "every_s": 600,
+          "value": 70
+        },
+        {
+          "type": "respiratory_rate",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "00:00",
+          "to": "01:00",
+          "every_s": 3600,
+          "value": 12
+        },
+        {
+          "type": "respiratory_rate",
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "from": "00:00",
+          "to": "01:00",
+          "every_s": 3600,
+          "value": 15
+        },
+        {
+          "type": "spo2",
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "from": "00:00",
+          "to": "01:00",
+          "every_s": 3600,
+          "value": 96
+        }
+      ],
+      "sleep": [
+        {
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "stage": "core",
+          "from": "-1d23:00",
+          "to": "07:00"
+        },
+        {
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "stage": "core",
+          "from": "-1d23:00",
+          "to": "06:00"
+        }
+      ],
+      "workouts": [],
+      "expect": {
+        "hr_hours": {},
+        "rhr": 60,
+        "hr_min": 0,
+        "zone_min": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "strain": null,
+        "steps": 0,
+        "active_kcal": 0,
+        "sleep_source": "ring",
+        "asleep_min": 480,
+        "has_stages": true,
+        "hrv_ms": 70,
+        "resp_rate": 15,
+        "spo2": 96
+      }
+    },
+    {
+      "day": "2026-10-19",
+      "repeat": 1,
+      "series": [
+        {
+          "type": "hrv_sdnn",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "00:00",
+          "to": "03:00",
+          "every_s": 3600,
+          "value": 42
+        },
+        {
+          "type": "hrv_sdnn",
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "from": "00:00",
+          "to": "04:00",
+          "every_s": 600,
+          "value": 70
+        },
+        {
+          "type": "respiratory_rate",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "00:00",
+          "to": "01:00",
+          "every_s": 3600,
+          "value": 12
+        },
+        {
+          "type": "respiratory_rate",
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "from": "00:00",
+          "to": "01:00",
+          "every_s": 3600,
+          "value": 15
+        },
+        {
+          "type": "spo2",
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "from": "00:00",
+          "to": "01:00",
+          "every_s": 3600,
+          "value": 96
+        }
+      ],
+      "sleep": [
+        {
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "stage": "core",
+          "from": "-1d23:00",
+          "to": "07:00"
+        },
+        {
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "stage": "core",
+          "from": "-1d23:00",
+          "to": "06:00"
+        }
+      ],
+      "workouts": [],
+      "expect": {
+        "hr_hours": {},
+        "rhr": 60,
+        "hr_min": 0,
+        "zone_min": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "strain": null,
+        "steps": 0,
+        "active_kcal": 0,
+        "sleep_source": "watch",
+        "asleep_min": 480,
+        "has_stages": true,
+        "hrv_ms": 42,
+        "resp_rate": 12,
+        "spo2": 96
+      }
+    },
+    {
+      "day": "2026-10-20",
+      "repeat": 1,
+      "series": [
+        {
+          "type": "hrv_sdnn",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "00:00",
+          "to": "03:00",
+          "every_s": 3600,
+          "value": 42
+        },
+        {
+          "type": "hrv_sdnn",
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "from": "00:00",
+          "to": "04:00",
+          "every_s": 600,
+          "value": 70
+        },
+        {
+          "type": "respiratory_rate",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "00:00",
+          "to": "01:00",
+          "every_s": 3600,
+          "value": 12
+        },
+        {
+          "type": "respiratory_rate",
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "from": "00:00",
+          "to": "01:00",
+          "every_s": 3600,
+          "value": 15
+        },
+        {
+          "type": "spo2",
+          "source": "ring",
+          "bundle_id": "com.example.ring",
+          "from": "00:00",
+          "to": "01:00",
+          "every_s": 3600,
+          "value": 96
+        }
+      ],
+      "sleep": [],
+      "workouts": [],
+      "expect": {
+        "hr_hours": {},
+        "rhr": 60,
+        "hr_min": 0,
+        "zone_min": [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "strain": null,
+        "steps": 0,
+        "active_kcal": 0,
+        "sleep_source": "",
+        "asleep_min": 0,
+        "has_stages": false,
+        "hrv_ms": 70,
+        "resp_rate": 15,
+        "spo2": 96
+      }
+    }
+  ],
+  "sources": [
+    {
+      "name": "ring",
+      "bundle_id": "com.example.ring",
+      "kinds": [
+        "hrv",
+        "resp",
+        "sleep",
+        "spo2"
+      ]
+    },
+    {
+      "name": "watch",
+      "bundle_id": "com.example.watch",
+      "kinds": [
+        "hrv",
+        "resp",
+        "sleep"
+      ]
+    }
+  ],
+  "no_hr_card": true
+}

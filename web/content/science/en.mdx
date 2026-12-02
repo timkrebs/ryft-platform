@@ -22,7 +22,7 @@ Hours rather than days, because a watch charges for an hour and the phone's samp
 
 When a watch and a second tracker record the same workout, it is shown once, and a copy that a tracker re-wrote is merged into one.
 
-HRV, resting heart rate, respiratory rate and blood oxygen are a few readings per night that are averaged (or the latest is taken). A second source moves them slightly but never doubles them, so they are not de-duplicated.
+HRV, respiratory rate and blood oxygen each use one source per night. When the source that tracked your sleep has readings of that type, the average uses only those readings. Otherwise the source with the most readings of that type supplies the average, with ties settled by source name. Resting heart rate uses the latest available reading from that day or the previous day.
 
 If your phone records only time in bed, Sleep is estimated and Recovery and Readiness stay empty. An info card explains which scores a heart-rate source can help fill.
 

@@ -66,6 +66,9 @@ type sourceFixture struct {
 }
 
 type dayExpect struct {
+	HRV              *float64       `json:"hrv_ms"`
+	RespRate         *float64       `json:"resp_rate"`
+	SpO2             *float64       `json:"spo2"`
 	SleepEstimated   bool           `json:"sleep_estimated"`
 	SleepPerformance *int           `json:"sleep_performance"`
 	RecoveryNull     bool           `json:"recovery_null"`
@@ -273,6 +276,13 @@ func checkFixtureDay(t *testing.T, d fixtureDay, all []model.Sample, segs []mode
 		t.Errorf("%ssleep estimated %t, want %t", at, sleep.InBedOnly, e.SleepEstimated)
 	}
 
+	overnight := splitSleep(segs, day)
+	from, to := overnightWindow(overnight.sleep, day)
+	checkOvernightFixture(t, at, e,
+		overnightMean(samplesOf(all, model.SampleHRVSDNN, from, to), overnight.sleepSource),
+		overnightMean(samplesOf(all, model.SampleRespiratoryRate, from, to), overnight.sleepSource),
+		overnightMean(samplesOf(all, model.SampleSpO2, from, to), overnight.sleepSource))
+
 	for _, w := range d.workouts {
 		from, to := SampleWindow(w.Start, WorkoutWindowEnd(w))
 		in := WorkoutSamples(w, samplesOf(all, model.SampleHeartRate, from, to))
@@ -401,6 +411,7 @@ func TestEngineSourceFixtures(t *testing.T) {
 func checkEngineDay(t *testing.T, s model.DailyScore, e dayExpect) {
 	t.Helper()
 	at := s.Day + ": "
+	checkOvernightFixture(t, at, e, s.HRVms, s.RespRate, s.SpO2)
 	if (s.Strain == nil) != (e.Strain == nil) || (e.Strain != nil && *s.Strain != *e.Strain) {
 		t.Errorf("%sstored strain %v, want %v", at, s.Strain, e.Strain)
 	}
@@ -436,5 +447,21 @@ func checkEngineDay(t *testing.T, s model.DailyScore, e dayExpect) {
 	}
 	if s.ModelVersion == nil || *s.ModelVersion != ModelVersion {
 		t.Errorf("%smodel_version %v", at, s.ModelVersion)
+	}
+}
+
+func checkOvernightFixture(t *testing.T, at string, e dayExpect, hrv, resp, spo2 *float64) {
+	t.Helper()
+	for _, tc := range []struct {
+		name      string
+		got, want *float64
+	}{
+		{"hrv_ms", hrv, e.HRV},
+		{"resp_rate", resp, e.RespRate},
+		{"spo2", spo2, e.SpO2},
+	} {
+		if tc.want != nil && (tc.got == nil || *tc.got != *tc.want) {
+			t.Errorf("%s%s = %.1f (present %t), want %.1f", at, tc.name, deref(tc.got), tc.got != nil, *tc.want)
+		}
 	}
 }

@@ -69,9 +69,10 @@ func scoringDayOffset(d time.Time, days int) time.Time {
 
 // overnight is what loadNight read for a day: its night from one source
 // (SplitDay), the nap credits of the day and the day before, and the
-// overnight signals (not de-duplicated: SCORING.md → What is left alone).
+// overnight signals (one source per signal, D342).
 type overnight struct {
 	sleep                SleepTotals
+	sleepSource          *string
 	napMin, napYesterday int
 	hrv, resp, spo2, rhr *float64
 	rhrCarried           bool
@@ -90,9 +91,9 @@ func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (
 	}
 	n := splitSleep(segs, d)
 	from, to = overnightWindow(n.sleep, d)
-	n.hrv = e.mean(ctx, userID, model.SampleHRVSDNN, from, to)
-	n.resp = e.mean(ctx, userID, model.SampleRespiratoryRate, from, to)
-	n.spo2 = e.mean(ctx, userID, model.SampleSpO2, from, to)
+	n.hrv = e.mean(ctx, userID, model.SampleHRVSDNN, from, to, n.sleepSource)
+	n.resp = e.mean(ctx, userID, model.SampleRespiratoryRate, from, to, n.sleepSource)
+	n.spo2 = e.mean(ctx, userID, model.SampleSpO2, from, to, n.sleepSource)
 	n.rhr, n.rhrCarried = e.restingHR(ctx, userID, d)
 	return n, nil
 }
@@ -116,7 +117,12 @@ func (e *Engine) restingHR(ctx context.Context, userID uuid.UUID, d time.Time) (
 func splitSleep(segs []model.SleepSegment, d time.Time) overnight {
 	nightSegs, napMin := SplitDay(segs, d)
 	_, napYesterday := SplitDay(segs, scoringDayOffset(d, -1))
-	return overnight{sleep: SummarizeSleep(nightSegs), napMin: napMin, napYesterday: napYesterday}
+	n := overnight{sleep: SummarizeSleep(nightSegs), napMin: napMin, napYesterday: napYesterday}
+	if len(nightSegs) > 0 {
+		source := nightSegs[0].Source
+		n.sleepSource = &source
+	}
+	return n
 }
 
 // overnightWindow is where the overnight signals are averaged: the night as
