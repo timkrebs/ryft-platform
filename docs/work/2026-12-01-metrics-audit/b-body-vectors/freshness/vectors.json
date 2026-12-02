@@ -1,0 +1,12 @@
+[
+  {"id": "none", "ask": ["quads"], "sets": []},
+  {"id": "quads-10x-24h", "ask": ["quads"], "sets": [{"repeat": 10, "hours_before_t": 24, "primary": ["quads"], "secondary": [], "kind": "barbell", "warmup": false}]},
+  {"id": "chest-10x-0", "ask": ["chest"], "sets": [{"repeat": 10, "hours_before_t": 0.0002778, "primary": ["chest"], "secondary": [], "kind": "barbell", "warmup": false}]},
+  {"id": "bench-mixed", "ask": ["chest", "triceps", "front_delts"], "sets": [{"repeat": 5, "hours_before_t": 20, "primary": ["chest"], "secondary": ["triceps", "front_delts"], "kind": "barbell", "warmup": false}, {"repeat": 3, "hours_before_t": 20, "primary": ["triceps"], "secondary": [], "kind": "cable", "warmup": false}]},
+  {"id": "both-lists", "ask": ["glutes"], "sets": [{"repeat": 4, "hours_before_t": 10, "primary": ["glutes"], "secondary": ["glutes"], "kind": "barbell", "warmup": false}]},
+  {"id": "cardio-secondary", "ask": ["calves", "quads"], "sets": [{"repeat": 8, "hours_before_t": 2, "primary": ["quads"], "secondary": ["calves"], "kind": "cardio", "warmup": false}]},
+  {"id": "warmups-ignored", "ask": ["lats"], "sets": [{"repeat": 6, "hours_before_t": 5, "primary": ["lats"], "secondary": [], "kind": "cable", "warmup": true}, {"repeat": 2, "hours_before_t": 5, "primary": ["lats"], "secondary": [], "kind": "cable", "warmup": false}]},
+  {"id": "week-edge", "ask": ["hamstrings"], "sets": [{"repeat": 3, "hours_before_t": 168, "primary": ["hamstrings"], "secondary": [], "kind": "barbell", "warmup": false}, {"repeat": 3, "hours_before_t": 167.9, "primary": ["hamstrings"], "secondary": [], "kind": "barbell", "warmup": false}]},
+  {"id": "heavy-forearms", "ask": ["forearms"], "sets": [{"repeat": 40, "hours_before_t": 1, "primary": ["forearms"], "secondary": [], "kind": "dumbbell", "warmup": false}]},
+  {"id": "future-set", "ask": ["abs"], "sets": [{"repeat": 5, "hours_before_t": -1, "primary": ["abs"], "secondary": [], "kind": "bodyweight", "warmup": false}]}
+]
