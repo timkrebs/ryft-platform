@@ -100,6 +100,11 @@ const (
 	PushBackground = "background"
 )
 
+// Immediately as a Notification's Expiration sends apns-expiration 0: APNs
+// tries the device once and does not store the notification for a device that
+// is offline (deliver now or never, D327).
+var Immediately = time.Unix(0, 0)
+
 // Notification is one request to one device.
 type Notification struct {
 	Token      string // device token, hex
@@ -107,7 +112,13 @@ type Notification struct {
 	PushType   string // PushAlert or PushBackground
 	Payload    []byte // the JSON body ({"aps": …})
 	CollapseID string // replaces an undelivered earlier notification with the same id
+	// Expiration is when APNs stops trying a device that is offline; zero sends
+	// no header (APNs' default), Immediately sends 0.
 	Expiration time.Time
+	// BeforeResend, when set, runs before the request goes again after
+	// ExpiredProviderToken. Its error stops the resend; Send returns it with
+	// APNs' 403 (notify re-reads the device's binding here, D327).
+	BeforeResend func(context.Context) error
 }
 
 // Result is APNs' answer.
@@ -115,6 +126,10 @@ type Result struct {
 	Status int
 	Reason string // e.g. BadDeviceToken, Unregistered (empty on 200)
 	ID     string // apns-id
+	// InvalidSince is a 410's timestamp: when APNs last confirmed the token
+	// invalid. A binding registered after it may be valid again. Zero when the
+	// answer carries none or one that is not a positive number of milliseconds.
+	InvalidSince time.Time
 }
 
 // OK says APNs accepted the notification.
@@ -128,7 +143,8 @@ func (r Result) Gone() bool {
 }
 
 // Send posts n. A transport failure is an error; APNs' refusals are a Result.
-// An expired provider token is renewed and the request sent once more.
+// An expired provider token is renewed and the request sent once more, after
+// n.BeforeResend allows it.
 func (c *Client) Send(ctx context.Context, n Notification) (Result, error) {
 	base, ok := c.cfg.URLs[n.Env]
 	if !ok {
@@ -138,6 +154,11 @@ func (c *Client) Send(ctx context.Context, n Notification) (Result, error) {
 	}
 	res, err := c.send(ctx, base, n, false)
 	if err == nil && res.Status == http.StatusForbidden && res.Reason == "ExpiredProviderToken" {
+		if n.BeforeResend != nil {
+			if err := n.BeforeResend(ctx); err != nil {
+				return res, err
+			}
+		}
 		res, err = c.send(ctx, base, n, true)
 	}
 	return res, err
@@ -181,7 +202,8 @@ func (c *Client) send(ctx context.Context, base string, n Notification, refresh 
 	res := Result{Status: resp.StatusCode, ID: resp.Header.Get("apns-id")}
 	if resp.StatusCode != http.StatusOK {
 		var body struct {
-			Reason string `json:"reason"`
+			Reason    string          `json:"reason"`
+			Timestamp json.RawMessage `json:"timestamp"` // raw: an odd one must not lose the reason
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&body)
 		// Logged by notify: APNs reasons are CamelCase words (BadDeviceToken);
@@ -189,6 +211,10 @@ func (c *Client) send(ctx context.Context, base string, n Notification, refresh 
 		res.Reason = "unrecognised"
 		if reasonPattern.MatchString(body.Reason) {
 			res.Reason = body.Reason
+		}
+		var ms int64
+		if resp.StatusCode == http.StatusGone && json.Unmarshal(body.Timestamp, &ms) == nil && ms > 0 {
+			res.InvalidSince = time.UnixMilli(ms)
 		}
 	}
 	return res, nil

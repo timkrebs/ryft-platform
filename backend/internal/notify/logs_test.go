@@ -33,6 +33,8 @@ var notifyLogKeys = logcheck.Lines{
 	"record push delivered": {"err": logcheck.Text(256)},
 	"drop push token":       {"err": logcheck.Text(256)},
 	"refresh push":          {"err": logcheck.Text(256)},
+	"push binding changed":  {"category": categories, "device_id": logcheck.UUID},
+	"check push binding":    {"err": logcheck.Text(256)},
 }
 
 var (
@@ -45,6 +47,14 @@ var (
 type logStore struct {
 	*fakeStore
 	failDelivered, failDrop, failSent, failRelease bool
+	failCheck                                      string // the token whose binding check fails
+}
+
+func (s *logStore) PushBindingCurrent(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error) {
+	if token.Token == s.failCheck {
+		return false, errDB
+	}
+	return s.fakeStore.PushBindingCurrent(ctx, userID, token)
 }
 
 var errDB = errors.New("db down")
@@ -55,11 +65,11 @@ func (s *logStore) PushDelivered(ctx context.Context, token string) error {
 	}
 	return s.fakeStore.PushDelivered(ctx, token)
 }
-func (s *logStore) DropPushToken(ctx context.Context, token string) error {
+func (s *logStore) DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken, invalidSince time.Time) (bool, error) {
 	if s.failDrop {
-		return errDB
+		return false, errDB
 	}
-	return s.fakeStore.DropPushToken(ctx, token)
+	return s.fakeStore.DropPushToken(ctx, userID, token, invalidSince)
 }
 func (s *logStore) NotificationSent(ctx context.Context, u uuid.UUID, day, category string, devices int) error {
 	if s.failSent {
@@ -148,6 +158,13 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 	stale.LastSample = &old
 	st.stale = []store.Recipient{stale}
 	if err := s.CheckStale(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// 5. a refresh after a handoff of one install, with an unreadable binding on another
+	s, ls, _ = build()
+	ls.move(live)
+	ls.failCheck = refused
+	if err := handle(s, ls.recipient.ID, events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: ls.recipient.ID, Day: "2026-10-19"}}); err != nil {
 		t.Fatal(err)
 	}
 

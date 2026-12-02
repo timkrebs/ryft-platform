@@ -50,6 +50,18 @@ func TestMergeUsers(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Recovery without a watch: from rated both its workouts (one is also to's: to's row wins, the rating stays
+	// with from's), and has two check-ins, one of them a wake day to has too.
+	rate(t, pool, from, wkOwn, 7)
+	rate(t, pool, from, wkShared, 5)
+	for _, c := range []struct {
+		user uuid.UUID
+		day  string
+	}{{from, "2026-11-24"}, {from, "2026-11-25"}, {to, "2026-11-25"}} {
+		if _, err := st.PutCheckin(ctx, c.user, nil, c.day, report(c.day, 6), now, fakeScorer); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// One phone for both accounts, and a second device only from used.
 	phone, tablet := uuid.New(), uuid.New()
 	for _, d := range []struct{ user, id uuid.UUID }{{from, phone}, {to, phone}, {from, tablet}} {
@@ -136,7 +148,8 @@ func TestMergeUsers(t *testing.T) {
 	}
 	want := map[string][2]int64{"samples": {1, 1}, "sleep_segments": {1, 0}, "workouts": {1, 1}, "devices": {1, 1},
 		"push_tokens": {1, 0}, "exercises": {1, 1}, "sessions": {1, 1}, "behaviors": {0, 1}, "journal_days": {1, 1},
-		"feedback": {1, 0}, "user_sources": {1, 0}, "app_attest_keys": {0, 2}, "app_attest_challenges": {0, 1}}
+		"feedback": {1, 0}, "user_sources": {1, 0}, "app_attest_keys": {0, 2}, "app_attest_challenges": {0, 1},
+		"workout_ratings": {1, 1}, "recovery_checkins": {1, 1}}
 	check := func(step string, r MergeResult) {
 		t.Helper()
 		got := byTable(r)
@@ -168,6 +181,13 @@ func TestMergeUsers(t *testing.T) {
 	if n := attestRows(t, pool, from); n != 3 {
 		t.Fatalf("a dry run keeps from's App Attest rows: %d, want 3", n)
 	}
+	// A dry run erases nothing and leaves no tombstone.
+	if n := owned(t, pool, from); n == 0 {
+		t.Fatal("a dry run must not erase from")
+	}
+	if n := count(`SELECT count(*) FROM deleted_users WHERE id = $1`, from); n != 0 {
+		t.Fatalf("a dry run left %d tombstone(s) of from", n)
+	}
 
 	res, err := st.MergeUsers(ctx, from, to, false)
 	if err != nil {
@@ -181,6 +201,10 @@ func TestMergeUsers(t *testing.T) {
 	}{
 		{`SELECT count(*) FROM samples WHERE user_id = $1`, []any{to}, 2},
 		{`SELECT count(*) FROM workouts WHERE user_id = $1`, []any{to}, 2},
+		// the rating of the workout that moved follows it; the shared one's stays with from (to's row won)
+		{`SELECT count(*) FROM workout_ratings WHERE user_id = $1 AND workout_id = $2`, []any{to, wkOwn}, 1},
+		{`SELECT count(*) FROM workout_ratings WHERE user_id = $1`, []any{to}, 1},
+		{`SELECT count(*) FROM recovery_checkins WHERE user_id = $1`, []any{to}, 2},
 		{`SELECT count(*) FROM devices WHERE user_id = $1`, []any{to}, 2},
 		{`SELECT count(*) FROM push_tokens WHERE user_id = $1`, []any{to}, 1},
 		{`SELECT count(*) FROM sessions WHERE user_id = $1`, []any{to}, 2},
@@ -220,11 +244,22 @@ func TestMergeUsers(t *testing.T) {
 	if n := count(`SELECT count(*) FROM session_exercises WHERE user_id = $1 AND exercise_id = $2`, to, exToPress); n != 2 {
 		t.Errorf("to's press: in to's session and in the moved one (remapped): %d", n)
 	}
-	if err := st.DeleteUser(ctx, from); err != nil {
-		t.Fatalf("from is deleted afterwards: %v", err)
-	}
+	// The merge erased from in its own transaction (RFT-88): nothing left, a tombstone, no way back.
 	if n := owned(t, pool, from); n != 0 {
 		t.Fatalf("from leaves nothing: %d", n)
+	}
+	if n := count(`SELECT count(*) FROM deleted_users WHERE id = $1`, from); n != 1 {
+		t.Fatalf("from's tombstone: %d, want 1", n)
+	}
+	if _, err := st.EnsureUser(ctx, Identity{ID: from}); !errors.Is(err, ErrDeleted) {
+		t.Fatalf("EnsureUser of the merged account: %v, want ErrDeleted", err)
+	}
+	// The account deletion that follows in the old flow stays an idempotent no-op.
+	if err := st.DeleteUser(ctx, from); err != nil {
+		t.Fatalf("deleting from afterwards: %v", err)
+	}
+	if n := owned(t, pool, from); n != 0 {
+		t.Fatalf("from leaves nothing after DeleteUser: %d", n)
 	}
 	if _, err := st.MergeUsers(ctx, from, to, false); !errors.Is(err, ErrFromNotFound) {
 		t.Fatalf("a second merge: %v", err)

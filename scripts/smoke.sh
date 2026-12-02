@@ -42,9 +42,65 @@ for url in "$INGEST_URL" "$API_URL"; do
 done
 
 echo "→ consent to the current privacy policy (POST /v1/sync needs it)"
-POLICY=$(curl -fsS "$API_URL/v1/config" -H "Authorization: Bearer $API_KEY" | python3 -c 'import json,sys;print(json.load(sys.stdin)["privacy_policy_version"])')
+REMOTE_CONFIG=$(curl -fsS "$API_URL/v1/config" -H "Authorization: Bearer $API_KEY")
+POLICY=$(python3 -c 'import json,sys;print(json.load(sys.stdin)["privacy_policy_version"])' <<< "$REMOTE_CONFIG")
 curl -fsS -o /dev/null -X POST "$API_URL/v1/me/consent" -H "Authorization: Bearer $API_KEY" \
   -H 'Content-Type: application/json' -d "{\"policy_version\":\"$POLICY\",\"app_version\":\"smoke\"}"
+
+echo "→ GET /v1/age launch gates"
+AGE_ON=$(python3 -c 'import json,sys; print(int(json.load(sys.stdin)["flags"].get("age.enabled", False)))' <<< "$REMOTE_CONFIG")
+AGE_EXPECT=404
+if [ "$AGE_ON" = 1 ]; then
+  # 403 consent_required only while the policy version the account just consented to does not name RYFT Age
+  # (model.ryftAgePolicyVersions); once it does, 200 with a status. The list is read from the source, not copied.
+  AGE_NAMED=$(python3 -I -c '
+import re, sys
+m = re.search(r"^const ryftAgePolicyVersions = \"([^\"]*)\"$", open(sys.argv[1]).read(), re.M)
+if m is None:
+    sys.exit("smoke: cannot read ryftAgePolicyVersions from backend/internal/model/account.go")
+print(int(sys.argv[2] in m.group(1).split()))
+' "$HERE/../backend/internal/model/account.go" "$POLICY")
+  AGE_EXPECT=403
+  [ "$AGE_NAMED" = 1 ] && AGE_EXPECT=200
+  AGE_BIRTH=$(curl -fsS "$API_URL/v1/me" -H "Authorization: Bearer $API_KEY" |
+    python3 -c 'import json,sys; print(json.load(sys.stdin).get("birth_year") or "")')
+  if [ -z "$AGE_BIRTH" ]; then
+    curl -fsS -o /dev/null -X PATCH "$API_URL/v1/me" -H "Authorization: Bearer $API_KEY" \
+      -H 'Content-Type: application/json' -d '{"birth_year":1990}'
+  fi
+fi
+curl -sS -w '%{http_code}' "$API_URL/v1/age" -H "Authorization: Bearer $API_KEY" |
+  python3 -c '
+import json, sys
+response = sys.stdin.read()
+expected = sys.argv[1]
+body = json.loads(response[:-3])
+ok = response[-3:] == expected and (
+    body.get("code") == "consent_required" if expected == "403"
+    else bool(body.get("status")) if expected == "200"
+    else body.get("code") is None)
+if not ok:
+    sys.exit("GET /v1/age: unexpected launch gate (HTTP %s, want %s)" % (response[-3:], expected))
+' "$AGE_EXPECT"
+
+if [ "$AUTH_MODE" = apikey ]; then
+  (
+    echo "→ athlete status flag and consent gates (throwaway account)"
+    STATUS_KEY="${API_KEY%%:*}:$(python3 -c 'import uuid; print(uuid.uuid4())')"
+    trap 'curl -sS -o /dev/null -X DELETE "$API_URL/v1/me" -H "Authorization: Bearer $STATUS_KEY" || true' EXIT
+    put_status() {
+      curl -sS -o /dev/null -w '%{http_code}' -X PUT "$API_URL/v1/me/status" -H "Authorization: Bearer $STATUS_KEY" \
+        -H 'Content-Type: application/json' -d "$1"
+    }
+    CODE=$(put_status '{"status":"sick"}')
+    case "$CODE" in
+      403|404) ;;
+      *) echo "✗ PUT /v1/me/status with sick: $CODE, want 403 or 404"; exit 1 ;;
+    esac
+    CODE=$(put_status '{"status":"normal"}')
+    [ "$CODE" = 200 ] || { echo "✗ PUT /v1/me/status with normal: $CODE, want 200"; exit 1; }
+  )
+fi
 
 # Compose sets no APP_ATTEST_TOKEN_KEYS: the App Attest routes answer 501 (D247). Local only, the
 # deployed api has a ring once the warn PR pins it.
@@ -61,8 +117,10 @@ echo "→ POST /v1/sync"
 curl -fsS -X POST "$INGEST_URL/v1/sync" -H "Authorization: Bearer $API_KEY" \
   -H 'Content-Type: application/json' --data-binary @/tmp/ryft-synth.json | python3 -m json.tool
 
-FROM=$(python3 -c "from datetime import date,timedelta;print(date.today()-timedelta(days=$DAYS))")
-TO=$(date +%F)
+# synth.py lays its days on UTC midnights: FROM and TO are UTC dates, on any machine's clock and zone.
+# The product's own "today" is the user's day; check_api.py compares with that where it means it.
+FROM=$(python3 "$HERE/lib/smoke_days.py" "$DAYS")
+TO=$(python3 "$HERE/lib/smoke_days.py")
 echo "→ POST /v1/recompute $FROM..$TO (chronological so baselines build up)"
 recompute() {
   curl -sS -o /dev/stderr -w '%{http_code}' -X POST "$API_URL/v1/recompute" -H "Authorization: Bearer $API_KEY" \
@@ -84,6 +142,9 @@ done
 echo "→ GET /v1/days (last $DAYS days)"
 curl -fsS "$API_URL/v1/days?from=$FROM&to=$TO" -H "Authorization: Bearer $API_KEY" | python3 "$HERE/print_days.py"
 
+# check_api.py also runs the no-watch recovery round trip (D291): a throwaway account, the flag recovery.checkin
+# allow-listed for it through the admin key (apikey mode; compose has ADMIN_API_KEY) and put back to dark afterwards:
+# a check-in saved twice, read, listed, shown in the status and deleted.
 echo "→ API contract checks"
 ADMIN_API_KEY="${ADMIN_API_KEY-$( [ "$AUTH_MODE" = apikey ] && echo dev-admin-key-change-me-0123456789abcdef)}" \
 NOTIFY_METRICS_URL="${NOTIFY_METRICS_URL-$( [ "$AUTH_MODE" = apikey ] && echo http://localhost:9093/metrics)}" \

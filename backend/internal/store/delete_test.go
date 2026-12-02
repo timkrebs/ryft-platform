@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,7 +89,10 @@ func owned(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) int {
 		(SELECT count(*) FROM plans WHERE user_id=$1) + (SELECT count(*) FROM exercises WHERE user_id=$1) +
 		(SELECT count(*) FROM connections WHERE user_id=$1) + (SELECT count(*) FROM connection_tokens WHERE user_id=$1) +
 		(SELECT count(*) FROM connection_pending WHERE user_id=$1) + (SELECT count(*) FROM connection_states WHERE user_id=$1) +
-		(SELECT count(*) FROM provider_inbox WHERE user_id=$1)`, id).Scan(&n)
+		(SELECT count(*) FROM provider_inbox WHERE user_id=$1) + (SELECT count(*) FROM smoke_account WHERE user_id=$1) +
+		(SELECT count(*) FROM athlete_status_periods WHERE user_id=$1) +
+		(SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1) +
+		(SELECT count(*) FROM recovery_checkins WHERE user_id=$1) + (SELECT count(*) FROM workout_ratings WHERE user_id=$1)`, id).Scan(&n)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,12 +120,20 @@ func seedUser(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) {
 	if _, err := st.UpsertSleep(ctx, id, []model.SleepSegment{{Start: now.Add(-8 * time.Hour), End: now, Stage: "core", Source: "test"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.UpsertWorkouts(ctx, id, []model.Workout{{ID: uuid.New(), Activity: "running", Start: now.Add(-time.Hour), End: now, Source: "test"}}); err != nil {
+	rated := uuid.New()
+	if _, err := st.UpsertWorkouts(ctx, id, []model.Workout{{ID: rated, Activity: "running", Start: now.Add(-time.Hour), End: now, Source: "test"}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day) VALUES ($1, current_date)`, id); err != nil {
+	// Recovery without a watch (0064, 0065): a check-in, and the session rating of that workout.
+	if _, err := st.PutCheckin(ctx, id, nil, now.Format(time.DateOnly), CheckinReport{Bedtime: now.Add(-8 * time.Hour), WakeTime: now, Quality: 6, Freshness: 6},
+		now, fakeScorer); err != nil {
 		t.Fatal(err)
 	}
+	rate(t, pool, id, rated, 7)
+	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, resting_kcal) VALUES ($1, current_date, 1400)`, id); err != nil {
+		t.Fatal(err)
+	}
+	seedAgeWeek(t, pool, id, "2026-11-29")
 	if err := st.RegisterPushToken(ctx, id, device, model.PushRegistration{Token: hexToken(id), Env: "sandbox", Locale: "en"}); err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +219,14 @@ func TestDeleteUserErasesEverythingAndStaysDeleted(t *testing.T) {
 	a, b := uuid.New(), uuid.New()
 	seedUser(t, st, pool, a)
 	seedUser(t, st, pool, b)
+	// The operator bound a as the production smoke (0060, D286). DeleteUser has no statement for the binding: it
+	// goes with the users row (ON DELETE CASCADE); owned() counts it, so "0 rows left" below covers it.
+	if _, err := pool.Exec(ctx, `INSERT INTO smoke_account (user_id) VALUES ($1)`, a); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM smoke_account WHERE user_id = $1`, a); n != 1 {
+		t.Fatalf("the smoke binding of the account to delete: %d rows", n)
+	}
 	before := owned(t, pool, b)
 	if n := attestRows(t, pool, a); n != 2 {
 		t.Fatalf("seeded App Attest rows: %d, want a key and a challenge", n)
@@ -387,6 +407,32 @@ func TestDeleteUserRemovesTheIDFromEveryAllowList(t *testing.T) {
 		if fmt.Sprint(f.AllowUserIDs) != fmt.Sprint(after[key].AllowUserIDs) || !f.UpdatedAt.Equal(after[key].UpdatedAt) {
 			t.Errorf("%s changed on a second deletion: %v %v, was %v %v", key, f.AllowUserIDs, f.UpdatedAt,
 				after[key].AllowUserIDs, after[key].UpdatedAt)
+		}
+	}
+}
+
+func TestDeletedUserIDs(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	live, neverSeen, first, second := uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: live}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO deleted_users (id) VALUES ($1), ($2)`, second, first); err != nil {
+		t.Fatal(err)
+	}
+	want := []uuid.UUID{first, second}
+	got, err := st.DeletedUserIDs(ctx, []uuid.UUID{live, first, neverSeen, second})
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("DeletedUserIDs = %v, %v; want %v, nil", got, err, want)
+	}
+}
+
+func TestDeletedUserIDsEmpty(t *testing.T) {
+	st := &Store{} // There is no pool to query for an empty allow-list.
+	for _, ids := range [][]uuid.UUID{nil, {}} {
+		if got, err := st.DeletedUserIDs(context.Background(), ids); err != nil || len(got) != 0 {
+			t.Errorf("DeletedUserIDs(%#v) = %v, %v; want empty result", ids, got, err)
 		}
 	}
 }

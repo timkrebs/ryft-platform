@@ -13,7 +13,9 @@ from zoneinfo import ZoneInfo
 API = os.environ.get("API_URL", "http://localhost:8082")
 INGEST = os.environ.get("INGEST_URL", "http://localhost:8081")
 KEY = os.environ.get("API_KEY", "dev-api-key-change-me")
-TODAY = sys.argv[1]
+TODAY = sys.argv[1]  # the last synthetic day: UTC's date (scripts/lib/smoke_days.py)
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+from smoke_days import user_today  # noqa: E402
 
 
 def send(req):
@@ -283,10 +285,13 @@ ok("/v1/trends: 90d ok, unknown metric/range → 422")
 # ---- 2.5 insights -------------------------------------------------------------
 RANK = {"warn": 0, "notice": 1, "info": 2}
 cards = get("/v1/insights")
+# The cards are about the user's today, not the last synthetic (UTC) day: from 23:00 UTC (22:00 in summer) Berlin is a
+# day ahead (D317).
+user_day = user_today(get("/v1/me")["tz"])
 check(isinstance(cards, list), "/v1/insights must be a list")
 for c in cards:
     check(set(c) == {"id", "severity", "title", "body", "metric", "day"}, f"insight keys {sorted(c)}")
-    check(c["severity"] in RANK and c["metric"] in FIELD and c["day"] <= TODAY and c["title"] and c["body"],
+    check(c["severity"] in RANK and c["metric"] in FIELD and c["day"] <= user_day and c["title"] and c["body"],
           f"insight {c}")
 check([RANK[c["severity"]] for c in cards] == sorted(RANK[c["severity"]] for c in cards), "insights not sorted by severity")
 check(get("/v1/insights") == cards, "cached insights differ between calls")
@@ -436,15 +441,21 @@ for _ in range(30):  # smoke.sh's sync and recompute: scoring finishes the queue
         break
     time.sleep(1)
 check(set(ss) == {"gate", "last_sync_at", "last_sync_device", "latest", "today", "pending_days", "expected_within_sec",
-                  "resync_requested_at"} and ss["pending_days"] == [] and ss["today"]["day"] == TODAY
+                  "resync_requested_at", "sources", "freshness", "scores_pending_since"}
+      and ss["pending_days"] == [] and ss["today"]["day"] == user_today(get("/v1/me")["tz"])  # the user's today
       and ss["today"]["state"] in SCORING_STATES and ss["today"]["model_version"] and ss["last_sync_at"]
       and set(ss["latest"]) <= set(KINDS_ALL) and ss["latest"].get("hr") and ss["expected_within_sec"] >= 1,
       f"GET /v1/me/sync: {ss}")
 check(ss["gate"] is None, f"the smoke user consented: {ss['gate']}")
+# D297: everything scored, so the scores are current; HealthKit is the one source, ok, synced when the sync was.
+check(ss["freshness"] == "current" and ss["scores_pending_since"] is None
+      and [s["source"] for s in ss["sources"]] == ["healthkit"] and ss["sources"][0]["status"] == "ok"
+      and ss["sources"][0]["reason"] is None and ss["sources"][0]["last_sync_at"] == ss["last_sync_at"],
+      f"GET /v1/me/sync sources and freshness: {ss['sources']} {ss['freshness']} {ss['scores_pending_since']}")
 rows = get(f"/v1/days?to={TODAY}")
 check(all(d["scoring_state"] in SCORING_STATES for d in rows) and all(d["scoring_state"] == "scored" for d in rows if d["day"] < TODAY),
       f"scoring_state: {[(d['day'], d['scoring_state']) for d in rows[-3:]]}")
-check(get(f"/v1/days/{TODAY}")["score"]["scoring_state"] == ss["today"]["state"], "the day's state is today's")
+check(get(f"/v1/days/{ss['today']['day']}")["score"]["scoring_state"] == ss["today"]["state"], "the day's state is today's")
 ok(f"/v1/me/sync: nothing pending after scoring, today {ss['today']['state']}, expected within {ss['expected_within_sec']} s")
 
 # ---- scoring model (GET /v1/model, model_version) -----------------------------
@@ -485,14 +496,17 @@ if os.environ.get("AUTH_MODE", "apikey") == "apikey":
     consent(KEY_D)
     status, _, _ = raw("POST", "/v1/sync", jbody(tiny), base=INGEST, key=KEY_D)
     check(status == 200, f"sync after consent: {status}")
-    # The same page again, plus a type the server does not know: counted, not refused (D91).
-    again = {**tiny, "samples": tiny["samples"] + [{"type": "blood_glucose", "start": iso_now(), "end": iso_now(), "value": 5,
-                                                    "unit": "mmol/L", "source": "check-d"}]}
+    # The same page again, plus a type the server does not know and a zero-duration workout: counted, not
+    # refused (D91, D326).
+    now = iso_now()
+    again = {**tiny, "samples": tiny["samples"] + [{"type": "blood_glucose", "start": now, "end": now, "value": 5,
+                                                    "unit": "mmol/L", "source": "check-d"}],
+             "workouts": [{"id": str(uuid.uuid4()), "activity": "running", "start": now, "end": now, "source": "check-d"}]}
     status, _, sr = raw("POST", "/v1/sync", jbody(again), base=INGEST, key=KEY_D)
     check(status == 200 and sr["accepted"] == {"samples": 0, "sleep": 0, "workouts": 0} and sr["samples"] == 0
-          and sr["ignored"]["samples"] == {"duplicate": 1, "outside_window": 0, "unknown_type": 1, "unknown_id": 0}
-          and sr["ignored"]["sleep"] == {"duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0}
-          and sr["ignored"]["workouts"] == {"duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0}
+          and sr["ignored"]["samples"] == {"duplicate": 1, "outside_window": 0, "unknown_type": 1, "unknown_id": 0, "invalid": 0}
+          and sr["ignored"]["sleep"] == {"duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 0}
+          and sr["ignored"]["workouts"] == {"duplicate": 0, "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 1}
           and sr["deleted"] == {"samples": 0, "sleep": 0, "workouts": 0}
           and sr["scoring"]["queued_days"] == sr["days_touched"] and sr["scoring"]["expected_within_sec"] >= 1,
           f"SyncResponse: accepted, ignored, scoring: {status} {sr}")
@@ -789,6 +803,61 @@ check(imp["impacts"][0]["status"] == "unlocked", "unlocked impacts come first")
 for i in imp["impacts"]:
     check((i["status"] == "locked") == (i["recovery"] is None) and set(i["needed"]) == {"yes", "no"}, f"impact shape: {i}")
 ok(f"journal: alcohol before the 5 weakest mornings → recovery {r['delta']} (90 % {r['ci_lo']} to {r['ci_hi']}), HRV {a['hrv_pct']['delta']} %")
+
+# ---- recovery without a watch: the check-in round trip (D291-D295, D298, D299) ---------------
+# A fresh account: with the flag off (it ships dark) the two writes and the status answer 404 without a code and the
+# reads and the DELETE work; allow-listed (apikey mode, the admin key) a check-in is saved, saved again unchanged,
+# read, listed, shown in the status, deleted twice, and the flag goes back to dark.
+KEY_R = f"{KEY}:{uuid.uuid4()}"
+R_ID = KEY_R.split(":", 1)[1]
+consent(KEY_R)
+tz_r = ZoneInfo(get("/v1/me", key=KEY_R)["tz"])
+wake_r = (datetime.now(timezone.utc) - timedelta(minutes=2)).replace(microsecond=0)
+wake_local = wake_r.astimezone(tz_r)
+day_r = wake_local.date().isoformat()
+tz_off_r = int(wake_local.utcoffset().total_seconds())
+body_r = {"bedtime": (wake_r - timedelta(hours=8)).strftime("%Y-%m-%dT%H:%M:%SZ"), "wake_time": wake_r.strftime("%Y-%m-%dT%H:%M:%SZ"),
+          "tz_offset_sec": tz_off_r, "perceived_sleep_quality": 7, "perceived_freshness": 6, "soreness": False}
+for method, path, want in (("PUT", f"/v1/recovery/checkins/{day_r}", 404), ("GET", "/v1/recovery/status", 404),
+                           ("GET", f"/v1/recovery/checkins/{day_r}", 404), ("GET", "/v1/recovery/checkins", 200),
+                           ("DELETE", f"/v1/recovery/checkins/{day_r}", 204)):
+    status, _, err = raw(method, path, jbody(body_r) if method == "PUT" else None, key=KEY_R)
+    check(status == want and (status != 404 or (is_error(err) and "code" not in err)), f"recovery.checkin off: {method} {path}: {status}, want {want}")
+if ADMIN and os.environ.get("AUTH_MODE", "apikey") == "apikey":
+    def recovery_flag(allow):
+        status, _, f = raw("PUT", "/v1/admin/flags/recovery.checkin",
+                           jbody({"enabled": True, "rollout_pct": 0, "allow_user_ids": allow}), key=ADMIN)
+        check(status in (200, 201) and f["allow_user_ids"] == allow, f"PUT the flag recovery.checkin: {status} {f}")
+    recovery_flag([R_ID])
+    try:
+        status, _, put1 = raw("PUT", f"/v1/recovery/checkins/{day_r}", jbody(body_r), key=KEY_R)
+        check(status == 200 and put1["date"] == day_r and put1["sleep_duration_min"] == 480 and 0 <= put1["recovery_score"] <= 100
+              and put1["confidence"] in ("medium", "low") and put1["superseded"] is False and put1["confounders"] == [], f"PUT a check-in: {status} {put1}")
+        check(set(put1["components"]) == {"wellness", "wellness_absolute", "wellness_personal", "duration", "regularity", "n2r"},
+              f"components: {put1['components']}")
+        status, _, put2 = raw("PUT", f"/v1/recovery/checkins/{day_r}", jbody(body_r), key=KEY_R)
+        check(status == 200 and put2 == put1, f"the same check-in twice is one check-in: {put2} vs {put1}")
+        check(raw("PUT", f"/v1/recovery/checkins/{day_r}", jbody({**body_r, "perceived_freshness": 11}), key=KEY_R)[0] == 422, "freshness 11 is 422")
+        check(raw("PUT", f"/v1/recovery/checkins/{day_r}", jbody({**body_r, "mood": 1}), key=KEY_R)[0] == 400, "an unknown field is 400")
+        check(get(f"/v1/recovery/checkins/{day_r}", key=KEY_R) == put1, "GET the check-in")
+        check(get(f"/v1/recovery/checkins?from={day_r}&to={day_r}", key=KEY_R) == [put1], "the range read lists it")
+        status_r = get("/v1/recovery/status", key=KEY_R)
+        check(set(status_r) == {"date", "source", "confidence", "recovery_score", "needs_checkin", "checkin", "suggested_bedtime",
+                                "suggested_wake_time", "suggestion_basis"}, f"status keys: {sorted(status_r)}")
+        if day_r == datetime.now(tz_r).date().isoformat():  # not a run in the first minutes after local midnight
+            check(status_r["source"] == "checkin" and status_r["checkin"] == put1 and status_r["needs_checkin"] is False
+                  and status_r["recovery_score"] == put1["recovery_score"], f"status: {status_r}")
+        check(raw("DELETE", f"/v1/recovery/checkins/{day_r}", key=KEY_R)[0] == 204, "DELETE the check-in")
+        check(raw("DELETE", f"/v1/recovery/checkins/{day_r}", key=KEY_R)[0] == 204, "DELETE again is 204")
+        check(raw("GET", f"/v1/recovery/checkins/{day_r}", key=KEY_R)[0] == 404, "the deleted check-in is 404")
+    finally:
+        recovery_flag([])
+    status, _, _ = raw("PUT", f"/v1/recovery/checkins/{day_r}", jbody(body_r), key=KEY_R)
+    check(status == 404, f"the flag back to dark: {status}")
+    ok("recovery without a watch: dark 404s, then a check-in saved twice, read, listed, in the status, deleted; the flag back to dark")
+else:
+    ok("recovery without a watch: the dark 404s and the open reads (the round trip needs ADMIN_API_KEY, apikey mode)")
+raw("DELETE", "/v1/me", key=KEY_R)
 
 # ---- workouts across midnight -------------------------------------------------
 # An 80-minute run from 23:20 to 00:40 local, 40 days back (outside every window

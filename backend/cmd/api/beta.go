@@ -28,6 +28,8 @@ var gateOpen = map[string]bool{
 	"POST /v1/me/consent": true, "DELETE /v1/me/consent": true, "POST /v1/feedback": true,
 	"GET " + nutritionDiaryExportPath: true,
 	"POST /v1/app-attest/challenge":   true, "POST /v1/app-attest/keys": true, "POST /v1/app-attest/token": true,
+	// Reading and erasing the status stay open like the diary export (D332); setting it is a feature.
+	"GET /v1/me/status": true, "DELETE /v1/me/status": true,
 }
 
 // DELETE /v1/me/connections/{provider} is open too (isDisconnect): ending a connection is never gated.
@@ -61,7 +63,19 @@ func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 422, "app_version has at most 64 characters")
 		return
 	}
-	if err := h.st.GrantConsent(r.Context(), userOf(r).ID, p.PolicyVersion, p.AppVersion); err != nil {
+	u := userOf(r)
+	err := h.st.GrantConsentSeen(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev)
+	if errors.Is(err, store.ErrConsentChanged) {
+		// Another grant or a withdrawal committed after this request read the account (D319): nothing is recorded
+		// and the newer state stays. Not a 204: the consent the user agreed to is not in force. The app shows an
+		// error on the consent step (any status but 422), and agreeing again is a new request that reads the account.
+		metrics.Consents.WithLabelValues("superseded").Inc()
+		h.log.InfoContext(r.Context(), "consent superseded", "policy_version", p.PolicyVersion)
+		httpx.WriteCodedError(w, r, http.StatusConflict, model.CodeConsentChanged,
+			"the account's consent changed while this request was on its way: read GET /v1/me and agree again if consent is still needed")
+		return
+	}
+	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}

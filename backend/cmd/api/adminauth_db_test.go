@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -78,6 +79,54 @@ func (d *adminDB) token(sub uuid.UUID, mod func(jwt.MapClaims)) string {
 		mod(c)
 	}
 	return d.jwks.sign(d.t, c)
+}
+
+func TestAdminPutFlagRejectsDeletedUserIDs(t *testing.T) {
+	d := newAdminDB(t)
+	ctx := context.Background()
+	const key = "test.allowlist"
+	const path = "/v1/admin/flags/" + key
+	before, _, err := d.st.PutFlag(ctx, model.FeatureFlag{Key: key, RolloutPct: 10, AllowUserIDs: []uuid.UUID{d.target.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	put := func(id uuid.UUID) answer {
+		body := fmt.Sprintf(`{"enabled":true,"rollout_pct":25,"allow_user_ids":[%q,%q]}`, d.target.ID.String(), id.String())
+		return do(d.srv, http.MethodPut, path, testAdminKey, body)
+	}
+
+	invalid := adminReq("invalid")
+	a := put(d.tombed)
+	var failure struct {
+		Error string `json:"error"`
+	}
+	if a.status != http.StatusBadRequest || json.Unmarshal([]byte(a.body), &failure) != nil || !strings.Contains(failure.Error, d.tombed.String()) {
+		t.Fatalf("PUT with deleted id %s: %d %s", d.tombed, a.status, a.body)
+	}
+	if got := adminReq("invalid") - invalid; got != 1 {
+		t.Errorf("invalid admin requests increased by %v, want 1", got)
+	}
+	all, err := d.st.Flags(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(all, func(f model.FeatureFlag) bool { return f.Key == key })
+	if i < 0 {
+		t.Fatalf("flag %s missing after rejected PUT", key)
+	}
+	after := all[i]
+	if after.Enabled != before.Enabled || after.RolloutPct != before.RolloutPct ||
+		!slices.Equal(after.AllowUserIDs, before.AllowUserIDs) || !after.UpdatedAt.Equal(before.UpdatedAt) {
+		t.Fatalf("flag changed after rejected PUT: before %+v, after %+v", before, after)
+	}
+
+	neverSeen := uuid.New()
+	a = put(neverSeen)
+	var updated model.FeatureFlag
+	if a.status != http.StatusOK || json.Unmarshal([]byte(a.body), &updated) != nil ||
+		!slices.Equal(updated.AllowUserIDs, []uuid.UUID{d.target.ID, neverSeen}) {
+		t.Fatalf("PUT with never-seen id %s: %d %s", neverSeen, a.status, a.body)
+	}
 }
 
 // audit lists the audit rows since the test began.

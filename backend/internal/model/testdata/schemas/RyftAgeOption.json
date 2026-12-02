@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "age": {
+      "type": "number"
+    },
+    "current": {
+      "type": "number"
+    },
+    "input": {
+      "type": "string"
+    },
+    "target": {
+      "type": "number"
+    },
+    "unit": {
+      "type": "string"
+    },
+    "years_gained": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "age",
+    "current",
+    "input",
+    "target",
+    "unit",
+    "years_gained"
+  ],
+  "title": "RyftAgeOption",
+  "type": "object"
+}

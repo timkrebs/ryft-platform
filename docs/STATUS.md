@@ -1,8 +1,362 @@
 # RYFT platform — status
 
+## Train writes need a consent (2026-12-01, D338)
+
+- **Done:** `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`,
+  `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` answer `403 consent_required` without a current consent
+  (warn acts as on), before the body is read. Train `DELETE`s and reads stay open. Found by a Codex review of the
+  app's #171. API.md changelog 2026-12-01. The app needs no change.
+- **On merge:** `deploy.yml` rolls `api`; no migration, no flag, no site change. Nothing for the operator to run.
+- **Open:** follow-ups in D338 (journal, behaviors, the rest of `PATCH /v1/me`, `POST /v1/recompute` after a
+  withdrawal); the gate→commit window (D300's in-transaction re-check) is not closed for Train.
+
+## RFT-141 RYFT Age goes live: privacy 2026-12-01 (2026-12-01, D337)
+
+- **PR `legal: privacy 2026-12-01 names RYFT Age`:** the page, `privacy-versions.json`, `PRIVACY_POLICY_VERSION` and
+  `CONNECT_MIN_POLICY_VERSION` (config.env, compose), the version in `NamesRyftAge` and `NamesProfileBody`. The merge
+  puts it into force; every user consents again.
+- **The owner, in order:** (1) right before the merge, `scripts/sql/consent_smoke_account.sql` with `2026-12-01`
+  (SQL editor as `postgres`), then merge, nothing else in between; (2) consent in the app; (3) the rescore job
+  (OPERATIONS.md → Rescoring → Every account on GCP); (4) `age.enabled` to 100 % (OPERATIONS.md → RYFT Age → Going live).
+- **Open:** the app has no RYFT Age screen and its consent summary names neither RYFT Age nor heart-zone minutes
+  (app RFT-142); the `limited` threshold on the owner's 90 days (docs/work/2026-12-01-ryft-age-go-live/threshold.md);
+  the legal review (RFT-155).
+
+## RFT-141 RYFT Age: three PRs ready (2026-11-30, D333–D336)
+
+- **#290** `docs: RYFT Age, the contract`: the `GET /v1/age` contract, the day's `heart_zone_minutes` and
+  `hr_minutes_awake`, D333–D336, `docs/RYFT_AGE.md`, and the January privacy lines (`docs/work/2026-11-30-ryft-age-platform/`).
+- **#292** `scoring: heart-zone minutes per day`: model 2026.11.3. The values are stored only under a consent that
+  names RYFT Age, for adults (19 calendar years after the birth year).
+- **#293** `age: the model, the weekly rows and GET /v1/age`: migrations 0083–0085, behind `age.enabled` at 0 %.
+- Merge them in this order: #290, then #292, then #293. After each merge, merge `main` into the next PR; the shared hunks are identical.
+- **Open:**
+  - The paper check against Supplementary Table 1: the PDF can't be read from `plattform/`.
+  - The `limited` threshold (300 awake heart-rate minutes) on the owner's own two weeks.
+  - ~~The privacy version that names RYFT Age~~: 2026-12-01 (D337, above); the rescore after it is in force.
+
+## M3 implementation (behind today.recommendation)
+
+The day reads compute the strain target, sleep regularity and social jetlag. The status switch stores local-day
+periods, marks Trends and makes the Nutrition plan protective for sick days. Migrations 0081 and 0082 (renumbered
+after #283's 0079/0080) ship the flag at 0 % and add the status table. Setting a non-normal status and applying stored periods require a
+privacy version that names the data. Status history and removal remain available. Frozen Nutrition plans hold no
+status: readers apply the sick mode per date under the flag and the naming grant. A status write must be made under
+the same grant that admitted the request. See D331 and D332 (Codex round 1).
+
+## C1 PR 6: muscle freshness is served (2026-11-27, D309)
+
+Done (branch `feat/muscle-freshness`): `GET /v1/days/{day}` serves `DayDetail.muscles` as the D304 contract says. It is `null` before the account's first completed session, then 18 entries. The model is pure (`internal/scoring/freshness.go`, pinned in `freshness_test.go`, SCORING.md → Muscle freshness): hard sets (primary × 1, secondary × ½, cardio × 0.3), a decay per muscle size, 40 right after ten primary sets. It reads one store query (`internal/store/freshness.go`, `MuscleHistory`), scoped to the user on every joined table. Review: `docs/work/2026-11-27-muscle-freshness/review.md` (with Codex round 1: the next local date's first instant on a skipped midnight, and a read bounded to 90 days through a new index). It is computed on read: no model version, no new HealthKit type, so the D304 guard is untouched. Migration 0078 adds the index `session_sets_user_completed` (a plain `CREATE INDEX`, SHARE lock on `session_sets` for the build). Merge runs `deploy.yml`'s migrate job (0078), then rolls the api with the new field; nothing else changes. Open: the constants are a heuristic for the beta to tune.
+
+## Aikido RFT-78 and RFT-74 triaged (2026-11-30, D330)
+
+- **RFT-78 (incomplete deletion): refuted.** Account deletion reaches every user-keyed table (explicit or by cascade),
+  Supabase auth, the Apple grant and the provider grants. What stays is bounded and decided (triage:
+  `docs/work/2026-11-30-aikido/triage.md`). PR `store/delete-coverage-guard` adds `store/delete_coverage_test.go`: a
+  new table holding a user id now fails CI unless it has a foreign key to `users` or a written reason. Tests only; the
+  merge rolls nothing.
+- **RFT-74 (data authenticity): one real gap, PR #284.** A synced workout could claim the reserved `ryft-direct-` or
+  `ryft-session` source; it is now ignored and counted `ignored.workouts.unknown_type`. The merge rolls `ingest`.
+- Open for others: a provider's deregistration notice after a withdrawal (connect owner, Garmin phase 2), the merge's
+  transactional recheck (D302), the APNs token's ownership (#231), automatic erasure after a withdrawal (B-6).
+
+## Nutrition ETL after #272's writes: the Foundation counts, the next SR Legacy heads (2026-11-29, D325)
+
+The user ran #272's image, apply and eight jobs on 2026-11-29 (results: the root `docs/work/2026-11-26-nutrition-portions-v2/plan.md`).
+- **Foundation 0 inserted / 40 updated / 379 unchanged is correct.** #272's "at least 29 inserted" was wrong. It was
+  498 − 469 *processed* rows. The write is keyed by FDC ID (`(provider, external_id)`), and the checksum leaves out
+  the release, so an FDC ID already in `nutrition.food_sources` is never `inserted`. All 419 accepted IDs were there:
+  498 is `processed`, 419 `accepted`. Earlier Foundation writes could already have read 2026-10-29, and a new ID
+  among the rejects is never written. The 40 `updated` are known IDs whose content changed, mostly #272's relabelled
+  portions. To see the ZIP of each Foundation row's last content change (read-only, as the owner in the SQL editor;
+  `unchanged` rows keep the version of the write that last changed them):
+  `SELECT dataset_version, count(*), min(imported_at), max(imported_at) FROM nutrition.food_sources WHERE provider='usda' AND dataset_version LIKE '%:foundation:%' GROUP BY 1 ORDER BY 2 DESC;`
+  Compare the digest at the end with the 2026-10-29 dry run's `sha256`.
+- **Next portion heads** (PR `etl/sr-legacy-heads-2`, `etl: map the next SR Legacy portion heads`): `ear` (Kolben,
+  only on corn: other ears, pork's, keep the English source label), `roast` (Braten), `quart` (US-Quart, named, not converted: liquid or dry), `inch` (grams, like `cubic inch`), with
+  plurals. Labels only, no grams. The USDA version gains `usda2` (`py-etl4:staples3:<kind>:usda2:<sha256>`). Without
+  it the relabelled rows would be `conflict` (same version, new checksum) and nothing would be relabelled. Expected SR Legacy `unmapped_head`: 1,332 minus these eight spellings' counts
+  in `sr-legacy-unmapped-heads.json` (this session could not read it). No image and no jobs now; the heads ship
+  with the next ETL image, whose writes show the relabelled foods as `updated`. Rule (D325): never run an older
+  image's write after a newer one; it would put the old labels back.
+
+## Training load: the fallback follows each rollup (2026-11-29, D308, D321, D324, PR #268)
+
+Done (branch `feat/training-load`): `DailyScore.training_load` on both day reads, computed on read. Migration **0075**
+adds `daily_scores.hr_workouts` (the workouts each date's curve integrated); the API adds a workout's average-heart-rate
+load or rating only when no row lists it. A date's rollup also stores again the load of the day before's workout that
+reaches past its midnight (a change after midnight rescores that date only). No scoring model bump, no stored number
+moves (the golden files gained only `hr_workouts`). Merge applies 0075 and rolls api and scoring. Merged with
+main on 2026-11-29: #276 holds 0073 and 0074 and D320, so this PR's migration is 0075 and its decision D324 (was D320).
+
+Open:
+- **Required after the deploy: the rescore.** Every row is NULL then, and on dates with heart rate the ratings and
+  average-heart-rate loads are withheld until the row is rescored (the load reads short, never doubled). Production has
+  no bulk runner (D246); per account, with that account's own access token, once:
+
+  ```bash
+  curl -fsS -X POST https://api.ryftlab.de/v1/recompute -H "Authorization: Bearer $ACCESS_TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d "{\"from\":\"$(date -v-399d +%F 2>/dev/null || date -d '-399 days' +%F)\",\"to\":\"$(date +%F)\"}"
+  ```
+
+  Accounts whose token the operator does not hold fill in through their own recompute or their syncs. The operator's
+  pass over the testers (the list from `GET /v1/admin/users`, no emails) is in #268's body. Decide whether to
+  build an operator-side backfill (a scoring-tick pass over `hr_workouts IS NULL` rows, or a Cloud Run job for
+  `scoring rescore`).
+- D321's accepted residuals (e)–(h): `touchedDays`' + 24 h on a spring-forward night, no DST tests, the rolling-deploy
+  overlap, the launch state above.
+
+## Nutrition ETL follow-ups: BLS rejects, two preset portions, the newest Foundation release, more German labels (2026-11-27, D313, D318, D323)
+
+Done (PR #272, `fix/nutrition-etl-followups`): BLS energy counts fibre at 2 kcal/g with a 2 kcal floor (`bls2`), and
+since D318 the BLS 105 g mass guard counts fibre too. Over the committed extract: 7,104 accepted, 16 rejected (12
+organic acids/polyols, 3 additives without fat, 1 H764400 Sojamehl vollfett over 105 g), 20 twins skipped by design.
+Salatgurke ½ = 200 g and Naturjoghurt 1 Becher = 150 g as curated preset defaults (`preset_grams`, staples 3). USDA
+never falls back to an older release. ~40 more portion heads and 11 qualifiers, plus `unmapped_heads`.
+Codex's reviews (D318, D323): every USDA write needs the dry run's digest (`--foundation-sha256`/`--sr-legacy-sha256`),
+a local ZIP too, hashed and extracted from one staged copy. Every selected source is checked and every USDA and BLS
+row read before the first write (OFF's Parquet schema included); then USDA, BLS, OFF. The job's default execution
+and the monthly schedule are dry runs, and OFF is written by hand (`infra/gcp/README.md`, Nutrition, step 5). No
+Foundation retirement and no migration in this PR (D323; brief: `docs/work/2026-11-29-foundation-retirement/brief.md`).
+Verified locally: `test_followups.py` (25). `test_etl.py`, `test_bls.py` and `test_staging.py` (duckdb, httpx,
+psycopg) run in CI only. Reviews: `docs/work/2026-11-27-etl-followups/review.md`.
+
+Open, the user's (needs a new image and a Terraform apply; commands and expected counts in the PR body):
+1. After the merge: `gh workflow run deploy.yml --ref main -f publish_nutrition_etl=true`; take the digest from the
+   run's **Nutrition ETL image** summary.
+2. Pin it in the local `infra/gcp/terraform.tfvars` (`nutrition_etl.image_digest`), then
+   `terraform -chdir=infra/gcp plan -out=nutrition-etl-followups.tfplan`. The job's image and its args change (`--write`
+   dropped). Apply that file.
+3. Dry runs, then writes with the dry runs' `sha256`: BLS, Foundation, SR Legacy, then OFF, as in the PR body. Once
+   this image is pinned, the older write commands further down this file (portions v2 step 4, ETL memory step 4) no
+   longer work as written: a bare execution is a dry run, and a USDA write needs its digest flag.
+4. From then on the OFF write is yours, after a monthly dry run shows a new OFF revision (`infra/gcp/README.md`,
+   Nutrition, step 5).
+5. Later: Foundation retirement (a restricted DB function, the reviewed list, a plan for saved items), per the brief.
+   Until then, replaced Foundation foods stay searchable beside their successors.
+
+## Privacy 2026-11-28, D304's bundled version (2026-11-28, D315, D322; #274, ready for the operator, not merged)
+
+One new version for everything (the user's decision A): resting energy, heart-rate recovery and body weight from
+Apple Health; goal, sex and weight on the profile and what is computed from them (training load, muscle recovery,
+net energy, VO₂ max change, heart-rate recovery, active time); the sync analytics events (app #137) and the Quick
+log action (D314). `PRIVACY_POLICY_VERSION` and `CONNECT_MIN_POLICY_VERSION` move to 2026-11-28, so every user
+consents again. #266 (with D316) and #267 are merged; #274 is merged with `main` and sets
+`profileBodyPolicyVersions = "2026-11-28"` (`model/account.go`, both gates) with tests. The consent-grant fix (D319,
+D320, #276) is merged; #274 merged main again on 2026-11-29 and took #276's `consent_smoke_account.sql` and its test;
+its Codex triage is D322 (was D318, which #272 holds). **Open:** #274's operator sequence in its body: (0) #276 deployed
+and the cutover check below returns no rows; (1) the smoke account's 2026-11-28 grant with nothing else merging;
+(2) the merge; (3) the deploy and site jobs green and `make smoke-prod`; (4) the way back on a rollback.
+`sync.fitness_types` stays off until the operator turns it on. Every later policy PR adds its version to that list.
+App Privacy and the app's consent list: #274's body.
+
+## A consent grant makes its version current (2026-11-29, D319)
+
+Done (branch `store/consent-grant-current`): `POST /v1/me/consent` for an older version than the user's newest grant (the
+services rolled back to the revision that requires it) now inserts a row and makes it current; before it answered `204`
+and changed nothing, and the user stayed locked out with `403 consent_required`. A grant of the version that is already
+the newest keeps its row and `granted_at`. After Codex's review:
+- A grant whose request saw an account state that has since changed records nothing (`superseded`). This covers a delayed grant from the retiring revision.
+- A withdrawal is stamped after the grant it waited for.
+- `granted_at` increases strictly per user.
+- The readers share one selection (`currentConsentSQL`).
+
+After Codex's second pass:
+- Every grant that records and every withdrawal (an empty one too) moves a per-account consent revision
+  (`users.consent_rev`, migration `0073`; 0070 and 0071 are held by #270 and #271) under the lock. A grant records only while the revision is the one its request
+  read, so a grant read before another device's grant and withdrawal can no longer undo the withdrawal.
+- A refused grant answers `409 consent_changed`, not `204`. Today's TestFlight build shows its error on the consent step
+  and the next tap reads the account again.
+- Grants and withdrawals are dated after every earlier consent event of the account, and the sync recheck compares grant ids.
+- `scripts/sql/consent_smoke_account.sql` makes the version the only unrevoked consent (also an already-granted one
+  after a rollback), dates and revises like the app, and raises if the version would not end up current.
+
+After Codex's third pass (D320; the last code round, later edge cases get a D-record):
+- Auth reads the consent and the revision in one snapshot.
+- The admin merge keeps the destination's withdrawal and reports `withdrawn`.
+- DeleteUser takes `lockApply`, which removes the deadlock with a withdrawal.
+- Each provider-inbox revision is bound to the grant it was admitted under (`provider_inbox.consent_id`, migration
+  `0074`).
+- The overlap of old and new writers at a traffic switch is at most 60 s (the api's request timeout). It is accepted
+  and detected, not fenced.
+
+On merge, `deploy.yml`'s migrate job applies `0073` and `0074`. Each is one column, with a default or nullable, and
+no backfill. Then the services built from `backend` roll; the site is unchanged. **Once the deploy is green**, run
+the cutover check once in the Supabase SQL editor (read-only). `<from>` and `<to>` are the deploy run's start and
+end in UTC (`gh run list --workflow deploy.yml --limit 1`, then `gh run view <id>`):
+```sql
+SELECT r.user_id, r.revoked_at, g.granted_at FROM consents r
+JOIN consents g ON g.user_id = r.user_id AND g.kind = 'health_processing' AND g.revoked_at IS NULL
+  AND g.id > r.id AND g.granted_at BETWEEN r.revoked_at - interval '2 minutes' AND r.revoked_at + interval '2 minutes'
+WHERE r.kind = 'health_processing' AND r.revoked_at BETWEEN '<from>'::timestamptz AND '<to>'::timestamptz + interval '1 minute';
+```
+Expect no rows. Each row is an account whose withdrawal the old revision may have recorded without the revision
+(D320): ask the tester, who withdraws again in the app if they meant to. This check belongs in #274's sequence,
+after "#276 merged and deployed" and before #274 merges. Run it again after any revert past #276. **It must land and be deployed before #274 (privacy 2026-11-28) merges**:
+#274's rollback target has to contain it. #274 then merges main and takes this PR's `consent_smoke_account.sql` and its
+test.
+
+## The remote flag `app.structure_v2`, off (2026-11-28, D314)
+
+Done (branch `feat/flag-structure-v2`): migration **0072** seeds `app.structure_v2` enabled at 0 % with an empty allow-list, so `GET /v1/config` answers `false` for every account and `GET /v1/admin/flags` lists it. No endpoint checks it; the app (#155: new tabs, Profile behind the avatar, Quick log) does. API.md flag table, paragraph and changelog; OPERATIONS → Feature flags. 0068 and 0069 are on main; 0070 (#270) and 0071 (#271) are held by open PRs (checked 2026-11-29); the gap is safe (the migrator applies by set). Merge runs the migrate job (0072) and rolls the services; nothing else changes. For the next privacy version (D304's bundle): "which action you chose in Quick log" joins the analytics events. Open: testers on the allow-list (the user, OPERATIONS → Feature flags → `app.structure_v2`).
+
+## C1 PR 1: goal, sex and weight on the profile (2026-11-27, D306)
+
+Done (branch `feat/profile-goal-body`): migration `0068_profile_goal_body.sql` (four nullable `users` columns). `GET`/`PATCH /v1/me` always carry `goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at`. `goal` can be set now. Setting `sex` or `weight_kg` answers `403 consent_required` until a policy version names them (`model.NamesProfileBody`, empty); clearing them to `null` needs no consent (D316). The HealthKit weight is also read only while `sync.fitness_types` is on (not seeded). The newest weigh-in wins, and a tie goes to manual. The goal→Nutrition table is in `scoring.NutritionGoalFor`. On merge, the migrate job adds the columns and api, ingest and scoring roll. Nothing changes for an account until it sets a goal.
+
+Open: PRs 2–6 of the C1 plan. The next privacy version adds itself to `model.NamesProfileBody` in the PR that ships its text.
+
+## Legal pages for today's RYFT and the partner programs (2026-11-26, D290; revised 2026-11-27)
+
+Privacy 2026-11-26 and terms 2026-11-26 (new versions; the old ones stay), the support page and the Impressum,
+rewritten for GCP, Firebase Hosting and Supabase, Apple or Google sign-in, the dark food diary, the usage analytics,
+the report form and the planned Garmin and Suunto connections. Revised on 2026-11-27 to today's RYFT: App Attest in
+`warn`, the no-watch morning check-in, BLS 4.0 (credited on `/licenses`) and a section of its own for the usage
+analytics (privacy §7; later sections renumbered). No `TODO(user)` renders on the site (2026-11-27), and no personal
+details: the Impressum names RYFT and the support email, with a postal address for service on request by email
+(incomplete under § 5 DDG until a business or service address exists, Linear RFT-156 A1); privacy and terms name "the
+provider named in the legal notice"; the open points are tracked in `web/docs/LEGAL_CHECKLIST.md` (U1-U15). It
+supersedes the C2 draft (#228). Sources: `docs/work/2026-11-26-legal-partners/facts.md` and `…/revision-2026-11-27.md`;
+partner requirements: `…/partners.md`.
+
+**Published under the user's rule of 2026-11-27:** legal questions don't block work. The most conservative sound text
+goes out now, the open points stay in LEGAL_CHECKLIST, and a lawyer reviews it later (Linear RFT-155). **Merging bumps
+`PRIVACY_POLICY_VERSION` to 2026-11-26, so every user is asked to consent again** before the next upload. The
+merge puts 2026-11-26 into force: CI, `deploy.yml` (no migration), api and ingest roll with the new version, and the
+`site` job ships the pages and checks that `/privacy` shows 2026-11-26. `CONNECT_MIN_POLICY_VERSION` moves to
+2026-11-26 with it (U14, decided; no connection is live). Privacy and terms say "in force from 2026-11-27" (the
+planned merge day); the version id stays 2026-11-26 (no guard ties the two). App Attest is described as "being introduced", so the text holds under `off` until #263 (`warn`).
+Rule until the version that describes N2R and coaching: no tester on `recovery.checkin`'s allow-list who is also in
+the N2R or coaching pilot (a check-in feeds the N2R bedtime and the coaching readiness, D300; review R3). Before
+`recovery.checkin` goes on, the app's consent checkbox should name what you enter, not only Apple Health (R12, app).
+After the merge (read-only):
+
+```bash
+for s in api ingest; do gcloud run services describe "$s" --region=europe-west1 --project=ryftlab-prod --format=json \
+  | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "PRIVACY_POLICY_VERSION") | .value'; done
+make smoke-prod
+```
+
+## C1: goal, training load, net energy and the Fitness tiles, the contract, docs only (2026-11-27, D304)
+
+Done (branch `docs/fitness-contract`): `docs/API.md` gains `User.goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at` (and `UserPatch`), with the goal ↔ `GoalProfile.goal` table. `DailyScore` gains `training_load` (cardio and muscular: 7 d against 28 d, the band, `state`, coverage; computed on read), `energy` (intake, active, resting, net, `missing`, `confidence`), `vo2max`, `vo2max_delta_7d`, `hrr_bpm` and `active_min`. `DayDetail` gains `muscles`. `POST /v1/sync` gains `basal_energy`, `heart_rate_recovery`, and `body_mass` for everyone. The server stores the new types only while the flag `sync.fitness_types` is on and the consent is to a policy version that names them. A `PATCH` of `sex`/`weight_kg` needs that consent too. The Swift mirror and a changelog entry are in; the examples are `http` blocks. The plan and the implementation order are in `docs/work/2026-11-27-fitness-contract/plan.md`. Merging deploys nothing new.
+
+PR 3 (branch `feat/sync-fitness-types`, D307): `POST /v1/sync` knows `basal_energy` and `heart_rate_recovery` and takes `body_mass` beyond the pilot, all behind the flag `sync.fitness_types` (migration 0069, dark) and a consent to a policy version in `model.NamesProfileBody` (empty). `GET /v1/config` reports the flag `true` only when both hold. Until the privacy update nothing new is stored.
+
+Training load (branch `feat/training-load`, D308) serves the Fitness training load on both day reads, computed on read with no flag or scoring model bump (migration 0075 since D321: see the top entry).
+
+PR 4 (branch `feat/net-energy`, D310; PR 3 is on main as #267, D307): `GET /v1/days` and `GET /v1/days/{day}` serve `DailyScore.energy`, assembled on read: diary intake (only while `nutrition.enabled` or `nutrition.diary_enabled` is on), the stored `active_kcal` and a new stored `resting_kcal` (migration 0076, was 0070, the day's `basal_energy`), net, `missing`, `confidence`, `partial_day`. The Henry estimate is pinned but gets only `birth_year` until PR 1's weight and sex are on main; with the flag off every day shows `resting` missing and `net_kcal: null`. No model bump.
+
+Open: the other implementation PRs (plan.md, about 9–10 days). The bundled privacy update (basal energy, heart-rate recovery, body mass from Apple Health, sex, weight, goal) must be live before the flag goes on. The app sends the types only while the flag is `true`. Reviews: `docs/work/2026-11-27-fitness-contract/review.md`.
+- V7 (#270, `docs/work/2026-11-27-fitness-contract/review-pr4.md`): write the runbook for erasing health data on request after a consent withdrawal (policy §8); it must cover `daily_scores`, including `resting_kcal`.
+
+PR 5 (branch `feat/fitness-tiles`, D311) implements VO₂ max, its 7-day change, heart-rate recovery and active time on both day routes. Migration 0077 (was 0071) adds active minutes for model 2026.11.2. Older rows show `active_min: null` until rescored. After the deploy, each account rescores itself with `POST /v1/recompute` using its own token (OPERATIONS.md → Rescoring; there is no bulk runner on Cloud Run, D246). Until the bundled privacy update is live and `sync.fitness_types` is on, `hrr_bpm` stays `null`. Review: `docs/work/2026-11-27-fitness-contract/review-pr5.md`.
+Since the verify pass (2026-11-30): scoring stores `active_min` only under a current consent to 2026-11-28 (or a later version that names it), else `NULL`. Open: a grant of 2026-11-28 does not rescore the days already scored without it; they keep `active_min: null` until scored again (D311). Either rescore an account after its grant (`POST /v1/recompute` with its token) or decide whether the consent route should queue that rescore.
+Since Codex round 2 (2026-11-30, D311): all four tiles, `vo2max` included, are `null` without a covering consent; `vo2max_delta_7d` is `null` when day − 7 has no stored score; a workout's or Train edit's every overlapped local date is queued (DST-safe); `active_min` is rechecked under the consent lock when stored. Open: a Train session completed across midnight, and an imported session, queue only their start date (`session.completed` carries one `Day`), so the end date's active time waits for the next sync of that date.
+
+## The sync button: the sync status is served (2026-11-27, D297, D301)
+
+Done (branch `feat/sync-status`): `GET /v1/me/sync` answers `sources`, `freshness` and `scores_pending_since` as the contract says; the API.md examples are typed and decode. Scoring closes the queued days of an account without consent (`score_queue.closed_reason`, migration 0067), so they stop holding `freshness`. Five queries per uncached call, plus one flag read per listed provider. Not tracked: the N2R baseline, the briefing and the pilot's partner deliveries (D297). Merge applies **0067**, after #260's 0064–0066 already on main (a column, an index, two grants; rollback-safe); the api and scoring roll with it. Open: the behaviour tests, review, F1 (`MarkScored` exact).
+
+## No-watch recovery: the implementation, dark (2026-11-27, D291–D295, D298, D299, PR #260)
+
+Done: the contract of #255 is served behind `recovery.checkin` (enabled, 0 %, empty allow-list). The morning check-in (`PUT`/`GET`/`DELETE /v1/recovery/checkins/{date}`, the range route), `GET /v1/recovery/status`, the session RPE (`PUT`/`DELETE /v1/workouts/{id}/rpe`, `Workout.session_rpe`, `session_rpe_load`), `CoachingBriefing.recovery` and readiness from a check-in where the HRV path is `UNKNOWN` (`LOW_RECOVERY_UNEXPLAINED`, `ACUTE_LIFESTYLE_SUPPRESSION` with the journal confounders, the protective plan for `journal_sick`), `readiness_display` on every briefing (not behind the flag), `N2RScore.bedtime_source` with the check-in bedtime as N2R's live fallback, and rated workouts without HR or power in the coaching load only (Banister TRIMP with `r = RPE/10`). One wearable-night rule decides the tiers, `needs_checkin`, `superseded` and the readiness path. The flag is a kill switch. Migrations **0064** `recovery_checkins`, **0065** `workout_ratings` (composite FK to `workouts`, D299), **0066** the flag seed (0061–0063 are the BLS import's, #257 and #259). D296 and D297 went to #257 and #258 while this ran, so this work's own decisions are **D298** (the score's details) and **D299** (store and routes). Scoring model **2026.11.1** (`affects: []`): the golden files change in `model_version` only; no stored daily number, day strain or `WorkoutDetail.trimp` moves. Reviews: `docs/work/2026-11-26-no-watch-recovery/review-impl.md`.
+
+On merge: `deploy.yml`'s migrate job runs 0064–0066; api, ingest and scoring roll (the model version, the fold's rating move). Nothing changes for any account: the flag is at 0 %.
+
+Open: the privacy text (#252 or the next version, the sentences in `implementation.md` → Privacy) before any tester goes on the allow-list; then one tester (OPERATIONS → Feature flags → `recovery.checkin`). The app builds the check-in screen, the RPE prompt and `readiness_display` copy.
+
+## The sync button: the sync status contract, docs only (2026-11-27, D297)
+
+Done: `docs/API.md` → `GET /v1/me/sync` → The sync button. The route gains `sources` (per source: `healthkit` or a provider id, `last_sync_at`, `status` `ok`/`pending`/`error`, `reason`), `freshness` (`current`/`scores_pending`) and `scores_pending_since`. No new route; `POST /v1/sync` is unchanged and does not wait for scoring. "Scores pending" means one of two things. A day is queued that is today, yesterday, or a past day queued in the last 10 minutes (its rescore reaches today). Or a connection's delivery is not stored yet. Not tracked: the N2R morning baseline, the briefing built on it, and the pilot's partner deliveries, all on the 15-minute tick (D297 says why). Garmin and Suunto are listed only while a connection is live, served and flagged on. The app rule (five steps, polling bounded at 3 minutes) is in the section. The Swift mirror and a changelog row are in. The examples are `http` blocks until the server has the types.
+
+Open: the implementation (`docs/work/2026-11-27-sync-status/implementation.md`: one migration with a column grant and a partial index, the api reads, tests; follow-up F1 makes `MarkScored` exact). One code-reviewer pass and a re-verification (`review.md` there): blocker 2 is fixed; blocker 1 is resolved by not tracking the tick-driven N2R and pilot work and documenting the up-to-15-minute lag. The open question: should an event-driven N2R refresh make it trackable? Merging this PR deploys nothing new: `deploy.yml` rolls the services unchanged, and the site job has no change.
+
+## G4: the full BLS 4.0 catalog with German names (2026-11-27, D296)
+
+**Data PR (`data/bls-4-0`):** the extract is committed: 7,140 foods from the user's file (sha256 `524bbefe…8c60`, 1.58 MB CSV, 33 components, 0 unparsed cells). The real file needed three converter fixes, each in D296. BLS markers (`TR`, `<LOD`, `<LOQ` → 0; `-` → unknown). Codes with letters (`M5B1600`; 772 foods, plus migrations **0062/0063** widening `nutrition_bls_attribution`). EPA/DHA headers with a colon (`F20:5CN3`). 20 twins (the staples' raw or matching state, list in D296). Local dry run: 7,140 processed, 7,026 accepted, 20 skipped twins, 94 rejected (91 `atwater_deviation`, among them kale, raspberries, celeriac and coffee: BLS energy uses EU factors; a follow-up is proposed in D296). The per-food attribution is now the publisher's exact citation with the DOI.
+
+Earlier, code done: `scripts/etl/bls_convert.py` turns the official `BLS_4_0_Daten_2025_DE.xlsx` into a committed extract (`scripts/etl/data/bls_4_0.csv` and its manifest). The ETL then imports ~7,140 foods. Each gets its German and English name, ~30 nutrients per 100 g, a category hint and a `food_form`, but no portions. They also get curated DACH synonyms as aliases (40 groups, `scripts/etl/bls_curation.v1.json`). BLS foods that duplicate a curated staple (twins) are left out. Migration 0061 ranks a curated staple ahead of a BLS food on an exact-name tie. The licence is CC BY 4.0; the attribution text is in D296. Nothing ran locally: Python, `curl` and WebFetch needed approval, so CI is the first run, and the BLS file was never downloaded. With the data PR the CSV is in the image. The staples-only path (`--no-bls-csv`) now gives 3 `conflict` over the old staple rows, and `--write` refuses it once the catalog holds the full import (D296).
+
+On merge, `deploy.yml`'s push run: the migrate job applies **0061** (it replaces `nutrition.search_foods_v2`; same signature, rollback-safe), the services roll with unchanged code, then smoke-prod. The site job skips. The ETL image isn't published on push.
+
+Needs you, in order:
+1. **The file.** Download `BLS_4_0_Daten_2025_DE.xlsx` from https://blsdb.de/download. Tell the next run whether the site asked for a registration or a licence acceptance. Put the file at `scripts/etl/BLS_4_0_Daten_2025_DE.xlsx`; `*.xlsx` is git-ignored there.
+2. **The extract.** With Python 3.11+, from `scripts/etl`: `python3 bls_convert.py BLS_4_0_Daten_2025_DE.xlsx`. It writes `data/bls_4_0.csv` and `data/bls_4_0.manifest.json`, or fails and lists the headers it found. Then run the ETL dry run locally (`python3 run_etl.py --source bls`) and review `twin_candidates`, `staple_nutrient_drift`, `staples_missing`, the rejects and the manifest's `unparsed` before you fill `twins` in `bls_curation.v1.json`. Commit the CSV, the manifest and the twins in one commit and open a PR (or hand the file to a headless run with `curl`/Python allowed, and it does this step).
+3. **After that PR merges:** `gh workflow run deploy.yml --ref main -f publish_nutrition_etl=true`, and read the digest from the **Nutrition ETL image** summary.
+4. In the local, git-ignored `infra/gcp/terraform.tfvars` (not HCP), set `nutrition_etl.image_digest`. Run `terraform -chdir=infra/gcp plan -out=bls-full.tfplan`: only the job's image should change. Then `terraform -chdir=infra/gcp apply bls-full.tfplan`.
+5. Dry run: `gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --args=--source,bls,--full --wait`. With the data PR's extract expect `bls_full: true`, processed 7,140, accepted 7,026, skipped 20 (`skipped_twin` 20), rejected 94 (91 `atwater_deviation`, 3 `missing_or_invalid_macro`), `aliases_added` 1,554, empty `twin_mismatch`, `staple_nutrient_drift` and `staples_missing`, `stale_twins` listing the 20 twins with `imported: null` (a dry run has no connection), and the version `py-etl4:bls_4_0:staples2:` + the digest in the data PR body.
+6. Write: the same with `--args=--source,bls,--full,--write`. Expect 7,023 `inserted`, 3 `updated` (the BLS staples' nutrients and attribution), 0 `unchanged`, 0 `conflict`, and `stale_twins` all `imported: false`. A rerun gives 7,026 `unchanged`.
+7. Legal: put the D296 attribution sentence on the site's licences/legal page (#252), and ask the app lead to add it to the About/licences screen.
+
+Size: ~250k rows, ~30–45 MB in Supabase. To roll back, re-pin the previous digest. Imported rows stay; retire them by `status` if they must go. 0061 rolls back by re-applying 0059's body. **0061–0063 are taken now** (0062/0063 by the BLS data PR): the no-watch recovery implementation (above) starts at 0064.
+
+## No-watch recovery: the contract, docs only (2026-11-26, D291–D295)
+
+Done: `docs/API.md` → Recovery without a watch: the morning check-in (`PUT`/`GET`/`DELETE /v1/recovery/checkins/{date}`, the range), `GET /v1/recovery/status`, session RPE (`PUT`/`DELETE /v1/workouts/{id}/rpe`, `Workout.session_rpe`, `session_rpe_load`), `CoachingBriefing.recovery`, `N2RScore.bedtime_source`, the readiness value `LOW_RECOVERY_UNEXPLAINED`, and the flag `recovery.checkin`. The Swift mirror and a changelog row are in. No Go, no migration, no behaviour change: every new route answers `404` until the implementation PR. The examples are `http` blocks until the model types exist. D290 was taken by #252, so this work uses D291–D295.
+
+Decided 2026-11-27 (the user; folded into API.md, D291–D295 and `implementation.md`): the Today ring shows a check-in's estimate, marked as estimated (from `RecoveryStatus`; `DailyScore.recovery` stays wearable-only); session RPE feeds no day strain; soreness has zero weight; journal `sick`, `travel` and `work_stress` explain a drop (with `sick` the plan stays protective); the neutral name is the new field `CoachingBriefing.readiness_display` (`AUTONOMIC_FATIGUE` → `LOW_RECOVERY_UNEXPLAINED`, `readiness` unchanged); and the conservative defaults: no special case for sleep-only trackers, hand-typed sleep stays counted as measured, Apple's effort score is not read, allow-listed testers only.
+
+Open: the implementation (`docs/work/2026-11-26-no-watch-recovery/implementation.md`: migrations 0061+, tickets, tests) and the privacy text #252 (or the next version) needs before the flag goes on for anyone. One code-reviewer pass (`docs/work/2026-11-26-no-watch-recovery/review.md`): the blocker (one "wearable night" rule) and the should-fix items are fixed in the second commit. Merging this PR deploys nothing new: `deploy.yml` rolls the services unchanged, and the site job has no change.
+
+## Nutrition portions v2: clean USDA labels and 8 more staples (2026-11-26, D288)
+
+The ETL now cleans every non-curated USDA portion. Before, Apple showed `1 medium (3" dia)`, and in German it showed the same raw text. Now `1 medium` / `1 mittelgroßes Stück` with the short label `Mittel`, ordered Klein 10, Mittel 20, Groß 30, household units 40+. `undetermined` and imperial parentheticals are gone, and an unmapped qualifier leaves the German label out instead of mixing languages. New staples: Kartoffeln gekocht, Avocado (½ is the default), Tomate, Karotte/Möhre, plus Salatgurke, rote Paprika, Zwiebel and Naturjoghurt. Their portions match source rows by size key, text or grams. A `source_description` guard keeps a wrong FDC ID harmless. Defaults stay curated. No migration, no API change, no Terraform change. Portion IDs don't change. The Python tests first ran in CI: the session couldn't run Python, fetch FDC or download SR Legacy, so there is no local count of changed labels (the dry run reports it). Research for the next step (OFF portions, BLS names) is in `docs/work/2026-11-26-nutrition-portions-v2/research.md`.
+
+On merge, `deploy.yml`'s push run deploys as usual: migrate has nothing new, the services roll with unchanged backend code, then smoke-prod. The site job skips. The ETL image isn't published on push. Then, in order:
+1. `gh workflow run deploy.yml --ref main -f publish_nutrition_etl=true`. Read the digest from the run's **Nutrition ETL image** summary.
+2. In the local, git-ignored `infra/gcp/terraform.tfvars` (`nutrition_etl` isn't an HCP variable), set `image_digest`. Keep `database_secret_version = 1`, `row_limit = 1000`, `schedule_enabled` as it is. Run `terraform -chdir=infra/gcp plan -out=nutrition-portions-v2.tfplan`. Only the image of `google_cloud_run_v2_job.nutrition_etl` should change. Then `terraform -chdir=infra/gcp apply nutrition-portions-v2.tfplan`.
+3. Dry runs: `gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --args=--source,sr-legacy,--limit,10000 --wait`, and the same with `--args=--source,foundation,--limit,10000`. Expect a version starting `py-etl4:staples2:`, `portions.relabelled` (the number of labels that change), `portions.raw_marker` 0, empty `staples.description_mismatch` and `staples.unmatched`, and `staple_portions` with the source grams. Send the summary lines back if anything is non-empty.
+4. Writes: `gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --args=--source,sr-legacy,--write,--limit,10000 --wait`, then `--args=--source,foundation,--write,--limit,10000`. Expect about 7.7k `updated` for SR Legacy and 0 conflicts. A rerun gives `unchanged`.
+5. Optionally, the read-only count of the Go importer's raw labels (SQL in `infra/gcp/README.md` → Nutrition on Cloud Run, step 4).
+
+Roll back by re-pinning the previous digest. The new labels stay (cosmetic, same IDs), and saved meals keep their snapshots.
+
+## The real smoke account is smoke@ryftapp.de (2026-11-26, D286 correction)
+
+Steps 1 and 2 below are done (the #250 push run stopped at "bootstrap pending", and `migrate_only` ran). Step 3 refused `5258f5d1-…` (`smoke@ryftlab.de`, created today, never used): "not in public.users". Nothing was bound, and nothing rolled. The production smoke account is `smoke@ryftapp.de`, `671779e8-9634-4964-b3a6-4445c6ad1c5f`. This PR puts that id in `config.env` and that email in both SQL scripts and the tests. No migrations.
+
+After its merge:
+1. The push run stops again at "the D286 bootstrap is pending". Nothing changes. No `migrate_only` is needed: there are no new migrations.
+2. Step 3 below with `671779e8-9634-4964-b3a6-4445c6ad1c5f` (and the consent if it has none).
+3. Steps 4 to 6 below.
+
+## Production smoke without email sign-in (2026-11-26, D286)
+
+The smoke authenticates with a Google ID token for `ryft-smoke`. api and ingest map it to the smoke account only, and only if the database binds that account (`smoke_account`, migration 0060) and only on the routes the smoke uses. No GitHub secret is involved any more.
+
+Before the merge:
+1. Apply Terraform (`ryft-smoke` and its bindings).
+2. Commit `SMOKE_USER_ID` and `SMOKE_SA_ID` into `deploy/run/config.env`.
+
+After the merge:
+1. The push run stops before migrate: "the D286 bootstrap is pending". The serving api-00044 has no D286 sign-in. Nothing changes.
+2. Run `gh workflow run deploy.yml --ref main -f migrate_only=true`. It applies 0053, 0054 and 0060 and rolls nothing.
+3. Bind the account with `scripts/sql/bind_smoke_account.sql` (Supabase SQL editor, as `postgres`; expect 1 row). The script cross-checks the UUID against `smoke@ryftapp.de` in `auth.users`. Then, if the account holds no unrevoked consent, record it with `scripts/sql/consent_smoke_account.sql` (the post-rollout smoke fails without one).
+4. Run `gh workflow run deploy.yml --ref main`. The bootstrap check, the rollout and the smoke run, and the run is green.
+5. Run `gh workflow run deploy.yml --ref main` once more. The preflight is used by itself.
+6. Delete `SMOKE_EMAIL`, `SMOKE_PASSWORD`, `SMOKE_TOKEN`, `SMOKE_USER_ID` and `SUPABASE_ANON_KEY` from the `deploy` environment.
+
+After the second review:
+- The rollback runs from one EXIT trap.
+- The smoke token writes no consent, and `scripts/sql/consent_smoke_account.sql` covers a policy bump.
+- The D285 floor: `ryft-meal-patch=d285`. #248 ships only once a labelled api serves.
+- `migrate_only` replaces `auth_preflight`.
+
+The runbook is `docs/OPERATIONS.md` → The smoke authentication.
+
 ## Meal PATCH copies retained items as stored (2026-11-26, D285)
 
 Step 1 of the Nutrition selection release. A meal PATCH now copies each retained item row as stored, so columns and `sources` fields this build does not know survive, and only the position moves. Migration 0053 adds the empty `portion_label_snapshot` and `portion_short_label_snapshot` columns with `NOT VALID` length constraints, and 0054 validates them. There is no contract change and no `API.md` change. Merge and deploy this before the catalog selection PR (D284). That release rolls back only to this build or later. The new Postgres test (`TestNutritionPatchCopiesRetainedItemsAsStored`) first runs in CI's `test` job.
+
+## Nutrition catalog selections (2026-11-26, D284)
+
+Step 2 of the two-step release. Migrations 0055–0059 add measured and localized portion choices, account-scoped favourites, recent diary selections, historic portion labels, one default per food and the new ranking. Favourites are exported and block an account merge. Merge and deploy only after the D285 build is live; roll back only to that build. Confirm catalog and iPhone acceptance before release. The staples reach production with the next catalog ETL run. The previous search function stays for the binary rollback.
+
+## German Nutrition food suggestions (2026-11-25, D283)
+
+In an English-only test catalog, typing `Apfe` now suggests `Apple` and `Apple juice`. `Apfels` narrows the suggestions to `Apple juice`. Go unit and PostgreSQL search tests passed locally. The change uses the existing search function and does not require a migration. Deployment and an on-device prefix check are pending. After review and merge, use the normal Platform deploy workflow.
 
 ## Production smoke authentication (2026-11-25, D282)
 
@@ -77,6 +431,32 @@ Ship through the existing PR and main deployment flow. The Go migrator applies 0
 Cloud Run service revisions. Production partner onboarding requires approved relay credentials,
 provider-account links and matching consent. The webhook routes default to disabled.
 
+
+## Nutrition ETL SR Legacy memory (2026-11-26, D287)
+
+P4's dry run `--source sr-legacy --limit 10000` on image `d53bb29` (`nutrition-etl-job-q6v66`) ran out of DuckDB
+memory. The cause is the ordered `list(… ORDER BY …)` aggregates in `extract.usda_rows`. Each SR Legacy food has
+more than 16 nutrient rows, so each got a fixed, non-spillable buffer, ~1.1 GB for 7,793 foods against the
+768 MB `--memory-mb`. The 2026-11-24 run used `--limit 1000`. The aggregates are now unordered and Python sorts
+each row with the same keys. A CI test runs 8,000 foods × 30 nutrients at 128 MB. Nothing was written. Terraform
+keeps 2 CPU, 4 GiB.
+All 13 USDA staples are SR Legacy foods, ordered first, so `row_limit = 1000` reaches them. `--limit 10000` is
+the whole release.
+
+On merge, `deploy.yml`'s push run deploys as usual: migrate (nothing new) and scoring, notify, ingest, api rolled
+with unchanged backend code, then smoke-prod. The site job skips because `web/` is unchanged. The ETL image is not
+published on push. Then, in order:
+1. `gh workflow run deploy.yml --ref main -f publish_nutrition_etl=true` (rolls the services once more with the
+   same code, then publishes the scanned ETL image). Read the digest from the run's **Nutrition ETL image** summary.
+2. Set `image_digest` in the local, git-ignored `infra/gcp/terraform.tfvars` (`nutrition_etl` is not an HCP
+   variable). Keep `database_secret_version = 1`, `row_limit = 1000`, `schedule_enabled = false`.
+   `terraform -chdir=infra/gcp plan -out=nutrition-etl-memory.tfplan`. The plan should change only the image of
+   `google_cloud_run_v2_job.nutrition_etl`. Then `terraform -chdir=infra/gcp apply nutrition-etl-memory.tfplan`.
+3. Dry run: `gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --args=--source,sr-legacy,--limit,10000 --wait`
+   (and `--args=--source,foundation,--limit,10000`). Expect `"mode": "dry-run"` and SR Legacy `accepted` close to 7,793.
+4. Write: `gcloud run jobs execute nutrition-etl-job --project=ryftlab-prod --region=europe-west1 --wait`
+   (the pinned `--source all --write --limit 1000`, staples included). For the whole SR Legacy release, add
+   `--args=--source,sr-legacy,--write,--limit,10000`.
 
 ## Nutrition ETL USDA recovery (2026-11-24)
 

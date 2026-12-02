@@ -68,8 +68,9 @@ func foldRows(ctx context.Context, tx pgx.Tx, userID uuid.UUID, sc FoldScope, lo
 }
 
 // planFold folds rows by the same-source rule. days are the local days whose score can
-// change, by the rules of a deletion: the day, the next day (tomorrow's sleep need uses
-// today's strain) and, for a removed copy a session sits on, the day before.
+// change, by the rules of a deletion (deleteWorkouts): every date a removed copy overlaps
+// (model.LocalDatesOverlapping), the day after its start (tomorrow's sleep need uses today's
+// strain) and, for a removed copy a session sits on, the day before.
 func planFold(ctx context.Context, rows []foldRow, loc *time.Location) (groups []FoldGroup, days []string, drop []uuid.UUID, err error) {
 	cs := make([]workoutdup.Copy, len(rows))
 	session := map[uuid.UUID]bool{}
@@ -89,7 +90,11 @@ func planFold(ctx context.Context, rows []foldRow, loc *time.Location) (groups [
 		for _, d := range f.Drop {
 			g.Folded = append(g.Folded, d.ID)
 			drop = append(drop, d.ID)
-			add(d.Start)
+			// Active time counts the copy on every local date it overlaps (D311): its start, its end and the
+			// dates between, by calendar date, so a clock-change day inside it is not skipped.
+			for _, day := range model.LocalDatesOverlapping(d.Start, d.End, loc) {
+				seen[day] = struct{}{}
+			}
 			// +-24 absolute hours, not the neighbouring local date: on a clock-change day the
 			// neighbour can be missed, as in ApplySync and touchedDays (D178).
 			add(d.Start.Add(24 * time.Hour))
@@ -130,6 +135,11 @@ func foldTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, sc FoldScope, loc 
 	}
 	if len(drop) == 0 {
 		return nil, nil, false, nil
+	}
+	// A rating belongs to the workout the user sees: it moves to the copy that stays before the others go (the
+	// delete cascades to a rating, D293).
+	if err := moveFoldedRatings(ctx, tx, userID, groups); err != nil {
+		return nil, nil, false, fmt.Errorf("fold ratings: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM workouts WHERE user_id=$1 AND id = ANY($2) AND source <> $3`,
 		userID, drop, model.SessionSource); err != nil {

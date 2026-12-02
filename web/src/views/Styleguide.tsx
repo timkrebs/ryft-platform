@@ -42,7 +42,7 @@ const SCALES = {
 };
 
 const INSIGHTS = [
-  { severity: 'warn', word: 'Attention', title: 'Strain outpacing recovery', body: 'Plan a lighter day.' },
+  { severity: 'warn', word: 'Attention', title: 'Strain outpacing recovery', body: 'Maybe go lighter.' },
   { severity: 'notice', word: 'Notice', title: 'Irregular sleep times', body: 'Keep your bedtime steady.' },
   { severity: 'info', word: 'Insight', title: 'HRV above your baseline', body: 'Your highest in a month.' },
 ] as const;
@@ -164,7 +164,7 @@ export function StyleguidePage() {
           </div>
           <Card>
             <p>
-              A draft value: <Todo>TODO(user): support email address</Todo>
+              A draft value: <Todo>support email address</Todo>
             </p>
             <SampleNote>Sample data</SampleNote>
           </Card>

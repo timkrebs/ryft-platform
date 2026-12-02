@@ -1,6 +1,9 @@
 package model
 
 import (
+	"encoding/json"
+	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -34,6 +37,9 @@ type User struct {
 	// Beta: access through an invite code, and the current consent.
 	BetaAccess bool     `json:"beta_access"`
 	Consent    *Consent `json:"consent"`
+	// ConsentRev is the account's consent revision as this request read it (users.consent_rev, D319): every grant
+	// that records and every withdrawal bumps it under the apply lock. Never served.
+	ConsentRev int64 `json:"-"`
 	// The birth year (for the max-HR estimate) and where max_hr comes from
 	// (default|estimated|manual).
 	BirthYear   *int   `json:"birth_year"`
@@ -43,7 +49,84 @@ type User struct {
 	Sources []UserSource `json:"sources"`
 	// GET /v1/me only: another account on the X-RYFT-Device-ID device (D91).
 	AccountHint *AccountHint `json:"account_hint"`
+
+	Goal             *string    `json:"goal"`
+	Sex              *string    `json:"sex"`
+	WeightKG         *float64   `json:"weight_kg"`
+	WeightSource     *string    `json:"weight_source"`
+	WeightMeasuredAt *time.Time `json:"weight_measured_at"`
+	// The stored manual reading is one input to the weight resolved by the API.
+	WeightManualKG *float64   `json:"-"`
+	WeightManualAt *time.Time `json:"-"`
 }
+
+// Where User.weight_kg comes from; closed in v1.
+const (
+	WeightSourceManual    = "manual"
+	WeightSourceHealthKit = "healthkit"
+)
+
+// FlagSyncFitnessTypes controls access to the additional Fitness sample types.
+const FlagSyncFitnessTypes = "sync.fitness_types"
+
+// Space-separated policy versions whose text names goal, sex, weight and the new
+// HealthKit types: an exact match, read by both gates (PATCH /v1/me sex/weight_kg and
+// sync.fitness_types in /v1/sync). 2026-11-28 is the first (D315).
+// Every later privacy policy PR must add its version here, in the same PR as its text:
+// a version missing from this list closes both gates for every account consenting to it.
+const profileBodyPolicyVersions = "2026-11-28 2026-12-01"
+
+// NamesProfileBody reports whether the policy version covers the profile body data.
+func NamesProfileBody(version string) bool {
+	for named := range strings.FieldsSeq(profileBodyPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
+// Space-separated policy versions whose text names athlete status (D332).
+// A later privacy PR adds the first version in the same PR as its text (2026-12-01 does not name it, D337).
+// Every later privacy policy PR must add its version here too: a missing version
+// closes the status gate for every account consenting to it.
+const athleteStatusPolicyVersions = ""
+
+// NamesAthleteStatus reports whether the policy version covers athlete status.
+func NamesAthleteStatus(version string) bool {
+	for named := range strings.FieldsSeq(athleteStatusPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
+// Space-separated policy versions whose text names RYFT Age (D336).
+// Add each naming version in the same PR as its privacy text. 2026-12-01 is the first (D337).
+const ryftAgePolicyVersions = "2026-12-01"
+
+// RyftAgePolicyVersions returns the naming versions for the API's sweep.
+func RyftAgePolicyVersions() []string { return strings.Fields(ryftAgePolicyVersions) }
+
+// NamesRyftAge reports whether the policy version covers RYFT Age.
+func NamesRyftAge(version string) bool {
+	for named := range strings.FieldsSeq(ryftAgePolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
+// RyftAgeAdultYears is how many calendar years must lie between the birth year and a date's year before RYFT Age or
+// the per-day heart-zone values may be computed for that date (D336). RYFT stores the birth year only, so in the year
+// someone turns 18 it cannot tell 17 from 18: 19 years by the calendar means certainly 18.
+const RyftAgeAdultYears = 19
+
+// RyftAgeAdult reports whether a date in year is certainly on or after the 18th birthday of someone born in
+// birthYear (D336).
+func RyftAgeAdult(year, birthYear int) bool { return year-birthYear >= RyftAgeAdultYears }
 
 // Where User.max_hr comes from; closed in v1.
 const (
@@ -56,6 +139,9 @@ const (
 type Consent struct {
 	PolicyVersion string    `json:"policy_version"`
 	GrantedAt     time.Time `json:"granted_at"`
+	// ID is the grant's row (consents.id): the rechecks compare it, so a later grant of the same version is never
+	// taken for the one a request was admitted with (D319). Never served.
+	ID int64 `json:"-"`
 }
 
 // ConsentPost is POST /v1/me/consent.
@@ -80,5 +166,30 @@ type UserPatch struct {
 	BirthYear    *int  `json:"birth_year,omitempty"`
 	SleepBaseMin *int  `json:"sleep_base_min,omitempty"` // sets the source to manual
 	// false: back to the learned estimate (or the default); true: keep as manual.
-	SleepBaseManual *bool `json:"sleep_base_manual,omitempty"`
+	SleepBaseManual *bool                         `json:"sleep_base_manual,omitempty"`
+	Goal            optionalProfileValue[string]  `json:"goal,omitzero"`
+	Sex             optionalProfileValue[string]  `json:"sex,omitzero"`
+	WeightKG        optionalProfileValue[float64] `json:"weight_kg,omitzero"`
 }
+
+// SetsProfileBody reports whether the patch needs consent: it sets sex or weight_kg to a
+// value. Clearing either to null removes data and needs none (D316).
+func (p UserPatch) SetsProfileBody() bool { return p.Sex.Value != nil || p.WeightKG.Value != nil }
+
+// optionalProfileValue distinguishes an absent property from an explicit null.
+type optionalProfileValue[T string | float64] struct {
+	Set   bool
+	Value *T
+}
+
+func (o *optionalProfileValue[T]) UnmarshalJSON(b []byte) error {
+	o.Set = true
+	if err := json.Unmarshal(b, &o.Value); err != nil {
+		return errors.New("invalid profile field value")
+	}
+	return nil
+}
+
+func (o optionalProfileValue[T]) IsZero() bool { return !o.Set }
+
+func (o optionalProfileValue[T]) MarshalJSON() ([]byte, error) { return json.Marshal(o.Value) }

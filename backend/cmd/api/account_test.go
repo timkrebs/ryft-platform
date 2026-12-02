@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -138,6 +139,45 @@ func appleAccounts(t *testing.T, st *store.Store, f *fakeApple) *accounts {
 func asUser(r *http.Request, u model.User) *http.Request {
 	ctx := auth.WithUser(auth.WithPrincipal(r.Context(), auth.Principal{UserID: u.ID}), u)
 	return r.WithContext(ctx)
+}
+
+// D327: a push registration that a signed-out account sent before the next
+// account signed in on the install answers 204 and changes nothing: the
+// handler hands the access token's iat to the store, which orders the two.
+func TestDelayedPushRegistrationAnswers204AndKeepsTheNewerAccount(t *testing.T) {
+	pool := testPool(t)
+	st := store.New(pool)
+	ctx := context.Background()
+	h := &handler{st: st, log: slog.New(slog.NewTextHandler(io.Discard, nil)), cache: newInsightCache()}
+	a, err := st.EnsureUser(ctx, store.Identity{ID: uuid.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := st.EnsureUser(ctx, store.Identity{ID: uuid.New()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	phone := uuid.NewString()
+	body := `{"token":"` + strings.Repeat("ab", 32) + `","env":"production","locale":"de"}`
+	register := func(u model.User, iat time.Time) int {
+		r := httptest.NewRequest(http.MethodPost, "/v1/devices/"+phone+"/push", strings.NewReader(body))
+		r.SetPathValue("id", phone)
+		r = r.WithContext(auth.WithUser(auth.WithPrincipal(r.Context(), auth.Principal{UserID: u.ID, IssuedAt: iat}), u))
+		rec := httptest.NewRecorder()
+		h.registerPush(rec, r)
+		return rec.Code
+	}
+	signedIn := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	if code := register(b, signedIn); code != http.StatusNoContent {
+		t.Fatalf("b registers: %d", code)
+	}
+	if code := register(a, signedIn.Add(-time.Minute)); code != http.StatusNoContent {
+		t.Fatalf("a's delayed registration: %d, want 204", code)
+	}
+	var owner uuid.UUID
+	if err := pool.QueryRow(ctx, `SELECT user_id FROM push_tokens WHERE device_id=$1`, phone).Scan(&owner); err != nil || owner != b.ID {
+		t.Fatalf("the install stays b's: %v, %v", owner, err)
+	}
 }
 
 func TestAppleTokenIsStoredEncryptedAndRevokedOnDelete(t *testing.T) {

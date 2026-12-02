@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,14 +22,21 @@ import (
 
 // dayScore is a day as its steps leave it, for the row (scoreRow).
 type dayScore struct {
-	day         string
-	loc         *time.Location
-	night       overnight
-	base        baselineSet
-	sleep       sleepScores
-	rec         RecoveryResult
-	strain      strainDay
-	steps, kcal *int
+	day                      string
+	loc                      *time.Location
+	night                    overnight
+	base                     baselineSet
+	sleep                    sleepScores
+	rec                      RecoveryResult
+	strain                   strainDay
+	steps, kcal, restingKcal *int
+	// activeGrant is the consent strain.active was computed under (activeGrant); nil: not computed.
+	activeGrant *model.Consent
+	// heartZoneGrant is the consent the two D334 keys were computed under (heartZoneGrant: it names RYFT Age and the
+	// birth year passes model.RyftAgeAdult for the day); nil: not computed, the keys are absent.
+	heartZoneGrant *model.Consent
+	// restingGrant is the consent restingKcal was computed under (restingGrant); nil: not computed.
+	restingGrant *model.Consent
 }
 
 // admitted loads the user and refuses one without consent (ErrNoConsent,
@@ -80,15 +88,21 @@ func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (
 	n.hrv = e.mean(ctx, userID, model.SampleHRVSDNN, from, to)
 	n.resp = e.mean(ctx, userID, model.SampleRespiratoryRate, from, to)
 	n.spo2 = e.mean(ctx, userID, model.SampleSpO2, from, to)
-	dayStart, dayEnd := localDay(d)
-	n.rhr = e.last(ctx, userID, model.SampleRestingHR, dayStart, dayEnd)
-	if n.rhr == nil {
-		// A watch writes the resting HR later in the day (SCORING.md →
-		// Calibrating and its reason), so a morning score takes yesterday's
-		// last. Yesterday by the calendar, which is 23 or 25 h around DST.
-		n.rhr = e.last(ctx, userID, model.SampleRestingHR, dayStart.AddDate(0, 0, -1), dayStart)
-	}
+	n.rhr = e.restingHR(ctx, userID, d)
 	return n, nil
+}
+
+// restingHR is the last resting HR of the day that starts at d, else of the
+// day before.
+func (e *Engine) restingHR(ctx context.Context, userID uuid.UUID, d time.Time) *float64 {
+	dayStart, dayEnd := localDay(d)
+	if rhr := e.last(ctx, userID, model.SampleRestingHR, dayStart, dayEnd); rhr != nil {
+		return rhr
+	}
+	// A watch writes the resting HR later in the day (SCORING.md →
+	// Calibrating and its reason), so a morning score takes yesterday's
+	// last. Yesterday by the calendar, which is 23 or 25 h around DST.
+	return e.last(ctx, userID, model.SampleRestingHR, dayStart.AddDate(0, 0, -1), dayStart)
 }
 
 // splitSleep is the night of the day that starts at d and its nap credit, and
@@ -204,25 +218,50 @@ func strainRHR(rhr *float64, b baselineSet) float64 {
 	return 60.0
 }
 
+// strainRHROn is the resting HR computeDay's strain step starts from on the
+// day that starts at d (day, YYYY-MM-DD): strainRHR of loadNight's resting HR
+// and the baselines of the stored days before it (the resting-HR part of
+// baselines reads no sleep). For a workout of that day stored again from the
+// next one (crossingLoads).
+func (e *Engine) strainRHROn(ctx context.Context, userID uuid.UUID, day string, d time.Time) (float64, error) {
+	if rhr := e.restingHR(ctx, userID, d); rhr != nil {
+		return *rhr, nil
+	}
+	hist, err := e.st.ScoreHistory(ctx, userID, day, baselineDays)
+	if err != nil {
+		return 0, err
+	}
+	return strainRHR(nil, baselines(hist, SleepTotals{}, d)), nil
+}
+
 // strainDay is the day's load: its heart rate, its strength sessions, and its
 // workouts with the cross-source duplicates among them.
 type strainDay struct {
-	hr       StrainResult
-	dups     map[uuid.UUID]uuid.UUID // the day's hidden duplicate → primary
-	strength strengthDay
-	workouts []model.Workout // hidden duplicates included
+	hr                 StrainResult
+	active             *int
+	heartZone, hrAwake int
+	dups               map[uuid.UUID]uuid.UUID // the day's hidden duplicate → primary
+	strength           strengthDay
+	workouts           []model.Workout // hidden duplicates included
+	// hrWorkouts are the workouts, of this date or reaching into it from the day
+	// before, whose window hr's curve covers (HRCoveredWorkouts, D321).
+	hrWorkouts []uuid.UUID
 }
 
 // strain scores the day's heart rate, decides its cross-source duplicates,
 // scores its strength sessions and stores every workout's load, in that order.
-func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64) (strainDay, error) {
+// Active time only when granted (p.activeGrant != nil): otherwise it stays nil. The heart-zone minutes and
+// hr_minutes_awake (D334) only under p.heartZoneGrant, from the same points, rhr and maxHR as Strain.
+func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, p *dayScore) (strainDay, error) {
 	var out strainDay
 	dayStart, dayEnd := localDay(d)
 	hrSamples, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, dayStart, dayEnd)
 	if err != nil {
 		return out, err
 	}
-	out.hr = Strain(hrPoints(DedupSources(hrSamples)), rhr, maxHR)
+	hr := DedupSources(hrSamples)
+	points := hrPoints(hr)
+	out.hr = Strain(points, rhr, maxHR)
 
 	// Cross-source duplicates before the sessions: a session attaches to a
 	// workout the user sees, so the hiding must be decided first (D147, D60;
@@ -240,7 +279,63 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	if out.workouts, err = e.st.WorkoutsBetween(ctx, userID, dayStart, dayEnd); err != nil {
 		return out, err
 	}
-	return out, e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR)
+	if p.activeGrant != nil || p.heartZoneGrant != nil {
+		workouts, err := e.visibleOverlappingWorkouts(ctx, userID, out, dayStart)
+		if err != nil {
+			return out, err
+		}
+		if p.activeGrant != nil {
+			var windows [][2]time.Time
+			for _, w := range workouts {
+				windows = append(windows, [2]time.Time{w.Start, w.End})
+			}
+			out.active = ActiveMinutes(points, rhr, maxHR, windows, dayStart, dayEnd)
+		}
+		if p.heartZoneGrant != nil {
+			out.heartZone, out.hrAwake = heartZoneMinutes(points, workouts, rhr, maxHR, dayStart, dayEnd, p.night.sleep)
+		}
+	}
+	// Which workouts the curve above covers, from the same de-duplicated samples
+	// Strain integrated: this date's, and the day before's that reach past
+	// midnight (a 23:20–00:40 run's minutes after midnight are in this row's
+	// trimp). The lookback is for this list and crossingLoads only (D321):
+	// out.workouts, the details' count and the sessions stay this date's.
+	before, err := e.st.WorkoutsBetween(ctx, userID, dayStart.AddDate(0, 0, -1), dayStart)
+	if err != nil {
+		return out, err
+	}
+	out.hrWorkouts = HRCoveredWorkouts(hr, append(before, out.workouts...))
+	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR); err != nil {
+		return out, err
+	}
+	return out, e.crossingLoads(ctx, userID, day, d, before, maxHR)
+}
+
+// crossingLoads stores again the load of the day before's workouts whose
+// window reaches past this date's midnight (WorkoutWindowEnd after it). A
+// sample added or deleted after midnight rescores this date only (ingest
+// touches a sample's own date), and the training load's fallback adds a
+// workout's stored trimp when no row lists it (D321): without this, a
+// 23:50/00:10 pair whose 00:10 sample is deleted kept the two-sample curve as
+// its stored load instead of the average heart rate's. Each workout keeps the
+// resting HR of its own start date (strainRHROn), so the number is the one
+// that date's rollup stores, whichever of the two is scored last.
+func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string, d time.Time, before []model.Workout, maxHR float64) error {
+	dayStart, _ := localDay(d)
+	var crossing []model.Workout
+	for _, w := range before {
+		if WorkoutWindowEnd(w).After(dayStart) {
+			crossing = append(crossing, w)
+		}
+	}
+	if len(crossing) == 0 {
+		return nil
+	}
+	rhr, err := e.strainRHROn(ctx, userID, addDays(day, -1), d.AddDate(0, 0, -1))
+	if err != nil {
+		return err
+	}
+	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR)
 }
 
 // workoutLoads stores each workout's load (workoutLoad) with its strain.
@@ -278,17 +373,53 @@ func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64) Str
 	return StrainResult{}
 }
 
-// activity sums the day's steps and active energy over the local calendar day
+// activity sums the day's steps and active and basal energy over the local calendar day
 // with one source per hour (DayTotal), so a phone and a watch that both count
 // are not counted twice (SCORING.md → Steps and active energy); nil without
 // samples, not 0, so "no data" stays apart from a day without steps.
-func (e *Engine) activity(ctx context.Context, userID uuid.UUID, d time.Time) (steps, kcal *int, err error) {
+//
+// The resting total is read only when restingGranted: basal energy is scored under a consent whose policy version
+// names it (restingGrant), not because a sample happens to be stored (D310).
+func (e *Engine) activity(ctx context.Context, userID uuid.UUID, d time.Time, restingGranted bool) (steps, kcal, restingKcal *int, err error) {
 	dayStart, dayEnd := localDay(d)
 	if steps, err = e.dayTotal(ctx, userID, model.SampleSteps, dayStart, dayEnd); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	kcal, err = e.dayTotal(ctx, userID, model.SampleActiveEnergy, dayStart, dayEnd)
-	return steps, kcal, err
+	if kcal, err = e.dayTotal(ctx, userID, model.SampleActiveEnergy, dayStart, dayEnd); err != nil {
+		return nil, nil, nil, err
+	}
+	if restingGranted {
+		if restingKcal, err = e.restingTotal(ctx, userID, dayStart, dayEnd); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return steps, kcal, restingKcal, nil
+}
+
+// restingGrant is the consent the day's measured resting total may be scored under: the user's current one when its
+// policy version names basal energy (model.NamesProfileBody, the list ingest's Fitness gate reads), else nil. It
+// does not depend on CONSENT_ENFORCE: a missing or older consent scores no resting energy in any mode (D310).
+func restingGrant(u model.User) *model.Consent {
+	if u.Consent == nil || !model.NamesProfileBody(u.Consent.PolicyVersion) {
+		return nil
+	}
+	return u.Consent
+}
+
+// restingTotal is the day's basal_energy total in kcal with DayTotal's one source per hour; nil when there is
+// none or it is implausible (PlausibleRestingKcal). Samples in another unit than kcal are left out before
+// the sources are compared, so a kJ source cannot win an hour from a kcal one (ingest drops them too, D310).
+func (e *Engine) restingTotal(ctx context.Context, userID uuid.UUID, from, to time.Time) (*int, error) {
+	xs, err := e.st.SamplesBetween(ctx, userID, model.SampleBasalEnergy, from, to)
+	if err != nil {
+		return nil, err
+	}
+	xs = slices.DeleteFunc(xs, func(x model.Sample) bool { return x.Unit != "kcal" })
+	if len(xs) == 0 {
+		return nil, nil
+	}
+	n := DayTotal(xs)
+	return PlausibleRestingKcal(&n), nil
 }
 
 // readinessOf is the Today headline, its penalty for yesterday's strain and
@@ -344,6 +475,10 @@ func dayDetails(p dayScore, penalty int) map[string]any {
 		"muscular_trimp":    math.Round(strength.TRIMP),
 		"strength_week":     strength.Week,
 	}
+	if p.heartZoneGrant != nil {
+		details["heart_zone_minutes"] = p.strain.heartZone
+		details["hr_minutes_awake"] = p.strain.hrAwake
+	}
 	if !sleep.Start.IsZero() {
 		details["sleep_start"] = sleep.Start.In(p.loc).Format(time.RFC3339)
 		details["sleep_end"] = sleep.End.In(p.loc).Format(time.RFC3339)
@@ -395,6 +530,8 @@ func scoreRow(p dayScore) store.ScoreRow {
 	version := ModelVersion
 	row := model.DailyScore{
 		Day: p.day, Readiness: readiness, State: state, Recovery: recovery, Strain: strain, Steps: p.steps, ActiveKcal: p.kcal,
+		ActiveMin:        p.strain.active,
+		RestingKcal:      p.restingKcal,
 		SleepPerformance: s.performance,
 		SleepNeedMin:     &need, SleepActualMin: actual, SleepDebtMin: &s.debt,
 		HRVms: p.night.hrv, RHR: p.night.rhr, RespRate: p.night.resp, SpO2: p.night.spo2,
@@ -409,7 +546,8 @@ func scoreRow(p dayScore) store.ScoreRow {
 		minutes, volume := st.Minutes, math.Round(st.VolumeKG*10)/10
 		row.StrengthMin, row.VolumeKG = &minutes, &volume
 	}
-	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load}
+	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load,
+		HRWorkouts: p.strain.hrWorkouts, ActiveGrant: p.activeGrant, HeartZoneGrant: p.heartZoneGrant, RestingGrant: p.restingGrant}
 }
 
 // persist stores the day's row and reports whether its history inputs changed

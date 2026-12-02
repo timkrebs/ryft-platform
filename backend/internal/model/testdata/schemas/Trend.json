@@ -33,6 +33,13 @@
     "range": {
       "type": "string"
     },
+    "status_periods": {
+      "items": {
+        "$ref": "StatusPeriod"
+      },
+      "nullable": true,
+      "type": "array"
+    },
     "to": {
       "type": "string"
     }
@@ -46,6 +53,7 @@
     "min",
     "points",
     "range",
+    "status_periods",
     "to"
   ],
   "title": "Trend",

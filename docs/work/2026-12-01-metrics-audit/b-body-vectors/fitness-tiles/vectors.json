@@ -1,0 +1,20 @@
+[
+  {"id": "typical", "day": "2026-11-20", "week_ago_scored": true,
+   "vo2": [{"start": "2026-11-19T07:00:00Z", "value": 44.26}, {"start": "2026-11-12T07:00:00Z", "value": 43.14}],
+   "hrr": [{"start": "2026-11-20T08:00:00Z", "value": 24}, {"start": "2026-11-20T18:00:00Z", "value": 31}]},
+  {"id": "old-reading-only", "day": "2026-11-20", "week_ago_scored": true,
+   "vo2": [{"start": "2026-11-13T23:59:00Z", "value": 45.0}, {"start": "2026-11-01T07:00:00Z", "value": 44.0}],
+   "hrr": []},
+  {"id": "boundary-day-minus-6", "day": "2026-11-20", "week_ago_scored": true,
+   "vo2": [{"start": "2026-11-14T00:00:00Z", "value": 45.05}, {"start": "2026-10-20T00:00:00Z", "value": 41.95}],
+   "hrr": [{"start": "2026-11-20T00:00:00Z", "value": 0}, {"start": "2026-11-21T00:00:00Z", "value": 50}]},
+  {"id": "week-ago-unscored", "day": "2026-11-20", "week_ago_scored": false,
+   "vo2": [{"start": "2026-11-19T07:00:00Z", "value": 44.26}, {"start": "2026-11-12T07:00:00Z", "value": 43.14}],
+   "hrr": [{"start": "2026-11-20T08:00:00Z", "value": 130}, {"start": "2026-11-20T09:00:00Z", "value": -1}]},
+  {"id": "tie-and-implausible", "day": "2026-11-20", "week_ago_scored": true,
+   "vo2": [{"start": "2026-11-18T07:00:00Z", "value": 40.0}, {"start": "2026-11-18T07:00:00Z", "value": 41.0}, {"start": "2026-11-19T07:00:00Z", "value": 120.0}, {"start": "2026-10-22T00:00:00Z", "value": 39.0}],
+   "hrr": [{"start": "2026-11-20T08:00:00Z", "value": 12.25}, {"start": "2026-11-20T09:00:00Z", "value": 12.3}]},
+  {"id": "delta-rounding", "day": "2026-11-20", "week_ago_scored": true,
+   "vo2": [{"start": "2026-11-20T07:00:00Z", "value": 44.04}, {"start": "2026-11-13T07:00:00Z", "value": 43.96}],
+   "hrr": []}
+]

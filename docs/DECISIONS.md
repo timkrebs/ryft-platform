@@ -6840,3 +6840,2853 @@ When smoke is enabled, check the dedicated session after the tip check and befor
 ## D285 — Release Nutrition selection in two steps; a meal PATCH copies retained item rows (2026-11-26)
 
 The API before D285 deletes and reinserts every meal item on PATCH from its typed snapshot, so a rollback or a mixed-version rollout across a release that adds item columns or source fields erases them. This step copies each retained item row as stored (`to_jsonb` and `jsonb_populate_record`: every column, the sources JSON unchanged), only moves its position, and writes no new snapshot fields. It adds the two portion label columns empty (0053, constraints `NOT VALID`, validated by 0054). The catalog selection release (D284) writes the labels and ships only after this build is live; its rollback target is this build, never an earlier one.
+
+## D290 — Privacy policy 2026-11-26 and terms 2026-11-26: today's RYFT, the planned connections, no personal details (2026-11-26; supersedes the C2 draft of #228; published now under the user's rule of 2026-11-27: open points stay `TODO(user)`, the legal review comes later, RFT-155)
+
+**Not legal advice:** the texts state facts with their sources (`docs/work/2026-11-26-legal-partners/facts.md`);
+the bases they propose and every legal reading stay with the user and their reviewer.
+
+- **Context:** the policy in force, 2026-10-26, describes the AWS era (AWS, Grafana Cloud, Google Workspace mail,
+  Vault, the site's own access log). C2 (#228, `docs/work/2026-11-20-privacy-c2/`) rewrote it for GCP but was never
+  published and still describes email and password sign-in. Since then: the user turned email sign-in off
+  (2026-11-26; sign-in is Apple or Google), nutrition landed dark (D265-D285), the Garmin and Suunto connections'
+  foundation landed dark (D257-D260), and the Garmin and Suunto partner programs need a public policy, terms and
+  contact (`…/partners.md`).
+- **Decision:**
+  1. **A new version, `2026-11-26`**, in one PR: `web/content/legal/en/privacy/2026-11-26.mdx`, appended to
+     `privacy-versions.json`, `PRIVACY_POLICY_VERSION=2026-11-26` in `deploy/run/config.env` and
+     `docker-compose.yml`. It is `status: published`, `effective: '2026-11-26'`: `scripts/check_policy_in_force.sh`
+     refuses a pull request that moves the version to a page that is not exactly published, `check-policy-version.mjs
+     --strict` needs the newest page to equal the version and the list's last entry, and `web/tests/legal.test.ts`
+     needs a date in `effective` for a published page. A draft would turn CI red; a published page with
+     `TODO(user)` passes every guard (no guard reads markers in published pages; LEGAL_CHECKLIST P7). Since
+     2026-11-27 the PR is not held back for the markers (see "Amended 2026-11-27"), and the user sets `effective`
+     to the merge date if it is later.
+  2. **Consequence: the merge puts it into force.** `deploy.yml` rolls api and ingest (the two services that read
+     `PRIVACY_POLICY_VERSION`, `deploy/run/api.yaml:55`, `ingest.yaml:45`), the `site` job deploys the page and its
+     live check expects `/privacy` to show 2026-11-26, and **every user is asked to consent again** before the next
+     upload (D78).
+  3. **The old versions stay as published:** 2026-10-20 and 2026-10-26 keep their pages and words. **Amended
+     2026-11-27 (the user's rule: no personal details online):** privacy 2026-10-20 §1, privacy 2026-10-26 §1 and
+     terms 2026-10-20 §1 lose the operator's name and home address, replaced by "[Provider details removed on
+     2026-11-27; the provider is named in the current legal notice.]"; every other word stays. The original text
+     stays in git history (the files at `origin/main` before this PR) as the record of what users consented to; no
+     guard pins the archived pages' content, so none changes.
+  4. **Against 2026-10-26** (and as C2 had it): Google Cloud in Belgium, Firebase Hosting, Microsoft 365 through
+     GoDaddy instead of AWS, Grafana Cloud and Google Workspace; App Attest, PostHog, the full feedback
+     diagnostics, Google's firewall logs; no site access log and no browser storage; the controller, the
+     authority and the transfer bases as `TODO(user)`.
+  5. **Against C2:** sign-in is Apple, with Google as a `TODO(user)` until the app offers it (the user turned
+     email sign-in off on 2026-11-26; C2's sign-up and password-reset emails and `no-reply@` are gone; older email
+     accounts keep their address and password hash at Supabase until deleted, with a marker for what happens to
+     them; the Google details carry markers in privacy, terms and support, because neither the app at ea52758 nor
+     the platform has a Google sign-in yet, and the unversioned support page must not state it as fact); the analytics events, identifier and menu path
+     come from the app (two C2 markers resolved); the food diary (stored data, not live, catalog sources; CGM, N2R
+     and coaching deferred to a later version); a new §4 on the Garmin and Suunto connections; the export's real
+     contents; feedback's path; C2's "flag allow-lists keep the id" removed (D249); a sentence that unavailable
+     parts process nothing until they arrive. Sections renumbered (§4 connections; §5-§12 follow).
+  6. **The connection commitments** (privacy §4, §7, terms §7, support): only at the user's request, after the
+     app shows what is read; sleep and overnight HRV only; tokens encrypted for the api; deliveries emptied once
+     processed, failed ones ≤ 14 days (7 pending, then purged 7 days after failing, `store/inbox.go:355,366`),
+     the arrival record (kind, record id, checksum, times) 30 days; disconnecting in the app, a revocation at the
+     provider and deleting the account each delete what the connection delivered and end RYFT's access at the
+     provider, retried up to 30 days keeping the sealed tokens, the account id and the provider's user id; an
+     in-app disconnect deletes the row at once, a provider-side end keeps it listed 90 days; further data from a
+     provider needs a new version first. **Gap, open for the backend before phase 2:** the consent gate sets a
+     provider's deregistration notice aside like any other item while consent is withdrawn
+     (`store/inbox.go:139-140`, `cmd/ingest/connect.go:305-308`), so the revocation sentence carries a
+     `TODO(user)` until `KindDeregistration` is exempt. Everything is described as not yet available (no real adapter on main,
+     `CONNECT_PROVIDERS=` empty).
+  7. **No personal details:** the Impressum (edited in place, a single page), terms 2026-11-26 §1 and privacy
+     2026-11-26 §1 carry `TODO(user)` markers that name what § 5 DDG, § 18(2) MStV, Art. 13(1)(a) GDPR and the
+     partner applications ask for, and why it is open (LEGAL_CHECKLIST section 0). Contact everywhere:
+     `support@ryftlab.de`.
+  8. **Terms 2026-11-26** (new file; `/terms/2026-10-20` stays): the provider as `TODO(user)`, minimum age 16
+     (the platform's `MinAge`, not 13), Apple or Google sign-in, the food diary and its catalog attribution, the
+     planned connections and other services (new §7, §8); §9-§12 unchanged in words.
+  9. **`CONNECT_MIN_POLICY_VERSION` moves to `2026-11-26`** (decided 2026-11-27 under the user's rule, LEGAL_CHECKLIST
+     U14). The runbook moves it when a policy change touches health-data processing, which this one does (D259); no
+     connection is live, so it changes nothing today. It equals `PRIVACY_POLICY_VERSION`, which `check_cloudrun.py`
+     allows (not after it).
+- **Rejected:** a draft page (CI refuses it, and the version would sit in force with a draft); editing 2026-10-26
+  in place (it is the record of consents given); describing CGM, N2R and coaching now (not in the app, and their
+  data model may still move); naming the BLS (excluded on main pending review,
+  `docs/architecture/nutrition/06-data-source-licensing.md:10`; superseded by the import of D296, see the
+  amendment); a trademark notice for Garmin (none mandated was
+  found; the site names Garmin only as a source). Amended by the lead: BLS 4.0 is named as "once German staples
+  are added", with draft #248's attribution (`scripts/etl/transform.py:95` there, CC BY 4.0), because the brief
+  asks for it and #248 carries it.
+- **Open:** the 24 `TODO(user)` in the four files (LEGAL_CHECKLIST U1-U15; 28 before the amendment below), Google
+  sign-in in the app, the legal review (RFT-155), the partner requirements still missing (partners.md).
+
+**Amended 2026-11-27** (the user's rule of that day: legal questions don't block work; the most conservative sound
+text is published now, open points stay `TODO(user)` or a PR note, a lawyer reviews it later, Linear RFT-155). The
+PR is no longer a draft held for the answers. The version stays `2026-11-26`: it was never in force anywhere, so the
+id is re-used, and `PRIVACY_POLICY_VERSION`, `privacy-versions.json`, `config.env` and `docker-compose.yml` do not
+change. Merging still bumps `PRIVACY_POLICY_VERSION` from 2026-10-26, so every user is asked to consent again. The
+privacy text now matches today's RYFT (sources: `docs/work/2026-11-26-legal-partners/revision-2026-11-27.md`):
+- **App Attest goes to `warn` (#263, after this merge).** §2 no longer lists the device check as not yet available.
+  §3 says RYFT is introducing it: at first a request without a valid check is only recorded and still answered,
+  later it is refused (`on`). That holds under `off` (until #263), `warn` and `on`; §10 says the check "helps
+  protect" the servers "as it is introduced". The recorded line names the reason, the app's build number, the
+  device header's presence, the method and route group, and the request id that links it to the request's log
+  entry (`backend/internal/gate/appattest.go`; no account, key or token). The `TODO(user)` for the § 25 TDDDG basis
+  stays in §5.
+- **The no-watch morning check-in** (code live, flag off; D291-D295, D299): the text of
+  `docs/work/2026-11-26-no-watch-recovery/implementation.md` → Privacy, verbatim, in §2, §3 (a new bullet, and what
+  RYFT computes), §5 (the health-data basis names the check-in, Art. 9(2)(a)), §9 (morning check-ins by request)
+  and §12 (an estimate is not a measurement); §3 also names the stored components, the drop flag and reason, the
+  evening's journal confounders and the model version (migration 0064). Not in it: what waits for the version that
+  describes N2R and coaching, so until then no tester on `recovery.checkin` who is in the N2R or coaching pilot.
+- **BLS 4.0 (CC BY 4.0, imported, D296).** §6 names the Bundeslebensmittelschlüssel (BLS) 4.0 of the Max
+  Rubner-Institut as an imported source (no more "once German staples are added", also in terms and support). The
+  licences page has a new "Data sources" group with the citation, the licence link and the DOI link.
+- **Usage analytics (PostHog), a section of its own.** New §7 "Usage analytics (only if you say yes)" after §6,
+  from `app/docs/ANALYTICS.md`, with the sync event covering the Home screen's sync button too. Sections 7-12
+  became 8-13 and every "Section N" reference was updated. The transfer basis is the EU Standard Contractual
+  Clauses (Art. 46(2)(c) GDPR, module 2 of the 2021/914 clauses) in PostHog's DPA; PostHog Inc.'s certification
+  under the EU-U.S. Data Privacy Framework could not be confirmed, so the DPF is not named. IP discarded and no
+  location derived, no screen recordings, retention 12 months, the DPA accepted. §3 and §5 point to §7; §6 and §8
+  carry the settled facts. Deleting an account does not reach the events at PostHog: their random id is not linked
+  to the account and the app does not show it (Art. 11 GDPR; the app's text said "if you give us the ID", which a
+  user cannot do). Error events name their type or error code.
+- **Re-consent:** the version bump stays, the conservative path. The check-in adds Art. 9 data under the existing
+  explicit consent (same purpose: computing scores), so no new consent purpose is needed, but the consent must
+  name it, and the check-in writes require consent to the policy in force (D300). App Attest (Art. 6(1)(f)) and
+  the analytics section (its own opt-in) are information duties and would not need it on their own.
+- **`TODO(user)` closed: 4** (PostHog's GeoIP and session recording, its retention, its transfer basis, and what
+  deleting an account does to its events). 24 remain in the four files (privacy 18, terms 2, Impressum 3, support
+  1), plus 3 in `messages/en.json`. The markers that need the user's details (controller, Impressum, Microsoft and
+  GoDaddy, Supabase, DPO, authority) are unchanged.
+
+**Amended 2026-11-27, before the merge** (head architect, on the same rule):
+- **U14 decided:** `CONNECT_MIN_POLICY_VERSION=2026-11-26` (item 9).
+- **Effective 2026-11-27** on privacy and terms (the planned merge day); the version id stays `2026-11-26`, which
+  consents reference. No guard ties the two: `legal.test.ts` only wants a date, `check-policy-version.mjs` and the
+  live check read the version.
+- **No `TODO(user)` renders on the site** (supersedes "open points stay `TODO(user)`" for page text). **The
+  Impressum carries no personal details** (item 7 stands; a brief that kept the live page was corrected the same day):
+  the service name RYFT, `support@ryftlab.de`, and "A postal address for service of documents is available on request
+  by email." in place of the address; no name, address or phone. **The Impressum is incomplete under § 5 DDG until a
+  business or service address exists (Linear RFT-156 A1).** Privacy §1 and terms §1 say "the provider named in the
+  legal notice". The transfer sentences keep the facts the markers carried; Art. 77 names the member state where the
+  user lives or works; every other marker is dropped without a replacement sentence (nothing invented). `/support`
+  loses the response-time line, `/licenses` names the provider in the legal notice as rights holder, the styleguide's
+  demo loses its literal marker. `beta.missingEmail` stays: `deploy.yml` refuses a build without `SUPPORT_EMAIL`, so it
+  never renders in production. The open points stay in LEGAL_CHECKLIST U1-U15 and RFT-155.
+
+## D286 — The production smoke signs in as a Google service account, mapped to the smoke account only (2026-11-26)
+
+Supabase's email provider is off for good (the user's decision, 2026-11-26), so the smoke account cannot get a Supabase session and every deploy stopped in its auth preflight (run 45777989628). api and ingest now also accept a Google-signed ID token of the service account `ryft-smoke` (RS256 from Google's JWKS, `aud` exactly `ryft-smoke`, `email` and `sub` the account's, `email_verified`, `exp`) and treat it as `SMOKE_USER_ID` and nothing else: no email, provider, operator role or second factor. The route is chosen from the unverified `iss` (Google's or not), and each verifier checks the whole token, so a forged `iss` can only fail. All four settings or none. `/readyz` stays the Supabase verifier's. `ryft-smoke` holds no role; `roles/iam.serviceAccountOpenIdTokenCreator` on it goes to ryft-deployer and to the operators in `smoke_token_creators`. The smoke mints its token through `generateIdToken` and checks the claims before any call. There is no secret: Google rotates the keys, and revoking means removing a binding or disabling the account. A leaked token is good for at most an hour, and only as the smoke account. Its worst case is writing synthetic data into that account through the smoke's own routes (it can neither give nor withdraw consent); it cannot delete the account (see the allowlist below). The smoke principal never creates a users row: a missing or deleted account is a 401 (`smoke_unknown_user`).
+
+After an independent security review:
+- **Server-side binding.** The UUID in config.env is not trusted alone. The database must also name the account in `smoke_account` (migration 0060): one row at most, readable by api and ingest, writable by no service role. The operator writes it once with `scripts/sql/bind_smoke_account.sql`, which refuses an account without a users row, with a non-email identity, or tombstoned. Every smoke request checks it and fails closed with 401 `smoke_unbound`. A real user's UUID copied into config.env therefore yields only 401s. The script does not trust the pasted UUID either, since it comes from the same place as config.env. It resolves the account on its own, by its email `smoke@ryftapp.de` in `auth.users`, and refuses unless exactly one row has that email and its id is the pasted one (second review).
+- **Route allowlist.** A smoke principal reaches only the routes `smoke_prod.sh` calls (api: me, invite, days, config, model, connections; ingest: `/v1/sync`). Everything else gets 403 `smoke_route`, including `DELETE /v1/me`, export, train import and nutrition. The admin auth refuses the smoke principal outright.
+- **No consent by machine** (second review). POST and DELETE `/v1/me/consent` are off the allowlist. Consent is a person's act, and with a wrong binding a machine credential would fabricate one. The smoke no longer probes the consent gate (it reports `not probed`; `SMOKE_EXPECT_GATES=on` checks the invite gate only). The preflight requires the account to hold an unrevoked consent, so a missing one stops a run before migrate. A consent for another version than the commit's `PRIVACY_POLICY_VERSION` only warns. The sync's gate takes any unrevoked consent, and an exact match would let a consent recorded ahead of a bump, or for a reverted one, block every deploy (the code review). When the version moves, the operator records the smoke account's consent before the merge with `scripts/sql/consent_smoke_account.sql`, which writes only for the bound account and re-checks its email. Rejected: an admin consent route, because an operator key that can create consent for any user is worse; and exempting the smoke principal from the consent gate, because a gate bypass in production would then go unsmoked.
+- **Startup.** The Google key set loads in the background, so a slow Google never delays a cold start or a Supabase request. Smoke tokens get 503 until it is in.
+- **Where tokens go.** The helper mints and sends a Google smoke token only to `https://api.ryftlab.de` and `https://ingest.ryftlab.de`.
+- **The deploy.**
+  - The post-rollout smoke always runs, with a fresh token. When it fails, traffic returns to the revisions recorded before the rollout.
+  - The replace, the smoke and the rollback run in one step, with one EXIT trap as the only rollback handler. Each service is recorded before its replace is issued. A failed replace, a failed smoke or any unexpected error (a failed `describe`, say) therefore sends every recorded service back. The lookup of a new revision is no longer best effort (third review): a failed one rolls back, and no later replace starts.
+  - **Bounded** (third review). Every gcloud call of the record step, the rollout and the rollback runs under `timeout`. The forward calls (replace, lookup, smoke) never run past the job's 60 minutes minus the restores' reserve (4 × 90 s + 180 s). Each restore has its own 90 s and is tried whatever the others did. `smoke_prod.sh` bounds every curl and itself (600 s). Persisting the rollback state across a killed runner was ruled out of scope. Instead the step prints the hand-restore commands before anything moves.
+  - **Proof from the image** (third review). Labels and env can drift from the code, so the record step reads which commits built the serving api image: the registry tags of its digest (`<sha7>`, plus a run-unique `<sha7>-<run>-<attempt>` that a rebuild of the same commit can't move), each resolved in the full history. #249 (`4bca49d`) is the pin: D285's change and main's last commit before #250. D285 = the label AND an image commit containing #249. The bootstrap = none of the four smoke settings AND an image commit at #249 or older. A newer image with missing, empty, partial or secret-backed settings is config drift, an error in every mode, never a bootstrap. Rejected: pinning api-00044-5lh's digest (one more value to copy by hand, and it proves nothing for the next rollback target); image labels read by a pull (the legacy image has none, so the tags would be needed anyway). Limit: the proof lives as long as the tags, which the registry's 30-day rule deletes with the image (OPERATIONS → The D285 floor).
+  - `migrate_only` also skips site-build and site (third review): a migrations-only run publishes nothing.
+  - **Replacing the smoke account** is a deadlock by design: the preflight compares the serving api with the commit's `SMOKE_USER_ID`, and only a rollout changes the api's. The way out (OPERATIONS → Replacing the smoke account; untested): the config PR, `migrate_only` for its migrations, the rebind, and the env of api and ingest set by hand. It is rare enough not to warrant a bypass in the workflow.
+  - No input picks the smoke authentication (`auth_preflight` is gone; second review). The record step reads the serving api revision before migrate. With `SMOKE_OIDC_SA_ID` in its env the run uses the preflight. Without it, a dispatch runs the bootstrap check, which also requires the running api to reject the token, and a push stops before migrate ("the D286 bootstrap is pending"). So once D286 serves, the bootstrap cannot be chosen. Skipping the preflight against the old revision is safe because the new revisions are still smoked, and rolled back on failure.
+  - The dispatch input `migrate_only` runs migrate and stops: no smoke authentication, no rollout, no smoke. Migrations are expand-only and run before every rollout anyway, so it opens nothing new.
+  - **The D285 floor** (second review). An api from before D285 erases the meal portion labels on PATCH, and the serving api is the automatic rollback's target. Every api built from #250 on carries the revision label `ryft-meal-patch=d285` (a #249 build is D285 but unlabelled; none ever served, since its deploy failed) (`deploy/run/api.yaml`, required by `check_cloudrun.py`). The record step refuses before migrate, in every mode, when the serving api lacks the label and the commit writes `portion_label_snapshot`/`portion_short_label_snapshot`. That is a `git grep` of `backend/` without tests and without 0053/0054, and a failed grep counts as a writer. Today no file writes them, so a rollback to api-00044 stays allowed. #248 can ship only after a labelled api serves. A label rather than a revision number or commit, because a label states the property itself and survives a rebuild.
+
+Rejected:
+- A signing key imported into Supabase. Standby keys are published in the JWKS, so it would have worked against the running API at once, but it can mint any user, any `app_metadata` role and `role: service_role` for the Data API.
+- The legacy HS256 secret. The API accepts no HS256, and it is the same kind of master key.
+- Admin `generate_link` plus `verify`. It needs the service-role key in the deploy job, and nobody confirmed without a production test whether `verify` works with email off.
+- Supabase's `id_token` grant with a service-account token. It needs a provider change and a second identity on the smoke account, and it depends on GoTrue accepting such a token.
+
+Cost: api-00044 does not know the new token, and the binding table exists only once a migrate has run. The bootstrap is therefore four steps, and the only red run is the push run, which changes nothing:
+1. The push run of the merge stops before migrate ("bootstrap pending"). Nothing changes.
+2. `gh workflow run deploy.yml --ref main -f migrate_only=true` applies 0053, 0054 and 0060.
+3. The operator binds the account.
+4. `gh workflow run deploy.yml --ref main` runs the bootstrap check, the rollout and the smoke.
+The next run uses the preflight by itself. The other way, running 0060 by hand in the SQL editor before the merge, would also work, since the migrate job runs as the same owner, `postgres`. It was not chosen: schema changes reach production only through the migrate job. The first version, two dispatches of which the first rolled, failed `smoke_unbound` and rolled back, was replaced after the second review.
+
+Correction (2026-11-26, after step 2). #250 named the smoke account `smoke@ryftlab.de` (from an old `smoke_prod.sh` comment) and `SMOKE_USER_ID=5258f5d1-…`. That account was created on 2026-11-26 and never used, and step 3 refused it ("not in public.users"). The production smoke account is `smoke@ryftapp.de`, `671779e8-9634-4964-b3a6-4445c6ad1c5f`, in `public.users` since 2026-10-20. `config.env` and the `v_email` of both SQL scripts now name it. The bind's refusal worked as designed: nothing was bound, and no rollout had happened (the #250 push run stopped at "bootstrap pending", api-00044-5lh still serves), so this is still the bootstrap and not **Replacing the smoke account**. The email is one constant per language: `v_email` in each SQL file (each is pasted alone) and `smokeEmail` in the Go test, which pins both files to it. A test now also refuses an otherwise valid account that holds the retired address or a near-miss of the right one.
+
+## D283 — Use one bilingual catalog term for Nutrition suggestions (2026-11-25)
+
+After preserving exact dictionary matches, expand prefixes of at least four normalized characters when the shortest alternate is a prefix of every other alternate. This lets `Apfe` find English apple and apple juice entries without requiring German catalog labels. Competing alternates without a shared dictionary term fall back to primary search. The existing query ranks direct lexical matches ahead of the generic-only alternate and returns catalog labels and IDs.
+
+## D284 — Localize catalog selections and preserve logged portion labels (2026-11-25)
+
+Catalog metadata identifies supported staple forms and measured defaults. Prioritize whole foods on broad staple searches, preserve explicit variant intent, and rank eligible records with account-scoped favorites and 90 days of remaining diary history. Preview amounts through the meal calculator. Reuse a retired or changed portion by its stored compatible mass or volume. Snapshot item labels and only recover a linked legacy label when the existing unit and measurements still agree. Keep source IDs, BLS CC BY attribution and the old search functions through rollout.
+
+Amended 2026-11-26 after review, before release:
+- Only a staple group's name or a single word of at least four letters that starts a staple's name makes a query broad and promotes the group. An exact name match alone doesn't. An exact variant (`Milch 1,5 Prozent`) therefore ranks ahead of favourites and history. The group's other forms (apple juice) rank just below cultivars, ahead of brand and prefix matches.
+- A keyed source portion's ID includes its unit and measure. A refresh that changes the grams issues a new ID and retires the old row, so a stale selection fails with 422 instead of logging the new amount.
+- A food has at most one default portion (a partial unique index); the ETL clears its defaults before re-marking.
+- Favourites block an account merge and are exported on the first page of `GET /v1/me/nutrition-export`.
+- The schema change is split so that no file holds ACCESS EXCLUSIVE while it scans, backfills or builds an index: 0055 adds columns and `NOT VALID` checks, 0056 validates them, 0057 backfills labels, 0058 builds indexes, 0059 the ranking function. The migrator runs each file in one transaction, so indexes are built without `CONCURRENTLY`; the label columns come from D285.
+
+## D287 — The USDA extract aggregates without ORDER BY and sorts in Python (2026-11-26)
+
+The SR Legacy dry run `--source sr-legacy --limit 10000` on image `d53bb29` (execution `nutrition-etl-job-q6v66`) failed both attempts after ~15 s with DuckDB `OutOfMemoryException`. The cause is the ordered aggregate `list(… ORDER BY …)` in `extract.usda_rows`. DuckDB keeps each group's rows in a small linked list up to 16 rows. Past that it allocates a pair of 2048-row chunk buffers for the group (arguments and sort keys, ~150 KB with the struct's three VARCHARs). These buffers come from the buffer allocator, count against `memory_limit` and can't spill. An SR Legacy food has ~30 of the 39 tracked nutrients, so every group crosses the threshold. At 7,793 foods that's ~1.1 GB, over the ETL's explicit `--memory-mb 768` (the default; `temp_directory` on `/tmp` and `max_temp_directory_size` were already set, so DuckDB's 80 % default isn't involved). The 2026-11-24 run succeeded at `--limit 1000` (~150 MB). The step that matters is the tenfold limit. #248 added struct fields and the staples-first `ORDER BY … LIMIT` in `selected` (a top-N, bounded by the limit). The ordered `measures` aggregate already existed, and its groups are mostly under 16 rows.
+
+`labels` and `measures` now use plain `list()`, which appends to arena-backed segments in proportion to the data. `usda_rows` sorts each row's lists in Python with the old keys: nutrients by `(nutrient_id, amount DESC NULLS LAST)` (NaN first, as DuckDB orders it), so `usda_food`'s first-entry-wins rule still picks the larger amount of a duplicate row; portions by their window `priority`. The container stays at 4 GiB and DuckDB at 768 MB: the data doesn't need more, and a larger `memory_limit` would only move the cliff. `test_sr_legacy_sized_release_fits_the_smallest_memory_limit` pins the bound with 8,000 foods × 30 nutrients at `--memory-mb 128`.
+
+Not reproduced locally: the headless session that wrote this couldn't run Python. The buffer threshold comes from DuckDB's sorted-aggregate implementation, and the 1000-vs-10000 contrast fits it. The CI test runs the SR Legacy shape at a sixth of the production limit.
+
+Staples: all 13 USDA staples are SR Legacy IDs, and bounded runs order them first (`ORDER BY list_contains(staples, fdc_id) DESC`). Any `--limit` ≥ 13 reaches them. SR Legacy has 7,793 foods, so `--limit 10000` already reads the whole release, and `--full` adds nothing for it.
+
+## D288 — Clean USDA portion labels catalog-wide; staples match source portions, not guessed IDs (2026-11-26)
+
+Outside the 16 curated staples, a USDA portion's `label` was the raw source text (`1 medium (3" dia)`) and `labels` was empty, so Go's `portionLabels` showed the raw text in both languages. The ETL now cleans every non-curated USDA portion (`transform.clean_portion`):
+- **What it removes:** placeholder measures (`undetermined`, …), parentheticals with imperial measures, and inch marks outside them.
+- **How it maps:** the amount, head and qualifier map through three pinned tables (`SIZES`, `UNITS`, `QUALIFIERS`) to an English label, a German label, short labels and a sort order. Sizes: Klein 10, Mittel 20, Groß 30, Sehr klein 5, Sehr groß 35, Jumbo 38. Household units from 40 up: Stück 40/41, Scheibe 42 … EL 70, TL 72, US-Tasse 80. Unknown heads keep `100 + priority`.
+- **Fallback rules:** a cup stays a "US cup"/"US-Tasse", as in the staples. `oz` and `lb` become grams and `fl oz` becomes ml. If any qualifier word is unmapped, there's no German label at all, and Go falls back to the clean English one, so labels are never half translated. Two labels that collide with different grams get ` (<g> g)`.
+- **Curated stays curated:** staples keep precedence. `is_default` stays curated-only, because `default_portion` promises a measured, explicit default and a heuristic ("Mittel if present") would move people's logged amounts.
+
+IDs don't move. A keyed portion's ID hashes the USDA portion ID and the measure, not the label. An unkeyed portion's ID hashes `legacy_label`, which stays byte-identical. The raw dedupe key is unchanged, so the set of portions per food is unchanged. `legacy_label` now also goes into the staging row, so the merge's manual-twin check matches the Go importer's rows (label = raw text) as before.
+
+The four new staples (Kartoffeln gekocht 170440, Avocado 171705, Tomate 170457, Karotte 170393) and four extras (Salatgurke 168409, rote Paprika 170108, Zwiebel 170000, Naturjoghurt 171284) match their portions **by G1 key, text prefix or grams, never by a USDA portion ID**. The session that wrote them couldn't fetch FDC, and guessing an ID risks a curated label on the wrong measure. They also carry a `source_description` guard: a wrong FDC ID leaves a plain USDA food, and the dry run reports it. Weights always come from the source row, so the user's reference numbers (Kartoffel 60/100/150 g, Avocado ½ 75 g / ganz 150 g, Tomate 90/120/180 g, Karotte 50/70/100 g) are shown for comparison, not imported. Avocado ½ is derived (`half_of`) from the measured whole fruit and is its default.
+
+The staples version goes from 1 to 2. The merge treats a changed checksum under an unchanged `dataset_version` as a conflict, so without the bump the rerun would write nothing. Also in the merge: a curated `portion_key` that moves between surviving rows is released before the upsert, as defaults already are (unique `nutrition_portions_semantic_key`).
+
+Not covered: USDA portions written by the Go importer (`origin='manual'`) keep their raw labels. RLS keeps the ETL role off them by design. The runbook has a read-only count, and cleaning them would be a separate, reviewed operator step.
+
+## D296 — Import BLS 4.0 in full from a committed, reviewed extract; curated synonyms, no machine translation (2026-11-27)
+
+The user decided on 2026-11-27 to import the Bundeslebensmittelschlüssel fully, with curated aliases and no machine translation. OFF at scale (G3) is deferred. Only about 130 production foods have a German name today.
+
+**Licence.** BLS 4.0 is published under **CC BY 4.0** (Creative Commons Namensnennung 4.0 International). The Max Rubner-Institut must be named as publisher ([blsdb.de/download](https://blsdb.de/download), [OpenAgrar](https://www.openagrar.de/receive/openagrar_mods_00112643), both from search snippets: the session could open neither page). The FAQ names app and software development as a use ([blsdb.de/faq](https://blsdb.de/faq), search). CC BY 4.0 allows commercial use, storage, adaptation and redistribution, including serving the data through our API and showing it in the app. It needs credit, a licence link and a note that we changed the data (CC BY 4.0 §3(a)), "in any reasonable manner" for the medium. Nothing blocks our use. The user confirmed the terms on the download page on 2026-11-27 (the file needs no registration): "Die Daten des Bundeslebensmittelschlüssels (BLS) stehen als Open Data zur freien Verfügung. Die Nutzung ist unter der Lizenz CC BY 4.0 (Creative Commons Namensnennung 4.0 International) gestattet. Bei Verwendung ist das Max Rubner-Institut als Herausgeber zu nennen." Citation, verbatim from that page: **Max Rubner-Institut (2025): Bundeslebensmittelschlüssel (BLS), Version 4.0 — Deutsche Nährstoffdatenbank. Karlsruhe. DOI: 10.25826/Data20251217-134202-0**. Where it appears:
+- **Per food:** `food_sources.attribution` carries the exact citation above (`transform.BLS_ATTRIBUTION`), with `license_identifier` `CC-BY-4.0` and `source_url` `https://doi.org/10.25826/Data20251217-134202-0`, served as `sources[].attribution`. The attribution is part of each food's checksum, so the change ships together with the CSV. Without the CSV the three staples keep the version `staples2`, and a new checksum on the same version would be a `conflict`.
+- **The site's licences/legal page (#252) and the app's About/licences screen:** DE: "Enthält Daten aus dem Bundeslebensmittelschlüssel (BLS), Version 4.0, Max Rubner-Institut (2025), Karlsruhe, DOI 10.25826/Data20251217-134202-0, lizenziert unter CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/deed.de). RYFT hat eine Auswahl der Nährstoffe in eigene Einheiten umgerechnet, Suchbegriffe ergänzt und Lebensmittel ausgelassen, die ein kuratiertes Grundnahrungsmittel doppeln." EN: "Contains data from the German Nutrient Database Bundeslebensmittelschlüssel (BLS), Version 4.0, Max Rubner-Institut (2025), Karlsruhe, DOI 10.25826/Data20251217-134202-0, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). RYFT converted a selection of nutrients to its units, added search terms and left out foods that duplicate a curated staple."
+- **The repository:** `scripts/etl/data/README.md`.
+
+**Source of the data.** The job does not download BLS. `scripts/etl/bls_convert.py` (stdlib only, a streaming xlsx reader) turns the official `BLS_4_0_Daten_2025_DE.xlsx` into `scripts/etl/data/bls_4_0.csv`: code, German name, English name, and our registry nutrients in our units. It also writes `bls_4_0.manifest.json`: the source sha256, the header → component → unit mapping, unparsed cells and counts. Both are committed after review. Why: the download page's layout and links are unknown to us, and a committed extract gives a reviewable diff, deterministic input and stable IDs. The image needs no new dependency, no DuckDB and no network for BLS. The converter fails closed. It exits without output on unknown units, missing macros, name columns that don't look like code/German/English, or unparsable numbers in required components, and it lists what it found. The session that built this could download neither the file nor its documentation, so the layout comes from documentation snippets (columns 1–3: code, German and English name; three columns per component: value per 100 g, origin, reference; EuroFIR-style codes such as ENERCC, PROT625, FAT, CHO).
+
+**Import.** Provider `bls`, external ID = the BLS code, food UUID uuid5(`bls:<code>`), so IDs are stable across reruns. `canonical_name` is the German name, with `de` and `en` names and `markets` `DE`. Nutrients are per 100 g edible portion. BLS gives no density or volume basis that we found, so no BLS food has a per-100-ml basis. The categories come from `classify` with the BLS main group (the code's first letter) as a hint. They are discovery only and carry no `ryft_nutrition` scoring profile, the same as OFF, because the BLS names give no single-ingredient evidence we have reviewed. `food_form` comes from a German state word in the name (`roh`, `gekocht`, `gegart`, `gebraten`, `gebacken`, `getrocknet`, `tiefgefroren`). BLS foods get no `canonical_group_key`, so the forms never move a row in the ranking. Version: `py-etl4:bls_4_0:staples<v>:<sha256 of CSV, curation, staples and BLS_TRANSFORM_VERSION>`. Changed inputs give `updated`, never `conflict`, and a rerun gives `unchanged`. Without the CSV (or with `--no-bls-csv`), `--source bls` imports the 3 staples under `py-etl4:bls_4_0:staples2`. Since the data commit's attribution change that gives 3 `conflict` over the old rows, and `--write` refuses when the catalog holds a full import before any source runs (`refuse_staples_over_full_bls`, a read-only check for any `bls` source outside the curated staples, so it holds under any later version), so it never replaces the staples' CSV nutrients with the curated subset.
+
+**Staples and duplicates.** The curated BLS staples (M111300, M111200, M713100) keep their names, aliases, portions, group, form and density. Their nutrients now come from the CSV, and the dry run reports `staple_nutrient_drift`. A BLS food that is the same food as a curated USDA staple (a *twin*, e.g. "Möhre, roh" next to the staple Karotte) is listed in `scripts/etl/bls_curation.v1.json` → `twins`, with its expected German name as a guard. It is **not imported**, so a German query shows the staple once. On a name mismatch it imports as a normal food (`twin_mismatch`). The code PR shipped the list empty because nobody had seen the file yet; the data commit fills it (below). The dry run proposes `twin_candidates` (the first name segment equals a staple's German name or alias). They are reviewed with the data commit, before the first write. The merge never retires rows, so a twin added after a write stays visible (`stale_twins` in the dry run) until it is retired by hand.
+
+**Aliases.** `bls_curation.v1.json` → `synonyms`: 40 curated DACH synonym groups (Möhre/Karotte/Mohrrübe/Rüebli, Speisequark/Quark/Topfen, Brötchen/Semmel/Schrippe/Weckle, Sahne/Rahm/Obers, Blumenkohl/Karfiol, Tomate/Paradeiser, Aprikose/Marille, Hackfleisch/Gehacktes/Faschiertes, Porree/Lauch, Rotkohl/Rotkraut/Blaukraut, Rote Bete/Rote Rübe, Feldsalat/Rapunzel/Nüsslisalat, Frikadelle/Bulette/Fleischpflanzerl, …). Each is applied case-sensitively to whole words of the BLS German name, with at most 6 aliases per food. Case sensitivity keeps German nouns apart from adjectives ("Paprika, orange" gets no "Apfelsine"), and whole words keep compounds such as "Lauchzwiebel" and "Sauerrahm" out. This is substitution, not translation. Pairs we weren't sure of were left out: Pflaume/Zwetschge, Pfannkuchen/Eierkuchen, Krapfen/Berliner, Paprika/Peperoni, Champignon/Egerling.
+
+**Portions.** None for BLS foods: they get `reference_portion` (100 g) and the app's g/ml input. We don't link BLS foods to USDA portion sets: there is no reviewed crosswalk, and those sets are US sizes. Twins are skipped, so the staple's curated portions serve that food. The three BLS staples keep theirs.
+
+**Ranking (migration 0061).** For `de`, BLS German names reach match 7 (exact), 6 (prefix) or 4 (text). SR Legacy rows have only English names and reach a German query only through the D283 alternate term (tier 2), so BLS ranks above SR Legacy ("Linsen" → "Linsen, getrocknet" before "Lentils, raw"). Staples keep tiers 10/9 through promoted groups ("Apfel", "Gurke", "Karotte"). One gap needed a change: a BLS row whose German name equals the query and a staple whose alias equals it both land in tier 7, and the tie-break read `preferred_market` first (BLS `DE`, USDA none), so BLS won ("Möhre"). 0061 replaces `search_foods_v2` with `c.is_canonical_staple DESC` right after `c.match DESC`. The signature is unchanged, so older API binaries keep working. For `en`, BLS English names and SR Legacy compete as equals. On a tie, a caller in market DE gets BLS first, and others get language, quality, completeness and similarity order. D283 and D284 are otherwise unchanged.
+
+**Size.** About 7,140 foods × (1 food, 1 source, ~2.1 names, ~30 nutrient values, 1 classification) ≈ 250k rows. That is ~30–45 MB with indexes (the research note's per-row sizes), against the 8 GB of the Pro plan. The job reads a ~1.5–2.5 MB CSV and uses no DuckDB for BLS, so the 4 GiB job and the 768 MB DuckDB cap (D287) are untouched. The offline converter streams the sheet. A CI test parses a full-size synthetic sheet (7,140 × 418) and asserts peak RSS under 512 MiB, with `RLIMIT_AS` 1 GiB on Linux.
+
+**Not done (code PR).** The extract itself: the session could not download the file. There is no English-name crosswalk to SR Legacy and no scoring profile for BLS foods. Both are follow-ups. Migrations 0061–0063 are taken (0062/0063 below), so the no-watch recovery implementation (D291–D295) starts at 0064.
+
+**The data commit (2026-11-27).** The user downloaded `BLS_4_0_Daten_2025_DE.xlsx` from blsdb.de, with no registration (14,093,078 bytes, sha256 `524bbefe25b691f5cb3de7a9f3e27fa2967aebfeabf217d99414ba7806e78c60`; one sheet, header in row 1, columns `BLS Code`, `Lebensmittelbezeichnung`, `Food name`). The layout matched the documentation, but three of our guesses about it were wrong. The converter now follows the file, and each fix has a test:
+- **Markers.** Value cells hold `TR`, `<LOD`, `<LOQ`, `<LOD or <LOQ` or `-` (23 protein and 26 fat cells among them, so the converter failed closed). Each marker's data-origin cell says what it means: `TR` comes with "Spuren", the limit markers with "Analyse"/"Literatur"/"Nährstoffdatenbank"/"Labelangabe", and `-` with origin `-`. So the trace and limit markers are stored as **0**, as a measured trace would be, and `-` is **unknown**. Afterwards a measured 0 and "below the limit" look the same; the manifest's per-component counts are the only record. Only the exact spellings count: any other text in a required component still stops the run. The manifest counts the markers per component, and `converter_version` is 2. Three additives have `-` as fat (R172000 glutamate, R411000, R421300), so the ETL rejects them as `missing_or_invalid_macro`.
+- **Codes.** 772 foods have a capital letter in position 3 or 4 (`M5B1600` Gorgonzola, `P2A3000` Rotwein trocken, `M1A5200` lactose-free UHT milk, `U57B100`). The pattern `[A-Z][0-9]{6}` skipped them as non-food rows. The new pattern is `[A-Z][0-9][0-9A-Z]{2}[0-9]{3}`, in the converter, in `transform.BLS_ID` and in `nutrition_bls_attribution`. Migration **0062** swaps that constraint in `NOT VALID` in one ALTER, so the check never lapses, and **0063** validates it. They are two files because the runner wraps each file in one transaction, the same split as 0055/0056. The new pattern is a superset of the old one, so every existing row passes.
+- **EPA/DHA.** The headers are `F20:5CN3` and `F22:6CN3` (g/100g). The header-code pattern now accepts a colon inside a code. There is no selenium, trans-fat or caffeine column in BLS 4.0.
+
+Result: 7,140 foods, 0 skipped rows, 33 components, 0 unparsed cells, a 1.58 MB CSV that passes the `bytes` character policy. **Twins** (20), filled only where the BLS food and the staple are clearly the same food in the same state. Review found that the first candidate rule (the first comma segment) missed most of them, because BLS 4.0 writes the state after a space ("Banane roh"). `twin_keys` now also compares the whole name, the name without state words and that without spaces. The candidates were then checked against the CSV by hand, and five twins whose names differ from the staple (Karotte/Möhre, Speisezwiebel, Gemüsepaprika rot, Rapsöl/Rüböl, Kartoffel geschält) were found by search:
+- `B111000` Weizenvollkornbrot → 172690; `C133000` Hafer Flocken → 173904 (rolled oats, dry)
+- `C352000` Reis poliert, roh → 169756; `C352032` Reis poliert, gekocht → 169757 (9.8 mg sodium, so unsalted, as the staple is)
+- `E111100` Hühnerei roh → 171287; `E111132` Hühnerei gekocht → 173424
+- `F110100` Apfel roh → 171688; `F110600` Apfelsaft → 173933 (vitamin C 0, as the staple's "no added ascorbic acid" says); `F502100` Avocado roh → 171705; `F503100` Banane roh → 173944
+- `G480100` Speisezwiebel roh → 170000; `G520100` Gurke roh → 168409; `G543100` Gemüsepaprika rot, roh → 170108; `G561100` Tomate roh → 170457; `G620100` Karotte/Möhre, roh → 170393
+- `K110132` Kartoffel geschält, gekocht → 170440 (2.6 mg sodium; the staple is boiled without skin and salt)
+- `Q120000` Olivenöl → 171413; `Q180000` Rapsöl/Rüböl → 172336
+- `V416100` Hähnchen Brustfilet, roh and `V4A6100` Hähnchen Brust, ohne Haut, roh → 171077 (two BLS rows for the same raw breast meat)
+
+Not twins, and they stay separate foods:
+- `B101000` Vollkornbrot: in Germany usually a rye–wheat bread, while the staple is whole-wheat.
+- `X820162` Reis gekocht: a dish, salted (101 mg sodium).
+- `V416162` Hähnchen Brustfilet, gebraten ohne Fett (Ofen): close to the roasted staple 171477, but not clearly the same preparation.
+- The plain yoghurts (`Joghurt mind. 3,5 % Fett` appears in several rows, and none is clearly the staple's plain whole-milk yoghurt).
+- Every other state (dried, cooked, baked, frozen) and every dish (X/Y codes).
+
+The dry run without a database gives processed 7,140, accepted 7,026, skipped 20, rejected 94, `aliases_added` 1,554, no staple drift and no staple missing. The X and Y codes (dishes, about 2,000) have no `BLS_MAIN_GROUPS` hint, so they are classified from the name alone. That was already so before this commit.
+
+**The 91 `atwater_deviation` rejects** are kept for now. The rule (4/4/9 kcal per g, ±30 %, exceptions for alcohol and ≥ 15 g fibre) is the ETL's shared quality gate. BLS energy follows Regulation (EU) 1169/2011: fibre at 2 kcal/g, organic acids at 3 and polyols at 2.4. So the rule rejects kale (9 forms), raspberries, currants, celeriac, artichoke, shallots, oyster mushrooms, rhubarb, plain coffee and tea (1 kcal against 0), and also acids, polyols and sweeteners. Proposed follow-up, a BLS-only check: 4P + 4C + 9F + 2·fibre + 7·alcohol, ±30 % with a 5 kcal floor. By hand that accepts kale, raspberries and coffee, and keeps lemon concentrate and polyols out. It changes a quality rule, so it isn't part of the data commit. Rejected rows are never written, so the follow-up adds them as `inserted`.
+
+## D291 — Recovery without a watch: three tiers, the wearable wins, a check-in is the fallback (2026-11-26; contract only)
+
+The brief reserved D290–D294; the legal PR #252 already takes D290, so this work uses **D291–D295**.
+
+- **Context:** a user who does not wear a watch at night has no `DailyScore.recovery` (no overnight HRV or
+  resting heart rate) and today gets nothing in its place. The product spec proposes a morning check-in and
+  session RPE. Contract: `docs/API.md` → Recovery without a watch. Implementation outline:
+  `docs/work/2026-11-26-no-watch-recovery/implementation.md`.
+- **Decision:**
+  1. **One rule, the wearable night:** the night ending on the day has asleep stages (not `in_bed` only) or HRV
+     readings in the sleep window, **and** `DailyScore.recovery` is not null. Recovery alone is not enough: it is
+     computed from resting heart rate too (`scoring/compute_steps.go`), which a watch worn only by day writes
+     every day (review #1). The tiers, `needs_checkin`, `superseded` and the readiness path all use this rule.
+  2. **Tiers** (`RecoveryStatus.confidence`, closed): `high` = a wearable night; `medium` = a check-in and wearable
+     heart rate in at least 8 distinct hours of the day before (the "day watch"); `low` = a check-in only;
+     `null` = nothing. 8 hours is a RYFT heuristic.
+  3. **Precedence:** wearable night > check-in > nothing, per wake day. A later sync that brings a wearable night
+     **supersedes** the check-in: it stays stored (`superseded: true`, still in the history and the export) and
+     every consumer (status, briefing, periodization) uses the wearable. Deleting the wearable data makes the
+     check-in current again. Never averaged: a subjective score next to a measured one would read as a second
+     measurement.
+  4. **`needs_checkin`:** 04:00 local or later, no wearable night, no check-in yet, and the flag on. The sync
+     carries no `was_user_entered` on sleep segments, so a night typed into Apple Health with asleep stages
+     counts as measured (review #2; decided 2026-11-27: kept so, no sync field for now).
+  5. **Routes, mapped to what exists** (the spec named `/api/v1/…` and other paths): `/v1/recovery/checkins/{date}`
+     (`PUT` upsert, `GET`, `DELETE`) and `GET /v1/recovery/checkins?from&to` with the `/v1/days` range rules;
+     `{date}` is the wake day, as every day in v1.
+  6. **`GET /v1/recovery/status` next to `CoachingBriefing.recovery` (a deviation):** the briefing needs the
+     Nutrition-to-Recovery profile (`store/n2r_guidance.go`: no profile, no briefing), so it reaches only the
+     protected pilot. The no-watch user is mostly not in it. The same `RecoveryStatus` object therefore has its
+     own route, and the briefing embeds it.
+  7. **Suggested bed and wake times are a pre-fill** of the check-in form (median of the last 7 days' check-ins,
+     at least 3; else the N2R `expected_bedtime` and 8 h later; else none), never advice; the Sleep Planner stays
+     the recommendation.
+- **Rejected:** writing a check-in score into `DailyScore.recovery`: it would change what an existing v1 field
+  means and mix a subjective estimate into the measured trend and baselines.
+- **Decided by the user, 2026-11-27** (the open questions in `docs/work/…/implementation.md`):
+  - **The Today ring shows the check-in score**, visibly marked as estimated. The app fills the ring from
+    `RecoveryStatus.recovery_score` while `source` is `checkin` and labels it from `source` and `confidence`;
+    `DailyScore.recovery`/`readiness` stay wearable-only (so the rejection above stands), and trends, baselines
+    and insights never contain a check-in.
+  - **Sleep-only trackers, no special case** (conservative default): the one rule applies, so a night with asleep
+    stages but no recovery (no heart rate, no HRV) is not a wearable night, its user is asked, and the check-in is
+    scored on the reported times; measured sleep is not blended into a check-in. (The question was written before
+    review #1 made recovery part of the rule; under the rule no measured-sleep user is left without an estimate.)
+  - **Hand-typed sleep** (conservative default): counts as measured, as the sync cannot tell; no additive sync
+    field in this work. Adding one is its own contract change with the app.
+  - **Apple's workout effort score** (conservative default): not read; `session_rpe` is only the rating given in
+    RYFT (Apple's score is its own construct, and a second source would need its own field and calibration).
+  - **Rollout** (conservative default): allow-listed testers only, not before a published privacy version names
+    the check-in; no percentage rollout, neither to the beta at large nor to the Nutrition pilot as a whole,
+    without a new decision.
+
+## D292 — The check-in score: a hybrid of wellness, duration, regularity and N2R, every constant versioned (2026-11-26; contract only)
+
+- **Decision:** a pure function in `internal/scoring` with calibration tests, computed when a check-in is saved,
+  carrying the scoring `ModelVersion`; the implementation bumps it (the next `2026.11.N`, a `changelog.json` entry,
+  `affects: []` since no trend metric moves) and a newer model rescores stored check-ins. Constants:
+  - `wellness_absolute = (0.65·quality + 0.35·freshness − 1) / 9 · 100` (1 → 0, 10 → 100).
+  - Personal blend from **5 check-ins in the 14 days before**: `z = (absolute − mean) / max(SD, 6)`,
+    `personal = clamp(50 + 25·z)`, `wellness = 0.7·absolute + 0.3·personal`.
+  - `duration`: plateau 100 from `L` to `L + 120` min, linear to 40 at 300 min, 40 below; above the plateau
+    −10 per hour, floor 75. `L = 450`, or `sleep_base_min` clamped to 360–600 when it is learned or manual.
+  - `regularity`: midpoint vs the circular mean of up to 7 prior nights (at least 3; wearable night first),
+    100 at ≤ 30 min, 50 at ≥ 120 min, linear.
+  - `recovery_score = 0.50·wellness + 0.30·duration + 0.10·regularity + 0.10·n2r`, missing parts dropped and
+    the weights renormalised, rounded, clamped 0–100.
+  - `acute_drop`: `z ≤ −1.5`, or quality ≤ 4 and freshness ≤ 4.
+- **Sources:** self-reported wellness as a training-response monitor: Hooper & Mackinnon (1995, Sports Med 20:321)
+  and Saw, Main & Gastin (2016, Br J Sports Med 50:281), who find subjective measures track training stress at
+  least as well as common objective ones. **Every number above is a RYFT heuristic:** the 65/35 split, the 70/30
+  blend, the SD floor, the 50 + 25·z mapping, the duration curve, the regularity band and the 50/30/10/10 weights
+  come from the product spec, not from a study, and are named as such in `docs/SCORING.md` when they ship.
+- **Where it deviates from the spec, and why:** the spec's `0.65·quality + 0.35·freshness` "scaled to 0–100" is
+  fixed as `(x − 1)/9` so 1 is 0 and 10 is 100; its duration band "100 in 7.5–9 h, decay above 9.5 h" left
+  9–9.5 h undefined, now 100 (plateau `L` to `L + 120`); "gentle decay" is −10 per hour; the z mapping
+  `50 + 25·z` is new (the spec gave none); a missing part is renormalised rather than counted as 0 (most
+  no-watch users have no N2R and no regularity in their first week, and a 0 would punish that); `soreness` is
+  stored and shown and adds a readiness reason but does not move the score (the spec gave it no weight; a
+  weight without data to calibrate it would be invented). **Decided by the user, 2026-11-27:** soreness is
+  recorded with zero weight, captured for a later calibration: it moves neither the score, `acute_drop` nor the
+  readiness state, and only adds `soreness_reported`. `docs/SCORING.md` says so when it ships.
+- **Pinned cases:** 5 h, quality and freshness 3, no history → 29; 8 h, 9 and 9 → 93; 14 days of check-ins
+  at 6 and 6 (absolute 55.6, SD 0 → floored to 6), then 5 and 5 (44.4) → `z` −1.85, `personal` 3.7,
+  `wellness` 32, `acute_drop` by `z` alone; 4 check-ins in 14 days → no personal part.
+
+## D293 — Session RPE on the workout id, mapped onto the TRIMP scale; a check-in's bedtime retroactively feeds N2R (2026-11-26; contract only)
+
+- **Session RPE (Foster et al. 2001, J Strength Cond Res 15:109):** `PUT /v1/workouts/{id}/rpe`, 1–10 in halves,
+  stored per workout id; `Workout.session_rpe` and `session_rpe_load` (minutes × RPE, arbitrary units).
+  - **Why the workout, not the Train or sync bodies (a deviation):** `PUT /v1/sessions/{id}` and
+    `POST /v1/sessions/{id}/complete` decode strictly and are queued writes, so a new field sent to a server
+    that doesn't know it is a `400` and today's builds drop such a write; `POST /v1/sync` is the HealthKit
+    mirror, and the rating is the user's input in RYFT. The workout route covers both kinds of manual workout:
+    a HealthKit workout entered by hand (`was_user_entered`) and a Train session (`Session.workout_id`, its
+    `ryft-session` workout when no HealthKit one matched).
+  - **Load:** the coaching load (`energy.Load`: acute 7 d, chronic 28 d, ACWR, TSB) counts a rated workout with
+    neither usable heart rate (no TRIMP) nor power (no TSS) as Banister's TRIMP with `r = session_rpe / 10` in
+    place of the heart-rate-reserve fraction: `minutes × r × a × e^(b·r)`, with `energy.Workout`'s constants
+    for the user's sex (0.64/1.92 male, 0.86/1.67 female, 0.75/1.795 otherwise). Measured load wins. Reading
+    RPE × 10 as the reserve percentage is a RYFT heuristic. The spec's "duration × RPE, mapped onto the
+    internal scale" is kept as `session_rpe_load` (AU) for display. A flat factor was rejected (review #4):
+    TRIMP per AU is `0.075·e^(0.1795·RPE)` with the default constants, 0.13 at RPE 3 and 0.32 at 8, so one
+    factor overstates easy sessions up to 2.3×. So 60 min at RPE 8 = 480 AU → 151 (unspecified sex),
+    143 (male), 157 (female).
+  - **Day strain stays HR-based** (`DailyScore.strain`, `WorkoutDetail.trimp`): putting reported effort into the
+    0–21 strain and its sleep-need top-up moves stored numbers for every user and needs its own calibration.
+    **Decided by the user, 2026-11-27:** session RPE does not feed day strain; it feeds acute and chronic load,
+    ACWR and TSB only, as drafted.
+- **Retroactive N2R:** the N2R bedtime precedence becomes the measured sleep start (`daily_scores.sleep_start`
+  of the next day, as `nutritionBedtimes` reads it) > the next morning's check-in `bedtime` > `expected_bedtime`.
+  `N2RScore.bedtime_source` (`expected`/`wearable`/`checkin`; absent when `bedtime` is null) says which.
+  **Explicit, and live rather than stored** (review #5): the N2R the app reads (`yesterday_n2r`, the Nutrition
+  daily summaries via `addN2RDays`) is computed on read from `nutritionBedtimes`, so the check-in bedtime as a
+  fallback there changes D − 1's alcohol, caffeine and late-meal penalties as soon as the check-in is saved or
+  deleted. The stored night record (`daily_biometric_baselines.n2r_score_breakdown`) is written only by the tick
+  and only for nights with overnight biometrics, i.e. wearable nights, where the measured bedtime wins anyway.
+  So it never needs the check-in bedtime, and no recompute job or event is added. The check-in path's
+  confounders are taken from the live D − 1 N2R, not from that record. What makes it explicit: `bedtime_source`
+  on the N2R and `n2r_bedtime_applied` on the check-in. The N2R formula and `n2rVersion` do not change; only an
+  input does.
+
+## D294 — Readiness without overnight HRV: reported state names, no diagnosis (2026-11-26; contract only)
+
+- **Decision:** `CoachingBriefing.readiness` uses a current check-in where the HRV path yields `UNKNOWN` (no
+  overnight HRV, or not enough for its baseline, `availability.go`), after the availability guardrail, and only
+  with a coaching plan, as today. No `acute_drop` → `OPTIMAL`. `acute_drop` with a confounder
+  of the evening before → `ACUTE_LIFESTYLE_SUPPRESSION` (the existing value; reasons the confounders, then
+  `checkin_below_usual` or `checkin_low_quality_and_freshness`). `acute_drop` without one → the new
+  **`LOW_RECOVERY_UNEXPLAINED`**, which `periodization.Plan` treats like the HRV path's unexplained drop
+  (deficit suspended, carbohydrate floor 4.5 g/kg). `soreness` adds `soreness_reported`.
+- **Confounders:** the N2R tags the HRV path already uses (`alcohol_above_035gkg`, `caffeine_bed_high`,
+  `late_satfat_meal`, from the live D − 1 N2R with the reported bedtime, D293) **and, a deviation, the journal of the day before**
+  (`alcohol`/`alcohol_drinks`, `caffeine_after_2pm` or `last_caffeine` within 8 h of the reported bedtime,
+  `late_meal` → `journal_alcohol`, `journal_late_caffeine`, `journal_late_meal`): most no-watch users are not in
+  the N2R pilot but can keep the journal. **Decided by the user, 2026-11-27:** `sick`, `travel` and `work_stress`
+  of the day before are explanations too (`journal_sick`, `journal_travel`, `journal_work_stress`), so a drop
+  with one of them is `ACUTE_LIFESTYLE_SUPPRESSION`, not `LOW_RECOVERY_UNEXPLAINED`. A judgement call on top:
+  with `journal_sick` the plan stays protective (no deficit, the 4.5 g/kg carbohydrate floor), because
+  `ACUTE_LIFESTYLE_SUPPRESSION` alone keeps a fat-loss deficit (`periodization/plan.go` suspends it only for
+  the unexplained state) and a deficit while ill is the riskier default. These three apply to the check-in path
+  only; the HRV path's confounders do not change (that would move what `AUTONOMIC_FATIGUE` means today).
+- **Names:** no diagnostic label. `AUTONOMIC_FATIGUE` claims a nervous-system cause that a questionnaire cannot
+  show, so the check-in path never emits it; the new name says what was observed (low, unexplained) and nothing
+  about why. App copy for both check-in states repeats what the user reported and names no physiological cause.
+  `AUTONOMIC_FATIGUE` stays on the HRV path (v1 renames nothing).
+- **The neutral name, decided by the user 2026-11-27; the form is ours:** a new field
+  `CoachingBriefing.readiness_display`, always present from the implementation PR on (not behind the flag; it
+  carries no check-in data). It equals `readiness`, except that `AUTONOMIC_FATIGUE` is displayed as
+  `LOW_RECOVERY_UNEXPLAINED`, the same observation the check-in path names. `readiness` keeps its value set, so
+  the pilot app keeps decoding and branching on `AUTONOMIC_FATIGUE`, and the plan logic keeps reading
+  `readiness`. The app keys copy on `readiness_display` and falls back to `readiness` when it is absent.
+  - **Rejected:** emitting a new state in place of `AUTONOMIC_FATIGUE` (behind the flag or a negotiation header):
+    an existing build would read it as `UNKNOWN` and lose the protective message, a negotiation header is a new
+    mechanism for one value, and the flag would tie an HRV-path name to the check-in feature. An alias inside
+    `readiness_reasons`: reasons are evidence, not the state's name, and copy keyed on them would be fragile.
+- **Compatibility:** `readiness` was never declared closed; the contract now says to read an unknown value as
+  `UNKNOWN`. `CoachingBriefing` is not in the Swift mirror; the pilot app is the only reader.
+
+## D295 — The check-in's consent, flag, deletion, export and privacy text (2026-11-26; contract only)
+
+- **Consent:** the check-in and the session RPE are health data (Art. 9 GDPR: perceived sleep, freshness,
+  soreness). Both writes need consent to the policy in force (`403 consent_required`, `warn` acting as `on`, as
+  for Nutrition writes); the reads and deletes do not, so a user who withdrew can still see and erase.
+- **Flag:** `recovery.checkin`, enabled at 0 % (testers by the allow-list; decided 2026-11-27 as the rollout:
+  allow-listed testers only, after the privacy version, no percentage without a new decision; D291). Off: the two writes and the status
+  route answer `404` without a `code` (what an older server answers too, so the app has one rule: hide the
+  feature, never drop local data), and the briefing's `recovery` is `null`. Reads and deletes keep working.
+  It is a **kill switch**: stored check-ins and ratings count nowhere while it is off (readiness, load, the N2R
+  bedtime), and turning it off deletes nothing. No new error `code`.
+- **Deletion and export:** `DELETE /v1/me` deletes check-ins and ratings with the account; a HealthKit deletion of
+  a workout deletes its rating; the account merge moves both; `GET /v1/recovery/checkins` (≤ 400 days a call)
+  feeds the app's export, and the workout export carries `session_rpe` already.
+- **Examples as `http` blocks** until the model types exist (as for Connections, D257): the doc test ties every
+  `json` block to a Go type, and this PR adds no Go. The implementation PR turns them into typed `json` blocks.
+- **Privacy:** the policy in force (2026-10-26) and #252's draft 2026-11-26 do not name subjective sleep times,
+  ratings, soreness or session RPE, and #252 defers N2R and coaching to a later version. The sentences #252
+  needs, and what waits for the N2R version, are in `docs/work/2026-11-26-no-watch-recovery/implementation.md`
+  → Privacy. The feature stays dark until a published version names it.
+
+## D298 — The check-in score's open details: which drop reason wins, and how the numbers are computed (2026-11-27)
+
+- **Context:** implementing D292–D294 (`internal/scoring/checkin.go`, `internal/energy`, `internal/periodization/checkin.go`)
+  left details the contract does not fix. None changes a pinned case of `docs/API.md` or D292.
+- **Decision:**
+  1. **Both drop rules hold → `checkin_below_usual`.** A check-in can be both 1.5 SD below the user's usual and
+     rated ≤ 4 twice. One reason is emitted (the contract's table names one), and the personal comparison wins:
+     it is what `acute_drop` is about ("well below the user's usual"), and for a user whose ratings are always
+     low it is the one that says something; the absolute rule is the fallback for the first weeks, when there is
+     no `z`. Copy for both says what the user reported, so neither choice claims more than the other.
+  2. **The score uses the unrounded parts**; the components are reported rounded. The pinned cases (29, 93, 32,
+     77, 31) come out the same either way; unrounded avoids double rounding.
+  3. **Personal SD is the sample SD (n − 1)** of the prior absolutes, recomputed from their quality and freshness
+     (the stored component is rounded: 14 × 6/6 then 5/5 gives the pinned `z` −1.85 only unrounded), then floored
+     at 6. The mean and SD exclude the day itself.
+  4. **`sleep_duration_min` truncates** to whole minutes (`wake − bed`), as "in whole minutes" reads.
+  5. **Regularity without a mean direction is `null`:** prior midpoints that cancel out on the clock (e.g. 00:00,
+     06:00, 12:00, 18:00) have no circular mean; the part is left out rather than scored against noise. Only the
+     newest 7 midpoints count (the caller passes them newest first).
+  6. **Late caffeine:** `last_caffeine` counts when it is at most 8 h before the reported bedtime, the boundary
+     included, and also when it is after the bedtime (a report that late is late caffeine).
+  7. **`confounders` are `[]` without `acute_drop`** (`periodization.CheckinConfounders` takes the drop), so the
+     stored check-in and the readiness reasons cannot disagree.
+  8. **sRPE load takes the workout's moving time** (`Workout.Seconds()`, as the heart-rate TRIMP does) and a
+     rating outside 1–10 counts as none; heart rate counts as usable only with a reserve (resting and max heart
+     rate known), as on the heart-rate path, so a workout with `avg_hr` but no resting heart rate takes the
+     rating.
+- **Rejected:** emitting both drop reasons (the contract's table and the app's copy key on one).
+
+## D299 — The no-watch recovery implementation: the details the contract leaves to the store and the routes (2026-11-27)
+
+- **Context:** the implementation of D291–D295 and D298 (`internal/store/recovery.go`, `cmd/api/recovery.go`). None of this
+  changes a sentence of `docs/API.md`.
+- **Decision:**
+  1. **The score is injected into the store.** `internal/scoring` imports `internal/store`, so the store cannot call
+     `scoring.CheckinScore`. It gathers the facts (`CheckinFacts`: the report, the sleep base, the prior ratings and
+     nights, yesterday's N2R and tags, the journal of the day before) and takes a `CheckinScorer`; the api passes
+     `scoreCheckin`. One transaction holds the upsert and the rescoring of the later check-ins within 14 days
+     (`lockCheckin`, advisory class 7419010). The store's tests use a stand-in scorer; the real numbers (29, 93, 77,
+     the z blend, 62 with regularity) are pinned through the api.
+  2. **`wearableNightSQL` is the contract's rule:** the day's `daily_scores.recovery` is not null, and the night has
+     asleep stages or an overnight HRV. The stages are `sleep_segments` of stage `asleep`, `core`, `deep` or `rem`
+     ending in scoring's night window of the day (local 20:00 before to 13:00, `scoring.NightWindow`); an `inbed`-only
+     night has none. `daily_scores.sleep_has_stages` (core, deep or rem when it was scored) and `hrv_ms` (the stored
+     sleep-window HRV) answer first, so the `sleep_segments` lookup (index `sleep_user_end`) runs only for a day that has
+     a recovery and neither, such as the older Garmin firmware that writes `asleep` alone. The one rule is a SQL
+     fragment used by the range read, the status, the readiness states and the regularity's nights.
+  3. **Confounders are those of the save.** They are computed from the live D − 1 N2R (with the check-in's bedtime) and
+     the journal of the day before when the check-in is saved or rescored, and stored; the briefing reads the stored
+     ones. A meal logged afterwards moves D − 1's N2R at once but the check-in's confounders at the next rescore (a
+     later check-in, a recompute, a model bump).
+  4. **Suggestions** take the check-ins of the 7 days **before** today (`today − 7 … today − 1`, at least 3); medians
+     are taken across midnight (the clock shifted by 12 h), over each check-in's own clock (`tz_offset_sec`).
+  5. **The flag is a kill switch for counting, not for showing.** While it is off the status, the readiness path, the
+     load, the N2R bedtime and `n2r_bedtime_applied` ignore check-ins and ratings; `Workout.session_rpe` and the check-in
+     reads still show what is stored (the owner's access, as for the DELETEs). `GET /v1/workouts` and the day read
+     `RatedWorkoutsBetween`; scoring reads `VisibleWorkoutsBetween`, which has no rating (its role cannot read the value).
+     A check-in's bedtime goes into N2R only: not into the nutrition diary's meal-timing score, and not into a stored
+     N2R night (`refreshN2RNight` reads its history with the flag off), which would outlive the kill switch.
+  6. **Required fields:** `tz_offset_sec` and `soreness` are pointers in `RecoveryCheckinPut` and `session_rpe` in
+     `WorkoutRPEPut`, so a missing one is a `422` and not a silent 0 or false. A malformed `{id}` is `400` as in
+     `GET /v1/workouts/{id}`.
+  7. **A model bump** rescores stored check-ins at the next `POST /v1/recompute` of the account
+     (`RescoreStaleCheckins`; best effort, never fails the recompute), and any `PUT`/`DELETE` rescores the later ones.
+  8. **Migration 0065 is corrected before it ships:** the foreign key to `workouts(id)` cannot exist (the key of
+     `workouts` has been `(user_id, id)` since 0007), so it is `(user_id, workout_id) REFERENCES workouts (user_id, id)
+     ON DELETE CASCADE ON UPDATE CASCADE`. That also keeps a rating its workout's owner's in the database, and the
+     merge's `UPDATE workouts SET user_id` carries the rating with it. The grants end up as follows. `ryft_ingest`
+     (the fold): `SELECT (user_id, workout_id, updated_at)` and `UPDATE (workout_id, updated_at)`, no `DELETE` (a dropped
+     copy's rating goes with its workout through the foreign key, as the owner), never the value. `ryft_scoring`:
+     `SELECT (user_id, workout_id)` and `UPDATE (workout_id, updated_at)` on `workout_ratings`, and
+     `UPDATE (start_at, end_at)` on `workouts` (per column, not per row: the statement is limited to source
+     `ryft-session`). `ryft_api` has the table.
+  9. **A rating follows its session.** A Train session's own workout whose times are edited is **updated in place**
+     (`EnsureSessionWorkout`; its load columns start over and the day's pass scores it again, as for a new row),
+     where it used to be deleted and inserted under the same id, so the cascade no longer drops the rating. When
+     scoring attaches a session to another workout, `ReleaseSessionWorkouts` moves the rating **from the workout the
+     session had before this pass** (`sessions.workout_id` as read at its start, passed in as `previous`) and from its
+     own workout, to the one chosen: own to HealthKit, HealthKit to HealthKit, HealthKit back to own. A target that has
+     a rating keeps it, and of two ratings for one target the previous workout's wins. The move and the releases run
+     in one transaction.
+- **Rejected:** a `scoring` grant to insert ratings (a service that derives numbers writing a user's input); keeping
+  the confounders live in the briefing (the N2R history read would run per check-in on every briefing).
+
+## D300 — The no-watch recovery's second pass: consent at the write, a recovery-free plan, one strength transaction, no times grant (2026-11-27)
+
+- **Context:** a static adversarial review of #260 against `main` found six holes. All six were checked in the code,
+  confirmed, and fixed with a test (`docs/work/2026-11-26-no-watch-recovery/review-codex.md`). This entry amends D299.
+- **Decision:**
+  1. **Consent is checked again at the write.** `PutCheckin` and `PutWorkoutRating` take the admitting consent grant
+     and revalidate it in their transaction under the consent lock `RevokeConsent` takes (`lockApply` before
+     `lockCheckin`), as the HealthKit sync does. A withdrawal committed in between answers `consent_required` and stores
+     nothing.
+  2. **A saved plan carries a recovery-free twin.** When a check-in changed the day's plan, `daily_energy_states.plan`
+     also holds the plan as it would be with recovery off (`recovery_off`; jsonb, no schema change). Readers with the
+     flag off and the stored N2R night restore it. The capture computes projection, the evaluation's history and calibration
+     with the flag off. The evaluation's adherence and availability are measured against the plan the user was
+     shown, which is the `recovery_off` one once the flag is off. So a check-in leaves no trace in any number stored
+     after the flag goes off.
+  3. **Reconcile keeps a rating.** When `wearables.Reconcile` drops a rated copy of a session, the kept copy takes its
+     session RPE if it has none. Measured HR or power load still wins over the rating, and the rating counts once.
+  4. **The day's strength pass is one transaction** (`Store.ApplySessionPass`): attachments, session loads, rating
+     moves and releases, planned from the mapping read before the pass. A failure rolls it all back, and the retry starts
+     from the same mapping. Rating moves follow chains of reassignments. A swap of two rated workouts leaves both
+     ratings where they are.
+  5. **Scoring has no grant on workout times** (amends D299 item 8). 0065 is changed in place (unmerged, applied
+     nowhere): the `UPDATE (start_at, end_at)` column grant and its trigger are gone (the file revokes and drops them, so
+     a rerun stays clean). `public.scoring_follow_session_times(user, workout)` is SECURITY DEFINER with
+     `search_path = pg_catalog` and EXECUTE for `ryft_scoring` only. It takes no times: it reads them from the owner's
+     completed session of that workout. `EnsureSessionWorkout` calls it.
+  6. **The outermost log redactor covers the recovery paths** (`redactPrivatePath`, formerly `redactNutritionPath`):
+     `/v1/recovery/checkins/{date}` and `/v1/workouts/{id}/rpe` log their pattern even when auth, the rate limit, App
+     Attest, the beta gate or the mux rejects the request.
+- **Rejected:** rebuilding a flag-off plan on every read (the stored plan is what was shown; a second copy is cheaper
+  than replaying the day); a trigger that checks ownership on the times (it still lets the caller pick the times).
+
+## D297 — The sync button reads `GET /v1/me/sync`: per-source status and "scores pending", no new route (2026-11-27; contract only)
+
+- **Context:** the home screen gets a sync button (syncing, up to date < 30 min, stale ≥ 30 min, error; a long
+  press lists Apple Health, Garmin and Suunto). The user's spec asked for `synced_at`, `sources`
+  (`last_sync_utc`, `status` OK/PENDING/ERROR) and `data_freshness` (`UP_TO_DATE`/`SYNCING_CLOUD`/`STALE`), and
+  for the button not to turn green before the scores, readiness, N2R and the briefing include the new data.
+- **Where:** `GET /v1/me/sync` (D91), which already says what the server has and what it is doing with it
+  (`last_sync_at`, `pending_days`, `expected_within_sec`), is behind a 10 s cache and passes the beta gate. A new
+  `GET /v1/sync/status` would be a second answer to the same question. `GET /v1/me` is heavier (`samples_7d`,
+  `account_hint`), uncached, and the Profile screen's. `POST /v1/sync` cannot say when scoring ends (below).
+  So the route gains three fields: `sources`, `freshness`, `scores_pending_since`.
+- **Names follow the contract, not the spec:** `synced_at` is the existing `last_sync_at` (no second field for
+  the same time); `last_sync_utc` is `last_sync_at` (every time in the API is UTC with an `_at` name); the status
+  values are lower case like every closed enum here. `data_freshness` becomes `freshness` with only what the
+  server knows: `current` or `scores_pending`. `UP_TO_DATE` and `STALE` are the app's 30-minute rule on
+  `last_sync_at`; the server reports times and work in progress, never a colour.
+- **"Scores pending", the server's rule:** either of:
+  1. a `score_queue` row with `scored_at IS NULL` (in `pending_days`) for today or yesterday (local), or for a
+     day of the last 30 queued in the last 10 minutes. Scoring a past day rescores up to 30 stored days after
+     it in the same pass (`baselineDays`), today included, before the row is marked;
+  2. a `provider_inbox` row of the user in state `pending` (a connection's delivery not stored yet).
+
+  Readiness is part of the day's score. A sync stores its records, then its apply transaction queues their
+  days (`ApplySync` → `queueAndEmit`), both before the `200`. The window between the two lies inside the
+  uploading app's own request, which shows syncing anyway. A direct delivery is stored, its days queued and
+  its inbox row processed in one transaction (`ApplyDirect`).
+- **Why the day window:** a day queued long ago that scoring never clears (a dead letter, or an account that
+  scoring skips for consent) would otherwise keep the button off green for good, and a 400-day recompute would
+  spin it for minutes. Such days stay in `pending_days`; the home screen does not show them.
+- **What it does not track, and why:** for accounts with Nutrition-to-Recovery, the morning N2R baseline
+  (`daily_biometric_baselines`, written by the api tick's `RefreshN2RNights`) and the coaching briefing built
+  on it; and the coaching pilot's partner deliveries (`nutrition.wearable_inbox`, drained by
+  `processWearables` on the same tick). They follow within one 15-minute pass, and the contract says so. The
+  first version tracked them (a baseline older than its day's score, an uncompleted job), but review showed
+  the baseline term fires almost always. Scoring's 15-minute pass rewrites today and yesterday for every
+  active user and moves `computed_at` even when nothing changed. The same scheduler job ticks scoring and the
+  api, so `processed_at < computed_at` recurs every tick, and the button would never turn green. The job term
+  would have needed `claim_wearable`'s conditions and a new grant for a pilot-only path. Tracking them exactly
+  needs an event-driven N2R refresh after scoring, or `computed_at` moving only on a change: a question for
+  the user, not decided here.
+- **Not exact, and why it is acceptable:** `MarkScored` clears a day queued before its run started
+  (`queued_at <= started`). `queued_at` is the queueing transaction's start time (`now()`), and `started` is
+  the scoring instance's clock. A run that starts while `ApplyDirect`'s transaction is open, before its
+  commit, does not see the records, but marks the day done. The delivery's own event then rescores it seconds
+  later, and the silent refresh push follows. The contract says so. Making it exact (clear only when
+  `queued_at` still equals the value the run read at its start) is a scoring change, follow-up F1 in the
+  implementation outline. `scores_pending_since` restarts when a day is queued again (`queued_at = now()` on
+  conflict), so it measures the current wave, not the first arrival.
+- **Per source:** `healthkit` always, with `last_sync_at` from `devices.last_sync_at`, `ok`, or `error` with the
+  code of the gate that refuses it, each gate checked against its own mode (beta `warn` with consent `on` and
+  no consent is `consent_required`); `warn` lets syncs through and stays `ok`. The server never says `pending`
+  for it: an upload in flight is the app's state. A provider is listed when its connection is `connected` or
+  `needs_reauth`, the server serves the provider and `connect.<provider>` is on for the account. The rule is
+  written out, not "what `GET /v1/me/connections` lists", because that route filters only `available` by
+  flag. It has `last_data_at`, `error`/`needs_reauth`, `pending` while an inbox row waits, else `ok`. So Garmin
+  and Suunto are absent, not `error`, until Connections is live. A `revoked` connection is absent; the Connect
+  screen explains it. A `failed` inbox row (one record ingest could not parse) is no source error: the user can
+  do nothing about it, and the operator's gauges show it. The coaching pilot's partner links (D271) are not
+  sources: they are operator-provisioned, pilot-only, and a second Garmin entry next to a Connections one would
+  confuse.
+- **The sync does not wait for scoring:** scoring is another service behind Pub/Sub (D218), taking seconds to
+  tens of seconds (`expected_within_sec`), more for a backfill; a held `POST /v1/sync` would hold a Cloud Run request slot and the app's background time,
+  and a timeout retry would send the page again. A sync is many pages too. The app takes `scoring.queued_days`
+  from the response as pending at once, polls `GET /v1/me/sync` no sooner than `max(expected_within_sec, 10)` s
+  (the cache) at that interval for at most 3 minutes, and reloads today and the briefing when `freshness` turns
+  `current`. The silent refresh push ends the wait early, but it comes at most once per 5 minutes. A long-poll
+  (`?wait=`) was rejected for the same request-slot reason.
+- **The bound:** pending work older than 3 minutes shows stale with "Scores are still being calculated", not
+  syncing forever and not an error: the data is stored. `scores_pending_since` lets the app apply that after a
+  relaunch too.
+- **Enums:** `freshness` and `status` are closed (Swift enums); `source` and `reason` are open, so Suunto and new
+  reasons need no `/v2`.
+- **Examples as `http` blocks** until the model types exist (as D257, D291). The implementation is outlined in
+  `docs/work/2026-11-27-sync-status/implementation.md`: one indexed query more behind the cache, a column grant
+  on `provider_inbox.received_at` for the api and a partial index, no new table.
+
+## D301 — The sync status is served: `closed_reason`, scoring closes the queue of an account without consent, five queries (2026-11-27)
+
+- **Context:** D297 fixed the contract (#258); this is the implementation PR (`feat/sync-status`), and the
+  calls it made that the outline left open. The user's answers of 2026-11-27: the N2R baseline, the briefing and
+  the pilot's partner deliveries stay untracked, withdrawn consent makes scoring close the queue rows, offline is
+  the app's concern.
+- **`score_queue.closed_reason` (migration 0067):** `NULL` or `'no_consent'`, a closed set (a new reason is a new
+  migration). It means something only together with `scored_at`: scoring sets both when it closes a row without
+  scoring it (`Store.CloseQueue`), and `MarkScored` sets it back to `NULL` when a day is really scored. A row
+  queued again (`scored_at = NULL`) may keep a stale value; every reader asks `scored_at IS NULL` first, so a
+  stale value on a pending row is never read. That is why the queue upserts of ingest and the api (`queueDays`)
+  do not change: no new grant for them and no change of the golden trace. `ExpectedScoreSec` counts only rows
+  with `closed_reason IS NULL`: a closed row has `scored_at - queued_at` of however long the account had been
+  without consent, which says nothing about how long scoring takes, and would pull the p95 that
+  `expected_within_sec` shows to every account.
+- **Consent closing lives in `cmd/scoring`, not in `internal/scoring`:** where scoring answers `ErrNoConsent`
+  (`handleEvent`) it now calls `CloseQueue` first, and the timer pass does the same for an active user the
+  engine does not admit (`refreshActive`). No scoring rule changes: `internal/scoring` is untouched, so no
+  `ModelVersion`, no `SCORING.md`, no rescore. A failure of `CloseQueue` is logged and the event is still acked
+  (D78: nothing to retry); the next event or the next 15-minute pass closes the rows. Closing twice closes
+  nothing the second time (the `WHERE` is `scored_at IS NULL`), so a redelivery is idempotent (D100). If the
+  account consents again, the next sync queues its days again and they are scored; closed days are not scored
+  retroactively. A closed day leaves
+  `pending_days` and stops holding `freshness`; the `healthkit` source shows `consent_required` while the consent
+  gate is `on`. Scoring closes the rows of an account with **no consent recorded** (`Admits`: `Consent != nil`
+  while the consent gate is `on`); an account that consented to an older policy is still scored while `healthkit`
+  shows `consent_required`, and nothing of it is closed. `CloseQueue` takes a cutoff and closes only rows with
+  `queued_at <=` it (as `MarkScored` does with `started`), taken before the account is read: a re-consent and a
+  sync racing the close queue their days again after the cutoff, and those days stay pending and are scored.
+- **"A day of the last 30" (D297's window) means today − 30 through today:** `syncFreshness` holds the button for
+  a day in that range queued in the last 10 minutes, and for no day after today (a timezone change can leave
+  one). The lower bound is today − 30 because scoring's rescore reaches 30 stored days after a changed day, so
+  today − 30's rescore reaches today.
+- **Why not a retention of the old rows instead:** the day window of D297 already stops such a row holding the
+  button after two days. Closing it also removes it from `pending_days` (which the app's fallback for an older
+  server reads), and it records why the row never got a score.
+- **Migration number:** 0067. Main ends at 0063 (#259); #260 holds 0064 to 0066 and merges first.
+- **Cost of the route, uncached:** 5 queries, up from 4: the user row with its last device and today's score;
+  the kinds; the queue (`pendingQueue`, the same primary-key range as before, with `queued_at` as one more
+  column, and `PendingDays` reads it too); the connections (`SyncConnections`: the `connections` primary key,
+  and per listed connection one probe of `provider_inbox_user_pending`, at most two today); the global p95.
+  On top, `served` reads the flag table (`Store.Flags`, one small query, not cached) once per listed
+  connection, as `available` does; none when the account has no connection or `h.conn` is nil (Connections not
+  wired), so 5 queries today and at most 7 with two providers. Reading the flags once per request would need a
+  `served` variant that takes them; not done, the table has a dozen rows. The index
+  holds only `state = 'pending'` rows, so it stays small while the processed rows stay as dedupe keys for 30
+  days. The 10 s per-user cache stays: ingest cannot invalidate the api's cache, and the contract's polling rule
+  (first call no sooner than `max(expected_within_sec, 10)` s after the sync) is built on it.
+- **Evaluation of the gates:** `healthkit` is `error` with `invite_required` only when the beta gate is `on` and
+  the account has no access, else `consent_required` only when the consent gate is `on` and the account has
+  not consented; each against its own mode. `gateFor` (the `gate` field) is untouched: it answers the first
+  failing gate whatever its mode, as D91 says.
+- **A `needs_reauth` connection with a delivery waiting is `pending`, not `error`:** API.md's status table lists
+  `pending` for "`connected` or `needs_reauth`" with a delivery not stored yet, and `freshness` follows a
+  `pending` source. Ingest stores the delivery whatever the grant's state, so the data is on its way into the
+  scores; the `error` shows again once it is stored (usually seconds). Error first would have let `freshness`
+  say `current` for data no score has.
+- **Where the window lives:** `syncFreshness` in `cmd/api/syncstatus.go`, a pure function of the queued days
+  with their `queued_at`, the user's local today and `now`. The `score_queue` primary key lists only the
+  account's unscored rows, so the filtering happens in Go, not in SQL.
+- **Not changed:** `MarkScored`'s `queued_at <= started` (F1 stays a follow-up), `POST /v1/sync`, the events,
+  the Cloud Run templates. Rollback: revert the api and scoring commits; the migration stays (a column, an
+  index and two grants nothing old reads or writes).
+
+## D304 — The contract for goal, training load, net energy and the Fitness tiles (2026-11-27)
+
+- **Context:** the user approved a new app structure on 2026-11-27 (a Fitness tab in place of Strain, Nutrition
+  as tab 4, a goal step in onboarding, Profile as a sheet). Head-architect's brief C1 asks for the contract
+  first: `docs/API.md` only, additive, implementation in later PRs. The design and the inventory of what
+  exists are in `docs/work/2026-11-27-fitness-contract/plan.md`. D302 is taken by `fix/merge-race` (#262), and
+  D303 is left for the revision of #252.
+- **Goal on `User`, separate from `GoalProfile.goal`:** `User.goal` is the app-wide goal (`health`,
+  `endurance`, `strength`, `body_composition`, `performance`, or `null` for "decide later"). The pilot's
+  `GoalProfile.goal` (`HYPERTROPHY`, `MARATHON`, `CYCLING_RACE`, `FAT_LOSS_RECOMP`) is a nutrition plan goal
+  that needs height, race date and the rest. Merging them would force every user into the pilot's profile, or
+  give the pilot's plan a goal it can't compute targets for. Neither one writes the other. A table in API.md
+  maps one to the other, and the app pre-fills Nutrition's picker from it. `health` and `performance` have no
+  Nutrition default, because no deficit or surplus follows from them. `endurance` pre-selects by the dominant
+  activity of 28 days. The value is **open** in responses, so a sixth goal needs no `/v2`. `PATCH` accepts
+  only the five values or `null`.
+- **Sex and weight on `User`:** no RYFT Age contract exists, and `N2RProfile` is pilot-only, so they go on the
+  profile. `sex` uses N2R's vocabulary (`female`, `male`, `unspecified`), plus `null` for never asked, and is
+  closed. `weight_kg` is one weigh-in. **The newest weigh-in wins**, whether manual (`PATCH`, recorded at the
+  request time) or HealthKit `body_mass` (at the sample's `start`). There is no manual pin like
+  `max_hr_manual`, because a pinned weight goes stale. `weight_kg: null` clears the manual value and falls back
+  to the newest HealthKit reading, and a deleted `body_mass` sample hands over to the next newest weigh-in.
+  `sex` feeds RYFT Age and the resting estimate. `N2RProfile` keeps its own sex and body mass, and the pilot
+  path does not change. Today's server refuses unknown body fields (`400`), so the app sends the new fields
+  only once `GET /v1/me` carries the key `goal`. A `PATCH` with `sex` or `weight_kg` needs consent to the policy
+  version that names them, else `403 consent_required`. `goal` is not gated.
+- **Training load on `DailyScore`, computed on read:** the Fitness tab already reads `GET /v1/days/{day}` and
+  `GET /v1/days?from&to`. A new route would add a request and its own pending state. Computed on read from
+  stored day values (`strain.trimp`, `muscular_trimp`, session ratings), a late sync of an old day moves the
+  next 28 days at once. Storing the value would need a cascade of rescores, and no stored number moves this
+  way. **Cardio** is the heart-rate TRIMP plus the TRIMP of rated workouts without usable heart rate (fewer
+  than 2 heart-rate samples in the window and no `avg_hr`, scoring's rule), so a user without a watch has a
+  load. The rating counts on `strain.trimp`'s scale (its constants and its 0.25 reserve floor), not on
+  `energy.RatedWorkout`'s scale (sex constants, no floor), because summing the two scales would mix units.
+  The implementation PR pins the conversion in SCORING.md. Day strain still ignores the rating (D293 stands). **Muscular** is the
+  existing session load (`muscular_trimp`). Per-set RPE is too sparse to build on. The windows are 7 days
+  acute and 28 days chronic in weekly units, named `chronic_28d_weekly` like `energy.Load`. Today counts so
+  far. The optimal band is 0.8–1.3 × chronic (Gabbett
+  2016), a RYFT display heuristic. `state` shows from 21 of 28 days with data. It is not the coaching load:
+  `CoachingBriefing.training_load` stays the pilot's workout-based number with power and TSS, and the doc says
+  so next to both.
+- **Net energy on `DailyScore`:** intake is the day's logged meals, behind the diary flag. Active energy is
+  `active_kcal`. Resting energy is HealthKit `basal_energy` when synced, else a weight-only estimate (Henry
+  2005: needs `weight_kg` and `birth_year`, no height, which `User` does not have). `net_kcal` is `null` when
+  any part is missing. `missing` and `confidence` say why: confidence drops a step when a logged item has no
+  known kcal (`complete_for_logged_items: false`). `partial_day` marks today. A missing part is never counted
+  as 0.
+- **Tiles:** VO₂ max is synced but read nowhere, so it gets day fields with a 7-day delta
+  (`null` without a reading in those 7 days, so that it is never a false 0). Heart-rate recovery
+  is a new HealthKit type and a day mean. Active time is derived (workouts ∪ minutes ≥ 50 % HRR), so it needs
+  no new HealthKit type and no privacy change. The zones and active energy exist. Muscle freshness goes on
+  `DayDetail` (all 18 muscles of the closed vocabulary), because it describes one moment. It is a decay model
+  over completed sets, and the scoring PR pins it as a RYFT heuristic.
+- **New HealthKit types are gated by the policy version:** the policy of 2026-10-26 lists neither basal
+  energy, nor heart-rate recovery, nor body mass from Apple Health. From the implementation PR on, the server
+  stores them only while the flag `sync.fitness_types` is on for the account **and** its consent is to a
+  policy version that names them. Otherwise they count as `unknown_type`, and a cursor for such a stream is
+  skipped. A `200` moves the app's HealthKit anchor, so samples ignored that way are lost. That is why the app
+  sends the types only while `GET /v1/config` → `flags["sync.fitness_types"]` is `true`: the flag is the app's
+  signal and the kill switch, so no ordering is left to an operator. A source that sends only `body_mass` is
+  not listed in `User.sources`, because the `kinds` enum stays closed. The text,
+  `PRIVACY_POLICY_VERSION`, the consent list and App Privacy change together in one bundled privacy update,
+  with sex, weight and goal. That update is not part of this PR.
+- **The four open questions, answered (head-architect, 2026-11-27, on the user's rule "take the best sound
+  option, don't block"):** (1) The goal names stand as they are (`health`, `endurance`, `strength`,
+  `body_composition`, `performance`, `null`). `health` and `performance` get no Nutrition default: the user
+  picks the Nutrition training goal separately, as today. (2) The newest weigh-in wins, manual or HealthKit, as
+  in Apple Health. A manual entry is a new weigh-in with `weight_source: manual`, with no separate override flag.
+  (3) The band is 0.8–1.3 × the 28-day weekly average (the usual acute:chronic range), and `state` shows only
+  with ≥ 21 of 28 days of data. It is a training guide, not a medical or injury-risk claim, and API.md says so.
+  (4) The privacy carrier is **neither #228 nor #252**. #252 merges first, as it is. Resting energy, heart-rate
+  recovery and body weight from Apple Health, and sex, weight and goal, go into the **next** privacy version, a
+  bundled update made when PR 3 (the sync types) is ready. Until then `sync.fitness_types` stays off and the
+  guard holds: the server stores none of the three sample types and refuses `sex` and `weight_kg` (`403
+  consent_required`). `goal` is not consent-gated in this contract; the policy text names it in that update.
+- **Old builds:** they ignore every new field. Every new field is optional to decode, because a server before
+  the implementation PRs omits it. The examples are `http` blocks until the model types exist.
+- **Implementation order:** (1) profile fields, (2) training load, (3) the sync types with the gate, (4) net
+  energy, (5) VO₂ max, HRR and active time, (6) muscle freshness. About 9–10 days. 2 and 6 can run beside 1.
+  Rollback: this PR is docs only.
+
+## D308 — Training load on read: the rounding, the rated-workout rule, no model bump (2026-11-27)
+
+- **Context:** D304 implementation PR 2 adds `DailyScore.training_load` to both day reads. The API
+  fills every scored row and returns null on the never-scored detail placeholder.
+- **Rounding:** round the 7-day sum and the 28-day sum divided by 4 to one decimal first. Derive
+  both band edges from rounded chronic load, then round them to one decimal. The ratio divides
+  the two rounded loads and rounds to two decimals. Compare the values the app sees so equality
+  at either band edge is `optimal`. Each part needs 21 data days before showing the band and state.
+  At zero rounded chronic load, the ratio is null and the available band is 0–0.
+- **Rated workouts:** count valid ratings on visible workouts by the local date of the start,
+  **only while `recovery.checkin` is on for the account**: the flag is the ratings' kill switch
+  (D298, D299) and no published privacy version names the rating yet, so a Fitness read must not
+  be the one place that counts them. A rated day is a cardio data day even at zero load, and also
+  when it has no score row (a phone-only day is the case the rating exists for). The rating adds
+  TRIMP only when there is no `avg_hr` and fewer than two heart-rate samples after scoring's window
+  and source selection. Convert elapsed minutes and session RPE with the day-strain formula
+  (`trimpPerMinute(rpe / 10)`), including its 0.25 floor, so ratings 1–2.5 add none. The same
+  scale applies to every account (no sex constants, unlike `energy.SessionRPETRIMP`). A rating on a
+  hidden duplicate does not count; the visible copy carries the load (usually by heart rate). The
+  workout of a Train session (`session_id` set, or the `ryft-session` source) is left out of the
+  rated cardio part and makes no cardio data day: its sets already are the muscular part, so a
+  phone-only lifter rating a session 8 would otherwise gain about 115 cardio TRIMP for lifting
+  (code-reviewer, `docs/work/2026-11-27-training-load/review.md`).
+- **Read path:** the API shares one lookback per request, from 27 days before the first returned
+  row to the last (the rows, not `?from=`, so a wide range reads no more than the scored days
+  need): the stored load columns, the flag, the visible rated workouts (read padded by a day each
+  side, bucketed by local date, so no timezone or DST edge drops one), one batched heart-rate read
+  (`SamplesInWindows`) for the rated workouts without an average heart rate, and the first
+  completed session start. A fixed number of queries whatever the range. Muscular coverage starts on the
+  account's first completed session's local date and counts calendar dates from there, including
+  gaps in scores.
+- **Model version:** the new field uses read-time calculations only, with no migration or new flag.
+  This leaves stored values and the scoring model version intact.
+
+## D302 — The account merge moves and erases `from` in one transaction (RFT-88, 2026-11-27)
+
+- **Context:** the merge (D90) committed the move, and the handler then erased `from` in a second transaction.
+  In the gap `from` was a live account: a sync, a journal save or a Train write that passed `EnsureUser` landed
+  on it and was erased with it. Inside the merge, `copyRows` read sessions and journal days without row locks, and
+  a save of an existing session or journal day locks no `users` row (an upsert that updates checks no foreign
+  key), so `users … FOR UPDATE` did not wait for it: the merge copied the old version and the new entries went
+  with `from`.
+- **Decision:** `MergeUsers` (real run) runs `eraseUser` (the body of `DeleteUser`: tombstone, Apple token to the
+  tombstone, connection tokens to the deregistration queue, every delete) on `from` in the same transaction as the
+  move, then commits. `DeleteUser` is `lockUser` plus `eraseUser`, unchanged. Supabase auth user, Apple
+  revocation and the provider grants run after the commit (`afterErase`, shared with `DELETE /v1/me`); the
+  handler's "the data is moved, deleting failed (run the merge again)" 500 is gone, because the erasure is
+  atomic with the move and the reconciler retries Apple and Supabase.
+- **Lock order:** `lockUser` for both accounts, then `lockApply` for both, each pair in uuid-string order; then
+  (real run only) `from`'s `users` row `FOR UPDATE`, then `from`'s rows `FOR UPDATE` in `sessions`,
+  `session_exercises`, `session_sets`, `journal_days`, `journal_entries`, before `m.run` reads them. `lockApply`
+  waits for a sync, HealthKit write or fold in flight; the `users` row for an insert that references `from`; the
+  row locks for a save of an existing session or day. The other paths that take `lockApply` on two accounts (the
+  connection confirm, which orders with `bytes.Compare`, and the inbox, `ORDER BY user_id`) use the same uuid
+  order as the merge, so the advisory locks do not invert. **Deadlocks are still possible**: scoring's
+  `ApplySessionPass` updates a `sessions` row and then inserts a workout (a key-share lock on `users`), the reverse
+  of the merge's `users` then `sessions` order. Postgres detects it (`40P01`) and aborts one side, usually the
+  merge; `MergeUsers` rolls back and runs the whole transaction once more (the dry run too), and a second
+  deadlock is an error (`500`, run it again). The merge does not check that `to` or `from` has no nutrition data
+  or connections inside the transaction (the handler checks before it); moving the checks in is a follow-up.
+- **What a late writer sees** (it waits for the commit, then fails; no data is lost):
+  (a) a request whose `EnsureUser` runs after the commit finds no row and the tombstone: `401` with the reason
+  `deleted`, as after `DELETE /v1/me`; (b) a plain write in flight across the commit (a journal or Train save,
+  `UpsertSamples`) fails its foreign key to `users` (`23503`): `500`, and the app's retry gets the `401`; (c) a
+  HealthKit sync or a check-in with a grant waits on `lockApply` and then gets `consent_required`, because
+  `requireGrant` finds the consents erased, so the app may show the consent screen briefly before the `401`.
+  Before, these writes answered `2xx` and their data was erased. No new status or `code`: `API.md` is
+  unchanged.
+- **Cost:** the merge transaction now also deletes `from`; it is bounded by `deleteTimeout` and the route is
+  admin-only. Rollback: revert; no migration.
+
+## D309 — Muscle freshness: hard sets, a decay per muscle size (implementation PR 6 of D304, 2026-11-27)
+
+**Context.** D304 defines a per-muscle recovery figure for the Fitness tab. The API serves it on `DayDetail`
+for unscored as well as scored days. It returns `null` until the account has any completed session, then
+returns all 18 muscles in contract order. (D306–D308 are left for #266, #267 and #268, which all number
+themselves D306 at the time of writing.)
+
+**Decision.** Evaluate at request time for today and at the next local midnight for a past or future day: the
+first instant of the next civil date (`scoring.DayStartIn`). Where that midnight is skipped (America/Santiago springs
+forward at 00:00), `time.Date` answers the instant an hour early, on the day before, and the day would lose its last
+hour; the evaluation time is then the zone transition. A repeated midnight takes its first occurrence.
+
+- Count sets completed strictly before that time in a completed session, excluding warm-ups. Use the
+  exercise's current muscle tags when it is built-in or belongs to the account. Primary muscles get 1,
+  secondary muscles get 0.5, and primary wins if both lists contain the muscle. Each unilateral set counts
+  once. Ignore names outside the muscle vocabulary.
+- A set of an exercise of kind `cardio` (rowing, jump rope, the sled) weighs `× 0.3` in the fatigue, Strength's
+  cardio load factor (`DefaultLoadFactor`): ten jump-rope rounds leave the calves at 76, not at 40 like ten heavy
+  calf raises. It is still a working set for `sets_7d` and `last_trained_at`, as the contract defines them.
+- Sum the weighted sets over the last 14 × 24 h, with both endpoints excluded, decaying each weight by
+  `exp(−age / τ_m)`. Use `τ_m = 24 h + 24 h × muscleMass[m]` from Strength. A set at the outer edge contributes
+  about 0.00091 fatigue at the longest time constant.
+- Convert fatigue `F` to freshness with `round(100 × exp(−F / K))`, clamped to 0–100, using `K = 10 / ln(2.5)`.
+  Ten primary working sets give 40 immediately after the session. The rounded score determines the state:
+  `fresh` ≥ 80, `recovering` 50–79, `fatigued` < 50.
+- Keep the latest qualifying set of the last 90 × 24 h before the evaluation time in `last_trained_at`
+  (`FreshnessLookback`); a muscle not trained in that time has `null`, "not recently". (First written as all history;
+  bounded after Codex's review of #269, so the read does not grow with the account's age. Nothing older than 14 days
+  moves the freshness, so only `last_trained_at` can change: from an old date to `null`.)
+  Count each set loading the muscle once in `sets_7d` over the open interval of 7 × 24 h. Compute the result
+  on read from existing rows without a model-version bump.
+
+**Alternatives.** An e1RM-weighted load would require exercise intensity history on the read path. Hard-set
+volume follows how training volume is prescribed and requires only completed sets and muscle tags. One time
+constant for all muscles would apply the same recovery curve regardless of size. The existing `muscleMass`
+weights let the heuristic vary the curve with the size of the muscle.
+
+**Known limits.** A past day is computed from today's rows: re-tagging a custom exercise, discarding or editing a
+session moves the figures of the days before it (nothing is stored, so there is nothing to rescore). **Cost:** one statement per request (`store.MuscleHistory`): the account's
+working sets of the 90-day lookback are read once (a CTE used twice) for the 14-day sets, the latest time per muscle
+and the completed-session check, through the partial index `session_sets_user_completed (user_id, completed_at)`
+(migration 0078, completed sets without warm-ups). The read is bounded by the lookback, not the account's age: a
+multi-year (imported) history costs what 90 days cost. `TestMuscleHistoryPlan` seeds four years for eight accounts and
+fails when the plan reads `session_sets` another way. The index is a plain `CREATE INDEX` (SHARE lock on
+`session_sets` for the build, as 0030 and 0058). The constants are a RYFT heuristic,
+open to the beta's feedback like the Strength anchors.
+
+**Accepted: 0078's lock** (Codex round 2). The build blocks writes to `session_sets` (Train's set saves wait) for its
+length, at beta size well under a second; the transactional migrator rules out `CONCURRENTLY`, as for D284's 0058. A
+build on a large table needs its own maintenance step first.
+
+**Rollback.** Revert this change; 0078's index stays (no down migration) and costs only its upkeep.
+
+## D313 — Nutrition ETL follow-ups: BLS energy with fibre, two preset portions, the newest USDA release only, more portion heads (2026-11-27; amends D288, D296)
+
+- **BLS energy (`bls2`).** BLS `ENERCC` counts fibre at 2 kcal/g (Regulation (EU) 1169/2011, Annex XIV) and BLS
+  `CHO` is available carbohydrate, so the plain Atwater sum missed fibre-rich vegetables, fruit and mushrooms by
+  more than 30 %. The data is right and the rule was wrong: for BLS rows only, a row that fails the existing paths
+  passes when `|P×4 + CHO×4 + F×9 + fibre×2 − kcal|` is within 30 % of kcal **or** within 2 kcal (BLS rounds kcal;
+  coffee and tea at 0–2 kcal). It runs after the existing paths, so no accepted row changes or loses a warning.
+  USDA (whose total carbohydrate already holds fibre) and OFF are unchanged. Over the committed extract:
+  94 → 15 rejected, 7,026 → 7,105 accepted, 20 skipped twins (by design, D296). Recovered 79: 72 fall inside the 30 % band
+  once fibre counts (52 of them also within 2 kcal), 7 pass only by the 2 kcal floor (fibre included). Left on purpose: 6 organic acids (3 kcal/g, no `OA` column in the
+  extract), 6 polyols and sweeteners (in `CHO` at 2.4 kcal/g, no polyol column), 3 additives without a fat value.
+  Adding `OA` and polyols to the extract would recover 12 more; that is a converter change for later.
+- **Preset portions (`preset_grams`, staples 3; amends D288's "weights always come from the source row").**
+  SR Legacy has no fitting measure for Salatgurke (168409) or Naturjoghurt (171284): US container sizes and a US
+  slicing cucumber. They get curated preset weights with no USDA portion ID, ID from `portion_key` and grams like
+  `half_of`: ½ Salatgurke 200 g (half of a typical 400 g German Salatgurke), 1 Becher Naturjoghurt 150 g (the usual
+  German single cup). Both are the default of their food and sort first (order 1). An entry with more than one
+  source (`match`, `half_of`, `preset_grams`) or a non-numeric, non-finite or non-positive weight is `unmatched`. These are documented typical values, not measurements;
+  they apply only to these two foods, and any further preset needs the same written reason.
+- **The newest USDA release only.** `stage_usda` used to take the previous release after two stale ZIPs (#240),
+  so a write could read 2026-04-30 (469 Foundation rows) after a dry run read 2026-10-29 (498). Importing older
+  data silently is worse than failing: now three attempts on the newest release, each with a fresh query parameter
+  and no-cache headers, then the USDA kind fails naming the release. A later run picks it up. Under `--source all`
+  that failure ends the run (sources before it have written). The merge does not retire sources missing from a
+  release, so Foundation foods whose FDC IDs USDA replaced in 2026-10-29 stay next to their successors; retiring
+  them is a separate, reviewed step.
+- **More portion heads.** About 40 SR Legacy count words (fruit, wedge, stalk, clove, bunch, tortilla, package, …) with
+  plurals and 11 qualifiers join `UNITS`/`QUALIFIERS`. The USDA summary gains `unmapped_heads` (top 25 with counts)
+  so the next extension is data-driven. No local before/after: no USDA sample is committed and the session had no
+  network; the user's dry run reports `portions.localized_de` and `unmapped_head` against the earlier 3,375.
+- **What the write does.** The row checksum excludes the version, so only rows whose content changed are
+  `updated`: BLS 79 `inserted`, the rest `unchanged`; USDA the two preset foods and the relabelled foods
+  `updated`. No migration, no API change; portion IDs of existing portions do not move.
+
+## D307 — The new sync types behind sync.fitness_types: how the guard is wired (C1 PR 3, 2026-11-27)
+
+- **Context:** D304 lets `POST /v1/sync` store `basal_energy`, `heart_rate_recovery` and `body_mass` (for every
+  account) only while `sync.fitness_types` is on **and** the consent is to a policy version that names them. D306
+  (profile, PR 1, #266) is the parallel PR that reads the same flag and the same policy list.
+- **One policy list, shared with PR 1:** `model.NamesProfileBody` over `profileBodyPolicyVersions` (empty), in
+  `model/account.go` from #266; this PR's copy (`model/fitness_types.go`) was deleted when main was merged in. The
+  bundled privacy update (#274) adds its version there, so the profile gate and the sync gate open together.
+  `GET /v1/config` uses the api handler's `profilePolicy()`, the same hook the profile routes test with.
+- **Ingest reads the flag through a function, not the table:** `public.sync_fitness_types_rollout(uuid)` (migration
+  0069, `SECURITY DEFINER`) returns the caller's allow-list membership and the percentage, as
+  `healthkit_body_mass_rollout` (0052) does. Ingest gets no grant on `feature_flags`, so it sees no other flag and no
+  allow-list. The lookup runs only when a request carries one of the three types or their cursor.
+- **`body_mass`:** stored when the pilot allows it (unchanged) or the Fitness gate does. Otherwise the three types,
+  and a cursor for their stream, are dropped as `ignored.samples.unknown_type`. The answer is `200` and the rest of
+  the request is unchanged. No new `422`. `basal_energy` and `heart_rate_recovery` get a per-sample bound that drops
+  and counts, never refuses (D312). `was_user_entered` stays dropped for every type but `body_mass`.
+- **The grant is re-checked whenever the gate admits a type:** with `CONSENT_ENFORCE` off or `warn` a sync normally
+  writes without a grant. When the Fitness gate admits a stream, the request runs as under `on`: both write
+  transactions require the exact consent the gate read (`requireGrant`, under the withdrawal lock). A withdrawal
+  between the phases then ends in `403 consent_required`, as it does under `on`. The refusal is counted under the
+  configured mode (`ryft_gate_refusals_total`), so an `off` deployment shows no `on` refusal.
+- **Direct connections never store the three types:** `screenRecord` fails a record that carries one (`parse`),
+  because D304 gates them on sync only. No adapter emits them today.
+- **Order:** screening runs before the gate, as on the pilot path. A gated sample outside the window is counted
+  `outside_window`, not `unknown_type`: either way it is not stored.
+- **`GET /v1/config` reports the whole gate:** `flags["sync.fitness_types"]` is `true` only when the flag is on **and**
+  the active consent names the types. API.md defines the flag as true "when the server stores" the types "for this
+  account", and the app moves its HealthKit anchors on it. A tester allow-listed before consenting to the new policy
+  therefore sees `false` and loses no samples. API.md is unchanged.
+- **Kinds:** `basal_energy` → `energy`, `heart_rate_recovery` → `hr`, `body_mass` none (D304). A source that sends only
+  recovery samples therefore counts as a heart-rate source for the "no heart rate" insight; one that records recovery
+  records heart rate too. `samples_7d` is not
+  served on main yet (a known drift), so its new keys wait for it.
+- **Erasure and merge:** both are type-agnostic on `samples` (`DELETE FROM samples WHERE user_id`, the merge's move). A `deleted` entry still removes a stored sample
+  after the flag is turned off (tested).
+- **Rollback:** revert. Migration 0069 only adds a flag row and a function, and nothing is stored while the policy
+  list is empty.
+
+## D312 — A per-sample bound for basal_energy and heart_rate_recovery: dropped and counted, not refused (C1 PR 3, 2026-11-27)
+
+PR 4 (#270) sums `basal_energy` into the day's resting energy and PR 5 (#271) averages `heart_rate_recovery` into
+`hrr_bpm`, so one garbage sample would move a served number. Ingest now bounds both per sample (`implausible` in
+`cmd/ingest/fitness_types.go`, applied in `screen`):
+- **Bounds:** `basal_energy` 0–5 000 kcal (no single sample holds more than a day's resting energy, and 5 000 kcal is
+  above any adult's day); `heart_rate_recovery` 0–120 bpm (a one-minute drop above that is a sensor or unit error).
+  Both ends are inclusive. No rate bound per minute of span: HealthKit slices vary in length and point samples exist.
+- **Dropped, not refused:** an out-of-range sample is not stored and is counted `ignored.samples.unknown_type`, as a
+  user-entered sample of these types is. A `422` would refuse the whole page, and the app does not retry a `422`, so
+  one bad slice would stall the stream (the same reasoning as the NUL strip). `body_mass` keeps `validate`'s `422`
+  outside 25–350 kg: that is the pilot's rule, unchanged here.
+- **Order:** screening runs before the gate, so a bounded sample counts `unknown_type` for a gated account too: it
+  is not stored either way, and the response is `200`.
+- **Contract:** the counter is reused rather than a new `IgnoredCounts` field added: the D304 types are not served
+  yet, and `unknown_type` already counts the samples of these types the server does not store (the gate, user-entered
+  ones). API.md's `unknown_type` row, the D304 sync paragraph and a changelog row say so; no shape changes.
+- **Rollback:** revert; no migration, nothing stored changes.
+
+## D306 — Goal, sex and weight on the profile (implementation PR 1 of D304, 2026-11-27)
+
+- **Context:** the first implementation step of the D304 contract: `GET`/`PATCH /v1/me` serve `goal`, `sex`,
+  `weight_kg`, `weight_source` and `weight_measured_at`. Migration `0068_profile_goal_body.sql`. The guard of D304
+  holds: no policy names sex and weight yet, so they cannot be set, and no HealthKit weight is shown.
+- **One manual weigh-in on `users`, HealthKit read from `samples` on read:** `weight_manual_kg` (numeric(4,1)) and
+  `weight_manual_at` hold the latest `PATCH`; the HealthKit side is the newest `samples` row with `type = 'body_mass'`,
+  `origin = 'healthkit'` and `start_at <= now()`, never copied. A deleted sample is a deleted row, so "the next newest
+  takes over" needs no bookkeeping, and nothing goes stale when a sample arrives late. A future-dated sample (a wrong
+  clock) is ignored until its time, so it cannot pin the weight. Direct-connection samples are not a HealthKit weigh-in.
+- **Ties:** equal times go to the manual entry (the user's explicit act); among HealthKit rows with the same start,
+  the larger row id (the later write). `weight_measured_at` of a manual entry is the request time in whole UTC
+  seconds. `weight_kg` is rounded to one decimal half away from zero (`scoring.RoundWeightKG`), before storage and on read.
+- **Which policy versions name the data: a code constant, empty** (`model.NamesProfileBody`). That a version names
+  sex, weight and the new HealthKit types is a fact of its text, so the privacy PR that ships the text adds its version
+  here and is reviewed together with it; an env var could name a version whose text does not, and there is nothing
+  to misconfigure in `deploy/run`. Ingest (PR 3) uses the same helper.
+- **The gate is independent of `CONSENT_ENFORCE`:** `CONSENT_ENFORCE` rolls out the beta's consent screen. This guard
+  keeps data the current policy does not name from being stored at all, so `warn` and `off` do not relax it. The
+  handler checks the request's user, and the store checks again under `lockApply` (the lock consent changes take, D300)
+  in the transaction that writes, so a withdrawal in between refuses the whole patch. A body without `sex` and
+  `weight_kg` takes neither check; `goal` is a preference and not gated (the next privacy version names it anyway).
+- **The HealthKit weight also needs `sync.fitness_types`:** pilot accounts already store `body_mass` under the
+  Nutrition pilot's consent. Showing it as the profile weight (RYFT Age, resting energy) is a new purpose, so the read
+  waits for the same flag and policy that will gate the sync types. The flag is not seeded here (PR 3 seeds it); a
+  missing row is off.
+- **Merge and deletion:** the merge keeps the destination's goal, sex and manual weigh-in (as for `birth_year`); the
+  source's values go with its `users` row, and its HealthKit samples move with the other samples. Deletion erases the
+  `users` row and the samples, so nothing is added to `eraseUser`.
+- **The goal→Nutrition table** is `scoring.NutritionGoalFor` with `scoring.DominantIsCycling`, pinned by tests; no
+  route calls it yet (the app pre-fills from the same table). Cycling is every variant `wearables.Sport` maps to
+  `cycling`, plus Nutrition's `ride`; a tie for the most minutes is not cycling.
+- **Open, to decide before a policy names the data (review finding 1):** the contract gates a clear (`null`) like a
+  value, so an account that set `sex` or a weight under a naming version and then withdrew, or moved to a version
+  that does not name them, could clear them only by deleting the account. That cannot happen while the set is empty.
+  The privacy update / PR 3 decides, with api-contract-owner: clears without consent, or `RevokeConsent` clears both.
+  **Decided in D316:** clears pass without consent.
+- **Rollback:** revert the code. The migration only adds nullable columns, so it can stay.
+
+## D305 — The access line redacts every date in a path: the journal, the day and the coaching feedback (RFT-75, 2026-11-27)
+
+- **Context:** #260 (D300) made `redactPrivatePath`, the outermost wrapper of `/v1/`, log nutrition's prefix and the
+  recovery check-in's pattern, but `GET|PUT /v1/journal/{day}` and `PUT /v1/coaching/feedback/{date}` still logged the
+  raw date on every 401, 429, 404/405 and gate refusal, and the journal on its answers too.
+- **Decision:** one table in `privateLogPath` (`cmd/api/nutrition.go`), whatever follows the prefix logged as the
+  placeholder: `/v1/recovery/checkins/{date}`, `/v1/journal/{day}`, `/v1/days/{day}`, `/v1/coaching/feedback/{date}`.
+  **`GET /v1/days/{day}` is added too**, which #260 pinned as out of scope: a grep of the router for `{day}`/`{date}`
+  finds it, and the day a user reads is as private as the day they write. The list routes without a date (`GET
+  /v1/days`, `GET /v1/coaching/daily-briefing`) keep their path. Opaque ids (plans, sessions, exercises, behaviors,
+  devices, `GET /v1/workouts/{id}`) stay as they are: a random uuid, not a date or a value.
+- **The redactor moves out of `/v1/` to wrap the whole mux** (`newMux` returns `redactPrivatePath(mux)`), and a path
+  is matched in its `path.Clean` form too: `ServeMux` answers `/v1//journal/2026-11-26` or `/v1/x/../days/…` with a
+  redirect (307 on these routes) before the `/v1/` handler runs, so before this the line logged the raw path, on
+  #260's routes as well (the review, `docs/work/2026-11-27-log-redaction/review.md`). `/v1/workouts/{id}/rpe//`
+  now logs the pattern too (#260 pinned it as unredacted).
+- **Pinned by** `TestPrivateLogPath` and `TestPrivatePathsLogNoDateOrWorkoutID` (renamed from
+  `TestRecoveryRejectionsLogNoDateOrWorkoutID`): an authorized request (closed-pool store), a 401, the redirect of an
+  unclean path, the wrong method and the 429 each log the redacted path and the log holds no date. A handler that sets
+  `LogPath` to its mux pattern (`PUT /v1/coaching/feedback/{date}`, the recovery routes) keeps doing so; both forms
+  carry no date.
+- **Not covered:** a path that is no route (`/v1/sleep/2026-11-26`, `/v1/Journal/…`: the mux is case-sensitive) is a
+  404 that logs its raw path; only a broken client sends one. Cloud Run's own request log has the full URL; below 5xx
+  it is excluded from `edge = "built"` on (D242). No `API.md` change. Rollback: revert; no migration.
+
+## D314 — The remote flag `app.structure_v2`, off (app #155, 2026-11-28)
+
+- **Context:** app #155 (the new tabs, Profile behind the avatar, Quick log; the structure the user approved on
+  2026-11-27, D304) ships dark behind a remote flag. The head-architect's brief: register it like the other app
+  flags, default off, 0 %, an empty allow-list. Open PRs hold 0068–0071 (#266, #267/#270/#271) and D305–D313
+  (#266–#272), so this takes migration **0072** and **D314**.
+- **Off means enabled at 0 %, as `recovery.checkin` (0066) and `analytics.enabled` (0036):** the evaluation is
+  `false` for every account, and the allow-list turns it on for testers without a second step; the kill switch
+  stays `{"enabled": false, "rollout_pct": 100}`. `ON CONFLICT DO NOTHING`, so a rerun keeps what the operator set.
+- **Server-blind:** no endpoint checks it, so no model constant and no gate; `GET /v1/config` and
+  `GET /v1/admin/flags` list it because they read the table. The routes the new structure uses are the ones the
+  old one has (D304's contract), so turning it off loses nothing.
+- **Gap in the numbers:** 0072 may land before 0068–0071. The migrator applies every embedded version not in
+  `schema_migrations` in numeric order (`db.Pending`, a set, not a high-water mark), so a later 0068 still applies;
+  0072 depends on nothing after 0014.
+- **Privacy, for the next privacy version (D304's bundle):** "which action you chose in Quick log" joins the
+  analytics event list. The app sends that event only once that version is published, and only under the analytics
+  rule (`analytics.enabled`, `analytics`, the opt-in). Recorded in `docs/work/2026-11-27-fitness-contract/plan.md`
+  → Privacy. The flag itself needs no privacy change: it is evaluated from the user ID as every flag is.
+- **Pinned by** `TestMigrateStructureV2Flag` and `TestRemoteConfig`'s seeded list. Rollback: revert the PR, then
+  `DELETE /v1/admin/flags/app.structure_v2` (the row stays otherwise; harmless, `false` for everyone).
+
+## D315 — A change to the opt-in analytics list is a new privacy version: privacy 2026-11-28, D304's bundle (2026-11-28; draft, the user's decision A)
+
+**Not legal advice:** the reading below is the conservative one; the legal review (RFT-155) may relax it.
+
+- **Context:** app #137 (the PostHog SDK) sends #151's sync events, and app #155 (P2, `app.structure_v2`, D314 on
+  #273) adds "which action you chose in Quick log". Privacy 2026-11-26 (#252, in force since deploy 46173015897)
+  names neither: its §7 has only "the sync button on the Home screen and Profile → Sync now".
+- **The question:** does a change to the opt-in analytics list move `PRIVACY_POLICY_VERSION` (and so ask every user
+  to consent to health processing again, D78), or can it be an edit of the text in force with a dated line?
+- **What the records say:** D290's amendment of 2026-11-27 holds that the analytics section, with its own opt-in, is
+  an information duty and would not need re-consent on its own. Against an edit in place: D290 rejected editing a
+  published version in place ("it is the record of consents given"); the only in-place edits of a text in force were
+  the domain and contact (D213, `ryftlab.de`) and the removal of personal details (D290 amendment 3), neither of
+  which changed what is processed; the text in force promises in §13 that "a changed policy gets a new version
+  number"; and `docs/OPERATIONS.md` and `web/CLAUDE.md` know only one mechanism for a new text, the version bump.
+  There is no minor version that leaves consent alone (D78 refuses a sync whose consent is to an older version).
+  The records do not settle it in favour of an edit, so the **conservative reading** holds.
+- **Decision:** a new version, `2026-11-28` (`web/content/legal/en/privacy/2026-11-28.mdx`, appended to
+  `privacy-versions.json`, `PRIVACY_POLICY_VERSION` in `deploy/run/config.env` and `docker-compose.yml`). `effective`
+  is `2026-11-28`; the user moves it to the merge date if later (the id is re-used until it is in force, as D290's
+  amendment did).
+- **Rejected:** editing 2026-11-26 in place with a dated changelog line (the reasons above; it would also change the
+  text that today's consents were given to, hours after it went into force).
+
+**Amended 2026-11-28 (the user's decision A: one version for everything, users consent once).** 2026-11-28 is
+D304's bundled "next privacy version" (D304 point (4)); #274 carries it. Against 2026-11-26:
+- **§2:** the profile's goal, sex and weight and the three Apple Health types join the parts "not yet available".
+- **§3, health data:** resting (basal) energy, heart rate recovery and body weight from Apple Health, where
+  available. **What RYFT computes:** the training load (cardio and muscular, 7 against 28 days, D308), muscle
+  recovery (D309), net energy with the resting-energy estimate from weight, birth year and sex (D310, #270), VO₂ max
+  with its 7-day change, heart rate recovery and active time (D311, #271). **A new bullet, goal, sex and weight**
+  (D306): the values and closed lists, manual or Apple Health weigh-in with source and time, the newest wins; use:
+  the resting-energy estimate, the goal for suggestions and the Nutrition pre-fill. **Not named:** RYFT Age (API.md,
+  no contract yet; the review: naming it ahead is not the conservative reading), so it needs its own text later.
+- **§5:** sex and weight are health data under the explicit consent (Art. 9(2)(a)), as the gate treats them; the goal
+  is a setting (Art. 6(1)(b)), not gated (D306).
+- **§7:** the sync bullet in the app's wording, verbatim (app #137), and "which action you chose in Quick log" (D314).
+- **§8:** goal, sex and weight until changed, removed or the account is deleted; an Apple Health weight like other
+  health data, and it stays while syncs are refused (withdrawn consent, `sync.fitness_types` off); values computed
+  on read (training load, net energy) use only stored data. The text promises no removal after a withdrawal (the
+  review's blocker: `PATCH` with `null` is `403` then).
+- **§13:** a dated line naming the change.
+- **`CONNECT_MIN_POLICY_VERSION` moves to `2026-11-28`:** the bundle changes what health data is collected, so the
+  runbook's rule moves it (OPERATIONS → Moving the consent cutoff); no connection is live, so nothing changes today.
+- **The gate (#266 D306, #267 D307):** an exact-match list, `profileBodyPolicyVersions` (space-separated, empty)
+  behind `model.NamesProfileBody`, defined byte for byte in both PRs (`model/account.go` in #266,
+  `model/fitness_types.go` in #267; whichever merges second drops its copy). 2026-11-28 satisfies it once the list
+  holds `"2026-11-28"`. That line cannot land here (neither file exists on `main`), so **#274 merges after #266 and
+  #267**, rebased, with the one-line change and a test that `NamesProfileBody("2026-11-28")` is true. The gates and
+  the text then open in the same deploy, as plan.md row "privacy bundle … 3 merged" intends; `sync.fitness_types`
+  stays off until the operator turns it on.
+- **Recommended in #266 (not a precondition of #274):** `{"sex": null}` and `{"weight_kg": null}` pass without a
+  naming consent (should-fix 1 of #266's review, deferred to "before a policy names the data"; Art. 7(3), 17; a
+  relaxed `403`, so api-contract-owner words it in API.md). Once served, a later text may promise removal after a
+  withdrawal. Optional in #268/#270: `training_load` and `energy` `null` after a withdrawal (the review's
+  should-fix 3; the text is accurate either way).
+- **Worth fixing with it:** an exact list closes both gates at the next policy bump unless that PR adds its version
+  too. Either keep the rule "every later version that still names the data appends itself" (OPERATIONS → A new
+  policy text) or switch to a minimum version (`>= "2026-11-28"`, dates compare as strings).
+- **Deferred items checked (D305-D314):** D308's "no published privacy version names the rating yet" is overtaken:
+  2026-11-26 §3 already names the workout rating and "the training load of workouts without heart rate"; the flag
+  rule (`recovery.checkin` as kill switch) stays. D306, D307, D314 are in the bundle. D305, D309-D313 defer nothing to
+  a privacy version. **Not in the bundle:** CGM, N2R and coaching (deferred by D290, "their data model may still
+  move", not in D305-D315 and not the user's decision A); a later version describes them.
+
+**Amended 2026-11-29 (after #266, #267 and D316 merged).** #274 is merged with `main` (not rebased: a merge commit, so
+the reviewed commits stay) and sets the one list, `profileBodyPolicyVersions` in `model/account.go` (#267 shares it, no
+second copy), to `"2026-11-28"`. The exact match stays (a minimum version would also open both gates for a later text
+that no longer names the data); the rule "every later policy PR adds its version" is a comment at the list and a line
+in OPERATIONS → A new policy text. Pinned by `TestNamesProfileBody`, `TestProfilePolicy20261128` (a 2026-11-28 consent
+sets `sex`/`weight_kg`, a 2026-11-26 one is `403`, a clear needs none, D316) and `TestSyncFitnessTypes`, which now
+runs on the real list (2026-11-28 stores the three types with the flag, 2026-11-26 does not). The text needed no
+change: D316 makes §3's "you can change or remove" hold after a withdrawal too.
+
+## D316 — Clearing sex or weight needs no consent (D306's open item, #266, 2026-11-28)
+
+- **Context:** D306 gated a `PATCH /v1/me` with `sex` or `weight_kg` on consent to a policy version that names them,
+  a `null` included, so an account that set them and then withdrew (or moved to a version that does not name them)
+  could remove them only by deleting the account. #274 (privacy 2026-11-28) adds the first naming version after
+  #266 and #267 merge; its lead recommended this before that, and it was accepted.
+- **Decision:** only a **value** needs the consent: `model.UserPatch.SetsProfileBody` (was `ChangesProfileBody`) is
+  `sex` or `weight_kg` non-null. A body whose `sex` and `weight_kg` are absent or `null` takes neither the handler's
+  check nor the store's (`requireProfileConsent` under `lockApply`), so the clear is a plain update of `users.sex` and
+  `weight_manual_kg`/`weight_manual_at`. Removing data never needs consent (GDPR Art. 7(3), 17). A body that sets one
+  and clears the other is still refused whole (`403 consent_required`, nothing applied), as any refused body is.
+- **Not chosen:** `RevokeConsent` clearing both. A withdrawal of the health-processing consent is not a request to
+  erase the profile; the user keeps the choice, and the clear stays available after any policy change.
+- **What a clear removes:** `sex` and the manual weigh-in. A HealthKit weigh-in is not touched (it is a sample, removed
+  in Apple Health, D306) and is shown only with a naming consent and `sync.fitness_types`, so after a withdrawal the
+  three weight fields read `null`.
+- **Pinned by** `TestProfileClearWithoutConsent` (after `RevokeConsent`: sets and mixed bodies `403` with the stored
+  values unchanged; `{"sex":null}` and `{"weight_kg":null}` `200` with the columns `NULL`), `TestProfileGoalAndDefaultConsent`
+  and `TestProfilePatchValidation`. API.md: `PATCH /v1/me`, the `code` table, the Swift comment and a changelog entry
+  (relaxes a refusal; no shape changes). Rollback: revert; no migration.
+
+## D317 — The smoke has two todays: the synthetic (UTC) day and the user's day; the product keeps the user's (2026-11-29)
+
+- **What broke:** main's CI on 8d42b04 (#266, run 46200139309) ran at 23:08–23:17 UTC on 2026-11-28, already 2026-11-29
+  in Berlin. `make smoke` refused the `sleep-debt` card dated 2026-11-29 (`check_api.py`: `day <= TODAY`, TODAY the
+  runner's UTC date), and `TestAdminMerge` expected the merge's `rescore.from` on the sample's UTC day (2026-11-25)
+  where `rescoreRange` gave its Berlin day (2026-11-26). #266's own PR run was green earlier that day.
+- **Which side was wrong: the tests.** Every day in the contract is the user's local day (API.md: `days_touched`,
+  `steps`, the sessions' day), and the insights handler and `rescoreRange` use it. Nothing in the product changes.
+- **The smoke's days:** `synth.py` lays its days on UTC midnights, so `smoke.sh`'s FROM/TO are UTC dates on any machine
+  (`scripts/lib/smoke_days.py`; before, `date +%F` was the machine's zone, which broke a Berlin laptop between 00:00 and
+  01:00). Where `check_api.py` checks the product's own today (the cards' day, `GET /v1/me/sync`'s `today.day`, that
+  day's `scoring_state`), it compares with the user's day from `GET /v1/me`'s `tz`.
+- **Not chosen:** anchoring `synth.py` on the user's midnights. In that hour the user's today has no finished night yet,
+  so the checks on today's sleep could not hold whichever way the data is laid.
+- **Pinned by** `TestTodayInAtTheDayBoundary` and `TestRescoreWindow` (`cmd/api/day_boundary_test.go`, the pure
+  `todayIn` and `rescoreWindow` split out of the handlers) and `scripts/tests/smoke_days_test.sh`: the clock in the hour
+  either side of local midnight, Berlin (east of UTC) and Los Angeles (west), in winter, summer and the days of the
+  four 2026 clock changes; the merge rows' first record lies 72 hours back, across the change for some.
+  Rollback: revert; no migration, no contract change.
+
+## D324 — Training load: average-heart-rate workouts, what the rollup saw, a count-only read, the year-1 clamp (2026-11-29)
+
+Numbered D320 until #268 merged main after #276 (#276 holds D320, migrations 0073 and 0074); the architect assigned
+D324, and #268's migration is 0075. D321 keeps its number.
+
+- **Context:** the adversarial review of PR #268 (D308) found four holes in the cardio read and one in the rounding. Additive on the contract,
+  computed on read, no migration, no model version.
+- **Average-heart-rate workouts count.** A visible, non-Train workout with an `avg_hr` and fewer than two usable
+  heart-rate samples has its load from scoring's `LoadFromAverage` (D9), stored in `workouts.trimp`; the day's
+  `daily_scores.trimp` integrates samples only and never holds it, and D308 ignored the rating because `avg_hr` is
+  present, so the workout was zero cardio load and, with the flag off, not even a data day. The read now adds the
+  *stored* `workouts.trimp` (null: not scored yet, zero) to that local date's cardio and marks the date a
+  heart-rate data day, flag on or off: it is scoring's own number, not a second formula in the API, and it is not a
+  rating, so the kill switch (D298, D299) does not apply. A rating still never adds on top of an `avg_hr` or samples.
+  Not chosen: recomputing it in the API (a second copy of the calibration), or a new `daily_scores` column (a migration
+  and a rescore for a number that is already stored).
+- **Only what the rollup saw.** Eligibility used the live samples while the day's TRIMP is the stored rollup: samples
+  uploaded after the day was scored suppressed the rating before the rescore put them into `daily_scores.trimp`, so a
+  60 minute workout at RPE 8 lost about 115 from every window until the rescore ran. A sample now counts only if
+  `samples.created_at <= daily_scores.computed_at` of the score row of the sample's local date (no row: none counts).
+  A sample's load lives in the row of its own date and ingest rescores only that date, so a workout across local
+  midnight is judged per date: a rated 23:58-00:40 workout whose after-midnight samples arrive late is rescored on the
+  next date only, and judging them by the start date's older `computed_at` would count the rating on top of the next
+  date's TRIMP until the start date is rescored. The window is cut at local midnights, one stretch per date.
+  Before the rescore the rating or the average counts, after it the samples in the day's TRIMP do, so the sum never dips. The limit:
+  a sample whose transaction commits after the scoring run read the samples (older `created_at`, invisible to the run)
+  is counted by neither side until the rescore its own event triggers; it is transient and bounded by that rescore.
+  Not chosen: a per-sample "scored" marker (a write path in scoring and a migration for a transient case).
+- **Count only.** The batched read shipped every heart-rate sample of every window to the API to run
+  `WorkoutSamples` there. `HeartRateCountsInWindows` returns one count per window and does the same selection in SQL:
+  per UTC clock hour (`floor(epoch / 3600)`, Go's `Truncate(time.Hour)`) inside the whole-hour window the source with
+  the most samples, ties to the byte-wise smallest name (`COLLATE "C"`), then the samples starting in
+  `[start, end + 1µs)`. Only samples created by the `computed_at` of their own local date exist for it (the window comes
+  as one stretch per local date, `HRSeen`; a date without a row has no stretch), and the source selection runs over
+  those only. The eligibility is `count >= 2`. Parity with
+  `scoring.WorkoutSamples` is pinned by a store test with hand-computed cases and an api test against scoring on the
+  same random rows; if `DedupSources` changes, the SQL changes with it.
+- **Year-1 clamp.** A score row on 0001-01-15 put the lookback at 0000-12-19, which Postgres rejects: `500` on both day
+  reads. The lookback's first day stops at 0001-01-01 (a date string, which is what the date column takes); the padded
+  workout bound is a timestamp and needs no clamp. Non-finite load sums count as zero (`loadMicro`).
+- **Decimal rounding.** `trainingLoadPart` rounded binary floats: acute 13.2 with 27.4 on the older days gives chronic
+  10.15, which float64 rounded to 10.1 (band to 13.1, `above`) where the documented decimal rule gives 10.2 (13.3,
+  `optimal`). Each sum is now snapped to whole millionths and every rounding after that is integer arithmetic, half up
+  (SCORING.md → Training load). Pinned in `internal/scoring/trainingload_test.go`.
+- **Queries:** still a fixed number per request: the day values (with `computed_at`), the flag, the workouts (with
+  rating and stored trimp, whether or not the flag is on; ratings are ignored while it is off), one count read when any
+  workout needs it, the first completed session.
+- **Pinned by** `TestDaysCountAverageHeartRateWorkouts`, `TestDaysLookbackStopsAtYearOne`
+  (`cmd/api/trainingload_test.go`) and `TestTrainingLoadWorkoutsCarryStoredTRIMP`
+  (`internal/store/trainingload_test.go`). Rollback: revert; nothing stored changes.
+- **Superseded in part by D321 (same day, same PR):** "Only what the rollup saw" and "Count only" above are
+  replaced by the rows' own record of the curves they integrated (`daily_scores.hr_workouts`); the `computed_at`
+  judgement, `HeartRateCountsInWindows` and the tests that pinned them are gone. The average-heart-rate rule, the
+  year-1 clamp and the decimal rounding stand.
+
+## D321 — Training load: a workout's fallback follows what each rollup integrated (`daily_scores.hr_workouts`) (2026-11-29)
+
+- **Context:** the second adversarial review of PR #268 found that D324's eligibility re-derived the sample counts in
+  SQL and so differed from what the daily scorer integrated: (1) the requested end date limited the score rows read, so
+  a workout on D across midnight got its fallback in a read ending on D but not in one through D+1 (list and day view
+  disagreed); (2) the SQL picked one source per UTC hour across both local dates where the scorer picks per date
+  (`Strain(hrPoints(DedupSources(the date's samples)))`): (a) in Asia/Kolkata (+05:30) three source-a samples just
+  before midnight beat two source-b samples inside a workout just after it, so D+1's row integrated b while the API
+  also added the fallback; (b) one sample on each side of midnight counted 2 and suppressed the fallback although
+  neither row integrated a pair, so the load was dropped; (3) deleting one of two samples dropped the live count at
+  once while the row's trimp kept the curve until the rescore: the load was doubled; (4) the count query's cost on
+  dense histories was never measured.
+- **Decision (the root fix, by the lead):** the rollup records which curves it integrated, and the API reads that
+  record instead of recounting. Migration **0075** adds `daily_scores.hr_workouts uuid[]`. The scorer's strain step
+  computes `scoring.HRCoveredWorkouts(day, workouts)` from the same de-duplicated slice `Strain` integrates: a workout
+  is covered by the date when at least 2 of the date's samples start in `[start, WorkoutWindowEnd)` (two is where
+  `workoutLoad` has a curve instead of the average). The workouts are this date's and the day before's that reach into
+  it (a second `WorkoutsBetween` with a one-day lookback, for this list only; `out.workouts` and its uses are
+  unchanged); hidden duplicates are included, the API looks only at visible ones. The list is sorted byte-wise and
+  stored through the daily upsert with the row's trimp; an empty list is stored as `{}`, never NULL. The API reads
+  `hr_workouts` with the day values through **the day after the last row** (so the next date's coverage of a workout
+  that crosses midnight is always seen), and adds a candidate's fallback (the stored average-heart-rate `trimp`, or
+  the rating's TRIMP) only when no row read covers it (`scoring.HRCoverage`). The extra date is never summed:
+  `TrainingLoadOn` walks back from each row's own date only (pinned by `TestTrainingLoadOnIgnoresLaterDates`).
+- **Why it holds:** ingest rescores a sample's own date and, for a workout, its start date and +24 h; deletions rescore
+  the same dates. A row's list and its trimp are written in one statement, so they always describe the same curve: on
+  a deletion the row keeps both until its rescore (no double); a late sample on D+1 rescores D+1, which then lists the
+  workout; a late upload's fallback counts until the rescore swaps it for the curve (no dip, D324's property kept).
+  Finding 1 goes because every read sees D+1; finding 2 because each date judges its own de-duplicated samples, as its
+  `Strain` did; finding 3 because the decision moves with the trimp, not with the live samples. **Finding 4 is gone:**
+  `HeartRateCountsInWindows`, `HRWindow`, `HRSeen`, `seenSpans` and the `computed_at` plumbing are removed; the read is
+  one more column on the day-values query (and one more date), no sample is read on the request path.
+- **NULL semantics (rows rolled up before 0075):** such a row says nothing about which curves its trimp holds. A NULL
+  row with a **positive trimp** covers every workout whose window touches its local date (start date through the date
+  of `end`): the fallback is withheld, so the load can be short until the row is rescored, never counted twice. A NULL
+  row with **no trimp** covers nothing: it integrated no curve (`strainScore` stores a trimp only with heart-rate
+  minutes; a zero trimp holds no load to double), so a phone-only date keeps its ratings and average loads. This
+  refines the lead's default ("a NULL row covers every workout that starts on its date"): the default would withhold
+  every rating on every pre-0075 date, including the phone-only dates that ratings are for, and would miss a NULL D+1
+  that may hold the after-midnight part of D's workout; the refinement withholds exactly where a double is possible.
+  A date without a row covers nothing (unchanged).
+- **The crossing workout's stored load (code-reviewer should-fix 2, same PR):** `workoutLoads` stored only the loads of
+  the workouts that start on the scored date, and a change on D+1 alone (a sample added or deleted after midnight)
+  rescores only D+1. The stored `workouts.trimp` of D's workout across midnight then kept its old curve, and the
+  fallback added that stale number: one sample at 23:50 and one at 00:10 store the two-sample curve; after the 00:10
+  sample is deleted the load must become the average heart rate's. Now the strain step also stores `workoutLoad` for
+  the workouts of its one-day lookback whose `WorkoutWindowEnd` is after the date's midnight (`crossingLoads`), with
+  **the resting HR of the workout's own start date** (`strainRHROn`: the same `restingHR` and resting-HR baseline D's
+  rollup uses), so whichever of D and D+1 is scored last stores the same number and a rescore is idempotent.
+  `out.workouts` (duplicates, the details' `workouts` count, sessions) is unchanged. **No stored number moves** for
+  data that was scored with both dates after its last change: the golden files gained only the new `hr_workouts`
+  field (`GOLDEN_MODE=additive`, the field digest moved, the input digests and every stored value did not), so no
+  model version bump. Pinned by `TestEngineCrossingWorkoutFollowsADeletionAfterMidnight` (through
+  `ApplyHealthKit`'s deletion path, which queues D+1 alone; it also answers the nit that the API's deletion test
+  deletes in raw SQL within one date).
+- **Backfill (required after the deploy):** training load is new on main, so at the deploy every `daily_scores` row
+  has `hr_workouts` NULL. On a date with a heart-rate `trimp` the NULL rule withholds the ratings and average-heart-rate
+  loads of its workouts until the row is rescored: the load reads short (never doubled) until then. A rescore writes
+  the lists; nothing else moves (no model version bump, the column is new and no response shows it). **Production
+  (Cloud Run) has no bulk runner** (D246: `scripts/rescore_all.sh` is kubectl only and no Cloud Run job runs `scoring
+  rescore`), so the command is per account, with that account's own access token, once (one request a minute per
+  account, up to 400 calendar days):
+
+  ```bash
+  curl -fsS -X POST https://api.ryftlab.de/v1/recompute -H "Authorization: Bearer $ACCESS_TOKEN" \
+    -H 'Content-Type: application/json' \
+    -d "{\"from\":\"$(date -v-399d +%F 2>/dev/null || date -d '-399 days' +%F)\",\"to\":\"$(date +%F)\"}"
+  ```
+
+  Locally `RESCORE_LOCAL=1 scripts/rescore_all.sh 400` (the `scoring rescore -days 400` subcommand). An account whose
+  token the operator does not hold gets its lists from its own recompute (the app's profile) or date by date as its
+  syncs rescore them; every new event rescores its dates anyway. **Open:** an operator-side backfill for every account
+  (a scoring-tick pass over rows with `hr_workouts IS NULL`, as the pass over days behind their history, or a Cloud
+  Run job for `scoring rescore`) is not built; STATUS.md lists it.
+- **Residual edges:** (a) a workout window longer than a day: the scorer looks back one day and the API reads one
+  date past the last row, so a curve on the second date after the start is not seen (the fallback can then add on top
+  of it). (b) The ≥ 2-samples rule counts samples, not usable minutes: `Strain` caps a gap at `maxSampleGap` (5 min),
+  so two samples an hour apart cover the workout with 5 minutes of curve; and one sample inside the window still
+  integrates its pair with a neighbour outside it while the fallback counts too. Both are as `workoutLoad` has always
+  decided (curve vs average), so the day and the workout agree. (c) A rollback to an image before this one: its upsert
+  leaves `hr_workouts` as it was while it rewrites the trimp, so a row it rescores can carry a stale list until the
+  next rescore by this image (as `knownCalibration` handles for the calibration columns; not handled here, a transient
+  case). (d) A sample whose transaction commits after the scoring run read the samples is in neither the trimp nor the
+  list until its own event's rescore: its workout's fallback counts meanwhile, which is the right answer for the stored
+  trimp. Accepted after code-reviewer's pass on d5cdbfe: (e) `cmd/ingest/main.go`'s `touchedDays` adds a workout's
+  start + 24 h, not the next local date (pinned as is by D178). On a spring-forward night (D+1 is the 23-hour day) a
+  start after 23:00 plus 24 h falls on D+2, so D+1 is not rescored when a workout across midnight syncs after its samples: D+1's `hr_workouts`
+  then lacks it, and its load is counted twice (D+1's curve and the fallback) until D+1 is touched again. (f) No DST
+  tests for `Covers`, the scorer's one-day lookback (and `crossingLoads`) or `touchedDays`; all three step by local
+  calendar dates (`AddDate`, `time.Date` with the day + i) except `touchedDays`' + 24 h, but no test pins a 23- or
+  25-hour day. (g) Rolling-deploy overlap: while Cloud Run shifts traffic, an old scoring revision can rescore a date
+  and write its trimp while the list stays the one the new image wrote (the old upsert leaves `hr_workouts` alone), so
+  that row's list can describe an older curve until the next rescore by the new image; transient, like (c). (h) Launch
+  state: every row is NULL after the deploy (training load is new on main), so on dates with heart rate the ratings
+  and average-heart-rate loads are withheld until those rows are rescored; the rescore is a required post-deploy step
+  (Backfill above), not an option.
+- **Not chosen:** keeping the SQL recount and patching each case (it re-derives the scorer and drifts with it); a
+  per-sample "scored" marker (a write path on samples for every rollup); storing per-workout coverage on `workouts`
+  (a workout's coverage belongs to each date's row, and a date is rescored without its workouts' start date).
+- **Grants:** none needed: `daily_scores` grants are table-level (0009: scoring `SELECT, INSERT, UPDATE`, api
+  `SELECT, DELETE`); notify's column grant (0015) does not include it. Account deletion removes the rows with the
+  column; the merge rescores the kept account's days, which rewrites the lists.
+- **Pinned by** `TestHRCoveredWorkouts`, `TestHRCoveredWorkoutsPerDate`, `TestHRCoverageCovers`,
+  `TestTrainingLoadOnIgnoresLaterDates` (`internal/scoring/hrcoverage_test.go`), `TestEngineStoresHRCoveredWorkouts`
+  and `TestEngineCrossingWorkoutFollowsADeletionAfterMidnight` (`internal/scoring/hrcoverage_engine_test.go`), `TestUpsertDailyScoreStoresHRWorkouts`,
+  `TestTrainingLoadReadsAreUserScoped` (`internal/store/trainingload_test.go`), `TestMigrateDailyHRWorkouts`
+  (`internal/db/migrate_hr_workouts_test.go`: NULL on older rows, the service roles' access, a rerun) and, per finding, in
+  `cmd/api/trainingload_test.go`: (1) `TestDaysAgreeOnAWorkoutAcrossMidnightWhateverTheEnd`, (2a)
+  `TestDaysCompetingSourcesAcrossMidnightCountOnce`, (2b) `TestDaysOneSampleEachSideOfMidnightKeepsTheFallback`, (3)
+  `TestDaysSampleDeletionNeverDoublesTheLoad`; plus `TestDaysLateSamplesReplaceTheFallbackAtTheRescore` and
+  `TestDaysRowsBeforeTheListWithholdTheFallbackOnlyOverACurve`. Rollback: revert the code; migration 0075 stays
+  (additive), nothing reads the column then.
+
+## D318 — Nutrition ETL writes are pinned to the dry run's archive, staged before the first write, and may retire superseded Foundation foods (2026-11-29; amends D313)
+Codex's adversarial review of #272 (at 5050461) found four gaps; all four were confirmed (log:
+`docs/work/2026-11-27-etl-followups/review.md`).
+- **The archive a write reads is the one the dry run read.** A write of an official USDA download needs
+  `--foundation-sha256`/`--sr-legacy-sha256` (the dry run's `sha256`), compared on the downloaded bytes before
+  extraction. A mismatch fails at once, with no retry: rerun the dry run. A ZIP whose `FoodData_Central_<kind>_csv_<date>`
+  folder names a date strictly before the release's (and neither date is a prefix of the other) is stale and retried
+  like an incomplete one. The URL's date alone does not prove the content.
+- **Stage first, OFF last.** Every selected source is resolved and checked before the first `load_batch`: the OFF
+  revision, the BLS extract, every USDA archive and the superseded list. Then the USDA kinds, BLS and OFF are
+  processed in that order, so a failure in the small local sources comes before OFF writes. The residual risk: a DB
+  error, or a failure while OFF streams, after earlier sources committed. Batches are idempotent and a rerun completes
+  them.
+- **The job's default execution is a dry run.** The Terraform default args drop `--write`, so the job and the monthly
+  schedule print digests and counts. A write is always explicit, per source, with `--args`. Not chosen: pinning
+  digests in tfvars, which would turn every USDA release into a Terraform change, and unattended unpinned writes,
+  which is the gap above.
+- **BLS mass guard counts fibre.** BLS `CHO` excludes fibre (D313), so with `bls=True` the 105 g guard is protein +
+  carbohydrate + fat + fibre, checked before any energy path. One extract row flips: H764400 Sojamehl vollfett
+  (107.8 g plus 4.9 g of water) is now `macro_mass_exceeds_105_g`. The extract gives 7,104 accepted, 16 rejected and
+  20 skipped. The copy written before stays in the catalog unchanged. `bls2` is kept (unreleased).
+- *(Withdrawn by D323 before merge: no retirement mechanism, no migration 0074. The bullet stays as history. The
+  0074 on `main` is #276's `provider_inbox.consent_id` (D320), unrelated to this withdrawn grant.)*
+- **Superseded Foundation foods: the mechanism, with an empty list.** `foundation_superseded.v1.json` lists
+  reviewed `{fdc_id, successor_fdc_id, release, ndb_number}` entries. An entry is applied only on a `--full`, staged,
+  digest-pinned official Foundation release equal to its `release`, whose rows contain the successor (accepted) and
+  not the predecessor. The predecessor's food must have a Foundation source, no owner, no other visible source, and an
+  active successor. Staple IDs are refused. Applying an entry sets `nutrition.foods.status='inactive'`; nothing is
+  deleted, and logged meals are snapshots. Migration 0074 grants the ETL role `UPDATE (status)`, and RLS `etl_foods`
+  keeps owned foods out of reach. Known limits: the role cannot see `ryft`/`user` sources (`etl_sources`), so the
+  reviewer checks that before listing an ID. A food USDA republishes stays inactive until the migration owner
+  reactivates it. The list itself was not derivable here (no network): it is a later ticket that compares
+  `foundation_food.csv` of 2026-04-30 and 2026-10-29 by NDB number.
+  Rollback: revert, and pin the previous ETL image. 0074 is a grant only and can stay.
+
+## D319 — A consent grant makes its version current, also after a policy rollback (2026-11-29)
+
+- **What broke:** `GrantConsent` inserted a `health_processing` row only when no unrevoked row of that version existed.
+  The user's current consent is the **newest** unrevoked row (`userColumns`, `requireProfileConsent`: `ORDER BY
+  granted_at DESC LIMIT 1`), and the gate (`gate.Consented`) compares it exactly with the one `PRIVACY_POLICY_VERSION`
+  the revision requires. A user who granted 2026-11-26 and then 2026-11-28 during a policy rollout, with the services
+  then rolled back to the revision that requires 2026-11-26, got `204` from `POST /v1/me/consent {2026-11-26}` and no
+  row: the newest stayed 2026-11-28 and every sync was `403 consent_required`. The user could not get out of it.
+- **Decision:** a grant is a no-op only when the requested version already is the newest unrevoked grant (the same
+  ordering as the readers); its `granted_at` stays then. Otherwise it inserts a row, which becomes current. Older rows
+  are not revoked: the history stays, and the 2026-11-28 grant is current again by a later grant of its version, which
+  now inserts too. `granted_at` is `clock_timestamp()`, taken after `lockApply`, not the transaction's `now()`, so two
+  grants that wait for each other are ordered as they run (before, the one that started first could get the older time
+  and lose to the one it waited for). No migration: `consents` has no unique index, only the partial `consents_current`.
+- **Other readers:** `requireProfileConsent` has the ordering of `userColumns`, so it follows. `MergeUsers` only asks
+  whether a side has an unrevoked consent and copies the newest, so it is unchanged. No `API.md` change (`204` as before;
+  the contract never promised that a grant of an older version leaves the newest as it is).
+- **Order of merging:** this must land and be deployed **before #274** (privacy 2026-11-28) merges. #274's rollback
+  target is the revision that requires 2026-11-26, and that revision must already contain this fix, or a user who
+  granted 2026-11-28 is locked out by the very rollback.
+- **Pinned by** `TestConsentGrantAfterRollback` (2026-11-26, 2026-11-28, 2026-11-26 again: the current consent is
+  2026-11-26; a rerun inserts nothing and keeps `granted_at`; the roll-forward grant is current again; a grant after a
+  withdrawal inserts) and `TestConsentHistory`. Rollback: revert; no migration.
+- **Amended after Codex's review of #276 (three findings, each first reproduced red in CI against the unfixed code):**
+  - **A delayed grant from the retiring revision** (the old API checked `policy_version` against its own 2026-11-26
+    and then waited for the lock while the user's 2026-11-28 grant on the new revision committed) would have
+    replaced the newer grant. In the database it looks exactly like the rollback grant. What tells them apart is
+    what each request **saw**: the auth middleware reads the user row, consent included, at the start of every
+    request. `GrantConsentSeen` (the handler's grant) records only when the current consent under the lock is
+    still the one the request saw, or when it already is the requested version (a no-op). Otherwise the request is
+    **superseded**: nothing is recorded, `204` as before #276, and `ryft_consents_total{action="superseded"}` counts it.
+    The rollback grant saw 2026-11-28 and lands; the delayed one saw the state before 2026-11-28 and does not. A
+    withdrawal that committed after a grant request read the account also wins (the conservative side). **No
+    shared active-policy marker:** it would have to move back with deploy.yml's rollback, which is a second
+    source of truth and needs a migration. The seen-check closes the case the marker would close. The leftover:
+    an old instance takes a request before the traffic switch and reads the user row only after a 2026-11-28 grant
+    committed elsewhere (a second device). That needs a stall of seconds between Cloud Run's routing and the auth
+    read, bounded by the api's request timeout (`timeoutSeconds: 60`). The result heals itself: `GET /v1/me` shows
+    2026-11-26, the 2026-11-28 app asks again, and that grant sees 2026-11-26 and lands. Accepted.
+  - **A waiting withdrawal stamped before the grant it withdraws:** `revoked_at` was `now()`, the waiting
+    transaction's start. It is now `GREATEST(clock_timestamp(), granted_at)`, taken after the lock.
+  - **A database clock step:** a grant's `granted_at` is `GREATEST(clock_timestamp(), current granted_at + 1 µs)`.
+    A later grant is always the newer one, and no user has two unrevoked rows with the same `granted_at` from a
+    grant. Ties were possible only from other writers, and those leave a single unrevoked row: the merge copies one
+    row into an account with none, and the smoke SQL revokes the others.
+  - **One selection:** `currentConsentSQL` (newest unrevoked by `granted_at`) is read by the grant, the sync's and
+    the recovery writes' recheck (`requireGrant`) and the profile gate (`requireProfileConsent`) through
+    `currentConsent`. `userColumns` (the confirmation read, `GET /v1/me`) and the SQL functions of 0046–0049 use
+    the same order. Applied migrations are not edited, so the rule lives in the writers' invariant.
+    `TestConsentGrantAfterClockStep` checks that the three agree.
+  - **Pinned by** `TestConsentDelayedGrantFromRetiringRevision` (two connections and the lock; also the rollback,
+    double-tap and withdrawal cases), `TestConsentRevokeAfterWaitingGrant` (two connections) and
+    `TestConsentGrantAfterClockStep`.
+- **Amended after Codex's second pass on #276 (four findings, each first reproduced red in CI against 81aa6f1):**
+  - **A withdrawal undone by a delayed grant.** The seen-check compared consent states, and "no consent" before
+    another device's grant and withdrawal equals "no consent" after them. A grant read before both would land
+    and undo the withdrawal. Fix: a **durable per-account consent revision**, `users.consent_rev` (migration
+    `0073`, `bigint NOT NULL DEFAULT 0`; 0070 and 0071 are held by #270 and #271). Every grant that records, every withdrawal (also one with no active grant),
+    the merge's consent copy and the smoke SQL move it under `lockApply`. Auth reads it with the user row, and
+    `GrantConsentSeen` records only while it is still the revision the request read (a compare-and-set). The
+    no-op for an already-current version stays ahead of the check, so a double tap stays `204`. This replaces the
+    state comparison rather than adding another special case.
+  - **A regrant dated before the withdrawal it follows; a same-time regrant taken for the withdrawn grant.** Grants
+    and withdrawals take a **consent event time**, `consentEventAtSQL`: `clock_timestamp()` after the lock, but
+    strictly after every `granted_at` and `revoked_at` the account has. Events keep the lock's order across clock
+    steps, and two of a user's events never share a time. The rechecks (`requireGrant`) compare grants by their
+    immutable **`consents.id`**, which `userColumns` now carries (`model.Consent.ID`, not in JSON). The one selection
+    orders `granted_at DESC, id DESC`. 0046–0049 order by `granted_at` alone and pick the same row, because times are unique.
+  - **`204` for a superseded grant.** It is now **`409 consent_changed`** (`API.md`, additive error code). Today's
+    TestFlight build was checked read-only (`OnboardingCoordinator.agree()`, `ConsentState.consented()`,
+    `APIErrorBody`). On `204` it calls `consented()`, which ends a withdrawal and clears the refusal, then starts the
+    sync, which is refused `403`. So a `204` would have told the app something false. On the `409` the unknown code
+    decodes to `nil` and the consent step shows its generic error. Nothing is recorded locally, and the next tap is a
+    new request with a fresh revision, so it lands. Nothing strands: the build treats only `204` as success, and
+    the `409` reaches it only in the rare race.
+  - **The smoke consent SQL** made a version current only when no unrevoked row of it existed (so A, B, A left B
+    current), used the transaction's `now()` and had no final check. Now it is a no-op only when the version
+    already is the current consent. Otherwise it revokes every other unrevoked row and adds one, dated by the
+    event time, and moves the revision. It raises (all or nothing) unless exactly one unrevoked row, for the
+    version, remains. #274 had its own copy (revoke the others, `now()`). This one is a superset, and #274 takes it
+    when it merges main.
+  - **Residual:** during #276's own rollout the old revision writes consents without moving the revision. A
+    grant on the new revision read before such a write lands as in 81aa6f1. This lasts only as long as the traffic
+    switch and is accepted. Rollback: revert the code. `0073` stays (an unused column with a default is harmless to
+    the old code, which does not read it).
+  - **Pinned by** `TestConsentGrantReadBeforeGrantAndWithdrawal` (sequential, waiting on the lock, and an empty
+    withdrawal), `TestConsentRegrantAfterWithdrawal`, `TestConsentChangedConflict` (cmd/api) and
+    `TestConsentSmokeAccountScript` (forward, back over an older unrevoked row, a clock step, the final check).
+
+## D320 — #276's third Codex pass: four races closed in code, the cutover overlap bounded, no further code round (2026-11-29)
+
+The architect scoped this round: these four findings are fixed in code, the two overlap findings get this record, and
+later edge cases get a D-record, not another code round. Each fix was first reproduced red in CI against 10673cd.
+- **Auth's consent and revision come from one snapshot** (finding 2). EnsureUser's refresh upsert (and the `MustExist`
+  update) could wait behind a withdrawal's `UPDATE users`. Under Read Committed, `RETURNING` then gave the new
+  `consent_rev` but the consent subqueries' older snapshot: active consent with the post-withdrawal revision, which a
+  POST carried into its compare-and-set. Now the write returns nothing, and a plain `SELECT userColumns` in the same
+  transaction reads the row. It is a new statement with one snapshot, and the transaction's row lock keeps every
+  later consent write out until it commits. Pinned by `TestEnsureUserConsentAndRevisionOneSnapshot` (both paths).
+- **The admin merge keeps the destination's withdrawal** (finding 3). It copied `from`'s active grant whenever `to`
+  had no active one, also after `to` withdrew. It now copies only into an account with no `health_processing` row
+  and `consent_rev = 0` (never decided). `to` with an active grant is `kept`. Any other `to` is **`withdrawn`**:
+  nothing is copied, and the user grants again under `to`. It is a new value of the admin merge's `consent` field
+  (an operator route, not `API.md`). Pinned by `TestMergeKeepsDestinationWithdrawal`.
+- **DeleteUser takes `lockApply`** after `lockUser`, the merge's order (D302), before it locks the users row
+  (finding 4). A withdrawal locks the consent rows and then the users row, and the deletion held them the other way
+  round, so the two deadlocked. Pinned by `TestDeleteUserWaitsForWithdrawal`.
+- **An inbox revision is bound to the grant it was admitted under** (finding 6). Migration `0074` adds
+  `provider_inbox.consent_id`, nullable with no backfill. `StoreInbox` writes the current qualifying grant's id under
+  `lockApply`. `lockInbox` applies a revision only while that grant is unrevoked and the current policy still
+  qualifies. A withdrawal revokes every active row, so a regrant never revives a revision admitted before it, and a
+  policy-upgrade grant without a withdrawal keeps it valid. `granted_at <= received_at` is gone for bound rows, so a
+  regrant dated ahead of wall time (`consentEventAtSQL` after a clock step) no longer drops what it admits. Rows
+  without a binding (stored before `0074`, or by a rolled-back ingest) keep the time rule. A rolled-back ingest's
+  re-push keeps the row's earlier binding. If that grant has been withdrawn, the revision is dropped, which is
+  the safe side. `ryft_ingest`'s table-level grant on `provider_inbox` (0042) covers the column. Pinned by
+  `TestInboxRegrantAfterClockStep`, `TestInboxRevisionNotRevivedByRegrant`, `TestInboxRevisionSurvivesPolicyUpgrade`
+  and `TestInboxRowWithoutGrantKeepsTheTimeRule`.
+- **Old and new writers overlapping at a traffic switch (findings 1 and 5): bounded, not fenced.**
+  - **How long the overlap lasts.** `deploy.yml` issues `services replace`, which waits for the new revision to be
+    ready and then sends it 100% of traffic (`api.yaml`: `traffic`). The rollback is `update-traffic
+    --to-revisions=<prev>=100`. After the switch, the retiring revision takes no new request. Only requests it
+    had already accepted still run, and the api's `timeoutSeconds: 60` ends each one. So two writers overlap
+    for at most 60 s per switch.
+  - **Finding 1** (a legacy `DELETE` that does not move the revision, between a new POST's read and its lock)
+    needs, within that minute, a withdrawal on one device in flight on the old revision and a grant on another
+    device of the same account on the new one. It exists only at #276's own rollout and at a revert past #276;
+    #274's rollout and rollback are between two revision-aware binaries.
+  - **Finding 5** (a retiring revision-aware request that stalls before its account read) needs the same minute.
+    Its result is an older policy's grant made current, which the new revision's exact gate refuses: no
+    processing, only a re-prompt that heals it (D319). No privacy harm.
+  - **No pause switch:** none exists, and a new one would be read only by the new binary. The old writer is the
+    one that matters, so a flag cannot fence it. A shared policy-activation generation (Codex's fix for 5) is the
+    marker D319 already rejected: a second source of truth that `deploy.yml`'s rollback would have to move.
+  - **Detection instead:** one read-only query after #276's deploy, and again after any revert past it (STATUS →
+    the #276 entry). It lists accounts with a withdrawal inside the deploy window and a later-inserted grant, dated
+    within two minutes of it, that is still active. It matches by `id`, not by time, because a legacy grant that
+    waited behind the withdrawal is dated at its transaction's start. Those are the only accounts that finding 1
+    can have reached. Expected: none. For each row, ask the tester; if they
+    meant to withdraw, they withdraw again in the app, which `DELETE /v1/me/consent` records with the revision.
+- **Accepted leftovers (the reviews of this round):**
+  - **Unbound inbox rows.** Rows without a binding keep the time rule, and with it the old clock-step revival of a
+    revision after a regrant. Only rows stored before `0074`, or by a rolled-back ingest, have no binding.
+  - **A withdrawal on the merged-away account.** A merge into a `to` with an active grant keeps that grant, even when
+    `from` withdrew later (behaviour from before #276). Operator rule: if the dry run shows `consent: kept` and
+    `from` has withdrawn, do not merge until the user grants again under `to`.
+  - **Other `RETURNING userColumns` writes.** `push.go` and `store.go`'s settings update can still mix snapshots the
+    way EnsureUser did. `ConsentRev` is never served, and the grant takes it from EnsureUser alone, so this is
+    harmless.
+- **Rollback:** revert the PR. `0073` and `0074` stay; both columns are additive and nullable or defaulted, and the
+  old code does not read them.
+- **Codex's final pass (on 248bbf7): one fix, one accepted risk. No further Codex rounds on #276.**
+  - **Fixed: the grant's precondition is the first read's revision.** The first bullet above went one step too far.
+    EnsureUser returned the consent and revision of its second `SELECT`, after the last-seen refresh. That refresh can
+    wait for a withdrawal, so a POST that read revision N, with the grant active, carried N+1 and passed the
+    compare-and-set: it undid a withdrawal it never saw. For an existing row, EnsureUser now keeps the consent and
+    `consent_rev` of its first read, a single statement and so one snapshot. The refresh supplies only the other
+    fields. A new row has no earlier read, so its insert's read is the first. `TestEnsureUserConsentAndRevisionOneSnapshot`
+    now posts `GrantConsentSeen` with the revision EnsureUser returned. The withdrawal survives and the grant is
+    `ErrConsentChanged` (red in CI against 248bbf7 first).
+  - **Accepted, not fixed: a legacy `DELETE` with no active grant during the cutover overlap.** The pre-#276 `DELETE
+    /v1/me/consent` revokes active rows and does not move `consent_rev`. With no active grant it changes nothing at
+    all. Suppose a new-revision POST reads the account, and a legacy `DELETE` from another device runs before the
+    POST takes its lock. Then the grant lands, and the user's later withdrawal is lost. The new code cannot see that
+    withdrawal, because it left no row and no revision. **The cutover check above cannot detect it either.** It looks
+    for a revoked row, and this case writes none. The case needs one user to tap Agree on one device and Withdraw on
+    another inside the ≤60 s overlap of #276's own rollout (or of a revert past it). We accept that as residual risk.
+    If a tester reports it, the remedy is the same: withdraw again in the app, and the new code records the revision.
+
+## D322 — Codex's adversarial review of #274: a version switch is exact, so the smoke switches with it; the conservative readings (2026-11-29)
+
+Numbered D318 until #274 merged main after #276 (#272 holds D318 and D319, #268 D320 and D321). Codex reviewed #274
+at 881d2cd read-only. platform-lead checked each finding against the code
+(`docs/work/2026-11-28-privacy-bundle/codex-triage.md`, which lists each finding with its class).
+- **The consent gate is an exact match on the newest unrevoked grant** (`gate.Consented`). The smoke tooling said
+  "any unrevoked consent" and only warned. Now the preflight (`smoke_auth.py prepare`, before the migration) and
+  the post-rollout smoke fail on a mismatch. `consent_smoke_account.sql` makes the given version the smoke
+  account's only current consent, which it may do because the account is synthetic (D286), so it switches
+  forward before the merge and back after a rollback. Without this, a bump with the old grant fails after the
+  traffic switch and rolls back, and a pre-seeded grant cannot be switched back. Since the merge with main the file
+  and its test (`TestConsentSmokeAccountScript`) are #276's (D319, D320): the same switch, also dated and revised
+  as the app's own grant and withdrawal.
+- **A grant after a rollback must make its version current** (D319, #276). #276 merged and deployed
+  **before** #274, because #274's rollback target must already contain it.
+- **Text:** health data names Art. 6(1)(a) next to Art. 9(2)(a). The sync position (`nutrition.wearable_sync_cursors`)
+  and the sync log line (installation ID, record counts) are disclosed. The sync event's duration is described as
+  what the app shows. Health data is erased on request after a withdrawal, within one month (Art. 17(1)(b)).
+- **The user's open questions, with the default in force until answered:**
+  - A 2026-11-28 grant from an older build does not cover the new types. The build that uses them records a new
+    grant, and `sync.fitness_types` stays off until then.
+  - The Nutrition pilot's coaching stays limited to the operator's own accounts until a text names coaching.
+  - Erasure after a withdrawal is on request, done by the operator; automatic erasure is a later brief.
+- **Not blockers for #274, briefed for later:**
+  - B-3: the versioned `privacy_policy_url`, and the site published before the traffic switch.
+  - B-4: the pilot's `body_mass` in coaching.
+  - B-5: a flag-off that drops streams with a 200. Until it is fixed, nobody is turned off in `sync.fitness_types`
+    once turned on.
+  - B-6: an erasure tool.
+  - B-7: the app's analytics gate on `privacy_policy_version`.
+- **The operator sequence** is in #274's body. In short: #276 deployed and D320's cutover check with no rows; seed
+  the smoke account's 2026-11-28 grant with nothing else merging; merge; check the deploy and site jobs and
+  `make smoke-prod`. On a rollback, roll the site back and switch the smoke grant back to 2026-11-26.
+
+## D323 — Nutrition ETL: no Foundation retirement yet, every source checked before the first write, a digest on every USDA write, OFF written by hand (2026-11-29; amends D318)
+Numbered D319 until #272 merged main after #276 (which holds D319). Codex's second pass over #272 (at 137e9e1; log:
+`docs/work/2026-11-27-etl-followups/review.md`, round 2). The architect's conservative scope; the remaining medium
+items are recorded here instead of another review round.
+- **No retirement, no grant.** D318's superseded-Foundation mechanism and migration 0074 are removed before merge.
+  `GRANT UPDATE (status)` would have reached every unowned catalog food (OFF, BLS, curated; RLS `etl_foods` checks
+  only `owner_user_id IS NULL`), and an inactive food breaks quantity edits and re-logging of saved meal items
+  (`makeNutritionItems` → `nutritionFood` rejects inactive IDs). Replaced Foundation FDC IDs stay active beside their
+  successors. The later work (a restricted database operation, the reviewed list, a successor mapping for saved
+  items) is briefed in `docs/work/2026-11-29-foundation-retirement/brief.md`.
+- **Every selected source is read before the first `load_batch`.** The staging phase now also checks the OFF Parquet
+  schema (`off_projection`) and reads, normalises and counts every USDA and BLS row into memory (`prepare`); the
+  writes then run USDA kinds, BLS, OFF. A bad later-source schema or row leaves the catalog untouched (tests in
+  `test_staging.py`). Residual: a database error, or a failure while OFF streams (too large to hold), after earlier
+  sources committed; batches are idempotent and a rerun completes them. The Postgres connection now idles while
+  USDA and BLS are prepared (seconds; it matters only behind a pooler with a short idle timeout).
+- **Every USDA write needs its digest**, a local ZIP included. A local ZIP is copied into the run's staging directory,
+  and that copy is hashed, checked and extracted, so the checked bytes are the imported bytes.
+- **OFF is written by hand.** The monthly execution stays a dry run (D318), so OFF no longer refreshes by itself. The
+  operator (the user) runs the explicit OFF write after a scheduled dry run whose OFF line shows a new revision, at
+  the latest monthly; the last imported revision is read from `nutrition.food_sources` (`infra/gcp/README.md`,
+  Nutrition, step 5). Not chosen: scheduling an OFF-only write, which would bring back an unattended write before
+  OFF has a pin.
+- **Known, not fixed (medium or lower):** OFF has no revision pin, so the write resolves Hugging Face's current
+  revision, which may be newer than the dry run's (the version string names it; compare before trusting the
+  counts). A local `--off-parquet` is hashed in `resolve_off` and read later (local runs only). Both belong with
+  any OFF pin, if one is wanted.
+- Rollback: revert, and pin the previous ETL image.
+
+## D311 — Read fitness samples on the day routes and store active time (C1 PR 5, 2026-11-27)
+
+- **VO₂ max, its 7-day change and heart-rate recovery are readings.** The two day routes fill
+  the three fields only on stored scores, using each sample's start in the caller's local calendar.
+  One user-scoped VO₂ max query covers the span from 37 days before the first score to midnight
+  after the last. One user-scoped recovery query covers the scored rows' span, with the same end.
+  The sample reads keep a fixed query count even across long ranges. Late and deleted samples show
+  on the next request. Same-start VO₂ max ties take the larger reading, and the change used the
+  original readings before rounding (the shown, rounded values since the amendment below). The
+  never-scored placeholder has four `null` fitness fields.
+- **Bounds and sources.** As D307 promised, the readers filter implausible values. VO₂ max counts from
+  10 to 100 ml/kg/min and recovery from 1 to 120 bpm (0 since the amendment below), both inclusive; a
+  value outside is ignored. The tile shows the newest reading from any source. The 7-day change compared
+  it only with an earlier reading from the same source (replaced by the amendment below: the value shown
+  for day − 7).
+- **The read uses the samples already stored for the caller.** The ingest flag and policy gate
+  control storage (D307). A day request can return the caller's stored readings after the flag
+  turns off (the derived fields only under a covering grant since the amendment below). The feature
+  adds no sample-value logging.
+- **Active time belongs in the scoring pass.** It already has the de-duplicated heart-rate points
+  and reserve used for day Strain, plus the day's workouts and duplicate decisions. Counting the
+  union of visible workout time and zone time there keeps raw heart rate off the unbounded day
+  range route. Migration 0077 (0071 until the merge with main of 2026-11-30; 0072–0076 were taken) adds a nullable `active_min` with a nonnegative check. `NULL` on
+  earlier scores persists until rescore. Active time is a result, so changing it does not trigger
+  a rescore of days later in its history window.
+- **Model 2026.11.2** records active time. Existing score values stay the same, and `affects` is
+  `[]`. Rescoring fills historical active time. The migration can remain if the code is reverted.
+- **Split from the contract plan.** The contract's plan (#264, PR 5 row) put all four in the scoring pass,
+  and the brief asked for all four on read. Each half takes the cheaper path: the readings on read, and
+  active time in the pass, because `GET /v1/days` has no range cap and raw heart rate per request would be
+  unbounded.
+- **Known edges** (as first merged; both closed by the amendment below). Workouts counted on the day they
+  start, so the minutes after midnight of a late workout counted on the next day only through its heart
+  rate. After a rollback to an older scoring image, that image's upsert does not write `active_min`, so a
+  re-scored row keeps the newer value, possibly stale, under the older `model_version`.
+- **Amended after Codex's review of #271 (round 1, five findings, each first reproduced by a test committed
+  red; `docs/work/2026-11-27-fitness-contract/review-pr5.md`).** None moves a shipped number: model
+  2026.11.2 is this PR's own, so no version bump; the goldens are regenerated for the changed active time.
+  - **Consent on read (7).** `vo2max_delta_7d`, `hrr_bpm` and `active_min` are derived for the Fitness
+    tiles and are served only while the caller's current consent (the auth middleware's read) is to a policy
+    version that covers them: `model.NamesProfileBody`, the one list ingest's Fitness gate and the profile
+    gate read; no second list. Otherwise they are `null`, whatever `CONSENT_ENFORCE` says, and the recovery
+    samples are not read. `vo2max` is a stored reading synced and counted since 2026-10-31, before D304, and
+    stays readable as stored. The storage gate (D307) is unchanged; this closes the read side: a stored
+    recovery reading from a covered period is not served under a withdrawal or a non-covering version.
+    Smoke is unaffected: it asserts none of the three, and the local stack consents to 2026-11-28.
+  - **Active time across midnight (8).** The pass counts every visible workout that overlaps the local day,
+    clipped to it: this date's (with the duplicates it decides) and those that started up to `dupLongest`
+    (36 h) before midnight and run past it, visible as their own date's pass stored them. On the ingest side a
+    workout queues its end date besides its start and the next date (`touchedDays`, the deletion and the
+    same-source fold), and a workout **moved** under its id queues the dates it left (old start, the next,
+    old end, and the day before when a session sits on it): `movedWorkoutDays` reads the stored times under
+    the apply lock before the upsert, and the write's own transaction queues them and writes their ingested
+    event, so a failed apply and an identical re-send (which moves nothing) cannot lose them. Edge: a workout
+    longer than 36 h that started before the lookback is not counted on its later dates (48 h and stated
+    exactly since the verify pass below).
+  - **Rollback (9).** The routes serve `active_min` only from rows whose `model_version` is
+    `scoring.ActiveMinModel` (2026.11.2) or later, compared as numbers (`ModelAtLeast`): the column an older
+    image left behind is `null` until a 2026.11.2 pass rescores the row.
+  - **VO₂ change (10).** The change is from the value **shown for day − 7** (that day's own `vo2max`, any
+    source), both rounded as shown, as `API.md` promised ("the same value as of 7 days earlier"). The
+    same-source rule above is replaced: a device switch is a change the user saw, and the shown change is
+    exactly the difference of the two tiles (the 0.1 rounding gap is gone). The window is day − 36 to
+    day − 6, as before, and the change still needs a reading in the last 7 days.
+  - **Recovery 0 bpm (11).** The reader's lower bound is 0, the bound ingest stores (D312); NaN and
+    negatives stay out.
+- **Amended after the verify pass on the round-1 fixes (2026-11-30; no blockers; the table is in
+  `review-pr5.md`).** No shipped number moves: 2026.11.2 is still this PR's own model, so no version bump.
+  - **Active time is stored only under a consent that names it (P1).** The 2026-11-26 policy does not name
+    active time; 2026-11-28 does. Scoring computes and stores `active_min` only when the user's current
+    consent (the row `GetUser` reads at the start of the pass) is to a version in `model.NamesProfileBody`,
+    whatever `CONSENT_ENFORCE` says (`activeGranted`, its own file, so it sits beside #270's `restingGrant`
+    without touching it); otherwise the column is `NULL`, and the day's other values are unchanged. A
+    consent to an older version clears the column on the day's next pass. The other way round, a grant of
+    2026-11-28 does not fill the days already scored without it: they keep `null` until they are scored
+    again (a later sync of the day, or the rescore that ships 2026.11.2 if it runs after the grant). Not
+    changed here: queuing a rescore on a grant would be a new data flow on the consent route; open in
+    `docs/STATUS.md`. **Accepted residual (withdrawn by Codex round 2 below: the value is now rechecked
+    under the consent lock): no recheck under the consent lock when the row is stored.** A withdrawal (or a grant of an older version) that
+    commits between the pass's read of the user and its upsert leaves the value computed under the old
+    consent in the row until the day is scored again. It is never served: the day routes serve
+    `active_min` only under a covering current consent (finding 7 above), and that read already sees the
+    withdrawal. The read side has its own residual, also accepted: the auth middleware reads the consent
+    once per request, so a withdrawal that commits during a request's handling is honoured from the next
+    request on (one response window). Unlike #270's resting energy, active time is not rechecked
+    under the lock: the served value is what matters, and it is gated on read; active time also feeds no
+    other number (not a history input).
+  - **VO₂ max stays served under any consent (P2; overruled by the architect in Codex round 2 below).** No code change. Every published policy, 2026-11-26
+    included, lists VO₂ max among the collected data, and the tile shows a stored reading as it was
+    recorded, with no derivation. Only its 7-day change is new in 2026-11-28 (a derived trend), and that is
+    gated with recovery and active time.
+  - **Moved dates are queued and announced once (C2).** The write's transaction queues the dates a moved
+    workout left and writes their ingested event; the handler no longer adds them to `Apply.Days` (that
+    queued them again and named them in a second event). They join the apply's days in the response only
+    (`days_touched`, `scoring.queued_days`), and the outbox is flushed when either has days. The double
+    queue was harmless (idempotent handler, D100); this removes the second event.
+  - **The cross-midnight lookback is 48 h (C3):** `activeLookback` = `dupMargin` + `dupLongest`, the
+    longest workout the duplicate decision sees whole. **Remaining edge, exactly:** a workout counts on a
+    date only if it started at most 48 h before that date's local midnight, so a workout longer than 48 h
+    is not counted on the dates whose midnight is more than 48 h after its start; and ingest queues a
+    workout's start date, the date 24 h after its start and its end date, so the dates in between (only
+    a workout longer than 48 h has any) are not rescored when it is added, moved or deleted. The goldens'
+    longest workout is 17.5 h.
+  - **Tests (C1, C6) and a comment (C4).** `TestWorkoutMoveQueuesTheOldDates` adds the write-commits,
+    apply-fails, identical-re-send case with an old end date that is not the start + 24 h date;
+    `TestDaysRecoverySamplesAreNotReadWithoutACoveringGrant` spies on the handler's statements (a pgx query
+    tracer) and finds no recovery read without a covering consent. The comment in `movedWorkoutDays` now
+    says that `upsertWorkouts` sorts by (start, id) and why comparing the request's last copy is harmless.
+  - **Goldens.** The golden users now consent to 2026-11-28 (`goldenPolicy`) instead of the placeholder
+    `golden`, so the files keep pinning `active_min`; no stored value in them moves (the 48 h lookback
+    finds no workout the 36 h one missed). The generator has no basal energy, so #270's `resting_kcal`
+    stays `null` in the files after the two merge.
+- **Amended after Codex's review of #271 at `fcb865f` (round 2, five medium findings; 2026-11-30).** No shipped
+  number moves and the goldens stay as they are: 2026.11.2 is still this PR's own model, so no version bump.
+  - **The rule for consent races (the architect's, for this PR and the next).** Whatever is **persisted** is
+    rechecked under the consent lock (`lockApply`) at write time. A read-only computation in a request admitted
+    before the withdrawal committed may finish (in flight, as D320).
+  - **VO₂ max under a covering grant only (1).** The architect overrules P2 above: the 2026-11-28 policy lists the
+    VO₂ tile and its change as computed. Both day routes serve `vo2max` and `vo2max_delta_7d` only under a covering
+    current consent, like recovery and active time; otherwise both are `null` and no VO₂ sample is read
+    (`TestDaysFitnessTilesNeedACoveringGrant`, `TestDaysRecoverySamplesAreNotReadWithoutACoveringGrant`).
+  - **No change against an unscored day − 7 (2).** `vo2max_delta_7d` is `null` when day − 7 has no stored score:
+    no tile was published for it, so there is no value the user saw. The rule is in the pure function
+    (`VO2MaxOn(…, weekAgoScored)`, `TestVO2MaxDeltaNeedsAScoredWeekAgo`); the routes read the stored days with one
+    `ScoredDaysAfter` query over first − 7 … last − 7, so the query count per request stays fixed
+    (`TestDaysVO2DeltaNeedsAScoredWeekAgo`).
+  - **Every local date a workout overlaps (3).** Start, start + 24 h and end missed a day a workout covered whole
+    when that day is 23 h long (spring forward): 23:30 the day before to 01:00 the day after. One helper,
+    `model.LocalDatesOverlapping(start, end, loc)` (stepped by calendar date, an end at local midnight adds no
+    date; bounded by active time's horizon, since ingest bounds no workout's length: the start date, every later
+    overlapped date whose local midnight is at most 48 h after the start (`model.MaxOverlapSpan`, pinned equal to
+    `activeLookback` by `TestActiveLookbackIsTheRescoreHorizon`), and the last overlapped date, so a malformed
+    months-long record queues about four dates, not hundreds), now gives the dates on
+    insert (`touchedDays`), delete (`deleteWorkouts`), move (`movedWorkoutDays`, the old interval) and fold
+    (`planFold`; `TestLocalDatesOverlapping`, `TestPlanFoldQueuesEveryDateTheRemovedCopyOverlaps`,
+    `TestWorkoutMoveQueuesTheOldIntervalAcrossAClockChange`). The start + 24 h date (sleep need) and start − 24 h with a session (D178) stay as their own
+    rules. C3's queueing edge stays as exact as before: the dates a workout longer than 48 h covers beyond the
+    lookback are not queued, and are not counted either; its end date is still queued.
+  - **A Train edit across midnight (4).** `rescoreDays` (session edit and delete) queues the dates the old and
+    the new interval (`StartedAt` to `scoring.SessionEnd`) overlap, by the same helper
+    (`TestRescoreDaysQueuesEveryDateTheSessionOverlaps`). **Remaining edge:** completion announces one date (`session.completed`'s `Day`, the
+    start), so a session completed across midnight has its end date rescored only when something else queues
+    it; and the training import (`ImportSession`) queues start dates only. Both open in `docs/STATUS.md`; neither
+    changes an event shape here.
+  - **`active_min` rechecked under the lock (5).** Replaces the accepted residual above, by the rule. Scoring
+    hands the grant it computed active time under with the row (`activeGrant`, `store.ScoreRow.ActiveGrant`).
+    With a value to store, `UpsertDailyScore` runs in a read-committed transaction that takes `lockApply`, reads
+    the current consent and keeps `active_min` only if it is the same grant (by id, `sameGrant`); otherwise the
+    row is stored with `active_min` `NULL` and every other column as computed. A withdrawal or a re-grant between
+    the pass's read of the user and the write therefore stores nothing. Without a value the write stays one
+    statement on the pool. The same shape as #270's resting energy (`restingUnderGrant`), so the two merge side
+    by side (`TestUpsertDailyScoreActiveMinNeedsCurrentGrant`, `TestScoreRowCarriesTheActiveGrant`).
+- **Amended after Codex's review of #271 at `aafa0eb` (round 3, one high finding; 2026-11-30).** No number moves,
+  no model version change, the goldens stay as they are.
+  - **Bounded tile reads.** The two day routes no longer load every VO₂ max and recovery sample of the span (with
+    its unbounded `unit` and `source` text) into memory: one user-scoped VO₂ statement returns the newest plausible
+    reading of each local day in day − 36 … day of every row (`store.LatestSamplePerDay`, a lateral `LIMIT 1` per
+    day on `samples_user_type_start`), and one recovery statement returns the mean of each row's day's plausible
+    readings, averaged in PostgreSQL (`store.MeanSamplePerDay`). Each returns at most one row per needed day, only
+    timestamps and numbers; the bounds come from scoring (`VO2MaxBounds`, `HRRBounds`), which applies them again.
+    The values are the same: the newest reading of a window of whole local days is the newest of its days'
+    newest, and `HRRMean` of a day's one mean is that mean (half-up rounding of a float mean can differ in the
+    last place only on a .x5 edge, as before). Still two statements per request, whatever the span or density
+    (`TestDaysFitnessTilesReadBoundedRows`: about 3 700 VO₂ and 1 440 recovery readings and two rows with a
+    1 MiB unit; no statement naming either type returns more rows than needed days or selects `unit`/`source`).
+  - **Units capped at ingest.** `POST /v1/sync` drops a `vo2max` or `heart_rate_recovery` sample whose `unit` is
+    longer than 32 bytes and counts it in `ignored.samples.unknown_type`, like a sample outside its D312 bound
+    (`maxFitnessUnitLen` in `implausible`, `TestScreenDropsOversizedFitnessUnit`, `TestSyncDropsOversizedFitnessUnit`).
+    Not a `422` (app request SV1, RFT-126): the app does not retry a `422`, so one bad record would refuse the whole
+    sync and a build in the field would loop on it. Drop, not truncate: the app sends `ml/kg/min` and `bpm`, so only
+    a broken or hostile client meets it, and a truncated unit would be stored as if it were valid. Other types are
+    unchanged; rows already stored keep their unit, which the day routes no longer read.
+  - **Merged with #270 (main, 2026-11-30).** `UpsertDailyScore` holds both consent-bound columns: with active minutes
+    or a `RestingGrant`, one read-committed transaction takes `lockApply` once, reads the current consent once
+    (`consentUnderLock`) and checks `active_min` against `ActiveGrant` and `resting_kcal` against `RestingGrant`, each
+    as before (D310's keep-the-stored-total and its two counters unchanged). The golden files carry both columns;
+    the manifest's `fields` digest is the union's.
+- **Amended after Codex's review of #271 at `5c4bc54` (round 4; the architect's decision; 2026-11-30).** No number
+  moves, no model version change, the goldens and the contract stay as they are.
+  - **The tile reads are optional.** The three tile statements (the VO₂ max per day, the recovery mean per day,
+    `ScoredDaysAfter`) share one short deadline, `optionalReadTimeout` (2 s, the constant #270's net-energy reads
+    already use, renamed from `energyDiaryTimeout`; one deadline per group, not per read). On a timeout or an error
+    both day routes still answer `200`, with `vo2max`, `vo2max_delta_7d` and `hrr_bpm` `null` for every row, and log
+    one fixed warn line, `fitness tiles unavailable` with `reason` `deadline` or `read_error` (never the error,
+    which could carry database values). `active_min` is a column of the stored row, read by the route's required
+    score read, not by a tile statement, so it is served as before (`TestDaysFitnessTilesBlockedReadIsNull`: the
+    `samples` table locked, both routes `200` within the deadlines, the three tiles `null`, `active_min` 24, one
+    warn line per route). The VO₂ max plausibility bounds were already applied in SQL in round 3 (scoring's
+    `VO2MaxBounds`), so an implausible reading is never scanned past in Go.
+  - **Accepted risk: the scan cost (no rollups now).** The per-day statements still scan up to every sample of a
+    needed day on `samples_user_type_start` (the VO₂ lateral stops at the first plausible row per day; the
+    recovery mean reads all of a day's). At beta scale (a handful of readings per day) that is milliseconds; the
+    deadline caps the cost of a pathological history at 2 s of one of the API's four pooled connections and costs
+    only the three tiles. **Not done:** a per-day rollup of the newest VO₂ max and the recovery mean, written by
+    the scoring pass, which would make the read one indexed row per day; revisit if the warn line shows up in
+    production or the beta grows past the scale the pool is sized for.
+
+## D310 — Net energy on read: a stored resting total, Henry by age band, no model bump (C1 PR 4, 2026-11-27)
+
+- **Context:** implementation PR 4 of D304: `DailyScore.energy` on `GET /v1/days` and `GET /v1/days/{day}`.
+  D307 and D308 are left for other C1 PRs (PR 6 took D309); migration `0076_daily_resting_kcal.sql` (0070 until the merge with main of 2026-11-30:
+  #276 holds 0073–0074, #268 0075; PR 3 is on main as #267, its decision D307).
+- **The resting total is stored, the rest is read:** scoring writes `daily_scores.resting_kcal`, the day's
+  `basal_energy` total with `DayTotal`'s one-source-per-hour rule, as for `active_kcal`, so the two parts of the
+  burn are counted the same way. A day total outside 0–20 000 kcal (`MaxRestingKcal`) is stored as missing: one
+  broken sample must neither move `net_kcal` nor stop the day from scoring (ingest bounds each sample too, D312, and
+  drops a `basal_energy` sample that is not in kcal, below). Intake comes from the diary at request time (one
+  `NutritionEnergyTotals` read for the whole range: its own query, one pass grouped by date over the energy key
+  only, so a long range stays cheap; only when `nutrition.enabled` or `nutrition.diary_enabled` is on for the
+  account), so a logged meal moves `net_kcal` at once. **A failed diary read degrades** to unknown intake with a
+  fixed warn line: the day routes never touched the nutrition schema before and must not fail on it.
+  `resting_kcal` joins `dataColumns` and the history inputs by presence, like `active_kcal`, so a day with only
+  resting energy counts as having data.
+- **A stored day after local today** (the user travelled west) is `partial_day: true` with nothing elapsed.
+- **No model bump:** no stored number of an existing day changes (the goldens only gain `resting_kcal: null`), the
+  column fills only from `basal_energy` samples, which cannot be stored while the D304 guard holds, and a sync of
+  them rescores the days they touch. `ModelVersion` stays `2026.11.1`, so no account is rescored on deploy.
+- **The estimate:** Henry (2005), the weight-only Oxford equations in three adult bands (18–29, 30–59, 60+), MJ/day
+  × 239.006, age = the day's year − `birth_year`. `sex` `unspecified`, `null` or unknown: the mean of the two
+  equations. No estimate without a weight or a birth year, or under 18 (adult equations). **Today is pro-rated** by the
+  elapsed share of the local day (DST-safe), so it is a total so far like `active_kcal`, and `net_kcal` of today is
+  not biased to a deficit in the morning. The coefficients are pinned in `scoring/energy_test.go` and `SCORING.md`;
+  check them against the paper before the estimate is first served.
+- **Weight and sex from the profile, under a consent that names them** (#266 is on main; Codex round 1, finding 2):
+  `restingInputs` passes the profile's manual `weight_kg` and `sex` when the account's current consent is to a policy
+  version in `model.NamesProfileBody` (the list the profile gate and ingest's Fitness gate read; no second list), and
+  only the `birth_year` otherwise, which gives no estimate. A withdrawn consent reads as not naming. The birth year
+  is not profile body data (it is older than this list) and stays. HealthKit `body_mass` samples never feed the
+  estimate: they stay behind `sync.fitness_types`. **The weight is the newest weigh-in the profile serves** (verify
+  pass V1, 2026-11-30): the day routes read it with the profile's own selection (`currentWeighIn`, shared with
+  `GET /v1/me`; policy §3, the newest weigh-in counts), and the estimate uses it only when that weigh-in is the manual
+  one. When a newer HealthKit weigh-in exists there is no estimate and `resting` stays in `missing`, not one from an
+  older manual weight. The read runs only for a day without a measured total and under a naming consent, shares the
+  2 s deadline, and a failure is no estimate with a fixed warn line. The weight is the profile's one-decimal one.
+  A measured total stored under a consent is still served after a withdrawal (retained data, policy §8); the estimate
+  is not. Until the flag is on for an account, `resting_source:
+  "healthkit"` cannot occur; `"estimated"` occurs for an account that consented to 2026-11-28 and set weight and
+  birth year.
+- **`missing` is in lexicographic order** (`active`, `intake`, `resting`): the contract says "sorted", which in the
+  API means lexicographic (as `kinds`); API.md now says so.
+- **Confidence:** the three conditions of the contract, counted; the incomplete-intake drop also applies when a day
+  has items but none carries kcal (`intake_kcal: 0`, a lower bound). A day with meals but no items is complete.
+- **Rollback:** revert. The migration only adds a nullable column, so it can stay.
+- **Codex round 1 (2026-11-30), six findings** (`docs/work/2026-11-27-fitness-contract/review-pr4.md`; each first
+  reproduced by a test that was red against 36ed4f3):
+  - **Resting energy is scored only under a consent that names it** (high). Scoring reads `basal_energy` only when the
+    user's current consent is to a version in `model.NamesProfileBody` (`restingGrant`), whatever `CONSENT_ENFORCE` says:
+    in `off` or `warn` mode an account with no consent, or an older policy, scores its day with no resting total.
+    `UpsertDailyScore` then stores the total under `lockApply`, the lock a withdrawal takes (as `PutCheckin`,
+    D300): it re-reads the current consent and stores `resting_kcal` only while it is still the grant the day was computed
+    under (`ScoreRow.RestingGrant`, compared by id as `requireGrant` does, so a regrant is another grant). If the grant
+    changed, the row is stored without the pass's total (`ryft_resting_energy_skipped_total{reason="consent_changed"}`, counted once the row is committed; NULL then, the stored total kept since Codex round 2 below),
+    **not** failed or dropped: the rest of the row rests on the admission check scoring has always made when it loads the user
+    (D78), a window the withdrawal already had for every other column, and a resting total is the one column
+    whose basis is a specific policy version. A total with no grant is stored NULL too (`no_grant`, a bug). After
+    a regrant or a policy upgrade the total is not recomputed by itself: the next scoring of the day does it,
+    and a day stored NULL at the change is rescored by the next sync that touches it or `POST /v1/recompute`. No
+    grant was missing for `ryft_scoring`: 0017 grants `SELECT` on `consents` and a row policy names the role
+    (`TestScoringRoleReadsConsents`), and `pg_advisory_xact_lock` needs none. Pinned by
+    `TestEngineRestingNeedsNamingConsent`, `TestEngineRestingWithdrawalBetweenComputeAndPersist` (a withdrawal that
+    holds the lock and has not committed: the row is stored only after it, without a total) and
+    `TestUpsertDailyScoreRestingNeedsCurrentGrant`.
+  - **The unit** (medium). `basal_energy` is kcal by the contract. Ingest drops a sample in any other unit (kJ, "Cal",
+    none) and counts it `ignored.samples.unknown_type`, as it does a value outside 0–5 000 (D312): `200`, the
+    rest of the request stored, not a `422` (the app does not retry one, and the anchor moves on). Scoring also leaves
+    stored samples that are not kcal out of the sum, before the hourly source choice, so one cannot win an hour from a
+    kcal one; none left is no total. Pinned by `TestScreenDropsBasalEnergyNotInKcal`, `TestEngineRestingCountsKcalSamplesOnly`.
+  - **The diary read has its own deadline** (medium). The flags read and the diary's totals share a context of
+    `energyDiaryTimeout` (2 s) and run after the day's required reads. Either failing or running out of time makes intake
+    unknown with the fixed warn line: `GET /v1/days` and `GET /v1/days/{day}` never fail or wait on the diary (the flags read
+    could fail the route before). 2 s: both are indexed reads that take milliseconds, so it is generous for a cold
+    pooled connection and still far below the client's timeout; the degrade costs only `intake`, and the next
+    request tries again. Pinned by `TestDaysDoNotWaitOnTheDiary` (an `ACCESS EXCLUSIVE` lock on the meals).
+  - **Residual risk accepted: basal history from before 0076 is not scored** (medium). A day scored before this
+    migration has `resting_kcal` NULL even if `basal_energy` samples are stored for it, because scoring read none
+    then. Only an account with `sync.fitness_types` on has such samples; the flag is operator-only (D307) and
+    off for every account at this writing, so none is affected. Before the flag goes on for an account that already
+    has samples, rescore it (`POST /v1/recompute` per account, `docs/OPERATIONS.md` → Rescoring).
+  - **Residual risk accepted: a deletion across a timezone change** (medium). A deleted sample queues its local date in the
+    account's **current** timezone (`applyTx`, `daySet`), so a day row scored in the old zone keeps its
+    `resting_kcal` (and the other sums) until it is scored again. Not a few lines: `users.tz` holds only the current
+    zone, so the old date can only be guessed (the neighbouring dates, every deletion of every type), and the queued
+    dates are the contract's `days_touched`/`queued_days` in the sync response, which a guess would widen for every
+    deleting account; a timezone change rescores nothing today, so every column of a past day has the same
+    staleness, and resting energy adds none of its own. The right fix is a rescore when the timezone changes. It
+    needs its own decision; the recompute path above clears a stale day by hand. Bounded to the days around a
+    change of zone and to an account that deletes `basal_energy` samples.
+- **Codex round 2 (2026-11-30, on 0a8b13c), four findings.** The architect's rule for consent races, applied here: whatever
+  is **persisted** is rechecked under the consent lock at write time; a **read-only, unstored** computation in a request
+  or a scoring pass that was admitted before the withdrawal committed may finish (in-flight semantics, as D320's overlap).
+  - **Accepted: a Henry estimate in an in-flight day request after a withdrawal** (high). The request read the user,
+    with the naming consent, before the withdrawal committed; the estimate is computed on read, never stored, and
+    returned only to the same user. The next request reads the withdrawn consent and has no estimate.
+  - **Accepted: basal samples read by a scoring pass admitted before a withdrawal** (medium). The read is in flight;
+    what it would persist goes through the locked grant check in `UpsertDailyScore`, which stores nothing of it.
+  - **A skipped resting total keeps the column** (medium, fixed). Before, a pass whose grant was no longer current, or
+    that had none, stored `resting_kcal` NULL: a withdrawal in flight erased the total stored under the grant (data
+    §8 retains), and a pass admitted before a regrant that finished after the regrant's pass erased the newer total.
+    Now `UpsertDailyScore` tells **skipped** (no `RestingGrant`, or not the current consent under `lockApply`: the
+    row's other columns are stored and `resting_kcal` keeps what it held, NULL for a new row) from **authorized**
+    (the grant is current under the lock: the pass's total is stored, NULL included when it found no usable samples,
+    so a deletion of the day's samples clears it). Every pass with a grant now takes the lock, with or without a
+    total: telling a stale "none" from a current one needs it. `ryft_resting_energy_skipped_total` still counts only
+    a computed total that was not stored. Residual: a day keeps its stored total after a withdrawal until the next
+    pass under a grant or the account's deletion (retained data, as the paragraph on serving after withdrawal says;
+    under `CONSENT_ENFORCE=on` no sample deletion can arrive without a consent). Pinned by
+    `TestUpsertDailyScoreRestingNeedsCurrentGrant` (a superseded pass with or without a total, and one without a grant,
+    leave the regrant's newer total) and `TestEngineRestingWithdrawalBetweenComputeAndPersist` (the stored 175 stays,
+    neither the withdrawn pass's 225 nor NULL).
+  - **One deadline for the optional reads** (medium, fixed). The diary's reads and the weigh-in's each had their own
+    2 s, so a route could wait 4 s. `withDayEnergy` now sets one `energyDiaryTimeout` context for both; a read that
+    finds it spent degrades like a timeout (its fixed warn line). Pinned by `TestDayEnergyOptionalReadsShareOneDeadline`
+    (a lock on `feature_flags` blocks both reads; the step must end within 1.5 × the deadline).
+
+## D325 — The next SR Legacy portion heads (ear, roast, quart, inch); #272's Foundation expectation corrected (2026-11-29; amends D313)
+After #272's writes (2026-11-29) SR Legacy's `portions.unmapped_head` is 1,332 (3,375 before D313). This pass maps
+the heads the brief named from that run's `unmapped_heads`, each decided on its own. Labels only; the grams stay USDA's.
+- **ear, ears** (sweet corn): count, "1 ear" / "1 Kolben", **only on corn**: the food's description names `corn` as a
+  word (`Unit.food`, `transform.CORN`; not popcorn, cornmeal or corned beef). On any other food, raw pork ears for one,
+  the portion keeps its source label in English, with no German label, and counts as an unmapped head: "Kolben" on a
+  pig's ear would be wrong, and the dry run's `unmapped_heads` shows how many such ears are left (Codex round 1).
+  The other three heads were checked for the same ambiguity and have none: a roast is a joint of meat on every food
+  with the head, a quart is named and not converted, an inch reads in grams.
+- **roast, roasts**: count, "1 roast" / "1 Braten".
+- **quart, quarts**: count, named and not converted, "1 US quart" / "1 US-Quart", like "US cup". Not the `volume`
+  kind: that converts with the fluid-ounce factor. And SR Legacy uses the quart for both liquids (946 ml) and
+  berries (a US dry quart is 1,101 ml), and the text does not say which.
+- **inch, inches** ("1 inch cube", "1 inch slice"): `mass` like `cubic inch`. The label reads the grams, because a
+  length is not an amount. `cubic inch` still wins (longest spelling first).
+- Not mapped: the other heads in the list. The session could not read `../docs/work/2026-11-29-etl/sr-legacy-unmapped-heads.json`
+  (outside the repository's allowed directory) or download SR Legacy (no network). So there is no local count and
+  no per-head decision beyond these four. The expected count is 1,332 minus the counts of these eight spellings
+  in that file. The next dry run confirms it.
+- **Foundation, 0 inserted / 40 updated / 379 unchanged** is correct. The merge key is `(provider, external_id)`,
+  where `external_id` is the FDC ID, and `Food.checksum` leaves out the dataset version. So an accepted row whose FDC
+  ID already has a `food_sources` row is never `inserted`. 0 inserted means all 419 accepted FDC IDs were in the
+  catalogue already. #272's "at least 29 inserted" was 498 − 469 *processed* rows, and it was wrong in two ways.
+  It counted rejected rows (498 processed, 419 accepted), and it assumed the catalogue held only 2026-04-30 IDs.
+  Earlier Foundation writes (portions v2 step 4, ETL memory step 4) could already have read the complete 2026-10-29
+  ZIP, and a new ID among the 79 rejects is never written at all. Nothing is wrong: 0 `conflict`, every accepted
+  row is in the catalogue. The 40 `updated`
+  are known IDs with new content; #272's new heads and qualifiers relabel portions, and portions are in the
+  checksum. The query in `docs/STATUS.md` shows which ZIP each stored Foundation row came from.
+- **A label version for USDA, `usda2`.** The labels are in the checksum, and `merge_catalog.sql` makes a changed
+  checksum under an unchanged dataset version a `conflict`. The SR Legacy ZIP and staples 3 are unchanged, so the
+  version needs a new part: `py-etl4:staples3:<kind>:usda2:<sha256>` (98 characters at most, under the column's
+  100). Bump `USDA_TRANSFORM_VERSION` with every label-table change, as BLS bumps `bls2`. Not chosen: bumping
+  `PIPELINE_VERSION`, because that would also move the OFF and BLS versions for no change of theirs. Found by
+  code-reviewer on #277.
+- No migration, no API change, no image in this PR. The heads take effect with the next ETL image. Its SR Legacy and
+  Foundation writes then show the relabelled foods as `updated`, and portion IDs do not move (the measure is unchanged).
+- Rollback: revert. Rows written with the new labels keep them until a write with the reverted image relabels them back.
+- **Accepted: an older image's write restores the old labels** (Codex round 1, medium). After a `usda2` write, a write
+  with an image from before it computes the old labels under its old dataset version, which `merge_catalog.sql`
+  takes as `updated`, so the labels go back. Not guarded in code: the ETL writes are manual, run by one operator, and
+  no schedule runs an old image. **The rule: never run an older image's write after a newer one.** To undo a label
+  change, revert it in the code and run a new image (its own `USDA_TRANSFORM_VERSION` bump), not the old image.
+
+## D327 — A push token and an install belong to at most one account (2026-11-30)
+
+- **I1 and I2.** Keep the unique constraint on `push_tokens.token` and enforce device ID uniqueness with
+  `push_tokens_one_account_per_device`. Migration 0079 keeps the newest row per device by `updated_at DESC`,
+  breaking exact ties by the lowest `user_id`. Account merge moves each existing row to the destination account
+  with its device ID intact. 0079 first takes `SHARE ROW EXCLUSIVE` on `push_tokens` and holds it to the commit,
+  under the migrator's `lock_timeout`: no registration can add a second binding of a device between the cleanup
+  and the index build (which would fail the build and stop the deploy), and notify's reads go on.
+- **I3.** Registration takes transaction-scoped advisory locks for the token and device ID in ascending hash
+  order. Requests for either key wait their turn on the transaction pooler. The transaction locks existing
+  matching rows in device order as well, since requests that swap two existing tokens can touch the same rows
+  with disjoint advisory keys. It then deletes conflicting bindings and upserts the caller's binding. Taking
+  the locks up front gives deterministic serialization and avoids a retry loop on `23505` or a 500 from that
+  registration race.
+- **I4.** Sign-out deletes only the caller's binding for the specified device. Account deletion removes all the
+  account's bindings.
+- **I5.** When APNs reports a token gone, notify deletes by token, user ID, device ID and the exact stored
+  `updated_at` from the send. Re-registration advances the timestamp of an existing binding, and a new owner
+  also changes the user ID. A `410` carries the time APNs last found the token invalid (`timestamp`, ms): a
+  binding registered at or after it is kept, since the app registered the token again after that. A `400`
+  `BadDeviceToken` carries none and deletes the exact row. `PushTokensPruned` counts only rows actually deleted.
+- **I6.** Notify reads the binding again right before **each** APNs send (the silent refresh and the alert are
+  separate sends): the exact row it loaded (account, install, token, `updated_at`). One that changed since (a
+  handoff to another account, or the same account registering again) is skipped and logged
+  (`push binding changed`); one it cannot read is not sent to (`check push binding`, and the event is retried
+  when no device took it). A redelivered or deferred event loads the recipient afresh. The APNs client's one
+  resend after `403 ExpiredProviderToken` counts as a send: it runs the same check first
+  (`Notification.BeforeResend`), and a binding that changed during the first request, or cannot be read, gets no
+  resend (Codex round 2 of #283).
+- **I7.** A registration is ordered by the `iat` of the access token that sent it, stored as
+  `push_tokens.auth_iat` (migration 0080; NULL when unknown: apikey mode, rows from before 0080 or written by an
+  older revision). One account at a time is signed in on an install, and a signed-out account cannot mint a
+  token there, so a `POST` older than another account's binding of the same install or token was sent before its
+  account signed out (a retry, a slow network). It answers `204` and changes nothing (`ErrPushSuperseded`, log
+  `push registration superseded`); before, it evicted the newer account's binding and sent the old account's
+  alerts to the new account's lock screen. An account's own re-registration never moves its `auth_iat` back. An
+  account's own `POST` that would move its token to another install ID is refused the same way (`204`, no change)
+  when its `iat` is older than the token's stored `auth_iat`: moved back, the row would carry the older `iat`,
+  and a signed-out account's delayed `POST` newer than that, but older than the binding it replaced, would take
+  the token (Codex round 3 of #283). A newer sign-in of the first account takes the install back. Server-only: the app sends nothing new.
+- **I8.** An alert that shows health values (`MORNING_SCORE`: recovery and readiness; `SESSION_SCORED`: strain;
+  `PR`: the record) goes out with `apns-expiration: 0`, deliver now or never (`apns.Immediately`,
+  `Message.Expiration`). Otherwise APNs stores an alert it accepted for an offline phone and delivers it when the
+  phone comes back, possibly after another account took over the install's token, past I6's check. Silent
+  refreshes (6 hours) and the value-free `SYNC_STALE` (6 hours) keep their expiration. Cost: a phone that is
+  offline at send time never gets that day's score or session alert; the app shows the values when opened, and
+  the silent refresh still arrives later (Codex round 4 of #283, the architect's choice).
+- A refused or failed `POST` (for example, an invite gate or an offline install) leaves the previous account's
+  binding in place until registration by the new account succeeds. The claim-on-authenticate in open PR #231
+  covers that case and is compatible with device uniqueness.
+- **Accepted risks** (privacy review of #283, round 1):
+  - *Check to APNs.* A handoff in the instant between I6's read and APNs taking the push still delivers that one
+    push to the install. Closing it needs a lock held across the APNs call; the window is one round trip.
+  - *An online phone right after the handoff* (I8). APNs passes an alert straight to an online phone, so an
+    alert for account A that APNs takes just before B registers on the same install (or the same token) reaches
+    B's lock screen with A's values. `apns-expiration: 0` closes only the stored-while-offline path. The window is
+    that same round trip plus the device's delivery.
+  - *Open product option, the user's decision:* alerts with generic text ("Your morning score is ready") and the
+    values fetched in the app after it is opened under the signed-in account. That closes every handoff path for
+    health values, at the cost of the values on the lock screen. Not done here: alert texts are unchanged.
+  - *A delayed `POST` after the sign-out but before the next account registers.* It binds the install to the
+    signed-out account again (no newer binding to order against), until the next account registers there. That
+    is the outcome of a sign-out `DELETE` that never arrived (offline at sign-out), which no server can tell
+    apart either. The account's own alerts, on the phone it was just signed in on.
+  - *Equal `iat` seconds or NULL.* Two accounts' tokens issued in the same second on one install are not
+    ordered (the later request wins, as before); nor is a binding without `auth_iat`. Both need a sign-out and
+    a sign-in within a second, or a binding written before 0080 or by an older revision during a rollout.
+  - *Rollback below D327 with the index in place.* An older api revision deletes conflicts by token only, so its
+    registration that moves an install to another account **with a new token** fails on
+    `push_tokens_one_account_per_device` (`23505`, a `500`; the app retries and fails again) and the previous
+    account keeps the install: its alerts reach the new account's lock screen. Same token, or no handoff:
+    unaffected. Recovery: roll forward (revert the revert; `deploy.yml` redeploys). A rollback that must stay
+    longer drops the index by hand, `DROP INDEX CONCURRENTLY IF EXISTS push_tokens_one_account_per_device;`
+    (Supabase SQL editor, as the owner), and the roll-forward re-creates it by running 0079's statements in one
+    transaction before the api rolls. Accepted: a rollback below D327 is rare, and rolling forward ends it.
+- **Rollout.** `deploy.yml` runs 0079 and 0080 before the services roll. Until the api revision with I3 serves,
+  an old revision's registration that moves an install to another account fails on the device index (`500`);
+  the app sends the registration again. Its rows have no `auth_iat` (I7 does not order them). Until the notify
+  revision with I6 serves, an alert can follow a handoff as before. Accepted: a window of minutes during a
+  rollout, and no binding is lost. Alerts APNs queued **before** this rollout (stored under the old expiration, up
+  to 12 hours; morning alerts until local midnight) can still arrive after a handoff, since I8 covers only alerts
+  the new revision sends. Accepted as a one-off window (Codex round 5 of #283).
+
+## D326 — A sync page drops and counts invalid records (RFT-126, 2026-11-30)
+
+The app commits its HealthKit anchor only after a `200`. A single zero-duration workout could keep the same
+page at the front of every backfill. Ingest now stores the rest of the page and returns `200` even when every
+record is dropped, so the app can advance its anchor.
+
+- **Samples:** drop a missing or zero `start`, an `end` before `start`, and `body_mass` with a unit other than
+  `kg` or a value outside 25–350 inclusive. A point sample with equal start and end is valid.
+- **Sleep segments:** drop an `end` at or before `start`.
+- **Workouts:** drop a missing or nil UUID `id`, or an `end` at or before `start`. A present `tz_offset_sec`
+  outside −64800 to 64800 inclusive is cleared, not a drop (amended after Codex round 1 on #286): HealthKit
+  replaces an edited workout with a new UUID and the old one in `deleted` of the same page, so dropping the new
+  copy for its optional offset would lose both for good. A null offset is what an app that sends none stores
+  already; nothing computes with a HealthKit workout's offset (days come from the account's time zone, the
+  coaching read takes it as 0, `wearables.Workout.Valid` accepts 0). A kept workout with an empty activity still
+  gets `other`.
+- **Order:** the Fitness gate first (amended after Codex round 1 on #286): a Fitness sample the account may not
+  sync is dropped unread and counted `unknown_type`, so nothing derived from its value (a body mass out of
+  range) reaches the counts or the log. Then unknown types or reserved sources (samples, sleep and workouts), then
+  `invalid`, then `outside_window`, then the existing plausibility and user-entered rules. This gives a missing
+  sample start the `invalid` reason before a zero timestamp can be treated as outside the window.
+- **Counters:** `ignored.<kind>.invalid` distinguishes unusable content on recognised records from the
+  record types, sources and Fitness rules covered by `unknown_type`. The app can report malformed records
+  separately. `ryft_sync_ignored_total` gains `reason="invalid"` for the same drops.
+- **Optional metadata:** clear `source_bundle_id` over 255 bytes on every kept record. Clear `app_version`
+  and `os_version` over 64 bytes so the device receives no new value for the field. These strings are ancillary
+  metadata and the underlying records are usable. Neither clear increments `ignored`.
+- **Envelope:** a missing or nil `device_id`, invalid `cursor`, more than 5 000 workouts, or more than 2 000
+  deletions still returns `422` before storage. JSON decoding errors still return `400` before screening.
+  NUL stripping still runs as part of decoding.
+- **Logs:** a page with a drop or clear under these rules emits one `sync records invalid` warning. It carries
+  counts per kind and per cleared field only (`invalid_samples`, `invalid_sleep`, `invalid_workouts`,
+  `tz_offset_out_of_range`, `source_bundle_id_too_long`, `version_too_long`; no per-record reason, since
+  one such as "body mass out of range" says something about a weight) and the request's own keys (`request_id`, `route`, `user_id`,
+  as every ingest line does, so it joins its access line), never a value, a time, an id, a source or a version
+  string. `logs_test.go` pins it with the value-leak checker.
+- **Not changed here:** a reserved source stays `unknown_type`, screened before `invalid`: samples and sleep
+  (D257) and workouts (D330, #284, merged in). #271's oversized Fitness unit (D311) stays `unknown_type` too, inside
+  `implausible` with the value bounds. Moving either to `invalid` would split D257's reserved-source rule across two
+  counters and move contract rows the app already has (merge of main, 2026-11-30). A sleep segment or
+  workout with a zero `start` but a real `end` is still stored, as before: a new rule the app does not mirror
+  yet, its own change if wanted.
+- **SV1's question:** besides the envelope `422`s, only a JSON decode error refuses a page: a time Go's decoder
+  cannot parse (RFC 3339, years 0000–9999) or a number beyond `float64` is a `400` for the whole body, before
+  any record is looked at. The app mirrors those limits.
+
+## D331 — M3: today's strain target from recovery and the Fitness load; sleep regularity and social jetlag beside it (RFT-145, 2026-11-30)
+
+- **Context:** RFT-145 (M3) asks for a recommended strain target for today from today's recovery, shown on Today, and
+  for two pure functions: a load model (42-day/7-day TRIMP averages, form = their difference) and sleep regularity /
+  social jetlag. The app asked for a target twice (`API_REQUESTS.md`: R-N1 `strain_target_min`/`_max`, and the Today
+  redesign's `strain_target_lo`/`_hi`). #268 (D304, D308, D321, D324) already serves the Fitness load: cardio and
+  muscular, 7-day acute against the 28-day weekly chronic, with a band. This PR is the contract; the implementation
+  PR follows (Codex drafts, behind `today.recommendation`).
+- **No second load model; 28/7, not 42/7.** The target reuses `training_load` and adds its parts. A 42-day
+  fitness / 7-day fatigue model next to it would be a second set of windows, data-day rules and lookback for the same
+  workouts, and would keep a new account without a load signal for ~6 weeks instead of 3. The issue's "form =
+  difference" is kept: `form = chronic − acute` in weekly units, both from the 28/7 windows, and its state uses the
+  Fitness band (0.8–1.3 × chronic). The issue does not need 42/7 for anything else.
+- **Only parts with 21 data days are added** (code-reviewer, blocker on #281): muscular data days count from the
+  first session, so in a first lifting week the muscular chronic load is about a quarter of its acute load and the sum
+  would read as overload. A part without a `state` is left out; with neither, no form. The sum's state can differ from
+  each part's (cardio `above` plus muscular well `below` can be `neutral`): the tiles show the parts, Today the whole.
+- **The load of the day before.** Day D's target uses `training_load` of D − 1, computed for D − 1 whether or not it
+  has a score row, so training today never moves today's target (the Fitness tile's "today so far" would make the
+  target drift down as the user trains).
+- **The range** (RYFT heuristic, pinned in SCORING.md with vectors): centred on `6 + 0.1·recovery`, 4.0 wide, in exact
+  tenths; −1.5 when `fatigued`, +1.0 when `fresh` and only on a green recovery (≥ 67). A green morning (67–100)
+  gives 10.7–14.7 … 14.0–18.0, so it overlaps the app's moderate band 10–14 and reaches into high; a red one stays
+  light to moderate. Readiness is not the input: the brief says recovery, and readiness already folds in sleep and
+  yesterday's strain, which the load term covers.
+- **One object, not two flat numbers.** `DailyScore.strain_target` `{min, max, recovery, recovery_source, form,
+  form_state, reasons}` instead of the app's `strain_target_lo`/`_hi`: the app needs to say why (reasons) and which
+  recovery it rests on, and one nullable object keeps "both set or both null" a type-level fact.
+- **No-watch users.** Without `DailyScore.recovery`, the day's current check-in `recovery_score` is used while
+  `recovery.checkin` is on (D291–D299; its 0–100 range, so 0 is a valid input). A wearable recovery is withheld only
+  while the day calibrates with `short_history` (or an unknown reason): `no_hrv` and `no_rhr` never end by waiting,
+  and withholding on them would leave such a watch user without a target for good. A check-in recovery is used
+  whatever `calibrating` says (a phone-only account is always calibrating, `no_hrv`).
+- **The field is `athlete_status`, not `status`** (code-reviewer on #281): `DailyScore` already has `state`,
+  `scoring_state` and `coverage.status`.
+- **Sleep regularity and social jetlag** are new day fields, computed on read from the stored main-night window: a
+  Sleep Regularity Index approximation over 7 pairs of nights (0–100, ≥ 4 pairs), and weekend-vs-weekday midpoint
+  distance over 28 nights (≥ 2 + 5). They do **not** move the target: neither measures readiness to train, and a
+  penalty for a late Saturday would read as a judgement. `sleep_consistency` (SD of bed and wake times) stays as it
+  is; the two answer different questions (how alike consecutive nights are; how far the weekend shifts the clock).
+- **Computed on read, no model bump, no migration for M3 itself.** Like D308: nothing stored moves. The read path
+  needs one more day of lookback than `training_load` (28 before the first row) for the load of D − 1, the stored
+  nights of the same window, and the status periods (D332).
+- **Flag:** `today.recommendation`, enabled at 0 % with an empty allow-list (migration 0081), for all four fields and
+  D332's routes. Off: the fields are `null`.
+- **Privacy:** the target, regularity and jetlag are derived from data the current policy already covers, so no new
+  data category and no consent gate. But §3 of the policy itemises what RYFT computes, so the January version names
+  the three there (security-privacy-reviewer on #281; the lines are in D332). D332's status is a new category.
+- **Rollback:** the contract PR is docs only; the implementation is dark behind the flag and read-only for M3.
+
+## D332 — The status switch: periods per account, one status for Today, Trends and the Nutrition sick mode (RFT-166, 2026-11-30)
+
+- **Context:** RFT-166: normal, sick, injured, travelling, on a break, with an optional end date; anything but normal
+  hides the strain target and marks days in Trends; it shares one status with the Nutrition "sick" mode. Today the
+  only "sick" the platform knows is the journal's one-day behaviour `sick`, which the coaching plan reads as
+  `journal_sick` only on the check-in path's explained drop (D294).
+- **Periods, not a field on `User`.** Trends must mark past days, and an end date must end the status without a
+  request, so the store keeps periods `(user, status, from, until?)` in a new table `athlete_status_periods`
+  (migration 0082; grants and RLS like `recovery_checkins`; account deletion and merge cover it). Today's
+  status is the period that covers the user's local today (`users.tz`), so an elapsed `until` returns to normal
+  with no job. `GET` returns **every** stored period (security-privacy-reviewer, blocker on #281: a 365-day cut would
+  have kept data the user can neither see nor export, Art. 15/20); they are kept until the user removes them or the
+  account, like the journal.
+- **`PUT` paints a range.** `PUT /v1/me/status {status, from?, until?}` replaces whatever covered `[from, until]`
+  (truncating or splitting neighbours; a same-status period ending on `from − 1` or covering `from` is joined, and
+  the part of a same-status period after `until` is dropped, so `PUT sick until X` sets an end date on a running sick
+  period instead of re-joining it; found reviewing Codex's draft), so the same body twice gives
+  the same periods (D100's spirit for a non-event write) and periods never overlap. `normal` paints "no status" over
+  the range by the same rule (code-reviewer on #281: one rule, and a wrong past entry can be corrected without
+  `DELETE`ing the history). A status may start 30 days back ("sick since Monday"), never forward; `normal` may start
+  any day up to today; `until` at most 180 days ahead. The write runs in one transaction under the account's lock.
+- **Order of the checks:** 400 / 422, then the flag's 404, then 403 `consent_required` (a hidden feature does not
+  ask for consent first).
+- **Values:** `sick`, `injured`, `travelling`, `on_break` (`break` is a Swift keyword), closed on input and open in
+  responses, so a sixth status needs no `/v2`.
+- **The Nutrition sick mode is this status.** While the status of the briefing's `local_date` is `sick` (and the flag
+  is on; the briefing's day can still be yesterday before the expected bedtime), the coaching plan
+  is protective — no deficit, the carbohydrate floor, no train-low (Codex round 1 on #287: optimal readiness could
+  still set `train_low` on a sick day) — as for `journal_sick`, with `readiness_reasons` gaining
+  `status_sick`. `readiness` itself does not change: the status is what the user said, not a measured state.
+- **A frozen plan holds no status** (Codex round 1 on #287, high: the first cut froze a sick day's protective plan,
+  which then outlived the flag, a withdrawal and the status's deletion). `nutrition.daily_energy_states.plan` is the
+  status-independent plan, with a `protective` variant (and `protective_recovery_off`, as `recovery_off`) saved
+  beside it for **every** day whatever the status, so the row is byte-for-byte the same with or without a sick period.
+  Every reader decides per date at read time, in its own snapshot: the variant counts only where the flag, a current
+  grant whose policy names the status and a sick period covering that date all allow it (`sickStatusDays`), frozen or
+  live. The evaluation's adherence (`model_evaluation_logs`) is measured against the status-independent plan, so no
+  persisted row derives from a status (accepted: a sick day's adherence reads low against a plan the user was not
+  shown). A row captured before this change has no variant; the live protective plan stands in, as before.
+- **The write keeps its admitting grant** (Codex round 1 on #287, medium). The handler passes the grant the request was
+  admitted under; under `lockApply` a non-`normal` write lands only while that same grant row (by its immutable id,
+  `sameGrant`, D319) is current and names the status, so a withdrawal and a regrant between the read and the write
+  refuse it (`403 consent_required`; the app retries with a fresh read). The persisted-write rule of D300.
+  `injured`, `travelling` and `on_break` hide the target but leave the plan alone (an injury is no reason to eat
+  less carbohydrate, and the existing rules already handle low load). The journal's one-day "Feeling sick" stays.
+- **Effects are read-time:** `DailyScore.athlete_status`, `strain_target: null` on such days,
+  `Trend.status_periods`. No stored score, no event: no handler reads the status, so no outbox entry and no Pub/Sub
+  topic.
+- **Consent.** A status says the user is sick or injured: health data under Art. 9 GDPR. Storing one needs consent
+  to a policy version that names it: one code list, `model.NamesAthleteStatus`, for all four values, empty until the
+  January version adds itself in the same PR as its text (as D306's `NamesProfileBody`). The check ignores
+  `CONSENT_ENFORCE` (`warn`/`off` act as `on`) and is repeated in the writing transaction under the account's lock, so
+  a withdrawal in between refuses the write. `normal` and `DELETE` are never refused (removing needs no consent,
+  D316). The write re-checks the consent under the lock, not the flag: a flag switched off in between lets one write
+  through, which stores a status that counts nowhere while the flag is off (accepted). A `403` or `404` tells the
+  server's own access log that a non-`normal` status was attempted, never which one (accepted; the body is not
+  logged). **An account merge** moves periods only into a target whose consent names the status (the target's grant
+  as it stands before the merge copies any consent), and drops them otherwise (counted as dropped); a source period
+  that overlaps any target period is dropped whole, not clipped. The implementation adds a test that every privacy version from the first one that
+  names the status on is in the list, so the two code lists cannot drift from `privacy-versions.json`.
+- **No status in any outflow:** no status value or period date in log attributes, error bodies, metric labels, trace
+  attributes, push text or the operator's admin views (§10 promises no health values there); the app's analytics
+  events carry none either. A test sends a `PUT` body and asserts the access line holds neither (as
+  `TestPrivatePathsLogNoDateOrWorkoutID`). The route has no date in its path, so D305's redaction is not involved.
+- **The lines the January privacy version needs** (`web/content/legal/en/privacy/<version>.mdx`; with its
+  `PRIVACY_POLICY_VERSION` and `NamesAthleteStatus` in the same PR):
+  - §2, the "not yet available" list: the status switch and today's suggested strain range, until they ship.
+  - §3 "What you enter", after the journal: "your status, if you set one (sick, injured, travelling or on a break),
+    with the days it applies to. RYFT uses it to pause today's suggested strain range, to mark those days in your
+    trends and, while you are sick, to keep the nutrition coaching from planning a calorie deficit." The coaching
+    plan itself must be described there too (security-privacy-reviewer: §3 says the coaching that links training and
+    food is not yet part of the policy); a stored status implies consent to this version, so the sick mode can never
+    act before the text that describes it.
+  - §3 "What RYFT computes": "a suggested strain range for the day, how regular your sleep is from night to night,
+    and how far your sleep shifts at weekends (social jetlag)" (D331).
+  - §5: the health-related parts gain "your status".
+  - §8: "Your status periods are kept until you change or remove them or delete your account", and the status joins
+    the list erased on request after a withdrawal of consent.
+  - §9: the in-app export lists the status (the app builds the export; it reads `GET /v1/me/status`).
+  - §12: "a suggested strain range" joins the scores as information, not a decision.
+- **Flag and kill switch:** `today.recommendation` (D331). Off: a non-`normal` `PUT` is `404` without a code; `GET`,
+  `PUT normal` (any range) and `DELETE` keep working so a stored status can always be seen and removed (D298's rule), and
+  stored periods count nowhere (no hidden target, no `status_sick`). **The same holds without a consent that names
+  the status** (security-privacy-reviewer, re-verify of #281): a withdrawal, or a consent to a version that does not
+  name it, stops every use of stored periods (Art. 7(3)); they stay listed and removable. Effects need the flag
+  **and** that consent. The January PR adds a §13 changelog line for the status and the three computed values.
+- **Tests before January:** `NamesAthleteStatus` is empty and the gate ignores `CONSENT_ENFORCE`, so no environment
+  can store a non-`normal` status until the January version: tests inject the list (`statusPolicyNames`, as
+  `profilePolicyNames`; in the store, the `PutStatus`/`CoachingBriefing` override and the package variable
+  `namesAthleteStatus`, which production never sets), and the smoke asserts the `403`, never a `200`.
+- **`GET` and `DELETE /v1/me/status` are outside the beta gate** (code-reviewer on #287), like the Nutrition export:
+  seeing and erasing the status never needs an invite. `PUT` stays gated.
+- **Rollback:** the contract PR is docs only. The implementation's table is new and read only by its own routes and
+  the read paths behind the flag; turning the flag off stops every effect, and the migration is additive.
+
+## D328 — Flag writes refuse deleted account ids (2026-11-30)
+
+- **Context:** RFT-100 closes the flag write gap left open in D249.
+- **Decision:** `PUT /v1/admin/flags/{key}` returns `400` and names the first deleted id in request order.
+  `400`, not the `422` of the field checks: the body is well formed, but it names an id that can never be valid
+  again. The existing `422` checks run first. Only `deleted_users` decides whether an id is refused, so an id
+  with neither a user row nor a tombstone can still be added for a new tester.
+- **Rejected:** silently dropping the id would leave the operator unaware of the refusal.
+- **Residual:** a PUT racing the deletion of the same account can still store the id. The check and the
+  write are two statements, and D249's `DeleteUser` removes ids only from rows that hold them at that moment.
+
+## D330 — Aikido RFT-78 and RFT-74: deletion is complete and now enforced by the catalog; a synced workout may not claim a reserved source (2026-11-30)
+Two Aikido "AI code analysis" findings without a file or line. A read-only Codex audit of `origin/main` (692fca4),
+then each hit read again in the code. The triage is in `docs/work/2026-11-30-aikido/triage.md`.
+- **RFT-78, incomplete data deletion: refuted.** Every table holding an account's data in `public` and `nutrition`
+  is erased by `eraseUser` or by an `ON DELETE CASCADE` chain to `users`. Supabase auth, the Apple grant and the
+  provider grants follow with retries (D39, D257). What stays is bounded and decided: the tombstone (D39), the admin
+  audit and allow-list (D88, 0032), the deregistration queue (≤30 days, D257), published events (≤7 days, DLQ 14),
+  logs (14 days). PostHog's random id is not linked to the account. A withdrawal keeps data until deletion or a
+  request (privacy §8; automatic erasure is the privacy bundle's open B-6).
+- **But the coverage was a convention.** `owned()` in `delete_test.go` is a hand-kept list that misses the whole
+  `nutrition` schema. **Decision:** `store/delete_coverage_test.go` walks `pg_catalog`. Every uuid column that names
+  a user, or references `users`, must be anchored by a foreign key into `users` (directly or through anchored tables;
+  any delete action, because `NO ACTION` fails loudly instead of leaking). Otherwise it must be listed with its
+  reason in `erasedWithoutForeignKey` (`outbox.user_id`, `feature_flags.allow_user_ids`) or `keptOnPurpose`
+  (`admin_audit.target_user`/`actor_user`, `admin_accounts.user_id`, `connection_deregistrations.user_id`). A
+  second test deletes a seeded account and requires 0 rows in every such column, with the other account unchanged.
+  **A new table that holds a user id now needs a foreign key or a written reason.** Text-keyed data (an invite's
+  email, a provider's user id) stays covered by the explicit statements and their own tests.
+- **RFT-74, data authenticity: one real gap, fixed in #284.** `POST /v1/sync` screened the reserved
+  `ryft-direct-` source for samples and sleep (D257) but not for workouts. It also let a client label a workout
+  `ryft-session`, the source only scoring writes. Such a workout is now counted `ignored.workouts.unknown_type`.
+  Every other boundary authenticates and fails closed: Google OIDC on pushes and ticks verified in Go (D218), the
+  Supabase JWKS on `/v1`, the admin key or aal2 TOTP, and an HMAC or the adapter's signature over the raw body on
+  webhooks. The `ParseUnverified` of Apple's `id_token` reads a token received directly from Apple's token endpoint
+  over TLS, which OIDC Core §3.1.3.7(6) allows; issuer, audience and the account's linked Apple identity are checked.
+- **Codex's other hits** (14), with the verdicts in the triage: accepted or bounded (the outbox row of an account
+  erased meanwhile, ≤7 days; in-memory caches; a millisecond withdrawal race; a personal record surviving a failed
+  refresh after a session delete), by design (unredeemed invite codes are the operator's record, D161; the device
+  hint, D91's `account_hint`), or owned elsewhere: a provider's deregistration notice dropped after a withdrawal goes
+  to the connect owner for Garmin phase 2 (D259); the merge's transactional recheck is D302's follow-up; the APNs
+  token's ownership is #231.
+- No migration, no API change in this PR (#284 carries its own API.md entry). Rollback: revert; the tests go.
+
+## D333 — RYFT Age, model v1: the published formula as pure functions, the window and what is left out (2026-11-30)
+
+- **Context:** RFT-141. The user fixed the formula on 18 November: the paper's four core inputs, VO₂max and sleep
+  regularity when available, the paper's weights, no input of RYFT's own. What remained open was how RYFT's stored
+  days become the formula's inputs.
+- **Decision: the mapping.** One pure function per input in `internal/scoring` (a sibling file `ryft_age.go`), each
+  returning `ln R` (the published ratio's logarithm) so the years are `10 · w · ln R` and the table tests read like
+  §3; the delta is their sum and the age `max(18, calendar_age + delta)`:
+
+  | Function | Input | `ln R` | `w` |
+  |---|---|---|---|
+  | `AgeRHR(bpm)` | mean resting HR | 0 to 60; 60–70: `(r−60)/10 · ln 1.08`; above 70: `ln 1.08 + (r−70)/20 · (ln 1.33 − ln 1.08)`, no cap | 0.7066 |
+  | `AgeSteps(steps)` | mean steps a day | `(min(s, 9000) − 8000)/1000 · ln 0.88`, no floor | 0.4773 |
+  | `AgeSleep(hours)` | mean main-night sleep | below 6: `(6 − h) · ln 1.20`; above 9: `(h − 9) · ln 1.34`; else 0 | 0.8790 |
+  | `AgeZone(minPerWeek)` | heart-zone minutes a week | linear between (115, 0), (245, ln 0.76), (418, ln 0.71), (500, ln 0.68); 0 below 115, flat from 500 | 0.6950 |
+  | `AgeVO2(measured, age, female, kg)` | latest VO₂max | `(m − e)/3.5 · ln 0.88`, `e = 79.9 − 0.39·age − 13.7·female − 0.127·kg·2.2046226`, no cap | 1.0 |
+  | `AgeRegularity(sdMin)` | SD of the sleep midpoint | linear between (30, 0), (60, ln 1.16), (90, ln 1.52), (120, ln 2.11); 0 to 30, capped at 120 | 1.0 |
+
+  `delta` is the sum of the counted components, unrounded. A missing input contributes **0 years** with the
+  published weights unchanged (no renormalisation; §5 names the bias) and is reported `missing`.
+- **Left out, and why.**
+  - **Insulin resistance** (the paper's third optional input): it needs the paper's prediction model from blood
+    markers, which RYFT neither has nor collects.
+  - **Strength:** no strength term in the paper's model; adding one would be RYFT's own weight (the user's decision:
+    none).
+  - **HRV:** not an input of the paper's model; and an HRV level is device- and person-relative (RYFT scores it only
+    against the user's own baseline, log-space z), so it has no published per-unit ratio to plug in.
+- **Decision: the window.** `E` (the window's end) is a finished local day: never today, whose steps and heart rate
+  are still arriving. The window is **13 weeks = 91 days, E − 90 … E**, cut into **seven-day blocks counted back from
+  E**: block k is `E − 7k − 6 … E − 7k`, k = 0 … 12. The weekly rows (D336) use E = the last day of an ISO week
+  (Sunday in the account's timezone), so for stored rows the blocks are the calendar weeks Monday–Sunday. RYFT
+  differs by one day from the science file's "90 days" on purpose: 13 whole blocks, so every week has the same
+  seven days to become valid (a 90-day window would leave a 6-day block). The window length is a RYFT data rule,
+  not a paper constant.
+  - **Complete day:** `daily_scores.steps` is not null and above 0 (a step source arrived and counted something;
+    a 0-step day is a phone left on a desk, not a day of data), **and** the day has a main night: a measured one
+    (`details.sleep_start`/`sleep_end` and `sleep_actual_min > 0`) or, when it has none, the morning check-in stored
+    for that wake day (`recovery_checkins.wake_date`, superseded or not). Heart rate is not required (18 November).
+    A measured night wins over a check-in for the same day even when the night has no recovery: D291's "wearable
+    night" (which needs a recovery) decides the recovery tier; here only the night's length and timing matter, and
+    asleep time is the better measure of both.
+  - **Valid week:** a block with **≥ 2 complete days** (the paper's rule via §4).
+  - **Status:** **full** with ≥ 5 valid weeks (the paper's five weeks), **preliminary** with 2–4 (RYFT, 18 November),
+    **locked** with 0–1, carrying the progress: `valid_weeks` and the weeks still needed (2 for preliminary, 5 for
+    full). Also locked: no `birth_year`. **Unavailable** (nothing computed, nothing stored, §8): **year(E) −
+    `birth_year` < 19** (lead, 2026-11-30). The birth date is a year only, so in the year someone turns 18 they can
+    be 17 on any of its days; from the year they turn 19 they are certainly 18 on E. The shown calendar age is
+    therefore at least 19; the formula's floor stays 18 (§3).
+  - **Counted days:** the complete days that lie in valid weeks. Every mean runs over the counted days only, so all
+    components describe the same days and the bootstrap (D335) resamples one unit. A complete day alone in its block
+    is not counted (the paper's weekly rule; one day is not a week).
+  - **Calendar age** = year(E) − `birth_year`. At most one year high (§5); E's year, so the first week of January
+    moves it.
+- **Decision: each input from the counted days.**
+  - **Resting HR:** mean of `daily_scores.rhr` over the counted days that have one; **missing** with fewer than 4
+    (the fewest counted days a shown age can have: 2 valid weeks × 2 days).
+  - **Steps:** mean of `daily_scores.steps` (every counted day has steps).
+  - **Sleep:** mean hours of the counted days' nights: a measured night's `sleep_actual_min` (asleep), a check-in's
+    `sleep_duration_min` (time in bed as reported).
+  - **Heart-zone minutes a week:** 7 × the mean of `details.heart_zone_minutes` (D334) over the counted days that
+    hold the key in a row of model ≥ 2026.11.3; **missing** with fewer than 4 such days. A day of an older model is
+    not a day with 0 minutes.
+  - **VO₂max:** the latest plausible reading (10–100 ml/kg/min, the fitness tile's bounds) whose start lies in the
+    window; ties at one start time take the larger value (as the tile). Needs `sex` `female` (1) or `male` (0) and
+    `weight_kg`, both read only under the consent that names them (D306, D315). `unspecified`, `null`, no weight or
+    no reading: **missing**. No value is guessed for `unspecified`: that would be an input of RYFT's own.
+  - **Sleep regularity:** each counted night's midpoint, `SleepMidpointMin(start, end, offset)` (measured night: the
+    zone's offset at the midpoint; check-in: `tz_offset_sec`), moved onto a noon-to-noon axis, `a = (m + 720) mod
+    1440`, so 23:50 and 00:10 are 20 minutes apart (`SleepMidpointMin` itself counts from midnight; the science file's
+    "noon-to-noon" needs this shift). The sample SD (n − 1) of `a` over the counted nights, then capped at 120 by the
+    formula. **Missing** with fewer than **7 nights**: the source (MESA) measured regularity over one week of
+    actigraphy, so fewer nights than one week is below its own basis. Edge: a sleeper whose midpoints straddle noon
+    (night shifts) reads irregular; documented, not corrected.
+- **Decision: quality and state per input.** `quality` ∈ `measured`, `estimated`, `missing`; `state` ∈ `ok`,
+  `limited`, `missing` (only heart-zone minutes can be `limited`, D334).
+
+  | Input | `measured` | `estimated` | `missing` |
+  |---|---|---|---|
+  | Resting HR | ≥ 4 counted days with a value | — | otherwise |
+  | Steps | always (complete days need steps) | — | — |
+  | Sleep | check-in nights < 25 % of the counted nights | check-in nights ≥ 25 % | — (complete days need a night) |
+  | Heart-zone minutes | ≥ 4 counted days with the key, and some heart rate or a counted workout (D334) | — | otherwise |
+  | VO₂max | a reading, sex `female`/`male`, a weight | — | otherwise |
+  | Regularity | ≥ 7 nights, check-in nights < 25 % | ≥ 7 nights, check-in nights ≥ 25 % | < 7 nights |
+
+  **Basis of 25 %:** a check-in is time in bed, about 1 h more than time asleep at a typical 85–90 % sleep efficiency
+  over 8 h. A quarter of the nights moves the mean by at most ~15 min; that costs nothing inside 6–9 h and at most
+  0.4 years below 6 h (`0.25 h · ln 1.20 · 8.79`) or 0.64 above 9 h. From a quarter on, the label says so.
+- **Pins** (`ryft_age_test.go`): every §7 vector, ±0.005; and the window:
+
+  | Case (E = Sunday 2026-11-29, window 2026-08-31 … 2026-11-29) | Expect |
+  |---|---|
+  | 13 blocks × 2 complete days | full, 13 valid weeks, 26 counted days |
+  | 5 valid weeks, the other 8 blocks with 1 complete day each | full; the 8 single days are not counted |
+  | 4 valid weeks | preliminary |
+  | 2 valid weeks (4 complete days) | preliminary, 4 counted days |
+  | 1 valid week | locked, `valid_weeks` 1, needs 1 more for preliminary, 4 for full |
+  | a day with 9,000 steps and heart rate but no night and no check-in | not complete |
+  | a day with steps and a check-in only | complete; its sleep is the check-in's time in bed |
+  | a day with a measured night and a check-in | complete; the measured night's asleep time |
+  | a day with 0 steps and a night | not complete |
+  | resting HR on 3 of 26 counted days | resting HR `missing`, 0 years |
+  | `birth_year` 1990 | calendar age 36 |
+  | `birth_year` 2008 / 2007 | `unavailable` (2026 − 2008 = 18: possibly 17 on E) / calendar age 19 |
+  | `birth_year` 2008, E = 2027-01-03 | calendar age 19 (the year of E) |
+  | 59 measured nights + 1 check-in / 46 + 14 / 45 + 15 | sleep `measured` / `measured` / `estimated` |
+  | midpoints 23:50 and 00:10 on alternate nights, 14 nights | SD 10.4 min (n − 1: `sqrt(14·100/13)`), regularity 0 years |
+  | 6 counted nights | regularity `missing` |
+  | sex `unspecified`, a reading and a weight | VO₂max `missing`, 0 years |
+- **Rejected:** calendar weeks for the live value too (a mid-week E then has a partial first block); means over all
+  days that hold an input (components from different days, and a day without a night is often a day the watch was
+  off); a guessed VO₂max term for `unspecified`; renormalising the weights over the inputs present (the weights were
+  estimated for the four together; a renormalised set is a weight of RYFT's own); availability from year(E) −
+  `birth_year` ≥ 18 (a 17-year-old could get an age for up to a year).
+
+## D334 — Heart-zone minutes per day: the integration, the coverage key, `limited`, model 2026.11.3 (2026-11-30)
+
+- **Context:** the formula needs minutes a week at a moderate or vigorous effort by Fitbit's rule (§5: a minute at
+  40–59 % of heart-rate reserve counts 1, at ≥ 60 % counts 2). RYFT stores `zone_minutes` (five zones from 50 %), so
+  the 40–49 % band is not in any stored number: the value must be computed when a day is scored, and the history
+  needs a rescore.
+- **Decision: the daily value.** In the day's strain step, from **the same points Strain integrates** (the local
+  day's heart rate after `DedupSources`, sorted) with **the same `rhr` and `maxHR`** (`strainRHR`: the day's resting
+  HR, else the baseline mean, else 60):
+  1. Each interval is `strainInterval`'s: from a point to the next, **capped at 5 minutes** (`maxSampleGap`), at the
+     point's reserve `clamp((bpm − rhr)/(maxHR − rhr), 0, 1)`. Weight **1** for `0.40 ≤ hrr < 0.60`, **2** for
+     `hrr ≥ 0.60`, else 0. The day's last point credits nothing (no next point in the day), exactly as for
+     `zone_minutes`. `maxHR ≤ rhr`: the curve credits 0.
+  2. **Average-only workouts** (`LoadFromAverage`'s case) count: a **visible** workout (not a hidden duplicate,
+     `d.dups`) with `avg_hr`, **not covered** by the day's curve (fewer than two of the day's de-duplicated samples
+     in `[Start, WorkoutWindowEnd)`, the `HRCoveredWorkouts` test), overlapping the local day: this date's and the
+     earlier dates' visible workouts that run past midnight (the active-time lookback, 48 h, D311). It contributes
+     its duration **clipped to the day** at the weight of its average's reserve (same `rhr`/`maxHR`). Where two such
+     workouts overlap, the time counts once at the higher weight. A curve interval whose point lies inside a counted
+     average-only workout's window is not added (the average replaces it; there is at most one such point, since two
+     would make the workout covered). Basis: the 18 November hint "recorded workouts count in full"; a logged run
+     with an average heart rate is real effort, and the formula's input can only earn years.
+  3. A workout with neither samples nor `avg_hr` (a logged strength session, a rating): 0. RPE never counts
+     (D293 stands).
+  4. **Rounding:** the sum in fractional minutes, rounded once to a whole number, half away from zero
+     (`math.Round`, as `active_min`).
+  - **Across midnight:** each date integrates its own samples, so a sampled run loses the one interval that spans
+    midnight (≤ 5 min), as `zone_minutes` does today; an average-only run is clipped and counts on both dates (as
+    `active_min`).
+- **Decision: the keys.** Two integers in `daily_scores.details`, present on every row of model ≥ 2026.11.3 that is
+  stored under the gate below (0 is a value; an absent key means an older model, no naming grant, or a day before
+  the account's adult rule holds): **`heart_zone_minutes`** (next to `zone_minutes`, which keeps its five zones
+  unchanged; lead, 2026-11-30: a neutral key, because the brand rule keeps another maker's feature name out of code
+  and the API as well as copy) and **`hr_minutes_awake`**: the heart-rate minutes (the same intervals, unweighted,
+  every reserve) whose point lies **outside the day's main night** `[sleep_start, sleep_end)`; without a measured
+  night, all of them. `hr_minutes` cannot do this job: it includes the night, so a watch worn only in bed reads 420+
+  minutes. The evening part of the next night counts as awake (that night belongs to the next date), at most the
+  time between bedtime and midnight. User-facing name: **"heart-zone minutes"** ("Herzzonen-Minuten"), RYFT's own
+  words; the brand rule forbids the source's feature name in copy.
+- **Decision: `limited`.** A counted day is **heart-rate covered** when `hr_minutes_awake ≥ 300`. Heart-zone minutes
+  are **`limited`** when **fewer than half** of the counted days with the key are covered (`2 · covered <
+  counted`), and **`missing`** when the window has fewer than 4 counted days with the key, or when every one of them
+  has `hr_minutes = 0` and `heart_zone_minutes = 0` (no heart rate and no counted workout: nothing could be
+  measured). Otherwise `ok`. A `limited` component still counts its measured minutes (it can only earn years, so it
+  never hides the age; 18 November).
+  - **Basis of 300 min (5 h):** a RYFT heuristic between the two cases it must separate. A watch worn only in bed
+    leaves at most the evening before bedtime awake (≈ 60 min in the pin below, rarely above 120); a watch worn all
+    day credits `16 h × 60 × 5/c` minutes at a background cadence of c minutes (the 5-minute cap), i.e. 960 at c ≤ 5
+    and 480 even at a sparse c = 10. 300 sits 2.5 × above the first and 1.6 × below the second, and leaves room for a
+    two-hour charging break (420 at c = 10). Production was not read (headless); the threshold is checked on the
+    user's own two weeks before testers (plan step 5), and moving it moves only a label, never a stored number.
+  - **Basis of "half":** below half of the days covered, more than half of the window's daytime effort can be
+    unseen, so the weekly number may be under half of the true one; at or above half the label would mostly be
+    noise.
+- **Decision: the version.** **`ModelVersion = "2026.11.3"`**, `affects: []` (no stored score or trend metric moves;
+  two new `details` keys). A reader of the keys accepts rows of model ≥ 2026.11.3 only (`ModelAtLeast`, as
+  `ActiveMinModel`); `details` is replaced whole on every upsert, so an older image's rescore drops the keys. Golden
+  files change in `details` and `model_version` only: bump, then `make golden-update`, reviewed diff in PR A. The
+  science needs only that a day without the grant has **no key**, never a 0; the storage gate is D336's (below).
+  - **changelog.json** (date = PR A's merge day, ≥ 2026-11-27):
+    - `summary_en`: "Heart-zone minutes. Once you have agreed to the privacy policy that covers them (adults only),
+      each day records your heart-zone minutes: a minute with your heart rate at 40 to 59 % of your heart-rate
+      reserve counts once, a minute at 60 % or more counts twice, with the same resting and maximum heart rate as
+      strain. A workout recorded with only an average heart rate counts at that average for its whole length. The
+      day also records how many minutes of heart rate it has outside your main sleep, so a watch worn little during
+      the day can be told apart from a quiet day. No existing score changes."
+    - `summary_de`: "Herzzonen-Minuten. Sobald du der Datenschutzerklärung zugestimmt hast, die sie abdeckt (nur für
+      Erwachsene), hält jeder Tag deine Herzzonen-Minuten fest: Eine Minute mit Herzfrequenz bei 40 bis 59 % deiner
+      Herzfrequenzreserve zählt einfach, eine Minute bei 60 % oder mehr doppelt, mit derselben Ruhe- und
+      Maximalherzfrequenz wie bei der Belastung. Ein Training, für das nur eine durchschnittliche Herzfrequenz
+      vorliegt, zählt mit diesem Durchschnitt über seine ganze Dauer. Außerdem hält der Tag fest, wie viele Minuten
+      Herzfrequenz außerhalb deines Hauptschlafs vorliegen, damit eine tagsüber wenig getragene Uhr von einem
+      ruhigen Tag unterschieden werden kann. Kein bestehender Score ändert sich."
+    - `affects`: `[]`.
+  - **Two rescores.** After PR A's deploy the **routine** rescore of a model bump runs (SCORING.md → Model version;
+    OPERATIONS.md → Rescoring): it moves `model_version` and fills no key, because no account has a naming grant
+    before January. The rescore that **fills the keys** runs once the January privacy version is in force: every
+    account with consent, 400 days, per account with its own token:
+
+    ```bash
+    curl -fsS -X POST https://api.ryftlab.de/v1/recompute -H "Authorization: Bearer $ACCESS_TOKEN" \
+      -H 'Content-Type: application/json' \
+      -d "{\"from\":\"$(date -v-399d +%F 2>/dev/null || date -d '-399 days' +%F)\",\"to\":\"$(date +%F)\"}"
+    ```
+
+    Locally: `RESCORE_LOCAL=1 scripts/rescore_all.sh 400`. The age needs 91 days for its current value; 400 also
+    fills the weekly history. A naming grant after that rescore is covered by the app's `POST /v1/recompute` for
+    180 days (D336). Until a day is rescored under a grant it has no key and the component reads `missing` (never
+    0 minutes).
+- **Pins** (`rhr` 60, `maxHR` 190, reserve 130; one sample a minute unless stated):
+
+  | Case | `heart_zone_minutes` | `hr_minutes_awake` |
+  |---|---|---|
+  | 61 samples, 60 min at 118.5 bpm (45 %) | 60 | 60 |
+  | the same at 131.5 bpm (55 %) | 60 | 60 |
+  | the same at 144.5 bpm (65 %) | 120 | 60 |
+  | 30 min at 118.5 then 30 min at 144.5 (61 samples) | 90 | 60 |
+  | boundaries: 112 bpm (exactly 40 %) / 138 bpm (exactly 60 %) / 111 bpm (39.2 %), one minute each | 1 / 2 / 0 | |
+  | two samples 30 s apart, the first at 45 % / 20 s apart | 1 (0.5 rounds up) / 0 | |
+  | samples at 12:00 (65 %) and 12:12: the gap capped at 5 min | 10 | 5 |
+  | `maxHR` ≤ `rhr` | 0 | (minutes still counted) |
+  | **sparse day:** night 23:00–07:00 without samples; a sample every 15 min 07:00–22:00 (61) at 86 bpm (20 %), those at 12:00 and 12:15 at 118.5 | 10 | 300 (covered: the boundary) |
+  | the same from 07:15 (60 samples) | 10 | 295 (not covered) |
+  | **night-only watch:** night 23:00–07:00, a sample every 5 min 00:00–07:00 and 23:00–23:55 at 60 bpm | 0 | 60 (`hr_minutes` 480; not covered) |
+  | **run across midnight, sampled:** a sample a minute 23:20:00–00:40:00 at 151 bpm (70 %), nothing else | D: 78, D+1: 80 (the 23:59→00:00 interval is lost, as in `zone_minutes`) | D: 39, D+1: 40 |
+  | **run across midnight, average only:** 23:20–00:40, `avg_hr` 144.5, no samples | D: 80, D+1: 80 | 0 |
+  | average-only 10:00–10:30 at 125 bpm (50 %), one sample at 10:10 (151) and one at 11:00 | 30 (the 10:10 interval replaced) | 5 |
+  | the same workout with only a sample each minute 10:00–10:30 at 151 (31 samples: covered) | 60 (the curve; the average ignored) | 30 |
+  | an average-only workout hidden as a duplicate | 0 from it | |
+  | window: 40 counted days, 20 covered / 19 covered | `ok` / `limited` | |
+  | window: 60 counted days, `hr_minutes` 0 and 0 minutes on all | `missing`, 0 years | |
+  | window: 60 counted days, the key on 3 (before the rescore) | `missing` | |
+- **The storage gate** (D336, lead, 2026-11-30): a day measure of its own for **consenting adults**. The scoring
+  pass computes both keys only with a grant whose version is in `model.NamesRyftAge` **and** a `birth_year` with
+  `year(day) − birth_year ≥ 19` (D333's rule, by the day's year); `UpsertDailyScore` rechecks both under `lockApply`
+  with the grant, as `active_min` (D311). Without either the keys are absent and every other value is unchanged. Not
+  tied to `age.enabled`. Served on the day routes (typed `DailyScore.heart_zone_minutes`, `hr_minutes_awake`) only
+  while the current consent names RYFT Age; stripped at a withdrawal, by the api's sweep and at a birth-year change
+  that fails the rule (D336).
+- **The name** (lead, 2026-11-30): the brief's name for the measure is another maker's feature name, and the brand
+  rule keeps such names out of code and the API, not only out of copy. The key and the component are
+  `heart_zone_minutes`; the copy says "heart-zone minutes".
+- **Rejected:** deriving the value from `zone_minutes` (no 40–49 % band); a fixed daytime clock window such as
+  08:00–20:00 (misses early and late training, and a different wake time is not less wear); D291's "8 distinct
+  hours" day-watch rule (a watch worn only in bed covers hours 23–06, eight hours); hiding or locking the age on thin
+  coverage (decided 18 November).
+
+## D335 — RYFT Age: confidence, the interval, the trend and the what-if (2026-11-30)
+
+- **The headline is live** (lead, 2026-11-30): the window ending **yesterday** (E = the last finished local day),
+  computed on every read from the stored day rows and never stored; the trend and the what-if come from it. The
+  weekly rows (D336) are the same computation with E = a Sunday; on a Monday the two coincide. A user who changes a
+  habit sees it the next day, not after the week closes.
+- **Confidence** (words, never a percentage; §6's proposal, made exact). One **point** for each core input (resting
+  HR, steps, sleep, heart-zone minutes) whose quality is `estimated` or `missing` or whose state is `limited`, and one
+  for a `preliminary` status. **0 points → `high`, 1 → `medium`, ≥ 2 → `low`**; `locked` and `unavailable` have
+  none (`null`). VO₂max and regularity never add a point. The proposal left "preliminary and one input limited"
+  open; counting both makes it `low` (two independent reasons for doubt).
+
+  | Status | Resting HR | Sleep | Heart-zone minutes | Optional inputs | Confidence |
+  |---|---|---|---|---|---|
+  | full | measured | measured | ok | both present | high |
+  | full | measured | measured | ok | both missing | high |
+  | full | measured | measured | limited | — | medium |
+  | full | measured | estimated | ok | — | medium |
+  | full | missing | measured | ok | — | medium |
+  | full | measured | measured | missing | — | medium |
+  | preliminary | measured | measured | ok | — | medium |
+  | full | missing | measured | limited | — | low |
+  | full | measured | estimated | limited | — | low |
+  | preliminary | measured | measured | limited | — | low |
+  | full | missing | estimated | missing | — | low |
+  | locked / unavailable | — | — | — | — | `null` |
+
+- **The interval:** a **90 % percentile bootstrap over the counted days**, `B = 1000` (`behavior.Resamples`).
+  - Order fixed so a test can pin it: the counted days sorted by date ascending; generator xorshift64* as
+    `behavior.Effect`, seeded with **FNV-64a over the account id's 16 bytes, the bytes `ryft-age` and E as
+    `YYYY-MM-DD`**, `| 1`: the same account and week give the same range; the next week has its own seed.
+  - Each resample draws n = (counted days) indexes with replacement (`below(n)`, n draws in sequence) and recomputes
+    **every day-mean** (steps, sleep, resting HR over the drawn days that have one, heart-zone minutes over the drawn
+    days with the key) and the **regularity SD** over the drawn nights (repeats included, n − 1), then the delta.
+  - What an input is and its state are decided once on the full data: a resample never adds or drops an input. A
+    counted input that a resample happens to draw no day for (resting HR on few days) takes its point value in that
+    resample. VO₂max is one reading, not a mean: constant across resamples.
+  - The range is `sorted[50]` and `sorted[949]` (`B·5/100`, `B·95/100 − 1`, as `behavior.Effect`), widened to contain
+    the point (a plateau can leave the point at the edge of the resampled spread), then `max(18, calendar_age + ·)`.
+    A preliminary age gets its wider range from its fewer days; no extra widening.
+- **Rounding and the sum.** Internally unrounded. The age, the delta, both bounds and the trend are rounded to 0.1
+  year (half away from zero). The components are shown in tenths that **sum exactly to the rounded delta**: each
+  floored to a tenth, then the missing tenths go to the largest remainders (ties in the order resting HR, steps,
+  sleep, heart-zone minutes, VO₂max, regularity). Worked example: steps −0.610, zone −2.388 → delta −3.0, shown
+  steps −0.6, zone −2.4. §7 row 4: resting HR 0.435, steps 2.136, sleep 0.801 → delta 3.4, shown 0.4, 2.2, 0.8 (the
+  one tenth goes to steps, remainder .36 against .35 and .01). With the floor of 18 the components still sum to the
+  delta, and the response says the floor applied.
+- **The trend:** `trend = delta(4 newest blocks) − delta(13 blocks)`, both unrounded, then rounded to 0.1;
+  negative means the last four weeks are worth more years younger than the 13-week number. **None** while the age is
+  preliminary, and none unless **≥ 3 of the 4 newest blocks are valid** (the 28-day window's own minimum: most of its
+  weeks, so it is not a two-week mean). **Like with like:** an input counts in both deltas only when both windows
+  have it (VO₂max: a reading inside the 28 days; regularity: ≥ 7 nights in them); otherwise it is left out of both.
+  The short window uses the same counted-day rule on its 4 blocks. Pins: 13-block delta −1.20, 4-block −1.62 →
+  −0.4; a VO₂max reading only 60 days back → left out of both; 2 of the 4 newest blocks valid → `null`.
+- **The what-if:** a pure function of the counted days, over **steps, sleep and heart-zone minutes only**; never
+  resting HR, VO₂max or regularity (not behaviours one sets a target for).
+  - **The unit** per behaviour is the user's own **week-to-week spread**: the sample SD (n − 1) of the valid weeks'
+    means (steps a day; hours of sleep; heart-zone minutes a week = 7 × the week's daily mean), with a **floor**:
+    500 steps a day (half the formula's 1,000-step step; about five minutes of walking), 15 minutes of sleep (the
+    resolution people set bedtimes to), 30 heart-zone minutes a week (one brisk 30-minute walk, or 15 vigorous
+    minutes). `unit = max(SD, floor)`; an SD of zero gives the floor.
+  - **The target:** `current + n · unit` (sleep below 6 h up, above 9 h down; inside 6–9 h no option), with **n the
+    smallest whole number ≥ 1 whose target gains ≥ 0.1 years** (the screen's precision; this carries heart-zone
+    minutes below 115 across the flat start), **capped at the plateau** (9,000 steps; 6.0 or 9.0 h; 500 min). The
+    target is rounded before its gain is computed (steps to 100, sleep to 5 min, heart-zone minutes to 5 a week), so
+    the shown target and the shown years match. Capped with a gain below 0.1 years, or already on the plateau: no
+    option.
+  - **Rank** by **gain per effort**, effort = `(target − current)/unit` (n, or less when capped); ties by gain, then
+    steps, heart-zone minutes, sleep. At most three (one per behaviour). Each option: the behaviour, the current
+    value, the target, the years it gains and the age it gives. The copy says the what-if is static (§5): more
+    activity also lowers resting HR later, which it does not show.
+  - Pins:
+
+    | Case | Option |
+    |---|---|
+    | steps 6,000, weekly SD 800 | 6,800, n 1, gains 0.488 (0.8 · 0.127833 · 4.773) |
+    | sleep 5.5 h, weekly SD 0.25 h | 5.75 h (345 min), n 1, gains 0.401 (0.25 · 0.182322 · 8.790) |
+    | sleep 5.6 h, weekly SD 0.3 h | 5.9 h = 354 min rounds to 355 (5.917 h): gains 0.507, not 0.481 (the rounding rule) |
+    | heart-zone 150/week, weekly SD 40 | 190, n 1, gains 0.587 (−0.5135 → −1.1004) |
+    | steps 6,000/800, sleep 5.5/0.25, zone 150/40 together | ranked zone 0.587, steps 0.488, sleep 0.401 |
+    | heart-zone 50, SD 10 (floor 30) | 80 and 110 gain 0, 140 gains 0.367 → n 3, per effort 0.122 |
+    | steps 8,800, SD 900 | capped at 9,000, gains 0.122, effort 0.222, per effort 0.549 |
+    | steps 8,900 | capped, gains 0.061 < 0.1: no option |
+    | sleep 9.5 h, SD 0 (floor 15 min) | 9.25 h, gains 0.643 |
+    | sleep 7.5 h | no option |
+    | steps SD 0 | unit 500 |
+- **Rejected:** a confidence percentage (false precision); renormalising the bootstrap per resample (an input that
+  appears and vanishes inside one interval); a trend while preliminary (two windows that overlap almost entirely);
+  population-based effort units (the user's own spread is the honest measure of what a week can move); a resting-HR
+  option (not a behaviour; it follows activity with a lag the static model cannot show).
+
+## D336 — RYFT Age: the weekly rows, `GET /v1/age`, the gates, consent, deletion and export (RFT-141, 2026-11-30)
+
+- **Context:** RFT-141 serves RYFT Age (`GET /v1/age`) behind a new flag: an age in years from 91 days of
+  stored habits and fitness, with the years per input, a range, a confidence, a what-if and a weekly history
+  (the model, the window rules and the confidence are D333–D335). This entry decides storage, the writer, the
+  gates, consent, the storage of the per-day heart-zone values, deletion, merge, export and rollback. Design:
+  `docs/work/2026-11-30-ryft-age-platform/design.md`; the review and the lead's resolutions: `review.md` there.
+- **Adults only, by the year: `year(D) − birth_year ≥ 19`.** Everything RYFT Age computes or stores for a date D
+  needs a `birth_year` that passes this rule: the headline (D = E = yesterday), each weekly row (D = `week_end`),
+  each per-day value (D = the day). The birth date is a year only, so in the year someone turns 18 they can be 17
+  on any of its days; from the year they turn 19 they are certainly 18 on every day (lead, 2026-11-30). The shown
+  calendar age is therefore at least 19. The `CHECK`s below stay at 18: they pin the legal line as a database
+  fact, the rule keeps a year's margin above it.
+- **One row per account and closed week, `ryft_age_weeks`** (migration 0083): keyed `(user_id, week_end)`, the
+  week's last local day (v1: the ISO Sunday; the table does not fix the weekday and each row records its window,
+  so D333's rules can move without a migration); `status` (`ok`/`preliminary` only), `chronological_age`, `age`,
+  `delta` and the interval as unrounded doubles, `confidence`, `valid_weeks`, `components` (jsonb, the Go type),
+  `model_version`, `inputs_digest`, `computed_at`. A foreign key to `users` with cascade; `ryft_api` alone, CRUD;
+  RLS as 0082. **`CHECK (chronological_age >= 18 AND age >= 18)`** makes "nothing stored under 18" a database fact.
+  No sex, weight or birth year is copied into a row or hashed into its digest (a clear, D316, must not survive
+  elsewhere). Locked results, the live headline, the what-if and the trend are never stored.
+- **The api writes on read** (not scoring, not a tick): scoring has no grant on check-ins (D293) and a day sits in
+  13 weekly windows; a tick would compute for accounts that never look, inside its 45 s budget. `GET /v1/age`
+  reads one snapshot (the rows, at most 454 day rows' input columns, the check-in nights, the newest VO₂ max in
+  each week's window, the profile; no raw heart rate), backfills up to twelve closed weeks on the first read, and
+  runs the model only for **due** weeks: no row; another `model_version` (equality, so a rollback recomputes
+  too); an `inputs_digest` that no longer matches (SHA-256 of the week's gated day values and VO₂ max reading;
+  **no profile field**: sex, weight and birth year take few values, so a digest over them could be guessed back);
+  or a fitness component that, recomputed from the current profile, differs from the stored one (a HealthKit
+  weight or `sync.fitness_types` that changed without a `PATCH`). The bootstrap is seeded as D335 (FNV-64a over
+  the account id's 16 bytes, the bytes `ryft-age` and `week_end` as `YYYY-MM-DD`), so equal inputs give an equal
+  row. The write takes `lockApply` with `lock_timeout` 500 ms, rechecks the admitting grant (`sameGrant`) against
+  `NamesRyftAge` and the birth year, upserts the due weeks, deletes considered weeks that no longer have an age and
+  rows beyond the newest 52. Busy, a changed grant or birth year, or a failed write: the response is still served,
+  nothing is saved, one fixed line `ryft age weeks not saved` with a closed `reason`. A failed input read is
+  `503`, nothing written. **No event:** nothing consumes the rows (no outbox row, no topic); idempotent by the
+  conditional upsert (D100).
+- **Order of the checks:** the beta gate (middleware; the route is not in `gateOpen`), the flag's `404` without a
+  code, `200 locked` `birth_year_missing` (`history: []`; reads no health table and not `ryft_age_weeks`, pinned
+  by a query tracer), `200 unavailable` while year(yesterday) − `birth_year` < 19 (body `{"status":"unavailable"}`
+  only; no health table read), `403 consent_required` (ignores `CONSENT_ENFORCE`), then `locked`
+  `not_enough_data` with progress, `preliminary` or `ok`. The route has no query parameter and ignores unknown
+  ones, as every route of the API, so there is no `400` step. The two account checks precede consent because a
+  minor must see nothing, not a consent screen, and a hidden feature does not ask for consent first (D332).
+- **Consent:** one new code list, `model.NamesRyftAge`, empty until the January version adds itself in the same PR
+  as its text (D306, D332); every version in it is also in `NamesProfileBody` (a test). Per input: VO₂ max only
+  under a `NamesProfileBody` consent (D311), sex and weight as D306/D315 resolve them, check-in nights only while
+  `recovery.checkin` is on (D299); otherwise the fitness component is `missing` with `needs`. Nothing depends on
+  RYFT Plus.
+- **The per-day heart-zone values are a day measure of their own for consenting adults.** `heart_zone_minutes`
+  and `hr_minutes_awake` (D334) are stored only while the scoring pass holds a current grant to a `NamesRyftAge`
+  version **and** the account's birth year passes the rule for that day (`year(day) − birth_year ≥ 19`);
+  `UpsertDailyScore` rechecks both under `lockApply` with the grant (D311's mechanism, beside `active_min`; a
+  birth-year `PATCH` takes the same lock). They are **not tied to `age.enabled`**: a rollout switch must neither
+  create nor erase health data, so the values are kept for consenting adults whether or not RYFT Age is shown to
+  them; privacy §3 names them, and §2's "not yet available" covers RYFT Age only. Served on the day routes as
+  typed optional `DailyScore.heart_zone_minutes` and `hr_minutes_awake` only while the current consent names RYFT
+  Age, so the app's export carries them. Why gated at all: 2026-11-28 does not name the values, storing is
+  processing, and D311 P1 gated `active_min` on the same grounds. Days scored before the grant fill when rescored:
+  the app sends `POST /v1/recompute` for 180 days after a naming grant, and the owner rescores every account once
+  the January version is in force; the rescore after PR A's deploy is the routine one and fills no day (no
+  account has a naming grant before January).
+- **Erasure.** A withdrawal (`RevokeConsent`, in its transaction under `lockApply`) **deletes the account's weekly
+  rows and strips both day keys** (`details - 'heart_zone_minutes' - 'hr_minutes_awake'`): derived values that a
+  `403` hides would be data the user can neither see nor export (D332's blocker). These are the two exceptions to
+  "a withdrawal deletes nothing". The strip needs **migration 0085: `GRANT UPDATE (details) ON daily_scores TO
+  ryft_api`**, a column grant only: in `roles_test.go` `ryft_api`'s table-level set on `daily_scores` stays
+  `SELECT, DELETE`, and the column cases gain `UPDATE` on `details` (true) while `coverage` and every other column
+  stay false. **Any `PATCH /v1/me` that changes `sex`, `weight_kg` or `birth_year`** deletes all the account's
+  weekly rows in its transaction (it holds `lockApply`, as for sex and weight today, D315, and now for the birth
+  year); a birth-year change also strips the day keys of every day the new year fails (all of them when it is
+  cleared). The rows are rebuilt on the next read. The **sweep**, one idempotent step of the api's tick with the
+  version list passed from Go, deletes the weekly rows and strips the day keys of every account without a current
+  naming grant or without a birth year, and of every week and day that fails the rule; it is the net for a policy
+  rollback (D319), a rollback image and any other writer of `users`. **The flag off** keeps the rows, unread and
+  unwritten, and leaves the day keys alone. **A merge** drops `from`'s rows (counted; derived) and `to`'s
+  recompute after the caller's rescore. **Deletion:** `eraseUser` and the cascade; D330's catalog test covers the
+  table by its foreign key.
+- **Export:** `history[]` lists every stored row (at most 52) with every stored value but the digest, a one-way
+  check value that holds no data of its own; the app's export reads it, and the per-day values with the day
+  routes' typed fields. While the flag is off for an account, its weeks are available on request: OPERATIONS →
+  RYFT Age carries one SQL that returns one account's rows in the `history` shape (PR B), so the operator answers
+  an Art. 15 request without code.
+- **No outflow:** no age, delta, interval, status, component, input value, week date or birth year in log
+  attributes, error strings (`ageStoreError` hides a CHECK violation's row), metric labels, traces, push, admin
+  views or analytics events. No new production metric or policy: write failures log at `ERROR` (`ryft_errors`), the
+  sweep fails its tick step (policy 3). **Accepted:** the access line's status and response size tell
+  `unavailable` and `birth_year_missing` apart from an age; that is the operator's own access log, as for every
+  route, and holds no value.
+- **The January privacy version** names RYFT Age in §2 (until it ships; RYFT Age only), §3 (what is computed and
+  from which inputs: the birth year always, the morning check-in as a sleep source, sex and weight for VO₂ max;
+  the per-day heart-zone minutes and the heart-rate wear time outside sleep as a day measure of their own), §5
+  (explicit consent), §8 (what a weekly row holds, at most 52, deleted at a withdrawal and at a change of sex,
+  weight or birth year; the per-day values kept like the day scores until account deletion or a withdrawal), §9
+  (the export with the per-day values; the digest not exported), §11 (from the year one turns 19), §12
+  (information, not a decision) and §13; the lines are in `privacy-note.md` beside the design. Its PR adds its
+  version to `NamesRyftAge` and `NamesProfileBody`; PR B (the erasure and 0085) is in production before it.
+- **Flag:** `age.enabled`, enabled at 0 % with an empty allow-list (migration 0084, `ON CONFLICT DO NOTHING`).
+- **Rejected:** scoring as the writer (no check-in grant, 13× write amplification); a weekly tick (budget, computes
+  for everyone); keeping rows or day keys after a withdrawal (D332's way for user input; these are derived);
+  storing the per-day values for everyone (D311 P1) or from the year one turns 18; tying them to the flag; profile
+  fields in the digest (guessable; a clear must not survive in a hash); timestamps for staleness (a scoring commit
+  racing the snapshot is missed; the digest is not); a `400` for unknown query parameters (the API ignores them).
+- **The contract's choices** (api-contract-owner, accepted by the lead, 2026-11-30): the age rule is judged by the
+  year of `window.to` (yesterday), the same year D333's calendar age uses, so 1 January opens no gap; `DELETE
+  /v1/me/consent` erasing the weekly rows and stripping the day keys are the two exceptions to "a withdrawal
+  deletes nothing"; `source` is `apple_health` (a direct connection too), `check_in` or `both`, never a device
+  name; `confidence`, `state` and `quality` are closed, `status`, the locked reason, `input`, `source`, `needs` and
+  `unit` open; `needs` has nine values (`sex`, `weight`, `vo2max_reading`, `consent`, `watch_resting_hr`,
+  `watch_sleep`, `more_nights`, `more_days`, `daytime_heart_rate`); sleep and its targets are in minutes; an
+  option's `age` is the headline `age` minus its `years_gained`, not below 18.0; a missing input gets no option;
+  `history` is in every answer but `unavailable`, rounded, and `[]` for `birth_year_missing`.
+- **Sick or injured periods (D332) stay in the window in v1** (lead): the status has its own consent, and a sick
+  week is still a week of data. Revisited with the user's own two weeks.
+- **Rollback:** PR B: the flag off, revert, deploy; the table, the flag row and 0085's grant stay (additive, no
+  down-migration). An older image erases nothing on a withdrawal, so the operator runs `DELETE FROM
+  ryft_age_weeks;` and the sweep's strip statement with the naming versions written out (OPERATIONS → RYFT Age)
+  once, then daily until the roll-forward, whose first tick takes over. PR A: revert; every reader ignores the
+  keys, and a day loses them at its next rescore (`details` is replaced whole).
+- **Codex round 1 on PR B (#293, 2026-12-01), lead.** (1) *Recheck at the answer, not only at the write.* The
+  route ran the save only when a week was due, and served its answer whatever the save said, so a withdrawal or a
+  birth-year correction that committed during the read still got a health value. Now **every answer with a value
+  runs the save**, also with nothing due: under `lockApply` it rechecks the grant, the adult rule with the
+  **current** birth year (`ErrAgeNotAdult`) and the profile, writes only when there is something to write, and
+  reads the history back in its own transaction. Any refusal sends **no value**: a changed grant answers `403
+  consent_required`, a birth year that now fails the rule `unavailable`, everything else (busy, a birth year or a
+  profile corrected but still adult, a timeout, an error) `503` with `Retry-After: 5`. This replaces "busy, a
+  changed grant or birth year, or a failed write: the response is still served" above. Cost: every answer takes
+  `lockApply` for one short transaction (500 ms lock wait), so a `GET` that meets a long sync apply of the same
+  account is a `503` it retries. (2) *The manual weight's time is part of the profile basis.* `ageProfile` carries
+  `weight_manual_at` (µs): a same-value manual weigh-in can overtake a different HealthKit weight, so it is a
+  change; a `PATCH` that sends `weight_kg` again now erases the weeks, and a save from before it is refused. (3)
+  *`history` comes from committed rows* (read under the lock after the write), never from the plan; a save that
+  times out answers `503`. (4) *0085's plain `CREATE INDEX` on `daily_scores`* is accepted under D284's
+  convention (as #269's 0078, D309): the migrator runs each file in a transaction, so no `CONCURRENTLY`; the
+  build holds a SHARE lock on `daily_scores` (scoring's writes wait) for one pass over a beta-size table that
+  writes no entry; `lock_timeout` 5 s bounds the wait. Revisit with a separate maintenance step before
+  `daily_scores` is large.
+- **Codex round 2 on PR B (#293, 2026-12-01), lead.** *A withdrawal recorded during a rollback.* A revision
+  before #293 revokes the grant and erases nothing; a re-grant after the roll-forward but before the next tick made
+  the account eligible again, and the sweep kept the old weeks and day keys for good. The sweep now also erases
+  every week and strips every day key **computed before the account's last withdrawal** (`max(revoked_at)` of its
+  `health_processing` consents), whatever the current grant. No migration: both tables already have `computed_at`
+  (`daily_scores`: the upsert's `now()`, under `lockApply`, after the grant that admits the keys;
+  `ryft_age_weeks`: the api's clock at computation, so a skew can only drop a week early, and the next read
+  rebuilds it). Left open: between the re-grant and that tick, a `GET` may still show such a week (an unchanged
+  digest is not rewritten); the next tick erases it.
+
+## D337 — RYFT Age goes live: privacy 2026-12-01 names it, a one-off Cloud Run job rescores, the flag to 100 % (RFT-141, 2026-12-01)
+
+- **Context:** RYFT Age is on main (#290, #292, #293), dark behind `age.enabled` at 0 % and computing nothing until an
+  account consents to a version in `model.NamesRyftAge` (empty). The owner, the only tester, wants it on for every
+  account at once, and legal review does not block (the conservative wording is taken; the review stays RFT-155).
+- **Decision: the version.** Privacy **2026-12-01**, published, with the lines of
+  `docs/work/2026-11-30-ryft-age-platform/privacy-note.md` (§2, §3, §5, §8, §9, §11, §12, §13), the RYFT Age inputs named
+  one by one and "an estimate, not a diagnosis". It is added to `NamesRyftAge` (the first) **and** `NamesProfileBody`
+  (else every account consenting to it would lose the profile body gates; `TestRyftAgePoliciesNameProfileBody` pins
+  it). `athleteStatusPolicyVersions` stays empty (the text does not name athlete status). Two deviations from the
+  note, both on the conservative side: §2 says the heart-zone minutes per day are kept from the consent on whether or
+  not RYFT Age is available (they are computed under the grant alone, D336), and §9 promises the day keys and weekly
+  rows in the export only "where the app includes them, and otherwise on request" (the shipped app has no RYFT Age
+  and may not carry unknown day keys into its export file).
+- **Decision: `CONNECT_MIN_POLICY_VERSION` moves to 2026-12-01.** The runbook's rule (D259): a new purpose of health
+  data moves the cutoff. No effect today (`CONNECT_PROVIDERS` is empty).
+- **Decision: the rescore is a one-off Cloud Run job.** No route rescores another account (`POST /v1/recompute` takes
+  the account's own token), `rescore_all.sh` needs the gone cluster, and the shipped app does **not** recompute on a
+  grant (it only syncs; OPERATIONS.md said otherwise, corrected). `scoring rescore` was built to run as a job
+  (`CLOUD_RUN_JOB`, D246's config), so the operator creates `rescore` from the live scoring image with scoring's
+  account, role and pinned password, executes it once and deletes it (OPERATIONS.md → Rescoring → Every account on
+  GCP). Not kept in git or Terraform: a standing job would be a second scoring writer to keep in step with every
+  deploy, for a step that runs once per model or policy change. Rejected: a new admin route (a write path into every
+  account for a one-off), keeping the job (drift).
+- **Order:** smoke account's consent forward → merge (deploy) → the testers consent in the app → the rescore job →
+  `age.enabled` to 100 %. The flag before the consent would harm nothing (`403 consent_required`), but the app has no
+  RYFT Age screen yet (app RFT-142), so the flag changes nothing a user sees until that build.
+- **The app:** its consent screen takes the version from `/v1/config` and asks again on `consent_required`, so a new
+  version needs no app change. Its summary list of data types names neither RYFT Age nor heart-zone minutes; the
+  conservative step is to add them to that line in RFT-142's build. The RYFT Age screen itself is RFT-142.
+
+## D338 — Train writes need a current consent; Train deletes and reads do not (2026-12-01)
+
+- **Found:** a Codex review of the app's #171. Only `POST /v1/train/import` (D140) checked consent among the Train
+  routes; `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` and the exercise and plan writes stored data
+  without one, so a phone whose local gate lagged a withdrawal on another device could still upload workouts.
+- **Decision:** `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`,
+  `PUT /v1/sessions/{id}` and `POST /v1/sessions/{id}/complete` answer `403 consent_required` without a consent to
+  the current policy. The gate is a wrapper (`trainConsent`) around the route, so it runs before the body is read
+  (D129), and `CONSENT_ENFORCE=warn` acts as `on`, as for the import, the recovery writes and nutrition: no app build
+  that sends these lacks the consent screen.
+- **Open on purpose:** every Train `DELETE` (`/v1/exercises/{id}`, `/v1/plans/{id}`, `/v1/plans/enrollment`,
+  `/v1/sessions/{id}`) and every read. The existing rule: nutrition gates `POST`/`PUT`/`PATCH` only, withdrawing
+  deletes nothing, and the app's ADR 0008 sends `DELETE` as erasure without a consent. Deleting one's own data after
+  a withdrawal must keep working.
+- **The app:** no change. `APIClient` maps `403 consent_required` to the gate on every route; `TrainSyncService`
+  holds every `403` (an exercise is passed over and resent) and replays after consent.
+- **Not closed here:** the window between the gate and the commit (D300 re-checks the grant inside the recovery
+  write's transaction). A withdrawal landing in that window lets one write through; the same holds for the import.
+  A follow-up if the Train writes ever need D300's guarantee. A session that passed the gate is still scored after
+  the withdrawal (scoring does not check consent), as for an import in the same window.
+- **Consequences:** without a consent the gate answers before the path and the body are validated (a malformed `{id}`
+  gets `403`, not `400`). Discarding through `PUT /v1/sessions/{id}` (`status: discarded`) and archiving through
+  `PATCH /v1/exercises/{id}` (`archived: true`) are writes and are refused too; `DELETE` removes the same data
+  without a consent. `DELETE /v1/sessions/{id}` rescores the session's days: a side effect of the erasure, kept.
+- **One wrapper:** the Train writes and the recovery writes share the gate (warn acts as on), so neither silently
+  follows the other's helper; the import and nutrition keep their inline checks.
+- **Follow-ups (not here):** other health-data writes without a consent check: `PUT /v1/journal/{day}`,
+  `POST`/`PATCH /v1/behaviors`, `PATCH /v1/me` beyond `sex`/`weight_kg` (`max_hr`, `sleep_base_min`, `birth_year`),
+  and `POST /v1/recompute` after a withdrawal.
+- **Rejected:** gating `DELETE` too (it would lock a user out of erasing their own sessions after withdrawing).

@@ -708,17 +708,19 @@ func (h *handler) completedEvent(r *http.Request, user uuid.UUID, s model.Sessio
 	return events.SessionCompleted(ev, id)
 }
 
-// rescoreDays queues the local days of a session and its previous version.
+// rescoreDays queues the local days of a session and its previous version. A session's workout spans
+// [StartedAt, scoring.SessionEnd] and active time counts it on every local date it overlaps (D311), so the days are
+// the dates both intervals overlap (model.LocalDatesOverlapping), de-duplicated and sorted.
 func (h *handler) rescoreDays(ctx context.Context, r *http.Request, user uuid.UUID, s model.Session, before *model.Session) error {
 	loc, err := h.location(r)
 	if err != nil {
 		return err
 	}
-	days := []string{s.StartedAt.In(loc).Format(dayLayout)}
+	days := model.LocalDatesOverlapping(s.StartedAt, scoring.SessionEnd(s), loc)
 	if before != nil {
-		if d := before.StartedAt.In(loc).Format(dayLayout); d != days[0] {
-			days = append(days, d)
-		}
+		days = append(days, model.LocalDatesOverlapping(before.StartedAt, scoring.SessionEnd(*before), loc)...)
+		slices.Sort(days)
+		days = slices.Compact(days)
 	}
 	ev := model.IngestedEvent{UserID: user, Days: days, Reason: "session", RequestID: requestID(r)}
 	if err := h.bus.PublishIngested(ctx, ev, ""); err != nil {

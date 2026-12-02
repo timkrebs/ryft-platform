@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -192,6 +193,54 @@ func TestNutritionCatalogPrivacyAndSearch(t *testing.T) {
 	}
 }
 
+func TestNutritionBilingualTypeahead(t *testing.T) {
+	ctx := context.Background()
+	st, root, account, _ := nutritionTestStore(t)
+	if _, err := root.Exec(ctx, `
+DELETE FROM nutrition.food_names WHERE normalized='apfel' AND language='de';
+WITH foods AS (
+    INSERT INTO nutrition.foods(id,canonical_name,food_type,quality) VALUES
+        (gen_random_uuid(),'Apple juice','generic','source_reported'),
+        (gen_random_uuid(),'Apple drink','branded','source_reported')
+    RETURNING id,canonical_name
+), sources AS (
+    INSERT INTO nutrition.food_sources(id,food_id,provider,external_id,dataset_version,license_identifier)
+    SELECT id,id,'ryft',id::text,'typeahead','RYFT' FROM foods RETURNING id,food_id
+)
+INSERT INTO nutrition.food_names(food_id,source_id,language,label,normalized)
+SELECT f.id,s.id,'en',f.canonical_name,lower(f.canonical_name) FROM foods f JOIN sources s ON s.food_id=f.id`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		query string
+		want  []string
+	}{
+		{"Apf", nil},
+		{"Apfe", []string{"Apple", "Apple juice"}},
+		{"Apfel", []string{"Apple", "Apple juice"}},
+		{"Apfels", []string{"Apple juice"}},
+		{"Apple", []string{"Apple", "Apple drink", "Apple juice"}},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			page, err := st.SearchFoods(ctx, account, model.FoodSearch{Query: tc.query, Language: "de-DE", Market: "DE"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var names []string
+			for _, food := range page.Foods {
+				names = append(names, food.Name)
+			}
+			// English direct matches share the prefix rank and their relative order is not part of the contract.
+			if tc.query == "Apple" {
+				slices.Sort(names)
+			}
+			if !slices.Equal(names, tc.want) {
+				t.Errorf("foods = %q, want %q", names, tc.want)
+			}
+		})
+	}
+}
+
 func TestNutritionMealLifecycleAndGoals(t *testing.T) {
 	ctx := context.Background()
 	st, root, a, b := nutritionTestStore(t)
@@ -256,6 +305,16 @@ func TestNutritionMealLifecycleAndGoals(t *testing.T) {
 		days[1].Nutrients["energy_kcal"].KnownSubtotal != 78 || days[1].Nutrients["energy_kcal"].Complete ||
 		days[1].Nutrients["fat"].KnownItems != 1 || days[1].Nutrients["fat"].KnownSubtotal != 0 {
 		t.Fatalf("expected partial day and explicit zero: %+v %v", days, err)
+	}
+	// The energy read (DailyScore.energy) agrees with the diary's totals, lists
+	// only days with a meal, and never another account's meals.
+	energy, err := st.NutritionEnergyTotals(ctx, a, "2025-01-01", "2026-12-31")
+	if err != nil || len(energy) != 1 || energy[0].LocalDate != days[1].LocalDate || energy[0].Meals != days[1].Meals ||
+		energy[0].Items != days[1].Items || energy[0].Nutrients["energy_kcal"] != days[1].Nutrients["energy_kcal"] {
+		t.Fatalf("energy totals %+v differ from the diary %+v: %v", energy, days, err)
+	}
+	if other, err := st.NutritionEnergyTotals(ctx, b, "2025-01-01", "2026-12-31"); err != nil || len(other) != 0 {
+		t.Fatalf("another account's energy totals: %+v %v", other, err)
 	}
 	if _, err := root.Exec(ctx, "UPDATE nutrition.nutrient_values SET amount=70 WHERE food_id=$1 AND code='energy_kcal'", fixtureApple); err != nil {
 		t.Fatal(err)

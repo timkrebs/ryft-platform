@@ -24,6 +24,8 @@ type fake struct {
 	model      string
 	scored     string // the model the day is scored with
 	beta       bool
+	ageFlag    bool
+	ageServes  bool // GET /v1/age answers 200 with a status instead of 403 consent_required
 	consent    string
 	consented  []string
 	synced     int
@@ -61,7 +63,8 @@ func (f *fake) handler(t *testing.T, now time.Time) http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /v1/me", authed(func(w http.ResponseWriter, r *http.Request) {
-		u := model.User{ID: user, TZ: "Europe/Berlin", BetaAccess: f.beta}
+		year := 1990
+		u := model.User{ID: user, BirthYear: &year, TZ: "Europe/Berlin", BetaAccess: f.beta}
 		if f.consent != "" {
 			u.Consent = &model.Consent{PolicyVersion: f.consent}
 		}
@@ -71,7 +74,20 @@ func (f *fake) handler(t *testing.T, now time.Time) http.Handler {
 		w.WriteHeader(http.StatusForbidden) // the beta gate on, for a user without access
 	}))
 	mux.HandleFunc("GET /v1/config", authed(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(model.RemoteConfig{PrivacyPolicyVersion: "2026-10-20"})
+		_ = json.NewEncoder(w).Encode(model.RemoteConfig{PrivacyPolicyVersion: "2026-10-20", Flags: map[string]bool{model.FlagRyftAge: f.ageFlag}})
+	}))
+	mux.HandleFunc("GET /v1/age", authed(func(w http.ResponseWriter, _ *http.Request) {
+		if f.ageFlag && f.ageServes {
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "locked"}) // the api's answer to a covering consent
+			return
+		}
+		if f.ageFlag {
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]string{"code": model.CodeConsentRequired})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
 	}))
 	mux.HandleFunc("POST /v1/me/consent", authed(func(w http.ResponseWriter, r *http.Request) {
 		var in map[string]string
@@ -104,13 +120,22 @@ func (f *fake) handler(t *testing.T, now time.Time) http.Handler {
 	return mux
 }
 
+type fakeTransport struct{ handler http.Handler }
+
+func (f fakeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp := httptest.NewRecorder()
+	f.handler.ServeHTTP(resp, req)
+	return resp.Result(), nil
+}
+
 func run(t *testing.T, f *fake, mod func(*Config)) (Result, error) {
 	t.Helper()
 	now := time.Date(2026, 10, 21, 22, 30, 0, 0, time.UTC) // 00:30 in Berlin: the next local day
-	srv := httptest.NewServer(f.handler(t, now))
-	t.Cleanup(srv.Close)
-	c := Config{APIURL: srv.URL, IngestURL: srv.URL, Health: []string{srv.URL + "/readyz/api", srv.URL + "/readyz/scoring"},
-		SupabaseURL: srv.URL, AnonKey: "anon", Email: "smoke@ryftlab.de", Password: "pw",
+	mux := f.handler(t, now)
+	const url = "https://smoke.test"
+	c := Config{APIURL: url, IngestURL: url, Health: []string{url + "/readyz/api", url + "/readyz/scoring"},
+		SupabaseURL: url, AnonKey: "anon", Email: "smoke@ryftapp.de", Password: "pw",
+		HTTP: &http.Client{Transport: fakeTransport{mux}},
 		Wait: 300 * time.Millisecond, Poll: 10 * time.Millisecond, ReadyWait: 100 * time.Millisecond, Now: func() time.Time { return now }}
 	if mod != nil {
 		mod(&c)
@@ -131,9 +156,33 @@ func TestSmokePasses(t *testing.T) {
 		t.Fatalf("consented %v (once, it had none), synced %d, polls %d", f.consented, f.synced, f.polls)
 	}
 	// Consent already current: not posted again.
-	f2 := &fake{model: "m", scored: "m", beta: true, consent: "2026-10-20"}
+	f2 := &fake{model: "m", scored: "m", beta: true, ageFlag: true, consent: "2026-10-20"}
 	if _, err := run(t, f2, nil); err != nil || len(f2.consented) != 0 {
 		t.Fatalf("err %v, consented %v", err, f2.consented)
+	}
+}
+
+// D336 (review I-B4): with the flag on the smoke expects 403 consent_required only while the current policy version
+// does not name RYFT Age; once it does (January), a 200 with a status, with no change to the smoke.
+func TestSmokeAgeGateFollowsTheNamingVersion(t *testing.T) {
+	covers := func(c *Config) { c.NamesAge = func(v string) bool { return v == "2026-10-20" } }
+	for name, c := range map[string]struct {
+		f    *fake
+		mod  func(*Config)
+		want string // "" passes
+	}{
+		"flag off, 404":                 {&fake{model: "m", scored: "m", beta: true}, covers, ""},
+		"not named, 403":                {&fake{model: "m", scored: "m", beta: true, ageFlag: true}, nil, ""},
+		"named, 200 with a status":      {&fake{model: "m", scored: "m", beta: true, ageFlag: true, ageServes: true}, covers, ""},
+		"named but the api still 403s":  {&fake{model: "m", scored: "m", beta: true, ageFlag: true}, covers, "expected launch gate HTTP 200, got 403"},
+		"not named but the api answers": {&fake{model: "m", scored: "m", beta: true, ageFlag: true, ageServes: true}, nil, "expected launch gate HTTP 403, got 200"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := run(t, c.f, c.mod)
+			if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+				t.Fatalf("err %v, want %q", err, c.want)
+			}
+		})
 	}
 }
 

@@ -29,6 +29,8 @@ type DailyScore struct {
 	Strain           *float64 `json:"strain"`
 	Steps            *int     `json:"steps"`        // day total, null without step samples
 	ActiveKcal       *int     `json:"active_kcal"`  // day total of active energy, null without samples
+	ActiveMin        *int     `json:"active_min"`   // union of workout and heart-rate zone time
+	RestingKcal      *int     `json:"-"`            // stored basal energy total, used to assemble Energy
 	StrengthMin      *int     `json:"strength_min"` // minutes of completed strength sessions, null without one
 	VolumeKG         *float64 `json:"volume_kg"`    // their Σ reps × kg, null without a session
 	SleepPerformance *int     `json:"sleep_performance"`
@@ -36,39 +38,146 @@ type DailyScore struct {
 	SleepActualMin   *int     `json:"sleep_actual_min"`
 	SleepDebtMin     *int     `json:"sleep_debt_min"`
 	// The need term by term (M4): need = base + strain + debt − nap credit.
-	SleepNeedBaseMin   *int           `json:"sleep_need_base_min"`
-	SleepNeedStrainMin *int           `json:"sleep_need_strain_min"`
-	SleepNeedDebtMin   *int           `json:"sleep_need_debt_min"`
-	SleepNeedNapMin    *int           `json:"sleep_need_nap_min"` // yesterday's naps, credited to last night
-	NapMin             *int           `json:"nap_min"`            // naps that day (credited to the next night)
-	SleepQuality       *int           `json:"sleep_quality"`
-	SleepConsistency   *int           `json:"sleep_consistency"`
-	HRVms              *float64       `json:"hrv_ms"`
-	RHR                *float64       `json:"rhr"`
-	RespRate           *float64       `json:"resp_rate"`
-	SpO2               *float64       `json:"spo2"`
-	HRVBaselineMS      *float64       `json:"hrv_baseline_ms"`    // 30-day baseline hrv_ms is scored against
-	RHRBaseline        *float64       `json:"rhr_baseline"`       // 30-day baseline rhr is scored against
-	BaselineDays       int            `json:"baseline_days"`      // nights behind the baselines, 0..30; typed, details' copy stays frozen (D20)
-	BaselineHRVDays    *int           `json:"baseline_hrv_days"`  // of the 30 scored days before, those with an HRV; nil: not known
-	BaselineRHRDays    *int           `json:"baseline_rhr_days"`  // … with a resting HR; baseline_days = min of the two
-	Calibrating        bool           `json:"calibrating"`        // baseline_days < 7, exactly (D20)
-	CalibratingReason  *string        `json:"calibrating_reason"` // Calibrating* when calibrating; nil otherwise or not known
-	Details            map[string]any `json:"details"`
-	ComputedAt         time.Time      `json:"computed_at"`
+	SleepNeedBaseMin   *int     `json:"sleep_need_base_min"`
+	SleepNeedStrainMin *int     `json:"sleep_need_strain_min"`
+	SleepNeedDebtMin   *int     `json:"sleep_need_debt_min"`
+	SleepNeedNapMin    *int     `json:"sleep_need_nap_min"` // yesterday's naps, credited to last night
+	NapMin             *int     `json:"nap_min"`            // naps that day (credited to the next night)
+	SleepQuality       *int     `json:"sleep_quality"`
+	SleepConsistency   *int     `json:"sleep_consistency"`
+	HRVms              *float64 `json:"hrv_ms"`
+	RHR                *float64 `json:"rhr"`
+	RespRate           *float64 `json:"resp_rate"`
+	SpO2               *float64 `json:"spo2"`
+	VO2Max             *float64 `json:"vo2max"`
+	VO2MaxDelta7D      *float64 `json:"vo2max_delta_7d"`
+	HRRBpm             *float64 `json:"hrr_bpm"`
+	HRVBaselineMS      *float64 `json:"hrv_baseline_ms"`    // 30-day baseline hrv_ms is scored against
+	RHRBaseline        *float64 `json:"rhr_baseline"`       // 30-day baseline rhr is scored against
+	BaselineDays       int      `json:"baseline_days"`      // nights behind the baselines, 0..30; typed, details' copy stays frozen (D20)
+	BaselineHRVDays    *int     `json:"baseline_hrv_days"`  // of the 30 scored days before, those with an HRV; nil: not known
+	BaselineRHRDays    *int     `json:"baseline_rhr_days"`  // … with a resting HR; baseline_days = min of the two
+	Calibrating        bool     `json:"calibrating"`        // baseline_days < 7, exactly (D20)
+	CalibratingReason  *string  `json:"calibrating_reason"` // Calibrating* when calibrating; nil otherwise or not known
+	// The two D334 day keys, typed (D336) so the app's export carries them (DailyScore has no details). Set by the
+	// api on read from details under the same rule as the keys: the current consent names RYFT Age and the row is
+	// of the heart-zone model or later; nil otherwise, never 0 for "unknown".
+	HeartZoneMinutes *int           `json:"heart_zone_minutes"`
+	HRMinutesAwake   *int           `json:"hr_minutes_awake"`
+	Details          map[string]any `json:"details"`
+	ComputedAt       time.Time      `json:"computed_at"`
 	// The scoring model that computed the row; nil before versions existed.
 	ModelVersion *string `json:"model_version"`
 	// Set by the api on read: scored, pending, waiting_for_sleep (today), stale (today).
 	ScoringState string `json:"scoring_state"`
+	// Computed on read for scored days; nil on the never-scored placeholder.
+	TrainingLoad    *TrainingLoad `json:"training_load"`
+	Energy          *DayEnergy    `json:"energy"` // assembled on read for a stored day
+	StrainTarget    *StrainTarget `json:"strain_target"`
+	SleepRegularity *int          `json:"sleep_regularity"`
+	SocialJetlagMin *int          `json:"social_jetlag_min"`
+	AthleteStatus   *string       `json:"athlete_status"`
 }
 
-// DayDetail is GET /v1/days/{day}: one day's score with its sleep, strain and workouts.
+// StrainTarget is a day's recommended strain range and the inputs that explain it.
+type StrainTarget struct {
+	Min            float64  `json:"min"`
+	Max            float64  `json:"max"`
+	Recovery       int      `json:"recovery"`
+	RecoverySource string   `json:"recovery_source"`
+	Form           *float64 `json:"form"`
+	FormState      *string  `json:"form_state"`
+	Reasons        []string `json:"reasons"`
+}
+
+// Strain target form states and reason values (D331).
+const (
+	FormFresh    = "fresh"
+	FormNeutral  = "neutral"
+	FormFatigued = "fatigued"
+
+	ReasonRecoveryHigh   = "recovery_high"
+	ReasonRecoveryMedium = "recovery_medium"
+	ReasonRecoveryLow    = "recovery_low"
+	ReasonLoadAboveUsual = "load_above_usual"
+	ReasonLoadBelowUsual = "load_below_usual"
+)
+
+// Fitness training-load states, a closed enum.
+const (
+	LoadStateBelow   = "below"
+	LoadStateOptimal = "optimal"
+	LoadStateAbove   = "above"
+)
+
+// TrainingLoad is the Fitness view's rolling load for one scored day.
+type TrainingLoad struct {
+	Cardio   LoadPart `json:"cardio"`
+	Muscular LoadPart `json:"muscular"`
+}
+
+// LoadPart describes acute load relative to the weekly average of the chronic window.
+type LoadPart struct {
+	Acute7D          float64  `json:"acute_7d"`
+	Chronic28DWeekly float64  `json:"chronic_28d_weekly"`
+	Ratio            *float64 `json:"ratio"`
+	OptimalLow       *float64 `json:"optimal_low"`
+	OptimalHigh      *float64 `json:"optimal_high"`
+	State            *string  `json:"state"`
+	DaysWithData     int      `json:"days_with_data"`
+	WindowDays       int      `json:"window_days"`
+}
+
+// Resting sources, missing parts and confidence levels are closed enums in v1.
+const (
+	RestingSourceHealthKit = "healthkit"
+	RestingSourceEstimated = "estimated"
+
+	EnergyPartActive  = "active"
+	EnergyPartIntake  = "intake"
+	EnergyPartResting = "resting"
+
+	EnergyConfidenceHigh   = "high"
+	EnergyConfidenceMedium = "medium"
+	EnergyConfidenceLow    = "low"
+)
+
+// DayEnergy is the day's intake, expenditure and net balance.
+type DayEnergy struct {
+	IntakeKcal    *int     `json:"intake_kcal"`
+	ActiveKcal    *int     `json:"active_kcal"`
+	RestingKcal   *int     `json:"resting_kcal"`
+	RestingSource *string  `json:"resting_source"`
+	NetKcal       *int     `json:"net_kcal"`
+	Missing       []string `json:"missing"` // lexicographic order, empty when every part is known
+	Confidence    *string  `json:"confidence"`
+	PartialDay    bool     `json:"partial_day"`
+}
+
+// DayDetail is GET /v1/days/{day}: one day's score with its sleep, strain, workouts and muscle freshness.
 // Sleep and Strain are null, not absent, when the day has no data for them.
 type DayDetail struct {
-	Score    DailyScore   `json:"score"`
-	Sleep    *SleepDetail `json:"sleep"`  // null when no sleep was recorded for the night
-	Strain   *DayStrain   `json:"strain"` // null when there was no heart-rate data
-	Workouts []Workout    `json:"workouts"`
+	Score    DailyScore        `json:"score"`
+	Sleep    *SleepDetail      `json:"sleep"`  // null when no sleep was recorded for the night
+	Strain   *DayStrain        `json:"strain"` // null when there was no heart-rate data
+	Workouts []Workout         `json:"workouts"`
+	Muscles  []MuscleFreshness `json:"muscles"` // null without a completed session, otherwise in Muscles order
+}
+
+// Muscle freshness states (D309).
+const (
+	FreshnessFresh      = "fresh"
+	FreshnessRecovering = "recovering"
+	FreshnessFatigued   = "fatigued"
+)
+
+// MuscleFreshness is one muscle's recovery from working sets as of the evaluation time.
+type MuscleFreshness struct {
+	Muscle        string     `json:"muscle"`
+	Freshness     int        `json:"freshness"`
+	State         string     `json:"state"`
+	LastTrainedAt *time.Time `json:"last_trained_at"`
+	Sets7d        int        `json:"sets_7d"`
 }
 
 // DayStrain is the load behind DailyScore.strain: heart rate plus the muscular

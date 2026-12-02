@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -24,15 +25,63 @@ const nutritionPrefix = "/v1/nutrition"
 
 type nutritionAdvancedKey struct{}
 
-func redactNutritionPath(next http.Handler) http.Handler {
+// redactPrivatePath wraps the api's whole mux: it sets what the access line says for the path of the routes whose
+// path holds a private value, before anything can answer the request (the mux's 301 to a cleaned path, a 401, a 429,
+// a gate, the mux's 405 and 404 all log the redacted path). Nutrition logs its prefix; the routes with a date or the
+// workout id log their pattern.
+func redactPrivatePath(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == nutritionPrefix || strings.HasPrefix(r.URL.Path, nutritionPrefix+"/") {
+		if logPath := privateLogPath(r.URL.Path); logPath != "" {
 			if info := httpx.Info(r.Context()); info != nil {
-				info.LogPath = nutritionPrefix
+				info.LogPath = logPath
 			}
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+const (
+	workoutsPrefix   = "/v1/workouts/"
+	workoutRPESuffix = "/rpe"
+)
+
+// datePaths are the routes whose path holds the user's day: whatever follows the prefix is logged as the placeholder
+// (RFT-75). The list routes without a date (GET /v1/days, GET /v1/coaching/daily-briefing) keep their path.
+var datePaths = []struct{ prefix, placeholder string }{
+	{"/v1/recovery/checkins/", "{date}"}, // the wake date
+	{"/v1/journal/", "{day}"},
+	{"/v1/days/", "{day}"},
+	{"/v1/coaching/feedback/", "{date}"},
+}
+
+// privateLogPath is what the access line logs instead of p, "" when the path holds nothing private. A path the mux
+// would clean first (`//`, `.`, `..`: it answers 301 before any route runs) is matched in its cleaned form too.
+func privateLogPath(p string) string {
+	if logPath := cleanLogPath(p); logPath != "" {
+		return logPath
+	}
+	if c := path.Clean(p); c != p {
+		return cleanLogPath(c)
+	}
+	return ""
+}
+
+func cleanLogPath(p string) string {
+	if p == nutritionPrefix || strings.HasPrefix(p, nutritionPrefix+"/") {
+		return nutritionPrefix
+	}
+	for _, d := range datePaths {
+		if strings.HasPrefix(p, d.prefix) {
+			return d.prefix + d.placeholder
+		}
+	}
+	// /v1/workouts/{id}/rpe, with or without a trailing slash, only: GET /v1/workouts/{id} keeps its path.
+	if rest, ok := strings.CutPrefix(p, workoutsPrefix); ok {
+		if id, ok := strings.CutSuffix(strings.TrimSuffix(rest, "/"), workoutRPESuffix); ok && id != "" && !strings.Contains(id, "/") {
+			return workoutsPrefix + "{id}" + workoutRPESuffix
+		}
+	}
+	return ""
 }
 
 func (h *handler) nutritionRoutes(mux *http.ServeMux) {
@@ -47,8 +96,10 @@ func (h *handler) nutritionRoutes(mux *http.ServeMux) {
 	}
 	register("POST", "/foods/search", nutritionBody(http.StatusOK, h.searchNutritionFoods))
 	register("POST", "/foods/barcode", nutritionBody(http.StatusOK, h.nutritionBarcode))
-	register("GET", "/foods/{id}", nutritionByID(h.st.Food))
+	register("GET", "/foods/{id}", h.nutritionFoodDetail)
 	register("GET", "/foods/{id}/portions", nutritionByID(h.st.FoodPortions))
+	register("PUT", "/foods/{id}/favorite", h.nutritionFoodFavorite(h.st.PutFoodFavorite))
+	erasure("/foods/{id}/favorite", h.nutritionFoodFavorite(h.st.DeleteFoodFavorite))
 	register("POST", "/foods/custom", nutritionBody(http.StatusOK, h.st.CreateCustomFood))
 	advanced("POST", "/foods/submissions", nutritionBody(http.StatusOK, h.st.SubmitFood))
 	register("POST", "/meals", h.createNutritionMeal)
@@ -152,6 +203,23 @@ func nutritionByID[O any](fn func(context.Context, uuid.UUID, uuid.UUID) (O, err
 		}
 		out, err := fn(r.Context(), userOf(r).ID, id)
 		nutritionAnswer(w, r, http.StatusOK, out, err)
+	}
+}
+
+func (h *handler) nutritionFoodDetail(w http.ResponseWriter, r *http.Request) {
+	nutritionByID(func(ctx context.Context, user, id uuid.UUID) (model.FoodDetail, error) {
+		return h.st.FoodForLanguage(ctx, user, id, r.URL.Query().Get("language"))
+	})(w, r)
+}
+
+func (h *handler) nutritionFoodFavorite(write func(context.Context, uuid.UUID, uuid.UUID) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := uuid.Parse(r.PathValue("id"))
+		if err != nil || id == uuid.Nil {
+			httpx.NotFound(w, r)
+			return
+		}
+		nutritionAnswer(w, r, http.StatusNoContent, nil, write(r.Context(), userOf(r).ID, id))
 	}
 }
 

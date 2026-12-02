@@ -77,7 +77,7 @@
         },
         {
           "title": "RYFT reads Apple Health",
-          "body": "Only the data types you allow, and only after you consent. The app syncs when you open it and in the background, encrypted, to servers in Frankfurt."
+          "body": "Only the data types you allow, and only after you consent. The app syncs when you open it and in the background, encrypted, to RYFT's servers in the EU."
         },
         {
           "title": "Four scores each morning",
@@ -188,7 +188,7 @@
       },
       "journal": {
         "title": "Journal",
-        "body": "A short morning sheet about yesterday: alcohol, caffeine, stress, feeling sick. After five days with and five without, RYFT shows how a habit moved your recovery the morning after, with a 90 % interval instead of a guess.",
+        "body": "A short morning sheet about yesterday: alcohol, caffeine, stress, feeling sick. After five days with and five without, RYFT shows how your recovery differed the morning after, with a 90 % interval instead of a guess: an association in your own data, not proof of a cause.",
         "behavior": "Alcohol",
         "effect": "Recovery −8.4 points",
         "interval": "90 % interval: −12.1 to −4.6",
@@ -203,12 +203,12 @@
           {
             "word": "Attention",
             "title": "Strain outpacing recovery",
-            "body": "Strain has been above 15 on four of the last seven days while recovery stayed under 60 %. Plan a lighter day."
+            "body": "Strain has been above 15 on four of the last seven days while recovery stayed under 60. A lighter day may give it room to come back."
           },
           {
             "word": "Notice",
             "title": "Bedtime drifting later",
-            "body": "Your bedtime has drifted later over the last 7 nights. Going to bed within the same half hour helps recovery."
+            "body": "Your bedtime has drifted later over the last 7 nights. A steadier bedtime can make it easier to fall asleep."
           },
           {
             "word": "Insight",
@@ -250,19 +250,19 @@
       "items": [
         {
           "title": "Hosted in the EU",
-          "body": "The RYFT servers and database run in Frankfurt, Germany. The privacy policy lists every processor."
+          "body": "The RYFT services run on Google Cloud in Belgium, and the database at Supabase in Frankfurt, Germany. The privacy policy lists every processor."
         },
         {
           "title": "Health data only with consent",
           "body": "RYFT asks for your explicit consent before the first upload. You can withdraw it in the app."
         },
         {
-          "title": "No ads, no tracking",
-          "body": "No advertising or analytics SDKs in the app. This website sets no cookies and loads nothing from third parties."
+          "title": "No ads, analytics only if you agree",
+          "body": "No advertising SDKs in the app. Usage analytics only with your consent, and never your health data. This website sets no cookies and loads nothing from third parties."
         },
         {
           "title": "Export and delete",
-          "body": "Profile → Data → Export my data. Profile → Account → Delete account removes everything at once."
+          "body": "Profile → Export data. Profile → Account → Delete account removes everything at once."
         }
       ],
       "link": "Read the privacy policy"
@@ -273,7 +273,7 @@
       "items": [
         {
           "q": "Which devices work?",
-          "a": "Any watch or ring that writes heart rate and sleep to Apple Health, for example an Apple Watch, or a Garmin or Oura through their own apps. You also need an iPhone with iOS 17 or later. An iPhone alone counts steps but measures no heart rate, so Strain, Recovery and Readiness stay empty without a watch or ring."
+          "a": "Any watch or ring that writes heart rate and sleep to Apple Health, for example an Apple Watch, or a Garmin or Oura through their own apps. You also need an iPhone with iOS 18.6 or later. An iPhone alone counts steps but measures no heart rate, so Strain, Recovery and Readiness stay empty without a watch or ring."
         },
         {
           "q": "Does RYFT cost anything?",
@@ -281,10 +281,10 @@
         },
         {
           "q": "Where is my data?",
-          "a": "On RYFT's servers and database in Frankfurt, Germany. Apple delivers sign-in with Apple and push notifications, and monitoring runs on Grafana Cloud in London. The privacy policy lists every processor and what each one receives."
+          "a": "RYFT's services run on Google Cloud in Belgium, and its database is at Supabase in Frankfurt, Germany. Apple delivers Sign in with Apple and push notifications. The privacy policy lists every processor and what each one receives."
         },
         {
-          "q": "How long until the scores are accurate?",
+          "q": "How long does RYFT need to learn my baseline?",
           "a": "Recovery compares each night with your own previous 30 days. Until 7 nights exist, RYFT uses population values and marks the day as calibrating. Enter your birth year or your measured maximum heart rate in the app, and Strain is closer from the first day."
         },
         {
@@ -301,7 +301,7 @@
         },
         {
           "q": "How do I delete my data?",
-          "a": "In the app: Profile → Account → Delete account. It removes everything RYFT stores about you at once. To keep a copy first, use Profile → Data → Export my data."
+          "a": "In the app: Profile → Account → Delete account. It removes everything RYFT stores about you at once. To keep a copy first, use Profile → Export data."
         },
         {
           "q": "What happens if I withdraw my consent?",
@@ -309,13 +309,13 @@
         },
         {
           "q": "How do I join?",
-          "a": "The beta runs on TestFlight and needs an invite code. The beta page explains the steps."
+          "a": "The beta runs on TestFlight and is invite-only. The beta page explains the steps."
         }
       ]
     },
     "cta": {
       "title": "Try RYFT in the beta",
-      "body": "Free, on TestFlight, with an invite code.",
+      "body": "Free, on TestFlight, by invitation.",
       "button": "Join the beta"
     }
   },
@@ -328,7 +328,7 @@
     "who": {
       "title": "Who it's for",
       "items": [
-        "You have an iPhone with iOS 17 or later.",
+        "You have an iPhone with iOS 18.6 or later.",
         "You wear a watch or ring that writes heart rate and sleep to Apple Health.",
         "You want to see your numbers, and you're fine telling us when one looks wrong."
       ]
@@ -345,8 +345,8 @@
           "body": "Get TestFlight from the App Store, then open the RYFT link from your invite."
         },
         {
-          "title": "Redeem your code",
-          "body": "Open RYFT, create an account or sign in, and enter your invite code."
+          "title": "Sign in",
+          "body": "Open RYFT and sign in with Apple."
         },
         {
           "title": "Allow Apple Health",
@@ -414,7 +414,7 @@
         "title": "Export your data",
         "items": [
           "Open RYFT and go to Profile.",
-          "Under Data, tap Export my data.",
+          "Tap Export data, below the settings.",
           "Save or share the JSON file it creates."
         ]
       },
@@ -426,13 +426,11 @@
           "Confirm. Everything RYFT stores about you is removed at once."
         ]
       },
-      "alt": "The Account card in RYFT's Profile: buttons for Change password, Log out and, in red, Delete account."
+      "alt": "The Account card in RYFT's Profile: buttons for Log out and, in red, Delete account."
     },
     "contact": {
       "title": "Write to us",
-      "button": "Email support",
-      "response": "How soon we answer:",
-      "responseTodo": "TODO(user): response time, e.g. within two working days"
+      "button": "Email support"
     }
   },
   "licenses": {
@@ -440,7 +438,7 @@
     "description": "The open-source software and the typeface in the RYFT app and on this website, with every licence in full.",
     "label": "Open source",
     "copyright": "RYFT, the app, this website and their designs: © {year} {holder}. All rights reserved.",
-    "holderTodo": "TODO(user): rights holder, as in the legal notice",
+    "holder": "the provider named in the legal notice",
     "intro": "RYFT is built on open-source software and the Satoshi typeface. The app shows the same list under Profile → About → Licences.",
     "app": "In the app",
     "appIntro": "Swift packages at the versions the app pins, and the typeface.",
@@ -449,6 +447,15 @@
     "source": "Source",
     "text": "Licence text",
     "noText": "The package ships no separate licence file; it declares {license}. See its source.",
-    "count": "{n} components"
+    "count": "{n} components",
+    "data": "Data sources",
+    "dataIntro": "The food catalog in the app is compiled from public datasets that RYFT imports in advance.",
+    "blsCitation": "Max Rubner-Institut (2025): Bundeslebensmittelschlüssel (BLS), Version 4.0 — Deutsche Nährstoffdatenbank. Karlsruhe.",
+    "doi": "DOI:",
+    "blsDoi": "10.25826/Data20251217-134202-0",
+    "blsDoiUrl": "https://doi.org/10.25826/Data20251217-134202-0",
+    "blsChanges": "RYFT converted a selection of nutrients to its units, added search terms and left out foods that duplicate a curated staple.",
+    "blsLicence": "Licensed under CC BY 4.0:",
+    "ccBy4Url": "https://creativecommons.org/licenses/by/4.0/"
   }
 }

@@ -174,6 +174,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		n2r:       h.refreshN2R,
 		coaching:  h.refreshCoaching,
 		wearables: h.processWearables,
+		ageSweep:  st.SweepRyftAgeWeeks,
 
 		connect: h.conn.ticks(),
 	}.ticks()...)
@@ -218,7 +219,7 @@ type muxOptions struct {
 // per-user limit, the admin routes and a JSON 404 for the rest. The tick sits beside
 // /v1, outside both (D218): its token is the push service account's, which the
 // transport's verifier checks, and Cloud Scheduler is no user to limit.
-func newMux(h *handler, o muxOptions) *http.ServeMux {
+func newMux(h *handler, o muxOptions) http.Handler {
 	log, verifier, adminCfg := o.log, o.verifier, o.admin
 	mux := http.NewServeMux()
 	httpx.Health(mux, o.ready)
@@ -233,8 +234,12 @@ func newMux(h *handler, o muxOptions) *http.ServeMux {
 	api.HandleFunc("POST /v1/me/connections/{provider}/confirm", h.conn.confirm)
 	api.HandleFunc("DELETE /v1/me/connections/{provider}", h.conn.disconnect)
 	api.HandleFunc("GET /v1/model", h.modelInfo)
+	api.HandleFunc("GET /v1/age", h.getAge) // RYFT Age and its beta gate (D333–D336)
 	api.HandleFunc("GET /v1/me", h.me)
 	api.HandleFunc("GET /v1/me/sync", h.syncStatus)
+	api.HandleFunc("GET /v1/me/status", h.getStatus)
+	api.HandleFunc("PUT /v1/me/status", h.putStatus)
+	api.HandleFunc("DELETE /v1/me/status", h.deleteStatus)
 	api.HandleFunc("GET "+nutritionDiaryExportPath, h.exportNutritionDiary)
 	api.HandleFunc("PATCH /v1/me", h.patchMe)
 	api.HandleFunc("POST /v1/me/apple-authorization", h.appleAuthorization)
@@ -255,22 +260,22 @@ func newMux(h *handler, o muxOptions) *http.ServeMux {
 	api.HandleFunc("GET /v1/insights", h.insights)
 	api.HandleFunc("POST /v1/recompute", h.recompute)
 	api.HandleFunc("GET /v1/exercises", h.exercises)
-	api.HandleFunc("POST /v1/exercises", h.createExercise)
-	api.HandleFunc("PATCH /v1/exercises/{id}", h.patchExercise)
+	api.HandleFunc("POST /v1/exercises", h.writeConsent(h.createExercise)) // the six Train writes need consent (D338, writeConsent: warn acts as on); DELETEs and GETs stay open
+	api.HandleFunc("PATCH /v1/exercises/{id}", h.writeConsent(h.patchExercise))
 	api.HandleFunc("DELETE /v1/exercises/{id}", h.archiveExercise)
 	api.HandleFunc("GET /v1/exercises/{id}/history", h.exerciseHistory)
 	api.HandleFunc("GET /v1/plans", h.plans)
 	api.HandleFunc("GET /v1/plans/today", h.planToday)
 	api.HandleFunc("DELETE /v1/plans/enrollment", h.unenroll)
 	api.HandleFunc("GET /v1/plans/{id}", h.plan)
-	api.HandleFunc("PUT /v1/plans/{id}", h.putPlan)
+	api.HandleFunc("PUT /v1/plans/{id}", h.writeConsent(h.putPlan))
 	api.HandleFunc("DELETE /v1/plans/{id}", h.deletePlan)
-	api.HandleFunc("POST /v1/plans/{id}/enroll", h.enroll)
+	api.HandleFunc("POST /v1/plans/{id}/enroll", h.writeConsent(h.enroll))
 	api.HandleFunc("GET /v1/sessions", h.sessions)
 	api.HandleFunc("GET /v1/sessions/{id}", h.session)
-	api.HandleFunc("PUT /v1/sessions/{id}", h.putSession)
+	api.HandleFunc("PUT /v1/sessions/{id}", h.writeConsent(h.putSession))
 	api.HandleFunc("DELETE /v1/sessions/{id}", h.deleteSession)
-	api.HandleFunc("POST /v1/sessions/{id}/complete", h.completeSession)
+	api.HandleFunc("POST /v1/sessions/{id}/complete", h.writeConsent(h.completeSession))
 	api.HandleFunc("GET /v1/behaviors", h.behaviors)
 	api.HandleFunc("PATCH /v1/behaviors", h.patchBehaviors)
 	api.HandleFunc("POST /v1/behaviors", h.createBehavior)
@@ -284,6 +289,7 @@ func newMux(h *handler, o muxOptions) *http.ServeMux {
 	// Nutrition inherits the authenticated v1 chain and has its own rollout flag (D265, D266).
 	h.nutritionRoutes(api)
 	h.coachingRoutes(api)
+	h.recoveryRoutes(api)
 	api.HandleFunc("/v1/", httpx.NotFound)
 	limits := ratelimit.NewUserLimits()
 	authOpts := auth.Options{
@@ -292,6 +298,7 @@ func newMux(h *handler, o muxOptions) *http.ServeMux {
 		Limit: func(r *http.Request, p auth.Principal) (string, bool, time.Duration) {
 			return limits.Allow(r, p.UserID.String())
 		},
+		SmokeAllow: smokeAllow, // DELETE /v1/me and the import share these options
 	}
 	// Account deletion skips the user lookup (a deleted account gets 401 from
 	// it) so that a retry after a failed Supabase call still reaches the
@@ -311,7 +318,7 @@ func newMux(h *handler, o muxOptions) *http.ServeMux {
 	// app token, the beta gate, then the routes. DELETE /v1/me above and /v1/admin/* below are not
 	// wrapped: they never need an app token.
 	attest := appAttestGate(o.attest, log)
-	mux.Handle("/v1/", redactNutritionPath(auth.Middleware(authOpts, attest(betaGate(o.gate, httpx.Timeout(readTimeout, httpx.WithRoutes(api)))))))
+	mux.Handle("/v1/", auth.Middleware(authOpts, attest(betaGate(o.gate, httpx.Timeout(readTimeout, httpx.WithRoutes(api))))))
 	// The training import gets 50 s instead of readTimeout, like a sync (D129).
 	mux.Handle("POST /v1/train/import", importRoute(authOpts, o.gate, attest, h.trainImport))
 	// The operator's routes: ADMIN_API_KEY, or an allow-listed operator's Supabase token (only with
@@ -327,7 +334,8 @@ func newMux(h *handler, o muxOptions) *http.ServeMux {
 		mux.HandleFunc("/v1/admin/", httpx.NotFound)
 	}
 	mux.HandleFunc("/", httpx.NotFound)
-	return mux
+	// Outermost, so the mux's 301 to a cleaned path logs no date either (RFT-75, D305).
+	return redactPrivatePath(mux)
 }
 
 // readTimeout bounds the work of one API request (reads are a few queries).
@@ -343,9 +351,24 @@ func requestID(r *http.Request) string {
 
 // ensureUser finds or creates the caller's user row from the verified token.
 // A deleted account's token is rejected like any other bad token.
-func ensureUser(st *store.Store) func(context.Context, auth.Principal) (model.User, error) {
+// The smoke account's token (D286) never creates a row and must be the account bound in
+// smoke_account, checked first on every request and before any write: a wrong SMOKE_USER_ID is a
+// 401 that touches no user's row, never a pass.
+func ensureUser(st userStore) func(context.Context, auth.Principal) (model.User, error) {
 	return func(ctx context.Context, p auth.Principal) (model.User, error) {
-		u, err := st.EnsureUser(ctx, store.Identity{ID: p.UserID, Email: p.Email, Provider: p.Provider, Name: p.Name})
+		if p.Smoke {
+			bound, err := st.IsSmokeAccount(ctx, p.UserID)
+			switch {
+			case err != nil:
+				return model.User{}, err // a 503: cannot tell, so no pass
+			case !bound:
+				return model.User{}, auth.Unauthorized("smoke_unbound", nil)
+			}
+		}
+		u, err := st.EnsureUser(ctx, store.Identity{ID: p.UserID, Email: p.Email, Provider: p.Provider, Name: p.Name, MustExist: p.Smoke})
+		if p.Smoke && (errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrDeleted)) {
+			return u, auth.Unauthorized("smoke_unknown_user", nil)
+		}
 		if errors.Is(err, store.ErrDeleted) {
 			return u, auth.Unauthorized("deleted", err)
 		}
@@ -370,6 +393,13 @@ type handler struct {
 	accounts      *accounts
 	engine        *scoring.Engine // pure scoring with store lookups, for session completion
 	beta          config.Beta
+	// Profile policy and request time can be pinned in tests. The policy check also gates
+	// sync.fitness_types in /v1/config; nil is model.NamesProfileBody.
+	profilePolicyNames func(string) bool
+	profileClock       func() time.Time
+	agePolicyNames     func(string) bool // nil uses model.NamesRyftAge
+	ageSaveBudget      time.Duration     // 0 uses the const ageSaveBudget; tests force a timeout with it
+	statusPolicyNames  func(string) bool // nil uses model.NamesAthleteStatus
 	// emails answers the confirmed email of an account, for a code bound to an email; nil: no code binds.
 	emails inviteEmails
 	// binding says whether email-bound invites work now (the Supabase project confirms emails); nil: they do not.
@@ -389,6 +419,13 @@ type handler struct {
 	attestMode config.Mode
 }
 
+func (h *handler) agePolicy() func(string) bool {
+	if h.agePolicyNames != nil {
+		return h.agePolicyNames
+	}
+	return model.NamesRyftAge
+}
+
 func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 	u, err := h.withSources(r, userOf(r))
 	if err == nil {
@@ -396,6 +433,10 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+	if u, err = h.withWeight(r, u); err != nil {
+		profileFail(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, 200, u)
@@ -423,6 +464,10 @@ func (h *handler) withSources(r *http.Request, u model.User) (model.User, error)
 }
 
 func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
+	now := time.Now()
+	if h.profileClock != nil {
+		now = h.profileClock()
+	}
 	var p model.UserPatch
 	if err := httpx.ReadJSON(w, r, &p, httpx.MaxBodyDefault); err != nil {
 		httpx.WriteDecodeError(w, err)
@@ -444,7 +489,7 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, 422, "max_hr sets it by hand; it cannot go with max_hr_manual false")
 		return
 	}
-	year := time.Now().UTC().Year()
+	year := now.UTC().Year()
 	if p.BirthYear != nil && !scoring.ValidBirthYear(*p.BirthYear, year) {
 		httpx.WriteError(w, 422, fmt.Sprintf("birth_year must be %d to %d", scoring.MinBirthYear, year-scoring.MinAge))
 		return
@@ -461,14 +506,43 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	u, err := h.st.UpdateUser(r.Context(), userOf(r).ID, p, estimate)
+	if p.Goal.Value != nil && !scoring.ValidGoal(*p.Goal.Value) {
+		httpx.WriteError(w, 422, "invalid goal")
+		return
+	}
+	if p.Sex.Value != nil && !scoring.ValidSex(*p.Sex.Value) {
+		httpx.WriteError(w, 422, "invalid sex")
+		return
+	}
+	if p.WeightKG.Value != nil && !scoring.ValidWeightKG(*p.WeightKG.Value) {
+		httpx.WriteError(w, 422, "weight_kg out of range")
+		return
+	}
+	current := userOf(r)
+	namesProfileBody := h.profilePolicy()
+	if p.SetsProfileBody() && (current.Consent == nil || !namesProfileBody(current.Consent.PolicyVersion)) {
+		profileConsentRequired(w, r)
+		return
+	}
+	if p.WeightKG.Value != nil {
+		p.WeightKG.Value = ptr(scoring.RoundWeightKG(*p.WeightKG.Value))
+	}
+	u, err := h.st.UpdateUserAt(r.Context(), current.ID, p, estimate, now, namesProfileBody)
+	if errors.Is(err, store.ErrProfileConsentRequired) {
+		profileConsentRequired(w, r)
+		return
+	}
 	if err != nil {
-		httpx.Fail(w, r, err)
+		profileFail(w, r, err)
 		return
 	}
 	h.cache.forget(u.ID) // max_hr and the baseline feed cards
 	if u, err = h.withSources(r, u); err != nil {
 		httpx.Fail(w, r, err)
+		return
+	}
+	if u, err = h.withWeight(r, u); err != nil {
+		profileFail(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, 200, u)
@@ -512,6 +586,7 @@ func (h *handler) recompute(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusTooManyRequests, "a recompute was requested less than a minute ago")
 		return
 	}
+	h.rescoreStaleCheckins(r) // a model bump rescores stored check-ins here (D292)
 	ev := model.IngestedEvent{UserID: u.ID, Days: []string{req.From, req.To}, Reason: "recompute", RequestID: requestID(r)}
 	dedup := fmt.Sprintf("recompute:%s:%s:%s", u.ID, req.From, req.To)
 	if err := h.bus.PublishIngested(r.Context(), ev, dedup); err != nil {

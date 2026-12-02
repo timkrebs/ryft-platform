@@ -49,8 +49,9 @@ var crud = []string{"SELECT", "INSERT", "UPDATE", "DELETE"}
 var (
 	journalTables = []string{"behaviors", "user_behaviors", "journal_days", "journal_entries"}
 	betaTables    = []string{"consents", "beta_invite_codes", "user_sources", "feedback", "admin_audit", "score_queue", "outbox", "admin_accounts", "beta_invite_uses",
-		"app_attest_keys", "app_attest_challenges",
-		"connections", "connection_tokens", "connection_pending", "connection_states", "connection_deregistrations", "provider_inbox"}
+		"app_attest_keys", "app_attest_challenges", "smoke_account",
+		"connections", "connection_tokens", "connection_pending", "connection_states", "connection_deregistrations", "provider_inbox",
+		"recovery_checkins", "workout_ratings", "athlete_status_periods", "ryft_age_weeks"}
 )
 
 // trainTables are migration 0011's.
@@ -68,6 +69,10 @@ var grants = map[string]map[string][]string{
 		// deleted_users: only the id column (below), never the stored Apple token
 		// 0042: the inbox is ingest's; connections only by column (below), never a token, pending grant or state.
 		"provider_inbox": crud,
+		// 0060: the operator writes smoke_account (scripts/sql/bind_smoke_account.sql); ingest only reads it.
+		"smoke_account": {"SELECT"},
+		// 0065 (D293): the same-source fold, run by ingest's sync, moves a dropped duplicate's rating to the
+		// survivor: column grants only (below), no table-level privilege, no DELETE. recovery_checkins: none.
 	},
 	"ryft_scoring": {
 		"users": {"SELECT"}, "devices": {"SELECT"}, "samples": {"SELECT"}, "sleep_segments": {"SELECT"},
@@ -91,11 +96,16 @@ var grants = map[string]map[string][]string{
 		"admin_audit": {"SELECT", "INSERT"}, "score_queue": {"SELECT", "DELETE"}, "outbox": {"SELECT", "INSERT", "DELETE"},
 		"admin_accounts":   {"SELECT"}, // 0032: the owner writes it (the SQL editor), the api only reads
 		"beta_invite_uses": crud,       // 0033: UPDATE because a merge moves rows
+		// 0060: read only; the cascade from users removes the binding, no service writes it.
+		"smoke_account": {"SELECT"},
 		// 0037: the api alone; a key's counter and last use are updated, a challenge never is.
 		"app_attest_keys": crud, "app_attest_challenges": {"SELECT", "INSERT", "DELETE"},
 		// 0042: the api alone holds the OAuth side; a state is never updated; the inbox only by column (below).
 		"connections": crud, "connection_tokens": crud, "connection_pending": crud, "connection_deregistrations": crud,
 		"connection_states": {"SELECT", "INSERT", "DELETE"}, "provider_inbox": {"DELETE"},
+		// 0064, 0065 (D291–D293): the api alone writes a check-in and a rating; no other service reads a check-in.
+		// 0082 (D332): the api alone reads and writes the status periods.
+		"recovery_checkins": crud, "workout_ratings": crud, "athlete_status_periods": crud, "ryft_age_weeks": crud,
 		"exercises": crud, "plans": crud, "plan_days": crud, "plan_exercises": crud, "plan_enrollments": crud,
 		"sessions": crud, "session_exercises": crud, "session_sets": crud, "personal_records": crud,
 	},
@@ -143,13 +153,25 @@ func TestServiceRoleGrants(t *testing.T) {
 	}
 	// scoring may write only the load columns of a workout, and of a session.
 	for col, want := range map[string]bool{"strain": true, "trimp": true, "zone_minutes": true, "muscular_load": true,
-		"session_id": true, "model_version": true, "start_at": false, "avg_hr": false, "activity": false} {
+		"session_id": true, "model_version": true, "avg_hr": false, "activity": false, "source": false, "user_id": false,
+		// 0065: no grant on the times; a session's own workout follows its session through scoring_follow_session_times (D300)
+		"start_at": false, "end_at": false} {
 		var has bool
 		if err := pool.QueryRow(ctx, `SELECT has_column_privilege('ryft_scoring', 'public.workouts', $1, 'UPDATE')`, col).Scan(&has); err != nil {
 			t.Fatal(err)
 		}
 		if has != want {
 			t.Errorf("ryft_scoring UPDATE workouts.%s: %v, want %v", col, has, want)
+		}
+	}
+	// ...and the function that moves them is scoring's alone.
+	for role, want := range map[string]bool{"ryft_scoring": true, "ryft_api": false, "ryft_ingest": false} {
+		var has bool
+		if err := pool.QueryRow(ctx, `SELECT has_function_privilege($1, 'public.scoring_follow_session_times(uuid, uuid)', 'EXECUTE')`, role).Scan(&has); err != nil {
+			t.Fatal(err)
+		}
+		if has != want {
+			t.Errorf("%s EXECUTE scoring_follow_session_times: %v, want %v", role, has, want)
 		}
 	}
 	// api may move a merged account's raw data: the owner column only (0024, D90).
@@ -183,7 +205,8 @@ func TestServiceRoleGrants(t *testing.T) {
 			}
 		}
 	}
-	for col, want := range map[string]bool{"scored_at": true, "queued_at": false, "day": false, "user_id": false} {
+	// 0067 (D301): scoring also writes why it closed a row without scoring it.
+	for col, want := range map[string]bool{"scored_at": true, "closed_reason": true, "queued_at": false, "day": false, "user_id": false} {
 		var has bool
 		if err := pool.QueryRow(ctx, `SELECT has_column_privilege('ryft_scoring', 'public.score_queue', $1, 'UPDATE')`, col).Scan(&has); err != nil {
 			t.Fatal(err)
@@ -193,7 +216,7 @@ func TestServiceRoleGrants(t *testing.T) {
 		}
 	}
 	// notify may only stamp a delivered push on its token (0023).
-	for col, want := range map[string]bool{"last_success_at": true, "token": false, "env": false, "user_id": false} {
+	for col, want := range map[string]bool{"last_success_at": true, "token": false, "env": false, "user_id": false, "auth_iat": false} {
 		var has bool
 		if err := pool.QueryRow(ctx, `SELECT has_column_privilege('ryft_notify', 'public.push_tokens', $1, 'UPDATE')`, col).Scan(&has); err != nil {
 			t.Fatal(err)
@@ -302,6 +325,10 @@ func TestServiceRoleGrants(t *testing.T) {
 		{"ryft_scoring", "daily_scores", "hrv_metric", "UPDATE", true}, {"ryft_scoring", "daily_scores", "coverage", "INSERT", true},
 		{"ryft_scoring", "daily_scores", "score_status", "UPDATE", true}, {"ryft_scoring", "connections", "status", "SELECT", false},
 		{"ryft_api", "daily_scores", "hrv_metric", "SELECT", true}, {"ryft_api", "daily_scores", "coverage", "UPDATE", false},
+		// 0085 (D336): the api strips the per-day heart-zone keys from details and changes no other column.
+		{"ryft_api", "daily_scores", "details", "UPDATE", true}, {"ryft_api", "daily_scores", "readiness", "UPDATE", false},
+		{"ryft_api", "daily_scores", "model_version", "UPDATE", false}, {"ryft_api", "daily_scores", "details", "INSERT", false},
+		{"ryft_notify", "daily_scores", "details", "UPDATE", false}, {"ryft_ingest", "daily_scores", "details", "UPDATE", false},
 		{"ryft_api", "samples", "origin", "UPDATE", false}, {"ryft_api", "samples", "vendor", "SELECT", true},
 		{"ryft_notify", "samples", "origin", "SELECT", false}, {"ryft_notify", "samples", "vendor", "SELECT", false},
 		{"ryft_notify", "daily_scores", "hrv_metric", "SELECT", false}, {"ryft_notify", "daily_scores", "coverage", "SELECT", false},
@@ -314,6 +341,60 @@ func TestServiceRoleGrants(t *testing.T) {
 		}
 		if has != c.want {
 			t.Errorf("%s %s %s.%s: %v, want %v", c.role, c.priv, c.table, c.col, has, c.want)
+		}
+	}
+	// 0067 (D297, D301): the api reads when an inbox row arrived and still never a payload or a record id, and
+	// still writes nothing of the inbox; scoring writes the queue's closed_reason (and nothing of the key); the
+	// api only reads it (it has no UPDATE of the column), ingest's table-wide UPDATE is unchanged and notify
+	// sees neither table.
+	for _, c := range []struct {
+		role, table, col, priv string
+		want                   bool
+	}{
+		{"ryft_api", "provider_inbox", "received_at", "SELECT", true}, {"ryft_api", "provider_inbox", "received_at", "UPDATE", false},
+		{"ryft_api", "provider_inbox", "received_at", "INSERT", false}, {"ryft_api", "provider_inbox", "payload", "SELECT", false},
+		{"ryft_api", "provider_inbox", "record_id", "SELECT", false}, {"ryft_api", "provider_inbox", "payload_sha256", "SELECT", false},
+		{"ryft_api", "provider_inbox", "error", "SELECT", false}, {"ryft_api", "provider_inbox", "processed_at", "SELECT", false},
+		{"ryft_scoring", "provider_inbox", "received_at", "SELECT", false}, {"ryft_notify", "provider_inbox", "received_at", "SELECT", false},
+		{"ryft_ingest", "provider_inbox", "received_at", "SELECT", true}, {"ryft_ingest", "provider_inbox", "received_at", "UPDATE", true},
+		{"ryft_scoring", "score_queue", "closed_reason", "UPDATE", true}, {"ryft_scoring", "score_queue", "closed_reason", "SELECT", true},
+		{"ryft_scoring", "score_queue", "closed_reason", "INSERT", false}, {"ryft_scoring", "score_queue", "scored_at", "UPDATE", true},
+		{"ryft_scoring", "score_queue", "queued_at", "UPDATE", false}, {"ryft_scoring", "score_queue", "user_id", "UPDATE", false},
+		{"ryft_api", "score_queue", "closed_reason", "SELECT", true}, {"ryft_api", "score_queue", "closed_reason", "UPDATE", false},
+		{"ryft_api", "score_queue", "closed_reason", "INSERT", false},
+		{"ryft_ingest", "score_queue", "closed_reason", "SELECT", true}, {"ryft_ingest", "score_queue", "closed_reason", "UPDATE", true},
+		{"ryft_notify", "score_queue", "closed_reason", "SELECT", false}, {"ryft_notify", "score_queue", "closed_reason", "UPDATE", false},
+	} {
+		var has bool
+		if err := pool.QueryRow(ctx, `SELECT has_column_privilege($1, $2, $3, $4)`, c.role, "public."+c.table, c.col, c.priv).Scan(&has); err != nil {
+			t.Fatal(err)
+		}
+		if has != c.want {
+			t.Errorf("%s %s %s.%s: %v, want %v", c.role, c.priv, c.table, c.col, has, c.want)
+		}
+	}
+	// 0065: ingest's fold may read the key columns and updated_at and repoint a rating (workout_id, updated_at); it
+	// never reads or writes a value, creates one or deletes one (a dropped copy's rating goes with its workout).
+	for _, c := range []struct {
+		role, col, priv string
+		want            bool
+	}{
+		{"ryft_ingest", "user_id", "SELECT", true}, {"ryft_ingest", "workout_id", "SELECT", true}, {"ryft_ingest", "updated_at", "SELECT", true},
+		{"ryft_ingest", "session_rpe", "SELECT", false}, {"ryft_ingest", "created_at", "SELECT", false},
+		{"ryft_ingest", "workout_id", "UPDATE", true}, {"ryft_ingest", "updated_at", "UPDATE", true},
+		{"ryft_ingest", "session_rpe", "UPDATE", false}, {"ryft_ingest", "user_id", "UPDATE", false},
+		{"ryft_ingest", "session_rpe", "INSERT", false}, {"ryft_ingest", "workout_id", "INSERT", false},
+		{"ryft_api", "session_rpe", "UPDATE", true}, {"ryft_api", "session_rpe", "INSERT", true},
+		{"ryft_scoring", "session_rpe", "SELECT", false}, {"ryft_notify", "session_rpe", "SELECT", false},
+		// scoring's re-attach moves a rating off a workout it deletes: the key columns, never the value.
+		{"ryft_scoring", "workout_id", "SELECT", true}, {"ryft_scoring", "user_id", "SELECT", true},
+		{"ryft_scoring", "workout_id", "UPDATE", true}, {"ryft_scoring", "updated_at", "UPDATE", true},
+		{"ryft_scoring", "session_rpe", "UPDATE", false}, {"ryft_scoring", "user_id", "UPDATE", false},
+		{"ryft_scoring", "session_rpe", "INSERT", false}, {"ryft_scoring", "workout_id", "INSERT", false},
+		{"ryft_notify", "workout_id", "SELECT", false},
+	} {
+		if has := scalar[bool](t, pool, `SELECT has_column_privilege($1, 'public.workout_ratings', $2, $3)`, c.role, c.col, c.priv); has != c.want {
+			t.Errorf("%s %s workout_ratings.%s: %v, want %v", c.role, c.priv, c.col, has, c.want)
 		}
 	}
 	// 0042: each queue's sequence belongs to its one writer.
@@ -451,6 +532,46 @@ func TestServiceRolesLogInAndPassRLS(t *testing.T) {
 	}
 
 	api := asRole(t, dsn, "ryft_api", testsupport.RolePassword("ryft_api"))
+	if !scalar[bool](t, pool, `SELECT relrowsecurity FROM pg_class WHERE oid='public.ryft_age_weeks'::regclass`) {
+		t.Fatal("RYFT Age weeks must enable RLS")
+	}
+	for _, role := range []string{"anon", "authenticated", "service_role"} {
+		if scalar[bool](t, pool, `SELECT has_table_privilege($1, 'public.ryft_age_weeks', 'SELECT,INSERT,UPDATE,DELETE')`, role) {
+			t.Fatalf("%s has a Data API grant on RYFT Age weeks", role)
+		}
+	}
+	const insertAge = `INSERT INTO ryft_age_weeks
+		(user_id, week_end, window_from, status, chronological_age, age, delta, confidence, valid_weeks, components, model_version, inputs_digest)
+		VALUES ($1, '2026-11-29', '2026-08-31', 'ok', $2, 25, 0, 'high', 5, '[]', '2026.11.3', decode('', 'hex'))`
+	if _, err := api.Exec(ctx, insertAge, id, 17); err == nil {
+		t.Fatal("RYFT Age weeks admitted an underage week")
+	}
+	if _, err := api.Exec(ctx, insertAge, id, 25); err != nil {
+		t.Fatalf("api writes RYFT Age through RLS: %v", err)
+	}
+	if err := api.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, id).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("api reads RYFT Age through RLS: %v", err)
+	}
+
+	// 0085: the strip of the per-day keys is the api's one write to daily_scores, and it reaches details alone.
+	if _, err := scoring.Exec(ctx, `UPDATE daily_scores SET details='{"heart_zone_minutes":4,"hr_minutes_awake":9,"hr_minutes":7}'
+		WHERE user_id=$1 AND day=current_date`, id); err != nil {
+		t.Fatalf("scoring stores details: %v", err)
+	}
+	if ct, err := api.Exec(ctx, `UPDATE daily_scores SET details = details - 'heart_zone_minutes' - 'hr_minutes_awake'
+		WHERE user_id=$1`, id); err != nil || ct.RowsAffected() != 1 {
+		t.Fatalf("api strips the day keys: %v %v", ct, err)
+	}
+	if n := scalar[int](t, pool, `SELECT count(*) FROM daily_scores WHERE user_id=$1 AND details = '{"hr_minutes":7}'::jsonb`, id); n != 1 {
+		t.Fatal("the strip must leave every other key of details")
+	}
+	for _, q := range []string{`UPDATE daily_scores SET readiness=1 WHERE user_id=$1`,
+		`UPDATE daily_scores SET details = '{}', model_version='x' WHERE user_id=$1`} {
+		if _, err := api.Exec(ctx, q, id); err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Fatalf("api must change no other column of daily_scores (%s): %v", q, err)
+		}
+	}
+
 	if _, err := api.Exec(ctx, `DELETE FROM samples WHERE user_id=$1`, id); err != nil {
 		t.Fatalf("api deletes an account's rows: %v", err)
 	}

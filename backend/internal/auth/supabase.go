@@ -194,7 +194,12 @@ func (s *Supabase) Verify(ctx context.Context, token string) (Principal, error) 
 	if name == "" {
 		name = c.UserMetadata.Name
 	}
+	var issued time.Time
+	if c.IssuedAt != nil {
+		issued = c.IssuedAt.Time
+	}
 	return Principal{
+		IssuedAt: issued,
 		UserID:   id,
 		Email:    clip(c.Email, 320),
 		Provider: clip(c.AppMetadata.Provider, 64),

@@ -24,7 +24,11 @@ func (h *handler) remoteConfig(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	out := flags.Evaluate(all, userOf(r).ID)
+	user := userOf(r)
+	out := flags.Evaluate(all, user.ID)
+	if out[model.FlagSyncFitnessTypes] {
+		out[model.FlagSyncFitnessTypes] = user.Consent != nil && h.profilePolicy()(user.Consent.PolicyVersion)
+	}
 	for k, on := range out {
 		metrics.FlagEvaluations.WithLabelValues(k, onOff(on)).Inc()
 	}
@@ -109,6 +113,18 @@ func (a admin) putFlag(w http.ResponseWriter, r *http.Request) {
 	if msg != "" {
 		metrics.AdminRequests.WithLabelValues("invalid").Inc()
 		httpx.WriteError(w, 422, msg)
+		return
+	}
+	// A deleted account's id is refused (D328): DeleteUser removed it from every list, a PUT must not put it back.
+	deleted, err := a.h.st.DeletedUserIDs(r.Context(), in.AllowUserIDs)
+	if err != nil {
+		metrics.AdminRequests.WithLabelValues("error").Inc()
+		httpx.Fail(w, r, err)
+		return
+	}
+	if len(deleted) > 0 {
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteError(w, http.StatusBadRequest, "allow_user_ids holds a deleted account: "+deleted[0].String())
 		return
 	}
 	f, created, err := a.h.st.PutFlag(r.Context(), model.FeatureFlag{Key: key, Enabled: *in.Enabled,

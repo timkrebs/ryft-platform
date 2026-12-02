@@ -1,0 +1,86 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "age": {
+      "nullable": true,
+      "type": "number"
+    },
+    "chronological_age": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "components": {
+      "items": {
+        "$ref": "RyftAgeComponent"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "confidence": {
+      "nullable": true,
+      "type": "string"
+    },
+    "delta": {
+      "nullable": true,
+      "type": "number"
+    },
+    "floor_applied": {
+      "type": "boolean"
+    },
+    "history": {
+      "items": {
+        "$ref": "RyftAgeWeek"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "interval": {
+      "$ref": "RyftAgeInterval",
+      "nullable": true
+    },
+    "locked": {
+      "$ref": "RyftAgeLocked",
+      "nullable": true
+    },
+    "model_version": {
+      "nullable": true,
+      "type": "string"
+    },
+    "options": {
+      "items": {
+        "$ref": "RyftAgeOption"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "status": {
+      "type": "string"
+    },
+    "trend": {
+      "nullable": true,
+      "type": "number"
+    },
+    "window": {
+      "$ref": "RyftAgeWindow",
+      "nullable": true
+    }
+  },
+  "required": [
+    "age",
+    "chronological_age",
+    "components",
+    "confidence",
+    "delta",
+    "floor_applied",
+    "history",
+    "interval",
+    "locked",
+    "model_version",
+    "options",
+    "status",
+    "trend",
+    "window"
+  ],
+  "title": "RyftAge",
+  "type": "object"
+}

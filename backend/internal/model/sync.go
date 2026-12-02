@@ -8,16 +8,18 @@ import (
 
 // Sample types. Keep in sync with HealthKitManager.swift.
 const (
-	SampleHeartRate       = "heart_rate"       // bpm
-	SampleHRVSDNN         = "hrv_sdnn"         // ms
-	SampleHRVRMSSD        = "hrv_rmssd"        // ms; what a direct connection delivers (D257), never an SDNN
-	SampleRestingHR       = "resting_hr"       // bpm, one per day from HealthKit
-	SampleRespiratoryRate = "respiratory_rate" // breaths/min
-	SampleSpO2            = "spo2"             // percent 0..100
-	SampleVO2Max          = "vo2max"           // ml/kg/min
-	SampleActiveEnergy    = "active_energy"    // kcal
-	SampleSteps           = "steps"            // count
-	SampleBodyMass        = "body_mass"        // kg
+	SampleHeartRate         = "heart_rate"          // bpm
+	SampleHRVSDNN           = "hrv_sdnn"            // ms
+	SampleHRVRMSSD          = "hrv_rmssd"           // ms; what a direct connection delivers (D257), never an SDNN
+	SampleRestingHR         = "resting_hr"          // bpm, one per day from HealthKit
+	SampleRespiratoryRate   = "respiratory_rate"    // breaths/min
+	SampleSpO2              = "spo2"                // percent 0..100
+	SampleVO2Max            = "vo2max"              // ml/kg/min
+	SampleActiveEnergy      = "active_energy"       // kcal
+	SampleBasalEnergy       = "basal_energy"        // kcal
+	SampleHeartRateRecovery = "heart_rate_recovery" // bpm, one-minute drop
+	SampleSteps             = "steps"               // count
+	SampleBodyMass          = "body_mass"           // kg
 )
 
 // KnownSampleTypes is the set of Sample.Type values ingest stores. Any other type is
@@ -27,6 +29,7 @@ var KnownSampleTypes = map[string]bool{
 	SampleHeartRate: true, SampleHRVSDNN: true, SampleRestingHR: true,
 	SampleRespiratoryRate: true, SampleSpO2: true, SampleVO2Max: true,
 	SampleActiveEnergy: true, SampleSteps: true, SampleBodyMass: true, SampleHRVRMSSD: true,
+	SampleBasalEnergy: true, SampleHeartRateRecovery: true,
 }
 
 // Sleep stages, mirroring HKCategoryValueSleepAnalysis.
@@ -120,6 +123,7 @@ const (
 var SampleKinds = map[string]string{
 	SampleHeartRate: KindHR, SampleRestingHR: KindHR, SampleVO2Max: KindHR, SampleHRVSDNN: KindHRV, SampleHRVRMSSD: KindHRV,
 	SampleRespiratoryRate: KindResp, SampleSpO2: KindSpO2, SampleActiveEnergy: KindEnergy, SampleSteps: KindSteps,
+	SampleBasalEnergy: KindEnergy, SampleHeartRateRecovery: KindHR,
 }
 
 // UserSource is an app or device that sent data recently (User.sources).
@@ -152,6 +156,10 @@ type Workout struct {
 	SessionID    *uuid.UUID `json:"session_id,omitempty"`
 	// Read-only: the scoring model of strain (ignored on upload).
 	ModelVersion *string `json:"model_version,omitempty"`
+	// Read-only (ignored on upload, D293): the user's session RPE (PUT /v1/workouts/{id}/rpe) and Foster's session
+	// load, the duration in whole minutes × the rating; omitted without a rating.
+	SessionRPE     *float64 `json:"session_rpe,omitempty"`
+	SessionRPELoad *int     `json:"session_rpe_load,omitempty"`
 	// Read-only: the sources of other recordings of this workout the server hid
 	// (cross-source duplicates), distinct and sorted; omitted when none.
 	AlsoRecordedBy []string `json:"also_recorded_by,omitempty"`
@@ -239,6 +247,7 @@ type IgnoredCounts struct {
 	OutsideWindow int `json:"outside_window"` // > 24 h in the future, or ended > 400 days ago
 	UnknownType   int `json:"unknown_type"`   // a sample type or sleep stage the server does not know
 	UnknownID     int `json:"unknown_id"`     // a deletion that names nothing deletable for this user
+	Invalid       int `json:"invalid"`        // a record that failed per-record validation
 }
 
 // SyncIgnored is IgnoredCounts per kind.
@@ -270,6 +279,35 @@ type TodayState struct {
 	ModelVersion string     `json:"model_version"`
 }
 
+// SyncSourceHealthKit is the HealthKit source of SyncStatus.sources; the others are provider ids of Connections
+// (an open set, D297).
+const SyncSourceHealthKit = "healthkit"
+
+// SyncSource.status; closed.
+const (
+	SyncSourceOK      = "ok"
+	SyncSourcePending = "pending"
+	SyncSourceError   = "error"
+)
+
+// SyncStatus.freshness; closed. scores_pending: the server holds data that today's scores do not include yet.
+const (
+	FreshnessCurrent       = "current"
+	FreshnessScoresPending = "scores_pending"
+)
+
+// SyncReasonNeedsReauth is a provider's SyncSource.reason; the set is open. A gate's reason is its code
+// (CodeConsentRequired, CodeInviteRequired).
+const SyncReasonNeedsReauth = "needs_reauth"
+
+// SyncSource is one way data reaches RYFT, in SyncStatus.sources (D297).
+type SyncSource struct {
+	Source     string     `json:"source"`
+	LastSyncAt *time.Time `json:"last_sync_at"`
+	Status     string     `json:"status"`
+	Reason     *string    `json:"reason"`
+}
+
 // SyncStatus is GET /v1/me/sync.
 type SyncStatus struct {
 	Gate              *string              `json:"gate"`
@@ -280,6 +318,10 @@ type SyncStatus struct {
 	PendingDays       []string             `json:"pending_days"`
 	ExpectedWithinSec int                  `json:"expected_within_sec"`
 	ResyncRequestedAt *time.Time           `json:"resync_requested_at"`
+	// D297: the sync button. Sources is never null (healthkit at least), ScoresPendingSince is null while current.
+	Sources            []SyncSource `json:"sources"`
+	Freshness          string       `json:"freshness"`
+	ScoresPendingSince *time.Time   `json:"scores_pending_since"`
 }
 
 // RecomputeRequest is POST /v1/recompute: the range of local days (YYYY-MM-DD) to score

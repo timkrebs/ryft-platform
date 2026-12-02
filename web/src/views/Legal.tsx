@@ -1,6 +1,6 @@
 import { PageShell } from '@/components/chrome';
 import { Prose, mdxComponents } from '@/components/prose';
-import { ButtonLink, Card, Container, Label, Todo } from '@/components/ui';
+import { ButtonLink, Card, Container, Label } from '@/components/ui';
 import { format, intlLocale, localePath, messages, type Locale } from '@/lib/i18n';
 import { isDraft, isVersioned, loadLegal, versionsOf, type LegalDoc } from '@/lib/legal';
 import { pageMetadata } from '@/lib/metadata';
@@ -73,16 +73,19 @@ export async function LegalPage({
                   ? format(t.legal.inForce, { date: date(data.effective) })
                   : t.legal.notInForce}
               </span>
-              <span>
-                {t.legal.previous}:{' '}
-                {older.length === 0
-                  ? t.legal.none
-                  : older.map((v, i) => (
-                      <span key={v}>
-                        {i > 0 && ', '}
-                        <a href={localePath(locale, docPath(doc, v))}>{v}</a>
-                      </span>
+              <span className={styles.previous}>
+                <span>{t.legal.previous}:</span>
+                {older.length === 0 ? (
+                  <span>{t.legal.none}</span>
+                ) : (
+                  <span className={styles.versions}>
+                    {older.map((v) => (
+                      <a key={v} href={localePath(locale, docPath(doc, v))}>
+                        {v}
+                      </a>
                     ))}
+                  </span>
+                )}
               </span>
             </p>
           )}
@@ -128,9 +131,6 @@ function SupportExtras({ locale }: { locale: Locale }) {
             <ButtonLink href={`mailto:${SUPPORT_EMAIL}`}>{t.contact.button}</ButtonLink>
           </p>
         )}
-        <p>
-          {t.contact.response} <Todo>{t.contact.responseTodo}</Todo>
-        </p>
       </section>
     </>
   );

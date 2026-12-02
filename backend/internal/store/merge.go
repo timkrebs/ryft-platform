@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // MergeTable is what a merge does to one table: rows moved to the kept account,
@@ -24,7 +25,7 @@ type MergeTable struct {
 // MergeResult is the plan (a dry run) or the outcome of a merge.
 type MergeResult struct {
 	Tables      []MergeTable
-	Consent     string     // "copied", "kept" (to has one) or "none"
+	Consent     string     // "copied" (to never decided), "kept" (to has one), "withdrawn" (to withdrew, from's grant not copied, D320) or "none"
 	BetaAccess  string     // "copied", "kept" or "none"
 	FirstRecord *time.Time // the earliest moved record: where the rescore starts
 	ExerciseIDs []uuid.UUID
@@ -45,13 +46,43 @@ func (s *Store) ScoredDays(ctx context.Context, id uuid.UUID) (int, error) {
 }
 
 // MergeUsers moves everything of from to to, in one transaction (D90): raw data,
-// devices and push tokens, Train, the journal, sources, feedback, the codes it redeemed; a consent and
-// beta access only when to has none. from's App Attest keys and challenges are deleted, not moved
+// devices and push tokens, Train, the journal, sources, feedback, the codes it redeemed; a consent only
+// when to never decided (a withdrawn to stays withdrawn, D319) and beta access only when to has none. from's App Attest keys and challenges are deleted, not moved
 // (device credentials of the old account). Where both have the same row (a sample, a
 // device id, a session id, a journal day), to's is kept and from's dropped.
-// Scores are not moved: the caller rescores to. from itself is left for the
-// account deletion path. With dryRun nothing is kept, and the counts are exact.
+// Scores are not moved: the caller rescores to. The real run then erases from in the
+// same transaction (eraseUser, as DeleteUser does: tombstone, Apple token and connection
+// tokens kept for their revocation, every row), so no write can land on from between the move
+// and the erasure (RFT-88, D302); what runs after the commit (Supabase, Apple, the provider
+// grants) is the caller's. With dryRun nothing is kept, nothing is erased, and the counts are exact.
+//
+// Locks, in this order: lockUser then lockApply for both accounts, each pair in uuid-string
+// order (two merges may cross); then, for the real run, from's users row and from's rows in
+// the tables copied (sessions and their children, journal days and entries) FOR UPDATE. The
+// first waits for a sync, a HealthKit write or a fold in flight; the second for an insert
+// that references from; the third for a save of an existing session or journal day, which
+// locks no users row. A writer that comes later waits for the commit and fails: its row, or
+// the row it references, is gone.
+//
+// Scoring's session pass updates a sessions row and then inserts a workout (a key-share lock on users), the
+// reverse of the merge's order, so Postgres can abort one of the two as a deadlock (40P01), usually the
+// merge. The transaction is then rolled back whole and run once more: the pass has finished or is waiting
+// behind the merge's locks by then.
 func (s *Store) MergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool) (MergeResult, error) {
+	res, err := s.mergeUsers(ctx, from, to, dryRun, namesAthleteStatus)
+	if isDeadlock(err) {
+		res, err = s.mergeUsers(ctx, from, to, dryRun, namesAthleteStatus)
+	}
+	return res, err
+}
+
+// isDeadlock reports whether err is Postgres's deadlock_detected (40P01), at any depth of the wrapping.
+func isDeadlock(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "40P01"
+}
+
+func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool, namesStatus func(string) bool) (MergeResult, error) {
 	var res MergeResult
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -62,9 +93,11 @@ func (s *Store) MergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool)
 	if strings.Compare(from.String(), to.String()) > 0 {
 		first, second = to, from
 	}
-	for _, id := range []uuid.UUID{first, second} {
-		if _, err := tx.Exec(ctx, lockUser, id); err != nil {
-			return res, fmt.Errorf("lock: %w", err)
+	for _, lock := range []string{lockUser, lockApply} {
+		for _, id := range []uuid.UUID{first, second} {
+			if _, err := tx.Exec(ctx, lock, id); err != nil {
+				return res, fmt.Errorf("lock: %w", err)
+			}
 		}
 	}
 	for id, missing := range map[uuid.UUID]error{from: ErrFromNotFound, to: ErrToNotFound} {
@@ -76,14 +109,41 @@ func (s *Store) MergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool)
 			return res, missing
 		}
 	}
+	if !dryRun {
+		if err := lockFromRows(ctx, tx, from); err != nil {
+			return res, err
+		}
+	}
 	m := merger{ctx: ctx, tx: tx, from: from, to: to}
-	if err := m.run(&res); err != nil {
+	if err := m.run(&res, namesStatus); err != nil {
 		return res, err
 	}
 	if dryRun {
 		return res, nil
 	}
+	if err := eraseUser(ctx, tx, from); err != nil {
+		return res, fmt.Errorf("erase merged account: %w", err)
+	}
 	return res, tx.Commit(ctx)
+}
+
+// lockFromRows takes from's users row and its rows in the tables the merge copies FOR UPDATE, before the
+// merge reads them. The users row waits for every insert in flight that references from (they hold it
+// key-share); the rows wait for a save in flight of an existing session or journal day, which updates rows
+// and checks no foreign key to users. Read Committed then lets the next statement see what such a save
+// committed. Each table has a user_id column. The lock is on rows only: a table's new rows are blocked
+// through the users row.
+func lockFromRows(ctx context.Context, tx pgx.Tx, from uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, from); err != nil {
+		return fmt.Errorf("lock users: %w", err)
+	}
+	// Parents before children, as the saves take them.
+	for _, table := range []string{"sessions", "session_exercises", "session_sets", "journal_days", "journal_entries"} {
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM `+table+` WHERE user_id = $1 FOR UPDATE`, from); err != nil {
+			return fmt.Errorf("lock %s: %w", table, err)
+		}
+	}
+	return nil
 }
 
 type merger struct {
@@ -130,6 +190,23 @@ func (m merger) move(table, keep, rule string) (MergeTable, error) {
 	}
 	t.Dropped = total - t.Moved
 	return t, nil
+}
+
+// moveStatusPeriods checks the destination's existing grant before any consent
+// is copied. An overlapping destination period wins the entire source period.
+func (m merger) moveStatusPeriods(namesStatus func(string) bool) (MergeTable, error) {
+	consent, err := currentConsent(m.ctx, m.tx, m.to)
+	if err != nil {
+		return MergeTable{}, err
+	}
+	const table = "athlete_status_periods"
+	if consent == nil || !namesStatus(consent.PolicyVersion) {
+		n, err := m.count(`SELECT count(*) FROM athlete_status_periods WHERE user_id=$1`, m.from)
+		return MergeTable{Table: table, Dropped: n, Rule: "destination consent required"}, err
+	}
+	return m.move(table, `NOT EXISTS (SELECT 1 FROM athlete_status_periods t WHERE t.user_id=$2
+		AND (t.until_date IS NULL OR t.until_date >= s.from_date)
+		AND (s.until_date IS NULL OR s.until_date >= t.from_date))`, "overlap: destination period kept")
 }
 
 // columns lists a table's columns in order, for copies that change user_id.
@@ -179,7 +256,7 @@ func (m merger) ids(q string) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
-func (m merger) run(res *MergeResult) error {
+func (m merger) run(res *MergeResult, namesStatus func(string) bool) error {
 	if err := m.tx.QueryRow(m.ctx, `SELECT min(t) FROM (
 		  SELECT min(start_at) AS t FROM samples WHERE user_id = $1
 		  UNION ALL SELECT min(start_at) FROM sleep_segments WHERE user_id = $1
@@ -193,6 +270,12 @@ func (m merger) run(res *MergeResult) error {
 		}
 		return err
 	}
+	// D336: history is derived. The destination recomputes from its own days.
+	ageWeeks, err := m.exec(deleteRyftAgeWeeks, m.from)
+	if err != nil {
+		return ageStoreError{err}
+	}
+	res.Tables = append(res.Tables, MergeTable{Table: "ryft_age_weeks", Dropped: ageWeeks, Rule: "derived"})
 	// Raw data: the same record from both accounts is one record.
 	if err := add(m.move("samples", `NOT EXISTS (SELECT 1 FROM samples t WHERE t.user_id = $2 AND t.type = s.type
 		AND t.start_at = s.start_at AND t.end_at = s.end_at AND t.source = s.source)
@@ -206,10 +289,32 @@ func (m merger) run(res *MergeResult) error {
 		"same start, end, stage and source, or the same HealthKit id: to's kept")); err != nil {
 		return err
 	}
+	ratings, err := m.count(`SELECT count(*) FROM workout_ratings WHERE user_id = $1`, m.from)
+	if err != nil {
+		return fmt.Errorf("workout_ratings: %w", err)
+	}
 	if err := add(m.move("workouts", `NOT EXISTS (SELECT 1 FROM workouts t WHERE t.user_id = $2 AND t.id = s.id)`,
 		"same workout id: to's kept")); err != nil {
 		return err
 	}
+	// A rating follows its workout: the foreign key (user_id, workout_id) cascades the move above (ON UPDATE CASCADE,
+	// 0065), so the ones left with from belong to the workouts to already had, and go with from.
+	left, err := m.count(`SELECT count(*) FROM workout_ratings WHERE user_id = $1`, m.from)
+	if err != nil {
+		return fmt.Errorf("workout_ratings: %w", err)
+	}
+	res.Tables = append(res.Tables, MergeTable{Table: "workout_ratings", Moved: ratings - left, Dropped: left,
+		Rule: "follow their workout: a workout both have keeps to's rating"})
+	// Check-ins: the days to does not have; a day both have keeps to's.
+	if err := add(m.move("recovery_checkins", `NOT EXISTS (SELECT 1 FROM recovery_checkins t WHERE t.user_id = $2 AND t.wake_date = s.wake_date)`,
+		"same wake day: to's kept")); err != nil {
+		return err
+	}
+	periods, err := m.moveStatusPeriods(namesStatus)
+	if err != nil {
+		return statusStoreError{err}
+	}
+	res.Tables = append(res.Tables, periods)
 	if err := add(m.move("devices", `NOT EXISTS (SELECT 1 FROM devices t WHERE t.user_id = $2 AND t.id = s.id)`,
 		"same device id: to's kept")); err != nil {
 		return err
@@ -251,21 +356,33 @@ func (m merger) run(res *MergeResult) error {
 		}
 		res.Tables = append(res.Tables, MergeTable{Table: table, Dropped: n, Rule: "from's device credentials: deleted, never moved"})
 	}
-	// A consent and beta access only when to has none: the same person gave them.
-	var toConsent, fromConsent bool
+	// from's consent is copied only into an account that never decided: no health_processing row and consent_rev 0.
+	// An account with an active grant keeps it; one that withdrew (its rows revoked, or a withdrawal with no grant,
+	// which moved only consent_rev) stays withdrawn and needs a fresh grant (D319). Beta access follows below: only
+	// when to has none.
+	var toActive, toAny, fromConsent bool
+	var toRev int64
 	if err := m.tx.QueryRow(m.ctx, `SELECT
 		  EXISTS (SELECT 1 FROM consents WHERE user_id = $2 AND kind = 'health_processing' AND revoked_at IS NULL),
-		  EXISTS (SELECT 1 FROM consents WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL)`,
-		m.from, m.to).Scan(&toConsent, &fromConsent); err != nil {
+		  EXISTS (SELECT 1 FROM consents WHERE user_id = $2 AND kind = 'health_processing'),
+		  EXISTS (SELECT 1 FROM consents WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL),
+		  (SELECT consent_rev FROM users WHERE id = $2)`,
+		m.from, m.to).Scan(&toActive, &toAny, &fromConsent, &toRev); err != nil {
 		return fmt.Errorf("consents: %w", err)
 	}
 	switch {
-	case toConsent:
+	case toActive:
 		res.Consent = "kept"
+	case (toAny || toRev != 0) && fromConsent: // from's grant is held back; without one there is nothing to hold: "none"
+		res.Consent = "withdrawn"
 	case fromConsent:
 		if _, err := m.exec(`INSERT INTO consents (user_id, kind, policy_version, granted_at, app_version)
 			SELECT $2::uuid, kind, policy_version, granted_at, app_version FROM consents
-			WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL ORDER BY granted_at DESC LIMIT 1`, m.from, m.to); err != nil {
+			WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL ORDER BY granted_at DESC, id DESC LIMIT 1`, m.from, m.to); err != nil {
+			return err
+		}
+		// A consent event of to (D319): a grant request that read to before the merge is refused, not recorded.
+		if _, err := m.exec(bumpConsentRev, m.to); err != nil {
 			return err
 		}
 		res.Consent = "copied"

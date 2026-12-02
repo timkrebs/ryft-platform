@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "form": {
+      "nullable": true,
+      "type": "number"
+    },
+    "form_state": {
+      "nullable": true,
+      "type": "string"
+    },
+    "max": {
+      "type": "number"
+    },
+    "min": {
+      "type": "number"
+    },
+    "reasons": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "recovery": {
+      "type": "integer"
+    },
+    "recovery_source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "form",
+    "form_state",
+    "max",
+    "min",
+    "reasons",
+    "recovery",
+    "recovery_source"
+  ],
+  "title": "StrainTarget",
+  "type": "object"
+}

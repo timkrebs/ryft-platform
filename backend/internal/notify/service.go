@@ -27,7 +27,8 @@ type Store interface {
 	ClaimNotification(ctx context.Context, userID uuid.UUID, day, category string) (bool, error)
 	ReleaseNotification(ctx context.Context, userID uuid.UUID, day, category string) error
 	NotificationSent(ctx context.Context, userID uuid.UUID, day, category string, devices int) error
-	DropPushToken(ctx context.Context, token string) error
+	DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken, invalidSince time.Time) (bool, error)
+	PushBindingCurrent(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error)
 	PushDelivered(ctx context.Context, token string) error
 }
 
@@ -43,8 +44,13 @@ type Service struct {
 	Log  *slog.Logger
 	Now  func() time.Time
 
-	refreshMu   sync.Mutex // the last silent refresh per user (RefreshEvery)
-	lastRefresh map[uuid.UUID]time.Time
+	refreshMu   sync.Mutex
+	lastRefresh map[refreshKey]time.Time
+}
+
+type refreshKey struct {
+	user     uuid.UUID
+	provider bool
 }
 
 const (
@@ -116,7 +122,7 @@ func (s *Service) morning(ctx context.Context, ev model.ScoredEvent) error {
 	}); err != nil {
 		return err
 	}
-	s.refreshed(ev.UserID, now) // the per-sync refresh right after waits its turn
+	s.refreshed(ev.UserID, now, false) // the morning refresh counts toward the user window
 	if !Allowed(r.Prefs, model.NotifyMorningScore) {
 		count(model.NotifyMorningScore, "muted")
 		return nil
@@ -139,7 +145,7 @@ func (s *Service) morning(ctx context.Context, ev model.ScoredEvent) error {
 	}
 	return s.deliver(ctx, &r, model.NotifyMorningScore, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
 		m := Morning(ev.Day, *score.Recovery, score.Readiness, score.State, r.Loc, lang)
-		return m.Payload(), m.Category + "-" + ev.Day, m.Expires
+		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	})
 }
 
@@ -197,7 +203,7 @@ func (s *Service) session(ctx context.Context, ev model.SessionScoredEvent) erro
 		} else {
 			m = Session(ev.Day, ev.SessionID.String(), n.Title, strain, len(n.PRs), now, lang)
 		}
-		return m.Payload(), m.Category + "-" + ev.SessionID.String()[:8], m.Expires
+		return m.Payload(), m.Category + "-" + ev.SessionID.String()[:8], m.Expiration()
 	})
 }
 
@@ -238,7 +244,7 @@ func (s *Service) CheckStale(ctx context.Context) error {
 		uctx := logx.WithFields(ctx, &f)
 		if err := s.deliver(uctx, &r, model.NotifySyncStale, day, apns.PushAlert, func(string) ([]byte, string, time.Time) {
 			m := Stale(day, hours, now)
-			return m.Payload(), m.Category + "-" + day, m.Expires
+			return m.Payload(), m.Category + "-" + day, m.Expiration()
 		}); err != nil {
 			s.Log.ErrorContext(uctx, "sync stale", "err", err)
 		}
@@ -286,18 +292,47 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 
 // sendAll sends to every device of r, built per device language, and drops the
 // tokens APNs reports as gone: how many devices took it, and the last error of
-// one APNs could not be reached for.
+// one APNs or the store could not be reached for. Right before each send it
+// reads the binding again and skips one that changed since r was loaded:
+// another account signed in on the install (D327). The APNs client reads it
+// once more before it resends after an expired provider token. A binding it
+// cannot read is not sent to.
 func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pushType string,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) (int, error) {
 	accepted := 0
 	var lastErr error
 	kept := r.Tokens[:0:0]
 	for _, t := range r.Tokens {
+		check := func(ctx context.Context) error {
+			current, err := s.St.PushBindingCurrent(ctx, r.ID, t)
+			if err != nil {
+				return bindingReadError{err}
+			}
+			if !current {
+				return errBindingChanged
+			}
+			return nil
+		}
+		if err := check(ctx); err != nil {
+			if s.bindingSkipped(ctx, category, t, err) {
+				continue
+			}
+			lastErr = err
+			kept = append(kept, t)
+			continue
+		}
 		payload, collapse, expires := build(Language(t.Locale))
 		res, err := s.APNs.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
-			Payload: payload, CollapseID: collapse, Expiration: expires})
+			Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check})
 		if err != nil {
-			metrics.APNsResponses.WithLabelValues(pushType, "error").Inc()
+			label := "error"
+			if res.Status != 0 {
+				label = strconv.Itoa(res.Status) // APNs answered; the resend was stopped
+			}
+			metrics.APNsResponses.WithLabelValues(pushType, label).Inc()
+			if s.bindingSkipped(ctx, category, t, err) {
+				continue
+			}
 			lastErr = err
 			kept = append(kept, t)
 			continue
@@ -313,9 +348,9 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				s.Log.WarnContext(ctx, "record push delivered", "err", err)
 			}
 		case res.Gone():
-			if err := s.St.DropPushToken(ctx, t.Token); err != nil {
+			if deleted, err := s.St.DropPushToken(ctx, r.ID, t, res.InvalidSince); err != nil {
 				s.Log.WarnContext(ctx, "drop push token", "err", err)
-			} else {
+			} else if deleted {
 				metrics.PushTokensPruned.Inc()
 			}
 		default:
@@ -327,30 +362,65 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 	return accepted, lastErr
 }
 
-// RefreshEvery is the least time between two silent refreshes of a user: iOS
-// budgets background pushes, and the app polls GET /v1/me/sync meanwhile (D92).
+// errBindingChanged: the install's token is now another account's (D327).
+var errBindingChanged = errors.New("push binding changed")
+
+// bindingSkipped logs err from a binding check and reports whether it says the
+// binding changed, so the device is skipped rather than retried. Any other
+// error is a store that could not be read.
+func (s *Service) bindingSkipped(ctx context.Context, category string, t model.PushToken, err error) bool {
+	if errors.Is(err, errBindingChanged) {
+		s.Log.InfoContext(ctx, "push binding changed", "category", category, "device_id", t.DeviceID)
+		return true
+	}
+	var read bindingReadError
+	if errors.As(err, &read) {
+		s.Log.WarnContext(ctx, "check push binding", "err", read.err)
+	}
+	return false
+}
+
+// bindingReadError is a binding the store could not read.
+type bindingReadError struct{ err error }
+
+func (e bindingReadError) Error() string { return "check push binding: " + e.err.Error() }
+func (e bindingReadError) Unwrap() error { return e.err }
+
+// RefreshEvery is the length of both silent refresh windows per account.
+// iOS budgets background pushes, and the app polls GET /v1/me/sync meanwhile (D92).
 const RefreshEvery = 5 * time.Minute
 
-// refreshed reports whether user got a silent refresh within RefreshEvery,
-// and records now otherwise (one notify replica: memory is enough).
-func (s *Service) refreshed(user uuid.UUID, now time.Time) bool {
+// refreshed reports whether the user window or, for provider refreshes, either
+// window is active. Otherwise it records now in the refresh's own window.
+// Notify runs one replica, so the windows live in memory.
+func (s *Service) refreshed(user uuid.UUID, now time.Time, provider bool) bool {
 	s.refreshMu.Lock()
 	defer s.refreshMu.Unlock()
 	if s.lastRefresh == nil {
-		s.lastRefresh = map[uuid.UUID]time.Time{}
+		s.lastRefresh = make(map[refreshKey]time.Time)
 	}
-	if last, ok := s.lastRefresh[user]; ok && now.Sub(last) < RefreshEvery {
+	userKey := refreshKey{user: user}
+	if last, ok := s.lastRefresh[userKey]; ok && now.Sub(last) < RefreshEvery {
 		return true
+	}
+	key := userKey
+	if provider {
+		key.provider = true
+		if last, ok := s.lastRefresh[key]; ok && now.Sub(last) < RefreshEvery {
+			return true
+		}
 	}
 	if len(s.lastRefresh) > 50_000 {
 		clear(s.lastRefresh)
 	}
-	s.lastRefresh[user] = now
+	s.lastRefresh[key] = now
 	return false
 }
 
-// refresh: the silent push after scoring finished a sync's days, at most one
-// per user every RefreshEvery (shared with the morning one), collapsed per day.
+// refresh sends a silent push after scoring finishes the ingested event's days.
+// Connect and disconnect use the provider window and check both windows. Sync,
+// import and other reasons check only the user window, shared with the morning
+// refresh. APNs collapses these pushes per day.
 func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
 	if s.APNs == nil {
 		count(Refresh, "unconfigured")
@@ -361,7 +431,8 @@ func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
 		return err
 	}
 	now := s.Now()
-	if s.refreshed(ev.UserID, now) {
+	provider := ev.Reason == model.ReasonConnect || ev.Reason == model.ReasonDisconnect
+	if s.refreshed(ev.UserID, now, provider) {
 		count(Refresh, "throttled")
 		return nil
 	}

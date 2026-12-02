@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 import duckdb
 
-from transform import OFF_MARKETS, USDA_NUTRIENTS
+from transform import OFF_MARKETS, STAPLES, USDA_NUTRIENTS
 
 OFF_REQUIRED = ("code", "countries_tags", "categories_tags", "product_name", "nutriments", "nutrition_data_per")
 OFF_OPTIONAL = ("lang", "brands", "no_nutrition_data", "product_quantity_unit", "serving_size", "last_modified_t")
@@ -33,7 +35,18 @@ def batches(cursor: duckdb.DuckDBPyConnection, size: int) -> Iterator[list[dict]
         yield [dict(zip(keys, row, strict=True)) for row in rows]
 
 
-def off_rows(db: duckdb.DuckDBPyConnection, location: str, limit: int | None, size: int) -> Iterator[list[dict]]:
+@dataclass(frozen=True)
+class OffProjection:
+    """What the schema check of an OFF Parquet found: the columns to select and whether `obsolete` filters."""
+
+    location: str
+    columns: tuple[str, ...]
+    has_obsolete: bool
+
+
+def off_projection(db: duckdb.DuckDBPyConnection, location: str) -> OffProjection:
+    """Set up remote access and check the Parquet schema (required fields and their types). Reads metadata only, no
+    rows, so a run can do it in its staging phase and hand the result to off_rows later on the same connection."""
     if location.startswith("https://"):
         db.execute("INSTALL httpfs")
         db.execute("LOAD httpfs")
@@ -49,18 +62,23 @@ def off_rows(db: duckdb.DuckDBPyConnection, location: str, limit: int | None, si
                           "product_name": "STRUCT(", "nutriments": "STRUCT("}.items():
         if not schema[field].startswith(prefix):
             raise ValueError(f"unexpected OFF Parquet type for {field}")
-    projection = list(OFF_REQUIRED) + [
-        field if field in schema else f"NULL AS {field}" for field in OFF_OPTIONAL
-    ]
+    columns = tuple(OFF_REQUIRED) + tuple(field if field in schema else f"NULL AS {field}" for field in OFF_OPTIONAL)
+    return OffProjection(location, columns, "obsolete" in schema)
+
+
+def off_rows(db: duckdb.DuckDBPyConnection, source: OffProjection | str, limit: int | None,
+             size: int) -> Iterator[list[dict]]:
+    """Batches of OFF rows. `source` is the checked projection (the same connection), or a location to check now."""
+    projection = source if isinstance(source, OffProjection) else off_projection(db, source)
     sql = f"""
-        SELECT {", ".join(projection)} FROM read_parquet(?)
+        SELECT {", ".join(projection.columns)} FROM read_parquet(?)
         WHERE code IS NOT NULL AND length(code) BETWEEN 8 AND 14
           AND regexp_full_match(code, '[0-9]{{8,14}}')
           AND list_has_any(countries_tags, ?::VARCHAR[])
     """
-    if "obsolete" in schema:
+    if projection.has_obsolete:
         sql += " AND NOT coalesce(TRY_CAST(obsolete AS BOOLEAN), false)"
-    params = [location, list(OFF_MARKETS)]
+    params = [projection.location, list(OFF_MARKETS)]
     if limit is not None:
         sql += " LIMIT ?"
         params.append(limit)
@@ -85,8 +103,8 @@ def usda_rows(db: duckdb.DuckDBPyConnection, files: dict[str, Path],
         params.append(data_type)
     row_limit = ""
     if limit is not None:
-        row_limit = "LIMIT ?"
-        params.append(limit)
+        row_limit = "ORDER BY list_contains(?::VARCHAR[], fdc_id) DESC, fdc_id LIMIT ?"
+        params.extend([list(STAPLES["usda"]), limit])
     unit_join = ""
     unit_expr = "NULL"
     params.append(str(values))
@@ -104,6 +122,7 @@ def usda_rows(db: duckdb.DuckDBPyConnection, files: dict[str, Path],
             desc = "nullif(trim(p.portion_description),'')" if "portion_description" in columns else "NULL"
             amount = "nullif(trim(p.amount),'')" if "amount" in columns else "NULL"
             modifier = "nullif(trim(p.modifier),'')" if "modifier" in columns else "NULL"
+            source_id = "nullif(trim(p.id),'')" if "id" in columns else "NULL"
             seq = "try_cast(p.seq_num AS INTEGER)" if "seq_num" in columns else "NULL"
             label_join, label = "", "NULL"
             params.append(str(portion_file))
@@ -114,15 +133,15 @@ def usda_rows(db: duckdb.DuckDBPyConnection, files: dict[str, Path],
                     label = "nullif(trim(m.name),'')"
                     params.append(str(measure))
             portion_cte = f""", measured AS (
-                SELECT p.fdc_id, {desc} AS description, {amount} AS amount, {modifier} AS modifier,
+                SELECT p.fdc_id, {source_id} AS source_id, {desc} AS description, {amount} AS amount, {modifier} AS modifier,
                        {label} AS measure, try_cast(p.gram_weight AS DOUBLE) AS grams,
                        row_number() OVER (PARTITION BY p.fdc_id ORDER BY {seq} NULLS LAST,
-                           {desc}, {amount}, {modifier}, {label}, p.gram_weight) AS priority
+                           {desc}, {amount}, {modifier}, {label}, p.gram_weight, {source_id}) AS priority
                 FROM {CSV} p JOIN selected f USING(fdc_id) {label_join}
                 WHERE try_cast(p.gram_weight AS DOUBLE) > 0 AND try_cast(p.gram_weight AS DOUBLE) <= 100000
             ), measures AS (
-                SELECT fdc_id, list(struct_pack(description := description, amount := amount, modifier := modifier,
-                       measure := measure, grams := grams) ORDER BY priority) AS portions
+                SELECT fdc_id, list(struct_pack(source_id := source_id, description := description, amount := amount,
+                       modifier := modifier, measure := measure, grams := grams, priority := priority)) AS portions
                 FROM measured WHERE priority <= 50 GROUP BY fdc_id
             )"""
             portion_join = "LEFT JOIN measures pr USING(fdc_id)"
@@ -138,8 +157,7 @@ def usda_rows(db: duckdb.DuckDBPyConnection, files: dict[str, Path],
             FROM {CSV} {data_type_filter} {row_limit}
         ), labels AS (
             SELECT n.fdc_id,
-                   list(struct_pack(id := n.nutrient_id, amount := n.amount, unit := {unit_expr})
-                        ORDER BY n.nutrient_id, try_cast(n.amount AS DOUBLE) DESC NULLS LAST) AS nutrients
+                   list(struct_pack(id := n.nutrient_id, amount := n.amount, unit := {unit_expr})) AS nutrients
             FROM {CSV} n JOIN selected f USING(fdc_id) {unit_join}
             WHERE n.nutrient_id IN (SELECT unnest(?::VARCHAR[]))
             GROUP BY n.fdc_id
@@ -147,4 +165,30 @@ def usda_rows(db: duckdb.DuckDBPyConnection, files: dict[str, Path],
         SELECT f.fdc_id, f.description, f.publication_date, {cat_expr}, l.nutrients, {portion_expr}
         FROM selected f LEFT JOIN labels l USING(fdc_id) {portion_join} {cat_join}
     """
-    yield from batches(db.execute(sql, params), size)
+    for batch in batches(db.execute(sql, params), size):
+        for row in batch:
+            if row["nutrients"]:
+                row["nutrients"].sort(key=nutrient_order)
+            if row["portions"]:
+                row["portions"].sort(key=lambda portion: portion["priority"])
+        yield batch
+
+
+def nutrient_order(entry: dict) -> tuple:
+    """The order of the former ORDER BY n.nutrient_id, try_cast(n.amount AS DOUBLE) DESC NULLS LAST.
+
+    usda_food keeps the first entry per nutrient code, so a duplicate nutrient row keeps resolving to the
+    larger measured amount. DuckDB sorts NaN above every number, so it comes first in descending order.
+    Underscores are treated as unparseable on the assumption that try_cast rejects them, unlike float().
+    Values where the two parsers differ (non-finite, Unicode whitespace) fail transform.number() either way.
+    """
+    raw = entry["amount"]
+    try:
+        value = float(raw) if raw is not None and "_" not in raw else None
+    except ValueError:
+        value = None
+    if value is None:
+        return (entry["id"], 2, 0.0)
+    if math.isnan(value):
+        return (entry["id"], 0, 0.0)
+    return (entry["id"], 1, -value)

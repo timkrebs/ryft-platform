@@ -43,5 +43,14 @@ func (h *handler) trends(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	httpx.WriteJSON(w, 200, scoring.TrendSummary(metric, rng, from, to, points, baseline))
+	out := scoring.TrendSummary(metric, rng, from, to, points, baseline)
+	on, err := h.st.TodayRecommendationEnabled(r.Context(), userOf(r).ID)
+	if err == nil && on {
+		out.StatusPeriods, err = h.effectiveStatusPeriods(r, from, to)
+	}
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	httpx.WriteJSON(w, 200, out)
 }

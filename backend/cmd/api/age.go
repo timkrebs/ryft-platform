@@ -1,0 +1,254 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/gate"
+	"github.com/timkrebs/ryft/internal/httpx"
+	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/ryftage"
+	"github.com/timkrebs/ryft/internal/scoring"
+	"github.com/timkrebs/ryft/internal/store"
+)
+
+func (h *handler) getAge(w http.ResponseWriter, r *http.Request) {
+	h.getAgeAt(w, r, time.Now())
+}
+
+func (h *handler) getAgeAt(w http.ResponseWriter, r *http.Request, now time.Time) {
+	// Auth, App Attest and beta access have already run (D336).
+	ctx, user := r.Context(), userOf(r)
+	on, err := h.st.RyftAgeEnabled(ctx, user.ID)
+	if err != nil {
+		h.ageReadFailed(ctx, w, ageReadFlag, err)
+		return
+	}
+	if !on {
+		httpx.NotFound(w, r)
+		return
+	}
+	if user.BirthYear == nil {
+		httpx.WriteJSON(w, http.StatusOK, ryftage.Locked("birth_year_missing", nil))
+		return
+	}
+	loc, err := h.location(r)
+	if err != nil {
+		h.ageReadFailed(ctx, w, ageReadLocation, err)
+		return
+	}
+	end := ryftage.CivilDate(now.In(loc)).AddDate(0, 0, -1)
+	if !model.RyftAgeAdult(end.Year(), *user.BirthYear) {
+		ageUnavailable(w)
+		return
+	}
+	names := h.agePolicy()
+	if user.Consent == nil || !names(user.Consent.PolicyVersion) {
+		ageConsentRequired(w, r)
+		return
+	}
+	snapshot, err := h.st.ReadRyftAge(ctx, store.AgeRead{
+		User: user.ID, BirthYear: *user.BirthYear, End: end, Location: loc,
+		NamesAge: names, NamesProfileBody: h.profilePolicy(),
+		HasZoneModel: func(version string) bool { return scoring.ModelAtLeast(version, ryftage.FirstZoneModel) },
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrAgeConsentChanged) {
+			ageConsentRequired(w, r)
+			return
+		}
+		h.ageReadFailed(ctx, w, ageReadSnapshot, err)
+		return
+	}
+	snapshot.Profile.WeightKG = ageWeight(snapshot.Manual, snapshot.HealthKit)
+	headline, save, err := ageResponse(user, snapshot, end, now)
+	if err != nil {
+		h.ageReadFailed(ctx, w, ageReadCompute, err)
+		return
+	}
+	save.NamesAge, save.End, save.Prune = names, end, snapshot.Prune
+	// Every answer with a health value goes through the save, also when no week is due: under lockApply it rechecks
+	// the grant, the adult rule and the profile (a withdrawal or a correction may have committed during the read) and
+	// returns the committed history (Codex round 1, #293). The save outlives a client that hangs up and ends after
+	// the budget, so a disconnect is not a failed write. It holds the response: a slow database delays it by up to the
+	// budget (the lock wait is 500 ms inside it), and a save that runs out of budget is an ERROR line (reason
+	// timeout), not a cancel.
+	sctx, cancel := httpx.Detach(ctx, h.ageBudget())
+	committed, err := h.st.SaveRyftAgeWeeks(sctx, save)
+	cancel()
+	if err != nil {
+		h.ageSaveFailed(ctx, w, r, err)
+		return
+	}
+	headline.History = make([]model.RyftAgeWeek, 0, len(committed))
+	for _, row := range committed {
+		headline.History = append(headline.History, ryftage.RoundedWeek(row.RyftAgeWeek))
+	}
+	httpx.WriteJSON(w, http.StatusOK, headline)
+}
+
+// ageSaveFailed answers a save that did not commit, without a health value: the consent response for a changed
+// grant, `unavailable` for a birth year that now fails the adult rule, else 503 with a fixed text (busy, a birth
+// year or profile that changed during the read, a timeout: the next read computes it again). One line with a closed
+// reason, never the error.
+func (h *handler) ageSaveFailed(ctx context.Context, w http.ResponseWriter, r *http.Request, err error) {
+	reason, level := ageWriteFailure(err)
+	h.log.Log(ctx, level, "ryft age weeks not saved", "reason", reason)
+	switch {
+	case errors.Is(err, store.ErrAgeConsentChanged):
+		ageConsentRequired(w, r)
+	case errors.Is(err, store.ErrAgeNotAdult):
+		ageUnavailable(w)
+	default:
+		w.Header().Set("Retry-After", "5")
+		httpx.WriteError(w, http.StatusServiceUnavailable, "RYFT Age is temporarily unavailable")
+	}
+}
+
+func ageUnavailable(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.WriteString(w, `{"status":"unavailable"}`)
+}
+
+func (h *handler) ageBudget() time.Duration {
+	if h.ageSaveBudget > 0 {
+		return h.ageSaveBudget
+	}
+	return ageSaveBudget
+}
+
+func ageWeight(manual, healthKit store.AgeWeight) *float64 {
+	reading := func(w store.AgeWeight) *scoring.WeighIn {
+		if w.KG == nil || w.At.IsZero() {
+			return nil
+		}
+		return &scoring.WeighIn{KG: *w.KG, MeasuredAt: w.At}
+	}
+	if chosen := scoring.CurrentWeighIn(reading(manual), reading(healthKit)); chosen != nil {
+		return &chosen.KG
+	}
+	return nil
+}
+
+func ageConsentRequired(w http.ResponseWriter, r *http.Request) {
+	gate.Apply(w, r, config.ModeOn, true, model.CodeConsentRequired,
+		"consent to a privacy policy that covers RYFT Age is required", "api")
+}
+
+// ageSaveBudget is what saving the due weeks gets, on a context of its own.
+const ageSaveBudget = 3 * time.Second
+
+// The closed reasons of the line a failed read logs (docs/OBSERVABILITY.md); "canceled" stands for any of them when
+// the request's own context ended it.
+const (
+	ageReadFlag     = "flag"
+	ageReadLocation = "location"
+	ageReadSnapshot = "snapshot"
+	ageReadCompute  = "compute"
+	ageCanceled     = "canceled"
+)
+
+// isCanceled reports a context error: the client left, or a deadline ended the statement. Neither is a fault in the
+// route.
+func isCanceled(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
+
+// ageReadFailed answers 503 with a fixed text and logs one line with a closed reason: never the error, which can
+// carry a value (D336).
+func (h *handler) ageReadFailed(ctx context.Context, w http.ResponseWriter, reason string, err error) {
+	level := slog.LevelError
+	if isCanceled(err) {
+		reason, level = ageCanceled, slog.LevelWarn
+	}
+	h.log.Log(ctx, level, "ryft age unavailable", "reason", reason)
+	w.Header().Set("Retry-After", "5")
+	httpx.WriteError(w, http.StatusServiceUnavailable, "RYFT Age is temporarily unavailable")
+}
+
+// ageWriteFailure maps a failed save to its closed reason and log level. "error" and "timeout" are ERROR: the save's
+// own budget ran out, which is a slow database and must reach ryft_errors. A context.Canceled (the server stopped;
+// the save no longer follows the client) stays "canceled" at WARN.
+func ageWriteFailure(err error) (string, slog.Level) {
+	switch {
+	case errors.Is(err, store.ErrAgeBusy):
+		return "busy", slog.LevelWarn
+	case errors.Is(err, store.ErrAgeConsentChanged):
+		return "consent_changed", slog.LevelWarn
+	case errors.Is(err, store.ErrAgeNotAdult):
+		return "not_adult", slog.LevelWarn
+	case errors.Is(err, store.ErrAgeBirthYearChanged):
+		return "birth_year_changed", slog.LevelWarn
+	case errors.Is(err, store.ErrAgeProfileChanged):
+		return "profile_changed", slog.LevelWarn
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout", slog.LevelError
+	case errors.Is(err, context.Canceled):
+		return ageCanceled, slog.LevelWarn
+	default:
+		return "error", slog.LevelError
+	}
+}
+
+// fitnessCurrent reports whether a stored week's VO₂max component equals the one the current profile gives its window.
+func fitnessCurrent(stored []model.RyftAgeComponent, in ryftage.Inputs, week time.Time) bool {
+	i := slices.IndexFunc(stored, func(c model.RyftAgeComponent) bool { return c.Input == "vo2max" })
+	return i >= 0 && ryftage.SameFitness(stored[i], in.Fitness(week))
+}
+
+func ageResponse(user model.User, snapshot store.AgeSnapshot, end, now time.Time) (model.RyftAge, store.AgeWrite, error) {
+	last := ryftage.ClosedWeek(end)
+	save := store.AgeWrite{
+		User: user.ID, Grant: user.Consent, BirthYear: snapshot.Profile.BirthYear, Basis: snapshot.Basis,
+		KeepFrom: last.AddDate(0, 0, -7*(ryftage.HistoryWeeks-1)).Format(time.DateOnly), Through: last.Format(time.DateOnly),
+	}
+	stored := make(map[string]store.AgeWeekRow, len(snapshot.Weeks))
+	for _, row := range snapshot.Weeks {
+		stored[row.WeekEnd] = row
+	}
+	headline := snapshot.Evaluate(user.ID, end, scoring.ModelVersion, true)
+	for week := last; !week.Before(snapshot.Oldest); week = week.AddDate(0, 0, -7) {
+		key := week.Format(time.DateOnly)
+		old, found := stored[key]
+		if !model.RyftAgeAdult(week.Year(), snapshot.Profile.BirthYear) {
+			if found {
+				save.Delete = append(save.Delete, key)
+			}
+			continue
+		}
+		digest, err := snapshot.Digest(week)
+		if err != nil {
+			return model.RyftAge{}, store.AgeWrite{}, err
+		}
+		// Due: no row, another model, other day inputs, or a fitness component that the current profile now gives
+		// another value (a HealthKit weight or sync.fitness_types that changed without a PATCH; the digest holds no
+		// profile field, D336).
+		if found && old.ModelVersion == scoring.ModelVersion && bytes.Equal(old.Digest, digest[:]) &&
+			fitnessCurrent(old.Components, snapshot.Inputs, week) {
+			headline.History = append(headline.History, ryftage.RoundedWeek(old.RyftAgeWeek))
+			continue
+		}
+		result := headline
+		if !week.Equal(end) {
+			result = snapshot.Evaluate(user.ID, week, scoring.ModelVersion, false)
+		}
+		if result.Age == nil {
+			if found {
+				save.Delete = append(save.Delete, key)
+			}
+			continue
+		}
+		row := ryftage.Week(result, now)
+		headline.History = append(headline.History, ryftage.RoundedWeek(row))
+		save.Weeks = append(save.Weeks, store.AgeWeekRow{RyftAgeWeek: row, Digest: digest[:]})
+	}
+	return ryftage.Rounded(headline), save, nil
+}

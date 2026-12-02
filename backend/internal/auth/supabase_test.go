@@ -165,6 +165,15 @@ func TestSupabaseAcceptsValidToken(t *testing.T) {
 	if p.UserID.String() != c["sub"] || p.Email != "tim@example.com" || p.Provider != "apple" || p.Name != "Tim K" {
 		t.Fatalf("principal %+v", p)
 	}
+	// The push registration orders accounts on an install by it (D327).
+	if !p.IssuedAt.Equal(time.Unix(c["iat"].(int64), 0)) {
+		t.Fatalf("IssuedAt %v, want the token's iat %v", p.IssuedAt, c["iat"])
+	}
+	// A token without iat verifies as before, with no time.
+	delete(c, "iat")
+	if p, err := v.Verify(context.Background(), sign(t, key, "k1", c)); err != nil || !p.IssuedAt.IsZero() {
+		t.Fatalf("no iat: %v, %v", p.IssuedAt, err)
+	}
 }
 
 func TestSupabaseIgnoresEditableAppleSubjectClaims(t *testing.T) {

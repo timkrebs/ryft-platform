@@ -467,7 +467,7 @@ refuses to run while a placeholder is left.
 
 ### 8. First deploy
 
-Set `GCP_DEPLOY=on`, then run `deploy.yml` by hand with the `smoke` input off. The commands are
+Set `GCP_DEPLOY=on`, then run `deploy.yml` by hand. The commands are
 in **Deploy, roll back, rotate** below. **Stop if** `migrate`'s log lacks a `migration applied`
 line for each new file (`0034_outbox_available_at.sql`, `0035_float_digits.sql`), or doesn't end
 with `schema current`; or a revision isn't ready. This run
@@ -551,7 +551,7 @@ replace` on the four, each through its binding on the resource.
 
 ```bash
 gh variable delete DEPLOY_HOLD_SERVICES -R "$R"
-gh workflow run deploy.yml --ref main -f smoke=true -R "$R"
+gh workflow run deploy.yml --ref main -R "$R"                    # the smoke auth follows the serving api (D286)
 gh run list --workflow=deploy.yml -R "$R" --limit=3              # the new run on top, workflow_dispatch
 gh run watch <run id> -R "$R" --exit-status
 gh run view <run id> -R "$R" --log-failed                        # only after a red run
@@ -579,12 +579,9 @@ Then the three tests (design §3, §5.1, §4):
 ```bash
 # 1. 33 MiB through ingest.ryftlab.de must get OUR JSON 413, which proves HTTP/2 end to end.
 #    Google's front end would answer an HTML 413. The smoke user's token never reaches argv.
-read -r SMOKE_EMAIL; read -rs SMOKE_PASSWORD        # the smoke user (1Password); the password not echoed
-SUPABASE_URL=https://$REF.supabase.co; SUPABASE_ANON_KEY='<the publishable key>'
-TOKEN=$(jq -nc --arg e "$SMOKE_EMAIL" --arg p "$SMOKE_PASSWORD" '{email: $e, password: $p}' \
-  | curl -fsS -X POST "$SUPABASE_URL/auth/v1/token?grant_type=password" -H "apikey: $SUPABASE_ANON_KEY" \
-      -H 'Content-Type: application/json' --data @- | jq -r .access_token)
-unset SMOKE_PASSWORD
+#    The smoke account's token is a Google ID token of ryft-smoke (D286; Deploy, roll back, rotate →
+#    The smoke authentication): `gcloud auth login` once, and roles/iam.serviceAccountOpenIdTokenCreator on it.
+d=$(mktemp -d); python3 -I scripts/lib/smoke_auth.py mint "$d/token" && TOKEN=$(cat "$d/token"); rm -rf "$d"
 f=$(mktemp); { printf '{"pad":"'; head -c $((33 << 20)) /dev/zero | tr '\0' a; printf '"}'; } > "$f"
 printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -H @- -H 'Content-Type: application/json' \
   --data-binary @"$f" -w '\n%{http_code} %{content_type}\n' https://ingest.ryftlab.de/v1/sync
@@ -630,16 +627,13 @@ own). On both services:
   expects, so every client shares the fallback bucket: the value in `deploy/run/config.env` is wrong.
 - No line with 3 or more entries on a host: send that host's loop again.
 
-3. `make smoke-supabase` against the two hosts, as the smoke user (step 9's `REF` is still set):
-   a sign-in, `/v1/me`, a sync of synthetic days into that user, and the score read back,
-   through the services on the transaction pooler. Leave `SUPABASE_SECRET_KEY` unset (that would
-   add the throwaway-account tests).
+3. `make smoke-prod` against the two hosts, as the smoke user: the Google token of `ryft-smoke`
+   (`gcloud auth login` once), `/v1/me`, a sync into that user, and the score read back, through the
+   services on the transaction pooler. (`make smoke-supabase` is the local stack's: it signs in by
+   email, which production no longer offers.)
 
 ```bash
-read -r SMOKE_EMAIL; read -rs SMOKE_PASSWORD; echo; export SMOKE_EMAIL SMOKE_PASSWORD
-SUPABASE_URL=https://$REF.supabase.co SUPABASE_ANON_KEY='<the publishable key>' \
-  API_URL=https://api.ryftlab.de INGEST_URL=https://ingest.ryftlab.de make smoke-supabase
-unset SMOKE_PASSWORD
+make smoke-prod
 ```
 
 Undo apply 2 with a PR that sets `serve = false`, the hold set before its merge (as above). Its
@@ -1270,15 +1264,17 @@ state (the old 14.1) can't run. Two copies remain: Secret Manager's `data-key` a
 
 The one step left, after D3 is merged. The workflows on main read the variables `GCP_DEPLOY`,
 `DEPLOY_HOLD_SERVICES`, `SITE_DEPLOY`, `TESTFLIGHT_URL` and `SUPPORT_EMAIL`, and the secrets
-`SUPABASE_ANON_KEY`, `SMOKE_EMAIL` and `SMOKE_PASSWORD` (in `deploy`). These names go:
+`SUPABASE_ANON_KEY`, `SMOKE_EMAIL` and `SMOKE_PASSWORD` (in `deploy`; D286 retired these three: the smoke
+authenticates with a Google token of `ryft-smoke` and holds no secret, **Deploy, roll back, rotate → The smoke
+authentication**). These names go:
 - the secret `RYFT_DEPLOY_APP_KEY`, the old promote App's key (no job has read it since C1, #194);
 - the variable `RYFT_DEPLOY_APP_CLIENT_ID`, that App's client ID;
 - every secret named `AWS_*` or `GHCR_*`. No workflow on main has ever read one by name.
 
 The paste lists everything first, in the repository and in `deploy`. It then deletes only these
-names, each one only if no workflow on main names it, and lists again. It ends by checking that
-`deploy` still holds the smoke user's three secrets. It runs from the repository's root, on a clean,
-current main with D3 merged.
+names, each one only if no workflow on main names it, and lists again. (It used to end by checking
+that `deploy` still held the smoke user's three secrets; D286 retired them, so the check is gone.) It
+runs from the repository's root, on a clean, current main with D3 merged.
 
 ```bash
 # 14.3, GitHub: the listed secrets and variables, in the repository and in the environment deploy.
@@ -1303,10 +1299,6 @@ if [ -z "$(git status --porcelain --untracked-files=no)" ] && [ "$(git rev-parse
   done
   echo "== after"; gh secret list -R "$R"; gh secret list --env deploy -R "$R"
   gh variable list -R "$R"; gh variable list --env deploy -R "$R"
-  left=$(gh secret list --env deploy -R "$R" --json name --jq '.[].name')
-  for k in SUPABASE_ANON_KEY SMOKE_EMAIL SMOKE_PASSWORD; do
-    printf '%s\n' "$left" | grep -qx "$k" || echo "STOP: deploy no longer holds $k; deploy.yml's smoke needs it"
-  done
 else
   echo "STOP: not a clean, current main with D3 merged, or gh isn't signed in."
 fi
@@ -1724,20 +1716,14 @@ token; it refreshes once). The key's own use and `admin second factor required` 
    apply that.
    **Stop if** the second plan isn't "No changes" (a field the API rewrites: report the diff, it is this
    PR's bug), or the apply fails otherwise.
-3. **The test, each kind once.** In a new zsh, from the repository's root. Note the time. The password
-   goes through a hidden prompt and `printf` (a builtin) into `jq`'s stdin, the token through `curl -H
-   @-`: neither reaches the screen, the history or argv.
+3. **The test, each kind once.** In a new zsh, from the repository's root. Note the time. The token
+   is a Google ID token of `ryft-smoke` (D286: `gcloud auth login` once; **The smoke authentication**
+   above); it goes through `curl -H @-`, so it never reaches the screen, the history or argv.
 
    ```bash
-   # a. A feedback from the smoke user (as step 9 signs it in; the publishable key: Supabase ->
-   #    Project Settings -> API Keys).
-   REF=$(sed -n 's/^SUPABASE_PROJECT_REF=//p' deploy/run/config.env); KEY='<the publishable key>'
-   read -r "?smoke user's email: " SMOKE_EMAIL; export SMOKE_EMAIL; read -rs "?its password: " SMOKE_PASSWORD; echo
-   TOKEN=$(printf '%s' "$SMOKE_PASSWORD" | jq -Rs '{email: env.SMOKE_EMAIL, password: .}' |
-     curl -fsS "https://$REF.supabase.co/auth/v1/token?grant_type=password" -H "apikey: $KEY" \
-       -H 'Content-Type: application/json' --data-binary @- | jq -r .access_token)
-   unset SMOKE_PASSWORD SMOKE_EMAIL
-   # Sends the feedback only after a sign-in; else it prints the failure and sends nothing.
+   # a. A feedback from the smoke user (as step 9 authenticates it).
+   d=$(mktemp -d); python3 -I scripts/lib/smoke_auth.py mint "$d/token" && TOKEN=$(cat "$d/token"); rm -rf "$d"
+   # Sends the feedback only after a token; else it prints the failure and sends nothing.
    [ "${#TOKEN}" -gt 100 ] && printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS -o /dev/null -w '%{http_code}\n' -H @- \
      -H 'Content-Type: application/json' -d '{"message": "runbook 14a.9: a test of the alert, not a report", "category": "other"}' \
      https://api.ryftlab.de/v1/feedback || echo 'sign-in failed: stop here'   # 204
@@ -2478,19 +2464,44 @@ main only), and only while the repository variable `GCP_DEPLOY` is `on`. One run
    Nothing has signed in yet.
 4. Only when all five pass: the sign-in as `ryft-deployer` (WIF admits only this workflow, on main,
    in the environment `deploy`, on a GitHub-hosted runner), then the push of the same five images,
-   tagged with the short SHA.
+   tagged with the short SHA and with `<short SHA>-<run id>-<attempt>`. The second tag never moves,
+   so the image a later run finds serving still names its commit.
 5. `deploy/run` rendered with their digests.
 6. Main's head again, just before `migrate`: a commit overtaken during the build ends green as
    "superseded" here, its images pushed and nothing rolled. The smoke authentication preflight
-   validates the dedicated session through `GET /v1/me` before `migrate` and service rollout (D282).
-   That read can initialize the dedicated account. Then `migrate` runs via `gcloud run jobs replace`
-   and `execute --wait`. If either preflight or migrate fails, the run stops before service rollout.
+   validates a freshly minted token through `GET /v1/me` before `migrate` and service rollout (D282).
+   Then `migrate` runs via `gcloud run jobs replace` and `execute --wait`. If either the preflight or
+   migrate fails, the run stops before service rollout. Before both, the run records each service's
+   serving revision. It then reads the serving api revision and proves two facts from its image,
+   not from labels alone. The registry tags of the image's digest name the commits that built it,
+   and these are compared with #249 (`4bca49d`), D285's change and main's last commit before D286.
+   - **D286 sign-in.** Yes when the api's env has `SMOKE_OIDC_SA_EMAIL`, `SMOKE_OIDC_SA_ID`,
+     `SMOKE_OIDC_AUDIENCE` and `SMOKE_USER_ID`, all as literal non-empty values; the preflight runs.
+     No when it has none of the four and the image's commit is #249 or older: a dispatch runs the
+     bootstrap check instead, and a push stops here ("the D286 bootstrap is pending", **The smoke
+     authentication**). Anything else stops every mode as config drift, below.
+   - **D285.** Yes when the revision carries the label `ryft-meal-patch=d285` and the image's
+     commit contains #249. Otherwise a commit that writes the meal portion labels stops here
+     (**The D285 floor**, below).
+
+   Nothing has changed at that point. A dispatch with `-f migrate_only=true` runs `migrate` and
+   stops: no smoke authentication, no rollout, no smoke, and no site.
 7. `gcloud run services replace` for scoring, notify, ingest, api, in that order. Each waits until
    its new revision is ready. The startup probe is `/health/live` (`/health/ready` stays the
    uptime checks' target), so ready means the process serves, not that it reaches the database.
-8. `make smoke-prod` revalidates the runner's protected session against the new API before sync and
-   consent writes. It catches a revision with a broken database config. The first-deploy bootstrap
-   switch `smoke: false` covers both phases until the public API is reachable.
+   Before the first `replace`, the run records each service's serving revision.
+8. `make smoke-prod` always runs after the rollout, with a token it mints itself (no session file
+   crosses the rollout). It catches a revision with a broken database config. If it fails, traffic
+   goes back to the recorded revisions (api, ingest, notify, scoring) and the run fails: **The smoke
+   authentication** below has what that leaves. One EXIT trap does every rollback. A service is
+   listed before its `replace` is issued, so a failed replace, a failed smoke or any unexpected
+   error sends every listed service back. That includes a failed lookup of a new revision after
+   its replace, and the services after it are never replaced. No input skips this smoke.
+   `migrate_only` skips the whole rollout.
+   Before anything moves, the step prints "Restore by hand", one `update-traffic` command per
+   service, to its log and its summary. Every gcloud call and the smoke has a deadline. The
+   forward calls never run past the job's 60 minutes minus the time the four restores need (90 s
+   each, plus 180 s of slack). Every restore is tried, even when one fails or times out.
 
 Every run builds and deploys all five, whatever the merge changed, and runs `migrate` (a no-op
 when no file is new). The run summary lists the tag, the digests and each service's new revision.
@@ -2518,38 +2529,36 @@ git grep -ho 'name: [a-z0-9-]*, key: "[0-9]*"' origin/main -- deploy/run/ | tr -
 # 3. The environment deploy admits main only.
 gh api "repos/$R/environments/deploy" --jq '.deployment_branch_policy'   # protected_branches false, custom_branch_policies true
 gh api "repos/$R/environments/deploy/deployment-branch-policies" --jq '.branch_policies[] | [.name,.type]'   # ["main","branch"], nothing else
-# 4. Where password sign-in is enabled, copy each smoke setting into the protected deploy environment.
-pbpaste | gh secret set SUPABASE_ANON_KEY --env deploy -R "$R"   # Supabase -> Project Settings -> API Keys -> the publishable key
-pbpaste | gh secret set SMOKE_EMAIL --env deploy -R "$R"         # the smoke user's address (1Password)
-pbpaste | gh secret set SMOKE_PASSWORD --env deploy -R "$R"      # its password (1Password)
-pbcopy < /dev/null
-gh secret list --env deploy -R "$R"                              # the names only
+# 4. The smoke's identity is two values in deploy/run/config.env, no secret (D286, The smoke authentication below).
+git show origin/main:deploy/run/config.env | grep -c '^SMOKE_\(USER\|SA\)_ID=[^F]'        # 2 (neither is FILL_ME_IN)
+gcloud iam service-accounts describe ryft-smoke@ryftlab-prod.iam.gserviceaccount.com \
+  --project=ryftlab-prod --format='value(uniqueId)'                                       # equals SMOKE_SA_ID
+gh secret list --env deploy -R "$R"                                                       # no SMOKE_* and no SUPABASE_ANON_KEY left
 ```
 
-Where email sign-in is disabled, use a current Supabase access token acquired by signing into the
-dedicated smoke account through an approved provider. Put that token in `SMOKE_TOKEN` and the same
-account's Supabase UUID in `SMOKE_USER_ID`, both in the protected `deploy` environment. Allow enough
-token lifetime for the CI wait, migrate, rollout and post-rollout smoke. The same two settings work
-with `make smoke-prod` from an authorized shell. Remove a temporary token from the environment after
-use. The script validates the UUID before passing a supplied remote bearer to the API. Provider
-failures report the HTTP status and a known error code, such as `422 (email_provider_disabled)`.
-[Supabase Auth error codes](https://supabase.com/docs/guides/auth/debugging/error-codes)
+The deploy's smoke authentication holds no secret: see **The smoke authentication** below. Email
+sign-in is off in Supabase for good, so `SMOKE_EMAIL`, `SMOKE_PASSWORD`, `SUPABASE_ANON_KEY` and a
+hand-set `SMOKE_TOKEN` are not used any more; delete them from the `deploy` environment if they are still there.
 
 "Allow administrators to bypass" stays unchecked (Settings → Environments → `deploy`). If the
 environment is missing, create it as step 10a.1 creates `site`, with `deploy` in its place.
 
-Then switch the workflow on and run it by hand, without the smoke. Nothing is public before step 9.
+Then switch the workflow on and run it by hand. A serving api from before D286 makes a dispatch
+run the bootstrap check (**The smoke authentication** below). Nothing is public before step 9, and
+the post-rollout smoke always runs: on a project that has never served, it rolls traffic back to
+the recorded revisions and fails, which is expected here.
 
 ```bash
 gh variable set GCP_DEPLOY --body on -R "$R"
 gh variable list -R "$R"                                         # GCP_DEPLOY on, no DEPLOY_HOLD_SERVICES
-gh workflow run deploy.yml --ref main -f smoke=false -R "$R"
+gh workflow run deploy.yml --ref main -R "$R"
 gh run list --workflow=deploy.yml -R "$R" --limit=3              # the new run on top, workflow_dispatch
 gh run watch <run id> -R "$R" --exit-status
 ```
 
-It worked when the run is green, with `make smoke-prod` skipped, and `migrate` and the four
-services look like this:
+It worked when `migrate` succeeded and the four services rolled (read the summary and the services
+loop below; the smoke's verdict is the run's, and a rollback it triggered is in the summary). `migrate`
+and the four services look like this:
 
 ```bash
 EXEC=$(gcloud run jobs executions list --job=migrate --region=europe-west1 --project=ryftlab-prod \
@@ -2592,13 +2601,13 @@ pushed: fix forward, never skip the scan); `migrate`'s execution failed or its l
 current`; or a revision isn't ready. A failed `migrate` rolled nothing, and Cloud Run didn't
 retry it (`maxRetries: 0`: a retry is a second failed owner login, which feeds Supavisor's circuit
 breaker). Read its log and fix the cause. Then run
-`gh workflow run deploy.yml --ref main -f smoke=false -R "$R"`, once (never a re-run of the red
-run). If `ECIRCUITBREAKER` appears anywhere, wait it out (rotation step 4 below).
+`gh workflow run deploy.yml --ref main -R "$R"` once (never a re-run of the red run). If `ECIRCUITBREAKER`
+appears anywhere, wait it out (rotation step 4 below).
 
 Until step 9's apply and certificates are done, a push to main deploys and then fails at the
-smoke. Step 9's `serve = true` merge is such a push. Set the hold (below) before you merge it.
-Delete the hold once apply 2's mappings are Ready, then run `deploy.yml` by hand with the smoke on
-(step 9 has the commands). Merge nothing else in between.
+smoke (and rolls traffic back). Step 9's `serve = true` merge is such a push. Set the hold (below)
+before you merge it. Delete the hold once apply 2's mappings are Ready, then run `deploy.yml` by
+hand (step 9 has the commands). Merge nothing else in between.
 
 **A normal deploy** (from step 9 on). A merge to main is the deploy, in the order above. Watch it:
 
@@ -2617,16 +2626,37 @@ Alerting; the dashboard RYFT · Overview) for 30 minutes. What each outcome leav
   for main's head, deploys.
 - `ci-ok` red or late: nothing deployed. Red is fixed by a new commit, which deploys itself.
   Late: once ci is green on main's head, `gh workflow run deploy.yml --ref main -R "$R"`.
-- Smoke auth preflight failed: migrate and rollout have not started. Use the HTTP status and known
-  provider code to check the dedicated account and its session lifetime before dispatching again.
+- Smoke auth preflight failed: migrate and rollout have not started. The message names the stage
+  (gcloud, generateIdToken with its HTTP status and Google status, a claim of the minted token,
+  `GET /v1/me`, or the smoke account's consent); **The smoke authentication** below says what each
+  one means.
+- "the D286 bootstrap is pending": a push while the serving api predates D286 (the merge of D286,
+  or the first push after a traffic rollback to such a revision). Nothing changed. Follow **The
+  bootstrap**, below.
+- "… is not proven D285 …": **The D285 floor**, below. Nothing changed.
+- "… is not proven to predate D286 … config drift, never a bootstrap": the serving api runs an image
+  built after #249, but its smoke settings are missing, empty, partial or secret-backed (the message
+  names each). It stops every mode, `migrate_only` too, and nothing changed. Put all four settings
+  back in `deploy/run` and `config.env`, or move the api's traffic to a revision that has them
+  (**A rollback**, below), then dispatch. The same message with "commit(s) none proven" on an
+  api-00044-era revision means the registry no longer has that image's tags (**The D285 floor**).
+- The job died during the rollout (its 60 minutes ran out, or the runner was lost) and no "Rolled
+  back" section was written: run the commands under "Restore by hand" at the top of the rollout
+  step's log (also in the run summary, when it was saved), api first, then check `status.traffic` as in
+  **A rollback**, step 3.
+- "not enough of the job's 60 minutes is left to roll out and still restore: nothing was rolled":
+  the build or `migrate` took too long. The migrations are applied; dispatch again.
 - `migrate` failed: nothing rolled. Read its log as in step 8.
 - A revision isn't ready: Cloud Run keeps routing that service to its last ready revision
   (`latestRevision` means the latest *ready* one). The services before it run the new code, the
   ones after it the old. Fix forward or revert.
 - The smoke is red: all four rolled, and every new revision was ready. With the startup probe on
   `/health/live`, a revision whose database config is broken is ready and serving: the smoke is
-  what catches it. Run `make smoke-prod` once yourself (step 9's environment). Red again: roll
-  back.
+  what catches it. The run has already put traffic back on the recorded revisions (api, ingest,
+  notify, scoring) and failed: check `status.traffic` of the four (step 8's loop, and the run's
+  summary), then run `make smoke-prod` once yourself against that state (step 9's environment). The
+  new revisions stay, unrouted, until the next deploy. If the recorded revisions predate D286, the
+  next push stops as "bootstrap pending": dispatch (**The bootstrap**, below).
 
 Merges close together are safe. A run deploys only while its commit is main's head (checked
 when `ci-ok` is found and again before `migrate`), so an older commit never deploys over a newer
@@ -2635,6 +2665,201 @@ one. The runs in between end green as superseded, and the newest ships every mer
 **Stop if** the smoke fails twice (roll back); once every run has ended, the newest deploying
 run's tag isn't main's tip (then `gh workflow run deploy.yml --ref main -R "$R"`); or a run failed
 and you don't know why. Don't re-run to find out.
+
+**The smoke authentication** (D286). Supabase's email sign-in is off for good, so the smoke never
+signs in with a password. It is the service account `ryft-smoke@ryftlab-prod.iam.gserviceaccount.com`
+(no roles of its own), and api and ingest accept a Google ID token of that account (audience
+`ryft-smoke`) as the smoke user, `SMOKE_USER_ID`, and as nobody else. Both identifiers are in
+`deploy/run/config.env` (`SMOKE_USER_ID`, `SMOKE_SA_ID`, neither a secret).
+
+- **The one-time binding.** The services also require the account to be bound in the database
+  (table `smoke_account`, which api and ingest may only read, and no service role may write). Bind
+  it once, in the Supabase SQL editor as `postgres`, with `scripts/sql/bind_smoke_account.sql`
+  (its header has the rest):
+
+  ```bash
+  git show origin/main:deploy/run/config.env | grep '^SMOKE_USER_ID='   # the UUID to bind
+  # Supabase dashboard → SQL editor: paste the WHOLE file with <SMOKE_USER_ID> replaced by that UUID → Run.
+  # Expect 1 row (the bound user_id and bound_at). The script refuses, and changes nothing, for an account
+  # with a non-email identity, without a public.users row, or in deleted_users: stop and look.
+  ```
+
+  The script also resolves the account on its own, by its email in `auth.users`
+  (`smoke@ryftapp.de`, id `671779e8-9634-4964-b3a6-4445c6ad1c5f`, in `public.users` since
+  2026-10-20). It refuses unless exactly one row has that email (case-insensitive) and that
+  row's id is the pasted UUID. A wrong UUID copied from `config.env` therefore stops here: "… is not
+  the account with the email smoke@ryftapp.de (that is <id>)". Then fix `SMOKE_USER_ID` in a config
+  PR, not the SQL. (`smoke@ryftlab.de`, created 2026-11-26 and never used, is not the smoke account:
+  #250 first named it and its bind was refused, "not in public.users".)
+
+  The email lives in one named constant per language: `v_email` in each of the two SQL files
+  (`bind_smoke_account.sql`, `consent_smoke_account.sql`; each is pasted alone, so neither can import
+  the other) and `smokeEmail` in `backend/internal/db/migrate_smoke_test.go`, whose tests fail unless
+  both files carry exactly that value. To move the smoke account to another address, change all three
+  in one PR.
+
+  Until the row exists, every smoke request is refused `401 smoke_unbound`, the preflight and the
+  post-rollout smoke included. The migration creates the table, so the bind comes after a `migrate`
+  and before the first rollout: **The bootstrap**, below.
+- **The smoke account's consent.** A smoke token never writes consent: `POST` and `DELETE
+  /v1/me/consent` are `403 smoke_route`. Consent is a person's act, and a machine credential neither
+  gives nor withdraws it. So the smoke no longer probes the consent gate (it reports `not probed`),
+  and `SMOKE_EXPECT_GATES=on` checks the invite gate only. The consent gate is an exact match: the
+  account's newest unrevoked consent must equal the serving revision's `PRIVACY_POLICY_VERSION`, or
+  the smoke sync gets `403 consent_required`. So the preflight (before migrate, against the commit's
+  `config.env`) and the smoke fail, with the operator's hint, when the account has no unrevoked
+  consent ("the smoke account has no consent for <version>: record it with
+  scripts/sql/consent_smoke_account.sql") and when its consent is for any other version ("the smoke
+  account's consent is for <old>, the commit being deployed asks for <new> … run
+  scripts/sql/consent_smoke_account.sql with <new>"). A failed preflight changes nothing; a failed
+  post-rollout smoke rolls the deploy back. The script makes the version you give the account's only
+  current consent: it revokes the account's other unrevoked rows and adds one for that version
+  (the smoke account is synthetic, D286; nobody's consent is withdrawn). Run it in the SQL editor
+  as `postgres`, replacing `<PRIVACY_POLICY_VERSION>` with `YYYY-MM-DD`, pasting the whole file.
+  Expect `1 row`: that `policy_version`, `revoked_at` empty, `app_version` `operator-sql`. It acts
+  only on the bound account, re-checks its email, and a rerun changes nothing.
+  - **Forward**, for a PR that moves `PRIVACY_POLICY_VERSION`: run it with the NEW version right
+    before the merge, and merge nothing else in between. Until the new revision serves, the old one
+    refuses the smoke sync (its gate sees a consent for a version it does not serve), so a push that
+    deploys something else in that window fails its smoke and rolls back.
+  - **Back**, after a rollback or a revert of that merge (the old revision serves the old version):
+    run it with the OLD version. The old version becomes current again as a new row and the newer one
+    is revoked. Until then every smoke against the old revision fails.
+- **What a smoke token can reach.** Only the routes `smoke_prod.sh` calls with it. Anything else is
+  `403 smoke_route` (`DELETE /v1/me`, consent, export, merge, train import, nutrition, the admin
+  routes), and an unbound or missing account is `401 smoke_unbound`. If a new smoke step calls a
+  route, add it to the api's or ingest's smoke allowlist in the same PR.
+- **Where it is sent.** `scripts/lib/smoke_auth.py` mints and sends a Google smoke token only when
+  `API_URL` is exactly `https://api.ryftlab.de` and `INGEST_URL` exactly `https://ingest.ryftlab.de`
+  (scheme and host in any case, no port or `:443`, no path). A lookalike host, another port, `http`
+  or a path is refused before gcloud or any request, for `SMOKE_TOKEN` and a session file too. For
+  any other remote target (a staging copy), `SMOKE_TOKEN` must be a Supabase access JWT whose `sub`
+  is `SMOKE_USER_ID`.
+- **In `deploy.yml`**, the preflight (step 6) and `make smoke-prod` (step 8) run as `ryft-deployer`,
+  which holds `roles/iam.serviceAccountOpenIdTokenCreator` on `ryft-smoke`. `scripts/lib/smoke_auth.py`
+  takes the runner's access token from `gcloud auth print-access-token`, asks iamcredentials for the
+  ID token (`generateIdToken`, `includeEmail: true`), checks its claims (issuer Google, audience,
+  email and its verification, `sub` == `SMOKE_SA_ID`, expiry at most 3700 s ahead) before any API
+  call, and requires `GET /v1/me` to return `SMOKE_USER_ID`. The preflight keeps nothing: the smoke
+  after the rollout mints its own token (one hour at most), so no session file crosses the rollout
+  (`SMOKE_AUTH_FILE` still works for `run` when set, for compatibility). No repository or environment
+  secret is involved.
+- **From your shell**, `gcloud auth login` once. Your account needs
+  `roles/iam.serviceAccountOpenIdTokenCreator` on `ryft-smoke` (list it in Terraform's
+  `smoke_token_creators`; the user's apply). Then `make smoke-prod` mints by itself through the helper.
+  Don't use `gcloud auth print-identity-token --impersonate-service-account`: it asks for an access
+  token first (`generateAccessToken`), which needs `roles/iam.serviceAccountTokenCreator`, and the
+  smoke account is granted only the OpenID one. For a token by hand, the helper mints it the same
+  way (gcloud access token, then `generateIdToken`), runs the same claim checks, prints nothing and
+  writes only the token to a new `0600` file:
+
+  ```bash
+  d=$(mktemp -d); python3 -I scripts/lib/smoke_auth.py mint "$d/token"   # the file must not exist yet
+  TOKEN=$(cat "$d/token"); rm -rf "$d"
+  printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsS -H @- https://api.ryftlab.de/v1/me | jq .id   # SMOKE_USER_ID
+  unset TOKEN
+  ```
+
+  `SMOKE_TOKEN` (`SMOKE_TOKEN=$(cat "$d/token") make smoke-prod`, then `rm` the file, or a Supabase
+  access JWT whose `sub` is `SMOKE_USER_ID`) skips the minting for `make smoke-prod`.
+- **Failures**, as the script prints them (never a token or a response body): `gcloud auth
+  print-access-token gave no access token`: run `gcloud auth login`. `generateIdToken … HTTP 403
+  (PERMISSION_DENIED)`: the caller lacks the role on `ryft-smoke`, or `ryft-smoke` is disabled (the
+  revocation below). `… HTTP 404 (NOT_FOUND)`: the account is gone. `minted token has the wrong
+  subject (SMOKE_SA_ID)`: `SMOKE_SA_ID` isn't `ryft-smoke`'s unique ID (it changes if the account
+  is deleted and created again: `terraform output -raw smoke_sa_unique_id`, then a config PR).
+  `SMOKE_USER_ID is still FILL_ME_IN`: the config PR isn't merged. `GET /v1/me returned HTTP 401`:
+  the running api doesn't accept the token (a revision from before D286, **The bootstrap** below;
+  `SMOKE_OIDC_*` missing from its revision; or the account isn't bound: `smoke_unbound`, the
+  binding above). `HTTP 403`: `smoke_route`, the smoke called a route that isn't on the allowlist.
+  `HTTP 503`: the smoke's Google keys aren't loaded yet (`smoke_jwks_unavailable`) or the database
+  is down: retry after a minute. `no smoke token is minted for this target` / `a Google smoke token
+  is only used against …`: `API_URL`/`INGEST_URL` isn't the canonical pair, above.
+- **Rotate: nothing.** Google signs and rotates the keys, and every token is minted for one run and
+  expires within the hour. There is no password, key or secret to replace.
+- **Revoke.** Remove the IAM binding (`roles/iam.serviceAccountOpenIdTokenCreator` on `ryft-smoke`
+  for the one member, in Terraform: the user's apply) and nobody can mint a token any more. To stop
+  at once, disable the account: `gcloud iam service-accounts disable ryft-smoke@ryftlab-prod.iam.gserviceaccount.com
+  --project=ryftlab-prod` (a hand change to the production identity, yours; Terraform's next apply
+  puts it back unless you set the account disabled there). Tokens already minted work until they
+  expire (an hour), and only as the smoke account. Emptying `SMOKE_OIDC_*` in the templates turns
+  the route off in the services (a deploy).
+- **The bootstrap: the first deploy after D286's merge.** The serving api doesn't know the Google
+  token. The deploy reads that from the serving revision, not from an input: none of the four smoke
+  settings in its env, and an image whose registry tag names #249 or an older commit. api-00044-5lh
+  is 3ceca58's image. The push run of the merge stops before `migrate`: "the D286 bootstrap is pending:
+  dispatch with migrate_only, bind the smoke account (scripts/sql/bind_smoke_account.sql), then
+  dispatch". Nothing changed. Then:
+
+  ```bash
+  gh workflow run deploy.yml --ref main -f migrate_only=true -R "$R"   # migrate only: no smoke auth, no rollout
+  gh run watch <run id> -R "$R" --exit-status                           # green; notice "migrate_only: …"
+  # Supabase SQL editor as postgres: scripts/sql/bind_smoke_account.sql (The one-time binding, above) → 1 row
+  # Same editor: the bound account's consent. Expect 1 row, revoked_at empty (no row: consent_smoke_account.sql, above)
+  #   select policy_version, revoked_at from public.consents where kind = 'health_processing' and revoked_at is null
+  #     and user_id = (select user_id from public.smoke_account) order by granted_at desc limit 1;
+  gh workflow run deploy.yml --ref main -R "$R"                         # the checked deploy
+  gh run watch <run id> -R "$R" --exit-status                           # green
+  ```
+
+  The checked dispatch runs `scripts/smoke_prod.sh --auth-bootstrap` in place of the preflight,
+  because the serving api still predates D286. It mints the token (the IAM binding works), checks
+  the claims, and requires `GET /v1/me` on the running api to answer 401. Then `migrate` (nothing
+  new), the rollout, and the post-rollout smoke with a fresh token, now bound. If the smoke fails,
+  the traffic goes back and the run fails. From then on the serving api has the D286 sign-in, and
+  every run uses the preflight by itself. No input switches it back.
+- **After a rollback to a revision from before D286.** (The deploy's own rollback, or **A rollback**
+  below by hand.) The next push stops as "bootstrap pending". Dispatch `gh workflow run deploy.yml
+  --ref main -R "$R"`: the binding is already there, so no migrate-only run is needed. A rollback
+  to a D286 or later revision needs nothing special.
+- **Replacing the smoke account** *(untested; normal operation never re-creates it)*. Every run's
+  preflight requires the serving api to map the token to the commit's `SMOKE_USER_ID`. The api maps
+  it to its own `SMOKE_USER_ID`, which must also be the bound account. Only a rollout changes the
+  api's value, and a rollout needs that preflight first. So a config PR with the new UUID stops at
+  the preflight ("did not identify the expected smoke account" or `401 smoke_unbound`). Nothing
+  changes, and `migrate_only` alone doesn't help, because it rolls nothing. The way through:
+  1. The new account: `smoke@ryftapp.de` (change the old account's email or delete it first),
+     email identity only, with its `public.users` row (the bind script's check 3).
+  2. The config PR with `SMOKE_USER_ID=<new>` merges. Its push run stops at the preflight, and
+     nothing changes. If the commit carries migrations: `gh workflow run deploy.yml --ref main -f
+     migrate_only=true -R "$R"`.
+  3. Rebind: `scripts/sql/bind_smoke_account.sql` with `v_rebind` true and the new UUID (expect 1
+     row), then its consent with `scripts/sql/consent_smoke_account.sql`. From here until step 4,
+     smoke tokens get `401 smoke_unbound`. No user is affected.
+  4. api and ingest onto the new UUID, by hand (a production change, yours: the same image, so the
+     D285 and D286 proofs still hold):
+
+     ```bash
+     for S in api ingest; do
+       gcloud run services update "$S" --update-env-vars=SMOKE_USER_ID=<new> --region=europe-west1 --project=ryftlab-prod
+       gcloud run services describe "$S" --region=europe-west1 --project=ryftlab-prod --format='yaml(status.traffic)'   # 100 on the new revision
+     done
+     make smoke-prod                                   # from main's checkout: config.env has the new UUID
+     gh workflow run deploy.yml --ref main -R "$R"     # the preflight passes; a normal rollout
+     ```
+
+  To back out, rebind the old account (`v_rebind`) and set the old UUID the same way.
+
+**The D285 floor.** An api from before D285 (api-00044-5lh and older) PATCHes a meal by deleting
+and reinserting its items, which erases `portion_label_snapshot` and `portion_short_label_snapshot`.
+Every api built since #250 carries the revision label `ryft-meal-patch=d285` (`deploy/run/api.yaml`;
+`check_cloudrun.py` requires it). A label can outlive its image, though (a hand `gcloud run services
+update --image` keeps it). So the deploy also requires the serving image to be built from a commit
+that contains #249 (`4bca49d`), as the registry tags of its digest show. The serving api is the
+automatic rollback's target, and the deploy refuses before `migrate`, in every mode, when that api
+isn't proven D285 and the commit writes those columns. The test is a `git grep` of `backend/` without
+tests and without 0053/0054, and a failed grep counts as a writer. The error: "the serving api <rev>
+is not proven D285 (label ryft-meal-patch=d285: <yes|no>; image <digest>, commit(s) <sha…|none
+proven>; …) and this commit writes the meal portion labels (<file>) … Nothing was changed." The grep
+errs on the safe side: a `testdata/` fixture or a read-only query that names the columns counts as a
+writer too.
+The proof lasts as long as the image's tags. The registry deletes every version older than 30
+days unless it is one of the 5 newest (`infra/gcp/registry.tf`). An api left serving that long
+past five newer builds loses its proof, and then its image too, so new instances can't pull it. Deploy
+before that happens. A tag list that can't be read is a warning, and the floor then refuses a writer.
+So the snapshot writer (#248) ships only once a labelled api serves, as D285 orders. Fix: deploy a
+commit without the writer first (or revert it), then this one. Never move traffic by hand to an
+unlabelled api once the labels hold data.
 
 **A rollback.** There are two ways. Moving traffic takes seconds and builds nothing. A revert
 ships the old code through a normal deploy. Migrations are additive and stay either way: the older
@@ -2666,7 +2891,12 @@ By traffic:
    ```
 
    For more than one service, go api, ingest, notify, scoring: the deploy's order reversed.
-4. Run `make smoke-prod` from your shell (step 9's environment).
+4. Run `make smoke-prod` from your shell (step 9's environment). A revision from before D286
+   (api-00044 or older) rejects the smoke token (`GET /v1/me returned HTTP 401`): that is expected,
+   not a failed rollback. The next push then stops as "bootstrap pending": dispatch
+   `gh workflow run deploy.yml --ref main -R "$R"` (it runs the bootstrap check by itself, **The smoke
+   authentication**), and its post-rollout smoke runs as always. Once #248 has written meal labels,
+   don't roll the api back to such a revision at all (**The D285 floor**).
 5. Merge the fix or the revert. With the hold set, nothing deploys. Delete the hold and run
    `deploy.yml` by hand. That deploy ends the traffic pin.
 
@@ -2856,16 +3086,12 @@ the deploy goes red at api. In this order:
    gcloud run services describe api --region=europe-west1 --project=ryftlab-prod --format=json \
      | jq -c '.spec.template.spec.containers[0].env[] | select(.name == "POSTHOG_PROJECT_KEY") | .valueFrom.secretKeyRef'   # {"key":"1","name":"posthog-project-key"}
    # GET /v1/config as the smoke user. It prints the shape of `analytics`: the host, the key's
-   # prefix and its length, never the key. The password and the token go through stdin.
-   read -r "?Smoke user's email: " SMOKE_EMAIL; read -rs "?Its password: " SMOKE_PASSWORD; echo
-   read -r "?Supabase anon key (Project settings -> API): " SUPABASE_ANON_KEY
-   TOKEN=$(E="$SMOKE_EMAIL" P="$SMOKE_PASSWORD" jq -n '{email: env.E, password: env.P}' \
-     | curl -fsS -X POST "https://$(sed -n 's/^SUPABASE_PROJECT_REF=//p' deploy/run/config.env).supabase.co/auth/v1/token?grant_type=password" \
-         -H "apikey: $SUPABASE_ANON_KEY" -H 'Content-Type: application/json' --data-binary @- | jq -r .access_token)
+   # prefix and its length, never the key. The token (a Google ID token of ryft-smoke, D286) goes through stdin.
+   d=$(mktemp -d); python3 -I scripts/lib/smoke_auth.py mint "$d/token" && TOKEN=$(cat "$d/token"); rm -rf "$d"
    printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -fsS -H @- https://api.ryftlab.de/v1/config \
      | jq -c '.analytics | if . == null then "null" else {host, key: (.project_key | .[0:4] + "… " + (length | tostring) + " chars")} end'
    #   {"host":"https://eu.i.posthog.com","key":"phc_… <n> chars"}; "null" means the revision has no key
-   unset SMOKE_EMAIL SMOKE_PASSWORD SUPABASE_ANON_KEY TOKEN
+   unset TOKEN
    ```
 
 A new key moves as **Another secret's pin** above (api only). To turn analytics off at once, use the
@@ -3073,7 +3299,7 @@ Find the cause in the billing report (Billing → Reports, group by SKU) before 
 The undo is a PR with `public_invokers = true`. Its apply puts `allUsers` back into api's and
 ingest's bindings and resumes the tick: 2 to add (the two checks; 3 with alerting on, the tick
 policy), 3 to change (2 bindings + the tick), 0 to destroy. Then delete the hold and run
-`deploy.yml` by hand with the smoke on (step 9's commands).
+`deploy.yml` by hand (step 9's commands; the smoke always runs).
 
 **While the tick is paused**, run one by hand at least once a day, so no email outlives its 30
 days and no failed deletion waits more than a day. Publish one tick message. Each service's tick
@@ -3236,7 +3462,7 @@ data stops, without a closing notice.
 | --- | --- | --- |
 | RYFT · Uptime check failing (critical) | a check fails from 2 of its 3 locations for 10 minutes | the check's page (which location, which status or TLS error). `ryft-site-*`: Firebase Hosting and the `site` job of `deploy.yml` (Deploy, roll back, rotate → The site). `ryft-api-ready`, `ryft-ingest-ready`: the service's revisions and its log; `/health/ready` is the database behind it, so Supabase's status next |
 | RYFT · 5xx over 2 % (api, ingest) (critical) | 5xx above 2 % of a service's requests over 10 minutes, at least 3, held 10 minutes | Logs Explorer: `resource.type="cloud_run_revision" resource.labels.service_name="<service>" httpRequest.status>=500` (Cloud Run's request log; from `edge = "built"` on it keeps api's and ingest's 5xx only, which is all this needs, D242), then the service's ERROR lines (the dashboard's logs panel). A deploy just before: roll back (Deploy, roll back, rotate) |
-| RYFT · Tick missing (critical; only while the tick runs) | a service without a tick of `result` ok for 45 minutes (three ticks), held 5 | Logs Explorer `jsonPayload.message="tick"` for the service: `result` error and its `err` name the step (the outbox sweep, the purges, the reconcile, a database that is down). No line at all: the Scheduler job `ryft-tick` (`gcloud scheduler jobs describe ryft-tick --location=europe-west1 --project=ryftlab-prod`), then the subscription `tick-<service>`. A `LOG_LEVEL` above `info` silences the line, and this policy with it |
+| RYFT · Tick missing (critical; only while the tick runs) | a service without a tick of `result` ok for 45 minutes (three ticks), held 5 | Logs Explorer `jsonPayload.message="tick"` for the service: `result` error and its `err` name the step (the outbox sweep, the purges, the reconcile, a database that is down); `jsonPayload.message="tick: step failed"` names it in `step`, and `step="ryft age sweep"` is OPERATIONS → RYFT Age (the grant check and the canary after a deploy). No line at all: the Scheduler job `ryft-tick` (`gcloud scheduler jobs describe ryft-tick --location=europe-west1 --project=ryftlab-prod`), then the subscription `tick-<service>`. A `LOG_LEVEL` above `info` silences the line, and this policy with it |
 | RYFT · Dead letters held (warning) | a hold subscription (`dlq-*-hold`) holds a letter, held 5 minutes | `scripts/dlq.sh --project ryftlab-prod list`, the cause in the consumer's log by `messageId` (**Dead letters and the outbox**; `dlq-ingest-hold`: **Direct connections → The inbox's dead letters**) |
 | RYFT · Event backlog over 15 minutes (warning) | an event subscription's oldest unacked event is over 15 minutes old, held 5 | the consumer's request log (429, 5xx) and its max instances; it dead-letters after 20 attempts, and then the policy above fires. `ingest-inbox-received` is ingest's own consumer of the provider inbox (D257): its 5xx are a database error, and the rows wait `pending` (**Direct connections → Connected but no data**) |
 | RYFT · Notices: feedback, admin access, connections (warning; D244, D257) | a line of one kind in the last 5 minutes, held 1: on api `feedback received`, `admin signed in` (an operator session begun, per instance), `admin auth rejected` but for `reason` `missing` and `expired`, `connect capacity`, `connect no data`, `connect deregistration stuck`; on ingest `connect inbox failed`. The four connection kinds come at most once a day each (the tick of 06:00–06:14 UTC) while their condition holds. One incident per kind; it stays one while the lines keep coming | by the kind in the subject. **feedback received**: `/admin` → Feedback, or `scripts/beta_report.sh feedback` (GCP 14a.8); Resolve it once read. **admin signed in**: if it wasn't you, **Beta → Admin sign-in → Lost phone, or any doubt about the admin account**, at once, then `/admin` → Audit. **admin auth rejected**: Logs Explorer `resource.labels.service_name="api" jsonPayload.message="admin auth rejected"`, its `reason`: `not_a_token` a scanner or a wrong key; `signature`, `unknown_key` a forged or foreign token; `role`, `not_admin`, `not_allowed` a valid token that isn't an operator's; any other reason (`malformed`, `issuer`, `audience`, `key_mismatch`, …, `internal/auth/supabase.go`) a token that isn't one of the project's. Many, or ongoing: the admin routes' per-address limit answers them with `429` (**Beta → Admin sign-in**). **connect capacity**: **Direct connections → The cap**. **connect no data**: **Direct connections → Connected but no data** (the dashboard RYFT · Connections first). **connect deregistration stuck**: **Direct connections → The deregistration queue**. **connect inbox failed**: **Direct connections → Failed inbox rows** |
@@ -3299,6 +3525,8 @@ what it does not know, and its `migrate` skips every file it has and does not mi
 keeps the columns and JSON fields it has no model for. Since D285 a meal PATCH copies retained items
 as stored. Roll the catalog selection release (D284) back only to the D285 build or later, never to an
 older one: that build would erase the portion labels and source attribution on the next meal edit.
+While the D285 build runs, its merge guard does not count Nutrition favourites: don't merge an account
+whose only Nutrition data is favourites until D284 is live again.
 
 **A migration that hits the lock timeout.** The migrator sets `lock_timeout` to 5 s in every
 migration's transaction (`internal/db`, `lockTimeout`; a migration may set its own `SET LOCAL`,
@@ -3446,16 +3674,11 @@ the iPhone, then `pbcopy < /dev/null`), or send yourself the link and open it on
 "Action needed" line means your account has access already (it existed at migration 0017, or has an
 operator grant): revoke that code instead.
 
-The smoke user's, with its token (the email, the password, the token and the code never reach argv
-or the screen; zsh, in step 1's shell):
+The smoke user's, with its token, a Google ID token of `ryft-smoke` (**Deploy, roll back, rotate →
+The smoke authentication**; the token and the code never reach argv or the screen; zsh, in step 1's shell):
 
 ```bash
-read -rs "SMOKE_EMAIL?Smoke user's email: "; echo; read -rs "SMOKE_PASSWORD?Its password: "; echo
-read -r "SUPABASE_ANON_KEY?Supabase anon key (Project settings -> API): "
-REF=$(sed -n 's/^SUPABASE_PROJECT_REF=//p' deploy/run/config.env)
-TOKEN=$(E="$SMOKE_EMAIL" P="$SMOKE_PASSWORD" jq -n '{email: env.E, password: env.P}' \
-  | curl -fsS -X POST "https://$REF.supabase.co/auth/v1/token?grant_type=password" \
-      -H "apikey: $SUPABASE_ANON_KEY" -H 'Content-Type: application/json' --data-binary @- | jq -r .access_token)
+d=$(mktemp -d); python3 -I scripts/lib/smoke_auth.py mint "$d/token" && TOKEN=$(cat "$d/token"); rm -rf "$d"
 as_smoke() { printf 'Authorization: Bearer %s\n' "$TOKEN" | curl -sS --fail-with-body -H @- -H 'Content-Type: application/json' "$@"; }
 as_smoke "$API/v1/me" | jq .beta_access                 # false: redeem below; true: revoke its code instead
 C=$(sed -n 's#^smoke .*/invite/##p' ~/ryft-invites.txt)
@@ -3471,9 +3694,7 @@ list -w deploy.yml -L 1`): its probe takes the smoke user's access away for one 
 `on` a deploy's smoke in that second goes red:
 
 ```bash
-export SMOKE_EMAIL SMOKE_PASSWORD SUPABASE_ANON_KEY
-SUPABASE_URL=https://$REF.supabase.co make smoke-prod  # … gates: invite warn, consent on
-unset SMOKE_PASSWORD
+make smoke-prod                                        # … gates: invite warn, consent on
 ```
 
 With the key, its gate probe takes the smoke user's access away for one `GET /v1/days`, then gives it
@@ -3572,7 +3793,7 @@ for s in api ingest; do
     | jq -r '.spec.template.spec.containers[0].env[] | select(.name == "BETA_GATE") | .value')"
 done                                                     # api on, ingest on
 # the beta line as above, --freshness=1h: gate on, consent on
-SMOKE_EXPECT_GATES=on SUPABASE_URL=https://$REF.supabase.co make smoke-prod   # … gates: invite on, consent on
+SMOKE_EXPECT_GATES=on make smoke-prod   # … gates: invite on, consent on
 # the refusals since (api's route is /v1/, its gate runs before the inner routes):
 gcloud logging read 'resource.type="cloud_run_revision" AND (resource.labels.service_name="api" OR resource.labels.service_name="ingest") AND logName="projects/ryftlab-prod/logs/run.googleapis.com%2Fstdout" AND jsonPayload.message="http" AND jsonPayload.code="invite_required"' \
   --project=ryftlab-prod --bucket=ryft-logs --location=europe-west1 --view=_AllLogs --freshness=1d --order=asc --limit=200 \
@@ -3732,10 +3953,36 @@ Undo: revert that PR, which sets both back together.
 
 **After a scoring rule or constant changed** (`SCORING.md`), history is rescored per account:
 `POST /v1/recompute` with that account's own access token (API.md; up to 400 days, one request a
-minute), as in **Upgrading** below. Cloud Run has no bulk runner: `scripts/rescore_all.sh` runs
-`scoring rescore` through kubectl only, and no Cloud Run job runs the subcommand (D246). Locally:
-`RESCORE_LOCAL=1 scripts/rescore_all.sh 30` (each user's last 30 days, oldest first; the log shows
-`user rescored … n of N`, then `rescore done`).
+minute), as in **Upgrading** below. `scripts/rescore_all.sh` runs `scoring rescore` through kubectl
+only (the cluster is gone, D246). Locally: `RESCORE_LOCAL=1 scripts/rescore_all.sh 30` (each user's
+last 30 days, oldest first; the log shows `user rescored … n of N`, then `rescore done`).
+
+**Every account on GCP: a one-off Cloud Run job (D337).** `scoring rescore` runs as a Cloud Run job
+(`CLOUD_RUN_JOB`: no push identity, no `GCP_PROJECT`; `DATABASE_URL` and the password are all it
+reads) with the live scoring image, scoring's own service account and database role. The operator
+creates it, runs it once and deletes it; nothing in git or Terraform keeps it. In zsh, from the
+repository root on an up-to-date main, after the deploy that should be rescored for:
+
+```bash
+P=ryftlab-prod R=europe-west1
+IMG=$(gcloud run services describe scoring --region=$R --project=$P --format='value(spec.template.spec.containers[0].image)')
+DBURL=$(gcloud run services describe scoring --region=$R --project=$P --format=json \
+  | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="DATABASE_URL") | .value')   # no password in it
+PWV=$(sed -n 's/.*name: db-password-scoring, key: "\([0-9]*\)".*/\1/p' deploy/run/scoring.yaml)  # the pinned version
+gcloud run jobs create rescore --region=$R --project=$P --image="$IMG" \
+  --service-account=ryft-scoring@ryftlab-prod.iam.gserviceaccount.com \
+  --set-env-vars="^|^DATABASE_URL=$DBURL|LOG_LEVEL=info" \
+  --set-secrets="PGPASSWORD=db-password-scoring:$PWV" \
+  --args=rescore,-days,400 --max-retries=0 --task-timeout=3600s --cpu=1 --memory=512Mi
+gcloud run jobs execute rescore --region=$R --project=$P --wait
+gcloud run jobs delete rescore --region=$R --project=$P --quiet
+```
+
+`execute --wait` ends with the execution's result; the log's last line is `rescore done` with
+`users`, `skipped` (no consent), `failed` and `model_version` (Logs Explorer:
+`resource.type="cloud_run_job" AND resource.labels.job_name="rescore"`). A `failed` above 0 exits 1:
+rerun the execute (a rescore is idempotent), then delete. It writes only what scoring writes on a
+sync, under the same gates (consent, the RYFT Age grant for the day keys).
 
 Days scored before their history (a backfill newest first, a late sample) need no rescore by hand:
 scoring re-scores the days after a changed day itself, a retried event included (log `rescored days
@@ -3754,6 +4001,156 @@ Run runner either (D246). Locally: `podman compose exec -T scoring /app learn-ba
 ends with `learn-baselines done` and the counts `applied` (the baseline moved; that user's last
 7 days were rescored), `kept`, `insufficient` and `failed`. Users who set their baseline by hand
 keep it.
+
+## RYFT Age
+
+Migration 0084 ships `age.enabled` at 0% with an empty allow-list. A flag-off account gets
+`404`. An adult smoke account on the allow-list gets `403 consent_required` until the
+account consents to a version that names RYFT Age (2026-12-01 is the first, D337). The smoke (`scripts/smoke.sh`, the Go smoke of
+the deploy) expects `403 consent_required` only while the current `PRIVACY_POLICY_VERSION` is not in
+`model.NamesRyftAge`, and `200` with a `status` once it is, so a naming version's deploy needs no change to the smoke.
+
+The API recalculates the headline through yesterday and saves due closed weeks on read.
+Everything RYFT Age computes or stores for a date needs a birth year with
+`year(date) - birth_year >= 19` (D336): the year-only birth date cannot tell 17 from 18 in
+the year someone turns 18, so the app sees `unavailable` until the calendar year of
+yesterday is 19 years past the birth year.
+
+**What erases what (D336).** Two kinds of derived data need a consent that names RYFT Age:
+the weekly rows (`ryft_age_weeks`) and the per-day keys `heart_zone_minutes` and
+`hr_minutes_awake` in `daily_scores.details`.
+
+| Event | Weekly rows | Day keys |
+|---|---|---|
+| Consent withdrawal (`DELETE /v1/me/consent`) | all deleted, in its transaction | all stripped, in the same transaction |
+| `PATCH /v1/me` that changes `sex`, `weight_kg` (either can be cleared) or `birth_year` (it can be changed, never cleared) | all deleted, in its transaction; rebuilt on the next read | a birth year change strips the days the new year fails |
+| The API tick, `ryft age sweep`, every 15 minutes | deleted for an account whose current grant does not name RYFT Age or that has no birth year, and for a week that fails the rule | stripped by the same two conditions, by the day's year |
+| `GET /v1/age` saving its due weeks (on every answer with a value, also with none due) | refused, nothing written and no value sent, when the grant, the birth year, the sex or the weight (or its time) changed since the read (`ryft age weeks not saved`, reasons in OBSERVABILITY.md) | none |
+| Account merge | the source account's rows are dropped (counted); the destination recomputes on read | the source account is erased with its day rows |
+| `age.enabled` off | kept, unread and unwritten | untouched: the day keys are a day measure of their own for consenting adults, not tied to the flag |
+
+The strip is the API's only write to `daily_scores` and reaches `details` alone (migration
+0085, `GRANT UPDATE (details) ON daily_scores TO ryft_api`). It leaves every other key and
+column.
+
+**The sweep (`ryft age sweep`).** It selects, from `users`, up to 100 accounts that still hold a week or a day key
+their cutoff refuses (no birth year or a current consent that does not name RYFT Age: everything; otherwise what
+lies before 1 January of birth year + 19), then deletes and strips per account by its primary key (one round trip
+and one transaction each), under a deadline of its own of 8 s inside the tick's 45 s. A swept account no longer
+matches, so a backlog is worked off over the next ticks, and a tick that finds nothing writes nothing. It reads only
+the day rows that hold either key, through the partial index `daily_scores_ryft_age_keys` (migration 0085, built
+while it matches no row): an account with no key costs the tick no day row. The store writes the index's predicate
+in the same form (`hasHeartZoneKeysSQL`); the two change together. One account that fails does not stop the others:
+the sweep goes through every selected account, then returns the first error.
+
+**A failing sweep is a failing tick.** The sweep's error makes the tick `result` `error`, and "RYFT · Tick missing"
+(a tick of `result` ok for 45 minutes) opens on it, so the alert reads: Logs Explorer `jsonPayload.message="tick: step
+failed" AND jsonPayload.step="ryft age sweep"`. `err` is `RYFT Age store operation failed` (a database error: the
+cause is in no log, by design; read the database's own log or run the sweep's `SELECT` by hand) or `the RYFT Age
+sweep ran out of time, the next tick goes on` (the backlog or the database is slow: the next tick continues; if it
+repeats, the accounts' day rows have outgrown the deadline: check that `daily_scores_ryft_age_keys` exists and that
+the sweep's `SELECT` uses it with `EXPLAIN`).
+
+**After every deploy that carries this PR (and the first one, which carries migration 0085):** the sweep is the
+canary, because it is the one step whose failure takes the tick down. First check the grant as the database owner:
+
+```sql
+SELECT has_column_privilege('ryft_api', 'public.daily_scores', 'details', 'UPDATE') AS strip,
+       has_table_privilege('ryft_api', 'public.ryft_age_weeks', 'DELETE')            AS weeks;
+```
+
+Both `true`. Then watch the first tick after the deploy (within 15 minutes; `gcloud scheduler jobs run ryft-tick
+--location=europe-west1 --project=ryftlab-prod` forces one): `tick` with `result` ok and no `tick: step failed` for
+`ryft age sweep`. A step that fails on the first tick with a grant that reads `false` is migration 0085 not applied
+(the deploy's migrate job): fix that, do not roll the api back for it.
+
+**Going live (D337).** The first naming version is **2026-12-01**. Its merge puts it into force
+and asks every user to consent again. Days scored before an account's grant gain the two day keys
+only on a rescore, and **the app does not rescore on a grant** (it only syncs; its Profile →
+"Rescore the last 90 days" sends `POST /v1/recompute` for 90 days). So, in this order:
+1. Before the merge: the smoke account's consent to 2026-12-01 (`scripts/sql/consent_smoke_account.sql`,
+   **Forward**), then the merge, with nothing else merged in between; `deploy.yml` rolls the services
+   with the new version and ships the page.
+2. Each tester consents in the app (the consent sheet opens at the next start).
+3. Rescore every account: **Rescoring → Every account on GCP**, after the consents that should get
+   the keys (an account without the new grant is rescored without them; run it again later for
+   late consents, or let that tester tap "Rescore the last 90 days", which leaves the window's
+   oldest day without the keys).
+4. `age.enabled` to 100 % (**Feature flags**): `adm -X PUT "$API/v1/admin/flags/age.enabled" -d
+   '{"enabled": true, "rollout_pct": 100}'`. Kill switch: `{"enabled": false, "rollout_pct": 100}`.
+   The app has no RYFT Age screen yet (app RFT-142), so until it ships the flag only opens
+   `GET /v1/age` to clients that call it.
+
+Account merges drop the source account's derived weeks and the destination's history recomputes
+when read after its rescore.
+
+**Export on request (GDPR Art. 15) while the flag is off.** The account's weeks are not
+readable in the app then. Run this as the database owner in the Supabase SQL editor,
+replacing `<user-id>`; it returns one JSON array in the `history` shape of `API.md` (newest
+first, rounded as the API rounds, the check digest never selected). `components` come out
+as stored, with unrounded years: the fuller answer, the app's tenths are their
+presentation. The per-day keys are in the account's day rows (`details`) for the same
+request.
+
+```sql
+SELECT coalesce(jsonb_agg(jsonb_build_object(
+         'week_end', week_end, 'window_from', window_from, 'status', status,
+         'age', round(age::numeric, 1), 'chronological_age', chronological_age,
+         'delta', round(delta::numeric, 1),
+         'interval', CASE WHEN interval_low IS NULL THEN NULL
+                          ELSE jsonb_build_object('low', round(interval_low::numeric, 1),
+                                                  'high', round(interval_high::numeric, 1), 'level', 90) END,
+         'confidence', confidence, 'valid_weeks', valid_weeks,
+         'floor_applied', chronological_age + delta < 18,
+         'components', components, 'model_version', model_version, 'computed_at', computed_at
+       ) ORDER BY week_end DESC), '[]'::jsonb) AS history
+FROM ryft_age_weeks WHERE user_id = '<user-id>'::uuid;
+```
+
+A store test runs this statement and decodes its answer into the `history` type, so the
+names cannot drift from the contract.
+
+To roll back, turn off the flag, revert and deploy through the normal workflow; the table,
+the flag row and 0085's grant stay. An older API erases nothing at a withdrawal, so as the
+database owner run once after the deploy, and daily until the roll-forward (its first tick
+takes over), the sweep's two statements with the naming versions written out: every version in
+`ryftAgePolicyVersions` (`backend/internal/model/account.go`) of the commit you roll back **from**, today
+`ARRAY['2026-12-01']::text[]` (an empty list would erase every account's weeks and keys). Each deletes or strips what the sweep would: everything of an account
+without a birth year or without a current consent that names RYFT Age, and for the others whatever lies before
+1 January of birth year + 19 (the rule `year − birth year ≥ 19`):
+
+```sql
+WITH cut AS (
+  SELECT u.id AS user_id,
+         CASE WHEN u.birth_year IS NULL
+                OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
+                                              WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
+                                              ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01']::text[]))
+              THEN 'infinity'::date
+              ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
+  FROM users u)
+DELETE FROM ryft_age_weeks w USING cut
+WHERE w.user_id = cut.user_id AND w.week_end < cut.cutoff;
+
+WITH cut AS (
+  SELECT u.id AS user_id,
+         CASE WHEN u.birth_year IS NULL
+                OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
+                                              WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
+                                              ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01']::text[]))
+              THEN 'infinity'::date
+              ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
+  FROM users u)
+UPDATE daily_scores d SET details = d.details - 'heart_zone_minutes' - 'hr_minutes_awake'
+FROM cut
+WHERE d.user_id = cut.user_id AND d.day < cut.cutoff
+  AND d.details ?| array['heart_zone_minutes', 'hr_minutes_awake'];
+```
+
+`DELETE FROM ryft_age_weeks;` alone is always safe too (the weeks are derived) if you do not need to keep the
+eligible ones.
 
 ## Beta
 
@@ -3782,7 +4179,10 @@ checks that the live `/privacy` shows it (**GCP → Deploy, roll back, rotate �
 compose) and `scripts/check_policy_in_force.sh` (the version in `deploy/run/config.env` is listed,
 has an English page, and on a pull request that page is `status: published`). The same PR decides the
 connections' consent cutoff, `CONNECT_MIN_POLICY_VERSION` (D259): **Direct connections → Moving the
-consent cutoff**.
+consent cutoff**. A text that still names goal, sex, weight and the Fitness HealthKit types also adds
+`<version>` to `profileBodyPolicyVersions` in `backend/internal/model/account.go` (an exact-match list,
+D315), with the test in `account_test.go`; without it, both gates (`PATCH /v1/me` `sex`/`weight_kg` and
+`sync.fitness_types`) close for every account that consents to the new version.
 
 What to watch after the merge's deploy (read-only, from the repository root):
 
@@ -4191,7 +4591,11 @@ scripts/user.sh <from> --merge-into <to>                # shows the plan again, 
 
 Where both accounts have the same row (a sample, a device id, a session id, a journal
 day, a custom exercise's slug), the kept account's wins and the other's is counted as
-dropped. A consent and beta access are copied only when the kept account has none.
+dropped. Beta access is copied only when the kept account has none. A consent is copied only when the kept account
+has never granted or withdrawn one. A kept account that withdrew stays withdrawn (`consent: withdrawn`, D320), and
+the user grants again in the app. A kept account's active grant stays (`consent: kept`). If `from` has withdrawn
+(SQL editor: `SELECT granted_at, revoked_at FROM consents WHERE user_id = '<from>' ORDER BY id DESC LIMIT 1` shows a
+`revoked_at` later than `to`'s grant), do not merge until the user grants again under `to`.
 Merging the account with more scored days into the smaller one is refused (`409`) unless
 `--force`. A second run answers `404` (from is gone). Both accounts may have held copies of one
 workout under different ids; new syncs fold them on their own, but there is no Cloud Run runner for
@@ -4260,6 +4664,7 @@ code and gate, then scoring's lines for the same id).
 | sync `403`, `code` on the access line | a gate refused (`consent_required`, `invite_required`) | the gate's mode (Beta), the account's consent and access in `user.sh` |
 | last sync carried 0 accepted, many `ignored.*.duplicate` | the phone re-sends what the server has | nothing; new data comes with the next sync |
 | many `ignored.*.unknown_type` / `outside_window` | an app build sending a type the server does not know, or a clock far off | the app's version in `user.sh`; the API's sample types |
+| many `ignored.*.invalid` | an app build is sending broken records | Check the app version in `user.sh` and the count-only `sync records invalid` warnings. Drops are counted per kind only (`invalid_samples`, `invalid_sleep`, `invalid_workouts`; no per-record reason, which could say something about a value). `tz_offset_out_of_range`, `source_bundle_id_too_long` and `version_too_long` count clears of optional fields on stored records. To find which rule fires, reproduce with the build's payload locally (`go test ./cmd/ingest -run TestScreenInvalidRecords` has a row per rule). |
 | days stay `pending` for minutes | scoring is behind or failing | the policies Event backlog and Dead letters held (**GCP → When an alert fires**), **GCP → Dead letters and the outbox**; scoring's lines for the id |
 | no sync for days, the phone has data | the app's background sync or its anchors | `user.sh <id> --resync-hint`: the app re-reads its window without anchors |
 | scored, but the app shows yesterday | the silent refresh did not arrive (iOS budgets them) | notify's lines in Logs Explorer (`resource.labels.service_name="notify"`) around the scoring time; the app polls `GET /v1/me/sync` too |
@@ -4846,7 +5251,39 @@ it is on, `GET /v1/config` → `analytics` is set (GCP → **PostHog's project k
 in. Testers first, by the allow-list; `{"enabled": false, "rollout_pct": 100}` is the kill switch.
 Nothing on the server checks the flag, so it takes effect at the app's next config.
 
-**Stop if**, before the first account goes on its allow-list, the privacy policy in force (the
+**`app.structure_v2`: the app's new structure (app #155, D314).** Ships dark (migration 0072: enabled, 0 %, an
+empty allow-list). Nothing on the server checks it; the app shows the new tabs, Profile behind the avatar and Quick
+log only while it is on. Testers first, by the allow-list (`PUT` replaces the whole flag, so send the IDs already on
+it too); `{"enabled": false, "rollout_pct": 100}` is the kill switch, effective at the app's next config (within six
+hours). Rollback needs no data step.
+
+```bash
+adm "$API/v1/admin/flags" | jq '.[] | select(.key=="app.structure_v2")'     # who is on it now
+adm -X PUT "$API/v1/admin/flags/app.structure_v2" \
+  -d '{"enabled": true, "rollout_pct": 0, "allow_user_ids": ["<uuid>"]}'
+```
+
+**`recovery.checkin`: the morning check-in and the session RPE (D291–D295, D298, D299).** The flag ships dark
+(migration 0066: enabled, 0 %, an empty allow-list) and stays so until a published privacy version names the
+check-in; no percentage rollout, neither for the beta at large nor for the Nutrition pilot, without a new decision.
+Then **one tester** first, by the allow-list (the user ID: `GET /v1/me` → `id`; `PUT` replaces the whole flag, so
+send the IDs already on it too):
+
+```bash
+adm "$API/v1/admin/flags" | jq '.[] | select(.key=="recovery.checkin")'     # who is on it now
+adm -X PUT "$API/v1/admin/flags/recovery.checkin" \
+  -d '{"enabled": true, "rollout_pct": 0, "allow_user_ids": ["<uuid>"]}'
+```
+
+While it is off for an account the check-in and rating writes and `GET /v1/recovery/status` answer `404` without a
+`code`, the briefing's `recovery` is `null`, and **stored check-ins and ratings count nowhere**: readiness is the
+HRV path's (or `UNKNOWN`), the coaching load has no rated workouts, and yesterday's N2R uses the expected bedtime.
+Nothing is deleted, and the reads of stored check-ins and both `DELETE`s keep working. That is the kill switch:
+`{"enabled": false, "rollout_pct": 100}` (the app then hides the check-in at its next config, within six hours).
+Rollback needs no data step. `ryft_recovery_writes_total{op}` counts the writes; no log line holds a rating, a time
+or a score (`TestRecoveryCheckinScoresAndIsIdempotent`).
+
+**`analytics.enabled`, stop if**, before the first account goes on its allow-list, the privacy policy in force (the
 version `GET /v1/config` → `privacy_policy_version` names, published at `https://ryftlab.de/privacy`)
 doesn't name PostHog (EU Cloud) as a processor, with the purpose and the opt-in, or PostHog's project
 doesn't have **Discard client IP data** on. Testers are real people: their events would reach a
@@ -4877,7 +5314,12 @@ stored meanwhile. Once the Apple Developer Program membership is active:
 
 Revoking the key in Apple Developer makes APNs answer `403` (no alert since D236; `APNsRejectsOurKey`
 was a Grafana rule: notify's error lines show it).
-A device token APNs reports gone is deleted (`ryft_push_tokens_pruned_total`). Raise
+A device token APNs reports gone is deleted (`ryft_push_tokens_pruned_total`), unless the app
+registered it again after the `410`'s timestamp (D327). Before each send notify reads the binding
+again: `push binding changed` (info) is an install another account signed in on since the event
+was read, skipped; `check push binding` (warning) is a read that failed, that device is not sent to
+and an alert no device took is retried. The api logs `push registration superseded` (info) for a
+registration a signed-out account sent before the next account signed in on that install. Raise
 `push.enabled` (above) once sending works, so the app starts asking for permission.
 
 ## Apex site and apple-app-site-association
@@ -5008,9 +5450,14 @@ scripts/seed_demo.py`.
   has no key of its own: only what every line has and what logx adds from the request,
   as on every line. Cloud Monitoring's `ryft_notices` counts it, `feedback received`
   and `admin auth rejected` by their message alone, and its alert names the policy and
-  that message, no key of the line (GCP → 14a.9). Paths carry dates and resource ids (`/v1/days/2026-10-19`,
-  `/v1/workouts/<uuid>`), so the lines still show when someone used the app and which
-  days they opened: personal data, read and kept as below.
+  that message, no key of the line (GCP → 14a.9). A path that holds a date logs a
+  placeholder whoever answers (the mux's redirect of an unclean path, a 401, 429, gate,
+  404/405; `privateLogPath`, D300, D305): `/v1/days/{day}`, `/v1/journal/{day}`,
+  `/v1/recovery/checkins/{date}`, `/v1/coaching/feedback/{date}`, `/v1/workouts/{id}/rpe`;
+  nutrition logs `/v1/nutrition`. A handler behind some of them logs its route pattern
+  with the method (`PUT /v1/coaching/feedback/{date}`). A path that is no route logs as sent.
+  Other paths carry resource ids (`/v1/workouts/<uuid>`), and every line has its time,
+  so the lines still show when someone used the app: personal data, read and kept as below.
 - **Never logged:** health values (no score, sample, sleep or workout value, baseline,
   learned sleep need or readiness state, neither as a field nor in an error's text: a
   body that does not decode is named by its field and type, not by its value), request
@@ -5025,7 +5472,8 @@ scripts/seed_demo.py`.
 - **Tests pin it:** `TestEngineLogsNoHealthValues` (scoring at debug level, every
   line's keys allowlisted), `TestSyncLogsCountsOnly` and
   `TestSyncErrorPathsLogNoHealthData` (ingest), `TestWritesLogNoBodies`,
-  `TestErrorPathsLogNoBodies` and `TestTrainImportLogsCountsOnly` (api), `TestSyncStripsNULBeforeTheDatabase` and
+  `TestErrorPathsLogNoBodies`, `TestTrainImportLogsCountsOnly`, `TestPrivateLogPath` and
+  `TestPrivatePathsLogNoDateOrWorkoutID` (api), `TestSyncStripsNULBeforeTheDatabase` and
   `TestWritesRefuseNULBeforeTheDatabase` (a NUL removed, or refused with `422`/`400`,
   logs no text), `TestDecodeErrorsQuoteNoValues` (events), `TestJSONErrorDropsTheValue`
   (logx), `TestTransportErrorsHideTheDeviceToken` (apns), `TestAdminErrorsHoldNoBody`
@@ -5067,6 +5515,19 @@ scripts/seed_demo.py`.
   letter's `Ryft-Error` header kept as well. The logs and the dead-letter queues of that time
   kept 14 days, so all of it is gone 14 days after the deploy of this change
   (`docs/STATUS.md` has the date).
+- **Recovery without a watch (0064, 0065; D291–D295, D298, D299), the two tables:** `recovery_checkins` (a morning check-in:
+  bed and wake time, the two 1–10 ratings, soreness, and what was computed from them) and `workout_ratings` (a
+  workout's session RPE) hold health data a user typed in. Retention: **account-bound, no age limit**: kept until
+  the user deletes a check-in or a rating (`DELETE /v1/recovery/checkins/{date}`, `DELETE /v1/workouts/{id}/rpe`),
+  the workout (a HealthKit deletion, or the same-source fold, which moves the rating to the copy that stays first)
+  or the account (`DELETE /v1/me`, `DeleteUser`: both tables; the foreign keys cascade as a safety net). The merge
+  moves them (a check-in for a day the kept account has stays with the old one; a rating follows its workout).
+  The export reads `GET /v1/recovery/checkins`; the workout export carries the rating. Backups keep them as long
+  as any backup of the database (7 days on Pro). No other service reads a check-in; ingest and scoring may only
+  repoint a rating, never read or write its value or delete one (0065: ingest reads the key columns and
+  `updated_at`, scoring the key columns only; scoring also updates `start_at`/`end_at` of a session's own workout,
+  so an edit of the session keeps its rating). Logs: the routes log their pattern (`/v1/recovery/checkins/{date}`),
+  never the date, a rating, a time or a score. Turning `recovery.checkin` off deletes nothing (Feature flags).
 - **Where and how long:** Cloud Logging's bucket `ryft-logs` in `europe-west1`, **14 days**
   (`infra/gcp/logging.tf`); `_Default` is off, so what no sink takes is stored nowhere. From
   `edge = "built"` on the sink excludes most of Google's request logs (OBSERVABILITY → Logs →

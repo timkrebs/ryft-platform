@@ -50,6 +50,7 @@ spec:
             # warn flip (api.yaml shows it), here and in api.yaml at the same version.
             - { name: APP_ATTEST, value: "${APP_ATTEST}" }
             - { name: APP_ATTEST_EXEMPT_USERS, value: "${APP_ATTEST_EXEMPT_USERS}" }
+            - { name: APP_ATTEST_TOKEN_KEYS, valueFrom: { secretKeyRef: { name: app-attest-token-key, key: "1" } } }
             # Direct connections (D257, design §9): the providers whose pushes the hook takes, the same line of
             # config.env as api's (check_cloudrun.py refuses a difference). A push secret comes in phase 2 only
             # if the programme's verification needs one; the fake (CONNECT_FAKE*) is compose only.
@@ -62,6 +63,12 @@ spec:
             - { name: PUSH_AUDIENCE, value: "${PUSH_AUDIENCE}" }
             - { name: PUSH_SA_EMAIL, value: ryft-push@ryftlab-prod.iam.gserviceaccount.com }
             - { name: PUSH_SA_ID, value: "${PUSH_SA_ID}" }
+            # The production smoke (D286): a Google ID token of ryft-smoke is the smoke account's and nobody else's.
+            # All four set, as in api.yaml (check_cloudrun.py), or the service refuses to start.
+            - { name: SMOKE_OIDC_SA_EMAIL, value: ryft-smoke@ryftlab-prod.iam.gserviceaccount.com }
+            - { name: SMOKE_OIDC_SA_ID, value: "${SMOKE_SA_ID}" }
+            - { name: SMOKE_OIDC_AUDIENCE, value: ryft-smoke }
+            - { name: SMOKE_USER_ID, value: "${SMOKE_USER_ID}" }
             - { name: LOG_LEVEL, value: "${LOG_LEVEL}" }
   traffic:
     - { percent: 100, latestRevision: true }

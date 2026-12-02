@@ -52,19 +52,68 @@ func (s *Store) UpdateNotificationPrefs(ctx context.Context, id uuid.UUID, p mod
 	return u, err
 }
 
-// RegisterPushToken stores the install's token for the user. A token is one
-// app install's: wherever else it was registered (another account signed in on
-// the same phone, a reinstall under a new device id), it moves here.
+// ErrPushSuperseded is returned when the registration's access token is older than another
+// account's binding of the same install or token. One account at a time is
+// signed in on an install, so it was sent before its account signed out there
+// (a retry, a slow network); nothing changes (D327). The same holds for the
+// account's own binding of the token under another install ID.
+var ErrPushSuperseded = errors.New("push registration superseded by a newer account")
+
+// RegisterPushToken binds the install and token to the user, moving either
+// from its previous registration in the same transaction, unless another
+// account's binding of them is from a newer access token (ErrPushSuperseded).
 func (s *Store) RegisterPushToken(ctx context.Context, userID, deviceID uuid.UUID, reg model.PushRegistration) error {
+	var iat *time.Time // NULL: unknown, never ordered
+	if !reg.AuthIssuedAt.IsZero() {
+		iat = &reg.AuthIssuedAt
+	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM push_tokens WHERE token=$3 AND (user_id, device_id) <> ($1, $2)`,
+		var tokenKey, deviceKey int64
+		if err := tx.QueryRow(ctx, `SELECT hashtextextended('push_token:' || $1::text, 0),
+			hashtextextended('push_device:' || ($2::uuid)::text, 0)`, reg.Token, deviceID).Scan(&tokenKey, &deviceKey); err != nil {
+			return err
+		}
+		// Use a common order even if keys from different namespaces collide.
+		for _, key := range []int64{min(tokenKey, deviceKey), max(tokenKey, deviceKey)} {
+			if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, key); err != nil {
+				return err
+			}
+		}
+		// Two requests for swapped tokens have disjoint advisory keys but can
+		// touch the same rows. Lock those rows in device order before either write.
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM push_tokens WHERE token=$1 OR device_id=$2
+			ORDER BY device_id FOR UPDATE`, reg.Token, deviceID); err != nil {
+			return err
+		}
+		if iat != nil {
+			// Newer than this request: another account's binding of the install or
+			// token, or the account's own binding of the token under another install
+			// ID (moving it back would store the older iat, which a signed-out
+			// account's delayed request could then beat).
+			var newer bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM push_tokens
+				WHERE auth_iat > $4 AND ((token=$1 OR device_id=$2) AND user_id <> $3
+				  OR token=$1 AND user_id=$3 AND device_id <> $2))`,
+				reg.Token, deviceID, userID, *iat).Scan(&newer); err != nil {
+				return err
+			}
+			if newer {
+				return ErrPushSuperseded
+			}
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM push_tokens WHERE (token=$3 OR device_id=$2) AND (user_id, device_id) <> ($1, $2)`,
 			userID, deviceID, reg.Token); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO push_tokens (user_id, device_id, token, env, locale, updated_at)
-			VALUES ($1, $2, $3, $4, $5, now())
+		// Refresh the timestamp after waiting for locks. An in-place registration
+		// must advance it even if the clock repeats a Postgres microsecond. The
+		// account's iat only moves forward (a delayed request of its own is older).
+		_, err := tx.Exec(ctx, `INSERT INTO push_tokens (user_id, device_id, token, env, locale, updated_at, auth_iat)
+			VALUES ($1, $2, $3, $4, $5, clock_timestamp(), $6)
 			ON CONFLICT (user_id, device_id) DO UPDATE SET token=EXCLUDED.token, env=EXCLUDED.env,
-			  locale=EXCLUDED.locale, updated_at=now()`, userID, deviceID, reg.Token, reg.Env, reg.Locale)
+			  locale=EXCLUDED.locale, updated_at=GREATEST(EXCLUDED.updated_at, push_tokens.updated_at + interval '1 microsecond'),
+			  auth_iat=GREATEST(push_tokens.auth_iat, EXCLUDED.auth_iat)`,
+			userID, deviceID, reg.Token, reg.Env, reg.Locale, iat)
 		return err
 	})
 }
@@ -120,13 +169,13 @@ func scanRecipient(row pgx.Row) (Recipient, error) {
 }
 
 func (s *Store) pushTokens(ctx context.Context, userID uuid.UUID) ([]model.PushToken, error) {
-	rows, err := s.pool.Query(ctx, `SELECT device_id, token, env, locale FROM push_tokens WHERE user_id=$1 ORDER BY device_id`, userID)
+	rows, err := s.pool.Query(ctx, `SELECT device_id, token, env, locale, updated_at FROM push_tokens WHERE user_id=$1 ORDER BY device_id`, userID)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.PushToken, error) {
 		var t model.PushToken
-		err := r.Scan(&t.DeviceID, &t.Token, &t.Env, &t.Locale)
+		err := r.Scan(&t.DeviceID, &t.Token, &t.Env, &t.Locale, &t.UpdatedAt)
 		return t, err
 	})
 }
@@ -178,10 +227,31 @@ func (s *Store) NotificationSent(ctx context.Context, userID uuid.UUID, day, cat
 	return err
 }
 
-// DropPushToken removes a token APNs reported as no longer valid.
-func (s *Store) DropPushToken(ctx context.Context, token string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM push_tokens WHERE token=$1`, token)
-	return err
+// DropPushToken removes the exact binding APNs reported as no longer valid.
+// invalidSince is a 410's timestamp (zero: none): a binding registered at or
+// after it is kept, since the app registered the token again after APNs found
+// it invalid (D327).
+func (s *Store) DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken, invalidSince time.Time) (bool, error) {
+	var since *time.Time
+	if !invalidSince.IsZero() {
+		since = &invalidSince
+	}
+	tag, err := s.pool.Exec(ctx, `DELETE FROM push_tokens WHERE token=$1 AND user_id=$2 AND device_id=$3 AND updated_at=$4
+		AND ($5::timestamptz IS NULL OR updated_at < $5)`,
+		token.Token, userID, token.DeviceID, token.UpdatedAt, since)
+	return err == nil && tag.RowsAffected() == 1, err
+}
+
+// PushBindingCurrent reports whether token is still the binding notify loaded
+// for userID: the same account, install, token and registration time. notify
+// asks right before each send, so a handoff to another account after the read
+// (D327) skips the install; the instant between this and APNs remains.
+func (s *Store) PushBindingCurrent(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error) {
+	var current bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM push_tokens
+		WHERE token=$1 AND user_id=$2 AND device_id=$3 AND updated_at=$4)`,
+		token.Token, userID, token.DeviceID, token.UpdatedAt).Scan(&current)
+	return current, err
 }
 
 // PushDelivered records that APNs accepted a notification for token (the

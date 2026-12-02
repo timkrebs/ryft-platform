@@ -18,65 +18,385 @@ import (
 )
 
 // asNotify is the store as notify uses it: role ryft_notify, so a query its
-// grants (0015) do not cover fails here.
+// grants do not cover fails here.
 func asNotify(t *testing.T, pool *pgxpool.Pool) *Store {
 	t.Helper()
+	return asPushRole(t, pool, "ryft_notify")
+}
+
+func asPushRole(t *testing.T, pool *pgxpool.Pool, role string) *Store {
+	t.Helper()
 	ctx := context.Background()
-	pw := testsupport.RolePassword("ryft_notify")
-	if err := testsupport.WithRoleLock(ctx, func() error { return db.SetRolePassword(ctx, pool, "ryft_notify", pw) }); err != nil {
+	pw := testsupport.RolePassword(role)
+	if err := testsupport.WithRoleLock(ctx, func() error { return db.SetRolePassword(ctx, pool, role, pw) }); err != nil {
 		t.Fatal(err)
 	}
 	u, err := url.Parse(pool.Config().ConnString())
 	if err != nil {
 		t.Fatal(err)
 	}
-	u.User = url.UserPassword("ryft_notify", pw)
-	np, err := pgxpool.New(ctx, u.String())
+	u.User = url.UserPassword(role, pw)
+	p, err := db.Connect(ctx, u.String(), 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(np.Close)
-	return New(np)
+	t.Cleanup(p.Close)
+	return New(p)
 }
 
-func TestPushTokensMoveWithTheInstall(t *testing.T) {
+func pushAccounts(t *testing.T) (*Store, *pgxpool.Pool, uuid.UUID, uuid.UUID) {
+	t.Helper()
 	st, pool := testStore(t)
 	ctx := context.Background()
-	a, b, phone := uuid.New(), uuid.New(), uuid.New()
+	a, b := uuid.New(), uuid.New()
 	for _, id := range []uuid.UUID{a, b} {
 		if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	tok := hexToken(a)
-	reg := model.PushRegistration{Token: tok, Env: "sandbox", Locale: "de"}
-	if err := st.RegisterPushToken(ctx, a, phone, reg); err != nil {
+	return st, pool, a, b
+}
+
+func TestPushTokensMoveWithTheInstall(t *testing.T) {
+	st, pool, a, b := pushAccounts(t)
+	ctx := context.Background()
+	phone := uuid.New()
+	regA := model.PushRegistration{Token: hexToken(a), Env: "sandbox", Locale: "de"}
+	regB := model.PushRegistration{Token: hexToken(b), Env: "production", Locale: "en"}
+	if err := st.RegisterPushToken(ctx, a, phone, regA); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.RegisterPushToken(ctx, a, phone, reg); err != nil {
-		t.Fatal("registering again is an update")
-	}
-	// b signs in on the same phone: the token is b's now.
-	if err := st.RegisterPushToken(ctx, b, phone, reg); err != nil {
+	regA.Token = hexToken(phone)
+	if err := st.RegisterPushToken(ctx, a, phone, regA); err != nil {
 		t.Fatal(err)
 	}
 	ns := asNotify(t, pool)
-	ra, _ := ns.Recipient(ctx, a)
-	rb, err := ns.Recipient(ctx, b)
-	if err != nil || len(ra.Tokens) != 0 || len(rb.Tokens) != 1 || rb.Tokens[0].Locale != "de" || rb.Tokens[0].DeviceID != phone {
-		t.Fatalf("a %+v, b %+v (%v)", ra.Tokens, rb.Tokens, err)
+	if ra, err := ns.Recipient(ctx, a); err != nil || len(ra.Tokens) != 1 || ra.Tokens[0].Token != regA.Token {
+		t.Fatalf("same-account token replacement: %+v, %v", ra.Tokens, err)
 	}
-	if err := ns.DropPushToken(ctx, tok); err != nil {
+	// The same install may get a new token when b signs in.
+	if err := st.RegisterPushToken(ctx, b, phone, regB); err != nil {
 		t.Fatal(err)
 	}
-	if rb, _ = ns.Recipient(ctx, b); len(rb.Tokens) != 0 {
-		t.Fatal("notify drops a dead token")
+	if ra, err := ns.Recipient(ctx, a); err != nil || len(ra.Tokens) != 0 {
+		t.Fatalf("previous account's tokens: %+v, %v", ra.Tokens, err)
+	}
+	// Signing out of a cannot remove b's binding.
+	if err := st.DeletePushToken(ctx, a, phone); err != nil {
+		t.Fatal(err)
+	}
+	rb, err := ns.Recipient(ctx, b)
+	if err != nil || len(rb.Tokens) != 1 || rb.Tokens[0].DeviceID != phone ||
+		rb.Tokens[0].Token != regB.Token || rb.Tokens[0].Env != regB.Env || rb.Tokens[0].Locale != regB.Locale {
+		t.Fatalf("current account's binding: %+v, %v", rb.Tokens, err)
+	}
+	// b can sign out of the shared install and keep its other install.
+	other := uuid.New()
+	regB.Token = hexToken(other)
+	if err := st.RegisterPushToken(ctx, b, other, regB); err != nil {
+		t.Fatal(err)
 	}
 	if err := st.DeletePushToken(ctx, b, phone); err != nil {
-		t.Fatal("deleting a missing token is fine")
+		t.Fatal(err)
+	}
+	if rb, err := ns.Recipient(ctx, b); err != nil || len(rb.Tokens) != 1 || rb.Tokens[0].DeviceID != other {
+		t.Fatalf("after sign-out, want only the other install: %+v, %v", rb.Tokens, err)
 	}
 	if _, err := ns.Recipient(ctx, uuid.New()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown user: %v", err)
+	}
+}
+
+func TestConcurrentPushRegistrations(t *testing.T) {
+	_, pool, a, b := pushAccounts(t)
+	st := asPushRole(t, pool, "ryft_api")
+	for _, tc := range []struct {
+		name                  string
+		sameToken, sameDevice bool
+		swap                  bool
+	}{
+		{name: "same token and device", sameToken: true, sameDevice: true},
+		{name: "same token across devices", sameToken: true},
+		{name: "same device with different tokens", sameDevice: true},
+		{name: "swapped tokens on different devices", swap: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			for round := 0; round < 50; round++ {
+				d1, d2 := uuid.New(), uuid.New()
+				r1 := model.PushRegistration{Token: hexToken(uuid.New()), Env: "sandbox", Locale: "de"}
+				r2 := model.PushRegistration{Token: hexToken(uuid.New()), Env: "sandbox", Locale: "en"}
+				if tc.sameDevice {
+					d2 = d1
+				}
+				if tc.sameToken {
+					r2.Token = r1.Token
+				}
+				if tc.swap {
+					if err := st.RegisterPushToken(ctx, a, d1, r2); err != nil {
+						t.Fatal(err)
+					}
+					if err := st.RegisterPushToken(ctx, b, d2, r1); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				ready, start, done := make(chan struct{}, 2), make(chan struct{}), make(chan error, 2)
+				register := func(user, device uuid.UUID, reg model.PushRegistration) {
+					ready <- struct{}{}
+					<-start
+					done <- st.RegisterPushToken(ctx, user, device, reg)
+				}
+				go register(a, d1, r1)
+				go register(b, d2, r2)
+				<-ready
+				<-ready
+				close(start)
+				err1, err2 := <-done, <-done
+				if err1 != nil || err2 != nil {
+					t.Fatalf("round %d: both registrations must succeed: %v, %v", round, err1, err2)
+				}
+
+				var rows, matching int
+				if err := pool.QueryRow(ctx, `SELECT count(*),
+					count(*) FILTER (WHERE (user_id, device_id, token) IN (($1,$2,$3), ($4,$5,$6)))
+					FROM push_tokens WHERE device_id IN ($2,$5) OR token IN ($3,$6)`,
+					a, d1, r1.Token, b, d2, r2.Token).Scan(&rows, &matching); err != nil {
+					t.Fatal(err)
+				}
+				want := 1
+				if tc.swap {
+					want = 2
+				}
+				if rows != want || matching != want {
+					t.Fatalf("round %d: %d bindings and %d match a registration, want %d of each", round, rows, matching, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDropPushTokenUsesLoadedBinding(t *testing.T) {
+	st, pool, a, b := pushAccounts(t)
+	ns := asNotify(t, pool)
+	ctx := context.Background()
+	phone := uuid.New()
+	reg := model.PushRegistration{Token: hexToken(phone), Env: "sandbox", Locale: "en"}
+	load := func(user uuid.UUID) model.PushToken {
+		t.Helper()
+		r, err := ns.Recipient(ctx, user)
+		if err != nil || len(r.Tokens) != 1 {
+			t.Fatalf("want one binding, got %+v, %v", r.Tokens, err)
+		}
+		return r.Tokens[0]
+	}
+	checkDrop := func(user uuid.UUID, token model.PushToken, want bool) {
+		t.Helper()
+		if deleted, err := ns.DropPushToken(ctx, user, token, time.Time{}); err != nil || deleted != want {
+			t.Fatalf("DropPushToken deleted = %t, err = %v, want deleted = %t", deleted, err, want)
+		}
+	}
+
+	if err := st.RegisterPushToken(ctx, a, phone, reg); err != nil {
+		t.Fatal(err)
+	}
+	first := load(a)
+	if err := st.RegisterPushToken(ctx, a, phone, reg); err != nil {
+		t.Fatal(err)
+	}
+	checkDrop(a, first, false)
+	refreshed := load(a)
+	if !refreshed.UpdatedAt.After(first.UpdatedAt) {
+		t.Fatal("re-registration must advance updated_at")
+	}
+
+	if err := st.RegisterPushToken(ctx, b, phone, reg); err != nil {
+		t.Fatal(err)
+	}
+	checkDrop(a, refreshed, false)
+	current := load(b)
+	if current.Token != reg.Token || current.DeviceID != phone {
+		t.Fatalf("unexpected transferred binding: %+v", current)
+	}
+	checkDrop(b, current, true)
+	checkDrop(b, current, false)
+	if r, err := ns.Recipient(ctx, b); err != nil || len(r.Tokens) != 0 {
+		t.Fatalf("binding after drop: %+v, %v", r.Tokens, err)
+	}
+}
+
+// onlyBinding is user's one push binding as notify reads it.
+func onlyBinding(t *testing.T, ns *Store, user uuid.UUID) model.PushToken {
+	t.Helper()
+	r, err := ns.Recipient(context.Background(), user)
+	if err != nil || len(r.Tokens) != 1 {
+		t.Fatalf("want one binding of %s, got %+v, %v", user, r.Tokens, err)
+	}
+	return r.Tokens[0]
+}
+
+// D327: a 410's timestamp is when APNs found the token invalid. A binding
+// registered at or after it is kept (the app registered the token again since);
+// one registered before it goes. No timestamp: the exact row goes.
+func TestDropPushTokenKeepsABindingRegisteredAfterTheInvalidation(t *testing.T) {
+	st, pool, a, _ := pushAccounts(t)
+	ns := asNotify(t, pool)
+	ctx := context.Background()
+	phone := uuid.New()
+	if err := st.RegisterPushToken(ctx, a, phone, model.PushRegistration{Token: hexToken(phone), Env: "sandbox", Locale: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	tok := onlyBinding(t, ns, a)
+	for _, since := range []time.Time{tok.UpdatedAt.Add(-time.Millisecond), tok.UpdatedAt} {
+		if deleted, err := ns.DropPushToken(ctx, a, tok, since); err != nil || deleted {
+			t.Fatalf("invalid since %v, registered %v: deleted = %t, %v", since, tok.UpdatedAt, deleted, err)
+		}
+	}
+	onlyBinding(t, ns, a)
+	if deleted, err := ns.DropPushToken(ctx, a, tok, tok.UpdatedAt.Add(time.Millisecond)); err != nil || !deleted {
+		t.Fatalf("registered before the invalidation: deleted = %t, %v", deleted, err)
+	}
+}
+
+// D327: notify reads the binding again right before each send; only the exact
+// row it loaded (account, install, token and registration time) is current.
+func TestPushBindingCurrentIsTheLoadedRow(t *testing.T) {
+	st, pool, a, b := pushAccounts(t)
+	ns := asNotify(t, pool)
+	ctx := context.Background()
+	phone := uuid.New()
+	reg := model.PushRegistration{Token: hexToken(phone), Env: "sandbox", Locale: "en"}
+	check := func(user uuid.UUID, tok model.PushToken, want bool) {
+		t.Helper()
+		if current, err := ns.PushBindingCurrent(ctx, user, tok); err != nil || current != want {
+			t.Fatalf("PushBindingCurrent = %t, %v, want %t", current, err, want)
+		}
+	}
+	if err := st.RegisterPushToken(ctx, a, phone, reg); err != nil {
+		t.Fatal(err)
+	}
+	first := onlyBinding(t, ns, a)
+	check(a, first, true)
+	check(b, first, false)
+	if err := st.RegisterPushToken(ctx, a, phone, reg); err != nil {
+		t.Fatal(err)
+	}
+	check(a, first, false)
+	second := onlyBinding(t, ns, a)
+	check(a, second, true)
+	if err := st.RegisterPushToken(ctx, b, phone, reg); err != nil {
+		t.Fatal(err)
+	}
+	check(a, second, false)
+	check(b, onlyBinding(t, ns, b), true)
+}
+
+// D327: a registration sent before its account signed out of an install can
+// arrive after the next account registered there (a retry, a slow network).
+// The access token's iat orders them: one account at a time is signed in on an
+// install, so the stale request's token is older than the newer account's. It
+// is ignored (ErrPushSuperseded), keyed by install or by token; a newer sign-in
+// of the first account takes the install back. Without an iat (apikey mode, a
+// row of an older revision) the order is unknown and the registration moves the
+// binding as before.
+func TestDelayedRegistrationKeepsTheNewerAccount(t *testing.T) {
+	_, pool, a, b := pushAccounts(t)
+	st := asPushRole(t, pool, "ryft_api")
+	ns := asNotify(t, pool)
+	ctx := context.Background()
+	phone := uuid.New()
+	t0 := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	regA := model.PushRegistration{Token: hexToken(phone), Env: "production", Locale: "de", AuthIssuedAt: t0}
+	regB := model.PushRegistration{Token: hexToken(phone), Env: "production", Locale: "en", AuthIssuedAt: t0.Add(20 * time.Minute)}
+	if err := st.RegisterPushToken(ctx, a, phone, regA); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeletePushToken(ctx, a, phone); err != nil { // a signs out
+		t.Fatal(err)
+	}
+	if err := st.RegisterPushToken(ctx, b, phone, regB); err != nil {
+		t.Fatal(err)
+	}
+	// b registers again from a request older than its newest: its iat stays the newest.
+	older := regB
+	older.AuthIssuedAt = t0.Add(10 * time.Minute)
+	if err := st.RegisterPushToken(ctx, b, phone, older); err != nil {
+		t.Fatal(err)
+	}
+	late := regA
+	late.AuthIssuedAt = t0.Add(15 * time.Minute)
+	for name, device := range map[string]uuid.UUID{"same install": phone, "same token, other install id": uuid.New()} {
+		if err := st.RegisterPushToken(ctx, a, device, late); !errors.Is(err, ErrPushSuperseded) {
+			t.Fatalf("%s: a's delayed registration: %v, want ErrPushSuperseded", name, err)
+		}
+	}
+	if r, err := ns.Recipient(ctx, a); err != nil || len(r.Tokens) != 0 {
+		t.Fatalf("a holds no binding: %+v, %v", r.Tokens, err)
+	}
+	if got := onlyBinding(t, ns, b); got.DeviceID != phone || got.Locale != "en" {
+		t.Fatalf("b keeps the install: %+v", got)
+	}
+
+	// a signs in on the install again: a newer token than b's.
+	regA.AuthIssuedAt = t0.Add(30 * time.Minute)
+	if err := st.RegisterPushToken(ctx, a, phone, regA); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := ns.Recipient(ctx, b); err != nil || len(r.Tokens) != 0 || onlyBinding(t, ns, a).DeviceID != phone {
+		t.Fatalf("a's newer sign-in takes the install: b %+v, %v", r.Tokens, err)
+	}
+	// No iat: the order is unknown, the registration moves the binding.
+	regB.AuthIssuedAt = time.Time{}
+	if err := st.RegisterPushToken(ctx, b, phone, regB); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := ns.Recipient(ctx, a); err != nil || len(r.Tokens) != 0 || onlyBinding(t, ns, b).DeviceID != phone {
+		t.Fatalf("without an iat the binding moves: a %+v, %v", r.Tokens, err)
+	}
+}
+
+// D327, Codex round 3 of #283: an account's own delayed registration under an
+// install ID it used before (a reinstall gives the install a new ID, the APNs
+// token stays) must not move the token back from its newer binding. Otherwise
+// the moved row carries the older iat, and a signed-out account's delayed
+// registration that is newer than it, but older than the binding it replaced,
+// would take the token.
+func TestDelayedSameAccountMoveKeepsTheNewerBinding(t *testing.T) {
+	_, pool, a, b := pushAccounts(t)
+	st := asPushRole(t, pool, "ryft_api")
+	ns := asNotify(t, pool)
+	ctx := context.Background()
+	oldID, newID := uuid.New(), uuid.New()
+	t0 := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	token := hexToken(newID)
+	current := model.PushRegistration{Token: token, Env: "production", Locale: "de", AuthIssuedAt: t0.Add(20 * time.Minute)}
+	if err := st.RegisterPushToken(ctx, a, newID, current); err != nil {
+		t.Fatal(err)
+	}
+	staleA := current
+	staleA.AuthIssuedAt = t0.Add(5 * time.Minute)
+	if err := st.RegisterPushToken(ctx, a, oldID, staleA); !errors.Is(err, ErrPushSuperseded) {
+		t.Fatalf("a's delayed registration under the old install id: %v, want ErrPushSuperseded", err)
+	}
+	staleB := model.PushRegistration{Token: token, Env: "production", Locale: "en", AuthIssuedAt: t0.Add(10 * time.Minute)}
+	if err := st.RegisterPushToken(ctx, b, oldID, staleB); !errors.Is(err, ErrPushSuperseded) {
+		t.Fatalf("signed-out b's delayed registration: %v, want ErrPushSuperseded", err)
+	}
+	if r, err := ns.Recipient(ctx, b); err != nil || len(r.Tokens) != 0 {
+		t.Fatalf("b holds no binding: %+v, %v", r.Tokens, err)
+	}
+	if got := onlyBinding(t, ns, a); got.DeviceID != newID || got.Token != token {
+		t.Fatalf("a keeps the newer binding: %+v", got)
+	}
+	// A newer registration of a's under another install id still moves the token.
+	moved := current
+	moved.AuthIssuedAt = t0.Add(30 * time.Minute)
+	if err := st.RegisterPushToken(ctx, a, oldID, moved); err != nil {
+		t.Fatal(err)
+	}
+	if got := onlyBinding(t, ns, a); got.DeviceID != oldID {
+		t.Fatalf("a's newer registration moves the token: %+v", got)
 	}
 }
 
