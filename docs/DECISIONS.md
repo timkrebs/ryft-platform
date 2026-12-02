@@ -9967,6 +9967,82 @@ All three are computed on read: no stored number moves, no model version, no res
   longer holds: such a day moves by 0.1 bpm. `HRRMean` on raw readings (no production caller; the routes hand it the
   one rounded mean per day) still divides in `float64` and would give 18.5 there: left for the owner.
 
+## D351 — RYFT Age input and history follow-ups before testers (RFT-186, 2026-12-02)
+
+1. **Resting HR.** Daily scoring takes the latest positive same-day reading, with the previous date's latest
+   positive reading as a carry for daily scores. RYFT Age admits only a day's own positive stored RHR. Both a
+   sync value of zero and an omitted value represent missing data. Two positive readings at that latest instant
+   (two sources) give the higher, so a rescore cannot flip between them by row order (review of RFT-186).
+2. **Rescore dates.** Enumerate civil dates in UTC and resolve local bounds with `DayStartIn` when scoring
+   each date, including skipped midnights; the neighbouring days (yesterday's night and naps, the carried resting HR,
+   the strength week, the VO₂max tile's 30 and 7 days) step by local date too. The job bounds history propagation to each chunk, since the next
+   chunk explicitly scores its own dates. Keep the 455-day range for the oldest retained week's inputs.
+3. **Check-in deletion.** Under the apply lock, delete the age rows whose stored inclusive windows contain the
+   wake date and advance `users.age_rev` in the same transaction. The revision prevents a save prepared from
+   an earlier snapshot from writing the erased weeks back. A repeated delete leaves the revision alone.
+   The same statement records the earliest erased week in `users.age_rebuild_from` (0093, `LEAST` with one already
+   there). The next read reaches back to it, clamped to the 52-week keep range. A save clears it, behind the same
+   revision guard, only when its read saw it. Otherwise a delete on the oldest week's Sunday would erase 13 rows and move
+   the rebuild boundary (12 weeks or the oldest stored row) past them, so they would never come back (the architect's
+   Codex review of #306, item 1). The profile erase keeps its 12-week rebuild (D348).
+4. **Simultaneous heart rate.** After hourly source selection, keep the highest BPM at each timestamp. This
+   preserves a positive reading in the presence of zero and resolves competing positives independent of row
+   order. Day and workout Strain, heart-zone minutes, active minutes and workout coverage use the same collapse.
+5. **Sleep sources.** A source with time in bed and no asleep minutes ranks by the exact union of its in-bed
+   intervals. Staged nights retain their existing ranking, Sleep and Recovery calculations.
+6. **Missing and held data.** (a) Nonpositive BPM cannot start a measured interval, so zero-only days give
+   the same missing-input hint as days without HR. Left: `workoutdup.CrossSourceDuplicates` still counts two samples
+   of a workout's own source as coverage (a duplicate mark, not a RYFT Age input). (b) If the live window lacks enough data during a rescore,
+   the latest held closed week can supply the headline, using the age and status committed to history. Trend,
+   live window counts and what-if options are unavailable while held. (c) Consent grants keep their existing
+   flow. A catch-up needs an ordered, durable rescore tied to the grant and bounded to 455 dates.
+7. **Weigh-in eligibility.** The PATCH uses one post-lock query timestamp to select the HealthKit weigh-in for
+   both sides of the used-weight comparison. Clearing a set manual weight continues to erase the weeks.
+8. **Fitness-flag race: described, no code.** The admin flag write (`PutFlag`/`DeleteFlag`) takes no per-user lock
+   and does not advance `age_rev`, so a weight re-send that read `sync.fitness_types` just before a flip can skip an
+   erase it would have made after it. What bounds it: the flag is global and flipped by hand, and the next read
+   recomputes every stored week whose VO₂max component no longer matches the current profile (`fitnessCurrent`), so
+   only a held week keeps the old component, and holds end with the rescore. The full fix serialises effective
+   flag changes with profile writes and age saves (a per-account revision bump on every flag write, including
+   creation, deletion and rollout changes): more than this ticket; left for the owner.
+9. **Rollback.** Every current rollback target includes the `age_rev` guard deployed with #303. 0093 is additive and a
+   nullable column. An earlier revision never reads or clears it, so a marker set before a rollback still works after
+   the roll forward.
+10. **Sleep cutoffs by the clock** (review item 2). Night (D−1 20:00 to D 13:00) and nap (to D 20:00) cutoffs are the
+   civil date plus a fixed local clock time, not elapsed hours from the day's start. `localClockIn` gives the first
+   instant whose clock reads at or after the time: a skipped time goes to the transition, a repeated one to its first
+   occurrence. At midnight it agrees with `DayStartIn` (`internal/localday`, D352). Consecutive days' windows tile on every date, and days without a
+   transition are unchanged. Before this, in America/Santiago on 2026-09-06 a 40-minute block ending 20:30 counted as
+   that day's nap and in the next night.
+11. **Each heart-rate minute once in the training load** (review item 3). **Reverted** (the owner, 2026-12-02, after the
+   architect's narrow review of #306): `workouts.trimp` is again the average's TRIMP over the whole workout, as before
+   the fix round; user-b's five rides go back to 30.6, 28.7, 55.5, 46.0 and 86.6. The split opened two worse cases than
+   the one it closed: (a) in a zone off the whole hour (Asia/Kolkata) the workout read picks one source per UTC hour and
+   the daily rollup per local date, so a 00:01–00:09 workout could drop from 9.4 TRIMP to 0 while the rollup counts 0
+   for that time; (b) a workout across local midnight (Berlin fixture 23:58–00:30) lost fallback minutes before the next
+   day's rollup counted them (16.5 → 13.9), and a training load ending on the first date never got them back. The
+   double count of a span crossing a workout's start or end (cardio 11.0 for the review case, D321's edge) stays, left
+   for a follow-up that reads the curve the rollups stored rather than recomputing it. The text below is what was tried.
+   A workout without its own heart-rate curve
+   keeps `strain` and `zone_minutes` from its average over its whole length (D9). Its `workouts.trimp`, which is all the
+   training load adds for an unlisted workout (`cmd/api/days.go` untouched), is the average's TRIMP only over the time
+   the date's curve does not credit (each interval up to 5 minutes, within one local date). Review case: a workout
+   ending 18:10, with readings 0 at 18:00 and positive at 18:07 and 18:12. Cardio TRIMP goes 11.0 → 9.46. The row keeps
+   strain 1.3, and its trimp is 3.6 over 7 minutes. `GET /v1/workouts/{id}` `trimp` can therefore be below what
+   `strain` implies, down to 0 (API.md). Heart-zone minutes stay on D339, which never counted a minute twice. A first
+   version split them too: rejected, because it moved a contract rule and a RYFT Age input the finding did not touch.
+   Left: an own-curve workout gets no average for an uncovered head, tail or a gap over 5 minutes (D9). A span across
+   local midnight counts on neither date's curve, and the average covers it. Two overlapping average-only workouts not
+   marked as duplicates are both added (as before).
+12. **One night rule in SQL** (code review of the fix round). `store.wearableNightSQL` (D291) builds the night from the
+   same clock times (`(day − 1) 20:00` to `day 13:00` local). Before, it added hours to local midnight, and on clock-change
+   days it would disagree with item 10. A rebuild marker stays set while an unstored week in its range still waits for
+   a rescore (D339), so a week the rescore makes valid is rebuilt then.
+
+Scoring advances to **2026.12.2**. The first model with the input provenance that RYFT Age admits stays
+**2026.12.1** (D339). The existing window boundaries, the revision column and `age_rebuild_from` (0093) cover the data
+changes.
+
 ## D352 — Served day windows from the local date, the shown target (RFT-188, 2026-12-02)
 
 - **Served day windows.** Keep calendar arithmetic on civil dates in UTC and resolve each instant boundary

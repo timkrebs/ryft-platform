@@ -1,5 +1,12 @@
 [
   {
+    "version": "2026.12.2",
+    "date": "2026-12-02",
+    "summary_en": "A resting heart rate of 0 no longer counts as a reading: a day's resting heart rate, and with it Recovery and Readiness, uses its last real value. Heart-rate readings of 0 add no minutes to Strain, and two readings at the same moment count once, the higher one. When devices record only time in bed, overlapping records count once when choosing the night's source. On a day whose midnight is skipped by a clock change, every score now covers exactly that day. On days with a clock change, the night and naps use the usual local times (the night ends between 20:00 the evening before and 13:00, naps end between 10:00 and 20:00), so a stretch of sleep counts on one day only.",
+    "summary_de": "Ein Ruhepuls von 0 zählt nicht mehr als Messwert: Der Ruhepuls eines Tages und damit Recovery und Readiness verwenden den letzten echten Wert. Herzfrequenzwerte von 0 zählen für Strain keine Minuten, und zwei Werte im selben Moment zählen einmal, der höhere. Wenn Geräte nur die Zeit im Bett erfassen, zählen überlappende Einträge bei der Wahl der Quelle einer Nacht einmal. An einem Tag, an dem die Zeitumstellung Mitternacht überspringt, umfasst jeder Wert jetzt genau diesen Tag. An Tagen mit Zeitumstellung verwenden Nacht und Nickerchen die üblichen Ortszeiten (die Nacht endet zwischen 20:00 am Vorabend und 13:00, Nickerchen enden zwischen 10:00 und 20:00), sodass ein Schlafabschnitt nur an einem Tag zählt.",
+    "affects": ["active_kcal", "hrv", "nap_min", "readiness", "recovery", "rhr", "sleep", "sleep_consistency", "sleep_min", "sleep_quality", "steps", "strain", "strength_min", "volume_kg"]
+  },
+  {
     "version": "2026.12.1",
     "date": "2026-12-02",
     "summary_en": "Heart-zone minutes and RYFT Age. A day without heart-rate data now shows no heart-zone value instead of 0, and a missing reading no longer counts as a measured 0. The heart-zone average in RYFT Age leaves out days without heart rate, while steps and sleep still use those days. When a workout recorded with only an average heart rate overlaps measured heart rate, each minute counts once. RYFT Age uses only the resting heart rate measured on the day itself. A night recorded only as time in bed counts in RYFT Age with that time in bed, with overlapping time-in-bed records counted once, and, like a morning check-in, can mark your sleep as estimated. Your other scores stay the same.",

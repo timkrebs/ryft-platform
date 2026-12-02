@@ -4177,6 +4177,8 @@ FROM ryft_age_weeks WHERE user_id = '<user-id>'::uuid;
 A store test runs this statement and decodes its answer into the `history` type, so the
 names cannot drift from the contract.
 
+Every current RYFT Age rollback target includes the `age_rev` save check from #303 (D348).
+
 To roll back, turn off the flag, revert and deploy through the normal workflow; the table,
 the flag row and 0085's grant stay. An older API erases nothing at a withdrawal, so as the
 database owner run once after the deploy, and daily until the roll-forward (its first tick

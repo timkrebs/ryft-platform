@@ -2972,10 +2972,19 @@ Checks 4 and 5 come before 6 on purpose: an account that is not yet in its 19th 
 
 | `status` | Meaning | What is in the body |
 | --- | --- | --- |
-| `ok` | An age from at least 5 valid weeks. | Every field. |
-| `preliminary` | An age from 2 to 4 valid weeks: shown with a wider range, `confidence` at best `medium`, and no `trend`. | Every field; `trend` is `null`. |
+| `ok` | An age from at least 5 valid weeks. | Every field; `window` (and `trend`) `null` only for a held headline (below). |
+| `preliminary` | An age from 2 to 4 valid weeks: shown with a wider range, `confidence` at best `medium`, and no `trend`. | Every field; `trend` is `null`; `window` `null` only for a held headline (below). |
 | `locked` | No age yet. `locked.reason` says why; for `not_enough_data` `locked.progress` and `window` say how far the account is. | `status`, `floor_applied` (`false`), `locked`, `window` (`not_enough_data` only), `components` and `options` (`[]`), `history`; every other field `null`. |
 | `unavailable` | `year(window.to) − birth_year < 19` (check 5). | `status` only. |
+
+Before a rescore finishes, if yesterday's window would be `locked` for `not_enough_data` and the latest
+closed week is held while its window awaits scoring, that committed week supplies the headline. The headline
+uses the week's status, age, interval, confidence, components and model version. It has `locked: null`,
+`window: null`, `trend: null` and `options: []`. The week's dates and valid-week count are in `history[0]`.
+A live age takes precedence. An older history entry alone leaves the headline locked. **The app recognises a held
+headline by `status` `ok` or `preliminary` with `window: null`:** show the age with the week's dates from `history[0]`,
+no window progress and no what-if. It occurs only while a week's window still holds days an older model scored, which
+the rescore after a model change ends (D339, D351).
 
 `RyftAge`:
 
@@ -2983,12 +2992,12 @@ Checks 4 and 5 come before 6 on purpose: an account that is not yet in its 19th 
 | --- | --- | --- |
 | `status` | string | `ok`, `preliminary`, `locked` or `unavailable` (above). **Open.** |
 | `age` | number? | Years, one decimal, never below 18.0: `max(18, chronological_age + delta)`. `null` while `locked`. |
-| `chronological_age` | int? | The calendar age: the year of `window.to` minus `birth_year`, so up to one year above the real age (RYFT knows only the year). At least 19 whenever it is not `null` (check 5), while `age` stays at least 18.0. `null` while `locked`. |
+| `chronological_age` | int? | The calendar age: the year of `window.to` (or the held week's `week_end`) minus `birth_year`, so up to one year above the real age (RYFT knows only the year). At least 19 whenever it is not `null` (check 5), while `age` stays at least 18.0. `null` while `locked`. |
 | `delta` | number? | Years, one decimal: what the inputs are worth together. **Positive: older than the calendar age; negative: younger.** Equal to the sum of `components[].years` exactly (the sum is made in tenths, no rounding drift). Not changed by the floor. `null` while `locked`. |
 | `interval` | `RyftAgeInterval?` | The range the age could lie in, `low` ≤ `age` ≤ `high` (years, one decimal, each at least 18.0), `level` the confidence level of the range, always `90` (a whole-number percent). From resampling the counted days (D335): the same account and window give the same range, a preliminary age a wider one. It shows the spread of the data; `confidence` shows what the data cannot say; show both. `null` while `locked`. |
 | `confidence` | string? | `high`, `medium` or `low` (**closed**; said in words, never as a percent). One point for each of `resting_hr`, `steps`, `sleep_duration` and `heart_zone_minutes` whose `quality` is `estimated` or `missing` or whose `state` is `limited`, and one for a `preliminary` age; 0 points is `high`, 1 `medium`, 2 or more `low`. `vo2max` and `sleep_regularity` never lower it. `null` while `locked`. |
 | `trend` | number? | Years, one decimal: the `delta` of the 4 newest weeks minus the `delta` of all 13. **Negative: the last four weeks are worth more years younger than the 13-week number.** `null` while `preliminary`, and unless at least 3 of the 4 newest weeks are valid. Only inputs both windows have count in both (like with like). |
-| `window` | `RyftAgeWindow?` | The days the age rests on. `null` for `birth_year_missing`. |
+| `window` | `RyftAgeWindow?` | The days the live age rests on. `null` for `birth_year_missing` or when the latest held week supplies the headline. |
 | `floor_applied` | bool | `true` when `chronological_age + delta` is below 18, so `age` is 18.0 and not that sum. `delta` and `components` are not changed by it (they still add up). The what-if cannot show a change in an age that is at the floor: do not offer it then. |
 | `locked` | `RyftAgeLocked?` | `null` unless `status` is `locked`. |
 | `components` | `[RyftAgeComponent]` | **Always all six inputs, in this fixed order:** `resting_hr`, `steps`, `sleep_duration`, `heart_zone_minutes`, `vo2max`, `sleep_regularity`; `[]` while `locked`. |
@@ -3043,7 +3052,7 @@ What each input is, its `value` and where it pays:
 
 **`RyftAgeOption`** (the what-if, `options[]`): `input` (`steps`, `sleep_duration` or `heart_zone_minutes`; **open**), `current` (the component's `value`), `target` (the value to reach), `unit` (as the component), `years_gained` (years, one decimal, at least 0.1, positive: younger) and `age` (the age it gives: the headline `age` minus `years_gained`, not below 18.0; one decimal). The target is the fewest whole steps of the user's own week-to-week spread away from `current` that gain at least 0.1 years (the spread of the weekly means, with a floor of 500 steps, 15 minutes of sleep and 30 heart-zone minutes a week), rounded (steps to 100, sleep to 5 minutes, heart-zone minutes to 5 a week), and never beyond where the formula stops paying (9,000 steps; 360 or 540 minutes of sleep; 500 minutes a week). **Never an option for `resting_hr`, `vo2max` or `sleep_regularity`** (not habits one sets a target for), none for an input that is `missing` or already at its plateau. At most one per input and 3 in all, best first: most years gained for the effort (the number of the user's own spreads away), which is not the order of `years_gained`. **The what-if is static:** it changes one input and recomputes. More activity also lowers resting heart rate over time, which it does not show; the app says so next to the options. `[]` is a normal answer.
 
-**`RyftAgeWeek`** (`history[]`: the weekly values RYFT stores; the account's own export, GDPR Art. 15 and 20). A row is the result the model gave for the 91 days that end on a Sunday (the account's timezone), a **closed week**: `week_end` (that Sunday), `window_from` (its first day), `status` (`ok` or `preliminary`; a `locked` week is never stored), `age`, `chronological_age`, `delta`, `interval` (`RyftAgeInterval`; always present in v1, typed optional because the table allows `null`), `confidence`, `valid_weeks`, `floor_applied`, `components` (the six, as above), `model_version`, `computed_at` (when this row was last computed). It carries **every stored value but the internal check digest**, rounded as the headline is. Newest `week_end` first, at most the newest 52 closed weeks. The first read stores up to 12 closed weeks back (the ones with at least 2 valid weeks); after that history grows by one a week. A row is recomputed when one of its days changes (late data, a deletion in Apple Health, a rescore, a changed profile) or when the model moves, so `computed_at` moves and the numbers may; on a Monday the newest row equals the headline. **The app's data export includes `history`** (and the headline) from this route. A row exists only for a week whose last day satisfies `year(week_end) − birth_year ≥ 19` (the rule of check 5), so every `chronological_age` in `history` is at least 19. **Erasure:** withdrawing the consent erases every row at once, so the app offers the export before the withdrawal; **any `PATCH /v1/me` that changes `sex`, `weight_kg` or `birth_year` deletes all the account's rows** (they are rebuilt from the days on the next read, which stores up to 12 closed weeks back as on a first read, so `history` may be shorter right after such a change; it grows by one a week from there); deleting the account erases them. An account without a `birth_year` has no weeks to list: `history` is always `[]` for `birth_year_missing`, and no table is read for it. While the flag is off for the account the weeks stay stored but this route is `404`: they are available on request (privacy text, section 9).
+**`RyftAgeWeek`** (`history[]`: the weekly values RYFT stores; the account's own export, GDPR Art. 15 and 20). A row is the result the model gave for the 91 days that end on a Sunday (the account's timezone), a **closed week**: `week_end` (that Sunday), `window_from` (its first day), `status` (`ok` or `preliminary`; a `locked` week is never stored), `age`, `chronological_age`, `delta`, `interval` (`RyftAgeInterval`; always present in v1, typed optional because the table allows `null`), `confidence`, `valid_weeks`, `floor_applied`, `components` (the six, as above), `model_version`, `computed_at` (when this row was last computed). It carries **every stored value but the internal check digest**, rounded as the headline is. Newest `week_end` first, at most the newest 52 closed weeks. The first read stores up to 12 closed weeks back (the ones with at least 2 valid weeks); after that history grows by one a week. A row is recomputed when one of its days changes (late data, a deletion in Apple Health, a rescore, a changed profile) or when the model moves, so `computed_at` moves and the numbers may; on a Monday the newest row equals the headline. **The app's data export includes `history`** (and the headline) from this route. A row exists only for a week whose last day satisfies `year(week_end) − birth_year ≥ 19` (the rule of check 5), so every `chronological_age` in `history` is at least 19. **Erasure:** withdrawing the consent erases every row at once, so the app offers the export before the withdrawal; **any `PATCH /v1/me` that changes `sex`, `weight_kg` or `birth_year` deletes all the account's rows** (they are rebuilt from the days on the next read, which stores up to 12 closed weeks back as on a first read, so `history` may be shorter right after such a change; it grows by one a week from there); deleting the account erases them. Deleting a morning check-in immediately erases the stored weeks whose 91-day windows include its wake date. The next eligible age read rebuilds them from the remaining data, back to the earliest erased week (within the 52 stored weeks), not only the newest 12; `history` is complete again after that read. An account without a `birth_year` has no weeks to list: `history` is always `[]` for `birth_year_missing`, and no table is read for it. While the flag is off for the account the weeks stay stored but this route is `404`: they are available on request (privacy text, section 9).
 
 **The days it reads** (D334, D339). RYFT Age reads each day's own resting heart rate, device sleep and the two heart-zone keys only from model 2026.12.1 or later. An in-bed-only night uses the device's time in bed and keeps source `apple_health`. A morning check-in fills a day without an admitted device night.
 
@@ -3115,6 +3124,41 @@ content-type: application/json
         { "input": "vo2max", "value": 47.6, "unit": "ml_kg_min", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [], "expected": 47.6 },
         { "input": "sleep_regularity", "value": 36.0, "unit": "min", "years": 0.3, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] }
       ], "model_version": "2026.11.3", "computed_at": "2026-11-09T06:55:48Z" }
+  ],
+  "model_version": "2026.11.3" }
+```
+
+A headline supplied by the latest held week while the live window awaits rescoring.
+
+```http
+GET /v1/age
+
+HTTP/2 200
+content-type: application/json
+
+{ "status": "preliminary", "age": 44.3, "chronological_age": 41, "delta": 3.3,
+  "interval": { "low": 42.5, "high": 46.2, "level": 90 }, "confidence": "medium", "trend": null,
+  "window": null, "floor_applied": false, "locked": null,
+  "components": [
+    {"input": "resting_hr", "value": 67.5, "unit": "bpm", "years": 0.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": []},
+    {"input": "steps", "value": 4400, "unit": "steps_per_day", "years": 2.2, "state": "ok", "quality": "measured", "source": "apple_health", "needs": []},
+    {"input": "sleep_duration", "value": 335, "unit": "min", "years": 0.7, "state": "ok", "quality": "measured", "source": "apple_health", "needs": []},
+    {"input": "heart_zone_minutes", "value": 55, "unit": "min_per_week", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": []},
+    {"input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"]},
+    {"input": "sleep_regularity", "value": null, "unit": "min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["more_nights"]}
+  ],
+  "options": [],
+  "history": [
+    { "week_end": "2026-11-29", "window_from": "2026-08-31", "status": "preliminary", "age": 44.3, "chronological_age": 41, "delta": 3.3,
+      "interval": { "low": 42.5, "high": 46.2, "level": 90 }, "confidence": "medium", "valid_weeks": 2, "floor_applied": false,
+      "components": [
+        { "input": "resting_hr", "value": 67.5, "unit": "bpm", "years": 0.4, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "steps", "value": 4400, "unit": "steps_per_day", "years": 2.2, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "sleep_duration", "value": 335, "unit": "min", "years": 0.7, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "heart_zone_minutes", "value": 55, "unit": "min_per_week", "years": 0.0, "state": "ok", "quality": "measured", "source": "apple_health", "needs": [] },
+        { "input": "vo2max", "value": null, "unit": "ml_kg_min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["vo2max_reading"] },
+        { "input": "sleep_regularity", "value": null, "unit": "min", "years": 0.0, "state": "missing", "quality": "missing", "source": null, "needs": ["more_nights"] }
+      ], "model_version": "2026.11.3", "computed_at": "2026-11-30T06:58:44Z" }
   ],
   "model_version": "2026.11.3" }
 ```
@@ -5203,12 +5247,12 @@ struct RyftAgeWeek: Codable {       // RyftAge.history: a stored closed week; th
 struct RyftAge: Codable {           // GET /v1/age
     let status: RyftAgeStatus
     var age: Double? = nil                  // one decimal, >= 18.0; nil while locked
-    var chronologicalAge: Int? = nil        // year of window.to minus birth_year, always >= 19 when present; nil while locked
+    var chronologicalAge: Int? = nil        // year of window.to or held week.weekEnd minus birth_year; nil while locked
     var delta: Double? = nil                // + older, - younger than chronologicalAge; the components add up to it
     var interval: RyftAgeInterval? = nil
     var confidence: RyftAgeConfidence? = nil   // nil while locked
     var trend: Double? = nil                // nil while preliminary or with fewer than 3 of the 4 newest weeks valid; negative = recent weeks are younger
-    var window: RyftAgeWindow? = nil        // nil for birth_year_missing
+    var window: RyftAgeWindow? = nil        // nil for birth_year_missing or a headline from the latest held week
     var floorApplied: Bool = false          // age is 18.0 although chronologicalAge + delta is lower
     var locked: RyftAgeLocked? = nil
     var components: [RyftAgeComponent] = [] // six when ok or preliminary, else []
@@ -6311,6 +6355,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-12-02 | **RYFT Age follow-ups (D351, RFT-186).** Model 2026.12.2 uses the latest positive resting heart rate and collapses simultaneous heart-rate readings. Zero-only heart-rate days count as missing, and time-in-bed-only source ranking uses the union. A deleted check-in immediately invalidates weeks whose windows include it. If the live headline lacks data during a rescore, the latest held closed week can supply the headline, with `locked`, `window` and `trend` null and `options` empty: `status` `ok` or `preliminary` with `window: null` marks it. `GET /v1/workouts/{id}`: `hr[]` holds one point per instant (the higher of two simultaneous readings), and an `avg_hr`/`max_hr` derived from the curve when the workout has none follows it. No field, route or code changes. **Numbers that move (model 2026.12.2, behaviour only):** (1) **Sleep cutoffs on clock-change days.** The night window (D−1 20:00 to D 13:00) and the nap window (to D 20:00) are the civil date plus those local clock times, not hours elapsed from local midnight. On a date with a clock change in the account's zone (for example Europe/Berlin 2026-03-29 and 2026-10-25, or America/Santiago 2026-09-06, where midnight is skipped), `sleep`, nap credit and sleep need, and what follows from them (the Sleep and Recovery scores), can differ from before; a block can no longer count both as one day's nap and in the next night. Other days are unchanged. `Workout.trimp` and heart-zone minutes are unchanged. (2) **History after a check-in delete:** the erased weeks of `RyftAgeWeek` are rebuilt on the next eligible age read back to the earliest erased week (within the 52 stored weeks), not only the newest 12. **The app:** treat `window: null` on a non-locked age as the held headline (no window progress, no what-if); expect the numbers above to move after the rescore. **Swift:** none; the mirror already decodes these nullable fields. |
 | 2026-12-02 | **`SessionExercise.shown_target_kg` (D352, RFT-188).** `PUT /v1/sessions/{id}` accepts the optional target shown during the session, and every `Session` echoes it as a number or null. The server stores it but `PlanTarget.target_kg` doesn't use it yet: every attempt, a late-synced one too, is replayed in start order under the existing rule (D349), so `target_kg` is the same with or without the field. **Old builds:** behavior stays the same and saves without the field keep any stored value. **The app:** after a `Session` response carries the key, send the `target_kg` from `GET /v1/plans/today` that was displayed for the exercise. **Swift:** `SessionExercise.shownTargetKg: Double?`. |
 | 2026-12-02 | **Served numbers as shown (D349, RFT-173).** No field, route, code or shape changes; three served values follow their documented rule, computed on read, so nothing stored moves and there is no model version. **`PlanTarget.target_kg`** (`GET /v1/plans/today`, kind `kg` with a linear progression): each attempt whose session starts from this release on is scored against the weight it was shown (the 2.5 kg-rounded target), so lifting the shown weight counts as met; before, a target off the grid (e.g. `target_value` 101, or `increment_kg` 1) showed a rounded weight but needed the unrounded one, and doing what was shown ended in a 10 % deload. The deload is 10 % off the shown weight. Attempts whose session started before keep the old rule, so the target served right after the release is the one served before it; the rule changes the next targets only. **`hrr_bpm`:** the sum of the readings divided by their number, rounded once to one decimal, half away from zero, now in exact decimal arithmetic (19.8, 18.0, 18.3 and 18.1 served 18.5, now 18.6); on a day whose midnight is skipped (America/Santiago in September) the readings are the day's from 01:00 to midnight, no longer 23:00 the evening before to 23:00. **`DayEnergy.resting_kcal` today** (`partial_day: true`): on a day whose midnight is skipped (the day starts at 01:00, e.g. America/Santiago in September) the elapsed share runs from 01:00, no longer an hour ahead. **The app:** nothing to do; show the values as served. **Swift:** none. |
 | 2026-12-02 | **`PATCH /v1/me`: the same `weight_kg` sent again keeps the RYFT Age weekly values** (D348; amends the 2026-12-01 row below). Behaviour only, no field, route or code changes. A `weight_kg` set, sent again or replaced erases the stored weekly values only when the weight `GET /v1/me` serves (the one RYFT Age uses) changes value to the tenth: a re-send that overtakes a newer Apple Health weight of another value does; `70.04` set over an Apple Health `70.0` does not. A `null` that clears a manual weight always erases them, whatever weight remains: a stored week may hold values derived from the cleared entry. Before, every such `PATCH` erased them, and the next `GET /v1/age` rebuilt only the last 12 of up to 52 weeks. `sex` and `birth_year` are unchanged. A re-send that lands while a `GET /v1/age` computes can still make that read answer `503` with `Retry-After: 5` (the server's recheck before it answers). **The app:** nothing; it may re-send the weight. **Swift:** none. |

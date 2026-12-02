@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"math"
+	"slices"
 	"time"
 
 	"github.com/timkrebs/ryft/internal/model"
@@ -54,6 +55,32 @@ func DedupSources(xs []model.Sample) []model.Sample {
 	return out
 }
 
+// collapseHeartRate keeps the highest BPM at each timestamp after source
+// selection. A simultaneous zero cannot displace a positive reading.
+func collapseHeartRate(samples []model.Sample) []model.Sample {
+	byStart := func(a, b model.Sample) int { return a.Start.Compare(b.Start) }
+	if !slices.IsSortedFunc(samples, byStart) {
+		samples = slices.Clone(samples)
+		slices.SortFunc(samples, byStart)
+	}
+	for i := 1; i < len(samples); i++ {
+		if !samples[i].Start.Equal(samples[i-1].Start) {
+			continue
+		}
+		out := slices.Clone(samples[:i])
+		for _, sample := range samples[i:] {
+			last := &out[len(out)-1]
+			if !sample.Start.Equal(last.Start) {
+				out = append(out, sample)
+			} else if sample.Value > last.Value {
+				*last = sample
+			}
+		}
+		return out
+	}
+	return samples
+}
+
 // SampleWindow widens [from, to) to whole hours. DedupSources decides per hour,
 // so a workout's samples must be chosen with the whole hour in view, exactly as
 // the day's strain sees them; WorkoutSamples then cuts them to the workout.
@@ -76,17 +103,20 @@ func WorkoutSamples(w model.Workout, around []model.Sample) []model.Sample {
 			out = append(out, s)
 		}
 	}
-	return out
+	return collapseHeartRate(out)
 }
 
 // DedupSleepSources keeps one source's segments for a night. HealthKit only
 // promises that one source's stages do not overlap, so a watch and a second
 // tracker together would count the night twice. The winner has the most
 // asleep minutes (stages or "asleep"), then the most minutes overall, then the
-// name that sorts first. An iPhone that only logs time in bed loses to any
-// tracker that measured sleep.
+// name that sorts first. With no asleep minutes, a source with in-bed data
+// ranks by the union of its in-bed intervals.
 func DedupSleepSources(segs []model.SleepSegment) []model.SleepSegment {
-	type score struct{ asleep, total time.Duration }
+	type score struct {
+		asleep, total time.Duration
+		inBed         [][2]time.Time
+	}
 	by := map[string]*score{}
 	for _, s := range segs {
 		sc := by[s.Source]
@@ -102,6 +132,8 @@ func DedupSleepSources(segs []model.SleepSegment) []model.SleepSegment {
 		switch s.Stage {
 		case model.SleepDeep, model.SleepREM, model.SleepCore, model.SleepAsleep:
 			sc.asleep += d
+		case model.SleepInBed:
+			sc.inBed = append(sc.inBed, [2]time.Time{s.Start, s.End})
 		}
 	}
 	if len(by) < 2 {
@@ -109,6 +141,9 @@ func DedupSleepSources(segs []model.SleepSegment) []model.SleepSegment {
 	}
 	best, bs := "", (*score)(nil)
 	for src, sc := range by {
+		if sc.asleep == 0 && len(sc.inBed) > 0 {
+			sc.total = inBedUnionDuration(sc.inBed)
+		}
 		if bs == nil || sc.asleep > bs.asleep || (sc.asleep == bs.asleep && sc.total > bs.total) ||
 			(sc.asleep == bs.asleep && sc.total == bs.total && src < best) {
 			best, bs = src, sc

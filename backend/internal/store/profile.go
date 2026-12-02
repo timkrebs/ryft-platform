@@ -51,10 +51,12 @@ func (s *Store) HealthKitWeighIn(ctx context.Context, user uuid.UUID) (*float64,
 }
 
 func healthKitWeighIn(ctx context.Context, q querier, user uuid.UUID) (*float64, time.Time, error) {
+	// A profile PATCH runs this statement after taking lockApply. The
+	// same eligible reading is compared against both profile weights.
 	var kg float64
 	var measuredAt time.Time
 	err := q.QueryRow(ctx, `SELECT value, start_at FROM samples
-		WHERE user_id=$1 AND type='body_mass' AND origin='healthkit' AND start_at <= now()
+		WHERE user_id=$1 AND type='body_mass' AND origin='healthkit' AND start_at <= statement_timestamp()
 		  AND unit='kg' AND value BETWEEN 25 AND 350
 		ORDER BY start_at DESC, id DESC LIMIT 1`, user).Scan(&kg, &measuredAt)
 	if errors.Is(err, pgx.ErrNoRows) {

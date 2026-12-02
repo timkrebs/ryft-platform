@@ -72,9 +72,10 @@ func RangeDays(from, to string) (int, error) {
 const (
 	baselineDays = 30
 	debtDays     = 7
-	// A "night" for local day D is any sleep ending between D-1 20:00 and D 13:00.
-	nightStartOffset = -4 * time.Hour
-	nightEndOffset   = 13 * time.Hour
+	// A "night" for local day D is any sleep ending between D-1 20:00 and D 13:00
+	// on the local clock (NightWindow).
+	nightFromHour = 20 // on the day before
+	nightToHour   = 13
 )
 
 // ErrNoConsent means the user has withdrawn (or never given) consent to processing
@@ -84,6 +85,16 @@ var ErrNoConsent = errors.New("no consent to health-data processing")
 // ComputeRange recomputes every day in [from, to], inclusive, oldest first,
 // then the stored days after it whose history changed (ComputeDays).
 func (e *Engine) ComputeRange(ctx context.Context, userID uuid.UUID, from, to string) error {
+	return e.computeRange(ctx, userID, from, to, "")
+}
+
+// ComputeRangeChunk scores this chunk only. The caller must score the next
+// chunk explicitly, so history propagation would score its dates twice.
+func (e *Engine) ComputeRangeChunk(ctx context.Context, userID uuid.UUID, from, to string) error {
+	return e.computeRange(ctx, userID, from, to, to)
+}
+
+func (e *Engine) computeRange(ctx context.Context, userID uuid.UUID, from, to, through string) error {
 	n, err := RangeDays(from, to)
 	if err != nil {
 		return err
@@ -99,14 +110,20 @@ func (e *Engine) ComputeRange(ctx context.Context, userID uuid.UUID, from, to st
 		metrics.DaysScored.WithLabelValues("no_consent").Add(float64(n))
 		return ErrNoConsent
 	}
-	a, _ := time.ParseInLocation(dayLayout, from, loc)
-	b, _ := time.ParseInLocation(dayLayout, to, loc)
+	_, err = e.walk(ctx, userID, loc, rangeDates(from, to), through)
+	return err
+}
+
+// rangeDates walks the validated dates on a UTC calendar. Resolve the local
+// bounds when scoring each date, since a local midnight may not exist.
+func rangeDates(from, to string) []string {
+	a, _ := time.Parse(dayLayout, from)
+	b, _ := time.Parse(dayLayout, to)
 	var days []string
 	for d := a; !d.After(b); d = d.AddDate(0, 0, 1) {
 		days = append(days, d.Format(dayLayout))
 	}
-	_, err = e.walk(ctx, userID, loc, days)
-	return err
+	return days
 }
 
 // ComputeDay scores one local calendar day, then the stored days after it
@@ -149,7 +166,7 @@ func (e *Engine) computeDays(ctx context.Context, userID uuid.UUID, days []strin
 		metrics.DaysScored.WithLabelValues("no_consent").Add(float64(len(days)))
 		return walked{}, ErrNoConsent
 	}
-	return e.walk(ctx, userID, loc, days)
+	return e.walk(ctx, userID, loc, days, "")
 }
 
 // walked counts the days a walk scored: the ones asked for, and the stored
@@ -161,7 +178,7 @@ type walked struct{ asked, again int }
 // change are still to be scored; every day scored after it is one of them.
 // Stored days are fetched only where the asked-for days leave a gap, and as
 // late as possible, so a row another consumer wrote meanwhile is included.
-func (e *Engine) walk(ctx context.Context, userID uuid.UUID, loc *time.Location, asked []string) (walked, error) {
+func (e *Engine) walk(ctx context.Context, userID uuid.UUID, loc *time.Location, asked []string, through string) (walked, error) {
 	var w walked
 	for _, d := range asked {
 		if _, err := time.Parse(dayLayout, d); err != nil {
@@ -170,6 +187,9 @@ func (e *Engine) walk(ctx context.Context, userID uuid.UUID, loc *time.Location,
 	}
 	asked = slices.Compact(slices.Sorted(slices.Values(asked)))
 	today := time.Now().In(loc).Format(dayLayout)
+	if through != "" {
+		today = min(today, through)
+	}
 	redo := events.Redelivered(ctx)
 	var (
 		last   string   // the day scored last
@@ -311,7 +331,7 @@ func (e *Engine) scoreSteps(ctx context.Context, userID uuid.UUID, day string) (
 	if err != nil {
 		return dayScore{}, err
 	}
-	d, err := time.ParseInLocation(dayLayout, day, loc)
+	d, _, err := DayBoundsIn(day, loc)
 	if err != nil {
 		return dayScore{}, fmt.Errorf("bad day %q: %w", day, err)
 	}
@@ -371,13 +391,29 @@ func (e *Engine) mean(ctx context.Context, userID uuid.UUID, typ string, from, t
 	return &m
 }
 
-func (e *Engine) last(ctx context.Context, userID uuid.UUID, typ string, from, to time.Time) *float64 {
-	xs, err := e.st.SamplesBetween(ctx, userID, typ, from, to)
-	if err != nil || len(xs) == 0 {
+func (e *Engine) latestRestingHR(ctx context.Context, userID uuid.UUID, from, to time.Time) *float64 {
+	xs, err := e.st.SamplesBetween(ctx, userID, model.SampleRestingHR, from, to)
+	if err != nil {
 		return nil
 	}
-	v := math.Round(xs[len(xs)-1].Value*10) / 10
-	return &v
+	return lastRestingHR(xs)
+}
+
+// lastRestingHR is the latest positive reading (to a tenth). Readings at that same instant (two sources) give the
+// highest, so the result never depends on row order (D351).
+func lastRestingHR(xs []model.Sample) *float64 {
+	var best *float64
+	var at time.Time
+	for _, x := range xs {
+		bpm := math.Round(x.Value*10) / 10
+		if bpm <= 0 {
+			continue
+		}
+		if best == nil || x.Start.After(at) || x.Start.Equal(at) && bpm > *best {
+			best, at = &bpm, x.Start
+		}
+	}
+	return best
 }
 
 func deref[T int | float64](p *T) T {

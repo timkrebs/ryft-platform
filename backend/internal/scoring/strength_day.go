@@ -73,7 +73,7 @@ func (e *Engine) strength(ctx context.Context, userID uuid.UUID, dayStart, dayEn
 	if err := e.st.ApplySessionPass(ctx, userID, atts, previous); err != nil {
 		return out, err
 	}
-	out.Week, err = e.strengthWeek(ctx, userID, dayStart.AddDate(0, 0, -6), dayEnd)
+	out.Week, err = e.strengthWeek(ctx, userID, scoringDayOffset(dayStart, -6), dayEnd)
 	return out, err
 }
 

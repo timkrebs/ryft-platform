@@ -87,11 +87,29 @@ func (h *handler) getAgeAt(w http.ResponseWriter, r *http.Request, now time.Time
 		h.ageSaveFailed(ctx, w, r, err)
 		return
 	}
+	httpx.WriteJSON(w, http.StatusOK, ageWithCommittedHistory(headline, committed, snapshot, end))
+}
+
+func ageWithCommittedHistory(headline model.RyftAge, committed []store.AgeWeekRow, snapshot store.AgeSnapshot, end time.Time) model.RyftAge {
 	headline.History = make([]model.RyftAgeWeek, 0, len(committed))
 	for _, row := range committed {
 		headline.History = append(headline.History, ryftage.RoundedWeek(row.RyftAgeWeek))
 	}
-	httpx.WriteJSON(w, http.StatusOK, headline)
+	if headline.Locked == nil || headline.Locked.Reason != "not_enough_data" || len(headline.History) == 0 {
+		return headline
+	}
+	last := ryftage.ClosedWeek(end)
+	week := headline.History[0]
+	if week.WeekEnd != last.Format(time.DateOnly) || snapshot.WindowRescored(last) {
+		return headline
+	}
+	// The committed week supplies the age. History contains its window dates.
+	// Live window counts, trend and what-if options are unavailable while held.
+	return model.RyftAge{
+		Status: week.Status, Age: &week.Age, ChronologicalAge: &week.ChronologicalAge, Delta: &week.Delta,
+		Interval: week.Interval, Confidence: &week.Confidence, FloorApplied: week.FloorApplied,
+		Components: week.Components, Options: []model.RyftAgeOption{}, History: headline.History, ModelVersion: &week.ModelVersion,
+	}
 }
 
 // ageSaveFailed answers a save that did not commit, without a health value: the consent response for a changed
@@ -210,6 +228,12 @@ func ageResponse(user model.User, snapshot store.AgeSnapshot, end, now time.Time
 		User: user.ID, Grant: user.Consent, BirthYear: snapshot.Profile.BirthYear, Basis: snapshot.Basis,
 		KeepFrom: last.AddDate(0, 0, -7*(ryftage.HistoryWeeks-1)).Format(time.DateOnly), Through: last.Format(time.DateOnly),
 	}
+	// The marker a check-in delete left (users.age_rebuild_from) is cleared by this save only when it rebuilt what the
+	// delete erased. An unstored week whose window holds a day row an older model scored was evaluated on inputs that
+	// read as missing: it may come back with no age and is not written, and once the rescore fixes those days the range
+	// would end at the oldest stored row again. The marker then stays at its date until a read sees the window of
+	// every unstored week rescored (RFT-186).
+	waitsForRescore := false
 	stored := make(map[string]store.AgeWeekRow, len(snapshot.Weeks))
 	for _, row := range snapshot.Weeks {
 		stored[row.WeekEnd] = row
@@ -230,6 +254,9 @@ func ageResponse(user model.User, snapshot store.AgeSnapshot, end, now time.Time
 		if found && !snapshot.WindowRescored(week) {
 			headline.History = append(headline.History, ryftage.RoundedWeek(old.RyftAgeWeek))
 			continue
+		}
+		if !found && !snapshot.WindowRescored(week) {
+			waitsForRescore = true
 		}
 		digest, err := snapshot.Digest(week)
 		if err != nil {
@@ -257,5 +284,6 @@ func ageResponse(user model.User, snapshot store.AgeSnapshot, end, now time.Time
 		headline.History = append(headline.History, ryftage.RoundedWeek(row))
 		save.Weeks = append(save.Weeks, store.AgeWeekRow{RyftAgeWeek: row, Digest: digest[:]})
 	}
+	save.ClearRebuild = snapshot.Rebuild && !waitsForRescore
 	return ryftage.Rounded(headline), save, nil
 }

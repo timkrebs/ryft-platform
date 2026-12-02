@@ -27,7 +27,7 @@ func heartZoneGrant(u model.User, day time.Time) *model.Consent {
 // heartZoneMinutes uses the sorted, de-duplicated points that Strain uses (D334).
 // hasHeartRate distinguishes a measured zero from a day without a usable interval or average (D339): a sample
 // interval counts only under heartRateInterval, a workout average only when it is above 0. A 0 is a missing reading
-// (an omitted value decodes as 0), never a measured low heart rate. Strain keeps its own rules.
+// (an omitted value decodes as 0), never a measured low heart rate.
 func heartZoneMinutes(points []HRPoint, workouts []model.Workout, rhr, maxHR float64, dayStart, dayEnd time.Time, sleep SleepTotals) (zones, awake int, hasHeartRate bool) {
 	type edge struct {
 		at             time.Time
@@ -100,6 +100,15 @@ func heartZoneMinutes(points []HRPoint, workouts []model.Workout, rhr, maxHR flo
 // heartRateInterval is the one rule for a usable sample interval [p, next) (D339): a reading above 0 and a positive
 // duration. It decides the zones, the awake time, hasHeartRate and whether samples cover a workout.
 func heartRateInterval(p, next HRPoint) bool { return p.BPM > 0 && next.T.After(p.T) }
+
+func hasHeartRateInterval(points []HRPoint) bool {
+	for i := 1; i < len(points); i++ {
+		if heartRateInterval(points[i-1], points[i]) {
+			return true
+		}
+	}
+	return false
+}
 
 // sampledWorkout reports whether the points hold a usable interval that starts at or after w.Start and whose next
 // point is before WorkoutWindowEnd(w): then the samples, not the workout's average, describe it. Two samples at one

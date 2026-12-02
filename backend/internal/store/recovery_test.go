@@ -768,3 +768,65 @@ func TestStoredN2RNightIgnoresACheckinBedtime(t *testing.T) {
 		t.Fatalf("the stored night used bedtime %v, want the expected %v (the check-in's was %v)", bedtime, want, rep.Bedtime)
 	}
 }
+
+func TestDeleteCheckinErasesAffectedAgeWeeksAndRejectsAnOldSave(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	user := recoveryUserUTC(t, st, pool)
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	adult, maxHR := 1996, 190
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{BirthYear: &adult}, &maxHR); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := st.GetUser(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wake = "2026-08-31" // First date of the week ending 2026-11-29.
+	now := utc(wake + "T10:00:00Z")
+	if _, err := st.PutCheckin(ctx, user, u.Consent, wake, report(wake, 4), now, fakeScorer); err != nil {
+		t.Fatal(err)
+	}
+	week := func(end string) AgeWeekRow {
+		return AgeWeekRow{RyftAgeWeek: model.RyftAgeWeek{
+			WeekEnd: end, WindowFrom: addDays(end, -90), Status: "ok", ChronologicalAge: 30, Age: 29, Delta: -1,
+			Confidence: "high", ValidWeeks: 5, Components: make([]model.RyftAgeComponent, 6), ModelVersion: "2026.12.1",
+			ComputedAt: utc("2026-12-07T10:00:00Z"),
+		}, Digest: []byte{1}}
+	}
+	before, err := ageProfileOf(ctx, pool, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := AgeWrite{User: user, Grant: u.Consent, BirthYear: adult, Basis: before, NamesAge: model.NamesProfileBody,
+		KeepFrom: "2026-08-30", Through: "2026-12-06", End: utc("2026-12-06T00:00:00Z")}
+	write.Weeks = []AgeWeekRow{week("2026-08-30"), week("2026-09-06"), week("2026-11-29"), week("2026-12-06")}
+	if _, err := st.SaveRyftAgeWeeks(ctx, write); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 { // Repeating a deletion must not bump the revision again.
+		if err := st.DeleteCheckin(ctx, user, wake, now, fakeScorer); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := ageProfileOf(ctx, pool, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(ctx, `SELECT week_end::text FROM ryft_age_weeks WHERE user_id=$1 ORDER BY week_end`, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(kept, []string{"2026-08-30", "2026-12-06"}) || after.rev != before.rev+1 {
+		t.Errorf("kept %v, age revision delta=%d; want [2026-08-30 2026-12-06], delta=1", kept, after.rev-before.rev)
+	}
+	if _, err := st.SaveRyftAgeWeeks(ctx, write); !errors.Is(err, ErrAgeProfileChanged) {
+		t.Fatalf("save prepared before delete returned %v; want ErrAgeProfileChanged", err)
+	}
+}

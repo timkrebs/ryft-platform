@@ -11,10 +11,9 @@ import (
 )
 
 // HRCoveredWorkouts lists the workouts whose window the date's integrated
-// heart-rate curve covers: at least two of day (the date's heart-rate samples
-// after DedupSources, the slice Strain integrates) start inside the workout's
-// window [Start, WorkoutWindowEnd). Two is where the curve begins: fewer and
-// workoutLoad falls back to the workout's average heart rate, which the day's
+// heart-rate curve covers: a usable interval from the date's source-selected
+// and timestamp-deduplicated samples inside [Start, WorkoutWindowEnd).
+// Without one, workoutLoad falls back to the workout's average, which the day's
 // TRIMP does not hold. The training load adds that fallback, or a rating, only
 // for a workout no score row lists (daily_scores.hr_workouts, D321), so it
 // follows what each rollup integrated rather than a recount of the live
@@ -27,16 +26,9 @@ import (
 // empty list is a rollup that covers nothing, not "unknown".
 func HRCoveredWorkouts(day []model.Sample, workouts []model.Workout) []uuid.UUID {
 	out := []uuid.UUID{}
+	points := hrPoints(day)
 	for _, w := range workouts {
-		end, n := WorkoutWindowEnd(w), 0
-		for _, s := range day {
-			if !s.Start.Before(w.Start) && s.Start.Before(end) {
-				if n++; n >= 2 {
-					break
-				}
-			}
-		}
-		if n >= 2 {
+		if sampledWorkout(points, w) {
 			out = append(out, w.ID)
 		}
 	}

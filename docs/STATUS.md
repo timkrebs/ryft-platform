@@ -1,5 +1,27 @@
 # RYFT platform — status
 
+## RFT-186 RYFT Age follow-ups before testers (2026-12-02, D351, PR #306)
+
+- **Done.** Model 2026.12.2: the latest positive resting HR (a 0 or an omitted value is no reading; ties take the
+  higher), RYFT Age admits no nonpositive stored resting HR, simultaneous heart-rate readings count once (the
+  higher), zero readings add no Strain minutes, in-bed-only sources rank by their union, rescore and day bounds walk
+  civil dates (a skipped midnight). A deleted check-in erases the weeks whose window holds it and advances
+  `age_rev`; a PATCH judges HealthKit weigh-in eligibility after the lock. A locked headline next to a held week
+  serves the week (`window: null`). Golden files moved by `model_version` only (CI's Postgres run confirmed).
+- **Fix round (architect's Codex review).** A check-in delete records the earliest erased week
+  (`users.age_rebuild_from`, 0093), and the next read rebuilds back to it. Sleep cutoffs use the clock time of the
+  civil date (scoring and `wearableNightSQL`), so a skipped midnight no longer counts one block on two days. The
+  workout-TRIMP split (review item 3, "each heart-rate minute once") was reverted (D351 item 11): it broke a
+  half-hour zone's early workouts and workouts across midnight. Workout `trimp` is as before; goldens move by
+  `model_version` and the clock-change Sleep/Recovery cases only.
+- **Open (owner).** The fitness-flag race with a weight re-send (D351 item 8) and a rebuild when an account consents
+  after a rescore (item 6c) are described, not built. The double count of a heart-rate span crossing an average-only
+  workout's start or end (D351 item 11) needs a follow-up. The iOS lead acknowledges the held headline (`status` `ok` or
+  `preliminary` with `window: null`, API.md).
+- **On merge.** `deploy.yml` runs the migrate job (0093, an additive nullable column) and rolls the services; then the one-off rescore job with
+  `--args=rescore,-days,455` per OPERATIONS.md → Rescoring → Every account on GCP. `age.enabled` stays on
+  meanwhile (2026.12.1 days are admitted; zero resting HR is rejected at read time already).
+
 ## RFT-173 Nutrition and coaching audit fixes (2026-12-02, D344–D347)
 
 - **Done.** Coaching fits macros to its energy target and reports why a calorie deficit pauses. N2R uses intensity
