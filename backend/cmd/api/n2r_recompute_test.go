@@ -13,7 +13,8 @@ func TestParseN2RRecomputeDays(t *testing.T) {
 		ok   bool
 	}{
 		{"default", nil, 60, true},
-		{"minimum", []string{"-days", "1"}, 1, true},
+		{"minimum (the tuning lookback and today)", []string{"-days", "30"}, 30, true},
+		{"shorter than the tuning lookback", []string{"-days", "29"}, 0, false},
 		{"maximum", []string{"-days=120"}, 120, true},
 		{"zero", []string{"-days", "0"}, 0, false},
 		{"negative", []string{"-days=-1"}, 0, false},

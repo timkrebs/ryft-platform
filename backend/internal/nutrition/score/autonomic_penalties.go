@@ -119,3 +119,24 @@ func autonomic(out *model.N2RScore, meals []model.NutritionMeal, p model.N2RProf
 	out.LateMealPenalty = min(maxLatePenalty, out.LateMealPenalty)
 	out.AutoPenalty = min(maxAutoPenalty, out.AlcoholPenalty+out.CaffeinePenalty+out.LateMealPenalty)
 }
+
+// CaffeineCalibrationMg is the exposure a night contributes to the caffeine calibration: the score's bedtime
+// residual, only when every item logged up to bedtime has a known caffeine amount. The residual of a night with an
+// item of unknown amount is a partial subtotal (shown, never learned from): another item's explicit 0 mg is not
+// evidence of a true zero (D346). Nil keeps the night out of the calibration pairs.
+func CaffeineCalibrationMg(s model.N2RScore, meals []model.NutritionMeal) *float64 {
+	if s.CaffeineBedMg == nil || s.Bedtime == nil {
+		return nil
+	}
+	for _, m := range meals {
+		if m.ConsumedAt.After(*s.Bedtime) {
+			continue
+		}
+		for _, item := range m.Items {
+			if _, ok := nutrient(item, "caffeine", "mg"); !ok {
+				return nil
+			}
+		}
+	}
+	return s.CaffeineBedMg
+}

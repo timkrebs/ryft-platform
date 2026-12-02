@@ -20,18 +20,25 @@ import (
 	"github.com/timkrebs/ryft/internal/store"
 )
 
+const (
+	minRecomputeDays        = 30
+	recomputeAccountTimeout = 2 * time.Minute
+)
+
 func parseN2RRecomputeDays(args []string, output io.Writer) (int, error) {
 	fs := flag.NewFlagSet("n2r-recompute", flag.ContinueOnError)
 	fs.SetOutput(output)
-	days := fs.Int("days", 60, "days through each account's local today (1-120)")
+	days := fs.Int("days", 60, "days through each account's local today (30-120)")
 	if err := fs.Parse(args); err != nil {
 		return 0, err
 	}
 	if fs.NArg() != 0 {
 		return 0, errors.New("n2r-recompute accepts only the -days flag")
 	}
-	if *days < 1 || *days > 120 {
-		return 0, errors.New("-days must be 1-120")
+	// The rebuild resets every calibration pair of the account, and tuning looks back 29 days before a night: a
+	// shorter window would drop pairs it never rewrites (D347).
+	if *days < minRecomputeDays || *days > 120 {
+		return 0, errors.New("-days must be 30-120")
 	}
 	return *days, nil
 }
@@ -96,11 +103,16 @@ func n2rRecompute(args []string) int {
 		if !flags.Enabled(all, model.FlagNutrition, user) {
 			continue
 		}
-		count, enrolled, eligible, err := st.RecomputeN2RNights(ctx, user, days, now, beta.PrivacyPolicyVersion)
+		// One account's rebuild holds its profile row (the tick waits on it): bound it so a stuck account cannot hold
+		// the lock for the whole job (D347).
+		accountCtx, cancel := context.WithTimeout(ctx, recomputeAccountTimeout)
+		count, enrolled, eligible, err := st.RecomputeN2RNights(accountCtx, user, days, now, beta.PrivacyPolicyVersion)
+		cancel()
 		nights += count
 		switch {
 		case err != nil:
-			// A database error carries no health values (as scoring rescore logs it).
+			// A database error carries no health values (as scoring rescore logs it). The account's rebuild is one
+			// transaction: nothing of it was written, and a rerun starts from the same state.
 			accounts++
 			failed++
 			log.Error("n2r recompute account failed", "user_id", user, "nights", count, "err", err)
