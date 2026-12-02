@@ -3,7 +3,7 @@
   "notes": [
     "The common case. The watch charges 07:00-08:00, so that hour's steps and energy are the phone's alone; in every other hour both count, and the watch (6 samples an hour against the phone's 4) wins. Steps 4 x 80 + 14 h x 6 x 60 = 5360, not 9840; energy 4 x 5 + 14 x 6 x 4 = 356.",
     "Heart rate is the watch's only: 23 hours (none while charging). Minutes: 83 gaps of 5 before 07:00, the 65-min charging gap capped at 5, 119 + 1 gaps of 5 from 08:00 to 18:00, 45 min of 5-s samples, 62 gaps of 5 after: 415 + 5 + 600 + 45 + 310 = 1375.",
-    "Only the run counts: 150 bpm is 98/138 = 71 % of heart-rate reserve (zone 70-80); 72 bpm (15 %) and 56 (3 %) are under the 25 % floor. TRIMP 45 x 1.275 = 57.4, strain 21 x (1 - e^(-57.4/80)) = 10.8.",
+    "Only the run counts: 150 bpm is 98/138 = 71 % of heart-rate reserve (zone 70-80); 72 bpm (15 %) and 56 (3 %) are under the 25 % floor. TRIMP on the midpoint weighting (D343) 45 x 1.384 = 62.3, strain 21 x (1 - e^(-62.3/80)) = 11.4.",
     "The night: the watch's stages (110 + 60 + 90 + 60 + 80 + 40 = 440 min asleep) beat the phone's time in bed. The run's curve is the watch's."
   ],
   "tz": "Europe/Berlin",
@@ -182,7 +182,7 @@
           0,
           0
         ],
-        "strain": 10.8,
+        "strain": 11.4,
         "steps": 5360,
         "active_kcal": 356,
         "sleep_source": "Tim's Apple Watch",

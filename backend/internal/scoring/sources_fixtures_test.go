@@ -246,7 +246,8 @@ func checkFixtureDay(t *testing.T, d fixtureDay, all []model.Sample, segs []mode
 	if rhr != e.RHR {
 		t.Errorf("%sresting heart rate %v, want %v", at, rhr, e.RHR)
 	}
-	s := Strain(hrPoints(hr), rhr, DefaultMaxHR, ptrTo("male"))
+	// The midpoint (nil sex): every account's curve while no policy version names sex for Strain (D343).
+	s := Strain(hrPoints(hr), rhr, DefaultMaxHR, nil)
 	if math.Abs(s.Minutes-e.HRMin) > 1e-6 || !zonesNear(s.ZoneMinutes, e.ZoneMin) {
 		t.Errorf("%s%.2f heart-rate minutes, zones %v; want %v, %v", at, s.Minutes, s.ZoneMinutes, e.HRMin, e.ZoneMin)
 	}
@@ -363,7 +364,8 @@ func TestEngineSourceFixtures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st, engine, user := engineStore(t)
 			ctx := context.Background()
-			// These source fixtures pin the original male calibration.
+			// A male profile under the profile-body consent: the sex still does not count for Strain while no
+			// policy version names it (D343), so the stored strain is the midpoint's, as the pure check computes.
 			if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
 				t.Fatal(err)
 			}
