@@ -10,16 +10,56 @@
 //  - An alias /<doc> is served and published only when the file of the version it shows is
 //    published: privacy and terms show their newest German file, a single document its file.
 // Publishing a page changes its front matter and nothing else.
+//
+// Node built-ins only: scripts/check-hosting.mjs reaches this file through ./hosting.mjs, and
+// deploy.yml's `site` job runs it on a checkout without `npm ci`. So the front matter is read by
+// the small strict parser below instead of gray-matter; tests/german-paths.test.ts checks that
+// both agree on every German file and that check-hosting's imports stay built-ins and relative files.
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import matter from 'gray-matter';
 
 const VERSION = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+const STATUSES = ['draft', 'published'];
+const SINGLE_QUOTED = /^'((?:[^']|'')*)'(?:\s+#.*)?$/;
+const DOUBLE_QUOTED = /^"([^"\\]*)"(?:\s+#.*)?$/;
 
-function front(file) {
-  const { data } = matter(readFileSync(file, 'utf8'));
-  return data;
+/** The value of a `key: value` line: single-quoted, double-quoted (no escapes) or plain. */
+function scalar(raw, where) {
+  const value = raw.trim();
+  let m = SINGLE_QUOTED.exec(value);
+  if (m) return m[1].replaceAll("''", "'");
+  m = DOUBLE_QUOTED.exec(value);
+  if (m) return m[1];
+  if (/^['"]/.test(value)) throw new Error(`${where}: unsupported quoting in ${value}`);
+  return value.replace(/\s+#.*$/, '');
 }
+
+/**
+ * `status` and `version` from the `---` block at the top of an MDX file. Throws when the block is
+ * missing or unclosed, a key repeats, or `status` is not draft or published; never guesses.
+ * @returns {{ status: 'draft' | 'published', version?: string }}
+ */
+export function frontOf(file) {
+  const lines = readFileSync(file, 'utf8')
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/);
+  if (lines[0] !== '---') throw new Error(`${file}: front matter must start on the first line with ---`);
+  const end = lines.indexOf('---', 1);
+  if (end < 0) throw new Error(`${file}: front matter is not closed by ---`);
+  const found = {};
+  for (const line of lines.slice(1, end)) {
+    const m = /^(status|version):(?:[ \t]+(.*))?$/.exec(line);
+    if (!m) continue;
+    if (m[1] in found) throw new Error(`${file}: front matter repeats \`${m[1]}\``);
+    found[m[1]] = scalar(m[2] ?? '', `${file}: ${m[1]}`);
+  }
+  if (!STATUSES.includes(found.status)) {
+    throw new Error(`${file}: front matter needs \`status\` to be draft or published`);
+  }
+  return found;
+}
+
+const front = frontOf;
 
 function versionOf(file, data) {
   if (typeof data.version !== 'string' || !VERSION.test(data.version)) {

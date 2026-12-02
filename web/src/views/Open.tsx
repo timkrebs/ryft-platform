@@ -1,7 +1,7 @@
 import { Logo } from '@/components/Brand';
 import { ButtonLink } from '@/components/ui';
 import { messages } from '@/lib/i18n';
-import { TESTFLIGHT_URL } from '@/lib/site';
+import { BETA_OPEN, TESTFLIGHT_URL } from '@/lib/site';
 import styles from './Open.module.css';
 
 /**
@@ -12,6 +12,8 @@ import styles from './Open.module.css';
  */
 export function OpenPage() {
   const t = messages('en').open;
+  // Like the beta pages: the TestFlight button only once the beta is open (the switch AND the link).
+  const testflight = BETA_OPEN ? TESTFLIGHT_URL : null;
   return (
     <main id="main" className={styles.main}>
       <Logo size={32} />
@@ -21,8 +23,8 @@ export function OpenPage() {
         <p>{t.beta}</p>
       </section>
       <div className={styles.actions}>
-        {TESTFLIGHT_URL && <ButtonLink href={TESTFLIGHT_URL}>{t.testflight}</ButtonLink>}
-        <ButtonLink href="/" variant={TESTFLIGHT_URL ? 'secondary' : 'primary'}>
+        {testflight && <ButtonLink href={testflight}>{t.testflight}</ButtonLink>}
+        <ButtonLink href="/" variant={testflight ? 'secondary' : 'primary'}>
           {t.about}
         </ButtonLink>
       </div>

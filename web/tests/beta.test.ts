@@ -93,6 +93,37 @@ describe.each([
   });
 });
 
+// The app-link fallback (/open) follows the same predicate: its TestFlight button needs the switch
+// AND the link (web D27, #312 r1), and "About RYFT" is the primary button without it.
+describe('the /open page', () => {
+  const OPEN_COMBINATIONS: [string, Env, boolean][] = [
+    ['nothing set', {}, false],
+    ['the link only', { testflight: URL }, false],
+    ['the switch only', { open: '1' }, false],
+    ['the switch and the link', { testflight: URL, open: '1' }, true],
+  ];
+
+  it.each(OPEN_COMBINATIONS)('with %s', async (_name, env, open) => {
+    vi.resetModules();
+    vi.stubEnv('NEXT_PUBLIC_TESTFLIGHT_URL', env.testflight);
+    vi.stubEnv('NEXT_PUBLIC_BETA_OPEN', env.open);
+    const { OpenPage } = await import('../src/views/Open');
+    const html = renderToStaticMarkup(OpenPage());
+    const about = /<a href="\/" class="([^"]*)"/.exec(html)?.[1] ?? '';
+    expect(about).toContain('button');
+    if (open) {
+      expect(html).toContain(`href="${URL}"`);
+      expect(html).toContain(en.open.testflight);
+      expect(about).toContain('button-secondary');
+    } else {
+      expect(html).not.toContain('testflight.apple.com');
+      expect(html).not.toContain(en.open.testflight);
+      expect(about).toContain('button-primary');
+    }
+    expect(html).toContain(en.open.about);
+  });
+});
+
 describe('the pre-launch strings', () => {
   it('invite nobody to join', () => {
     for (const t of [en.beta.preLaunch, de.beta.preLaunch]) {
