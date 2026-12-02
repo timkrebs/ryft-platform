@@ -2,15 +2,20 @@
 
 ## RFT-176, RFT-177, RFT-183 Core scores: in-bed-only nights first (2026-12-02, D340–D343)
 
-- **Done.** Model 2026.12.3 marks Sleep estimated when the device records only time in bed. On phone-only nights
-  without overnight signals, Recovery and Readiness are empty. Today uses the wearable-night rule or the eligible
-  check-in. Gaps can change baselines, `W`, debt and need now that their windows follow calendar dates. HRV,
-  respiratory rate and SpO₂ each use one source on multi-device nights. Women's heart-rate Strain rises with the
-  female coefficients, and unspecified profiles move to the midpoint.
-- **Open.** Regenerate the scoring goldens with PostgreSQL and review the diff. The scoring scale's female anchors
-  still need validation (D343).
-- **On merge.** `deploy.yml` rolls the services. Run the one-off job with `--args=rescore,-days,455` per
-  OPERATIONS.md → Rescoring → Every account on GCP to update stored history.
+- **Done (PR #311).** Model 2026.12.3 marks Sleep estimated (`sleep_estimated`) when the device records only time
+  in bed; that estimate enters neither Recovery nor Readiness, nor `W` nor the learned sleep base, so a phone-only
+  night without overnight signals has both `null` (R2/P3: 89/89 → null/null). Today's strain target uses the
+  wearable-night rule, else the eligible check-in. Baselines, `W`, debt and the planner use calendar days (D2 60 →
+  42, D5 126 → 0). HRV, respiratory rate and SpO₂ each come from one source per night (66.9 → 70 or 42). Strain uses
+  Banister's coefficients by sex, only under the profile-body consent, else the midpoint (S1: 14.4 / 15.3 / 14.9).
+  Golden files regenerated on CI's Postgres and reviewed value by value (`docs/work/2026-12-02-audit-p2`).
+- **Open.** The strain scale's anchors on the female curve (D343). Nutrition's strain budget still uses the male
+  reference, so women's and unspecified accounts' refuel targets move (D343, owner's call). The MORNING_SCORE push
+  stops on phone-only in-bed nights (D340). The privacy policy's list of what sex is used for (2026-12-01 §3) names
+  resting energy and RYFT Age, not strain: the next policy version should add it. The iOS app must show a `null`
+  recovery/readiness as "no score" and label `sleep_estimated` nights.
+- **On merge.** `deploy.yml` runs the migrate job (no new migration) and rolls the services; then the one-off job
+  with `--args=rescore,-days,455` per OPERATIONS.md → Rescoring → Every account on GCP. No flag change.
 
 ## RFT-186 RYFT Age follow-ups before testers (2026-12-02, D351, PR #306)
 
