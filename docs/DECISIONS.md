@@ -9711,6 +9711,7 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   same-value re-entry is refused (`503`, the next read retries). That costs a retry, not data. Weeks whose HealthKit
   weight or flag changed without a `PATCH` are recomputed through the digest (`fitnessCurrent`), as before.
 - **Tests:** `TestUpdateUserSameWeightLaterKeepsAgeWeeks` fixes the request times (its first case fails on every run
-  without the rule) and pins the flag, the overtake, the same tenth and a HealthKit weight that stays newer.
+  without the rule) and pins the flag, the overtake, the same tenth, a HealthKit weight that stays newer and a tie
+  (the manual entry wins it).
   `TestRyftAgeSaveRechecksSexAndWeight` now seeds the HealthKit weight its Codex comment describes; it had asserted
   an erase with none. The flaky case keeps its body and becomes deterministic.

@@ -129,6 +129,8 @@ func TestUpdateUserSameWeightLaterKeepsAgeWeeks(t *testing.T) {
 		{"over a newer HealthKit weight of another value", func() { fitnessTypes(); healthKit(4*time.Hour, 72) }, 5 * time.Hour, true},
 		{"over a newer HealthKit weight of the same tenth", func() { healthKit(6*time.Hour, 70.04) }, 7 * time.Hour, false},
 		{"under a HealthKit weight that stays newer", func() { healthKit(9*time.Hour, 72) }, 8 * time.Hour, false},
+		// A tie goes to the manual entry (scoring.CurrentWeighIn), so it overtakes the HealthKit 72 of the case above.
+		{"at the same second as the HealthKit weight", func() {}, 9 * time.Hour, true},
 	} {
 		seedAgeWeek(t, pool, user, "2026-11-29")
 		seedAgeWeek(t, pool, user, "2026-11-22")
