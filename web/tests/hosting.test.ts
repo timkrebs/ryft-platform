@@ -16,7 +16,8 @@ import {
   SHARED_HEADERS,
   allExcept,
   firebaseJson,
-  germanPaths,
+  germanDraftAliases,
+  germanServed,
   jsRegExp,
 } from '../scripts/lib/hosting.mjs';
 
@@ -221,7 +222,10 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
       ['/dayx', CACHE.pages],
       ['/open', CACHE.pages],
       ['/de', CACHE.german],
-      ['/de/privacy', CACHE.pages],
+      // Served: the German beta page and a permalink; /de/privacy is a 301 while it is a draft.
+      ['/de/beta', CACHE.pages],
+      ['/de/privacy/2026-12-01', CACHE.pages],
+      ['/de/privacy', germanServed.includes('/privacy') ? CACHE.pages : CACHE.german],
       ['/de/privacy/2026-10-20', CACHE.german],
       ['/de/x.png', CACHE.german],
       ['/de/', CACHE.pages],
@@ -384,7 +388,7 @@ describe('the redirects keep Location on the site', () => {
     ]) {
       expect.soft(location(from), from).toBe(to);
     }
-    for (const path of germanPaths) {
+    for (const path of germanServed) {
       expect.soft(location(`/de${path}`), path).toBeNull();
       expect.soft(sent(`/de${path}`, 'Cache-Control'), path).toEqual([CACHE.pages]);
       expect.soft(location(`/de${path}/`), path).toBe(`/de${path}`);
@@ -392,15 +396,34 @@ describe('the redirects keep Location on the site', () => {
     expect(location('/de/%5Cevil.example')).toBeNull();
     // A trailing slash first, then the language: two hops, as with nginx.
     expect(follow('/de/')).toEqual(['/de/', '/de', '/']);
-    expect(follow('/de/privacy/')).toEqual(['/de/privacy/', '/de/privacy']);
+    // /de/privacy is served once the German privacy text is published; until then it is a 301 too.
+    expect(follow('/de/privacy/')).toEqual(
+      germanServed.includes('/privacy')
+        ? ['/de/privacy/', '/de/privacy']
+        : ['/de/privacy/', '/de/privacy', '/privacy'],
+    );
+  });
+
+  it('301s the alias of every German draft to English, and serves every permalink (web D27, #312 r1)', () => {
+    for (const alias of germanDraftAliases) {
+      expect.soft(location(`/de${alias}`), alias).toBe(alias);
+      expect.soft(sent(`/de${alias}`, 'Cache-Control').at(-1), alias).toBe(CACHE.german);
+    }
+    for (const path of germanServed.filter((p) => /^\/[^/]+\/[^/]+$/.test(p))) {
+      expect.soft(location(`/de${path}`), path).toBeNull();
+    }
+    // The four documents the app and older builds link to are each served or a 301, never a 404.
+    for (const doc of ['/privacy', '/terms', '/impressum', '/support']) {
+      expect.soft(germanServed.includes(doc) !== germanDraftAliases.includes(doc), doc).toBe(true);
+    }
   });
 
   it('serves exactly the German paths and sends every near miss to its English page', () => {
     // Every prefix of each German path, and each with one character cut, appended or changed:
     // a German path is served (no redirect), anything else under /de/ goes to "/" + the rest.
-    const served = new Set(germanPaths);
+    const served = new Set(germanServed);
     const near = new Set<string>();
-    for (const path of germanPaths) {
+    for (const path of germanServed) {
       for (let i = 2; i <= path.length; i++) near.add(path.slice(0, i));
       for (const c of ['x', '0', '-', '.', '/']) near.add(`${path}${c}`);
       for (let i = 1; i < path.length; i++) {

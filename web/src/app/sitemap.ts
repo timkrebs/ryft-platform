@@ -1,5 +1,5 @@
 import type { MetadataRoute } from 'next';
-import { localePath, locales, pairedLocale } from '@/lib/i18n';
+import { localePath, locales, publishedGermanPaths } from '@/lib/i18n';
 import { SINGLE, VERSIONED, loadLegal } from '@/lib/legal';
 import { absoluteUrl } from '@/lib/site';
 
@@ -11,7 +11,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   for (const locale of locales) {
     for (const doc of [...VERSIONED, ...SINGLE]) {
       const path = `/${doc}`;
-      if (locale === 'de' && !pairedLocale(locale, path)) continue;
+      if (locale === 'de' && !publishedGermanPaths.has(path)) continue;
       const { data } = await loadLegal(locale, doc);
       if (data.status === 'published') pages.push(localePath(locale, path));
     }

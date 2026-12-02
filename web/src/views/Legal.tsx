@@ -1,7 +1,16 @@
 import { PageShell } from '@/components/chrome';
 import { Prose, mdxComponents } from '@/components/prose';
 import { ButtonLink, Card, Container, Label } from '@/components/ui';
-import { format, intlLocale, localePath, messages, pairedLocale, type Locale } from '@/lib/i18n';
+import {
+  format,
+  intlLocale,
+  localePath,
+  messages,
+  ownPath,
+  pairedLocale,
+  publishedGermanPaths,
+  type Locale,
+} from '@/lib/i18n';
 import { isDraft, isVersioned, loadLegal, versionsOf, type LegalDoc } from '@/lib/legal';
 import { pageMetadata } from '@/lib/metadata';
 import { SUPPORT_EMAIL } from '@/lib/site';
@@ -9,19 +18,32 @@ import styles from './Legal.module.css';
 
 const docPath = (doc: LegalDoc, version?: string) => (version ? `/${doc}/${version}` : `/${doc}`);
 
+/**
+ * The path the language link and the navigation use: the page's own for a versioned document, the
+ * alias for a single one (its German permalink /impressum/<version> pairs with English /impressum).
+ */
+const pairPath = (doc: LegalDoc, version?: string) => docPath(doc, isVersioned(doc) ? version : undefined);
+
 export async function legalMetadata(locale: Locale, doc: LegalDoc, version?: string) {
   const { data } = await loadLegal(locale, doc, version);
-  const latest = isVersioned(doc) ? (await versionsOf(locale, doc))[0] : undefined;
+  const latest = isVersioned(doc) ? (await versionsOf(locale, doc))[0] : data.version;
   const path = docPath(doc, version);
-  const canonical = version === latest ? docPath(doc) : path;
-  const other = pairedLocale(locale, path);
+  // The alias is the newest version's canonical once it is served: always in English, in German
+  // when published. A draft's permalink is its own canonical (its alias 301s to English).
+  const aliasServed = locale === 'en' || publishedGermanPaths.has(docPath(doc));
+  const canonical = version !== undefined && version === latest && aliasServed ? docPath(doc) : path;
+  const own = pairPath(doc, version);
+  const other = pairedLocale(locale, own);
   const noindex = isDraft(data);
   let translations;
-  if (!noindex && other && !isDraft((await loadLegal(other, doc, version)).data)) {
-    const otherLatest = isVersioned(doc) ? (await versionsOf(other, doc))[0] : undefined;
-    const ownPath = localePath(locale, canonical);
-    const otherPath = localePath(other, version === otherLatest ? docPath(doc) : path);
-    translations = locale === 'en' ? { en: ownPath, de: otherPath } : { de: ownPath, en: otherPath };
+  if (!noindex && other) {
+    const otherVersion = isVersioned(doc) ? version : undefined;
+    if (!isDraft((await loadLegal(other, doc, otherVersion)).data)) {
+      const otherLatest = isVersioned(doc) ? (await versionsOf(other, doc))[0] : undefined;
+      const ownUrl = ownPath(locale, canonical);
+      const otherUrl = ownPath(other, version !== undefined && version === otherLatest ? docPath(doc) : own);
+      translations = locale === 'en' ? { en: ownUrl, de: otherUrl } : { de: ownUrl, en: otherUrl };
+    }
   }
   return pageMetadata({ locale, path, canonicalPath: canonical, title: data.title, noindex, translations });
 }
@@ -50,7 +72,7 @@ export async function LegalPage({
   const allVersions = isVersioned(doc) ? await versionsOf('en', doc) : [];
   const older = allVersions.filter((v) => v !== shown);
   return (
-    <PageShell locale={locale} path={docPath(doc, version)}>
+    <PageShell locale={locale} path={pairPath(doc, version)}>
       <Container narrow className={styles.page}>
         {draft && (
           <aside className={styles.draft} aria-labelledby="draft-title">
@@ -66,7 +88,8 @@ export async function LegalPage({
             <p className={styles.meta}>
               <span>
                 {format(t.legal.version, { version: data.version })}
-                {data.versionNote && ` (${data.versionNote})`}
+                {/* A draft is not what the app asks consent to: no note, whatever its front matter says. */}
+                {!draft && data.versionNote && ` (${data.versionNote})`}
               </span>
               <span>
                 {data.effective

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import adminConfig from '../config/admin.json';
 import fonts from '../config/fonts.json';
 import { adminPolicy, builtHashes, policy } from '../scripts/lib/csp.mjs';
-import { allExcept, firebaseJson } from '../scripts/lib/hosting.mjs';
+import { allExcept, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
 import tokens from '../src/styles/tokens.json';
 
 // Checks on the built site (out/). Skipped before a build unless REQUIRE_OUT=1 (CI).
@@ -162,39 +162,65 @@ describe.skipIf(!built)('built site', () => {
     expect(sitemap).toContain('<loc>https://ryftlab.de/science</loc>');
   });
 
-  it('exports the seven German pages, with language links and indexable beta alternates', () => {
-    const german = [
-      'beta',
-      'privacy',
-      'privacy/2026-12-01',
-      'terms',
-      'terms/2026-11-26',
-      'impressum',
-      'support',
-    ];
+  // Which German pages exist as files, and which of them anything may link to (web D27, #312 r1):
+  // the aliases and permalinks come out of the export either way, the links only once published.
+  const GERMAN = [
+    'beta',
+    'privacy',
+    'privacy/2026-12-01',
+    'terms',
+    'terms/2026-11-26',
+    'impressum',
+    'impressum/2026-11-27',
+    'support',
+    'support/2026-11-26',
+  ];
+  /** The English page of a German path: a single document's permalink pairs with its alias. */
+  const englishOf = (path: string) => (/^(?:privacy|terms)\//.test(path) ? path : path.split('/')[0]);
+  const isPublishedGerman = (path: string) => germanPublished.includes(`/${path}`);
+
+  it('exports the German pages, with language links only to published ones and indexable beta alternates', () => {
     expect(existsSync(join(OUT, 'de.html'))).toBe(false);
     expect([...files(join(OUT, 'de'))].filter((f) => f.endsWith('.html')).sort()).toEqual(
-      german.map((path) => join(OUT, 'de', `${path}.html`)).sort(),
+      GERMAN.map((path) => join(OUT, 'de', `${path}.html`)).sort(),
     );
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
-    for (const path of german) {
+    for (const path of GERMAN) {
       const de = readFileSync(join(OUT, 'de', `${path}.html`), 'utf8');
-      const en = readFileSync(join(OUT, `${path}.html`), 'utf8');
-      const alias = path.split('/')[0];
+      const english = englishOf(path);
+      const en = readFileSync(join(OUT, `${english}.html`), 'utf8');
+      const published = isPublishedGerman(english);
+      // A draft's own address is its permalink (its alias is a 301); a published page's is the alias.
+      const own = published ? english : path;
       expect(de, path).toContain('<html lang="de"');
-      expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${alias}"`);
+      expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${own}"`);
       expect(de, path).toContain('property="og:locale" content="de_DE"');
       expect(de, path).toContain('property="og:image" content="https://ryftlab.de/og/en.png"');
-      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${path}"[^>]*>English</a>`));
-      expect(en, path).toMatch(new RegExp(`<a[^>]*href="/de/${path}"[^>]*>Deutsch</a>`));
+      // Every German page links to its English page; the English page links back only when published.
+      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${english}"[^>]*>English</a>`));
+      const back = new RegExp(`<a[^>]*href="/de/${english}"[^>]*>Deutsch</a>`);
+      if (published) expect(en, path).toMatch(back);
+      else expect(en, path).not.toMatch(/>Deutsch<\/a>/);
       if (de.includes('Entwurf – noch nicht in Kraft')) {
+        expect(published, path).toBe(false);
         expect(de, path).toMatch(/<meta name="robots" content="noindex/);
         expect(de, path).toContain('Welche Sprachfassung verbindlich ist, klärt der Anwalt');
         expect(de, path).not.toContain('rel="alternate"');
         expect(en, path).not.toContain('rel="alternate"');
         expect(sitemap, path).not.toContain(`<loc>https://ryftlab.de/de/${path}</loc>`);
+        expect(sitemap, path).not.toContain(`<loc>https://ryftlab.de/de/${english}</loc>`);
+        // A draft is not what the app asks consent to.
+        expect(de, path).not.toContain('die App bittet dich um deine Einwilligung in diese Version');
       }
     }
+    expect(isPublishedGerman('privacy')).toBe(
+      !readFileSync('out/de/privacy.html', 'utf8').includes('Entwurf'),
+    );
+    expect(isPublishedGerman('beta')).toBe(true);
+    // The note itself still shows on a published page: the English privacy text asks for consent.
+    expect(readFileSync(join(OUT, 'privacy.html'), 'utf8')).toContain(
+      'the app asks for your consent to this version',
+    );
     for (const path of ['beta', 'de/beta']) {
       const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
       for (const [locale, url] of [
@@ -216,11 +242,34 @@ describe.skipIf(!built)('built site', () => {
     }
   });
 
+  it('links no German page that is a draft, from any exported page (web D27, #312 r1)', () => {
+    const wrong: string[] = [];
+    for (const f of html) {
+      const page = readFileSync(f, 'utf8');
+      for (const m of page.matchAll(/\bhref="(\/de(?:\/[^"#?]*)?)[#?"]/g)) {
+        const path = m[1].slice('/de'.length);
+        if (!germanPublished.includes(path)) wrong.push(`${relative(OUT, f)} → ${m[1]}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+    // The draft pages themselves exist, are noindex, and the sitemap lists published pages only.
+    const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
+    const listed = [...sitemap.matchAll(/<loc>https:\/\/ryftlab\.de\/de([^<]*)<\/loc>/g)].map((m) => m[1]);
+    const aliases = germanPublished.filter((p) => !/^\/[^/]+\/[^/]+$/.test(p));
+    expect(listed.sort()).toEqual(aliases.sort());
+  });
+
   it('exports the TestFlight button only when a join link is set, and the opening date until then', () => {
     const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim();
     for (const [path, date, button, privacy] of [
       ['beta', '1 January 2027', 'Open in TestFlight', '/privacy'],
-      ['de/beta', '1. Januar 2027', 'In TestFlight öffnen', '/de/privacy'],
+      // The German privacy text is linked once published; until then the English page is.
+      [
+        'de/beta',
+        '1. Januar 2027',
+        'In TestFlight öffnen',
+        germanPublished.includes('/privacy') ? '/de/privacy' : '/privacy',
+      ],
     ]) {
       const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
       expect(page).toContain(`href="${privacy}"`);

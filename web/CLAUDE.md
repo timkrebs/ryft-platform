@@ -69,6 +69,8 @@ here: read from it, never write there.
   `messages/de.json` holds only the strings those pages use, with English key and placeholder
   parity. The German legal texts are ports of the corresponding English versions and remain
   drafts until the owner publishes after legal review. Translations use the same policy version.
+  A draft is served only at its permalink (`/de/<doc>/<version>`), linked from nowhere, and its alias
+  (`/de/privacy`, …) keeps the 301 to English until its `status` is `published`.
   Other safe `/de/…` paths redirect with 301 to English.
 - **Fonts**: Satoshi Light, Regular, Medium and Bold WOFF2 files are fetched by `npm run fonts`,
   verified by their SHA-256 in `config/fonts.json` and never committed (ITF FFL: self-hosting yes,

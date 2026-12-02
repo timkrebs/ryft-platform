@@ -816,3 +816,21 @@ to for consent.
 
 Revisit when legal review clears publication, when English legal content changes and its
 translation needs review, or when the app pin changes the tracker data.
+
+**Amended 2026-12-02 (#312 r1): drafts are served at permalinks only.** The first version
+linked every German path and exempted the aliases from Hosting's 301, so a draft was public
+at `/de/privacy` and linked from the footer. Now `scripts/lib/german-paths.mjs` reads the
+German front matter and returns `served` and `published`. `/beta` is both. A permalink
+`/de/<doc>/<version>` (the file's name for privacy and terms, the front matter `version` for
+Impressum and support, which got `[version]` routes) is always served and is published when its
+file is. An alias `/de/<doc>` is served and published only when the file of the version it shows
+(the newest German one for privacy and terms) is published; until then D18's 301 to the English
+page and its `german` cache rule apply to it. The generated RE2 pattern is fed `served`, so
+publishing is a change to `status` and nothing else. Every link (`localePath`, the footer,
+the language link, links inside German content, the beta page), the sitemap and hreflang use
+`published`: a draft is linked from nowhere and every link to it goes to the English page, and an
+English legal page shows no "Deutsch" link. A draft stays `noindex`, with no hreflang, and its
+canonical is its permalink. A draft never says the app asks for consent to it: `versionNote` is
+shown on published pages only. `tests/german.test.ts` flips fixture front matter to published and
+checks the alias is served and linked; `tests/output.test.ts` checks every exported page for links
+to a draft.

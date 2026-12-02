@@ -19,7 +19,8 @@ type GermanMessages = Pick<Messages, 'beta'> & {
   };
 };
 const german: GermanMessages = de;
-const translatedPaths = new Set(readGermanPaths(process.cwd()));
+/** The German paths a link may point to: `/beta` and every legal page whose file is published. */
+export const publishedGermanPaths: ReadonlySet<string> = new Set(readGermanPaths(process.cwd()).published);
 
 export function messages(locale: 'en'): Messages;
 export function messages(locale: Locale): GermanMessages;
@@ -27,13 +28,39 @@ export function messages(locale: Locale): GermanMessages {
   return locale === 'de' ? german : en;
 }
 
-/** Maps an English path to its German counterpart where that page exists. */
-export function localePath(locale: Locale, path: string): string {
-  return locale === 'de' && translatedPaths.has(path) ? `/de${path}` : path;
+/**
+ * The link rules for a set of published German paths (web D27, #312 r1): a German page is linked
+ * only once its legal file is published; until then every link goes to the English page. Exported
+ * as a function so that a test can publish a fixture.
+ */
+export function linker(published: ReadonlySet<string>) {
+  return {
+    /** Maps an English path to its German counterpart, once that page is published. */
+    localePath(locale: Locale, path: string): string {
+      return locale === 'de' && published.has(path) ? `/de${path}` : path;
+    },
+    /** A link written in German content (`/de/impressum`): kept when published, else the English page. */
+    germanHref(href: string): string {
+      const m = /^\/de(\/[^#?]*)([#?].*)?$/.exec(href);
+      if (!m) return href;
+      return published.has(m[1]) ? href : `${m[1]}${m[2] ?? ''}`;
+    },
+    /**
+     * The other language of this page, when a link to it may be shown: every German page has an
+     * English one (draft or not); an English page has a German one once it is published.
+     */
+    pairedLocale(locale: Locale, path: string): Locale | undefined {
+      if (locale === 'de') return 'en';
+      if (published.has(path)) return 'de';
+    },
+  };
 }
 
-export function pairedLocale(locale: Locale, path: string): Locale | undefined {
-  if (translatedPaths.has(path)) return locale === 'en' ? 'de' : 'en';
+export const { localePath, germanHref, pairedLocale } = linker(publishedGermanPaths);
+
+/** The URL path of a page in its own language, whether or not anything links to it. */
+export function ownPath(locale: Locale, path: string): string {
+  return locale === 'de' ? `/de${path}` : path;
 }
 
 /** BCP 47 tag for formatting dates and numbers. */

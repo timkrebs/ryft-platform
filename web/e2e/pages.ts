@@ -1,4 +1,4 @@
-import { germanPaths } from '../scripts/lib/hosting.mjs';
+import { germanServed } from '../scripts/lib/hosting.mjs';
 
 // Every page of the site.
 export const PAGES: { path: string }[] = [
@@ -14,7 +14,7 @@ export const PAGES: { path: string }[] = [
   { path: '/licenses' },
   { path: '/styleguide' },
   { path: '/open' },
-  ...germanPaths.map((path) => ({ path: `/de${path}` })),
+  ...germanServed.map((path) => ({ path: `/de${path}` })),
 ];
 
 export const ALL = PAGES.map((p) => p.path);

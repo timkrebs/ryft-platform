@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { localePath, messages, type Locale } from './i18n';
+import { messages, ownPath, type Locale } from './i18n';
 import { SITE_NAME, SITE_URL, absoluteUrl } from './site';
 
 /** Shared by the root layouts. */
@@ -47,7 +47,8 @@ export function pageMetadata({
   translations,
 }: PageMeta): Metadata {
   const t = messages(locale);
-  const url = absoluteUrl(localePath(locale, path));
+  // The page's own URL, which exists whether or not anything links to it (a draft's permalink).
+  const url = absoluteUrl(ownPath(locale, path));
   const ogTitle = title ? `${title} · ${SITE_NAME}` : `${SITE_NAME} — ${t.site.tagline}`;
   const desc = description ?? t.site.description;
   const image = {
@@ -60,7 +61,7 @@ export function pageMetadata({
     title: title ?? { absolute: `${SITE_NAME} — ${t.site.tagline}` },
     description: desc,
     alternates: {
-      canonical: absoluteUrl(localePath(locale, canonicalPath)),
+      canonical: absoluteUrl(ownPath(locale, canonicalPath)),
       languages: translations && {
         en: absoluteUrl(translations.en),
         de: absoluteUrl(translations.de),

@@ -7,7 +7,7 @@
         "http://localhost:8080/beta",
         "http://localhost:8080/privacy",
         "http://localhost:8080/de/beta",
-        "http://localhost:8080/de/privacy"
+        "http://localhost:8080/de/privacy/2026-12-01"
       ],
       "numberOfRuns": 3,
       "settings": {

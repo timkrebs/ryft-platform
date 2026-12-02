@@ -154,7 +154,7 @@ function Footer({ locale, path, landing }: Omit<ShellProps, 'children'>) {
         <nav aria-label={t.a11y.footerNav} className={styles.footerNav}>
           <Group>
             {items.map(([href, label]) => (
-              <GroupLink key={href} href={href} current={href === link(path)}>
+              <GroupLink key={href} href={href} current={href === (locale === 'de' ? `/de${path}` : path)}>
                 {label}
               </GroupLink>
             ))}

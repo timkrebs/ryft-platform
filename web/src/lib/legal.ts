@@ -42,14 +42,22 @@ export async function versionsOf(locale: Locale, doc: VersionedDoc): Promise<str
 }
 
 export async function loadLegal(locale: Locale, doc: LegalDoc, version?: string) {
-  if (!isVersioned(doc)) return loadMdx<LegalFrontMatter>(`legal/${locale}/${doc}.mdx`);
+  if (!isVersioned(doc)) {
+    const loaded = await loadMdx<LegalFrontMatter>(`legal/${locale}/${doc}.mdx`);
+    // A single document's permalink is its front matter's version (web D27, #312 r1).
+    if (version !== undefined && version !== loaded.data.version) {
+      throw new Error(`legal/${locale}/${doc}.mdx is version ${loaded.data.version}, not ${version}`);
+    }
+    return loaded;
+  }
   const v = version ?? (await versionsOf(locale, doc))[0];
   const rel = `legal/${locale}/${doc}/${v}.mdx`;
   if (!existsSync(path.join(CONTENT_DIR, rel))) throw new Error(`${rel} does not exist`);
   return loadMdx<LegalFrontMatter>(rel);
 }
 
-/** Static params for the versions available in this locale. */
-export async function versionParams(doc: VersionedDoc, locale: Locale = 'en') {
+/** Static params for the versions available in this locale (a single document has its one). */
+export async function versionParams(doc: LegalDoc, locale: Locale = 'en') {
+  if (!isVersioned(doc)) return [{ version: (await loadLegal(locale, doc)).data.version }];
   return (await versionsOf(locale, doc)).map((version) => ({ version }));
 }

@@ -17,7 +17,17 @@ import { adminPolicy, policy } from './csp.mjs';
 import { resolve } from 'node:path';
 import { readGermanPaths } from './german-paths.mjs';
 
-export const germanPaths = readGermanPaths(resolve(import.meta.dirname, '../..'));
+const german = readGermanPaths(resolve(import.meta.dirname, '../..'));
+/** The paths under /de that Hosting serves itself: /beta, every permalink, the published aliases. */
+export const germanServed = german.served;
+/** The subset that links, the sitemap and hreflang may point to (web D27, #312 r1). */
+export const germanPublished = german.published;
+/** The aliases (/privacy, …) whose German page is a draft: Hosting still 301s them to English. */
+export const germanDraftAliases = [
+  ...new Set(germanServed.filter((path) => /^\/[^/]+\/[^/]+$/.test(path)).map((path) => path.split('/')[1])),
+]
+  .map((doc) => `/${doc}`)
+  .filter((alias) => !germanServed.includes(alias));
 
 const ANY = '[\\s\\S]';
 // #156: what a redirect may put into Location. It starts with a letter or digit, so Location never
@@ -60,7 +70,8 @@ function englishOnly(paths, prefix = '') {
   return `(?:${alternatives.join('|')})`;
 }
 
-const ENGLISH_ONLY = englishOnly(germanPaths.map((path) => path.slice(1)));
+/** The RE2 pattern of every safe /de/<path> that is not served: those 301 to the English page. */
+export const englishOnlyPattern = (served) => englishOnly(served.map((path) => path.slice(1)));
 
 /** The first path segments of the app's universal links (the AASA); a device without the app gets open.html. */
 export const APP_LINKS = ['day', 'sleep', 'insights', 'journal', 'train', 'auth', 'invite'];
@@ -133,7 +144,8 @@ const cache = (regex, value) => ({ regex, headers: [header('Cache-Control', valu
  * policy is script-src 'none'); `adminHashes`: the admin page's one; `config`: config/admin.json
  * (the admin policy's connect-src).
  */
-export function firebaseJson({ hashes, adminHashes, config }) {
+export function firebaseJson({ hashes, adminHashes, config, served = germanServed }) {
+  const ENGLISH_ONLY = englishOnlyPattern(served);
   return {
     hosting: {
       public: 'out',

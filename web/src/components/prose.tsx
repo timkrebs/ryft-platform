@@ -4,6 +4,7 @@
 import type { MDXComponents } from 'mdx/types';
 import type { ReactNode } from 'react';
 import temml from 'temml';
+import { germanHref } from '@/lib/i18n';
 import { Todo } from './ui';
 import styles from './prose.module.css';
 
@@ -25,6 +26,8 @@ export function Prose({ children }: { children: ReactNode }) {
 export const mdxComponents: MDXComponents = {
   Formula,
   Todo,
+  // German content links to /de/<page>; a page that is still a draft is not linked (web D27, #312 r1).
+  a: ({ href, ...props }) => <a href={href && germanHref(href)} {...props} />,
   table: (props) => (
     <div className={styles.tableWrap}>
       <table {...props} />
