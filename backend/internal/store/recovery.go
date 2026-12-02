@@ -73,14 +73,23 @@ func (s *Store) RecoveryEnabled(ctx context.Context, user uuid.UUID) (bool, erro
 // wearableNightSQL is the one rule, on a daily_scores row aliased d (the tiers, needs_checkin, superseded, the
 // regularity's nights and the readiness path all use it, D291): DailyScore.recovery is not null, and the night
 // ending on the day has asleep stages (a segment of stage asleep, core, deep or rem ending in scoring's night window,
-// the day's local 20:00 before to 13:00, scoring.NightWindow; an inbed-only night, the iPhone's, has none) or an
+// from D−1 20:00 to D 13:00 on the user's local clock; an inbed-only night, the iPhone's, has none) or an
 // overnight HRV (hrv_ms, the sleep-window value scoring stores). A resting heart rate alone does not make one: a
 // watch worn by day writes it every day. sleep_has_stages (core, deep or rem seen when it was scored) and hrv_ms
 // answer first, so the sleep_segments lookup (index sleep_user_end) runs only for a day with a recovery and neither.
+//
+// The window is scoring.NightWindow: the civil date plus a local clock time, not hours elapsed since local midnight
+// (on a clock-change day the two differ by an hour; RFT-186). The SQL takes the wall clock of the date
+// (timestamp + interval '20 hours') and converts it with AT TIME ZONE, as scoring's localClockIn does. The two resolve
+// a clock time that does not exist (spring forward) or occurs twice (fall back) differently: localClockIn takes the
+// first instant at or after the clock time and the first occurrence of a repeated hour; Postgres reads a skipped
+// time under the offset before the transition and a repeated one under the offset after it. That cannot matter
+// here: 20:00 and 13:00 fall in no current zone's transition (clocks change between 00:00 and 03:00 local).
+// TestWearableNightWindowIsScoringsOnClockChangeDays pins both ends for Europe/Berlin on both clock-change days.
 const wearableNightSQL = `d.recovery IS NOT NULL AND (d.sleep_has_stages OR d.hrv_ms IS NOT NULL OR EXISTS (
 	SELECT 1 FROM sleep_segments g WHERE g.user_id = d.user_id AND g.stage IN ('asleep', 'core', 'deep', 'rem')
-	AND g.end_at >= (d.day::timestamp AT TIME ZONE (SELECT u.tz FROM users u WHERE u.id = d.user_id)) - interval '4 hours'
-	AND g.end_at < (d.day::timestamp AT TIME ZONE (SELECT u.tz FROM users u WHERE u.id = d.user_id)) + interval '13 hours'))`
+	AND g.end_at >= (((d.day - 1)::timestamp + interval '20 hours') AT TIME ZONE (SELECT u.tz FROM users u WHERE u.id = d.user_id))
+	AND g.end_at < ((d.day::timestamp + interval '13 hours') AT TIME ZONE (SELECT u.tz FROM users u WHERE u.id = d.user_id))))`
 
 // ---- what a check-in's score depends on ------------------------------------------------------
 
