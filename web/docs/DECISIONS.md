@@ -834,3 +834,18 @@ canonical is its permalink. A draft never says the app asks for consent to it: `
 shown on published pages only. `tests/german.test.ts` flips fixture front matter to published and
 checks the alias is served and linked; `tests/output.test.ts` checks every exported page for links
 to a draft.
+
+**Amended 2026-12-02 (#312 r1): the beta pages do not advertise access before launch.** The
+first version showed the join steps (install, "sign in with Apple or Google", the Apple Health
+steps, consent) as soon as a build existed, and the TestFlight button once the link was set. Now
+the pre-launch page is the default: the opening date (1 January 2027), "what you need", the
+sources, support and privacy, and no join or sign-in instructions, no Apple Health steps, no
+consent step and no button; its `description` and `lead` (`beta.preLaunch` in both message files)
+invite nobody to join. The launch content shows only when the build has BOTH `NEXT_PUBLIC_BETA_OPEN=1`
+(exactly "1"; the repository variable `BETA_OPEN`, passed in `ci.yml` and `deploy.yml` next to
+`TESTFLIGHT_URL`) AND `NEXT_PUBLIC_TESTFLIGHT_URL`; either alone leaves the pre-launch page
+(`isBetaOpen` in `src/lib/site.ts`, `tests/beta.test.ts`, `tests/output.test.ts` against the
+export). The sources section stays: it names Google Health only as a data source in a limit of one
+tracker, which is a fact about what reaches Apple Health, not an offer to sign in. The word
+"Google" is therefore absent from the rest of the pre-launch page, not from the page. Going live
+is two repository variables and a deploy; `src/views/Open.tsx` and the home page are unchanged.

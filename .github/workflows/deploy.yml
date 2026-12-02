@@ -689,6 +689,7 @@ jobs:
     env:
       # Public values, baked into the site's HTML (repository variables, as in ci.yml).
       NEXT_PUBLIC_TESTFLIGHT_URL: ${{ vars.TESTFLIGHT_URL }}
+      NEXT_PUBLIC_BETA_OPEN: ${{ vars.BETA_OPEN }}
       NEXT_PUBLIC_SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
       NEXT_TELEMETRY_DISABLED: "1"
     defaults:

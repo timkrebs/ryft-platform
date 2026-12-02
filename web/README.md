@@ -60,11 +60,12 @@ Build-time settings (public, baked into the HTML; both may be empty):
 
 | Variable | Effect |
 | --- | --- |
-| `NEXT_PUBLIC_TESTFLIGHT_URL` | The TestFlight buttons on the beta pages and app-link fallback are hidden while unset. The beta pages show the 1 January 2027 opening date. |
+| `NEXT_PUBLIC_TESTFLIGHT_URL` | The TestFlight buttons on the beta pages and app-link fallback are hidden while unset. |
+| `NEXT_PUBLIC_BETA_OPEN` | Exactly `1`, together with `NEXT_PUBLIC_TESTFLIGHT_URL`, switches the beta pages from the pre-launch text (the 1 January 2027 opening date, no join steps) to the launch text (join steps, Apple Health steps, consent, the TestFlight button). Either alone leaves the pre-launch text. |
 | `NEXT_PUBLIC_SUPPORT_EMAIL` | The contact `mailto:` links. The beta pages default to `support@ryftlab.de`. |
 
 Pass them to `npm run build` from the environment. In CI they come from the repository variables
-`TESTFLIGHT_URL` and `SUPPORT_EMAIL`.
+`TESTFLIGHT_URL`, `BETA_OPEN` and `SUPPORT_EMAIL`.
 
 ## Checks
 

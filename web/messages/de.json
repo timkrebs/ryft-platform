@@ -59,6 +59,12 @@
     "title": "Öffentliche Beta",
     "description": "Teste die öffentliche RYFT-Beta über TestFlight. Hier erfährst du, was du brauchst, welche Daten in Apple Health ankommen und wie du Feedback sendest.",
     "heading": "Die öffentliche RYFT-Beta",
+    "preLaunch": {
+      "description": "Die öffentliche RYFT-Beta startet am 1. Januar 2027. Hier erfährst du, was du brauchst und welche Daten in Apple Health ankommen werden.",
+      "lead": "Die öffentliche RYFT-Beta startet am 1. Januar 2027. Die Teilnahme wird kostenlos sein, die Plätze sind begrenzt und die App ändert sich häufig. Manche Teile funktionieren möglicherweise noch nicht wie beschrieben.",
+      "joinTitle": "Wann es losgeht",
+      "joinBody": "Wie du mitmachst, steht an diesem Tag auf dieser Seite. Bis dahin gibt es nichts zu installieren."
+    },
     "lead": "Die öffentliche RYFT-Beta läuft über TestFlight, Apples App zum Testen. Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig. Manche Teile funktionieren möglicherweise noch nicht wie beschrieben.",
     "who": {
       "title": "Was du brauchst",

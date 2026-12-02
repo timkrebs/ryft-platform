@@ -3,7 +3,7 @@ import { ButtonLink, Card, Container, Section } from '@/components/ui';
 import trackerData from '@/content/trackers.json';
 import { format, localePath, messages, type Locale } from '@/lib/i18n';
 import { pageMetadata } from '@/lib/metadata';
-import { SUPPORT_EMAIL, TESTFLIGHT_URL } from '@/lib/site';
+import { BETA_OPEN, SUPPORT_EMAIL, TESTFLIGHT_URL } from '@/lib/site';
 import styles from './Beta.module.css';
 
 export function betaMetadata(locale: Locale) {
@@ -12,7 +12,8 @@ export function betaMetadata(locale: Locale) {
     locale,
     path: '/beta',
     title: t.title,
-    description: t.description,
+    // Before the launch the page does not invite anyone to join (web D27, #312 r1).
+    description: BETA_OPEN ? t.description : t.preLaunch.description,
     translations: { en: '/beta', de: localePath('de', '/beta') },
   });
 }
@@ -25,7 +26,7 @@ export function BetaPage({ locale }: { locale: Locale }) {
       <Container>
         <header className={styles.header}>
           <h1>{t.heading}</h1>
-          <p className={styles.lead}>{t.lead}</p>
+          <p className={styles.lead}>{BETA_OPEN ? t.lead : t.preLaunch.lead}</p>
         </header>
 
         <Section id="who" title={t.who.title}>
@@ -36,28 +37,33 @@ export function BetaPage({ locale }: { locale: Locale }) {
           </ul>
         </Section>
 
-        <Section id="join" title={t.join.title}>
-          {/* No link yet (NEXT_PUBLIC_TESTFLIGHT_URL empty): the date, and no button. */}
-          {!TESTFLIGHT_URL && <p>{t.join.opens}</p>}
-          <ol className={styles.list}>
-            <li>{t.join.install}</li>
-            <li>{t.join.signIn}</li>
-            <li>
-              {t.join.allow}
-              <ol className={styles.list}>
-                {trackerData.health_access.steps[locale].map((step) => (
-                  <li key={step}>{step}</li>
-                ))}
-              </ol>
-            </li>
-            <li>{t.join.consent}</li>
-          </ol>
-          {TESTFLIGHT_URL && (
+        {/* Launch content only with NEXT_PUBLIC_BETA_OPEN=1 and a TestFlight link; before that the
+            date and nothing to follow: no steps, no sign-in, no consent, no button. */}
+        {BETA_OPEN && TESTFLIGHT_URL ? (
+          <Section id="join" title={t.join.title}>
+            <ol className={styles.list}>
+              <li>{t.join.install}</li>
+              <li>{t.join.signIn}</li>
+              <li>
+                {t.join.allow}
+                <ol className={styles.list}>
+                  {trackerData.health_access.steps[locale].map((step) => (
+                    <li key={step}>{step}</li>
+                  ))}
+                </ol>
+              </li>
+              <li>{t.join.consent}</li>
+            </ol>
             <p>
               <ButtonLink href={TESTFLIGHT_URL}>{t.join.testflight}</ButtonLink>
             </p>
-          )}
-        </Section>
+          </Section>
+        ) : (
+          <Section id="join" title={t.preLaunch.joinTitle}>
+            <p>{t.join.opens}</p>
+            <p>{t.preLaunch.joinBody}</p>
+          </Section>
+        )}
 
         <Section id="sources" title={t.sources.title}>
           <TrackerSources locale={locale} />

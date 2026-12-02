@@ -6,6 +6,9 @@ import adminConfig from '../config/admin.json';
 import fonts from '../config/fonts.json';
 import { adminPolicy, builtHashes, policy } from '../scripts/lib/csp.mjs';
 import { allExcept, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
+import { isBetaOpen } from '../src/lib/site';
+import de from '../messages/de.json';
+import en from '../messages/en.json';
 import tokens from '../src/styles/tokens.json';
 
 // Checks on the built site (out/). Skipped before a build unless REQUIRE_OUT=1 (CI).
@@ -259,29 +262,49 @@ describe.skipIf(!built)('built site', () => {
     expect(listed.sort()).toEqual(aliases.sort());
   });
 
-  it('exports the TestFlight button only when a join link is set, and the opening date until then', () => {
+  // The export follows the environment the build ran with (the test must run with the same one):
+  // launch content only with NEXT_PUBLIC_BETA_OPEN=1 and NEXT_PUBLIC_TESTFLIGHT_URL (web D27, #312 r1).
+  it('exports the launch content only when the switch and the join link are both set', () => {
     const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim();
-    for (const [path, date, button, privacy] of [
-      ['beta', '1 January 2027', 'Open in TestFlight', '/privacy'],
+    const open = isBetaOpen(process.env.NEXT_PUBLIC_BETA_OPEN, url);
+    for (const [path, date, button, signIn, privacy, description] of [
+      [
+        'beta',
+        '1 January 2027',
+        'Open in TestFlight',
+        'Apple or Google',
+        '/privacy',
+        [en.beta.description, en.beta.preLaunch.description],
+      ],
       // The German privacy text is linked once published; until then the English page is.
       [
         'de/beta',
         '1. Januar 2027',
         'In TestFlight öffnen',
+        'Apple oder Google',
         germanPublished.includes('/privacy') ? '/de/privacy' : '/privacy',
+        [de.beta.description, de.beta.preLaunch.description],
       ],
-    ]) {
+    ] as const) {
       const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
+      // The sources section names Google Health as a data source; the rest of the page must not
+      // mention Google before the launch.
+      const rest = page.replace(/<section id="sources"[\s\S]*?<\/section>/, '');
       expect(page).toContain(`href="${privacy}"`);
       expect(page).toContain('href="mailto:');
       expect(page).not.toContain('subject=');
-      if (url) {
-        expect(page).toContain(url.replaceAll('&', '&amp;'));
+      expect(page).toContain(`<meta name="description" content="${description[open ? 0 : 1]}"/>`);
+      if (open) {
+        expect(page).toContain(url!.replaceAll('&', '&amp;'));
         expect(page).toContain(button);
+        expect(page).toContain(signIn);
         expect(page).not.toContain(date);
       } else {
         expect(page).toContain(date);
         expect(page).not.toContain(button);
+        expect(page).not.toContain('testflight.apple.com');
+        expect(page).not.toContain(signIn);
+        expect(rest).not.toContain('Google');
       }
     }
   });
