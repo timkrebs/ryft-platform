@@ -41,6 +41,9 @@ const (
 	// i × 0.64 × exp(1.92 × i) gives 0.7317 TRIMP/min at that boundary.
 	moderateToVigorousTRIMPPerMinute = 0.7317
 	unknownIntensityWeight           = 0.5
+	// Reconciliation slices one recording into contiguous pieces; pieces of one activity closer than this are one
+	// session (D345).
+	sessionJoinGap = time.Minute
 )
 
 type refuelWindow struct {
@@ -144,16 +147,16 @@ func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, s
 		return cmp.Compare(a.ID.String(), b.ID.String())
 	})
 	var windows []refuelWindow
-	var quick, strengthDay, highEndurance bool
+	var quick, strengthDay, highEndurance, qualified bool
 	var b model.N2RBudget
 	var edges []loadEdge
 	var wallEnd time.Time
-	for i, w := range work {
+	// Load, energy and wall-clock minutes sum over the reconciled pieces.
+	for _, w := range work {
 		belongs := !w.Start.Before(start) && w.Start.Before(end)
-		mins := w.End.Sub(w.Start).Minutes()
 		from, to := maxTime(w.Start, start), minTime(w.End, end)
 		if from.Before(to) {
-			weight := workoutIntensityWeight(w, mins)
+			weight := workoutIntensityWeight(w, w.End.Sub(w.Start).Minutes())
 			edges = append(edges, loadEdge{from, weight, 1}, loadEdge{to, weight, -1})
 			if to.After(wallEnd) {
 				b.WorkoutMinutes += to.Sub(maxTime(from, wallEnd)).Minutes()
@@ -164,14 +167,21 @@ func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, s
 			b.WorkoutEnergy += orDefault(w.EnergyKcal, 0)
 			strengthDay = strengthDay || strength(w)
 		}
+	}
+	// Qualification, refuel windows and turnaround judge sessions, not pieces.
+	sessions := joinSessions(work)
+	for i, w := range sessions {
+		belongs := !w.Start.Before(start) && w.Start.Before(end)
+		mins := w.End.Sub(w.Start).Minutes()
 		highEndurance = highEndurance || belongs && endurance(w) && intense(w) && mins >= strengthMinutes
 		if !qualifies(w) {
 			continue
 		}
+		qualified = qualified || belongs
 		// A turnaround is two demanding sessions less than ten hours apart: a later completed workout counts only
 		// when it qualifies too; a planned next session (`next_workout_start_at`) counts as the user declared it.
 		fast := p.NextWorkoutAt != nil && !p.NextWorkoutAt.Before(w.End) && p.NextWorkoutAt.Sub(w.End) < quickTurnaround
-		for _, next := range work[i+1:] {
+		for _, next := range sessions[i+1:] {
 			if fast || !next.Start.Before(w.End.Add(quickTurnaround)) {
 				break
 			}
@@ -200,8 +210,9 @@ func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, s
 	kg := lowCarbGPerKG
 	b.Strain = "low"
 	switch {
-	// The turnaround raises a day that is already high, never a lighter one (D345).
-	case load > ultraLoadMinutes || quick && (load >= highLoadMinutes || highEndurance):
+	// Ultra needs a qualifying session on the day, however long the aggregate load; the turnaround raises a day that
+	// is already high, never a lighter one (D345).
+	case load > ultraLoadMinutes && qualified || quick && (load >= highLoadMinutes || highEndurance):
 		kg, b.Strain = ultraCarbGPerKG, "ultra"
 	case load >= highLoadMinutes || highEndurance:
 		kg, b.Strain = highCarbGPerKG, "high"
@@ -218,6 +229,56 @@ func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, s
 	}
 	slices.SortStableFunc(windows, func(a, b refuelWindow) int { return a.end.Compare(b.end) })
 	return b, windows, strengthDay
+}
+
+// joinSessions merges the contiguous or overlapping pieces of one activity (reconciliation slices a recording into
+// such pieces) into one session each, ordered by start. The result is for qualification and turnaround only: energy
+// and load stay with the pieces. work must be sorted by start.
+func joinSessions(work []model.Workout) []model.Workout {
+	var sessions []model.Workout
+	open := make(map[string]int) // activity -> the latest session of it
+	for _, w := range work {
+		if i, ok := open[w.Activity]; ok && !w.Start.After(sessions[i].End.Add(sessionJoinGap)) && sameSession(sessions[i], w) {
+			sessions[i] = joinPiece(sessions[i], w)
+			continue
+		}
+		open[w.Activity] = len(sessions)
+		sessions = append(sessions, w)
+	}
+	return sessions
+}
+
+// sameSession is false for two different strength sessions that happen to touch.
+func sameSession(a, b model.Workout) bool {
+	return a.SessionID == nil || b.SessionID == nil || *a.SessionID == *b.SessionID
+}
+
+// joinPiece adds a piece to its session. Strain combines the way reconciliation slices it: the pieces' TRIMP shares
+// add, so 1 - strain/21 multiplies; muscular load adds.
+func joinPiece(s, w model.Workout) model.Workout {
+	s.End = maxTime(s.End, w.End)
+	s.Strain = joinAmounts(s.Strain, w.Strain, func(a, b float64) float64 {
+		return strainCeiling * (1 - (1-min(a, maxInvertedStrain)/strainCeiling)*(1-min(b, maxInvertedStrain)/strainCeiling))
+	})
+	s.MuscularLoad = joinAmounts(s.MuscularLoad, w.MuscularLoad, func(a, b float64) float64 { return a + b })
+	if s.AvgHR == nil {
+		s.AvgHR = w.AvgHR
+	}
+	if s.SessionID == nil {
+		s.SessionID = w.SessionID
+	}
+	return s
+}
+
+func joinAmounts(a, b *float64, f func(a, b float64) float64) *float64 {
+	switch {
+	case a == nil || !validAmount(*a):
+		return b
+	case b == nil || !validAmount(*b):
+		return a
+	}
+	v := f(*a, *b)
+	return &v
 }
 
 // EnergyTarget applies the same day attribution used by the full strain budget.

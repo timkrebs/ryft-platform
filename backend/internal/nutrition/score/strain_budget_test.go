@@ -1,6 +1,7 @@
 package score
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -147,4 +148,74 @@ func TestReconciledStrengthRefuelC24(t *testing.T) {
 	w := work[0].Model()
 	b, _, _ := workoutBudget(model.N2RProfile{BodyMassKG: 70}, 2000, []model.Workout{w}, n2rDay, atHour(24))
 	expectNear(t, "strength refuel allowance", b.CarbAllowance, 35)
+}
+
+// Review M1: the ultra tier needs a qualifying session, not only a long aggregate load.
+func TestUltraNeedsQualifyingSessionM1(t *testing.T) {
+	walk := model.Workout{Activity: "walking", Start: atHour(6), End: atHour(6).Add(301 * time.Minute)}
+	b, windows, _ := workoutBudget(model.N2RProfile{BodyMassKG: 70}, 2000, []model.Workout{walk}, n2rDay, atHour(24))
+	// 301 minutes at the unknown-intensity weight 0.5 are 150.5 load minutes, over the ultra threshold.
+	if b.Strain != "high" || b.CarbTarget != 560 || len(windows) != 0 || b.CarbAllowance != 0 {
+		t.Fatalf("a long walk of unknown intensity opens no window and caps at high: %+v, %v", b, windows)
+	}
+	// A qualifying session keeps the ultra tier: the same load with a 70-minute run (strain 8) added.
+	run := model.Workout{Activity: "running", Start: atHour(14), End: atHour(14).Add(70 * time.Minute), Strain: numberPtr(8)}
+	b, windows, _ = workoutBudget(model.N2RProfile{BodyMassKG: 70}, 2000, []model.Workout{walk, run}, n2rDay, atHour(24))
+	if b.Strain != "ultra" || b.CarbTarget != 700 || len(windows) != 1 {
+		t.Fatalf("a long day with a qualifying run stays ultra: %+v, %v", b, windows)
+	}
+}
+
+// Review M1: reconciliation slices one session into contiguous pieces; they are one session for qualification,
+// refuel windows and turnaround.
+func TestReconciledFragmentsAreOneSessionM1(t *testing.T) {
+	start, mid, end := atHour(7), atHour(7).Add(61*time.Minute), atHour(7).Add(122*time.Minute)
+	whole := model.Workout{Activity: "running", Start: start, End: end, Strain: numberPtr(14)}
+	want, wantWindows, _ := workoutBudget(model.N2RProfile{BodyMassKG: 70}, 2000, []model.Workout{whole}, n2rDay, atHour(24))
+	expectNear(t, "unsplit allowance", want.CarbAllowance, 105)
+	// 14 on both pieces (the review's numbers), and the strain split the way wearables.Slice does it.
+	sliced := 21 * (1 - math.Pow(1-14.0/21, .5))
+	for _, tc := range []struct {
+		name   string
+		strain float64
+		gap    time.Duration
+	}{
+		{"strain 14 on both", 14, 0},
+		{"sliced strain", sliced, 0},
+		{"rounding gap under a minute", sliced, 30 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pieces := []model.Workout{
+				{Activity: "running", Start: start, End: mid, Strain: numberPtr(tc.strain)},
+				{Activity: "running", Start: mid.Add(tc.gap), End: end, Strain: numberPtr(tc.strain)},
+			}
+			b, windows, _ := workoutBudget(model.N2RProfile{BodyMassKG: 70}, 2000, pieces, n2rDay, atHour(24))
+			if len(windows) != len(wantWindows) || b.Strain != want.Strain || b.CarbTarget != want.CarbTarget ||
+				windows[0].end.Sub(end) != standardRefuel {
+				t.Fatalf("split run: %+v, %v; unsplit: %+v, %v", b, windows, want, wantWindows)
+			}
+			expectNear(t, "refuel allowance", b.CarbAllowance, want.CarbAllowance)
+		})
+	}
+	t.Run("a real gap is a turnaround", func(t *testing.T) {
+		pieces := []model.Workout{
+			{Activity: "running", Start: start, End: mid, Strain: numberPtr(14)},
+			{Activity: "running", Start: mid.Add(30 * time.Minute), End: end.Add(30 * time.Minute), Strain: numberPtr(14)},
+		}
+		b, windows, _ := workoutBudget(model.N2RProfile{BodyMassKG: 70}, 2000, pieces, n2rDay, atHour(24))
+		// Windows are ordered by end: the second run's (+2 h) comes before the first run's turnaround window (+4 h).
+		if b.Strain != "ultra" || len(windows) != 2 || windows[1].end.Sub(mid) != quickRefuel {
+			t.Fatalf("two runs 30 minutes apart: %+v, %v", b, windows)
+		}
+	})
+	t.Run("different activities stay apart", func(t *testing.T) {
+		pieces := []model.Workout{
+			{Activity: "running", Start: start, End: mid, Strain: numberPtr(14)},
+			{Activity: "cycling", Start: mid, End: end, Strain: numberPtr(14)},
+		}
+		_, windows, _ := workoutBudget(model.N2RProfile{BodyMassKG: 70}, 2000, pieces, n2rDay, atHour(24))
+		if len(windows) != 2 {
+			t.Fatalf("a run and a ride are two sessions: %v", windows)
+		}
+	})
 }
