@@ -126,23 +126,40 @@ test('the redesigned homepage controls work without JavaScript', async ({ browse
   }
 });
 
-test('the homepage Paper background honors reduced motion and loads only local images', async ({ page }) => {
+test('the Paper hero keeps its textured layers on both screen sizes and honors reduced motion', async ({
+  page,
+}) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/');
   const paper = page.locator('[data-landing-paper]');
-  await expect(paper).toBeVisible();
-  expect(await paper.evaluate((el) => getComputedStyle(el, '::after').animationName)).toBe('none');
-  const background = await paper.evaluate((el) => getComputedStyle(el).backgroundImage);
-  if ((page.viewportSize()?.width ?? 0) <= 740) {
-    expect(background).toMatch(/^radial-gradient/);
-    expect(background).not.toContain('url(');
-  } else {
-    expect(background).toMatch(/\/art\/hero-poster\.webp/);
-    const image = await page.request.get('/art/hero-poster.webp');
-    expect(image.ok()).toBe(true);
+  const contours = paper.locator('[data-paper-contours]');
+  await expect(contours).toBeVisible();
+
+  const lightStyles = () =>
+    paper.evaluate((element) =>
+      ['::before', '::after'].map((layer) => {
+        const style = getComputedStyle(element, layer);
+        return { mask: style.maskImage, animation: style.animationName, transform: style.transform };
+      }),
+    );
+
+  const still = await lightStyles();
+  expect(still.map(({ animation }) => animation)).toEqual(['none', 'none']);
+  for (const { mask } of still) expect(mask).toMatch(/#paper-grain/);
+  await expect(contours).toHaveCSS('mask-image', /#paper-contours/);
+  for (const asset of ['paper-grain', 'paper-contours']) {
+    const path = `/art/${asset}.webp`;
+    await expect(paper.locator(`mask#${asset} image`)).toHaveAttribute('href', path);
+    expect((await page.request.get(path)).ok()).toBe(true);
   }
+
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await expect
-    .poll(() => paper.evaluate((el) => getComputedStyle(el, '::after').animationName))
-    .not.toBe('none');
+    .poll(async () => (await lightStyles()).map(({ animation }) => animation))
+    .not.toContain('none');
+  const animated = await lightStyles();
+  expect(animated[0]?.animation).not.toEqual(animated[1]?.animation);
+  await expect
+    .poll(async () => (await lightStyles()).map(({ transform }) => transform))
+    .not.toEqual(animated.map(({ transform }) => transform));
 });
