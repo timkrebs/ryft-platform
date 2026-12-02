@@ -10,16 +10,18 @@ import (
 
 // digestVersion names the canonical encoding below. Changing a field, a tag or a format makes every stored week due
 // once (its digest no longer matches): bump it deliberately, never by a rename of Day or Night.
+// The optional in-bed-only marker is omitted for original inputs (D339).
 const digestVersion = 1
 
 // digestNight, digestDay and digestReading are the canonical encoding of the inputs a week's row depends on. They are
 // separate from Day, Night and Reading so that a change to those types cannot move the digest silently.
 type digestNight struct {
-	Minutes int    `json:"min"`
-	Start   string `json:"start"`
-	End     string `json:"end"`
-	Offset  int    `json:"offset"`
-	CheckIn bool   `json:"check_in"`
+	Minutes   int    `json:"min"`
+	Start     string `json:"start"`
+	End       string `json:"end"`
+	Offset    int    `json:"offset"`
+	CheckIn   bool   `json:"check_in"`
+	InBedOnly bool   `json:"in_bed_only,omitempty"`
 }
 
 type digestDay struct {
@@ -55,7 +57,7 @@ func (in Inputs) Digest(end time.Time) ([sha256.Size]byte, error) {
 		out := digestDay{Steps: d.Steps, RestingHR: d.RestingHR, Zone: d.ZoneMinutes, AwakeHR: d.AwakeHR, AllHR: d.AllHR}
 		if n := d.Night; n != nil {
 			out.Night = &digestNight{Minutes: n.Minutes, Start: instant(n.Start), End: instant(n.End),
-				Offset: n.OffsetSec, CheckIn: n.CheckIn}
+				Offset: n.OffsetSec, CheckIn: n.CheckIn, InBedOnly: n.InBedOnly}
 		}
 		days[key] = out
 	}

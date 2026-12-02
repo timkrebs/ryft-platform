@@ -8,6 +8,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/ryftage"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // The D334 wiring in the strain step (compute_steps.go: the night from loadNight, the workouts from
@@ -72,7 +74,7 @@ func TestHeartZoneOverlappingWorkouts(t *testing.T) {
 		// Without the night: 389 one-minute steps, the 07:59 step capped at 5 (maxSampleGap), and the 59.
 		{"no night", workouts, SleepTotals{}, wiringZones, 453},
 	} {
-		zones, awake := heartZoneMinutes(points, tc.workouts, 52, 190, dayStart, dayEnd, tc.sleep)
+		zones, awake, _ := heartZoneMinutes(points, tc.workouts, 52, 190, dayStart, dayEnd, tc.sleep)
 		if zones != tc.zones || awake != tc.awake {
 			t.Errorf("%s: got %d/%d, want %d/%d", tc.name, zones, awake, tc.zones, tc.awake)
 		}
@@ -140,5 +142,109 @@ func TestEngineHeartZoneWiring(t *testing.T) {
 	_, awake := stored.Details["hr_minutes_awake"]
 	if zone || awake || workoutsDetail(t, stored) != 1 || stored.Details["hr_minutes"] == nil {
 		t.Fatalf("stored details %v: want both keys dropped by the store's own list, the rest kept", stored.Details)
+	}
+}
+
+func TestEngineAgeInputDetails(t *testing.T) {
+	st, engine, user := engineStore(t)
+	ctx := t.Context()
+	policy := "2026-12-01"
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{MaxHR: ptrTo(190), BirthYear: ptrTo(1990)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	s := &stepSeed{t: t, st: st, user: user, loc: time.UTC}
+	s.samples(model.SampleSteps, "count", 8000, "2026-11-29 12:00")
+	s.samples(model.SampleRestingHR, "count/min", 70, "2026-11-28 09:00")
+	s.samples(model.SampleRestingHR, "count/min", 62, "2026-11-30 09:00")
+	seg := model.SleepSegment{Start: s.at("2026-11-29 00:30"), End: s.at("2026-11-29 07:00"), Stage: model.SleepInBed, Source: "watch"}
+	if _, err := st.UpsertSleep(ctx, user, []model.SleepSegment{seg}); err != nil {
+		t.Fatal(err)
+	}
+	s.sleep("2026-11-30 00:30", "2026-11-30 07:00")
+
+	for _, day := range []string{"2026-11-29", "2026-11-30"} {
+		if err := engine.ComputeDay(ctx, user, day); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := scoresByDay(t, st, user, "2026-11-29", "2026-11-30")
+	carry, own := rows["2026-11-29"], rows["2026-11-30"]
+	if carry.Steps == nil || *carry.Steps != 8000 {
+		t.Fatal("steps were lost")
+	}
+	for _, key := range []string{"heart_zone_minutes", "hr_minutes_awake"} {
+		if _, ok := carry.Details[key]; ok {
+			t.Errorf("%s present on a granted day without heart rate", key)
+		}
+	}
+	if carry.RHR == nil || *carry.RHR != 70 || carry.Details["rhr_carried"] != true {
+		t.Error("did not preserve and mark the previous day's resting heart rate")
+	}
+	if carry.SleepActualMin == nil || *carry.SleepActualMin != 351 || carry.Details["sleep_in_bed_only"] != true {
+		t.Error("did not preserve and mark the in-bed-only sleep estimate")
+	}
+	if own.RHR == nil || *own.RHR != 62 || own.SleepActualMin == nil || *own.SleepActualMin != 390 {
+		t.Fatal("the day's own readings were lost")
+	}
+	for _, key := range []string{"rhr_carried", "sleep_in_bed_only", "sleep_in_bed_union_min"} {
+		if _, ok := own.Details[key]; ok {
+			t.Errorf("%s present on a day with its own resting heart rate and measured sleep", key)
+		}
+	}
+	if got := carry.Details["sleep_in_bed_union_min"]; got != float64(390) {
+		t.Errorf("sleep_in_bed_union_min = %v, want 390 for one in-bed record", got)
+	}
+}
+
+// TestEngineAgeInBedUnion scores an in-bed-only night of two overlapping records from one source, 23:00–05:00 and
+// 00:00–06:00 (review A2), and reads it back the way GET /v1/age does. The sleep columns keep the sum (in_bed_min 720,
+// asleep 0.9 × 720 = 648: the other scores stay the same); details carry the union, 23:00–06:00 = 420, and RYFT Age's
+// night is those 420 minutes, not 720. The last check needs the store to read sleep_in_bed_union_min (D339).
+func TestEngineAgeInBedUnion(t *testing.T) {
+	st, engine, user := engineStore(t)
+	ctx := t.Context()
+	const policy = "test-ryft-age"
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{MaxHR: ptrTo(190), BirthYear: ptrTo(1990)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	s := &stepSeed{t: t, st: st, user: user, loc: time.UTC}
+	s.samples(model.SampleSteps, "count", 8000, "2026-11-29 12:00")
+	if _, err := st.UpsertSleep(ctx, user, []model.SleepSegment{
+		{Start: s.at("2026-11-28 23:00"), End: s.at("2026-11-29 05:00"), Stage: model.SleepInBed, Source: "watch"},
+		{Start: s.at("2026-11-29 00:00"), End: s.at("2026-11-29 06:00"), Stage: model.SleepInBed, Source: "watch"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const day = "2026-11-29" // a Sunday: the week it closes is the read's last
+	if err := engine.ComputeDay(ctx, user, day); err != nil {
+		t.Fatal(err)
+	}
+	row := scoresByDay(t, st, user, day, day)[day]
+	stages, _ := row.Details["sleep_stages"].(map[string]any)
+	if stages["inbed"] != float64(720) || row.SleepActualMin == nil || *row.SleepActualMin != 648 {
+		t.Fatalf("in bed %v, asleep %v; want the sums 720 and 648 unchanged", stages["inbed"], row.SleepActualMin)
+	}
+	if row.Details["sleep_in_bed_only"] != true || row.Details["sleep_in_bed_union_min"] != float64(420) {
+		t.Fatalf("details in-bed-only %v, union %v; want true and 420", row.Details["sleep_in_bed_only"], row.Details["sleep_in_bed_union_min"])
+	}
+
+	always := func(string) bool { return true }
+	snapshot, err := st.ReadRyftAge(ctx, store.AgeRead{
+		User: user, BirthYear: 1990, End: time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC), Location: time.UTC,
+		NamesAge: always, NamesProfileBody: always,
+		HasZoneModel: func(version string) bool { return ModelAtLeast(version, ryftage.FirstZoneModel) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	night := snapshot.Days[day].Night
+	if night == nil || !night.InBedOnly || night.Minutes != 420 {
+		t.Fatalf("RYFT Age night %+v, want 420 in-bed-only minutes (the union, not the 720-minute sum)", night)
 	}
 }

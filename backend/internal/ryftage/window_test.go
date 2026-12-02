@@ -52,7 +52,7 @@ func TestWindowPins(t *testing.T) {
 			}
 			in.Days["2026-11-30"] = sampleDay(sunday.AddDate(0, 0, 1))
 			in.Days["2026-08-30"] = sampleDay(sunday.AddDate(0, 0, -91))
-			out := in.Evaluate(account, sunday, "2026.11.3", true)
+			out := in.Evaluate(account, sunday, FirstZoneModel, true)
 			if out.Status != tc.status || *out.Window != (model.RyftAgeWindow{
 				From: "2026-08-31", To: "2026-11-29", Weeks: 13, Days: 91, ValidWeeks: tc.weeks, CountedDays: tc.counted,
 			}) {
@@ -175,13 +175,26 @@ func TestInputQualityPins(t *testing.T) {
 	for i := range days {
 		days[i].ZoneMinutes, days[i].AwakeHR, days[i].AllHR = ptr(0), 0, 0
 	}
-	if got := components(summarize(days), Profile{}, 36, nil)[zone]; got.State != "missing" || got.Years != 0 {
+	// The keys establish that heart rate was recorded, even if an average-only workout earns zero.
+	if got := components(summarize(days), Profile{}, 36, nil)[zone]; got.State != "limited" ||
+		got.Quality != "measured" || got.Value == nil || *got.Value != 0 || got.Years != 0 ||
+		!slices.Equal(got.Needs, []string{"daytime_heart_rate"}) {
 		t.Fatal(got)
 	}
 	for i := 3; i < len(days); i++ {
 		days[i].ZoneMinutes = nil
 	}
-	if got := components(summarize(days), Profile{}, 36, nil)[zone].State; got != "missing" {
+	// Three days with a value and no heart rate on the others: an iPhone-only window needs a watch (D339).
+	if got := components(summarize(days), Profile{}, 36, nil)[zone]; got.State != "missing" ||
+		!slices.Equal(got.Needs, []string{"daytime_heart_rate"}) {
+		t.Fatal(got)
+	}
+	// Heart rate on the days but no value yet (scored before the consent): a rescore fills them.
+	for i := range days {
+		days[i].AllHR = 60
+	}
+	if got := components(summarize(days), Profile{}, 36, nil)[zone]; got.State != "missing" ||
+		!slices.Equal(got.Needs, []string{"more_days"}) {
 		t.Fatal(got)
 	}
 
@@ -197,6 +210,25 @@ func TestInputQualityPins(t *testing.T) {
 	}
 	if got := components(summarize(nights[:6]), Profile{}, 36, nil)[regularity]; got.State != "missing" {
 		t.Fatal(got)
+	}
+}
+
+func TestHeartZoneExcludesDaysWithoutHeartRate(t *testing.T) {
+	in := windowInputs(6, 2)
+	for w := range 6 {
+		key := sunday.AddDate(0, 0, -w*7-1).Format(time.DateOnly)
+		day := in.Days[key]
+		day.ZoneMinutes, day.AwakeHR, day.AllHR = nil, 0, 0
+		in.Days[key] = day
+	}
+	out := in.Evaluate(account, sunday, FirstZoneModel, true)
+	part := out.Components[zone]
+	// The audit vector B-14 on the read side. Encoding those six no-data days as measured zeroes gave 210 min/week
+	// and −1.394 years. This test feeds absent keys directly, so it passes on the old summarize too: the fail-before
+	// proofs are TestHeartZoneMinutes (no heart rate), TestHeartZoneDetailsOmitUnknown and TestAgeDayInputModelFloor.
+	if out.Window.CountedDays != 12 || part.Value == nil || *part.Value != 420 || math.Abs(part.Years-(-2.388)) > 0.005 ||
+		part.State != "ok" || part.Quality != "measured" {
+		t.Fatalf("want 420 min/week and −2.388 years, ok and measured for 12 counted days, got %+v", part)
 	}
 }
 
@@ -293,5 +325,25 @@ func TestTrendUsesOnlyCommonInputs(t *testing.T) {
 	}
 	if got := windowInputs(4, 7).Evaluate(account, sunday, "v", true).Trend; got != nil {
 		t.Fatal("preliminary trend")
+	}
+}
+
+// RescoreDays covers, for every weekday the read can fall on, the dates from the oldest kept week's window start
+// through today, and not one date more than the worst weekday needs.
+func TestRescoreDaysCoversTheRetainedHistory(t *testing.T) {
+	widest := 0
+	for offset := range 7 {
+		today := time.Date(2026, 12, 2+offset, 0, 0, 0, 0, time.UTC)
+		end := today.AddDate(0, 0, -1)
+		oldestWeek := ClosedWeek(end).AddDate(0, 0, -7*(HistoryWeeks-1))
+		first := windowStart(oldestWeek, windowWeeks)
+		need := int(today.Sub(first)/(24*time.Hour)) + 1
+		if need > RescoreDays {
+			t.Errorf("today %s needs %d dates back to %s; RescoreDays = %d", today.Format(time.DateOnly), need, first.Format(time.DateOnly), RescoreDays)
+		}
+		widest = max(widest, need)
+	}
+	if widest != RescoreDays || RescoreDays != 455 {
+		t.Errorf("widest need = %d, RescoreDays = %d; want both 455", widest, RescoreDays)
 	}
 }
