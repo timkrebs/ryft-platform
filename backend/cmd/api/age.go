@@ -227,6 +227,7 @@ func ageResponse(user model.User, snapshot store.AgeSnapshot, end, now time.Time
 	save := store.AgeWrite{
 		User: user.ID, Grant: user.Consent, BirthYear: snapshot.Profile.BirthYear, Basis: snapshot.Basis,
 		KeepFrom: last.AddDate(0, 0, -7*(ryftage.HistoryWeeks-1)).Format(time.DateOnly), Through: last.Format(time.DateOnly),
+		ClearRebuild: snapshot.Rebuild,
 	}
 	stored := make(map[string]store.AgeWeekRow, len(snapshot.Weeks))
 	for _, row := range snapshot.Weeks {

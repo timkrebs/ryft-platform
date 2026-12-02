@@ -70,6 +70,9 @@ type AgeSnapshot struct {
 	// Basis is the sex, weight and birth year the snapshot was read with. The save hands it back and compares it
 	// under lockApply, so a PATCH between the two is not undone by a write of weeks computed before it (D336).
 	Basis AgeProfile
+	// Rebuild reports that users.age_rebuild_from was set when the snapshot was read: Oldest then reaches back to it
+	// (at most to the 52-week keep range), and the save that writes the rebuilt weeks clears it (AgeWrite.ClearRebuild).
+	Rebuild bool
 }
 
 // WindowRescored reports whether no day of the 91-day window ending on week is an unrescored row.
@@ -120,6 +123,9 @@ func (s *Store) ReadRyftAge(ctx context.Context, in AgeRead) (AgeSnapshot, error
 		if err := readAgeWeeks(ctx, tx, in.User, keepFrom, last, &out); err != nil {
 			return err
 		}
+		if err := readAgeRebuildFrom(ctx, tx, in.User, keepFrom, &out); err != nil {
+			return err
+		}
 		from := out.Oldest.AddDate(0, 0, 1-ryftage.WindowDays)
 		if err := readAgeDays(ctx, tx, in, from, &out); err != nil {
 			return err
@@ -166,6 +172,31 @@ func readAgeWeeks(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to time.
 		}
 	}
 	out.Weeks = weeks
+	return nil
+}
+
+// readAgeRebuildFrom extends the snapshot's range back to the oldest week a check-in delete erased and no save has
+// rebuilt yet (users.age_rebuild_from): without it a run of stored weeks ends the range at its oldest row and the
+// erased ones are never evaluated again. The range stays inside the keep range, which is all the save keeps.
+func readAgeRebuildFrom(ctx context.Context, tx pgx.Tx, user uuid.UUID, keepFrom time.Time, out *AgeSnapshot) error {
+	var from *string
+	if err := tx.QueryRow(ctx, `SELECT age_rebuild_from::text FROM users WHERE id=$1`, user).Scan(&from); err != nil {
+		return err
+	}
+	if from == nil {
+		return nil
+	}
+	out.Rebuild = true
+	day, err := time.Parse(time.DateOnly, *from)
+	if err != nil {
+		return err
+	}
+	if day.Before(keepFrom) {
+		day = keepFrom
+	}
+	if day.Before(out.Oldest) {
+		out.Oldest = day
+	}
 	return nil
 }
 
@@ -348,6 +379,10 @@ type AgeWrite struct {
 	Through   string
 	End       time.Time
 	Prune     bool
+	// ClearRebuild is AgeSnapshot.Rebuild: the save clears users.age_rebuild_from in its transaction, after the
+	// revision check. Every writer of the date advances age_rev, so a save that passes the check clears the date its
+	// read saw. A save of a read that saw none writes nothing here.
+	ClearRebuild bool
 }
 
 // SaveRyftAgeWeeks is the write-on-read transaction (D336, D100). The route runs it before every answer that holds
@@ -370,6 +405,9 @@ func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) ([]AgeWeekRow
 	if in.Prune || len(in.Weeks) > 0 || len(in.Delete) > 0 {
 		batch.Queue(deleteRyftAgeWeeks+` AND (week_end < $2::date OR week_end = ANY($3::text[]::date[]))`,
 			in.User, in.KeepFrom, in.Delete)
+	}
+	if in.ClearRebuild {
+		batch.Queue(`UPDATE users SET age_rebuild_from = NULL WHERE id=$1`, in.User)
 	}
 	var history []AgeWeekRow
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -526,13 +564,19 @@ func ageProfileOf(ctx context.Context, q querier, user uuid.UUID) (ageProfile, e
 	return p, nil
 }
 
-// eraseAgeWeeksForCheckin uses the window endpoints stored by ryftage.Week.
-// The deletion and revision bump share lockApply with the weekly writer (D351).
+// eraseAgeWeeksForCheckin deletes the stored weeks whose window holds the wake date (the window endpoints stored by
+// ryftage.Week), advances age_rev and records the oldest erased week in users.age_rebuild_from, in one statement
+// under lockApply, shared with the weekly writer (D351). The next read rebuilds from that week even when a long run
+// of newer weeks is stored: its range would otherwise end at the oldest surviving row. LEAST ignores a NULL, so an
+// earlier date stays, and a delete that erased nothing leaves the date as it is.
 func eraseAgeWeeksForCheckin(ctx context.Context, tx pgx.Tx, user uuid.UUID, wakeDate string) error {
-	if _, err := tx.Exec(ctx, deleteRyftAgeWeeks+` AND $2::date BETWEEN window_from AND week_end`, user, wakeDate); err != nil {
+	if _, err := tx.Exec(ctx, `WITH gone AS (
+			DELETE FROM ryft_age_weeks WHERE user_id=$1 AND $2::date BETWEEN window_from AND week_end RETURNING week_end)
+		UPDATE users SET age_rev = age_rev + 1, age_rebuild_from = LEAST(age_rebuild_from, (SELECT min(week_end) FROM gone))
+		WHERE id=$1`, user, wakeDate); err != nil {
 		return ageStoreError{err}
 	}
-	return advanceAgeRevision(ctx, tx, user)
+	return nil
 }
 
 // A snapshot from before an erasure must not save even if the profile fields match.
