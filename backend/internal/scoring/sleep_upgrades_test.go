@@ -280,7 +280,7 @@ func TestTonightPlan(t *testing.T) {
 	})
 	wake := time.Date(2026, 10, 19, 5, 0, 0, 0, time.UTC)
 	p := TonightPlan(460, "2026-10-18", hist, wake)
-	debt := SleepDebtFrom(hist)
+	debt := SleepDebtFrom("2026-10-19", hist)
 	if p.Basis.Base != 460 || p.Basis.StrainTopup != 36 || p.Basis.NapCredit != 30 || p.Efficiency != 88 ||
 		p.Basis.DebtTopup != SleepNeedParts(460, 0, debt, 0).Debt || p.NeedMin != 460+36+p.Basis.DebtTopup-30 {
 		t.Fatalf("plan %+v (debt %d)", p, debt)
@@ -337,5 +337,40 @@ func TestNextWakeAtSkippedMidnight(t *testing.T) {
 	got, err := NextWake("00:00", now)
 	if err != nil || !got.Equal(want) {
 		t.Fatalf("midnight wake = %s (%v), want %s", got, err, want)
+	}
+}
+
+func TestSleepDebtByCalendarNight(t *testing.T) {
+	const day = "2026-10-19"
+	for _, tc := range []struct {
+		name string
+		hist []store.History
+		want int
+	}{
+		{"D2", []store.History{
+			{Day: "2026-10-18", SleepNeedMin: ip(480)},
+			{Day: "2026-10-17", SleepNeedMin: ip(480), SleepActualMin: ip(420)},
+		}, 42},
+		{"D5", []store.History{
+			{Day: "2026-10-18", SleepNeedMin: ip(480), SleepActualMin: ip(480)},
+			{Day: "2026-08-22", SleepNeedMin: ip(480), SleepActualMin: ip(300)},
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SleepDebtFrom(day, tc.hist); got != tc.want {
+				t.Errorf("debt on %s = %d, want %d", day, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestTonightPlanCalendarEfficiency(t *testing.T) {
+	hist := []store.History{
+		{Day: "2026-10-18", Efficiency: ip(95)},
+		{Day: "2026-08-19", Efficiency: ip(70)},
+	}
+	wake := time.Date(2026, 10, 19, 7, 0, 0, 0, time.UTC)
+	if got := TonightPlan(480, "2026-10-18", hist, wake); got.Efficiency != 95 || got.InBedMin != 505 {
+		t.Errorf("plan efficiency/time in bed = %d/%d, want 95/505", got.Efficiency, got.InBedMin)
 	}
 }

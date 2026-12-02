@@ -138,8 +138,8 @@ func (e *Engine) ComputeDay(ctx context.Context, userID uuid.UUID, day string) e
 // that arrives newest first, a late sample, two consumers at once) would keep
 // the history it saw. So when scoring a day writes a new row or changes one
 // of its history inputs (store.ScoreWrite), the stored days whose window holds
-// it are scored again in the same pass, in order: the next baselineDays stored
-// days after the last such change, never past the user's today. Each day is
+// it are scored again in the same pass, in order: stored days within baselineDays calendar days
+// of the last such change, never past the user's today. Each day is
 // scored at most once per call, so a 400-day backfill costs its 400 days and
 // at most 30 more, not 400×30, and a re-score that changes nothing goes no
 // further than the days asked for; at most MaxRangeDays beyond them.
@@ -174,8 +174,8 @@ func (e *Engine) computeDays(ctx context.Context, userID uuid.UUID, days []strin
 type walked struct{ asked, again int }
 
 // walk scores the asked-for days and the stored days their changes reach,
-// oldest first, each once. reach is how many stored rows after the last
-// change are still to be scored; every day scored after it is one of them.
+// oldest first, each once. affectedThrough is the last calendar day whose
+// window includes the most recent changed row.
 // Stored days are fetched only where the asked-for days leave a gap, and as
 // late as possible, so a row another consumer wrote meanwhile is included.
 func (e *Engine) walk(ctx context.Context, userID uuid.UUID, loc *time.Location, asked []string, through string) (walked, error) {
@@ -192,20 +192,20 @@ func (e *Engine) walk(ctx context.Context, userID uuid.UUID, loc *time.Location,
 	}
 	redo := events.Redelivered(ctx)
 	var (
-		last   string   // the day scored last
-		reach  int      // stored rows after the last change still to score
-		stored []string // fetched for that, all before the next asked-for day
-		capped bool
+		last            string // the day scored last
+		affectedThrough string
+		stored          []string // fetched for that, all before the next asked-for day
+		capped          bool
 	)
 	for {
-		if len(stored) == 0 && reach > 0 && last < today && (len(asked) == 0 || asked[0] > addDays(last, 1)) {
-			through := today
-			if len(asked) > 0 && asked[0] <= today {
+		if len(stored) == 0 && last < affectedThrough && last < today && (len(asked) == 0 || asked[0] > addDays(last, 1)) {
+			through := min(today, affectedThrough)
+			if len(asked) > 0 && asked[0] <= through {
 				through = addDays(asked[0], -1)
 			}
 			if room := e.maxAgain - w.again; room > 0 {
 				var err error
-				if stored, err = e.st.ScoredDaysAfter(ctx, userID, last, through, min(reach, room)); err != nil {
+				if stored, err = e.st.ScoredDaysAfter(ctx, userID, last, through, room); err != nil {
 					return w, fmt.Errorf("days after %s: %w", last, err)
 				}
 			} else if !capped {
@@ -237,11 +237,8 @@ func (e *Engine) walk(ctx context.Context, userID uuid.UUID, loc *time.Location,
 			w.asked++
 			changed = changed || redo
 		}
-		switch {
-		case changed:
-			reach = baselineDays
-		case reach > 0:
-			reach--
+		if changed {
+			affectedThrough = addDays(day, baselineDays)
 		}
 		last = day
 	}
@@ -344,7 +341,7 @@ func (e *Engine) scoreSteps(ctx context.Context, userID uuid.UUID, day string) (
 		return p, err
 	}
 	p.base = baselines(hist, p.night.sleep, d)
-	p.sleep = sleepNeed(user.SleepBaseMin, hist, p.base, p.night, loc)
+	p.sleep = sleepNeed(user.SleepBaseMin, hist, p.base, p.night, d)
 	p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
 	p.activeGrant = activeGrant(user)
 	p.heartZoneGrant = heartZoneGrant(user, d)

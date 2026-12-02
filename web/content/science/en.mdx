@@ -28,7 +28,7 @@ If your phone records only time in bed, Sleep is estimated and Recovery and Read
 
 <h2 id="baselines">Baselines and calibration</h2>
 
-Recovery compares each overnight signal with **your own previous 30 scored days**, as a z-score: how many standard deviations tonight's value is from your mean.
+Recovery compares each overnight signal with **your own readings from the previous 30 calendar days**, as a z-score: how many standard deviations tonight's value is from your mean.
 
 <Formula tex={String.raw`z = \frac{x - \bar{x}_{30}}{\sigma_{30}}`} />
 
@@ -114,7 +114,7 @@ The estimated one-rep max (Epley, reps capped at 12) is your best of the 90 days
 
 <Formula tex={String.raw`\text{need} = \text{base} + \min(60,\ 3 \cdot \text{Strain}_{\text{yesterday}}) + \min(60,\ 0.3 \cdot \text{debt}) - \text{naps}_{\text{yesterday}}`} />
 
-Debt is the shortfall over the last 7 nights, each night counting 0.7 times the one after it. Yesterday's naps are credited up to 90 minutes.
+Debt is the shortfall over the previous 7 calendar nights. Each night weighs 0.7 times as much as the next night. A missing night contributes zero. Yesterday's naps are credited up to 90 minutes.
 
 **Performance** is what you got against what you needed, capped at 100 %. If a source records only time in bed, 90 % of it counts as asleep.
 
@@ -128,7 +128,7 @@ Efficiency is time asleep over time in bed. Without stage data, restorative equa
 
 **Consistency** is 100 − 0.5 × (standard deviation of bedtime + of wake time), in minutes, over the last 7 nights with at least 5 of them recorded: going to bed and getting up within ±15 minutes gives 85, within ±45 minutes 55.
 
-**The base** is learned every Sunday from your good nights: of the last 30 scored days, a night counts when that morning's recovery was 67 or more after a day with strain below 10. With at least 14 nights of sleep and 7 that count, the base becomes their median time asleep, kept between 6 h and 9 h 30 min. Until then it is 7 h 40 min. A base you set by hand always wins.
+**The base** is learned every Sunday from your good nights: of the last 30 calendar days through today, a measured night counts when that morning's recovery was 67 or more after a day with strain below 10. With at least 14 measured nights and 7 that count, the base becomes their median time asleep, kept between 6 h and 9 h 30 min. Until then it is 7 h 40 min. A base you set by hand always wins.
 
 <h2 id="journal">Journal: habits and the morning after</h2>
 

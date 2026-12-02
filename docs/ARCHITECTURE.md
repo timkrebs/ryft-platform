@@ -332,7 +332,7 @@ day's strain line up.
 one: per hour for heart rate, steps and active energy, and per night for sleep. See
 [`SCORING.md`](SCORING.md).
 
-**Baselines.** Each overnight signal is compared to the last 30 scored days before it.
+**Baselines.** Each overnight signal is compared to the last 30 calendar days before it.
 HRV is compared in log space (it is log-normally distributed). With fewer than 7
 days the row is flagged `calibrating` and a population SD is used instead of yours;
 `calibrating_reason` says whether more nights end it (`short_history`) or a signal is
@@ -344,7 +344,7 @@ debt, consistency, yesterday's strain) are read from the stored rows before a da
 day can be scored before its history (a backfill that arrives newest first, a late
 HRV sample, a range replayed out of order). So when scoring a day writes a new row or
 changes what later days are computed from (`store.historyInputs`), scoring re-scores
-the next 30 scored days after it in the same pass, oldest first, never past today,
+stored days within the next 30 calendar days in the same pass, oldest first, never past today,
 each day once (`Engine.ComputeDays`); a re-score that changes nothing stops there,
 except on a retried event, whose earlier attempt may have written the change and
 failed before the days after (`events.Redelivered`). The 15-minute pass re-scores
@@ -393,7 +393,7 @@ day it started; the day's strain counts only that day's samples.
 
 **Sleep.** `need = base + min(60, 3 · yesterday's strain) + min(60, 0.3 · debt) −
 yesterday's naps (≤ 90)`, each term stored on `daily_scores`, where debt is the shortfall
-over the last 7 nights with 0.7/day decay. `performance = actual / need`, capped at 100.
+over the previous 7 calendar nights with 0.7/day decay. A missing night contributes zero. `performance = actual / need`, capped at 100.
 If a source records only `inbed`, Sleep estimates asleep minutes at 90 % of time in bed and marks them
 with `sleep_estimated`. The night
 is the longest block of sleep in its window; other blocks ending from 10:00, and sleep

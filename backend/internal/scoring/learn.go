@@ -34,7 +34,7 @@ func LearnDue(now time.Time, learnedAt *time.Time) bool {
 	return learnedAt == nil || now.Sub(*learnedAt) >= learnEvery
 }
 
-// LearnBaseline estimates the user's sleep baseline from the last 30 scored
+// LearnBaseline estimates the user's sleep baseline from the last 30 calendar
 // days up to today (local) and stores it. When the baseline in use moves (the
 // user did not set it by hand), the last 7 days are rescored with it here,
 // oldest first, so the need and debt chain through the new value.

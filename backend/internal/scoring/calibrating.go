@@ -6,7 +6,7 @@ import "github.com/timkrebs/ryft/internal/model"
 // what the day itself brought.
 type Calibration struct {
 	// Window (W): the days with data (store.History.HasData) among the stored
-	// days the day's baselines were drawn from (ScoreHistory: up to baselineDays
+	// days the day's baselines were drawn from (ScoreHistory: the previous baselineDays
 	// scored days before it). HRVDays (H) and RHRDays (R): how many of them have
 	// an overnight HRV and a resting HR, the N of each baseline.
 	Window, HRVDays, RHRDays int

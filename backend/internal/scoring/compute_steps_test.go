@@ -148,7 +148,7 @@ func TestSleepNeedStep(t *testing.T) {
 		// 16.5 is the strain the engine case stores for 60 min at 165 bpm.
 		{"yesterday's strain and nap", 16.5, night, 50, 60, 100, 470},
 	} {
-		s := sleepNeed(480, nil, baselineSet{yesterdayStrain: c.yStrain}, c.n, time.UTC)
+		s := sleepNeed(480, nil, baselineSet{yesterdayStrain: c.yStrain}, c.n, time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))
 		perf := -1
 		if s.performance != nil {
 			perf = *s.performance
@@ -336,7 +336,7 @@ func TestInBedOnlySleepScores(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := dayScore{loc: time.UTC, night: overnight{sleep: sleep, rhr: tc.rhr}}
-			p.sleep = sleepNeed(480, nil, p.base, p.night, time.UTC)
+			p.sleep = sleepNeed(480, nil, p.base, p.night, day)
 			p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
 			row := scoreRow(p)
 			summary, ok := NightSummary(row.Sleep)

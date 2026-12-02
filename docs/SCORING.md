@@ -685,7 +685,7 @@ feeds, and nothing more, because there is nothing more: the model has no strain 
 | The learned sleep baseline's qualifier (a strain under 10 the day before) | yes | |
 | The HRV, resting-HR and breathing baselines | no | the days have none of them |
 | `calibrating_reason`'s `W` (days with data) | yes: a logged session's strain is data | after a long import it can name `no_hrv` / `no_rhr` from the first synced day, which is then true of that account; a first night with HRV is still `short_history` |
-| Sleep debt | no | it counts nights with sleep only |
+| Sleep debt | no | it uses recorded Sleep with a need over seven calendar nights; gaps contribute zero |
 
 A day gets a row when it is scored, at most one per day, so imported days cannot crowd the
 30-row baseline window of the days that have nights: they are either days without a row
@@ -762,7 +762,7 @@ Readiness with any Recovery uses the same path as a night without sleep, includi
 | --- | --- | --- |
 | base | `users.sleep_base_min` (below) | `sleep_need_base_min` |
 | strain | `min(60, 3 · yesterday's strain)`, rounded | `sleep_need_strain_min` |
-| debt | `min(60, 0.3 · debt)`, rounded; debt as before (7 nights, 0.7/day decay) | `sleep_need_debt_min` |
+| debt | `min(60, 0.3 · debt)`, rounded; debt over 7 calendar nights (0.7/day decay; a missing night contributes zero) | `sleep_need_debt_min` |
 | nap credit | **yesterday's** naps (day D−1), at most 90 | `sleep_need_nap_min` |
 
 `sleep_need_min = base + strain + debt − nap credit`. Each top-up is now rounded on its
@@ -786,7 +786,7 @@ around the same times → 85, ± 45 min → 55.
 **Learned baseline.** Every Sunday from **04:00** local (scoring's 15-minute pass, once
 per user and Sunday; skipped when the last estimate is younger than 6 days):
 
-1. take the last **30** scored days up to today;
+1. take the last **30 calendar days** through today;
 2. a measured night *qualifies* when that morning's recovery is **≥ 67** and the day before had a
    strain **< 10** (no score that day counts as easy);
 3. with at least **14** measured nights and **7** qualifying ones, the estimate is the
@@ -803,7 +803,7 @@ had already changed 460 as manual.
 
 **Planner** (`GET /v1/sleep/plan`). Tonight's need from the baseline, **today's** strain
 so far, the debt including last night and today's naps; time in bed = need ÷
-efficiency, with efficiency the mean of the last 7 nights, **90** without any and never
+efficiency, with efficiency the mean of available readings in the last 7 calendar nights through today, **90** without any and never
 below **85**; bedtimes `wake − share · in bed` for 100, 85 and 70 %. Pin: the API example
 (need 512, 569 in bed, 19:31 / 20:56 / 22:22 for a 05:00 wake).
 
@@ -882,13 +882,12 @@ are recomputed after every `PATCH /v1/me`.
 
 ## Calibrating and its reason
 
-Recovery compares each overnight signal with the day's **window**: the scored days
-stored before it, at most 30 (`store.ScoreHistory`; stored rows, not calendar days, so
-a week without data does not shorten it). Three counts come out of that window:
+Recovery compares each overnight signal with readings from the **last 30 calendar days** before the scored day
+(`store.ScoreHistory`). Three counts come out of that window:
 
 | Count | What it is | Stored as |
 | --- | --- | --- |
-| `W` | days in the window with data: an overnight HRV, a resting HR or a respiratory rate, a strain (heart-rate minutes or a logged session), a measured night's sleep, steps or active energy (`store.History.HasData`), 0–30. A day with only an SpO2, a nap, estimated sleep, a single heart-rate sample or a workout without heart rate does not count: rare, and it errs toward `short_history` | not stored |
+| `W` | days in the window with data: an overnight HRV, a resting HR or a respiratory rate, a strain (heart-rate minutes or a logged session), a measured night's sleep, steps, active energy or resting energy (`store.History.HasData`), 0–30. A day with only an SpO2, a nap, estimated sleep, a single heart-rate sample or a workout without heart rate does not count: rare, and it errs toward `short_history` | not stored |
 | `H` | of them, days with an overnight HRV (`hrv_ms > 0`): the N of the ln-HRV baseline | `baseline_hrv_days` (migration 0027) |
 | `R` | of them, days with a resting HR (`rhr > 0`): the N of the resting-HR baseline | `baseline_rhr_days` (0027) |
 
@@ -1455,7 +1454,7 @@ digest and the field digest did not (CI runs it: the `golden-guard` job).
 
 | Version | Date | What moved | Decisions |
 | --- | --- | --- | --- |
-| 2026.12.3 | 2026-12-02 | Time in bed alone gives estimated Sleep. Recovery and Readiness use the available measured signals. Today uses the wearable-night rule for its strain target. | D340 |
+| 2026.12.3 | 2026-12-02 | Time in bed alone gives estimated Sleep. Recovery and Readiness use the available measured signals. Today uses the wearable-night rule for its strain target. Baselines and Sleep history follow calendar dates. | D340, D341 |
 | 2026.12.2 | 2026-12-02 | Latest positive resting HR, one highest-BPM reading per timestamp after source selection, no measured minutes from zero-only heart rate, and union-based ranking of in-bed-only sources. Rescore chunks walk civil dates and scoring resolves each date's local bounds. Sleep and nap cutoffs are the civil date's local clock times (a skipped time is the transition, a repeated one its first occurrence), so consecutive days' windows tile across DST (RFT-186 F2); this moves `sleep`, nap credit and sleep need (and the Sleep and Recovery that follow) only on days with a local clock change. Workout `trimp` is unchanged (RFT-186 F3's split was reverted, D351 item 3). The input-admission floor stays at 2026.12.1. Rescore 455 days after the deploy (RYFT Age stays on meanwhile: 2026.12.1 days are admitted). | D351 |
 | 2026.12.1 | 2026-12-02 | Heart-zone keys are absent without heart rate (a 0 reading or a 0 average is missing, not measured; two samples at one instant do not hide a workout's average), and overlapping average-only workouts and sampled time count once. RYFT Age's heart-zone average leaves out days without heart rate; steps and sleep still use them. RYFT Age uses each day’s own resting heart rate and, for in-bed-only nights, the union of the time-in-bed records (`details.sleep_in_bed_union_min`: overlapping records count once; the sleep columns keep the sum). Details record both kinds of provenance. The two day keys and RYFT Age’s resting HR and device sleep inputs require this model or later. Rescore 455 days before enabling RYFT Age; a stored RYFT Age week is kept as stored until its window is rescored. `affects`: `[]`. | D339 |
 | 2026.11.3 | 2026-11-30 | Heart-zone minutes per day: `details.heart_zone_minutes` and `details.hr_minutes_awake` (see Heart-zone minutes per day), written only under a consent that names RYFT Age (`model.NamesRyftAge`, empty until 2026-12-01, D337) and for `year(day) − birth_year ≥ 19`. No stored score or trend metric moves; the golden files change only in `model_version` (no golden consent names RYFT Age). Rescore: the routine one after the deploy (moves `model_version`, fills no key); the one that fills the keys runs once 2026-12-01 is in force (every consenting account, 400 days; OPERATIONS → Rescoring). `affects`: `[]`. | D334, D336 |
@@ -1502,9 +1501,9 @@ scored again (today and yesterday by the 15-minute pass, imported and dependent 
 it.
 
 **Numbers of past days can change without a new version.** A day's baselines (the
-last 30 scored days), sleep debt and need, consistency and yesterday's strain come from
+last 30 calendar days), sleep debt and need, consistency and yesterday's strain come from
 the stored days before it. When late data changes one of those on a stored day,
-scoring re-scores the next 30 scored days with the same model, oldest first, never past
+scoring re-scores stored days within the next 30 calendar days with the same model, oldest first, never past
 today (a retried event, or a dead letter replayed with `scripts/dlq.sh`, does so even
 when its own day is already up to date); the
 15-minute pass re-scores days whose `baseline_days` (or one of its two counts) is

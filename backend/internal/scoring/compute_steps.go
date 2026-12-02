@@ -140,7 +140,7 @@ type baselineSet struct {
 }
 
 // baselines draws the personal baselines from hist (ScoreHistory: the stored
-// days before the day that starts at d, newest first), with yesterday's strain
+// rows in the 30 calendar days before d, newest first), with yesterday's strain
 // and the bedtimes of the last 7 nights; sleep is the day's own night.
 func baselines(hist []store.History, sleep SleepTotals, d time.Time) baselineSet {
 	var b baselineSet
@@ -186,15 +186,15 @@ type sleepScores struct {
 // sleepNeed is the night's need term by term (SCORING.md → Sleep) and, for a
 // night with sleep, its performance against that need and its quality; the
 // consistency needs 5 of the last 7 nights (SleepConsistency).
-func sleepNeed(baseMin int, hist []store.History, b baselineSet, n overnight, loc *time.Location) sleepScores {
-	s := sleepScores{debt: SleepDebtFrom(hist)}
+func sleepNeed(baseMin int, hist []store.History, b baselineSet, n overnight, day time.Time) sleepScores {
+	s := sleepScores{debt: SleepDebtFrom(day.Format(dayLayout), hist)}
 	s.need = SleepNeedParts(baseMin, b.yesterdayStrain, s.debt, n.napYesterday)
 	if n.sleep.AsleepMin > 0 {
 		p := SleepPerformance(n.sleep.AsleepMin, s.need.Total())
 		q, _ := NightQuality(n.sleep.AsleepMin, InBedMinutes(n.sleep), n.sleep.DeepMin, n.sleep.REMMin, n.sleep.HasStages, p)
 		s.performance, s.quality = &p, &q
 	}
-	if c, ok := SleepConsistency(b.bedtimes, loc); ok {
+	if c, ok := SleepConsistency(b.bedtimes, day.Location()); ok {
 		s.consistency = &c
 	}
 	return s
@@ -521,7 +521,7 @@ func sleepNight(day string, sleep SleepTotals, perf *int) store.SleepNight {
 }
 
 // calibration is the counts behind baseline_days, and why the day calibrates.
-// The window is the stored rows the baselines were drawn from that hold any
+// The window counts rows in the previous 30 calendar dates that hold any
 // data, not the nights with a value: a phone-only month is 30 days of steps
 // without an HRV; a new account has none, even after a range stored empty days
 // for it. The day's own signals count too: the first night of a new source is

@@ -415,11 +415,11 @@ func TestEngineRescoreBehindSeesAStaleCount(t *testing.T) {
 }
 
 // Freshly scored days are never "behind": for every stored row, the counts the
-// engine wrote (from ScoreHistory, in Go) equal the counts of the 30 stored rows
+// engine wrote (from ScoreHistory, in Go) equal the counts in the 30 calendar days
 // before it, and store.BehindHistoryDays (the same window in SQL) picks nothing,
 // so the 15-minute pass cannot re-pick a day it, or a sync, just scored. Five
 // accounts: both signals in order; no HRV source; days missing in between (no
-// row: the window is rows, not dates); 31 empty days before the first data; a
+// row); 31 empty days before the first data; a
 // backfill newest first, settled by the re-score after each day.
 func TestEngineSafetyNetConvergesOnFreshScores(t *testing.T) {
 	var all []string
@@ -471,7 +471,11 @@ func TestEngineSafetyNetConvergesOnFreshScores(t *testing.T) {
 			}
 			for k, r := range rows {
 				var h, n int
-				for _, p := range rows[max(0, k-baselineDays):k] {
+				first := addDays(r.Day, -baselineDays)
+				for _, p := range rows[:k] {
+					if p.Day < first {
+						continue
+					}
 					if p.HRVms != nil && *p.HRVms > 0 {
 						h++
 					}
@@ -480,7 +484,7 @@ func TestEngineSafetyNetConvergesOnFreshScores(t *testing.T) {
 					}
 				}
 				if got := calibOf(t, r); got.hrv != h || got.rhr != n || got.days != min(h, n) {
-					t.Errorf("%s: stored H/R %d/%d (baseline_days %d), its 30 rows before hold %d/%d",
+					t.Errorf("%s: stored H/R %d/%d (baseline_days %d), its prior 30 calendar days hold %d/%d",
 						r.Day, got.hrv, got.rhr, got.days, h, n)
 				}
 			}

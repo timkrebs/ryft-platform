@@ -139,7 +139,7 @@ func TestStagedSourcePreservesSleepAndRecovery(t *testing.T) {
 		d := bed.Add(time.Hour)
 		n := overnight{sleep: SummarizeSleep(segs), rhr: ptrTo(60.0), hrv: ptrTo(50.0)}
 		b := baselines(nil, n.sleep, d)
-		s := sleepNeed(480, nil, b, n, time.UTC)
+		s := sleepNeed(480, nil, b, n, d)
 		return s, recoveryOf(n, b, s.performance)
 	}
 	gotSleep, gotRecovery := score(chosen)

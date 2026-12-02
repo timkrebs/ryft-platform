@@ -1148,7 +1148,7 @@ content-type: application/json
 ```
 
 **Learned baseline.** Every Sunday from 04:00 local time, scoring estimates the
-baseline from the last 30 scored days. It needs at least 14 nights of sleep, of which at
+baseline from the last 30 calendar days through today. It needs at least 14 measured nights, of which at
 least 7 *qualify*: the morning's recovery was ≥ 67 after a day with strain < 10. The
 estimate is the median minutes asleep of the qualifying nights, clamped to 360–570. Unless
 the source is `manual`, `sleep_base_min` takes the estimate when it changes, and the last
@@ -2225,12 +2225,12 @@ Recovery and Readiness are both `null`. Readiness uses Recovery without a sleep-
 | `sleep_consistency` | int? | 0–100: how regular bedtime and wake time were over the last 7 nights, `100 − 0.5·(σ bedtime + σ wake time)` in minutes. Needs 5 nights with data, else `null`. |
 | `sleep_actual_min` | int? | Minutes asleep last night. |
 | `sleep_estimated` | bool? | Present as `true` when asleep minutes are estimated from time in bed alone. |
-| `sleep_debt_min` | int? | Decayed shortfall of the 7 nights before last night. |
+| `sleep_debt_min` | int? | Decayed shortfall of the 7 calendar nights before last night. A night without data contributes 0. |
 | `hrv_ms` | number? | Overnight mean SDNN, ms; RMSSD instead on a day whose `coverage.hrv_metric` is `rmssd` (Connections, from the platform PR `connect/scoring`). Never compare values of different metrics. |
 | `rhr` | number? | Resting HR, bpm. |
 | `resp_rate` | number? | Overnight breaths/min. |
 | `spo2` | number? | Overnight mean, percent. |
-| `hrv_baseline_ms` | number? | The 30-day HRV baseline `hrv_ms` was scored against: geometric mean of up to 30 scored days before `day`. In the same metric as `hrv_ms`, from days of that metric only (`coverage.hrv_metric`). |
+| `hrv_baseline_ms` | number? | The 30-day HRV baseline `hrv_ms` was scored against: geometric mean from the 30 calendar days before `day`. In the same metric as `hrv_ms`, from days of that metric only (`coverage.hrv_metric`). |
 | `rhr_baseline` | number? | The 30-day resting-HR baseline `rhr` was scored against. |
 | `baseline_days` | int | Nights of history behind the baselines (the smaller of HRV and resting-HR days among the 30 scored days before `day`), 0–30. "Calibrating — N nights to go" is `7 − baseline_days` and holds only when `calibrating_reason` is `short_history`; with `no_hrv` / `no_rhr` waiting does not end it. |
 | `calibrating` | bool | `baseline_days < 7` on a scored day; `false` on a day that was never scored (the placeholder of `GET /v1/days/{day}`). |
@@ -2780,7 +2780,7 @@ when it is missing or not `HH:MM`.
 | `wake` | timestamp | The wake time asked for, resolved. |
 | `need_min` | int | Tonight's need: `base + strain_topup + debt_topup − nap_credit`. |
 | `in_bed_min` | int | Time in bed for the full need: `need_min / efficiency`. |
-| `efficiency` | int | The efficiency planned with: the mean of the last 7 nights, never below 85 (90 without nights). |
+| `efficiency` | int | The efficiency planned with: the mean of available values in the last 7 calendar nights through today, never below 85 (90 without nights). |
 | `bedtime_100`, `bedtime_85`, `bedtime_70` | timestamp | When to go to bed to get 100 %, 85 % and 70 % of the need: `wake − share · in_bed_min`. Ascending. |
 | `basis.base` | int | `User.sleep_base_min`. |
 | `basis.strain_topup` | int | **Today's** strain so far × 3 min, at most 60 (the night's score will use the day's final strain). |
@@ -6370,6 +6370,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-12-02 | **Calendar windows for Sleep and Recovery (D341, RFT-177).** Baselines use the previous 30 calendar days. Sleep debt and planner efficiency use seven calendar nights. A missing night contributes zero debt. Stored baseline values can be `null` more often when older readings fall outside the window. Existing fields and Swift types cover these values. |
 | 2026-12-02 | **Estimated Sleep (D340, RFT-176).** `DailyScore`, `SleepDetail` and `SleepDay` add optional `sleep_estimated`, present as `true` on nights recorded only as time in bed. `recovery` and `readiness` are now `null` more often, including phone-only nights with no HRV, resting heart rate or respiratory rate. The daily strain target follows the wearable-night rule and uses an eligible check-in on other nights when enabled. **Swift:** `sleepEstimated: Bool?` on all three shapes. |
 | 2026-12-02 | **RYFT Age follow-ups (D351, RFT-186).** Model 2026.12.2 uses the latest positive resting heart rate and collapses simultaneous heart-rate readings. Zero-only heart-rate days count as missing, and time-in-bed-only source ranking uses the union. A deleted check-in immediately invalidates weeks whose windows include it. If the live headline lacks data during a rescore, the latest held closed week can supply the headline, with `locked`, `window` and `trend` null and `options` empty: `status` `ok` or `preliminary` with `window: null` marks it. `GET /v1/workouts/{id}`: `hr[]` holds one point per instant (the higher of two simultaneous readings), and an `avg_hr`/`max_hr` derived from the curve when the workout has none follows it. No field, route or code changes. **Numbers that move (model 2026.12.2, behaviour only):** (1) **Sleep cutoffs on clock-change days.** The night window (D−1 20:00 to D 13:00) and the nap window (to D 20:00) are the civil date plus those local clock times, not hours elapsed from local midnight. On a date with a clock change in the account's zone (for example Europe/Berlin 2026-03-29 and 2026-10-25, or America/Santiago 2026-09-06, where midnight is skipped), `sleep`, nap credit and sleep need, and what follows from them (the Sleep and Recovery scores), can differ from before; a block can no longer count both as one day's nap and in the next night. Other days are unchanged. `Workout.trimp` and heart-zone minutes are unchanged. (2) **History after a check-in delete:** the erased weeks of `RyftAgeWeek` are rebuilt on the next eligible age read back to the earliest erased week (within the 52 stored weeks), not only the newest 12. **The app:** treat `window: null` on a non-locked age as the held headline (no window progress, no what-if); expect the numbers above to move after the rescore. **Swift:** none; the mirror already decodes these nullable fields. |
 | 2026-12-02 | **`SessionExercise.shown_target_kg` (D352, RFT-188).** `PUT /v1/sessions/{id}` accepts the optional target shown during the session, and every `Session` echoes it as a number or null. The server stores it but `PlanTarget.target_kg` doesn't use it yet: every attempt, a late-synced one too, is replayed in start order under the existing rule (D349), so `target_kg` is the same with or without the field. **Old builds:** behavior stays the same and saves without the field keep any stored value. **The app:** after a `Session` response carries the key, send the `target_kg` from `GET /v1/plans/today` that was displayed for the exercise. **Swift:** `SessionExercise.shownTargetKg: Double?`. |

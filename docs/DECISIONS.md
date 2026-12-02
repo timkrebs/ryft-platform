@@ -9765,6 +9765,18 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
 - **Rollback.** Revert D340 and rescore with the restored model to restore the previous scores and history inputs.
   The optional API field can be absent, and the existing JSON keys need no migration.
 
+## D341 — Calendar history for baselines and Sleep (RFT-177, 2026-12-02)
+
+- **Rule.** Baselines and `W` use the preceding 30 calendar days. The learned Sleep base uses 30 dates through
+  today. Debt applies 0.7 decay per calendar night for seven nights, with missing nights contributing zero. The
+  planner uses seven calendar nights through today for debt and available efficiency readings.
+- **Vectors.** D2 gives 42 minutes of debt (was 60). D5 gives 0 (was 126). Planner efficiency is 95 % with
+  505 minutes in bed (was 85 % and 565). In the 40-day history with a ten-day gap, `W` is 20 and the HRV baseline
+  is 40 ms with or without stored empty rows.
+- **What moves.** Baselines, calibration, debt, need and scores that use them can change after a rescore.
+  The planner changes on read. The decay and window lengths stay fixed. Recalibration of the decay remains open.
+- **Rollback.** Revert the calendar bounds and rescore with the restored model. Both models read the same rows.
+
 ## D344 — Coaching macros fit the energy budget (RFT-173, 2026-12-02)
 
 - **Context.** The full class carbohydrate target could raise the day's energy above expenditure while the plan
