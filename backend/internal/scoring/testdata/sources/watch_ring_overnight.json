@@ -54,6 +54,24 @@
           "to": "01:00",
           "every_s": 3600,
           "value": 96
+        },
+        {
+          "type": "steps",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "12:00",
+          "to": "13:00",
+          "every_s": 3600,
+          "value": 100
+        },
+        {
+          "type": "active_energy",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "12:00",
+          "to": "13:00",
+          "every_s": 3600,
+          "value": 10
         }
       ],
       "sleep": [
@@ -85,8 +103,8 @@
           0
         ],
         "strain": null,
-        "steps": 0,
-        "active_kcal": 0,
+        "steps": 100,
+        "active_kcal": 10,
         "sleep_source": "ring",
         "asleep_min": 480,
         "has_stages": true,
@@ -143,6 +161,24 @@
           "to": "01:00",
           "every_s": 3600,
           "value": 96
+        },
+        {
+          "type": "steps",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "12:00",
+          "to": "13:00",
+          "every_s": 3600,
+          "value": 100
+        },
+        {
+          "type": "active_energy",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "12:00",
+          "to": "13:00",
+          "every_s": 3600,
+          "value": 10
         }
       ],
       "sleep": [
@@ -174,8 +210,8 @@
           0
         ],
         "strain": null,
-        "steps": 0,
-        "active_kcal": 0,
+        "steps": 100,
+        "active_kcal": 10,
         "sleep_source": "watch",
         "asleep_min": 480,
         "has_stages": true,
@@ -232,6 +268,24 @@
           "to": "01:00",
           "every_s": 3600,
           "value": 96
+        },
+        {
+          "type": "steps",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "12:00",
+          "to": "13:00",
+          "every_s": 3600,
+          "value": 100
+        },
+        {
+          "type": "active_energy",
+          "source": "watch",
+          "bundle_id": "com.example.watch",
+          "from": "12:00",
+          "to": "13:00",
+          "every_s": 3600,
+          "value": 10
         }
       ],
       "sleep": [],
@@ -248,8 +302,8 @@
           0
         ],
         "strain": null,
-        "steps": 0,
-        "active_kcal": 0,
+        "steps": 100,
+        "active_kcal": 10,
         "sleep_source": "",
         "asleep_min": 0,
         "has_stages": false,
@@ -274,9 +328,11 @@
       "name": "watch",
       "bundle_id": "com.example.watch",
       "kinds": [
+        "energy",
         "hrv",
         "resp",
-        "sleep"
+        "sleep",
+        "steps"
       ]
     }
   ],
