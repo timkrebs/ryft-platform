@@ -529,11 +529,25 @@ func TestRyftAgeSaveRechecksSexAndWeight(t *testing.T) {
 	}
 	// Codex round 1 (#293): a manual weight of the same value with a later measured_at can overtake a HealthKit weight
 	// of another value, so it changes the weight the weeks use: it erases them, and the older snapshot's save is refused.
+	// Without that HealthKit weight the re-entry changes nothing (TestUpdateUserSameWeightLaterKeepsAgeWeeks).
+	now := time.Now().UTC().Truncate(time.Second)
+	if _, err := st.UpdateUserAt(ctx, user, patchOf(t, `{"weight_kg":72}`), &maxHR, now.Add(-2*time.Hour),
+		model.NamesProfileBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagSyncFitnessTypes, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	hkID, hkAt := uuid.New(), now.Add(-time.Hour)
+	if _, err := st.UpsertSamples(ctx, user, []model.Sample{{ID: &hkID, Type: model.SampleBodyMass,
+		Start: hkAt, End: hkAt, Value: 75, Unit: "kg", Source: "Scale"}}); err != nil {
+		t.Fatal(err)
+	}
 	if err := saveAge(t, st, snapshot()); err != nil || weeks() != 1 {
 		t.Fatalf("seed: %v %d", err, weeks())
 	}
 	held := snapshot()
-	if _, err := st.UpdateUserAt(ctx, user, patchOf(t, `{"weight_kg":72}`), &maxHR, time.Now().Add(time.Hour),
+	if _, err := st.UpdateUserAt(ctx, user, patchOf(t, `{"weight_kg":72}`), &maxHR, now.Add(time.Hour),
 		model.NamesProfileBody); err != nil {
 		t.Fatal(err)
 	}
@@ -546,6 +560,75 @@ func TestRyftAgeSaveRechecksSexAndWeight(t *testing.T) {
 	if err := saveAge(t, st, AgeWrite{User: user, Grant: snapshot().Grant, BirthYear: 1996, NamesAge: model.NamesProfileBody,
 		Weeks: snapshot().Weeks, KeepFrom: day}); !errors.Is(err, ErrAgeProfileChanged) {
 		t.Fatalf("a save without its snapshot's profile must be refused: %v", err)
+	}
+}
+
+// D348 (the architect's review of #303, item 2): two erasing PATCHes that end on the profile a read saw must still
+// refuse that read's save. The read computes from the Apple Health weight; a manual weight is set (erase), sync deletes
+// the Health sample, the manual weight is cleared (erase): sex, weight, its time and the birth year are as the read
+// saw them, but its weeks hold a weight that is gone. Every erasing PATCH advances users.age_rev, which the save checks.
+func TestRyftAgeSaveRefusedAfterErasesThatRestoreTheProfile(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	maxHR := 190
+	if _, err := st.UpdateUser(ctx, user, patchOf(t, `{"birth_year":1996,"sex":"female"}`), &maxHR); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagSyncFitnessTypes, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	hkID, hkAt := uuid.New(), now.Add(-2*time.Hour)
+	if _, err := st.UpsertSamples(ctx, user, []model.Sample{{ID: &hkID, Type: model.SampleBodyMass,
+		Start: hkAt, End: hkAt, Value: 70, Unit: "kg", Source: "Scale"}}); err != nil {
+		t.Fatal(err)
+	}
+	const day = "2026-11-29"
+	current, _, err := st.GetUser(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	basis, err := ageProfileOf(ctx, pool, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := AgeWrite{User: user, Grant: current.Consent, BirthYear: 1996, Basis: basis, NamesAge: model.NamesProfileBody,
+		Weeks: []AgeWeekRow{{RyftAgeWeek: model.RyftAgeWeek{
+			WeekEnd: day, WindowFrom: "2026-08-31", Status: "ok", ChronologicalAge: 30, Age: 29, Delta: -1,
+			Confidence: "high", ValidWeeks: 5, Components: make([]model.RyftAgeComponent, 6), ModelVersion: "2026.11.3",
+			ComputedAt: time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC),
+		}, Digest: []byte{1}}}, KeepFrom: day}
+	if _, err := st.UpdateUserAt(ctx, user, patchOf(t, `{"weight_kg":75}`), &maxHR, now.Add(-time.Hour), model.NamesProfileBody); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `DELETE FROM samples WHERE user_id=$1 AND hk_id=$2`, user, hkID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateUserAt(ctx, user, patchOf(t, `{"weight_kg":null}`), &maxHR, now, model.NamesProfileBody); err != nil {
+		t.Fatal(err)
+	}
+	after, err := ageProfileOf(ctx, pool, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.sex != basis.sex || after.has != basis.has || after.weight != basis.weight || after.weightAt != basis.weightAt ||
+		after.birth != basis.birth {
+		t.Fatalf("the PATCHes must end on the profile the read saw: %+v, read %+v", after, basis)
+	}
+	err = saveAge(t, st, held)
+	var n int
+	if qerr := pool.QueryRow(ctx, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, user).Scan(&n); qerr != nil {
+		t.Fatal(qerr)
+	}
+	if !errors.Is(err, ErrAgeProfileChanged) || n != 0 {
+		t.Fatalf("a save from before two erasing PATCHes must be refused and write nothing: %v, %d weeks", err, n)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -383,7 +384,9 @@ func (s *Store) SaveRyftAgeWeeks(ctx context.Context, in AgeWrite) ([]AgeWeekRow
 			return ErrAgeConsentChanged
 		}
 		// Sex and weight are read under the lock with the birth year: a PATCH that changed one of them after the
-		// snapshot erased the weeks, and these must not be written back over it (S-S1).
+		// snapshot erased the weeks, and these must not be written back over it (S-S1). The profile carries
+		// users.age_rev, which every erasing PATCH advances: PATCHes that restore the profile the snapshot saw still
+		// refuse it (D348).
 		now, err := ageProfileOf(ctx, tx, in.User)
 		if err != nil {
 			return err
@@ -483,13 +486,16 @@ func eraseRyftAge(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
 // ageProfile is what the RYFT Age weeks and day keys derive from beyond the days themselves: the three profile
 // fields D336 treats as "a change erases", and the manual weight's measured_at (weightAt, Unix µs, 0 without one): it
 // decides whether the manual or the HealthKit weight is current, so a same-value manual entry that overtakes a
-// different HealthKit weight changes the weight the weeks use (Codex round 1, #293). Comparable by value.
+// different HealthKit weight changes the weight the weeks use (Codex round 1, #293). rev is users.age_rev, which every
+// erasing PATCH advances (D348): a series of PATCHes can end on the tuple a read saw, never on its revision.
+// Comparable by value.
 type ageProfile struct {
 	sex      string
 	weight   float64
 	weightAt int64
 	birth    int
 	has      [3]bool // sex, weight, birth year set
+	rev      int64
 }
 
 // AgeProfile is ageProfile for the route, which only carries it from a read to the save (opaque outside the package).
@@ -500,11 +506,11 @@ func ageProfileOf(ctx context.Context, q querier, user uuid.UUID) (ageProfile, e
 	var weight *float64
 	var weightAt *time.Time
 	var birth *int
-	if err := q.QueryRow(ctx, `SELECT sex, weight_manual_kg::double precision, weight_manual_at, birth_year FROM users WHERE id=$1`,
-		user).Scan(&sex, &weight, &weightAt, &birth); err != nil {
+	var p ageProfile
+	if err := q.QueryRow(ctx, `SELECT sex, weight_manual_kg::double precision, weight_manual_at, birth_year, age_rev
+		FROM users WHERE id=$1`, user).Scan(&sex, &weight, &weightAt, &birth, &p.rev); err != nil {
 		return ageProfile{}, err
 	}
-	var p ageProfile
 	if sex != nil {
 		p.sex, p.has[0] = *sex, true
 	}
@@ -526,10 +532,18 @@ func ageProfileOf(ctx context.Context, q querier, user uuid.UUID) (ageProfile, e
 // new year fails. A birth year cannot be cleared (PATCH /v1/me has no null for it: model.UserPatch.BirthYear is a
 // plain pointer), so it is set in both profiles whenever it differs.
 func eraseAgeAfterProfileChange(ctx context.Context, tx pgx.Tx, user uuid.UUID, before, after ageProfile) error {
-	if before == after {
+	changed, err := ageInputsChanged(ctx, tx, user, before, after)
+	if err != nil {
+		return ageStoreError{err}
+	}
+	if !changed {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, deleteRyftAgeWeeks, user); err != nil {
+		return ageStoreError{err}
+	}
+	// A read from before this erase must not save (D348): its profile may come back, its revision does not.
+	if _, err := tx.Exec(ctx, `UPDATE users SET age_rev = age_rev + 1 WHERE id=$1`, user); err != nil {
 		return ageStoreError{err}
 	}
 	if before.has[2] == after.has[2] && before.birth == after.birth {
@@ -544,6 +558,67 @@ func eraseAgeAfterProfileChange(ctx context.Context, tx pgx.Tx, user uuid.UUID, 
 		return ageStoreError{err}
 	}
 	return nil
+}
+
+// ageInputsChanged is the one rule for "a change" in D336 (D348): the sex, the birth year or the weight the weeks use
+// differs after the PATCH. For the weight that is the reading GET /v1/age picks (cmd/api ageWeight with
+// scoring.CurrentWeighIn: the newest of the manual entry and, with sync.fitness_types on as in readAgeFitness, the
+// newest HealthKit weigh-in, manual on a tie), to the tenth, before and after, against the same HealthKit reading. A
+// set, a new value or a new time of the manual entry erases only when that weight changes, so a re-entry keeps the
+// weeks (comparing the profiles alone erased them, 52 kept and 12 rebuilt, on every re-entry). A clear of a manual
+// entry always erases, whatever weight remains: a week saved before the PATCH may hold values derived from the
+// cleared entry (the VO₂max components' expected value, which the operator export reads) though the fallback weight
+// now matches, and deleting the input deletes what was derived from it (the architect's narrow review of #303).
+// A HealthKit or flag change without a PATCH is the digest's case, not an erase.
+func ageInputsChanged(ctx context.Context, tx pgx.Tx, user uuid.UUID, before, after ageProfile) (bool, error) {
+	if before.has[0] != after.has[0] || before.sex != after.sex || before.has[2] != after.has[2] || before.birth != after.birth {
+		return true, nil
+	}
+	if before.has[1] && !after.has[1] {
+		return true, nil
+	}
+	if before.has[1] == after.has[1] && before.weight == after.weight && before.weightAt == after.weightAt {
+		return false, nil
+	}
+	var healthKit *ageWeighIn
+	on, err := fitnessTypesOn(ctx, tx, user)
+	if err != nil {
+		return false, err
+	}
+	if on {
+		kg, at, err := healthKitWeighIn(ctx, tx, user)
+		if err != nil {
+			return false, err
+		}
+		if kg != nil {
+			healthKit = &ageWeighIn{kg: *kg, at: at.UnixMicro()}
+		}
+	}
+	return usedWeightTenths(before, healthKit) != usedWeightTenths(after, healthKit), nil
+}
+
+// ageWeighIn is one reading for usedWeightTenths: kg and its measured_at in Unix µs.
+type ageWeighIn struct {
+	kg float64
+	at int64
+}
+
+// usedWeightTenths is the weight RYFT Age uses in tenths of a kilogram, or -1 without one. It mirrors cmd/api
+// ageWeight (a manual entry counts only with its time) and scoring.CurrentWeighIn with scoring.RoundWeightKG, which
+// store cannot import (scoring's tests import store).
+func usedWeightTenths(p ageProfile, healthKit *ageWeighIn) float64 {
+	var manual *ageWeighIn
+	if p.has[1] && p.weightAt != 0 {
+		manual = &ageWeighIn{kg: p.weight, at: p.weightAt}
+	}
+	current := manual
+	if current == nil || healthKit != nil && healthKit.at > current.at {
+		current = healthKit
+	}
+	if current == nil {
+		return -1
+	}
+	return math.Round(current.kg * 10)
 }
 
 // SweepRyftAgeWeeks is the api tick's step (D336): it deletes the weekly rows and strips the day keys that the
