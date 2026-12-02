@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/timkrebs/ryft/internal/energy"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition"
 	"github.com/timkrebs/ryft/internal/periodization"
@@ -170,15 +172,26 @@ func TestLatestFrozenTDEEFillsForecastGapC26(t *testing.T) {
 		"2026-11-18": {tdee: 2600},
 		"2026-11-20": {tdee: 2800},
 	}
-	if got := latestFrozenTDEE(frozen, day, coachingHistoryDays); got != 2600 {
+	if got := latestFrozenTDEE(frozen, day); got != 2600 {
 		t.Errorf("latest frozen TDEE = %g, want 2600", got)
 	}
 	frozen["2026-11-19"] = frozenCoachDay{}
-	if got := latestFrozenTDEE(frozen, day, 2); got != 2600 {
+	if got := latestFrozenTDEE(frozen, day); got != 2600 {
 		t.Errorf("zero-valued row hid the previous TDEE: %g", got)
 	}
-	if got := latestFrozenTDEE(frozen, day, 1); got != 0 {
-		t.Errorf("TDEE outside lookback: %g", got)
+	if got := latestFrozenTDEE(frozen, utc("2026-11-16T00:00:00Z")); got != 0 {
+		t.Errorf("a row on or after the day was used: %g", got)
+	}
+}
+
+// Review (M3, D346): a forecast older than the 45-day window still seeds the learned expenditure, so a longer gap
+// (a consent lapse) does not restart the account from the prior.
+func TestLatestFrozenTDEEReachesPastTheWindow(t *testing.T) {
+	day := utc("2026-11-20T00:00:00Z")
+	gap := day.AddDate(0, 0, -(coachingHistoryDays + 1)).Format(time.DateOnly)
+	frozen := map[string]frozenCoachDay{gap: {tdee: 2450}, day.Format(time.DateOnly): {tdee: 2800}}
+	if got := latestFrozenTDEE(frozen, day); got != 2450 {
+		t.Errorf("46-day gap: TDEE %g, want 2450", got)
 	}
 }
 
@@ -217,7 +230,95 @@ func TestCoachingREC1DoesNotTuneCaffeineOrAlcohol(t *testing.T) {
 	}
 }
 
+// The planned session keeps counting from its start until measured exercise replaces it (H1, D344): the plan that
+// dropped out at the start shrank the budget while the fueling card was still active.
+func TestPlannedExerciseCountsFromTheStartUntilMeasured(t *testing.T) {
+	day := utc("2026-12-02T00:00:00Z")
+	session := &model.PlannedSession{Start: utc("2026-12-02T08:00:00Z"), Sport: "cycling", Minutes: 240, Class: periodization.Key}
+	rest := *session
+	rest.Class = periodization.Rest
+	phys := energy.Physiology{MassKG: 60, RMR: 1300, GME: .239, MaxHR: 190, RestHR: 50}
+	for _, tc := range []struct {
+		name     string
+		session  *model.PlannedSession
+		measured float64
+		asOf     string
+		counts   bool
+	}{
+		{"before the start", session, 0, "2026-12-02T07:00:00Z", true},
+		{"during the session", session, 0, "2026-12-02T09:30:00Z", true},
+		{"after the end, nothing synced", session, 0, "2026-12-02T13:00:00Z", true},
+		{"a measured workout replaces it", session, 45, "2026-12-02T13:00:00Z", false},
+		{"the day has closed", session, 0, "2026-12-03T00:00:00Z", false},
+		{"no session", nil, 0, "2026-12-02T07:00:00Z", false},
+		{"a rest session", &rest, 0, "2026-12-02T07:00:00Z", false},
+	} {
+		got, ok := plannedExerciseKcal(tc.session, tc.measured, day, utc(tc.asOf), phys)
+		if ok != tc.counts || ok && got <= 0 {
+			t.Errorf("%s: counts=%v kcal=%g, want counts=%v", tc.name, ok, got, tc.counts)
+		}
+	}
+}
+
+// Review (M2, D346): a stored strain of 0 is a measurement and a NULL one is not. Coaching must hand N2R the same
+// two facts as the ordinary path, or a 150-minute easy activity with a heart rate counts 75 load minutes.
+func TestCoachingKeepsMeasuredZeroStrain(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := context.Background()
+	now := utc("2026-11-20T21:00:00Z")
+	day := now.Format(time.DateOnly)
+	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
+	measured, unscored := now.Add(-4*time.Hour), now.AddDate(0, 0, -1).Add(-4*time.Hour)
+	for _, w := range []struct {
+		start  time.Time
+		strain *float64
+	}{{measured, coachingNumber(0)}, {unscored, nil}} {
+		if _, err := root.Exec(ctx, `INSERT INTO workouts(id,user_id,activity,start_at,end_at,avg_hr,energy_kcal,strain)
+			VALUES($1,$2,'walking',$3,$4,95,300,$5)`, uuid.New(), user, w.start, w.start.Add(150*time.Minute), w.strain); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		p, err := readN2RProfile(ctx, tx, user, false)
+		if err != nil {
+			return err
+		}
+		h, err := readN2RHistoryWith(ctx, tx, user, *p, day, day, now, false)
+		if err != nil {
+			return err
+		}
+		var seen int
+		for _, w := range h.Workouts {
+			switch {
+			case w.Start.Equal(measured):
+				seen++
+				if w.Strain == nil || *w.Strain != 0 {
+					t.Errorf("measured zero strain became %v", w.Strain)
+				}
+			case w.Start.Equal(unscored):
+				seen++
+				if w.Strain != nil {
+					t.Errorf("an unscored workout got strain %v", *w.Strain)
+				}
+			}
+		}
+		if seen != 2 {
+			t.Fatalf("workouts in the coaching history: %d of 2", seen)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCoachingBaseSurvivesMissingFrozenForecast(t *testing.T) {
+	// A row two days back is a gap inside the window; a row 46 days back (a consent lapse) is one beyond it (M3).
+	for _, gap := range []int{2, coachingHistoryDays + 1} {
+		t.Run(fmt.Sprintf("%d days", gap), func(t *testing.T) { baseSurvivesForecastGap(t, gap) })
+	}
+}
+
+func baseSurvivesForecastGap(t *testing.T, gap int) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
 	now := utc("2026-11-20T21:00:00Z")
@@ -225,8 +326,8 @@ func TestCoachingBaseSurvivesMissingFrozenForecast(t *testing.T) {
 	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
 	if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_energy_states
 		(user_id,day,goal,model_version,workout_source,sport,tdee_kcal,projected_kcal,gme,tissue_density,plan,captured_at)
-		VALUES($1,$2::date-2,'FAT_LOSS_RECOMP','1.0.0','none','none',2600,2600,.239,7700,'{}',$3)`,
-		user, day, now.AddDate(0, 0, -2)); err != nil {
+		VALUES($1,$2::date-$4::int,'FAT_LOSS_RECOMP','1.0.0','none','none',2600,2600,.239,7700,'{}',$3)`,
+		user, day, now.AddDate(0, 0, -gap), gap); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {

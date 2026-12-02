@@ -55,6 +55,9 @@ type Workout struct {
 	// RPE is the user's session RPE of the workout (D293; 0 = unrated), set by the store from workout_ratings while
 	// the flag recovery.checkin is on, never part of a partner payload. Reconcile carries it to the copy it keeps.
 	RPE float64 `json:"-"`
+	// StrainKnown says Strain was measured even when it is 0: the store sets it for a public.workouts row whose
+	// strain is not NULL (D346). A zero without it is a missing value; a positive Strain is always a measurement.
+	StrainKnown bool `json:"-"`
 	// These Train measurements come from public.workouts and are local to the store.
 	MuscularLoad float64    `json:"-"`
 	SessionID    *uuid.UUID `json:"-"`
@@ -166,8 +169,20 @@ func sliceStrain(strain, share float64) float64 {
 // Model adapts a reconciled interval to the existing N2R workout input.
 func (w Workout) Model() model.Workout {
 	return model.Workout{Activity: Sport(w.Sport), Start: w.Start, End: w.End, Source: w.Source, AvgHR: positive(w.AvgHR),
-		MaxHR: positive(w.MaxHR), DistanceM: positive(w.DistanceM), Strain: positive(w.Strain),
+		MaxHR: positive(w.MaxHR), DistanceM: positive(w.DistanceM), Strain: w.measuredStrain(),
 		MuscularLoad: positive(w.MuscularLoad), SessionID: w.SessionID}
+}
+
+// hasStrain says the workout carries a strain measurement: a positive value, or a measured 0 (D346).
+func (w Workout) hasStrain() bool { return w.StrainKnown || w.Strain > 0 }
+
+// measuredStrain is the strain for the model: nil when unmeasured, a pointer to 0 when 0 was measured.
+func (w Workout) measuredStrain() *float64 {
+	if !w.hasStrain() {
+		return nil
+	}
+	v := w.Strain
+	return &v
 }
 
 func positive(v float64) *float64 {
@@ -229,11 +244,12 @@ func Reconcile(input []Workout) []Workout {
 				rating := hi.RPE == 0 && w.RPE > 0
 				load := hi.MuscularLoad <= 0 && w.MuscularLoad > 0
 				session := hi.SessionID == nil && w.SessionID != nil
-				// A partner file carries no strain; the dropped Apple copy's strain is the session's intensity (D345).
-				strain := hi.Strain <= 0 && w.Strain > 0
+				// A partner file carries no strain; the dropped Apple copy's strain is the session's intensity
+				// (D345), a measured 0 included (D346).
+				strain := !hi.hasStrain() && w.hasStrain()
 				if rating || load || session || strain {
 					if strain {
-						hi.Strain = w.Strain
+						hi.Strain, hi.StrainKnown = w.Strain, true
 					}
 					if rating {
 						hi.RPE = w.RPE
@@ -253,7 +269,7 @@ func Reconcile(input []Workout) []Workout {
 						result[k].SessionID = hi.SessionID
 						if load || strain {
 							piece := hi.Slice(result[k].Start, result[k].End)
-							result[k].MuscularLoad, result[k].Strain = piece.MuscularLoad, piece.Strain
+							result[k].MuscularLoad, result[k].Strain, result[k].StrainKnown = piece.MuscularLoad, piece.Strain, piece.StrainKnown
 						}
 					}
 				}

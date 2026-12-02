@@ -178,3 +178,31 @@ func TestPlanRestDayKeepsCarbohydrateRDA(t *testing.T) {
 		}
 	}
 }
+
+// The day's carbohydrate target never falls below the minimum fueling of the session it prescribes (H1, D344): a
+// 60 kg athlete on a 1,700 kcal base with a four-hour key ride needs at least 240 g during the ride, whether the
+// planned exercise estimate still counts (before the start) or has dropped out (after it).
+func TestCarbTargetCoversSessionFuelingMinimum(t *testing.T) {
+	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	session := &model.PlannedSession{Class: Key, Sport: "cycling", Start: start, Minutes: 240}
+	for name, net := range map[string]float64{"before the start (planned exercise counts)": 1500, "after the start (no exercise yet)": 0} {
+		out := Plan(Input{Profile: model.GoalProfile{Goal: FatLoss}, Day: start.Truncate(24 * time.Hour), Mass: 60, FFM: 45, Base: 1700,
+			NetExercise: net, Session: session, Availability: model.Availability{State: AvailabilityGreen}, Readiness: ReadinessOptimal})
+		if out.Fuel == nil {
+			t.Fatalf("%s: no fueling plan", name)
+		}
+		minimum := out.Fuel.CarbMinGPerH * 4
+		if minimum != 240 {
+			t.Fatalf("%s: fueling minimum %v", name, minimum)
+		}
+		if out.CarbsG < minimum {
+			t.Fatalf("%s: carbs %.0f g below the session's fueling minimum %.0f g: %+v", name, out.CarbsG, minimum, out)
+		}
+		if math.Abs(out.EnergyKcal-4*(out.CarbsG+out.ProteinG)-9*out.FatG) > 1e-8 {
+			t.Fatalf("%s: macros do not sum to the energy target: %+v", name, out)
+		}
+		if net == 0 && (!out.DeficitSuspended || out.DeficitSuspendedReason == nil || *out.DeficitSuspendedReason != deficitMacroFloors) {
+			t.Fatalf("%s: the deficit must be suspended for the floors: %+v", name, out)
+		}
+	}
+}

@@ -107,3 +107,48 @@ func TestReconcileSlicesAndCarriesStrain(t *testing.T) {
 		t.Fatalf("carried strain: %+v", got)
 	}
 }
+
+// Review (M2, D346): a measured strain of 0 stays a measurement through the model, slicing and the transfer from a
+// dropped copy to the partner file that replaces it; an unmeasured strain stays nil.
+func TestMeasuredZeroStrainSurvives(t *testing.T) {
+	start := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	measuredZero := Workout{Provider: HealthKit, ExternalID: "easy", Sport: "walking", Start: start, End: start.Add(150 * time.Minute),
+		AvgHR: 95, Strain: 0, StrainKnown: true}
+	missing := measuredZero
+	missing.StrainKnown = false
+	if m := missing.Model(); m.Strain != nil {
+		t.Fatalf("a missing strain became %v", *m.Strain)
+	}
+	if m := measuredZero.Model(); m.Strain == nil || *m.Strain != 0 {
+		t.Fatalf("a measured zero was dropped: %v", m.Strain)
+	}
+	if m := measuredZero.Slice(start, start.Add(time.Hour)).Model(); m.Strain == nil || *m.Strain != 0 {
+		t.Fatalf("a slice dropped the measured zero: %v", m.Strain)
+	}
+	fit := Workout{Provider: GarminFIT, ExternalID: "fit", Sport: "walking", Start: start, End: start.Add(150 * time.Minute)}
+	got := Reconcile([]Workout{measuredZero, fit})
+	if len(got) != 1 || got[0].Provider != GarminFIT {
+		t.Fatalf("reconciled: %+v", got)
+	}
+	if m := got[0].Model(); m.Strain == nil || *m.Strain != 0 {
+		t.Fatalf("the partner file lost the dropped copy's measured zero: %v", m.Strain)
+	}
+	// A partner file that a better recording covers in part keeps the measurement on its remaining piece.
+	apple := Workout{Provider: HealthKit, ExternalID: "ride", Sport: "cycling", Start: start, End: start.Add(90 * time.Minute),
+		AvgHR: 100, Strain: 0, StrainKnown: true}
+	power := Workout{Provider: GarminFIT, ExternalID: "power", Sport: "cycling", Start: start.Add(time.Hour), End: start.Add(2 * time.Hour), WorkKJ: 500}
+	suunto := Workout{Provider: SuuntoFIT, ExternalID: "suunto", Sport: "cycling", Start: start, End: start.Add(90 * time.Minute)}
+	var pieces int
+	for _, piece := range Reconcile([]Workout{apple, power, suunto}) {
+		if piece.ExternalID != suunto.ExternalID {
+			continue
+		}
+		pieces++
+		if m := piece.Model(); m.Strain == nil || *m.Strain != 0 {
+			t.Fatalf("a piece lost the measured zero: %+v", piece)
+		}
+	}
+	if pieces != 1 {
+		t.Fatalf("the partner file should keep one piece, kept %d", pieces)
+	}
+}

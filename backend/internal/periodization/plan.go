@@ -151,6 +151,10 @@ func Plan(in Input) model.CoachingPlan {
 	// Every day keeps at least the adult reference intake of carbohydrate (130 g, the DRI's RDA), REST and
 	// ZONE2_LOW included (D344, review).
 	carbFloor = max(carbFloor, minimumCarbG)
+	// The day's carbohydrate also covers the session's minimum fueling (D344, review): the card prescribes at least
+	// that much during the work, whatever the exercise estimate says at the time.
+	out.Fuel = fueling(in, class)
+	carbFloor = max(carbFloor, fuelingMinimumG(in, out.Fuel))
 	classCarb = max(classCarb, carbFloor)
 	proteinKcal := protein * kcalCarbsProtein
 	proteinAndCarbFloorKcal := proteinKcal + kcalCarbsProtein*carbFloor
@@ -173,8 +177,24 @@ func Plan(in Input) model.CoachingPlan {
 	// A protective day never trains low (a sick status with optimal readiness, D332).
 	out.TrainLow = in.Profile.TrainLow && risk == AvailabilityGreen && in.Readiness == ReadinessOptimal && class == Zone2 && !protective
 	out.EnergyKcal, out.ProteinG, out.CarbsG, out.FatG = kcal, protein, carb, (kcal-proteinKcal-kcalCarbsProtein*carb)/kcalFat
-	out.Fuel = fueling(in, class)
 	return out
+}
+
+// fuelingMinimumG is the carbohydrate the fueling plan prescribes at its minimum rate for the whole session.
+func fuelingMinimumG(in Input, f *model.FuelingPlan) float64 {
+	if f == nil {
+		return 0
+	}
+	return f.CarbMinGPerH * sessionMinutes(in) / 60
+}
+
+// sessionMinutes is the longer of the measured minutes and the planned session.
+func sessionMinutes(in Input) float64 {
+	minutes := in.Minutes
+	if in.Session != nil {
+		minutes = max(minutes, in.Session.Minutes)
+	}
+	return minutes
 }
 
 func carbsPerKG(class string, recreational bool) float64 {
@@ -198,10 +218,7 @@ func carbsPerKG(class string, recreational bool) float64 {
 }
 
 func fueling(in Input, class string) *model.FuelingPlan {
-	minutes := in.Minutes
-	if in.Session != nil {
-		minutes = max(minutes, in.Session.Minutes)
-	}
+	minutes := sessionMinutes(in)
 	if minutes < 60 && class != Race {
 		return nil
 	}
