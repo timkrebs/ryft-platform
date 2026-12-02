@@ -10014,7 +10014,16 @@ All three are computed on read: no stored number moves, no model version, no res
    occurrence. At midnight it agrees with `DayStartIn` (`internal/localday`, D352). Consecutive days' windows tile on every date, and days without a
    transition are unchanged. Before this, in America/Santiago on 2026-09-06 a 40-minute block ending 20:30 counted as
    that day's nap and in the next night.
-11. **Each heart-rate minute once in the training load** (review item 3). A workout without its own heart-rate curve
+11. **Each heart-rate minute once in the training load** (review item 3). **Reverted** (the owner, 2026-12-02, after the
+   architect's narrow review of #306): `workouts.trimp` is again the average's TRIMP over the whole workout, as before
+   the fix round; user-b's five rides go back to 30.6, 28.7, 55.5, 46.0 and 86.6. The split opened two worse cases than
+   the one it closed: (a) in a zone off the whole hour (Asia/Kolkata) the workout read picks one source per UTC hour and
+   the daily rollup per local date, so a 00:01–00:09 workout could drop from 9.4 TRIMP to 0 while the rollup counts 0
+   for that time; (b) a workout across local midnight (Berlin fixture 23:58–00:30) lost fallback minutes before the next
+   day's rollup counted them (16.5 → 13.9), and a training load ending on the first date never got them back. The
+   double count of a span crossing a workout's start or end (cardio 11.0 for the review case, D321's edge) stays, left
+   for a follow-up that reads the curve the rollups stored rather than recomputing it. The text below is what was tried.
+   A workout without its own heart-rate curve
    keeps `strain` and `zone_minutes` from its average over its whole length (D9). Its `workouts.trimp`, which is all the
    training load adds for an unlisted workout (`cmd/api/days.go` untouched), is the average's TRIMP only over the time
    the date's curve does not credit (each interval up to 5 minutes, within one local date). Review case: a workout

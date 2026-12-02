@@ -312,7 +312,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 		return out, err
 	}
 	out.hrWorkouts = HRCoveredWorkouts(hr, append(before, out.workouts...))
-	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR, d.Location()); err != nil {
+	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR); err != nil {
 		return out, err
 	}
 	return out, e.crossingLoads(ctx, userID, day, d, before, maxHR)
@@ -342,86 +342,42 @@ func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string
 	if err != nil {
 		return err
 	}
-	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR, d.Location())
+	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR)
 }
 
-// workoutLoads stores each workout's load (workoutLoad): its strain and zone
-// minutes, and the trimp the training load adds for it.
-func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64, loc *time.Location) error {
+// workoutLoads stores each workout's load (workoutLoad) with its strain.
+func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64) error {
 	for _, w := range workouts {
-		around, err := e.workoutSamples(ctx, userID, w, loc)
+		// Each workout loads its own window rather than filtering the day's
+		// samples (D22): a 23:20–00:40 run must count its minutes after midnight too,
+		// and match the curve GET /v1/workouts/{id} draws (same whole-hour
+		// window, same source per hour).
+		from, to := SampleWindow(w.Start, WorkoutWindowEnd(w))
+		around, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, from, to)
 		if err != nil {
 			return err
 		}
-		load, trimp := workoutLoad(w, around, rhr, maxHR, loc)
-		if err := e.st.SetWorkoutLoad(ctx, userID, w.ID, strainOf(load, w), trimp, load.ZoneMinutes, ModelVersion); err != nil {
+		load := workoutLoad(w, around, rhr, maxHR)
+		if err := e.st.SetWorkoutLoad(ctx, userID, w.ID, strainOf(load, w), load.TRIMP, load.ZoneMinutes, ModelVersion); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// workoutSamples is the heart rate workoutLoad reads for w. Each workout loads
-// its own window rather than filtering the day's samples (D22): a 23:20–00:40
-// run must count its minutes after midnight too, and match the curve
-// GET /v1/workouts/{id} draws (same whole-hour window, same source per hour).
-// Widened by maxSampleGap on both sides, in whole hours (each hour's source is
-// the one the day's strain chose): a point up to 5 minutes before the start
-// credits into the window. A last point that may credit into the window does so
-// only if its date has a later point (Strain then credits up to 5 minutes from
-// it), so the read goes on to the end of that point's date.
-func (e *Engine) workoutSamples(ctx context.Context, userID uuid.UUID, w model.Workout, loc *time.Location) ([]model.Sample, error) {
-	from, to := SampleWindow(w.Start.Add(-maxSampleGap), WorkoutWindowEnd(w).Add(maxSampleGap))
-	around, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, from, to)
-	// Only an average-heart-rate workout without its own curve reads the spans.
-	if err != nil || len(around) == 0 || w.AvgHR == nil || hasHeartRateInterval(hrPoints(WorkoutSamples(w, around))) {
-		return around, err
-	}
-	pts := collapseHeartRate(DedupSources(around))
-	last := pts[len(pts)-1]
-	if last.Value <= 0 || !last.Start.Before(w.End) || last.Start.Add(maxSampleGap).Before(w.Start) {
-		return around, nil
-	}
-	l := last.Start.In(loc)
-	if dateEnd := DayStartIn(l.Year(), l.Month(), l.Day()+1, loc); dateEnd.After(to) {
-		more, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, to, dateEnd)
-		if err != nil {
-			return nil, err
-		}
-		around = append(around, more...)
-	}
-	return around, nil
-}
-
-// workoutLoad is a workout's load from the heart-rate samples around it: the
-// result whose strain and zone minutes its row shows, and the trimp its row
-// stores (workouts.trimp, what the training load adds for a workout no score
-// row lists, D321).
-//
-// With a usable interval inside its window (WorkoutSamples, sampledWorkout) its
-// own curve is both (D9), and HRCoveredWorkouts lists it: the day's TRIMP holds
-// it. Otherwise the result is the workout's average heart rate over its whole
-// duration (D9, as shown), and the trimp is that average over only the part of
-// the duration the dates' curves do not credit: a span from a point before its
-// start or from its last point inside, which crosses its start or end
-// (curveSpansIn, one date at a time, as each rollup integrates), is in the
-// day's TRIMP already (RFT-186 F3). Such a workout is not listed and the
-// training load adds this trimp, so each minute counts once. Without a span
-// inside, the trimp is the result's; without an average both are zero. around
-// must hold the samples within maxSampleGap of the window and, for its last
-// point, the next one of that point's date (workoutSamples).
-func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64, loc *time.Location) (StrainResult, float64) {
+// workoutLoad is a workout's load from the heart-rate samples around it (cut
+// to its window, WorkoutSamples). Without a usable interval inside it there is no
+// curve to integrate, so the load comes from the workout's average heart rate
+// over its whole duration (D9); without either it is zero.
+func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64) StrainResult {
 	inWindow := hrPoints(WorkoutSamples(w, around))
 	switch {
 	case hasHeartRateInterval(inWindow):
-		load := Strain(inWindow, rhr, maxHR)
-		return load, load.TRIMP
+		return Strain(inWindow, rhr, maxHR)
 	case w.AvgHR != nil:
-		dur := w.End.Sub(w.Start)
-		spans := curveSpansIn(hrPoints(collapseHeartRate(DedupSources(around))), loc)
-		return LoadFromAverage(*w.AvgHR, rhr, maxHR, dur), LoadFromAverage(*w.AvgHR, rhr, maxHR, dur-credited(spans, w.Start, w.End)).TRIMP
+		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start))
 	}
-	return StrainResult{}, 0
+	return StrainResult{}
 }
 
 // activity sums the day's steps and active and basal energy over the local calendar day
