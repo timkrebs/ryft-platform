@@ -30,7 +30,7 @@ import https from 'node:https';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { CACHE, SHARED_HEADERS } from './lib/hosting.mjs';
+import { CACHE, SHARED_HEADERS, germanPaths } from './lib/hosting.mjs';
 
 /** @typedef {{ status: number, headers: [string, string][], body: Buffer, error?: string }} RawResponse */
 /**
@@ -360,6 +360,7 @@ export async function run({ base, www, policyVersion, appleCdn, emulator = false
     ['/impressum', CACHE.pages],
     ['/terms', CACHE.pages],
     ['/support', CACHE.pages],
+    ...germanPaths.map((path) => [`/de${path}`, CACHE.pages]),
   ]) {
     await probe(`${path} is a page`, path, { status: [200], csp: 'marketing', cache, type: HTML });
   }
@@ -376,7 +377,9 @@ export async function run({ base, www, policyVersion, appleCdn, emulator = false
   const redirects = [
     ['/de', '/'],
     ['/de/', '/de'],
-    ['/de/privacy', '/privacy'],
+    ['/de/privacy/', '/de/privacy'],
+    ['/de/science', '/science'],
+    ['/de/licenses', '/licenses'],
     ['/privacy/', '/privacy'],
     ['/privacy.html', '/privacy'],
     ['/admin.html', '/admin'],

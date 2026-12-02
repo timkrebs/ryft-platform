@@ -1,6 +1,6 @@
 .header {
   display: grid;
-  gap: 18px;
+  gap: var(--item-spacing);
   max-width: 46rem;
   padding-block: calc(var(--section-spacing) * 2) calc(var(--section-spacing) * 1.5);
 }
@@ -10,83 +10,51 @@
   color: var(--text-secondary);
 }
 
-.actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--item-spacing);
-  margin-top: 6px;
+.list {
+  max-width: 46rem;
+  padding-inline-start: var(--card-padding);
 }
 
-.actions > a {
-  min-width: 12rem;
+.list li + li,
+.list .list {
+  margin-top: var(--item-spacing);
+}
+
+.sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--item-spacing);
+}
+
+.capabilities {
+  width: 100%;
+  margin-block: var(--item-spacing);
+  border-collapse: collapse;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.capabilities caption {
+  padding-block-end: var(--item-spacing);
+  text-align: start;
+  color: var(--text-secondary);
+}
+
+.capabilities th,
+.capabilities td {
+  padding: var(--item-spacing) var(--item-spacing);
+  border-bottom: var(--hairline) solid var(--separator);
+  text-align: start;
+  vertical-align: top;
+}
+
+.signalNote {
+  display: block;
+  color: var(--text-secondary);
+  font-size: var(--type-callout);
 }
 
 .note {
-  font-size: var(--type-callout);
-  color: var(--text-tertiary);
-}
-
-/* A list of points: neutral dots (a state is a shape, and the colours belong to the metrics). */
-.checks {
-  display: grid;
-  gap: 12px;
   max-width: 46rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.checks li {
-  display: grid;
-  grid-template-columns: 20px 1fr;
-  gap: 12px;
-  font-size: var(--type-headline);
-}
-
-.checks li::before {
-  content: '';
-  width: 10px;
-  height: 10px;
-  margin-top: 0.55em;
-  border-radius: 50%;
-  border: var(--control-outline) solid var(--text-primary);
-}
-
-.steps {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
-  gap: var(--item-spacing);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.steps li {
-  display: grid;
-}
-
-.step {
-  display: grid;
-  align-content: start;
-  gap: 8px;
-  padding: 20px;
-}
-
-.step p {
-  font-size: var(--type-callout);
-  color: var(--text-secondary);
-}
-
-.number {
-  font-size: var(--type-metric);
-  font-weight: var(--type-metric-weight);
-  line-height: 1;
-  color: var(--text-secondary);
-}
-
-.privacy {
-  max-width: 46rem;
-  margin-top: 8px;
   color: var(--text-secondary);
 }

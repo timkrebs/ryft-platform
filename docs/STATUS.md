@@ -1,5 +1,17 @@
 # RYFT platform — status
 
+## RFT-196 German legal pages and public beta (2026-12-02, web D27)
+
+- **Done.** German privacy, terms, Impressum and support drafts, plus public beta pages in English
+  and German. Hosting serves the seven German paths and redirects older English-only paths.
+- **Open.** The owner publishes the German drafts after legal review (which language binds:
+  RFT-156). The beta pages show 1 January 2027 until the repository variable `TESTFLIGHT_URL`
+  supplies the join link at build time. Privacy §2/§3, terms §2/§4 and support still say
+  "invited testers" and "Google sign-in not offered yet": they need the owner's new texts (and,
+  for privacy, his decision on a new version) before the public link goes live.
+- **On merge.** The site job in `deploy.yml` ships the static export when `SITE_DEPLOY` is on.
+  The privacy version and consent stay as they are.
+
 ## RFT-186 RYFT Age follow-ups before testers (2026-12-02, D351, PR #306)
 
 - **Done.** Model 2026.12.2: the latest positive resting HR (a 0 or an omitted value is no reading; ties take the

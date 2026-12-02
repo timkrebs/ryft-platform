@@ -5,7 +5,9 @@
         "http://localhost:8080/",
         "http://localhost:8080/science",
         "http://localhost:8080/beta",
-        "http://localhost:8080/privacy"
+        "http://localhost:8080/privacy",
+        "http://localhost:8080/de/beta",
+        "http://localhost:8080/de/privacy"
       ],
       "numberOfRuns": 3,
       "settings": {
@@ -28,7 +30,7 @@
           }
         },
         {
-          "matchingUrlPattern": "^http://localhost:8080/(science|beta)?$",
+          "matchingUrlPattern": "^http://localhost:8080/(science|beta|de/beta)?$",
           "assertions": { "categories:seo": ["error", { "minScore": 0.9 }] }
         }
       ]

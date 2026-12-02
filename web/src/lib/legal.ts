@@ -49,7 +49,7 @@ export async function loadLegal(locale: Locale, doc: LegalDoc, version?: string)
   return loadMdx<LegalFrontMatter>(rel);
 }
 
-/** Static params for /<doc>/[version]: every version in English (the root locale). */
-export async function versionParams(doc: VersionedDoc) {
-  return (await versionsOf('en', doc)).map((version) => ({ version }));
+/** Static params for the versions available in this locale. */
+export async function versionParams(doc: VersionedDoc, locale: Locale = 'en') {
+  return (await versionsOf(locale, doc)).map((version) => ({ version }));
 }

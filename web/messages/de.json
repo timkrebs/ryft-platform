@@ -1,0 +1,127 @@
+{
+  "site": {
+    "tagline": "Deine ganze Gesundheit.",
+    "description": "RYFT macht aus Herzfrequenz, HRV, Schlaf und Trainings, die deine Uhr oder dein Ring in Apple Health schreibt, tägliche Werte für Bereitschaft, Erholung, Belastung und Schlaf. Gehostet in der EU."
+  },
+  "a11y": {
+    "skip": "Zum Inhalt springen",
+    "home": "RYFT, Startseite",
+    "mainNav": "Hauptnavigation",
+    "footerNav": "Rechtliches und Support"
+  },
+  "nav": {
+    "how": "So funktioniert's",
+    "science": "Wissenschaft",
+    "beta": "Beta"
+  },
+  "footer": {
+    "privacy": "Datenschutz",
+    "terms": "Nutzungsbedingungen",
+    "support": "Support",
+    "licenses": "Lizenzen",
+    "impressum": "Impressum",
+    "wellness": "Wellness, keine medizinische Beratung.",
+    "copyright": "© {year} RYFT",
+    "noTracking": "Keine Cookies, keine Analyse, nichts von Drittanbietern."
+  },
+  "legal": {
+    "draftTitle": "Entwurf – noch nicht in Kraft",
+    "version": "Version {version}",
+    "inForce": "In Kraft seit {date}",
+    "notInForce": "Noch nicht in Kraft",
+    "previous": "Frühere Versionen",
+    "none": "noch keine",
+    "steps": {
+      "title": "Daten exportieren oder löschen, Schritt für Schritt",
+      "export": {
+        "title": "Daten exportieren",
+        "items": [
+          "Öffne RYFT und geh zu Profil.",
+          "Tippe unterhalb der Einstellungen auf „Daten exportieren“.",
+          "Sichere oder teile die JSON-Datei, die dabei entsteht."
+        ]
+      },
+      "delete": {
+        "title": "Konto löschen",
+        "items": [
+          "Öffne RYFT und geh zu Profil.",
+          "Tippe unter Konto auf Konto löschen.",
+          "Bestätige. Alles, was RYFT über dich speichert, wird sofort entfernt."
+        ]
+      }
+    },
+    "contact": {
+      "title": "Schreib uns",
+      "button": "E-Mail an den Support"
+    }
+  },
+  "beta": {
+    "title": "Öffentliche Beta",
+    "description": "Teste die öffentliche RYFT-Beta über TestFlight. Hier erfährst du, was du brauchst, welche Daten in Apple Health ankommen und wie du Feedback sendest.",
+    "heading": "Die öffentliche RYFT-Beta",
+    "lead": "Die öffentliche RYFT-Beta läuft über TestFlight, Apples App zum Testen. Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig. Manche Teile funktionieren möglicherweise noch nicht wie beschrieben.",
+    "who": {
+      "title": "Was du brauchst",
+      "items": [
+        "Ein iPhone mit iOS 18.6 oder neuer.",
+        "Du musst mindestens 16 Jahre alt sein.",
+        "Eine Uhr oder einen Ring, der Herzfrequenz und Schlaf in Apple Health schreibt. Ein iPhone allein zählt Schritte, misst aber keine Herzfrequenz.",
+        "Sag uns Bescheid, wenn dir ein Wert falsch vorkommt."
+      ]
+    },
+    "join": {
+      "title": "So machst du mit",
+      "opens": "Die öffentliche Beta startet am 1. Januar 2027.",
+      "install": "Installiere TestFlight aus dem App Store und öffne dann den RYFT-Link in TestFlight.",
+      "signIn": "Öffne RYFT und melde dich mit Apple oder Google an.",
+      "allow": "Erlaube RYFT den Zugriff auf Apple Health und aktiviere alle Kategorien.",
+      "consent": "Erteile deine Einwilligung in RYFT.",
+      "testflight": "In TestFlight öffnen"
+    },
+    "sources": {
+      "title": "Was in Apple Health ankommt",
+      "caption": "Daten, die {name} an Apple Health sendet",
+      "signal": "Messwert",
+      "availability": "Verfügbarkeit",
+      "limits": "Einschränkungen",
+      "forms": {
+        "watch": "Uhr",
+        "ring": "Ring",
+        "phone": "Telefon"
+      },
+      "statuses": {
+        "yes": "Ja",
+        "partial": "Teilweise",
+        "no": "Nein",
+        "unverified": "Nicht geprüft"
+      },
+      "signals": {
+        "heart_rate": "Herzfrequenz",
+        "hrv": "Herzfrequenzvariabilität (HRV)",
+        "resting_hr": "Ruhepuls",
+        "sleep": "Schlaf",
+        "sleep_stages": "Schlafphasen",
+        "respiratory_rate": "Atemfrequenz",
+        "spo2": "Blutsauerstoff",
+        "workouts": "Trainings",
+        "steps": "Schritte"
+      },
+      "recovery": "Für die Erholung vergleicht RYFT deine nächtliche HRV und deinen Ruhepuls mit deinen persönlichen Vergleichswerten. Wenn deine Datenquelle keine HRV an Apple Health sendet, wie bei Garmin und Oura, bleibt die Erholung in der Kalibrierung. Warten allein hilft nicht. Damit die Kalibrierung enden kann, muss eine Quelle HRV in Apple Health schreiben."
+    },
+    "testers": {
+      "title": "Was du beim Testen machst",
+      "items": [
+        "Trage deine Uhr oder deinen Ring wie gewohnt, auch nachts.",
+        "Vergleiche die Werte damit, wie du dich fühlst, und sag uns Bescheid, wenn sie nicht zusammenpassen.",
+        "Für Feedback über TestFlight machst du in RYFT einen Screenshot."
+      ]
+    },
+    "support": {
+      "title": "Support",
+      "page": "Supportseite"
+    },
+    "privacy": "In der Datenschutzerklärung steht, wie wir die Daten aus der Beta verarbeiten.",
+    "privacyLink": "Datenschutzerklärung",
+    "wellness": "RYFT ist eine Wellness-App, kein Medizinprodukt."
+  }
+}

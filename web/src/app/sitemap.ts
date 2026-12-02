@@ -1,5 +1,5 @@
 import type { MetadataRoute } from 'next';
-import { localePath } from '@/lib/i18n';
+import { localePath, locales, pairedLocale } from '@/lib/i18n';
 import { SINGLE, VERSIONED, loadLegal } from '@/lib/legal';
 import { absoluteUrl } from '@/lib/site';
 
@@ -7,10 +7,14 @@ export const dynamic = 'force-static';
 
 // Published pages only: no drafts, no styleguide, no app-link fallback, no 404.
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const pages = ['/', '/science', '/beta', '/licenses'];
-  for (const doc of [...VERSIONED, ...SINGLE]) {
-    const { data } = await loadLegal('en', doc);
-    if (data.status === 'published') pages.push(`/${doc}`);
+  const pages = ['/', '/science', '/beta', '/licenses', '/de/beta'];
+  for (const locale of locales) {
+    for (const doc of [...VERSIONED, ...SINGLE]) {
+      const path = `/${doc}`;
+      if (locale === 'de' && !pairedLocale(locale, path)) continue;
+      const { data } = await loadLegal(locale, doc);
+      if (data.status === 'published') pages.push(localePath(locale, path));
+    }
   }
-  return pages.map((path) => ({ url: absoluteUrl(localePath('en', path)) }));
+  return pages.map((path) => ({ url: absoluteUrl(path) }));
 }

@@ -1,7 +1,7 @@
 import { PageShell } from '@/components/chrome';
 import { Prose, mdxComponents } from '@/components/prose';
 import { ButtonLink, Card, Container, Label } from '@/components/ui';
-import { format, intlLocale, localePath, messages, type Locale } from '@/lib/i18n';
+import { format, intlLocale, localePath, messages, pairedLocale, type Locale } from '@/lib/i18n';
 import { isDraft, isVersioned, loadLegal, versionsOf, type LegalDoc } from '@/lib/legal';
 import { pageMetadata } from '@/lib/metadata';
 import { SUPPORT_EMAIL } from '@/lib/site';
@@ -12,21 +12,18 @@ const docPath = (doc: LegalDoc, version?: string) => (version ? `/${doc}/${versi
 export async function legalMetadata(locale: Locale, doc: LegalDoc, version?: string) {
   const { data } = await loadLegal(locale, doc, version);
   const latest = isVersioned(doc) ? (await versionsOf(locale, doc))[0] : undefined;
-  const meta = pageMetadata({
-    locale,
-    path: docPath(doc, version),
-    title: data.title,
-    // Drafts stay out of search engines until the user publishes them.
-    noindex: isDraft(data),
-  });
-  // The newest version's permalink points at /<doc> as the canonical page.
-  if (version && version === latest) {
-    meta.alternates = {
-      ...meta.alternates,
-      canonical: pageMetadata({ locale, path: docPath(doc) }).alternates?.canonical,
-    };
+  const path = docPath(doc, version);
+  const canonical = version === latest ? docPath(doc) : path;
+  const other = pairedLocale(locale, path);
+  const noindex = isDraft(data);
+  let translations;
+  if (!noindex && other && !isDraft((await loadLegal(other, doc, version)).data)) {
+    const otherLatest = isVersioned(doc) ? (await versionsOf(other, doc))[0] : undefined;
+    const ownPath = localePath(locale, canonical);
+    const otherPath = localePath(other, version === otherLatest ? docPath(doc) : path);
+    translations = locale === 'en' ? { en: ownPath, de: otherPath } : { de: ownPath, en: otherPath };
   }
-  return meta;
+  return pageMetadata({ locale, path, canonicalPath: canonical, title: data.title, noindex, translations });
 }
 
 export async function LegalPage({
@@ -48,7 +45,10 @@ export async function LegalPage({
       new Date(`${iso}T00:00:00Z`),
     );
   const draft = isDraft(data);
-  const older = versions.filter((v) => v !== shown);
+  // Every version exists in English (the root locale); a translation lists them all, and
+  // localePath() sends a version without a translation to its English permalink.
+  const allVersions = isVersioned(doc) ? await versionsOf('en', doc) : [];
+  const older = allVersions.filter((v) => v !== shown);
   return (
     <PageShell locale={locale} path={docPath(doc, version)}>
       <Container narrow className={styles.page}>
@@ -89,9 +89,10 @@ export async function LegalPage({
               </span>
             </p>
           )}
-          {version && version !== current && (
+          {locale === 'en' && version && version !== current && (
             <p className={styles.archived}>
-              {t.legal.archived} <a href={localePath(locale, docPath(doc))}>{t.legal.toCurrent}</a>
+              {messages(locale).legal.archived}{' '}
+              <a href={localePath(locale, docPath(doc))}>{messages(locale).legal.toCurrent}</a>
             </p>
           )}
         </header>

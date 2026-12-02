@@ -3,7 +3,7 @@ import { Mark } from '@/components/Mark';
 import { Prose, mdxComponents } from '@/components/prose';
 import { Container, Group, GroupLink, Label } from '@/components/ui';
 import { loadMdx } from '@/lib/content';
-import { format, intlLocale, messages, type Locale } from '@/lib/i18n';
+import { format, intlLocale, messages } from '@/lib/i18n';
 import { pageMetadata } from '@/lib/metadata';
 import styles from './Science.module.css';
 
@@ -21,12 +21,12 @@ const SECTIONS = [
   'limitations',
 ] as const;
 
-export async function scienceMetadata(locale: Locale) {
+export async function scienceMetadata(locale: 'en') {
   const { data } = await loadMdx<ScienceFrontMatter>(`science/${locale}.mdx`);
   return pageMetadata({ locale, path: '/science', title: data.title, description: data.description });
 }
 
-export async function SciencePage({ locale }: { locale: Locale }) {
+export async function SciencePage({ locale }: { locale: 'en' }) {
   const t = messages(locale);
   const { data, Content } = await loadMdx<ScienceFrontMatter>(`science/${locale}.mdx`);
   const checked = new Intl.DateTimeFormat(intlLocale(locale), { dateStyle: 'long', timeZone: 'UTC' }).format(

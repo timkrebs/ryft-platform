@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 const LEGAL = 'content/legal';
 // portedFrom paths are relative to the repository root (web/..); RYFT_ROOT overrides it.
 const RYFT = resolve(process.env.RYFT_ROOT ?? '..');
-const locales = ['en'] as const;
+const locales = ['en', 'de'] as const;
 
 type Front = {
   title: string;
@@ -83,6 +83,35 @@ describe('legal content', () => {
         expect.stringMatching(/^terms\//),
       ]),
     );
+  });
+
+  // A German page is the same version as its English page in a second language (web D27):
+  // no new policy version and no new consent, and it never outlives the English version.
+  describe('German translations', () => {
+    for (const rel of files('de')) {
+      it(`de/${rel} has an English page of the same version`, () => {
+        expect(existsSync(join(LEGAL, 'en', rel)), `en/${rel}`).toBe(true);
+        expect((read('de', rel).data as Front).version).toBe((read('en', rel).data as Front).version);
+      });
+    }
+
+    it('translate only the newest English version of privacy and terms', () => {
+      for (const doc of ['privacy', 'terms']) {
+        const de = files('de').filter((f) => f.startsWith(`${doc}/`));
+        const newestEn = files('en')
+          .filter((f) => f.startsWith(`${doc}/`))
+          .sort()
+          .at(-1);
+        for (const f of de) expect(f, `de/${f} is not the newest English version`).toBe(newestEn);
+      }
+    });
+
+    it('stay drafts with no effective date until the owner publishes them', () => {
+      for (const rel of files('de')) {
+        const front = read('de', rel).data as Front;
+        if (front.status === 'draft') expect(front.effective, `de/${rel}`).toBeNull();
+      }
+    });
   });
 
   for (const locale of locales) {

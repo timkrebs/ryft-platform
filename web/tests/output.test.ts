@@ -162,16 +162,79 @@ describe.skipIf(!built)('built site', () => {
     expect(sitemap).toContain('<loc>https://ryftlab.de/science</loc>');
   });
 
-  it('is English only: no German pages, no hreflang alternates (web D18)', () => {
+  it('exports the seven German pages, with language links and indexable beta alternates', () => {
+    const german = [
+      'beta',
+      'privacy',
+      'privacy/2026-12-01',
+      'terms',
+      'terms/2026-11-26',
+      'impressum',
+      'support',
+    ];
     expect(existsSync(join(OUT, 'de.html'))).toBe(false);
-    expect(existsSync(join(OUT, 'de'))).toBe(false);
-    for (const f of ['index.html', 'science.html', 'privacy.html']) {
-      const page = readFileSync(join(OUT, f), 'utf8');
-      expect(page, f).not.toMatch(/hrefLang=/i);
-      expect(page, f).toContain('<html lang="en"');
-      expect(page, f).toMatch(/<link rel="canonical" href="https:\/\/ryftlab\.de[/"]/);
+    expect([...files(join(OUT, 'de'))].filter((f) => f.endsWith('.html')).sort()).toEqual(
+      german.map((path) => join(OUT, 'de', `${path}.html`)).sort(),
+    );
+    const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
+    for (const path of german) {
+      const de = readFileSync(join(OUT, 'de', `${path}.html`), 'utf8');
+      const en = readFileSync(join(OUT, `${path}.html`), 'utf8');
+      const alias = path.split('/')[0];
+      expect(de, path).toContain('<html lang="de"');
+      expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${alias}"`);
+      expect(de, path).toContain('property="og:locale" content="de_DE"');
+      expect(de, path).toContain('property="og:image" content="https://ryftlab.de/og/en.png"');
+      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${path}"[^>]*>English</a>`));
+      expect(en, path).toMatch(new RegExp(`<a[^>]*href="/de/${path}"[^>]*>Deutsch</a>`));
+      if (de.includes('Entwurf – noch nicht in Kraft')) {
+        expect(de, path).toMatch(/<meta name="robots" content="noindex/);
+        expect(de, path).toContain('Welche Sprachfassung verbindlich ist, klärt der Anwalt');
+        expect(de, path).not.toContain('rel="alternate"');
+        expect(en, path).not.toContain('rel="alternate"');
+        expect(sitemap, path).not.toContain(`<loc>https://ryftlab.de/de/${path}</loc>`);
+      }
     }
-    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).not.toContain('/de');
+    for (const path of ['beta', 'de/beta']) {
+      const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
+      for (const [locale, url] of [
+        ['en', 'beta'],
+        ['de', 'de/beta'],
+        ['x-default', 'beta'],
+      ]) {
+        expect(page).toMatch(
+          new RegExp(`<link rel="alternate" hreflang="${locale}" href="https://ryftlab.de/${url}"`, 'i'),
+        );
+      }
+      expect(page).not.toMatch(/<meta name="robots" content="noindex/);
+    }
+    expect(sitemap).toContain('<loc>https://ryftlab.de/de/beta</loc>');
+    for (const path of ['index', 'science', 'privacy/2026-10-20', 'terms/2026-10-20', 'licenses']) {
+      const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
+      expect(page, path).not.toMatch(/hrefLang=/i);
+      expect(page, path).toContain('<html lang="en"');
+    }
+  });
+
+  it('exports the TestFlight button only when a join link is set, and the opening date until then', () => {
+    const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim();
+    for (const [path, date, button, privacy] of [
+      ['beta', '1 January 2027', 'Open in TestFlight', '/privacy'],
+      ['de/beta', '1. Januar 2027', 'In TestFlight öffnen', '/de/privacy'],
+    ]) {
+      const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
+      expect(page).toContain(`href="${privacy}"`);
+      expect(page).toContain('href="mailto:');
+      expect(page).not.toContain('subject=');
+      if (url) {
+        expect(page).toContain(url.replaceAll('&', '&amp;'));
+        expect(page).toContain(button);
+        expect(page).not.toContain(date);
+      } else {
+        expect(page).toContain(date);
+        expect(page).not.toContain(button);
+      }
+    }
   });
 
   it('lists the app’s and the site’s components with their licences on /licenses', () => {

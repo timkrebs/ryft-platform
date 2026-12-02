@@ -1,0 +1,365 @@
+{
+  "health_access": {
+    "steps": {
+      "en": ["Open Health → Summary → your picture → Apps → RYFT.", "Tap Turn On All."],
+      "de": ["Öffne Health → Zusammenfassung → dein Bild → Apps → RYFT.", "Tippe auf „Alle aktivieren“."]
+    }
+  },
+  "trackers": [
+    {
+      "id": "apple_watch",
+      "name": "Apple Watch",
+      "form": "watch",
+      "capabilities": {
+        "heart_rate": "yes",
+        "hrv": "yes",
+        "resting_hr": "yes",
+        "sleep": "yes",
+        "sleep_stages": "yes",
+        "respiratory_rate": "yes",
+        "spo2": "partial",
+        "workouts": "yes",
+        "steps": "yes"
+      },
+      "capability_notes": {},
+      "limits": {
+        "en": [
+          "Blood oxygen needs Apple Watch Series 6 or later or any Ultra. It isn't available on Apple Watch SE.",
+          "Breathing rate isn't available for users under 13."
+        ],
+        "de": [
+          "Blutsauerstoff braucht Apple Watch Series 6 oder später oder eine beliebige Ultra. Auf der Apple Watch SE ist es nicht verfügbar.",
+          "Atemfrequenz ist für Nutzer unter 13 Jahren nicht verfügbar."
+        ]
+      }
+    },
+    {
+      "id": "garmin",
+      "name": "Garmin",
+      "form": "watch",
+      "capabilities": {
+        "heart_rate": "yes",
+        "hrv": "no",
+        "resting_hr": "yes",
+        "sleep": "yes",
+        "sleep_stages": "yes",
+        "respiratory_rate": "no",
+        "spo2": "no",
+        "workouts": "yes",
+        "steps": "yes"
+      },
+      "capability_notes": {
+        "hrv": { "en": "Garmin keeps HRV in its own app.", "de": "Garmin behält HRV in seiner eigenen App." },
+        "resting_hr": {
+          "en": "One value per day, written at midnight.",
+          "de": "Ein Wert pro Tag, um Mitternacht geschrieben."
+        },
+        "respiratory_rate": {
+          "en": "Garmin doesn't send breathing rate to Apple Health.",
+          "de": "Garmin sendet Atemfrequenz nicht an Apple Health."
+        },
+        "spo2": {
+          "en": "Garmin doesn't send blood oxygen to Apple Health.",
+          "de": "Garmin sendet Blutsauerstoff nicht an Apple Health."
+        }
+      },
+      "limits": {
+        "en": [
+          "Garmin Connect doesn't send HRV, breathing rate or blood oxygen to Apple Health.",
+          "Workout heart rate arrives as high and low values only, and GPS tracks aren't sent.",
+          "Connect doesn't appear in Apple Health if only an Edge bike computer is registered to your Garmin account."
+        ],
+        "de": [
+          "Garmin Connect sendet HRV, Atemfrequenz oder Blutsauerstoff nicht an Apple Health.",
+          "Trainings-Herzfrequenz kommt nur als höchster und niedrigster Wert an, GPS-Tracks werden nicht gesendet.",
+          "Connect erscheint nicht in Apple Health, wenn nur ein Edge-Fahrradcomputer bei deinem Garmin-Konto registriert ist."
+        ]
+      }
+    },
+    {
+      "id": "oura",
+      "name": "Oura",
+      "form": "ring",
+      "capabilities": {
+        "heart_rate": "yes",
+        "hrv": "no",
+        "resting_hr": "no",
+        "sleep": "yes",
+        "sleep_stages": "yes",
+        "respiratory_rate": "yes",
+        "spo2": "no",
+        "workouts": "yes",
+        "steps": "yes"
+      },
+      "capability_notes": {
+        "hrv": {
+          "en": "Oura doesn't export HRV to Apple Health.",
+          "de": "Oura sendet HRV nicht an Apple Health."
+        },
+        "resting_hr": {
+          "en": "Oura doesn't export resting heart rate to Apple Health.",
+          "de": "Oura sendet Ruhepuls nicht an Apple Health."
+        },
+        "spo2": {
+          "en": "Oura doesn't send blood oxygen to Apple Health.",
+          "de": "Oura sendet Blutsauerstoff nicht an Apple Health."
+        }
+      },
+      "limits": {
+        "en": [
+          "Oura doesn't send HRV, resting heart rate or blood oxygen to Apple Health.",
+          "Breathing rate arrives as one nightly average.",
+          "On Gen3 and later rings, Apple Health sync needs an active Oura membership."
+        ],
+        "de": [
+          "Oura sendet HRV, Ruhepuls oder Blutsauerstoff nicht an Apple Health.",
+          "Atemfrequenz kommt als durchschnittlicher Wert pro Nacht an.",
+          "Bei Gen3-Ringen und später braucht die Apple-Health-Synchronisierung eine aktive Oura-Mitgliedschaft."
+        ]
+      }
+    },
+    {
+      "id": "polar",
+      "name": "Polar",
+      "form": "watch",
+      "capabilities": {
+        "heart_rate": "partial",
+        "hrv": "no",
+        "resting_hr": "no",
+        "sleep": "yes",
+        "sleep_stages": "no",
+        "respiratory_rate": "no",
+        "spo2": "no",
+        "workouts": "yes",
+        "steps": "yes"
+      },
+      "capability_notes": {
+        "heart_rate": {
+          "en": "Polar sends heart rate for workouts only.",
+          "de": "Polar sendet Herzfrequenz nur für Trainings."
+        }
+      },
+      "limits": {
+        "en": [
+          "Polar Flow sends heart rate for workouts only, with no all-day heart rate.",
+          "Polar Flow doesn't send HRV, resting heart rate, sleep stages, breathing rate or blood oxygen."
+        ],
+        "de": [
+          "Polar Flow sendet Herzfrequenz nur für Trainings, ohne tägliche Herzfrequenz.",
+          "Polar Flow sendet HRV, Ruhepuls, Schlafphasen, Atemfrequenz oder Blutsauerstoff nicht."
+        ]
+      }
+    },
+    {
+      "id": "suunto",
+      "name": "Suunto",
+      "form": "watch",
+      "capabilities": {
+        "heart_rate": "unverified",
+        "hrv": "unverified",
+        "resting_hr": "unverified",
+        "sleep": "unverified",
+        "sleep_stages": "unverified",
+        "respiratory_rate": "unverified",
+        "spo2": "unverified",
+        "workouts": "unverified",
+        "steps": "unverified"
+      },
+      "capability_notes": {},
+      "limits": {
+        "en": ["Suunto doesn't publish what its app sends to Apple Health. Check sync shows what arrives."],
+        "de": [
+          "Suunto veröffentlicht nicht, was ihre App an Apple Health sendet. Die Sync-Prüfung zeigt, was ankommt."
+        ]
+      }
+    },
+    {
+      "id": "coros",
+      "name": "COROS",
+      "form": "watch",
+      "capabilities": {
+        "heart_rate": "yes",
+        "hrv": "no",
+        "resting_hr": "no",
+        "sleep": "yes",
+        "sleep_stages": "unverified",
+        "respiratory_rate": "no",
+        "spo2": "no",
+        "workouts": "yes",
+        "steps": "yes"
+      },
+      "capability_notes": {},
+      "limits": {
+        "en": ["COROS doesn't send HRV, resting heart rate, breathing rate or blood oxygen to Apple Health."],
+        "de": ["COROS sendet HRV, Ruhepuls, Atemfrequenz oder Blutsauerstoff nicht an Apple Health."]
+      }
+    },
+    {
+      "id": "withings",
+      "name": "Withings",
+      "form": "watch",
+      "capabilities": {
+        "heart_rate": "partial",
+        "hrv": "unverified",
+        "resting_hr": "unverified",
+        "sleep": "unverified",
+        "sleep_stages": "unverified",
+        "respiratory_rate": "unverified",
+        "spo2": "unverified",
+        "workouts": "unverified",
+        "steps": "unverified"
+      },
+      "capability_notes": {},
+      "limits": {
+        "en": [
+          "Accounts created on or after 13 October 2026 need a Withings+ subscription to send data to Apple Health.",
+          "Heart rate from the under-mattress sleep sensor doesn't reach Apple Health."
+        ],
+        "de": [
+          "Konten, die am oder nach dem 13. Oktober 2026 erstellt wurden, brauchen ein Withings+-Abonnement, um Daten an Apple Health zu senden.",
+          "Herzfrequenz vom Unter-Matratzen-Schlaf-Sensor erreicht Apple Health nicht."
+        ]
+      }
+    },
+    {
+      "id": "amazfit",
+      "name": "Amazfit (Zepp)",
+      "form": "watch",
+      "capabilities": {
+        "heart_rate": "unverified",
+        "hrv": "partial",
+        "resting_hr": "unverified",
+        "sleep": "unverified",
+        "sleep_stages": "unverified",
+        "respiratory_rate": "unverified",
+        "spo2": "unverified",
+        "workouts": "yes",
+        "steps": "unverified"
+      },
+      "capability_notes": {
+        "hrv": {
+          "en": "Amazfit Balance 2 series only, since August 2026.",
+          "de": "Nur Amazfit Balance 2-Serie ab August 2026."
+        }
+      },
+      "limits": {
+        "en": [
+          "HRV reaches Apple Health only from the Amazfit Balance 2 series.",
+          "Amazfit doesn't publish a full list of what Zepp sends to Apple Health. Check sync shows what arrives."
+        ],
+        "de": [
+          "HRV erreicht Apple Health nur von der Amazfit Balance 2-Serie.",
+          "Amazfit veröffentlicht keine vollständige Liste, was Zepp an Apple Health sendet. Die Sync-Prüfung zeigt, was ankommt."
+        ]
+      }
+    },
+    {
+      "id": "ultrahuman",
+      "name": "Ultrahuman",
+      "form": "ring",
+      "capabilities": {
+        "heart_rate": "yes",
+        "hrv": "unverified",
+        "resting_hr": "unverified",
+        "sleep": "unverified",
+        "sleep_stages": "unverified",
+        "respiratory_rate": "unverified",
+        "spo2": "unverified",
+        "workouts": "yes",
+        "steps": "unverified"
+      },
+      "capability_notes": {},
+      "limits": {
+        "en": [
+          "Ultrahuman doesn't publish a list of what it sends to Apple Health. Check sync shows what arrives."
+        ],
+        "de": [
+          "Ultrahuman veröffentlicht keine Liste, was an Apple Health gesendet wird. Die Sync-Prüfung zeigt, was ankommt."
+        ]
+      }
+    },
+    {
+      "id": "fitbit",
+      "name": "Fitbit",
+      "form": "watch",
+      "capabilities": {
+        "heart_rate": "yes",
+        "hrv": "no",
+        "resting_hr": "yes",
+        "sleep": "yes",
+        "sleep_stages": "yes",
+        "respiratory_rate": "yes",
+        "spo2": "yes",
+        "workouts": "yes",
+        "steps": "yes"
+      },
+      "capability_notes": {},
+      "limits": {
+        "en": [
+          "Google Health doesn't send HRV to Apple Health.",
+          "Needs iOS 16.4 or later and an adult Google Account."
+        ],
+        "de": [
+          "Google Health sendet HRV nicht an Apple Health.",
+          "Braucht iOS 16.4 oder später und ein erwachsenes Google-Konto."
+        ]
+      }
+    },
+    {
+      "id": "samsung_galaxy_watch",
+      "name": "Samsung Galaxy Watch",
+      "form": "watch",
+      "capabilities": {
+        "heart_rate": "no",
+        "hrv": "no",
+        "resting_hr": "no",
+        "sleep": "no",
+        "sleep_stages": "no",
+        "respiratory_rate": "no",
+        "spo2": "no",
+        "workouts": "no",
+        "steps": "no"
+      },
+      "capability_notes": {},
+      "limits": {
+        "en": [
+          "Galaxy Watch4, Watch5, Watch6, Watch7, Watch Ultra and Watch FE don't work with iPhone. Samsung says they rely on Google Play services.",
+          "RYFT can't read Galaxy Watch data on iPhone today."
+        ],
+        "de": [
+          "Galaxy Watch4, Watch5, Watch6, Watch7, Watch Ultra und Watch FE funktionieren nicht mit dem iPhone. Samsung sagt, dass sie Google Play Services benötigen.",
+          "RYFT kann Samsung Galaxy Watch-Daten auf dem iPhone derzeit nicht lesen."
+        ]
+      }
+    },
+    {
+      "id": "iphone",
+      "name": "Just my iPhone",
+      "form": "phone",
+      "capabilities": {
+        "heart_rate": "partial",
+        "hrv": "no",
+        "resting_hr": "no",
+        "sleep": "partial",
+        "sleep_stages": "no",
+        "respiratory_rate": "no",
+        "spo2": "no",
+        "workouts": "partial",
+        "steps": "yes"
+      },
+      "capability_notes": {},
+      "limits": {
+        "en": [
+          "Without a wearable, iPhone records no heart rate, HRV, resting heart rate, sleep stages, breathing rate or blood oxygen.",
+          "Sleep is an estimate of time in bed from your sleep schedule.",
+          "Heart rate arrives only during workouts with AirPods Pro 3."
+        ],
+        "de": [
+          "Ohne tragbares Gerät erfasst das iPhone keine Herzfrequenz, HRV, Ruhepuls, Schlafphasen, Atemfrequenz oder Blutsauerstoff.",
+          "Schlaf ist eine Schätzung der Bettzeit basierend auf deinem Schlafplan.",
+          "Herzfrequenz kommt nur während Trainings mit AirPods Pro 3 an."
+        ]
+      }
+    }
+  ]
+}

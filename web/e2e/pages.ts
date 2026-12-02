@@ -1,4 +1,6 @@
-// Every page of the site (English only, web D18).
+import { germanPaths } from '../scripts/lib/hosting.mjs';
+
+// Every page of the site.
 export const PAGES: { path: string }[] = [
   { path: '/' },
   { path: '/science' },
@@ -12,6 +14,7 @@ export const PAGES: { path: string }[] = [
   { path: '/licenses' },
   { path: '/styleguide' },
   { path: '/open' },
+  ...germanPaths.map((path) => ({ path: `/de${path}` })),
 ];
 
 export const ALL = PAGES.map((p) => p.path);

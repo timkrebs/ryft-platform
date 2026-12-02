@@ -4,7 +4,7 @@
 import type { ReactNode } from 'react';
 import { Logo, Lockup } from './Brand';
 import { Container, Group, GroupLink } from './ui';
-import { format, localePath, messages, type Locale } from '@/lib/i18n';
+import { format, localePath, messages, pairedLocale, type Locale } from '@/lib/i18n';
 import { BUILD_YEAR } from '@/lib/site';
 import styles from './chrome.module.css';
 
@@ -23,7 +23,7 @@ export function PageShell({ locale, path, children, landing = false }: ShellProp
       <a className="skip-link" href="#main">
         {t.a11y.skip}
       </a>
-      {landing ? <LandingHeader locale={locale} /> : <Header locale={locale} path={path} />}
+      {landing ? <LandingHeader /> : <Header locale={locale} path={path} />}
       <main id="main" tabIndex={-1} className={styles.main}>
         {children}
       </main>
@@ -72,15 +72,15 @@ function Header({ locale, path }: Omit<ShellProps, 'children'>) {
   );
 }
 
-function LandingHeader({ locale }: { locale: Locale }) {
-  const t = messages(locale);
+function LandingHeader() {
+  const t = messages('en');
   const links = [
     ['#scores', t.home.scores.label],
     ['#features', t.home.redesign.featuresLabel],
     ['#how', t.nav.how],
     ['#science', t.nav.science],
   ];
-  const beta = localePath(locale, '/beta');
+  const beta = '/beta';
   const nav = (
     <nav aria-label={t.a11y.mainNav}>
       <ul>
@@ -95,7 +95,7 @@ function LandingHeader({ locale }: { locale: Locale }) {
 
   return (
     <header className={styles.landingHeader}>
-      <a href={localePath(locale, '/')} className={styles.home} aria-label={t.a11y.home}>
+      <a href="/" className={styles.home} aria-label={t.a11y.home}>
         <Logo size={29} />
       </a>
       <div className={styles.landingNav}>{nav}</div>
@@ -115,6 +115,7 @@ function LandingHeader({ locale }: { locale: Locale }) {
 
 function Footer({ locale, path, landing }: Omit<ShellProps, 'children'>) {
   const t = messages(locale);
+  const other = pairedLocale(locale, path);
   const link = (p: string) => localePath(locale, p);
   const items: [string, string][] = [
     [link('/privacy'), t.footer.privacy],
@@ -162,6 +163,11 @@ function Footer({ locale, path, landing }: Omit<ShellProps, 'children'>) {
         <div className={styles.footerMeta}>
           <p>{format(t.footer.copyright, { year: BUILD_YEAR })}</p>
           <p>{t.footer.noTracking}</p>
+          {other && (
+            <a href={localePath(other, path)} hrefLang={other} lang={other}>
+              {other === 'de' ? 'Deutsch' : 'English'}
+            </a>
+          )}
         </div>
       </Container>
     </footer>

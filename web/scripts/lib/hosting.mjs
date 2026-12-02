@@ -14,12 +14,53 @@
 // matches the whole path or searches it. ANY is any character, a line break included: `.` stops at
 // \n in RE2 and in JavaScript, and a decoded path may hold one.
 import { adminPolicy, policy } from './csp.mjs';
+import { resolve } from 'node:path';
+import { readGermanPaths } from './german-paths.mjs';
+
+export const germanPaths = readGermanPaths(resolve(import.meta.dirname, '../..'));
 
 const ANY = '[\\s\\S]';
 // #156: what a redirect may put into Location. It starts with a letter or digit, so Location never
 // begins with "//" or "/\" (another host to a browser), and holds no backslash, space or control
 // character.
 const SAFE = '[A-Za-z0-9][A-Za-z0-9/._-]*';
+
+const LETTERS_AND_DIGITS = ['ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz', '0123456789'];
+const NON_SLASH = [...LETTERS_AND_DIGITS, '.', '_', '-'];
+const SAFE_END = `[A-Za-z0-9/._-]*[A-Za-z0-9._-]`;
+
+// Keep the pattern compact by emitting runs of allowed characters as ranges.
+function characterClass(alphabet, excluded) {
+  const ranges = alphabet.flatMap((run) =>
+    run.split('').reduce((ranges, char, index) => {
+      if (excluded.has(char)) return ranges;
+      if (index && !excluded.has(run[index - 1])) ranges.at(-1).push(char);
+      else ranges.push([char]);
+      return ranges;
+    }, []),
+  );
+  return ranges.map((chars) => (chars.length > 2 ? `${chars[0]}-${chars.at(-1)}` : chars.join(''))).join('');
+}
+
+// Walk the prefixes of the German paths. A safe English-only path either ends
+// at a non-German prefix or departs from the tree at the next character. Slash
+// endings are handled by the preceding trailing-slash redirect.
+function englishOnly(paths, prefix = '') {
+  const next = new Set(paths.filter(Boolean).map((path) => path[0]));
+  const other = characterClass(prefix ? NON_SLASH : LETTERS_AND_DIGITS, next);
+  const alternatives = [];
+  if (prefix && !prefix.endsWith('/') && !paths.includes('')) alternatives.push('');
+  if (other) alternatives.push(`[${other}](?:${SAFE_END})?`);
+  if (prefix && !next.has('/')) alternatives.push(`/${SAFE_END}`);
+  for (const character of next) {
+    const suffixes = paths.filter((path) => path.startsWith(character)).map((path) => path.slice(1));
+    const literal = character === '.' ? '[.]' : character;
+    alternatives.push(`${literal}${englishOnly(suffixes, prefix + character)}`);
+  }
+  return `(?:${alternatives.join('|')})`;
+}
+
+const ENGLISH_ONLY = englishOnly(germanPaths.map((path) => path.slice(1)));
 
 /** The first path segments of the app's universal links (the AASA); a device without the app gets open.html. */
 export const APP_LINKS = ['day', 'sleep', 'insights', 'journal', 'train', 'auth', 'invite'];
@@ -107,7 +148,7 @@ export function firebaseJson({ hashes, adminHashes, config }) {
       redirects: [
         { regex: `^/(?P<p>${SAFE})/$`, destination: '/:p', type: 301 },
         { source: '/de', destination: '/', type: 301 },
-        { regex: `^/de/(?P<p>${SAFE})$`, destination: '/:p', type: 301 },
+        { regex: `^/de/(?P<p>${ENGLISH_ONLY})$`, destination: '/:p', type: 301 },
       ],
       rewrites: [{ regex: `^/(${APP_LINKS.join('|')})(/.*)?$`, destination: '/open.html' }],
       headers: [
@@ -121,7 +162,7 @@ export function firebaseJson({ hashes, adminHashes, config }) {
         // After /_next/static/ and before /de and the app links, as nginx's locations ranked them.
         cache(`^/${ANY}*\\.(?:${DAY_EXTENSIONS.join('|')})$`, CACHE.files),
         // Exactly the paths redirects 2 and 3 answer.
-        cache(`^/de(?:/${SAFE})?$`, CACHE.german),
+        cache(`^/de(?:/${ENGLISH_ONLY})?$`, CACHE.german),
         cache(`^/(?:${APP_LINKS.join('|')})(?:/${ANY}*)?$`, CACHE.never),
         cache('^/privacy$', CACHE.inForce),
         {

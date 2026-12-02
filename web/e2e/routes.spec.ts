@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { sitePath } from '../scripts/check-hosting.mjs';
+import { germanPaths } from '../scripts/lib/hosting.mjs';
 
 // The URLs the app links to, the AASA, and how Firebase Hosting answers around them (its emulator:
 // npm run e2e:hosting, web D19). What Hosting's docs leave open (header merging, headers on
@@ -14,16 +15,28 @@ test.describe('routes the app depends on', () => {
     });
   }
 
-  // The German pages are gone (web D18); older builds of the app still link to /de/….
+  for (const path of germanPaths) {
+    test(`/de${path} is a German page with a language link`, async ({ page }) => {
+      const res = await page.goto(`/de${path}`);
+      expect(res?.status()).toBe(200);
+      expect(res?.headers()['cache-control']).toBe('public, max-age=300');
+      expect(res?.headers()['content-security-policy']).toContain("script-src 'none';");
+      await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+      const other = page.getByRole('link', { name: 'English', exact: true });
+      await expect(other).toHaveAttribute('href', path);
+      await expect(other).toHaveAttribute('hreflang', 'en');
+      await expect(other).toHaveAttribute('lang', 'en');
+      await other.click();
+      const german = page.getByRole('link', { name: 'Deutsch', exact: true });
+      await expect(german).toHaveAttribute('href', `/de${path}`);
+      await expect(german).toHaveAttribute('hreflang', 'de');
+      await expect(german).toHaveAttribute('lang', 'de');
+    });
+  }
   test('the old German URLs redirect to the English page', async ({ request, baseURL }) => {
     for (const [from, to] of [
       ['/de', '/'],
-      ['/de/privacy', '/privacy'],
-      ['/de/terms', '/terms'],
-      ['/de/impressum', '/impressum'],
-      ['/de/support', '/support'],
       ['/de/science', '/science'],
-      ['/de/beta', '/beta'],
       ['/de/licenses', '/licenses'],
       ['/de/privacy/2026-10-20', '/privacy/2026-10-20'],
       ['/de/terms/2026-10-20', '/terms/2026-10-20'],
@@ -36,7 +49,7 @@ test.describe('routes the app depends on', () => {
       expect.soft(sitePath(baseURL!, res.headers()['location']), from).toBe(to);
     }
     // Followed to the end, every old link lands on an English page.
-    for (const from of ['/de/', '/de/privacy/', '/de/impressum']) {
+    for (const from of ['/de/', '/de/science/', '/de/licenses']) {
       const res = await request.get(from);
       expect(res.status(), from).toBe(200);
       expect(new URL(res.url()).pathname, from).not.toMatch(/^\/de/);

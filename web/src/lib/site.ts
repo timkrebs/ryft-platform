@@ -8,8 +8,8 @@ export const SITE_NAME = 'RYFT';
 export const TESTFLIGHT_URL = clean(process.env.NEXT_PUBLIC_TESTFLIGHT_URL);
 
 /**
- * The support address (mailto links on /beta and /support). While unset, the pages show
- * the same TODO(user) marker as the legal drafts.
+ * The build-time support address for contact links. The beta pages use the address
+ * from the legal content when it is unset.
  */
 export const SUPPORT_EMAIL = clean(process.env.NEXT_PUBLIC_SUPPORT_EMAIL);
 

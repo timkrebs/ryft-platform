@@ -11,7 +11,14 @@ import {
   values,
 } from '../scripts/check-hosting.mjs';
 import { adminPolicy, policy } from '../scripts/lib/csp.mjs';
-import { CACHE, SHARED_HEADERS, allExcept, firebaseJson, jsRegExp } from '../scripts/lib/hosting.mjs';
+import {
+  CACHE,
+  SHARED_HEADERS,
+  allExcept,
+  firebaseJson,
+  germanPaths,
+  jsRegExp,
+} from '../scripts/lib/hosting.mjs';
 
 // firebase.json for Firebase Hosting (web D19), as scripts/firebase-json.mjs generates it, rule by
 // rule, with fixture hashes (tests/output.test.ts checks the built file). Hosting applies every
@@ -123,10 +130,9 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
   });
 
   it('redirects #156, /de and /de/<path>, and rewrites the app links to open.html', () => {
-    expect(hosting.redirects).toEqual([
+    expect(hosting.redirects.slice(0, 2)).toEqual([
       { regex: '^/(?P<p>[A-Za-z0-9][A-Za-z0-9/._-]*)/$', destination: '/:p', type: 301 },
       { source: '/de', destination: '/', type: 301 },
-      { regex: '^/de/(?P<p>[A-Za-z0-9][A-Za-z0-9/._-]*)$', destination: '/:p', type: 301 },
     ]);
     expect(hosting.rewrites).toEqual([
       { regex: '^/(day|sleep|insights|journal|train|auth|invite)(/.*)?$', destination: '/open.html' },
@@ -215,10 +221,11 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
       ['/dayx', CACHE.pages],
       ['/open', CACHE.pages],
       ['/de', CACHE.german],
-      ['/de/privacy', CACHE.german],
+      ['/de/privacy', CACHE.pages],
       ['/de/privacy/2026-10-20', CACHE.german],
       ['/de/x.png', CACHE.german],
       ['/de/', CACHE.pages],
+      ['/de/science/', CACHE.pages],
       ['/de/%5Cevil.example', CACHE.pages],
       ['/deutsch', CACHE.pages],
       ['/x', CACHE.pages],
@@ -369,12 +376,7 @@ describe('the redirects keep Location on the site', () => {
     }
     for (const [from, to] of [
       ['/de', '/'],
-      ['/de/privacy', '/privacy'],
-      ['/de/terms', '/terms'],
-      ['/de/impressum', '/impressum'],
-      ['/de/support', '/support'],
       ['/de/science', '/science'],
-      ['/de/beta', '/beta'],
       ['/de/licenses', '/licenses'],
       ['/de/privacy/2026-10-20', '/privacy/2026-10-20'],
       // "/de//evil.com" with its slashes merged: a path of this site.
@@ -382,10 +384,38 @@ describe('the redirects keep Location on the site', () => {
     ]) {
       expect.soft(location(from), from).toBe(to);
     }
+    for (const path of germanPaths) {
+      expect.soft(location(`/de${path}`), path).toBeNull();
+      expect.soft(sent(`/de${path}`, 'Cache-Control'), path).toEqual([CACHE.pages]);
+      expect.soft(location(`/de${path}/`), path).toBe(`/de${path}`);
+    }
     expect(location('/de/%5Cevil.example')).toBeNull();
     // A trailing slash first, then the language: two hops, as with nginx.
     expect(follow('/de/')).toEqual(['/de/', '/de', '/']);
-    expect(follow('/de/privacy/')).toEqual(['/de/privacy/', '/de/privacy', '/privacy']);
+    expect(follow('/de/privacy/')).toEqual(['/de/privacy/', '/de/privacy']);
+  });
+
+  it('serves exactly the German paths and sends every near miss to its English page', () => {
+    // Every prefix of each German path, and each with one character cut, appended or changed:
+    // a German path is served (no redirect), anything else under /de/ goes to "/" + the rest.
+    const served = new Set(germanPaths);
+    const near = new Set<string>();
+    for (const path of germanPaths) {
+      for (let i = 2; i <= path.length; i++) near.add(path.slice(0, i));
+      for (const c of ['x', '0', '-', '.', '/']) near.add(`${path}${c}`);
+      for (let i = 1; i < path.length; i++) {
+        near.add(path.slice(0, i) + path.slice(i + 1));
+        near.add(`${path.slice(0, i)}x${path.slice(i + 1)}`);
+      }
+    }
+    const wrong: string[] = [];
+    for (const q of near) {
+      if (q.endsWith('/') || q.includes('//') || !/^\/[A-Za-z0-9][A-Za-z0-9/._-]*$/.test(q)) continue;
+      const want = served.has(q) ? null : q;
+      const got = location(`/de${q}`);
+      if (got !== want) wrong.push(`/de${q} → ${got} (want ${want})`);
+    }
+    expect(wrong).toEqual([]);
   });
 
   it('gives every path "/" or "/" + a letter or digit as Location, or no redirect', () => {

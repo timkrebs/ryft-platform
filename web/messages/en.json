@@ -361,56 +361,73 @@
     }
   },
   "beta": {
-    "title": "Beta",
-    "description": "How to join the RYFT beta on TestFlight: who it's for, what you need, and what testers do.",
-    "label": "TestFlight",
-    "heading": "The RYFT beta",
-    "lead": "RYFT is in a closed beta on TestFlight, Apple's app for testing. It's free, it changes often, and some parts may not work as described yet.",
+    "title": "Public beta",
+    "description": "Join the RYFT public beta on TestFlight. See what you need, which data reaches Apple Health, and how to send feedback.",
+    "heading": "The RYFT public beta",
+    "lead": "RYFT’s public beta runs on TestFlight, Apple’s app for testing. It’s free, places are limited, and the app changes often. Some parts may not work as described yet.",
     "who": {
-      "title": "Who it's for",
+      "title": "What you need",
       "items": [
-        "You have an iPhone with iOS 18.6 or later.",
-        "You wear a watch or ring that writes heart rate and sleep to Apple Health.",
-        "You want to see your numbers, and you're fine telling us when one looks wrong."
+        "An iPhone with iOS 18.6 or later.",
+        "You must be at least 16 years old.",
+        "A watch or ring that writes heart rate and sleep to Apple Health. An iPhone alone counts steps but doesn’t measure heart rate.",
+        "Be willing to tell us when a number looks wrong."
       ]
     },
-    "steps": {
+    "join": {
       "title": "How to join",
-      "items": [
-        {
-          "title": "Get an invite",
-          "body": "The beta is invite-only. Ask the person who told you about RYFT, or ask us by email."
-        },
-        {
-          "title": "Install TestFlight",
-          "body": "Get TestFlight from the App Store, then open the RYFT link from your invite."
-        },
-        {
-          "title": "Sign in",
-          "body": "Open RYFT and sign in with Apple."
-        },
-        {
-          "title": "Allow Apple Health",
-          "body": "Choose the data types RYFT may read and give your consent. Strain shows up during the day; Recovery and Readiness after your first night."
-        }
-      ]
+      "opens": "The public beta opens on 1 January 2027.",
+      "install": "Install TestFlight from the App Store, then open the RYFT link in TestFlight.",
+      "signIn": "Open RYFT and sign in with Apple or Google.",
+      "allow": "Allow RYFT to access Apple Health and turn on every category.",
+      "consent": "Give your consent in RYFT.",
+      "testflight": "Open in TestFlight"
+    },
+    "sources": {
+      "title": "What reaches Apple Health",
+      "caption": "Data sent to Apple Health by {name}",
+      "signal": "Signal",
+      "availability": "Availability",
+      "limits": "Limits",
+      "forms": {
+        "watch": "Watch",
+        "ring": "Ring",
+        "phone": "Phone"
+      },
+      "statuses": {
+        "yes": "Yes",
+        "partial": "Partly",
+        "no": "No",
+        "unverified": "Not verified"
+      },
+      "signals": {
+        "heart_rate": "Heart rate",
+        "hrv": "Heart rate variability (HRV)",
+        "resting_hr": "Resting heart rate",
+        "sleep": "Sleep",
+        "sleep_stages": "Sleep stages",
+        "respiratory_rate": "Breathing rate",
+        "spo2": "Blood oxygen",
+        "workouts": "Workouts",
+        "steps": "Steps"
+      },
+      "recovery": "Recovery compares your overnight HRV and resting heart rate with your personal baseline. If your source doesn’t send HRV to Apple Health, as with Garmin and Oura, Recovery stays calibrating. Waiting won’t end calibration until a source writes HRV to Apple Health."
     },
     "testers": {
       "title": "What testers do",
       "items": [
         "Wear your watch or ring as usual, including at night.",
-        "Check the scores against how you feel, and tell us when they disagree.",
-        "Send feedback: take a screenshot in RYFT to send it through TestFlight, or write to support."
+        "Check the scores against how you feel and tell us when they disagree.",
+        "To send feedback through TestFlight, take a screenshot in RYFT."
       ]
     },
-    "testflight": "Open in TestFlight",
-    "invite": "Ask for an invite",
-    "inviteSubject": "RYFT beta invite",
-    "inviteBody": "Hi, I'd like to join the RYFT beta. The email address I use for TestFlight: ",
-    "noForm": "There's no form on this site: the button opens your mail app, and we use your address only to reply.",
-    "privacy": "Beta data is handled as the privacy policy describes. You can export or delete it in the app at any time.",
+    "support": {
+      "title": "Support",
+      "page": "Support page"
+    },
+    "privacy": "The privacy policy describes how beta data is handled.",
     "privacyLink": "Privacy policy",
-    "missingEmail": "TODO(user): support email address"
+    "wellness": "RYFT is a wellness app, not a medical device."
   },
   "open": {
     "title": "Open this in RYFT",

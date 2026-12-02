@@ -233,7 +233,7 @@ strings are for one operator, live in the bundle, outside `messages/{en,de}.json
 is no `/de/admin`: the page sits outside `[locale]`, so the two-language checks do not apply
 to it.
 
-## D18 — English only; the German pages are gone (2026-11-05, kept 2026-11-14; amends D8)
+## D18 — English only; the German pages are gone (2026-11-05, kept 2026-11-14; amends D8; amended by D27)
 
 The user's decision of 2026-11-05, kept on 2026-11-14 when the restyle it was made for (light
 only, Inter; platform #142) was dropped: the site is English only, the same as the app. The
@@ -784,3 +784,35 @@ would miss. `e2e/behaviour.spec.ts` no longer reads a screenshot's `currentSrc`.
 Would change if the app's design moves again (the pin and `NOCTURNE.md` move together, in one PR) or if the
 user wants the app's own captures back on the pages (then `screenshots.mjs` is rewritten for the app's
 dark-only set, and the drawn figures stay or go).
+
+
+## D27 — German legal pages and public beta (RFT-196, 2026-12-02; amends D18)
+
+The owner's decision on 2026-12-02 for the public beta in Germany on 1 January 2027 restores
+German for the privacy policy in force and its permalink, the current terms and their permalink,
+Impressum, support and beta. The rest of the site stays English. The owner publishes the
+German legal drafts after legal review. Translation uses the English document's version,
+so the privacy version in force and recorded consent are unchanged.
+
+The German content and the beta route determine the exceptions to Hosting's language redirect.
+The generated RE2 pattern accepts the other safe paths, and its redirect and cache rules use
+the same pattern. Bare `/de` redirects to `/`. The trailing-slash redirect runs first.
+German pages get the marketing policy and normal page cache. Each pair gets language links.
+Both pages must be indexable for hreflang metadata, so today only beta has it.
+
+The tracker tables and Apple Health permission steps use a generated snapshot of
+`Content/trackers.json` at the app pin. `npm run trackers` projects the fields the pages use,
+and CI checks drift when it runs `npm run tokens:check`. The two beta pages show the opening
+date until the public TestFlight URL is set at build time.
+
+Which language binds is the lawyer's answer (RFT-156): no page says it. Each German legal page
+carries a `TODO(user)` at the top, and its draft note says only that it is a draft under review.
+A German page lists every earlier version, linking to the English permalinks (no German text
+exists for them). `tests/legal.test.ts` holds each German file to its English page's version
+and German privacy and terms to the newest English version: a new English version fails until
+its German file moves with it or is removed, so `/de/privacy` never shows an outdated text as
+the current one. While a German legal page is a draft, the English pages stay what the app links
+to for consent.
+
+Revisit when legal review clears publication, when English legal content changes and its
+translation needs review, or when the app pin changes the tracker data.
