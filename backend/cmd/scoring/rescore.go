@@ -8,6 +8,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/db"
 	"github.com/timkrebs/ryft/internal/httpx"
@@ -60,12 +62,7 @@ func rescore(args []string) int {
 			continue
 		}
 		chunks := rescoreChunks(time.Now().In(loc), *days)
-		var rerr error
-		for _, c := range chunks {
-			if rerr = engine.ComputeRange(ctx, id, c.from, c.to); rerr != nil {
-				break
-			}
-		}
+		rerr := rescoreAccount(ctx, engine, id, chunks)
 		if rerr != nil {
 			log.Warn("rescore user", "user_id", id, "err", rerr)
 			failed++
@@ -79,6 +76,15 @@ func rescore(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+func rescoreAccount(ctx context.Context, engine *scoring.Engine, id uuid.UUID, chunks []dayRange) error {
+	for _, chunk := range chunks {
+		if err := engine.ComputeRangeChunk(ctx, id, chunk.from, chunk.to); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // dayRange is an inclusive range of local dates, YYYY-MM-DD.

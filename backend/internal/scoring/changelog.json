@@ -1,5 +1,12 @@
 [
   {
+    "version": "2026.12.2",
+    "date": "2026-12-02",
+    "summary_en": "RYFT Age uses the last positive resting heart rate measured that day and treats zero-only heart-rate days as missing. At each timestamp the highest heart-rate reading from the selected source counts. When sources record only time in bed, overlapping records count once when choosing the source. Rescoring covers local dates whose midnight is skipped when clocks change.",
+    "summary_de": "RYFT Age verwendet den letzten positiven Ruhepulswert des jeweiligen Tages. Tage mit ausschließlich Nullwerten gelten als Tage ohne Herzfrequenzdaten. Pro Zeitpunkt zählt der höchste Herzfrequenzwert der ausgewählten Quelle. Wenn eine Quelle nur die Zeit im Bett erfasst, zählen überlappende Einträge bei der Quellenauswahl einmal. Die Neuberechnung erfasst auch lokale Tage, an denen die Zeitumstellung Mitternacht überspringt.",
+    "affects": ["active_kcal", "hrv", "nap_min", "readiness", "recovery", "rhr", "sleep", "sleep_consistency", "sleep_min", "sleep_quality", "steps", "strain", "strength_min", "volume_kg"]
+  },
+  {
     "version": "2026.12.1",
     "date": "2026-12-02",
     "summary_en": "Heart-zone minutes and RYFT Age. A day without heart-rate data now shows no heart-zone value instead of 0, and a missing reading no longer counts as a measured 0. The heart-zone average in RYFT Age leaves out days without heart rate, while steps and sleep still use those days. When a workout recorded with only an average heart rate overlaps measured heart rate, each minute counts once. RYFT Age uses only the resting heart rate measured on the day itself. A night recorded only as time in bed counts in RYFT Age with that time in bed, with overlapping time-in-bed records counted once, and, like a morning check-in, can mark your sleep as estimated. Your other scores stay the same.",

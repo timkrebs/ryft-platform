@@ -317,3 +317,57 @@ func TestUpdateUserBirthYearStripsDayKeysItFails(t *testing.T) {
 	// Going back to an older year never puts a key back.
 	step(1990)
 }
+
+func TestWeightPatchUsesWeighInEligibleAfterApplyLock(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	user := applyUser(t, st)
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagSyncFitnessTypes, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	seedAgeWeek(t, pool, user, "2026-11-29")
+	before, err := ageProfileOf(ctx, pool, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder := holdApplyLock(t, pool, user)
+	at := time.Now().Add(-time.Hour)
+	p := patchOf(t, `{"weight_kg":70}`)
+	done := make(chan error, 1)
+	go func() {
+		_, err := st.UpdateUserAt(ctx, user, p, nil, at, model.NamesProfileBody)
+		done <- err
+	}()
+	waitForApplyLockWaiter(t, pool, done)
+	// The PATCH has started its transaction. Store a weigh-in that is still in the future, then
+	// hold the lock until the database clock passes it.
+	var eligible time.Time
+	if err := holder.QueryRow(ctx, `SELECT clock_timestamp() + interval '200 milliseconds'`).Scan(&eligible); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpsertSamples(ctx, user, []model.Sample{{
+		Type: model.SampleBodyMass, Start: eligible, End: eligible, Value: 70, Unit: "kg", Source: "scale",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, `SELECT pg_sleep(GREATEST(0, EXTRACT(EPOCH FROM $1::timestamptz - clock_timestamp())))`, eligible); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	after, err := ageProfileOf(ctx, pool, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := countRows(t, pool, `SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1`, user)
+	if n != 1 || after.rev != before.rev {
+		t.Fatalf("kept %d weeks, age revision delta=%d; want 1 week and delta=0", n, after.rev-before.rev)
+	}
+}

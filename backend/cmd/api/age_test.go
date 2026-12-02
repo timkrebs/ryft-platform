@@ -597,3 +597,36 @@ func TestAgeWriteLogReasons(t *testing.T) {
 		}
 	}
 }
+
+func TestAgeHeldLatestWeekSuppliesHeadline(t *testing.T) {
+	end := ageTestSunday.AddDate(0, 0, 2)
+	week := store.AgeWeekRow{RyftAgeWeek: model.RyftAgeWeek{
+		WeekEnd: ageTestSunday.Format(time.DateOnly), Status: "preliminary", Age: 29.04, Delta: -0.96,
+		ChronologicalAge: 30, Confidence: "medium", ModelVersion: "2026.11.3",
+	}}
+	snapshot := store.AgeSnapshot{Unrescored: map[string]bool{week.WeekEnd: true}}
+	fresh := ryftage.Locked("not_enough_data", &model.RyftAgeWindow{})
+	got := ageWithCommittedHistory(fresh, []store.AgeWeekRow{week}, snapshot, end)
+	if got.Status != week.Status || got.Locked != nil || got.Age == nil || *got.Age != 29 ||
+		got.ModelVersion == nil || *got.ModelVersion != week.ModelVersion || got.Window != nil ||
+		got.Trend != nil || len(got.Options) != 0 || len(got.History) != 1 {
+		t.Errorf("held headline status=%s locked=%t age=%v; want the held preliminary age, with no live window", got.Status, got.Locked != nil, got.Age)
+	}
+	for _, tc := range []struct {
+		name      string
+		committed []store.AgeWeekRow
+		snapshot  store.AgeSnapshot
+		end       time.Time
+	}{
+		{"missing from committed history", nil, snapshot, end},
+		{"latest week fully rescored", []store.AgeWeekRow{week}, store.AgeSnapshot{}, end},
+		{"only an older week held", []store.AgeWeekRow{week}, snapshot, end.AddDate(0, 0, 7)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ageWithCommittedHistory(fresh, tc.committed, tc.snapshot, tc.end)
+			if got.Status != "locked" || got.Age != nil || got.Locked == nil {
+				t.Fatalf("want live lock, got status=%s", got.Status)
+			}
+		})
+	}
+}

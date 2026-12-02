@@ -56,11 +56,15 @@ func (e *Engine) admitted(ctx context.Context, userID uuid.UUID) (model.User, *t
 	return user, loc, nil
 }
 
-// localDay is the local calendar day that starts at d (midnight in the user's
-// zone): up to the next midnight, not 24 h on, so a DST day has its 23 or 25
-// hours (calendar days, as RangeDays, D22).
+// localDay runs from the start of d through the start of the next local date.
+// Those starts can be 23 or 25 hours apart at a DST transition (D22).
 func localDay(d time.Time) (start, end time.Time) {
-	return d, d.AddDate(0, 0, 1)
+	return d, scoringDayOffset(d, 1)
+}
+
+// scoringDayOffset finds the start of the neighbouring local calendar day.
+func scoringDayOffset(d time.Time, days int) time.Time {
+	return DayStartIn(d.Year(), d.Month(), d.Day()+days, d.Location())
 }
 
 // overnight is what loadNight read for a day: its night from one source
@@ -78,7 +82,7 @@ type overnight struct {
 // the day's last resting HR or its carry from yesterday.
 func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (overnight, error) {
 	// Yesterday's naps lower last night's need (D66), so both days' sleep.
-	from, _ := DaySleepWindow(d.AddDate(0, 0, -1))
+	from, _ := DaySleepWindow(scoringDayOffset(d, -1))
 	_, to := DaySleepWindow(d)
 	segs, err := e.st.SleepEndingBetween(ctx, userID, from, to)
 	if err != nil {
@@ -93,17 +97,17 @@ func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (
 	return n, nil
 }
 
-// restingHR is the last resting HR of the day that starts at d, else of the
+// restingHR is the last positive resting HR of the day that starts at d, else of the
 // day before. It reports whether the value came from the day before.
 func (e *Engine) restingHR(ctx context.Context, userID uuid.UUID, d time.Time) (rhr *float64, carried bool) {
 	dayStart, dayEnd := localDay(d)
-	if rhr := e.last(ctx, userID, model.SampleRestingHR, dayStart, dayEnd); rhr != nil {
+	if rhr := e.latestRestingHR(ctx, userID, dayStart, dayEnd); rhr != nil {
 		return rhr, false
 	}
 	// A watch writes the resting HR later in the day (SCORING.md →
 	// Calibrating and its reason), so a morning score takes yesterday's
 	// last. Yesterday by the calendar, which is 23 or 25 h around DST.
-	rhr = e.last(ctx, userID, model.SampleRestingHR, dayStart.AddDate(0, 0, -1), dayStart)
+	rhr = e.latestRestingHR(ctx, userID, scoringDayOffset(dayStart, -1), dayStart)
 	return rhr, rhr != nil
 }
 
@@ -111,7 +115,7 @@ func (e *Engine) restingHR(ctx context.Context, userID uuid.UUID, d time.Time) (
 // yesterday's nap credit, from both days' segments (SplitDay).
 func splitSleep(segs []model.SleepSegment, d time.Time) overnight {
 	nightSegs, napMin := SplitDay(segs, d)
-	_, napYesterday := SplitDay(segs, d.AddDate(0, 0, -1))
+	_, napYesterday := SplitDay(segs, scoringDayOffset(d, -1))
 	return overnight{sleep: SummarizeSleep(nightSegs), napMin: napMin, napYesterday: napYesterday}
 }
 
@@ -141,9 +145,9 @@ type baselineSet struct {
 func baselines(hist []store.History, sleep SleepTotals, d time.Time) baselineSet {
 	var b baselineSet
 	var resps []float64
-	yesterday := d.AddDate(0, 0, -1).Format(dayLayout)
+	yesterday := scoringDayOffset(d, -1).Format(dayLayout)
 	// Consistency: the last 7 nights, this one included.
-	firstNight := d.AddDate(0, 0, -(consistencyDays - 1)).Format(dayLayout)
+	firstNight := scoringDayOffset(d, -(consistencyDays - 1)).Format(dayLayout)
 	if sleep.AsleepMin > 0 {
 		b.bedtimes = append(b.bedtimes, Bedtime{Bed: sleep.Start, Wake: sleep.End})
 	}
@@ -262,7 +266,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	if err != nil {
 		return out, err
 	}
-	hr := DedupSources(hrSamples)
+	hr := collapseHeartRate(DedupSources(hrSamples))
 	points := hrPoints(hr)
 	out.hr = Strain(points, rhr, maxHR)
 
@@ -303,7 +307,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	// midnight (a 23:20–00:40 run's minutes after midnight are in this row's
 	// trimp). The lookback is for this list and crossingLoads only (D321):
 	// out.workouts, the details' count and the sessions stay this date's.
-	before, err := e.st.WorkoutsBetween(ctx, userID, dayStart.AddDate(0, 0, -1), dayStart)
+	before, err := e.st.WorkoutsBetween(ctx, userID, scoringDayOffset(dayStart, -1), dayStart)
 	if err != nil {
 		return out, err
 	}
@@ -334,7 +338,7 @@ func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string
 	if len(crossing) == 0 {
 		return nil
 	}
-	rhr, err := e.strainRHROn(ctx, userID, addDays(day, -1), d.AddDate(0, 0, -1))
+	rhr, err := e.strainRHROn(ctx, userID, addDays(day, -1), scoringDayOffset(d, -1))
 	if err != nil {
 		return err
 	}
@@ -362,13 +366,13 @@ func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []
 }
 
 // workoutLoad is a workout's load from the heart-rate samples around it (cut
-// to its window, WorkoutSamples). With fewer than two inside it there is no
+// to its window, WorkoutSamples). Without a usable interval inside it there is no
 // curve to integrate, so the load comes from the workout's average heart rate
 // over its whole duration (D9); without either it is zero.
 func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64) StrainResult {
 	inWindow := hrPoints(WorkoutSamples(w, around))
 	switch {
-	case len(inWindow) >= 2:
+	case hasHeartRateInterval(inWindow):
 		return Strain(inWindow, rhr, maxHR)
 	case w.AvgHR != nil:
 		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start))

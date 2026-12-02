@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/ryftage"
 	"github.com/timkrebs/ryft/internal/scoring"
 )
@@ -43,5 +44,97 @@ func TestRescoreChunksCoverTheRangeExactly(t *testing.T) {
 	if len(chunks) != 2 || chunks[0].from != "2025-09-04" || chunks[0].to != "2026-10-08" ||
 		chunks[1].from != "2026-10-09" || chunks[1].to != "2026-12-02" {
 		t.Errorf("455 days = %v; want 2025-09-04..2026-10-08 (400) and 2026-10-09..2026-12-02 (55)", chunks)
+	}
+}
+
+func TestRescoreChunksScoreEachSantiagoDateOnce(t *testing.T) {
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	skipped, _, err := scoring.DayBoundsIn("2026-09-06", loc)
+	if err != nil || skipped.Hour() != 1 {
+		t.Fatalf("expected a skipped midnight, got %v (%v)", skipped, err)
+	}
+
+	st, engine, user, pool := scoringStoreAndPool(t)
+	ctx := t.Context()
+	name := loc.String()
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &name}, nil); err != nil {
+		t.Fatal(err)
+	}
+	today := skipped.AddDate(0, 0, 1)
+	chunks := rescoreChunks(today, scoring.MaxRangeDays+1)
+	if chunks[0].to != "2026-09-06" || chunks[1].from != "2026-09-07" {
+		t.Fatalf("expected a chunk boundary at the skipped midnight, got %v", chunks)
+	}
+	// One reading just before the transition and another in its last local hour
+	// belong to different dates, even though neither day ends 24 hours after it began.
+	for _, sample := range []struct {
+		wall  string
+		steps float64
+	}{
+		{"2026-09-05 23:30", 123},
+		{"2026-09-06 23:30", 456},
+	} {
+		at, err := time.ParseInLocation("2006-01-02 15:04", sample.wall, loc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.UpsertSamples(ctx, user, []model.Sample{{
+			Type: model.SampleSteps, Start: at, End: at.Add(time.Minute), Value: sample.steps, Unit: "count", Source: "test",
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The second chunk's date is already stored, so a walk that propagates the
+	// first chunk's history changes into it would try to score it twice.
+	if err := engine.ComputeDay(ctx, user, chunks[1].from); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		CREATE TABLE rescore_attempts (day date NOT NULL);
+		CREATE FUNCTION record_rescore_attempt() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			INSERT INTO rescore_attempts VALUES (NEW.day);
+			RETURN NEW;
+		END;
+		$$;
+		CREATE TRIGGER record_rescore_attempt BEFORE INSERT ON daily_scores
+		    FOR EACH ROW EXECUTE FUNCTION record_rescore_attempt();
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := rescoreAccount(ctx, engine, user, chunks); err != nil {
+		t.Fatal(err)
+	}
+	var missing, duplicates int
+	if err := pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE attempts = 0), count(*) FILTER (WHERE attempts > 1)
+		FROM (
+		    SELECT d.day, count(a.day) AS attempts
+		    FROM generate_series($1::date::timestamp, $2::date::timestamp, interval '1 day') AS d(day)
+		    LEFT JOIN rescore_attempts a ON a.day = d.day::date
+		    GROUP BY d.day
+		) counts`, chunks[0].from, chunks[1].to).Scan(&missing, &duplicates); err != nil {
+		t.Fatal(err)
+	}
+	if missing != 0 || duplicates != 0 {
+		t.Fatalf("chunk scoring: %d missing dates, %d scored more than once; want 0 and 0", missing, duplicates)
+	}
+	rows, err := st.DailyScores(ctx, user, "2026-09-05", "2026-09-06")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for day, want := range map[string]int{"2026-09-05": 123, "2026-09-06": 456} {
+		var got int
+		for _, row := range rows {
+			if row.Day == day && row.Steps != nil {
+				got = *row.Steps
+			}
+		}
+		if got != want {
+			t.Errorf("%s got %d steps, want %d", day, got, want)
+		}
 	}
 }

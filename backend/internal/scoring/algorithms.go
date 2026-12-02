@@ -258,10 +258,10 @@ func Strain(points []HRPoint, rhr, maxHR float64) StrainResult {
 	}
 	sort.Slice(points, func(i, j int) bool { return points[i].T.Before(points[j].T) })
 	for i := 0; i+1 < len(points); i++ {
-		dt, hrr := strainInterval(points[i], points[i+1], rhr, maxHR)
-		if dt <= 0 {
+		if !heartRateInterval(points[i], points[i+1]) {
 			continue
 		}
+		dt, hrr := strainInterval(points[i], points[i+1], rhr, maxHR)
 		mins := dt.Minutes()
 		res.Minutes += mins
 		res.TRIMP += mins * trimpPerMinute(hrr)
@@ -397,6 +397,10 @@ func SummarizeSleep(segs []model.SleepSegment) SleepTotals {
 // inBedUnionMinutes is the rounded length of the union of the in-bed intervals: overlapping records of one source
 // count once (D339). Rounded once, on the union's duration.
 func inBedUnionMinutes(spans [][2]time.Time) int {
+	return int(math.Round(inBedUnionDuration(spans).Minutes()))
+}
+
+func inBedUnionDuration(spans [][2]time.Time) time.Duration {
 	slices.SortFunc(spans, func(a, b [2]time.Time) int { return a[0].Compare(b[0]) })
 	var total time.Duration
 	var from, to time.Time
@@ -408,8 +412,7 @@ func inBedUnionMinutes(spans [][2]time.Time) int {
 		total += to.Sub(from)
 		from, to = s[0], s[1]
 	}
-	total += to.Sub(from)
-	return int(math.Round(total.Minutes()))
+	return total + to.Sub(from)
 }
 
 // SleepNeed = personal baseline + strain top-up + a share of accumulated debt.

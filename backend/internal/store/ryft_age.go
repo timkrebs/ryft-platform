@@ -25,7 +25,7 @@ const deleteRyftAgeWeeks = `DELETE FROM ryft_age_weeks WHERE user_id=$1`
 var (
 	ErrAgeConsentChanged   = errors.New("RYFT Age consent changed")
 	ErrAgeBirthYearChanged = errors.New("RYFT Age birth year changed")
-	ErrAgeProfileChanged   = errors.New("RYFT Age profile changed") // sex or weight, between the snapshot and the save
+	ErrAgeProfileChanged   = errors.New("RYFT Age profile changed") // profile values or the age revision changed after the snapshot
 	ErrAgeBusy             = errors.New("RYFT Age writer busy")
 
 	// ErrAgeNotAdult: under the lock, the account's current birth year fails the adult rule for the window's end.
@@ -252,7 +252,7 @@ func admitAgeDay(row ageDayRow, in AgeRead) ryftage.Day {
 	if day, err := time.Parse(time.DateOnly, row.key); err != nil || !model.RyftAgeAdult(day.Year(), in.BirthYear) {
 		d.ZoneMinutes, d.AwakeHR = nil, 0
 	}
-	if row.rhrCarried {
+	if row.rhrCarried || (d.RestingHR != nil && *d.RestingHR <= 0) {
 		d.RestingHR = nil
 	}
 	minutes := row.minutes
@@ -526,6 +526,23 @@ func ageProfileOf(ctx context.Context, q querier, user uuid.UUID) (ageProfile, e
 	return p, nil
 }
 
+// eraseAgeWeeksForCheckin uses the window endpoints stored by ryftage.Week.
+// The deletion and revision bump share lockApply with the weekly writer (D351).
+func eraseAgeWeeksForCheckin(ctx context.Context, tx pgx.Tx, user uuid.UUID, wakeDate string) error {
+	if _, err := tx.Exec(ctx, deleteRyftAgeWeeks+` AND $2::date BETWEEN window_from AND week_end`, user, wakeDate); err != nil {
+		return ageStoreError{err}
+	}
+	return advanceAgeRevision(ctx, tx, user)
+}
+
+// A snapshot from before an erasure must not save even if the profile fields match.
+func advanceAgeRevision(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+	if _, err := tx.Exec(ctx, `UPDATE users SET age_rev = age_rev + 1 WHERE id=$1`, user); err != nil {
+		return ageStoreError{err}
+	}
+	return nil
+}
+
 // eraseAgeAfterProfileChange is UpdateUserAt's part of D336, inside its transaction under lockApply: a change of
 // sex, weight or birth year deletes all of the account's weekly rows (they are rebuilt on the next read, and a
 // cleared sex or weight must not survive in them), and a birth year change also strips the day keys of every day the
@@ -543,8 +560,8 @@ func eraseAgeAfterProfileChange(ctx context.Context, tx pgx.Tx, user uuid.UUID, 
 		return ageStoreError{err}
 	}
 	// A read from before this erase must not save (D348): its profile may come back, its revision does not.
-	if _, err := tx.Exec(ctx, `UPDATE users SET age_rev = age_rev + 1 WHERE id=$1`, user); err != nil {
-		return ageStoreError{err}
+	if err := advanceAgeRevision(ctx, tx, user); err != nil {
+		return err
 	}
 	if before.has[2] == after.has[2] && before.birth == after.birth {
 		return nil

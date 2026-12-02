@@ -9966,3 +9966,38 @@ All three are computed on read: no stored number moves, no model version, no res
   18.0, 18.3 and 18.1 gave 18.549999999999997 and 18.5; now 18.6. So B-16's "the served tile does not change" no
   longer holds: such a day moves by 0.1 bpm. `HRRMean` on raw readings (no production caller; the routes hand it the
   one rounded mean per day) still divides in `float64` and would give 18.5 there: left for the owner.
+
+## D351 — RYFT Age input and history follow-ups before testers (RFT-186, 2026-12-02)
+
+1. **Resting HR.** Daily scoring takes the latest positive same-day reading, with the previous date's latest
+   positive reading as a carry for daily scores. RYFT Age admits only a day's own positive stored RHR. Both a
+   sync value of zero and an omitted value represent missing data.
+2. **Rescore dates.** Enumerate civil dates in UTC and resolve local bounds with `DayStartIn` when scoring
+   each date, including skipped midnights. The job bounds history propagation to each chunk, since the next
+   chunk explicitly scores its own dates. Keep the 455-day range for the oldest retained week's inputs.
+3. **Check-in deletion.** Under the apply lock, delete the age rows whose stored inclusive windows contain the
+   wake date and advance `users.age_rev` in the same transaction. The revision prevents a save prepared from
+   an earlier snapshot from writing the erased weeks back. A repeated delete leaves the revision alone.
+4. **Simultaneous heart rate.** After hourly source selection, keep the highest BPM at each timestamp. This
+   preserves a positive reading in the presence of zero and resolves competing positives independent of row
+   order. Day and workout Strain, heart-zone minutes, active minutes and workout coverage use the same collapse.
+5. **Sleep sources.** A source with time in bed and no asleep minutes ranks by the exact union of its in-bed
+   intervals. Staged nights retain their existing ranking, Sleep and Recovery calculations.
+6. **Missing and held data.** (a) Nonpositive BPM cannot start a measured interval, so zero-only days give
+   the same missing-input hint as days without HR. (b) If the live window lacks enough data during a rescore,
+   the latest held closed week can supply the headline, using the age and status committed to history. Trend,
+   live window counts and what-if options are unavailable while held. (c) Consent grants keep their existing
+   flow. A catch-up needs an ordered, durable rescore tied to the grant and bounded to 455 dates.
+7. **Weigh-in eligibility.** The PATCH uses one post-lock query timestamp to select the HealthKit weigh-in for
+   both sides of the used-weight comparison. Clearing a set manual weight continues to erase the weeks.
+8. **Fitness-flag race: described, no code.** The admin flag write (`PutFlag`/`DeleteFlag`) takes no per-user lock
+   and does not advance `age_rev`, so a weight re-send that read `sync.fitness_types` just before a flip can skip an
+   erase it would have made after it. What bounds it: the flag is global and flipped by hand, and the next read
+   recomputes every stored week whose VO₂max component no longer matches the current profile (`fitnessCurrent`), so
+   only a held week keeps the old component, and holds end with the rescore. The full fix serialises effective
+   flag changes with profile writes and age saves (a per-account revision bump on every flag write, including
+   creation, deletion and rollout changes): more than this ticket; left for the owner.
+9. **Rollback.** Every current rollback target includes the `age_rev` guard deployed with #303.
+
+Scoring advances to **2026.12.2**. The first model with the input provenance that RYFT Age admits stays
+**2026.12.1** (D339). The existing window boundaries and revision column cover the data changes.

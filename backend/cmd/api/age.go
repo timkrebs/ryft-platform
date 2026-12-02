@@ -87,11 +87,29 @@ func (h *handler) getAgeAt(w http.ResponseWriter, r *http.Request, now time.Time
 		h.ageSaveFailed(ctx, w, r, err)
 		return
 	}
+	httpx.WriteJSON(w, http.StatusOK, ageWithCommittedHistory(headline, committed, snapshot, end))
+}
+
+func ageWithCommittedHistory(headline model.RyftAge, committed []store.AgeWeekRow, snapshot store.AgeSnapshot, end time.Time) model.RyftAge {
 	headline.History = make([]model.RyftAgeWeek, 0, len(committed))
 	for _, row := range committed {
 		headline.History = append(headline.History, ryftage.RoundedWeek(row.RyftAgeWeek))
 	}
-	httpx.WriteJSON(w, http.StatusOK, headline)
+	if headline.Locked == nil || headline.Locked.Reason != "not_enough_data" || len(headline.History) == 0 {
+		return headline
+	}
+	last := ryftage.ClosedWeek(end)
+	week := headline.History[0]
+	if week.WeekEnd != last.Format(time.DateOnly) || snapshot.WindowRescored(last) {
+		return headline
+	}
+	// The committed week supplies the age. History contains its window dates.
+	// Live window counts, trend and what-if options are unavailable while held.
+	return model.RyftAge{
+		Status: week.Status, Age: &week.Age, ChronologicalAge: &week.ChronologicalAge, Delta: &week.Delta,
+		Interval: week.Interval, Confidence: &week.Confidence, FloorApplied: week.FloorApplied,
+		Components: week.Components, Options: []model.RyftAgeOption{}, History: headline.History, ModelVersion: &week.ModelVersion,
+	}
 }
 
 // ageSaveFailed answers a save that did not commit, without a health value: the consent response for a changed

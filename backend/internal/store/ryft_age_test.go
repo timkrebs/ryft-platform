@@ -768,7 +768,7 @@ func admitTestAgeDay(row ageDayRow) ryftage.Day {
 			switch version {
 			case "2026.11.3":
 				return ryftage.FirstZoneModel == "2026.11.3"
-			case ageInputModel, "2026.12.2":
+			case ageInputModel, "2026.12.3":
 				return true
 			default:
 				return false
@@ -789,11 +789,11 @@ func ageTestRow(day time.Time) ageDayRow {
 
 func TestAgeDayInputModelFloor(t *testing.T) {
 	day := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
-	for _, version := range []*string{nil, ptr("garbage"), ptr("2026.11.3"), ptr(ageInputModel), ptr("2026.12.2")} {
+	for _, version := range []*string{nil, ptr("garbage"), ptr("2026.11.3"), ptr(ageInputModel), ptr("2026.12.3")} {
 		row := ageTestRow(day)
 		row.version, row.day.RestingHR = version, ptr(62.0)
 		d := admitTestAgeDay(row)
-		want := version != nil && (*version == ageInputModel || *version == "2026.12.2")
+		want := version != nil && (*version == ageInputModel || *version == "2026.12.3")
 		if (d.ZoneMinutes != nil) != want || (d.AwakeHR == 300) != want ||
 			(d.RestingHR != nil) != want || (d.Night != nil) != want || d.Steps != 8000 {
 			label := "<nil>"
@@ -927,5 +927,15 @@ func TestAgeInBedOnlySleep(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAgeRejectsNonpositiveStoredRestingHR(t *testing.T) {
+	for _, bpm := range []float64{0, -1} {
+		row := ageTestRow(time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC))
+		row.day.RestingHR = &bpm
+		if d := admitTestAgeDay(row); d.RestingHR != nil {
+			t.Errorf("stored resting HR %g was admitted; want missing", bpm)
+		}
 	}
 }

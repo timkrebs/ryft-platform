@@ -19,7 +19,7 @@ scoring never sums or mixes sources that overlap; it picks one.
 | Data | Unit of decision | Winner | Code |
 | --- | --- | --- | --- |
 | `heart_rate`, `steps`, `active_energy`, `basal_energy` | each sample type, each clock hour | the source with the most samples in that hour; tie: the name that sorts first | `DedupSources` |
-| sleep segments | one night (the night window of a day) | the source with the most asleep minutes (deep + core + REM + asleep), then the most minutes overall, then the name | `DedupSleepSources` |
+| sleep segments | one night (the night window of a day) | the source with the most asleep minutes (deep + core + REM + asleep), then the most minutes overall, then the name. A source with time in bed and no asleep minutes ranks by the union of its in-bed intervals | `DedupSleepSources` |
 | workouts, **same source** | copies of one recording: same `source`, same `activity`, \|Δstart\| ≤ 120 s **and** \|Δend\| ≤ 120 s **and** an overlap ≥ 50 % of the shorter one, connected components | the copy uploaded last (`created_at`), tie: the higher `id`; ingest **deletes** the others | `workoutdup.SameWorkout`, `FoldClusters` |
 | workouts, **different sources** | recordings of one activity: different `source`, same `activity` (or either is `other`), overlap ≥ 80 % of the shorter one | a specific activity before `other`, then ≥ 2 heart-rate samples **from its own source** inside its window, then the longer one, then the lower `id`; scoring **hides** the others (`duplicate_of`) | `workoutdup.CrossSourceDuplicates` |
 
@@ -304,12 +304,15 @@ Model and weights: Lee, Esmaeilpour et al., arXiv:2611.08568v1 (2026), effective
   week ≥ 2 complete days; `ok` ≥ 5 valid weeks, `preliminary` 2–4, else `locked`. **Unavailable** unless
   `model.RyftAgeAdult(year(E), birth_year)` (certainly 18 on E); `locked` without a birth year.
 - **Inputs (D339):** RYFT Age reads resting HR, device nights and heart-zone keys from model ≥ 2026.12.1.
-  Resting HR uses each day's own reading and is `missing` under 4 readings. Heart-zone minutes are `missing`
+  Scoring takes the latest positive resting-HR reading on the local date, falling back to the previous date's
+  latest positive reading for daily scoring. RYFT Age admits only positive readings from the date itself and is
+  `missing` under 4 readings. Heart-zone minutes are `missing`
   under 4 days with a value. Regularity is the n − 1 SD of the midpoint on the noon-to-noon axis and is `missing`
   under 7 nights. In-bed-only device nights use time in bed: `details.sleep_in_bed_union_min`, the union of the
   night's in-bed records, so overlapping records of one source count once (23:00–05:00 and 00:00–06:00 are 420
-  minutes, not 720; `SleepTotals.InBedUnionMin`, rounded once on the union, ≤ `InBedMin`, written exactly when
-  `sleep_in_bed_only` is). The sleep columns and every Sleep and Recovery total keep the sum (D339). The heart-zone
+  minutes; `SleepTotals.InBedUnionMin`, rounded once on the union, ≤ `InBedMin`, written exactly when
+  `sleep_in_bed_only` is). In-bed-only sources also rank by that union before rounding. Sleep and Recovery totals
+  use the selected source's existing sum (D339, D351). The heart-zone
   average leaves out days without heart rate; steps and sleep still use those days. Sleep and regularity are
   `estimated` when at least 25 % of nights are in-bed-only nights or check-ins.
 - **Confidence, range, trend, what-if (D335):** one point per core input `estimated`/`missing`/`limited` and one for
@@ -324,19 +327,22 @@ Model and weights: Lee, Esmaeilpour et al., arXiv:2611.08568v1 (2026), effective
 - **Changing a constant here moves every age:** it follows the bump rule below (a `ModelVersion` bump makes every
   stored week due on its next read; no rescore of the day rows unless the day keys change).
 
-## Heart-zone minutes per day (D334, D336, D339; model 2026.12.1)
+## Heart-zone minutes per day (D334, D336, D339, D351)
 
 RYFT Age's activity input (D333) is weekly minutes at a moderate or vigorous effort by the source's rule: a minute
 at 40–59 % of heart-rate reserve counts 1, at ≥ 60 % counts 2. `zone_minutes` starts at 50 %, so the value is
 computed when the day is scored (`scoring.heartZoneMinutes`, `heart_zone.go`), in the strain step:
 
 - **The curve:** the same points Strain integrates (the local day's heart rate after `DedupSources`, sorted) with the
-  same `rhr` (`strainRHR`) and `maxHR`. Each interval runs from a point to the next, capped at 5 minutes
+  same `rhr` (`strainRHR`) and `maxHR`. The curve keeps the highest BPM at each timestamp after source selection,
+  so a simultaneous zero never replaces a positive reading. Day and workout Strain, active minutes and workout
+  coverage use that same collapse. Each interval runs from a point to the next, capped at 5 minutes
   (`maxSampleGap`), at the point's reserve `clamp((bpm − rhr)/(maxHR − rhr), 0, 1)`: weight 1 for `0.40 ≤ hrr <
   0.60`, 2 for `hrr ≥ 0.60`. The day's last point credits nothing; `maxHR ≤ rhr` credits nothing.
 - **Usable interval (D339):** an interval `[p, next)` counts (zones, awake time, whether the day has heart rate)
   only when `p.bpm > 0` and `next` is later than `p` (`heartRateInterval`, the one rule). A 0 is a missing reading
-  (an omitted value decodes as 0), not a measured low heart rate. Strain keeps its own rules.
+  (an omitted value decodes as 0). Strain credits observed minutes only from usable intervals, so a zero-only day
+  gives RYFT Age the same missing-input hint as a day with no heart rate.
 - **Average-only workouts:** a visible workout (not a hidden duplicate) with `avg_hr > 0` (a 0 average is missing)
   whose samples hold no usable interval that starts at or after `start` and whose next point is before
   `WorkoutWindowEnd` (`sampledWorkout`: two samples at one instant or zero readings do not hide a valid average),
@@ -1355,7 +1361,7 @@ Wittmann et al. (2006)'s MSF − MSW with the weekend standing in for free days 
 
 ## Model version
 
-`internal/scoring/version.go` names the model, `ModelVersion = "2026.12.1"`
+`internal/scoring/version.go` names the model, `ModelVersion = "2026.12.2"`
 (year.month.n). Scoring writes it on every `daily_scores` row and every workout it puts
 a load on (`model_version`, migration 0018); rows scored before 2026-10-20 have `null`
 until they are rescored. `GET /v1/model` serves it with the changelog
@@ -1403,6 +1409,7 @@ digest and the field digest did not (CI runs it: the `golden-guard` job).
 
 | Version | Date | What moved | Decisions |
 | --- | --- | --- | --- |
+| 2026.12.2 | 2026-12-02 | Latest positive resting HR, one highest-BPM reading per timestamp after source selection, no measured minutes from zero-only heart rate, and union-based ranking of in-bed-only sources. Rescore chunks walk civil dates and scoring resolves each date's local bounds. The input-admission floor stays at 2026.12.1. Rescore 455 days before enabling RYFT Age. | D351 |
 | 2026.12.1 | 2026-12-02 | Heart-zone keys are absent without heart rate (a 0 reading or a 0 average is missing, not measured; two samples at one instant do not hide a workout's average), and overlapping average-only workouts and sampled time count once. RYFT Age's heart-zone average leaves out days without heart rate; steps and sleep still use them. RYFT Age uses each day’s own resting heart rate and, for in-bed-only nights, the union of the time-in-bed records (`details.sleep_in_bed_union_min`: overlapping records count once; the sleep columns keep the sum). Details record both kinds of provenance. The two day keys and RYFT Age’s resting HR and device sleep inputs require this model or later. Rescore 455 days before enabling RYFT Age; a stored RYFT Age week is kept as stored until its window is rescored. `affects`: `[]`. | D339 |
 | 2026.11.3 | 2026-11-30 | Heart-zone minutes per day: `details.heart_zone_minutes` and `details.hr_minutes_awake` (see Heart-zone minutes per day), written only under a consent that names RYFT Age (`model.NamesRyftAge`, empty until 2026-12-01, D337) and for `year(day) − birth_year ≥ 19`. No stored score or trend metric moves; the golden files change only in `model_version` (no golden consent names RYFT Age). Rescore: the routine one after the deploy (moves `model_version`, fills no key); the one that fills the keys runs once 2026-12-01 is in force (every consenting account, 400 days; OPERATIONS → Rescoring). `affects`: `[]`. | D334, D336 |
 | 2026.11.2 | 2026-11-27 | Active time. Scoring persists the union of visible workout time and time in heart-rate zones as `daily_scores.active_min`. The sample-based tiles are computed on read. `affects`: `[]`. | D311 |
