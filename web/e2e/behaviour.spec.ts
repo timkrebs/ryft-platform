@@ -80,3 +80,69 @@ test('the draft banner shows on every legal draft and on no published page', asy
   // Whether the site has a draft left does not matter here: the draft rule itself is pinned
   // by fixtures in tests/draft.test.ts.
 });
+
+test('the redesigned homepage controls work without JavaScript', async ({ browser, baseURL }, info) => {
+  const context = await browser.newContext({
+    baseURL,
+    javaScriptEnabled: false,
+    viewport: info.project.use.viewport,
+  });
+  const page = await context.newPage();
+  try {
+    await page.goto('/');
+    const nav = page.getByRole('navigation', { name: 'Main', exact: true });
+    const menu = page.getByText('Menu', { exact: true });
+    if (await menu.isVisible()) {
+      await menu.click();
+    } else {
+      const header = page.getByRole('banner');
+      await expect(header.getByRole('link', { name: 'Join the beta' })).toHaveCSS('color', BACKGROUND);
+      const brand = await header.getByRole('link', { name: 'RYFT, home' }).boundingBox();
+      const scores = await nav.getByRole('link', { name: 'The scores' }).boundingBox();
+      expect(brand!.x).toBeLessThan(scores!.x);
+    }
+    await expect(nav.getByRole('link', { name: 'The scores' })).toHaveAttribute('href', '#scores');
+    await nav.getByRole('link', { name: 'The scores' }).click();
+    await expect(page).toHaveURL(/#scores$/);
+
+    await expect(page.getByRole('radio', { name: /^Readiness/ })).toBeChecked();
+    await page.locator('label[for="score-choice-recovery"]').click();
+    await expect(page.getByRole('radio', { name: /^Recovery/ })).toBeChecked();
+    await expect(page.getByRole('link', { name: 'Recovery formula' })).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Readiness formula' })).toHaveCount(0);
+    await page.getByRole('link', { name: 'Recovery formula' }).click();
+    await expect(page).toHaveURL(/\/science#recovery$/);
+    await expect(page.locator('#recovery')).toBeVisible();
+
+    await page.goto('/#how');
+    const steps = page.locator('#how details');
+    await expect(steps.nth(0)).toHaveAttribute('open', '');
+    await steps.nth(1).locator('summary').click();
+    await expect(steps.nth(1)).toHaveAttribute('open', '');
+    await expect(steps.nth(0)).not.toHaveAttribute('open');
+    await expect(page.getByRole('link', { name: 'Join the beta' }).last()).toHaveAttribute('href', '/beta');
+  } finally {
+    await context.close();
+  }
+});
+
+test('the homepage Paper background honors reduced motion and loads only local images', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/');
+  const paper = page.locator('[data-landing-paper]');
+  await expect(paper).toBeVisible();
+  expect(await paper.evaluate((el) => getComputedStyle(el, '::after').animationName)).toBe('none');
+  const background = await paper.evaluate((el) => getComputedStyle(el).backgroundImage);
+  if ((page.viewportSize()?.width ?? 0) <= 740) {
+    expect(background).toMatch(/^radial-gradient/);
+    expect(background).not.toContain('url(');
+  } else {
+    expect(background).toMatch(/\/art\/hero-poster\.webp/);
+    const image = await page.request.get('/art/hero-poster.webp');
+    expect(image.ok()).toBe(true);
+  }
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await expect
+    .poll(() => paper.evaluate((el) => getComputedStyle(el, '::after').animationName))
+    .not.toBe('none');
+});

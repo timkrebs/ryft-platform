@@ -13,20 +13,21 @@ type ShellProps = {
   /** This page's path (`/privacy`), for `aria-current` in the navigation. */
   path: string;
   children: ReactNode;
+  landing?: boolean;
 };
 
-export function PageShell({ locale, path, children }: ShellProps) {
+export function PageShell({ locale, path, children, landing = false }: ShellProps) {
   const t = messages(locale);
   return (
     <>
       <a className="skip-link" href="#main">
         {t.a11y.skip}
       </a>
-      <Header locale={locale} path={path} />
+      {landing ? <LandingHeader locale={locale} /> : <Header locale={locale} path={path} />}
       <main id="main" tabIndex={-1} className={styles.main}>
         {children}
       </main>
-      <Footer locale={locale} path={path} />
+      <Footer locale={locale} path={path} landing={landing} />
     </>
   );
 }
@@ -71,7 +72,48 @@ function Header({ locale, path }: Omit<ShellProps, 'children'>) {
   );
 }
 
-function Footer({ locale, path }: Omit<ShellProps, 'children'>) {
+function LandingHeader({ locale }: { locale: Locale }) {
+  const t = messages(locale);
+  const links = [
+    ['#scores', t.home.scores.label],
+    ['#features', t.home.redesign.featuresLabel],
+    ['#how', t.nav.how],
+    ['#science', t.nav.science],
+  ];
+  const beta = localePath(locale, '/beta');
+  const nav = (
+    <nav aria-label={t.a11y.mainNav}>
+      <ul>
+        {links.map(([href, label]) => (
+          <li key={href}>
+            <a href={href}>{label}</a>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+
+  return (
+    <header className={styles.landingHeader}>
+      <a href={localePath(locale, '/')} className={styles.home} aria-label={t.a11y.home}>
+        <Logo size={29} />
+      </a>
+      <div className={styles.landingNav}>{nav}</div>
+      <a className={styles.landingBeta} href={beta}>
+        {t.home.hero.primary}
+      </a>
+      <details className={styles.landingMenu}>
+        <summary>{t.nav.menu}</summary>
+        <div className={styles.landingMenuPanel}>
+          {nav}
+          <a href={beta}>{t.home.hero.primary}</a>
+        </div>
+      </details>
+    </header>
+  );
+}
+
+function Footer({ locale, path, landing }: Omit<ShellProps, 'children'>) {
   const t = messages(locale);
   const link = (p: string) => localePath(locale, p);
   const items: [string, string][] = [
@@ -81,6 +123,25 @@ function Footer({ locale, path }: Omit<ShellProps, 'children'>) {
     [link('/licenses'), t.footer.licenses],
     [link('/impressum'), t.footer.impressum],
   ];
+  if (landing) {
+    return (
+      <footer className={styles.landingFooter}>
+        <a href={link('/')} className={styles.home} aria-label={t.a11y.home}>
+          <Logo size={29} />
+        </a>
+        <nav aria-label={t.a11y.footerNav}>
+          <ul>
+            {items.map(([href, label]) => (
+              <li key={href}>
+                <a href={href}>{label}</a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <p>{format(t.footer.copyright, { year: BUILD_YEAR })}</p>
+      </footer>
+    );
+  }
   return (
     <footer className={styles.footer}>
       <Container className={styles.footerGrid}>
