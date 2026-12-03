@@ -10428,8 +10428,9 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
      facts are kept as for any unbound purchase. It is linked only by a later transaction that carries a live account's
      token (rule 1), or by support with `POST /v1/admin/users/{id}/plus/link`: the buyer gives the **order ID** from
      Apple's receipt e-mail (which only the buyer receives), the server looks it up with Apple's Look Up Order ID,
-     verifies the signed transactions it returns, asks Apple for the purchase's current state, binds it and stamps the
-     account's token on it with Set App Account Token, so its renewals carry the owner from then on. Look Up Order ID
+     verifies the signed transactions it returns, asks Apple for the purchase's current state, and links it in the
+     audited steps of **Support's link** below, stamping the account's token on it with Set App Account Token, so its
+     renewals carry the owner from then on. Look Up Order ID
      is production only and needs the in-app purchase key; without the key the route answers `501`. The cost: an offer
      code redeemed in the App Store, and a restore after the account was deleted, need support once. **B2 test:** the
      same unbound signed fixture (no token) sent by two accounts: both get `409 plus_unlinked`, neither unlocks, the
@@ -10463,10 +10464,38 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   purchase has no record and an old `purchaseDate`: with Apple stubbed as refunded, `active: false`; with Apple
   unavailable, `503` and nothing unlocked, **and the same JWS sent again is still `503`**; a later notification for
   the purchase confirms it; a fresh first purchase activates without the call.
+- **Confirmation is per period, not per purchase** (amended by Codex r2 on #317: renewals share the original
+  transaction ID, so a confirmation kept on the purchase let an Apple notification about an older renewal T1 confirm
+  a pre-refund JWS of the later renewal T2, which D362 then selects as the current period by its `purchaseDate`). The
+  unconfirmed flag is kept **per transaction**: T is stored unconfirmed when the server holds no Apple-confirmed fact
+  for T or a later period and T's `purchaseDate` is more than 24 hours old. Such a T counts only with Apple's evidence for T's period:
+  (a) Get All Subscription Statuses, whose item per subscription is "the most recent App Store-signed transaction
+  information and App Store-signed renewal information" with its `status` (`appstoreserverapi/lasttransactionsitem`,
+  read 2026-12-03): Apple's most recent transaction becomes the current period, and its `status` says whether it
+  unlocks (1 active, 4 billing grace) or not (2 expired, 3 billing retry, 5 revoked); or (b) a notification signed
+  after T's record was made whose transaction is **T itself or a later period** (by `purchaseDate`). A notification
+  about an earlier transaction of the same purchase (a refund of T1, a late `DID_RENEW` of T1) confirms that
+  transaction only; its `data.status` ("as of the signedDate", `appstoreservernotifications/data`) names no period and
+  confirms nothing. **B2 test:** two renewals T1, T2 under one original transaction ID, no record: send T2 (old
+  `purchaseDate`) with Apple unavailable → `503`; apply a later-signed notification for T1 → T2 sent again is still
+  `503` and Plus stays off; a notification for T2, or the status API stubbed with T2 active, then activates.
+- **An expiry seen only in an unconfirmed transaction is provisional** (amended by Codex r2 on #317:
+  `Transaction.currentEntitlements` holds "the latest transaction for each auto-renewable subscription that has a
+  RenewalState state of subscribed or inGracePeriod", read 2026-12-03, so a restore sends a transaction whose paid
+  period has ended while Apple still grants Plus in billing grace). A transaction past its `expiresDate` is **over**
+  only when Apple's renewal state for that period is confirmed (a notification as in (b), or the status API); the
+  app's `signed_renewal_info` does not confirm it (it may predate a refund just as the transaction does). Until then
+  the expiry is provisional: the order of answers does not stop at step (2) and asks Apple at step (4): grace →
+  `active: true, in_grace: true`; expired, billing retry without grace or revoked → `200` with `active: false`;
+  Apple not reachable → `503`. This holds for a transaction bought within 24 hours too (its purchase is confirmed,
+  not an expiry it shows without renewal state; a sandbox period lasts minutes). **B2 test:** a restore with the
+  caller's own token, `expiresDate` past, no renewal info, no confirmed history: Apple unavailable → `503` (not a
+  terminal `200`); Apple stubbed in grace → `200`, `active: true`, `in_grace: true`; stubbed expired → `200`,
+  `active: false`.
 - **The order of the answers** on `POST /v1/me/plus/transactions` (the internal review: a transaction can match
   several rules): (1) verify (`400`, `413`, `422`), store the facts, confirmed or not; (2) a purchase that can unlock
   nothing for anyone through this request (`FAMILY_SHARED`, `ASSIGNED`, a sandbox purchase not counted for the
-  caller, or one that is over by the newest facts) → `200` with the caller's `Plus`, nothing bound, so a family member
+  caller, or one that is over by the newest facts, a provisional expiry excepted, above) → `200` with the caller's `Plus`, nothing bound, so a family member
   is never sent to support for an order ID they do not have; (3) the owner: another account `409 plus_other_account`,
   none `409 plus_unlinked`; (4) unconfirmed and Apple not reachable → `503`; (5) bind or keep, `200`. **B2 test:** one
   row per step, including an unbound `FAMILY_SHARED` fixture (`200`, not `409`) and an unconfirmed purchase of another
@@ -10476,6 +10505,39 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   its rollout percentage stays 0 until the key is in Secret Manager and wired as a pinned secret (B2 adds the
   template row and its `check_cloudrun.py` check, as for APNs). Without it a late first send answers `503` and support
   cannot link; in the pilot the operator's grant covers a tester meanwhile.
+- **Support's link** (`POST /v1/admin/users/{id}/plus/link`; amended by Codex r2 on #317). Set App Account Token
+  `PUT`s the token on the original transaction ID and "replaces the existing value"; for a subscription it "applies
+  … to the current renewal transaction and subsequent renewals" (`appstoreserverapi/set-app-account-token`, read
+  2026-12-03). So a link that only checked the local binding could replace a live owner's token at Apple before that
+  owner's transaction or notification reached RYFT, and a write to Apple cannot share a database transaction. The
+  steps, in order:
+  1. **Read Apple, write no binding.** Look Up Order ID, verify each transaction (D363), Get All Subscription
+     Statuses. Apple's facts are applied to the purchase's record as any Apple data. A failure here: `501` (no key),
+     `502` (Apple did not answer), `404`, `422`; no binding and no link change.
+  2. **The owner check, both sides.** The **app account token of Apple's most recent verified transaction** (the
+     status API's item) and the local binding. Either naming a live account other than `{id}`, or a pending link for
+     another account: `409 plus_other_account`, audited (outcome `refused`), **no binding change and no write to
+     Apple**. A token of `{id}`, of no live account, or none, with no other binding: go on.
+  3. **A pending link** is recorded, audited: one row per original transaction ID (unique), the target account, the
+     time, state `pending`. It binds and unlocks nothing.
+  4. **Set App Account Token** with `{id}`'s token. Apple's `200`: in one database transaction the purchase is bound
+     to `{id}` (conditional: still unbound, or already `{id}`) and the link is `done`; `200` with the account's
+     `Plus`. A definite refusal (Apple's `400`, `404`): the link is `failed`, audited, nothing bound, `502`. **No
+     answer, a timeout, `429` or `5xx`: the outcome is unknown**; the link stays `pending` and the route answers `502`.
+  **Resolving an unknown outcome.** The same request again (same `{id}`, the same purchase) resumes the pending link:
+  it reads Apple's status; when Apple's most recent transaction already carries `{id}`'s token, it completes step 4's
+  database transaction without writing to Apple; otherwise it sends Set App Account Token again (the same value
+  replaces itself: repeating it is harmless). The daily reconcile does the same read for every pending link and
+  completes the ones whose token Apple holds; a link still pending after 7 days becomes `failed` (audited). Apple and
+  RYFT converge either way: once Apple holds `{id}`'s token, every later transaction and notification carries it and
+  binds `{id}` by rule 1. The link row is purchase data: shown on the key-only read, deleted with the account.
+  **B2 tests:** (i) Apple's current transaction carries live account A's token, no local binding, a link to B →
+  `409 plus_other_account`, audited, no binding, the Set App Account Token stub never called; (ii) the stub applies
+  the token and then times out → `502`, the link `pending`, nothing bound; the same link again → `200`, one owner, and
+  the stub's token equals B's; (iii) a pending link to B, then a link to C → `409`; (iv) the reconcile completes a
+  pending link whose token Apple holds. Residual risk, recorded: a new purchase made with A's token between step 2
+  and step 4 would have its token replaced by `{id}`'s; when it was bound to A meanwhile, the conditional bind fails,
+  the link ends `failed`, audited, and support resolves it with both accounts' owners.
 - **Accepted residual risk: the order ID is a bearer secret too.** It sits in Apple's receipt e-mail, which can be
   forwarded. Support links only a purchase bound to none (a bound one answers `409`; it is never moved by a link), so
   the worst case is that someone holding a forwarded receipt links an unlinked purchase first; the buyer then

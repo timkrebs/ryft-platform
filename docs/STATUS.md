@@ -8,8 +8,9 @@
   `409 plus_unlinked`, the admin grant, revoke, read, unbind and link, the flag `plus.enabled` (documented; B2's
   migration seeds it). D362 the entitlement model, D363 verification on the standard library (Apple's pages cited),
   D364 the sandbox rule (only the flag's allow-list), D365 the purchase token (an unlinked purchase unlocks nothing from
-  a submission; no history → Apple's current state first). Amended after Codex r1 (six findings, all held; the B2 and
-  B3 tests each fix requires are in `review.md`). Plan, review, privacy lines: `docs/work/2026-12-03-plus-contract/`.
+  a submission; no history → Apple's current state first). Amended after Codex r1 (six findings, all held) and r2
+  (four, all held: confirmation per period, a provisional expiry asks Apple, support's link checks Apple's token and
+  is a pending state); the B2 and B3 tests each fix requires are in `review.md`. Plan, review, privacy lines: `docs/work/2026-12-03-plus-contract/`.
 - **Open:** B2 (Codex draft after the merge; confirms Apple's root and the leaf OID before pinning, D363), B3 (app). The
   App Store Connect steps and the privacy PR are the owner's (the PR body lists them): the privacy version in force
   before the notification URL is set; an allow-listed App Review demo account; Apple's in-app purchase key in Secret

@@ -94,6 +94,32 @@ No blocker. Each finding verified against the text of the commit; all hold and a
 | R5 | "verify, store, `200`, process" below contradicts C5 | yes | Marked superseded below | — |
 | R6 | The order ID is a bearer secret too (a forwardable e-mail) | yes, as a residual risk | D365: accepted residual risk; a link never moves a bound purchase; unbind and relink are audited | — |
 
+## Codex r2 on #317 (head `fb6608f`), the last round
+
+### Verified (before fixing)
+
+Against Apple's current documentation (the JSON of each page under
+`https://developer.apple.com/tutorials/data/documentation/<page>.json`, read 2026-12-03) and the contract's text.
+
+| # | Finding | Holds? | Why (doc checked) |
+| --- | --- | --- | --- |
+| C7 | An older renewal's notification confirms a later, refunded period | **holds** | D365 kept "confirmed" on the purchase record (the original transaction ID, which renewals share) and D362 selects the current period by `purchaseDate`, so a notification about T1 signed after the record cleared the gate for T2. `appstoreservernotifications/data`: `status` is the subscription's "as of the signedDate", naming no period; `appstoreserverapi/lasttransactionsitem`: "the most recent App Store-signed transaction information and … renewal information" with `status` (1 active, 2 expired, 3 billing retry, 4 grace, 5 revoked; `appstoreserverapi/status`) |
+| C8 | Support's link can replace a live owner's token at Apple | **holds** | `appstoreserverapi/set-app-account-token`: `PUT …/transactions/{originalTransactionId}/appAccountToken`; "the endpoint replaces the existing value with the new value you supply"; for a subscription it "applies the appAccountToken to the current renewal transaction and subsequent renewals". The route checked only the local binding, so a purchase whose current transaction carries A's token, before A's send or notification arrived, could be linked to B |
+| C9 | A timeout at Set App Account Token strands a half-done link | **holds** | API.md bound locally, then wrote to Apple, and promised "`502` … nothing changes", which the order of writes cannot keep (Apple may apply the token and lose the answer). Apple's page says nothing about idempotency; a `500` reads "Try again later"; the write sets a value, so repeating the same value converges |
+| C10 | A grace-period restore gets a terminal `200` | **holds** | `storekit/transaction/currententitlements`: "the latest transaction for each auto-renewable subscription that has a RenewalState state of subscribed or inGracePeriod". With no confirmed history and no renewal info, step 2 called the purchase over by the transaction's own `expiresDate` and answered `200` (finish) before step 4 could ask Apple |
+
+### Fixed, and the test each fix requires
+
+| # | What changed | B2 / B3 test the contract now requires |
+| --- | --- | --- |
+| C7 | D365 "Confirmation is per period": the unconfirmed flag is per transaction; T counts only with the status API (Apple's most recent transaction and its status) or a notification signed after T's record about T or a later period; a notification about an earlier renewal, and `data.status`, confirm nothing. API.md step 1 | B2: renewals T1, T2 under one original ID, no record; T2 with Apple unavailable → `503`; a later-signed notification for T1 → T2 again still `503`, Plus off; a notification for T2, or the status API with T2 active, activates |
+| C8 | D365 "Support's link" step 2, API.md link route: the app account token of Apple's most recent verified transaction and RYFT's binding are both checked; another live owner, or a pending link to another account → `409 plus_other_account`, audited, no binding change, no write to Apple | B2: Apple's current transaction carries live A's token, no local binding, link to B → `409 plus_other_account`, audited, no binding, the Set App Account Token stub never called |
+| C9 | D365 "Support's link" steps 1–4 and the resolution, API.md "The order of writes", the status table and `AdminPlus.links` (`pending`, `failed`): Apple read first; a pending link (audited, unlocks nothing) before Set App Account Token; bind and done in one DB transaction after Apple's `200`; a refusal fails the link; an unknown outcome leaves it pending and answers `502`; the same request resumes it (completes without a write when Apple already holds the token, else sets the same value again); the daily reconcile completes or, after 7 days, fails it. Residual risk recorded (a new purchase with A's token between check and write) | B2: (ii) the stub applies the token, then times out → `502`, link pending, nothing bound; the same link again → `200`, one owner, the stub's token equals B's; (iii) pending to B, link to C → `409`; (iv) the reconcile completes a pending link whose token Apple holds |
+| C10 | D365 "An expiry seen only in an unconfirmed transaction is provisional"; API.md steps 2 and 4: a transaction past `expiresDate` is over only by Apple's confirmed renewal state (the request's `signed_renewal_info` does not count); otherwise step 4 asks Apple: grace → active, `in_grace: true`; expired, retry without grace, revoked → `200` inactive; unreachable → `503`. Applies within 24 hours too | B2: restore with the caller's token, `expiresDate` past, no renewal info, no confirmed history: Apple unavailable → `503`; stubbed grace → `200`, `active: true`, `in_grace: true`; stubbed expired → `200`, `active: false`. B3: on `503` the transaction stays unfinished (already the rule) |
+
+No new decision number, no migration, no new error code (`plus_other_account` is D362's). `make check-api-doc`
+green.
+
 ## Checked and sound (both reviewers)
 
 The webhook's order (verify, store, `200`, process; **superseded by C5**: verify everything in memory, commit the row,
