@@ -1,7 +1,9 @@
 // Offline: decodes the daily brief's examples of docs/API.md with the Swift mirror and the app's decoder, and asserts the
 // facts each example is for. No stack involved. scripts/check_swift.sh extracts the blocks annotated
 // `<!-- type: model.CoachBrief -->` (nine, in the order of the doc: build, ease, calibrating, paused, guardrail, no food
-// log, not set up, stale, no recovery) and the one annotated `<!-- type: []model.CoachDecision -->` into COACH_FIXTURES.
+// log, not set up, stale, no recovery) and the one annotated `<!-- type: []model.CoachDecision -->` into COACH_FIXTURES, and
+// the note's and the AI consent's blocks (D366–D369): four `model.CoachPlus` (ready, pending, unavailable, discarded), one
+// `model.CoachNote`, one `[]model.CoachNote`, one `[]model.CoachReason` and one `model.AIConsent`.
 import Foundation
 
 guard let dir = env["COACH_FIXTURES"] else { print("✗ COACH_FIXTURES is not set"); exit(1) }
@@ -155,4 +157,46 @@ expect(decisions.count == 1 && decisions[0].brief.day == decisions[0].day, "deci
 expect(decisions[0].outcome?.energyTargetKcal == 2305 && decisions[0].outcome?.athleteStatus == nil, "decisions: the outcome")
 expect(!decisions[0].brief.stale, "decisions: a stored brief is not stale")
 print("✓ [CoachDecision] ← decisions.json")
+
+// D366–D369: the brief's new fields on every example, and the note, the AI consent and the recovery reasons.
+for (i, b) in briefs.enumerated() {
+    expect(b.plus == nil, "\(names[i]): plus is null until the coach service (C2)")
+    expect(b.reasons.allSatisfy { $0.source == nil }, "\(names[i]): source is null until C2")
+}
+expect(decisions[0].brief.plus == nil, "decisions: a stored brief has plus null (the log is the free brief)")
+
+let readyPlus = decodeFixture(CoachPlus.self, "plus_1.json")
+expect(readyPlus.noteState == .ready && readyPlus.unavailableReason == nil && readyPlus.note != nil, "plus ready: a note, no reason")
+if let n = readyPlus.note {
+    expect(n.generatedBy == .ai && n.model == "claude-haiku-5-5" && n.language == "en" && n.stance == .ease && n.kind == .daily, "plus ready: written by AI, Haiku, English, ease, daily")
+    for s in n.segments {
+        expect((s.text != nil) != (s.ref != nil), "note: exactly one of text and ref")
+        expect((s.ref != nil) == (s.value != nil && s.unit != nil), "note: value and unit exactly when ref is")
+        expect((s.ref != nil) || (s.value == nil && s.unit == nil), "note: a text segment has no value or unit")
+        if let t = s.text { expect(t.rangeOfCharacter(from: .decimalDigits) == nil, "note: a text segment holds no digit") }
+    }
+    let refs = n.segments.filter { $0.ref != nil }
+    expect(refs.count == 3 && refs[0].value == 810 && refs[0].unit == .loadWeekly && refs[1].value == 600 && refs[2].value == 3 && refs[2].unit == .days, "plus ready: the refs 810, 600 load_weekly and 3 days")
+    // Rendered the way the app does: the text and the values, in order (no unit words here: the app adds them).
+    let plain = n.segments.map { $0.text ?? String(Int($0.value ?? 0)) }.joined()
+    expect(plain.hasPrefix("Your load over the past week is 810, above your usual 600,"), "plus ready: the segments read as one paragraph")
+}
+let pendingPlus = decodeFixture(CoachPlus.self, "plus_2.json")
+expect(pendingPlus.noteState == .pending && pendingPlus.note == nil && pendingPlus.unavailableReason == nil, "plus pending: no note")
+let unavailablePlus = decodeFixture(CoachPlus.self, "plus_3.json")
+expect(unavailablePlus.noteState == .unavailable && unavailablePlus.unavailableReason == .aiConsentRequired && unavailablePlus.note == nil, "plus unavailable: ai_consent_required, no note")
+let discardedPlus = decodeFixture(CoachPlus.self, "plus_4.json")
+expect(discardedPlus.noteState == .discarded && discardedPlus.note == nil && discardedPlus.unavailableReason == nil, "plus discarded: no note")
+// An open enum: a state, a reason and a unit a later server adds still decode.
+let laterPlus = decodeFixture(CoachPlus.self, "a later state", from: Data("{\"note_state\":\"later_state\",\"unavailable_reason\":\"later_reason\",\"note\":null}".utf8))
+expect(laterPlus.noteState.rawValue == "later_state" && laterPlus.unavailableReason?.rawValue == "later_reason", "an unknown note state and reason keep their raw values")
+let germanNote = decodeFixture(CoachNote.self, "note.json")
+expect(germanNote.language == "de" && germanNote.generatedBy == .ai && germanNote.segments.count == 3 && germanNote.segments[1].unit == .g, "note: the German rest-day note")
+let exported = decodeFixture([CoachNote].self, "notes.json")
+expect(exported.count == 2 && exported[0].day < exported[1].day && exported[0].id == germanNote.id, "notes: oldest day first")
+let recoveryReasons = decodeFixture([CoachReason].self, "reasons.json")
+expect(recoveryReasons.count == 3 && recoveryReasons[0].usual == 64 && recoveryReasons[0].source == .wearable && recoveryReasons[1].source == .checkin && recoveryReasons[2].usual == nil, "reasons: the recovery's usual and source as C2 serves them")
+let aiConsent = decodeFixture(AIConsent.self, "ai_consent.json")
+expect(aiConsent.choice == .granted && aiConsent.policyVersion == "2027-01-15", "ai consent: granted to 2027-01-15")
+print("✓ CoachPlus, CoachNote, [CoachNote], the recovery reasons and AIConsent ← the examples")
 print("✓ every brief fixture of docs/API.md decodes with the mirror")

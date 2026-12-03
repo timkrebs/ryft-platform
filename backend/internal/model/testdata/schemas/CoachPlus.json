@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "note": {
+      "$ref": "CoachNote",
+      "nullable": true
+    },
+    "note_state": {
+      "type": "string"
+    },
+    "unavailable_reason": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "note",
+    "note_state",
+    "unavailable_reason"
+  ],
+  "title": "CoachPlus",
+  "type": "object"
+}

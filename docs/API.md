@@ -13,7 +13,7 @@ know. Response enums are **closed** in v1 — `state`, `quality_label`, sleep `s
 `severity`, `calibrating_reason` will not gain values without `/v2`, so they can be decoded as Swift enums;
 so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The actor) and `BetaInvite.status`
 (`open`, `used`, `expired`, `revoked`, Admin routes → Invites for a person).
-`Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed. In the daily brief (`GET /v1/coach/brief`, not served yet) and the decision log (`GET /v1/coach/decisions`) **every string enum is open**, `confidence.*` and `quality` included (unlike RYFT Age's): `stance`, `setup.state`, `setup.missing`, `train.shift`, `fuel.deficit`, `deficit_reason`, `deficit_signals`, `session_class`, `session_class_source`, `delta.reason`, `reasons[].code`, `pillar`, `unit` and `quality`, `confidence.overall` and the three pillars, a guardrail's `code` and `changed`, a step's `code`, `yesterday.stance` and `effect`, and `outcome.athlete_status`.
+`Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed. In the daily brief (`GET /v1/coach/brief`, not served yet) and the decision log (`GET /v1/coach/decisions`) **every string enum is open**, `confidence.*` and `quality` included (unlike RYFT Age's): `stance`, `setup.state`, `setup.missing`, `train.shift`, `fuel.deficit`, `deficit_reason`, `deficit_signals`, `session_class`, `session_class_source`, `delta.reason`, `reasons[].code`, `pillar`, `unit` and `quality`, `confidence.overall` and the three pillars, a guardrail's `code` and `changed`, a step's `code`, `yesterday.stance` and `effect`, and `outcome.athlete_status`; the coach note's (D366, not served yet) `note_state`, `unavailable_reason`, `kind`, `language`, `stance`, `generated_by`, a segment's `unit` and `reasons[].source` are open too. The AI choice (D367) is open in `User.ai_consent.choice` and **closed** in the request `AIConsentPost.choice`, as is `CoachNotePost.language`.
 
 ## Screens → endpoints
 
@@ -33,6 +33,9 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Today — the daily brief (D358–D361, served behind the flag; not served yet) | the stance (build, hold, ease, recover, paused), today's strain range, the fuel plan and what changed since yesterday, tonight's sleep window, the Why sheet (the reasons with their numbers and how sure the brief is), calibration progress, how yesterday went against it, up to two things to do; the app writes every sentence | `GET /v1/coach/brief[?day=]` (**Coach — the daily brief** below); behind `flags["today.recommendation"]`; a `404` without a `code` hides it; the notification: **Push notifications** → *The morning notification with the brief* |
 | Profile — Privacy: the coach's decision log (D361; not served before A3) | what each brief said and what the day turned out to be, as history and as the data export; deleted with a withdrawal and with the account | `GET /v1/coach/decisions?from&to` (**The decision log** below); whatever the flag, outside the beta gate; rows exist only under a consent to a version that names the log |
 | Today / Profile — RYFT Age (D333–D336, served behind the flag; not served yet) | an age in years from the last 91 days (the calendar age plus or minus the years each input is worth), its range and how sure it is, the years per input with where each came from and what is missing, what changing one habit would do, the 4-week trend, the weekly history (the export); locked with its progress, preliminary | `GET /v1/age` (**RYFT Age** under `GET /v1/age`); behind `flags["age.enabled"]`; from the calendar year the user turns 19 (`year − birth_year ≥ 19`; `unavailable` below); needs a consent to a privacy version that names RYFT Age (`403 consent_required`; 2026-12-01 is the first, D337); `DailyScore.heart_zone_minutes`, `DailyScore.hr_minutes_awake` (typed; the same two keys in `details`) and `POST /v1/recompute` after the grant |
+| Today — the coach note (RYFT Plus; D366–D368, not served yet) | a short written note on the brief card, in the user's language, with its numbers placed by RYFT and a mark that an AI wrote it; whether it is ready, being written, not written, outdated, discarded or not available and why; "write today's note" | `GET /v1/coach/brief` → `plus` (`note_state`, `unavailable_reason`, `note`), `POST /v1/coach/note` (**Coach — the note** below); behind `flags["coach.enabled"]` and the feature `coach.note` (`GET /v1/config` → `plus.features`); the brief is complete without it |
+| Profile — Privacy: the AI consent (D367, not served yet) | whether the user was asked whether the coach may send their data to an AI model, and what they chose; two answers of equal weight, changeable at any time | `GET /v1/me` → `ai_consent`, `POST /v1/me/ai-consent` (**The AI consent** below); a `granted` needs `flags["coach.enabled"]` |
+| Profile — Privacy: the coach's notes (export; D366, not served yet) | every note the coach wrote for the account, as history and as the data export; deleted with a withdrawal of either consent and with the account | `GET /v1/coach/notes?from&to` (**Coach — the note** below); whatever the flag, outside the beta gate |
 | RYFT Plus — the Plus introduction, Profile → Plus, Restore purchases (D362–D365, behind the flag; not served yet) | whether the account has Plus, from where (the App Store or a grant), until when, whether it renews, a billing grace period, a test (sandbox) purchase; which products to load from StoreKit; which features need Plus | `GET /v1/me` → `plus`; `GET /v1/config` → `plus`; `GET /v1/me/plus/token` before a purchase; `POST /v1/me/plus/transactions` after every verified transaction (**RYFT Plus** below); behind `flags["plus.enabled"]` |
 | Fitness — load tiles (D304, D308) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
 | Nutrition — net energy (D304, D310) | intake, active and resting energy and the day's balance, what is missing, how sure it is, whether the day is still going | `GET /v1/days/{day}` → `score.energy`; `GET /v1/days?from&to` → `energy` per day (**Net energy** under `GET /v1/days`) |
@@ -105,9 +108,9 @@ not on the message. Closed enum:
 
 | `code` | Status | Do |
 | --- | --- | --- |
-| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `GET /v1/coach/decisions` (D361, not served yet), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
+| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `GET /v1/coach/decisions` (D361, not served yet), `GET /v1/coach/notes` and a `declined` choice of `POST /v1/me/ai-consent` (D366, D367, not served yet), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
 | `consent_required` | `403` | `POST /v1/sync`, `POST /v1/train/import`, `POST /v1/me/connections/{provider}/start` or `/confirm`, **D338:** the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}` and `POST /v1/sessions/{id}/complete` (`warn` acts as `on`; the Train `DELETE`s and every Train read are never refused for consent: deleting one's own data needs no consent), and (behind the flag `recovery.checkin`) `PUT /v1/recovery/checkins/{date}` or `PUT /v1/workouts/{id}/rpe` without a consent to the current privacy policy (`GET /v1/config` → `privacy_policy_version`): show the consent screen, `POST /v1/me/consent`, then send again. Reads keep working. **D306:** also `PATCH /v1/me` whose body sets `sex` or `weight_kg` to a value without a consent to a policy version that names them; the whole request is refused, so `goal`, a `null` and the other fields in it are not applied (a body whose `sex` and `weight_kg` are absent or `null` is never refused for consent: clearing needs no consent, D316). **D332 (not served yet):** also `PUT /v1/me/status` with a status other than `normal` without a consent to a policy version that names the status (`normal` is never refused). **D336 (not served yet):** also `GET /v1/age` (RYFT Age) while the account's current consent is not to a policy version that names RYFT Age, whatever the enforcement mode (`warn` and `off` act as `on`); 2026-12-01 is the first version that names it (D337), so every account gets it until it consents to that version or a later naming one. If `User.consent.policy_version` already equals `GET /v1/config` → `privacy_policy_version`, that version does not name RYFT Age: show nothing, do not show the consent screen again. (For an account the route answers `unavailable` to, there is no consent step: the check on the year comes first.) |
-| `consent_changed` | `409` | `POST /v1/me/consent` only (D319): another grant or a withdrawal of this account (another device, an earlier request still on its way) was recorded after this request read the account, so **nothing was recorded**, and a withdrawal is never undone by a grant sent before it. Read `GET /v1/me` again. If its `consent` still does not match `GET /v1/config` → `privacy_policy_version`, keep the consent screen and let the user agree again (a new request); never send the same request again on your own. Builds without the case read it as no code: an error on the consent step, which the user taps again. |
+| `consent_changed` | `409` | `POST /v1/me/consent` (D319), and a `granted` choice of `POST /v1/me/ai-consent` for the AI choice (D367, not served yet; a `declined` is never refused; then read `GET /v1/me` → `ai_consent` and show the AI choice again, the rest of this row is about the health-data consent): another grant or a withdrawal of this account (another device, an earlier request still on its way) was recorded after this request read the account, so **nothing was recorded**, and a withdrawal is never undone by a grant sent before it. Read `GET /v1/me` again. If its `consent` still does not match `GET /v1/config` → `privacy_policy_version`, keep the consent screen and let the user agree again (a new request); never send the same request again on your own. Builds without the case read it as no code: an error on the consent step, which the user taps again. |
 | `import_in_progress` | `429` | `POST /v1/train/import` while another import of this account is still running (this device's earlier request, or another device): wait `Retry-After` (10) seconds and send the same request again. It is safe: nothing of this request was processed. |
 | `import_not_enabled` | `403` | `POST /v1/train/import` for an account the feature flag `train.import` is off for (`GET /v1/config` → `flags`): hide the import; it is not an error to retry. Nothing of the request was read. |
 | `mfa_required` | `403` | Only on `/v1/admin/*` (the operator's web page and scripts); the app never calls these routes and never receives it. The admin token has no second factor, or its TOTP is older than 12 hours: run a TOTP challenge (Supabase MFA) and send the request again with the new token (Admin routes → Who may call). |
@@ -1162,6 +1165,7 @@ The user is created on the first authenticated request with `tz = Europe/Berlin`
 | `sleep_base_learned_at` | timestamp? | When that estimate was computed. |
 | `beta_access` | bool | The account redeemed an invite code (or existed before the gate). Without it, and with the gate on, other routes answer `403 invite_required`. |
 | `consent` | `Consent?` | The latest consent to health-data processing that was not withdrawn: `{policy_version, granted_at}`; `null` when there is none. Syncing needs `policy_version` to equal `GET /v1/config` → `privacy_policy_version`. |
+| `ai_consent` | `AIConsent?` | **The AI consent (D367; not served yet).** The account's current choice about the coach's model: `{choice, policy_version, decided_at}`. `null` = never asked (the default, and every account today). **Always present** from the implementing server on (`null` or an object); absent from a server before it: decode as optional, absent means `null`. `choice` is `granted` or `declined` (**open** in responses: show an unknown value like `declined`, the safe reading). Separate from `consent`: the health-data consent never grants this, and a withdrawal of it does not change it. See **The AI consent** below (`POST /v1/me/ai-consent`). |
 | `birth_year` | int? | For the max-HR estimate; nothing finer is stored. `PATCH /v1/me` accepts 1920 to the current year − 16. |
 | `max_hr_source` | string | `default` (190, nothing known), `estimated` (208 − 0.7 · age, Tanaka, from `birth_year`), `manual` (set with `PATCH`). Closed enum. |
 | `sources` | `[UserSource]` | Apps and devices that sent data in the last 30 days, newest first: `name` (HealthKit source name), `bundle_id` (string?, when the app sent it), `kinds` (closed enum, sorted: `energy`, `hr`, `hrv`, `resp`, `sleep`, `spo2`, `steps`, `workout`; `hr` covers heart rate, resting heart rate and VO₂max; from D304 `energy` also covers `basal_energy` and `hr` also `heart_rate_recovery`, and `body_mass` adds no kind, so a source that sends only `body_mass` is not listed in `sources` at all; the `kinds` enum does not change), `last_seen` (the latest record's time), `samples_7d` (see below), `origin` (see below). `[]` when nothing arrived. |
@@ -2105,7 +2109,8 @@ user and flag, so raising a rollout only adds users. The operator sets flags
 | Key | Default |
 | --- | --- |
 | `train.enabled`, `sleep.planner` | on (100 %) |
-| `today.redesign`, `coach.enabled`, `push.enabled`, `physiology.card`, `train.import`, `analytics.enabled`, `connect.garmin` | off (enabled, 0 %: on only for allow-listed testers) |
+| `today.redesign`, `push.enabled`, `physiology.card`, `train.import`, `analytics.enabled`, `connect.garmin` | off (enabled, 0 %: on only for allow-listed testers) |
+| `coach.enabled` | off (enabled, 0 %, an empty allow-list; seeded since migration 0014; D366–D368). Gates **every call to a language model**, `CoachBrief.plus`, `POST /v1/coach/note` and a `granted` AI choice (`POST /v1/me/ai-consent`); not the exports (`GET /v1/coach/notes`) and not a `declined`. It is one of eleven gates (`docs/COACH.md` → The gates) |
 | `nutrition.enabled` | off (enabled at 0% with the existing protected pilot allow-list) |
 | `nutrition.diary_enabled` | off (disabled at 0% until the diary cohort is authorized) |
 | `recovery.checkin` | off (enabled, 0 %: on only for allow-listed testers, and only after a published privacy version names the check-in; no percentage rollout without a new decision; served from 2026-11-27, D295) |
@@ -2124,6 +2129,8 @@ app and deletes nothing; Apple's notifications are still received and their purc
 allow-list is also the sandbox cohort** (D364): a sandbox (TestFlight, App Review) purchase counts only for an account
 on the allow-list when Plus is computed, never through the rollout percentage; removing an account from the list ends
 its sandbox Plus at the next read. A server without it omits the key: use the compiled default, off.
+
+`coach.enabled` (D366–D368; not served yet) is the kill switch of the coach's model features: the daily note first, the weekly review and Ask later. While it is off for the account, `GET /v1/coach/brief` serves `plus` `null`, `POST /v1/coach/note` and a `granted` choice of `POST /v1/me/ai-consent` answer `404` without a `code`, and the server calls no model for the account. **The note also needs `today.recommendation`** (the brief's flag): with that off, `POST /v1/coach/note` answers `404` too and no note is written, since the account cannot read the brief it belongs to. It does **not** gate the brief itself (that is `today.recommendation`), `GET /v1/coach/notes` (the export), a `declined` choice (a withdrawal never fails), `GET /v1/me` → `ai_consent` or the deletions a withdrawal triggers. Turning it off stops new work and deletes nothing; a note already stored is still exported. The flag on is not enough: a birth year that makes the user at least 19, RYFT Plus (`403 plus_required`), the health-data consent, the AI consent and the budgets are separate gates, reported by `plus.unavailable_reason`. The app shows the note, its introduction and the first ask for the AI consent only while the flag is `true` in its last answer **and** `CoachBrief.plus` is not `null`; the flag is the app's first read, `plus` the server's. **Profile → Privacy shows the AI choice whenever `User.ai_consent` is not `null`, whatever this flag or Plus says** (Art. 7(3): a user who said yes can always say no, and the notes are deleted with it). A server without the key: use the compiled default, off.
 
 `age.enabled` (D336; not served yet) gates RYFT Age ([`GET /v1/age`](#get-v1age--ryft-age-d333d336-served-behind-the-flag)): while it is off for the account the route answers `404` without a `code`, the server computes and stores nothing for it, and the app shows no RYFT Age entry. The endpoint checks it too, so the app offers RYFT Age only while it is `true` in the last answer. Turning it off keeps the account's weekly values stored (unread, unwritten); they are available on request. A server without it omits the key: use the compiled default, off. The flag does not depend on RYFT Plus, and on is not enough: the account also needs a consent to a privacy version that names RYFT Age (`403 consent_required`) and a birth year that makes it at least 19 in the calendar year of `window.to` (`unavailable`). **The flag does not gate the per-day values** `DailyScore.heart_zone_minutes` and `hr_minutes_awake`: they are a day measure of their own for consenting adults (`DailyScore` → rule below), served whatever the flag says.
 
@@ -2302,8 +2309,50 @@ one than the user's newest grant, becomes the current consent. `409 consent_chan
 withdrawal of the account was recorded after this request read it: nothing is recorded (Errors; D319). `DELETE` withdraws it (`204`, also when there was none): from then on
 `POST /v1/sync` answers `403 consent_required`, at once, and no day is scored any more
 (stored scores stay readable). Withdrawing deletes nothing, **with two exceptions (D336, not served yet): it erases the RYFT Age weekly values** (`GET /v1/age` → `history`, derived data that a withdrawal would otherwise leave stored and unreadable, since `GET /v1/age` answers `403` without a consent that names RYFT Age), **and it strips `heart_zone_minutes` and `hr_minutes_awake` from the account's stored day rows** (`DailyScore.heart_zone_minutes`, `hr_minutes_awake` and the same two keys in `details`; they are `null` / absent from the next read on, and the rest of the day is untouched). A grant to a version that does not name RYFT Age strips the two values too (the server's sweep), and the app sends `POST /v1/recompute` after a later grant to a version that names it; the
-app offers export and deletion next to it (`DELETE /v1/me`), and the export of those values first. **A withdrawal also deletes the coach's decision log** (D361, not served yet: `GET /v1/coach/decisions` is `[]` from then on; the log exists only under a consent to a version that names it), so the app offers that export before a withdrawal too. Every grant and withdrawal
+app offers export and deletion next to it (`DELETE /v1/me`), and the export of those values first. **A withdrawal also deletes the coach's decision log** (D361, not served yet: `GET /v1/coach/decisions` is `[]` from then on; the log exists only under a consent to a version that names it), so the app offers that export before a withdrawal too. **A withdrawal also deletes the coach's notes** (D367, not served yet: `GET /v1/coach/notes` is `[]` from then on, and the note work still pending is dropped); the AI choice (`User.ai_consent`) stays as it was, and no note is written again until a consent to the version in force is recorded. Every grant and withdrawal
 is kept with its time, policy version and app version.
+
+### `POST /v1/me/ai-consent` — the AI consent (D367; not served yet)
+
+The coach's note is written by a language model (Anthropic's Claude) that RYFT calls through Google Cloud's Vertex AI, on its `eu` multi-region endpoint only (`docs/COACH.md` → The route); what Google and its sub-processors do with a request is what the privacy text says, from Google's terms, not what this contract promises. The note is computed from the user's training, recovery and fuel data. Sending that data is a processing the health-data consent above does not cover, so it has **a choice of its own**: off by default, asked once, and changeable at any time. **Both answers go through this one route with the same body and the same weight** (D367): saying no is as light as saying yes, and a `declined` after a `granted` is the withdrawal.
+
+Body `AIConsentPost`: `choice` (`granted` or `declined`; a **closed** request enum: anything else is `422`), `policy_version` (string, at most 32 characters: the `privacy_policy_version` the app showed, `GET /v1/config`) and `app_version` (string, at most 64 characters: the app's version and build; recorded with the choice, its content never checked, and an empty one never refuses a request, so a withdrawal cannot fail on it). For a `granted`, a longer string or a control character in either is `422`; **a `declined` is never refused for them**: the server drops control characters, cuts the strings to those lengths and records the choice. Response `204`, no body.
+
+<!-- type: model.AIConsentPost -->
+```json
+{ "choice": "granted", "policy_version": "2027-01-15", "app_version": "1.3.0 (58)" }
+```
+
+<!-- type: model.AIConsentPost -->
+```json
+{ "choice": "declined", "policy_version": "2027-01-15", "app_version": "1.3.0 (58)" }
+```
+
+**What the server accepts.**
+
+| `choice` | Answer |
+| --- | --- |
+| any | `401`, or `403 app_attest_required`, as on every route (Conventions); a body that is not JSON, or has an unknown field, is `400`; a `choice` other than `granted` or `declined` is `422` |
+| `declined` | **Always `204`**: whatever `flags["coach.enabled"]` says, outside the beta gate (never `invite_required`), without a policy check (any `policy_version` is recorded as sent). Repeating the current choice is `204` too. After a `granted` it is the withdrawal: **the server calls no model for the account from then on** (a call in flight stores nothing), **and deletes the account's coach notes and the note work still pending** in one transaction (`GET /v1/coach/notes` is `[]`). |
+| `granted` | The beta gate first (`403 invite_required`). `404` without a `code` while `flags["coach.enabled"]` is off for the account (nothing recorded). `422` when the account's birth year does not make the user at least 19 in the account's local year (`local year − birth_year ≥ 19`; no birth year fails it too), **or** `policy_version` is not the privacy version in force (`GET /v1/config` → `privacy_policy_version`), **or** the version in force does not name the coach (`model.NamesCoachAI`, empty until the privacy version that names Vertex AI as the route, the data sent and the notes with their retention is published; D367). `409 consent_changed` when another AI choice of the account was recorded between this request's read of the account and its write (D319's rule, D367): nothing is recorded; read `GET /v1/me` and let the user answer again. The check sees only that window, so **the app sends a `granted` only as the direct answer to the screen, once, while online: never queued, never retried on its own** (a request that waited elsewhere would otherwise arrive after a later `declined` and pass). Otherwise `204` and `User.ai_consent` is `{choice: "granted", …}` at once. |
+
+A `granted` counts **for a feature** only while its `policy_version` is one the server lists as naming that feature (`model.NamesCoachAI`, per feature: the daily note first; the weekly review, Ask and meal recognition each need a version that names them, D367): a later privacy version that changes the coach's processing takes the older versions out, the note's `plus.unavailable_reason` becomes `ai_consent_required` and the app asks again. The AI choice neither replaces the health-data consent nor RYFT Plus, and neither of them grants it: each is a gate of its own (`docs/COACH.md` → The gates).
+
+`User.ai_consent` after a choice (the one `model.AIConsent`, as `GET /v1/me` serves it):
+
+<!-- type: model.AIConsent -->
+```json
+{ "choice": "granted", "policy_version": "2027-01-15", "decided_at": "2027-01-18T07:12:30Z" }
+```
+
+**The date and the version above are examples**: the privacy version that names the coach is not published, so no `granted` is accepted by any server today.
+
+**What the app does.**
+
+- Ask only when the brief's `plus.unavailable_reason` is `ai_consent_required` (the user is on Plus, old enough and has the health-data consent; `User.ai_consent` is then `null`, a `declined`, or a `granted` to a version that no longer names the coach) **and** `User.ai_consent` is not a `declined`: the user who declined has answered, and changes the answer in Profile → Privacy. Never at sign-up, never in the same sheet as the health-data consent, and never as a condition of anything else: **RYFT Plus never depends on it**, and the Plus introduction says that the note needs a separate AI choice (Art. 7(4)), so nobody buys Plus without knowing.
+- Show **two buttons of the same style, size and order weight, none preselected**, with no default and no timer. The text says what is sent (the brief's numbers and the last weeks' codes, never anything the user typed), to whom (Anthropic's model Claude, called through Google Cloud's Vertex AI on its EU endpoint; the details are the privacy text's), what is stored (the notes, 400 days) and that the answer can be changed at any time in Profile → Privacy. Nothing else in the app changes with the answer, and the brief is complete without the note.
+- A `declined` is recorded too (`POST` with `declined`), so no device asks again; the choice is changed in Profile → Privacy, where both buttons stay available. Offer the export of the notes (`GET /v1/coach/notes`) before a `declined` that follows a `granted`.
+- `404` without a `code` to a `granted`: the coach is off for the account; show nothing and drop the choice. `422`: the privacy version in force does not name the coach yet; show nothing, do not loop, and re-read `GET /v1/config`.
 
 ### `POST /v1/me/invite` — redeem an invite code
 
@@ -3998,6 +4047,7 @@ No body. `day` is the only parameter (an unknown parameter is ignored). An api r
 | `guardrails` | `[CoachGuardrail]` | The fuel guardrails in force on `day`, and what each changed. Usually `[]`. |
 | `yesterday` | `CoachYesterday?` | How yesterday went against what it asked for. `null` when yesterday has neither a score row nor a plan. |
 | `levers` | `[CoachStep]` | At most two things the user can do, most useful first. Behaviours only. May be `[]`. |
+| `plus` | `CoachPlus?` | **The Plus fields (D366; not served yet).** The coach's note and whether it is available: `{note_state, unavailable_reason, note}` (**Coach — the note** below). `null` while `flags["coach.enabled"]` is off for the account **and from every server before the coach service (C2)**: always present, so decode it as optional and read `null` as "no coach note here". **The only field of the brief that depends on RYFT Plus** (D366): outside `plus` a Free and a Plus brief are equal, field by field, so "no field asks the entitlement" holds **except `plus`**. The decision log stores its briefs with `plus` `null` always (the log is the free brief). |
 
 `CoachSetup`: `state` (string: `ready`, `incomplete`, `not_started`; **open**) and `missing` (`[string]`: `birth_year`, `goal`, `height`, `weight`, `nutrition_access`, `consent`; **open**, `[]` when `ready`). `not_started` means the account has neither a goal profile nor a Nutrition-to-Recovery profile; `incomplete` means a profile exists and something in `missing` is not there. `consent`: no current consent to the privacy version in force, so the plan is not read (above); the app offers the consent screen, not the Nutrition setup. Without a plan `fuel` is `null`.
 
@@ -4038,7 +4088,7 @@ The signals are `load_above_usual` (the 7-day load above the usual), `recovery_l
 
 **`GET /v1/coaching/daily-briefing` serves the same day** (A3, from the same variant; the brief is the only place with the explanation). A **loosened** day has `plan.energy_target_kcal`, `protein_target_g`, `carb_target_g` and `fat_target_g` as the brief's `fuel` has them (the loosened energy and macros), **`deficit_suspended` `false`** and **`deficit_suspended_reason` `null`**, and no new field: the deficit is still running, at half. A **paused** day has `deficit_suspended` `true`; its `deficit_suspended_reason` is the plan's own value, `availability` for the brief's `RED`, and `signals` for three signals (a new value of the open set; an older client shows it as an unknown reason). A frozen past plan does not change, and the Nutrition-to-Recovery budget and the evaluation keep reading the plan without the brief's variants.
 
-`CoachRecover`: `bedtime_from`, `bedtime_to`, `wake` (local `HH:MM`, the account's timezone; `wake` is the usual wake time, `bedtime_from` the planner's full-need bedtime for it, `wake − need_min ÷ efficiency` as `GET /v1/sleep/plan` → `bedtime_100`, floored to the quarter hour, and `bedtime_to` 30 minutes later; either can be after midnight), `need_min` (int, the night's sleep need in whole minutes, as the planner's). The rule is in `SCORING.md` → Daily brief → Sleep window.
+`CoachRecover`: `bedtime_from`, `bedtime_to`, `wake` (local `HH:MM`, the account's timezone; `wake` is the usual wake time, `bedtime_from` the planner's full-need bedtime for it, `wake − need_min ÷ efficiency` as `GET /v1/sleep/plan` → `bedtime_100`, floored to the quarter hour, and `bedtime_to` 30 minutes later; either can be after midnight), `need_min` (int, the night's sleep need in whole minutes, as the planner's). The rule is in `SCORING.md` → Daily brief → Sleep window. **The time zone (D369, CB6):** the three times are in the account's time zone, `User.tz`, the zone that also decides `day` and `stale`. The app shows them as given and **never converts them to the phone's zone** (a traveller sees the home bedtime until the account's `tz` changes); they follow a new `tz` once the app sends it (`PATCH /v1/me`).
 
 `CoachReason`:
 
@@ -4051,17 +4101,33 @@ The signals are `load_above_usual` (the 7-day load above the usual), `recovery_l
 | `unit` | string? | `score`, `load_weekly`, `kcal_per_day`, `kcal_per_kg_ffm`. **Open.** |
 | `days` | int? | How many days `value` rests on. |
 | `quality` | string | `measured` or `estimated`; `missing` is reserved (a pillar that is missing shows in `confidence`, not as a reason). **Open.** |
+| `source` | string? | **D369, CB3; served from C2, `null` until then.** Where the recovery the user sees came from: `wearable` or `checkin` for a `recovery_*` code, `null` for every other code. **Open** (show an unknown value like `null`: no source sentence). With `quality` it says why a recovery is `estimated`: `estimated` with `wearable` is the baseline still being short (`calibration`), `estimated` with `checkin` is the morning check-in; `measured` is always `wearable`. A day that has both a wearable night and a check-in shows the wearable's, as the reason does. |
 
-| `code` | `pillar` | `value` | `usual` | `unit` | `days` |
-| --- | --- | --- | --- | --- | --- |
-| `recovery_high` (≥ 67), `recovery_medium` (34–66), `recovery_low` (< 34) | `recovery` | the recovery the user sees, 0–100: the wearable's (also while its baseline is short, then `estimated`), else the current check-in's | `null` | `score` | `null` |
-| `load_above_usual`, `load_below_usual` | `training` | the acute 7-day load (the parts with 21 days of data added) | the chronic weekly load | `load_weekly` | `null` |
-| `fuel_low` | `fuel` | the mean daily energy balance against the rule-independent plan (`SCORING.md` → `ref`, not `yesterday.energy_target_kcal`), negative below it | `null` | `kcal_per_day` | the days averaged (2 or 3) |
-| `availability_yellow`, `availability_red` | `fuel` | the energy availability | `null` | `kcal_per_kg_ffm` | `null` |
-| `underfueled_yesterday` | `fuel` | yesterday's balance against the rule-independent plan (`ref`), negative | `null` | `kcal_per_day` | 1 |
-| `status_sick`, `status_injured`, `status_travelling`, `status_on_break` | `null` | `null` | `null` | `null` | `null` |
+| `code` | `pillar` | `value` | `usual` | `unit` | `days` | `source` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `recovery_high` (≥ 67), `recovery_medium` (34–66), `recovery_low` (< 34) | `recovery` | the recovery the user sees, 0–100: the wearable's (also while its baseline is short, then `estimated`), else the current check-in's | **From C2 (D369, CB1):** the median of the recovery the user saw over the 28 days before `day` (`SCORING.md` → `R_usual`), a whole number on the `score` scale; `null` with fewer than 7 such days, and while the wearable baseline is short. `null` until C2 | `score` | `null` | `wearable` or `checkin` (from C2) |
+| `load_above_usual`, `load_below_usual` | `training` | the acute 7-day load (the parts with 21 days of data added) | the chronic weekly load | `load_weekly` | `null` | `null` |
+| `fuel_low` | `fuel` | the mean daily energy balance against the rule-independent plan (`SCORING.md` → `ref`, not `yesterday.energy_target_kcal`), negative below it | `null` | `kcal_per_day` | the days averaged (2 or 3) | `null` |
+| `availability_yellow`, `availability_red` | `fuel` | the energy availability | `null` | `kcal_per_kg_ffm` | `null` | `null` |
+| `underfueled_yesterday` | `fuel` | yesterday's balance against the rule-independent plan (`ref`), negative | `null` | `kcal_per_day` | 1 | `null` |
+| `status_sick`, `status_injured`, `status_travelling`, `status_on_break` | `null` | `null` | `null` | `null` | `null` | `null` |
 
 A status reason has `quality` `measured` (the user set it). The app shows the numbers it is given and never recomputes them.
+
+**`usual` is `null` by design for `fuel_low`, `underfueled_yesterday` and `availability_*` (D369, CB2).** The fuel reasons are measured against the plan (zero balance is the reference) and the availability against fixed bands, not against a personal usual: the Why sheet shows their value without a ruler. It is not a gap. **The recovery's `usual` is not a second baseline** (D369): the score is already relative to the person's baselines, so the usual is the median of the scores the person saw, which is what the ruler's tick means. **A band** (`usual_low`, `usual_high`, CB4) is **not now**: a recovery band needs a definition RYFT has not checked against data, and the load's optimal band is per part (the Fitness tiles) while the reason sums the parts; the ruler draws `usual` as one tick, and the weekly review (C5) revisits it.
+
+**Served from C2.** Until the coach service, `usual` of a `recovery_*` reason and `source` are `null`, **and the examples below show them `null`** (the tests pin the examples against what the server serves today); the recovery reasons as C2 serves them:
+
+<!-- type: []model.CoachReason -->
+```json
+[
+  { "code": "recovery_high", "pillar": "recovery", "value": 72, "usual": 64, "unit": "score", "days": null, "quality": "measured", "source": "wearable" },
+  { "code": "recovery_medium", "pillar": "recovery", "value": 52, "usual": 64, "unit": "score", "days": null, "quality": "estimated", "source": "checkin" },
+  { "code": "recovery_medium", "pillar": "recovery", "value": 61, "usual": null, "unit": "score", "days": null, "quality": "estimated", "source": "wearable" }
+]
+```
+
+The first is a build day (wearable, 72 against a usual of 64); the second the ease day's check-in (`estimated` with `checkin`: "from your check-in"); the third the calibrating day (`estimated` with `wearable`, the baseline short, so no usual: "while your baseline builds").
 
 `CoachConfidence`: `overall` (`high`, `medium`, `low`) and one per pillar, `training`, `recovery`, `fuel` (`measured`, `estimated`, `missing`); all **open**. Training is `measured` when a load part has 21 days of data, else `missing` (`estimated` is reserved). Recovery is `measured` for a wearable recovery outside `short_history`, `estimated` for a check-in or a wearable recovery while `short_history`, `missing` without one. Fuel is `measured` with at least 2 credible, complete intake days of the last 3 completed, `missing` otherwise or without a plan (`estimated` is reserved). Overall is `high` when all three are `measured`, `low` when the recovery is `missing` or two pillars are, `medium` otherwise. **A brief with `overall` `low` is never `build`.**
 
@@ -4124,14 +4190,15 @@ A build day: recovery 72 from a wearable night, the load as usual, the plan meas
             "delta": { "energy_kcal": 90, "protein_g": 0, "carb_g": 40, "fat_g": -8, "reason": "session_class" } },
   "recover": { "bedtime_from": "22:00", "bedtime_to": "22:30", "wake": "06:45", "need_min": 465 },
   "reasons": [
-    { "code": "recovery_high", "pillar": "recovery", "value": 72, "usual": null, "unit": "score", "days": null, "quality": "measured" }
+    { "code": "recovery_high", "pillar": "recovery", "value": 72, "usual": null, "unit": "score", "days": null, "quality": "measured", "source": null }
   ],
   "confidence": { "overall": "high", "training": "measured", "recovery": "measured", "fuel": "measured" },
   "calibration": null,
   "guardrails": [],
   "yesterday": { "strain": 11.6, "strain_target": { "min": 10.9, "max": 14.9 }, "energy_kcal": 2290, "energy_target_kcal": 2305,
                  "stance": "build", "effect": [] },
-  "levers": []
+  "levers": [],
+  "plus": null
 }
 ```
 
@@ -4152,16 +4219,17 @@ An ease day: recovery 52 from a morning check-in (`estimated`), the 7-day load a
             "delta": { "energy_kcal": 250, "protein_g": 0, "carb_g": 50, "fat_g": 5, "reason": "deficit_loosened" } },
   "recover": { "bedtime_from": "21:15", "bedtime_to": "21:45", "wake": "06:30", "need_min": 495 },
   "reasons": [
-    { "code": "recovery_medium", "pillar": "recovery", "value": 52, "usual": null, "unit": "score", "days": null, "quality": "estimated" },
-    { "code": "load_above_usual", "pillar": "training", "value": 810, "usual": 600, "unit": "load_weekly", "days": null, "quality": "measured" },
-    { "code": "fuel_low", "pillar": "fuel", "value": -640, "usual": null, "unit": "kcal_per_day", "days": 3, "quality": "measured" }
+    { "code": "recovery_medium", "pillar": "recovery", "value": 52, "usual": null, "unit": "score", "days": null, "quality": "estimated", "source": null },
+    { "code": "load_above_usual", "pillar": "training", "value": 810, "usual": 600, "unit": "load_weekly", "days": null, "quality": "measured", "source": null },
+    { "code": "fuel_low", "pillar": "fuel", "value": -640, "usual": null, "unit": "kcal_per_day", "days": 3, "quality": "measured", "source": null }
   ],
   "confidence": { "overall": "medium", "training": "measured", "recovery": "estimated", "fuel": "measured" },
   "calibration": null,
   "guardrails": [],
   "yesterday": { "strain": 15.8, "strain_target": { "min": 10.6, "max": 14.6 }, "energy_kcal": 2010, "energy_target_kcal": 2650,
                  "stance": "hold", "effect": ["target_lowered", "deficit_loosened"] },
-  "levers": [ { "code": "eat_to_plan", "days": 2 }, { "code": "sleep_window", "days": null } ]
+  "levers": [ { "code": "eat_to_plan", "days": 2 }, { "code": "sleep_window", "days": null } ],
+  "plus": null
 }
 ```
 
@@ -4181,13 +4249,14 @@ Calibrating: day 9 of the 21 load days and 4 of the 7 nights. The wearable recov
             "session_class": "REST", "session_class_source": "none", "delta": null },
   "recover": { "bedtime_from": "21:45", "bedtime_to": "22:15", "wake": "06:45", "need_min": 480 },
   "reasons": [
-    { "code": "recovery_medium", "pillar": "recovery", "value": 61, "usual": null, "unit": "score", "days": null, "quality": "estimated" }
+    { "code": "recovery_medium", "pillar": "recovery", "value": 61, "usual": null, "unit": "score", "days": null, "quality": "estimated", "source": null }
   ],
   "confidence": { "overall": "low", "training": "missing", "recovery": "estimated", "fuel": "missing" },
   "calibration": { "load_days": 9, "load_days_needed": 21, "nights": 4, "nights_needed": 7 },
   "guardrails": [],
   "yesterday": { "strain": 7.4, "strain_target": null, "energy_kcal": null, "energy_target_kcal": null, "stance": null, "effect": [] },
-  "levers": [ { "code": "sleep_window", "days": null } ]
+  "levers": [ { "code": "sleep_window", "days": null } ],
+  "plus": null
 }
 ```
 
@@ -4208,15 +4277,16 @@ Paused: the status is `sick` (counted: the flag is on and the consent names it).
             "delta": { "energy_kcal": 180, "protein_g": 0, "carb_g": 45, "fat_g": 0, "reason": "deficit_paused" } },
   "recover": { "bedtime_from": "21:00", "bedtime_to": "21:30", "wake": "06:30", "need_min": 510 },
   "reasons": [
-    { "code": "recovery_low", "pillar": "recovery", "value": 31, "usual": null, "unit": "score", "days": null, "quality": "measured" },
-    { "code": "status_sick", "pillar": null, "value": null, "usual": null, "unit": null, "days": null, "quality": "measured" }
+    { "code": "recovery_low", "pillar": "recovery", "value": 31, "usual": null, "unit": "score", "days": null, "quality": "measured", "source": null },
+    { "code": "status_sick", "pillar": null, "value": null, "usual": null, "unit": null, "days": null, "quality": "measured", "source": null }
   ],
   "confidence": { "overall": "medium", "training": "measured", "recovery": "measured", "fuel": "missing" },
   "calibration": null,
   "guardrails": [],
   "yesterday": { "strain": 8.4, "strain_target": { "min": 10.2, "max": 14.2 }, "energy_kcal": 1960, "energy_target_kcal": 2010,
                  "stance": "hold", "effect": [] },
-  "levers": []
+  "levers": [],
+  "plus": null
 }
 ```
 
@@ -4237,8 +4307,8 @@ A guardrail day: energy availability 24 kcal per kg of fat-free mass since 2027-
             "delta": { "energy_kcal": 80, "protein_g": 0, "carb_g": 20, "fat_g": 0, "reason": "other" } },
   "recover": { "bedtime_from": "21:30", "bedtime_to": "22:00", "wake": "06:45", "need_min": 495 },
   "reasons": [
-    { "code": "recovery_medium", "pillar": "recovery", "value": 58, "usual": null, "unit": "score", "days": null, "quality": "measured" },
-    { "code": "availability_red", "pillar": "fuel", "value": 24, "usual": null, "unit": "kcal_per_kg_ffm", "days": null, "quality": "measured" }
+    { "code": "recovery_medium", "pillar": "recovery", "value": 58, "usual": null, "unit": "score", "days": null, "quality": "measured", "source": null },
+    { "code": "availability_red", "pillar": "fuel", "value": 24, "usual": null, "unit": "kcal_per_kg_ffm", "days": null, "quality": "measured", "source": null }
   ],
   "confidence": { "overall": "high", "training": "measured", "recovery": "measured", "fuel": "measured" },
   "calibration": null,
@@ -4249,7 +4319,8 @@ A guardrail day: energy availability 24 kcal per kg of fat-free mass since 2027-
   ],
   "yesterday": { "strain": 5.2, "strain_target": { "min": 6.0, "max": 10.0 }, "energy_kcal": 1890, "energy_target_kcal": 2400,
                  "stance": "recover", "effect": ["target_lowered", "deficit_paused"] },
-  "levers": [ { "code": "eat_to_plan", "days": null }, { "code": "sleep_window", "days": null } ]
+  "levers": [ { "code": "eat_to_plan", "days": null }, { "code": "sleep_window", "days": null } ],
+  "plus": null
 }
 ```
 
@@ -4270,14 +4341,15 @@ No food log: recovery 70, the plan is there, but no intake was logged, so `confi
             "delta": { "energy_kcal": 120, "protein_g": 0, "carb_g": 30, "fat_g": 0, "reason": "session_class" } },
   "recover": { "bedtime_from": "21:45", "bedtime_to": "22:15", "wake": "06:30", "need_min": 465 },
   "reasons": [
-    { "code": "recovery_high", "pillar": "recovery", "value": 70, "usual": null, "unit": "score", "days": null, "quality": "measured" }
+    { "code": "recovery_high", "pillar": "recovery", "value": 70, "usual": null, "unit": "score", "days": null, "quality": "measured", "source": null }
   ],
   "confidence": { "overall": "medium", "training": "measured", "recovery": "measured", "fuel": "missing" },
   "calibration": null,
   "guardrails": [],
   "yesterday": { "strain": 10.2, "strain_target": { "min": 10.6, "max": 14.6 }, "energy_kcal": null, "energy_target_kcal": 2420,
                  "stance": "hold", "effect": [] },
-  "levers": []
+  "levers": [],
+  "plus": null
 }
 ```
 
@@ -4295,14 +4367,15 @@ Not set up: no goal and no Nutrition-to-Recovery profile, so there is no plan (`
   "fuel": null,
   "recover": { "bedtime_from": "21:45", "bedtime_to": "22:15", "wake": "07:00", "need_min": 495 },
   "reasons": [
-    { "code": "recovery_medium", "pillar": "recovery", "value": 55, "usual": null, "unit": "score", "days": null, "quality": "measured" }
+    { "code": "recovery_medium", "pillar": "recovery", "value": 55, "usual": null, "unit": "score", "days": null, "quality": "measured", "source": null }
   ],
   "confidence": { "overall": "medium", "training": "measured", "recovery": "measured", "fuel": "missing" },
   "calibration": null,
   "guardrails": [],
   "yesterday": { "strain": 8.6, "strain_target": { "min": 9.2, "max": 13.2 }, "energy_kcal": null, "energy_target_kcal": null,
                  "stance": "hold", "effect": [] },
-  "levers": [ { "code": "sleep_window", "days": null } ]
+  "levers": [ { "code": "sleep_window", "days": null } ],
+  "plus": null
 }
 ```
 
@@ -4322,14 +4395,15 @@ Stale: served at 05:10 on 2027-01-18, before the morning input, so it is the bri
             "session_class": "ZONE2_LOW", "session_class_source": "session", "delta": null },
   "recover": { "bedtime_from": "22:00", "bedtime_to": "22:30", "wake": "06:45", "need_min": 465 },
   "reasons": [
-    { "code": "recovery_high", "pillar": "recovery", "value": 69, "usual": null, "unit": "score", "days": null, "quality": "measured" }
+    { "code": "recovery_high", "pillar": "recovery", "value": 69, "usual": null, "unit": "score", "days": null, "quality": "measured", "source": null }
   ],
   "confidence": { "overall": "high", "training": "measured", "recovery": "measured", "fuel": "measured" },
   "calibration": null,
   "guardrails": [],
   "yesterday": { "strain": 10.4, "strain_target": { "min": 10.4, "max": 14.4 }, "energy_kcal": null, "energy_target_kcal": null,
                  "stance": "hold", "effect": [] },
-  "levers": []
+  "levers": [],
+  "plus": null
 }
 ```
 
@@ -4355,9 +4429,12 @@ No recovery: a phone-only night and no check-in, so the recovery pillar is `miss
   "guardrails": [],
   "yesterday": { "strain": 9.9, "strain_target": { "min": 9.8, "max": 13.8 }, "energy_kcal": 2390, "energy_target_kcal": 2455,
                  "stance": "hold", "effect": [] },
-  "levers": [ { "code": "check_in", "days": null } ]
+  "levers": [ { "code": "check_in", "days": null } ],
+  "plus": null
 }
 ```
+
+**In every example above** `plus` is `null` (no coach note on the account) and the recovery reasons' `usual` and `source` are `null`, as the server serves them until C2; the C2 values are in the reason table's example, and a brief with a note is in **Coach — the note** below.
 
 **Unknown values.** Every string above is open. An unknown `stance` shows like `hold` (the range if `train.strain_target` is not `null`, else no range); an unknown `reasons[].code` is left out of the Why sheet (its numbers are not shown on their own); an unknown `levers[].code` is left out; an unknown `session_class` shows the plan's numbers without its name; an unknown `setup.state` is treated as `incomplete`. A `404` without a `code` hides the brief:
 
@@ -4377,6 +4454,11 @@ content-type: application/json
 - Show `confidence` with the stance: `estimated` and `missing` are said in words ("based on your check-in", "no recovery yet"), and `calibration` as progress ("day 9 of 21").
 - `stale: true`: show it as the previous day's brief, and read again when the morning input arrives (a refresh push, `GET /v1/me/sync`).
 - Copy stays with load, habits and plans ("above your usual load", "under your plan for 3 days"). It makes no medical statement, names no injury or diagnosis, and does not say why a body feels as it does. Analytics events, push payloads and logs carry no brief value (the server's rule too).
+- **Why the fuel pillar is `missing` (D369, CB5; no new field).** With `fuel` not `null` and no `consent` in `setup.missing`: `yesterday` `null`, or `yesterday.energy_kcal` `null`, means nothing was logged yesterday ("no food logged yesterday"); otherwise the logs were not enough (fewer than 2 credible, complete days of the last 3: "not enough complete days yet"). With `consent` in `setup.missing` the pillar is missing because of the consent: offer the consent, not a food log.
+- **The Why sheet's ruler (D369, CB1, CB2, CB4).** Draw it from `value` and `usual` when `usual` is not `null`, and show the value alone when it is `null` (always for the fuel reasons and `availability_*`; for a recovery while it is fewer than 7 days or the baseline is short, and everywhere until C2). A band is not now (above).
+- **Why a recovery is `estimated` (D369, CB3).** Read `reasons[].source` with `quality`: `estimated` + `wearable` → "while your baseline builds"; `estimated` + `checkin` → "from your check-in"; `source` `null` (a server before C2) → the plain "estimated" without a cause. Never guess the cause from `calibration`.
+- **The sleep window's times are the account's (CB6):** show `recover.*` as given, without converting to the phone's time zone.
+- **The note is `plus` (D366):** `plus` `null` → no note block; otherwise **Coach — the note** below. Everything above is complete without it.
 
 #### `GET /v1/coach/decisions?from=YYYY-MM-DD&to=YYYY-MM-DD` — the decision log (D361; not served before A3)
 
@@ -4416,14 +4498,15 @@ The server keeps what each brief said and what the day turned out to be, one row
                 "session_class": "ZONE2_LOW", "session_class_source": "session", "delta": null },
       "recover": { "bedtime_from": "22:00", "bedtime_to": "22:30", "wake": "06:45", "need_min": 465 },
       "reasons": [
-        { "code": "recovery_high", "pillar": "recovery", "value": 69, "usual": null, "unit": "score", "days": null, "quality": "measured" }
+        { "code": "recovery_high", "pillar": "recovery", "value": 69, "usual": null, "unit": "score", "days": null, "quality": "measured", "source": null }
       ],
       "confidence": { "overall": "high", "training": "measured", "recovery": "measured", "fuel": "measured" },
       "calibration": null,
       "guardrails": [],
       "yesterday": { "strain": 10.4, "strain_target": { "min": 10.4, "max": 14.4 }, "energy_kcal": null, "energy_target_kcal": null,
                      "stance": "hold", "effect": [] },
-      "levers": []
+      "levers": [],
+      "plus": null
     },
     "model_version": "2026.12.3",
     "coaching_version": "1.2.0",
@@ -4434,6 +4517,210 @@ The server keeps what each brief said and what the day turned out to be, one row
 ```
 
 **What the app does.** Offer the history and the export only from a server that serves the route (a `404` without a `code` hides them). Add the rows to the data export and offer the export before a consent is withdrawn. Never show another day's row as today's.
+
+#### Coach — the note (RYFT Plus; D366–D368, not served yet)
+
+The coach's note is two or three sentences on the brief card that connect today's training, recovery and fuel, written by a language model. **The model writes, RYFT calculates** (D366): every number in a note is the platform's. The model never writes a number; it places **references** into its sentences, and the server resolves each reference to the value and unit it points at, so the note is stored and served as segments of text and numbers (below). **Nothing here is served yet:** the contract comes first so that the app can build the note block and the consent against the examples (package C4); the coach service (C2) serves it, and until then `CoachBrief.plus` is `null`, `POST /v1/coach/note` and `GET /v1/coach/notes` answer `404` without a `code`. Everything is behind `flags["coach.enabled"]` (enabled, 0 %, an empty allow-list) and the feature `coach.note` (`GET /v1/config` → `plus.features`, RYFT Plus, D362). **No read waits for a model:** the brief is served at once, with `plus.note_state` `pending` while a note is being written, and the app reads it again. The note is never needed: the brief is complete without it, and a day with no note looks like a day before the coach. What may be sent to the model, when, and what is checked before a text is kept (the eleven gates, the validator, the prompt's fixed rules) is in [`docs/COACH.md`](COACH.md); this section is what the app sees.
+
+**Every string enum here is open** (`note_state`, `unavailable_reason`, `kind`, `language`, `generated_by`, `unit`, `stance`), like the rest of the brief: a value a later server adds must not fail the screen. **Every field is always present** (a nullable one is `null`, a list is `[]`). The one closed set is a request's: `CoachNotePost.language`.
+
+`CoachBrief.plus` is `CoachPlus`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `note_state` | string | One state at a time. **Open:** show an unknown value like `outdated` (no text, no offer). `ready`: a current note is stored, `note` is set. `pending`: a note is being written (queued by the morning brief or by `POST /v1/coach/note`); read the brief again. It never lasts: when the work fails (a timeout or an error after its one retry) or has not finished within 10 minutes, the state is `none` again. `none`: no note has been written for `day` and a gate would allow one: the app may offer "write today's note" (today's brief only). `outdated`: a note is stored but no longer matches the brief (below); no text is served, and the app may offer to write it again (today only). `discarded`: the checks rejected the model's text and its one retry; **no further attempt that day and no text**. `unavailable`: a gate is closed, `unavailable_reason` says which first. |
+| `unavailable_reason` | string? | Non-null **exactly when** `note_state` is `unavailable`, else `null`. The first closed gate, in this order: `age` (no birth year, or the user is under 19 in the account's local year: show nothing, and no Plus introduction for the note), `plus_required` (the account has no RYFT Plus: the Plus introduction, only while `flags["plus.enabled"]` says), `consent_required` (no current health-data consent to the version in force: the consent screen), `ai_consent_required` (the AI choice is not a `granted` to a version that names the coach: **the AI consent**, below), `stance_paused` (the stance is `paused`, a counted status: no note is written on such a day, D366; show nothing), `budget` (the account's daily or monthly number of calls is spent: show nothing; the day's counter resets), `off` (the service is switched off or at its monthly ceiling: show nothing). **Open:** for an unknown value show nothing and offer nothing. |
+| `note` | `CoachNote?` | Non-null **exactly when** `note_state` is `ready`. |
+
+A stored, current note stays `ready` when a gate closes afterwards (D362: when Plus ends, nothing is deleted and only new work stops), **except** after a withdrawal of the health-data consent or of the AI consent, which deletes the notes (D367). `plus` is read for the brief's `day`: a note written for another day is never shown, and on a brief that is not for the account's local today (`stale` or `?day=`) a day without a note is `none` and the app offers nothing, because `POST /v1/coach/note` writes today's note only.
+
+**When a note is written.** Automatically, at most once a day, when the day's morning brief is produced and its stance differs from yesterday's stance in the decision log (so not before the January privacy version names the log, D361: no decision row for yesterday, no automatic note); and on request (`POST /v1/coach/note`). Never on a read, and **never on a `paused` day** (D366). One note per account, day and kind; a ready note is never written again, an `outdated` one can be written again on request within the budget.
+
+`CoachNote` (in `plus.note`, and `GET /v1/coach/notes`):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | The stored note's id. |
+| `day` | string | The local day the note was written for, `YYYY-MM-DD`. |
+| `kind` | string | `daily`. **Open** (the weekly review adds its own, C5). |
+| `language` | string | `en` or `de`, the language the text is written in. **Open.** It is `de` when the account's newest registered device's `locale` (`POST /v1/devices/{id}/push`) starts with `de`, else `en`, unless the request named one. The app shows the text as written: it never translates a note. |
+| `stance` | string | The brief's `stance` the note was written for (open, as `CoachBrief.stance`). |
+| `segments` | `[CoachNoteSegment]` | The note, in order: text and references to numbers. At least one, at most 12. |
+| `generated_by` | string | `ai`: written by a language model. **Open;** `ryft` is reserved for fixed standard texts a later feature (Ask) will serve, which no model wrote. **Label every `ai` note as written by AI** (below). |
+| `model` | string? | The model whose text was kept, e.g. `claude-haiku-5-5` (the first attempt) or `claude-sonnet-5-5` (the retry). `null` unless `generated_by` is `ai`. A model ID is configuration: show it as given in an info sheet, never branch on it. |
+| `written_at` | timestamp | When the note was stored. |
+
+**Served only while current (D366).** A note is served in a brief only while its `stance` equals the brief's `stance` **and** every reference into the brief still resolves to the value stored in the note; otherwise `note_state` is `outdated` and no text is served. A note written at 07:00 therefore never shows a number the brief changed at 12:00 after a food log: the note goes away, and the app may offer to write it again. `GET /v1/coach/notes` lists every stored note as written, current or not.
+
+`CoachNoteSegment`: **exactly one** of `text` and `ref` is non-null; `value` and `unit` are non-null **exactly when** `ref` is.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `text` | string? | A piece of the sentence. **Never holds a digit or a number word**: every number is a reference (the server's check). It carries its own spaces and punctuation: segments are concatenated in order, nothing is added between them. |
+| `ref` | string? | An opaque path to the number in the model's input, e.g. `brief.reasons.load_above_usual.value`. **The app never parses, shows or logs it** and never computes from it; it only tells that this segment is a number. |
+| `value` | number? | The platform's number the reference resolved to, in `unit`: the same figure the brief shows (whole numbers for kcal, grams, minutes, days and scores; strain with one decimal). Signed where the brief's is (a delta). |
+| `unit` | string? | **Open.** The brief's units, `score`, `load_weekly`, `kcal_per_day`, `kcal_per_kg_ffm`, and `strain`, `kcal`, `g`, `days`, `min`. For a unit you do not know, leave the whole note out. |
+
+**The app formats `value` in `unit` for the user's locale exactly as it formats the brief's own number of that unit** (the unit's word where the brief shows one, the locale's separators and minus sign), and never computes, rounds or converts one. The text around a reference therefore does not repeat the unit. The note is the concatenation of its segments, rendered as one paragraph.
+
+A note on the ease day of the second example above (the load 810 against a usual of 600, three days under the plan, the deficit loosened by those two signals, carbohydrate up and protein unchanged), **ready**. The text names both signals and says the deficit is loosened; its numbers are references:
+
+<!-- type: model.CoachPlus -->
+```json
+{
+  "note_state": "ready",
+  "unavailable_reason": null,
+  "note": {
+    "id": "0b6f2f0e-5d3a-4d0b-8b1e-7c9a1f4a2d10",
+    "day": "2027-01-18",
+    "kind": "daily",
+    "language": "en",
+    "stance": "ease",
+    "segments": [
+      { "text": "Your load over the past week is ", "ref": null, "value": null, "unit": null },
+      { "text": null, "ref": "brief.reasons.load_above_usual.value", "value": 810, "unit": "load_weekly" },
+      { "text": ", above your usual ", "ref": null, "value": null, "unit": null },
+      { "text": null, "ref": "brief.reasons.load_above_usual.usual", "value": 600, "unit": "load_weekly" },
+      { "text": ", and your intake has been under your plan for ", "ref": null, "value": null, "unit": null },
+      { "text": null, "ref": "brief.reasons.fuel_low.days", "value": 3, "unit": "days" },
+      { "text": ". With both showing, today's deficit is loosened: carbohydrate goes up, protein stays unchanged, and the suggested range is lighter.", "ref": null, "value": null, "unit": null }
+    ],
+    "generated_by": "ai",
+    "model": "claude-haiku-5-5",
+    "written_at": "2027-01-18T07:05:52Z"
+  }
+}
+```
+
+Shown as: "Your load over the past week is 810, above your usual 600, and your intake has been under your plan for 3 days. With both showing, today's deficit is loosened: carbohydrate goes up, protein stays unchanged, and the suggested range is lighter." The text does not say "half" or any number: the validator's number-word check forbids it, so the brief's `fuel.deficit` `loosened` and `fuel.delta` carry the amounts.
+
+A German note on a rest day (the plan's carbohydrate for the day is a reference; protein unchanged, and never "eat more because you rest"), as `GET /v1/coach/notes` returns it:
+
+<!-- type: model.CoachNote -->
+```json
+{
+  "id": "5c1d9e42-7f0b-4a63-9a1c-2e8b6d3f0c77",
+  "day": "2027-01-16",
+  "kind": "daily",
+  "language": "de",
+  "stance": "hold",
+  "segments": [
+    { "text": "Heute ist Ruhetag: Dein Plan sieht ", "ref": null, "value": null, "unit": null },
+    { "text": null, "ref": "brief.fuel.carb_g", "value": 250, "unit": "g" },
+    { "text": " Kohlenhydrate vor, weniger als an Trainingstagen. Das Eiweiß bleibt unverändert, wie an jedem Tag deines Plans.", "ref": null, "value": null, "unit": null }
+  ],
+  "generated_by": "ai",
+  "model": "claude-haiku-5-5",
+  "written_at": "2027-01-16T06:48:10Z"
+}
+```
+
+The other states carry no text. A note being written (a `202` of `POST /v1/coach/note`, or the brief during the morning's write):
+
+<!-- type: model.CoachPlus -->
+```json
+{ "note_state": "pending", "unavailable_reason": null, "note": null }
+```
+
+A gate is closed, here the AI consent (the app offers it, **The AI consent** above):
+
+<!-- type: model.CoachPlus -->
+```json
+{ "note_state": "unavailable", "unavailable_reason": "ai_consent_required", "note": null }
+```
+
+The checks rejected the text and its retry; the day has no note and no further attempt (the app shows nothing, not an apology):
+
+<!-- type: model.CoachPlus -->
+```json
+{ "note_state": "discarded", "unavailable_reason": null, "note": null }
+```
+
+`none` and `outdated` look the same (`note_state` and two `null`s).
+
+##### `POST /v1/coach/note` — write today's note
+
+Body: none (an empty body or `{}`), or `CoachNotePost` with the one optional field `language` (`en` or `de`, a **closed** request enum; anything else is `422`; absent or `null`: the server decides as `CoachNote.language` says):
+
+<!-- type: model.CoachNotePost -->
+```json
+{ "language": "de" }
+```
+
+**Today only:** the note is for the account's local today; there is no `day`. An api route under the Conventions (rate limits as every route; the budget below is separate).
+
+**The checks, in this order:**
+
+| # | Check | Answer |
+| --- | --- | --- |
+| 1 | The bearer token and App Attest | `401`, or `403 app_attest_required` |
+| 2 | The beta gate | `403 invite_required` |
+| 3 | The body is not JSON, or has an unknown field | `400`; a `language` other than `en` or `de`: `422` |
+| 4 | `flags["coach.enabled"]` or `flags["today.recommendation"]` is off for the account | `404` without a `code` |
+| 5 | The account has no RYFT Plus (`coach.note`, D362) | `403 plus_required` (Errors → RYFT Plus) |
+| 6 | The note's state | `202 CoachPlus` or `200 CoachPlus` (below) |
+
+**Before today's morning input** (the brief would be yesterday's, `stale`), the answer is `200` with `note_state` `none` and nothing is queued: a note is written for today's brief, and the morning's write follows when the night or the check-in arrives.
+
+**Answers.** `202` with `CoachPlus` `pending`: work was queued by this request, read the brief again. **`200` with `CoachPlus` for every other state** and no new work: the note is already `pending` (a repeat is idempotent and queues nothing), `ready` (the note), `discarded` (no further attempt that day), or `unavailable` with its reason (`age`, `consent_required`, `ai_consent_required`, `stance_paused`, `budget`, `off`; a closed gate is **not an error**, so `plus_required` is a `403` here only because the route itself needs Plus, and `plus.unavailable_reason` is the brief's way to say it). A call that finds a `none` or an `outdated` note queues the work (`202`). **Idempotent:** the same request twice in a row is `202` then `200`, never two notes. **An attempt counts against the account's budget only when a model is called** (a `200` never does).
+
+##### `GET /v1/coach/notes?from=YYYY-MM-DD&to=YYYY-MM-DD` — the notes (export)
+
+Both parameters are optional; the default is the 30 days ending today (local), as `GET /v1/coach/decisions`. Returns `[CoachNote]`, oldest `day` first, `[]` when there are none. `400` on a malformed date; `422` when `from > to` or the range is over 400 days (`to − from`). **Whatever the flag, and outside the beta gate** (never `invite_required`, like `GET /v1/coach/decisions`), so the export keeps working when the coach is off or the account's access ends. `[]` until the coach service (C2) exists; a server older than that answers `404` without a `code` (an unknown route): then there is nothing to export. One request with `from` = today − 399 and `to` = today returns everything stored (a note is kept 400 days).
+
+<!-- type: []model.CoachNote -->
+```json
+[
+  {
+    "id": "5c1d9e42-7f0b-4a63-9a1c-2e8b6d3f0c77",
+    "day": "2027-01-16",
+    "kind": "daily",
+    "language": "de",
+    "stance": "hold",
+    "segments": [
+      { "text": "Heute ist Ruhetag: Dein Plan sieht ", "ref": null, "value": null, "unit": null },
+      { "text": null, "ref": "brief.fuel.carb_g", "value": 250, "unit": "g" },
+      { "text": " Kohlenhydrate vor, weniger als an Trainingstagen. Das Eiweiß bleibt unverändert, wie an jedem Tag deines Plans.", "ref": null, "value": null, "unit": null }
+    ],
+    "generated_by": "ai",
+    "model": "claude-haiku-5-5",
+    "written_at": "2027-01-16T06:48:10Z"
+  },
+  {
+    "id": "0b6f2f0e-5d3a-4d0b-8b1e-7c9a1f4a2d10",
+    "day": "2027-01-18",
+    "kind": "daily",
+    "language": "en",
+    "stance": "ease",
+    "segments": [
+      { "text": "Your load over the past week is ", "ref": null, "value": null, "unit": null },
+      { "text": null, "ref": "brief.reasons.load_above_usual.value", "value": 810, "unit": "load_weekly" },
+      { "text": ", above your usual ", "ref": null, "value": null, "unit": null },
+      { "text": null, "ref": "brief.reasons.load_above_usual.usual", "value": 600, "unit": "load_weekly" },
+      { "text": ", and your intake has been under your plan for ", "ref": null, "value": null, "unit": null },
+      { "text": null, "ref": "brief.reasons.fuel_low.days", "value": 3, "unit": "days" },
+      { "text": ". With both showing, today's deficit is loosened: carbohydrate goes up, protein stays unchanged, and the suggested range is lighter.", "ref": null, "value": null, "unit": null }
+    ],
+    "generated_by": "ai",
+    "model": "claude-haiku-5-5",
+    "written_at": "2027-01-18T07:05:52Z"
+  }
+]
+```
+
+**What is stored, and for how long (privacy).** A note is **health data** (GDPR Art. 9): it is computed from the account's training, recovery and fuel data. The server stores the resolved segments, the language, the stance, `generated_by`, the model and the time, **one row per account, day and kind, for 400 days** (`day` older than today − 399 is deleted). It stores no input sent to the model, no raw output and no text a check rejected. A note is written only under the health-data consent **and** the AI consent. **It is deleted** on a `declined` after a `granted` (`POST /v1/me/ai-consent`), on `DELETE /v1/me/consent`, and with the account (`DELETE /v1/me`), together with the note work still pending; so the app offers the export of the notes before any of them. **No note text, segment, reference value or stance is in a log line, a metric label, a push payload or an analytics event** (the server's rule; the app's too). **Not live yet:** a privacy version that names the coach (Google's Vertex AI as the route, the data sent, the notes and their retention) must be published before any AI choice counts; until then no `granted` is accepted and no model is called.
+
+**What the app does.**
+
+- **Label every note with `generated_by` `ai` as written by AI**, in the card itself (a mark, not only the settings), and offer the model and the time (`model`, `written_at`) in an info sheet. Never present an `ai` text as the coach's or the user's own words; a note with `generated_by` `ryft` (a fixed text, later) carries no such mark.
+- Offer the note block only while `flags["coach.enabled"]` is `true` and `CoachBrief.plus` is not `null`. `plus` `null` means no block at all (and a server before C2 never sends anything else).
+- By `note_state`: `ready`: the note, rendered from its segments. `pending`: a placeholder and nothing else. `none`: on today's brief only, an offer "write today's note" that calls `POST /v1/coach/note`. `outdated`, `discarded` and `unavailable`: **no text** (for `outdated` on today's brief an offer to write it again). `discarded` shows nothing, not an error. **The card is complete without the note**: a day without one is the day the brief describes, with nothing missing.
+- After a `202` read `GET /v1/coach/brief` again a few times (for example after 5, 15 and 45 seconds, stopping on any state other than `pending`) and on the next foreground; never block the screen, and never loop. A `200` of `POST /v1/coach/note` already says the state.
+- By `unavailable_reason`: `ai_consent_required` → offer **the AI consent** (above), never anything else with it. `plus_required` → show the RYFT Plus introduction **only while `flags["plus.enabled"]` says** (the purchase surface, D362), else nothing. `consent_required` → the health-data consent screen as everywhere. `age`, `stance_paused`, `budget`, `off`, and an unknown reason → nothing (no apology, no explanation of the model's budget).
+- `403 plus_required` from `POST /v1/coach/note`: refresh `GET /v1/me`, then show the Plus introduction as above; do not retry. `404` without a `code`: the coach is off; hide the block and drop nothing local.
+- Never compute, round, convert or re-order a number of a note, and never show `ref`. If a segment has neither a text nor a value you can render, leave the **whole note out**. A note's numbers are what the brief says on the same day; if the app shows both, they agree.
+- Copy around a note (labels, buttons, the info sheet) makes no medical statement and says what the note is: a short explanation of the day's numbers, written by an AI from the user's own data, which RYFT checked for numbers it did not calculate.
+- Add `GET /v1/coach/notes` to the data export and offer the export before a withdrawal of either consent and before the account is deleted. Never show another day's note as today's. No analytics event, log line or push payload carries note text, a segment or a reference value.
 
 ### Train — exercises, plans, sessions
 
@@ -6061,7 +6348,7 @@ Codable types for the iOS app, matching the shapes above with the app's decoder
 extend `Models.swift`: `DailyScore`, `DayDetail`, `DayStrain`, `Workout`, `User`,
 `UserPatch` and the sleep types replace the existing structs (new fields only), the rest
 are new. The sync request types are not mirrored here; on the app's `Sample` and `SleepSegment` add `id: UUID?`
-(the HealthKit object UUID) and on `SyncRequest` `deleted: [DeletedRecord]?` (below). The response types `IgnoredCounts` and `SyncResponse` gain the fields below. The sample type `hrv_rmssd` (Connections) needs no case on the app's `SampleType` unless it ever sends one (Apple Health has none); `samples_7d` keys stay strings. The sample types `basal_energy`, `heart_rate_recovery` and `body_mass` (D304, not served yet) are cases the app's `SampleType` gains with the build that ships the bundled privacy update (`POST /v1/sync`), never before. New with D304: `UserGoal` (open, a struct), `Sex`, `WeightSource`, `TrainingLoad`, `LoadPart`, `LoadState`, `DayEnergy`, `RestingSource`, `EnergyPart`, `EnergyConfidence`, `MuscleFreshness`, `FreshnessState`, and optional fields on `User`, `UserPatch`, `DailyScore` and `DayDetail`; the wire keys ending in `_7d` decode as `…7D` (capital D) under `.convertFromSnakeCase`, and `chronic_28d_weekly` as `chronic28DWeekly` (the same rule; the Fitness types are decoded against a stack only once the server serves them). New with RYFT Plus (D362–D365, not served yet): `Plus`, `PlusSource`, `PlusEnvironment`, `PlusConfig`, `PlusToken`, `PlusTransactionPost`, and the optional `User.plus` and `RemoteConfig.plus`; `APIErrorBody` decodes `code` leniently (an unknown code is `nil`, kept as `rawCode`). A logged set is `SessionSet` in Swift (`Set` is taken). `scripts/check_swift.sh` compiles this block and decodes every
+(the HealthKit object UUID) and on `SyncRequest` `deleted: [DeletedRecord]?` (below). The response types `IgnoredCounts` and `SyncResponse` gain the fields below. The sample type `hrv_rmssd` (Connections) needs no case on the app's `SampleType` unless it ever sends one (Apple Health has none); `samples_7d` keys stay strings. The sample types `basal_energy`, `heart_rate_recovery` and `body_mass` (D304, not served yet) are cases the app's `SampleType` gains with the build that ships the bundled privacy update (`POST /v1/sync`), never before. New with D304: `UserGoal` (open, a struct), `Sex`, `WeightSource`, `TrainingLoad`, `LoadPart`, `LoadState`, `DayEnergy`, `RestingSource`, `EnergyPart`, `EnergyConfidence`, `MuscleFreshness`, `FreshnessState`, and optional fields on `User`, `UserPatch`, `DailyScore` and `DayDetail`; the wire keys ending in `_7d` decode as `…7D` (capital D) under `.convertFromSnakeCase`, and `chronic_28d_weekly` as `chronic28DWeekly` (the same rule; the Fitness types are decoded against a stack only once the server serves them). New with RYFT Plus (D362–D365, not served yet): `Plus`, `PlusSource`, `PlusEnvironment`, `PlusConfig`, `PlusToken`, `PlusTransactionPost`, and the optional `User.plus` and `RemoteConfig.plus`; `APIErrorBody` decodes `code` leniently (an unknown code is `nil`, kept as `rawCode`). New with the coach's note and the AI consent (D366–D369, not served yet): `CoachPlus`, `CoachNote`, `CoachNoteSegment`, `AIConsent`, `AIConsentPost`, `CoachNotePost`, the closed request enum `AIConsentChoice` (`granted`, `declined`), the open sets as `CoachOpenCode` structs (`CoachNoteState`, `CoachNoteUnavailableReason`, `CoachNoteKind`, `CoachNoteGeneratedBy`, `CoachNoteUnit`, `CoachReasonSource`, and `AIConsentState` for the response's `choice`), and the optional `CoachBrief.plus`, `CoachReason.source` and `User.aiConsent`. A logged set is `SessionSet` in Swift (`Set` is taken). `scripts/check_swift.sh` compiles this block and decodes every
 endpoint of a running stack with it.
 
 ```swift
@@ -6598,6 +6885,7 @@ struct CoachReason: Codable {     // CoachBrief.reasons: recovery first, then tr
     let unit: CoachReasonUnit?
     let days: Int?
     let quality: CoachQuality     // measured or estimated; missing is reserved
+    let source: CoachReasonSource? // D369, CB3; served from C2 (nil before): wearable or checkin for recovery_*, nil otherwise
 }
 
 struct CoachConfidence: Codable { // CoachBrief.confidence
@@ -6650,6 +6938,7 @@ struct CoachBrief: Codable {      // GET /v1/coach/brief
     let guardrails: [CoachGuardrail]
     let yesterday: CoachYesterday?
     let levers: [CoachStep]       // at most two
+    let plus: CoachPlus?          // D366, not served yet: nil while coach.enabled is off and before C2; the only field that depends on RYFT Plus
 }
 
 struct CoachOutcome: Codable {    // CoachDecision.outcome
@@ -6667,6 +6956,118 @@ struct CoachDecision: Codable {   // GET /v1/coach/decisions: [CoachDecision], o
     let coachingVersion: String
     let writtenAt: Date
     let outcome: CoachOutcome?    // nil until the day is over
+}
+
+// ---- The coach's note and the AI consent (D366–D369; CoachBrief.plus, POST /v1/coach/note, GET /v1/coach/notes, POST /v1/me/ai-consent; not served yet) ----
+// Every string enum here is OPEN (a struct, CoachOpenCode); the one closed set is a request's, AIConsentChoice.
+
+struct CoachReasonSource: CoachOpenCode {   // CoachReason.source: where the recovery came from; an unknown value shows like nil (no source sentence)
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let wearable = CoachReasonSource(rawValue: "wearable")   // estimated + wearable: the baseline is short
+    static let checkin = CoachReasonSource(rawValue: "checkin")     // estimated + checkin: from the morning check-in
+}
+
+struct CoachNoteState: CoachOpenCode {   // CoachPlus.noteState: an unknown value shows like outdated (no text, no offer)
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let ready = CoachNoteState(rawValue: "ready")             // note is non-nil exactly then
+    static let pending = CoachNoteState(rawValue: "pending")         // being written: read the brief again
+    static let noNote = CoachNoteState(rawValue: "none")             // nothing written today: the app may offer POST /v1/coach/note
+    static let outdated = CoachNoteState(rawValue: "outdated")       // no longer matches the brief: no text
+    static let discarded = CoachNoteState(rawValue: "discarded")     // the checks rejected the text: no text, no further attempt that day
+    static let unavailable = CoachNoteState(rawValue: "unavailable") // a gate is closed: unavailableReason says which
+}
+
+struct CoachNoteUnavailableReason: CoachOpenCode {   // CoachPlus.unavailableReason: non-nil exactly when unavailable; an unknown value shows nothing
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let plusRequired = CoachNoteUnavailableReason(rawValue: "plus_required")           // the Plus introduction, while flags["plus.enabled"]
+    static let age = CoachNoteUnavailableReason(rawValue: "age")
+    static let consentRequired = CoachNoteUnavailableReason(rawValue: "consent_required")
+    static let aiConsentRequired = CoachNoteUnavailableReason(rawValue: "ai_consent_required") // offer the AI consent
+    static let stancePaused = CoachNoteUnavailableReason(rawValue: "stance_paused")
+    static let budget = CoachNoteUnavailableReason(rawValue: "budget")
+    static let off = CoachNoteUnavailableReason(rawValue: "off")
+}
+
+struct CoachNoteKind: CoachOpenCode {   // CoachNote.kind
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let daily = CoachNoteKind(rawValue: "daily")
+}
+
+struct CoachNoteGeneratedBy: CoachOpenCode {   // CoachNote.generatedBy: label every ai note as written by AI
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let ai = CoachNoteGeneratedBy(rawValue: "ai")
+    static let ryft = CoachNoteGeneratedBy(rawValue: "ryft")   // reserved: a fixed standard text no model wrote
+}
+
+struct CoachNoteUnit: CoachOpenCode {   // CoachNoteSegment.unit: the brief's units and more; for an unknown unit leave the whole note out
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let score = CoachNoteUnit(rawValue: "score")
+    static let loadWeekly = CoachNoteUnit(rawValue: "load_weekly")
+    static let kcalPerDay = CoachNoteUnit(rawValue: "kcal_per_day")
+    static let kcalPerKgFfm = CoachNoteUnit(rawValue: "kcal_per_kg_ffm")
+    static let strain = CoachNoteUnit(rawValue: "strain")
+    static let kcal = CoachNoteUnit(rawValue: "kcal")
+    static let g = CoachNoteUnit(rawValue: "g")
+    static let days = CoachNoteUnit(rawValue: "days")
+    static let min = CoachNoteUnit(rawValue: "min")
+}
+
+struct CoachNoteSegment: Codable {   // exactly one of text and ref is non-nil; value and unit are non-nil exactly when ref is
+    let text: String?                // never holds a digit; carries its own spaces
+    let ref: String?                 // opaque: the app never parses, shows or logs it
+    let value: Double?               // the platform's number, in unit: format it as the brief's numbers, never compute it
+    let unit: CoachNoteUnit?
+}
+
+struct CoachNote: Codable, Identifiable {   // CoachPlus.note and GET /v1/coach/notes: [CoachNote], oldest day first
+    let id: UUID
+    let day: String                  // YYYY-MM-DD
+    let kind: CoachNoteKind
+    let language: String             // en, de (open); the note is shown as written, never translated
+    let stance: CoachStance          // the brief's stance the note was written for
+    let segments: [CoachNoteSegment] // concatenate in order
+    let generatedBy: CoachNoteGeneratedBy
+    let model: String?               // the model whose text was kept; nil unless generatedBy is ai; for an info sheet, never branch on it
+    let writtenAt: Date
+}
+
+struct CoachPlus: Codable {          // CoachBrief.plus
+    let noteState: CoachNoteState
+    let unavailableReason: CoachNoteUnavailableReason?   // non-nil exactly when noteState is unavailable
+    let note: CoachNote?                                 // non-nil exactly when noteState is ready
+}
+
+enum CoachNoteLanguage: String, Encodable { case en, de }   // CoachNotePost.language: CLOSED in requests (anything else is 422)
+
+struct CoachNotePost: Encodable {    // POST /v1/coach/note: an empty body, {} or this
+    var language: CoachNoteLanguage? = nil
+}
+
+enum AIConsentChoice: String, Codable { case granted, declined }   // AIConsentPost.choice: CLOSED in requests (anything else is 422)
+
+struct AIConsentPost: Encodable {    // POST /v1/me/ai-consent → 204; both answers, same body, same weight
+    let choice: AIConsentChoice
+    let policyVersion: String        // GET /v1/config → privacy_policy_version
+    let appVersion: String
+}
+
+struct AIConsent: Codable {          // User.aiConsent: nil = never asked (the default)
+    let choice: AIConsentState       // OPEN in responses: show an unknown value like declined
+    let policyVersion: String
+    let decidedAt: Date
+}
+
+struct AIConsentState: CoachOpenCode {   // AIConsent.choice as a response
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let granted = AIConsentState(rawValue: "granted")
+    static let declined = AIConsentState(rawValue: "declined")
 }
 
 // ---- Fitness training load (D304, D308) ----
@@ -6964,6 +7365,8 @@ struct User: Codable {
     // to the unknown fields and applies nothing. From the implementing server on the key is always present.
     // RYFT Plus (D362, not served yet): always present from the implementing server on; absent before = no Plus
     var plus: Plus? = nil
+    // The AI consent (D367, not served yet): always present from the implementing server on (nil = never asked); absent before = nil
+    var aiConsent: AIConsent? = nil
 }
 
 struct UserGoal: RawRepresentable, Codable, Hashable {   // User.goal: OPEN, so a struct, not an enum: a value a later server adds still decodes
@@ -7795,6 +8198,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-03 | **The coach note, the AI consent, the model gateway (contract)** (D366–D369; RFT-169, package C1; platform PR `docs: the coach note, the AI consent and the model gateway (RFT-169)`, branch `docs/coach-note-contract`; app `API_REQUESTS.md` → Coach brief, CB1–CB6). Additive; docs and wire types only, so the app can build the note, the AI consent and the Why sheet's gaps before the server has them: no v1 field renamed, removed or retyped. **New fields:** `CoachBrief.plus` (`CoachPlus?`: `note_state`, `unavailable_reason`, `note`; always present, `null` while `coach.enabled` is off and from every server before C2; the only field of the brief that depends on RYFT Plus, D366; the decision log stores briefs with `plus` `null`), `CoachReason.source` (string?, open: `wearable` or `checkin` for `recovery_*`, `null` otherwise; D369, CB3), `User.ai_consent` (`AIConsent?`: `choice`, `policy_version`, `decided_at`; always present, `null` = never asked; D367). **New shapes:** `CoachPlus`, `CoachNote` (`id`, `day`, `kind`, `language`, `stance`, `segments`, `generated_by`, `model`, `written_at`), `CoachNoteSegment` (`text` or `ref`, with `value` and `unit` for a `ref`: the model places references, RYFT's numbers fill them, a text segment never holds a digit), `CoachNotePost` (`language`), `AIConsent`, `AIConsentPost` (`choice`, `policy_version`, `app_version`). **New routes (not served yet):** [`POST /v1/coach/note`](#post-v1coachnote--write-todays-note) (today's note on request; `202 CoachPlus` when work is queued, `200` for every other state, `403 plus_required` without Plus, `404` without a `code` while `coach.enabled` is off), `GET /v1/coach/notes?from&to` (`[CoachNote]`, the export; whatever the flag, outside the beta gate, 400 days), `POST /v1/me/ai-consent` (`204`; `granted` or `declined` through one route with one body; a `granted` needs `coach.enabled`, an age of at least 19, the privacy version in force and a version that names the coach, else `404` without a `code` or `422`; a `declined` is always accepted and, after a `granted`, is the withdrawal: calls stop and the notes and pending work are deleted; a `granted` recorded after another choice was read is `409 consent_changed`, D319's rule, so a slow grant never undoes a withdrawal; a grant counts per feature, only while its version names that feature). `POST /v1/coach/note` also needs `today.recommendation` (`404` without a `code`), and before today's morning input it answers `200` `none`. `pending` falls back to `none` when the work fails or after 10 minutes. **New open values:** `plus.note_state` (`ready`, `pending`, `none`, `outdated`, `discarded`, `unavailable`), `plus.unavailable_reason` (`age`, `plus_required`, `consent_required`, `ai_consent_required`, `stance_paused`, `budget`, `off`), `CoachNote.kind` (`daily`), `generated_by` (`ai`; `ryft` reserved), `CoachNoteSegment.unit` (the brief's units plus `strain`, `kcal`, `g`, `days`, `min`). **Served only while current:** a note is served in a brief only while its `stance` equals the brief's and every reference into the brief still resolves to its stored value, else `outdated` and no text. **The flag:** `coach.enabled` (seeded since migration 0014; enabled, 0 %, an empty allow-list) gates every model call, `plus`, `POST /v1/coach/note` and a `granted`, not the exports and not a `declined`. `POST /v1/me/consent`'s withdrawal also deletes the coach's notes (the AI choice stays). **The app's brief gaps (D369):** CB1 `usual` for `recovery_*` = the median of the recovery the user saw over the 28 days before `day` (whole number, `score`; `null` with fewer than 7 days or a short wearable baseline), served from C2; CB2 `usual` stays `null` by design for `fuel_low`, `underfueled_yesterday` and `availability_*`; CB3 `reasons[].source`, served from C2 (`short_history` is a quality, not a source); CB4 the usual as a band: not now (revisit with the weekly review); CB5 no new field, derived (`fuel` non-null, no `consent` in `setup.missing`: `yesterday` or `yesterday.energy_kcal` `null` = nothing logged, otherwise not enough credible, complete days); CB6 confirmed: `recover.*` are in `User.tz`, shown as given. **Behaviour:** none; the new fields are served `null` (`plus`, `source`, `ai_consent`) and the routes answer `404` without a `code` until the coach service (C2); the recovery's `usual` stays `null` until then, so the brief's examples show `plus`, `source` and the recovery's `usual` as `null` and the C2 values are in a separate `model.CoachReason` example. **Old builds** ignore the new keys and never call the routes. **The app (C4):** decode `plus` and `ai_consent` as optional; show the note block only while `flags["coach.enabled"]` is `true` and `plus` is not `null`; label every `ai` note as written by AI; show no text for `pending`, `outdated`, `discarded` or `unavailable`; after a `202` read the brief again a few times, never block; offer the AI consent only for `ai_consent_required`, as two buttons of equal weight with none preselected, and show the AI choice in Profile → Privacy whenever `User.ai_consent` is not `null`, whatever the flag or Plus (a withdrawal must always be possible); say in the Plus introduction that the note needs a separate AI choice; show the Plus introduction for `plus_required` only while `flags["plus.enabled"]` says so; format `value` in `unit` as the brief's numbers, never compute one. **Privacy (not in this change):** the coach sends the user's training, recovery and fuel data to a model on Vertex AI (Europe); **the privacy version that names it (route, data, notes, retention) must be published, and added to `model.NamesCoachAI` in the same PR, before any `granted` is accepted**; the notes are health data, kept 400 days, deleted with either withdrawal and the account. **Errors:** no new `code` (`plus_required` is D362's, its constant comes with the Plus implementation). **Swift:** `CoachPlus`, `CoachNote`, `CoachNoteSegment`, `CoachNotePost`, `AIConsent`, `AIConsentPost`, `AIConsentChoice` and `CoachNoteLanguage` (closed), the open sets `CoachNoteState`, `CoachNoteUnavailableReason`, `CoachNoteKind`, `CoachNoteGeneratedBy`, `CoachNoteUnit`, `CoachReasonSource`, `AIConsentState`, and the optional `CoachBrief.plus`, `CoachReason.source`, `User.aiConsent`. **Go:** the wire types `model.CoachPlus`, `CoachNote`, `CoachNoteSegment`, `CoachNotePost`, `AIConsent`, `AIConsentPost` and the fields `CoachBrief.Plus`, `CoachReason.Source`, `User.AIConsent` (types only, in `contractTypes`, with schema snapshots). |
 | 2026-12-03 | **The coach's daily brief, served from existing fields (A2)** (D376; RFT-170, RFT-204; platform PR `coach: the daily brief from existing fields (RFT-170)`, branch `feat/coach-brief-read`). **Behaviour:** `GET /v1/coach/brief[?day=]` answers behind `flags["today.recommendation"]` (allow-list only until the January privacy version, D358): the checks as documented (`400`, `422`, then `404` without a `code` while the flag is off, `503` with `Retry-After: 5` on a failed stored read). Computed on read; no stored score moves, no scoring-model version, no rescore, no migration. **No shape change:** no field added, renamed, removed or retyped; every field present. **Until A3** the brief carries no fuel signal: `train.shift` and `reasons` never hold `fuel_low` or `availability_*`, the stance is never `recover`, `guardrails` is `[]`, `levers` never `eat_to_plan`, `fuel.deficit` is the frozen plan's (`active`, `paused` or `none`, never `loosened`; `deficit_signals` `[]`), `session_class_source` is `session`, `race` or `none` (never `target`), and `yesterday.stance` is `null` and `effect` `[]` (no decision row exists). So Jonas's example (2) is served as `hold` 7.7–11.7 and the guardrail example (5) as `hold` 9.8–13.8 until A3; the other examples differ only in their A3 fields. `confidence.fuel` is `measured` with 2 credible, complete intake days of the last 3 (D359). The fuel block, the food log and `yesterday`'s energy fields need the Nutrition consent check (E17, E17b); `sex` is not read (D375). **The app:** nothing new; decode as the contract says, offer the brief while the flag is `true`. (Amended by Codex r1 on #321: `CoachFuel.deficit_reason` gains the open value `unknown`, additive; the brief projects a reason for a saved plan from before D344 with `deficit_suspended` `true` and none saved, in the plan's order: `availability` when the saved `availability.state` is set and not `GREEN`, else `race_window` when `session_class` is `RACE` or `TAPER_CARB_LOAD`, else `unknown`, so `deficit_reason` stays non-null exactly when `deficit` is `paused` or `loosened`; `GET /v1/coaching/daily-briefing` is unchanged and can still serve `null`; an old build decodes `unknown` as an unknown reason and shows a pause without a named cause. Behaviour fixes that change no shape: a failed read logs only an operation name and an SQLSTATE or error class, the morning input (scores and check-ins) is read from one snapshot, and a day whose plan and the previous day's are both frozen is served from the saved rows without the live calculation. **Swift:** `CoachDeficitReason.unknown`.) |
 | 2026-12-03 | **RYFT Plus, the contract (D362–D365, RFT-144; not served yet).** Additive. `User.plus` (`Plus`: `active`, `source`, `product`, `expires_at`, `will_renew`, `in_grace`, `environment`; always present from the implementing server on, `active: false` for every account today). `RemoteConfig.plus` (`PlusConfig`: `product_ids`, `subscription_group_id`, `features`, the feature map with `coach.note`, `coach.weekly_review`, `coach.proposals`, `coach.ask`, `nutrition.photo`). `GET /v1/me/plus/token` (the app account token for StoreKit, D365), `POST /v1/me/plus/transactions` (a signed transaction and optionally its signed renewal info, verified on the standard library, D363; the owner of a purchase by its token, D365), `POST /v1/webhooks/app-store` (App Store Server Notifications V2; Apple calls it, no bearer). The codes `403 plus_required`, `409 plus_other_account` and `409 plus_unlinked` (they join the Errors tables and `APIErrorCode` with the implementing PR; their bodies are literal blocks under Errors → RYFT Plus). Admin: `POST /v1/admin/users/{id}/plus` (grant), `POST /v1/admin/users/{id}/plus/revoke`, `GET /v1/admin/users/{id}/plus`, `POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind`, `POST /v1/admin/users/{id}/plus/link` (support links an unlinked purchase by the buyer's Apple order ID). The flag `plus.enabled` (enabled, 0 %, an empty allow-list) gates the purchase surface and the two purchase routes, not `plus` itself; its allow-list is also the cohort whose sandbox purchases count (D364). A purchase without a live account's token and bound to none unlocks nothing from a submission (`409 plus_unlinked`); a purchase without an Apple-confirmed fact, bought more than 24 hours earlier, counts only after Apple confirms its state (`503` until then; a resend does not confirm it); the order of the route's answers is fixed (verify, unlocks-nothing `200`, the two `409`s, `503`, `200`). Apple's renewal info has no bundle ID and is tied to its transaction by environment and original transaction ID. Nothing raw from Apple or the app is stored. No field outside `plus` depends on the entitlement; nothing is deleted when Plus ends. No price, currency or product name anywhere. Every Plus shape has a literal `json` example. (Amended by Codex r1 on #317 before anything was served.) (Amended by Codex r2 on #317: Apple's confirmation is per period, so a notification about an older renewal never confirms a later one; an expiry seen only in an unconfirmed transaction is provisional and asks Apple, `503` while Apple cannot be asked, active when Apple reports billing grace; support's link checks Apple's current token as well as RYFT's binding (`409 plus_other_account`, no write to Apple), records a pending link before Set App Account Token, and resumes it on the same request after a `502`; `AdminPlus.links`.) **The app (B3):** decode both `plus` fields as optional; buy with the token; send every verified Plus transaction with its renewal info; finish after `200` and either `409` only; unlock only on `plus.active`. **Swift:** `Plus`, `PlusSource`, `PlusEnvironment`, `PlusConfig`, `PlusToken`, `PlusTransactionPost`, `User.plus`, `RemoteConfig.plus`; `APIErrorBody` decodes `code` leniently (`rawCode` keeps an unknown one). |
 | 2026-12-03 | **The coach's daily brief (contract)** (D358–D361; RFT-170, package A1 of the coach build; platform PR `docs: the daily brief (contract)`, branch `docs/coach-brief-contract`; no `API_REQUESTS.md` entry, the owner's build brief of 2026-12-03). Additive; docs and wire types only, so the app can build the card, the Why sheet and the notifications before the server has them: no v1 field renamed, removed or retyped. **New routes:** [`GET /v1/coach/brief[?day=]`](#coach--the-daily-brief-d358d361-served-behind-the-flag-not-served-yet) → `CoachBrief`, behind `flags["today.recommendation"]` (the strain target's flag, 0 %; `404` without a `code` while off or on an older server: hide the card), the beta gate, no consent gate on the read, but **the fuel pillar only under the Nutrition pilot's consent check** (without it `fuel` `null`, `setup.missing` `consent`, D331's range with the load shift only) and **no fuel signal without 2 credible, complete intake days of the last 3** (the plan's availability alone never makes `recover`, a guardrail or a shift; the availability the brief acts on is computed from complete intake days only), the same consent check also withholding what the decision log projects into `yesterday` (stance, the stored range, intake); **its own route** (it joins scoring, nutrition, the status and later the decision log, is per account and day, has its own lifecycle), `GET /v1/coaching/daily-briefing` is unchanged; `day` from today − 13 to today (`400` not a date, `422` outside), absent: today once it has a morning input, else yesterday's with `stale: true`; **computed on read**: no stored score moves, no scoring-model version, no rescore. `GET /v1/coach/decisions?from&to` → `[CoachDecision]` (the decision log's history and export, served from A3; whatever the flag, **outside the beta gate** like `GET /v1/me/status`, range at most 400 days, `422` for `from > to`, `[]` when none). **Shape (`CoachBrief`):** `day`, `as_of`, `stale`, `setup` (`state` `ready`/`incomplete`/`not_started`, `missing`), `stance` (`build`/`hold`/`ease`/`recover`/`paused`), `train` (`strain_target` `{min, max}?` = D331's range after the brief's shifts, `shift`), `fuel` (`CoachFuel?`: the plan's four targets, `deficit` `active`/`loosened`/`paused`/`none`, `deficit_reason` (set exactly when `deficit` is `paused` or `loosened`), `deficit_signals`, `session_class` and `session_class_source` `session`/`race`/`target`/`none`, `delta` against yesterday's plan), `recover` (`CoachRecover?`: bedtime window, wake, `need_min`), `reasons` (`CoachReason`: `code`, `pillar`, `value`, `usual`, `unit`, `days`, `quality`), `confidence` (`overall` and the three pillars), `calibration` (`CoachCalibration?`), `guardrails` (`CoachGuardrail`: `code`, `since`, `changed`, `clears_when`), `yesterday` (`CoachYesterday?`), `levers` (`CoachStep`, at most two, behaviours only). **The deficit and the class from the target** (the owner's rule of 2026-12-03, D360): the deficit of a fat-loss plan moves only when signals coincide. The signals are `load_above_usual` (`form_state` `fatigued`), `recovery_low` (recovery below 34) and `fuel_low` (the fuel term): two coinciding **loosen** it (half the deficit, `deficit` `loosened`), three **pause** it (`paused`), both with `deficit_reason` `signals` and `deficit_signals` naming them; the brief's availability `RED` pauses it on its own (`deficit_reason` `availability`, `deficit_signals` `[]`), and the plan's own reasons (`race_window`, `protective`, `rapid_weight_loss`, `macro_floors`, availability outside `GREEN`) come first. **Fuel low alone, a rest day or a class from the target alone never pause or loosen it**, and `fuel_low` is not a `deficit_reason` (it stays a `shift` and a reason code). The extra energy of a loosened or paused day goes to carbohydrate; protein is the same on every variant of a day. The class from the target (`session_class_source` `target`) only sets the carbohydrate ceiling within the plan's energy: it never raises energy, imposes no training floor and never gives `macro_floors`. `GET /v1/coaching/daily-briefing` serves the same day (A3): a loosened day has the loosened energy and macros, `deficit_suspended` `false` and `deficit_suspended_reason` `null` (no new field there); a day paused by three signals has `deficit_suspended` `true` and the new open reason `signals`. New open values: `fuel.deficit` `loosened`, `deficit_reason` `signals`, `deficit_signals` (`load_above_usual`, `recovery_low`, `fuel_low`), `deficit_loosened` in `fuel.delta.reason` and `yesterday.effect` (next to `deficit_paused`). Old builds ignore all of it. **No display text:** codes and numbers; the app writes every sentence. **Every string enum is open**, `confidence.*` and `quality` included; every field is always present (nullable ones `null`, lists `[]`). Nine examples (build, ease, calibrating, paused, guardrail day, no food log, not set up, stale, no recovery) and one decision list, **decoded strictly by the tests and by the Swift mirror offline** (`scripts/check_swift.sh`, the fixture step; `FIXTURES_ONLY=1` runs only it). **Push:** while the brief is served the `MORNING_SCORE` alert (still one morning notification, same category and title) says that the day's brief is ready: one body key `MORNING_SCORE_BODY_BRIEF` for every stance, no argument (next to the recovery in the title a range or a stance word could name a guardrail or a status, so the lock screen shows nothing the brief decided), English and German texts in the strings table; a new category `COACH_GUARDRAIL` (sent by A3; at most once per guardrail period, a run of `YELLOW` or `RED` days whichever, so an escalation sends nothing new; never in quiet hours, `COACH_GUARDRAIL_TITLE` and `_BODY`, no argument and no health value) joins `User.notifications.categories` only when served. **Errors:** no new `code`; `GET /v1/coach/decisions` joins the routes `invite_required` is not answered on; `422` for `day` outside the window. **Behaviour:** none yet; no route, no row, no notification is served. **Old builds:** never call the routes and ignore the keys; an installed build without the `MORNING_SCORE_BODY_BRIEF` string would show the raw key, so the operator turns the flag on only for accounts on a build that has them. **The app (A4):** decode every field as optional and every enum as an open string; an unknown stance shows like `hold`; build the card, the Why sheet and the notifications from the nine examples; show the range as a suggested range, never compute or round a figure, and keep copy to load, habits and plans (no medical statement, no injury or diagnosis); offer the brief only while the flag is `true` and hide it on a `404` without a `code`; add `GET /v1/coach/decisions` to the data export and offer the export before a consent is withdrawn. **Privacy (not in this change):** the decision log stores what each brief said about a person's recovery, load, fuel and status; **the January privacy version must name it** (D361), the server writes no row before an account consents to that version, a row is kept 400 days (the export asks for `from` = today − 399), and a withdrawal and account deletion delete the rows; the morning notification shows no stance, range or status; the status inside a brief counts only under a consent that names it (D332). **Swift:** `CoachBrief`, `CoachSetup`, `CoachTrain`, `CoachRange`, `CoachFuel`, `CoachFuelDelta`, `CoachRecover`, `CoachReason`, `CoachConfidence`, `CoachCalibration`, `CoachGuardrail`, `CoachStep`, `CoachYesterday`, `CoachDecision`, `CoachOutcome`, and the open sets as structs (`CoachOpenCode`, the `RyftAgeStatus` pattern written once): `CoachStance`, `CoachSetupState`, `CoachSetupNeed`, `CoachShift`, `CoachDeficit`, `CoachDeficitReason`, `CoachDeficitSignal`, `CoachSessionClass`, `CoachSessionClassSource`, `CoachFuelDeltaReason`, `CoachPillar`, `CoachReasonCode`, `CoachReasonUnit`, `CoachQuality`, `CoachOverallConfidence`, `CoachGuardrailCode`, `CoachGuardrailChange`, `CoachStepCode`, `CoachEffect`; `NotificationCategory` gains no case until `COACH_GUARDRAIL` is served. **Go:** the wire types `model.CoachBrief` … `model.CoachOutcome` exist (types only, in `contractTypes`, with schema snapshots), so the examples are fixtures decoded strictly; this deviates from "`http` blocks until the server has the model types" on purpose. |

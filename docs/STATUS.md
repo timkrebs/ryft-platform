@@ -1,5 +1,20 @@
 # RYFT platform — status
 
+## RFT-169 Coach C1: the coach note, the AI consent, the model gateway (2026-12-03, D366–D369)
+
+- **PR `docs: the coach note, the AI consent and the model gateway (RFT-169)`:** contract and wire types only,
+  nothing served, stored or called. `CoachBrief.plus` (`CoachPlus`: `note_state`, `unavailable_reason`, `note`;
+  `CoachNote` of text and `ref` segments, the AI marker), `POST /v1/coach/note`, `GET /v1/coach/notes` (export),
+  `User.ai_consent` and `POST /v1/me/ai-consent` (one route for `granted` and `declined`), `CoachReason.source`; the
+  new fields serve `null`. `docs/COACH.md`: Vertex AI `eu` only, Haiku 5.5 for the note with one Sonnet 5.5 retry,
+  Sonnet 5.5 for the review, model IDs as configuration; gates G1–G11 (default-off switch, ceiling 0, both flags, age,
+  Plus, both consents, stance, budget); the validator V1–V9; the prompt's fixed requirements P1–P10 (the rest-day
+  rule, the signals, descriptive wording only); C3's test set. D369 answers the app's CB1–CB6. code-reviewer and
+  security-privacy-reviewer: no blockers, 25 findings fixed, re-verified (`docs/work/2026-12-03-coach-note-contract/`).
+- **Open:** C2 (the service; serves CB1's recovery `usual` and CB3's `source`), C3 (test set), C4 (app). The owner:
+  Vertex AI quota, the privacy version that names the coach (then `NamesCoachAI`), the lawyer's answer to plan
+  section 10. No deploy, no flag, no migration; the model freeze (13 Dec – 1 Jan) is untouched.
+
 ## RFT-170 Coach A2: the daily brief read from existing fields (2026-12-03, D376)
 
 - **Done (PR `coach: the daily brief from existing fields (RFT-170)`).** `GET /v1/coach/brief[?day=]` behind

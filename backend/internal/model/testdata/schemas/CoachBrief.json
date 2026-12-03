@@ -33,6 +33,10 @@
       "nullable": true,
       "type": "array"
     },
+    "plus": {
+      "$ref": "CoachPlus",
+      "nullable": true
+    },
     "reasons": {
       "items": {
         "$ref": "CoachReason"
@@ -69,6 +73,7 @@
     "fuel",
     "guardrails",
     "levers",
+    "plus",
     "reasons",
     "recover",
     "setup",

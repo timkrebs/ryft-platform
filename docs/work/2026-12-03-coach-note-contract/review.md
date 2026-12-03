@@ -1,0 +1,60 @@
+# C1 review (RFT-169)
+
+Round 1, 2026-12-03, on the uncommitted branch `docs/coach-note-contract`. Both reviewers: **no blockers**.
+
+## code-reviewer
+
+| # | Severity | Finding | Verified (before fixing) | Action |
+| --- | --- | --- | --- | --- |
+| CR1 | should-fix | API.md `coach.enabled` text shows the AI consent only while the flag is on and `plus` non-null: no withdrawal after the flag goes off | Holds (same as SP1) | Fixed: Profile → Privacy shows the choice whenever `ai_consent` is non-null |
+| CR2 | should-fix | `today.recommendation` is not a gate: a note could be written for a brief the account cannot read; no answer before today's morning input | Holds | Fixed: G4 needs both flags; `POST` `404` when either is off; before the morning input `200` `none`, nothing queued |
+| CR3 | should-fix | Errors → `invite_required` exemption list lacks `GET /v1/coach/notes` and a `declined` | Holds | Fixed |
+| CR4 | should-fix | Validator vs examples: German example one sentence (V5); `ein`/`eine` are articles (V3); V6 bans "rest" on `build` against P4 | Holds | Fixed: second sentence; articles exempt; V6 yields to P4 on a `REST` day |
+| CR5 | should-fix | plan.md "touches none of the lines they change" is wrong: the withdrawal line (#324), Screens row (#323), changelog tops; #324's "No field asks the entitlement." contradicts `plus` after a clean merge | Holds | plan.md corrected; the PR body names the resolution (append "except `plus` (D366)" to #324's sentence when the second PR merges) |
+| CR6 | should-fix | Reason order gives an under-19 Free user `plus_required` (an upsell they cannot use) | Holds | Fixed: `age` first, in D366, API.md, COACH.md |
+| CR7 | nit | COACH.md cites D379 (only on #324) | Holds | Fixed: cites D361's due moment |
+| CR8 | nit | `pending` has no expiry | Holds | Fixed: back to `none` when the work fails or after 10 minutes |
+| CR9 | nit | API.md:16 open/closed summary lacks the AI choice | Holds | Fixed |
+| CR10 | nit | Swift `CoachNotePost.language` is a `String`, the doc says closed | Holds | Fixed: a closed Swift enum |
+| CR11 | nit | D369 names "`cmd/api`'s example test", which #324 moves | Holds, harmless | Reworded to "the brief's example test" |
+
+## security-privacy-reviewer
+
+| # | Severity | Finding | Verified (before fixing) | Action |
+| --- | --- | --- | --- | --- |
+| SP1 | should-fix | = CR1 (Art. 7(3)) | Holds | Fixed (CR1) |
+| SP2 | should-fix | No D319 guard: a slow `granted` after a `declined` restores the grant | Holds | Fixed: `granted` gets D319's revision check, `409 consent_changed` (existing code; its Errors row widened); a `declined` is never refused |
+| SP3 | should-fix | Pending work keeps only the AI grant; a health-consent withdraw-and-regrant during a call passes G7 | Holds | Fixed: the pending record keeps both grant ids; the writer needs both to be the same current grants |
+| SP4 | should-fix | "Recording with G1 live" is a model path that skips G4–G10; `recorded` must not run on Cloud Run | Holds | Fixed: a separate recorder that reads only the repo's synthetic set, no database, never deployed; `recorded` refused in Cloud Run (C2's `check_cloudrun.py` row) |
+| SP5 | should-fix | Status periods and `athlete_status` would reach the model, against P6 | Holds | Fixed: no status in the input (no `status_*` reasons, no `athlete_status`, no status periods in the snapshot) |
+| SP6 | should-fix | One grant would cover several AI purposes | Holds | Fixed: a grant counts for a feature only while its version names that feature (`NamesCoachAI` per feature); Ask and the photo need their own naming |
+| SP7 | should-fix | Art. 7(4): Plus is paid and the note needs consent | Holds | Fixed: the Plus introduction says the note needs a separate AI consent; Plus is never conditional on it |
+| SP8 | should-fix | API.md promises "run by Google … in the EU" beyond what RYFT can know | Holds | Fixed: Google as the processor on Vertex AI's `eu` endpoint, Anthropic as the model's developer, the rest to the privacy text |
+| SP9 | should-fix | Vertex request-response logging and audit payloads off; no `user_id`/labels; never log Vertex error bodies | Holds | Fixed in COACH §2/§7 (C2 and Terraform check it) |
+| SP10 | nit | Length limits for `policy_version`/`app_version` | Holds | Fixed: 32 and 64 characters, else `422` |
+| SP11 | nit | Validator: URLs, markdown, control characters | Holds | Fixed: V9 |
+| SP12 | nit | Merge drops the source's pending note work | Holds | Fixed (D367) |
+| SP13 | nit | AI-choice history and budget counters in the access export | Holds | Fixed (D367: the operator's access export) |
+| SP14 | nit | Cache only the system prompt | Holds | Fixed (COACH §2) |
+
+## Re-verify (security-privacy-reviewer, narrow)
+
+SP1–SP9 and SP11–SP14 resolved. New issues from the fixes, all verified and fixed:
+
+| # | Severity | Finding | Action |
+| --- | --- | --- | --- |
+| RV1 | should-fix | SP10's `422` on lengths contradicted "a `declined` is always accepted" | A `declined` is never refused: the server cleans and cuts the strings and records it; `422` for a `granted` only |
+| RV2 | should-fix | D319's check covers only the read-to-write window; a delayed `granted` after a `declined` passes | Claim narrowed; the app sends a `granted` only as the direct answer, once, online, never queued or retried; the `consent_changed` row tells the app what to do for the AI choice |
+| RV3 | should-fix | COACH §5: the status paragraph split the input table | Moved below the table |
+| RV4 | nit | "V1–V8" after V9 was added | V1–V9 |
+
+Left for later (recorded, not a C1 change): one grant covers every feature its version names, so a user cannot say
+yes to the note and no to Ask under one version; C5/Ask decide whether each AI product gets its own choice.
+
+## Privacy text lines for the January version (from SP)
+
+The purpose (a daily note) and basis (Art. 9(2)(a)), separate from the health-data consent; Google (Vertex AI, `eu`)
+as the processor and Anthropic as the model's developer, Google's sub-processors and any access from outside the EU,
+whether prompts are kept for abuse monitoring or caching; the data sent (codes, numbers, dates, 28 days) and what is
+never sent; the stored notes, 400 days, the deletion triggers, and that data already sent cannot be recalled; the AI
+label, not medical advice, 18 and over by stated birth year, how to withdraw, the export.

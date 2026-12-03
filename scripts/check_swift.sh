@@ -40,6 +40,22 @@ if len(briefs) != 9 or len(decisions) != 1:
 for i, b in enumerate(briefs, 1):
     open(os.path.join(out, "brief_%d.json" % i), "w").write(b)
 open(os.path.join(out, "decisions.json"), "w").write(decisions[0])
+# The coach's note and the AI consent (D366-D369): every block is written out, in the order of the doc.
+def blocks(t):
+    return re.findall(r"<!-- type: %s -->\n```json\n(.*?)```" % re.escape(t), doc, re.S)
+plus = blocks("model.CoachPlus")
+notes = blocks("[]model.CoachNote")
+note = blocks("model.CoachNote")
+reasons = blocks("[]model.CoachReason")
+ai = blocks("model.AIConsent")
+if len(plus) != 4 or len(notes) != 1 or len(note) != 1 or len(reasons) != 1 or len(ai) != 1:
+    sys.exit("docs/API.md: want 4 CoachPlus, 1 CoachNote, 1 []CoachNote, 1 []CoachReason and 1 AIConsent block, found %d, %d, %d, %d, %d" % (len(plus), len(note), len(notes), len(reasons), len(ai)))
+for i, b in enumerate(plus, 1):
+    open(os.path.join(out, "plus_%d.json" % i), "w").write(b)
+open(os.path.join(out, "note.json"), "w").write(note[0])
+open(os.path.join(out, "notes.json"), "w").write(notes[0])
+open(os.path.join(out, "reasons.json"), "w").write(reasons[0])
+open(os.path.join(out, "ai_consent.json"), "w").write(ai[0])
 PY
 echo "→ the daily brief's examples (offline)"
 mkdir "$WORK/fixtures"

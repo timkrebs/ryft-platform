@@ -5,6 +5,10 @@
       "$ref": "AccountHint",
       "nullable": true
     },
+    "ai_consent": {
+      "$ref": "AIConsent",
+      "nullable": true
+    },
     "beta_access": {
       "type": "boolean"
     },
@@ -89,6 +93,7 @@
   },
   "required": [
     "account_hint",
+    "ai_consent",
     "beta_access",
     "birth_year",
     "consent",

@@ -1,0 +1,14 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "language": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "language"
+  ],
+  "title": "CoachNotePost",
+  "type": "object"
+}

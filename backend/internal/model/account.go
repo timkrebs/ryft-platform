@@ -37,6 +37,9 @@ type User struct {
 	// Beta: access through an invite code, and the current consent.
 	BetaAccess bool     `json:"beta_access"`
 	Consent    *Consent `json:"consent"`
+	// AIConsent is the account's current choice about the coach's model (D367; docs/API.md → The AI consent): null =
+	// never asked, the default. Served null until the coach service (C2) records choices. Always present.
+	AIConsent *AIConsent `json:"ai_consent"`
 	// ConsentRev is the account's consent revision as this request read it (users.consent_rev, D319): every grant
 	// that records and every withdrawal bumps it under the apply lock. Never served.
 	ConsentRev int64 `json:"-"`
@@ -181,6 +184,21 @@ type Consent struct {
 type ConsentPost struct {
 	PolicyVersion string  `json:"policy_version"`
 	AppVersion    *string `json:"app_version"`
+}
+
+// AIConsent is the account's current AI choice (D367): User.ai_consent. A choice of its own, apart from Consent: a
+// user can say yes to RYFT and no to the model. Choice is open in responses (granted, declined).
+type AIConsent struct {
+	Choice        string    `json:"choice"`         // granted, declined (open in responses)
+	PolicyVersion string    `json:"policy_version"` // the privacy version the choice was made under
+	DecidedAt     time.Time `json:"decided_at"`
+}
+
+// AIConsentPost is POST /v1/me/ai-consent (D367). choice is a closed request enum: granted or declined.
+type AIConsentPost struct {
+	Choice        string `json:"choice"` // granted, declined (closed in requests)
+	PolicyVersion string `json:"policy_version"`
+	AppVersion    string `json:"app_version"`
 }
 
 // InvitePost is POST /v1/me/invite.
