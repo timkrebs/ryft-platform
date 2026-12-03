@@ -32,3 +32,49 @@
 | S5 | nit | E17's table list omits some tables | Holds; code gated correctly | Not changed |
 
 No blocker open.
+
+## Codex r1 (the architect's adversarial review of `d59ca80`, round 1 of 2)
+
+### Verified (before fixing)
+
+| # | Severity | Finding | Verified (before fixing), by reading `d59ca80` | Test that fails on `d59ca80` | Action |
+| --- | --- | --- | --- | --- | --- |
+| X1 | high | A failed read logs the raw error; a DB error can carry a private value | Holds. `coachBriefUnavailable` logs `"err", err`. `nutritionEnergyTotals` casts `nutrients->'energy_kcal'->>'amount'` to `numeric`; Postgres's `22P02` message quotes the rejected text, and the handler sends that message to the log. The `503` body was already fixed | `TestCoachBriefUnavailableLogsNoErrorText` (5 cases) and `TestCoachBriefReadFailureLogsNoStoredValue` (route, a non-numeric energy amount) fail on `d59ca80`: the sentinel is in the log | Fixed: the log carries `op` and an SQLSTATE or class only |
+| X2 | high | Scores and check-ins come from two snapshots, so the brief can drop back to yesterday | Holds. `CoachBriefScores` and `CurrentCheckinRecoveries` (`today.go`) are separate pool queries. The second query hides a check-in through `NOT EXISTS (… daily_scores … wearable night)`. A wearable score for D committed between the two reads leaves D with neither input, so the brief serves D − 1 with `stale: true` | `TestCoachBriefMorningInputsComeFromOneSnapshot` fails on `d59ca80` ("fell back to 2026-11-25 (stale true)") | Fixed: `CoachBriefMorning`, one RepeatableRead read-only tx |
+| X3 | medium | A day with both plans frozen still runs the live 60-day calculation and the live morning biometrics | Holds. `ReadCoachBriefNutrition` always calls `loadCoaching` (45 + 14 days), and that calls `morningN2R` for `lastKey`. A frozen plan replaces the live one only after both run. Live data is needed only for today and for a sick day whose row has no protective variant (before D332) | `TestReadCoachBriefNutritionFrozenDaysNeedNoLiveBiometrics` fails on `d59ca80` (direct and through PgBouncer: "timeout: context deadline exceeded" under the lock) | Fixed: `frozenCoachBriefPlans`, falling back to `liveCoachBriefPlans`; equivalence and fallback tests added |
+| X4 | medium | A legacy frozen pause with no saved reason is served as `paused` with `deficit_reason` `null` | Holds (= C6 above, deferred in r0). Before D344 (`a8586935^`) a fat-loss deficit was suspended on `availability != GREEN \|\| class ∈ {RACE, CARB_LOAD} \|\| protective`, and no reason was saved. The saved plan keeps `availability.state` and `session_class`, but nothing in it shows a protective readiness | `TestCoachBriefFuelLegacyPausedReason`: 10 of 13 cases fail on `d59ca80` (reason nil) | Fixed: `briefDeficitReason`; open `unknown` (D358 and D376 amended, API changelog, Swift) |
+| X5 | next step | End-to-end E15d (route + store) | No route or store test covers E15d; the golden test bypasses both | n/a (coverage) | Added `TestCoachBriefE15dGateOpenAvailabilityOnIncompleteLogs`; it passes on `d59ca80` too |
+
+Proof run: the new tests alone on `d59ca80` (a draft PR, #322, closed and its branch deleted). CI run 47128120901,
+jobs `test` and `pooler`, failed in exactly the tests above.
+
+Lead's fixes after the re-verify:
+- R1 and R4: API.md says `TAPER_CARB_LOAD` and "set and not `GREEN`".
+- R2: D376 and D358 amended.
+- R3: the rig saves the 11-24 session before the capture, and the equivalence test asserts `PlannedSession` true there.
+- R6: D = today returns to the live walk before reading frozen rows.
+
+Not changed:
+- R5: no evidence of the variant inside `BriefFuel`.
+- S8: same on both paths, gate-neutral.
+- S6 and S7: a follow-up outside the brief (STATUS).
+
+Hand-backs (2026-12-03, recorded on arrival):
+- X1 (backend-engineer): `coachBriefUnavailable` logs `op=coach_brief_read` plus `sqlstate` (a `*pgconn.PgError` whose code matches `^[0-9A-Z]{5}$`) or `class` (`timeout`, `canceled`, `other`). Tests in `cmd/api/coach_brief_log_test.go`: `TestCoachBriefUnavailableLogsNoErrorText` (no DB) and `TestCoachBriefReadFailureLogsNoStoredValue` (a DB route test with a non-numeric `energy_kcal` amount). Shared raw-error logs outside the brief: `auth.fail` (401/503, including user-loader DB errors), `httpx.Recover` (the panic value) and `httpx.Fail` (not on this route). Left unchanged, as out of scope.
+- X2 (backend-engineer): `Store.CoachBriefMorning` reads the scores and the check-ins in one RepeatableRead read-only transaction. `CurrentCheckinRecoveries` is unchanged for days/today. Test: `TestCoachBriefMorningInputsComeFromOneSnapshot` (`cmd/api/coach_brief_snapshot_test.go`), where a tracer commits today's wearable score after the scores query.
+- X3 (backend-engineer): `frozenCoachBriefPlans` is tried first and `liveCoachBriefPlans` (the old walk) is the fallback. Tests: `TestReadCoachBriefNutritionFrozenDaysNeedNoLiveBiometrics` (`store/coach_brief_bounded_test.go`, a lock on the biometrics table with a 3 s deadline), and `TestFrozenCoachBriefPlansEqualTheLiveWalk` and `…FallBackToTheLiveWalk` (`store/coach_brief_frozen_test.go`, which uses the new functions and so doesn't compile on `d59ca80`). Accepted: the bounded path skips `loadCoaching`'s `RMR > 0` check (a frozen row implies it held at capture).
+- X4 (scoring-scientist): `briefDeficitReason` keeps a saved reason; otherwise it projects `availability` (state set, not GREEN), then `race_window` (RACE/CARB_LOAD), else `unknown`. Test: `TestCoachBriefFuelLegacyPausedReason` (13 cases). On `d59ca80`, 10 of them fail (the agent's check). Contract (api-contract-owner): API.md lines 811 and 4019, Swift `CoachDeficitReason.unknown`, and the A2 changelog row amended. `check-api-doc` green; `check-swift` decoded the fixtures, then stopped at its live-server step (no stack).
+- Re-verify on `8db9e2b` (read-only; both reviewers report no blocker):
+  - code-reviewer should-fix:
+    - R1: API.md writes `CARB_LOAD`; the class is `TAPER_CARB_LOAD`.
+    - R2: D376 doesn't cover `unknown`, the projection order, the `RMR` skip or the log policy.
+    - R3: the bounded test's `PlannedSession` check is vacuous, because the session is saved after the capture and the frozen class is REST.
+  - code-reviewer nits:
+    - R4: an empty availability state gives `unknown`; the docs should say "set and not GREEN".
+    - R5: protective vs `unknown` on a protective variant.
+    - R6: the default request (D = today) reads the frozen rows and then walks live anyway.
+  - security-privacy-reviewer, no blocker:
+    - S6: follow-up. `httpx.Recover` logs `debug.Stack()`, whose hex arguments could carry a whole-number value.
+    - S7: follow-up. `auth.fail` logs raw token and loader errors (before the handler, nothing the brief reads).
+    - S8: nit. `FrozenEnergy` uses the shown plan whatever `checkinsOn` is, on both paths; the gate checks `> 0` only.
+- X5 (test-engineer): `TestCoachBriefE15dGateOpenAvailabilityOnIncompleteLogs` (`cmd/api/coach_brief_e15d_test.go`). Exact: R 60, 10.0–14.0, the plan `YELLOW`, 2.41 g/kg. Approximate: EA ≈ 33.9 (the D − 5 walk), `ref` ≈ 2,300 ± 345. The `sleep_window` lever is not reproduced.

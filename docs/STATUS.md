@@ -14,7 +14,15 @@
   (`docs/work/2026-12-03-coach-brief-read/review.md`).
 - **Open.** A3 plugs `fuel_low`, `recover`, guardrails, `eat_to_plan`, the deficit variants and the class from target
   into `EvaluateBrief`/`BriefFuel` (D376); until then Jonas is served `hold` 7.7–11.7. The flag stays allow-list only
-  (D358). Codex r1/r2 by the architect.
+  (D358). Codex r2 by the architect.
+- **Codex r1 (four findings, all held, fixed; D376 and D358 amended).**
+  - A failed read logs only `op` plus an SQLSTATE or class.
+  - Scores and check-ins come from one repeatable-read snapshot.
+  - Frozen D and D − 1 are served from their rows, without the live walk or the morning biometrics.
+  - A legacy pause without a reason projects `availability` or `race_window`, else the new open `deficit_reason`
+    `unknown` (additive; Swift `CoachDeficitReason.unknown`).
+  - E15d now runs end to end.
+  - Follow-up outside the brief: the shared `auth.fail` and `httpx.Recover` logs (raw error, stack).
 - **On merge.** `deploy.yml` rolls `api` (no migration, no flag change). Nothing for the owner to run.
 
 ## RFT-144 RYFT Plus: the contract (2026-12-03, D362–D365; package B1)

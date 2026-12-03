@@ -569,6 +569,10 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		if frozenDay, ok := frozen[key]; ok {
 			out.forecasts[key] = frozenDay.projection
 		}
+		// A day with a frozen row had RMR > 0 when it was captured (the capture runs this loop and plans only past
+		// this line). The brief serves such a day from the row alone (frozenCoachBriefPlans) without this walk, so
+		// it does not test RMR now: a profile that has since lost its mass or height still serves the frozen
+		// plans there, where this loop would plan nothing for the day (accepted).
 		if key < first || key < active || phys.RMR <= 0 {
 			continue
 		}

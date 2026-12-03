@@ -10323,6 +10323,15 @@ changes.
   test: `YELLOW` → `YELLOW` and `YELLOW` → `RED` give byte-equal notification sequences.
 - **What moves.** Nothing: docs and wire types. No stored score, no scoring-model version, no rescore, no migration.
 - **Rollback.** Revert the PR; no route serves these types yet.
+- **Amended by Codex r1 on #321 (2026-12-03): `deficit_reason` `unknown`.** A plan saved before D344 can have a
+  paused deficit with no saved reason, but the brief guarantees a reason for every paused deficit. The brief
+  therefore projects one in the plan's own order:
+  1. `availability` when the saved availability state is set and not `GREEN`;
+  2. otherwise `race_window` for `RACE` or `TAPER_CARB_LOAD`;
+  3. otherwise the new **open** value `unknown`: a legacy pause whose cause the saved plan doesn't establish.
+  The app shows `unknown` as a pause with no named cause. `protective` is never inferred by elimination, because the
+  saved plan keeps no readiness. This is additive (API changelog, the A2 row; Swift `CoachDeficitReason.unknown`).
+  `GET /v1/coaching/daily-briefing` still serves `null` for such a plan. D376 implements it.
 
 ## D359 — Stance, confidence, levers, calibration and the sleep window (RFT-170, 2026-12-03)
 
@@ -10958,3 +10967,19 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **What moves.** Nothing stored: no migration (0097 unused), no scoring `ModelVersion`, no coaching version, no
   rescore. `api` serves one new route behind a flag that is off for everyone outside its allow-list.
 - **Rollback.** Revert the PR; nothing is written.
+- **Amended by Codex r1 on #321 (2026-12-03).** Four findings held, each with a test that fails on `d59ca80`
+  (`docs/work/2026-12-03-coach-brief-read/review.md` → Codex r1):
+  - *Logs.* A failed read logs the fixed message, `op` `coach_brief_read`, and either an SQLSTATE (a `pgconn.PgError`
+    code matching `^[0-9A-Z]{5}$`) or a `class` (`timeout`, `canceled`, `other`). It never logs error text, because
+    Postgres messages can quote a stored value (a `22P02` on a meal item's energy amount), and D361 keeps health values
+    and free text out of logs. The shared `auth.fail` and `httpx.Recover` logs are a follow-up outside the brief.
+  - *One snapshot.* The scores and the current check-ins come from one repeatable-read, read-only transaction
+    (`CoachBriefMorning`). Before, a wearable score committed between two separate reads could hide today's check-in
+    and serve yesterday as `stale`.
+  - *A frozen day is read boundedly.* The rows serve D and D − 1, with no 60-day walk and no morning biometrics, when
+    both have a saved row captured by `now`, neither is today, both are on or after the goal's active date, and a
+    sick day's row has its protective variant. Anything else takes the live walk unchanged. The bounded path skips
+    `loadCoaching`'s `RMR > 0` check, because a saved row implies it held at capture.
+  - *A legacy pause without a reason* projects `availability`, `race_window` or the open `unknown` (D358, amended).
+  - The end-to-end E15d case runs through the route and the store.
+  - Nothing stored moves, and there is still no migration.

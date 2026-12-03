@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/httpx"
@@ -75,10 +80,25 @@ func coachBriefDay(raw string) (string, bool) {
 	return "", false
 }
 
-// coachBriefUnavailable answers a failed stored read with 503 and logs the error
-// (request id from the context; no brief value is in scope here, D361).
+// sqlState is the shape of a Postgres error code (five digits or upper-case letters).
+var sqlState = regexp.MustCompile(`^[0-9A-Z]{5}$`)
+
+// coachBriefUnavailable answers a failed stored read with 503 and logs the failure's class (request id from the
+// context). The error's text is never logged: a Postgres message can quote the stored value it rejected (a 22P02
+// on a cast names the text), and the brief reads health values and free text (D361). The line carries the
+// operation and one value from a closed set: the SQLSTATE of a database error, else timeout, canceled or other.
 func coachBriefUnavailable(w http.ResponseWriter, r *http.Request, err error) {
-	slog.Default().ErrorContext(r.Context(), "coach brief read failed", "err", err)
+	class := slog.String("class", "other")
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.As(err, &pgErr) && sqlState.MatchString(pgErr.Code):
+		class = slog.String("sqlstate", pgErr.Code)
+	case errors.Is(err, context.DeadlineExceeded):
+		class = slog.String("class", "timeout")
+	case errors.Is(err, context.Canceled):
+		class = slog.String("class", "canceled")
+	}
+	slog.Default().ErrorContext(r.Context(), "coach brief read failed", "op", "coach_brief_read", class)
 	w.Header().Set("Retry-After", "5")
 	httpx.WriteError(w, http.StatusServiceUnavailable, "coach brief temporarily unavailable")
 }
@@ -110,20 +130,14 @@ func (h *handler) readCoachBrief(r *http.Request, day string, explicit bool, now
 		start = start.AddDate(0, 0, -1)
 	}
 	from := start.Format(dayLayout)
-	rows, err := h.st.CoachBriefScores(ctx, u.ID, from, day)
+	// One snapshot: a check-in is hidden by a wearable night of its day, so scores and check-ins must agree.
+	rows, checkins, err := h.st.CoachBriefMorning(ctx, u.ID, from, day, checkinsOn)
 	if err != nil {
 		return model.CoachBrief{}, err
 	}
 	scores := make(map[string]model.DailyScore, len(rows))
 	for _, row := range rows {
 		scores[row.Day] = row
-	}
-	var checkins map[string]int
-	if checkinsOn {
-		checkins, err = h.st.CurrentCheckinRecoveries(ctx, u.ID, from, day)
-		if err != nil {
-			return model.CoachBrief{}, err
-		}
 	}
 	stale := false
 	if !explicit && !briefMorningInput(day, scores, checkins) {

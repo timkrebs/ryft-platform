@@ -265,7 +265,7 @@ func briefPlanFuel(plan *store.CoachBriefPlan) model.CoachFuel {
 		Deficit: "none", DeficitSignals: []string{}, SessionClass: plan.SessionClass, SessionClassSource: "none",
 	}
 	if plan.DeficitSuspended {
-		out.Deficit, out.DeficitReason = "paused", plan.DeficitSuspendedReason
+		out.Deficit, out.DeficitReason = "paused", briefDeficitReason(plan.CoachingPlan)
 	} else if plan.Goal == periodization.FatLoss {
 		out.Deficit = "active"
 	}
@@ -276,6 +276,34 @@ func briefPlanFuel(plan *store.CoachBriefPlan) model.CoachFuel {
 		out.SessionClassSource = "session"
 	}
 	return out
+}
+
+// The deficit reasons the brief projects for a paused plan saved without one. The first two
+// equal periodization.Plan's unexported codes; unknown is the brief's own open fallback.
+const (
+	briefDeficitAvailability = "availability"
+	briefDeficitRaceWindow   = "race_window"
+	briefDeficitUnknown      = "unknown"
+)
+
+// briefDeficitReason returns the reason for a paused plan's deficit_reason (D376). A saved
+// reason passes through. Plans saved before D344 paused with no reason; their reason is
+// projected from what the plan kept, in periodization.Plan's order: an availability state
+// set and not GREEN (UNKNOWN included, as in both rules), then the race window (RACE or
+// TAPER_CARB_LOAD), else unknown. Protective is never inferred: the plan keeps no
+// readiness, so elimination would claim evidence the row does not hold.
+func briefDeficitReason(plan model.CoachingPlan) *string {
+	if plan.DeficitSuspendedReason != nil {
+		return plan.DeficitSuspendedReason
+	}
+	reason := briefDeficitUnknown
+	switch state := plan.Availability.State; {
+	case state != "" && state != periodization.AvailabilityGreen:
+		reason = briefDeficitAvailability
+	case plan.SessionClass == periodization.Race || plan.SessionClass == periodization.CarbLoad:
+		reason = briefDeficitRaceWindow
+	}
+	return &reason
 }
 
 func briefDeltaReason(plan, prev model.CoachFuel) string {
