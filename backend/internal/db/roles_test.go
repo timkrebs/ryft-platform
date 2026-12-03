@@ -52,7 +52,7 @@ var (
 		"app_attest_keys", "app_attest_challenges", "smoke_account",
 		"connections", "connection_tokens", "connection_pending", "connection_states", "connection_deregistrations", "provider_inbox",
 		"recovery_checkins", "workout_ratings", "athlete_status_periods", "ryft_age_weeks",
-		"coach_decisions", "coach_decision_pending", "coach_decision_due"}
+		"coach_decisions", "coach_decision_pending", "coach_decision_due", "coach_guardrail_periods"}
 )
 
 // trainTables are migration 0011's.
@@ -85,8 +85,9 @@ var grants = map[string]map[string][]string{
 	"ryft_notify": {
 		"push_tokens": {"SELECT", "DELETE"}, "notifications_sent": crud, "personal_records": {"SELECT"},
 		"feature_flags": {"SELECT"}, "coach_decisions": {"SELECT", "INSERT", "DELETE"}, "coach_decision_pending": {"SELECT", "DELETE"},
-		"schema_migrations": {"SELECT"},
-		"outbox":            {"SELECT", "INSERT", "DELETE"}, // 0034: its quiet-hours waits; UPDATE of the relay's columns only (below)
+		"coach_guardrail_periods": {"SELECT", "INSERT", "DELETE"}, // 0101; UPDATE of seen_on only (column grant)
+		"schema_migrations":       {"SELECT"},
+		"outbox":                  {"SELECT", "INSERT", "DELETE"}, // 0034: its quiet-hours waits; UPDATE of the relay's columns only (below)
 	},
 	"ryft_api": {
 		"users": {"SELECT", "INSERT", "UPDATE", "DELETE"}, "devices": {"SELECT", "DELETE"},
@@ -110,7 +111,8 @@ var grants = map[string]map[string][]string{
 		// 0082 (D332): the api alone reads and writes the status periods.
 		"recovery_checkins": crud, "workout_ratings": crud, "athlete_status_periods": crud, "ryft_age_weeks": crud,
 		"coach_decisions": {"SELECT", "DELETE"}, "coach_decision_pending": {"SELECT", "DELETE"}, "coach_decision_due": {"SELECT", "DELETE"},
-		"exercises": crud, "plans": crud, "plan_days": crud, "plan_exercises": crud, "plan_enrollments": crud,
+		"coach_guardrail_periods": {"SELECT", "DELETE"}, // 0101: erased on a withdrawal and a merge
+		"exercises":               crud, "plans": crud, "plan_days": crud, "plan_exercises": crud, "plan_enrollments": crud,
 		"sessions": crud, "session_exercises": crud, "session_sets": crud, "personal_records": crud,
 	},
 }
