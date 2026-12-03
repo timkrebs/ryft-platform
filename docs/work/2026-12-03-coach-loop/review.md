@@ -157,3 +157,7 @@ The DB tests' first run. Red: `manifests` (docker-compose.yml's `PRIVACY_POLICY_
   production query affected; (4) stale assertion: on a counted sick day `ref(d)` is the protective energy (SCORING →
   Inputs), flag-off case added; (5) the rig's meal had no carbohydrate (NULL adherence) — 200 g set, assertions
   unchanged. Production code unchanged.
+
+### CI round 2 (head 8d9aabcb, run 47173692568)
+
+Every test green, smoke, pooler, manifests green. Red only on the coverage gate: `internal/` 83.81 % → 82.76 % (allowed 1.0), because `internal/coach` (moved code, exercised from `cmd/api`) was 30.8 %. test-engineer: five non-DB test files, `internal/coach` 100 %; no production bug found.

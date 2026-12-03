@@ -242,7 +242,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/apple` | talks to Sign in with Apple's REST API: it exchanges the authorization code for a refresh token and revokes that token on deletion. | logx | 2 files |
 | `internal/auth` | owns bearer checks (Supabase JWT or a dev key on /v1, Google OIDC on pushes and ticks), the per-user limit hook and the Supabase admin client. | config, httpx, logx, metrics, model | 9 files |
 | `internal/behavior` | owns the journal's arithmetic: the fixed ids of the built-in behaviors, what an entry may hold, and how a behavior changes the morning after. | model, train | 1 file |
-| `internal/coach` | assembles the daily brief shared by the API and notification producers. | flags, model, periodization, scoring, store | 1 file |
+| `internal/coach` | assembles the daily brief shared by the API and notification producers. | flags, model, periodization, scoring, store | 6 files |
 | `internal/config` | owns the services' environment configuration: what each variable means, its default and which combinations are refused. | appattest | 6 files |
 | `internal/connect` | is the provider-agnostic side of direct connections: what a provider's adapter implements, the OAuth helpers and the registry (D257). | model | 3 files |
 | `internal/connect/fake` | is the one provider adapter of phase 1 (D257), a provider with no network, for tests, compose and make smoke. | connect, model | 1 file |
