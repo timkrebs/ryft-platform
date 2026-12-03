@@ -79,3 +79,37 @@ func TestWearableNightWindowIsScoringsOnClockChangeDays(t *testing.T) {
 		})
 	}
 }
+
+// Codex #311 r1: an overnight HRV of zero is no reading. A day with a recovery, no flagged stages, no asleep segment
+// and hrv_ms 0 (a row an older model stored from a zero SDNN) has no wearable night; 42 ms makes one.
+func TestWearableNightNeedsAPositiveHRV(t *testing.T) {
+	st, pool := store.OpenTestStore(t)
+	ctx := t.Context()
+	user := uuid.New()
+	if _, err := st.EnsureUser(ctx, store.Identity{ID: user}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		day  string
+		hrv  *float64
+		want bool
+	}{
+		{"2026-11-02", new(0.0), false},
+		{"2026-11-03", new(-1.0), false},
+		{"2026-11-04", nil, false},
+		{"2026-11-05", new(42.0), true},
+	} {
+		if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, recovery, sleep_has_stages, hrv_ms)
+			VALUES ($1, $2::date, 60, false, $3)`, user, tc.day, tc.hrv); err != nil {
+			t.Fatal(err)
+		}
+		var ok bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM daily_scores d WHERE d.user_id=$1 AND d.day=$2::date AND `+
+			store.WearableNightSQL+`)`, user, tc.day).Scan(&ok); err != nil {
+			t.Fatal(err)
+		}
+		if ok != tc.want {
+			t.Errorf("%s: wearable night = %t, want %t", tc.day, ok, tc.want)
+		}
+	}
+}

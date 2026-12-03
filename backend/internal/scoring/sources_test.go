@@ -2,6 +2,7 @@ package scoring
 
 import (
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -222,4 +223,43 @@ func TestOvernightMeanFromOneSource(t *testing.T) {
 	if got := overnightMean(nil, ptrTo("watch")); got != nil {
 		t.Errorf("empty signal = %v, want nil", got)
 	}
+}
+
+// Codex #311 r1: a reading of zero or less is no reading. It neither wins the source (five zeros from the sleep
+// winner or the busiest source) nor enters the mean, and a night with only such readings has none (D342).
+func TestOvernightMeanSkipsUnusableReadings(t *testing.T) {
+	zeros := func(source string, n int) []model.Sample {
+		var xs []model.Sample
+		for range n {
+			xs = append(xs, model.Sample{Source: source, Value: 0})
+		}
+		return xs
+	}
+	ring := []model.Sample{{Source: "ring", Value: 55}, {Source: "ring", Value: 57}}
+	for _, tc := range []struct {
+		name        string
+		xs          []model.Sample
+		sleepSource *string
+		want        *float64
+	}{
+		{"zeros_from_the_sleep_winner", append(zeros("watch", 5), ring...), ptrTo("watch"), ptrTo(56.0)},
+		{"zeros_outnumber_the_readings", append(zeros("watch", 5), ring...), nil, ptrTo(56.0)},
+		{"a_zero_beside_readings", append([]model.Sample{{Source: "ring", Value: 0}, {Source: "ring", Value: -3}}, ring...), ptrTo("ring"), ptrTo(56.0)},
+		{"only_zeros", zeros("watch", 3), ptrTo("watch"), nil},
+		{"only_negative", []model.Sample{{Source: "ring", Value: -1}}, nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := overnightMean(tc.xs, tc.sleepSource)
+			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+				t.Errorf("mean = %v, want %v", fmtPtr(got), fmtPtr(tc.want))
+			}
+		})
+	}
+}
+
+func fmtPtr(p *float64) string {
+	if p == nil {
+		return "null"
+	}
+	return strconv.FormatFloat(*p, 'f', 1, 64)
 }

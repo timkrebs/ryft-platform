@@ -383,17 +383,20 @@ func (e *Engine) mean(ctx context.Context, userID uuid.UUID, typ string, from, t
 	return overnightMean(xs, sleepSource)
 }
 
-// overnightMean chooses one source for this signal (D342).
+// overnightMean chooses one source for this signal (D342). A reading of zero or
+// less (an SDNN, a breathing rate or an SpO2 a device could not measure) is no
+// reading: it neither ranks a source nor enters the mean, and a night with only
+// such readings has none (nil).
 func overnightMean(xs []model.Sample, sleepSource *string) *float64 {
-	if len(xs) == 0 {
-		return nil
-	}
 	type readings struct {
 		sum   float64
 		count int
 	}
 	bySource := make(map[string]readings)
 	for _, x := range xs {
+		if !(x.Value > 0) {
+			continue
+		}
 		r := bySource[x.Source]
 		r.sum += x.Value
 		r.count++
@@ -408,6 +411,9 @@ func overnightMean(xs []model.Sample, sleepSource *string) *float64 {
 		if r.count > chosen.count || r.count == chosen.count && source < best {
 			best, chosen = source, r
 		}
+	}
+	if chosen.count == 0 {
+		return nil
 	}
 	mean := math.Round(chosen.sum/float64(chosen.count)*10) / 10
 	return &mean
