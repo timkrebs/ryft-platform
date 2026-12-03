@@ -20,7 +20,7 @@ func (r coachLogRig) score(back, sleep int) ScoreWrite {
 	if sleep > 0 {
 		row.SleepActualMin = &sleep
 	}
-	w, err := r.st.UpsertDailyScore(r.t.Context(), r.user, ScoreRow{DailyScore: row})
+	w, err := r.st.UpsertDailyScore(r.t.Context(), r.user, ScoreRow{DailyScore: row, LocalToday: r.date(0)})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestUpsertDailyScoreFixesTheMorningDueMarker(t *testing.T) {
 	t.Run("no recovery", func(t *testing.T) {
 		r := newCoachLogRig(t)
 		sleep := 420
-		if _, err := r.st.UpsertDailyScore(t.Context(), r.user, ScoreRow{DailyScore: model.DailyScore{Day: r.date(0), SleepActualMin: &sleep}}); err != nil {
+		if _, err := r.st.UpsertDailyScore(t.Context(), r.user, ScoreRow{DailyScore: model.DailyScore{Day: r.date(0), SleepActualMin: &sleep}, LocalToday: r.date(0)}); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, _, ok := r.marker(r.date(0)); ok {

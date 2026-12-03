@@ -11020,11 +11020,16 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **The morning due moment is stored with the score** (amended by Codex r1 on #324, finding 1: the marker used to be
   written by the hook's enqueue, after the score committed, so a failed outbox insert rolled it back, the hook never
   fired again, and the end-of-day marker at midnight admitted a grant given at noon). `UpsertDailyScore` writes the
-  marker in the same statement as the first-recovery transition (sleep in the night, the account's local today by
-  the database clock), for every scored account whatever the flag or consent: the due moment is a fact about D. The
+  marker in the same statement as the first-recovery transition (sleep in the night, the account's local today), for
+  every scored account whatever the flag or consent: the due moment is a fact about D. The
   enqueue admits against the stored `due_at` and sets `emitted_at` in the transaction that writes the outbox row; the
-  end-of-day sweep retries a marker never emitted, against the same `due_at`. Accepted: at midnight the hook reads the
-  Go clock and the marker the database's; a skew of more than the clocks' NTP error is not expected (code review R4).
+  end-of-day sweep retries a marker never emitted, against the same `due_at`. Amended by Codex r2 on #324 (time
+  zone): the local today is the one scoring resolves in Go (`ScoreRow.LocalToday`, the day the push is announced
+  for), passed as a parameter; the statement no longer converts the stored zone with `AT TIME ZONE`, because
+  PostgreSQL refuses names Go accepts (`Local`) and the error rolled the whole score back. `PATCH /v1/me` (and
+  `Store.UpdateUserAt`) now store IANA names only (`model.ValidTZ`: not empty, not `Local`), `422` with the existing
+  message. Older queries that convert the stored zone in SQL are left as they are; an account saved with such a zone
+  before this change is counted by the owner's read-only query in the PR, not migrated here.
 - **The flag gates new rows only** (amended by Codex r1 on #324, finding 5: a day written before the flag went off
   never got its outcome). With `today.recommendation` off the marker is still fixed and only the outcomes of days
   that have a row (or a row in flight) are admitted, under the current naming consent; no `row` record is queued.

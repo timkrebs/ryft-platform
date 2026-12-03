@@ -515,7 +515,7 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 		estimate = &e
 	}
 	if p.TZ != nil {
-		if _, err := time.LoadLocation(*p.TZ); err != nil || *p.TZ == "" {
+		if !model.ValidTZ(*p.TZ) {
 			httpx.WriteError(w, 422, "tz must be an IANA time zone name")
 			return
 		}

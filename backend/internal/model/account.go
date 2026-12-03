@@ -204,6 +204,17 @@ type InvitePost struct {
 	Code string `json:"code"`
 }
 
+// ValidTZ reports whether name is an IANA time zone name a user may store. Go's time.LoadLocation also takes ""
+// (UTC) and "Local" (the process's zone), which are not zone names and which PostgreSQL's AT TIME ZONE refuses, so
+// both are turned away here (Codex r2 on #324).
+func ValidTZ(name string) bool {
+	if name == "" || name == "Local" || strings.ContainsAny(name, " \t\r\n") {
+		return false
+	}
+	_, err := time.LoadLocation(name)
+	return err == nil
+}
+
 // UserPatch is PATCH /v1/me. A nil field is left as it is; setting max_hr or
 // sleep_base_min makes the user's value the source (manual) until the matching *_manual
 // field says otherwise.
