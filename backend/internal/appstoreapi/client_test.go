@@ -111,9 +111,16 @@ func TestServerAPIRefusals(t *testing.T) {
 		lookup     bool
 		want       error
 	}{
-		{name: "status 404", code: http.StatusNotFound, want: ErrNotFound},
+		// RFT-144 Codex r2 finding 8: only Apple's explicit transaction-not-found codes are an answer about the
+		// purchase; an app-level code or a 404 Apple did not explain is a failure to ask, never a terminal answer.
+		{name: "status 404 without a body", code: http.StatusNotFound, want: ErrUnavailable},
+		{name: "status 404 with a truncated body", code: http.StatusNotFound, body: `{"errorCode":40400`, want: ErrUnavailable},
 		{name: "status 404 with a definite code", code: http.StatusNotFound, body: `{"errorCode":4040010,"errorMessage":"Transaction id not found."}`, want: ErrNotFound},
-		{name: "status 404 with a code that is not a number", code: http.StatusNotFound, body: `{"errorCode":"4040006"}`, want: ErrNotFound},
+		{name: "status 404 original transaction not found", code: http.StatusNotFound, body: `{"errorCode":4040005}`, want: ErrNotFound},
+		{name: "status 404 app not found", code: http.StatusNotFound, body: `{"errorCode":4040003,"errorMessage":"App not found."}`, want: ErrUnavailable},
+		{name: "status 404 account not found", code: http.StatusNotFound, body: `{"errorCode":4040001}`, want: ErrUnavailable},
+		{name: "status 404 with a code that is not a number", code: http.StatusNotFound, body: `{"errorCode":"4040010"}`, want: ErrUnavailable},
+		{name: "lookup 404 without a body", lookup: true, code: http.StatusNotFound, want: ErrUnavailable},
 		{name: "status 404 account not found, retryable", code: http.StatusNotFound, body: `{"errorCode":4040002}`, want: ErrUnavailable},
 		{name: "status 404 app not found, retryable", code: http.StatusNotFound, body: `{"errorCode":4040004}`, want: ErrUnavailable},
 		{name: "status 404 original transaction not found, retryable", code: http.StatusNotFound, body: `{"errorCode":4040006,"errorMessage":"Original transaction id not found. Please try again later."}`, want: ErrUnavailable},
@@ -182,7 +189,8 @@ func TestSetTokenMapsRetryable404ToUnavailable(t *testing.T) {
 	}{
 		{"bad request", `{"errorCode":4000001}`, http.StatusBadRequest, ErrRefused},
 		{"definite 404", `{"errorCode":4040010}`, http.StatusNotFound, ErrRefused},
-		{"404 without a body", ``, http.StatusNotFound, ErrRefused},
+		{"404 without a body", ``, http.StatusNotFound, ErrUnavailable}, // Codex r2 finding 8: not Apple's answer
+		{"app not found", `{"errorCode":4040003}`, http.StatusNotFound, ErrUnavailable},
 		{"original transaction not found, retryable", `{"errorCode":4040006}`, http.StatusNotFound, ErrUnavailable},
 		{"account not found, retryable", `{"errorCode":4040002}`, http.StatusNotFound, ErrUnavailable},
 		{"app not found, retryable", `{"errorCode":4040004}`, http.StatusNotFound, ErrUnavailable},

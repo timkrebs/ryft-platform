@@ -141,8 +141,19 @@ func TestPlusSupportLinkOwnershipTimeoutResumeAndReconcile(t *testing.T) {
 
 // Apple's answer for the order can be an older period that names nobody, while a later period of the same
 // subscription already carries another live account's token: the link has to refuse before it writes to Apple
-// (RFT-144 Codex r1 X1, D365's order of answers).
+// (RFT-144 Codex r1 X1, D365's order of answers). Codex r2 finding 5: the same when a still later period names
+// nobody, as the app's rule decides (the latest later period with a live token).
 func TestPlusSupportLinkRefusesWhenALaterRecordedPeriodNamesAnotherAccount(t *testing.T) {
+	for _, tokenlessAfter := range []bool{false, true} {
+		name := "the later period is the latest"
+		if tokenlessAfter {
+			name = "a tokenless period follows it"
+		}
+		t.Run(name, func(t *testing.T) { plusLinkBehindALaterPeriod(t, tokenlessAfter) })
+	}
+}
+
+func plusLinkBehindALaterPeriod(t *testing.T, tokenlessAfter bool) {
 	pool := testPool(t)
 	h, chain, now := plusFixture(t)
 	h.st = store.New(pool)
@@ -160,12 +171,20 @@ func TestPlusSupportLinkRefusesWhenALaterRecordedPeriodNamesAnotherAccount(t *te
 	}
 	next := storekittest.Transaction(now)
 	next["transactionId"], next["purchaseDate"], next["expiresDate"], next["appAccountToken"] = "3", now.Add(-30*time.Minute).UnixMilli(), now.Add(24*time.Hour).UnixMilli(), tb.String()
-	later, err := h.plusVerifier.Transaction(chain.Sign(t, next), now)
-	if err != nil {
-		t.Fatal(err)
+	stored := []map[string]any{next}
+	if tokenlessAfter {
+		last := storekittest.Transaction(now)
+		last["transactionId"], last["purchaseDate"], last["expiresDate"] = "4", now.Add(-10*time.Minute).UnixMilli(), now.Add(24*time.Hour).UnixMilli()
+		stored = append(stored, last)
 	}
-	if _, err = h.st.RecordPlus(t.Context(), later, nil, store.PlusEvidence{}, now); err != nil { // RecordPlus never binds
-		t.Fatal(err)
+	for _, fields := range stored {
+		later, err := h.plusVerifier.Transaction(chain.Sign(t, fields), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = h.st.RecordPlus(t.Context(), later, nil, store.PlusEvidence{}, now); err != nil { // RecordPlus never binds
+			t.Fatal(err)
+		}
 	}
 	stub := &plusAppleStub{status: appstoreapi.Status{Transaction: stale, State: 1}}
 	h.plusApple = stub

@@ -451,6 +451,71 @@ func TestPlusReconcileAsksAboutAConfirmedPurchaseAfterItsLocalExpiry(t *testing.
 	}
 }
 
+// RFT-144 Codex r2 finding 7: Apple's answer retires only the period it covers or an older one. A stale answer (the
+// period before) that comes after a newer period ended leaves the newer one in the reconcile, so the next eligible
+// tick asks again and finds the renewal a lost notification never brought.
+func TestPlusReconcileKeepsANewerEndedPeriodAfterAStaleAnswer(t *testing.T) {
+	h, chain, now := plusFixture(t)
+	h.st = store.New(testPool(t))
+	user := plusTestUser(t, h)
+	enablePlus(t, h, nil)
+	ctx := t.Context()
+	own, err := h.st.PlusToken(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	period := func(id string, signed, bought, ends time.Time) storekit.Transaction {
+		t.Helper()
+		f := storekittest.Transaction(signed)
+		f["transactionId"], f["purchaseDate"], f["expiresDate"], f["appAccountToken"] = id, bought.UnixMilli(), ends.UnixMilli(), own.String()
+		tx, err := h.plusVerifier.Transaction(chain.Sign(t, f), signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tx
+	}
+	first := storekittest.Transaction(now) // T1: bought an hour ago, ends in an hour
+	first["appAccountToken"] = own.String()
+	jws := chain.Sign(t, first)
+	t1, err := h.plusVerifier.Transaction(jws, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := &plusAppleStub{status: appstoreapi.Status{Transaction: t1, State: 1}}
+	h.plusApple = stub
+	if w := sendPlusTransaction(h, user, jws); w.Code != 200 || !strings.Contains(w.Body.String(), `"active":true`) {
+		t.Fatalf("setup: T1: %d %s", w.Code, w.Body)
+	}
+	if err = h.reconcilePlus(ctx); err != nil || stub.reads != 1 {
+		t.Fatalf("setup: the first reconcile answers for T1: reads %d, %v", stub.reads, err)
+	}
+	// T2 by Apple's notification: bought as T1 ended, ended an hour later.
+	renewed := now.Add(time.Hour)
+	t2 := period("3", renewed, renewed, now.Add(2*time.Hour))
+	if _, err = h.st.RecordPlus(ctx, t2, nil, store.PlusEvidence{Notification: true}, renewed); err != nil {
+		t.Fatal(err)
+	}
+
+	at := now.Add(25 * time.Hour) // T2 ended 23 hours ago; the purchase was last asked about 25 hours ago
+	h.plusClock = func() time.Time { return at }
+	stub.status = appstoreapi.Status{Transaction: t1, State: 2} // Apple's first answer after T2's end is stale: T1
+	if err = h.reconcilePlus(ctx); err != nil || stub.reads != 2 {
+		t.Fatalf("setup: the reconcile asks after T2's end: reads %d, %v", stub.reads, err)
+	}
+
+	at = at.Add(21 * time.Hour) // the next eligible tick: Apple now reports T3, the renewal after T2
+	stub.status = appstoreapi.Status{Transaction: period("4", at, now.Add(2*time.Hour), at.Add(24*time.Hour)), State: 1}
+	if err = h.reconcilePlus(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if stub.reads != 3 {
+		t.Fatalf("Apple was asked %d time(s), want 3: the stale answer about T1 retired T2", stub.reads)
+	}
+	if got, err := h.plusEntitlement(ctx, user.ID, at); err != nil || !got.Active {
+		t.Fatalf("the renewal after T2 was not taken: %+v %v", got, err)
+	}
+}
+
 // B2 review CR12: an ended purchase Apple answers 404 for (a sandbox reset) is Apple's answer, so the reconcile stops
 // asking after it; a failed call (unavailable, a retryable 404) is not, and the purchase is asked again.
 func TestPlusReconcileTakesADefiniteNotFoundForAnEndedPurchaseAsAnAnswer(t *testing.T) {
