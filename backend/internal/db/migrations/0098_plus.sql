@@ -16,7 +16,7 @@ CREATE TABLE plus_purchases (
     bound_purchase_at timestamptz,
     bound_transaction_id text,
     reconciled_at timestamptz, -- the reconcile's last call to Apple for it (D378): each bound purchase once a day
-    apple_answered_at timestamptz, -- Apple's last successful status answer for it: the reconcile asks until one follows the period's end
+    apple_answered_at timestamptz, -- Apple's last status answer covering its latest stored period: the reconcile asks until one follows that period's end
     CHECK ((user_id IS NULL) = (unbound_since IS NOT NULL))
 );
 CREATE INDEX plus_purchases_user ON plus_purchases (user_id);
@@ -96,19 +96,12 @@ CREATE TABLE plus_links (
 CREATE INDEX plus_links_user ON plus_links (user_id);
 CREATE INDEX plus_links_pending ON plus_links (created_at) WHERE state='pending';
 
--- D362: the keyed hash (HMAC-SHA256 under PLUS_ERASURE_KEY) of an erased purchase's original transaction ID, and
--- nothing else: no account, no date (a time next to the hash would name the account through deleted_users).
--- While a hash is here no token binds the purchase; support's link removes it.
-CREATE TABLE plus_erased (
-    hash bytea PRIMARY KEY CHECK (octet_length(hash) = 32)
-);
-
 DO $$
 DECLARE
     t text;
 BEGIN
     FOREACH t IN ARRAY ARRAY['plus_tokens','plus_purchases','plus_transactions','plus_renewals',
-                             'plus_grants','plus_notifications','plus_links','plus_erased'] LOOP
+                             'plus_grants','plus_notifications','plus_links'] LOOP
         EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON %I TO ryft_api', t);
         EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', t);
         EXECUTE format('CREATE POLICY plus_api ON %I TO ryft_api USING (true) WITH CHECK (true)', t);

@@ -169,3 +169,76 @@ Privacy lines for the owner's lawyer: in the PR body.
 | CR16 | nit | OPERATIONS says the check refuses either pin alone (it refuses only the App Store key alone); D377 says an erased purchase's old JWS "goes to Apple" (it answers `409 plus_unlinked`) | Fix the docs | fix |
 | CR17 | nit | Tests miss the renewal `signed_at >= purchase_at` filter in SQL and the 20-hour hold-back | Add both | fix |
 | CR18 | nit | A missing key logs at Info | Warn | fix |
+
+## Codex r2 (head-architect, on `e169c05`, 2026-12-04), the last round
+
+Verdict "needs-attention", as received (seven findings). **The owner's decision of 2026-12-04 replaces r1's keyed
+hash with plain erasure** (nothing kept), which **closes findings 1, 2, 4 and 6 by removal**:
+
+| # | Sev. | Finding | Closed how |
+| --- | --- | --- | --- |
+| 1 | high | the hash and `deleted_users` written in one transaction: `xmin` joins them | removal: no hash, no table |
+| 2 | high | a missing or blank `PLUS_ERASURE_KEY` disables the guarantee | removal: no key |
+| 3 | high | deletion can miss a purchase committed while it waits | **fixed**, below |
+| 4 | high | deleting a former account tombstones another account's paid period | removal: no tombstone; the other account's retry binds by its token (D365 rule 1) |
+| 5 | high | a tokenless later period hides a newer verified owner from support | **fixed**, below |
+| 6 | medium | rotating the HMAC key revives erased purchases | removal: no key |
+| 7 | medium | a stale Apple answer ends reconciliation for a newer period | **fixed**, below |
+| 8 | medium | Apple's app-level 404 (`4040003`) treated as purchase-not-found | **fixed**, below |
+
+### Verified (before fixing)
+
+Red evidence: the tests below, committed alone on `e169c05` (`91e801a6`) and run by CI on draft PR #327 (closed
+after, branch deleted). Local Postgres refused (`initdb` needs approval); the client test was red locally too.
+
+| # | Holds? | Test (red on `e169c05`) | Fix |
+| --- | --- | --- | --- |
+| 3 | yes: the deletion's search ran before its wait on `plus_tokens` | store `TestPlusDeletionWaitsForAPurchaseWriteOnItsToken` | `erasePlus` locks the account's `plus_tokens` rows `FOR UPDATE` first, then searches (after the wait), all before the `users` row; `recordPlus` and the notification path lock the carried token's mapping `FOR SHARE` before any purchase row |
+| 5 | yes: begin/finish read only the latest period's token | cmd/api `TestPlusSupportLinkRefusesWhenALaterRecordedPeriodNamesAnotherAccount/a_tokenless_period_follows_it`, store `TestPlusLinkFinishSeesALiveTokenBehindALaterTokenlessPeriod` | `plusLaterOwner` = `latestPlusToken` (the app's rule) relative to Apple's verified transaction, at begin and at finish; `FinishPlusLink` takes that transaction as its anchor (the handler: the begin's; the tick: Apple's current) |
+| 7 | yes: `apple_answered_at` was purchase-wide | cmd/api `TestPlusReconcileKeepsANewerEndedPeriodAfterAStaleAnswer` (+ store `TestPlusAnswerRetiresOnlyThePeriodItCovers`, written with the fix) | the answer moves `apple_answered_at` only when no stored period is later than the one it covers |
+| 8 | yes: every non-retryable 404 was `ErrNotFound` | appstoreapi `TestServerAPIRefusals` (6 cases), `TestSetTokenMapsRetryable404ToUnavailable` (2 cases) | only `errorCode` 4040005/4040010 is not-found (PUT: refused); any other 404, unreadable body included, is `ErrUnavailable` (`503`, nothing recorded) |
+
+Removed: `plus_erased` (0098 in place), `store/plus_erasure.go`, `WithPlusErasureKey`, `config.Plus.ErasureKey`,
+the startup warning, `plus-erasure-key` (secrets.tf, iam test), its manifest comment and its `check_cloudrun.py`
+rule and tests (all five restored to `7e7acbf`). Tests moved: `plus_erasure*_test.go` → `plus_deletion_test.go`,
+`plus_link_test.go`, `plus_reconcile_test.go`; the hash tests became plain-erasure tests;
+`TestPlusErasedPurchaseWaitsForSupportsLink` became `TestPlusDeletedAccountsPurchaseBindsALaterAccountBySubmission`.
+
+## Review of the r2 fixes (uncommitted diff on `91e801a6`)
+
+### code-reviewer (CR-r2), no blocker
+
+| # | Sev. | Finding | Decision | State |
+| --- | --- | --- | --- | --- |
+| CR19 | should-fix | `StorePlusNotification` inserts and locks the purchase, then takes the token `FOR SHARE`: the lock order the comments claim is false on the main production writer; a notification and its account's deletion can deadlock (retried, not lost) | Holds. Lock the carried token's mapping first there too (shared helper) | fix |
+| CR20 | nit | `store.go`: "The user row is locked first" is stale | Reword | fix |
+| CR21 | nit | API changelog "a purchase stored while the deletion runs is erased with it" overstates: a write that waits stores an unbound record with the dead token | Reword | fix |
+| CR22 | nit | a token minted after `erasePlus`'s lock is not covered | Holds, needs a token minted and used within the deletion's milliseconds; the later `DELETE FROM plus_tokens` removes it | document |
+| CR23 | nit | an unbound purchase is deleted whole when any period carries the account's token, including another account's later unbound period | Holds; the brief closes Codex finding 4 by removal: that account's next submission or notification binds by its token | document (D377) |
+| CR24 | nit | `mergePlus` moves purchases before tokens; `recordPlus` now locks token first: a new deadlock window | `MergeUsers` retries on 40P01 | comment |
+
+### security-privacy-reviewer (SR-r2), no blocker
+
+| # | Sev. | Finding | Decision | State |
+| --- | --- | --- | --- | --- |
+| SR13 | should-fix | same as CR19, from the privacy side: a notification for A's new period arriving during A's deletion is stored unbound with A's token | Holds (CR19); after the fix such a write either commits before the search (erased) or waits and stores a record whose token maps to nobody, as any notification after the deletion | fix |
+| SR14 | should-fix | API.md and OPERATIONS say "nothing is kept" without the notifications Apple keeps sending for an uncancelled subscription (unbound records with Apple's IDs and the dead token, 60 days, recreated per notification) | Holds | fix (both, and the privacy lines) |
+| SR15 | nit | = CR23 (also cascades another account's pending link) | document | fix (D377) |
+| SR16 | nit | `secrets.tf` comment order and `iam.tftest.hcl` messages without the App Store key (as on `7e7acbf`) | Fix the order and the messages | fix |
+| SR17 | nit | if `plus-erasure-key` was ever applied from this branch, the plan destroys it | It was never applied by the fleet (Terraform is the owner's); the owner's step 1 says to expect it in a destroy only if applied | PR body |
+
+### Red run and resolution
+
+Draft PR #327, run 47200413620 on `91e801a6`: `test` and `pooler` failed on exactly the new tests:
+`TestPlusDeletionWaitsForAPurchaseWriteOnItsToken`, `TestPlusLinkFinishSeesALiveTokenBehindALaterTokenlessPeriod`,
+`TestPlusReconcileKeepsANewerEndedPeriodAfterAStaleAnswer`,
+`TestPlusSupportLinkRefusesWhenALaterRecordedPeriodNamesAnotherAccount/a_tokenless_period_follows_it`,
+`TestServerAPIRefusals` (6 subtests), `TestSetTokenMapsRetryable404ToUnavailable` (2 subtests). `lint` failed on the
+pkgmap's test-file count only; `smoke` passed.
+
+All review rows above are done: CR19/SR13 by `lockPlusToken` (`store/plus.go`), called first by `recordPlus` and
+`StorePlusNotification`; there is no separate race test for the notification path (the function owns its transaction,
+so the test has no seam to hold it open; the lock and its order are the same code as the tested `recordPlus` path).
+CR20/CR22/CR24 in the `DeleteUser` and `MergeUsers` comments; CR21 and SR14 in API.md (the deletion paragraph and the
+r2 changelog row), OPERATIONS and the PR body's privacy lines; CR22/CR23/SR15 as accepted residuals in D377 and
+`erasePlus`'s comment; SR16 in `secrets.tf` and `iam.tftest.hcl`; SR17 in the PR body's step 1.

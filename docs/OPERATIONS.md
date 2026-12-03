@@ -5730,8 +5730,11 @@ Plus from test purchases. The rollout percentage is independent of sandbox eligi
   not asked about for 20 hours, the longest-unchecked first, so each is checked about once a day, under the step's
   own 25 s deadline and after the connect steps. Each tick also resumes links whose token Apple already holds.
   A bound purchase whose period (or billing grace) has ended stays in the batch until Apple has answered
-  successfully after that end (`plus_purchases.apple_answered_at`), so a renewal whose notification never arrived is
-  found; a call that fails is marked as asked (`reconciled_at`) and tried again the next day.
+  successfully after that end (`plus_purchases.apple_answered_at`, moved only by an answer about the latest stored
+  period or a newer one: a stale answer about an older period retires nothing), so a renewal whose notification never
+  arrived is found; a call that fails is marked as asked (`reconciled_at`) and tried again the next day. Only Apple's
+  `404` with `errorCode` 4040005 or 4040010 counts as "no such subscription"; any other `404` (4040003 means our key
+  or app, not the purchase) is a failed call.
   Links still pending after seven days fail and are audited. Purging runs without the key. It clears notification
   rows after 30 days and unbound purchases 60 days after they became unbound, except one with a pending link.
 - **Provisioning, in this order.** (1) The privacy version that names purchase data is in force. (2) The product IDs
@@ -5742,28 +5745,14 @@ Plus from test purchases. The rollout percentage is independent of sandbox eligi
   of the API-only `appstore-key-p8` secret, pinned as `APPSTORE_KEY_P8` with `APPSTORE_ISSUER_ID` and
   `APPSTORE_KEY_ID`, before the rollout percentage rises above 0 (D365). Leave `PLUS_SANDBOX=allowlist` on Cloud Run.
   The bundle ID is the api's default (`dev.timkrebs.ryft`); Cloud Run cannot override it.
-  (5) **The erasure key** (`plus-erasure-key`, D362, D378), pinned as `PLUS_ERASURE_KEY` together with the App Store
-  key: `scripts/check_cloudrun.py` refuses the App Store key pinned without the erasure key (the erasure key alone
-  is allowed). It is optional until selling: without it the API starts, logs one Warn line `Plus erasure hash off`
-  (`reason` `key_unconfigured`), an account's deletion erases its purchases without a hash, and the hashes already
-  in `plus_erased` are **not enforced** (their purchases bind to the next live token again). Create it once, base64 of exactly 32 random bytes (the trailing newline of
-  `openssl` is trimmed; any other value, or a wrong length, makes the API refuse to start, and the error never
-  repeats the value):
-  `openssl rand -base64 32 | gcloud secrets versions add plus-erasure-key --project=ryftlab-prod --data-file=-`,
-  then add the row pinning the version number to `deploy/run/api.yaml` (a `secretKeyRef` to `plus-erasure-key`, by
-  number, as the comment there shows). **Do not rotate or delete it casually:** the hashes of
-  purchases already erased were made with it, and a different key no longer recognises them, so those purchases
-  bind to the next live token again.
-- **An erased purchase.** After `DELETE /v1/me`, the purchase's raw identifiers are gone and one keyed hash remains
-  in `plus_erased` (no account and no date: the table holds the hash and nothing else, so it cannot say when an
-  account was deleted; how long a hash may stay is the owner's lawyer's open question). Unbound purchases whose
-  transactions carry the deleted account's token are erased and hashed with it, and the token is removed from other
-  accounts' transactions. While it exists no token binds the purchase: the buyer's
-  submission, from any account, answers `409 plus_unlinked`, and an App Store notification for it stays `unbound`.
-  The buyer who subscribed again in the same group after deleting the account needs support once: ask for the order
-  ID from Apple's receipt e-mail and resolve it with **Link** above, on the account the buyer names. A completed link
-  binds the purchase and removes the hash. Nothing else removes it (the 60-day purge never does; its retention limit
-  is the owner's lawyer's to set). Without the key a deletion leaves no hash and cannot be resolved this way.
+- **A deleted account's purchase.** `DELETE /v1/me` erases everything Plus holds for the account and keeps nothing
+  (D362): its purchases, the unbound purchases whose periods carry its token, and its token on other accounts'
+  periods. A later account on the same Apple ID is treated as for any purchase: a period carrying its own token binds
+  to it by the app's normal submission; a restore that carries only the deleted account's token answers
+  `409 plus_unlinked`, and support resolves it with **Link** above (the order ID from Apple's receipt e-mail), on the
+  account the buyer names. If the user did not cancel the subscription, Apple keeps notifying: each notification
+  creates a new unbound record (Apple's transaction IDs and the deleted account's token, which names nobody), which
+  `plus purge` deletes 60 days after it became unbound.
 - **Audit.** `admin_audit` carries no transaction, original transaction or order ID for Plus: the link records the
   outcome and the number of purchases, the unbind its outcome. Find the purchase in `GET /v1/admin/users/{id}/plus`
   while the account exists.

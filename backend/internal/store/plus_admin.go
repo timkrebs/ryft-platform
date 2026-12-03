@@ -91,7 +91,7 @@ func (s *Store) beginPlusLink(ctx context.Context, tx pgx.Tx, user uuid.UUID, p 
 	}
 	// Apple's answer can be an older period naming nobody while a later stored one names a live account: that
 	// account owns the purchase too (D365's order of answers), and no write to Apple may follow.
-	latestOwner, err := plusLatestPeriodOwner(ctx, tx, p.OriginalID)
+	latestOwner, err := plusLaterOwner(ctx, tx, p)
 	if err != nil {
 		return false, err
 	}
@@ -116,30 +116,28 @@ func (s *Store) beginPlusLink(ctx context.Context, tx pgx.Tx, user uuid.UUID, p 
 	return false, err
 }
 
-// plusLatestPeriodOwner is the live account named by the latest stored PURCHASED period of the purchase (by
-// purchase_at, ties by transaction_id, as everywhere); uuid.Nil when none is stored or its token names no live
-// account. Begin and finish of a support link ask the same question, so a token stored between them is seen by both
-// the same way (B2 review CR14).
-func plusLatestPeriodOwner(ctx context.Context, tx pgx.Tx, originalID string) (uuid.UUID, error) {
-	var token *string
-	err := tx.QueryRow(ctx, `SELECT app_account_token::text FROM plus_transactions
- WHERE original_id=$1 AND ownership='PURCHASED'
- ORDER BY purchase_at DESC,transaction_id COLLATE "C" DESC LIMIT 1`, originalID).Scan(&token)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && token == nil) {
-		return uuid.Nil, nil
-	}
+// plusLaterOwner is the live account D365 rule 1 names relative to Apple's verified transaction p, the rule the
+// app's binding applies (latestPlusToken): the latest later PURCHASED period that carries a live account's token, else
+// p itself (its stored version when that is as new as Apple's). uuid.Nil when that token names no live account. A
+// later period naming nobody does not hide an earlier later one that names somebody (RFT-144 Codex r2 finding 5).
+// Begin and finish of a support link ask the same question, so a token stored between them is seen by both the same
+// way (B2 review CR14).
+func plusLaterOwner(ctx context.Context, tx pgx.Tx, p storekit.Transaction) (uuid.UUID, error) {
+	p, err := latestPlusToken(ctx, tx, p)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	return plusTokenOwner(ctx, tx, *token)
+	return plusTokenOwner(ctx, tx, p.Token)
 }
 
-// FinishPlusLink ends a pending link and binds the purchase when Apple accepted the token.
-func (s *Store) FinishPlusLink(ctx context.Context, user uuid.UUID, id string, success bool, now time.Time, audit *AuditEntry) error {
+// FinishPlusLink ends a pending link and binds the purchase when Apple accepted the token. p is Apple's verified
+// transaction the link is anchored on (the one its begin checked, or Apple's current one); only its original ID
+// counts when the link failed.
+func (s *Store) FinishPlusLink(ctx context.Context, user uuid.UUID, p storekit.Transaction, success bool, now time.Time, audit *AuditEntry) error {
+	id := p.OriginalID
 	lost := false
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		var p string
-		if err := tx.QueryRow(ctx, `SELECT original_id FROM plus_purchases WHERE original_id=$1 FOR UPDATE`, id).Scan(&p); err != nil {
+		if err := lockPlusPurchase(ctx, tx, id); err != nil {
 			return err
 		}
 		var state string
@@ -156,7 +154,7 @@ func (s *Store) FinishPlusLink(ctx context.Context, user uuid.UUID, id string, s
 		if success {
 			// A token of another live account stored since the link began (step 2 to step 4) names the owner: the
 			// link fails and binds nothing.
-			other, err := plusLatestPeriodOwner(ctx, tx, id)
+			other, err := plusLaterOwner(ctx, tx, p)
 			if err != nil {
 				return err
 			}
@@ -173,10 +171,6 @@ func (s *Store) FinishPlusLink(ctx context.Context, user uuid.UUID, id string, s
 			}
 			if !lost {
 				state = "done"
-				// Support's link is the one way back for an erased purchase: its hash goes (D362).
-				if err = s.forgetPlusErasure(ctx, tx, id); err != nil {
-					return err
-				}
 			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE plus_links SET state=$3,updated_at=$4 WHERE original_id=$1 AND user_id=$2`, id, user, state, now); err != nil {

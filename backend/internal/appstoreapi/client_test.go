@@ -175,8 +175,9 @@ func TestServerAPIRefusals(t *testing.T) {
 	}
 }
 
-// The token write: a 400 or a definite 404 is Apple's refusal; a retryable 404 (Apple's data is not ready) is not an
-// answer, so the link is retried, not failed (B2 review CR11).
+// The token write: a 400 or a transaction-not-found 404 is Apple's refusal; any other 404 (Apple's data is not ready,
+// an app-level code, no readable body) is not an answer, so the link is retried, not failed (B2 review CR11, Codex r2
+// finding 8).
 func TestSetTokenMapsRetryable404ToUnavailable(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

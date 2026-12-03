@@ -574,11 +574,8 @@ checks. See [Nutrition security and privacy](architecture/nutrition/05-security-
 | --- | --- |
 | `ryft_plus_notifications_total` | `type` is a recognized App Store notification type or `other`. `outcome` reports applied, unbound, ignored, invalid or duplicate. |
 | `ryft_plus_rejected_total` | `step` is a fixed verification step or `stale`. |
-| `ryft_plus_transactions_total` | `outcome` reports bound, no unlock, other account, unlinked, not found (Apple knows no such subscription: `409 plus_purchase_not_found`, nothing bound), invalid, unavailable, reconcile unavailable or reconcile not found (the daily reconcile: Apple's definite 404 for a purchase, which counts as its answer; a retryable 404 is `unavailable`). |
+| `ryft_plus_transactions_total` | `outcome` reports bound, no unlock, other account, unlinked, not found (Apple knows no such subscription: `409 plus_purchase_not_found`, nothing bound), invalid, unavailable, reconcile unavailable or reconcile not found (the daily reconcile: Apple's 404 with a transaction-not-found code, 4040005 or 4040010, which counts as its answer; any other 404 is `unavailable`). |
 | `ryft_plus_transitions_total` | `transition` reports activated, ended or unchanged on the first consumption of a notification. |
 | `ryft_notices` | The API's `plus_notification_rejected` log kind joins the notices alert. It is written only when Apple's outer payload verified and an inner object failed (a refusal of the outer payload is anyone's request and is only counted in `ryft_plus_rejected_total`). Use the fixed `step` field to diagnose the refusal. |
-
-At start the API logs one Info line, `Plus erasure hash off` with `reason` `key_unconfigured`, when `PLUS_ERASURE_KEY`
-is not set (an account's deletion then leaves no hash, D362); the key itself is never logged.
 
 The purchase identifiers, app account tokens, order IDs and signed objects stay out of logs and metric labels.

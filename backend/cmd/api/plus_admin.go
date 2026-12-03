@@ -208,7 +208,7 @@ func (a admin) plusLink(w http.ResponseWriter, r *http.Request) {
 		if !resumes[i] {
 			err = h.plusApple.SetToken(ctx, p.Environment, p.OriginalID, token.String())
 			if errors.Is(err, appstoreapi.ErrRefused) {
-				if finishErr := h.st.FinishPlusLink(ctx, user, p.OriginalID, false, h.plusNow(), nil); finishErr != nil {
+				if finishErr := h.st.FinishPlusLink(ctx, user, p, false, h.plusNow(), nil); finishErr != nil {
 					plusRetry(w)
 					return
 				}
@@ -219,7 +219,7 @@ func (a admin) plusLink(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		err = h.st.FinishPlusLink(ctx, user, p.OriginalID, true, h.plusNow(), nil)
+		err = h.st.FinishPlusLink(ctx, user, p, true, h.plusNow(), nil) // anchored on Apple's transaction the begin checked
 		if errors.Is(err, store.ErrPlusOwner) {
 			auditDetail(r, "outcome", "failed")
 			plusLinkUnavailable(w)

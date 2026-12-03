@@ -161,8 +161,8 @@ func (c *Client) request(ctx context.Context, environment, method, path string, 
 	}
 	defer res.Body.Close()
 	switch {
-	case res.StatusCode == http.StatusNotFound && retryableNotFound(res.Body):
-		return ErrUnavailable // Apple asks for a retry: not an answer
+	case res.StatusCode == http.StatusNotFound && !transactionNotFound(res.Body):
+		return ErrUnavailable // not Apple's answer about this purchase: asked again, nothing recorded
 	case method == http.MethodPut && (res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusNotFound):
 		return ErrRefused
 	case res.StatusCode == http.StatusNotFound:
@@ -180,22 +180,20 @@ func (c *Client) request(ctx context.Context, environment, method, path string, 
 	return nil
 }
 
-// retryableNotFound reports whether a 404's body carries one of Apple's retryable error codes: 4040002
-// (AccountNotFoundRetryableError), 4040004 (AppNotFoundRetryableError) and 4040006
-// (OriginalTransactionIdNotFoundRetryableError). Apple answers those while its own data is not ready, so they
-// are no statement that the subscription does not exist. An unreadable body is a definite 404.
-func retryableNotFound(body io.Reader) bool {
+// transactionNotFound reports whether a 404's body carries one of Apple's explicit transaction-not-found codes:
+// 4040005 (OriginalTransactionIdNotFoundError) and 4040010 (TransactionIdNotFoundError). Only those are Apple's
+// answer that the purchase does not exist (RFT-144 Codex r2 finding 8). Every other 404 is not: the retryable codes
+// (4040002, 4040004, 4040006: Apple's data is not ready), the app- and account-level ones (4040001
+// AccountNotFoundError, 4040003 AppNotFoundError: our key or app, not the purchase), any other code, and a body that
+// cannot be read.
+func transactionNotFound(body io.Reader) bool {
 	var e struct {
 		ErrorCode int `json:"errorCode"`
 	}
 	if json.NewDecoder(io.LimitReader(body, 4<<10)).Decode(&e) != nil {
 		return false
 	}
-	switch e.ErrorCode {
-	case 4040002, 4040004, 4040006:
-		return true
-	}
-	return false
+	return e.ErrorCode == 4040005 || e.ErrorCode == 4040010
 }
 
 func (c *Client) jwt(now time.Time) (string, error) {

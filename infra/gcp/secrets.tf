@@ -16,11 +16,9 @@ locals {
     "apple-key-p8"        = ["ryft-api"]
     "apns-key-p8"         = ["ryft-notify"]
     "data-key"            = ["ryft-api"]
+    # The App Store Server API's in-app purchase key (RYFT Plus, D378), read as APPSTORE_KEY_P8.
     # Container only. The owner adds a version before the API template pins it.
     "appstore-key-p8" = ["ryft-api"]
-    # Container only (the HMAC key for erased Plus transaction IDs, PLUS_ERASURE_KEY): the owner adds a version
-    # before the API template pins it. Never rotated in place: a new key would stop matching earlier hashes.
-    "plus-erasure-key" = ["ryft-api"]
     # PostHog's project API key, served to the app by GET /v1/config (D231). Its pin in deploy/run/api.yaml
     # comes after the first version: a revision that reads a missing version does not start.
     "posthog-project-key" = ["ryft-api"]

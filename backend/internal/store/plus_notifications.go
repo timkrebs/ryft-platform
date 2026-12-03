@@ -34,7 +34,11 @@ func (s *Store) StorePlusNotification(ctx context.Context, n storekit.Notificati
 			return nil
 		}
 		if outcome == "applied" {
-			// Serialize changing purchase facts with the pre-change read.
+			// The token's mapping before the purchase row (lockPlusToken), then the purchase: this serializes the
+			// changing facts with the pre-change read and with the deletion of the account the token names.
+			if err = lockPlusToken(ctx, tx, p.Token); err != nil {
+				return err
+			}
 			if _, err = tx.Exec(ctx, `INSERT INTO plus_purchases (original_id,unbound_since) VALUES ($1,$2) ON CONFLICT DO NOTHING`, p.OriginalID, now); err != nil {
 				return err
 			}

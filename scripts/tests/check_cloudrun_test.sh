@@ -745,24 +745,11 @@ bad "Plus sandbox accept" "PLUS_SANDBOX='accept'"
 edit api.yaml 'name: PLUS_SANDBOX,' '${PLUS_SANDBOX}' 'refuse'
 bad "Plus sandbox refuse" "want 'allowlist'"
 ASTORE_ROW='- { name: APPSTORE_KEY_P8, valueFrom: { secretKeyRef: { name: appstore-key-p8, key: "2" } } }'
-ERASURE_ROW='- { name: PLUS_ERASURE_KEY, valueFrom: { secretKeyRef: { name: plus-erasure-key, key: "1" } } }'
 ASTORE_LATEST_ROW='- { name: APPSTORE_KEY_P8, valueFrom: { secretKeyRef: { name: appstore-key-p8, key: "latest" } } }'
 add api.yaml 'name: PLUS_SANDBOX,' "$ASTORE_ROW"
 bad "Plus key without IDs" "the App Store key pin and both App Store IDs must be set together"
 add ingest.yaml 'name: LOG_LEVEL,' "$ASTORE_ROW"
 bad "Plus key on ingest" "ingest reads appstore-key-p8, which only api can access"
-add ingest.yaml 'name: LOG_LEVEL,' "$ERASURE_ROW"
-bad "Plus erasure key on ingest" "ingest reads plus-erasure-key, which only api can access"
-add api.yaml 'name: PLUS_SANDBOX,' '- { name: PLUS_ERASURE_KEY, value: "AAAA" }'
-bad "Plus erasure key as plain env" "PLUS_ERASURE_KEY is a secret: a secretKeyRef to plus-erasure-key pinned by number, never a value"
-add ingest.yaml 'name: LOG_LEVEL,' '- { name: PLUS_ERASURE_KEY, value: "AAAA" }'
-bad "Plus erasure key as plain env on ingest" "ingest.yaml env: PLUS_ERASURE_KEY is a secret"
-add api.yaml 'name: PLUS_SANDBOX,' "$ERASURE_ROW"
-ok "the erasure key pinned alone on api"
-add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_ISSUER_ID, value: "issuer" }'
-add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_KEY_ID, value: "key" }'
-add api.yaml 'name: PLUS_SANDBOX,' "$ASTORE_ROW"
-bad "Plus App Store key without the erasure key" "PLUS_ERASURE_KEY is not: selling needs the erasure hash"
 add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_ISSUER_ID, value: "issuer" }'
 add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_KEY_ID, value: "key" }'
 add api.yaml 'name: PLUS_SANDBOX,' "$ASTORE_LATEST_ROW"
@@ -770,8 +757,7 @@ bad "Plus key latest" "a version number, never latest"
 add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_ISSUER_ID, value: "issuer" }'
 add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_KEY_ID, value: "key" }'
 add api.yaml 'name: PLUS_SANDBOX,' "$ASTORE_ROW"
-add api.yaml 'name: PLUS_SANDBOX,' "$ERASURE_ROW"
-ok "the optional App Store key and the erasure key pinned on api"
+ok "the optional App Store key pinned on api"
 
 # What the renderer refuses fails the check too.
 edit config.env 'LOG_LEVEL=' 'info' 'verbose'

@@ -1,7 +1,6 @@
 package config
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -20,12 +19,7 @@ type Plus struct {
 	Public                                  PlusPublic
 	Retired                                 []string
 	Sandbox, Bundle, IssuerID, KeyID, KeyP8 string
-	// ErasureKey keys the hash an account's deletion leaves per purchase (D362): 32 bytes, nil when unset.
-	ErasureKey []byte
 }
-
-// plusErasureKeyLen is the size of PLUS_ERASURE_KEY once decoded.
-const plusErasureKeyLen = 32
 
 // LoadPlus validates and reads the API’s Plus settings.
 func LoadPlus() (Plus, error) {
@@ -49,14 +43,6 @@ func LoadPlus() (Plus, error) {
 	}
 	if (c.IssuerID != "" || c.KeyID != "" || c.KeyP8 != "") && (c.IssuerID == "" || c.KeyID == "" || c.KeyP8 == "") {
 		return Plus{}, errors.New("APPSTORE_ISSUER_ID, APPSTORE_KEY_ID and APPSTORE_KEY_P8 must be set together")
-	}
-	// Secret Manager values made with `openssl rand -base64 32` end in a newline: trimmed. Never in an error.
-	if raw := strings.TrimSpace(os.Getenv("PLUS_ERASURE_KEY")); raw != "" {
-		key, err := base64.StdEncoding.DecodeString(raw)
-		if err != nil || len(key) != plusErasureKeyLen {
-			return Plus{}, errors.New("PLUS_ERASURE_KEY must be the base64 of exactly 32 bytes")
-		}
-		c.ErasureKey = key
 	}
 	c.Public = DefaultPlusConfig()
 	c.Public.ProductIDs = plusProducts(os.Getenv("PLUS_PRODUCT_IDS"))

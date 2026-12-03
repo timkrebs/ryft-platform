@@ -61,3 +61,15 @@ Round 1 of at most 2. One push, CI in the foreground, no merge, flag, deploy or 
 | R3 config | gitops-engineer, infra-engineer | `plus-erasure-key` container (API only), optional pinned `PLUS_ERASURE_KEY`, required with the App Store key pin; script and Terraform tests |
 | R4 fixes | backend-engineer | X1-X5 fixed, R1 green, erasure hash and the new code implemented with tests, coverage gate untouched |
 | R5 verify | code-reviewer, security-privacy-reviewer | findings in review.md, blockers fixed and re-checked |
+
+## Codex r2 round (2026-12-04), the last
+
+No Codex r3: the architect reads the diff. One push, CI in the foreground, no merge, flag, deploy or apply. The owner
+replaced r1's erasure hash with plain erasure (nothing kept). Done by the lead (small, one file set), then reviewed.
+
+| Ticket | Acceptance |
+| --- | --- |
+| S1 red tests (3, 5, 7, 8) | one commit on `e169c05`, CI red on exactly those tests (draft #327, closed after) |
+| S2 remove the hash | `plus_erased`, the HMAC, `PLUS_ERASURE_KEY`, `plus-erasure-key` (Terraform, manifests, check) gone; 0098 edited in place; D362/D365/D377/D378 amended; API changelog additive |
+| S3 fixes | 3: token mapping locked first by deletion and by every purchase write; 5: `plusLaterOwner` at begin and finish, anchored on Apple's transaction; 7: `apple_answered_at` only for the latest stored period or newer; 8: only 4040005/4040010 are not found |
+| S4 verify | code-reviewer and security-privacy-reviewer, read-only; findings in review.md; CI green, coverage threshold untouched |

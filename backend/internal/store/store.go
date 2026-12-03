@@ -29,8 +29,6 @@ import (
 type Store struct {
 	pool  *pgxpool.Pool
 	rules ImportRules // the import's comparisons (WithImportRules)
-	// plusKey is the key of the Plus erasure hash (WithPlusErasureKey); empty: no hash is kept or checked.
-	plusKey []byte
 }
 
 // ErrNotFound is returned by single-row reads when the row does not exist.
@@ -178,18 +176,25 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 
 // DeleteUser erases a user: every row they own and the user row, in one
 // transaction, leaving only a tombstone (deleted_users) so their still-valid
-// tokens cannot recreate the account. Idempotent. The user row is locked
-// first: syncs in flight (which hold a key-share lock through their foreign
-// keys) finish before the delete, later ones fail their foreign-key check.
+// tokens cannot recreate the account. Idempotent. The users row is locked
+// before any of the account's own rows (after the advisory locks and the Plus
+// token mappings and purchases, below): syncs in flight (which hold a key-share
+// lock through their foreign keys) finish before the delete, later ones fail
+// their foreign-key check.
 //
 // Locks, in the merge's order (D302): lockUser, then lockApply, then rows. A withdrawal holds lockApply and then
 // its consent rows and the users row (the revision), so a delete that locked the users row first and then waited
 // for the consent rows would cross it and be aborted as a deadlock (40P01), either side (D319).
 //
-// RYFT Plus binds a purchase by locking the purchase row and then, through the foreign key, the users row (BindPlus,
-// and FinishPlusLink, which also takes the token rows FOR SHARE); the delete holds the users row and then locks and
-// deletes the purchase rows. Postgres aborts one of the two as a deadlock; when it is the delete, it runs once more,
-// as MergeUsers does (B2 review CR5, CR15).
+// RYFT Plus: the delete locks the account's token mappings, then its purchase rows, then the users row. A purchase
+// write locks its own token's mapping first (lockPlusToken: recordPlus, StorePlusNotification). Three paths cross
+// that order: a bind locks the purchase row and then the latest period's token mapping FOR SHARE (BindPlus,
+// BindPlusFor, FinishPlusLink); a purchase write reads the token of a later period, possibly the account's, after
+// it locked the purchase (plusOwnership); and a merge moves purchases before tokens. When the token is the deleted
+// account's, Postgres aborts one of the two as a deadlock; the delete and the merge then run once more, a purchase
+// write or a bind fails and is retried by its caller (Apple's notification, the app, support) (B2 review CR5, CR15,
+// Codex r2 CR19, CR24). A token minted for the account after the delete locked its mappings is not searched for;
+// the delete removes the mapping, so a purchase stored with it is unbound and its token names nobody.
 func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	err := s.deleteUser(ctx, id)
 	if isDeadlock(err) {
@@ -205,25 +210,26 @@ func (s *Store) deleteUser(ctx context.Context, id uuid.UUID) error {
 				return err
 			}
 		}
-		return s.eraseUser(ctx, tx, id)
+		return eraseUser(ctx, tx, id)
 	})
 }
 
 // eraseUser is DeleteUser's body, in the caller's transaction, which holds lockUser(id) and lockApply(id): the tombstone, the
 // lock on the users row, the Apple token and the connection tokens kept for their revocation, and every delete.
 // MergeUsers runs it on the account it merged away, so the move and the erasure commit together.
-func (s *Store) eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `INSERT INTO deleted_users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`, id); err != nil {
 		return err
 	}
+	// Everything Plus holds for the account, and nothing in its place (D362): its token mappings locked first, then
+	// its purchases, the unbound ones that carry its tokens, and its tokens on other accounts' periods. Before the
+	// users row, so a purchase write binding the account (token, purchase, then the users row through the foreign
+	// key) finishes first instead of crossing it. A merge moved the purchases and tokens already.
+	if err := erasePlus(ctx, tx, id); err != nil {
+		return fmt.Errorf("erase Plus purchases: %w", err)
+	}
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id=$1 FOR UPDATE`, id); err != nil {
 		return err
-	}
-	// One keyed hash per purchase of the account survives it (D362), the unbound purchases that carry its tokens are
-	// deleted and hashed too, and its tokens leave other accounts' transactions; a merge moved the purchases and
-	// tokens already. Before plus_tokens is deleted.
-	if err := s.erasePlusPurchases(ctx, tx, id); err != nil {
-		return fmt.Errorf("erase Plus purchases: %w", err)
 	}
 	// An Apple refresh token moves, still encrypted, to the tombstone until
 	// Apple confirms its revocation (MarkAppleRevoked).

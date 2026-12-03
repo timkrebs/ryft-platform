@@ -51,7 +51,7 @@ func (h *handler) setupPlus(cfg config.Plus) error {
 			return errors.New("APPSTORE_KEY_P8 must be a P-256 Apple key")
 		}
 	}
-	cfg.KeyP8, cfg.ErasureKey = "", nil // the handler needs neither: the store holds the erasure key
+	cfg.KeyP8 = ""
 	h.plusConfig = cfg
 	h.plusVerifier = v
 	h.plusApple = appstoreapi.New(cfg.IssuerID, cfg.KeyID, cfg.Bundle, key, v)

@@ -12,6 +12,7 @@ import (
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/store"
+	"github.com/timkrebs/ryft/internal/storekit"
 )
 
 // tickBudget is the api's POST /internal/tick, all steps together (D219).
@@ -172,6 +173,7 @@ func (h *handler) reconcilePlus(ctx context.Context) error {
 
 func (h *handler) reconcilePlusLink(ctx context.Context, link store.PlusLink, now time.Time) error {
 	state := ""
+	anchor := storekit.Transaction{OriginalID: link.ID} // a failed link needs no more
 	status, err := h.plusApple.Status(ctx, "Production", link.ID)
 	if err == nil {
 		if _, err = h.recordPlusStatus(ctx, status, now); err != nil {
@@ -182,7 +184,7 @@ func (h *handler) reconcilePlusLink(ctx context.Context, link store.PlusLink, no
 			return errors.New("read Plus link token")
 		}
 		if appleToken, err := uuid.Parse(status.Transaction.Token); err == nil && token == appleToken {
-			state = "done"
+			state, anchor = "done", status.Transaction // the finish applies D365 rule 1 relative to Apple's current transaction
 		}
 	}
 	if state == "" && !link.Created.AddDate(0, 0, 7).After(now) {
@@ -193,7 +195,7 @@ func (h *handler) reconcilePlusLink(ctx context.Context, link store.PlusLink, no
 	}
 	user := link.User
 	audit := store.AuditEntry{Action: "plus reconcile link", KeyFingerprint: "system:plus", TargetUser: &user, Status: 200}
-	if err = h.st.FinishPlusLink(ctx, user, link.ID, state == "done", now, &audit); err != nil && !errors.Is(err, store.ErrPlusOwner) {
+	if err = h.st.FinishPlusLink(ctx, user, anchor, state == "done", now, &audit); err != nil && !errors.Is(err, store.ErrPlusOwner) {
 		return errors.New("finish pending Plus link")
 	}
 	return nil

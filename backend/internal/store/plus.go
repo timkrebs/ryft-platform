@@ -48,6 +48,20 @@ func plusTokenOwner(ctx context.Context, tx pgx.Tx, token string) (uuid.UUID, er
 	return user, err
 }
 
+// lockPlusToken locks the mapping of the token a transaction carries, FOR SHARE, before any row of the purchase.
+// An account's deletion locks its mappings FOR UPDATE before it looks for its purchases (erasePlus), so a write
+// carrying its token either commits before that search runs and is erased with it, or waits and then finds the
+// mapping gone: what it stores is unbound and its token names nobody, as after the deletion (RFT-144 Codex r2
+// finding 3). Every purchase write calls it first: recordPlus and StorePlusNotification.
+func lockPlusToken(ctx context.Context, tx pgx.Tx, token string) error {
+	id := parsePlusToken(token)
+	if id == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `SELECT 1 FROM plus_tokens WHERE token=$1 FOR SHARE`, id)
+	return err
+}
+
 func nullableMillis(ms int64) *time.Time {
 	if ms <= 0 {
 		return nil
@@ -68,6 +82,9 @@ func (s *Store) RecordPlus(ctx context.Context, p storekit.Transaction, r *store
 }
 
 func (s *Store) recordPlus(ctx context.Context, tx pgx.Tx, p storekit.Transaction, r *storekit.Renewal, e PlusEvidence, now time.Time) (PlusState, error) {
+	if err := lockPlusToken(ctx, tx, p.Token); err != nil {
+		return PlusState{}, err
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO plus_purchases (original_id,unbound_since) VALUES ($1,$2) ON CONFLICT DO NOTHING`, p.OriginalID, now); err != nil {
 		return PlusState{}, err
 	}
@@ -75,8 +92,13 @@ func (s *Store) recordPlus(ctx context.Context, tx pgx.Tx, p storekit.Transactio
 		return PlusState{}, err
 	}
 	if e.Status != 0 {
-		// Apple's status API answered for the purchase: the reconcile reads when it last did (PlusReconcileItems).
-		if _, err := tx.Exec(ctx, `UPDATE plus_purchases SET apple_answered_at=$2 WHERE original_id=$1`, p.OriginalID, now); err != nil {
+		// Apple's status API answered: the reconcile reads when it last did (PlusReconcileItems). The answer covers
+		// its own period and the older ones, so it counts only when no later period is stored: a stale answer about
+		// an older period leaves a newer ended one in the reconcile (RFT-144 Codex r2 finding 7).
+		if _, err := tx.Exec(ctx, `UPDATE plus_purchases SET apple_answered_at=$2 WHERE original_id=$1
+ AND NOT EXISTS (SELECT 1 FROM plus_transactions t WHERE t.original_id=$1
+   AND (t.purchase_at,t.transaction_id COLLATE "C") > ($3::timestamptz,$4::text COLLATE "C"))`,
+			p.OriginalID, now, time.UnixMilli(p.PurchaseDate).UTC(), p.ID); err != nil {
 			return PlusState{}, err
 		}
 	}
@@ -155,8 +177,7 @@ func lockPlusPurchase(ctx context.Context, tx pgx.Tx, id string) error {
 	return tx.QueryRow(ctx, `SELECT original_id FROM plus_purchases WHERE original_id=$1 FOR UPDATE`, id).Scan(&id)
 }
 
-// plusOwnership reads who holds the purchase and who the token names. A purchase whose account was deleted
-// (its erasure hash exists) and is bound to none has no candidate: no token names its owner (D362, D365).
+// plusOwnership reads who holds the purchase and who the token names (D365 rule 1).
 func (s *Store) plusOwnership(ctx context.Context, tx pgx.Tx, p storekit.Transaction) (PlusState, error) {
 	var state PlusState
 	var owner *uuid.UUID
@@ -170,12 +191,6 @@ func (s *Store) plusOwnership(ctx context.Context, tx pgx.Tx, p storekit.Transac
 		state.Owner = *owner
 	}
 	state.Candidate = state.Owner
-	if owner == nil {
-		erased, err := s.plusErased(ctx, tx, p.OriginalID)
-		if err != nil || erased {
-			return state, err
-		}
-	}
 	if later || owner == nil {
 		user, err := plusTokenOwner(ctx, tx, p.Token)
 		if err != nil {

@@ -67,7 +67,9 @@ func (s *Store) ScoredDays(ctx context.Context, id uuid.UUID) (int, error) {
 // Scoring's session pass updates a sessions row and then inserts a workout (a key-share lock on users), the
 // reverse of the merge's order, so Postgres can abort one of the two as a deadlock (40P01), usually the
 // merge. The transaction is then rolled back whole and run once more: the pass has finished or is waiting
-// behind the merge's locks by then.
+// behind the merge's locks by then. RYFT Plus crosses it the same way: the merge moves from's purchases and
+// then its token mappings, a purchase write locks its token's mapping and then the purchase (lockPlusToken), so
+// one of the two can be aborted as a deadlock and the retry covers it (RFT-144 Codex r2 CR24).
 func (s *Store) MergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool) (MergeResult, error) {
 	res, err := s.mergeUsers(ctx, from, to, dryRun, namesAthleteStatus)
 	if isDeadlock(err) {
@@ -121,7 +123,7 @@ func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool,
 	if dryRun {
 		return res, nil
 	}
-	if err := s.eraseUser(ctx, tx, from); err != nil {
+	if err := eraseUser(ctx, tx, from); err != nil {
 		return res, fmt.Errorf("erase merged account: %w", err)
 	}
 	return res, tx.Commit(ctx)

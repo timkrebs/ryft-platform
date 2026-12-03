@@ -14,13 +14,16 @@
   (`docs/work/2026-12-03-plus-entitlement/review.md`).
 - **Codex r1 (2026-12-04).** Five findings, all confirmed by tests that failed on `7e7acbf` (draft #325), are now
   fixed. The link checks the latest stored token; renewal info counts per period; the reconcile runs after a local
-  expiry; the audit holds no transaction IDs; the signature must decode to 64 bytes. The owner's two decisions are
-  in: on deletion only a keyed hash stays (`plus_erased`, `PLUS_ERASURE_KEY`), and Apple's "not found" answers
-  `409 plus_purchase_not_found`.
-- **Open.** Codex r2 (the architect). Support relinking after a mistaken link is a follow-up after B2. The owner's
-  lawyer decides how long the erasure hash is kept.
+  expiry; the audit holds no transaction IDs; the signature must decode to 64 bytes. Apple's "not found" answers
+  `409 plus_purchase_not_found` (the owner's decision).
+- **Codex r2 (2026-12-04), the last round.** The owner replaced r1's erasure hash: deletion erases everything Plus
+  holds for the account and keeps nothing (`plus_erased`, `PLUS_ERASURE_KEY` and `plus-erasure-key` are gone), which
+  closes findings 1, 2, 4 and 6. Fixed, each with a test that failed on `e169c05` (draft #327): deletion and purchase
+  writes serialize on the token mapping (3); support's link uses the app's later-live-token rule at begin and finish
+  (5); Apple's answer retires only the period it covers (7); only Apple's 4040005/4040010 is "not found" (8).
+- **Open.** The architect's own read of the r2 diff. Support relinking after a mistaken link is a follow-up after B2.
 - **On merge.** **Apply Terraform first**: `terraform -chdir=infra/gcp plan`, then `apply`. That creates the
-  `appstore-key-p8` and `plus-erasure-key` containers, `ryft-plus-changed` and `ryft-dlq-api`, and their subscriptions. Then `deploy.yml`
+  `appstore-key-p8` container, `ryft-plus-changed` and `ryft-dlq-api`, and their subscriptions. Then `deploy.yml`
   runs migrate (0098, 0099) and rolls `api`. The owner's App Store Connect, product ID, notification URL and key
   steps are in the PR body and in [OPERATIONS → RYFT Plus](OPERATIONS.md#ryft-plus).
 

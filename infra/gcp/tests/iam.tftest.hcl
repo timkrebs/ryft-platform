@@ -75,9 +75,8 @@ run "secret_accessors_exactly" {
       "db-password-api", "db-password-ingest", "db-password-scoring", "db-password-notify", "db-password-owner",
       "supabase-secret-key", "admin-api-key", "apple-key-p8", "apns-key-p8", "data-key",
       "posthog-project-key", "app-attest-token-key", "connect-garmin-client-secret", "appstore-key-p8",
-      "plus-erasure-key",
     ])
-    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257), appstore-key-p8 and plus-erasure-key (RFT-144); otlp-token is retired (step 11.6)"
+    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257) and appstore-key-p8 (D378); otlp-token is retired (step 11.6)"
   }
 
   assert {
@@ -106,10 +105,10 @@ run "secret_accessors_exactly" {
 
   assert {
     condition = alltrue([
-      for s in ["supabase-secret-key", "admin-api-key", "apple-key-p8", "data-key", "posthog-project-key", "connect-garmin-client-secret", "appstore-key-p8", "plus-erasure-key"] :
+      for s in ["supabase-secret-key", "admin-api-key", "apple-key-p8", "data-key", "posthog-project-key", "connect-garmin-client-secret", "appstore-key-p8"] :
       google_secret_manager_secret_iam_binding.accessor[s].members == toset(["serviceAccount:ryft-api@ryftlab-prod.iam.gserviceaccount.com"])
     ])
-    error_message = "the Supabase secret key, ADMIN_API_KEY, the Apple key, the data key, the PostHog key, Garmin's client secret (D257), the App Store key and the Plus erasure key: api only"
+    error_message = "the Supabase secret key, ADMIN_API_KEY, the Apple key, the data key, the PostHog key, Garmin's client secret (D257) and the App Store in-app purchase key (D378): api only"
   }
 
   assert {
