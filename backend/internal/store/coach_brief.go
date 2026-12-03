@@ -210,7 +210,9 @@ func liveCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day str
 //   - it is not today in loc (today's plan is live),
 //   - it is on or after the goal profile's active date (loadCoaching plans no earlier day), and
 //   - where the status gate marks it sick, the row has the protective variant (a row from before D332 has none and
-//     the live one stands in).
+//     the live one stands in), and
+//   - the plan it serves was saved with its fit (a row from coaching 1.2.0 has none; the brief's variants need it, and
+//     only the walk knows the day's mass to rebuild it, X2).
 //
 // It reads the 16 days of frozen rows, status, feedback and intake that cover both fuel gates.
 func frozenCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, now time.Time, loc *time.Location,
@@ -237,7 +239,7 @@ func frozenCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day s
 		return out, false, err
 	}
 	for _, key := range keys {
-		if sick[key] && frozen[key].protectivePlan(checkinsOn) == nil {
+		if sick[key] && frozen[key].protectivePlan(checkinsOn) == nil || frozen[key].fitMissing(checkinsOn, sick[key]) {
 			return out, false, nil
 		}
 	}

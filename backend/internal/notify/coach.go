@@ -19,6 +19,7 @@ import (
 type CoachStore interface {
 	coach.DecisionStore
 	ClaimGuardrail(context.Context, uuid.UUID, string, string, bool, *model.Consent) (bool, error)
+	ObserveGuardrailPeriod(context.Context, uuid.UUID, store.GuardrailObservation, *model.Consent) error
 }
 
 func (s *Service) scored(ctx context.Context, ev model.ScoredEvent) error {
@@ -64,17 +65,21 @@ func (s *Service) guardrail(ctx context.Context, ev model.ScoredEvent, all []mod
 
 // guardrailDelivery claims the period under the grant used by the brief (D380). It never
 // defers the event: a deferral that exists only for a guardrail would be logged by the event
-// bus, and say that the account had one (D361). In quiet hours it sends nothing and takes no
-// claim: when the morning alert defers, the redelivery runs this again once they end; when it
-// does not, the next day in the same period sends it.
+// bus, and say that the account had one (D361). Quiet hours win over the guardrail: it sends
+// nothing and keeps no claim in them (see guardrailMayGo, read again right before the claim
+// and right before the send, since the brief read takes time). When the morning alert defers,
+// the redelivery runs this again once they end; when it does not, the next day in the same
+// period sends it.
+//
+// Every brief is also an observation of the account's period (store.ObserveGuardrailPeriod),
+// sent or not: a GREEN day ends it, a day without a guardrail or in quiet hours keeps it.
 func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, all []model.FeatureFlag) error {
 	const category = model.NotifyCoachGuardrail
 	r, ok, err := s.recipient(ctx, ev.UserID, category)
 	if !ok {
 		return err
 	}
-	now := s.Now().In(r.Loc)
-	if now.Format(dayLayout) != ev.Day || !Allowed(r.Prefs, category) {
+	if s.Now().In(r.Loc).Format(dayLayout) != ev.Day || !Allowed(r.Prefs, category) {
 		return nil
 	}
 	subject, err := s.Coach.St.CoachSubject(ctx, ev.UserID)
@@ -85,18 +90,23 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		return err
 	}
 	result, err := s.Coach.Day(ctx, subject, all, ev.Day, true)
-	if err != nil || len(result.Brief.Guardrails) == 0 {
+	if err != nil {
 		return err
 	}
-	if _, quiet := QuietUntil(r.Prefs, now); quiet {
-		count(category, "quiet")
+	observed := store.GuardrailObservation{Day: ev.Day, Availability: result.Availability, LastGreen: result.LastGreen}
+	if len(result.Brief.Guardrails) != 0 {
+		observed.Since, observed.Open = result.Brief.Guardrails[0].Since, result.GuardrailOpen
+		for _, guardrail := range result.Brief.Guardrails[1:] {
+			observed.Since = min(observed.Since, guardrail.Since)
+		}
+	}
+	if err := s.CoachStore.ObserveGuardrailPeriod(ctx, r.ID, observed, result.NutritionGrant); err != nil {
+		return err
+	}
+	if observed.Since == "" || !s.guardrailMayGo(&r, ev.Day) {
 		return nil
 	}
-	since := result.Brief.Guardrails[0].Since
-	for _, guardrail := range result.Brief.Guardrails[1:] {
-		since = min(since, guardrail.Since)
-	}
-	claimed, err := s.CoachStore.ClaimGuardrail(ctx, r.ID, ev.Day, since, result.GuardrailOpen, result.NutritionGrant)
+	claimed, err := s.CoachStore.ClaimGuardrail(ctx, r.ID, ev.Day, observed.Since, result.GuardrailOpen, result.NutritionGrant)
 	if err != nil {
 		return err
 	}
@@ -104,8 +114,33 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		count(category, "duplicate")
 		return nil
 	}
+	if !s.guardrailMayGo(&r, ev.Day) { // quiet hours began after the claim: give it back, with its period
+		// A failed release is logged without the user and not retried (security review R2): a redelivery would
+		// find the period and send nothing, and its failure line would carry the user's fields.
+		if err := s.St.ReleaseNotification(ctx, r.ID, ev.Day, category); err != nil {
+			s.pushError(ctx, category, "release claim", err)
+		}
+		return nil
+	}
 	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, func(string) ([]byte, string, time.Time) {
 		m := Guardrail(ev.Day)
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	})
+}
+
+// guardrailMayGo reads a fresh clock: the guardrail goes out only while the user's local day still is
+// day and no quiet hours cover it (D380: quiet hours win). The handler's first reading is stale by
+// the brief read, a slow one can cross 22:00 or midnight; so this runs right before the claim and
+// again right before the send.
+func (s *Service) guardrailMayGo(r *store.Recipient, day string) bool {
+	now := s.Now().In(r.Loc)
+	if now.Format(dayLayout) != day {
+		count(model.NotifyCoachGuardrail, "stale")
+		return false
+	}
+	if _, quiet := QuietUntil(r.Prefs, now); quiet {
+		count(model.NotifyCoachGuardrail, "quiet")
+		return false
+	}
+	return true
 }

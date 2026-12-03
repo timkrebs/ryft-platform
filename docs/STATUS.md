@@ -13,14 +13,23 @@
   `COACH_GUARDRAIL` once per YELLOW/RED period, delivered now or never, never
   logged next to a user. Coaching 1.3.0 keeps the verified forecast seed. No
   scoring model version, no stored score moves. The golden test has no masks.
-- **Open.** The database-backed tests' first run is CI's PostgreSQL 17 (no local
-  Postgres in the session). The January privacy version must name the decision
-  log, notify's reads (0100), the guardrail claims (61 days) and the guardrail
-  push via APNs before rows are written or the flag widens. A4 ships the push
-  catalog keys before the operator widens the flag. D380's known gap (muted
-  `MORNING_SCORE` + quiet hours at the first sync: no guardrail push). The sex
-  rule for load (D376) is still open.
-- **On merge.** `deploy.yml` applies migrations 0097 and 0100, then rolls the
+- **Codex r1 on #324 (fix round 1 of 2).** Five findings held, each shown red on
+  CI first (draft #326): the morning due moment is stored with the score
+  (`emitted_at`, retried by the sweep); a 1.2.0 plan without a fit gets a rebuilt
+  fit, and under `avail` RED a deficit is never served `active` (fail-safe); the
+  guardrail period is tracked in `coach_guardrail_periods` (0101) until a GREEN
+  day; a fresh clock before the claim and the send (quiet hours win, owner
+  2026-12-03); with the flag off existing rows still get outcomes. The owner
+  confirmed `avail` RED alone pauses the deficit (D360).
+- **Open.** The January privacy version must name the decision
+  log, notify's reads (0100), the guardrail claims (61 days), the guardrail
+  period (0101, 15 days unseen), the per-day due markers (7 days, kept across a
+  withdrawal) and the guardrail push via APNs before rows are written or the
+  flag widens. A4 ships the push catalog keys before the operator widens the
+  flag. Quiet hours win over the guardrail push (muted `MORNING_SCORE` + quiet
+  hours at the first sync: no push; D380). The sex rule for load (D376) is still
+  open.
+- **On merge.** `deploy.yml` applies migrations 0097, 0100 and 0101, then rolls the
   services. Notify renders `PRIVACY_POLICY_VERSION` and 512 MiB. The Pub/Sub
   topology and rollout flags stay as configured. Check the workflow with
   `gh run list --workflow deploy.yml --branch main --limit 1`.

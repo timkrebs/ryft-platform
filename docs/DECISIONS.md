@@ -10403,7 +10403,8 @@ changes.
   the glycogen the load or the night calls for, about 22 g of fat-loss progress for the day, so the trust cost is
   small; the full pause needs all three pillars. Order: the plan's own reasons (D344, `macro_floors` for the
   session-derived class included) keep theirs, then the brief's `avail` `RED` → paused, `availability`, whatever
-  the count (**the architect's reading of the owner's rule, awaiting the owner's confirmation in #316**), then
+  the count (**confirmed by the owner on 2026-12-03**: complete-day `avail` `RED` pauses the deficit on its own,
+  for RED-S safety; amended by Codex r1 on #324: a plan frozen without a fit, coaching 1.2.0, is decided too), then
   `signals`. The extra energy goes to carbohydrate first; protein stays constant (Helms 2014: 2.3–3.1 g/kg fat-free
   mass in a deficit; Phillips 1997: synthesis raised up to 48 h after resistance work); fat at the plan's floor.
   SCORING → Deficit decision, vectors (a)–(d): E18's rest day keeps 1,955 kcal at 224.75 g carbohydrate (a recorded
@@ -10422,6 +10423,18 @@ changes.
   the rule-independent plan, so no stored N2R score moves. If a variant ever fed the N2R budget, that would be an N2R
   version and a rescore: stop and ask, not in A3 during the model freeze. The **coaching** version moves with A3;
   the scoring model does not.
+- **A plan frozen without a fit is decided too** (amended by Codex r1 on #324, finding 2: coaching 1.2.0 rows have
+  no `fit`, and the brief served them undecided, so a deficit stayed `active` under `RED`). The brief's read rebuilds
+  the fit of such a row from the row itself (maintenance from its `projected_kcal`, the deficit as maintenance minus
+  its energy, protein and the class ceiling from the plan) and the walk's mass on the day
+  (`periodization.RebuildFit`), and serves it through the live walk (the frozen fast path declines a plan without a
+  fit). Nothing stored moves: capture, the N2R budget, adherence and the forecast seed read the row as saved. A row
+  that can't be reconciled (a weight backfilled after the capture) gets no rebuilt fit; under `RED` its deficit is
+  still paused, at the fail-safe energy `E + min(500, 0.25 × (E − 0.72 × net exercise))` (the largest deficit any
+  allowed adjustment can run, so never below maintenance; protein the plan's, fat at least 20 % of the energy, the
+  rest carbohydrate; E18: 2,443.75 kcal, 144 above the exact 2,300), while its two- and three-signal variants stay
+  off. A 1.2.0 day whose profile has since lost its mass or height gets no fuel block (the fast path served it).
+  Such rows exist only for days captured before the deploy.
 - **No `sex`.** The brief reads none; the plan's availability comes as the plan computes it (sex-neutral since #314,
   D357).
 
@@ -10998,14 +11011,27 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **The due moment is the `MORNING_SCORE` hook** (the first recovery with sleep for today), not "D's first `final`
   scoring": `final` is documented in API.md but not implemented in Go. Binding both to one hook keeps the row and
   the push at the same moment when `final` lands.
+- **The morning due moment is stored with the score** (amended by Codex r1 on #324, finding 1: the marker used to be
+  written by the hook's enqueue, after the score committed, so a failed outbox insert rolled it back, the hook never
+  fired again, and the end-of-day marker at midnight admitted a grant given at noon). `UpsertDailyScore` writes the
+  marker in the same statement as the first-recovery transition (sleep in the night, the account's local today by
+  the database clock), for every scored account whatever the flag or consent: the due moment is a fact about D. The
+  enqueue admits against the stored `due_at` and sets `emitted_at` in the transaction that writes the outbox row; the
+  end-of-day sweep retries a marker never emitted, against the same `due_at`. Accepted: at midnight the hook reads the
+  Go clock and the marker the database's; a skew of more than the clocks' NTP error is not expected (code review R4).
+- **The flag gates new rows only** (amended by Codex r1 on #324, finding 5: a day written before the flag went off
+  never got its outcome). With `today.recommendation` off the marker is still fixed and only the outcomes of days
+  that have a row (or a row in flight) are admitted, under the current naming consent; no `row` record is queued.
+  The sweep no longer reads the flag.
 - **The end-of-day step runs after `scoring pass`** (code review, Cb) and locks only the (user, day) pairs of the last
-  three local days that have no due marker yet, so it cannot starve scoring once a version names the log.
+  three local days that have no due marker yet (or an unemitted one), so it cannot starve scoring once a version
+  names the log.
 - **notify's reads widen** (0100; security review, S4). To compute the brief, `ryft_notify` reads the Nutrition
   schema (its policies scoped to `nutrition.account()`), and `consents`, `athlete_status_periods`,
   `recovery_checkins`, `workouts` (with `duplicate_of`), `workout_ratings` and `daily_scores.hrv_metric` through
   `USING (true)` policies, as its other service reads. This amends the notes of D291 and D332 ("only the api reads
-  check-ins and status periods"): the api and notify do. notify writes nothing outside the log, the pending records
-  and `notifications_sent`. The January privacy version names notify's reading of these data with the log.
+  check-ins and status periods"): the api and notify do. notify writes nothing outside the log, the pending records,
+  `notifications_sent` and the guardrail period (0101, D380). The January privacy version names notify's reading of these data with the log.
 - **Merge** reads the target's current grant before the merge copies the source's consent, so a target without a
   consent of its own drops the source's rows (S5, the safe side of D361's rule).
 - **Example bodies.** API.md's examples give no body, so the golden test's frozen rows carry fits chosen to
@@ -11018,12 +11044,21 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **What moves.** The decision log stays empty until a privacy version names it. Coaching version 1.3.0 saves the macro fit beside each frozen plan and still seeds forecasts. No scoring `ModelVersion`.
 - **Rollback.** Revert while the naming list is empty. Once a version names the log, remove it from the list so erasure and retention keep running.
 
-## D380 — The morning body by flag, the guardrail period in `notifications_sent`, one producer check (RFT-170, 2026-12-03)
+## D380 — The morning body by flag, the guardrail period tracked until a GREEN day, one producer check (RFT-170, 2026-12-03)
 - **Context.** D358's two notifications and "every producer runs the same check".
 - **Decision.** `MORNING_SCORE_BODY_BRIEF` iff `today.recommendation` (its precondition is the brief's morning input).
-  `COACH_GUARDRAIL` is sent from the morning path. It is claimed in `notifications_sent` on the send day, only if no
-  claim exists on or after `since` (60 days back when the 14-day walk is open), and counted only as `coach`.
-  The category is served per account with the flag. `store.NutritionPilotGrant` is the one Nutrition check. `coach.Day`
+  `COACH_GUARDRAIL` is sent from the morning path, once per period, and counted only as `coach`.
+  The category is served per account with the flag.
+- **The period is tracked, not looked up** (amended by Codex r1 on #324, finding 3: a lookback of 60 days when the
+  14-day walk found no GREEN sent a 61-day period twice, and suppressed a new period after GREEN → 15 UNKNOWN → RED).
+  `coach_guardrail_periods` (0101) holds one row per account from the claim until a GREEN day ends it: every morning
+  brief notify computes observes it, sent or not. A GREEN served day, a GREEN day anywhere in the brief's 14-day
+  window after the claim (a GREEN day with no brief of its own; code review R1), or a walk that found a GREEN after
+  the claim ends it; UNKNOWN and missing days keep it and move `seen_on`. A period not observed for more than 14
+  days is dropped, since the walk cannot bridge the gap: sending a second alert beats missing a RED-S one. A YELLOW
+  or RED day claims only without a row, writing the row and the `notifications_sent` claim in one transaction under
+  the account's lock, the brief's grant and the flag. The row is deleted after 15 days unseen, on a withdrawal, on a
+  merge (the source's) and with the account; a released claim takes the row it opened. `store.NutritionPilotGrant` is the one Nutrition check. `coach.Day`
   is the only caller for the brief, and notify requires `PRIVACY_POLICY_VERSION`.
 - **The guardrail leaves no trace of itself** (security review, S1–S3, S7). The category is the inference, so:
   - no log line names it next to a user: no success or binding line, and a refusal or error is logged through
@@ -11031,11 +11066,16 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   - it is delivered now or never (`apns.Immediately`, D327's rule for alerts that carry a value), not held 6 hours;
   - it never defers the `scored` event on its own (a deferral is logged with the user): in quiet hours it is dropped
     without a claim, and the next morning in the same period sends it;
-  - its claims are deleted after 61 days (one past the 60-day lookback) and on a withdrawal.
+  - its claims are deleted after 61 days and on a withdrawal (the period row, not the claim, decides a repeat).
   An APNs refusal is final (as for `MORNING_SCORE`); only transport errors, 429 and 5xx release the claim and retry.
-- **Known gap** (re-verify, S7′): the `scored` event fires once a day, at the first recovery after the night. An
-  account with `MORNING_SCORE` muted whose quiet hours cover that first sync every day never gets the guardrail push
-  (the brief still lists the guardrail). Accepted for A3: a retry from the end-of-day tick would push outside the
-  morning; decide with the app's notification settings (A4).
-- **Rollback.** Revert. The claims are pruned by the same tick while it runs; after a revert they stay until deleted
-  by hand (`DELETE FROM notifications_sent WHERE category='COACH_GUARDRAIL'`).
+- **Quiet hours win over the guardrail push** (confirmed by the owner on 2026-12-03). The `scored` event fires once a
+  day, at the first recovery after the night, so an account with `MORNING_SCORE` muted whose quiet hours cover that
+  first sync every day never gets the guardrail push (re-verify, S7′); the brief still lists the guardrail. No retry
+  from the end-of-day tick (it would push outside the morning); A4's notification settings may revisit it. The quiet
+  check reads a fresh clock right before the claim and again before the send (Codex r1 on #324, finding 4), so a brief
+  read that crosses into quiet hours claims and sends nothing; quiet hours that begin between the claim and the send
+  give the claim and its period row back. A failed release is logged without the user and does not fail the event
+  (security review R2: a redelivery would send nothing).
+- **Rollback.** Revert. The claims and the period rows are pruned by the same tick while it runs; after a revert they
+  stay until deleted by hand (`DELETE FROM notifications_sent WHERE category='COACH_GUARDRAIL'; DELETE FROM
+  coach_guardrail_periods;`), and the table goes with a migration that drops it.

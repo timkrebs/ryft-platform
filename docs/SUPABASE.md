@@ -169,7 +169,7 @@ token, and the `.p8` key must not ship in the app, so the api does it:
 Without the `APPLE_*` values the endpoint answers `501` and deletion skips this step;
 on Cloud Run `scripts/check_cloudrun.py` requires them in `deploy/run/api.yaml`.
 
-## Coach decision log (0097, 0100, D379–D380)
+## Coach decision log (0097, 0100, 0101, D379–D380)
 
 - `coach_decisions` stores the brief and its eventual outcome for an account and
   local day. The private grant ID records what admitted the write. The API
@@ -180,12 +180,23 @@ on Cloud Run `scripts/check_cloudrun.py` requires them in `deploy/run/api.yaml`.
   notify's `coach log retention` tick also deletes claims older than 61 days.
 - `coach_decision_due` fixes the original due moment for seven days and
   survives a consent withdrawal (so a regrant cannot rebuild an erased day). It
-  is operational data: account, day, the due time and its trigger, no health
-  value, not exported (like `outbox`). All three tables cascade on account
-  deletion and use RLS with explicit service grants.
+  is operational data: account, day, the due time and its trigger, and
+  `emitted_at` (when the outbox row was written), no health value, not exported
+  (like `outbox`). scoring writes it with the day's first recovery, in the same
+  statement as the score, for every scored account whatever the flag or consent
+  (Codex r1 on #324), so a failed enqueue cannot move the due moment; the
+  end-of-day sweep retries a marker whose `emitted_at` is empty. All three
+  tables cascade on account deletion and use RLS with explicit service grants.
 - `notifications_sent` rows with category `COACH_GUARDRAIL` are the guardrail's
-  once-per-period claims. A claim's day says a guardrail period was open, so it
-  is health data: deleted on withdrawal and after 61 days, never logged.
+  claims. A claim's day says a guardrail period was open, so it is health data:
+  deleted on withdrawal and after 61 days, never logged.
+- `coach_guardrail_periods` (0101) is the account's running guardrail period:
+  the day its alert was claimed and the last day a brief observed it. It is
+  health data (it says the account has a guardrail). notify writes, observes and
+  prunes it (a GREEN day ends it; a row unseen for 15 days is deleted); a
+  withdrawal, an account merge (the source's row) and the consent smoke script
+  delete it; it cascades on account deletion. Not exported (inferred,
+  operational); an Art. 15 access answer lists it with the claims and markers.
 - notify (0100) also reads `consents`, `athlete_status_periods`,
   `recovery_checkins`, `workouts`, `workout_ratings` and
   `daily_scores.hrv_metric` through `USING (true)` service policies, to compute

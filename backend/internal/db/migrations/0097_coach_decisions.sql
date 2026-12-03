@@ -28,6 +28,10 @@ CREATE TABLE public.coach_decision_due (
     day date NOT NULL,
     due_at timestamptz NOT NULL,
     trigger text NOT NULL CHECK (trigger IN ('scored', 'end_of_day')),
+    -- NULL until the transaction that admitted the day's work commits (with its scored event, when it
+    -- queued one). The marker is written with the first morning score, so a failed enqueue leaves it
+    -- unemitted and the retry admits against this due_at, never against a later clock (D361 item 2).
+    emitted_at timestamptz,
     PRIMARY KEY (user_id, day)
 );
 CREATE INDEX coach_decision_due_at ON public.coach_decision_due(due_at);
@@ -56,6 +60,6 @@ GRANT SELECT, DELETE, UPDATE (grant_id) ON public.coach_decision_pending TO ryft
 GRANT SELECT, DELETE ON public.coach_decision_due TO ryft_api;
 GRANT SELECT (user_id, day) ON public.coach_decisions TO ryft_scoring;
 GRANT SELECT, INSERT ON public.coach_decision_pending TO ryft_scoring;
-GRANT SELECT, INSERT, DELETE ON public.coach_decision_due TO ryft_scoring;
+GRANT SELECT, INSERT, DELETE, UPDATE (emitted_at) ON public.coach_decision_due TO ryft_scoring;
 GRANT SELECT, INSERT, DELETE, UPDATE (outcome, final_at) ON public.coach_decisions TO ryft_notify;
 GRANT SELECT, DELETE ON public.coach_decision_pending TO ryft_notify;

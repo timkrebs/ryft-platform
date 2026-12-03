@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -59,6 +58,8 @@ type coachPushData struct {
 	avail             [14]model.Availability
 	noFuel, failBrief bool
 	claims            *fakeStore
+	period            *guardrailPeriod             // nil: none
+	observed          []store.GuardrailObservation // every observation, in order
 }
 
 func (f *coachPushData) Flags(context.Context) ([]model.FeatureFlag, error) {
@@ -113,18 +114,44 @@ func (f *coachPushData) ReadCoachBriefNutrition(_ context.Context, _ uuid.UUID, 
 	return n, nil
 }
 
-func (f *coachPushData) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since string, open bool, _ *model.Consent) (bool, error) {
-	if open {
-		date, _ := time.Parse(time.DateOnly, day)
-		since = date.AddDate(0, 0, -60).Format(time.DateOnly)
+// guardrailPeriod is the account's running period, as the coach_guardrail_periods row holds it.
+type guardrailPeriod struct{ claimed, seen string }
+
+// ObserveGuardrailPeriod follows store.ObserveGuardrailPeriod with the same rule (store.GuardrailPeriodEnds).
+func (f *coachPushData) ObserveGuardrailPeriod(_ context.Context, _ uuid.UUID, o store.GuardrailObservation, grant *model.Consent) error {
+	f.observed = append(f.observed, o)
+	if grant == nil || f.period == nil {
+		return nil
 	}
-	for claim := range f.claims.claims {
-		date, category, _ := strings.Cut(claim, "/")
-		if category == model.NotifyCoachGuardrail && date >= since {
+	seen, _ := time.Parse(time.DateOnly, f.period.seen)
+	day, _ := time.Parse(time.DateOnly, o.Day)
+	if seen.Before(day.AddDate(0, 0, -14)) || store.GuardrailPeriodEnds(f.period.claimed, o) {
+		f.period = nil
+		return nil
+	}
+	f.period.seen = max(f.period.seen, o.Day)
+	return nil
+}
+
+// ClaimGuardrail follows store.ClaimGuardrail: one claim per period, from the period row.
+func (f *coachPushData) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since string, open bool, _ *model.Consent) (bool, error) {
+	if f.period != nil {
+		if !store.GuardrailPeriodEnds(f.period.claimed, store.GuardrailObservation{Day: day, Since: since, Open: open}) {
+			f.period.seen = max(f.period.seen, day)
 			return false, nil
 		}
+		f.period = nil
 	}
-	return f.claims.ClaimNotification(ctx, user, day, model.NotifyCoachGuardrail)
+	claimed, err := f.claims.ClaimNotification(ctx, user, day, model.NotifyCoachGuardrail)
+	f.period = &guardrailPeriod{claimed: day, seen: day}
+	return claimed, err
+}
+
+// release is the fakeStore's ReleaseNotification hook: a guardrail claim takes the period it opened.
+func (f *coachPushData) release(day, category string) {
+	if category == model.NotifyCoachGuardrail && f.period != nil && f.period.claimed == day {
+		f.period = nil
+	}
 }
 
 func coachPushRig(now *time.Time) (*Service, *coachPushData, *fakeAPNs) {
@@ -135,6 +162,7 @@ func coachPushRig(now *time.Time) (*Service, *coachPushData, *fakeAPNs) {
 	st.morning.Recovery = &r
 	s.Now = func() time.Time { return *now }
 	f := &coachPushData{user: model.User{ID: st.recipient.ID, TZ: "UTC", Consent: &model.Consent{ID: 1, PolicyVersion: "test"}}, claims: st}
+	st.onRelease = f.release
 	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: "test"}, Now: s.Now}
 	s.CoachStore = f
 	return s, f, ap

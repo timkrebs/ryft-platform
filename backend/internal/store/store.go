@@ -1297,7 +1297,9 @@ func inputColumns(inputs []string) []string {
 // reports in ScoreWrite whether it was the day's first recovery (the morning push)
 // and whether an input of a later day's history changed (a re-score of the days
 // after follows, D112). The baselines are stored with the day (D11), so trends and insights read the one
-// definition recovery scored against.
+// definition recovery scored against. The same statement writes the day's coach_decision_due marker on the
+// first recovery of the local today (database clock) after a night with sleep (D379), so the morning due
+// moment is stored with the score and not with the enqueue that follows it.
 //
 // Two columns depend on a particular consent, so they are stored under the consent lock: with a value for either,
 // the write runs in a transaction that takes lockApply (the lock a withdrawal and a grant take) once, reads the
@@ -1359,9 +1361,12 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		if err != nil {
 			return err
 		}
+		// up is the upsert; marker fixes the day's morning due moment in the same statement (D361 item 2): the
+		// first recovery of the local today after a night with sleep writes coach_decision_due at this write's
+		// clock, whatever the flag and the consent, so a morning enqueue that fails later is retried against it.
 		return q.QueryRow(ctx, `WITH old AS (SELECT recovery, `+historyColumns+`
-		  FROM daily_scores WHERE user_id=$1 AND day=$2::date)
-		INSERT INTO daily_scores
+		  FROM daily_scores WHERE user_id=$1 AND day=$2::date),
+		up AS (INSERT INTO daily_scores
 		(user_id, day, recovery, strain, sleep_performance, sleep_need_min, sleep_actual_min, sleep_debt_min,
 		 hrv_ms, rhr, resp_rate, spo2, calibrating, details, readiness, state,
 		 sleep_start, sleep_end, in_bed_min, deep_min, light_min, rem_min, awake_min, sleep_has_stages,
@@ -1391,8 +1396,14 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 baseline_rhr_days=EXCLUDED.baseline_rhr_days, calibrating_reason=EXCLUDED.calibrating_reason,
 		 hr_workouts=EXCLUDED.hr_workouts, active_min=EXCLUDED.active_min,
 		 resting_kcal=CASE WHEN $50::boolean THEN daily_scores.resting_kcal ELSE EXCLUDED.resting_kcal END, computed_at=now()
-		RETURNING (SELECT recovery FROM old) IS NULL AND recovery IS NOT NULL,
-		 NOT EXISTS (SELECT 1 FROM old o WHERE (`+oldHistoryInputs+`) IS NOT DISTINCT FROM (`+newHistoryInputs+`))`,
+		RETURNING user_id, day, sleep_actual_min,
+		 (SELECT recovery FROM old) IS NULL AND recovery IS NOT NULL AS first_recovery,
+		 NOT EXISTS (SELECT 1 FROM old o WHERE (`+oldHistoryInputs+`) IS NOT DISTINCT FROM (`+newHistoryInputs+`)) AS inputs_changed),
+		marker AS (INSERT INTO coach_decision_due (user_id, day, due_at, trigger)
+		 SELECT up.user_id, up.day, clock_timestamp(), 'scored' FROM up JOIN users u ON u.id=up.user_id
+		 WHERE up.first_recovery AND up.sleep_actual_min > 0 AND up.day=(clock_timestamp() AT TIME ZONE u.tz)::date
+		 ON CONFLICT DO NOTHING)
+		SELECT first_recovery, inputs_changed FROM up`,
 			userID, d.Day, d.Recovery, d.Strain, d.SleepPerformance, d.SleepNeedMin, d.SleepActualMin, d.SleepDebtMin,
 			d.HRVms, d.RHR, d.RespRate, d.SpO2, d.Calibrating, string(details), d.Readiness, d.State,
 			n.Start, n.End, n.InBedMin, n.DeepMin, n.LightMin, n.REMMin, n.AwakeMin, n.HasStages,

@@ -58,7 +58,8 @@ func build(d app.Deps, push pushSettings) (app.Parts, error) {
 	return app.Parts{
 		Push: []app.PushRoutes{routes},
 		Ticks: []eventbus.Tick{{Name: "stale check", Run: svc.CheckStale}, {Name: "coach log retention", Run: func(ctx context.Context) error {
-			return coach.SafeError(store.New(d.Pool).PruneCoachLog(ctx))
+			st := store.New(d.Pool) // the log and its claims, and the guardrail periods nobody observed any more (D380)
+			return coach.SafeError(errors.Join(st.PruneCoachLog(ctx), st.PruneGuardrailPeriods(ctx)))
 		}}},
 	}, nil
 }

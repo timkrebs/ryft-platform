@@ -258,9 +258,12 @@ however often a probe asks, the checks run (and the warning is logged) at most o
 Without `K_SERVICE` the ready paths keep today's body, the failing check named (API.md → Health).
 
 The scoring tick runs `coach due` after the scoring pass, and takes the account lock only for the
-(account, day) pairs of the last three days that have no due marker yet. Notify runs
+(account, day) pairs of the last three days that have no due marker yet or whose marker was never
+emitted (a failed morning enqueue). Notify runs
 `coach log retention` after the stale check (it also deletes `COACH_GUARDRAIL`
-claims older than 61 days). A guardrail push is counted
+claims older than 61 days and guardrail periods unseen for 15 days). The guardrail's `stale` result
+also counts a local day that turned during the brief read, and `quiet` quiet hours that began
+during it or between the claim and the send (the claim is given back). A guardrail push is counted
 (`ryft_push_notifications_total{category="coach"}`) and **never logged next to
 a user** (D361): a successful send and a changed binding write no line; an APNs
 refusal and a store error write one `category=coach` line with the status or the

@@ -4,6 +4,10 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
 )
 
@@ -27,6 +31,8 @@ type guardrailWalk struct {
 	total   int
 	states  []string
 	claimed []int
+	// unobserved are days with no morning brief (no sync): their availability is in later windows only.
+	unobserved map[int]bool
 }
 
 func newGuardrailWalk(t *testing.T, total int) *guardrailWalk {
@@ -44,7 +50,19 @@ func (w *guardrailWalk) advance(state string) {
 		w.t.Fatalf("walk of %d days advanced past its end", w.total)
 	}
 	w.states = append(w.states, state)
-	w.observe(day, state)
+	if !w.unobserved[day] {
+		w.observe(day, state)
+	}
+}
+
+// lastGreen is the latest GREEN day of the 14-day window ending on day (coach.Result.LastGreen), "" for none.
+func (w *guardrailWalk) lastGreen(day int) string {
+	for d := day; d >= 0 && d > day-14; d-- {
+		if w.states[d] == gpGreen {
+			return w.date(d)
+		}
+	}
+	return ""
 }
 
 // period replicates scoring.GuardrailPeriod (the store cannot import scoring) over the 14 days ending
@@ -69,26 +87,28 @@ func (w *guardrailWalk) period(day int) (sinceDay int, open bool) {
 	return start + since, true
 }
 
-// observe is the per-day hook. Today it only claims on a YELLOW or RED day, exactly as notify does.
-//
-// FIXER: the period tracking belongs here for the days the guardrail path never sees today: a GREEN
-// day (the period ended) and an UNKNOWN or missing day (the period is preserved). Call the new store
-// method for those states from the marked spot; the YELLOW/RED branch may change to whatever the new
-// ClaimGuardrail signature needs.
+// observe is the per-day hook, as notify's guardrailDelivery runs a morning: every day is observed
+// (ObserveGuardrailPeriod: GREEN ends the period, UNKNOWN keeps it, a gap of more than 14 days drops it),
+// and a YELLOW or RED day then claims (ClaimGuardrail, with the walk's period).
 func (w *guardrailWalk) observe(day int, state string) {
 	w.t.Helper()
-	switch state {
-	case gpYellow, gpRed:
+	o := GuardrailObservation{Day: w.date(day), Availability: state, LastGreen: w.lastGreen(day)}
+	if state == gpYellow || state == gpRed {
 		sinceDay, open := w.period(day)
-		got, err := w.r.st.ClaimGuardrail(w.t.Context(), w.r.user, w.date(day), w.date(sinceDay), open, w.r.current())
-		if err != nil {
-			w.t.Fatal(err)
-		}
-		if got {
-			w.claimed = append(w.claimed, day)
-		}
-	case gpGreen, gpUnknown:
-		// FIXER: record the GREEN / UNKNOWN day here.
+		o.Since, o.Open = w.date(sinceDay), open
+	}
+	if err := w.r.st.ObserveGuardrailPeriod(w.t.Context(), w.r.user, o, w.r.current()); err != nil {
+		w.t.Fatal(err)
+	}
+	if o.Since == "" {
+		return
+	}
+	got, err := w.r.st.ClaimGuardrail(w.t.Context(), w.r.user, o.Day, o.Since, o.Open, w.r.current())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	if got {
+		w.claimed = append(w.claimed, day)
 	}
 }
 
@@ -123,8 +143,16 @@ func TestGuardrailPeriodAcrossLongSequences(t *testing.T) {
 		days []string
 		// pruneBeforeLast runs the retention job on the last day, before its claim.
 		pruneBeforeLast bool
+		unobserved      []int
 		want            []int
 	}{
+		{
+			// R1 (code review of the fix round): the GREEN day had no brief (no sync), the UNKNOWN days after it
+			// did. Their windows hold the GREEN, so it still ends the period; the RED day is a new one.
+			name:       "a green day without a brief of its own still closes the period",
+			days:       append(append([]string{gpYellow, gpGreen}, gpRepeat(gpUnknown, 15)...), gpRed),
+			unobserved: []int{1}, want: []int{0, 17},
+		},
 		{
 			// X3: 62 days YELLOW/RED without a GREEN is one period. On the last day (RED) the open walk
 			// cuts at day-60 and the day-0 claim lies 61 days back: it is forgotten and a second alert
@@ -159,6 +187,10 @@ func TestGuardrailPeriodAcrossLongSequences(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newGuardrailWalk(t, len(tc.days))
+			w.unobserved = map[int]bool{}
+			for _, day := range tc.unobserved {
+				w.unobserved[day] = true
+			}
 			last := len(tc.days) - 1
 			w.run(tc.days[:last])
 			if tc.pruneBeforeLast {
@@ -195,4 +227,119 @@ func TestGuardrailPeriodStateErasedByWithdrawal(t *testing.T) {
 	if want := []int{0, 2}; !slices.Equal(w.claimed, want) {
 		t.Fatalf("claims on days %v, want %v", w.claimed, want)
 	}
+	if n := w.r.count("coach_guardrail_periods"); n != 1 {
+		t.Fatalf("the new grant's period is %d rows, want the one claimed on day 2", n)
+	}
+}
+
+// GuardrailPeriodEnds is the rule both ClaimGuardrail and ObserveGuardrailPeriod apply; no database.
+func TestGuardrailPeriodEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		claim string
+		o     GuardrailObservation
+		want  bool
+	}{
+		{"a green day ends it", "2027-01-10", GuardrailObservation{Day: "2027-01-12", Availability: gpGreen}, true},
+		{"an unknown day keeps it", "2027-01-10", GuardrailObservation{Day: "2027-01-12", Availability: gpUnknown}, false},
+		{"no availability keeps it", "2027-01-10", GuardrailObservation{Day: "2027-01-12"}, false},
+		{"an active day with an open walk keeps it", "2027-01-10",
+			GuardrailObservation{Day: "2027-01-30", Availability: gpRed, Since: "2027-01-17", Open: true}, false},
+		{"a walk that saw a green after the claim ends it", "2027-01-10",
+			GuardrailObservation{Day: "2027-01-20", Availability: gpYellow, Since: "2027-01-15"}, true},
+		{"a walk that starts on the claim keeps it", "2027-01-10",
+			GuardrailObservation{Day: "2027-01-20", Availability: gpYellow, Since: "2027-01-10"}, false},
+		{"a walk that starts before the claim keeps it", "2027-01-10",
+			GuardrailObservation{Day: "2027-01-12", Availability: gpYellow, Since: "2027-01-09"}, false},
+		{"an unknown day whose window holds a green after the claim ends it", "2027-01-10",
+			GuardrailObservation{Day: "2027-01-14", Availability: gpUnknown, LastGreen: "2027-01-11"}, true},
+		{"the claim day turned green by a later sync ends it", "2027-01-10",
+			GuardrailObservation{Day: "2027-01-12", Availability: gpUnknown, LastGreen: "2027-01-10"}, true},
+		{"a green before the claim keeps it", "2027-01-10",
+			GuardrailObservation{Day: "2027-01-14", Availability: gpUnknown, LastGreen: "2027-01-09"}, false},
+	} {
+		if got := GuardrailPeriodEnds(tc.claim, tc.o); got != tc.want {
+			t.Errorf("%s: ends = %t, want %t", tc.name, got, tc.want)
+		}
+	}
+}
+
+// X3: a period nobody observed for more than 14 days is dropped (the walk cannot bridge the gap), one
+// observed 14 days ago is kept; the next claim then follows from that.
+func TestObserveGuardrailPeriodDropsAGap(t *testing.T) {
+	for _, tc := range []struct {
+		seenBack int
+		want     bool
+	}{{14, false}, {15, true}} {
+		r := newCoachLogRig(t)
+		r.exec(`INSERT INTO coach_guardrail_periods (user_id,claimed_on,seen_on) VALUES ($1,$2,$3)`, r.user, r.date(30), r.date(tc.seenBack))
+		o := GuardrailObservation{Day: r.date(0), Availability: gpRed, Since: r.date(0), Open: true}
+		if err := r.st.ObserveGuardrailPeriod(t.Context(), r.user, o, r.current()); err != nil {
+			t.Fatal(err)
+		}
+		got, err := r.st.ClaimGuardrail(t.Context(), r.user, o.Day, o.Since, o.Open, r.current())
+		if err != nil || got != tc.want {
+			t.Fatalf("seen %d days ago: claim = %t, %v, want %t", tc.seenBack, got, err, tc.want)
+		}
+	}
+}
+
+// X3: an observation without a grant (no availability) changes nothing.
+func TestObserveGuardrailPeriodWithoutGrantChangesNothing(t *testing.T) {
+	r := newCoachLogRig(t)
+	r.exec(`INSERT INTO coach_guardrail_periods (user_id,claimed_on,seen_on) VALUES ($1,$2,$2)`, r.user, r.date(20))
+	if err := r.st.ObserveGuardrailPeriod(t.Context(), r.user, GuardrailObservation{Day: r.date(0), Availability: gpGreen}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("coach_guardrail_periods") != 1 {
+		t.Fatal("an observation without a grant changed the period")
+	}
+}
+
+// X3 retention: a period unseen for GuardrailPeriodDays is kept (the zone's margin), an older one is pruned.
+func TestPruneGuardrailPeriods(t *testing.T) {
+	r := newCoachLogRig(t)
+	other := uuid.New()
+	r.exec(`INSERT INTO users (id,tz) VALUES ($1,'UTC')`, other)
+	r.exec(`INSERT INTO coach_guardrail_periods (user_id,claimed_on,seen_on) VALUES ($1,$2,$2)`, r.user, r.date(GuardrailPeriodDays))
+	r.exec(`INSERT INTO coach_guardrail_periods (user_id,claimed_on,seen_on) VALUES ($1,$2,$2)`, other, r.date(GuardrailPeriodDays+1))
+	if err := r.st.PruneGuardrailPeriods(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var kept []uuid.UUID
+	rows, err := r.db.Query(t.Context(), `SELECT user_id FROM coach_guardrail_periods`)
+	if err == nil {
+		kept, err = pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	}
+	if err != nil || len(kept) != 1 || kept[0] != r.user {
+		t.Fatalf("periods kept = %v (%v), want only the one seen %d days ago", kept, err, GuardrailPeriodDays)
+	}
+}
+
+// X4: a claim given back (quiet hours began, or APNs could not be reached) takes the period it opened with it,
+// so the next morning of the period claims and sends; a period claimed on another day stays.
+func TestReleaseGuardrailClaimReleasesItsPeriod(t *testing.T) {
+	r := newCoachLogRig(t)
+	claim := func(back int, want bool) {
+		t.Helper()
+		got, err := r.st.ClaimGuardrail(t.Context(), r.user, r.date(back), r.date(back), true, r.current())
+		if err != nil || got != want {
+			t.Fatalf("claim %d days back = %t, %v, want %t", back, got, err, want)
+		}
+	}
+	claim(1, true)
+	if err := r.st.ReleaseNotification(t.Context(), r.user, r.date(1), model.NotifyCoachGuardrail); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("notifications_sent") != 0 || r.count("coach_guardrail_periods") != 0 {
+		t.Fatal("the release left the claim or its period")
+	}
+	claim(0, true) // the next morning sends
+	if err := r.st.ReleaseNotification(t.Context(), r.user, r.date(1), model.NotifyCoachGuardrail); err != nil {
+		t.Fatal(err)
+	}
+	if r.count("notifications_sent") != 1 || r.count("coach_guardrail_periods") != 1 {
+		t.Fatal("releasing another day's claim touched the running period")
+	}
+	claim(0, false)
 }

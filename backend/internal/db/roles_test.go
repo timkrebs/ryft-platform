@@ -219,6 +219,24 @@ func TestServiceRoleGrants(t *testing.T) {
 			t.Errorf("ryft_scoring UPDATE score_queue.%s: %v, want %v", col, has, want)
 		}
 	}
+	// 0097 (D379): scoring stamps when a due marker's work was admitted and queued, and changes nothing else of it
+	// (the due moment is fixed once); no other service updates a marker.
+	for _, c := range []struct {
+		role, col string
+		want      bool
+	}{
+		{"ryft_scoring", "emitted_at", true}, {"ryft_scoring", "due_at", false}, {"ryft_scoring", "trigger", false},
+		{"ryft_scoring", "day", false}, {"ryft_scoring", "user_id", false},
+		{"ryft_api", "emitted_at", false}, {"ryft_notify", "emitted_at", false}, {"ryft_ingest", "emitted_at", false},
+	} {
+		var has bool
+		if err := pool.QueryRow(ctx, `SELECT has_column_privilege($1, 'public.coach_decision_due', $2, 'UPDATE')`, c.role, c.col).Scan(&has); err != nil {
+			t.Fatal(err)
+		}
+		if has != c.want {
+			t.Errorf("%s UPDATE coach_decision_due.%s: %v, want %v", c.role, c.col, has, c.want)
+		}
+	}
 	// notify may only stamp a delivered push on its token (0023).
 	for col, want := range map[string]bool{"last_success_at": true, "token": false, "env": false, "user_id": false, "auth_iat": false} {
 		var has bool

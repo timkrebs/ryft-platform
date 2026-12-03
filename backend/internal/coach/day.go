@@ -50,9 +50,25 @@ type Result struct {
 	YesterdayStatus string
 	GuardrailOpen   bool
 	NutritionGrant  *model.Consent
+	// Availability is the complete-day availability of the served day the brief acted on (GREEN, YELLOW, RED or
+	// UNKNOWN; "" without the Nutrition grant). The guardrail's period tracking reads it: GREEN ends a period (D380).
+	Availability string
+	// LastGreen is the latest GREEN day of the 14-day complete-day window ending on the served day ("" for none or
+	// without the grant): a GREEN day without a brief of its own still ends the period (code review R1 on #324).
+	LastGreen string
 }
 
 func ptr[T any](v T) *T { return &v }
+
+// LastGreen is the latest GREEN day of the 14-day window ending on day (window[13] is day itself), "" for none.
+func LastGreen(day string, window [14]model.Availability) string {
+	for i := len(window) - 1; i >= 0; i-- {
+		if window[i].State == periodization.AvailabilityGreen {
+			return civilDate(day).AddDate(0, 0, i-(len(window)-1)).Format(dayLayout)
+		}
+	}
+	return ""
+}
 
 type coachBriefInput struct {
 	now                     time.Time
@@ -206,6 +222,10 @@ func assembleCoachBrief(in coachBriefInput) Result {
 	}
 	guardrails, open := guardrails(in, result, term, plan, decision)
 	out.GuardrailOpen = open
+	if in.nutrition.Consented {
+		out.Availability = in.nutrition.TodayEvidence.Availability.State
+		out.LastGreen = LastGreen(in.day, in.nutrition.Availability)
+	}
 	out.Brief = model.CoachBrief{
 		Day: in.day, AsOf: in.now.UTC(), Stale: in.stale, Setup: briefSetup(in),
 		Stance: result.Stance, Train: result.Train, Confidence: result.Confidence, Calibration: result.Calibration,
@@ -236,8 +256,23 @@ func evaluateDay(score model.DailyScore, checkins map[string]int, checkinsOn boo
 }
 
 func variant(plan *store.CoachBriefPlan, result scoring.BriefRules, term scoring.BriefFuelTerm) (*store.CoachBriefPlan, scoring.BriefPlanDecision) {
-	if plan == nil || plan.Fit.Mass <= 0 {
+	if plan == nil {
 		return plan, scoring.BriefPlanDecision{}
+	}
+	if plan.Fit.Mass <= 0 {
+		// No usable fit (a frozen row the store could not rebuild one for, X2): the signals and the class from the
+		// target need the fit and are skipped, but a complete-day availability RED still pauses a running deficit
+		// (D360 row 2, the owner's rule of 2026-12-03), at the plan's energy plus the largest deficit it can run.
+		if !term.AvailRED {
+			return plan, scoring.BriefPlanDecision{}
+		}
+		decision := periodization.DecideDeficit(plan.CoachingPlan, plan.Goal, true, result.DeficitSignals)
+		if !decision.Moved {
+			return plan, scoring.BriefPlanDecision{}
+		}
+		served := *plan
+		served.CoachingPlan = periodization.PauseWithoutFit(plan.CoachingPlan, decision)
+		return &served, scoring.BriefPlanDecision{Deficit: decision}
 	}
 	decision := periodization.DecideDeficit(plan.CoachingPlan, plan.Goal, term.AvailRED, result.DeficitSignals)
 	class := periodization.ClassFromTarget(plan.SessionClass, plan.PlannedSession, result.Train.StrainTarget)

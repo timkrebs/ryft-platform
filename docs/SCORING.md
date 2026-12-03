@@ -1563,8 +1563,12 @@ arithmetic: protein strictly constant, fat at the plan's floor `Ff(T)`, carbohyd
 9Ff(T)) / 4)`; only above the class's carbohydrate ceiling (below) does the rest go to fat. The signals are read on
 any day with a running deficit, a session day included; the class from target is separate (it never moves energy).
 
-- **Row 2, the safety guard** (the architect's reading of the owner's rule, awaiting the owner's confirmation in
-  #316): `RED` alone pauses, as the plan's availability does today. Normally the plan's own availability is `RED`
+- **A plan frozen before coaching 1.3.0 has no fit** (Codex r1 on #324, D360). The brief rebuilds it from the row
+  (maintenance from `projected_kcal`, deficit = maintenance − energy, protein and the class ceiling from the plan)
+  and the day's mass, and serves it through the live walk (`periodization.RebuildFit`; pinned on E18 (c) and (d)
+  through the legacy path). If the row can't be rebuilt, `RED` still pauses the deficit, at the fail-safe
+  `E + min(500, 0.25 × (E − 0.72 × net exercise))`, protein constant, fat at least 20 % of the energy (E18: 2,443.75).
+- **Row 2, the safety guard** (confirmed by the owner on 2026-12-03, RED-S safety): `RED` alone pauses, as the plan's availability does today. Normally the plan's own availability is `RED`
   too (it reads the same latest window and more credible days), so row 1 applies with the RED energy floor and the
   4.5 g/kg carbohydrate floor; row 2 covers the plan frozen before yesterday's log was complete. It pauses only (at
   maintenance): the RED floors stay the plan's own.

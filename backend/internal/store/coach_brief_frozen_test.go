@@ -105,9 +105,12 @@ func TestFrozenShownVsRecoveryOff(t *testing.T) {
 	// Close the gate for this fixture. Install a pair whose exact macro targets
 	// differ without requiring the live check-in to remain readable.
 	r.exec(t, `UPDATE nutrition.coaching_feedback SET data=data-'intake_complete' WHERE user_id=$1`, r.athlete)
+	// A 1.3.0 capture saves recovery_off with its fit beside it (frozenPlan); a recovery_off without one is a 1.2.0
+	// row, which the fast path leaves to the walk (X2), so the pair carries the row's fit as recovery_off_fit.
 	r.exec(t, `UPDATE nutrition.daily_energy_states SET plan=
 		plan || '{"energy_target_kcal":2450,"protein_target_g":156,"carb_target_g":320,"fat_target_g":60,
 		"recovery_off":{"energy_target_kcal":2200,"protein_target_g":156,"carb_target_g":230,"fat_target_g":73}}'
+		|| jsonb_build_object('recovery_off_fit',plan->'fit')
 		WHERE user_id=$1 AND day='2026-11-23'`, r.athlete)
 	for _, test := range []struct {
 		on                 bool

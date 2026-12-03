@@ -43,7 +43,20 @@ func (s *Store) CoachSubject(ctx context.Context, user uuid.UUID) (model.User, e
 	return out, err
 }
 
-// EnqueueCoachDue fixes the due instant and admits pending work in the outbox transaction.
+// EnqueueCoachDue fixes the day's due instant and admits pending work in the outbox transaction.
+//
+// The due marker is normally written with the morning score (UpsertDailyScore), so a failed enqueue here
+// rolls back everything but the marker and emitted_at stays NULL: the retry (the end-of-day sweep) admits
+// against the stored due_at, never against now or against midnight, so a grant given after the morning score
+// cannot admit the day. Without a marker the call writes it: the morning trigger at now (only for the local
+// today), the end-of-day trigger at the given instant. A marker that was emitted admits nothing again.
+//
+// The flag gates new rows only: with it off the marker is still fixed, and only the outcomes of days that
+// already have a decision row (or a row in flight) are admitted, so existing rows finalize (D361).
+//
+// emit runs in the transaction, once per admission: always for the morning trigger (its push), for the
+// end-of-day trigger when the flag is on or something was admitted. A marker the end-of-day trigger settled
+// without emitting is marked emitted all the same, or the sweep would lock the account for it for three days.
 func (s *Store) EnqueueCoachDue(ctx context.Context, user uuid.UUID, day string, at *time.Time, trigger string, emit func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
@@ -53,46 +66,91 @@ func (s *Store) EnqueueCoachDue(ctx context.Context, user uuid.UUID, day string,
 		if err != nil {
 			return err
 		}
-		if on {
-			inserted, err := s.admitCoachDue(ctx, tx, user, day, at, trigger)
-			if err != nil {
-				return err
-			}
-			if !inserted && trigger == model.CoachDueEndOfDay {
+		marker, err := fixCoachDue(ctx, tx, user, day, at, trigger)
+		if err != nil {
+			return err
+		}
+		morning := trigger != model.CoachDueEndOfDay
+		switch {
+		case marker == nil:
+			// No account, or a morning for a day that is not the account's local today: no marker, nothing admitted.
+			if !morning {
 				return nil
 			}
-		} else if trigger == model.CoachDueEndOfDay {
+			return emit(tx)
+		case marker.emitted && !morning:
 			return nil
 		}
-		return emit(tx)
+		admitted := false
+		if !marker.emitted {
+			if admitted, err = s.admitCoachDue(ctx, tx, user, day, marker.dueAt, on); err != nil {
+				return err
+			}
+		}
+		if morning || on || admitted {
+			if err := emit(tx); err != nil {
+				return err
+			}
+		}
+		if marker.emitted {
+			return nil
+		}
+		_, err = tx.Exec(ctx, `UPDATE coach_decision_due SET emitted_at=clock_timestamp()
+			WHERE user_id=$1 AND day=$2::date AND emitted_at IS NULL`, user, day)
+		return err
 	})
 }
 
-func (s *Store) admitCoachDue(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, at *time.Time, trigger string) (bool, error) {
-	var due time.Time
+// coachDueMarker is the stored due moment of one (account, day).
+type coachDueMarker struct {
+	dueAt   time.Time
+	emitted bool
+}
+
+// fixCoachDue reads the day's marker, writing it first when there is none (see EnqueueCoachDue). It returns
+// nil when there is no marker and none could be written. The account's lock is held, and a concurrent
+// UpsertDailyScore writes the same row with ON CONFLICT DO NOTHING, so one of the two wins and the other reads it.
+func fixCoachDue(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, at *time.Time, trigger string) (*coachDueMarker, error) {
+	var m coachDueMarker
 	err := tx.QueryRow(ctx, `INSERT INTO coach_decision_due (user_id,day,due_at,trigger)
 		SELECT id,$2::date,COALESCE($3::timestamptz,clock_timestamp()),$4 FROM users
 		WHERE id=$1 AND ($4='end_of_day' OR $2::date=(clock_timestamp() AT TIME ZONE tz)::date)
-		ON CONFLICT DO NOTHING RETURNING due_at`, user, day, at, trigger).Scan(&due)
+		ON CONFLICT DO NOTHING RETURNING due_at`, user, day, at, trigger).Scan(&m.dueAt)
+	if err == nil {
+		return &m, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
+	}
+	err = tx.QueryRow(ctx, `SELECT due_at, emitted_at IS NOT NULL FROM coach_decision_due
+		WHERE user_id=$1 AND day=$2::date`, user, day).Scan(&m.dueAt, &m.emitted)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	return &m, nil
+}
+
+// admitCoachDue queues the day's pending work for the grant that is current now, if it names the log and was
+// given before the due moment. rows is the flag: off, no row record is queued, and an outcome only for a day
+// that already has a decision row. It reports whether it queued anything.
+func (s *Store) admitCoachDue(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, due time.Time, rows bool) (bool, error) {
 	grant, err := currentConsent(ctx, tx, user)
 	if err != nil || grant == nil || !s.CoachDecisionNames(grant.PolicyVersion) || !grant.GrantedAt.Before(due) {
-		return true, err
+		return false, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO coach_decision_pending (user_id,day,kind,grant_id)
-		SELECT $1::uuid,$2::date,'row',$3::bigint
+	tag, err := tx.Exec(ctx, `INSERT INTO coach_decision_pending (user_id,day,kind,grant_id)
+		SELECT $1::uuid,$2::date,'row',$3::bigint WHERE $4::boolean
 		UNION ALL SELECT $1,$2::date-1,'outcome',$3 WHERE
 			EXISTS (SELECT FROM coach_decisions WHERE user_id=$1 AND day=$2::date-1)
 			OR EXISTS (SELECT FROM coach_decision_pending WHERE user_id=$1 AND day=$2::date-1 AND kind='row')
 		UNION ALL SELECT $1,$2::date,'outcome',$3 WHERE
 			EXISTS (SELECT FROM coach_decision_due WHERE user_id=$1 AND day=$2::date+1)
-		ON CONFLICT DO NOTHING`, user, day, grant.ID)
-	return true, err
+			AND ($4::boolean OR EXISTS (SELECT FROM coach_decisions WHERE user_id=$1 AND day=$2::date))
+		ON CONFLICT DO NOTHING`, user, day, grant.ID, rows)
+	return err == nil && tag.RowsAffected() > 0, err
 }
 
 // CoachDueCandidate is one (account, local day) the end-of-day sweep may still have to mark.
@@ -103,9 +161,11 @@ type CoachDueCandidate struct {
 }
 
 // CoachDueCandidates lists the (account, day) pairs of the last three local days, today excluded,
-// for accounts whose current grant names the log and that have no due marker for the day yet, so
-// the sweep takes the account lock only for work that is not done. EnqueueCoachDue's marker check
-// stays the authority: a marker written after this read makes the enqueue a no-op.
+// for accounts whose current grant names the log and whose day has no due marker yet, or one that was
+// never emitted (the morning enqueue failed after the score wrote it), so the sweep takes the account
+// lock only for work that is not done. The flag is not read: with it off the sweep still finalizes
+// the outcomes of existing decisions. EnqueueCoachDue's marker check stays the authority: a marker
+// emitted after this read makes the enqueue a no-op.
 func (s *Store) CoachDueCandidates(ctx context.Context, versions []string) ([]CoachDueCandidate, error) {
 	rows, err := s.pool.Query(ctx, `SELECT u.id,u.tz,((clock_timestamp() AT TIME ZONE u.tz)::date + o.n)::text
 		FROM users u
@@ -114,7 +174,7 @@ func (s *Store) CoachDueCandidates(ctx context.Context, versions []string) ([]Co
 			AND revoked_at IS NULL ORDER BY granted_at DESC,id DESC LIMIT 1) c ON true
 		CROSS JOIN generate_series(-3,-1) AS o(n)
 		LEFT JOIN coach_decision_due due ON due.user_id=u.id AND due.day=(clock_timestamp() AT TIME ZONE u.tz)::date + o.n
-		WHERE c.policy_version=ANY($1::text[]) AND due.user_id IS NULL
+		WHERE c.policy_version=ANY($1::text[]) AND due.emitted_at IS NULL
 		ORDER BY u.id,2,3`, versions)
 	if err != nil {
 		return nil, err

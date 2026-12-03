@@ -567,5 +567,12 @@ func (m merger) moveCoachLog(result *MergeResult, namesLog func(string) bool) er
 		}
 		result.Tables = append(result.Tables, MergeTable{Table: table, Dropped: n, Rule: "source work dropped"})
 	}
+	// The source's guardrail period is health data of an account that is going away; the destination keeps
+	// its own period (D380).
+	n, err := m.exec(`DELETE FROM coach_guardrail_periods WHERE user_id=$1`, m.from)
+	if err != nil {
+		return err
+	}
+	result.Tables = append(result.Tables, MergeTable{Table: "coach_guardrail_periods", Dropped: n, Rule: "source state dropped"})
 	return nil
 }

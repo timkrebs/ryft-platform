@@ -178,6 +178,7 @@ type fakeStore struct {
 	moved     map[string]bool // tokens whose binding changed since Recipient read it
 	checkErr  error           // PushBindingCurrent fails
 	checked   []string        // tokens PushBindingCurrent was asked about, in order
+	onRelease func(day, category string)
 }
 
 // move is a handoff: the token's install is now another account's.
@@ -222,6 +223,9 @@ func (f *fakeStore) ReleaseNotification(_ context.Context, _ uuid.UUID, day, cat
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	delete(f.claims, key(day, category))
+	if f.onRelease != nil {
+		f.onRelease(day, category)
+	}
 	return nil
 }
 func (f *fakeStore) NotificationSent(_ context.Context, _ uuid.UUID, day, category string, devices int) error {

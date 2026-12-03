@@ -343,6 +343,28 @@ func (d frozenCoachDay) briefFit(withRecovery, sick bool) periodization.Fit {
 	return d.state.Fit
 }
 
+// fitMissing says the plan a reader restores (plan, or protectivePlan when sick) was saved without its fit: a row
+// captured before coaching 1.3.0 (X2). Only the live walk can rebuild it (rebuiltFit needs the day's mass), so the
+// brief's frozen fast path declines such a key. A plan without energy (Plan fitted no macros) has no fit to miss.
+func (d frozenCoachDay) fitMissing(withRecovery, sick bool) bool {
+	plan := d.plan(withRecovery)
+	if protective := d.protectivePlan(withRecovery); sick && protective != nil {
+		plan = *protective
+	}
+	return plan.EnergyKcal > 0 && d.briefFit(withRecovery, sick).Mass <= 0
+}
+
+// rebuiltFit is fit, or for a plan the row saved without one the fit periodization.RebuildFit rebuilds from the row
+// (projected_kcal is the fit's maintenance, the row's goal) and the walk's mass on the day; the zero fit when the row
+// cannot have produced the plan with that mass. The row itself is never rewritten (X2, D360).
+func (d frozenCoachDay) rebuiltFit(plan model.CoachingPlan, fit periodization.Fit, mass float64, recreational bool) periodization.Fit {
+	if fit.Mass > 0 || plan.EnergyKcal <= 0 {
+		return fit
+	}
+	rebuilt, _ := periodization.RebuildFit(plan, d.goal, d.projection, mass, recreational)
+	return rebuilt
+}
+
 // frozenPlan is daily_energy_states.plan: the plan the user was shown and, when the flag recovery.checkin was on
 // and a check-in's readiness changed it, the plan without that readiness (recovery_off). A reader with the flag off
 // (the stored night always) restores recovery_off, so a check-in does not outlive the kill switch through a saved
@@ -656,8 +678,16 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			if protective := saved.protectivePlan(withRecovery); protective != nil {
 				state.Protective = *protective
 				state.ProtectiveFit = saved.briefFit(withRecovery, true)
+				if brief {
+					state.ProtectiveFit = saved.rebuiltFit(state.Protective, state.ProtectiveFit, lastMass, profile.Recreational)
+				}
 			} else if out.sick[key] {
 				state.goal = profile.Goal
+			}
+			// A row saved without its fit (coaching 1.2.0, X2) gets it rebuilt for the brief's variant only: the
+			// capture, the N2R budget and the evaluation (brief false) keep reading the row as saved.
+			if brief {
+				state.Fit = saved.rebuiltFit(state.Plan, state.Fit, lastMass, profile.Recreational)
 			}
 		}
 		// The status gate decides per date at read time, frozen or live (D332); the

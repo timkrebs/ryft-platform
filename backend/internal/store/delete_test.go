@@ -95,6 +95,7 @@ func owned(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) int {
 		(SELECT count(*) FROM coach_decisions WHERE user_id=$1) +
 		(SELECT count(*) FROM coach_decision_pending WHERE user_id=$1) +
 		(SELECT count(*) FROM coach_decision_due WHERE user_id=$1) +
+		(SELECT count(*) FROM coach_guardrail_periods WHERE user_id=$1) +
 		(SELECT count(*) FROM recovery_checkins WHERE user_id=$1) + (SELECT count(*) FROM workout_ratings WHERE user_id=$1)`, id).Scan(&n)
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +119,7 @@ func seedUser(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) {
 		`INSERT INTO coach_decision_pending(user_id,day,kind,grant_id)
 			SELECT $1,current_date,'row',id FROM consents WHERE user_id=$1`,
 		`INSERT INTO coach_decision_due(user_id,day,due_at,trigger) VALUES ($1,current_date,now(),'scored')`,
+		`INSERT INTO coach_guardrail_periods(user_id,claimed_on,seen_on) VALUES ($1,current_date,current_date)`,
 	} {
 		if _, err := pool.Exec(ctx, query, id); err != nil {
 			t.Fatal(err)

@@ -11,28 +11,49 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// failedMorning stores local today's first recovery (the commit the morning push is announced from),
-// then runs the morning hook's enqueue with an outbox insert that fails, so its transaction (due marker,
-// pending work, outbox row) rolls back and the hook only logs. It returns today. Nothing of the enqueue
-// may remain: the caller asserts what the sweep does next.
-func (r coachLogRig) failedMorning() string {
+// score stores the first recovery of the local day `back` days ago, with a night of sleep unless sleep is 0,
+// and returns what UpsertDailyScore reported (the commit the morning push is announced from).
+func (r coachLogRig) score(back, sleep int) ScoreWrite {
 	r.t.Helper()
-	today := r.date(0)
-	recovery, sleep := 70, 420
-	w, err := r.st.UpsertDailyScore(r.t.Context(), r.user, ScoreRow{DailyScore: model.DailyScore{
-		Day: today, Recovery: &recovery, SleepActualMin: &sleep}})
+	recovery := 70
+	row := model.DailyScore{Day: r.date(back), Recovery: &recovery}
+	if sleep > 0 {
+		row.SleepActualMin = &sleep
+	}
+	w, err := r.st.UpsertDailyScore(r.t.Context(), r.user, ScoreRow{DailyScore: row})
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	if !w.FirstRecovery {
+	return w
+}
+
+// marker is the day's due marker as stored; ok is false when there is none.
+func (r coachLogRig) marker(day string) (due time.Time, trigger string, emitted *time.Time, ok bool) {
+	r.t.Helper()
+	err := r.db.QueryRow(r.t.Context(), `SELECT due_at,trigger,emitted_at FROM coach_decision_due WHERE user_id=$1 AND day=$2::date`,
+		r.user, day).Scan(&due, &trigger, &emitted)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		r.t.Fatal(err)
+	}
+	return due, trigger, emitted, err == nil
+}
+
+// failedMorning stores local today's first recovery (the commit the morning push is announced from),
+// then runs the morning hook's enqueue with an outbox insert that fails, so its transaction (pending work,
+// outbox row, emitted_at) rolls back and the hook only logs. It returns today. The due marker is the one
+// thing that stays: the score wrote it (D361 item 2), unemitted, and the caller asserts what the sweep does next.
+func (r coachLogRig) failedMorning() string {
+	r.t.Helper()
+	today := r.date(0)
+	if w := r.score(0, 420); !w.FirstRecovery {
 		r.t.Fatal("the score write was not today's first recovery, the test would prove nothing")
 	}
 	outboxDown := errors.New("outbox insert failed")
 	if err := r.st.EnqueueCoachDue(r.t.Context(), r.user, today, nil, "scored", func(pgx.Tx) error { return outboxDown }); !errors.Is(err, outboxDown) {
 		r.t.Fatalf("the morning enqueue returned %v, want the outbox error", err)
 	}
-	if r.count("coach_decision_due") != 0 || len(r.pending()) != 0 {
-		r.t.Fatal("the failed morning enqueue left a marker or pending work, its transaction must roll back")
+	if _, _, emitted, ok := r.marker(today); !ok || emitted != nil || len(r.pending()) != 0 {
+		r.t.Fatal("after the failed enqueue the score's marker must stay unemitted and no work may be pending")
 	}
 	return today
 }
@@ -154,5 +175,141 @@ func TestCoachFlagOffStillFinalizesTheExistingDecision(t *testing.T) {
 	}
 	if row, _ := r.kinds(next); row || len(r.pending()) != 0 {
 		t.Fatal("flag-off account has row work for the next day or work left over")
+	}
+}
+
+func (r coachLogRig) flagOff() {
+	r.t.Helper()
+	if _, _, err := r.st.PutFlag(r.t.Context(), model.FeatureFlag{Key: model.FlagTodayRecommendation, Enabled: false,
+		AllowUserIDs: []uuid.UUID{r.user}}); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// X1: the score itself fixes the morning due moment (same statement as the first-recovery transition), whatever
+// the flag and the consent, once, and only for the local today after a night with sleep.
+func TestUpsertDailyScoreFixesTheMorningDueMarker(t *testing.T) {
+	t.Run("first recovery of today", func(t *testing.T) {
+		r := newCoachLogRig(t)
+		if !r.score(0, 420).FirstRecovery {
+			t.Fatal("not the first recovery")
+		}
+		due, trigger, emitted, ok := r.marker(r.date(0))
+		if !ok || trigger != "scored" || emitted != nil || time.Since(due) > time.Minute || due.After(time.Now().Add(time.Minute)) {
+			t.Fatalf("marker = %v %q %v %v, want one unemitted 'scored' marker at the score's clock", due, trigger, emitted, ok)
+		}
+		// A re-score is not the first recovery: the due moment never moves.
+		if r.score(0, 400).FirstRecovery {
+			t.Fatal("a re-score was the first recovery")
+		}
+		if again, _, _, _ := r.marker(r.date(0)); !again.Equal(due) {
+			t.Fatalf("the due moment moved from %s to %s", due, again)
+		}
+	})
+	t.Run("whatever the flag and the consent", func(t *testing.T) {
+		r := newCoachLogRig(t)
+		r.flagOff()
+		if err := r.st.RevokeConsent(t.Context(), r.user); err != nil {
+			t.Fatal(err)
+		}
+		r.score(0, 420)
+		if _, _, _, ok := r.marker(r.date(0)); !ok {
+			t.Fatal("no marker for an account with the flag off and no consent: the due moment is a fact about the day")
+		}
+	})
+	for name, c := range map[string]struct{ back, sleep int }{
+		"a night without sleep": {0, 0}, "a past day": {1, 420},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newCoachLogRig(t)
+			r.score(c.back, c.sleep)
+			if _, _, _, ok := r.marker(r.date(c.back)); ok {
+				t.Fatal("a marker was written for a score that is not a morning's")
+			}
+		})
+	}
+	t.Run("no recovery", func(t *testing.T) {
+		r := newCoachLogRig(t)
+		sleep := 420
+		if _, err := r.st.UpsertDailyScore(t.Context(), r.user, ScoreRow{DailyScore: model.DailyScore{Day: r.date(0), SleepActualMin: &sleep}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, _, ok := r.marker(r.date(0)); ok {
+			t.Fatal("a marker was written before the first recovery")
+		}
+		if !r.score(0, 420).FirstRecovery {
+			t.Fatal("the recovery that follows is the first one")
+		}
+		if _, _, _, ok := r.marker(r.date(0)); !ok {
+			t.Fatal("the first recovery wrote no marker")
+		}
+	})
+}
+
+// X1: the retry that follows a failed morning enqueue emits once, admits against the score's due moment and
+// settles the marker, so the next sweep has nothing to do.
+func TestCoachFailedMorningRetryEmitsOnceAndSettles(t *testing.T) {
+	r := newCoachLogRig(t)
+	today := r.failedMorning()
+	if emits := r.sweep(today); emits != 1 {
+		t.Fatalf("the retry emitted %d times, want once", emits)
+	}
+	if _, _, emitted, _ := r.marker(today); emitted == nil {
+		t.Fatal("the retry left the marker unemitted")
+	}
+	if emits := r.sweep(today); emits != 0 {
+		t.Fatalf("a second sweep emitted %d times", emits)
+	}
+	if r.count("coach_decision_pending") != 1 {
+		t.Fatalf("pending = %+v, want the one row of the day", r.pending())
+	}
+}
+
+// X1: an unemitted marker keeps its day a candidate of the sweep until the enqueue settles it.
+func TestCoachDueCandidatesListUnemittedMarkers(t *testing.T) {
+	r := newCoachLogRig(t)
+	yesterday := r.date(1)
+	r.exec(`INSERT INTO coach_decision_due (user_id,day,due_at,trigger) VALUES ($1,$2::date,now()-interval '20 hours','scored')`, r.user, yesterday)
+	listed := func() bool {
+		t.Helper()
+		all, err := r.st.CoachDueCandidates(t.Context(), []string{"A"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range all {
+			if c.User == r.user && c.Day == yesterday {
+				return true
+			}
+		}
+		return false
+	}
+	if !listed() {
+		t.Fatal("a marker that was never emitted dropped its day from the sweep")
+	}
+	if emits := r.sweep(yesterday); emits != 1 || listed() {
+		t.Fatalf("after the retry: emits %d, listed %v", emits, listed())
+	}
+}
+
+// X5: with the flag off the marker is still fixed and the morning push still emits, but no row is queued;
+// an end-of-day sweep that admits nothing emits nothing and still settles the marker.
+func TestCoachFlagOffFixesTheMarkerAndQueuesNoRow(t *testing.T) {
+	r := newCoachLogRig(t)
+	r.flagOff()
+	if emits := r.enqueue(0, "scored"); emits != 1 {
+		t.Fatalf("the morning enqueue emitted %d times with the flag off, want once (the push)", emits)
+	}
+	if _, _, emitted, ok := r.marker(r.date(0)); !ok || emitted == nil || len(r.pending()) != 0 {
+		t.Fatal("flag off: want a settled marker and no pending work")
+	}
+	yesterday := r.date(1)
+	if emits := r.sweep(yesterday); emits != 0 {
+		t.Fatalf("a flag-off sweep with nothing to admit emitted %d times", emits)
+	}
+	if _, _, emitted, ok := r.marker(yesterday); !ok || emitted == nil {
+		t.Fatal("the flag-off sweep did not settle the marker, the account would be locked again on the next tick")
+	}
+	if r.sweep(yesterday) != 0 || len(r.pending()) != 0 {
+		t.Fatal("a second flag-off sweep did work")
 	}
 }

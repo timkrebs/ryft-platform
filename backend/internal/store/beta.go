@@ -143,6 +143,7 @@ func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 			`DELETE FROM coach_decisions WHERE user_id=$1`,
 			`DELETE FROM coach_decision_pending WHERE user_id=$1`,
 			`DELETE FROM notifications_sent WHERE user_id=$1 AND category='COACH_GUARDRAIL'`,
+			`DELETE FROM coach_guardrail_periods WHERE user_id=$1`, // the period's state goes with its claim (D380)
 		} {
 			if _, err := tx.Exec(ctx, query, userID); err != nil {
 				return statusStoreError{err}

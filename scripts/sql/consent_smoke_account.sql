@@ -36,7 +36,7 @@
 -- added row is dated after the withdrawals. Any change moves the account's consent revision (users.consent_rev),
 -- as the app's writes do, so an app grant read before this run is refused (409 consent_changed). Replacing the
 -- current consent is a withdrawal and a grant, so it also erases the account's coach decision log, pending
--- work and COACH_GUARDRAIL claims, as store.RevokeConsent does (D361); the due markers stay.
+-- work, COACH_GUARDRAIL claims and guardrail period, as store.RevokeConsent does (D361, D380); the due markers stay.
 -- Revoking the other rows is fine here: this is the synthetic smoke account (D286), not a person; a person's
 -- consents are never touched by it.
 
@@ -97,10 +97,11 @@ BEGIN
         IF v_keep IS NULL THEN
             -- The current consent is withdrawn, so the coach's side effects of a withdrawal follow, exactly the
             -- deletes of store.RevokeConsent (D361): the logged decisions, the pending work and the account's
-            -- COACH_GUARDRAIL claims. The due markers and every other claim stay, as they do there.
+            -- COACH_GUARDRAIL claims and its guardrail period. The due markers and every other claim stay, as they do there.
             DELETE FROM public.coach_decisions WHERE user_id = v_id;
             DELETE FROM public.coach_decision_pending WHERE user_id = v_id;
             DELETE FROM public.notifications_sent WHERE user_id = v_id AND category = 'COACH_GUARDRAIL';
+            DELETE FROM public.coach_guardrail_periods WHERE user_id = v_id;
             INSERT INTO public.consents (user_id, kind, policy_version, app_version, granted_at)
             VALUES (v_id, 'health_processing', v_version, 'operator-sql', v_at + interval '1 microsecond')
             RETURNING id INTO v_new;

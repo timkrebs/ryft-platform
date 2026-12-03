@@ -17,7 +17,6 @@ import (
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
-	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/localday"
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
@@ -65,7 +64,7 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 	// mark, and must not use up the tick's budget before the pass has run.
 	return app.Parts{
 		Push:  []app.PushRoutes{push},
-		Ticks: []eventbus.Tick{{Name: "scoring pass", Run: passStep(pass)}, {Name: "coach due", Run: coachDue(st, enqueue)}},
+		Ticks: []eventbus.Tick{{Name: "scoring pass", Run: passStep(pass)}, {Name: "coach due", Run: coachDue(st, model.CoachDecisionPolicyVersions, enqueue)}},
 	}, nil
 }
 
@@ -101,30 +100,32 @@ func coachEnqueue(st *store.Store, relay *outbox.Outbox) func(context.Context, m
 	}
 }
 
-func coachDue(st *store.Store, enqueue func(context.Context, model.ScoredEvent, *time.Time) error) func(context.Context) error {
+// dueStore is what the end-of-day sweep reads: the store, or a fake in a test.
+type dueStore interface {
+	PruneCoachDue(context.Context) error
+	CoachDueCandidates(context.Context, []string) ([]store.CoachDueCandidate, error)
+}
+
+// coachDue is the end-of-day sweep. It does not read the flag: with it off, EnqueueCoachDue still fixes the
+// day's marker and admits the outcomes of existing decisions, and queues no row (D379). versions is the list of
+// policies that name the log (model.CoachDecisionPolicyVersions in production).
+func coachDue(st dueStore, versions func() []string, enqueue func(context.Context, model.ScoredEvent, *time.Time) error) func(context.Context) error {
 	return func(ctx context.Context) error {
 		err := st.PruneCoachDue(ctx)
-		versions := model.CoachDecisionPolicyVersions()
-		if len(versions) == 0 || err != nil {
+		named := versions()
+		if len(named) == 0 || err != nil {
 			return coach.SafeError(err)
 		}
-		candidates, err := st.CoachDueCandidates(ctx, versions)
-		if err != nil {
-			return coach.SafeError(err)
-		}
-		all, err := st.Flags(ctx)
+		candidates, err := st.CoachDueCandidates(ctx, named)
 		if err != nil {
 			return coach.SafeError(err)
 		}
 		var result error
-		// Only (user, day) pairs without a due marker come back, so a day already marked never
-		// takes the account lock again.
+		// Only (user, day) pairs whose marker is missing or was never emitted come back, so a day
+		// already settled never takes the account lock again.
 		for _, candidate := range candidates {
 			if ctx.Err() != nil {
 				return coach.SafeError(ctx.Err())
-			}
-			if !flags.Enabled(all, model.FlagTodayRecommendation, candidate.User) {
-				continue
 			}
 			loc, err := coach.Location(candidate.TZ)
 			if err != nil {

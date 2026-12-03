@@ -161,3 +161,86 @@ The DB tests' first run. Red: `manifests` (docker-compose.yml's `PRIVACY_POLICY_
 ### CI round 2 (head 8d9aabcb, run 47173692568)
 
 Every test green, smoke, pooler, manifests green. Red only on the coverage gate: `internal/` 83.81 % → 82.76 % (allowed 1.0), because `internal/coach` (moved code, exercised from `cmd/api`) was 30.8 %. test-engineer: five non-DB test files, `internal/coach` 100 %; no production bug found.
+
+## Codex r1 (architect's adversarial review on 51458140), fix round 1 of 2, 2026-12-03
+
+Owner decisions recorded with this round (no new D number): complete-day `avail` `RED` pauses the deficit on its own
+(RED-S safety; **confirmed by the owner 2026-12-03**, D360 amended); quiet hours win over the guardrail push (D380).
+
+### Verified (before fixing)
+
+Read on `5145814` by the lead; each gets a test that must fail there (non-DB locally, DB ones on a draft-PR CI run).
+
+| # | Sev | Finding | Verified on 5145814 | Red test | Fix | State |
+| --- | --- | --- | --- | --- | --- | --- |
+| X1 | high | failed morning enqueue moves the consent cutoff | **holds**: `scoring/compute_steps.go:608` fires the hook after `UpsertDailyScore` committed; `cmd/scoring/service.go:78` only logs a failed `EnqueueCoachDue`, whose rollback drops the marker; `FirstRecovery` never fires again, so the sweep inserts the marker at midnight (`coachDue`, `due = end of D`) and `admitCoachDue` admits a grant from noon (`GrantedAt.Before(due)`) | Red run below | Fix hand-backs below | fixed |
+| X2 | high, safety | frozen 1.2.0 plans bypass the RED pause and the signal variants | **holds**: `coach/day.go:239` returns the plan undecided when `Fit.Mass <= 0`; a 1.2.0 row decodes `fit` as zero (`store/coaching.go` `readFrozenCoachDays`, `briefFit`), on both the frozen fast path (`frozenCoachBriefPlans`) and the live walk (`state.Fit = saved.briefFit`) | Red run below | Fix hand-backs below | fixed |
+| X3 | medium | guardrail dedup forgets old claims and GREEN resets | **holds**: `store/push.go` `ClaimGuardrail` uses `day − 60` when the walk is open: a claim 61 days old (and pruned at 61, `PruneCoachLog`) lets a continuous period send again; GREEN → 15 UNKNOWN → RED finds the pre-GREEN claim and suppresses a new period | Red run below | Fix hand-backs below | fixed |
+| X4 | medium | guardrail can send after quiet hours begin | **holds**: `notify/coach.go:76` takes `now` before `coach.Day` and reuses it for `QuietUntil` at :91 | Red run below | Fix hand-backs below | fixed |
+| X5 | medium | flag off leaves existing decisions without outcomes | **holds**: `EnqueueCoachDue` admits nothing with the flag off (`store/coach_decisions.go:56`), and `coachDue` skips flag-off accounts (`cmd/scoring/service.go:126`); D's outcome record is only queued by D+1's admission | Red run below | Fix hand-backs below | fixed |
+
+**Red run** (commit `ccf991a9` = `5145814` + tests only; draft #326, CI run 47184309005, closed after): every new test
+failed for its finding, the controls passed.
+- X1 `TestCoachFailedMorningEnqueueDoesNotAdmitALaterGrant` ("a grant given after the morning score admitted today's
+  decision row"); guard `…StillAdmitsAnEarlierGrant` green.
+- X2 `cmd/api` `TestX2LegacyFrozenPlanUnderAvailabilityREDThroughTheLiveWalk` (`active` 1955/156/225/48, want paused
+  2300/156/304/51), `TestX2LegacyFrozenPlanTwoSignalsOnTheFrozenFastPath` / `…OnTheLiveWalk` (want E18 c loosened
+  2128/156/268/48); `internal/coach` `TestX2ZeroFitPlanUnderAvailabilityRED*` (4); `TestX2ControlSavedFit*` green.
+- X3 `TestGuardrailPeriodAcrossLongSequences`: 61 continuous days claims [0 61] (want [0]), pruned claim [0 61], GREEN
+  → 15 UNKNOWN → RED [0] (want [0 17]); the UNKNOWN-only and short-GREEN controls and
+  `TestGuardrailPeriodStateErasedByWithdrawal` green.
+- X4 `TestGuardrailQuietHoursBeginDuringBriefRead`: 1 claim, 1 push (want none).
+- X5 `TestCoachFlagOffStillFinalizesTheExistingDecision`: D kept no outcome.
+- lint red only on the package map's counts (new test files), fixed with the round.
+
+### Fix hand-backs (recorded on arrival), 2026-12-03
+
+- **backend-engineer (X1, X5):** `UpsertDailyScore` is a CTE `up` plus a data-modifying CTE `marker` that inserts
+  `coach_decision_due` (first recovery, `sleep_actual_min > 0`, DB-clock local today; any flag or consent), RETURNING
+  unchanged. 0097: `emitted_at`, `ryft_scoring UPDATE (emitted_at)` (pinned in `roles_test.go`). `EnqueueCoachDue`:
+  unemitted marker → admit against its stored `due_at`, emit, set `emitted_at`, one transaction; emitted → morning
+  emits without admitting, end-of-day no-op. `CoachDueCandidates` returns unemitted markers. Flag off: marker fixed,
+  only outcomes of days with a row (or a row in flight), emit only when admitted (or the morning trigger); a flag-off
+  sweep that admits nothing sets `emitted_at` without emitting. `cmd/scoring` `coachDue(st, versions func, enqueue)`
+  no flag read. Test helper `failedMorning` now asserts an unemitted marker (not "no marker"); the X1/X5 assertions
+  unchanged. New: `TestUpsertDailyScoreFixesTheMorningDueMarker`, `TestCoachFailedMorningRetryEmitsOnceAndSettles`,
+  `TestCoachDueCandidatesListUnemittedMarkers`, `TestCoachFlagOffFixesTheMarkerAndQueuesNoRow`,
+  `TestCoachDueSweepsEveryCandidateWhateverItsFlag`, `TestCoachDueSweepKeepsGoingAndWaitsForAPolicy`. Notes: every
+  scored account gets a marker a day (pruned at 7 days); the DB clock decides "today" near midnight.
+- **scoring-scientist (X2):** `periodization/fit_legacy.go` `RebuildFit` (maintenance from `projected_kcal`, deficit =
+  maintenance − energy, protein and class ceiling from the plan, mass from the walk; refuses rows it can't reconcile).
+  Live walk gives legacy plans (and protective variants) the rebuilt fit on the brief's read only (capture, N2R and
+  adherence see the row as saved). Fast path: a served plan without a fit falls back to the live walk. Fail-safe in
+  `coach.variant`: no usable fit under RED → `PauseWithoutFit`: E + min(500, 0.25 × (E − 0.72 × net exercise)),
+  protein the plan's, fat max(plan fat, 20 % of energy), rest carbohydrate (E18: 2,443.75, ~144 above 2,300).
+  `fit_legacy_test.go` pins E18 c/d through the legacy path and the rebuild against the captured fit on 13 shapes.
+  Fixture `TestFrozenShownVsRecoveryOff` gains `recovery_off_fit` (as a 1.3.0 capture writes). Risks: a backfilled
+  weight after capture → rebuild refused → RED still pauses (fail-safe), 2/3-signal days stay active; a legacy day
+  whose profile lost mass/height gets no fuel block (the fast path used to serve it).
+- **backend-engineer (X3, X4):** 0101 `coach_guardrail_periods` (`claimed_on`, `seen_on`, CHECK, index; RLS; notify
+  SELECT/INSERT/DELETE/UPDATE(seen_on), api SELECT/DELETE; pinned in new `db/migrate_guardrail_periods_test.go`).
+  `store/push.go`: `ObserveGuardrailPeriod` + pure `GuardrailPeriodEnds` (GREEN, a precise walk starting after
+  `claimed_on`, or `seen_on` > 14 days back delete the row; else `seen_on` = day); `ClaimGuardrail` (same signature)
+  writes the period row and the claim in one transaction; `PruneGuardrailPeriods` (15 days unseen) in notify's tick.
+  Withdrawal (`beta.go`), merge (`MergeTable`), the consent smoke script delete it; deletion cascades. X4:
+  `guardrailMayGo` reads a fresh clock before the claim and before the send; a release deletes the claim and the
+  period row claimed that day (`ReleaseNotification`, also on transport-error retries). New:
+  `TestGuardrailQuietHoursBeginBetweenClaimAndSend`, `TestGuardrailAlertsOncePerPeriodAcrossGreenAndUnknownDays`.
+  Deviation: the 14-day gap rule is only in Observe, not Claim (keeps `TestClaimGuardrailAcrossDaysAndWithdrawal`).
+  Security note: a failed release leaves a claim with no send (period silent); Observe writes nothing without a grant.
+
+### Reviews of the fix round (working tree vs 51458140), 2026-12-03
+
+code-reviewer: **no blockers**. security-privacy-reviewer: **no blockers**.
+
+| # | Sev | Finding | Fix | State |
+| --- | --- | --- | --- | --- |
+| R1 | should-fix (code) | an unobserved GREEN day (no brief that day) followed by UNKNOWN days keeps the period (`seen_on` moves, the walk runs only on YELLOW/RED days), so a RED on day 17 is suppressed | the observation carries the latest GREEN date of the brief's 14-day window; a GREEN after `claimed_on` ends the period (lead: `coach.Result.LastGreen`, `GuardrailObservation.LastGreen`; test case "a green day without a brief of its own", `TestLastGreen`, `TestGuardrailPeriodEnds` rows) | fixed |
+| R2 | should-fix (security) | `notify/coach.go:118` a failed release returns the error → redelivery logged "handle event failed" with user fields, only because of a guardrail; the retry can't send anyway | log through `WithoutFields`, return nil (lead; `TestGuardrailFailedReleaseDoesNotFailTheEvent`) | fixed |
+| R3 | should-fix (both) | D379 (marker now written by the score for every scored account, `emitted_at`), D380 (60-day lookback text; the period table, prune, gap rule; rollback must delete `coach_guardrail_periods`), SUPABASE.md (table, markers), OBSERVABILITY.md (period prune; `stale` also means the day turned during the read); judgement calls (14-day gap drop, `PauseWithoutFit`, the lost fuel block on 1.2.0 rows) unrecorded | amend D360/D379/D380 (no new D number), SUPABASE.md, OBSERVABILITY.md | fixed (lead; also SCORING.md, STATUS.md, PR body) |
+| R4 | nit (code) | Go clock (hook) vs DB clock (marker) at midnight: with the DB behind, no marker is written, the sweep's midnight marker can admit a grant given later on D | accepted: Cloud Run and Supabase clocks are NTP-synced (sub-second); the window is the skew; recorded in D379 | accepted |
+| R5 | nit (code) | a stale brief (yesterday served) records yesterday's availability under today's date | harmless: notify reads `explicit=true` (never stale) | not changed |
+| R6 | nit (security) | 0097 edited in place | not on main; PR CI's Postgres is ephemeral; no Supabase project runs unmerged migrations (deploy.yml's migrate job runs on main) | accepted |
+| R8 | nit (narrow re-review of R1/R2, no blockers) | `LastGreen > claimedOn` misses a claim day a later sync turned GREEN | `>=` (safe: a GREEN served day already ends it); `TestGuardrailPeriodEnds` row | fixed |
+| R9 | nit (narrow re-review) | a failed release is only a WARN line, already counted `quiet`; the period stays open until a GREEN day | accepted: a store error the WARN line shows; the RED-S cost is one missed alert in a period whose brief still lists the guardrail | accepted |
+| R7 | nit (security) | the period table and markers aren't exported | operational/inferred; Art. 15 access answers must list them; January privacy text names them | recorded (PR body) |
