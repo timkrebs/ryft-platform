@@ -10,10 +10,12 @@
   mirror. Go wire types `model.Coach*` (types only) so the examples decode strictly; `make check-swift FIXTURES_ONLY=1`
   decodes them with the mirror offline. `docs/SCORING.md` → Daily brief: stance, fuel term (margin max(300 kcal,
   15 %), −1.0, floor −2.5), class from target (midpoint < 9 → ZONE2_LOW) through the macro solver, confidence,
-  levers, sleep window, 28 vectors and the class table. Codex r1 (six findings, all held): the two-day gate before
+  levers, sleep window, 30 vectors and the class table. Codex r1 (six findings, all held): the two-day gate before
   every fuel signal, the balance against the rule-independent plan, pending decision work bound to its admitting
   grant, the fuel pillar under the Nutrition consent, one argument-free morning body for every stance, the class through the solver
-  (`macro_floors`). Work folder `docs/work/2026-12-03-coach-brief-contract` (plan, review, privacy note).
+  (`macro_floors`). Codex r2 (four findings, all held): the brief's availability from complete days only (E15d),
+  the Nutrition check over `yesterday`'s projection (E17b), pending work rebound on a re-consent, one guardrail
+  push per `YELLOW`-or-`RED` period. Work folder `docs/work/2026-12-03-coach-brief-contract` (plan, review, privacy note).
 - **Open.** A2 (the read) and A3 (fuel term, decision log, notification) are Codex drafts against this contract,
   after it merges. A3 sends `COACH_GUARDRAIL` (owner, 2026-12-03). The January privacy version must name
   the decision log (`privacy-note.md`) before A3 writes a row. **`today.recommendation` stays allow-list-only until

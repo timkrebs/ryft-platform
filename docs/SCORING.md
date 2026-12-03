@@ -1465,8 +1465,8 @@ part of this contract. When A3 ships the variants, the **coaching** version move
 | `R_shown` (recovery for the pillar, the levers and the `recovery_*` reason) | The recovery the user sees: the wearable recovery also while `short_history`, else the check-in's, else none. |
 | `form_state` | D331's, from `training_load` of D − 1 (parts with ≥ 21 data days). "Load above usual" = `fatigued`. |
 | `D331(D)` | D331's range in tenths before its shift, `(40 + R, 80 + R)`, or none (no `R`, or a status). |
-| `plan` | The coaching plan for D. Read (with the food log and everything derived from it) **only while the account passes the Nutrition pilot's consent check** (`n2rConsent` on `GET /v1/coaching/daily-briefing`: the account's current grant is to the privacy version in force, whatever `CONSENT_ENFORCE` says). Without it there is no plan: `fuel` `null`, `setup.missing` holds `consent`, and nothing below that reads intake or the plan applies (Codex r1 on #316, finding 4). |
-| `avail` | The coaching plan's `availability.state` for D (`periodization.CheckAvailability`, unchanged; it needs 7 credible days but does **not** read `intake_complete`, so it can be `YELLOW` or `RED` on days that do not count). |
+| `plan` | The coaching plan for D. Read (with the food log and everything derived from it) **only while the account passes the Nutrition pilot's consent check** (`n2rConsent` on `GET /v1/coaching/daily-briefing`: the account's current grant is to the privacy version in force, whatever `CONSENT_ENFORCE` says). Without it there is no plan: `fuel` `null`, `setup.missing` holds `consent`, and nothing below that reads intake or the plan applies (Codex r1 on #316, finding 4). **The same check covers what the decision log projects into `yesterday`** (a stored row is an earlier read of the plan and the food log): without it `yesterday.strain_target` is D331's range for D − 1 as served (not the row's), `yesterday.stance` is `null`, `yesterday.energy_kcal` and `energy_target_kcal` are `null`, and `effect` holds only what yesterday's load changed (no `deficit_paused`, no `carbs_raised`, no `target_lowered` from the fuel term). A row kept across a policy change (no withdrawal, so D361 keeps it) is still stored and exported, never projected (Codex r2 on #316, finding 2; vector E17b). |
+| `avail` (the brief's availability) | `periodization.CheckAvailability` (unchanged) over the plan's own inputs for D, except that every day whose feedback lacks `intake_complete: true` is passed as unlogged (`Intake` and `Carbs` nil). So it rests on **complete** intake only and needs 7 credible, complete days in the window; fewer give `UNKNOWN`, which is neither `YELLOW` nor `RED`. The plan's own `availability.state` reads every credible day (no `intake_complete`), so it can be `YELLOW` or `RED` where `avail` is `UNKNOWN`: it still shapes the plan the brief serves (its pause, its floors), never the brief's stance, range, guardrails or reasons (Codex r2 on #316, finding 1; vector E15d). The `availability_*` reasons' values are `avail`'s. |
 | `days3` | D − 3, D − 2, D − 1. A day **counts** when its intake is credible (`energy.CredibleIntake`, against `energy.MedianLogged` of D − 14 … D − 1, the 50 % cut of `Learn`), the day's feedback has `intake_complete: true`, and the day has a frozen plan with `energy_kcal > 0`. A logged fasting day is credible (as in `CredibleIntake`) and counts. |
 | `gate` (the fuel gate) | A `plan` for D and at least **2** of `days3` count; the same condition makes the fuel pillar `measured`. Every fuel signal (availability, the tag, the balance) acts on the brief only through it. |
 | `ref(d)` | The energy target of the plan the reader picks for day d **without the brief's own variants**: the frozen plan, with D295's `recovery_off` and D332's protective variant where they count. Not the variant the brief served (that would make the balance depend on the previous brief, and a paused deficit would keep itself paused while the user eats to the deficit plan). So `ref(D − 1)` is **not** `CoachYesterday.energy_target_kcal`, which is the plan as served, its variants included (vector E16). |
@@ -1483,11 +1483,14 @@ part of this contract. When A3 ships the variants, the **coaching** version move
 
 No log, no signal: with the gate closed (no plan, or fewer than 2 counting days), fuel is not low, nothing shifts,
 the stance is never `recover` (Stance, rule 2), `guardrails` is `[]` and no fuel reason is served, **whatever `avail`
-says**. Availability is computed from credible intake without `intake_complete`, so seven credible but incomplete
-logs can make it `YELLOW` (low carbohydrate on a high-strain day) or `RED`; the brief does not act on that, and a
-tagged yesterday alone does not open the gate either (Codex r1 on #316, finding 1; vectors E15a–c). The plan's own
-availability is unchanged: `fuel` still shows the plan as the plan computes it (a deficit it paused for
-`availability` stays paused, with its floors); only the brief's stance, range, guardrails and reasons ignore it.
+says**. The plan's availability is computed from credible intake without `intake_complete`, so seven credible but
+incomplete logs can make it `YELLOW` (low carbohydrate on a high-strain day) or `RED`; the brief does not act on that,
+and a tagged yesterday alone does not open the gate either (Codex r1 on #316, finding 1; vectors E15a–c). **An open
+gate does not let incomplete logs back in:** `avail` (Inputs) reads complete days only, so two complete days that
+open the gate beside five incomplete ones give `UNKNOWN`, not the plan's `YELLOW` (Codex r2 on #316, finding 1;
+vector E15d). The plan's own availability is unchanged: `fuel` still shows the plan as the plan computes it (a
+deficit it paused for `availability` stays paused, with its floors); only the brief's stance, range, guardrails and
+reasons ignore it.
 
 - **Margin, 15 % with a 300 kcal floor** (RYFT heuristic, informed by cited data). Self-report under-reports energy
   by about 12–14 % with 24-hour recalls against doubly labelled water (Subar et al. 2003, the OPEN study, *Am J
@@ -1500,7 +1503,7 @@ availability is unchanged: `fuel` still shows the plan as the plan computes it (
 - **2 of 3 days:** one day is one log; requiring all 3 would let one unlogged day hide a deficit. The same count makes
   the fuel pillar `measured`.
 - **The tag** is N2R's (`fuelMultiplier < 1`: a high or ultra day eaten below 75 % of its energy or carbohydrate
-  target). **Availability** is the plan's own guardrail, used as the plan serves it.
+  target). **Availability** is the plan's own guardrail, recomputed on complete days only (`avail`).
 - **Effect on the target:** `fuel = −10` tenths (−1.0). **Effect on the plan** (A3 variant): an active fat-loss deficit
   is paused with `deficit_reason` `fuel_low` (the plan at maintenance, as for the plan's other reasons). The plan's
   own reasons come first (first applicable wins: availability outside GREEN, race window, protective, rapid weight
@@ -1635,7 +1638,8 @@ Behaviours only: a lever never names a score to reach.
 ### Vectors
 
 `m`/`e`/`–` = measured / estimated / missing (training / recovery / fuel). Balances are against `ref`. Unless a row
-says otherwise: no status, availability `GREEN`, no session, not calibrating, `recovery.checkin` on, a usual wake time.
+says otherwise: no status, availability `GREEN` (the plan's and `avail`, every logged day complete), no session, not
+calibrating, `recovery.checkin` on, a usual wake time, the Nutrition consent check passed.
 
 | # | Inputs | Stance | Target | `shift` | Class (source) | Confidence | Levers |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -1662,11 +1666,13 @@ says otherwise: no status, availability `GREEN`, no session, not calibrating, `r
 | E12 the tag, day incomplete | as E11, D − 1 `intake_complete: false` (D − 3, D − 2 count) | `hold` | 10.0–14.0 | | `MODERATE` (12.0) | high | `sleep_window` |
 | E13 margin floor | `ref` 1,800 (15 % = 270 → margin 300); balance −290 / −310 | `hold` / `ease` | R 60: 10.0–14.0 / 9.0–13.0 | – / `fuel_low` | `MODERATE` | high | `sleep_window` / `eat_to_plan` 1, `sleep_window` |
 | E14 two counting days | R 60, `neutral`; D − 3 unlogged; D − 2, D − 1 at −450 vs 2,400 (margin 360) | `ease` | 9.0–13.0 | `fuel_low` | `MODERATE` (11.0) | high (m/m/m) | `eat_to_plan` 1 ((−900 + 0) / 3 = −300), `sleep_window` |
-| E15a availability on incomplete logs | R 60 wearable, `neutral`; `YELLOW` from 7 credible logs (the 7-day mean carbohydrate below 3 g/kg with a high-strain day in the window), every day `intake_complete: false`: 0 counting days | `hold` | 10.0–14.0 | | `MODERATE` (12.0); a fat-loss deficit stays paused with the plan's own `availability`, `guardrails` `[]` | medium (m/m/–) | `sleep_window` |
+| E15a availability on incomplete logs | R 60 wearable, `neutral`; the plan's `YELLOW` from 7 credible logs (`avail` `UNKNOWN`) (the 7-day mean carbohydrate below 3 g/kg with a high-strain day in the window), every day `intake_complete: false`: 0 counting days | `hold` | 10.0–14.0 | | `MODERATE` (12.0); a fat-loss deficit stays paused with the plan's own `availability`, `guardrails` `[]` | medium (m/m/–) | `sleep_window` |
 | E15b | as E15a with `RED` | `hold` (not `recover`) | 10.0–14.0 | | `MODERATE` (12.0); the plan's own `availability` pause and RED energy floor stay, `guardrails` `[]`, no `COACH_GUARDRAIL` | medium (m/m/–) | `sleep_window` |
 | E15c the tag alone | as E15a with `GREEN`; D − 1 counts and carries `underfueled_high_strain`, D − 3 and D − 2 do not: 1 counting day | `hold` | 10.0–14.0 | | `MODERATE` (12.0) | medium (m/m/–) | `sleep_window` |
+| E15d the gate open, availability on incomplete logs | R 60 wearable, `neutral`; 80 kg, fat-free mass 60 kg, `ref` 2,300 (margin 345). D − 2, D − 1 complete at 2,300 kcal and 300 g carbohydrate (on target, untagged): 2 counting days, the gate open, balance 0. D − 7 … D − 3 credible but incomplete at 2,000 kcal and 150 g, D − 5 high strain. The plan's availability `YELLOW` (`low_carbohydrate_availability`: 2.41 g/kg over 7 days, EA 34.8); `avail` `UNKNOWN` (2 complete days of 7). Both pinned against `periodization.CheckAvailability` at 2026-12-03 | `hold` | 10.0–14.0 | | `MODERATE` (12.0); a fat-loss deficit stays paused with the plan's own `availability`, `guardrails` `[]`, no `COACH_GUARDRAIL` | high (m/m/m) | `sleep_window` |
 | E16 the balance reads `ref`, not the served plan | R 60, `neutral`; D − 3 unlogged; D − 2, D − 1 at 1,880 against frozen 2,200 each; D − 1 was served 2,600 (its deficit paused by `fuel_low`), so `yesterday.energy_target_kcal` is 2,600: balance −320 > −330 (margin 15 % of 2,200). Against the served plan it would be −520 < −360 and fire | `hold` | 10.0–14.0 | | `MODERATE` (12.0) | high (m/m/m) | `sleep_window` |
 | E17 Nutrition consent withdrawn | R 60, `neutral`; profile and food log retained (3 days −640 vs 2,650), no current grant to the version in force | `hold` | 10.0–14.0 | | (`fuel` `null`; `setup.missing` `consent`) | medium (m/m/–) | `sleep_window` |
+| E17b policy rollover, yesterday's RED row kept | D − 1 was F5 under policy A (its row: `recover`, 6.0–10.0 at R 58, `neutral`, deficit paused, intake logged). Policy B is in force today and not yet accepted: the Nutrition check fails, nothing was withdrawn, so the row stays. Today R 60, `neutral` | `hold` | 10.0–14.0 | | (`fuel` `null`; `setup.missing` `consent`); `yesterday`: `strain_target` 9.8–13.8 (D331's range for D − 1, not the row's 6.0–10.0), `stance` `null`, `energy_kcal` and `energy_target_kcal` `null`, `effect` `[]` | medium (m/m/–) | `sleep_window` |
 
 **F2 and the plan's reason.** `deficit_reason` `fuel_low` needs Jonas's frozen plan to have an active deficit, i.e.
 availability `GREEN` (D344: no deficit without it); with availability `UNKNOWN` (EA between the severe level and the

@@ -95,20 +95,24 @@
 2. A `null` recovery is `missing`, never zero, never `build`; overall `low` is never `build`.
 3. Fuel never raises the range; total shift ≥ −2.5; RED caps at 10.0 after the fuel shift.
 4. No log, no signal: fewer than 2 counting days → no shift, fuel `missing`, **never `recover`, `guardrails` `[]`,
-   no fuel reason, no `COACH_GUARDRAIL`, whatever the plan's availability or yesterday's tag** (E15a–c).
+   no fuel reason, no `COACH_GUARDRAIL`, whatever the plan's availability or yesterday's tag** (E15a–c). **The
+   brief's availability reads complete days only** (E15d: the gate open, the plan `YELLOW`, the brief `UNKNOWN`).
 5. The balance reads the rule-independent plan (`ref`), **never `yesterday.energy_target_kcal`** (E16); the N2R
    budget and the adherence evaluation keep reading it (no stored N2R score moves).
 6. The status and the decision log count only under their naming consents; `outcome.athlete_status` likewise. **The
    fuel pillar is read only under `n2rConsent`'s check** (E17: withdrawn → 200, `fuel` null, `setup.missing`
    `consent`, fuel `missing`, D331's range). **Every producer (api, notify, scoring) calls one shared check**, with
-   `PRIVACY_POLICY_VERSION` in each template that produces brief data and its `check_cloudrun.py` rows.
+   `PRIVACY_POLICY_VERSION` in each template that produces brief data and its `check_cloudrun.py` rows. **The same
+   check withholds `yesterday`'s projection** (E17b: stored range → D331's, stance and intake `null`, no fuel effect).
 7. **Every brief sends `MORNING_SCORE_BODY_BRIEF` without arguments, whatever the stance** (the payload table at
    recovery 72: five stances, byte-equal); no brief value in logs, metrics or event payloads. `COACH_GUARDRAIL` once
-   per plan availability period, on the first day the brief lists it.
+   per guardrail period (`YELLOW` or `RED`, either), on the first day the brief lists it; `YELLOW` → `YELLOW` and
+   `YELLOW` → `RED` give byte-equal notification sequences.
 8. The decision row is idempotent on `(user, day)`; a withdrawal deletes the rows **and the pending records** in the
    same transaction; **the writer needs the admitting grant (`sameGrant`) under the lock, a grant admits only days
    that fall due after it, the outcome only updates, a merge drops the source's pending records: write → withdraw →
-   regrant → replay and end-of-D fallback → export `[]`**; rows older than 400 days are deleted, and a redrive older
+   regrant → replay and end-of-D fallback → export `[]`; a re-consent without a withdrawal rebinds pending records
+   (outcome queued under A, accept B, deliver twice → one outcome)**; rows older than 400 days are deleted, and a redrive older
    than that is refused.
 9. No field reads the entitlement; no field reads `sex`.
 10. The class from target goes through `periodization.Plan`: it may raise energy and pause a deficit with
@@ -194,3 +198,25 @@ allow-list rule in the flag table and the brief section; D359 line length.
   `RequirePolicy` (D358); §10 names the guardrail notification; one period definition (API push table and section).
 - code-reviewer: items 2–6 OK. Item 1: D361 "No outflow" still opened with the superseded rule; STATUS said "`ease`
   pushes without a range" and "brief keys"; Swift comment cited D360 for `COACH_GUARDRAIL`. All fixed.
+
+## Codex r2 (adversarial, the last round; 2026-12-03, pasted by the architect)
+
+Verdict needs-attention at a5dc62bc: two high, two medium. No r3: the architect checks the diff, the owner merges.
+
+### Verified (before fixing)
+
+| # | Finding | Holds? | Why |
+| --- | --- | --- | --- |
+| 1 | Two complete days still let incomplete logs lower the target | Holds | The r1 gate counts complete days, but `avail` stayed the plan's `CheckAvailability`, which never reads `IntakeConfirmed`. Reproduced (throwaway test against `periodization.CheckAvailability`, deleted): 80 kg, FFM 60, D − 2/D − 1 complete at 2,300 kcal and 300 g, D − 7 … D − 3 incomplete at 2,000 kcal and 150 g, D − 5 high strain → `YELLOW` (`low_carbohydrate_availability`, 2.41 g/kg, EA 34.8). Gate open → rule 1 fires → `ease` 9.0–13.0 at R 60. With incomplete days passed as unlogged → `UNKNOWN` |
+| 2 | Yesterday's stored recommendation bypasses the Nutrition check | Holds | API `CoachYesterday`: `strain_target` and `stance` from the decision log, `energy_*` from the plan and food log, with no consent condition; D361 deletes rows only on withdrawal, so a policy rollover keeps the RED row and its 6.0–10.0 while today's `fuel` is `null` |
+| 3 | Re-consent strands a queued outcome | Holds | D361 item 3 needs `sameGrant` (pending record's grant = current grant); accepting B without a withdrawal changes the current grant, so the outcome record bound to A is refused forever, while item 4 promises the outcome survives a re-consent |
+| 4 | The guardrail push exposes a severity change | Holds | API push table and section: "a change from `YELLOW` to `RED` starts a new period", so `YELLOW` → `RED` sends a second `COACH_GUARDRAIL` where `YELLOW` → `YELLOW` sends none |
+
+### Fixes
+
+| # | Change | Pinned by |
+| --- | --- | --- |
+| 1 | SCORING `avail` = `CheckAvailability` (unchanged) with every day lacking `intake_complete` passed as unlogged (7 complete days or `UNKNOWN`); the plan's own availability still shapes the plan only; fuel-term text, tag bullet, vector defaults; API `shift`, new guarantee (a guardrail ⇒ fuel `measured`; `deficit_reason` `availability` can come with `guardrails` `[]` while fuel is measured); D360 bullet, D359 stance | Vector E15d (pinned against `CheckAvailability`): `hold`, 10.0–14.0, high, `guardrails` `[]`; CheckFixtures: guardrails non-empty ⇒ fuel `measured` |
+| 2 | The Nutrition check covers `yesterday`: `strain_target` → D331's range for yesterday, `stance`/`energy_kcal`/`energy_target_kcal` `null`, `effect` load only; the row stays stored and exported. SCORING `plan` input; API field rows, a paragraph, the guarantee, the Swift comments, changelog; D358 | Vector E17b (retained `recover` 6.0–10.0 at R 58 → 9.8–13.8, `stance` `null`, `effect` `[]`); CheckFixtures: `consent` ⇒ yesterday's stance and intake `null`, no fuel effect |
+| 3 | D361 item 4: the transaction recording a new grant rebinds the account's pending records to it when its version names the log (deletes them when it does not); a record that exists survived every withdrawal, so nothing erased is rebuilt and no new day is admitted | A3 test (D361): row, outcome queued under A, accept B, deliver twice → one row with one outcome; the withdrawal replay tests stay |
+| 4 | Guardrail period = the run of days the brief's `avail` is `YELLOW` or `RED`, either; only `GREEN` ends it; `UNKNOWN` and gate-closed days neither start nor end it; `since` is its first day. API push table and section, `CoachGuardrail.since`, changelog; D358 | A3 test (API push section, D358): `YELLOW` → `YELLOW` vs `YELLOW` → `RED`, byte-equal notification sequences, one `COACH_GUARDRAIL` |

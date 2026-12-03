@@ -10224,7 +10224,12 @@ changes.
   `n2rConsent` applies to `GET /v1/coaching/daily-briefing` (the current grant is to the version in force, whatever
   `CONSENT_ENFORCE` says). Otherwise `fuel` is `null` with `setup.missing` `consent`, and the brief is D331's range
   with the load shift: a profile and a food log kept after a withdrawal must not feed a fresh recommendation the
-  pilot itself refuses to compute (SCORING vector E17). **Every producer runs the same check** (A3): the decision
+  pilot itself refuses to compute (SCORING vector E17). **The check also covers `yesterday`** (Codex r2 on #316,
+  finding 2): a decision row is an earlier read of the plan and the food log and survives a policy change (only a
+  withdrawal deletes it), so without the check `yesterday.strain_target` is D331's range for yesterday, `stance`,
+  `energy_kcal` and `energy_target_kcal` are `null`, and `effect` keeps only the load's (SCORING vector E17b: a
+  retained `recover` row at 6.0–10.0 gives 9.8–13.8 and no stance). The row stays stored and exported.
+  **Every producer runs the same check** (A3): the decision
   log row, its outcome's intake and `COACH_GUARDRAIL` are computed outside the api, and `notify` and `scoring` have
   no `PRIVACY_POLICY_VERSION` today, so A3 adds one shared store-level check that every producer calls, the env to
   each service that produces brief data (each calls `RequirePolicy`, so it refuses to start without one), and its
@@ -10253,8 +10258,11 @@ changes.
   morning notification. The stance and the range stay in the app (D361, "No outflow"). A new category
   `COACH_GUARDRAIL`: at most once per guardrail period, never in quiet hours, no health value and no argument in its
   text. **A3 sends it**, beside `MORNING_SCORE` (the owner's decision of 2026-12-03), on the first day the brief lists
-  the guardrail within the plan's availability period (none while the fuel pillar is `missing`, D360), so a gate
-  that opens late or flaps sends it once.
+  a guardrail within its guardrail period (none while the fuel pillar is `missing`, D360), so a gate that opens late
+  or flaps sends it once. **The period is the run of days the brief's availability is `YELLOW` or `RED`, either**
+  (Codex r2 on #316, finding 4): when `YELLOW` → `RED` started a new period, a second push told an escalation from a
+  guardrail that held on the lock screen. Only a `GREEN` day ends it; `CoachGuardrail.since` is its first day. A3's
+  test: `YELLOW` → `YELLOW` and `YELLOW` → `RED` give byte-equal notification sequences.
 - **What moves.** Nothing: docs and wire types. No stored score, no scoring-model version, no rescore, no migration.
 - **Rollback.** Revert the PR; no route serves these types yet.
 
@@ -10264,7 +10272,7 @@ changes.
   `SCORING.md` → **Daily brief** with vectors that include the two sample people (Mara `build` 11.2–15.2, Jonas
   `ease` 6.7–10.7) and the nine API fixtures.
 - **Stance, first match wins:** a counted status (flag and a naming consent, D332) → `paused`; availability `RED`
-  with the fuel pillar `measured` (D360's two-day gate) → `recover`; fuel low and (load above usual or recovery
+  (from complete days, D360) with the fuel pillar `measured` (D360's two-day gate) → `recover`; fuel low and (load above usual or recovery
   not high) → `ease`; recovery < 34 → `ease`; recovery ≥ 67, load not above usual, no fuel flag, overall
   confidence not `low`, not calibrating → `build`; otherwise `hold`.
   D331's recovery bands and `form_state` are the inputs, so the brief speaks Today's vocabulary (plan 4.4.3); the
@@ -10301,6 +10309,12 @@ changes.
   counting days of the last 3: without them no `fuel_low`, no `recover`, no guardrail, no fuel reason (SCORING
   vectors E15a–c: `YELLOW`, `RED` and the tag alone at recovery 60 give `hold`, 10.0–14.0, fuel `missing`). The
   plan's own availability still shapes the plan it serves; the brief only stops acting on it.
+- **The availability the brief acts on reads complete days only** (Codex r2 on #316, finding 1). An open gate is
+  not enough: two complete days on target beside five credible, incomplete low-carbohydrate days still made the
+  plan `YELLOW` and the brief `ease`. So the brief runs `CheckAvailability` (unchanged) with every day lacking
+  `intake_complete` passed as unlogged: it needs 7 complete days, else `UNKNOWN`, no signal. SCORING vector E15d
+  (pinned against `CheckAvailability`): the plan `YELLOW` at 2.41 g/kg, the brief's `UNKNOWN`, `hold`, 10.0–14.0,
+  no guardrail. The guardrail period and `since` follow the same availability (D358).
 - **The constants** (scoring-scientist): 15 % sits above self-report's usual under-reporting of about 12–14 % (Subar
   2003), and 300 kcal keeps one forgotten snack from firing on a small target; 2 of 3 days because one day is one log
   and requiring 3 would let one unlogged day hide a deficit; −1.0, the size of D331's upward step and smaller than its
@@ -10364,13 +10378,21 @@ changes.
   3. The writer, under the account's lock, writes only while the pending record exists and its grant is the same
      current grant naming the log (`sameGrant`); it deletes the record in the same transaction, and refuses a `day`
      older than today − 399 (a late dead-letter redrive). The row keeps its admitting grant id (not exported).
-  4. **The outcome only updates** an existing row, while the current grant names the log; it never inserts. A row
+  4. **A re-consent without a withdrawal re-admits what is pending** (Codex r2 on #316, finding 3: under item 3 alone
+     an outcome queued under grant A and delivered after the account accepted version B was refused, and the row
+     never got its outcome). The transaction that records the new grant, under the account's lock, **rebinds the
+     account's pending records to it** when its version names the log, and deletes them when it does not (nothing
+     could be written for them). A pending record that exists survived every withdrawal since it was queued (item 5
+     deletes them all), so a rebind rebuilds nothing erased; it carries only records that exist and admits no new
+     day (item 2 still decides what is queued). The event in flight then passes item 3 under the new grant.
+     **The outcome only updates** an existing row, while the current grant names the log; it never inserts. A row
      that exists survived every withdrawal since it was written (a withdrawal deletes them all), so a re-consent to a
      new policy version does not cost yesterday its outcome.
   5. A withdrawal deletes the account's rows and pending records in one transaction; an **account merge** drops the
      source's pending records (never rebinds them), and the rows it moves (as below) take the target's current grant.
   A3's tests: write → withdraw → regrant → replay, the end-of-D fallback and a late first final scoring →
-  `GET /v1/coach/decisions` is `[]`.
+  `GET /v1/coach/decisions` is `[]`; and write the row, queue its outcome under A, accept B (it names the log, no
+  withdrawal), deliver the outcome event twice → one row with one outcome.
   The table shape is A3's (database-engineer).
 - **Consent.** Health data (Art. 9 GDPR): written only while the account's current consent is to a privacy version
   that names it, `model.NamesCoachDecisions`, empty until the January version adds itself in the same PR as its text

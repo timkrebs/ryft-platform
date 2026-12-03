@@ -107,7 +107,15 @@ for (i, b) in briefs.enumerated() {
     if b.stance == .paused { expect(b.train.strainTarget == nil, "\(n): paused has no range") }
     if let r = b.train.strainTarget { expect(abs((r.max - r.min) - 4.0) < 0.0001 && r.min >= 0 && r.max <= 21, "\(n): range is 4.0 wide inside 0–21") }
     if b.fuel == nil { expect(b.confidence.fuel == .missing, "\(n): no plan means fuel missing") }
-    if b.setup.missing.contains(.consent) { expect(b.fuel == nil, "\(n): no consent means no plan") }
+    if b.setup.missing.contains(.consent) {
+        expect(b.fuel == nil, "\(n): no consent means no plan")
+        // Codex r2 on #316, finding 2: the check also withholds what the decision log projects into yesterday.
+        if let y = b.yesterday {
+            expect(y.stance == nil && y.energyKcal == nil && y.energyTargetKcal == nil, "\(n): no consent means no stored stance or intake for yesterday")
+            expect(!y.effect.contains(.deficitPaused) && !y.effect.contains(.carbsRaised), "\(n): no consent means no fuel effect from yesterday")
+        }
+    }
+    if !b.guardrails.isEmpty { expect(b.confidence.fuel == .measured, "\(n): a guardrail needs the fuel pillar measured") }
     if b.confidence.fuel == .missing {
         // No log, no signal (Codex r1 on #316, finding 1): without 2 counting days nothing from fuel moves the brief.
         expect(b.stance != .recover && b.guardrails.isEmpty, "\(n): fuel missing is never recover and has no guardrail")
