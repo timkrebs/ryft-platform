@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { localePath, messages, type Locale } from './i18n';
+import { messages, ownPath, type Locale } from './i18n';
 import { SITE_NAME, SITE_URL, absoluteUrl } from './site';
 
 /** Shared by the root layouts. */
@@ -27,20 +27,32 @@ type PageMeta = {
   locale: Locale;
   /** The English path, e.g. `/privacy`. */
   path: string;
+  canonicalPath?: string;
   title?: string;
   description?: string;
   /** Drafts, the styleguide, the app-link fallback and 404 stay out of search engines. */
   noindex?: boolean;
+  /** Both language versions are indexable. Paths are their respective canonicals. */
+  translations?: { en: string; de: string };
 };
 
-/** Title, description, canonical, Open Graph and Twitter for a page. English only (web D18). */
-export function pageMetadata({ locale, path, title, description, noindex }: PageMeta): Metadata {
+/** Title, description, canonical, Open Graph and Twitter for a page. */
+export function pageMetadata({
+  locale,
+  path,
+  canonicalPath = path,
+  title,
+  description,
+  noindex,
+  translations,
+}: PageMeta): Metadata {
   const t = messages(locale);
-  const url = absoluteUrl(localePath(locale, path));
+  // The page's own URL, which exists whether or not anything links to it (a draft's permalink).
+  const url = absoluteUrl(ownPath(locale, path));
   const ogTitle = title ? `${title} · ${SITE_NAME}` : `${SITE_NAME} — ${t.site.tagline}`;
   const desc = description ?? t.site.description;
   const image = {
-    url: `/og/${locale}.png`,
+    url: '/og/en.png',
     width: 1200,
     height: 630,
     alt: `${SITE_NAME} — ${t.site.tagline}`,
@@ -48,14 +60,21 @@ export function pageMetadata({ locale, path, title, description, noindex }: Page
   return {
     title: title ?? { absolute: `${SITE_NAME} — ${t.site.tagline}` },
     description: desc,
-    alternates: { canonical: url },
+    alternates: {
+      canonical: absoluteUrl(ownPath(locale, canonicalPath)),
+      languages: translations && {
+        en: absoluteUrl(translations.en),
+        de: absoluteUrl(translations.de),
+        'x-default': absoluteUrl(translations.en),
+      },
+    },
     openGraph: {
       type: 'website',
       siteName: SITE_NAME,
       url,
       title: ogTitle,
       description: desc,
-      locale: 'en_GB',
+      locale: locale === 'de' ? 'de_DE' : 'en_GB',
       images: [image],
     },
     twitter: { card: 'summary_large_image', title: ogTitle, description: desc, images: [image.url] },

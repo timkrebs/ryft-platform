@@ -1,7 +1,16 @@
 import { PageShell } from '@/components/chrome';
 import { Prose, mdxComponents } from '@/components/prose';
 import { ButtonLink, Card, Container, Label } from '@/components/ui';
-import { format, intlLocale, localePath, messages, type Locale } from '@/lib/i18n';
+import {
+  format,
+  intlLocale,
+  localePath,
+  messages,
+  ownPath,
+  pairedLocale,
+  publishedGermanPaths,
+  type Locale,
+} from '@/lib/i18n';
 import { isDraft, isVersioned, loadLegal, versionsOf, type LegalDoc } from '@/lib/legal';
 import { pageMetadata } from '@/lib/metadata';
 import { SUPPORT_EMAIL } from '@/lib/site';
@@ -9,24 +18,34 @@ import styles from './Legal.module.css';
 
 const docPath = (doc: LegalDoc, version?: string) => (version ? `/${doc}/${version}` : `/${doc}`);
 
+/**
+ * The path the language link and the navigation use: the page's own for a versioned document, the
+ * alias for a single one (its German permalink /impressum/<version> pairs with English /impressum).
+ */
+const pairPath = (doc: LegalDoc, version?: string) => docPath(doc, isVersioned(doc) ? version : undefined);
+
 export async function legalMetadata(locale: Locale, doc: LegalDoc, version?: string) {
   const { data } = await loadLegal(locale, doc, version);
-  const latest = isVersioned(doc) ? (await versionsOf(locale, doc))[0] : undefined;
-  const meta = pageMetadata({
-    locale,
-    path: docPath(doc, version),
-    title: data.title,
-    // Drafts stay out of search engines until the user publishes them.
-    noindex: isDraft(data),
-  });
-  // The newest version's permalink points at /<doc> as the canonical page.
-  if (version && version === latest) {
-    meta.alternates = {
-      ...meta.alternates,
-      canonical: pageMetadata({ locale, path: docPath(doc) }).alternates?.canonical,
-    };
+  const latest = isVersioned(doc) ? (await versionsOf(locale, doc))[0] : data.version;
+  const path = docPath(doc, version);
+  // The alias is the newest version's canonical once it is served: always in English, in German
+  // when published. A draft's permalink is its own canonical (its alias 301s to English).
+  const aliasServed = locale === 'en' || publishedGermanPaths.has(docPath(doc));
+  const canonical = version !== undefined && version === latest && aliasServed ? docPath(doc) : path;
+  const own = pairPath(doc, version);
+  const other = pairedLocale(locale, own);
+  const noindex = isDraft(data);
+  let translations;
+  if (!noindex && other) {
+    const otherVersion = isVersioned(doc) ? version : undefined;
+    if (!isDraft((await loadLegal(other, doc, otherVersion)).data)) {
+      const otherLatest = isVersioned(doc) ? (await versionsOf(other, doc))[0] : undefined;
+      const ownUrl = ownPath(locale, canonical);
+      const otherUrl = ownPath(other, version !== undefined && version === otherLatest ? docPath(doc) : own);
+      translations = locale === 'en' ? { en: ownUrl, de: otherUrl } : { de: ownUrl, en: otherUrl };
+    }
   }
-  return meta;
+  return pageMetadata({ locale, path, canonicalPath: canonical, title: data.title, noindex, translations });
 }
 
 export async function LegalPage({
@@ -48,9 +67,12 @@ export async function LegalPage({
       new Date(`${iso}T00:00:00Z`),
     );
   const draft = isDraft(data);
-  const older = versions.filter((v) => v !== shown);
+  // Every version exists in English (the root locale); a translation lists them all, and
+  // localePath() sends a version without a translation to its English permalink.
+  const allVersions = isVersioned(doc) ? await versionsOf('en', doc) : [];
+  const older = allVersions.filter((v) => v !== shown);
   return (
-    <PageShell locale={locale} path={docPath(doc, version)}>
+    <PageShell locale={locale} path={pairPath(doc, version)}>
       <Container narrow className={styles.page}>
         {draft && (
           <aside className={styles.draft} aria-labelledby="draft-title">
@@ -66,7 +88,8 @@ export async function LegalPage({
             <p className={styles.meta}>
               <span>
                 {format(t.legal.version, { version: data.version })}
-                {data.versionNote && ` (${data.versionNote})`}
+                {/* A draft is not what the app asks consent to: no note, whatever its front matter says. */}
+                {!draft && data.versionNote && ` (${data.versionNote})`}
               </span>
               <span>
                 {data.effective
@@ -89,9 +112,10 @@ export async function LegalPage({
               </span>
             </p>
           )}
-          {version && version !== current && (
+          {locale === 'en' && version && version !== current && (
             <p className={styles.archived}>
-              {t.legal.archived} <a href={localePath(locale, docPath(doc))}>{t.legal.toCurrent}</a>
+              {messages(locale).legal.archived}{' '}
+              <a href={localePath(locale, docPath(doc))}>{messages(locale).legal.toCurrent}</a>
             </p>
           )}
         </header>

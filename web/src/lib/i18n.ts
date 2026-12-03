@@ -1,28 +1,71 @@
 import en from '../../messages/en.json';
+import de from '../../messages/de.json';
+import { readGermanPaths } from '../../scripts/lib/german-paths.mjs';
 
-// English only (web D18). The locale plumbing stays so the views read the same whether or
-// not a second language comes back: `messages()`, `format()`, `localePath()` (identity).
-export const locales = ['en'] as const;
+export const locales = ['en', 'de'] as const;
 export type Locale = (typeof locales)[number];
 
 export type Messages = typeof en;
-// tests/messages.test.ts checks for empty strings.
-const dictionaries: Record<Locale, Messages> = { en };
+type GermanMessages = Pick<Messages, 'beta'> & {
+  site: Pick<Messages['site'], 'tagline' | 'description'>;
+  a11y: Pick<Messages['a11y'], 'skip' | 'home' | 'mainNav' | 'footerNav'>;
+  nav: Pick<Messages['nav'], 'how' | 'science' | 'beta'>;
+  footer: Omit<Messages['footer'], 'science' | 'beta'>;
+  legal: Omit<
+    Messages['legal'],
+    'privacyTitle' | 'termsTitle' | 'impressumTitle' | 'supportTitle' | 'archived' | 'toCurrent' | 'steps'
+  > & {
+    steps: Omit<Messages['legal']['steps'], 'alt'>;
+  };
+};
+const german: GermanMessages = de;
+/** The German paths a link may point to: `/beta` and every legal page whose file is published. */
+export const publishedGermanPaths: ReadonlySet<string> = new Set(readGermanPaths(process.cwd()).published);
 
-export function messages(locale: Locale): Messages {
-  return dictionaries[locale];
+export function messages(locale: 'en'): Messages;
+export function messages(locale: Locale): GermanMessages;
+export function messages(locale: Locale): GermanMessages {
+  return locale === 'de' ? german : en;
 }
 
-/** The URL path of `path` (written as the English path, e.g. `/privacy`); English lives at the root. */
-export function localePath(locale: Locale, path: string): string {
-  void locale;
-  return path === '/' ? '/' : path;
+/**
+ * The link rules for a set of published German paths (web D27, #312 r1): a German page is linked
+ * only once its legal file is published; until then every link goes to the English page. Exported
+ * as a function so that a test can publish a fixture.
+ */
+export function linker(published: ReadonlySet<string>) {
+  return {
+    /** Maps an English path to its German counterpart, once that page is published. */
+    localePath(locale: Locale, path: string): string {
+      return locale === 'de' && published.has(path) ? `/de${path}` : path;
+    },
+    /** A link written in German content (`/de/impressum`): kept when published, else the English page. */
+    germanHref(href: string): string {
+      const m = /^\/de(\/[^#?]*)([#?].*)?$/.exec(href);
+      if (!m) return href;
+      return published.has(m[1]) ? href : `${m[1]}${m[2] ?? ''}`;
+    },
+    /**
+     * The other language of this page, when a link to it may be shown: every German page has an
+     * English one (draft or not); an English page has a German one once it is published.
+     */
+    pairedLocale(locale: Locale, path: string): Locale | undefined {
+      if (locale === 'de') return 'en';
+      if (published.has(path)) return 'de';
+    },
+  };
+}
+
+export const { localePath, germanHref, pairedLocale } = linker(publishedGermanPaths);
+
+/** The URL path of a page in its own language, whether or not anything links to it. */
+export function ownPath(locale: Locale, path: string): string {
+  return locale === 'de' ? `/de${path}` : path;
 }
 
 /** BCP 47 tag for formatting dates and numbers. */
 export function intlLocale(locale: Locale): string {
-  void locale;
-  return 'en-GB';
+  return locale === 'de' ? 'de-DE' : 'en-GB';
 }
 
 /** Fills `{name}` placeholders. */

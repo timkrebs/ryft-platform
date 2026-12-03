@@ -11,6 +11,9 @@
   "scripts": {
     "fonts": "node scripts/fetch-fonts.mjs",
     "tokens": "node scripts/tokens.mjs",
+    "trackers": "node scripts/trackers.mjs",
+    "trackers:check": "node scripts/trackers.mjs --check",
+    "pretokens:check": "npm run trackers:check",
     "tokens:check": "node scripts/tokens.mjs --check",
     "dev": "node scripts/fetch-fonts.mjs --if-missing && node scripts/licenses.mjs --if-missing && node scripts/admin-bundle.mjs && next dev",
     "prebuild": "node scripts/fetch-fonts.mjs --if-missing && node scripts/licenses.mjs && node scripts/admin-bundle.mjs",

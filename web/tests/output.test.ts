@@ -5,7 +5,11 @@ import { describe, expect, it } from 'vitest';
 import adminConfig from '../config/admin.json';
 import fonts from '../config/fonts.json';
 import { adminPolicy, builtHashes, policy } from '../scripts/lib/csp.mjs';
-import { allExcept, firebaseJson } from '../scripts/lib/hosting.mjs';
+import { frontOf } from '../scripts/lib/german-paths.mjs';
+import { allExcept, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
+import { isBetaOpen } from '../src/lib/site';
+import de from '../messages/de.json';
+import en from '../messages/en.json';
 import tokens from '../src/styles/tokens.json';
 
 // Checks on the built site (out/). Skipped before a build unless REQUIRE_OUT=1 (CI).
@@ -153,25 +157,183 @@ describe.skipIf(!built)('built site', () => {
     const noindex = (f: string) =>
       /<meta name="robots" content="noindex/.test(readFileSync(join(OUT, f), 'utf8'));
     for (const f of ['open.html', '404.html', 'styleguide.html']) expect(noindex(f), f).toBe(true);
-    for (const f of ['privacy.html', 'terms.html', 'impressum.html', 'support.html']) {
-      const page = readFileSync(join(OUT, f), 'utf8');
-      if (/Draft — not yet in force/.test(page)) expect(noindex(f), f).toBe(true);
+    // A page is a draft by its front matter (the newest version for the aliases), not by its banner.
+    for (const doc of ['privacy', 'terms', 'impressum', 'support']) {
+      const dir = join('content/legal/en', doc);
+      const source = existsSync(dir)
+        ? join(
+            dir,
+            `${
+              readdirSync(dir)
+                .filter((n) => n.endsWith('.mdx'))
+                .map((n) => n.slice(0, -4))
+                .sort()
+                .reverse()[0]
+            }.mdx`,
+          )
+        : `${dir}.mdx`;
+      if (frontOf(source).status !== 'published') expect(noindex(`${doc}.html`), doc).toBe(true);
     }
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
     for (const p of ['/styleguide', '/open', '/404']) expect(sitemap).not.toContain(`ryftlab.de${p}<`);
     expect(sitemap).toContain('<loc>https://ryftlab.de/science</loc>');
   });
 
-  it('is English only: no German pages, no hreflang alternates (web D18)', () => {
+  // Which German pages exist as files, and which of them anything may link to (web D27, #312 r1):
+  // the aliases and permalinks come out of the export either way, the links only once published.
+  const GERMAN = [
+    'beta',
+    'privacy',
+    'privacy/2026-12-01',
+    'terms',
+    'terms/2026-11-26',
+    'impressum',
+    'impressum/2026-11-27',
+    'support',
+    'support/2026-11-26',
+  ];
+  /** The English page of a German path: a single document's permalink pairs with its alias. */
+  const englishOf = (path: string) => (/^(?:privacy|terms)\//.test(path) ? path : path.split('/')[0]);
+  const isPublishedGerman = (path: string) => germanPublished.includes(`/${path}`);
+
+  it('exports the German pages, with language links only to published ones and indexable beta alternates', () => {
     expect(existsSync(join(OUT, 'de.html'))).toBe(false);
-    expect(existsSync(join(OUT, 'de'))).toBe(false);
-    for (const f of ['index.html', 'science.html', 'privacy.html']) {
-      const page = readFileSync(join(OUT, f), 'utf8');
-      expect(page, f).not.toMatch(/hrefLang=/i);
-      expect(page, f).toContain('<html lang="en"');
-      expect(page, f).toMatch(/<link rel="canonical" href="https:\/\/ryftlab\.de[/"]/);
+    expect([...files(join(OUT, 'de'))].filter((f) => f.endsWith('.html')).sort()).toEqual(
+      GERMAN.map((path) => join(OUT, 'de', `${path}.html`)).sort(),
+    );
+    const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
+    for (const path of GERMAN) {
+      const de = readFileSync(join(OUT, 'de', `${path}.html`), 'utf8');
+      const english = englishOf(path);
+      const en = readFileSync(join(OUT, `${english}.html`), 'utf8');
+      const published = isPublishedGerman(english);
+      // A draft's own address is its permalink (its alias is a 301); a published page's is the alias.
+      const own = published ? english : path;
+      expect(de, path).toContain('<html lang="de"');
+      expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${own}"`);
+      expect(de, path).toContain('property="og:locale" content="de_DE"');
+      expect(de, path).toContain('property="og:image" content="https://ryftlab.de/og/en.png"');
+      // Every German page links to its English page; the English page links back only when published.
+      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${english}"[^>]*>English</a>`));
+      const back = new RegExp(`<a[^>]*href="/de/${english}"[^>]*>Deutsch</a>`);
+      if (published) expect(en, path).toMatch(back);
+      else expect(en, path).not.toMatch(/>Deutsch<\/a>/);
+      // The published state (the front matter, via germanPublished) decides, not the banner's text.
+      const banner = de.includes('Entwurf – noch nicht in Kraft');
+      expect(banner, path).toBe(!published);
+      if (!published) {
+        expect(de, path).toMatch(/<meta name="robots" content="noindex/);
+        expect(de, path).toContain('Welche Sprachfassung verbindlich ist, klärt der Anwalt');
+        expect(de, path).not.toContain('rel="alternate"');
+        expect(en, path).not.toContain('rel="alternate"');
+        expect(sitemap, path).not.toContain(`<loc>https://ryftlab.de/de/${path}</loc>`);
+        expect(sitemap, path).not.toContain(`<loc>https://ryftlab.de/de/${english}</loc>`);
+        // A draft is not what the app asks consent to.
+        expect(de, path).not.toContain('die App bittet dich um deine Einwilligung in diese Version');
+      }
     }
-    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).not.toContain('/de');
+    expect(isPublishedGerman('beta')).toBe(true);
+    // The note itself still shows on a published page: the English privacy text asks for consent.
+    expect(readFileSync(join(OUT, 'privacy.html'), 'utf8')).toContain(
+      'the app asks for your consent to this version',
+    );
+    for (const path of ['beta', 'de/beta']) {
+      const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
+      for (const [locale, url] of [
+        ['en', 'beta'],
+        ['de', 'de/beta'],
+        ['x-default', 'beta'],
+      ]) {
+        expect(page).toMatch(
+          new RegExp(`<link rel="alternate" hreflang="${locale}" href="https://ryftlab.de/${url}"`, 'i'),
+        );
+      }
+      expect(page).not.toMatch(/<meta name="robots" content="noindex/);
+    }
+    expect(sitemap).toContain('<loc>https://ryftlab.de/de/beta</loc>');
+    for (const path of ['index', 'science', 'privacy/2026-10-20', 'terms/2026-10-20', 'licenses']) {
+      const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
+      expect(page, path).not.toMatch(/hrefLang=/i);
+      expect(page, path).toContain('<html lang="en"');
+    }
+  });
+
+  it('links no German page that is a draft, from any exported page (web D27, #312 r1)', () => {
+    const wrong: string[] = [];
+    for (const f of html) {
+      const page = readFileSync(f, 'utf8');
+      for (const m of page.matchAll(/\bhref="(\/de(?:\/[^"#?]*)?)[#?"]/g)) {
+        const path = m[1].slice('/de'.length);
+        if (!germanPublished.includes(path)) wrong.push(`${relative(OUT, f)} → ${m[1]}`);
+      }
+    }
+    expect(wrong).toEqual([]);
+    // The draft pages themselves exist, are noindex, and the sitemap lists published pages only.
+    const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
+    const listed = [...sitemap.matchAll(/<loc>https:\/\/ryftlab\.de\/de([^<]*)<\/loc>/g)].map((m) => m[1]);
+    const aliases = germanPublished.filter((p) => !/^\/[^/]+\/[^/]+$/.test(p));
+    expect(listed.sort()).toEqual(aliases.sort());
+  });
+
+  // The export follows the environment the build ran with (the test must run with the same one):
+  // launch content only with NEXT_PUBLIC_BETA_OPEN=1 and NEXT_PUBLIC_TESTFLIGHT_URL (web D27, #312 r1).
+  it('exports the launch content only when the switch and the join link are both set', () => {
+    const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim();
+    const open = isBetaOpen(process.env.NEXT_PUBLIC_BETA_OPEN, url);
+    for (const [path, date, button, signIn, privacy, description] of [
+      [
+        'beta',
+        '1 January 2027',
+        'Open in TestFlight',
+        'Apple or Google',
+        '/privacy',
+        [en.beta.description, en.beta.preLaunch.description],
+      ],
+      // The German privacy text is linked once published; until then the English page is.
+      [
+        'de/beta',
+        '1. Januar 2027',
+        'In TestFlight öffnen',
+        'Apple oder Google',
+        germanPublished.includes('/privacy') ? '/de/privacy' : '/privacy',
+        [de.beta.description, de.beta.preLaunch.description],
+      ],
+    ] as const) {
+      const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
+      // The sources section names Google Health as a data source; the rest of the page must not
+      // mention Google before the launch.
+      const rest = page.replace(/<section id="sources"[\s\S]*?<\/section>/, '');
+      expect(page).toContain(`href="${privacy}"`);
+      expect(page).toContain('href="mailto:');
+      expect(page).not.toContain('subject=');
+      expect(page).toContain(`<meta name="description" content="${description[open ? 0 : 1]}"/>`);
+      if (open) {
+        expect(page).toContain(url!.replaceAll('&', '&amp;'));
+        expect(page).toContain(button);
+        expect(page).toContain(signIn);
+        expect(page).not.toContain(date);
+      } else {
+        expect(page).toContain(date);
+        expect(page).not.toContain(button);
+        expect(page).not.toContain('testflight.apple.com');
+        expect(page).not.toContain(signIn);
+        expect(rest).not.toContain('Google');
+      }
+    }
+  });
+
+  it('shows the TestFlight button on /open under the same condition as the beta pages', () => {
+    const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim();
+    const open = isBetaOpen(process.env.NEXT_PUBLIC_BETA_OPEN, url);
+    const page = readFileSync(join(OUT, 'open.html'), 'utf8');
+    expect(page).toContain(en.open.about);
+    if (open) {
+      expect(page).toContain(url!.replaceAll('&', '&amp;'));
+      expect(page).toContain(en.open.testflight);
+    } else {
+      expect(page).not.toContain('testflight.apple.com');
+      expect(page).not.toContain(en.open.testflight);
+    }
   });
 
   it('lists the app’s and the site’s components with their licences on /licenses', () => {

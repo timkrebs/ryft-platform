@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 const LEGAL = 'content/legal';
 // portedFrom paths are relative to the repository root (web/..); RYFT_ROOT overrides it.
 const RYFT = resolve(process.env.RYFT_ROOT ?? '..');
-const locales = ['en'] as const;
+const locales = ['en', 'de'] as const;
 
 type Front = {
   title: string;
@@ -83,6 +83,63 @@ describe('legal content', () => {
         expect.stringMatching(/^terms\//),
       ]),
     );
+  });
+
+  // A German page is the same version as its English page in a second language (web D27):
+  // no new policy version and no new consent, and it never outlives the English version.
+  describe('German translations', () => {
+    for (const rel of files('de')) {
+      it(`de/${rel} has an English page of the same version`, () => {
+        expect(existsSync(join(LEGAL, 'en', rel)), `en/${rel}`).toBe(true);
+        expect((read('de', rel).data as Front).version).toBe((read('en', rel).data as Front).version);
+      });
+    }
+
+    it('translate only the newest English version of privacy and terms', () => {
+      for (const doc of ['privacy', 'terms']) {
+        const de = files('de').filter((f) => f.startsWith(`${doc}/`));
+        const newestEn = files('en')
+          .filter((f) => f.startsWith(`${doc}/`))
+          .sort()
+          .at(-1);
+        for (const f of de) expect(f, `de/${f} is not the newest English version`).toBe(newestEn);
+      }
+    });
+
+    // #312 r1: support's deletion and withdrawal paragraphs say what privacy §8 says (the German
+    // privacy text is the reviewed port of the English one): the exceptions after deletion, what
+    // withdrawal deletes at once, and erasure on request.
+    it('de/support agrees with privacy §8 on deletion and withdrawal', () => {
+      const support = mdxText(read('de', 'support.mdx').content);
+      const privacy = files('de').find((f) => f.startsWith('privacy/'));
+      expect(privacy).toBeDefined();
+      const section8 = mdxText(read('de', privacy!).content.split('## 8.')[1].split('## 9.')[0]);
+      expect(support).not.toContain('entfernt sofort alles');
+      expect(support).not.toMatch(/die Daten bleiben, bis du das Konto löschst/);
+      for (const phrase of [
+        'RYFT-Age-Wochenwerte',
+        'Herzfrequenzzonen-Minuten',
+        'werden sofort gelöscht',
+        'ohne dein Konto zu löschen',
+        'innerhalb eines Monats',
+        'Art. 17 Abs. 1 lit. b DSGVO',
+        'höchstens 30 Tage',
+        'zufällige Kontokennung',
+        '7 Tage',
+        '14 Tage',
+        '12 Monate',
+      ]) {
+        expect(support, `support: ${phrase}`).toContain(phrase);
+        expect(section8, `privacy §8: ${phrase}`).toContain(phrase);
+      }
+    });
+
+    it('stay drafts with no effective date until the owner publishes them', () => {
+      for (const rel of files('de')) {
+        const front = read('de', rel).data as Front;
+        if (front.status === 'draft') expect(front.effective, `de/${rel}`).toBeNull();
+      }
+    });
   });
 
   for (const locale of locales) {

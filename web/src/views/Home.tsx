@@ -1,6 +1,6 @@
 import { PageShell } from '@/components/chrome';
 import { Label, SampleNote } from '@/components/ui';
-import { format, localePath, messages, type Locale } from '@/lib/i18n';
+import { format, localePath, messages } from '@/lib/i18n';
 import styles from './Home.module.css';
 
 const SCORES = {
@@ -11,7 +11,7 @@ const SCORES = {
 };
 const SCORE_IDS = ['readiness', 'recovery', 'strain', 'sleep'] as const;
 
-export function HomePage({ locale }: { locale: Locale }) {
+export function HomePage({ locale }: { locale: 'en' }) {
   const { home: t, nav } = messages(locale);
   const c = t.redesign;
   const link = (path: string) => localePath(locale, path);
@@ -196,7 +196,7 @@ function Title({ lines }: { lines: string[] }) {
   );
 }
 
-function ScoreExplorer({ locale }: { locale: Locale }) {
+function ScoreExplorer({ locale }: { locale: 'en' }) {
   const { scores: t, redesign: c } = messages(locale).home;
   const notes = {
     readiness: c.scoreHigh,
@@ -308,7 +308,7 @@ function Bars({ values, className }: { values: number[]; className: string }) {
   );
 }
 
-function FeatureCards({ locale }: { locale: Locale }) {
+function FeatureCards({ locale }: { locale: 'en' }) {
   const { features: t, redesign: c } = messages(locale).home;
   const set = t.train.sample;
   const j = t.journal;

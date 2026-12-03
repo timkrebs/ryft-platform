@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import en from '../messages/en.json';
+import de from '../messages/de.json';
 
 /** Every string in a nested object or array, with its dotted path (arrays by index). */
 function leaves(tree: unknown, prefix = ''): [string, string][] {
@@ -12,6 +13,34 @@ function leaves(tree: unknown, prefix = ''): [string, string][] {
 
 describe('UI strings', () => {
   const enKeys = new Map(leaves(en));
+
+  it('matches the English keys and placeholders used by the German pages', () => {
+    const shared = ['a11y', 'site', 'nav', 'footer', 'legal', 'beta'];
+    const englishOnly = new Set([
+      'a11y.sampleData',
+      'site.name',
+      'nav.menu',
+      'footer.science',
+      'footer.beta',
+      'legal.privacyTitle',
+      'legal.termsTitle',
+      'legal.impressumTitle',
+      'legal.supportTitle',
+      'legal.archived',
+      'legal.toCurrent',
+      'legal.steps.alt',
+    ]);
+    const expected = new Map(
+      [...enKeys].filter(([key]) => shared.includes(key.split('.')[0]) && !englishOnly.has(key)),
+    );
+    const placeholders = (value: string) => [...value.matchAll(/\{(\w+)\}/g)].map(([, key]) => key).sort();
+    const actual = new Map(leaves(de));
+    expect([...actual.keys()].sort()).toEqual([...expected.keys()].sort());
+    for (const [path, value] of actual) {
+      expect(value.trim(), path).not.toBe('');
+      expect(placeholders(value), path).toEqual(placeholders(expected.get(path)!));
+    }
+  });
 
   it('are never empty', () => {
     for (const [key, value] of enKeys) expect(value.trim(), key).not.toBe('');

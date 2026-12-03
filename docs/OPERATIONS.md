@@ -1263,7 +1263,7 @@ state (the old 14.1) can't run. Two copies remain: Secret Manager's `data-key` a
 ### 14.3. GitHub: the AWS and GHCR secrets, the old promote App's key
 
 The one step left, after D3 is merged. The workflows on main read the variables `GCP_DEPLOY`,
-`DEPLOY_HOLD_SERVICES`, `SITE_DEPLOY`, `TESTFLIGHT_URL` and `SUPPORT_EMAIL`, and the secrets
+`DEPLOY_HOLD_SERVICES`, `SITE_DEPLOY`, `TESTFLIGHT_URL`, `BETA_OPEN` and `SUPPORT_EMAIL`, and the secrets
 `SUPABASE_ANON_KEY`, `SMOKE_EMAIL` and `SMOKE_PASSWORD` (in `deploy`; D286 retired these three: the smoke
 authenticates with a Google token of `ryft-smoke` and holds no secret, **Deploy, roll back, rotate → The smoke
 authentication**). These names go:
@@ -3162,8 +3162,10 @@ hold; runbook step 10 sets it to `on`. Its jobs, in every run:
     unchanged.
 
 A run by hand always deploys the site, except while the services are held (**The hold**, above). Use
-one after `SUPPORT_EMAIL` or `TESTFLIGHT_URL` changed,
-because those aren't in `web/`. It also builds and deploys the five services from main's tip.
+one after `SUPPORT_EMAIL`, `TESTFLIGHT_URL` or `BETA_OPEN` changed,
+because those aren't in `web/`. The beta pages and `/open` show the join steps and the TestFlight
+button only when the build has both `BETA_OPEN=1` and `TESTFLIGHT_URL` (web D27); either alone keeps
+the pre-launch page. It also builds and deploys the five services from main's tip.
 `ci.yml` doesn't check the site again for a variable, so start a manual ci run before it:
 `gh workflow run ci.yml --ref main -R timkrebs/ryft-platform`. That run executes every check.
 Start `deploy.yml` only once that run is green. A red one doesn't stop later pushes from skipping the web

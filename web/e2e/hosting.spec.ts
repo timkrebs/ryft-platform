@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
+import { germanDraftAliases, germanServed } from '../scripts/lib/hosting.mjs';
 import { cspKind, fetchRaw, sitePath, values } from '../scripts/check-hosting.mjs';
 
 // What Firebase Hosting's docs leave open, settled against the emulator (web D19, design §8):
@@ -46,7 +47,10 @@ const CLASSES: [string, string][] = [
   ['/.well-known/apple-app-site-association', HOUR],
   ['/invite/abc', NO_STORE],
   ['/de', HOUR],
-  ['/de/privacy', HOUR],
+  ['/de/science', HOUR],
+  ...germanServed.map((path): [string, string] => [`/de${path}`, PAGES]),
+  // The alias of a German draft is a 301 like any other /de path (web D27, #312 r1).
+  ...germanDraftAliases.map((alias): [string, string] => [`/de${alias}`, HOUR]),
   // A 404 has the headers of the path it was asked for (nginx sent 404.html's no-cache).
   ['/x', PAGES],
 ];
@@ -88,13 +92,15 @@ test('(b) the AASA: 200, no redirect, application/json from a headers rule', asy
   expect.soft(res.body.equals(readFileSync('public/.well-known/apple-app-site-association'))).toBe(true);
 });
 
-test('(c) /de → /, /de/ → /de, /de/privacy → /privacy', async ({ baseURL }) => {
+test('(c) /de → /, /de/ → /de, /de/science → /science', async ({ baseURL }) => {
   const base = origin(baseURL);
   for (const [from, to] of [
     ['/de', '/'],
     ['/de/', '/de'],
-    ['/de/privacy', '/privacy'],
+    ['/de/privacy/', '/de/privacy'],
+    ['/de/science', '/science'],
     ['/de/privacy/2026-10-20', '/privacy/2026-10-20'],
+    ...germanDraftAliases.map((alias): [string, string] => [`/de${alias}`, alias]),
   ]) {
     const res = await fetchRaw(base, from);
     const location = values(res, 'location');
@@ -144,7 +150,7 @@ test('(e) query strings on the redirects', async ({ baseURL }) => {
   const base = origin(baseURL);
   for (const [from, to] of [
     ['/de?x=1', '/'],
-    ['/de/privacy?x=1&y=2', '/privacy'],
+    ['/de/science?x=1&y=2', '/science'],
     ['/de/?x=1', '/de'],
     ['/privacy/?x=1', '/privacy'],
     ['/admin.html?x=1', '/admin'],

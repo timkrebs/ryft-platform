@@ -233,7 +233,7 @@ strings are for one operator, live in the bundle, outside `messages/{en,de}.json
 is no `/de/admin`: the page sits outside `[locale]`, so the two-language checks do not apply
 to it.
 
-## D18 — English only; the German pages are gone (2026-11-05, kept 2026-11-14; amends D8)
+## D18 — English only; the German pages are gone (2026-11-05, kept 2026-11-14; amends D8; amended by D27)
 
 The user's decision of 2026-11-05, kept on 2026-11-14 when the restyle it was made for (light
 only, Inter; platform #142) was dropped: the site is English only, the same as the app. The
@@ -784,3 +784,73 @@ would miss. `e2e/behaviour.spec.ts` no longer reads a screenshot's `currentSrc`.
 Would change if the app's design moves again (the pin and `NOCTURNE.md` move together, in one PR) or if the
 user wants the app's own captures back on the pages (then `screenshots.mjs` is rewritten for the app's
 dark-only set, and the drawn figures stay or go).
+
+
+## D27 — German legal pages and public beta (RFT-196, 2026-12-02; amends D18)
+
+The owner's decision on 2026-12-02 for the public beta in Germany on 1 January 2027 restores
+German for the privacy policy in force and its permalink, the current terms and their permalink,
+Impressum, support and beta. The rest of the site stays English. The owner publishes the
+German legal drafts after legal review. Translation uses the English document's version,
+so the privacy version in force and recorded consent are unchanged.
+
+The German content and the beta route determine the exceptions to Hosting's language redirect.
+The generated RE2 pattern accepts the other safe paths, and its redirect and cache rules use
+the same pattern. Bare `/de` redirects to `/`. The trailing-slash redirect runs first.
+German pages get the marketing policy and normal page cache. Each pair gets language links.
+Both pages must be indexable for hreflang metadata, so today only beta has it.
+
+The tracker tables and Apple Health permission steps use a generated snapshot of
+`Content/trackers.json` at the app pin. `npm run trackers` projects the fields the pages use,
+and CI checks drift when it runs `npm run tokens:check`. The two beta pages show the opening
+date until the public TestFlight URL is set at build time.
+
+Which language binds is the lawyer's answer (RFT-156): no page says it. Each German legal page
+carries a `TODO(user)` at the top, and its draft note says only that it is a draft under review.
+A German page lists every earlier version, linking to the English permalinks (no German text
+exists for them). `tests/legal.test.ts` holds each German file to its English page's version
+and German privacy and terms to the newest English version: a new English version fails until
+its German file moves with it or is removed, so `/de/privacy` never shows an outdated text as
+the current one. While a German legal page is a draft, the English pages stay what the app links
+to for consent.
+
+Revisit when legal review clears publication, when English legal content changes and its
+translation needs review, or when the app pin changes the tracker data.
+
+**Amended 2026-12-02 (#312 r1): drafts are served at permalinks only.** The first version
+linked every German path and exempted the aliases from Hosting's 301, so a draft was public
+at `/de/privacy` and linked from the footer. Now `scripts/lib/german-paths.mjs` reads the
+German front matter and returns `served` and `published`. `/beta` is both. A permalink
+`/de/<doc>/<version>` (the file's name for privacy and terms, the front matter `version` for
+Impressum and support, which got `[version]` routes) is always served and is published when its
+file is. An alias `/de/<doc>` is served and published only when the file of the version it shows
+(the newest German one for privacy and terms) is published; until then D18's 301 to the English
+page and its `german` cache rule apply to it. The generated RE2 pattern is fed `served`, so
+publishing is a change to `status` and nothing else. Every link (`localePath`, the footer,
+the language link, links inside German content, the beta page), the sitemap and hreflang use
+`published`: a draft is linked from nowhere and every link to it goes to the English page, and an
+English legal page shows no "Deutsch" link. A draft stays `noindex`, with no hreflang, and its
+canonical is its permalink. A draft never says the app asks for consent to it: `versionNote` is
+shown on published pages only. `tests/german.test.ts` flips fixture front matter to published and
+checks the alias is served and linked; `tests/output.test.ts` checks every exported page for links
+to a draft.
+
+**Amended 2026-12-02 (#312 r1): the beta pages do not advertise access before launch.** The
+first version showed the join steps (install, "sign in with Apple or Google", the Apple Health
+steps, consent) as soon as a build existed, and the TestFlight button once the link was set. Now
+the pre-launch page is the default: the opening date (1 January 2027), "what you need", the
+sources, support and privacy, and no join or sign-in instructions, no Apple Health steps, no
+consent step and no button; its `description` and `lead` (`beta.preLaunch` in both message files)
+invite nobody to join. The launch content shows only when the build has BOTH `NEXT_PUBLIC_BETA_OPEN=1`
+(exactly "1"; the repository variable `BETA_OPEN`, passed in `ci.yml` and `deploy.yml` next to
+`TESTFLIGHT_URL`) AND `NEXT_PUBLIC_TESTFLIGHT_URL`; either alone leaves the pre-launch page
+(`isBetaOpen` in `src/lib/site.ts`, `tests/beta.test.ts`, `tests/output.test.ts` against the
+export). The sources section stays: it names Google Health only as a data source in a limit of one
+tracker, which is a fact about what reaches Apple Health, not an offer to sign in. The word
+"Google" is therefore absent from the rest of the pre-launch page, not from the page. The
+TestFlight button on `/open` (the universal-link fallback) follows the same predicate. Going live
+is two repository variables and a deploy, but only after the legal texts allow it: privacy §2/§3
+and terms §2/§4 (and support) still say the beta is by invitation and Sign in with Google is not
+offered, so their new texts (for privacy, the owner's decision on a new version) merge first and
+`BETA_OPEN` is set after (the owner's steps, platform `docs/STATUS.md`). No check ties the two
+together; the home page is unchanged.
