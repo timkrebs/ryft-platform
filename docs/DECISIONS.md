@@ -10581,3 +10581,34 @@ changes.
 
     A rollback must therefore also clear `calibration_version`/`calibration_verified_through` and
     `strain_measured`, then re-run `n2r-recompute`.
+
+## D376 — The daily brief served from existing fields; the fuel signals wait for A3 (RFT-170, RFT-204, 2026-12-03)
+
+- **Context.** Package A2 of the owner's build brief: `GET /v1/coach/brief` from fields stored today, against the
+  contract of D358–D361. The architect's brief scopes A2 as "stance **without** the fuel term (that is A3)" and also
+  asks that Jonas come out `ease` 6.7–10.7. Jonas's `ease` needs `fuel_low` (R 52 is not low; without it he is
+  `hold`, 7.7–11.7), so both cannot hold in the served brief.
+- **Decision.** The rules in `internal/scoring` (`EvaluateBrief`) take the fuel signals as inputs (`FuelLow`,
+  `AvailRED`, the `eat_to_plan` days, the fuel reasons), so the whole of SCORING → Stance, Target, Confidence and
+  Levers is pinned now, Jonas included (F2 → `ease` 6.7–10.7 with `FuelLow`). The handler passes no fuel signal:
+  A3 computes `fuel_low` (`avail` on complete days, the tag, the balance against `ref`) and plugs it in, with
+  guardrails, `eat_to_plan`, the deficit variants and the class from target. A2 computes the fuel **gate** (2 of
+  `days3` credible, complete and with a frozen plan), which decides `confidence.fuel`. Until A3 the served brief is
+  the A3-free reading of the contract (API changelog 2026-12-03, A2): Jonas `hold` 7.7–11.7, the guardrail example
+  `hold` 9.8–13.8. The API golden test masks each A3 field by name with a reason and pins the A2 value.
+- **The brief's load is sex-neutral.** The brief passes no strain sex to the rated-workout load (coaching reads sex
+  only under `NamesSexInCoaching`, D375), while `GET /v1/days` passes `StrainSex(user)`. Both lists are empty, so
+  nothing differs today; once a version names sex for Strain only, an account with rated workouts can see a
+  different `form_state` and `yesterday.strain_target` in the brief than in the day read. Decide with D375's open
+  item before any Strain-sex version ships.
+- **`yesterday` before the decision log.** `strain` from D − 1's score, `strain_target` D331's range for D − 1 (as
+  the day read computes it), `energy_kcal` the known subtotal of D − 1's food log (`null` without an item carrying
+  energy) and `energy_target_kcal` the served plan, both under the Nutrition check; `stance` `null`, `effect` `[]`.
+  A diary-only account (no plan) sees its logged energy for yesterday: covered by the current policy only while the
+  flag stays on its allow-list (security-privacy-reviewer); the January version must name the brief before the
+  flag widens (D358).
+- **The shared auth chain.** The route sits on the `/v1` mux with the shared account loader, as `GET /v1/days`
+  (the draft's private, read-only loader answered a deleted account differently and was removed).
+- **What moves.** Nothing stored: no migration (0097 unused), no scoring `ModelVersion`, no coaching version, no
+  rescore. `api` serves one new route behind a flag that is off for everyone outside its allow-list.
+- **Rollback.** Revert the PR; nothing is written.

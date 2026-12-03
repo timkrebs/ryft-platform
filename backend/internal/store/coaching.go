@@ -154,6 +154,7 @@ func (s *Store) PutCoachingFeedback(ctx context.Context, user uuid.UUID, date st
 
 type coachingPlanDay struct {
 	Plan model.CoachingPlan
+	goal string
 	// Protective is the day's plan under the sick status's protection (D332), computed for every day whatever the
 	// status; Plan is it on a date the status gate allows (sickStatusDays).
 	Protective    model.CoachingPlan
@@ -168,6 +169,7 @@ type coachingPlanDay struct {
 }
 
 type coachingData struct {
+	frozen    map[string]frozenCoachDay
 	profile   *coachingProfile
 	workouts  []wearables.Workout
 	days      []energy.Day
@@ -473,6 +475,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			frozen[earlier] = row
 		}
 	}
+	out.frozen = frozen
 	if out.sick, err = sickStatusDays(ctx, tx, user, firstKey, lastKey, namesStatus); err != nil {
 		return out, err
 	}
@@ -598,13 +601,16 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			SweatSodium: coachingVal(profile.Parameters.SweatSodium, coachingVal(profile.GoalProfile.SweatSodium, coachingVal(p.SweatSodiumMgL, 900))), Session: f.Session, LostMass: lost, WeightChange: adapt.WeightChange}
 		plan := periodization.Plan(in)
 		in.StatusSick = true
-		state := coachingPlanDay{Plan: plan, Protective: periodization.Plan(in), Load: energy.Load(out.days), Readiness: ready, Reasons: reasons,
+		state := coachingPlanDay{Plan: plan, goal: profile.Goal, Protective: periodization.Plan(in), Load: energy.Load(out.days), Readiness: ready, Reasons: reasons,
 			Physiology: phys, Adaptive: adapt, Recovery: recovery, Feedback: f, Source: source, Sport: sport}
 		if saved, ok := frozen[key]; ok && key != today {
 			state.Plan = saved.plan(withRecovery)
+			state.goal = saved.goal
 			// A row from before D332 has no protective variant: the live one stands in.
 			if protective := saved.protectivePlan(withRecovery); protective != nil {
 				state.Protective = *protective
+			} else if out.sick[key] {
+				state.goal = profile.Goal
 			}
 		}
 		// The status gate decides per date at read time, frozen or live (D332); the

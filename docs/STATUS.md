@@ -1,5 +1,22 @@
 # RYFT platform — status
 
+## RFT-170 Coach A2: the daily brief read from existing fields (2026-12-03, D376)
+
+- **Done (PR `coach: the daily brief from existing fields (RFT-170)`).** `GET /v1/coach/brief[?day=]` behind
+  `today.recommendation`, computed on read: stance, the D331 range after the load shift, confidence per pillar
+  (the fuel gate: 2 of the last 3 days credible, complete, with a frozen plan), calibration, `setup`, `stale`,
+  `recover` (the usual wake median, the planner floored to the quarter hour), levers, the `fuel` block as the frozen
+  plan serves it with its delta, `yesterday` (no decision rows yet). The Nutrition consent check gates the plan, the
+  food log and `yesterday`'s energy (E17, E17b); no `sex` read (RFT-204 stays done). Rules in
+  `internal/scoring/brief.go` take the fuel signals as inputs: F1–F9, E1–E10, E15a–c, E17 and the sleep-window rows
+  are tests, Jonas `ease` 6.7–10.7 at the rule level. The nine API examples are produced by the assembly with the
+  A3 fields masked by name. Codex drafted; lead behaviour review, code-reviewer, security-privacy-reviewer
+  (`docs/work/2026-12-03-coach-brief-read/review.md`).
+- **Open.** A3 plugs `fuel_low`, `recover`, guardrails, `eat_to_plan`, the deficit variants and the class from target
+  into `EvaluateBrief`/`BriefFuel` (D376); until then Jonas is served `hold` 7.7–11.7. The flag stays allow-list only
+  (D358). Codex r1/r2 by the architect.
+- **On merge.** `deploy.yml` rolls `api` (no migration, no flag change). Nothing for the owner to run.
+
 ## RFT-170 Coach A1: the daily brief, the contract (2026-12-03, D358–D361)
 
 - **Done (PR `docs: the daily brief contract (RFT-170)`).** `docs/API.md`: `GET /v1/coach/brief[?day=]` (behind

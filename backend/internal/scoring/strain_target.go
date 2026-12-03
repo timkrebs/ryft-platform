@@ -5,35 +5,71 @@ import "github.com/timkrebs/ryft/internal/model"
 // StrainTarget uses today's recovery and the Fitness load as of yesterday (D331).
 func StrainTarget(recovery int, source string, load *model.TrainingLoad) model.StrainTarget {
 	target := model.StrainTarget{Recovery: recovery, RecoverySource: source}
-	reason := model.ReasonRecoveryLow
-	switch {
-	case recovery >= 67:
-		reason = model.ReasonRecoveryHigh
-	case recovery >= 34:
-		reason = model.ReasonRecoveryMedium
-	}
-	target.Reasons = []string{reason}
-	shift := 0
-	if acute, chronic, ok := combinedLoad(load); ok {
-		form := float64(chronic-acute) / 10
-		state := model.FormNeutral
-		switch {
-		case acute > roundHalfUp(chronic*trainingLoadHighTenths, 10):
-			state = model.FormFatigued
-			shift = -15
-			target.Reasons = append(target.Reasons, model.ReasonLoadAboveUsual)
-		case acute < roundHalfUp(chronic*trainingLoadLowTenths, 10):
-			state = model.FormFresh
-			if recovery >= 67 {
-				shift = 10
-				target.Reasons = append(target.Reasons, model.ReasonLoadBelowUsual)
-			}
-		}
+	target.Reasons = []string{recoveryReason(recovery)}
+	acute, chronic, ok := combinedLoad(load)
+	state := loadForm(acute, chronic, ok)
+	if ok {
+		form := tenths(chronic - acute)
 		target.Form, target.FormState = &form, &state
 	}
-	target.Min = float64(min(210, max(0, 40+recovery+shift))) / 10
-	target.Max = float64(min(210, max(0, 80+recovery+shift))) / 10
+	shift, reason := targetLoadShift(recovery, state, true)
+	if reason != "" {
+		target.Reasons = append(target.Reasons, reason)
+	}
+	r := targetRange(recovery, shift)
+	target.Min, target.Max = r.Min, r.Max
 	return target
+}
+
+const (
+	recoveryHigh   = 67
+	recoveryMedium = 34
+	targetWidth    = 40
+	targetLoadDown = -15
+	targetLoadUp   = 10
+)
+
+func recoveryReason(recovery int) string {
+	switch {
+	case recovery >= recoveryHigh:
+		return model.ReasonRecoveryHigh
+	case recovery >= recoveryMedium:
+		return model.ReasonRecoveryMedium
+	default:
+		return model.ReasonRecoveryLow
+	}
+}
+
+func loadForm(acute, chronic int64, ok bool) string {
+	switch {
+	case !ok:
+		return ""
+	case acute > roundHalfUp(chronic*trainingLoadHighTenths, 10):
+		return model.FormFatigued
+	case acute < roundHalfUp(chronic*trainingLoadLowTenths, 10):
+		return model.FormFresh
+	default:
+		return model.FormNeutral
+	}
+}
+
+func targetLoadShift(recovery int, form string, allowRaise bool) (int, string) {
+	switch {
+	case form == model.FormFatigued:
+		return targetLoadDown, model.ReasonLoadAboveUsual
+	case allowRaise && form == model.FormFresh && recovery >= recoveryHigh:
+		return targetLoadUp, model.ReasonLoadBelowUsual
+	default:
+		return 0, ""
+	}
+}
+
+func targetRange(recovery, shift int) model.CoachRange {
+	lower := targetWidth + recovery + shift
+	return model.CoachRange{
+		Min: tenths(int64(min(210, max(0, lower)))),
+		Max: tenths(int64(min(210, max(0, lower+targetWidth)))),
+	}
 }
 
 // combinedLoad adds the served tenths from the parts with enough data for a state.
