@@ -12,8 +12,9 @@
   B3 tests each fix requires are in `review.md`). Plan, review, privacy lines: `docs/work/2026-12-03-plus-contract/`.
 - **Open:** B2 (Codex draft after the merge; confirms Apple's root and the leaf OID before pinning, D363), B3 (app). The
   App Store Connect steps and the privacy PR are the owner's (the PR body lists them): the privacy version in force
-  before the notification URL is set; an allow-listed App Review demo account; no offer codes until B2's link route and
-  the in-app purchase key are live. No deploy, no flag, no migration.
+  before the notification URL is set; an allow-listed App Review demo account; Apple's in-app purchase key in Secret
+  Manager before the rollout percentage leaves 0; no offer codes until B2's link route and that key are live. No
+  deploy, no flag, no migration.
 
 ## RFT-176, RFT-177, RFT-183 Core scores: in-bed-only nights first (2026-12-02, D340–D343)
 

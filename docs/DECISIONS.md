@@ -10338,7 +10338,7 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   the rows that catch duplicates are kept 30 days, and Apple's retries end after about 6.5 days. Apple treats 200–206 as success and retries a V2 notification five times (1, 12, 24, 48, 72
   hours apart) in production only; the sandbox sends once. Missed notifications are caught by a daily reconcile against
   Apple's App Store Server API (Get All Subscription Statuses), which needs Apple's in-app purchase key and is skipped
-  without one, like APNs before its key.
+  without one, like APNs before its key; the key is a precondition of selling beyond the pilot (D365).
 - **Types.** Apple's list today has 24 types; four arrived since 2025 (`METADATA_UPDATE` and `MIGRATION` on 2025-03-24,
   `RESCIND_CONSENT` on 2025-11-04, `UNCLAIM_SEATS` on 2026-11-03), and `PRICE_CHANGE` is listed without a changelog
   entry. **The plan's "Apple added two in April 2026" does not hold:** the 2026-04-27 entry adds commitment fields, no
@@ -10449,16 +10449,38 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   included) comes with it; an older transaction never overwrites it. Without this a refund that arrived while unbound
   would be lost (security review).
 - **No history: Apple decides, not an old JWS** (Codex r1 on #317: once the 60-day record is gone, a JWS saved before a
-  refund still shows months left). When the server has **no record** of a purchase and the transaction it is given
-  (from the app, or rule 1 from a webhook) has a `purchaseDate` more than 24 hours before it arrives, the purchase
-  counts only after the server has asked Apple's App Store Server API (Get All Subscription Statuses, with the in-app
-  purchase key) for its current state and applied it; while Apple cannot be asked (no key, no answer) the facts are
-  stored and nothing unlocks, the app's route answers `503` with `Retry-After` (the transaction stays unfinished), and
-  the daily reconcile retries. A transaction bought within 24 hours needs no call: no record of its purchase can have
-  been purged yet (purging takes 60 days unbound), so its JWS is the newest fact there is. Support's link always asks
-  Apple. **B2 test:** an otherwise authorised claim (the caller's own token) with a pre-refund fixture whose purchase
-  has no record and an old `purchaseDate`: with Apple stubbed as refunded, `active: false`; with Apple unavailable,
-  `503` and nothing unlocked; a fresh first purchase activates without the call.
+  refund still shows months left). When the server holds **no Apple-confirmed fact** for a purchase and the
+  transaction the app sends has a `purchaseDate` more than 24 hours before it arrives, its facts are stored
+  **unconfirmed** and unlock nothing until Apple confirms the purchase's current state: the server's call to Apple's
+  App Store Server API (Get All Subscription Statuses, with the in-app purchase key; in the request, or the daily
+  reconcile) or a notification Apple signs for the purchase after the record was made. The flag is on the record, not
+  on the request, so **sending the same JWS again never confirms it** (the internal review of this round: keyed on "no
+  record", a resend after the `503` would have found the record from the first send and skipped Apple). While Apple
+  cannot be asked, the app's route answers `503` with `Retry-After` (the transaction stays unfinished). A transaction
+  bought within 24 hours, and every fact from a notification, count as confirmed: no record of such a purchase can
+  have been purged yet (purging takes 60 days unbound), so its JWS is the newest fact there is. Support's link always
+  asks Apple. **B2 test:** an otherwise authorised claim (the caller's own token) with a pre-refund fixture whose
+  purchase has no record and an old `purchaseDate`: with Apple stubbed as refunded, `active: false`; with Apple
+  unavailable, `503` and nothing unlocked, **and the same JWS sent again is still `503`**; a later notification for
+  the purchase confirms it; a fresh first purchase activates without the call.
+- **The order of the answers** on `POST /v1/me/plus/transactions` (the internal review: a transaction can match
+  several rules): (1) verify (`400`, `413`, `422`), store the facts, confirmed or not; (2) a purchase that can unlock
+  nothing for anyone through this request (`FAMILY_SHARED`, `ASSIGNED`, a sandbox purchase not counted for the
+  caller, or one that is over by the newest facts) → `200` with the caller's `Plus`, nothing bound, so a family member
+  is never sent to support for an order ID they do not have; (3) the owner: another account `409 plus_other_account`,
+  none `409 plus_unlinked`; (4) unconfirmed and Apple not reachable → `503`; (5) bind or keep, `200`. **B2 test:** one
+  row per step, including an unbound `FAMILY_SHARED` fixture (`200`, not `409`) and an unconfirmed purchase of another
+  account (`409 plus_other_account`, not `503`).
+- **The in-app purchase key is a precondition of selling** beyond the pilot (the internal review: the no-history
+  check, the reconcile and the link route all need it). `plus.enabled` may hold accounts on its allow-list without it;
+  its rollout percentage stays 0 until the key is in Secret Manager and wired as a pinned secret (B2 adds the
+  template row and its `check_cloudrun.py` check, as for APNs). Without it a late first send answers `503` and support
+  cannot link; in the pilot the operator's grant covers a tester meanwhile.
+- **Accepted residual risk: the order ID is a bearer secret too.** It sits in Apple's receipt e-mail, which can be
+  forwarded. Support links only a purchase bound to none (a bound one answers `409`; it is never moved by a link), so
+  the worst case is that someone holding a forwarded receipt links an unlinked purchase first; the buyer then
+  contacts support, who unbinds and links again (both audited). Stronger proof (the receipt's e-mail address against
+  the requester's) is support's practice, not the route's.
 - **Set App Account Token** (App Store Server API 1.16, 2025-06-09) is used by support's link (above); it supports
   neither `FAMILY_SHARED` nor `ASSIGNED`, which unlock nothing anyway.
 - **On the wire** the token is lower case; the server compares UUIDs, never strings (Swift's `uuidString` is upper case).

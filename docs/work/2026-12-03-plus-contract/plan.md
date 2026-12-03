@@ -39,6 +39,8 @@ this branch if A1 lands first; never rebase.
 - **Unlinked purchases need support** (D365 after Codex r1): an offer code redeemed in the App Store and a restore
   after the account was deleted answer `409 plus_unlinked` until support links them by the buyer's order ID, which
   needs the in-app purchase key. Offer codes should wait until B2's link route and the key are live.
+- **The in-app purchase key is a precondition of selling** (D365): the no-history check, the reconcile and the link
+  route need it; the rollout percentage of `plus.enabled` stays 0 until it is in Secret Manager.
 - **The doc tests pin the Errors tables and `APIErrorCode` to the code's constants.** The three new codes are written
   as prose and literal bodies in Errors and next to the mirror's enum; B2 adds them to both tables and the enum with
   the constants.
