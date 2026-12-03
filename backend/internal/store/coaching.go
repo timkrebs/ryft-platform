@@ -153,8 +153,10 @@ func (s *Store) PutCoachingFeedback(ctx context.Context, user uuid.UUID, date st
 }
 
 type coachingPlanDay struct {
-	Plan model.CoachingPlan
-	goal string
+	Plan               model.CoachingPlan
+	Fit, ProtectiveFit periodization.Fit
+	version            string
+	goal               string
 	// Protective is the day's plan under the sick status's protection (D332), computed for every day whatever the
 	// status; Plan is it on a date the status gate allows (sickStatusDays).
 	Protective    model.CoachingPlan
@@ -169,13 +171,14 @@ type coachingPlanDay struct {
 }
 
 type coachingData struct {
-	frozen    map[string]frozenCoachDay
-	profile   *coachingProfile
-	workouts  []wearables.Workout
-	days      []energy.Day
-	plans     map[string]coachingPlanDay
-	forecasts map[string]float64
-	sick      map[string]bool // the dates whose plan is the protective one (sickStatusDays)
+	briefEvidence map[string]CoachFuelEvidence
+	frozen        map[string]frozenCoachDay
+	profile       *coachingProfile
+	workouts      []wearables.Workout
+	days          []energy.Day
+	plans         map[string]coachingPlanDay
+	forecasts     map[string]float64
+	sick          map[string]bool // the dates whose plan is the protective one (sickStatusDays)
 }
 
 // coachingNamesSex is the policy gate for profile sex in coaching: its own list, never Strain's (D357, D375).
@@ -302,7 +305,8 @@ type frozenCoachDay struct {
 	score            *model.N2RScore
 	// recoveryOff is the day's plan without the check-in's readiness, saved beside the plan shown when a check-in
 	// moved it (frozenPlan); nil when it did not or the flag was off at capture.
-	recoveryOff *model.CoachingPlan
+	recoveryOff                      *model.CoachingPlan
+	recoveryOffFit, protectiveOffFit periodization.Fit
 	// protective and protectiveOff are the same two under the sick status's protection (frozenPlan.Protective);
 	// protective is nil in a row captured before D332.
 	protective, protectiveOff *model.CoachingPlan
@@ -325,6 +329,20 @@ func (d frozenCoachDay) protectivePlan(withRecovery bool) *model.CoachingPlan {
 	return d.protective
 }
 
+// briefFit follows the same selection as plan and protectivePlan.
+func (d frozenCoachDay) briefFit(withRecovery, sick bool) periodization.Fit {
+	if sick {
+		if !withRecovery && d.protectiveOff != nil {
+			return d.protectiveOffFit
+		}
+		return d.state.ProtectiveFit
+	}
+	if !withRecovery && d.recoveryOff != nil {
+		return d.recoveryOffFit
+	}
+	return d.state.Fit
+}
+
 // frozenPlan is daily_energy_states.plan: the plan the user was shown and, when the flag recovery.checkin was on
 // and a check-in's readiness changed it, the plan without that readiness (recovery_off). A reader with the flag off
 // (the stored night always) restores recovery_off, so a check-in does not outlive the kill switch through a saved
@@ -337,9 +355,13 @@ func (d frozenCoachDay) protectivePlan(withRecovery bool) *model.CoachingPlan {
 // deleting the status takes effect on frozen days too, and the row says nothing about a status.
 type frozenPlan struct {
 	model.CoachingPlan
-	RecoveryOff           *model.CoachingPlan `json:"recovery_off,omitempty"`
-	Protective            *model.CoachingPlan `json:"protective,omitempty"`
-	ProtectiveRecoveryOff *model.CoachingPlan `json:"protective_recovery_off,omitempty"`
+	Fit                      periodization.Fit   `json:"fit,omitzero"`
+	RecoveryOffFit           periodization.Fit   `json:"recovery_off_fit,omitzero"`
+	ProtectiveFit            periodization.Fit   `json:"protective_fit,omitzero"`
+	ProtectiveRecoveryOffFit periodization.Fit   `json:"protective_recovery_off_fit,omitzero"`
+	RecoveryOff              *model.CoachingPlan `json:"recovery_off,omitempty"`
+	Protective               *model.CoachingPlan `json:"protective,omitempty"`
+	ProtectiveRecoveryOff    *model.CoachingPlan `json:"protective_recovery_off,omitempty"`
 }
 
 func readFrozenCoachDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, end string, asOf time.Time) (map[string]frozenCoachDay, error) {
@@ -363,6 +385,8 @@ func readFrozenCoachDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, 
 		}
 		x.state.Plan, x.recoveryOff = saved.CoachingPlan, saved.RecoveryOff
 		x.protective, x.protectiveOff = saved.Protective, saved.ProtectiveRecoveryOff
+		x.state.Fit, x.state.ProtectiveFit = saved.Fit, saved.ProtectiveFit
+		x.recoveryOffFit, x.protectiveOffFit = saved.RecoveryOffFit, saved.ProtectiveRecoveryOffFit
 		if prediction != nil {
 			if err := json.Unmarshal(prediction, &x.score); err != nil {
 				return nil, err
@@ -382,7 +406,7 @@ type coachNight struct {
 func readCoachNights(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, end string, asOf time.Time) (map[string]coachNight, error) {
 	rows, err := tx.Query(ctx, `SELECT coalesce(b.wake_date,d.day)::text,b.ln_rmssd_7d_cv,b.ln_rmssd_delta,b.rhr_delta,
 	b.swc,b.n2r_score_breakdown,d.rhr FROM
-	(SELECT * FROM nutrition.daily_biometric_baselines WHERE user_id=$1 AND wake_date BETWEEN $2::date AND $3::date AND processed_at<=$4) b
+	(SELECT user_id,wake_date,ln_rmssd_7d_cv,ln_rmssd_delta,rhr_delta,swc,n2r_score_breakdown FROM nutrition.daily_biometric_baselines WHERE user_id=$1 AND wake_date BETWEEN $2::date AND $3::date AND processed_at<=$4) b
 	FULL JOIN (SELECT day,rhr FROM public.daily_scores WHERE user_id=$1 AND day BETWEEN $2::date AND $3::date
 	AND (sleep_end IS NULL OR sleep_end<=$4)) d ON d.day=b.wake_date`, user, start, end, asOf)
 	if err != nil {
@@ -416,7 +440,7 @@ func readCoachNights(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, end 
 // first and last day to plan: every step and key below comes from them as civil dates (D375). An instant parsed in
 // the account's zone is the day before where the zone skips midnight (America/Santiago, 2026-09-06), so keys derived
 // from first and last instants lose the last day.
-func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last string, asOf time.Time, profile *coachingProfile, withRecovery bool, namesStatus func(string) bool, calendar n2rCalendar, namesSex func(string) bool) (coachingData, error) {
+func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last string, asOf time.Time, profile *coachingProfile, withRecovery bool, namesStatus func(string) bool, calendar n2rCalendar, namesSex func(string) bool, brief bool) (coachingData, error) {
 	var out coachingData
 	if profile == nil || profile.birthYear == nil {
 		return out, nil
@@ -482,6 +506,9 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 	today := asOf.In(p.Location).Format(time.DateOnly)
 	out.plans = map[string]coachingPlanDay{}
 	out.forecasts = map[string]float64{}
+	if brief {
+		out.briefEvidence = make(map[string]CoachFuelEvidence)
+	}
 	active := profile.active.Format(time.DateOnly)
 	lastMass := p.BodyMassKG
 	for key := firstKey; key <= lastKey; key = addCivilDays(key, 1) {
@@ -564,6 +591,17 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			ffm = lastMass * (1 - *profile.BodyFatPct/100)
 		}
 		ea := periodization.CheckAvailability(out.days, lastMass, ffm, sex, recovery)
+		if brief && key >= addCivilDays(lastKey, -13) {
+			var tagged bool
+			// A stored night is keyed by wake date and scores the preceding intake day.
+			if night := nights[key].score; night != nil {
+				tagged = slices.Contains(night.Tags, "underfueled_high_strain")
+			}
+			out.briefEvidence[key] = CoachFuelEvidence{
+				Availability: periodization.CompleteAvailability(out.days, lastMass, ffm, sex, recovery),
+				Tagged:       tagged,
+			}
+		}
 		input.PowerKcal = power
 		out.days = append(out.days, input)
 		if frozenDay, ok := frozen[key]; ok {
@@ -603,16 +641,21 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			Base: adapt.Base, NetExercise: netWorkout, Minutes: minutes, PeakReserve: peak, Availability: ea, Readiness: ready, ReadinessReasons: reasons,
 			SweatRate:   coachingVal(profile.SweatRate, coachingVal(p.SweatRateLPH, .8)),
 			SweatSodium: coachingVal(profile.Parameters.SweatSodium, coachingVal(profile.GoalProfile.SweatSodium, coachingVal(p.SweatSodiumMgL, 900))), Session: f.Session, LostMass: lost, WeightChange: adapt.WeightChange}
-		plan := periodization.Plan(in)
+		plan, fit := periodization.PlanWithFit(in)
 		in.StatusSick = true
-		state := coachingPlanDay{Plan: plan, goal: profile.Goal, Protective: periodization.Plan(in), Load: energy.Load(out.days), Readiness: ready, Reasons: reasons,
+		protective, protectiveFit := periodization.PlanWithFit(in)
+		state := coachingPlanDay{Plan: plan, Fit: fit, ProtectiveFit: protectiveFit, version: coachingModelVersion,
+			goal: profile.Goal, Protective: protective, Load: energy.Load(out.days), Readiness: ready, Reasons: reasons,
 			Physiology: phys, Adaptive: adapt, Recovery: recovery, Feedback: f, Source: source, Sport: sport}
 		if saved, ok := frozen[key]; ok && key != today {
 			state.Plan = saved.plan(withRecovery)
+			state.Fit = saved.briefFit(withRecovery, false)
+			state.version = saved.version
 			state.goal = saved.goal
 			// A row from before D332 has no protective variant: the live one stands in.
 			if protective := saved.protectivePlan(withRecovery); protective != nil {
 				state.Protective = *protective
+				state.ProtectiveFit = saved.briefFit(withRecovery, true)
 			} else if out.sick[key] {
 				state.goal = profile.Goal
 			}
@@ -620,7 +663,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		// The status gate decides per date at read time, frozen or live (D332); the
 		// live briefing can still describe yesterday, frozen by then.
 		if out.sick[key] {
-			state.Plan = state.Protective
+			state.Plan, state.Fit = state.Protective, state.ProtectiveFit
 		}
 		out.plans[key] = state
 	}
@@ -646,7 +689,7 @@ func plannedExerciseKcal(s *model.PlannedSession, measuredMinutes float64, dayEn
 // coachingModelVersion. 1.2.0 rows are all sex-neutral (no policy version names sex for coaching, D357); once
 // model.NamesSexInCoaching names one, a row captured under it needs its own version (or a recorded sex use) before it
 // joins this list, so a withdrawn consent does not leave sex in the seed.
-var seedingModelVersions = []string{"1.2.0"}
+var seedingModelVersions = []string{"1.2.0", "1.3.0"}
 
 // seedsForecast says a frozen day's learned expenditure may seed the next forecast.
 func (d frozenCoachDay) seedsForecast() bool {

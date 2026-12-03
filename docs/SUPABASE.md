@@ -169,6 +169,23 @@ token, and the `.p8` key must not ship in the app, so the api does it:
 Without the `APPLE_*` values the endpoint answers `501` and deletion skips this step;
 on Cloud Run `scripts/check_cloudrun.py` requires them in `deploy/run/api.yaml`.
 
+## Coach decision log (0097, 0100, D379–D380)
+
+- `coach_decisions` stores the brief and its eventual outcome for an account and
+  local day. The private grant ID records what admitted the write. The API
+  exports the row under `GET /v1/coach/decisions`. Notify keeps 400 local days.
+- `coach_decision_pending` holds the grant-bound row and outcome work. An
+  accepted naming version rebinds pending work in the grant transaction.
+  Withdrawal deletes pending work, the log and the guardrail send claims.
+- `coach_decision_due` fixes the original due moment for seven days and
+  survives a consent withdrawal. All three tables cascade on account deletion
+  and use RLS with explicit service grants.
+
+Scoring inserts due markers and pending work with its outbox transaction.
+Notify reads the brief inputs under the same nutrition account scoping as the
+API. Its additional writes are confined to the decision log. The published
+policy naming list is empty.
+
 ## Direct connections (migration 0042, D257)
 
 A provider (Garmin first, phase 2; a fake in compose) links an account by OAuth on the api and pushes

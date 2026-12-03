@@ -77,7 +77,7 @@ func TestBuildPartsArePushRoutesAndTheTickStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parts.Push) != 1 || len(parts.Ticks) != 1 || parts.Ticks[0].Name != "scoring pass" {
+	if len(parts.Push) != 1 || len(parts.Ticks) != 2 || parts.Ticks[0].Name != "coach due" || parts.Ticks[1].Name != "scoring pass" {
 		t.Fatalf("push %d, ticks %+v: want one push handling and the scoring pass", len(parts.Push), parts.Ticks)
 	}
 	if parts.Routes != nil || parts.Checks != nil {
@@ -258,22 +258,20 @@ func TestPushAnswersAfterItsPublishes(t *testing.T) {
 func TestOnScoredPublishesWithTheRequestID(t *testing.T) {
 	out := &sender{}
 	var logs bytes.Buffer
-	fn := onScored(slog.New(slog.NewJSONHandler(&logs, nil)), events.Publisher{Sender: out})
+	fn := onScored(slog.New(slog.NewJSONHandler(&logs, nil)), func(ctx context.Context, ev model.ScoredEvent, _ *time.Time) error {
+		return (events.Publisher{Sender: out}).PublishScored(ctx, ev)
+	})
 	ctx := context.Background()
 	fn(ctx, model.ScoredEvent{UserID: uuid.New(), Day: "2026-11-15"})
 	if got := out.keys(); !slices.Equal(got, []string{events.KeyScored}) {
 		t.Fatalf("sent %v", got)
 	}
-	failing := onScored(slog.New(slog.NewJSONHandler(&logs, nil)), events.Publisher{Sender: failSender{}})
+	failing := onScored(slog.New(slog.NewJSONHandler(&logs, nil)), func(context.Context, model.ScoredEvent, *time.Time) error { return errors.New("insert failed") })
 	failing(ctx, model.ScoredEvent{UserID: uuid.New(), Day: "2026-11-15"})
 	if !strings.Contains(logs.String(), `"msg":"publish scored"`) {
 		t.Errorf("a failed publish is logged: %s", logs.String())
 	}
 }
-
-type failSender struct{}
-
-func (failSender) Send(context.Context, events.Message) error { return errors.New("insert failed") }
 
 // The pass as a tick step fails only when the budget ended it: a user's error is the
 // pass's to log, so a pass that ran through is ok whatever it logged.

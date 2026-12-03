@@ -25,7 +25,7 @@ var verifiedN2RExposureVersions = []string{"1.2.0"}
 func morningN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, wake time.Time, loc *time.Location, asOf time.Time) (*model.N2RBiometrics, error) {
 	key := wake.Format(time.DateOnly)
 	rows, err := tx.Query(ctx, `SELECT calendar.day::date::text,
-		coalesce(native.rmssd,CASE WHEN to_jsonb(d)->>'hrv_metric'='rmssd' THEN d.hrv_ms END),
+		coalesce(native.rmssd,CASE WHEN d.hrv_metric='rmssd' THEN d.hrv_ms END),
 		coalesce(native.rhr,d.rhr)
 		FROM generate_series($2::date-7,$2::date,interval '1 day') calendar(day)
 		LEFT JOIN daily_scores d ON d.user_id=$1 AND d.day=calendar.day::date AND (d.sleep_end IS NULL OR d.sleep_end<=$3)

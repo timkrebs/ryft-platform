@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -147,11 +148,11 @@ func TestTodayRecommendationReads(t *testing.T) {
 
 func TestTargetRecoveryForDayWearer(t *testing.T) {
 	day := model.DailyScore{Day: "2026-12-02", Recovery: ptr(50)}
-	got, source, ok := targetRecovery(day, map[string]int{day.Day: 60})
+	got, source, ok := coach.TargetRecovery(day, map[string]int{day.Day: 60})
 	if got != 60 || source != model.RecoverySourceCheckin || !ok {
 		t.Errorf("target recovery = %d (%s, %t), want 60 (checkin, true)", got, source, ok)
 	}
-	if _, _, ok := targetRecovery(day, nil); ok {
+	if _, _, ok := coach.TargetRecovery(day, nil); ok {
 		t.Error("non-wearable night without a check-in supplied target recovery")
 	}
 }

@@ -182,38 +182,11 @@ func briefLevers(in BriefInputs, stance, form string, fuelLow bool) []model.Coac
 }
 
 // BriefFuelDay holds a completed day's intake evidence and ref(d), its reference energy.
-type BriefFuelDay struct {
-	energy.Day
-	// FrozenEnergy is ref(d) (SCORING → Inputs): the energy target of the rule-independent plan the reader picks
-	// for d (the frozen plan, with D295's recovery_off and D332's protective variant where they count), never the
-	// brief's own variants, so a loosened or paused day does not feed back into the balance (vector E16). 0 when d
-	// has no frozen plan. The name is A2's; the value is ref.
-	FrozenEnergy float64
-}
-
-// briefFuelCounting reads the 14 completed dates, oldest first (D-14 to D-1): the days with a fasting day without a
-// log as zero intake, and which of days3 (D-3, D-2, D-1) count: credible against the median of the 14, complete
-// (intake_complete), and with a frozen plan.
-func briefFuelCounting(history [14]BriefFuelDay) (days [14]energy.Day, counts [3]bool) {
-	for i, entry := range history {
-		day := entry.Day
-		if day.Fasting && day.Intake == nil {
-			zero := 0.
-			day.Intake = &zero
-		}
-		days[i] = day
-	}
-	median := energy.MedianLogged(days[:])
-	for i := range counts {
-		d := len(days) - 3 + i
-		counts[i] = days[d].IntakeConfirmed && history[d].FrozenEnergy > 0 && energy.CredibleIntake(days[d], median)
-	}
-	return days, counts
-}
+type BriefFuelDay = energy.BriefFuelDay
 
 // BriefFuelCountingDays takes 14 completed dates, oldest first (D-14 to D-1).
 func BriefFuelCountingDays(history [14]BriefFuelDay) int {
-	_, counts := briefFuelCounting(history)
+	_, counts := energy.BriefFuelCounting(history)
 	count := 0
 	for _, c := range counts {
 		if c {
@@ -225,7 +198,7 @@ func BriefFuelCountingDays(history [14]BriefFuelDay) int {
 
 // BriefFuelGate opens when the day has a plan and two recent days count.
 func BriefFuelGate(hasPlan bool, history [14]BriefFuelDay) bool {
-	return hasPlan && BriefFuelCountingDays(history) >= 2
+	return energy.BriefFuelGate(hasPlan, history)
 }
 
 // The fuel term's constants (SCORING → Fuel term; D360). RYFT heuristics informed by self-report's 12–14 %
@@ -266,7 +239,7 @@ func (t BriefFuelTerm) Inputs(in *BriefInputs) {
 // availability, kcal per kg FFM to one decimal), underfueled_yesterday (D − 1's balance, whole kcal, 1 day) when the
 // tag fired.
 func EvaluateBriefFuel(hasPlan bool, history [14]BriefFuelDay, taggedYesterday bool, avail model.Availability) BriefFuelTerm {
-	days, counts := briefFuelCounting(history)
+	days, counts := energy.BriefFuelCounting(history)
 	out := BriefFuelTerm{Reasons: []model.CoachReason{}}
 	var balance [3]float64
 	sum, ref := 0., 0.

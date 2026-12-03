@@ -1,0 +1,247 @@
+package notify
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"log/slog"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/timkrebs/ryft/internal/apns"
+	"github.com/timkrebs/ryft/internal/coach"
+	"github.com/timkrebs/ryft/internal/energy"
+	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/periodization"
+	"github.com/timkrebs/ryft/internal/scoring"
+	"github.com/timkrebs/ryft/internal/store"
+)
+
+func TestMorningBriefBodyByteEqual(t *testing.T) {
+	day := "2027-01-18"
+	want := []byte(`{"aps":{"alert":{"loc-args":[],"loc-key":"MORNING_SCORE_BODY_BRIEF","title-loc-args":["72%"],"title-loc-key":"MORNING_SCORE_TITLE"},"category":"MORNING_SCORE","mutable-content":1,"sound":"default","thread-id":"MORNING_SCORE"},"ryft":{"category":"MORNING_SCORE","day":"2027-01-18","url":"https://ryftlab.de/day/2027-01-18"}}`)
+	for i, state := range []string{model.StateBalanced, model.StateStrained, model.StateDepleted, "", model.StateBalanced} {
+		readiness := 40 + i
+		if got := Morning(day, 72, &readiness, state, time.UTC, "en", true).Payload(); !bytes.Equal(got, want) {
+			t.Fatalf("morning payload = %s", got)
+		}
+		before := Morning(day, 72, &readiness, state, time.UTC, "en", false).Payload()
+		if got := Morning(day, 72, &readiness, state, time.UTC, "en", false).Payload(); !bytes.Equal(got, before) {
+			t.Fatalf("ordinary morning payload changed: %s", got)
+		}
+	}
+}
+
+func TestGuardrailQuietPrefsExpiry(t *testing.T) {
+	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+	m := Guardrail(now.Format(time.DateOnly), now)
+	if m.Expiration() != now.Add(6*time.Hour) || len(m.BodyArgs) != 0 || len(m.TitleArgs) != 0 {
+		t.Fatalf("guardrail delivery = %+v", m)
+	}
+	prefs := model.NotificationPrefs{Categories: map[string]bool{m.Category: false},
+		QuietHours: &model.QuietHours{From: "23:00", To: "09:00"}}
+	if Allowed(prefs, m.Category) {
+		t.Fatal("muted guardrail allowed")
+	}
+	if until, quiet := QuietUntil(prefs, now); !quiet || until != now.Add(time.Hour) {
+		t.Fatalf("quiet hours ended at %s, quiet = %v", until, quiet)
+	}
+}
+
+type coachPushData struct {
+	coach.Store
+	CoachStore
+	user              model.User
+	avail             [14]model.Availability
+	noFuel, failBrief bool
+	claims            *fakeStore
+}
+
+func (f *coachPushData) Flags(context.Context) ([]model.FeatureFlag, error) {
+	out := []model.FeatureFlag{}
+	for _, name := range []string{model.FlagNutrition, model.FlagTodayRecommendation} {
+		out = append(out, model.FeatureFlag{Key: name, Enabled: true, AllowUserIDs: []uuid.UUID{f.user.ID}})
+	}
+	return out, nil
+}
+
+func (f *coachPushData) CoachSubject(context.Context, uuid.UUID) (model.User, error) {
+	return f.user, nil
+}
+func (f *coachPushData) CoachPending(context.Context, uuid.UUID, string) ([]store.CoachPending, error) {
+	return nil, nil
+}
+func (f *coachPushData) CoachBriefMorning(_ context.Context, _ uuid.UUID, _, day string, _ bool) ([]model.DailyScore, map[string]int, error) {
+	if f.failBrief {
+		return nil, nil, errors.New("private day recover 6.0–10.0")
+	}
+	r := 72
+	return []model.DailyScore{{Day: day, Recovery: &r, WearableNight: true, BaselineDays: 7}}, nil, nil
+}
+
+func (*coachPushData) TrainingLoadDays(context.Context, uuid.UUID, string, string) ([]store.TrainingLoadDay, error) {
+	return nil, nil
+}
+func (*coachPushData) TrainingLoadWorkouts(context.Context, uuid.UUID, time.Time, time.Time) ([]store.TrainingLoadWorkout, error) {
+	return nil, nil
+}
+func (*coachPushData) FirstCompletedSessionStart(context.Context, uuid.UUID) (*time.Time, error) {
+	return nil, nil
+}
+func (*coachPushData) StoredNights(context.Context, uuid.UUID, string, string) ([]store.StoredNight, error) {
+	return nil, nil
+}
+func (f *coachPushData) ReadCoachBriefNutrition(_ context.Context, _ uuid.UUID, _ string, _ time.Time, _ *time.Location,
+	grant *model.Consent, _, _, _ bool, _ func(string) bool) (store.CoachBriefNutrition, error) {
+	n := store.CoachBriefNutrition{Consented: grant != nil, HasGoal: true, HasProfile: true}
+	if grant == nil {
+		return n, nil
+	}
+	n.Plan = &store.CoachBriefPlan{CoachingPlan: model.CoachingPlan{EnergyKcal: 2300}}
+	n.Availability = f.avail
+	n.TodayEvidence.Availability = f.avail[13]
+	if !f.noFuel {
+		for i := 11; i < 14; i++ {
+			amount := 2200.
+			n.TodayEvidence.History[i] = energy.BriefFuelDay{Day: energy.Day{Intake: &amount, IntakeConfirmed: true}, FrozenEnergy: 2300}
+		}
+	}
+	return n, nil
+}
+
+func (f *coachPushData) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since string, open bool, _ *model.Consent) (bool, error) {
+	if open {
+		date, _ := time.Parse(time.DateOnly, day)
+		since = date.AddDate(0, 0, -60).Format(time.DateOnly)
+	}
+	for claim := range f.claims.claims {
+		date, category, _ := strings.Cut(claim, "/")
+		if category == model.NotifyCoachGuardrail && date >= since {
+			return false, nil
+		}
+	}
+	return f.claims.ClaimNotification(ctx, user, day, model.NotifyCoachGuardrail)
+}
+
+func coachPushRig(now *time.Time) (*Service, *coachPushData, *fakeAPNs) {
+	s, st, ap := service(*now, model.NotificationPrefs{})
+	st.recipient.Tokens = st.recipient.Tokens[:1]
+	st.recipient.Loc = time.UTC
+	r := 72
+	st.morning.Recovery = &r
+	s.Now = func() time.Time { return *now }
+	f := &coachPushData{user: model.User{ID: st.recipient.ID, TZ: "UTC", Consent: &model.Consent{ID: 1, PolicyVersion: "test"}}, claims: st}
+	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: "test"}, Now: s.Now}
+	s.CoachStore = f
+	return s, f, ap
+}
+
+func TestMorningScoreImpliesBriefMorningInput(t *testing.T) {
+	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+	s, f, ap := coachPushRig(&now)
+	day := now.Format(time.DateOnly)
+	rows, _, err := f.CoachBriefMorning(t.Context(), f.user.ID, day, day, false)
+	if err != nil || len(rows) != 1 || !coach.MorningInput(day, map[string]model.DailyScore{day: rows[0]}, nil) {
+		t.Fatal("a wearable recovery qualifies as a morning brief input")
+	}
+	f.failBrief = true
+	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: day}}); err == nil {
+		t.Fatal("guardrail read error must be retryable")
+	}
+	if len(ap.sent) != 2 || !bytes.Contains(ap.sent[1].Payload, []byte("MORNING_SCORE_BODY_BRIEF")) {
+		t.Fatal("the morning notification must be sent despite a failed brief read")
+	}
+}
+
+func TestGuardrailYellowYellowVsYellowRed(t *testing.T) {
+	sequence := func(second string) [][]byte {
+		now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+		s, f, ap := coachPushRig(&now)
+		var out [][]byte
+		for i, state := range []string{periodization.AvailabilityYellow, second} {
+			f.avail[13-i].State = periodization.AvailabilityYellow
+			f.avail[13].State = state
+			day := now.Format(time.DateOnly)
+			if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: day}}); err != nil {
+				t.Fatal(err)
+			}
+			now = now.AddDate(0, 0, 1)
+		}
+		for _, n := range ap.sent {
+			if n.PushType == apns.PushAlert {
+				out = append(out, n.Payload)
+			}
+		}
+		return out
+	}
+	hold, escalation := sequence(periodization.AvailabilityYellow), sequence(periodization.AvailabilityRed)
+	if len(hold) != 3 || !bytes.Contains(hold[1], []byte(model.NotifyCoachGuardrail)) || !reflect.DeepEqual(hold, escalation) {
+		t.Fatal("the complete alert sequence must be byte-equal across the period")
+	}
+}
+
+func TestGuardrailPeriod(t *testing.T) {
+	yellow, red, green, unknown := periodization.AvailabilityYellow, periodization.AvailabilityRed, periodization.AvailabilityGreen, periodization.AvailabilityUnknown
+	states := [14]string{green, "", yellow, unknown, "", yellow, unknown, red, "", "", "", "", "", red}
+	if i, open := scoring.GuardrailPeriod(states); i != 2 || open {
+		t.Fatalf("period starts at %d, open=%t", i, open)
+	}
+	states[0] = ""
+	if i, open := scoring.GuardrailPeriod(states); i != 2 || !open {
+		t.Fatalf("open period starts at %d, open=%t", i, open)
+	}
+	states[9] = green
+	if i, open := scoring.GuardrailPeriod(states); i != 13 || open {
+		t.Fatalf("GREEN restarted period at %d, open=%t", i, open)
+	}
+
+	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+	s, f, ap := coachPushRig(&now)
+	for day, closed := range []bool{true, false, true, false} {
+		f.noFuel = closed
+		f.avail[13-day].State = yellow
+		f.avail[13].State = red
+		if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: now.Format(time.DateOnly)}}); err != nil {
+			t.Fatal(err)
+		}
+		now = now.AddDate(0, 0, 1)
+	}
+	if ap.count(apns.PushAlert) != 5 {
+		t.Fatal("the late and flapping gate should send one guardrail")
+	}
+}
+
+func TestEndOfDayScoredSendsNoPush(t *testing.T) {
+	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+	s, f, ap := coachPushRig(&now)
+	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: now.Format(time.DateOnly), Due: model.CoachDueEndOfDay}}); err != nil || len(ap.sent) != 0 {
+		t.Fatal("end-of-day work must not send a push", err)
+	}
+}
+
+func TestNoCoachValueInLogs(t *testing.T) {
+	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+	s, f, ap := coachPushRig(&now)
+	var logs bytes.Buffer
+	s.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	f.avail[13].State = periodization.AvailabilityRed
+	all, _ := f.Flags(t.Context())
+	ev := model.ScoredEvent{UserID: f.user.ID, Day: now.Format(time.DateOnly)}
+	if err := s.guardrail(t.Context(), ev, all); err != nil || len(ap.sent) != 1 {
+		t.Fatal("expected a guardrail", err)
+	}
+	log := logs.String()
+	if !strings.Contains(log, `"category":"coach"`) {
+		t.Fatal("missing redacted category")
+	}
+	for _, sensitive := range []string{ev.Day, model.NotifyCoachGuardrail, "availability_red", "recover", "6.0", "10.0", "\"day\""} {
+		if strings.Contains(log, sensitive) {
+			t.Fatalf("log contains %q", sensitive)
+		}
+	}
+}

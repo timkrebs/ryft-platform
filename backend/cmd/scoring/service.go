@@ -5,13 +5,20 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/app"
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/events/outbox"
+	"github.com/timkrebs/ryft/internal/flags"
+	"github.com/timkrebs/ryft/internal/localday"
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
@@ -38,7 +45,8 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 	engine := scoring.NewEngine(st, d.Log)
 	engine.SetConsentMode(beta.Consent)
 	pub := events.Publisher{Sender: d.Outbox}
-	engine.OnScored(onScored(d.Log, pub))
+	enqueue := coachEnqueue(st, d.Outbox)
+	engine.OnScored(onScored(d.Log, enqueue))
 
 	handle := ingestHandler(d.Log, func(ctx context.Context, ev model.IngestedEvent) error {
 		return handleEvent(ctx, d.Log, engine, st, ev)
@@ -55,21 +63,81 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 		}, housekeeping(d.Log, st))
 	return app.Parts{
 		Push:  []app.PushRoutes{push},
-		Ticks: []eventbus.Tick{{Name: "scoring pass", Run: passStep(pass)}},
+		Ticks: []eventbus.Tick{{Name: "coach due", Run: coachDue(st, enqueue)}, {Name: "scoring pass", Run: passStep(pass)}},
 	}, nil
 }
 
-// onScored is the morning push: notify sends it when today first gets a recovery. A
-// failed write loses that one push (the day is not "first" again); the score itself is
-// stored either way.
-func onScored(log *slog.Logger, pub events.Publisher) func(context.Context, model.ScoredEvent) {
+// onScored is the morning push hook. A failed enqueue leaves the score itself stored.
+func onScored(log *slog.Logger, enqueue func(context.Context, model.ScoredEvent, *time.Time) error) func(context.Context, model.ScoredEvent) {
 	return func(ctx context.Context, ev model.ScoredEvent) {
 		if f := logx.FieldsFrom(ctx); f != nil {
 			ev.RequestID = f.RequestID
 		}
-		if err := pub.PublishScored(ctx, ev); err != nil {
-			log.ErrorContext(ctx, "publish scored", "day", ev.Day, "err", err)
+		if err := enqueue(ctx, ev, nil); err != nil {
+			log.ErrorContext(ctx, "publish scored", "op", "coach_due", coach.ErrorAttribute(err))
 		}
+	}
+}
+
+func coachEnqueue(st *store.Store, relay *outbox.Outbox) func(context.Context, model.ScoredEvent, *time.Time) error {
+	return func(ctx context.Context, ev model.ScoredEvent, due *time.Time) error {
+		msg, err := events.Scored(ev)
+		if err != nil {
+			return err
+		}
+		trigger := "scored"
+		if ev.Due == model.CoachDueEndOfDay {
+			trigger = ev.Due
+		}
+		if err := st.EnqueueCoachDue(ctx, ev.UserID, ev.Day, due, trigger, func(tx pgx.Tx) error {
+			return outbox.Insert(ctx, tx, "scoring", msg)
+		}); err != nil {
+			return err
+		}
+		relay.Flush(ctx)
+		return nil
+	}
+}
+
+func coachDue(st *store.Store, enqueue func(context.Context, model.ScoredEvent, *time.Time) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		err := st.PruneCoachDue(ctx)
+		versions := model.CoachDecisionPolicyVersions()
+		if len(versions) == 0 || err != nil {
+			return coach.SafeError(err)
+		}
+		candidates, err := st.CoachDueCandidates(ctx, versions)
+		if err != nil {
+			return coach.SafeError(err)
+		}
+		all, err := st.Flags(ctx)
+		if err != nil {
+			return coach.SafeError(err)
+		}
+		now := time.Now()
+		var result error
+		for _, candidate := range candidates {
+			if ctx.Err() != nil {
+				return coach.SafeError(ctx.Err())
+			}
+			if !flags.Enabled(all, model.FlagTodayRecommendation, candidate.User) {
+				continue
+			}
+			loc, err := coach.Location(candidate.TZ)
+			if err != nil {
+				result = err
+				continue
+			}
+			today, _ := time.Parse(time.DateOnly, now.In(loc).Format(time.DateOnly))
+			for offset := -3; offset < 0; offset++ {
+				day := today.AddDate(0, 0, offset)
+				due := localday.DayStartIn(day.Year(), day.Month(), day.Day()+1, loc)
+				if err := enqueue(ctx, model.ScoredEvent{UserID: candidate.User, Day: day.Format(time.DateOnly), Due: model.CoachDueEndOfDay}, &due); err != nil {
+					result = err
+				}
+			}
+		}
+		return coach.SafeError(result)
 	}
 }
 

@@ -10983,3 +10983,30 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   - *A legacy pause without a reason* projects `availability`, `race_window` or the open `unknown` (D358, amended).
   - The end-to-end E15d case runs through the route and the store.
   - Nothing stored moves, and there is still no migration.
+- **Closed by A3 (D379, D380):** the fuel signals, the variants, the class from target, the decision log and the notifications are served.
+
+## D379 — The decision log: notify writes it from the `scored` event; pending work, due markers (RFT-170, 2026-12-03)
+- **Context.** D361 fixes what the log is and its consent rules. A3 has to place the writer and the triggers without a
+  new topic, and make an erased day impossible to rebuild.
+- **Decision.** scoring enqueues and notify writes. The morning trigger is the `MORNING_SCORE` hook, and the
+  end-of-day trigger is a scoring tick step (end of X plus one tick, 3-day lookback). Both publish the existing `scored`
+  event (`due` field) through scoring's outbox, in one transaction with a due marker (`coach_decision_due`,
+  survives withdrawal, 7 days) and pending records (`coach_decision_pending`, grant id). A delivery drains every
+  pending record ≤ its day. The writer rechecks under `lockApply`, and the outcome only updates. notify's tick
+  deletes rows and pending records older than today−399. The brief moves to `internal/coach`. notify gets read
+  grants on the brief's inputs (0100) and `PRIVACY_POLICY_VERSION`.
+- **Rejected.** A topic to api or scoring (Terraform, and notify would still need the reads for the guardrail);
+  admission by current policy alone (D361 item 1); a marker inside the pending table (a withdrawal would erase it).
+- **What moves.** The decision log stays empty until a privacy version names it. Coaching version 1.3.0 saves the macro fit beside each frozen plan and still seeds forecasts. No scoring `ModelVersion`.
+- **Rollback.** Revert while the naming list is empty. Once a version names the log, remove it from the list so erasure and retention keep running.
+
+## D380 — The morning body by flag, the guardrail period in `notifications_sent`, one producer check (RFT-170, 2026-12-03)
+- **Context.** D358's two notifications and "every producer runs the same check".
+- **Decision.** `MORNING_SCORE_BODY_BRIEF` iff `today.recommendation` (its precondition is the brief's morning input).
+  `COACH_GUARDRAIL` is sent from the morning path. It is claimed in `notifications_sent` on the send day, only if no
+  claim exists on or after `since` (60 days back when the 14-day walk is open), defers through quiet hours, expires
+  after 6 h and is logged and counted only as `coach`. A withdrawal deletes the account's `COACH_GUARDRAIL` claims.
+  The category is served per account with the flag. `store.NutritionPilotGrant` is the one Nutrition check. `coach.Day`
+  is the only caller for the brief, and notify requires `PRIVACY_POLICY_VERSION`. scoring computes no brief value and
+  doesn't get it.
+- **Rollback.** Revert. The claims rows stay harmless.

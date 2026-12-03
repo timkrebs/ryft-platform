@@ -4,6 +4,9 @@ import (
 	"github.com/google/uuid"
 )
 
+// CoachDueEndOfDay marks a scored nudge carrying only decision-log work.
+const CoachDueEndOfDay = "end_of_day"
+
 // ScoredEvent is published (routing key scored) when a local day first gets a
 // recovery after a night with sleep (scoring → notify: the morning push). It names the
 // day and holds no health value: notify reads the score from daily_scores when it sends,
@@ -13,6 +16,7 @@ import (
 type ScoredEvent struct {
 	UserID    uuid.UUID `json:"user_id"`
 	Day       string    `json:"day"`
+	Due       string    `json:"due,omitempty"`
 	RequestID string    `json:"request_id,omitempty"`
 }
 

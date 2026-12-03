@@ -71,6 +71,9 @@ func newFrozenBriefRig(t *testing.T) frozenBriefRig {
 // still answers from the frozen rows.
 func TestReadCoachBriefNutritionFrozenDaysNeedNoLiveBiometrics(t *testing.T) {
 	r := newFrozenBriefRig(t)
+	// One counting day leaves the gate closed, so availability requires no live walk.
+	r.exec(t, `UPDATE nutrition.coaching_feedback SET data = data - 'intake_complete'
+		WHERE user_id=$1 AND day='2026-11-22'`, r.athlete)
 	read := func(ctx context.Context) (CoachBriefNutrition, error) {
 		return r.st.ReadCoachBriefNutrition(ctx, r.athlete, "2026-11-24", r.read, time.UTC, r.grant, true, true, false, namingStatusPolicy)
 	}
@@ -94,7 +97,7 @@ func TestReadCoachBriefNutritionFrozenDaysNeedNoLiveBiometrics(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a frozen day waited for the live biometrics: %v", err)
 	}
-	if got.Plan == nil || got.Plan.CarbsG < sickCarbFloor || got.Yesterday == nil || got.FrozenEnergy[13] <= 0 || !reflect.DeepEqual(got, want) {
+	if got.Plan == nil || got.Plan.CarbsG < sickCarbFloor || got.Yesterday == nil || got.TodayEvidence.History[13].FrozenEnergy <= 0 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("frozen values changed under the lock:\ngot  %+v\nwant %+v", got, want)
 	}
 }

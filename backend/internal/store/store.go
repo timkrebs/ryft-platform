@@ -27,8 +27,9 @@ import (
 // database role: the role's grants, not this type, decide which methods work in
 // which service.
 type Store struct {
-	pool  *pgxpool.Pool
-	rules ImportRules // the import's comparisons (WithImportRules)
+	pool          *pgxpool.Pool
+	rules         ImportRules       // the import's comparisons (WithImportRules)
+	CoachLogNames func(string) bool // nil uses model.NamesCoachDecisions
 }
 
 // ErrNotFound is returned by single-row reads when the row does not exist.
@@ -982,7 +983,9 @@ func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to ti
 		    AND EXISTS (SELECT 1 FROM workouts p WHERE p.user_id = d.user_id AND p.id = d.duplicate_of AND p.duplicate_of IS NULL)
 		  GROUP BY d.duplicate_of),
 		  ws AS (
-		  SELECT w.*, (w.duplicate_of IS NOT NULL AND w.source <> $4 AND EXISTS (SELECT 1 FROM workouts p
+		  SELECT w.user_id,w.id,w.activity,w.start_at,w.end_at,w.avg_hr,w.max_hr,w.energy_kcal,w.distance_m,
+		    w.source,w.strain,w.strain_measured,w.muscular_load,w.session_id,w.model_version,w.duplicate_of,w.trimp,
+		    (w.duplicate_of IS NOT NULL AND w.source <> $4 AND EXISTS (SELECT 1 FROM workouts p
 		      WHERE p.user_id = w.user_id AND p.id = w.duplicate_of AND p.duplicate_of IS NULL)) AS hidden
 		  FROM workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.start_at < $3)
 		SELECT w.id, w.activity, w.start_at, w.end_at, w.avg_hr, w.max_hr, w.energy_kcal, w.distance_m, w.source, w.strain,

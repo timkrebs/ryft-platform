@@ -204,7 +204,11 @@ func SessionCompleted(ev model.SessionCompletedEvent, dedupID string) (Message, 
 
 // Scored encodes a scored event: one id per user and day.
 func Scored(ev model.ScoredEvent) (Message, error) {
-	return encode(KeyScored, "scored", "scored:"+ev.UserID.String()+":"+ev.Day, ev)
+	id := "scored:" + ev.UserID.String() + ":" + ev.Day
+	if ev.Due == model.CoachDueEndOfDay {
+		id += ":end_of_day"
+	}
+	return encode(KeyScored, "scored", id, ev)
 }
 
 // SessionScored encodes a session.scored event: one id per session.

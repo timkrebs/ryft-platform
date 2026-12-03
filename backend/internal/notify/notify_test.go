@@ -28,7 +28,7 @@ var berlin, _ = time.LoadLocation("Europe/Berlin")
 
 func TestMorningPayload(t *testing.T) {
 	r := 78
-	m := Morning("2026-10-19", 82, &r, model.StateBalanced, berlin, "en")
+	m := Morning("2026-10-19", 82, &r, model.StateBalanced, berlin, "en", false)
 	var p struct {
 		APS struct {
 			Alert struct {
@@ -53,14 +53,14 @@ func TestMorningPayload(t *testing.T) {
 	if got := Render(m.TitleKey, m.TitleArgs, "en"); got != "Recovery 82%" {
 		t.Fatalf("title %q", got)
 	}
-	de := Morning("2026-10-19", 82, &r, model.StateDepleted, berlin, "de")
+	de := Morning("2026-10-19", 82, &r, model.StateDepleted, berlin, "de", false)
 	if Render(de.TitleKey, de.TitleArgs, "de") != "Erholung 82\u00a0%" || de.BodyKey != "MORNING_SCORE_BODY_DEPLETED" {
 		t.Fatalf("german: %+v", de)
 	}
 	if !de.Expires.Equal(time.Date(2026, 10, 20, 0, 0, 0, 0, berlin)) {
 		t.Fatalf("expires at the end of the local day: %v", de.Expires)
 	}
-	if Morning("2026-10-19", 60, nil, model.StateCalibrating, berlin, "en").BodyArgs[0] != "60" {
+	if Morning("2026-10-19", 60, nil, model.StateCalibrating, berlin, "en", false).BodyArgs[0] != "60" {
 		t.Fatal("without readiness the recovery stands in")
 	}
 }
@@ -107,8 +107,8 @@ func TestCatalog(t *testing.T) {
 	}
 	r := 70
 	now := time.Now()
-	for _, m := range []Message{Morning("d", 1, &r, model.StateBalanced, berlin, "en"), Morning("d", 1, &r, model.StateStrained, berlin, "en"),
-		Morning("d", 1, &r, model.StateDepleted, berlin, "en"), Morning("d", 1, &r, model.StateCalibrating, berlin, "en"),
+	for _, m := range []Message{Guardrail("d", now), Morning("d", 1, &r, model.StateBalanced, berlin, "en", true), Morning("d", 1, &r, model.StateBalanced, berlin, "en", false), Morning("d", 1, &r, model.StateStrained, berlin, "en", false),
+		Morning("d", 1, &r, model.StateDepleted, berlin, "en", false), Morning("d", 1, &r, model.StateCalibrating, berlin, "en", false),
 		Session("d", "s", "t", 1, 0, now, "en"), Session("d", "s", "", 1, 1, now, "en"), Session("d", "s", "t", 1, 2, now, "en"),
 		Record("d", "s", "x", model.PRE1RM, 1, now, "en"), Record("d", "s", "x", model.PRMaxWeight, 1, now, "en"),
 		Record("d", "s", "x", model.PRMaxReps, 1, now, "en"), Record("d", "s", "x", model.PRMaxVolume, 1, now, "en"),
@@ -747,7 +747,7 @@ func TestMorningExpiresAtSkippedMidnight(t *testing.T) {
 	}
 	for i, day := range []string{"2026-09-05", "2026-09-06"} {
 		want := time.Date(2026, 9, 6+i, 4-i, 0, 0, 0, time.UTC)
-		if got := Morning(day, 80, nil, model.StateBalanced, loc, "en").Expires; !got.Equal(want) {
+		if got := Morning(day, 80, nil, model.StateBalanced, loc, "en", false).Expires; !got.Equal(want) {
 			t.Errorf("%s expiry = %s, want %s", day, got, want)
 		}
 	}

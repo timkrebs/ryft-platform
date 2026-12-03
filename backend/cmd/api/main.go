@@ -259,6 +259,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("GET /v1/days", h.days)
 	api.HandleFunc("GET /v1/days/{day}", h.day)
 	api.HandleFunc("GET "+coachBriefPath, h.coachBrief)
+	api.HandleFunc("GET /v1/coach/decisions", h.coachDecisions)
 	api.HandleFunc("GET /v1/sleep", h.sleepRange)
 	api.HandleFunc("GET /v1/sleep/plan", h.sleepPlan)
 	api.HandleFunc("GET /v1/workouts", h.workouts)
@@ -446,6 +447,12 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 		profileFail(w, r, err)
 		return
 	}
+	served, err := h.st.TodayRecommendationEnabled(r.Context(), u.ID)
+	if err != nil {
+		coachBriefUnavailable(w, r, err)
+		return
+	}
+	serveGuardrailPreference(&u.Notifications, served)
 	httpx.WriteJSON(w, 200, u)
 }
 
@@ -534,6 +541,11 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 	if p.WeightKG.Value != nil {
 		p.WeightKG.Value = ptr(scoring.RoundWeightKG(*p.WeightKG.Value))
 	}
+	served, err := h.st.TodayRecommendationEnabled(r.Context(), current.ID)
+	if err != nil {
+		coachBriefUnavailable(w, r, err)
+		return
+	}
 	u, err := h.st.UpdateUserAt(r.Context(), current.ID, p, estimate, now, namesProfileBody)
 	if errors.Is(err, store.ErrProfileConsentRequired) {
 		profileConsentRequired(w, r)
@@ -552,6 +564,7 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 		profileFail(w, r, err)
 		return
 	}
+	serveGuardrailPreference(&u.Notifications, served)
 	httpx.WriteJSON(w, 200, u)
 }
 

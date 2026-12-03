@@ -1,5 +1,20 @@
 # RYFT platform — status
 
+## RFT-170 Coach A3: fuel, decisions and notifications (2026-12-03, D379–D380)
+
+- **Done.** The daily brief uses the complete-day fuel term and serves the plan
+  variants. Nutrition's daily briefing shares the plan while
+  `today.recommendation` is on. The decision export, due and retention steps,
+  and the two push changes are wired. Six-hour guardrail alerts share a period
+  across YELLOW and RED. Coaching 1.3.0 keeps the verified forecast seed.
+- **Open.** Run the database-backed tests on PostgreSQL 17 in CI. The January
+  privacy change must name the decision log before rows are written. A4 ships
+  the push catalog keys before the operator widens the flag.
+- **On merge.** `deploy.yml` applies migrations 0097 and 0100, then rolls the
+  services. Notify renders `PRIVACY_POLICY_VERSION` and 512 MiB. The Pub/Sub
+  topology and rollout flags stay as configured. Check the workflow with
+  `gh run list --workflow deploy.yml --branch main --limit 1`.
+
 ## RFT-170 Coach A2: the daily brief read from existing fields (2026-12-03, D376)
 
 - **Done (PR `coach: the daily brief from existing fields (RFT-170)`).** `GET /v1/coach/brief[?day=]` behind

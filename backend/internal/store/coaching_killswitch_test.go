@@ -175,3 +175,41 @@ func TestFrozenPlanDoesNotOutliveTheKillSwitch(t *testing.T) {
 			adherence[a], adherence[b], off.plan.CarbsG, shown.plan.CarbsG)
 	}
 }
+
+func TestVariantsLeaveN2RAndAdherence(t *testing.T) {
+	r := newFrozenBriefRig(t)
+	const day = "2026-11-24"
+	observe := func() (model.N2RScore, string) {
+		t.Helper()
+		var result model.N2RScore
+		err := r.st.nutritionTx(t.Context(), r.athlete, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			profile, err := readN2RProfile(t.Context(), tx, r.athlete, false)
+			if err != nil {
+				return err
+			}
+			history, err := readN2RHistoryWith(t.Context(), tx, r.athlete, *profile, "2026-11-23", day, r.read, false)
+			if err != nil {
+				return err
+			}
+			result = history.n2r("2026-11-23", false)
+			return writeCoachingEvaluation(t.Context(), tx, r.athlete, day, time.UTC, r.read, history, false)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var evaluation string
+		if err := r.root.QueryRow(t.Context(), `SELECT to_jsonb(e)::text FROM nutrition.model_evaluation_logs e
+			WHERE user_id=$1 AND day='2026-11-23'`, r.athlete).Scan(&evaluation); err != nil {
+			t.Fatal(err)
+		}
+		return result, evaluation
+	}
+	with, before := observe()
+	r.exec(t, `UPDATE nutrition.daily_energy_states SET plan=plan-'fit'-'recovery_off_fit'-'protective_fit'-'protective_recovery_off_fit'
+		WHERE user_id=$1`, r.athlete)
+	r.exec(t, `DELETE FROM nutrition.model_evaluation_logs WHERE user_id=$1`, r.athlete)
+	without, after := observe()
+	if !reflect.DeepEqual(with, without) || before != after {
+		t.Fatal("adding the brief fits changed the N2R budget or the adherence evaluation")
+	}
+}

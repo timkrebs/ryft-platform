@@ -100,6 +100,9 @@ func FitOf(in Input) Fit {
 	return fit
 }
 
+// PlanWithFit returns the plan and the macro fit used to produce it.
+func PlanWithFit(in Input) (model.CoachingPlan, Fit) { return plan(in) }
+
 func plan(in Input) (model.CoachingPlan, Fit) {
 	class := SessionClass(in)
 	risk := in.Availability.State

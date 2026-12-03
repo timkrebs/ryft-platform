@@ -20,6 +20,9 @@ func prefsOf(stored map[string]bool, from, to *string) model.NotificationPrefs {
 		on, set := stored[c]
 		p.Categories[c] = !set || on
 	}
+	if on, exists := stored[model.NotifyCoachGuardrail]; exists {
+		p.Categories[model.NotifyCoachGuardrail] = on
+	}
 	if from != nil && to != nil {
 		p.QuietHours = &model.QuietHours{From: *from, To: *to}
 	}
@@ -321,4 +324,29 @@ func (s *Store) MorningScore(ctx context.Context, userID uuid.UUID, day string) 
 		return m, ErrNotFound
 	}
 	return m, err
+}
+
+// ClaimGuardrail serializes claims across days and rechecks the grant used by the brief (D380).
+func (s *Store) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since string, open bool, grant *model.Consent) (bool, error) {
+	var claimed bool
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+			return err
+		}
+		current, err := currentConsent(ctx, tx, user)
+		if err != nil || current == nil || !sameGrant(current, grant) {
+			return err
+		}
+		on, err := todayRecommendationOn(ctx, tx, user)
+		if err != nil || !on {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO notifications_sent (user_id,day,category)
+			SELECT $1,$2::date,$5 WHERE NOT EXISTS (SELECT FROM notifications_sent
+				WHERE user_id=$1 AND category=$5 AND day>=CASE WHEN $4::bool THEN $2::date-60 ELSE $3::date END)
+			ON CONFLICT DO NOTHING`, user, day, since, open, model.NotifyCoachGuardrail)
+		claimed = tag.RowsAffected() != 0
+		return err
+	})
+	return claimed, err
 }

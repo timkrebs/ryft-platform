@@ -102,6 +102,22 @@ func NamesAthleteStatus(version string) bool {
 	return false
 }
 
+// Add a version in the same PR as the text naming the decision log (D361).
+const coachDecisionPolicyVersions = ""
+
+// CoachDecisionPolicyVersions lists the policies that name the decision log.
+func CoachDecisionPolicyVersions() []string { return strings.Fields(coachDecisionPolicyVersions) }
+
+// NamesCoachDecisions reports whether the policy version covers the decision log.
+func NamesCoachDecisions(version string) bool {
+	for named := range strings.FieldsSeq(coachDecisionPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
 // Space-separated policy versions whose text names RYFT Age (D336).
 // Add each naming version in the same PR as its privacy text. 2026-12-01 is the first (D337).
 const ryftAgePolicyVersions = "2026-12-01"

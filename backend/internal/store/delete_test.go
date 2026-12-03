@@ -92,6 +92,9 @@ func owned(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) int {
 		(SELECT count(*) FROM provider_inbox WHERE user_id=$1) + (SELECT count(*) FROM smoke_account WHERE user_id=$1) +
 		(SELECT count(*) FROM athlete_status_periods WHERE user_id=$1) +
 		(SELECT count(*) FROM ryft_age_weeks WHERE user_id=$1) +
+		(SELECT count(*) FROM coach_decisions WHERE user_id=$1) +
+		(SELECT count(*) FROM coach_decision_pending WHERE user_id=$1) +
+		(SELECT count(*) FROM coach_decision_due WHERE user_id=$1) +
 		(SELECT count(*) FROM recovery_checkins WHERE user_id=$1) + (SELECT count(*) FROM workout_ratings WHERE user_id=$1)`, id).Scan(&n)
 	if err != nil {
 		t.Fatal(err)
@@ -105,6 +108,20 @@ func seedUser(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) {
 	now := time.Now().UTC().Truncate(time.Second)
 	if _, err := st.EnsureUser(ctx, Identity{ID: id, Email: "a@example.com"}); err != nil {
 		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, id, "test-policy", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`INSERT INTO coach_decisions(user_id,day,brief,model_version,coaching_version,grant_id)
+			SELECT $1,current_date,'{}','test','test',id FROM consents WHERE user_id=$1`,
+		`INSERT INTO coach_decision_pending(user_id,day,kind,grant_id)
+			SELECT $1,current_date,'row',id FROM consents WHERE user_id=$1`,
+		`INSERT INTO coach_decision_due(user_id,day,due_at,trigger) VALUES ($1,current_date,now(),'scored')`,
+	} {
+		if _, err := pool.Exec(ctx, query, id); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// An event for the account waiting in (or published from) the outbox (D101).
 	if _, err := pool.Exec(ctx, `INSERT INTO outbox (publisher, user_id, routing_key, payload) VALUES ('ingest', $1, 'ingested', '{}')`, id); err != nil {

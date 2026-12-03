@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/apns"
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
@@ -39,10 +40,12 @@ type Sender interface {
 
 // Service turns scoring's events and the stale check into pushes.
 type Service struct {
-	St   Store
-	APNs Sender // nil: no APNs key configured; nothing is sent or claimed
-	Log  *slog.Logger
-	Now  func() time.Time
+	St         Store
+	APNs       Sender // nil: no APNs key configured; nothing is sent or claimed
+	Log        *slog.Logger
+	Now        func() time.Time
+	Coach      *coach.Coach
+	CoachStore CoachStore
 
 	refreshMu   sync.Mutex
 	lastRefresh map[refreshKey]time.Time
@@ -75,14 +78,21 @@ const (
 const dayLayout = "2006-01-02"
 
 func count(category, result string) {
-	metrics.PushNotifications.WithLabelValues(category, result).Inc()
+	metrics.PushNotifications.WithLabelValues(categoryLabel(category), result).Inc()
+}
+
+func categoryLabel(category string) string {
+	if category == model.NotifyCoachGuardrail {
+		return "coach"
+	}
+	return category
 }
 
 // Handle is one event from ConsumeNotify.
 func (s *Service) Handle(ctx context.Context, m events.NotifyMessage) error {
 	switch {
 	case m.Scored != nil:
-		return s.morning(ctx, *m.Scored)
+		return s.scored(ctx, *m.Scored)
 	case m.Refresh != nil:
 		return s.refresh(ctx, *m.Refresh)
 	}
@@ -107,7 +117,7 @@ func (s *Service) recipient(ctx context.Context, id uuid.UUID, category string) 
 
 // morning: the silent refresh, then MORNING_SCORE with the score as it is at
 // send time; during quiet hours the message comes back when they end.
-func (s *Service) morning(ctx context.Context, ev model.ScoredEvent) error {
+func (s *Service) morning(ctx context.Context, ev model.ScoredEvent, brief bool) error {
 	r, ok, err := s.recipient(ctx, ev.UserID, model.NotifyMorningScore)
 	if !ok {
 		return err
@@ -144,7 +154,7 @@ func (s *Service) morning(ctx context.Context, ev model.ScoredEvent) error {
 		return err
 	}
 	return s.deliver(ctx, &r, model.NotifyMorningScore, ev.Day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
-		m := Morning(ev.Day, *score.Recovery, score.Readiness, score.State, r.Loc, lang)
+		m := Morning(ev.Day, *score.Recovery, score.Readiness, score.State, r.Loc, lang, brief)
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	})
 }
@@ -270,23 +280,32 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 		count(category, "duplicate")
 		return nil
 	}
+	return s.deliverClaimed(ctx, r, category, day, pushType, build)
+}
+
+func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, category, day, pushType string,
+	build func(lang string) (payload []byte, collapse string, expires time.Time)) error {
 	accepted, lastErr := s.sendAll(ctx, r, category, pushType, build)
-	if accepted == 0 && lastErr != nil {
+	if accepted == 0 && (lastErr != nil || category == model.NotifyCoachGuardrail) {
 		if err := s.St.ReleaseNotification(ctx, r.ID, day, category); err != nil {
-			s.Log.WarnContext(ctx, "release claim", "err", err)
+			s.pushError(ctx, category, "release claim", err)
 		}
 		count(category, "failed")
 		return lastErr
 	}
 	if err := s.St.NotificationSent(ctx, r.ID, day, category, accepted); err != nil {
-		s.Log.WarnContext(ctx, "record send", "err", err)
+		s.pushError(ctx, category, "record send", err)
 	}
 	result := "sent"
 	if accepted == 0 {
 		result = "failed"
 	}
 	count(category, result)
-	s.Log.InfoContext(ctx, "push", "category", category, "day", day, "devices", accepted, "of", len(r.Tokens))
+	if category == model.NotifyCoachGuardrail {
+		s.Log.InfoContext(ctx, "push", "category", "coach", "devices", accepted, "of", len(r.Tokens))
+	} else {
+		s.Log.InfoContext(ctx, "push", "category", category, "day", day, "devices", accepted, "of", len(r.Tokens))
+	}
 	return nil
 }
 
@@ -345,17 +364,23 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 		case res.OK():
 			accepted++
 			if err := s.St.PushDelivered(ctx, t.Token); err != nil {
-				s.Log.WarnContext(ctx, "record push delivered", "err", err)
+				s.pushError(ctx, category, "record push delivered", err)
 			}
 		case res.Gone():
 			if deleted, err := s.St.DropPushToken(ctx, r.ID, t, res.InvalidSince); err != nil {
-				s.Log.WarnContext(ctx, "drop push token", "err", err)
+				s.pushError(ctx, category, "drop push token", err)
 			} else if deleted {
 				metrics.PushTokensPruned.Inc()
 			}
 		default:
-			s.Log.WarnContext(ctx, "apns refused", "category", category, "status", res.Status, "reason", res.Reason,
-				"device_id", t.DeviceID)
+			if category == model.NotifyCoachGuardrail {
+				s.Log.WarnContext(ctx, "apns refused", "category", "coach", "status", res.Status)
+				if lastErr == nil {
+					lastErr = errors.New("APNs refused coach push")
+				}
+			} else {
+				s.Log.WarnContext(ctx, "apns refused", "category", category, "status", res.Status, "reason", res.Reason, "device_id", t.DeviceID)
+			}
 		}
 	}
 	r.Tokens = kept // a later send of the same event skips the dropped ones
@@ -370,12 +395,16 @@ var errBindingChanged = errors.New("push binding changed")
 // error is a store that could not be read.
 func (s *Service) bindingSkipped(ctx context.Context, category string, t model.PushToken, err error) bool {
 	if errors.Is(err, errBindingChanged) {
-		s.Log.InfoContext(ctx, "push binding changed", "category", category, "device_id", t.DeviceID)
+		if category == model.NotifyCoachGuardrail {
+			s.Log.InfoContext(ctx, "push binding changed", "category", "coach")
+		} else {
+			s.Log.InfoContext(ctx, "push binding changed", "category", category, "device_id", t.DeviceID)
+		}
 		return true
 	}
 	var read bindingReadError
 	if errors.As(err, &read) {
-		s.Log.WarnContext(ctx, "check push binding", "err", read.err)
+		s.pushError(ctx, category, "check push binding", read.err)
 	}
 	return false
 }
@@ -449,4 +478,12 @@ func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
 	}
 	count(Refresh, result)
 	return nil
+}
+
+func (s *Service) pushError(ctx context.Context, category, message string, err error) {
+	if category == model.NotifyCoachGuardrail {
+		s.Log.WarnContext(ctx, message, "category", "coach", coach.ErrorAttribute(err))
+		return
+	}
+	s.Log.WarnContext(ctx, message, "err", err)
 }
