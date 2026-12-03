@@ -105,3 +105,7 @@ Golden files do not move (generated overnight values are all positive; the gener
 | 4 | nit | `age_rebuild_test.go` comment says 2026.12.1 | fixed |
 - **code-reviewer, re-verification (8bbbaa8a, 97ed2d91):** all four cleared, no blockers. New nit, accepted: the
   job's `user rescored` line logs the requested `from`, not the window a moved base widens a short range to.
+- **CI on 4631891a: red (`test`).** `d.hrv_ms > 0` is NULL for a NULL `hrv_ms`, so `wearableNightSQL` could be NULL and
+  `DailyScores` failed to scan it into a bool (four `internal/scoring` engine tests, `TestTodayRecommendationReads`).
+  Fix: `COALESCE(d.hrv_ms > 0, false)`; `TestWearableNightNeedsAPositiveHRV` now reads the rule as a column and through
+  `DailyScores`, so a NULL fails it. The new PG tests of this round passed on that run (`cmd/scoring`, `internal/store`).

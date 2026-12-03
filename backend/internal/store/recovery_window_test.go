@@ -103,13 +103,18 @@ func TestWearableNightNeedsAPositiveHRV(t *testing.T) {
 			VALUES ($1, $2::date, 60, false, $3)`, user, tc.day, tc.hrv); err != nil {
 			t.Fatal(err)
 		}
-		var ok bool
-		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM daily_scores d WHERE d.user_id=$1 AND d.day=$2::date AND `+
-			store.WearableNightSQL+`)`, user, tc.day).Scan(&ok); err != nil {
+		// As a column (DailyScores reads it into a bool), the rule is true or false, never NULL.
+		var ok *bool
+		if err := pool.QueryRow(ctx, `SELECT `+store.WearableNightSQL+` FROM daily_scores d WHERE d.user_id=$1 AND d.day=$2::date`,
+			user, tc.day).Scan(&ok); err != nil {
 			t.Fatal(err)
 		}
-		if ok != tc.want {
-			t.Errorf("%s: wearable night = %t, want %t", tc.day, ok, tc.want)
+		if ok == nil || *ok != tc.want {
+			t.Errorf("%s: wearable night = %v, want %t", tc.day, ok, tc.want)
 		}
+	}
+	rows, err := st.DailyScores(ctx, user, "2026-11-02", "2026-11-05")
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("DailyScores: %d rows, %v", len(rows), err)
 	}
 }
