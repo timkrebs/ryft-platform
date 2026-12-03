@@ -192,8 +192,8 @@ on Cloud Run `scripts/check_cloudrun.py` requires them in `deploy/run/api.yaml`.
   deleted on withdrawal and after 61 days, never logged.
 - `coach_guardrail_periods` (0101) is the account's running guardrail period:
   the day its alert was claimed and the last day a brief observed it. It is
-  health data (it says the account has a guardrail). notify writes, observes and
-  prunes it (a GREEN day ends it; a row unseen for 15 days is deleted); a
+  health data (it says the account has a guardrail). notify writes and observes
+  it (a GREEN day ends it; no timeout, D380); a
   withdrawal, an account merge (the source's row) and the consent smoke script
   delete it; it cascades on account deletion. Not exported (inferred,
   operational); an Art. 15 access answer lists it with the claims and markers.

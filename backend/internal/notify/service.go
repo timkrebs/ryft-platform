@@ -281,12 +281,15 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 		count(category, "duplicate")
 		return nil
 	}
-	return s.deliverClaimed(ctx, r, category, day, pushType, build)
+	return s.deliverClaimed(ctx, r, category, day, pushType, nil, build)
 }
 
-func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, category, day, pushType string,
+// deliverClaimed sends for a claim made by the caller. gate, when set, is asked after each device's
+// binding read and before each resend, and says whether the send may still go (see sendAll); a delivery
+// the gate stopped without any device accepting the push gives the claim back.
+func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, category, day, pushType string, gate func() bool,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) error {
-	accepted, lastErr := s.sendAll(ctx, r, category, pushType, build)
+	accepted, lastErr, held := s.sendAll(ctx, r, category, pushType, gate, build)
 	// Release only when nothing was delivered and the failure can pass: a refusal is final for every
 	// category, the guardrail's included (D361). sendAll sets lastErr for the guardrail only on a
 	// transport error, 429 or 5xx.
@@ -296,6 +299,14 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 		}
 		count(category, "failed")
 		return lastErr
+	}
+	if held && lastErr == nil {
+		// Nothing was sent and the gate is why (the guardrail's quiet hours, D380): the claim goes back with
+		// what it opened. The gate counted it; a failed release is not retried, as after the claim's check.
+		if err := s.St.ReleaseNotification(ctx, r.ID, day, category); err != nil {
+			s.pushError(ctx, category, "release claim", err)
+		}
+		return nil
 	}
 	if err := s.St.NotificationSent(ctx, r.ID, day, category, accepted); err != nil {
 		s.pushError(ctx, category, "record send", err)
@@ -318,10 +329,16 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 // another account signed in on the install (D327). The APNs client reads it
 // once more before it resends after an expired provider token. A binding it
 // cannot read is not sent to.
-func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pushType string,
-	build func(lang string) (payload []byte, collapse string, expires time.Time)) (int, error) {
-	accepted := 0
-	var lastErr error
+//
+// gate, when set, runs after each of those binding reads, so after the last blocking call before APNs: the
+// guardrail's quiet hours and local day (guardrailMayGo) are read there. A device it stops is no failure: not
+// an error, not retried, not logged, and its token stays. Once it said no it is not asked again. held reports
+// that it stopped a device and no device accepted the push, so the caller gives its claim back: a device APNs
+// only answered (410 for a stale token, a final refusal) is no delivery, and nobody was alerted.
+func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pushType string, gate func() bool,
+	build func(lang string) (payload []byte, collapse string, expires time.Time)) (accepted int, lastErr error, held bool) {
+	gated := 0
+	stopped := false
 	kept := r.Tokens[:0:0]
 	for _, t := range r.Tokens {
 		check := func(ctx context.Context) error {
@@ -332,9 +349,18 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			if !current {
 				return errBindingChanged
 			}
+			if gate != nil && (stopped || !gate()) {
+				stopped = true
+				return errGated
+			}
 			return nil
 		}
 		if err := check(ctx); err != nil {
+			if errors.Is(err, errGated) {
+				gated++
+				kept = append(kept, t)
+				continue
+			}
 			if s.bindingSkipped(ctx, category, t, err) {
 				continue
 			}
@@ -351,6 +377,11 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				label = strconv.Itoa(res.Status) // APNs answered; the resend was stopped
 			}
 			metrics.APNsResponses.WithLabelValues(pushType, label).Inc()
+			if errors.Is(err, errGated) { // the resend was stopped: the device is neither delivered nor failed
+				gated++
+				kept = append(kept, t)
+				continue
+			}
 			if s.bindingSkipped(ctx, category, t, err) {
 				continue
 			}
@@ -388,11 +419,14 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 		}
 	}
 	r.Tokens = kept // a later send of the same event skips the dropped ones
-	return accepted, lastErr
+	return accepted, lastErr, gated > 0 && accepted == 0
 }
 
 // errBindingChanged: the install's token is now another account's (D327).
 var errBindingChanged = errors.New("push binding changed")
+
+// errGated: sendAll's gate said the send may no longer go.
+var errGated = errors.New("send gated")
 
 // bindingSkipped logs err from a binding check and reports whether it says the
 // binding changed, so the device is skipped rather than retried. Any other
@@ -467,7 +501,7 @@ func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
 		count(Refresh, "throttled")
 		return nil
 	}
-	accepted, lastErr := s.sendAll(ctx, &r, Refresh, apns.PushBackground, func(string) ([]byte, string, time.Time) {
+	accepted, lastErr, _ := s.sendAll(ctx, &r, Refresh, apns.PushBackground, nil, func(string) ([]byte, string, time.Time) {
 		return SilentPayload(ev.Day), "refresh-" + ev.Day, now.Add(6 * time.Hour)
 	})
 	// A refresh minutes late is no use: a failure is logged and counted, not retried.

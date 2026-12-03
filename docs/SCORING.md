@@ -1563,11 +1563,28 @@ arithmetic: protein strictly constant, fat at the plan's floor `Ff(T)`, carbohyd
 9Ff(T)) / 4)`; only above the class's carbohydrate ceiling (below) does the rest go to fat. The signals are read on
 any day with a running deficit, a session day included; the class from target is separate (it never moves energy).
 
-- **A plan frozen before coaching 1.3.0 has no fit** (Codex r1 on #324, D360). The brief rebuilds it from the row
-  (maintenance from `projected_kcal`, deficit = maintenance − energy, protein and the class ceiling from the plan)
-  and the day's mass, and serves it through the live walk (`periodization.RebuildFit`; pinned on E18 (c) and (d)
-  through the legacy path). If the row can't be rebuilt, `RED` still pauses the deficit, at the fail-safe
-  `E + min(500, 0.25 × (E − 0.72 × net exercise))`, protein constant, fat at least 20 % of the energy (E18: 2,443.75).
+- **A plan frozen before coaching 1.3.0 has no fit** (Codex r1 and r2 on #324, D360). The brief serves it through the
+  live walk (`periodization.RebuildFit`). The row fixes maintenance (`projected_kcal`), the deficit (maintenance −
+  energy, valid only within `min(500, Base × [0.10, 0.20])`) and protein, but not the mass. **Reliable mass:** the walk's
+  mass `m` counts only when `periodization.Plan`'s own equations at `m`, with no slack, give the row: the ceiling is
+  Plan's class ceiling at `m` (class rate × `m`, raised only by Plan's floors: 4.5 g/kg outside `GREEN` or protective,
+  130 g, the fueling minimum), the floors at `m`, the protein (1.8 / 2.0 × `m`, or 2.6 × FFM within the valid body-fat
+  range), and the macros at the plan's energy within 1e-6. Then the variants use the mass and the class from the target
+  as with a saved fit. On the fat-loss path with FFM the row pins the mass by one equation only, so a second mass can
+  also match (the Codex r2 vector 2,210 / 156 / 280 / 51.78 at 80 and 86.296 kg; E18 at 80 and 64.214 kg). If the walk
+  reads that second mass, it is accepted: Plan at that mass gives the capture exactly. **Without a reliable mass**
+  (refused, e.g. a weight backfilled after the capture, or no mass): no ceiling or floor that depends on the mass, no
+  class from the target, the plan's own class. Protein stays constant. Carbohydrate stays at the frozen grams and is
+  never raised, because every mass the row allows had a ceiling at or above it and a raise could pass the true ceiling.
+  Energy above the plan goes to fat, as Plan does above a class ceiling. The energy is the validated maintenance (pause)
+  or maintenance − deficit / 2 (loosened). Without a validated maintenance, only `RED` pauses, at
+  `E + min(500, (E − 0.72 × net exercise) / 9)`: the smallest deficit a 10 % adjustment can run, so never above
+  maintenance. Protein and carbohydrate stay the plan's; the rest goes to fat. E18 under `RED`: rebuilt (80 kg) 2,300 /
+  156 / 280 / 61.78 in the plan's REST, or 2,300 / 156 / 304 / 51.1 with the class from the target (ZONE2_LOW); held (75
+  kg) 2,300 / 156 / 224.75 / 86.33; with no validated maintenance 2,172.22 / 156 / 224.75 / 72.14. Before Y4 the
+  ceiling was `max(rate × m, plan carbohydrate)`, which hid a moved mass (75 kg passed on the Codex vector and served
+  337.5 g instead of 360). The fail-safe added the largest deficit (E18 2,443.75, the vector 2,710, both above
+  maintenance), and a held row's two- and three-signal days stayed active. Nothing stored moves.
 - **Row 2, the safety guard** (confirmed by the owner on 2026-12-03, RED-S safety): `RED` alone pauses, as the plan's availability does today. Normally the plan's own availability is `RED`
   too (it reads the same latest window and more credible days), so row 1 applies with the RED energy floor and the
   4.5 g/kg carbohydrate floor; row 2 covers the plan frozen before yesterday's log was complete. It pauses only (at

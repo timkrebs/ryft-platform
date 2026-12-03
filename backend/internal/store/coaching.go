@@ -355,8 +355,10 @@ func (d frozenCoachDay) fitMissing(withRecovery, sick bool) bool {
 }
 
 // rebuiltFit is fit, or for a plan the row saved without one the fit periodization.RebuildFit rebuilds from the row
-// (projected_kcal is the fit's maintenance, the row's goal) and the walk's mass on the day; the zero fit when the row
-// cannot have produced the plan with that mass. The row itself is never rewritten (X2, D360).
+// (projected_kcal is the fit's maintenance, the row's goal) and the walk's mass on the day. When Plan at that mass
+// does not give the plan exactly, it is the held fit RebuildFit returns (the validated maintenance and deficit, the
+// carbohydrate held, no mass: the brief's variants then move the energy only), or the zero fit when the row's
+// maintenance does not validate either (Y4). The row itself is never rewritten (X2, D360).
 func (d frozenCoachDay) rebuiltFit(plan model.CoachingPlan, fit periodization.Fit, mass float64, recreational bool) periodization.Fit {
 	if fit.Mass > 0 || plan.EnergyKcal <= 0 {
 		return fit

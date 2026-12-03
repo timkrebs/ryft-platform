@@ -261,9 +261,12 @@ The scoring tick runs `coach due` after the scoring pass, and takes the account 
 (account, day) pairs of the last three days that have no due marker yet or whose marker was never
 emitted (a failed morning enqueue). Notify runs
 `coach log retention` after the stale check (it also deletes `COACH_GUARDRAIL`
-claims older than 61 days and guardrail periods unseen for 15 days). The guardrail's `stale` result
-also counts a local day that turned during the brief read, and `quiet` quiet hours that began
-during it or between the claim and the send (the claim is given back). A guardrail push is counted
+claims older than 61 days; a guardrail period has no timeout and ends on a GREEN day, D380). The
+guardrail's `stale` result also counts a local day that turned during the brief read, and `quiet`
+quiet hours that began during it, between the claim and the send, or during a device's binding read
+or before a resend (counted once per delivery; when the gate stopped a device and none accepted, the
+claim is given back). The period is observed on every served morning brief before the push channel
+is checked, so `muted`, `no_token` and `unconfigured` for `coach` still mean the period was observed. A guardrail push is counted
 (`ryft_push_notifications_total{category="coach"}`) and **never logged next to
 a user** (D361): a successful send and a changed binding write no line; an APNs
 refusal and a store error write one `category=coach` line with the status or the

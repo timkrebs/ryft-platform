@@ -41,7 +41,7 @@ func (s *Service) scored(ctx context.Context, ev model.ScoredEvent) error {
 	morningErr := s.morning(ctx, ev, served)
 	drainErr := s.drainCoach(ctx, ev, all)
 	var guardrailErr error
-	if served && s.APNs != nil {
+	if served { // the observation needs no APNs client (see guardrailDelivery)
 		guardrailErr = s.guardrail(ctx, ev, all)
 	}
 	// Only the morning alert defers an event: the guardrail never does (see guardrailDelivery).
@@ -72,22 +72,24 @@ func (s *Service) guardrail(ctx context.Context, ev model.ScoredEvent, all []mod
 // period sends it.
 //
 // Every brief is also an observation of the account's period (store.ObserveGuardrailPeriod),
-// sent or not: a GREEN day ends it, a day without a guardrail or in quiet hours keeps it.
+// sent or not: a GREEN day ends it, a day without a guardrail or in quiet hours keeps it. A period has
+// no timeout, so the observation comes first and depends on nothing of the push channel: not the device
+// token, the category preference or the APNs client, which are checked afterwards.
 func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, all []model.FeatureFlag) error {
 	const category = model.NotifyCoachGuardrail
-	r, ok, err := s.recipient(ctx, ev.UserID, category)
-	if !ok {
-		return err
-	}
-	if s.Now().In(r.Loc).Format(dayLayout) != ev.Day || !Allowed(r.Prefs, category) {
-		return nil
-	}
 	subject, err := s.Coach.St.CoachSubject(ctx, ev.UserID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	loc, err := coach.Location(subject.TZ)
+	if err != nil {
+		return err
+	}
+	if s.Now().In(loc).Format(dayLayout) != ev.Day {
+		return nil
 	}
 	result, err := s.Coach.Day(ctx, subject, all, ev.Day, true)
 	if err != nil {
@@ -100,10 +102,27 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 			observed.Since = min(observed.Since, guardrail.Since)
 		}
 	}
-	if err := s.CoachStore.ObserveGuardrailPeriod(ctx, r.ID, observed, result.NutritionGrant); err != nil {
+	if err := s.CoachStore.ObserveGuardrailPeriod(ctx, ev.UserID, observed, result.NutritionGrant); err != nil {
 		return err
 	}
-	if observed.Since == "" || !s.guardrailMayGo(&r, ev.Day) {
+	if observed.Since == "" {
+		return nil
+	}
+	// The push channel comes after the observation: a period has no timeout, so every served account is
+	// observed, whether it has a device, allows the category or has an APNs client.
+	if s.APNs == nil {
+		count(category, "unconfigured")
+		return nil
+	}
+	r, ok, err := s.recipient(ctx, ev.UserID, category)
+	if !ok {
+		return err
+	}
+	if !Allowed(r.Prefs, category) {
+		count(category, "muted")
+		return nil
+	}
+	if !s.guardrailMayGo(&r, ev.Day) {
 		return nil
 	}
 	claimed, err := s.CoachStore.ClaimGuardrail(ctx, r.ID, ev.Day, observed.Since, result.GuardrailOpen, result.NutritionGrant)
@@ -122,7 +141,10 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		}
 		return nil
 	}
-	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, func(string) ([]byte, string, time.Time) {
+	// The last blocking calls before APNs are each device's binding read and a resend after an expired provider
+	// token: quiet hours and the day are read again after them (sendAll's gate), and win over the send.
+	gate := func() bool { return s.guardrailMayGo(&r, ev.Day) }
+	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
 		m := Guardrail(ev.Day)
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	})
@@ -130,8 +152,8 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 
 // guardrailMayGo reads a fresh clock: the guardrail goes out only while the user's local day still is
 // day and no quiet hours cover it (D380: quiet hours win). The handler's first reading is stale by
-// the brief read, a slow one can cross 22:00 or midnight; so this runs right before the claim and
-// again right before the send.
+// the brief read, a slow one can cross 22:00 or midnight; so this runs right before the claim, again
+// after it, and (as sendAll's gate) after each device's binding read and before each resend.
 func (s *Service) guardrailMayGo(r *store.Recipient, day string) bool {
 	now := s.Now().In(r.Loc)
 	if now.Format(dayLayout) != day {

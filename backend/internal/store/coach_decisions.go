@@ -48,7 +48,8 @@ func (s *Store) CoachSubject(ctx context.Context, user uuid.UUID) (model.User, e
 // The due marker is normally written with the morning score (UpsertDailyScore), so a failed enqueue here
 // rolls back everything but the marker and emitted_at stays NULL: the retry (the end-of-day sweep) admits
 // against the stored due_at, never against now or against midnight, so a grant given after the morning score
-// cannot admit the day. Without a marker the call writes it: the morning trigger at now (only for the local
+// cannot admit a new row for the day (the stored cutoff governs new rows only; the outcomes of rows that
+// survive are admitted under the current naming grant whenever it was given). Without a marker the call writes it: the morning trigger at now (only for the local
 // today), the end-of-day trigger at the given instant. A marker that was emitted admits nothing again.
 //
 // The flag gates new rows only: with it off the marker is still fixed, and only the outcomes of days that
@@ -133,14 +134,18 @@ func fixCoachDue(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, at 
 	return &m, nil
 }
 
-// admitCoachDue queues the day's pending work for the grant that is current now, if it names the log and was
-// given before the due moment. rows is the flag: off, no row record is queued, and an outcome only for a day
-// that already has a decision row. It reports whether it queued anything.
+// admitCoachDue queues the day's pending work for the grant that is current now, if it names the log. The
+// stored due moment governs new rows only: a 'row' record is queued when the flag is on (rows) and the grant
+// was given before due. An outcome record is for a row that survives (a decision row, or a row in flight), the
+// log already holds it, so it is queued under the current naming grant whenever that was given: a grant
+// accepted after due still finalizes the rows an earlier grant wrote (D361). With the flag off, an outcome is
+// queued only for a day that already has a decision row. It reports whether it queued anything.
 func (s *Store) admitCoachDue(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, due time.Time, rows bool) (bool, error) {
 	grant, err := currentConsent(ctx, tx, user)
-	if err != nil || grant == nil || !s.CoachDecisionNames(grant.PolicyVersion) || !grant.GrantedAt.Before(due) {
+	if err != nil || grant == nil || !s.CoachDecisionNames(grant.PolicyVersion) {
 		return false, err
 	}
+	newRow := rows && grant.GrantedAt.Before(due)
 	tag, err := tx.Exec(ctx, `INSERT INTO coach_decision_pending (user_id,day,kind,grant_id)
 		SELECT $1::uuid,$2::date,'row',$3::bigint WHERE $4::boolean
 		UNION ALL SELECT $1,$2::date-1,'outcome',$3 WHERE
@@ -149,7 +154,7 @@ func (s *Store) admitCoachDue(ctx context.Context, tx pgx.Tx, user uuid.UUID, da
 		UNION ALL SELECT $1,$2::date,'outcome',$3 WHERE
 			EXISTS (SELECT FROM coach_decision_due WHERE user_id=$1 AND day=$2::date+1)
 			AND ($4::boolean OR EXISTS (SELECT FROM coach_decisions WHERE user_id=$1 AND day=$2::date))
-		ON CONFLICT DO NOTHING`, user, day, grant.ID, rows)
+		ON CONFLICT DO NOTHING`, user, day, grant.ID, newRow)
 	return err == nil && tag.RowsAffected() > 0, err
 }
 

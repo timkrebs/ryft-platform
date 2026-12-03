@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -227,6 +228,49 @@ func TestGuardrailQuietHoursBeginBeforeTheResend(t *testing.T) {
 			}
 			if n := guardrailClaims(base.claims); n != c.claims || (base.period != nil) != (c.claims == 1) {
 				t.Fatalf("claims %v, period %v, want %d claims", base.claims.claims, base.period, c.claims)
+			}
+		})
+	}
+}
+
+// X4 (Codex r3, Z1): a device APNs answered is not a delivery. A stale token answered 410, or a final
+// refusal, and then quiet hours stopped the other device: nobody got the alert, so the claim goes back
+// with its period (there is no timeout to end it otherwise). Control: without the clock jump the live device
+// takes the push and the claim stays.
+func TestGuardrailGatedAfterAnsweredDeviceReleasesTheClaim(t *testing.T) {
+	live := model.PushToken{DeviceID: uuid.New(), Token: "bbbb", Env: apns.Production, Locale: "de"}
+	dead := model.PushToken{DeviceID: uuid.New(), Token: "dead-aaaa", Env: apns.Sandbox, Locale: "en"}
+	first := model.PushToken{DeviceID: uuid.New(), Token: "aaaa", Env: apns.Sandbox, Locale: "en"}
+	for _, c := range []struct {
+		name   string
+		tokens []model.PushToken
+		refuse bool
+		jump   bool
+		pushes int // guardrail requests to APNs
+		claims int
+	}{
+		{"410 Gone, then quiet hours", []model.PushToken{dead, live}, false, true, 1, 0},
+		{"final refusal, then quiet hours", []model.PushToken{first, live}, true, true, 1, 0},
+		{"control: 410 Gone, the live device takes it", []model.PushToken{dead, live}, false, false, 2, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			now := time.Date(2027, 1, 18, 21, 59, 59, 0, time.UTC)
+			s, base, ap := quietNightRig(&now)
+			base.claims.recipient.Tokens = c.tokens
+			ap.refuse = c.refuse
+			ap.onSend = func(n apns.Notification) {
+				if c.jump && n.PushType == apns.PushAlert && bytes.Contains(n.Payload, []byte(model.NotifyCoachGuardrail)) {
+					now = time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC) // quiet hours begin while the first request is in flight
+				}
+			}
+			if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}}); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(guardrailAlerts(ap)); n != c.pushes {
+				t.Fatalf("guardrail requests to APNs %d, want %d", n, c.pushes)
+			}
+			if n := guardrailClaims(base.claims); n != c.claims || (base.period != nil) != (c.claims == 1) {
+				t.Fatalf("claims %v, period %v, want %d claims: an answered device is no delivery", base.claims.claims, base.period, c.claims)
 			}
 		})
 	}

@@ -259,10 +259,11 @@ func variant(plan *store.CoachBriefPlan, result scoring.BriefRules, term scoring
 	if plan == nil {
 		return plan, scoring.BriefPlanDecision{}
 	}
-	if plan.Fit.Mass <= 0 {
-		// No usable fit (a frozen row the store could not rebuild one for, X2): the signals and the class from the
-		// target need the fit and are skipped, but a complete-day availability RED still pauses a running deficit
-		// (D360 row 2, the owner's rule of 2026-12-03), at the plan's energy plus the largest deficit it can run.
+	if plan.Fit.Mass <= 0 && plan.Fit.Maintenance <= 0 {
+		// Neither a fit nor a validated maintenance (a frozen row whose projected_kcal does not reproduce its deficit,
+		// X2, Y4): the signals need the maintenance and are skipped, but a complete-day availability RED still pauses a
+		// running deficit (D360 row 2, the owner's rule of 2026-12-03), at the plan's energy plus the smallest deficit
+		// it can run, never above its maintenance.
 		if !term.AvailRED {
 			return plan, scoring.BriefPlanDecision{}
 		}
@@ -275,7 +276,12 @@ func variant(plan *store.CoachBriefPlan, result scoring.BriefRules, term scoring
 		return &served, scoring.BriefPlanDecision{Deficit: decision}
 	}
 	decision := periodization.DecideDeficit(plan.CoachingPlan, plan.Goal, term.AvailRED, result.DeficitSignals)
-	class := periodization.ClassFromTarget(plan.SessionClass, plan.PlannedSession, result.Train.StrainTarget)
+	class := ""
+	if plan.Fit.Mass > 0 {
+		// A held fit (a legacy row without a reliable mass, Y4) keeps the plan's own class: the class from the target
+		// raises a mass-dependent ceiling.
+		class = periodization.ClassFromTarget(plan.SessionClass, plan.PlannedSession, result.Train.StrainTarget)
+	}
 	served := *plan
 	served.CoachingPlan = periodization.Variant(plan.CoachingPlan, plan.Fit, decision, class)
 	return &served, scoring.BriefPlanDecision{Deficit: decision, FromTarget: class != ""}

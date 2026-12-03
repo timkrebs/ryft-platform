@@ -21,9 +21,16 @@
   day; a fresh clock before the claim and the send (quiet hours win, owner
   2026-12-03); with the flag off existing rows still get outcomes. The owner
   confirmed `avail` RED alone pauses the deficit (D360).
+- **Codex r2 on #324 (the last round).** Five findings, each shown red on CI
+  first (draft #328): quiet hours rechecked after each binding read and before a
+  resend; a guardrail period has no timeout (ends on GREEN) and ignores an
+  observation older than its claim; a 1.2.0 row's mass counts only when it
+  reproduces the row with no slack, else a held fit at the validated
+  maintenance, and the RED fallback never serves above maintenance (E18 2,300);
+  a surviving decision's outcome is admitted under a later naming grant.
 - **Open.** The January privacy version must name the decision
   log, notify's reads (0100), the guardrail claims (61 days), the guardrail
-  period (0101, 15 days unseen), the per-day due markers (7 days, kept across a
+  period (0101, until a GREEN day), the per-day due markers (7 days, kept across a
   withdrawal) and the guardrail push via APNs before rows are written or the
   flag widens. A4 ships the push catalog keys before the operator widens the
   flag. Quiet hours win over the guardrail push (muted `MORNING_SCORE` + quiet

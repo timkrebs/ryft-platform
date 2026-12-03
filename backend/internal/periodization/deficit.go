@@ -144,10 +144,12 @@ func ClassFromTarget(sessionClass string, plannedSession bool, target *model.Coa
 // day, ClassFromTarget) only raises the carbohydrate ceiling to max(the REST target, rate × mass), within that
 // energy: no training floor, never more energy, never macro_floors. Protein is the plan's on every variant, the
 // extra energy goes to carbohydrate up to the ceiling and only then to fat. A zero Fit (Plan fitted no macros, or a
-// row saved without one) gives the plan unchanged.
+// row saved without one) gives the plan unchanged. A held Fit (a legacy row without a reliable mass, RebuildFit: no
+// mass, the carbohydrate as floor and ceiling) moves the energy only: no class from the target, which needs the mass,
+// and the energy above the plan's goes to fat.
 func Variant(plan model.CoachingPlan, fit Fit, d DeficitDecision, targetClass string) model.CoachingPlan {
 	out := plan
-	if fit.Mass <= 0 {
+	if fit.Mass <= 0 && fit.Maintenance <= 0 {
 		return out
 	}
 	kcal, ceiling, changed := plan.EnergyKcal, fit.CarbCeilingG, false
@@ -163,7 +165,7 @@ func Variant(plan model.CoachingPlan, fit Fit, d DeficitDecision, targetClass st
 			out.DeficitSuspendedReason = d.Reason
 		}
 	}
-	if plan.SessionClass == Rest && (targetClass == Zone2 || targetClass == Moderate) {
+	if fit.Mass > 0 && plan.SessionClass == Rest && (targetClass == Zone2 || targetClass == Moderate) {
 		out.SessionClass = targetClass
 		ceiling, changed = max(ceiling, carbsPerKG(targetClass, false)*fit.Mass), true
 	}

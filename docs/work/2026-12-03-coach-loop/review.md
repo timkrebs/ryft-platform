@@ -245,3 +245,49 @@ code-reviewer: **no blockers**. security-privacy-reviewer: **no blockers**.
 | R9 | nit (narrow re-review) | a failed release is only a WARN line, already counted `quiet`; the period stays open until a GREEN day | accepted: a store error the WARN line shows; the RED-S cost is one missed alert in a period whose brief still lists the guardrail | accepted |
 | CI | red (run 47191605556, head b5ebda44) | only `TestMigrateSupabaseShape`: 51 service policies for 50 listed tables (0101's table missing from `db/roles_test.go` `betaTables`); every other job and test green, smoke and pooler included | `coach_guardrail_periods` added to `betaTables` and to notify's and the api's table grants | fixed |
 | R7 | nit (security) | the period table and markers aren't exported | operational/inferred; Art. 15 access answers must list them; January privacy text names them | recorded (PR body) |
+
+## Codex r2 (architect's paste, 2026-12-03): the last round, no r3
+
+Target `f473cc62` vs `51458140`; verdict needs-attention. The architect's brief fixes the scope to these five; each
+gets a test that fails on `f473cc6` (DB tests on a draft-PR CI run), nothing else.
+
+| # | Sev | Finding | Brief's fix | Owner | State |
+| --- | --- | --- | --- | --- | --- |
+| Y1 | blocks | quiet hours checked before `PushBindingCurrent`; a read crossing 22:00 still sends; same per device and on the expired-token resend | recheck day + quiet hours after the binding read, per send and per resend; all sends prevented → release claim and period; fake clock advances inside the binding lookup → 0 APNs calls, no claim | backend-engineer (notify) | open |
+| Y2 | blocks | the 14-day gap rule (and the 15-day prune) reopen a period without GREEN | no timeout: dedup holds until GREEN (API.md); amend D380; YELLOW claim, 15 unobserved days, RED → one alert, with and without the retention tick; withdrawal/deletion erasure unchanged | backend-engineer (store push) | open |
+| Y3 | should | a delayed GREEN observation for D erases the D+1 claim | observations older than the claim ignored, under the account lock with the current grant | backend-engineer (store push) | open |
+| Y4 | should | `RebuildFit` accepts a backfilled mass because `max(rate × mass, plan carbs)` still reproduces the macros; the paused variant moves carbs to fat | mass-dependent ceiling only with reliable capture-time mass, else the frozen split and validated maintenance; 80 kg plan rebuilt with 75 kg → paused variant = captured; RED fallback serves frozen maintenance (E18 2,300), never above; pin both E18 paths on a stored 1.2.0 row | scoring-scientist | open |
+| Y5 | should | reconsent between score and retry strands D's outcome | stored cutoff for new rows; surviving rows' outcomes under the current naming grant; flag-off + failed D+1 enqueue + later grant → D finalizes, D+1 absent | backend-engineer (store decisions) | open |
+
+### r2 hand-backs (recorded on arrival)
+- **Y1 (backend-engineer):** `sendAll` takes an optional gate (`guardrailMayGo`, nil for other categories), run inside the binding `check` closure, which is also `BeforeResend`; a gated device is no failure, no log; gate stopped a device and no device answered → release claim + period (failed release via `pushError`, nil). Tests in `notify/coach_quiet_test.go`: `TestGuardrailQuietHoursBeginDuringBindingRead` (red on f473cc6: "guardrail pushes to APNs 1, want 0"), `TestGuardrailQuietHoursBeginBeforeTheResend` (red: "requests to APNs 2, want 1").
+- **Y2/Y3 (backend-engineer):** gap rule, `PruneGuardrailPeriods`, `GuardrailPeriodDays` and the tick call removed; Observe rechecks the grant under the lock and ignores `o.Day < claimed_on`. Tests (DB, CI): `TestGuardrailPeriodSurvivesAGapWithoutObservation` (± tick), `TestGuardrailPeriodAfterAGapEndsOnGreen`, `TestObserveGuardrailPeriodIgnoresAnObservationBeforeTheClaim`, `…AppliesFromTheClaimDay`, `…UnderAStaleGrantChangesNothing`; removed `TestObserveGuardrailPeriodDropsAGap`, `TestPruneGuardrailPeriods`. Docs to amend: OBSERVABILITY 263–264, D380; 0101's header comment left (applied migration).
+- **Y5 (backend-engineer):** `admitCoachDue` needs only a naming grant; the cutoff gates the `row` leg (`rows && GrantedAt.Before(due)`). Drain accepts B's outcome unchanged (`finishCoachPending` checks pending grant vs current). Tests (DB, CI): `TestCoachLateGrantStillFinalizesTheSurvivingRow` (red), guard `TestCoachLateGrantAdmitsNoNewRowWithTheFlagOn`.
+- **Y4 (scoring-scientist): stopped, no code.** On the FatLoss+FFM path (protein 2.6 × FFM) a frozen row fixes the mass by one equation only: Codex's vector (2,210/156/280/51.78) is reproduced by 80 kg (REST ceiling binds) and by 86.296 kg (fat at 0.6 g/kg floor); E18 by 80 and 64.214 kg. So no row-only rule proves capture-time mass; the captured paused ZONE2 variant (360/59.56) can't be reached without it. Confirmed on f473cc6: 337.5 g with 75 kg; `PauseWithoutFit` 2,710 on the vector (> 2,600 maintenance), 2,443.75 on E18.
+- **Y4 lead decision:** reliable mass = the walk's mass reproduces the row through Plan's own equations with no slack (ceiling = Plan's `classCarb` at m, not `max(…, plan carbs)`); otherwise a held fit: no class from target, the plan's class, protein constant, carbohydrate held at the frozen grams (every candidate mass had a ceiling ≥ it), the rest fat, at the validated maintenance; RED fallback without validated maintenance E + min(500, (E − 0.72n)/9) ≤ maintenance. Codex's "paused variant equals the captured fit" holds for the plan's own class (REST 2,600/156/280/95.11); the ZONE2 class-from-target variant (360/59.56) is served only with a proven mass (80 kg).
+- **Y4 (scoring-scientist):** `fit_legacy.go`, `deficit.go` (`Variant`: a held fit moves energy, only a fit with mass gets the class from target), `coach/day.go`, SCORING.md. Red locally on f473cc6: `TestRebuildFitRefusesAMassTheCeilingHid` ("75 kg accepted"), `TestHeldFitServesE18AtTheRowsMaintenance` (1955), `TestPauseWithoutFitE18` (2443.75), `TestPauseWithoutFitNeverServesAboveMaintenance` (2710), `TestX2HeldFitPlanUnderAvailabilityREDPausesAtTheRowsMaintenance`, `TestX2ZeroFitPlan…`. CI: `TestX2LegacyFrozenPlanUnderAvailabilityREDWithABackfilledWeight`, `…TwoSignalsWithABackfilledWeight`. E18: rebuilt 2,300/156/280/61.78, held 2,300/156/224.75/86.33, no validated maintenance 2,172.22. Behaviour: held rows with validated maintenance now loosen/pause on 2–3 signals too (E18 two signals 2,127.5).
+- **Red run** (commit `9758c74` = `f473cc6` + tests only; draft #328, CI run 47201573475, closed after): every new test
+  compiled and failed for its finding. Y1 `TestGuardrailQuietHoursBeginDuringBindingRead` (APNs 1, want 0),
+  `…BeforeTheResend` (2, want 1); Y2 `TestGuardrailPeriodSurvivesAGapWithoutObservation` ± tick (RED claimed); Y3
+  `TestObserveGuardrailPeriodIgnoresAnObservationBeforeTheClaim` (0 rows), `…UnderAStaleGrantChangesNothing`; Y4
+  `TestRebuildFitRefusesAMassTheCeilingHid` (75 kg accepted), `TestPauseWithoutFitE18` (2,443.75),
+  `…NeverServesAboveMaintenance` (2,710), `TestHeldFitServesE18AtTheRowsMaintenance`, cmd/api
+  `TestX2LegacyFrozenPlanUnderAvailabilityREDWithABackfilledWeight` ([2444 156 333 54]), `…TwoSignalsWithABackfilledWeight`,
+  coach `TestX2HeldFit…`, `TestX2ZeroFit…`; Y5 `TestCoachLateGrantStillFinalizesTheSurvivingRow` (no outcome). Store
+  tests red through the pooler job as well.
+
+### Review of the r2 fixes (code-reviewer, `git diff 9758c74`), 2026-12-03 — no blockers
+| # | Sev | Finding | Fix | State |
+| --- | --- | --- | --- | --- |
+| Z1 | should-fix | `notify/service.go` held = gated && answered == 0: a stale token APNs answers (410/refusal) counts as answered, so a gated live device leaves the claim with nobody alerted (and no timeout now) | release when gated and none accepted | open |
+| Z2 | should-fix | observation runs only with a token, the category allowed and APNs set; with no timeout a muted (or token-less) account's period never sees its GREEN days and hides the next period's alert | observe whenever the guardrail is served, before the push-channel checks | open |
+| Z3 | nit | 0101's header, `seen_on` index and grant comments describe the removed 14/15-day rules (0101 not on main) | comments only | open |
+- **Z1–Z3 (backend-engineer):** `sendAll` held = gated > 0 && accepted == 0; `guardrailDelivery` reads the subject, the
+  local day from its TZ, computes the brief once and observes, then checks `Since`, APNs, recipient/tokens, `Allowed`,
+  quiet hours, the claim; `scored` gates on `served` only. 0101 comments only. Tests (red before the change):
+  `TestGuardrailGatedAfterAnsweredDeviceReleasesTheClaim` (410, refusal), `TestGuardrailObservesWithoutAPushChannel`
+  (muted, no token, APNs nil; RED controls). D380 and OBSERVABILITY amended.
+- **Narrow re-review (code-reviewer):** no blockers. Should-fix (judgement): muted/token-less served accounts now
+  compute the brief and observe, so a store error fails the event and redelivers (logged "coach operation failed",
+  no guardrail) — accepted and recorded in D380 (a missed observation keeps the period open). Nit: Drain and the
+  guardrail each compute `Day` — accepted (pre-existing shape). Z1–Z3 fixed.

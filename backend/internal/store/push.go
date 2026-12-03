@@ -362,10 +362,12 @@ func GuardrailPeriodEnds(claimedOn string, o GuardrailObservation) bool {
 }
 
 // ObserveGuardrailPeriod follows the account's period on a morning brief, whether or not the day sends
-// (D380): a GREEN day, or a walk that saw one after the claim, ends it; a period not seen for more than 14
-// days is dropped, since the walk cannot bridge the gap (sending again beats missing an alert); any other
-// day keeps it and moves seen_on. Without a period it does nothing. A nil grant (no Nutrition grant, so no
-// availability) observes nothing.
+// (D380): a GREEN day, or a walk that saw one after the claim, ends it; any other day keeps it and moves
+// seen_on. A period has no timeout: it ends on a GREEN day, a withdrawal, a merge or the account's deletion,
+// however long nobody observed it, so one period sends at most one alert. Without a period it does nothing.
+// A nil grant (no Nutrition grant, so no availability) observes nothing, and neither does a grant that is no
+// longer the current one under the lock (as ClaimGuardrail). An observation dated before the period's claim
+// is a brief computed late, before the claim existed: it neither ends the period nor moves seen_on.
 func (s *Store) ObserveGuardrailPeriod(ctx context.Context, user uuid.UUID, o GuardrailObservation, grant *model.Consent) error {
 	if grant == nil {
 		return nil
@@ -374,17 +376,21 @@ func (s *Store) ObserveGuardrailPeriod(ctx context.Context, user uuid.UUID, o Gu
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 			return err
 		}
+		current, err := currentConsent(ctx, tx, user)
+		if err != nil || current == nil || !sameGrant(current, grant) {
+			return err
+		}
 		var claimedOn string
-		var gap bool
-		err := tx.QueryRow(ctx, `SELECT claimed_on::text, seen_on < $2::date - 14 FROM coach_guardrail_periods
-			WHERE user_id=$1 FOR UPDATE`, user, o.Day).Scan(&claimedOn, &gap)
-		if errors.Is(err, pgx.ErrNoRows) {
+		var late bool
+		err = tx.QueryRow(ctx, `SELECT claimed_on::text, $2::date < claimed_on FROM coach_guardrail_periods
+			WHERE user_id=$1 FOR UPDATE`, user, o.Day).Scan(&claimedOn, &late)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && late {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if gap || GuardrailPeriodEnds(claimedOn, o) {
+		if GuardrailPeriodEnds(claimedOn, o) {
 			_, err = tx.Exec(ctx, `DELETE FROM coach_guardrail_periods WHERE user_id=$1`, user)
 			return err
 		}
@@ -393,24 +399,11 @@ func (s *Store) ObserveGuardrailPeriod(ctx context.Context, user uuid.UUID, o Gu
 	})
 }
 
-// GuardrailPeriodDays is how long a period row survives without an observation: ObserveGuardrailPeriod
-// drops one unseen for more than 14 days; one more covers the user's own zone.
-const GuardrailPeriodDays = 15
-
-// PruneGuardrailPeriods removes bounded batches of periods nobody observed for GuardrailPeriodDays: the
-// row says the account had a guardrail, so a dead one does not outlive its use (D380).
-func (s *Store) PruneGuardrailPeriods(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM coach_guardrail_periods WHERE ctid IN (
-		SELECT p.ctid FROM coach_guardrail_periods p JOIN users u ON u.id=p.user_id
-		WHERE p.seen_on < (now() AT TIME ZONE u.tz)::date - $1::int ORDER BY p.seen_on LIMIT 5000)`, GuardrailPeriodDays)
-	return err
-}
-
 // ClaimGuardrail claims the one COACH_GUARDRAIL alert of a period (D380): the account's period row and its
 // claim in notifications_sent are written in one transaction under the apply lock, which also rechecks the
 // grant used by the brief and the flag. A period that exists and is not ended by this brief's walk (since,
-// open) keeps its row, moves seen_on and claims nothing; an ended one is replaced. notify calls
-// ObserveGuardrailPeriod first, which also drops a period whose continuity is unknown.
+// open) keeps its row, moves seen_on and claims nothing; an ended one is replaced. A period never times
+// out (see ObserveGuardrailPeriod); notify calls ObserveGuardrailPeriod first, which ends it on a GREEN day.
 func (s *Store) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since string, open bool, grant *model.Consent) (bool, error) {
 	var claimed bool
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {

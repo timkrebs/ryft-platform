@@ -58,8 +58,9 @@ func build(d app.Deps, push pushSettings) (app.Parts, error) {
 	return app.Parts{
 		Push: []app.PushRoutes{routes},
 		Ticks: []eventbus.Tick{{Name: "stale check", Run: svc.CheckStale}, {Name: "coach log retention", Run: func(ctx context.Context) error {
-			st := store.New(d.Pool) // the log and its claims, and the guardrail periods nobody observed any more (D380)
-			return coach.SafeError(errors.Join(st.PruneCoachLog(ctx), st.PruneGuardrailPeriods(ctx)))
+			// The log and its claims. A guardrail period has no retention: it lives until a GREEN day, a withdrawal,
+			// a merge or the account's deletion ends it (D380).
+			return coach.SafeError(store.New(d.Pool).PruneCoachLog(ctx))
 		}}},
 	}, nil
 }

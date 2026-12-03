@@ -244,6 +244,53 @@ func TestGuardrailPeriod(t *testing.T) {
 	}
 }
 
+// X3 (Codex r3, Z2): a period has no timeout, so it ends only where a brief observes a GREEN day. Every
+// account served the guardrail is observed, whatever its push channel says (a muted category, no device
+// token, no APNs client); otherwise weeks of GREEN days go unseen and the old period hides the alert of the
+// next one. A RED day in the same state sends nothing and keeps the period.
+func TestGuardrailObservesWithoutAPushChannel(t *testing.T) {
+	green, red := periodization.AvailabilityGreen, periodization.AvailabilityRed
+	mute := func(_ *Service, f *coachPushData) {
+		f.claims.recipient.Prefs.Categories = map[string]bool{model.NotifyCoachGuardrail: false}
+	}
+	noToken := func(_ *Service, f *coachPushData) { f.claims.recipient.Tokens = nil }
+	for _, c := range []struct {
+		name   string
+		setup  func(*Service, *coachPushData)
+		state  string
+		period bool // the period row is still there
+	}{
+		{"category muted, GREEN day", mute, green, false},
+		{"no device token, GREEN day", noToken, green, false},
+		{"no APNs client, GREEN day", func(s *Service, _ *coachPushData) { s.APNs = nil }, green, false},
+		{"control: category muted, RED day", mute, red, true},
+		{"control: no device token, RED day", noToken, red, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+			s, f, ap := coachPushRig(&now)
+			c.setup(s, f)
+			f.period = &guardrailPeriod{claimed: "2027-01-17", seen: "2027-01-17"}
+			f.avail[13].State = c.state
+			if c.state == red {
+				f.avail[12].State = red // the same period, started on the claim day
+			}
+			if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: "2027-01-18"}}); err != nil {
+				t.Fatal(err)
+			}
+			if (f.period != nil) != c.period {
+				t.Fatalf("period %v after a %s day, want it kept = %t", f.period, c.state, c.period)
+			}
+			if len(f.observed) != 1 {
+				t.Fatalf("observations %d, want one", len(f.observed))
+			}
+			if n := len(guardrailAlerts(ap)); n != 0 || guardrailClaims(f.claims) != 0 {
+				t.Fatalf("guardrail pushes %d, claims %v: nothing may be claimed or sent", n, f.claims.claims)
+			}
+		})
+	}
+}
+
 func TestEndOfDayScoredSendsNoPush(t *testing.T) {
 	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
 	s, f, ap := coachPushRig(&now)
