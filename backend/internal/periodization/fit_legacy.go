@@ -103,12 +103,12 @@ func legacyDeficit(plan model.CoachingPlan, goal string, maintenance float64) (f
 // fitAtMass is Plan's fit at mass with the protective reading given, and whether it gives the plan exactly.
 func fitAtMass(plan model.CoachingPlan, goal string, maintenance, running, mass float64, recreational, protective bool) (Fit, bool) {
 	tol := rebuildTolerance
-	switch {
-	case goal == Hypertrophy:
+	switch goal {
+	case Hypertrophy:
 		if math.Abs(plan.ProteinG-2*mass) > tol {
 			return Fit{}, false
 		}
-	case goal == FatLoss:
+	case FatLoss:
 		if math.Abs(plan.ProteinG-1.8*mass) > tol && (plan.ProteinG < 2.6*minimumFFMShare*mass-tol || plan.ProteinG > 2.6*maximumFFMShare*mass+tol) {
 			return Fit{}, false
 		}
