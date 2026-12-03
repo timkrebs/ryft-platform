@@ -76,4 +76,9 @@ if let path = env["IMPORT_EXAMPLE"] {
     precondition(off.code == .importNotEnabled, "import_not_enabled decodes")
     print("✓ TrainImportResponse ← the example in docs/API.md")
 }
+// A code a later server adds never fails the error body (API.md → Errors → RYFT Plus): nil, with the rest kept.
+let laterCode = try! decoder.decode(APIErrorBody.self, from: Data(#"{"error":"a later refusal","code":"a_code_from_a_later_server","request_id":"r"}"#.utf8))
+precondition(laterCode.code == nil && laterCode.rawCode == "a_code_from_a_later_server" && laterCode.requestId == "r", "an unknown code decodes as nil")
+let noCode = try! decoder.decode(APIErrorBody.self, from: Data(#"{"error":"not found","request_id":"r"}"#.utf8))
+precondition(noCode.code == nil && noCode.rawCode == nil, "no code decodes as nil")
 print("Swift mirror decodes every endpoint")
