@@ -257,7 +257,17 @@ func refreshN2RNightTx(ctx context.Context, tx pgx.Tx, night dueNight, now time.
 		input.CalibratedHalfH = savedHalf
 	}
 	n2r := score.N2R(input)
-	breakdown, err := json.Marshal(n2r)
+	// The breakdown also records where the caffeine window opened (caffeine_window_from: the previous night's bedtime,
+	// or null when it opened at the start of the intake date). Readers unmarshal into model.N2RScore and drop it; it
+	// is the night's lower boundary for the neighbour check below.
+	var floor *time.Time
+	if input.Bedtime != nil {
+		_, floor = h.caffeineFloor(n2rCalendar{loc: h.Profile.Location, served: h.served}, intake, *input.Bedtime)
+	}
+	breakdown, err := json.Marshal(struct {
+		model.N2RScore
+		CaffeineFrom *time.Time `json:"caffeine_window_from"`
+	}{n2r, floor})
 	if err != nil {
 		return false, err
 	}
@@ -288,6 +298,23 @@ func refreshN2RNightTx(ctx context.Context, tx pgx.Tx, night dueNight, now time.
 		n2r.AlcoholGKG, n2r.CaffeineBedMg, exposure, n2r.LateMealPenalty, n2r.Score, n2r.CaffeineHalfH, string(breakdown), processed)
 	if err != nil {
 		return false, err
+	}
+	// Adjacent nights share a boundary: this night's window opens at the previous night's bedtime and closes at its
+	// own. A bedtime measured after one side was saved moves that boundary, and only the rewritten side follows it, so
+	// one coffee could sit in two verified nights (a late backfill, with the earlier night out of the tick's two
+	// dates). Before any tuning, a neighbour whose saved boundary disagrees with this night's loses its verified
+	// exposure (its score stays): the earlier one when its saved bedtime is not this window's floor, the later one
+	// when its saved floor is not this night's bedtime. Every write that has a window checks both sides, so verified
+	// neighbours always agree; a rebuild re-derives both (D375). A night without any bedtime has no window: it claims
+	// no meal and has no exposure, so it leaves its neighbours alone (and is checked again once it has a bedtime).
+	if input.Bedtime != nil {
+		if _, err := tx.Exec(ctx, `UPDATE nutrition.daily_biometric_baselines SET caffeine_calibration_mg=NULL
+			WHERE user_id=$1 AND caffeine_calibration_mg IS NOT NULL AND (
+				wake_date=$2::date-1 AND (n2r_score_breakdown->>'bedtime')::timestamptz IS DISTINCT FROM $3::timestamptz OR
+				wake_date=$2::date+1 AND (n2r_score_breakdown->>'caffeine_window_from')::timestamptz IS DISTINCT FROM $4::timestamptz)`,
+			user, night.Date, floor, input.Bedtime); err != nil {
+			return false, err
+		}
 	}
 	if p.LastCalibratedDay != nil && p.LastCalibratedDay.Format(time.DateOnly) >= night.Date {
 		return true, nil

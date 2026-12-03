@@ -13,6 +13,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/energy"
 	"github.com/timkrebs/ryft/internal/evaluation"
+	"github.com/timkrebs/ryft/internal/localday"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition/score"
 	"github.com/timkrebs/ryft/internal/periodization"
@@ -65,8 +66,10 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		if err != nil || n2r == nil {
 			return err
 		}
-		day := parseN2RDay(key, n2r.Location)
-		yesterday := day.AddDate(0, 0, -1).Format(time.DateOnly)
+		// The capture's civil date key drives the evaluation and the calibration; adjacent dates step on keys
+		// (addCivilDays), never from an instant in the account's zone, which is the day before where the zone skips
+		// midnight (America/Santiago, 2026-09-06; D375).
+		yesterday := addCivilDays(key, -1)
 		// The projection, the evaluation's history and the calibration come from the day as if recovery.checkin
 		// were off, so they do not outlive the kill switch (D295); only the evaluation's adherence follows the flag
 		// (the plan shown while on, recovery_off once off). With the flag on, the plan the user is shown (a
@@ -124,23 +127,27 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		if err != nil {
 			return err
 		}
-		if err := writeCoachingEvaluation(ctx, tx, user, day, now, h, on); err != nil {
+		if err := writeCoachingEvaluation(ctx, tx, user, key, n2r.Location, now, h, on); err != nil {
 			return err
 		}
 		if profile.calibrated != nil && profile.calibrated.Format(time.DateOnly) >= yesterday {
 			return nil
 		}
-		return tuneCoaching(ctx, tx, user, yesterday, day, *profile, h.Coaching.plans[yesterday].Feedback)
+		c := civilDay(key)
+		return tuneCoaching(ctx, tx, user, yesterday, localday.DayStartIn(c.Year(), c.Month(), c.Day(), n2r.Location), *profile, h.Coaching.plans[yesterday].Feedback)
 	})
 }
 
 // writeCoachingEvaluation records yesterday's evaluation. withRecovery is the flag recovery.checkin: adherence and
 // availability are measured against the saved plan the user was shown, with the flag off against its recovery_off
-// (D295).
-func writeCoachingEvaluation(ctx context.Context, tx pgx.Tx, user uuid.UUID, day, now time.Time, h n2rHistory, withRecovery bool) error {
-	yesterday := day.AddDate(0, 0, -1).Format(time.DateOnly)
-	today := day.Format(time.DateOnly)
-	frozen, err := readFrozenCoachDays(ctx, tx, user, day.AddDate(0, 0, -2).Format(time.DateOnly), yesterday, now)
+// (D295). today is the capture's civil date key; yesterday and the day before are keys stepped from it, and the
+// next morning's sleep stages are read between the instants that begin today and tomorrow in loc (D375).
+func writeCoachingEvaluation(ctx context.Context, tx pgx.Tx, user uuid.UUID, today string, loc *time.Location, now time.Time, h n2rHistory, withRecovery bool) error {
+	yesterday, twoBack := addCivilDays(today, -1), addCivilDays(today, -2)
+	c := civilDay(today)
+	dayStart := localday.DayStartIn(c.Year(), c.Month(), c.Day(), loc)
+	nextStart := localday.DayStartIn(c.Year(), c.Month(), c.Day()+1, loc)
+	frozen, err := readFrozenCoachDays(ctx, tx, user, twoBack, yesterday, now)
 	if err != nil {
 		return err
 	}
@@ -189,7 +196,7 @@ func writeCoachingEvaluation(ctx context.Context, tx pgx.Tx, user uuid.UUID, day
 		) SELECT coalesce((SELECT max(sws_min) FROM native), legacy.deep),
 		coalesce((SELECT max(rem_min) FROM native),legacy.rem)
 		FROM (SELECT max(deep_min)::float8 AS deep,max(rem_min)::float8 AS rem FROM daily_scores
-			WHERE user_id=$1 AND day=$5::date AND sleep_has_stages AND sleep_end<=$4) legacy`, user, day, day.AddDate(0, 0, 1), now, today).Scan(&sws, &rem); err != nil {
+			WHERE user_id=$1 AND day=$5::date AND sleep_has_stages AND sleep_end<=$4) legacy`, user, dayStart, nextStart, now, today).Scan(&sws, &rem); err != nil {
 		return err
 	}
 	var n2r, alc, caff, late, exposure, dose *float64
@@ -204,7 +211,7 @@ func writeCoachingEvaluation(ctx context.Context, tx pgx.Tx, user uuid.UUID, day
 			attributed = attributed || slices.Contains(p.Tags, t)
 		}
 	}
-	older := frozen[day.AddDate(0, 0, -2).Format(time.DateOnly)].plan(withRecovery).Availability.State
+	older := frozen[twoBack].plan(withRecovery).Availability.State
 	priorAvailability := plan.Availability.State
 	if (older == periodization.AvailabilityRed || older == periodization.AvailabilityYellow) && priorAvailability != "" && priorAvailability != periodization.AvailabilityUnknown {
 		ok := priorAvailability == periodization.AvailabilityGreen

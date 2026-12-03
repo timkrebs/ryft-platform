@@ -10313,3 +10313,30 @@ changes.
     so a sex-shaped expenditure cannot seed under a non-naming grant.
 - **Rollback.** Revert the code; the 0096 columns stay, unused. Re-run `n2r-recompute` under the restored code.
   [Runbook](OPERATIONS.md#nutrition-to-recovery-nights-api-n2r-recompute)
+- **Amended after Codex r2 (2026-12-03).**
+  - **Shared boundary.** A saved night's breakdown records where its caffeine window opened
+    (`caffeine_window_from`, null when it opened at the start of the intake date). Readers parse it into
+    `model.N2RScore` and drop it, so the API does not change. Every write of a night that has a bedtime checks both
+    neighbours before tuning. A night without one has no window and leaves its neighbours alone. The earlier night loses its verified exposure when its saved `bedtime` is not this window's floor. The
+    later night loses its exposure when its saved floor is not this night's bedtime. Their scores stay.
+    So a bedtime measured after one side was saved (a backfill, with the other night outside the tick's two
+    dates) cannot leave one coffee in two verified nights.
+  - **Rejected:** recomputing the stale neighbour in the tick. Its own other boundary can be stale too, so the
+    tick would cascade back through the 30-day tuning window.
+  - **Meals across zones.** The night's meal load takes every meal consumed by the last bedtime that is logged
+    under a date up to two days after the range. Zones are at most 26 hours apart and the bedtime is before noon.
+    A coffee logged in a zone a day ahead still counts once.
+  - **Train identity before deduplication.** Recordings of different Train sessions are never one recording,
+    however closely they coincide. They go to the overlap trimming: the shared time counts once, both ids
+    survive in their own groups, and each session's refuel qualification judges its own uncovered time. D345's
+    105 g stays pinned.
+  - **N2R without coaching.** The shared workout read carries the same measured-zero rule as coaching
+    (`strain_measured`, else a positive average heart rate).
+  - **Coaching evaluation.** The capture's civil date key drives the evaluation, the frozen-plan lookup, the
+    sleep-stage window (`localday.DayStartIn`) and the calibration date.
+  - **Known, rollback only (follow-up).** Two r2 findings matter only after a rollback:
+    - A legacy rebuild could restore a watermark date that matches `calibration_verified_through`.
+    - Legacy scoring rewrites `strain` without clearing `strain_measured`.
+
+    A rollback must therefore also clear `calibration_version`/`calibration_verified_through` and
+    `strain_measured`, then re-run `n2r-recompute`.

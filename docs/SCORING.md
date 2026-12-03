@@ -1054,7 +1054,9 @@ the Today screen has the reason within a pass of the deploy. Older days keep `nu
 N2R 1.2.0 combines food quality, CGM impact, fuel adequacy and penalties based on dose and timing.
 A night's caffeine evidence is every logged item after the previous night's bedtime through this night's selected
 bedtime, by instant (measured, else expected; with no earlier bedtime the window opens at the intake date's start), so
-an after-midnight coffee counts for exactly one night (D375). Wake and intake dates are civil dates in the account's
+an after-midnight coffee counts for exactly one night (D375). The item counts whatever date it was logged under. A
+bedtime measured after one of two adjacent nights was saved moves their shared boundary. The night with the stale
+boundary then loses its calibration pair (its score stays), so one item never feeds two pairs. Wake and intake dates are civil dates in the account's
 zone, also across a skipped midnight. The same
 nighttime calibration applies to every enrolled account and uses a fixed five-hour reference exposure. A night
 adds a calibration pair only when every item logged up to bedtime has a known caffeine amount. A night with an

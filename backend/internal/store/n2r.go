@@ -203,10 +203,15 @@ func (c n2rCalendar) expectedBedtimeOn(date, clockText string) *time.Time {
 	return &bed
 }
 
+// n2rMeals is the meals of the intake dates from..to by the date they were logged under (the daily nutrients), and
+// every meal logged under a later date but consumed by lastBedtime, whatever zone the phone was in (the last night's
+// caffeine window is instants, D354, D375: a 00:45 Honolulu coffee logged in Pacific/Kiritimati is dated two days
+// after the intake date). The bedtime is before noon of the next date and zones are at most 26 hours apart, so such a
+// meal is dated at most two days after to. The caller keys them by local_date and windows caffeine by consumed_at.
 func n2rMeals(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string, asOf time.Time, lastBedtime *time.Time) ([]model.NutritionMeal, error) {
 	rows, err := tx.Query(ctx, `SELECT `+mealFields+` FROM nutrition.meals
-		WHERE user_id=$1 AND local_date BETWEEN $2::date AND $3::date+1 AND consumed_at <= $4
-		AND (local_date <= $3::date OR consumed_at <= $5) ORDER BY consumed_at,id`, user, from, to, asOf, lastBedtime)
+		WHERE user_id=$1 AND consumed_at <= $4 AND (local_date BETWEEN $2::date AND $3::date
+			OR local_date BETWEEN $3::date+1 AND $3::date+2 AND consumed_at <= $5) ORDER BY consumed_at,id`, user, from, to, asOf, lastBedtime)
 	if err != nil {
 		return nil, err
 	}
@@ -388,10 +393,7 @@ func (h n2rHistory) bedtime(calendar n2rCalendar, date string, measured bool) (*
 // either, or when it is not before this bedtime, the window opens at the start of the intake date: that night has no
 // bedtime of its own to claim evidence. The slice is never nil.
 func (h n2rHistory) caffeineWindow(calendar n2rCalendar, date string, bed time.Time) []model.NutritionMeal {
-	after := calendar.start(calendar.date(date), 0)
-	if previous, _ := h.bedtime(calendar, addCivilDays(date, -1), true); previous != nil && previous.Before(bed) {
-		after = *previous
-	}
+	after, _ := h.caffeineFloor(calendar, date, bed)
 	window := []model.NutritionMeal{}
 	for _, meals := range h.Meals {
 		for _, m := range meals {
@@ -407,6 +409,16 @@ func (h n2rHistory) caffeineWindow(calendar n2rCalendar, date string, bed time.T
 		return bytes.Compare(a.ID[:], b.ID[:])
 	})
 	return window
+}
+
+// caffeineFloor is where the night's caffeine window opens (exclusive) and the previous night's bedtime that set it:
+// nil when the window opens at the start of the intake date instead. A saved night records it so that the nights on
+// either side can be checked against each other when one of them is rewritten (refreshN2RNightTx, D375).
+func (h n2rHistory) caffeineFloor(calendar n2rCalendar, date string, bed time.Time) (time.Time, *time.Time) {
+	if previous, _ := h.bedtime(calendar, addCivilDays(date, -1), true); previous != nil && previous.Before(bed) {
+		return *previous, previous
+	}
+	return calendar.start(calendar.date(date), 0), nil
 }
 
 func addN2RDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []model.NutritionDaily, now time.Time) error {

@@ -963,6 +963,9 @@ func (s *Store) TrainingLoadWorkouts(ctx context.Context, userID uuid.UUID, from
 }
 
 // queryWorkouts is the shared read; trimp adds workouts.trimp as the second result (nil entries otherwise).
+// StrainKnown follows scoring's provenance as the coaching read does (strain_measured; a row scored before 0096
+// falls back to a positive average heart rate): N2R without a coaching profile reads workouts here, and a measured
+// zero is a light session, not an unknown one (D375).
 func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to time.Time, includeHidden, ratings, trimp bool) ([]model.Workout, []*float64, error) {
 	stored := `NULL::float8`
 	if trimp {
@@ -983,6 +986,7 @@ func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to ti
 		      WHERE p.user_id = w.user_id AND p.id = w.duplicate_of AND p.duplicate_of IS NULL)) AS hidden
 		  FROM workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.start_at < $3)
 		SELECT w.id, w.activity, w.start_at, w.end_at, w.avg_hr, w.max_hr, w.energy_kcal, w.distance_m, w.source, w.strain,
+		  w.strain IS NOT NULL AND coalesce(w.strain_measured, coalesce(w.avg_hr,0)>0),
 		  w.muscular_load, w.session_id, w.model_version, dups.sources, CASE WHEN w.hidden THEN w.duplicate_of END,
 		  `+rating+`, `+stored+`
 		FROM ws w LEFT JOIN dups ON dups.id = w.id AND NOT w.hidden
@@ -996,7 +1000,7 @@ func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to ti
 		var w model.Workout
 		var rpe, t *float64
 		err := r.Scan(&w.ID, &w.Activity, &w.Start, &w.End, &w.AvgHR, &w.MaxHR, &w.EnergyKcal, &w.DistanceM, &w.Source, &w.Strain,
-			&w.MuscularLoad, &w.SessionID, &w.ModelVersion, &w.AlsoRecordedBy, &w.DuplicateOf, &rpe, &t)
+			&w.StrainKnown, &w.MuscularLoad, &w.SessionID, &w.ModelVersion, &w.AlsoRecordedBy, &w.DuplicateOf, &rpe, &t)
 		withRating(&w, rpe)
 		trimps = append(trimps, t)
 		return w, err

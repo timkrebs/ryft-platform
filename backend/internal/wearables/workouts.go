@@ -269,7 +269,11 @@ func Reconcile(input []Workout) []Workout {
 		pieces := []Workout{w}
 		for j, hi := range chosen {
 			sameProviderID := native(hi.Provider) && native(w.Provider) && family(hi.Provider) == family(w.Provider) && hi.ExternalID == w.ExternalID
-			if sameProviderID || hi.Sport == w.Sport && hi.Start.Before(w.End) && w.Start.Before(hi.End) &&
+			// Train identity comes before the duplicate heuristic: two recordings that carry different Train sessions
+			// are two sessions however closely they coincide. They go on to the overlap trimming below, which counts the
+			// shared time once and keeps their groups apart (D375).
+			otherSession := hi.SessionID != nil && w.SessionID != nil && *hi.SessionID != *w.SessionID
+			if sameProviderID || !otherSession && hi.Sport == w.Sport && hi.Start.Before(w.End) && w.Start.Before(hi.End) &&
 				math.Abs(hi.Start.Sub(w.Start).Seconds()) <= startTolerance.Seconds() &&
 				math.Abs(hi.Seconds()-w.Seconds()) <= durationTolerance*max(hi.Seconds(), w.Seconds()) {
 				// The same session: the selected copy keeps its measurements and takes the user's rating of a

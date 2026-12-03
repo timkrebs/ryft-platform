@@ -63,3 +63,48 @@ No blockers.
 | R8 | code (nit) | Projected nights use the expected bedtime above, the measured one below: a meal can count for two projections or none | accepted (projections only; stored nights consistent) |
 | R9 | code (nit) | A duplicate copy can hand a second Train session to a group; `joinSessions` catches it | accepted |
 | R10 | sec (nit) | N2R's alcohol dose rule reads its own profile sex ungated | out of scope (D357 keeps N2R dose rules separate); noted for the privacy text |
+
+# #314 — Codex r2 (the last round)
+
+Target: `coach/audit-leftovers` at `f9a5f434683ad12343d71d2213fc8bca879642bf`. Codex verdict: needs-attention (2 high,
+5 medium). Brief: close the five that do not need a rollback; the two rollback-only ones go to the PR body under
+"Known, rollback only" and the architect files the follow-up.
+
+## Verified (before fixing)
+
+| # | Sev | Finding | Holds? | Why | Repro (red on f9a5f43) |
+|---|-----|---------|--------|-----|------------------------|
+| r2-1 | high | A late bedtime correction puts one coffee in two verified nights | holds | the windows share a boundary (the earlier night's bedtime), but only the rewritten side follows a bedtime measured later; `n2r_due` reaches only today-1..today, so the earlier night keeps its exposure | `TestR2LateBedtimeLeavesOneVerifiedExposure` (PG: the 19th saved with the expected 01:30, a 00:30 bedtime backfilled, the live tick on the 22nd) |
+| r2-2 | medium | N2R without coaching discards measured zero strain | holds | `queryWorkouts` (the read of `listWorkoutsBetween`) never scans `strain_measured`; a sampled zero without `avg_hr` reads as unknown (weight 0.5) | `TestR2N2ROnlyMeasuredZeroWalkIsLow` (PG: moderate/350 g instead of low/245 g) |
+| r2-3 | medium | Near-coincident Train sessions collapse in the duplicate heuristic | holds | the heuristic (start within 5 min, length within 10 %) has no session check; 08:00–09:00 and 08:04–09:04 are one recording | local red: `map[<first>:1], want both ids in their own groups`. `TestReconcileNearCoincidentTrainSessionsKeepBothIDs` |
+| r2-4 | medium | Coaching evaluation skips a civil date after a skipped midnight | holds | `parseN2RDay(key).AddDate(0,0,-1)` for 2026-09-07 in America/Santiago is 5 Sep 23:00, so yesterday is the 5th and the 6th's frozen plan is never evaluated | `TestR2CoachingEvaluationAfterSkippedMidnight` (PG) |
+| r2-5 | medium | The meal query drops caffeine inside the bedtime window across zones | holds | `local_date BETWEEN from AND to+1` cuts a Honolulu 00:45 coffee logged in Pacific/Kiritimati (dated two days after the intake date) before the instant filter | `TestR2CaffeineLoggedInAZoneAheadCounts` (PG) |
+| r2-6 | high | Rollback rebuild revalidates an unverified half-life | rollback only | not now (brief) | — |
+| r2-7 | medium | Legacy scoring writes leave stale measured-strain provenance | rollback only | not now (brief) | — |
+
+This session cannot reach a Postgres server (the permission gate refuses `initdb`/`pg_ctl`). The PG repros ran in CI
+on the throwaway draft PR #319: the repro files alone on f9a5f43. CI run 47097894214 (`test` and `pooler`) failed
+exactly on the five: r2-1 both nights verified, r2-2 "tier moderate, carb target 350", r2-4 "evaluated days []",
+r2-5 "bed <nil>, exposure <nil>", r2-3 one group. The setup checks inside them passed. All five hold; none
+dismissed. #319 is closed unmerged.
+
+## Fixes
+
+- **r2-1.** The saved breakdown records the night's window floor (`caffeine_window_from`; readers parse
+  `model.N2RScore` and drop it). Every night write that has a bedtime checks both neighbours before tuning and
+  clears the verified exposure of one that disagrees on the shared boundary (score kept). No recompute cascade.
+- **r2-2.** `queryWorkouts` scans `StrainKnown` = `strain IS NOT NULL AND coalesce(strain_measured, avg_hr>0)`, the
+  coaching rule.
+- **r2-3.** Different Train session ids skip the duplicate heuristic and go to the overlap trimming (shared time once,
+  separate groups). D345's 105 g unchanged.
+- **r2-4.** `captureCoachingDay`/`writeCoachingEvaluation` take the civil key; neighbours via `addCivilDays`, the
+  sleep-stage window via `localday.DayStartIn`.
+- **r2-5.** `n2rMeals` takes meals dated after the range when consumed by the last bedtime (bounded at to+2).
+
+## Internal review of the fix diff (code-reviewer)
+
+| # | Finding | Disposition |
+|---|---------|-------------|
+| CR1 | should-fix: a night without any bedtime (no expected bedtime, watch not worn) compared NULL with the previous night's saved bedtime and cleared its exposure on every pass; once that night leaves `n2r_due` the pair is lost | fix: the neighbour check runs only when this night has a bedtime (no window, nothing to double-count); `TestR2NightWithoutBedtimeKeepsPreviousExposure`, plus the later-side test `TestR2EarlierBedtimeChangeClearsLaterExposure` |
+| CR2 | nit: rows written before this change have no floor, so the first refresh of today-1 after the deploy clears today's exposure until today refreshes | accepted: no 1.2.0 rows exist in production (main is 1.1.0), and the owner's `n2r-recompute` re-derives every night |
+| CR3 | nit: the later-dated meal branch had no upper date bound | fix: `local_date <= to+2` (bedtime before noon next day, zones at most 26 h apart) |

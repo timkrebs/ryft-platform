@@ -309,11 +309,14 @@ func TestN2RRecomputePreservesOlderVerifiedPairs(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Thirteen verified pairs just outside the rebuild, within the first
-	// rebuilt night's lookback. The evening coffee completes the window.
+	// rebuilt night's lookback. The evening coffee completes the window. Each saved breakdown carries the bedtime it
+	// used (the expected 23:00 of its intake date), as every saved night with an exposure does: the rebuilt night of
+	// 1 November checks its neighbour's against its own window (D375, r2 F1).
 	if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_biometric_baselines
 		(user_id,wake_date,rhr_delta,change,alcohol_g_kg,caffeine_calibration_mg,late_meal_penalty,effective_caffeine_half_life_h,n2r_score_breakdown)
 		SELECT $1,'2026-10-18'::date+i,i*.5,'stable',0,i*5,0,5,
-			jsonb_build_object('version',CASE WHEN i=0 THEN '1.1.0' ELSE '1.2.0' END)
+			jsonb_build_object('version',CASE WHEN i=0 THEN '1.1.0' ELSE '1.2.0' END,
+				'bedtime',('2026-10-18'::date+i-1+time '23:00') AT TIME ZONE 'UTC')
 		FROM generate_series(0,13) i`, user); err != nil {
 		t.Fatal(err)
 	}
