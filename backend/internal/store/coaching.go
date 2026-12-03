@@ -177,6 +177,7 @@ type coachingData struct {
 
 // readWorkoutFacts reads the workouts of the coaching load. With ratings (the flag recovery.checkin is on) each
 // carries the user's session RPE (D293); without, none does, whatever is stored.
+// A stored zero needs HR in the original recording to count as measured (D355).
 func readWorkoutFacts(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to time.Time, ratings bool) ([]wearables.Workout, error) {
 	rows, err := tx.Query(ctx, `SELECT source_provider,external_id,coalesce(parent_workout_id,''),'' AS label,'' AS bundle,
 		was_user_entered,start_at,end_at,tz_offset_sec,sport_type,duration_sec,active_kcal_raw,mechanical_work_kj,distance_m,avg_hr,max_hr,
@@ -186,7 +187,7 @@ func readWorkoutFacts(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to t
 		SELECT CASE WHEN w.source=$4 THEN 'MANUAL' ELSE 'APPLE_HEALTHKIT' END,w.id::text,'',w.source,coalesce(w.coaching_source_bundle_id,''),
 		coalesce(w.coaching_user_entered,false),w.start_at,w.end_at,coalesce(w.coaching_tz_offset_sec,0),w.activity,
 		extract(epoch from w.end_at-w.start_at)::float8,coalesce(w.energy_kcal,0),0,coalesce(w.distance_m,0),coalesce(w.avg_hr,0),
-		coalesce(w.max_hr,0),0,0,false,coalesce(w.strain,0),w.strain IS NOT NULL,
+		coalesce(w.max_hr,0),0,0,false,coalesce(w.strain,0),w.strain IS NOT NULL AND coalesce(w.avg_hr,0)>0,
 		CASE WHEN $5::bool THEN coalesce((SELECT r.session_rpe::float8 FROM public.workout_ratings r
 			WHERE r.user_id=w.user_id AND r.workout_id=w.id),0) ELSE 0 END,coalesce(w.muscular_load,0),w.session_id
 		FROM public.workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.end_at <= $3`,
@@ -402,10 +403,19 @@ func readCoachNights(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, end 
 // is on: only then do a current check-in count for readiness where the HRV path yields UNKNOWN (D294) and a
 // session RPE for the load of a workout without heart rate or power (D293). namesStatus is the status gate's policy
 // list (sickStatusDays): nil for a status-independent read.
-func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last, asOf time.Time, profile *coachingProfile, withRecovery bool, namesStatus func(string) bool, calendar n2rCalendar) (coachingData, error) {
+func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last, asOf time.Time, profile *coachingProfile, withRecovery bool, namesStatus func(string) bool, calendar n2rCalendar, namesSex func(string) bool) (coachingData, error) {
 	var out coachingData
 	if profile == nil || profile.birthYear == nil {
 		return out, nil
+	}
+	// Coaching uses the midpoint unless the current grant names sex for Strain (D357).
+	consent, err := currentConsent(ctx, tx, user)
+	if err != nil {
+		return out, err
+	}
+	sex := "unspecified"
+	if consent != nil && namesSex != nil && namesSex(consent.PolicyVersion) {
+		sex = p.Sex
 	}
 	out.profile = profile
 	start := first.AddDate(0, 0, -coachingHistoryDays)
@@ -477,7 +487,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			input.Carbs = &zero
 		}
 		age := day.Year() - *profile.birthYear
-		phys := energy.Physiology{MassKG: lastMass, RMR: energy.MifflinStJeor(lastMass, profile.HeightCM, age, p.Sex), GME: profile.GME, FTP: coachingVal(profile.FTP, 0), MaxHR: coachingVal(profile.HRMax, float64(profile.maxHR)), Sex: p.Sex}
+		phys := energy.Physiology{MassKG: lastMass, RMR: energy.MifflinStJeor(lastMass, profile.HeightCM, age, sex), GME: profile.GME, FTP: coachingVal(profile.FTP, 0), MaxHR: coachingVal(profile.HRMax, float64(profile.maxHR)), Sex: sex}
 		bio := nights[key].b
 		prior := nights[day.AddDate(0, 0, -1).Format(time.DateOnly)].b
 		phys.RestHR = coachingVal(profile.HRRest, coachingVal(nights[key].resting, coachingVal(nights[day.AddDate(0, 0, -1).Format(time.DateOnly)].resting, 0)))
@@ -537,7 +547,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		if profile.BodyFatPct != nil {
 			ffm = lastMass * (1 - *profile.BodyFatPct/100)
 		}
-		ea := periodization.CheckAvailability(out.days, lastMass, ffm, p.Sex, recovery)
+		ea := periodization.CheckAvailability(out.days, lastMass, ffm, sex, recovery)
 		input.PowerKcal = power
 		out.days = append(out.days, input)
 		if frozenDay, ok := frozen[key]; ok {
@@ -569,7 +579,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			v := *f.PreMass - *f.PostMass
 			lost = &v
 		}
-		in := periodization.Input{Profile: profile.GoalProfile, Day: day, Sex: p.Sex, Mass: lastMass, FFM: ffm,
+		in := periodization.Input{Profile: profile.GoalProfile, Day: day, Sex: sex, Mass: lastMass, FFM: ffm,
 			Base: adapt.Base, NetExercise: netWorkout, Minutes: minutes, PeakReserve: peak, Availability: ea, Readiness: ready, ReadinessReasons: reasons,
 			SweatRate:   coachingVal(profile.SweatRate, coachingVal(p.SweatRateLPH, .8)),
 			SweatSodium: coachingVal(profile.Parameters.SweatSodium, coachingVal(profile.GoalProfile.SweatSodium, coachingVal(p.SweatSodiumMgL, 900))), Session: f.Session, LostMass: lost, WeightChange: adapt.WeightChange}

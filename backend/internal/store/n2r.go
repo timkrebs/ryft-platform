@@ -169,9 +169,10 @@ func (c n2rCalendar) expectedBedtime(day time.Time, clockText string) *time.Time
 	return &bed
 }
 
-func n2rMeals(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string, asOf time.Time) ([]model.NutritionMeal, error) {
+func n2rMeals(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string, asOf time.Time, lastBedtime *time.Time) ([]model.NutritionMeal, error) {
 	rows, err := tx.Query(ctx, `SELECT `+mealFields+` FROM nutrition.meals
-		WHERE user_id=$1 AND local_date BETWEEN $2::date AND $3::date AND consumed_at <= $4 ORDER BY consumed_at,id`, user, from, to, asOf)
+		WHERE user_id=$1 AND local_date BETWEEN $2::date AND $3::date+1 AND consumed_at <= $4
+		AND (local_date <= $3::date OR consumed_at <= $5) ORDER BY consumed_at,id`, user, from, to, asOf, lastBedtime)
 	if err != nil {
 		return nil, err
 	}
@@ -208,7 +209,18 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	first, last := calendar.date(from), calendar.date(to)
 	history := first.AddDate(0, 0, -n2rLookback)
 	start := history.AddDate(0, 0, -1)
-	meals, err := n2rMeals(ctx, tx, user, start.Format(time.DateOnly), to, asOf)
+	var err error
+	h.Bedtimes, h.BedSource, err = nutritionBedtimesWith(ctx, tx, user, from, to, recovery)
+	if err != nil {
+		return h, err
+	}
+	// The last intake date can have an expected or measured bedtime on the next
+	// local date (D354). Load through the later candidate, then select per input.
+	lastBedtime := calendar.expectedBedtime(last, p.ExpectedBedtime)
+	if actual := h.Bedtimes[to]; actual != nil && (lastBedtime == nil || actual.After(*lastBedtime)) {
+		lastBedtime = actual
+	}
+	meals, err := n2rMeals(ctx, tx, user, start.Format(time.DateOnly), to, asOf, lastBedtime)
 	if err != nil {
 		return h, err
 	}
@@ -229,7 +241,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	if err != nil {
 		return h, err
 	}
-	h.Coaching, err = loadCoaching(ctx, tx, user, p, history, last, asOf, coaching, recovery, namesStatus, calendar)
+	h.Coaching, err = loadCoaching(ctx, tx, user, p, history, last, asOf, coaching, recovery, namesStatus, calendar, model.NamesSexInStrain)
 	if err != nil {
 		return h, err
 	}
@@ -254,10 +266,6 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 			}
 		}
 	}
-	h.Bedtimes, h.BedSource, err = nutritionBedtimesWith(ctx, tx, user, from, to, recovery)
-	if err != nil {
-		return h, err
-	}
 	for d := history; !d.After(last); d = d.AddDate(0, 0, 1) {
 		key := d.Format(time.DateOnly)
 		target := score.EnergyTarget(h.BaseKcal, h.Workouts, calendar.start(d, 0), calendar.start(d, 1))
@@ -268,7 +276,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 			h.Omega[key] = *v
 		}
 	}
-	current := slices.DeleteFunc(slices.Clone(meals), func(m model.NutritionMeal) bool { return m.LocalDate < from })
+	current := slices.DeleteFunc(slices.Clone(meals), func(m model.NutritionMeal) bool { return m.LocalDate < from || m.LocalDate > to })
 	if len(current) > 0 {
 		neighbors, samples, err := nutritionGlucoseInputs(ctx, tx, user, current[0].ConsumedAt, current[len(current)-1].ConsumedAt)
 		if err != nil {
@@ -317,6 +325,20 @@ func (h n2rHistory) inputSource(date string, measuredBed bool) (score.N2RInput, 
 	input := score.N2RInput{Profile: h.Profile.N2RProfile, BaseKcal: h.BaseKcal, Start: calendar.start(day, 0), End: calendar.start(day, 1),
 		Bedtime: bed, Meals: h.Meals[date], PriorMeals: h.Meals[day.AddDate(0, 0, -1).Format(time.DateOnly)],
 		Workouts: h.Workouts, Glucose: h.Glucose, Omega: history, CalibratedHalfH: h.Profile.Calibrated}
+	// After-midnight meals belong to the bedtime caffeine window through the
+	// selected bedtime (D354). Daily nutrient totals use their calendar dates.
+	if bed != nil {
+		next := h.Meals[day.AddDate(0, 0, 1).Format(time.DateOnly)]
+		for i, meal := range next {
+			if meal.ConsumedAt.After(*bed) {
+				next = next[:i]
+				break
+			}
+		}
+		if len(next) > 0 {
+			input.CaffeineMeals = slices.Concat(input.Meals, next)
+		}
+	}
 	if state, ok := h.Coaching.plans[date]; ok {
 		input.Coaching = &state.Plan
 		input.Profile.BodyMassKG = state.Physiology.MassKG

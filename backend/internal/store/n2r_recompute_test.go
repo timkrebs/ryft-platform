@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/nutrition/score"
 	"github.com/timkrebs/ryft/internal/periodization"
 )
 
@@ -48,14 +49,14 @@ func TestN2RRecomputeRewritesPastNight(t *testing.T) {
 			t.Fatalf("recompute: %d nights, enrolled %v, eligible %v, %v", n, enrolled, eligible, err)
 		}
 	}
-	// Both nights are rewritten at 1.1.0 from the rebuilt calibration. The saved 1.0.0 night has no recorded
+	// Both nights are rewritten at the current N2R version from the rebuilt calibration. The saved 1.0.0 night has no recorded
 	// provenance, so its 6.125 h (which could be a retired coaching value) is not kept, whatever the account is
 	// now: both nights take the default.
 	var total, current int
-	if err := root.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE n2r_score_breakdown->>'version'='1.1.0'
+	if err := root.QueryRow(ctx, `SELECT count(*), count(*) FILTER (WHERE n2r_score_breakdown->>'version'=$2
 		AND effective_caffeine_half_life_h=5)
 		FROM nutrition.daily_biometric_baselines WHERE user_id=$1`,
-		user).Scan(&total, &current); err != nil || total != 2 || current != 2 {
+		user, score.N2RVersion).Scan(&total, &current); err != nil || total != 2 || current != 2 {
 		t.Fatalf("expected two current-model nights in the local date range: %d/%d, %v", current, total, err)
 	}
 }
@@ -86,8 +87,8 @@ func TestCoachingN2RCalibrationExcludesMissingExposure(t *testing.T) {
 	// Twelve correlated pairs plus a row with an outcome and missing caffeine exposure.
 	if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_biometric_baselines
 		(user_id,wake_date,rhr_delta,change,alcohol_g_kg,caffeine_calibration_mg,late_meal_penalty,effective_caffeine_half_life_h,n2r_score_breakdown)
-		SELECT $1,$2::date-14+i,i*.5,'stable',0,CASE WHEN i<12 THEN i*5 END,0,5,'{}'::jsonb
-		FROM generate_series(0,12) i`, user, wake.Format(time.DateOnly)); err != nil {
+		SELECT $1,$2::date-14+i,i*.5,'stable',0,CASE WHEN i<12 THEN i*5 END,0,5,jsonb_build_object('version',$3::text)
+		FROM generate_series(0,12) i`, user, wake.Format(time.DateOnly), score.N2RVersion); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := root.Exec(ctx, `INSERT INTO daily_scores(user_id,day,rhr)

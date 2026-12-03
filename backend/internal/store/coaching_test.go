@@ -347,3 +347,56 @@ func baseSurvivesForecastGap(t *testing.T, gap int) {
 		t.Fatal(err)
 	}
 }
+
+func TestCoachingProfileSexRequiresNamingConsent(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := context.Background()
+	const policy = "2026-10-01"
+	now := utc("2026-11-20T12:00:00Z")
+	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
+	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(sex string) model.CoachingPlan {
+		t.Helper()
+		if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, Sex: sex}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := st.CoachingBriefing(ctx, user, now)
+		if err != nil || b.Plan == nil {
+			t.Fatalf("briefing: %v, plan %v", err, b.Plan)
+		}
+		return *b.Plan
+	}
+	neutral, male := plan("unspecified"), plan("male")
+	if male.EnergyKcal != neutral.EnergyKcal {
+		t.Errorf("unnamed policy: male energy target %g, want midpoint target %g", male.EnergyKcal, neutral.EnergyKcal)
+	}
+	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		p, err := readN2RProfile(ctx, tx, user, false)
+		if err != nil {
+			return err
+		}
+		profile, err := readCoachingProfile(ctx, tx, user, false)
+		if err != nil {
+			return err
+		}
+		calendar := n2rCalendar{loc: p.Location, served: true}
+		date := now.Format(time.DateOnly)
+		day := calendar.date(date)
+		out, err := loadCoaching(ctx, tx, user, *p, day, day, now, profile, false, nil, calendar,
+			func(version string) bool { return version == policy })
+		if err != nil {
+			return err
+		}
+		state := out.plans[date]
+		wantRMR := energy.MifflinStJeor(70, 172, day.Year()-1990, "male")
+		if state.Physiology.Sex != "male" || state.Physiology.RMR != wantRMR || state.Plan.EnergyKcal <= neutral.EnergyKcal {
+			t.Errorf("named policy: got sex %q, RMR %g and energy %g, want male RMR %g and an energy target above %g",
+				state.Physiology.Sex, state.Physiology.RMR, state.Plan.EnergyKcal, wantRMR, neutral.EnergyKcal)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

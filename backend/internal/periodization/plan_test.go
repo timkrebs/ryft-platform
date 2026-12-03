@@ -206,3 +206,17 @@ func TestCarbTargetCoversSessionFuelingMinimum(t *testing.T) {
 		}
 	}
 }
+
+func TestRaceCarbTargetCoversPreRaceAndInRaceMinimums(t *testing.T) {
+	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	race := day.Format(time.DateOnly)
+	out := Plan(Input{Profile: model.GoalProfile{Goal: CyclingRace, RaceDate: &race}, Day: day,
+		Mass: 50, FFM: 40, Base: 1700, Session: &model.PlannedSession{Start: day.Add(8 * time.Hour), Minutes: 420}})
+	if out.SessionClass != Race || out.Fuel == nil || out.Fuel.PreRaceMinG == nil {
+		t.Fatalf("missing race fuel plan: %+v", out)
+	}
+	minimum := *out.Fuel.PreRaceMinG + out.Fuel.CarbMinGPerH*7
+	if minimum != 470 || out.CarbsG < minimum {
+		t.Fatalf("race carbs = %g g, need %g g including pre-race fueling", out.CarbsG, minimum)
+	}
+}

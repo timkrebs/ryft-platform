@@ -56,8 +56,12 @@ type Workout struct {
 	// the flag recovery.checkin is on, never part of a partner payload. Reconcile carries it to the copy it keeps.
 	RPE float64 `json:"-"`
 	// StrainKnown says Strain was measured even when it is 0: the store sets it for a public.workouts row whose
-	// strain is not NULL (D346). A zero without it is a missing value; a positive Strain is always a measurement.
+	// strain is not NULL and that has a heart rate (D346, D355). A zero without it is a missing value; a positive
+	// Strain is always a measurement. It travels with the strain to a replacement copy that has no heart rate.
 	StrainKnown bool `json:"-"`
+	// Pieces of one session (a recording and those cut around it) share this identity within a Reconcile result
+	// (D355); 0 means no reconciliation.
+	reconciliationGroup int
 	// These Train measurements come from public.workouts and are local to the store.
 	MuscularLoad float64    `json:"-"`
 	SessionID    *uuid.UUID `json:"-"`
@@ -170,7 +174,8 @@ func sliceStrain(strain, share float64) float64 {
 func (w Workout) Model() model.Workout {
 	return model.Workout{Activity: Sport(w.Sport), Start: w.Start, End: w.End, Source: w.Source, AvgHR: positive(w.AvgHR),
 		MaxHR: positive(w.MaxHR), DistanceM: positive(w.DistanceM), Strain: w.measuredStrain(),
-		MuscularLoad: positive(w.MuscularLoad), SessionID: w.SessionID}
+		MuscularLoad: positive(w.MuscularLoad), SessionID: w.SessionID,
+		ReconciliationGroup: w.reconciliationGroup, StrainKnown: w.StrainKnown}
 }
 
 // hasStrain says the workout carries a strain measurement: a positive value, or a measured 0 (D346).
@@ -226,7 +231,20 @@ func Reconcile(input []Workout) []Workout {
 		}
 	}
 	var chosen, result []Workout
-	var owner []int // owner[k] is the index in chosen of the recording result[k] is a piece of
+	// parent[g-1] links recording g (chosen index + 1) to a recording it was cut against: a union-find over groups.
+	var parent []int
+	find := func(g int) int {
+		for parent[g-1] != g {
+			parent[g-1] = parent[parent[g-1]-1]
+			g = parent[g-1]
+		}
+		return g
+	}
+	union := func(a, b int) {
+		if ra, rb := find(a), find(b); ra != rb {
+			parent[max(ra, rb)-1] = min(ra, rb)
+		}
+	}
 	for _, w := range ordered {
 		if !w.Valid() || native(w.Provider) && children[[2]string{family(w.Provider), w.ExternalID}] {
 			continue
@@ -262,7 +280,7 @@ func Reconcile(input []Workout) []Workout {
 					}
 					chosen[j] = hi
 					for k := range result {
-						if owner[k] != j {
+						if result[k].reconciliationGroup != j+1 {
 							continue
 						}
 						result[k].RPE = hi.RPE
@@ -277,6 +295,7 @@ func Reconcile(input []Workout) []Workout {
 				break
 			}
 		}
+		var cutAgainst []int // the recordings (chosen index + 1) whose pieces w's pieces were cut around
 		for _, hi := range result {
 			if hi.Sport != w.Sport || len(pieces) == 0 {
 				continue
@@ -287,6 +306,7 @@ func Reconcile(input []Workout) []Workout {
 					uncovered = append(uncovered, piece)
 					continue
 				}
+				cutAgainst = append(cutAgainst, hi.reconciliationGroup)
 				if piece.Start.Before(hi.Start) {
 					uncovered = append(uncovered, piece.Slice(piece.Start, hi.Start))
 				}
@@ -297,12 +317,23 @@ func Reconcile(input []Workout) []Workout {
 			pieces = uncovered
 		}
 		if len(pieces) > 0 {
-			for range pieces {
-				owner = append(owner, len(chosen))
+			for i := range pieces {
+				// Until the end, the group is the owning recording (chosen index + 1); 0 is reserved for workouts
+				// without reconciliation provenance (D355).
+				pieces[i].reconciliationGroup = len(chosen) + 1
 			}
 			chosen = append(chosen, w)
+			parent = append(parent, len(chosen))
+			for _, other := range cutAgainst {
+				union(len(chosen), other)
+			}
 			result = append(result, pieces...)
 		}
+	}
+	// A recording cut around another one of the same sport is the same session (a FIT file covering the first hour
+	// of a longer Apple recording leaves its tail): their pieces share one group (D355, the D345 M1 split).
+	for k := range result {
+		result[k].reconciliationGroup = find(result[k].reconciliationGroup)
 	}
 	slices.SortStableFunc(result, func(a, b Workout) int { return a.Start.Compare(b.Start) })
 	return result

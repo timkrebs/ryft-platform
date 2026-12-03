@@ -74,7 +74,7 @@ func lateMeal(m model.NutritionMeal, hours, target float64, strengthDay bool) (p
 	return latePenaltyScale * math.Pow((lateWindowH-hours)/lateWindowH, lateTimingExponent) * (adjusted / target) * (1 + lateSaturatedFatWeight*fatFraction + lateSugarWeight*sugarFraction), fatFraction >= lateSaturatedFatTagFraction
 }
 
-func autonomic(out *model.N2RScore, meals []model.NutritionMeal, p model.N2RProfile, strengthDay bool) {
+func autonomic(out *model.N2RScore, meals, caffeineMeals []model.NutritionMeal, p model.N2RProfile, strengthDay bool) {
 	var lastAlcohol time.Time
 	var alcoholG, residual float64
 	var caffeineObserved, lateSat bool
@@ -83,12 +83,6 @@ func autonomic(out *model.N2RScore, meals []model.NutritionMeal, p model.N2RProf
 			if a, ok := nutrient(item, "alcohol", "g"); ok && a > 0 {
 				alcoholG += a
 				lastAlcohol = maxTime(lastAlcohol, m.ConsumedAt)
-			}
-			if out.Bedtime != nil && !m.ConsumedAt.After(*out.Bedtime) {
-				if c, ok := nutrient(item, "caffeine", "mg"); ok {
-					caffeineObserved = true
-					residual += caffeineResidual(c, hoursToBed(*out.Bedtime, m.ConsumedAt), out.CaffeineHalfH)
-				}
 			}
 		}
 		if out.Bedtime != nil {
@@ -105,6 +99,20 @@ func autonomic(out *model.N2RScore, meals []model.NutritionMeal, p model.N2RProf
 	}
 	if out.Bedtime != nil && !lastAlcohol.IsZero() {
 		out.AlcoholPenalty = alcoholPenalty(out.AlcoholGKG, hoursToBed(*out.Bedtime, lastAlcohol), p.Sex)
+	}
+	// Use the same bedtime window as the exposure completeness check (D354).
+	if out.Bedtime != nil {
+		for _, m := range caffeineMeals {
+			if m.ConsumedAt.After(*out.Bedtime) {
+				continue
+			}
+			for _, item := range m.Items {
+				if c, ok := nutrient(item, "caffeine", "mg"); ok {
+					caffeineObserved = true
+					residual += caffeineResidual(c, hoursToBed(*out.Bedtime, m.ConsumedAt), out.CaffeineHalfH)
+				}
+			}
+		}
 	}
 	if caffeineObserved {
 		out.CaffeineBedMg = numberPtr(residual)

@@ -9,8 +9,8 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// N2RVersion identifies the version of the Nutrition-to-Recovery model (D347).
-const N2RVersion = "1.1.0"
+// N2RVersion identifies the version of the Nutrition-to-Recovery model (D354, D355).
+const N2RVersion = "1.2.0"
 
 // N2RInput groups one intake day's evidence and relevant training and diet history.
 type N2RInput struct {
@@ -19,11 +19,22 @@ type N2RInput struct {
 	Start, End        time.Time
 	Bedtime           *time.Time
 	Meals, PriorMeals []model.NutritionMeal
-	Workouts          []model.Workout
-	Glucose           map[uuid.UUID]model.NutritionMealGlucoseScore
-	Omega             []OmegaDay
-	CalibratedHalfH   float64
-	Coaching          *model.CoachingPlan
+	// CaffeineMeals includes the intake day's meals and any after midnight
+	// through bedtime (D354). When nil, use Meals.
+	CaffeineMeals   []model.NutritionMeal
+	Workouts        []model.Workout
+	Glucose         map[uuid.UUID]model.NutritionMealGlucoseScore
+	Omega           []OmegaDay
+	CalibratedHalfH float64
+	Coaching        *model.CoachingPlan
+}
+
+// BedtimeMeals returns the meal evidence shared by the bedtime caffeine score and calibration.
+func (in N2RInput) BedtimeMeals() []model.NutritionMeal {
+	if in.CaffeineMeals != nil {
+		return in.CaffeineMeals
+	}
+	return in.Meals
 }
 
 func numberPtr(v float64) *float64 { return &v }
@@ -74,7 +85,7 @@ func N2R(in N2RInput) model.N2RScore {
 	}
 	out.OmegaDepot = omegaEWMA(omega)
 	out.Glucose = contextualGlucose(meals, in.Glucose, windows, in.Bedtime)
-	autonomic(&out, meals, p, strengthDay)
+	autonomic(&out, meals, in.BedtimeMeals(), p, strengthDay)
 	if !unlock(out.LoggedKcal, b.EnergyTarget) {
 		return out
 	}

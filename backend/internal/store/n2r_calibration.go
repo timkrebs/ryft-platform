@@ -14,6 +14,10 @@ import (
 	"github.com/timkrebs/ryft/internal/nutrition/score"
 )
 
+// D354 admits only versions that captured complete bedtime exposures by construction.
+// Review this list when bumping N2RVersion so unverified versions never tune.
+var verifiedN2RExposureVersions = []string{"1.2.0"}
+
 func morningN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, wake time.Time, loc *time.Location, asOf time.Time) (*model.N2RBiometrics, error) {
 	key := wake.Format(time.DateOnly)
 	rows, err := tx.Query(ctx, `SELECT calendar.day::date::text,
@@ -94,9 +98,9 @@ func (s *Store) RefreshN2RNights(ctx context.Context, now time.Time, policy stri
 
 // RecomputeN2RNights rebuilds the account's last days of local time, oldest first, in ONE transaction. The caller
 // applies the Nutrition rollout gate. The transaction first resets what the tick learned (the calibrated half-life,
-// its watermark and every saved calibration exposure, which older code saved from partial caffeine logs), then
-// refreshes each daily-score wake date with tuning, so the calibration is relearned only from the rewritten
-// pairs. The profile row stays locked until the commit (readN2RProfile locks it): the live tick, which locks the
+// its watermark, and pairs in the rebuild window or with unverified provenance), then refreshes each daily-score
+// wake date with tuning. Verified pairs outside the window can still tune within the lookback (D354).
+// The profile row stays locked until the commit (readN2RProfile locks it): the live tick, which locks the
 // same row, waits and then sees the finished account, and a failure rolls the whole account back for a rerun,
 // which gives the same result (D347).
 // enrolled says the account has an N2R profile (an account without one has nothing to recompute); eligible says it
@@ -122,13 +126,13 @@ func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int
 		if err != nil {
 			return err
 		}
-		if err := resetN2RCalibration(ctx, tx, user); err != nil {
+		today := now.In(loc)
+		firstDate, lastDate := today.AddDate(0, 0, 1-days).Format(time.DateOnly), today.Format(time.DateOnly)
+		if err := resetN2RCalibration(ctx, tx, user, firstDate, lastDate); err != nil {
 			return err
 		}
-		today := now.In(loc)
 		rows, err := tx.Query(ctx, `SELECT day::text FROM daily_scores
-			WHERE user_id=$1 AND day BETWEEN $2::date AND $3::date ORDER BY day`, user,
-			today.AddDate(0, 0, 1-days).Format(time.DateOnly), today.Format(time.DateOnly))
+			WHERE user_id=$1 AND day BETWEEN $2::date AND $3::date ORDER BY day`, user, firstDate, lastDate)
 		if err != nil {
 			return err
 		}
@@ -153,22 +157,26 @@ func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int
 	return nights, enrolled, eligible, err
 }
 
-// resetN2RCalibration returns the account's caffeine learning to the prior: no calibrated half-life, no watermark
-// and no saved calibration exposure, so the next tuning passes use only what is written after this point.
-func resetN2RCalibration(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+// resetN2RCalibration returns the half-life and watermark to the prior while
+// preserving verified evidence outside the rebuild window (D354).
+func resetN2RCalibration(ctx context.Context, tx pgx.Tx, user uuid.UUID, firstDate, lastDate string) error {
 	if _, err := tx.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=NULL,last_calibrated_day=NULL
 		WHERE user_id=$1`, user); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE nutrition.daily_biometric_baselines SET caffeine_calibration_mg=NULL
-		WHERE user_id=$1 AND caffeine_calibration_mg IS NOT NULL`, user)
+		WHERE user_id=$1 AND caffeine_calibration_mg IS NOT NULL
+		AND (wake_date BETWEEN $2::date AND $3::date OR
+			(n2r_score_breakdown->>'version' = ANY($4::text[])) IS NOT TRUE)`,
+		user, firstDate, lastDate, verifiedN2RExposureVersions)
 	return err
 }
 
 // keptN2RHalfLife is the half-life a saved night contributes to its refresh (0: take the account's current N2R
-// calibration). Only a saved 1.1.0 night keeps its snapshot, so the number does not move as the calibration does.
-// A row with no version or at 1.0.0 has no recorded provenance (it may hold the retired coaching half-life, D346),
-// and a rebuild (the recompute) relearns every night: neither contributes (D347).
+// calibration). Versions from 1.1.0 keep their shared N2R half-life snapshot on
+// live refresh (D346), independently of which versions supply exposures (D354).
+// Unversioned and 1.0.0 nights may hold the retired coaching half-life. A rebuild
+// relearns every night (D347).
 func keptN2RHalfLife(saved float64, version *string, rebuild bool) float64 {
 	if rebuild || version == nil || *version == "1.0.0" {
 		return 0
@@ -230,7 +238,8 @@ func refreshN2RNightTx(ctx context.Context, tx pgx.Tx, night dueNight, now time.
 	// saved for calibration is that residual only when every logged item has a known caffeine amount (H2).
 	input.CalibratedHalfH = 0
 	input.Profile.CaffeineHalfH = nil
-	exposure := score.CaffeineCalibrationMg(score.N2R(input), input.Meals)
+	// The exposure and its completeness check use the same bedtime meals (D354).
+	exposure := score.CaffeineCalibrationMg(score.N2R(input), input.BedtimeMeals())
 	// A rebuild stamps its nights with the job's time, not the transaction's start: coaching reads a night only when
 	// processed_at <= asOf (readCoachNights), so the rebuild's later nights must see the ones it rewrote before them.
 	var processed *time.Time
@@ -264,9 +273,11 @@ func refreshN2RNightTx(ctx context.Context, tx pgx.Tx, night dueNight, now time.
 
 func tuneN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, wake time.Time) error {
 	date := wake.Format(time.DateOnly)
+	// Only verified exposures enter the tuning window (D354).
 	rows, err := tx.Query(ctx, `SELECT wake_date::text,caffeine_calibration_mg,ln_rmssd_delta,swc,rhr_delta
 		FROM nutrition.daily_biometric_baselines WHERE user_id=$1 AND wake_date BETWEEN $2::date-29 AND $2::date
-		AND caffeine_calibration_mg IS NOT NULL ORDER BY wake_date`, user, date)
+		AND caffeine_calibration_mg IS NOT NULL AND n2r_score_breakdown->>'version' = ANY($3::text[])
+		ORDER BY wake_date`, user, date, verifiedN2RExposureVersions)
 	if err != nil {
 		return err
 	}

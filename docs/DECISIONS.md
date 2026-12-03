@@ -10200,3 +10200,60 @@ changes.
   SQL. The raw floating-point `HRRMean` helper is removed.
 - **What moves.** Served boundaries only; the progression target is the one main serves. No stored score or model
   version moves and no rescore is needed.
+
+## D354 — Verified bedtime caffeine exposure and bounded N2R rebuilds (RFT-187, 2026-12-03)
+
+- **Context.** Legacy caffeine pairs could describe a partial subtotal. The intake date alone missed a
+  coffee after midnight before bed. A bounded rebuild also erased verified evidence beyond its window.
+- **Decision.** Tune only from breakdown versions that verify complete exposures, initially 1.2.0. Use the
+  selected measured or expected bedtime for both the caffeine subtotal and its completeness check, including
+  meals after midnight through bedtime. The rebuild clears pairs inside its window and unverified pairs
+  outside it. Eligible older pairs still enter the 29-day lookback of an early rewritten night. Live refresh
+  keeps the saved shared N2R half-life snapshot from 1.1.0 onward.
+- **Rejected.** Treating every non-null pair as complete, ending the caffeine window at midnight, and clearing
+  all exposures before a bounded replay.
+- **What moves.** N2R advances to 1.2.0. Late caffeine subtotals, calibration pairs and future half-lives can move.
+  The bounded rebuild refreshes the selected nights.
+- **Rollback.** Revert the model and query together. The older query admits legacy pairs again. Re-run the
+  bounded rebuild under 1.2.0 after rolling forward. [Runbook](OPERATIONS.md#nutrition-to-recovery-nights-api-n2r-recompute)
+
+## D355 — Preserve recording groups and measured zero strain (RFT-187, 2026-12-03)
+
+- **Context.** Nearby workouts of the same activity could merge into a single refuel session. A replacement
+  recording without average heart rate lost the evidence that a transferred zero strain was measured.
+- **Decision.** Each reconciliation result gives fragments of one session a shared in-memory identity: the
+  pieces of one recording, and a recording that was cut around another one of the same sport joins that one's
+  group (a FIT file over the first hour of a longer Apple run and the Apple tail are one session, the D345 M1
+  case; review finding). Refuel qualification, windows and turnaround join nearby fragments only within that group. Carry measured
+  zero strain from the original recording through the replacement and its fragments into the load budget.
+- **Rejected.** Using activity and a short gap to infer recording identity or supplying heart rate to a
+  replacement solely to signal a measured strain.
+- **What moves.** N2R and coaching advance to 1.2.0. Separate workouts have separate refuel windows when
+  eligible, and a transferred measured zero has weight 0.
+- **Rollback.** Revert the calculation and rebuild stored N2R nights with the restored version as needed.
+
+## D356 — Cover the pre-race carbohydrate minimum in the day plan (RFT-187, 2026-12-03)
+
+- **Context.** The daily floor could cover the minimum during a long race while leaving too little for the
+  prescribed pre-race meal.
+- **Decision.** Add the fueling plan's minimum grams for the pre-race meal to its in-race minimum before
+  fitting the day's macros.
+- **Rejected.** Using only the hourly rate or the class target as the race fueling floor.
+- **What moves.** New coaching 1.2.0 targets can rise when the race fueling minimum exceeds the class target.
+  Frozen plans retain their served values.
+
+## D357 — Coaching gates profile sex on the current health-processing consent (RFT-204, 2026-12-03)
+
+- **Context.** Coaching used the N2R profile sex for resting energy, workout physiology and availability
+  without checking the consent's policy version.
+- **Decision.** Resolve one effective sex per coaching load from the current health-processing grant.
+  `model.NamesSexInStrain` admits profile sex for the named versions. The default `unspecified` path uses the
+  midpoint physiology and the existing unspecified availability thresholds. N2R continues to use its own
+  profile for its dose rules.
+- **Rejected.** Taking profile sex as evidence of consent or using the mere presence of a grant as permission.
+- **What moves.** New coaching 1.2.0 calculations use the sex-neutral path under every published policy
+  version. The plan history follows the existing forecast freeze.
+- **Open.** One gate covers coaching's resting energy as well as its training physiology, because the sex
+  comes from the N2R profile and feeds the training load; the profile-body consent (D310) names the account
+  profile's sex for resting energy, not this use. When the owner's policy names sex for Strain, coaching
+  follows with no code change. Closes the gap noted in D343's Open item.

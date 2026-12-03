@@ -18,7 +18,8 @@ import (
 	"github.com/timkrebs/ryft/internal/periodization"
 )
 
-const coachingModelVersion = "1.1.0"
+// D355–D357 update workout evidence, the race-day floor and the consent gate.
+const coachingModelVersion = "1.2.0"
 
 type coachingDue struct {
 	Owner uuid.UUID

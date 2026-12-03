@@ -185,7 +185,8 @@ func fuelingMinimumG(in Input, f *model.FuelingPlan) float64 {
 	if f == nil {
 		return 0
 	}
-	return f.CarbMinGPerH * sessionMinutes(in) / 60
+	// Race days must also hold the minimum for the pre-race meal (D356).
+	return value(f.PreRaceMinG, 0) + f.CarbMinGPerH*sessionMinutes(in)/60
 }
 
 // sessionMinutes is the longer of the measured minutes and the planned session.
