@@ -1056,16 +1056,19 @@ func (s *Store) SetWorkoutDuplicates(ctx context.Context, userID uuid.UUID, day 
 }
 
 // SetWorkoutLoad stores what scoring computed for one workout: strain, TRIMP
-// and minutes in the five heart-rate-reserve zones.
-func (s *Store) SetWorkoutLoad(ctx context.Context, userID, id uuid.UUID, strain, trimp float64, zones [5]float64, version string) error {
+// and minutes in the five heart-rate-reserve zones. measured says the load came from heart rate (a sampled interval
+// or the workout's average) or a Train session's muscular load, so a stored 0 is a measurement; false is the 0
+// scoring writes for a workout with none (strain_measured, D375). Both are written together, so a rescore never
+// leaves one from an earlier run beside the other.
+func (s *Store) SetWorkoutLoad(ctx context.Context, userID, id uuid.UUID, strain, trimp float64, zones [5]float64, version string, measured bool) error {
 	z, err := json.Marshal(roundZones(zones[:]))
 	if err != nil {
 		return err
 	}
 	// string(z), not z: in pgx's exec mode (the transaction pooler, D221) a []byte goes as bytea,
 	// which a jsonb column refuses.
-	_, err = s.pool.Exec(ctx, `UPDATE workouts SET strain=$3, trimp=$4, zone_minutes=$5, model_version=$6 WHERE user_id=$1 AND id=$2`,
-		userID, id, strain, math.Round(trimp*10)/10, string(z), version)
+	_, err = s.pool.Exec(ctx, `UPDATE workouts SET strain=$3, trimp=$4, zone_minutes=$5, model_version=$6, strain_measured=$7 WHERE user_id=$1 AND id=$2`,
+		userID, id, strain, math.Round(trimp*10)/10, string(z), version, measured)
 	return err
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -175,9 +176,15 @@ type coachingData struct {
 	sick      map[string]bool // the dates whose plan is the protective one (sickStatusDays)
 }
 
+// coachingNamesSex is the policy gate for profile sex in coaching: its own list, never Strain's (D357, D375).
+// A variable so tests can name a version.
+var coachingNamesSex = model.NamesSexInCoaching
+
 // readWorkoutFacts reads the workouts of the coaching load. With ratings (the flag recovery.checkin is on) each
 // carries the user's session RPE (D293); without, none does, whatever is stored.
-// A stored zero needs HR in the original recording to count as measured (D355).
+// A stored zero counts as measured when scoring says its load came from heart rate (workouts.strain_measured: a
+// sampled interval or the average); a row scored before that column (NULL) keeps the older rule, an average heart rate
+// on the row (D355, D375).
 func readWorkoutFacts(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to time.Time, ratings bool) ([]wearables.Workout, error) {
 	rows, err := tx.Query(ctx, `SELECT source_provider,external_id,coalesce(parent_workout_id,''),'' AS label,'' AS bundle,
 		was_user_entered,start_at,end_at,tz_offset_sec,sport_type,duration_sec,active_kcal_raw,mechanical_work_kj,distance_m,avg_hr,max_hr,
@@ -187,7 +194,7 @@ func readWorkoutFacts(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to t
 		SELECT CASE WHEN w.source=$4 THEN 'MANUAL' ELSE 'APPLE_HEALTHKIT' END,w.id::text,'',w.source,coalesce(w.coaching_source_bundle_id,''),
 		coalesce(w.coaching_user_entered,false),w.start_at,w.end_at,coalesce(w.coaching_tz_offset_sec,0),w.activity,
 		extract(epoch from w.end_at-w.start_at)::float8,coalesce(w.energy_kcal,0),0,coalesce(w.distance_m,0),coalesce(w.avg_hr,0),
-		coalesce(w.max_hr,0),0,0,false,coalesce(w.strain,0),w.strain IS NOT NULL AND coalesce(w.avg_hr,0)>0,
+		coalesce(w.max_hr,0),0,0,false,coalesce(w.strain,0),w.strain IS NOT NULL AND coalesce(w.strain_measured,coalesce(w.avg_hr,0)>0),
 		CASE WHEN $5::bool THEN coalesce((SELECT r.session_rpe::float8 FROM public.workout_ratings r
 			WHERE r.user_id=w.user_id AND r.workout_id=w.id),0) ELSE 0 END,coalesce(w.muscular_load,0),w.session_id
 		FROM public.workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.end_at <= $3`,
@@ -402,13 +409,16 @@ func readCoachNights(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, end 
 // loadCoaching builds the days of the coaching load, readiness and plan. withRecovery says the flag recovery.checkin
 // is on: only then do a current check-in count for readiness where the HRV path yields UNKNOWN (D294) and a
 // session RPE for the load of a workout without heart rate or power (D293). namesStatus is the status gate's policy
-// list (sickStatusDays): nil for a status-independent read.
+// list (sickStatusDays): nil for a status-independent read. namesSex is the policy list that names profile sex as a
+// coaching input; nil or a version outside it plans with the sex-neutral midpoint.
 func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last, asOf time.Time, profile *coachingProfile, withRecovery bool, namesStatus func(string) bool, calendar n2rCalendar, namesSex func(string) bool) (coachingData, error) {
 	var out coachingData
 	if profile == nil || profile.birthYear == nil {
 		return out, nil
 	}
-	// Coaching uses the midpoint unless the current grant names sex for Strain (D357).
+	// Coaching uses the midpoint unless the current grant's policy names sex for coaching itself (namesSex is
+	// model.NamesSexInCoaching, never the Strain list: a policy that names sex only for Strain does not cover
+	// resting energy, workout physiology or energy availability; D357, D375).
 	consent, err := currentConsent(ctx, tx, user)
 	if err != nil {
 		return out, err
@@ -453,11 +463,11 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 	}
 	// The learned expenditure of a gap longer than the window still seeds the first day after it. The row only
 	// serves latestFrozenTDEE: its date lies before the first day the loop plans or reads a forecast for.
-	if earlier, tdee, err := readEarlierFrozenTDEE(ctx, tx, user, firstKey, asOf); err != nil {
+	if earlier, row, err := readEarlierFrozenTDEE(ctx, tx, user, firstKey, asOf); err != nil {
 		return out, err
-	} else if tdee > 0 {
+	} else if row.tdee > 0 {
 		if _, ok := frozen[earlier]; !ok {
-			frozen[earlier] = frozenCoachDay{tdee: tdee}
+			frozen[earlier] = row
 		}
 	}
 	if out.sick, err = sickStatusDays(ctx, tx, user, firstKey, lastKey, namesStatus); err != nil {
@@ -616,30 +626,47 @@ func plannedExerciseKcal(s *model.PlannedSession, measuredMinutes float64, dayEn
 	return energy.Workout(w, phys).NetKcal, true
 }
 
+// seedingModelVersions are the coaching model versions whose frozen expenditure may seed a new forecast (D375): a
+// reviewed list, like verifiedN2RExposureVersions. A frozen plan is served as it was captured whatever its version,
+// but an older version's learned expenditure (before 1.2.0, shaped by the profile sex) is not carried into new calorie
+// targets: the account restarts from the physiological prior and learns again. Review this list when bumping
+// coachingModelVersion. 1.2.0 rows are all sex-neutral (no policy version names sex for coaching, D357); once
+// model.NamesSexInCoaching names one, a row captured under it needs its own version (or a recorded sex use) before it
+// joins this list, so a withdrawn consent does not leave sex in the seed.
+var seedingModelVersions = []string{"1.2.0"}
+
+// seedsForecast says a frozen day's learned expenditure may seed the next forecast.
+func (d frozenCoachDay) seedsForecast() bool {
+	return d.tdee > 0 && slices.Contains(seedingModelVersions, d.version)
+}
+
 // latestFrozenTDEE is the most recent positive learned expenditure frozen before day, whatever its age: the rolling
-// window does not forget it (D346, review). Days without a forecast, or with a zero one, are skipped.
+// window does not forget it (D346, review). Days without a forecast, with a zero one or from a model version outside
+// seedingModelVersions are skipped.
 func latestFrozenTDEE(frozen map[string]frozenCoachDay, day time.Time) float64 {
 	before, latest, tdee := day.Format(time.DateOnly), "", 0.
 	for key, d := range frozen {
-		if key < before && key > latest && d.tdee > 0 {
+		if key < before && key > latest && d.seedsForecast() {
 			latest, tdee = key, d.tdee
 		}
 	}
 	return tdee
 }
 
-// readEarlierFrozenTDEE reads the latest positive expenditure frozen before day, for a gap longer than the window
-// loadCoaching reads. It uses the table's primary key (user_id, day) backwards and stops at the first match.
-func readEarlierFrozenTDEE(ctx context.Context, tx pgx.Tx, user uuid.UUID, before string, asOf time.Time) (string, float64, error) {
+// readEarlierFrozenTDEE reads the latest positive expenditure frozen before day under a seeding model version, for a
+// gap longer than the window loadCoaching reads. It uses the table's primary key (user_id, day) backwards and stops at
+// the first match.
+func readEarlierFrozenTDEE(ctx context.Context, tx pgx.Tx, user uuid.UUID, before string, asOf time.Time) (string, frozenCoachDay, error) {
 	var day string
-	var tdee float64
-	err := tx.QueryRow(ctx, `SELECT day::text,tdee_kcal FROM nutrition.daily_energy_states
-		WHERE user_id=$1 AND day<$2::date AND tdee_kcal>0 AND captured_at<=$3 ORDER BY day DESC LIMIT 1`,
-		user, before, asOf).Scan(&day, &tdee)
+	var out frozenCoachDay
+	err := tx.QueryRow(ctx, `SELECT day::text,tdee_kcal,model_version FROM nutrition.daily_energy_states
+		WHERE user_id=$1 AND day<$2::date AND tdee_kcal>0 AND model_version=ANY($4::text[]) AND captured_at<=$3
+		ORDER BY day DESC LIMIT 1`,
+		user, before, asOf, seedingModelVersions).Scan(&day, &out.tdee, &out.version)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", 0, nil
+		return "", frozenCoachDay{}, nil
 	}
-	return day, tdee, err
+	return day, out, err
 }
 
 func coachingVal(v *float64, fallback float64) float64 {

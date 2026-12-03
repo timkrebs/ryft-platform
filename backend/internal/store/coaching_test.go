@@ -168,14 +168,14 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 func TestLatestFrozenTDEEFillsForecastGapC26(t *testing.T) {
 	day := utc("2026-11-20T00:00:00Z")
 	frozen := map[string]frozenCoachDay{
-		"2026-11-16": {tdee: 2700},
-		"2026-11-18": {tdee: 2600},
-		"2026-11-20": {tdee: 2800},
+		"2026-11-16": {tdee: 2700, version: coachingModelVersion},
+		"2026-11-18": {tdee: 2600, version: coachingModelVersion},
+		"2026-11-20": {tdee: 2800, version: coachingModelVersion},
 	}
 	if got := latestFrozenTDEE(frozen, day); got != 2600 {
 		t.Errorf("latest frozen TDEE = %g, want 2600", got)
 	}
-	frozen["2026-11-19"] = frozenCoachDay{}
+	frozen["2026-11-19"] = frozenCoachDay{version: coachingModelVersion}
 	if got := latestFrozenTDEE(frozen, day); got != 2600 {
 		t.Errorf("zero-valued row hid the previous TDEE: %g", got)
 	}
@@ -189,7 +189,7 @@ func TestLatestFrozenTDEEFillsForecastGapC26(t *testing.T) {
 func TestLatestFrozenTDEEReachesPastTheWindow(t *testing.T) {
 	day := utc("2026-11-20T00:00:00Z")
 	gap := day.AddDate(0, 0, -(coachingHistoryDays + 1)).Format(time.DateOnly)
-	frozen := map[string]frozenCoachDay{gap: {tdee: 2450}, day.Format(time.DateOnly): {tdee: 2800}}
+	frozen := map[string]frozenCoachDay{gap: {tdee: 2450, version: coachingModelVersion}, day.Format(time.DateOnly): {tdee: 2800, version: coachingModelVersion}}
 	if got := latestFrozenTDEE(frozen, day); got != 2450 {
 		t.Errorf("46-day gap: TDEE %g, want 2450", got)
 	}
@@ -326,8 +326,8 @@ func baseSurvivesForecastGap(t *testing.T, gap int) {
 	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
 	if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_energy_states
 		(user_id,day,goal,model_version,workout_source,sport,tdee_kcal,projected_kcal,gme,tissue_density,plan,captured_at)
-		VALUES($1,$2::date-$4::int,'FAT_LOSS_RECOMP','1.0.0','none','none',2600,2600,.239,7700,'{}',$3)`,
-		user, day, now.AddDate(0, 0, -gap), gap); err != nil {
+		VALUES($1,$2::date-$4::int,'FAT_LOSS_RECOMP',$5,'none','none',2600,2600,.239,7700,'{}',$3)`,
+		user, day, now.AddDate(0, 0, -gap), gap, coachingModelVersion); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {

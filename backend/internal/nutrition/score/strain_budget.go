@@ -232,13 +232,14 @@ func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, s
 
 // joinSessions merges nearby pieces of the same reconciled recording for
 // qualification and turnaround (D355). Energy and load stay with the pieces.
-// work must be sorted by start.
+// Pieces that carry different Train sessions are never one session, whatever
+// group they share (D375). work must be sorted by start.
 func joinSessions(work []model.Workout) []model.Workout {
 	var sessions []model.Workout
 	open := make(map[int]int)
 	for _, w := range work {
 		if group := w.ReconciliationGroup; group != 0 {
-			if i, ok := open[group]; ok && !w.Start.After(sessions[i].End.Add(sessionJoinGap)) {
+			if i, ok := open[group]; ok && !w.Start.After(sessions[i].End.Add(sessionJoinGap)) && sameTrainSession(sessions[i], w) {
 				sessions[i] = joinPiece(sessions[i], w)
 				continue
 			}
@@ -247,6 +248,11 @@ func joinSessions(work []model.Workout) []model.Workout {
 		sessions = append(sessions, w)
 	}
 	return sessions
+}
+
+// sameTrainSession is false only when both carry a Train session and they differ.
+func sameTrainSession(a, b model.Workout) bool {
+	return a.SessionID == nil || b.SessionID == nil || *a.SessionID == *b.SessionID
 }
 
 // joinPiece adds a piece to its session. Strain combines the way reconciliation slices it: the pieces' TRIMP shares

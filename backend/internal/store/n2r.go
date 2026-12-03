@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"slices"
@@ -25,16 +26,22 @@ type n2rProfile struct {
 	LastCalibratedDay *time.Time
 }
 
+// readN2RProfile reads the account's settings. The learned half-life and its watermark count only when they were
+// stamped by a verified version (calibration_version in verifiedN2RExposureVersions); learned by an older version
+// (NULL or another stamp: pairs that may be partial subtotals), both read as absent, so the account starts from the
+// prior and learns again from verified pairs on the normal live path (D375). The old code never writes the stamp.
 func readN2RProfile(ctx context.Context, tx pgx.Tx, user uuid.UUID, lock bool) (*n2rProfile, error) {
 	stmt := `SELECT p.body_mass_kg,p.sex,p.sweat_rate_l_per_h,p.sweat_na_mg_per_l,p.caffeine_half_life_h,
-		coalesce(to_char(p.expected_bedtime,'HH24:MI'),''),p.next_workout_start_at,u.tz,coalesce(p.calibrated_half_life_h,0),p.last_calibrated_day
+		coalesce(to_char(p.expected_bedtime,'HH24:MI'),''),p.next_workout_start_at,u.tz,
+		CASE WHEN p.calibration_version = ANY($2::text[]) THEN coalesce(p.calibrated_half_life_h,0) ELSE 0 END,
+		CASE WHEN p.calibration_version = ANY($2::text[]) THEN p.last_calibrated_day END
 		FROM nutrition.n2r_profiles p JOIN users u ON u.id=p.user_id WHERE p.user_id=$1`
 	if lock {
 		stmt += ` FOR UPDATE OF p`
 	}
 	var p n2rProfile
 	var zone string
-	err := tx.QueryRow(ctx, stmt, user).Scan(&p.BodyMassKG, &p.Sex, &p.SweatRateLPH, &p.SweatSodiumMgL, &p.CaffeineHalfH,
+	err := tx.QueryRow(ctx, stmt, user, verifiedN2RExposureVersions).Scan(&p.BodyMassKG, &p.Sex, &p.SweatRateLPH, &p.SweatSodiumMgL, &p.CaffeineHalfH,
 		&p.ExpectedBedtime, &p.NextWorkoutAt, &zone, &p.Calibrated, &p.LastCalibratedDay)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
@@ -61,7 +68,9 @@ func (s *Store) N2RProfile(ctx context.Context, user uuid.UUID) (*model.N2RProfi
 
 func validN2RSetting(v *float64, low, high float64) bool { return v == nil || *v >= low && *v <= high }
 
-// PutN2RProfile enrolls the account or replaces its settings.
+// PutN2RProfile enrolls the account or replaces its settings. Changing the caffeine half-life setting clears the
+// learned half-life but, as before, keeps the watermark, and with it the calibration_version stamp that says who
+// wrote the watermark (D375).
 func (s *Store) PutN2RProfile(ctx context.Context, user uuid.UUID, p model.N2RProfile) (model.N2RProfile, error) {
 	if p.Sex == "" {
 		p.Sex = "unspecified"
@@ -120,6 +129,19 @@ func parseN2RDay(date string, loc *time.Location) time.Time {
 	return day
 }
 
+// civilDay is a date key as midnight UTC: calendar arithmetic with no zone in it. An instant parsed in the account's
+// zone (parseN2RDay) lands on the day before where the zone skips midnight (America/Santiago, 2026-09-06), and
+// stepping from it then drifts a day. Wake and intake dates, their neighbours and the stored pairs use this (D375).
+func civilDay(date string) time.Time {
+	day, _ := time.Parse(time.DateOnly, date)
+	return day
+}
+
+// addCivilDays is the date key n days from date.
+func addCivilDays(date string, n int) string {
+	return civilDay(date).AddDate(0, 0, n).Format(time.DateOnly)
+}
+
 // Read-only plans use civil dates. Forecast capture, check-in scoring and
 // calibration keep their original local instants so their stored results stay stable.
 type n2rCalendar struct {
@@ -153,10 +175,17 @@ func (c n2rCalendar) start(day time.Time, offset int) time.Time {
 }
 
 func (c n2rCalendar) expectedBedtime(day time.Time, clockText string) *time.Time {
+	return c.expectedBedtimeOn(day.Format(time.DateOnly), clockText)
+}
+
+// expectedBedtimeOn is the expected bedtime of the night after the date key. It steps from the civil date, never
+// from an instant parsed in the account's zone (which is the day before where midnight is skipped, D375).
+func (c n2rCalendar) expectedBedtimeOn(date, clockText string) *time.Time {
 	clock, err := time.Parse("15:04", clockText)
 	if err != nil {
 		return nil
 	}
+	day := civilDay(date)
 	if clock.Hour() < 12 {
 		day = day.AddDate(0, 0, 1)
 	}
@@ -206,21 +235,24 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	}
 	h := n2rHistory{Profile: p, served: served, Meals: map[string][]model.NutritionMeal{}, Omega: map[string]float64{}}
 	calendar := n2rCalendar{loc: p.Location, served: served}
-	first, last := calendar.date(from), calendar.date(to)
-	history := first.AddDate(0, 0, -n2rLookback)
-	start := history.AddDate(0, 0, -1)
+	// Every step between dates is on the date keys (D375): stepping instants parsed in the account's zone drifts a
+	// day across a skipped midnight.
+	historyKey := addCivilDays(from, -n2rLookback)
+	startKey := addCivilDays(historyKey, -1)
+	history, start, last := calendar.date(historyKey), calendar.date(startKey), calendar.date(to)
+	// One night earlier than the range: the first date's caffeine window starts at the night before's bedtime.
 	var err error
-	h.Bedtimes, h.BedSource, err = nutritionBedtimesWith(ctx, tx, user, from, to, recovery)
+	h.Bedtimes, h.BedSource, err = nutritionBedtimesWith(ctx, tx, user, addCivilDays(from, -1), to, recovery)
 	if err != nil {
 		return h, err
 	}
 	// The last intake date can have an expected or measured bedtime on the next
 	// local date (D354). Load through the later candidate, then select per input.
-	lastBedtime := calendar.expectedBedtime(last, p.ExpectedBedtime)
+	lastBedtime := calendar.expectedBedtimeOn(to, p.ExpectedBedtime)
 	if actual := h.Bedtimes[to]; actual != nil && (lastBedtime == nil || actual.After(*lastBedtime)) {
 		lastBedtime = actual
 	}
-	meals, err := n2rMeals(ctx, tx, user, start.Format(time.DateOnly), to, asOf, lastBedtime)
+	meals, err := n2rMeals(ctx, tx, user, startKey, to, asOf, lastBedtime)
 	if err != nil {
 		return h, err
 	}
@@ -241,7 +273,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	if err != nil {
 		return h, err
 	}
-	h.Coaching, err = loadCoaching(ctx, tx, user, p, history, last, asOf, coaching, recovery, namesStatus, calendar, model.NamesSexInStrain)
+	h.Coaching, err = loadCoaching(ctx, tx, user, p, history, last, asOf, coaching, recovery, namesStatus, calendar, coachingNamesSex)
 	if err != nil {
 		return h, err
 	}
@@ -266,8 +298,9 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 			}
 		}
 	}
-	for d := history; !d.After(last); d = d.AddDate(0, 0, 1) {
-		key := d.Format(time.DateOnly)
+	for civil, end := civilDay(historyKey), civilDay(to); !civil.After(end); civil = civil.AddDate(0, 0, 1) {
+		key := civil.Format(time.DateOnly)
+		d := calendar.date(key)
 		target := score.EnergyTarget(h.BaseKcal, h.Workouts, calendar.start(d, 0), calendar.start(d, 1))
 		if state, ok := h.Coaching.plans[key]; ok {
 			target = state.Plan.EnergyKcal
@@ -308,42 +341,67 @@ func (h n2rHistory) n2r(date string, measuredBed bool) model.N2RScore {
 func (h n2rHistory) inputSource(date string, measuredBed bool) (score.N2RInput, string) {
 	calendar := n2rCalendar{loc: h.Profile.Location, served: h.served}
 	day := calendar.date(date)
-	bed := calendar.expectedBedtime(day, h.Profile.ExpectedBedtime)
-	source := ""
-	if bed != nil {
-		source = model.N2RBedtimeExpected
-	}
-	if actual := h.Bedtimes[date]; measuredBed && actual != nil {
-		bed, source = actual, h.BedSource[date]
-	}
+	bed, source := h.bedtime(calendar, date, measuredBed)
 	var history []score.OmegaDay
 	for age := 1; age <= n2rLookback; age++ {
-		if mg, ok := h.Omega[day.AddDate(0, 0, -age).Format(time.DateOnly)]; ok {
+		if mg, ok := h.Omega[addCivilDays(date, -age)]; ok {
 			history = append(history, score.OmegaDay{Age: age, Mg: mg})
 		}
 	}
 	input := score.N2RInput{Profile: h.Profile.N2RProfile, BaseKcal: h.BaseKcal, Start: calendar.start(day, 0), End: calendar.start(day, 1),
-		Bedtime: bed, Meals: h.Meals[date], PriorMeals: h.Meals[day.AddDate(0, 0, -1).Format(time.DateOnly)],
+		Bedtime: bed, Meals: h.Meals[date], PriorMeals: h.Meals[addCivilDays(date, -1)],
 		Workouts: h.Workouts, Glucose: h.Glucose, Omega: history, CalibratedHalfH: h.Profile.Calibrated}
-	// After-midnight meals belong to the bedtime caffeine window through the
-	// selected bedtime (D354). Daily nutrient totals use their calendar dates.
+	// Caffeine evidence is its own window, not the calendar date (D354, D375). Daily nutrient totals keep theirs.
 	if bed != nil {
-		next := h.Meals[day.AddDate(0, 0, 1).Format(time.DateOnly)]
-		for i, meal := range next {
-			if meal.ConsumedAt.After(*bed) {
-				next = next[:i]
-				break
-			}
-		}
-		if len(next) > 0 {
-			input.CaffeineMeals = slices.Concat(input.Meals, next)
-		}
+		input.CaffeineMeals = h.caffeineWindow(calendar, date, *bed)
 	}
 	if state, ok := h.Coaching.plans[date]; ok {
 		input.Coaching = &state.Plan
 		input.Profile.BodyMassKG = state.Physiology.MassKG
 	}
 	return input, source
+}
+
+// bedtime is the bedtime of the night after the date and whose it is: the measured one (or the check-in's) when the
+// caller takes measured ones and there is one, else the profile's expected bedtime; nil without either.
+func (h n2rHistory) bedtime(calendar n2rCalendar, date string, measured bool) (*time.Time, string) {
+	if actual := h.Bedtimes[date]; measured && actual != nil {
+		return actual, h.BedSource[date]
+	}
+	if bed := calendar.expectedBedtimeOn(date, h.Profile.ExpectedBedtime); bed != nil {
+		return bed, model.N2RBedtimeExpected
+	}
+	return nil, ""
+}
+
+// caffeineWindow is the meal evidence of the night that ends at bed: every meal consumed after the previous night's
+// bedtime and through this one, whichever date it was logged under, in consumption order. Consecutive nights'
+// windows share no instant, so one coffee after midnight supplies one night, and an item of unknown caffeine
+// disqualifies only the night it falls in (D375). The same slice feeds the bedtime subtotal and the completeness
+// check of the exposure (score.N2RInput.BedtimeMeals). The previous bedtime is the measured one when the history
+// has it, else the expected one (a night that has passed is measured whenever a measurement exists); without
+// either, or when it is not before this bedtime, the window opens at the start of the intake date: that night has no
+// bedtime of its own to claim evidence. The slice is never nil.
+func (h n2rHistory) caffeineWindow(calendar n2rCalendar, date string, bed time.Time) []model.NutritionMeal {
+	after := calendar.start(calendar.date(date), 0)
+	if previous, _ := h.bedtime(calendar, addCivilDays(date, -1), true); previous != nil && previous.Before(bed) {
+		after = *previous
+	}
+	window := []model.NutritionMeal{}
+	for _, meals := range h.Meals {
+		for _, m := range meals {
+			if m.ConsumedAt.After(after) && !m.ConsumedAt.After(bed) {
+				window = append(window, m)
+			}
+		}
+	}
+	slices.SortFunc(window, func(a, b model.NutritionMeal) int {
+		if c := a.ConsumedAt.Compare(b.ConsumedAt); c != 0 {
+			return c
+		}
+		return bytes.Compare(a.ID[:], b.ID[:])
+	})
+	return window
 }
 
 func addN2RDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []model.NutritionDaily, now time.Time) error {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +19,9 @@ import (
 // Review this list when bumping N2RVersion so unverified versions never tune.
 var verifiedN2RExposureVersions = []string{"1.2.0"}
 
+// morningN2R reads the wake date's biometrics against the seven days before it. Only wake's year, month and day
+// count, and every date inside is a civil date (UTC midnight), never an instant in the account's zone: a skipped
+// local midnight (America/Santiago, 2026-09-06) puts that date's midnight on the day before (D375, F5).
 func morningN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, wake time.Time, loc *time.Location, asOf time.Time) (*model.N2RBiometrics, error) {
 	key := wake.Format(time.DateOnly)
 	rows, err := tx.Query(ctx, `SELECT calendar.day::date::text,
@@ -43,7 +47,7 @@ func morningN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, wake time.Time, 
 		if err := rows.Scan(&date, &row.RMSSDms, &row.RHR); err != nil {
 			return nil, err
 		}
-		row.Date = parseN2RDay(date, wake.Location())
+		row.Date = civilDay(date)
 		if date == key {
 			today = &row
 		} else {
@@ -100,14 +104,21 @@ func (s *Store) RefreshN2RNights(ctx context.Context, now time.Time, policy stri
 // applies the Nutrition rollout gate. The transaction first resets what the tick learned (the calibrated half-life,
 // its watermark, and pairs in the rebuild window or with unverified provenance), then refreshes each daily-score
 // wake date with tuning. Verified pairs outside the window can still tune within the lookback (D354).
-// The profile row stays locked until the commit (readN2RProfile locks it): the live tick, which locks the
-// same row, waits and then sees the finished account, and a failure rolls the whole account back for a rerun,
-// which gives the same result (D347).
+// The account's apply lock (lockApply, the one GrantConsent and RevokeConsent take) is the first statement and is
+// held to the commit, so no grant or withdrawal commits between the consent gate and the last night: a grant of a
+// newer policy inserts a consents row that the FOR SHARE on the selected one does not conflict with (D375). The
+// profile row stays locked until the commit (readN2RProfile locks it): the live tick, which locks the same row,
+// waits and then sees the finished account, and a failure rolls the whole account back for a rerun, which gives
+// the same result (D347). A night that finds the consent or the profile gone anyway is an error, not a skip: the
+// rebuild commits all of its nights or none.
 // enrolled says the account has an N2R profile (an account without one has nothing to recompute); eligible says it
 // also has a consent to policy, so its nights were refreshed.
 func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int, now time.Time, policy string) (nights int, enrolled, eligible bool, err error) {
 	err = s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		nights = 0
+		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+			return err
+		}
 		var zone string
 		err := tx.QueryRow(ctx, `SELECT u.tz FROM users u
 			JOIN nutrition.n2r_profiles p ON p.user_id=u.id WHERE u.id=$1`, user).Scan(&zone)
@@ -157,11 +168,11 @@ func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int
 	return nights, enrolled, eligible, err
 }
 
-// resetN2RCalibration returns the half-life and watermark to the prior while
+// resetN2RCalibration returns the half-life, the watermark and their version stamp to the prior while
 // preserving verified evidence outside the rebuild window (D354).
 func resetN2RCalibration(ctx context.Context, tx pgx.Tx, user uuid.UUID, firstDate, lastDate string) error {
-	if _, err := tx.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=NULL,last_calibrated_day=NULL
-		WHERE user_id=$1`, user); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=NULL,last_calibrated_day=NULL,
+		calibration_version=NULL WHERE user_id=$1`, user); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE nutrition.daily_biometric_baselines SET caffeine_calibration_mg=NULL
@@ -173,12 +184,11 @@ func resetN2RCalibration(ctx context.Context, tx pgx.Tx, user uuid.UUID, firstDa
 }
 
 // keptN2RHalfLife is the half-life a saved night contributes to its refresh (0: take the account's current N2R
-// calibration). Versions from 1.1.0 keep their shared N2R half-life snapshot on
-// live refresh (D346), independently of which versions supply exposures (D354).
-// Unversioned and 1.0.0 nights may hold the retired coaching half-life. A rebuild
-// relearns every night (D347).
+// calibration, which is the verified one or the prior). Only a night of a verified version keeps its snapshot on
+// live refresh (D346, D375): a 1.1.0 snapshot may come from pairs that were partial subtotals, and unversioned and
+// 1.0.0 nights may hold the retired coaching half-life. A rebuild relearns every night (D347).
 func keptN2RHalfLife(saved float64, version *string, rebuild bool) float64 {
-	if rebuild || version == nil || *version == "1.0.0" {
+	if rebuild || version == nil || !slices.Contains(verifiedN2RExposureVersions, *version) {
 		return 0
 	}
 	return saved
@@ -193,23 +203,40 @@ func (s *Store) refreshN2RNight(ctx context.Context, night dueNight, now time.Ti
 	return written && err == nil, err
 }
 
+// errN2RRebuildLost is a rebuild night that finds the account's consent or profile gone after the rebuild's own
+// gate passed. The live tick skips such a night; a rebuild must not commit half an account and report success.
+var errN2RRebuildLost = errors.New("n2r rebuild: consent or profile gone mid-run, rolled back")
+
 // refreshN2RNightTx writes one night inside the caller's transaction. rebuild says the caller relearns the
-// calibration from scratch (the recompute): saved half-lives are not kept.
+// calibration from scratch (the recompute): saved half-lives are not kept, and a lost consent or profile is an error
+// (RecomputeN2RNights holds the account's apply lock, so it cannot happen there without a bug or a delete).
 func refreshN2RNightTx(ctx context.Context, tx pgx.Tx, night dueNight, now time.Time, policy string, rebuild bool) (bool, error) {
 	user := night.UserID
-	if consented, err := coachingConsent(ctx, tx, user, policy); err != nil || !consented {
+	consented, err := coachingConsent(ctx, tx, user, policy)
+	if err != nil || !consented && !rebuild {
 		return false, err
+	}
+	if !consented {
+		return false, errN2RRebuildLost
 	}
 	p, err := readN2RProfile(ctx, tx, user, true)
-	if err != nil || p == nil {
+	if err != nil {
 		return false, err
 	}
-	wake := parseN2RDay(night.Date, p.Location)
+	if p == nil {
+		if rebuild {
+			return false, errN2RRebuildLost
+		}
+		return false, nil
+	}
+	// Wake and intake are civil dates, not instants in the account's zone (D375): where the zone skips midnight
+	// (America/Santiago, 2026-09-06) the date's midnight is an hour into the day before.
+	wake := civilDay(night.Date)
 	b, err := morningN2R(ctx, tx, user, wake, p.Location, now)
 	if err != nil || b == nil {
 		return false, err
 	}
-	intake := wake.AddDate(0, 0, -1).Format(time.DateOnly)
+	intake := addCivilDays(night.Date, -1)
 	// The stored night (its score, breakdown and the caffeine tuning from it) is computed without a check-in's
 	// bedtime or a rating, whatever the flag says: it must not outlive the kill switch (D293). Wearable nights
 	// have a measured bedtime anyway.
@@ -271,8 +298,11 @@ func refreshN2RNightTx(ctx context.Context, tx pgx.Tx, night dueNight, now time.
 	return true, tuneN2R(ctx, tx, user, *p, wake)
 }
 
+// tuneN2R learns from the verified pairs of the 30 days through the wake date and stamps what it writes with the
+// current N2R version (D375). Only wake's year, month and day count: callers pass a civil date (civilDay).
 func tuneN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, wake time.Time) error {
 	date := wake.Format(time.DateOnly)
+	wake = civilDay(date)
 	// Only verified exposures enter the tuning window (D354).
 	rows, err := tx.Query(ctx, `SELECT wake_date::text,caffeine_calibration_mg,ln_rmssd_delta,swc,rhr_delta
 		FROM nutrition.daily_biometric_baselines WHERE user_id=$1 AND wake_date BETWEEN $2::date-29 AND $2::date
@@ -285,7 +315,7 @@ func tuneN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, wake 
 		var pair score.CaffeinePair
 		var day string
 		err := r.Scan(&day, &pair.CaffeineMg, &pair.RMSSDDelta, &pair.SWC, &pair.RHRDelta)
-		pair.WakeDate = parseN2RDay(day, wake.Location())
+		pair.WakeDate = civilDay(day)
 		return pair, err
 	})
 	if err != nil {
@@ -301,7 +331,8 @@ func tuneN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, wake 
 	if calibrated > base && calibrated <= 7.5 {
 		raised = &calibrated
 	}
-	_, err = tx.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=$2,last_calibrated_day=$3::date WHERE user_id=$1`, user, raised, date)
+	_, err = tx.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=$2,last_calibrated_day=$3::date,calibration_version=$4
+		WHERE user_id=$1`, user, raised, date, score.N2RVersion)
 	if err != nil {
 		return fmt.Errorf("persist N2R calibration: %w", err)
 	}

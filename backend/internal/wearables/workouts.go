@@ -56,8 +56,10 @@ type Workout struct {
 	// the flag recovery.checkin is on, never part of a partner payload. Reconcile carries it to the copy it keeps.
 	RPE float64 `json:"-"`
 	// StrainKnown says Strain was measured even when it is 0: the store sets it for a public.workouts row whose
-	// strain is not NULL and that has a heart rate (D346, D355). A zero without it is a missing value; a positive
-	// Strain is always a measurement. It travels with the strain to a replacement copy that has no heart rate.
+	// strain is not NULL and that scoring marked as measured from heart rate, a sampled curve or the average
+	// (workouts.strain_measured; NULL, a row scored before it, falls back to an average heart rate on the row; D346,
+	// D355, D375). A zero without it is a missing value; a positive Strain is always a measurement. It travels with the
+	// strain to a replacement copy that has no heart rate.
 	StrainKnown bool `json:"-"`
 	// Pieces of one session (a recording and those cut around it) share this identity within a Reconcile result
 	// (D355); 0 means no reconciliation.
@@ -232,7 +234,9 @@ func Reconcile(input []Workout) []Workout {
 	}
 	var chosen, result []Workout
 	// parent[g-1] links recording g (chosen index + 1) to a recording it was cut against: a union-find over groups.
+	// groupSession[r-1] is the Train session the group with root r carries (nil while none of its recordings has one).
 	var parent []int
+	var groupSession []*uuid.UUID
 	find := func(g int) int {
 		for parent[g-1] != g {
 			parent[g-1] = parent[parent[g-1]-1]
@@ -240,9 +244,21 @@ func Reconcile(input []Workout) []Workout {
 		}
 		return g
 	}
+	// union joins two groups into one session unless each carries a different Train session: two logged sessions
+	// that overlap by a minute are cut around each other (their energy and load count once) but stay two sessions,
+	// with their own refuel windows. Overlap trimming and session identity are separate questions (D375).
 	union := func(a, b int) {
-		if ra, rb := find(a), find(b); ra != rb {
-			parent[max(ra, rb)-1] = min(ra, rb)
+		ra, rb := find(a), find(b)
+		if ra == rb {
+			return
+		}
+		lo, hi := min(ra, rb), max(ra, rb)
+		if sl, sh := groupSession[lo-1], groupSession[hi-1]; sl != nil && sh != nil && *sl != *sh {
+			return
+		}
+		parent[hi-1] = lo
+		if groupSession[lo-1] == nil {
+			groupSession[lo-1] = groupSession[hi-1]
 		}
 	}
 	for _, w := range ordered {
@@ -277,6 +293,9 @@ func Reconcile(input []Workout) []Workout {
 					}
 					if session {
 						hi.SessionID = w.SessionID
+						if root := find(j + 1); groupSession[root-1] == nil {
+							groupSession[root-1] = w.SessionID
+						}
 					}
 					chosen[j] = hi
 					for k := range result {
@@ -324,6 +343,7 @@ func Reconcile(input []Workout) []Workout {
 			}
 			chosen = append(chosen, w)
 			parent = append(parent, len(chosen))
+			groupSession = append(groupSession, w.SessionID)
 			for _, other := range cutAgainst {
 				union(len(chosen), other)
 			}

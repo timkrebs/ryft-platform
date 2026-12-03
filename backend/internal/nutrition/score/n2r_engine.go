@@ -19,8 +19,9 @@ type N2RInput struct {
 	Start, End        time.Time
 	Bedtime           *time.Time
 	Meals, PriorMeals []model.NutritionMeal
-	// CaffeineMeals includes the intake day's meals and any after midnight
-	// through bedtime (D354). When nil, use Meals.
+	// CaffeineMeals is the night's bedtime window: the meals consumed after the previous night's bedtime and
+	// through this one, whichever date they were logged under (D354, D375). The caller assigns each meal to one
+	// window, so a late coffee supplies one night. When nil, use Meals.
 	CaffeineMeals   []model.NutritionMeal
 	Workouts        []model.Workout
 	Glucose         map[uuid.UUID]model.NutritionMealGlucoseScore
