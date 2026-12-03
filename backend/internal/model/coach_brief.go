@@ -31,7 +31,7 @@ type CoachBrief struct {
 // CoachSetup says whether the account has what the coaching plan needs.
 type CoachSetup struct {
 	State   string   `json:"state"`   // ready, incomplete, not_started (open)
-	Missing []string `json:"missing"` // birth_year, goal, height, weight, nutrition_access (open)
+	Missing []string `json:"missing"` // birth_year, goal, height, weight, nutrition_access, consent (open)
 }
 
 // CoachTrain is the day's strain target after the brief's shifts.

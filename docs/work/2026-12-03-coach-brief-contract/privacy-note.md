@@ -19,9 +19,11 @@ range and the coaching plan; these come on top. Wording is a proposal for the la
   when you withdraw your consent or delete your account." Plus the backup window for deleted rows, as the policy
   already states it for other health data.
 - **§9:** the in-app export includes the record (the app reads `GET /v1/coach/decisions`).
-- **§10:** no value of the brief appears in logs, metrics or analytics; the morning notification shows the day's word
-  (build, hold or ease) and the suggested range on the lock screen, as it shows your recovery today, and can be
-  switched off. It never says that a status is set or that a guardrail applies.
+- **§10:** no value of the brief appears in logs, metrics or analytics; the morning notification shows your recovery, as
+  today, and "Your brief for today is ready", but no stance, range or reason from the brief, and can be switched
+  off. It never says that a status is set. A separate notification, "Today's plan has changed", says that your
+  nutrition plan changed to protect your energy intake, without the reason on the lock screen; it can be switched
+  off too.
 - **Later, not in January:** a language model reading this record (phase 2) needs C1's AI consent, its own text and
   the processor's terms.
 - **§12:** the brief is information for your own training and eating, not a decision about you and not medical advice.

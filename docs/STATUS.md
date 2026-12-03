@@ -6,15 +6,18 @@
   `today.recommendation`, free, computed on read; stance, train, fuel, recover, reasons, confidence, calibration,
   guardrails, yesterday, levers, setup, stale), nine fixtures (Mara `build` 11.2–15.2, Jonas `ease` 6.7–10.7,
   calibrating, paused, guardrail, no food log, not set up, stale, `null` recovery), `GET /v1/coach/decisions` (the
-  decision log's export), `MORNING_SCORE` brief keys and the `COACH_GUARDRAIL` category, changelog 2026-12-03, Swift
+  decision log's export), `MORNING_SCORE`'s brief key and the `COACH_GUARDRAIL` category, changelog 2026-12-03, Swift
   mirror. Go wire types `model.Coach*` (types only) so the examples decode strictly; `make check-swift FIXTURES_ONLY=1`
   decodes them with the mirror offline. `docs/SCORING.md` → Daily brief: stance, fuel term (margin max(300 kcal,
-  15 %), −1.0, floor −2.5), class from target (midpoint < 9 → ZONE2_LOW), confidence, levers, sleep window, 23
-  vectors. Work folder `docs/work/2026-12-03-coach-brief-contract` (plan, review, privacy note).
+  15 %), −1.0, floor −2.5), class from target (midpoint < 9 → ZONE2_LOW) through the macro solver, confidence,
+  levers, sleep window, 28 vectors and the class table. Codex r1 (six findings, all held): the two-day gate before
+  every fuel signal, the balance against the rule-independent plan, pending decision work bound to its admitting
+  grant, the fuel pillar under the Nutrition consent, one argument-free morning body for every stance, the class through the solver
+  (`macro_floors`). Work folder `docs/work/2026-12-03-coach-brief-contract` (plan, review, privacy note).
 - **Open.** A2 (the read) and A3 (fuel term, decision log, notification) are Codex drafts against this contract,
-  after it merges. The sender of `COACH_GUARDRAIL` is not assigned (owner). The January privacy version must name
-  the decision log (`privacy-note.md`) before A3 writes a row. **Keep `today.recommendation` on its allow-list until
-  the January version is in force** (D361 declines a consent gate on the read and relies on this step). D358–D361 and PR #314's D354–D357 both append to
+  after it merges. A3 sends `COACH_GUARDRAIL` (owner, 2026-12-03). The January privacy version must name
+  the decision log (`privacy-note.md`) before A3 writes a row. **`today.recommendation` stays allow-list-only until
+  the January version is live** (owner, 2026-12-03; D358). D358–D361 and PR #314's D354–D357 both append to
   `DECISIONS.md`: whichever merges second resolves the conflict by keeping both.
 - **On merge.** Docs and wire types only: `deploy.yml` rolls the services with no behaviour change, no migration,
   no flag change.

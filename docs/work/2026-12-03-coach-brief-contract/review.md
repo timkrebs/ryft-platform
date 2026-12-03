@@ -94,17 +94,103 @@
    nine fixture states); every nullable field is present.
 2. A `null` recovery is `missing`, never zero, never `build`; overall `low` is never `build`.
 3. Fuel never raises the range; total shift ≥ −2.5; RED caps at 10.0 after the fuel shift.
-4. No log, no signal: fewer than 2 counting days → no shift, fuel `missing`.
-5. The balance reads the rule-independent plan; the N2R budget and the adherence evaluation keep reading it (no
-   stored N2R score moves).
-6. The status and the decision log count only under their naming consents; `outcome.athlete_status` likewise.
-7. The morning push never sends `recover` or `paused` wording; no brief value in logs, metrics or event payloads.
-8. The decision row is idempotent on `(user, day)`; a withdrawal deletes the rows in the same transaction; rows older
-   than 400 days are deleted.
+4. No log, no signal: fewer than 2 counting days → no shift, fuel `missing`, **never `recover`, `guardrails` `[]`,
+   no fuel reason, no `COACH_GUARDRAIL`, whatever the plan's availability or yesterday's tag** (E15a–c).
+5. The balance reads the rule-independent plan (`ref`), **never `yesterday.energy_target_kcal`** (E16); the N2R
+   budget and the adherence evaluation keep reading it (no stored N2R score moves).
+6. The status and the decision log count only under their naming consents; `outcome.athlete_status` likewise. **The
+   fuel pillar is read only under `n2rConsent`'s check** (E17: withdrawn → 200, `fuel` null, `setup.missing`
+   `consent`, fuel `missing`, D331's range). **Every producer (api, notify, scoring) calls one shared check**, with
+   `PRIVACY_POLICY_VERSION` in each template that produces brief data and its `check_cloudrun.py` rows.
+7. **Every brief sends `MORNING_SCORE_BODY_BRIEF` without arguments, whatever the stance** (the payload table at
+   recovery 72: five stances, byte-equal); no brief value in logs, metrics or event payloads. `COACH_GUARDRAIL` once
+   per plan availability period, on the first day the brief lists it.
+8. The decision row is idempotent on `(user, day)`; a withdrawal deletes the rows **and the pending records** in the
+   same transaction; **the writer needs the admitting grant (`sameGrant`) under the lock, a grant admits only days
+   that fall due after it, the outcome only updates, a merge drops the source's pending records: write → withdraw →
+   regrant → replay and end-of-D fallback → export `[]`**; rows older than 400 days are deleted, and a redrive older
+   than that is refused.
 9. No field reads the entitlement; no field reads `sex`.
+10. The class from target goes through `periodization.Plan`: it may raise energy and pause a deficit with
+    `macro_floors` (E18: 2,300 kcal, 304 g, `macro_floors`); pause order plan reasons → `fuel_low` → `macro_floors`.
+
+## Codex r1 (adversarial, 2026-12-03; pasted by the architect)
+
+Verdict needs-attention at 6956b6e: four high, two medium. Owner decisions of 2026-12-03 written in with the fixes:
+A3 sends `COACH_GUARDRAIL` (D358, D361, API push section); `today.recommendation` stays allow-list-only until the
+January privacy version is live (D358, STATUS).
+
+### Verified (before fixing)
+
+| # | Finding | Holds? | Why |
+| --- | --- | --- | --- |
+| 1 | Incomplete intake can lower the target | Holds | `periodization.CheckAvailability` filters on `energy.CredibleIntake` only and never reads `IntakeConfirmed`, so 7 credible, incomplete days with low carbohydrate on a high-strain day give `YELLOW`; SCORING's fuel term rule 1 had no day count, rule 2 needs only D − 1, and stance rule 2 took `RED` unconditionally |
+| 2 | The API feeds the served variant into the fuel rule | Holds | API.md `CoachYesterday.energy_target_kcal` ("served now", variants included) was called "the `ref` of the fuel term's balance"; SCORING `ref` and D360 exclude the brief's variants. Codex's arithmetic reproduces (−320 vs 330; −520 vs 360) |
+| 3 | A delayed replay recreates erased history | Holds | D361 re-checked only the *current* policy under the lock; D332 binds a write to its admitting grant (`sameGrant`, D319). After withdraw + regrant the old event passes and `(user, day)` is free |
+| 4 | Fuel computed after Nutrition consent is withdrawn | Holds | `n2rConsent` (cmd/api/nutrition.go) forces the consent check on every Nutrition coaching route whenever a privacy version is configured; the brief read the same plan and food log ungated, and the allow-list does not check consent |
+| 5 | Recovery % and capped range disclose RED | Holds | At 72 the lowest ordinary range is 8.7–12.7 (both shifts); `recover` gives 6.0–10.0. Same class: `paused` sent `HOLD_NO_RANGE` where an ordinary non-calibrating day at 72 has a range |
+| 6 | Class from target can break the saved deficit | Holds | Reproduced against `periodization.Plan` (throwaway test, deleted): `REST` 1,955 kcal / 224.75 g; `MODERATE` 2,300 kcal / 304 g / fat 51.1 g / `macro_floors`. #314 (7c477e24) changes only `fuelingMinimumG` for race days, not this path |
+
+### Fixes
+
+| # | Change | Pinned by |
+| --- | --- | --- |
+| 1 | SCORING: `gate` input (plan + ≥ 2 counting days) before every fuel signal; stance rule 2 needs it; gate closed → no `fuel_low`, no `recover`, `guardrails` `[]`, no fuel reason. API `shift`, guarantees; D359, D360; `COACH_GUARDRAIL` only for a listed guardrail | Vectors E15a (`YELLOW`), E15b (`RED`), E15c (tag alone): `hold`, 10.0–14.0, fuel `missing`; CheckFixtures: fuel `missing` ⇒ not `recover`, no fuel shift, no guardrail, no fuel reason; `recover` ⇒ fuel `measured` |
+| 2 | API `energy_target_kcal` no longer the balance reference; SCORING `ref` says so; D360 | Vector E16 |
+| 3 | D361: pending work bound to its admitting grant in private DB state beside the outbox row, `sameGrant` under the lock, withdrawal deletes pending records; API decisions text | A3 test write → withdraw → regrant → replay → `[]` (invariant 8) |
+| 4 | SCORING `plan` input under `n2rConsent`'s check; API route text, `setup.missing` `consent` (open value; Swift `CoachSetupNeed.consent`, Go comment); D358 bullet, D361 decline narrowed | Vector E17; CheckFixtures: `consent` ⇒ `fuel` null |
+| 5 | First pass: `ease`/`recover`/`paused` → `EASE_NO_RANGE`. Re-verify showed it incomplete (below), so final: one argument-free `MORNING_SCORE_BODY_BRIEF` for every stance; the five per-stance keys (never served) removed; example, strings, changelog, D358, D361, privacy note | API payload table at recovery 72 (five stances byte-equal), invariant 7 |
+| 6 | SCORING Class from target: through `periodization.Plan`, may raise energy and pause with `macro_floors`; pause order; API `session_class_source`; D360 | Table E18 (four rows, pinned against the solver) |
 
 ## Round 2 (re-verify, 2026-12-03)
 
 - security-privacy-reviewer: no blocker; all fixes hold; SPR4 decline accepted (relies on the owner keeping the flag on its allow-list until January: in STATUS). New: `paused` now sends `MORNING_SCORE_BODY_BRIEF_HOLD_NO_RANGE` (a readiness key could say "a good day to push" to a sick user); privacy note: "RYFT has no tool that shows your record to its staff". Both applied.
 - code-reviewer: CR1, CR2, CR5, delta arithmetic, push table all clear. New: the stale fixture now serves yesterday's plan as served now (2305 kcal, fat 83); the decision outcome's `final_at` moved after the next day's first final scoring; the Swift comment and `outcome` wording say "until the day is over". Applied.
 - After the fixes: `make check-api-doc` and `make check-swift FIXTURES_ONLY=1` green; `go test ./...` green.
+
+### Re-verify of the r1 fixes (read-only, 2026-12-03)
+
+**code-reviewer:** 1, 2, 3, 4, 6 OK (E18 and E15–E17 arithmetic checked against `plan.go` and D331; the removed
+`MORNING_SCORE_BODY_BRIEF_EASE` is referenced nowhere, `../app` included). 5 partly: "`ease` is ordinary at every
+recovery" holds only with the fuel pillar `measured` (rule 3 needs `fuel_low`); without it, "72 % · Ease" can only be
+`paused`. New: S1 API push table (~L1811) still says the `COACH_GUARDRAIL` sender is unassigned; S2 pr.body.md stale
+(23 vectors, range, gate, sender question); S3 `since` vs a flapping gate (the push never or repeatedly sent); S4 gate
+closed but the plan shows `deficit_reason` `availability` with no guardrail (say so; fill E15b). Nits: F1/F6 macros
+not solver output; D358 bullet order splits "`day` is optional"; D358 "the range" for every stance; E15a's `YELLOW`
+cause; `fuel_low`/`underfueled_yesterday` `value` "against the plan" → `ref`; "profile never read" vs `setup`;
+SCORING "nothing else in the plan changes". Owner question: E18 means a target-`MODERATE` rest day pauses that
+fat-loss deficit.
+
+**security-privacy-reviewer:** A not closed: a fresh enqueue after a same-day regrant (the "end of D" fallback)
+rebuilds an erased day; the outcome write must only update a row with the same grant; merge must drop the source's
+pending records; "beside the outbox row" reads as a relayed-then-deleted column (a separate keyed record, deleted on
+write; refuse days older than today − 399). B closed on the read; gap for A3: notify and scoring compute the push,
+`COACH_GUARDRAIL` and the log row but have no `PRIVACY_POLICY_VERSION` (one shared check, the env, its
+`check_cloudrun.py` rows). C not closed (blocker for A3): as code-reviewer 5, plus a `hold` range minus D331's base
+shows the −1.0 fuel shift, which with a `COACH_GUARDRAIL` the same morning names `availability_yellow`. Nits: the
+allow-list rule in the flag table and the brief section; D359 line length.
+
+### Verified (re-verify findings) and fixes
+
+| Finding | Holds? | Fix |
+| --- | --- | --- |
+| CR5 / SPR-C `ease` is not ordinary at every recovery | Holds: rule 3 needs `fuel_low`, which needs the gate; without a food log `ease` at R ≥ 34 is only `paused`. A `hold` range 1.0 below D331's base shows the fuel shift | One argument-free `MORNING_SCORE_BODY_BRIEF` for every stance (API push section, payload table of five stances at 72; D358, D361; privacy note §10). Mapping `paused`/`recover` to `hold` was rejected: "keep your usual routine" to someone sick or in a guardrail |
+| SPR-A fresh enqueue after a same-day regrant | Holds (the end-of-D fallback) | D361 items 1–5: a separate pending table keyed `(user, day, kind)`; a grant admits only days due after its `granted_at`; writer deletes the record, refuses days older than today − 399; outcome update-only on a same-grant row; merge drops source pending records |
+| SPR-B producers outside the api | Holds: `PRIVACY_POLICY_VERSION` only in `deploy/run/api.yaml` and `ingest.yaml` | D358: one shared check, the env and `check_cloudrun.py` rows for every producer (A3) |
+| CR S1 push table sender | Holds | "sent by package A3" |
+| CR S2 pr.body.md stale | Holds | Rewritten |
+| CR S3 `since` vs a flapping gate | Holds | `since` = first day of the plan's availability period; push on the first listed day, once per period; a gate-closed day neither starts nor ends it |
+| CR S4 plan pause without a guardrail | Holds | API guarantee text; E15a/b fuel cells |
+| Nits | Hold | `ref` in the `fuel_low`/`underfueled_yesterday` values; `setup` without consent; D358 bullet order; E15a's cause; "nothing else changes" scoped; examples' grams and kcal labelled illustrative; allow-list rule in the flag table and the brief section; D359 wrapped |
+| Owner question E18 | Recorded | SCORING after the E18 table, D360, PR body |
+
+### Round 3 (re-verify, 2026-12-03)
+
+- security-privacy-reviewer: C closed (one body; guardrail timing leaks nothing new). A not closed: a late first
+  final scoring after the end of D could move the due moment past a regrant; merged rows and a re-consent lost the
+  outcome. B closed; producers should `RequirePolicy`. Privacy note §10 contradicted `COACH_GUARDRAIL`; the period
+  had two definitions. Fixed: due moment = the earlier of first final and end of D, fixed once passed; outcome
+  updates any existing row under a current naming grant; merged rows take the target's grant; producers call
+  `RequirePolicy` (D358); §10 names the guardrail notification; one period definition (API push table and section).
+- code-reviewer: items 2–6 OK. Item 1: D361 "No outflow" still opened with the superseded rule; STATUS said "`ease`
+  pushes without a range" and "brief keys"; Swift comment cited D360 for `COACH_GUARDRAIL`. All fixed.

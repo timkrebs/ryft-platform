@@ -107,6 +107,14 @@ for (i, b) in briefs.enumerated() {
     if b.stance == .paused { expect(b.train.strainTarget == nil, "\(n): paused has no range") }
     if let r = b.train.strainTarget { expect(abs((r.max - r.min) - 4.0) < 0.0001 && r.min >= 0 && r.max <= 21, "\(n): range is 4.0 wide inside 0–21") }
     if b.fuel == nil { expect(b.confidence.fuel == .missing, "\(n): no plan means fuel missing") }
+    if b.setup.missing.contains(.consent) { expect(b.fuel == nil, "\(n): no consent means no plan") }
+    if b.confidence.fuel == .missing {
+        // No log, no signal (Codex r1 on #316, finding 1): without 2 counting days nothing from fuel moves the brief.
+        expect(b.stance != .recover && b.guardrails.isEmpty, "\(n): fuel missing is never recover and has no guardrail")
+        expect(!b.train.shift.contains(.fuelLow) && !b.train.shift.contains(.availabilityRed), "\(n): fuel missing has no fuel shift")
+        expect(!b.reasons.contains { $0.pillar == .fuel }, "\(n): fuel missing has no fuel reason")
+    }
+    if b.stance == .recover { expect(b.confidence.fuel == .measured, "\(n): recover needs the fuel pillar measured") }
     if let f = b.fuel { expect((f.deficit == .paused) == (f.deficitReason != nil), "\(n): deficit_reason exactly when paused") }
     expect(b.levers.count <= 2, "\(n): at most two levers")
     if b.calibration != nil { expect(b.confidence.overall != .high && b.stance != .build, "\(n): calibrating is never high or build") }

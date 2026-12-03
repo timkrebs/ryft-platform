@@ -10213,10 +10213,22 @@ changes.
   `/v1/coach/*` is the coach's prefix (the note, the review and the AI consent later).
 - **Gates as the day read:** bearer, App Attest, the beta gate; no consent gate on a read. Behind the existing flag
   `today.recommendation` (`404` without a `code` when off, after `400`/`422`), the flag the app's card already uses.
+  **The flag stays allow-list-only until the January privacy version is live** (the owner's decision of 2026-12-03):
+  no percentage rollout and no account outside the allow-list before that version is in force.
   `day` is optional, today − 13 … today. Without it the server serves today once today has a morning input (a
   wearable night with a recovery, or a current check-in), before that yesterday's brief with `stale: true`, so the
   card is never empty before the night syncs. `stale` is an explicit field rather than the app comparing `day` with
   its own clock: the account's timezone decides "today", not the phone's.
+- **The fuel pillar takes the Nutrition pilot's consent check** (Codex r1 on #316, finding 4). The read stays
+  ungated, but the coaching plan and the food log are read for the brief only while the account passes the check
+  `n2rConsent` applies to `GET /v1/coaching/daily-briefing` (the current grant is to the version in force, whatever
+  `CONSENT_ENFORCE` says). Otherwise `fuel` is `null` with `setup.missing` `consent`, and the brief is D331's range
+  with the load shift: a profile and a food log kept after a withdrawal must not feed a fresh recommendation the
+  pilot itself refuses to compute (SCORING vector E17). **Every producer runs the same check** (A3): the decision
+  log row, its outcome's intake and `COACH_GUARDRAIL` are computed outside the api, and `notify` and `scoring` have
+  no `PRIVACY_POLICY_VERSION` today, so A3 adds one shared store-level check that every producer calls, the env to
+  each service that produces brief data (each calls `RequirePolicy`, so it refuses to start without one), and its
+  rows in `scripts/check_cloudrun.py` (security-privacy-reviewer).
 - **Free.** No field asks the entitlement; Free and Plus see the same brief. `plus` is not in this contract: C1 adds
   it additively, so A1 commits to no note state before C1 has decided them.
 - **Codes and numbers only, every enum open, every field present.** The app writes every sentence; the server
@@ -10236,11 +10248,13 @@ changes.
   schema snapshots, and decoded by the Swift mirror in a new offline step of `scripts/check_swift.sh`
   (`FIXTURES_ONLY=1`). The build brief asks for examples the app decodes as fixtures, and Codex drafts A2 against a
   shape it cannot drift from.
-- **Notifications (A3).** With the brief on, `MORNING_SCORE` carries the stance and the range in new body keys
-  (`MORNING_SCORE_BODY_BRIEF_*`), same category, same title, same timing: still one morning notification. A new
-  category `COACH_GUARDRAIL`: at most once per guardrail period, never in quiet hours, no health value and no
-  argument in its text. The build brief assigns no platform package to send it: question for the owner (proposal:
-  A3, beside `MORNING_SCORE`).
+- **Notifications (A3).** With the brief on, `MORNING_SCORE` says the brief is ready in one new body key
+  (`MORNING_SCORE_BODY_BRIEF`, no argument, every stance), same category, same title, same timing: still one
+  morning notification. The stance and the range stay in the app (D361, "No outflow"). A new category
+  `COACH_GUARDRAIL`: at most once per guardrail period, never in quiet hours, no health value and no argument in its
+  text. **A3 sends it**, beside `MORNING_SCORE` (the owner's decision of 2026-12-03), on the first day the brief lists
+  the guardrail within the plan's availability period (none while the fuel pillar is `missing`, D360), so a gate
+  that opens late or flaps sends it once.
 - **What moves.** Nothing: docs and wire types. No stored score, no scoring-model version, no rescore, no migration.
 - **Rollback.** Revert the PR; no route serves these types yet.
 
@@ -10249,9 +10263,10 @@ changes.
 - **Context.** The plan's decision matrix (4.2) and its rules (14.3), as pure functions on stored values, pinned in
   `SCORING.md` → **Daily brief** with vectors that include the two sample people (Mara `build` 11.2–15.2, Jonas
   `ease` 6.7–10.7) and the nine API fixtures.
-- **Stance, first match wins:** a counted status (flag and a naming consent, D332) → `paused`; availability `RED` →
-  `recover`; fuel low and (load above usual or recovery not high) → `ease`; recovery < 34 → `ease`; recovery ≥ 67,
-  load not above usual, no fuel flag, overall confidence not `low`, not calibrating → `build`; otherwise `hold`.
+- **Stance, first match wins:** a counted status (flag and a naming consent, D332) → `paused`; availability `RED`
+  with the fuel pillar `measured` (D360's two-day gate) → `recover`; fuel low and (load above usual or recovery
+  not high) → `ease`; recovery < 34 → `ease`; recovery ≥ 67, load not above usual, no fuel flag, overall
+  confidence not `low`, not calibrating → `build`; otherwise `hold`.
   D331's recovery bands and `form_state` are the inputs, so the brief speaks Today's vocabulary (plan 4.4.3); the
   coaching `readiness` states are not a second verdict. "Recovery not high" includes a missing one.
 - **A `null` recovery** (D340–D343: a phone-only night without a check-in) is the pillar `missing`: no range, and
@@ -10280,19 +10295,35 @@ changes.
   mean plan target)`. Effect: −1.0 on both ends of D331's range; with the load shift at most −2.5 in total; a fresh
   week's +1.0 is dropped on such a day, not netted. RED then caps the range at 10.0, 4.0 wide. No log, no signal:
   without two counting days the pillar is `missing` and nothing shifts.
+- **The two-day gate comes before every fuel signal** (Codex r1 on #316, finding 1). `CheckAvailability` reads
+  credible intake but not `intake_complete`, so seven credible, incomplete logs can make the plan `YELLOW` or `RED`,
+  and a tagged yesterday is one day. So availability, the tag and the balance act on the brief only with at least 2
+  counting days of the last 3: without them no `fuel_low`, no `recover`, no guardrail, no fuel reason (SCORING
+  vectors E15a–c: `YELLOW`, `RED` and the tag alone at recovery 60 give `hold`, 10.0–14.0, fuel `missing`). The
+  plan's own availability still shapes the plan it serves; the brief only stops acting on it.
 - **The constants** (scoring-scientist): 15 % sits above self-report's usual under-reporting of about 12–14 % (Subar
   2003), and 300 kcal keeps one forgotten snack from firing on a small target; 2 of 3 days because one day is one log
   and requiring 3 would let one unlogged day hide a deficit; −1.0, the size of D331's upward step and smaller than its
   −1.5, because fuel is evidence about the inputs and the load about the body's response; −2.5 as a guard equal to the
   two shifts' sum. RYFT heuristics, to be checked against the owner's own data before the term is switched on.
 - **The balance is measured against the rule-independent plan**, never the plan the brief served: otherwise each
-  brief depends on the one before, and a paused deficit keeps itself paused.
+  brief depends on the one before, and a paused deficit keeps itself paused. So the balance's reference is not
+  `CoachYesterday.energy_target_kcal` (the served closing target, which `fuel.delta` keeps using); the API said it
+  was until Codex r1 on #316 (finding 2). SCORING vector E16: 1,880 kcal on two days against 2,200 is −320 within a
+  margin of 330, and yesterday's served 2,600 does not make it fire.
 - **On a fuel-low day the plan's deficit is paused** (`deficit_reason` `fuel_low`, after the plan's own reasons), so
   the brief and the Nutrition screens show the same plan.
 - **Class from the target** (plan 4.4.1): with no planned or recorded session and no race window, the plan's class
   follows the brief's range instead of `REST`: midpoint < 9 → `ZONE2_LOW`, else `MODERATE` (the light 3–5 and the
   moderate 5–7 g/kg bands of Thomas, Erdman & Burke 2016); never `KEY_HIGH_INTENSITY`, `TAPER_CARB_LOAD` or `RACE`
-  from a target; no range → `REST`. A recorded session replaces it.
+  from a target; no range → `REST`. A recorded session replaces it. **The class goes through the plan's own macro
+  solver** (Codex r1 on #316, finding 6, which corrects "only the carbohydrate share changes"): `MODERATE`'s 3 g/kg
+  training floor can lift the floors' minimum above a deficit target, and then the solver raises the energy and
+  pauses the deficit with `macro_floors`, as for any class. Pause order: the plan's reasons, `fuel_low`,
+  `macro_floors`. SCORING vector E18 (80 kg, fat-free mass 60, base 2,300, fat loss on `GREEN`): `REST` holds 1,955
+  kcal; `MODERATE` needs 2,016 for its floors, so 2,300 kcal, carbohydrate 304 g, `macro_floors`. For such a body
+  every session-free day with a range midpoint of 9.0 or more pauses the deficit; it runs on `ZONE2_LOW` days only.
+  Owner to know before A3 ships (it follows from D344's floors, not from a new constant).
 - **How A3 builds the plan side: D332's pattern.** The frozen plan (`nutrition.daily_energy_states.plan`) stays
   rule-independent; the brief's variants (deficit paused, class from target) are saved beside it and chosen per date
   at read time where the flag allows. The Nutrition-to-Recovery budget and the evaluation's adherence keep reading
@@ -10318,6 +10349,29 @@ changes.
   D + 1), again idempotent. The event carries the account and the day only, never a brief value (Pub/Sub and its
   dead-letter retention would outlast an erasure). The consent is checked again under the account's lock in the
   writing transaction (D332's rule), so a withdrawal in between writes nothing. A test per replay.
+- **Pending work keeps its admitting grant** (Codex r1 on #316, finding 3; D332's `sameGrant` rule, D319). A
+  current-policy check alone is not enough: write under grant A, withdraw (the row is deleted, the key `(user, day)`
+  is free), grant the same policy again as B, then replay the old event, and B passes. So:
+  1. The transaction that enqueues the event writes a **pending record** keyed `(user, day, kind)` (`kind` the row or
+     the outcome) in its own private table, not on the outbox row (the relay deletes those), holding the immutable id
+     of the grant that admitted it. The Pub/Sub payload stays account and day.
+  2. **A grant admits only the days whose row falls due after it**: D's due moment is the earlier of D's first final
+     scoring and the end of D, fixed once it has passed (a first final scoring after the end of D, from a late sync,
+     never moves it and never queues D again). A row is enqueued only while the grant current at that moment names
+     the log and its `granted_at` is before it. A regrant after the due moment does not admit D, so neither the
+     end-of-D fallback nor a late final scoring can rebuild a day a withdrawal erased; a day whose due moment comes
+     after the regrant had no row to erase and falls due normally.
+  3. The writer, under the account's lock, writes only while the pending record exists and its grant is the same
+     current grant naming the log (`sameGrant`); it deletes the record in the same transaction, and refuses a `day`
+     older than today − 399 (a late dead-letter redrive). The row keeps its admitting grant id (not exported).
+  4. **The outcome only updates** an existing row, while the current grant names the log; it never inserts. A row
+     that exists survived every withdrawal since it was written (a withdrawal deletes them all), so a re-consent to a
+     new policy version does not cost yesterday its outcome.
+  5. A withdrawal deletes the account's rows and pending records in one transaction; an **account merge** drops the
+     source's pending records (never rebinds them), and the rows it moves (as below) take the target's current grant.
+  A3's tests: write → withdraw → regrant → replay, the end-of-D fallback and a late first final scoring →
+  `GET /v1/coach/decisions` is `[]`.
+  The table shape is A3's (database-engineer).
 - **Consent.** Health data (Art. 9 GDPR): written only while the account's current consent is to a privacy version
   that names it, `model.NamesCoachDecisions`, empty until the January version adds itself in the same PR as its text
   (the `Names…` pattern of D306, D332; the check ignores `CONSENT_ENFORCE`). Every version in it must also be in
@@ -10334,14 +10388,23 @@ changes.
   `GET /v1/coach/decisions` (whatever the flag, outside the beta gate, like `GET /v1/me/status`). The app offers the
   export before a withdrawal or a deletion.
 - **No outflow.** No brief value, stance or status in a log line, metric label, trace attribute, error body or
-  analytics event. The morning notification shows `build`, `hold` or `ease` and the range only, as `MORNING_SCORE`
-  shows the recovery today: `recover` is sent as `ease` and `paused` as `hold` without a range, because `recover` would
-  name an availability guardrail and `paused` a status on the lock screen (security-privacy-reviewer, blocker).
+  analytics event. **The morning body names no stance and no range**: `MORNING_SCORE` keeps its title (the recovery,
+  as today) and every brief sends one argument-free body. `recover` would name an availability guardrail and
+  `paused` a status on the lock screen (security-privacy-reviewer, blocker), and so can any per-stance body (Codex r1
+  on #316, finding 5, and its re-verify). Next to the title's
+  recovery a range is checkable (at 72 an ordinary range tops out at 12.7 or more, the cap gives 6.0–10.0; a `hold`
+  1.0 below D331's base shows the fuel shift), and so is a stance word: which stances are ordinary at a recovery
+  depends on whether the account's fuel pillar is measured (`ease` at 72 needs a heavy week and low fuel), so for
+  an account without a food log "72 %, ease" could only be a status, and no word for `recover` and `paused` is both
+  ordinary for every account and safe to tell someone sick or in a guardrail. So every brief sends one
+  argument-free `MORNING_SCORE_BODY_BRIEF` ("Your brief for today is ready."); API.md's payload table at recovery 72
+  (five stances, byte-equal) is A3's test. The lock screen loses the stance; the app shows it on opening.
 - **Declined: a consent gate on the brief read** (security-privacy-reviewer, should-fix 4). The brief is computed from
   data the current policy covers (the coaching plan already reads the food log for the allow-listed Nutrition pilot),
   like D331's strain target; the status and the log count only under their naming consents; and the flag stays at its
-  allow-list until the January version is in force, which is the owner's step. Reads keep working without consent,
-  as on every route.
+  allow-list until the January version is in force (the owner's decision, D358). Reads keep working without consent,
+  as on every route. **Narrowed by Codex r1 on #316** (finding 4): the read is still ungated, but its fuel pillar
+  takes the Nutrition pilot's consent check (D358), so a withdrawal stops the food log from feeding the brief.
 - **The lines the January privacy version needs** are in `docs/work/2026-12-03-coach-brief-contract/privacy-note.md`
   (the daily brief and its fuel term, the decision log and its retention, the stance on the lock screen).
 - **Rollback.** Nothing is stored before A3 and the January version; A3's table is additive.
