@@ -168,14 +168,14 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 func TestLatestFrozenTDEEFillsForecastGapC26(t *testing.T) {
 	day := utc("2026-11-20T00:00:00Z")
 	frozen := map[string]frozenCoachDay{
-		"2026-11-16": {tdee: 2700},
-		"2026-11-18": {tdee: 2600},
-		"2026-11-20": {tdee: 2800},
+		"2026-11-16": {tdee: 2700, version: coachingModelVersion},
+		"2026-11-18": {tdee: 2600, version: coachingModelVersion},
+		"2026-11-20": {tdee: 2800, version: coachingModelVersion},
 	}
 	if got := latestFrozenTDEE(frozen, day); got != 2600 {
 		t.Errorf("latest frozen TDEE = %g, want 2600", got)
 	}
-	frozen["2026-11-19"] = frozenCoachDay{}
+	frozen["2026-11-19"] = frozenCoachDay{version: coachingModelVersion}
 	if got := latestFrozenTDEE(frozen, day); got != 2600 {
 		t.Errorf("zero-valued row hid the previous TDEE: %g", got)
 	}
@@ -189,7 +189,7 @@ func TestLatestFrozenTDEEFillsForecastGapC26(t *testing.T) {
 func TestLatestFrozenTDEEReachesPastTheWindow(t *testing.T) {
 	day := utc("2026-11-20T00:00:00Z")
 	gap := day.AddDate(0, 0, -(coachingHistoryDays + 1)).Format(time.DateOnly)
-	frozen := map[string]frozenCoachDay{gap: {tdee: 2450}, day.Format(time.DateOnly): {tdee: 2800}}
+	frozen := map[string]frozenCoachDay{gap: {tdee: 2450, version: coachingModelVersion}, day.Format(time.DateOnly): {tdee: 2800, version: coachingModelVersion}}
 	if got := latestFrozenTDEE(frozen, day); got != 2450 {
 		t.Errorf("46-day gap: TDEE %g, want 2450", got)
 	}
@@ -326,8 +326,8 @@ func baseSurvivesForecastGap(t *testing.T, gap int) {
 	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
 	if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_energy_states
 		(user_id,day,goal,model_version,workout_source,sport,tdee_kcal,projected_kcal,gme,tissue_density,plan,captured_at)
-		VALUES($1,$2::date-$4::int,'FAT_LOSS_RECOMP','1.0.0','none','none',2600,2600,.239,7700,'{}',$3)`,
-		user, day, now.AddDate(0, 0, -gap), gap); err != nil {
+		VALUES($1,$2::date-$4::int,'FAT_LOSS_RECOMP',$5,'none','none',2600,2600,.239,7700,'{}',$3)`,
+		user, day, now.AddDate(0, 0, -gap), gap, coachingModelVersion); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -341,6 +341,59 @@ func baseSurvivesForecastGap(t *testing.T, gap int) {
 		}
 		if base := h.Coaching.plans[day].Adaptive.Base; base != 2600 {
 			t.Fatalf("base after a missing forecast: %g, want 2600", base)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCoachingProfileSexRequiresNamingConsent(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := context.Background()
+	const policy = "2026-10-01"
+	now := utc("2026-11-20T12:00:00Z")
+	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
+	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(sex string) model.CoachingPlan {
+		t.Helper()
+		if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, Sex: sex}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := st.CoachingBriefing(ctx, user, now)
+		if err != nil || b.Plan == nil {
+			t.Fatalf("briefing: %v, plan %v", err, b.Plan)
+		}
+		return *b.Plan
+	}
+	neutral, male := plan("unspecified"), plan("male")
+	if male.EnergyKcal != neutral.EnergyKcal {
+		t.Errorf("unnamed policy: male energy target %g, want midpoint target %g", male.EnergyKcal, neutral.EnergyKcal)
+	}
+	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		p, err := readN2RProfile(ctx, tx, user, false)
+		if err != nil {
+			return err
+		}
+		profile, err := readCoachingProfile(ctx, tx, user, false)
+		if err != nil {
+			return err
+		}
+		calendar := n2rCalendar{loc: p.Location, served: true}
+		date := now.Format(time.DateOnly)
+		day := calendar.date(date)
+		out, err := loadCoaching(ctx, tx, user, *p, date, date, now, profile, false, nil, calendar,
+			func(version string) bool { return version == policy })
+		if err != nil {
+			return err
+		}
+		state := out.plans[date]
+		wantRMR := energy.MifflinStJeor(70, 172, day.Year()-1990, "male")
+		if state.Physiology.Sex != "male" || state.Physiology.RMR != wantRMR || state.Plan.EnergyKcal <= neutral.EnergyKcal {
+			t.Errorf("named policy: got sex %q, RMR %g and energy %g, want male RMR %g and an energy target above %g",
+				state.Physiology.Sex, state.Physiology.RMR, state.Plan.EnergyKcal, wantRMR, neutral.EnergyKcal)
 		}
 		return nil
 	}); err != nil {

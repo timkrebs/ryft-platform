@@ -41,8 +41,7 @@ const (
 	// i × 0.64 × exp(1.92 × i) gives 0.7317 TRIMP/min at that boundary.
 	moderateToVigorousTRIMPPerMinute = 0.7317
 	unknownIntensityWeight           = 0.5
-	// Reconciliation slices one recording into contiguous pieces; pieces of one activity closer than this are one
-	// session (D345).
+	// Nearby pieces of one reconciled recording form a session (D355).
 	sessionJoinGap = time.Minute
 )
 
@@ -83,13 +82,13 @@ func qualifies(w model.Workout) bool {
 	return mins > strengthMinutes && (intense(w) || intervalTraining(w)) || mins > enduranceMinutes && endurance(w)
 }
 
-// measuredStrain is the workout's strain when it was measured: a positive value, or 0 with a heart rate (a stored 0
-// without heart rate means no measurement, D345).
+// measuredStrain accepts a zero backed by heart rate or by the original
+// recording's measurement carried through reconciliation (D355).
 func measuredStrain(w model.Workout) (float64, bool) {
 	if w.Strain == nil || !validAmount(*w.Strain) {
 		return 0, false
 	}
-	return *w.Strain, *w.Strain > 0 || w.AvgHR != nil && *w.AvgHR > 0
+	return *w.Strain, *w.Strain > 0 || w.StrainKnown || w.AvgHR != nil && *w.AvgHR > 0
 }
 
 func workoutIntensityWeight(w model.Workout, minutes float64) float64 {
@@ -231,25 +230,28 @@ func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, s
 	return b, windows, strengthDay
 }
 
-// joinSessions merges the contiguous or overlapping pieces of one activity (reconciliation slices a recording into
-// such pieces) into one session each, ordered by start. The result is for qualification and turnaround only: energy
-// and load stay with the pieces. work must be sorted by start.
+// joinSessions merges nearby pieces of the same reconciled recording for
+// qualification and turnaround (D355). Energy and load stay with the pieces.
+// Pieces that carry different Train sessions are never one session, whatever
+// group they share (D375). work must be sorted by start.
 func joinSessions(work []model.Workout) []model.Workout {
 	var sessions []model.Workout
-	open := make(map[string]int) // activity -> the latest session of it
+	open := make(map[int]int)
 	for _, w := range work {
-		if i, ok := open[w.Activity]; ok && !w.Start.After(sessions[i].End.Add(sessionJoinGap)) && sameSession(sessions[i], w) {
-			sessions[i] = joinPiece(sessions[i], w)
-			continue
+		if group := w.ReconciliationGroup; group != 0 {
+			if i, ok := open[group]; ok && !w.Start.After(sessions[i].End.Add(sessionJoinGap)) && sameTrainSession(sessions[i], w) {
+				sessions[i] = joinPiece(sessions[i], w)
+				continue
+			}
+			open[group] = len(sessions)
 		}
-		open[w.Activity] = len(sessions)
 		sessions = append(sessions, w)
 	}
 	return sessions
 }
 
-// sameSession is false for two different strength sessions that happen to touch.
-func sameSession(a, b model.Workout) bool {
+// sameTrainSession is false only when both carry a Train session and they differ.
+func sameTrainSession(a, b model.Workout) bool {
 	return a.SessionID == nil || b.SessionID == nil || *a.SessionID == *b.SessionID
 }
 

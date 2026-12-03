@@ -56,8 +56,14 @@ type Workout struct {
 	// the flag recovery.checkin is on, never part of a partner payload. Reconcile carries it to the copy it keeps.
 	RPE float64 `json:"-"`
 	// StrainKnown says Strain was measured even when it is 0: the store sets it for a public.workouts row whose
-	// strain is not NULL (D346). A zero without it is a missing value; a positive Strain is always a measurement.
+	// strain is not NULL and that scoring marked as measured from heart rate, a sampled curve or the average
+	// (workouts.strain_measured; NULL, a row scored before it, falls back to an average heart rate on the row; D346,
+	// D355, D375). A zero without it is a missing value; a positive Strain is always a measurement. It travels with the
+	// strain to a replacement copy that has no heart rate.
 	StrainKnown bool `json:"-"`
+	// Pieces of one session (a recording and those cut around it) share this identity within a Reconcile result
+	// (D355); 0 means no reconciliation.
+	reconciliationGroup int
 	// These Train measurements come from public.workouts and are local to the store.
 	MuscularLoad float64    `json:"-"`
 	SessionID    *uuid.UUID `json:"-"`
@@ -170,7 +176,8 @@ func sliceStrain(strain, share float64) float64 {
 func (w Workout) Model() model.Workout {
 	return model.Workout{Activity: Sport(w.Sport), Start: w.Start, End: w.End, Source: w.Source, AvgHR: positive(w.AvgHR),
 		MaxHR: positive(w.MaxHR), DistanceM: positive(w.DistanceM), Strain: w.measuredStrain(),
-		MuscularLoad: positive(w.MuscularLoad), SessionID: w.SessionID}
+		MuscularLoad: positive(w.MuscularLoad), SessionID: w.SessionID,
+		ReconciliationGroup: w.reconciliationGroup, StrainKnown: w.StrainKnown}
 }
 
 // hasStrain says the workout carries a strain measurement: a positive value, or a measured 0 (D346).
@@ -226,7 +233,34 @@ func Reconcile(input []Workout) []Workout {
 		}
 	}
 	var chosen, result []Workout
-	var owner []int // owner[k] is the index in chosen of the recording result[k] is a piece of
+	// parent[g-1] links recording g (chosen index + 1) to a recording it was cut against: a union-find over groups.
+	// groupSession[r-1] is the Train session the group with root r carries (nil while none of its recordings has one).
+	var parent []int
+	var groupSession []*uuid.UUID
+	find := func(g int) int {
+		for parent[g-1] != g {
+			parent[g-1] = parent[parent[g-1]-1]
+			g = parent[g-1]
+		}
+		return g
+	}
+	// union joins two groups into one session unless each carries a different Train session: two logged sessions
+	// that overlap by a minute are cut around each other (their energy and load count once) but stay two sessions,
+	// with their own refuel windows. Overlap trimming and session identity are separate questions (D375).
+	union := func(a, b int) {
+		ra, rb := find(a), find(b)
+		if ra == rb {
+			return
+		}
+		lo, hi := min(ra, rb), max(ra, rb)
+		if sl, sh := groupSession[lo-1], groupSession[hi-1]; sl != nil && sh != nil && *sl != *sh {
+			return
+		}
+		parent[hi-1] = lo
+		if groupSession[lo-1] == nil {
+			groupSession[lo-1] = groupSession[hi-1]
+		}
+	}
 	for _, w := range ordered {
 		if !w.Valid() || native(w.Provider) && children[[2]string{family(w.Provider), w.ExternalID}] {
 			continue
@@ -235,7 +269,11 @@ func Reconcile(input []Workout) []Workout {
 		pieces := []Workout{w}
 		for j, hi := range chosen {
 			sameProviderID := native(hi.Provider) && native(w.Provider) && family(hi.Provider) == family(w.Provider) && hi.ExternalID == w.ExternalID
-			if sameProviderID || hi.Sport == w.Sport && hi.Start.Before(w.End) && w.Start.Before(hi.End) &&
+			// Train identity comes before the duplicate heuristic: two recordings that carry different Train sessions
+			// are two sessions however closely they coincide. They go on to the overlap trimming below, which counts the
+			// shared time once and keeps their groups apart (D375).
+			otherSession := hi.SessionID != nil && w.SessionID != nil && *hi.SessionID != *w.SessionID
+			if sameProviderID || !otherSession && hi.Sport == w.Sport && hi.Start.Before(w.End) && w.Start.Before(hi.End) &&
 				math.Abs(hi.Start.Sub(w.Start).Seconds()) <= startTolerance.Seconds() &&
 				math.Abs(hi.Seconds()-w.Seconds()) <= durationTolerance*max(hi.Seconds(), w.Seconds()) {
 				// The same session: the selected copy keeps its measurements and takes the user's rating of a
@@ -259,10 +297,13 @@ func Reconcile(input []Workout) []Workout {
 					}
 					if session {
 						hi.SessionID = w.SessionID
+						if root := find(j + 1); groupSession[root-1] == nil {
+							groupSession[root-1] = w.SessionID
+						}
 					}
 					chosen[j] = hi
 					for k := range result {
-						if owner[k] != j {
+						if result[k].reconciliationGroup != j+1 {
 							continue
 						}
 						result[k].RPE = hi.RPE
@@ -277,6 +318,7 @@ func Reconcile(input []Workout) []Workout {
 				break
 			}
 		}
+		var cutAgainst []int // the recordings (chosen index + 1) whose pieces w's pieces were cut around
 		for _, hi := range result {
 			if hi.Sport != w.Sport || len(pieces) == 0 {
 				continue
@@ -287,6 +329,7 @@ func Reconcile(input []Workout) []Workout {
 					uncovered = append(uncovered, piece)
 					continue
 				}
+				cutAgainst = append(cutAgainst, hi.reconciliationGroup)
 				if piece.Start.Before(hi.Start) {
 					uncovered = append(uncovered, piece.Slice(piece.Start, hi.Start))
 				}
@@ -297,12 +340,24 @@ func Reconcile(input []Workout) []Workout {
 			pieces = uncovered
 		}
 		if len(pieces) > 0 {
-			for range pieces {
-				owner = append(owner, len(chosen))
+			for i := range pieces {
+				// Until the end, the group is the owning recording (chosen index + 1); 0 is reserved for workouts
+				// without reconciliation provenance (D355).
+				pieces[i].reconciliationGroup = len(chosen) + 1
 			}
 			chosen = append(chosen, w)
+			parent = append(parent, len(chosen))
+			groupSession = append(groupSession, w.SessionID)
+			for _, other := range cutAgainst {
+				union(len(chosen), other)
+			}
 			result = append(result, pieces...)
 		}
+	}
+	// A recording cut around another one of the same sport is the same session (a FIT file covering the first hour
+	// of a longer Apple recording leaves its tail): their pieces share one group (D355, the D345 M1 split).
+	for k := range result {
+		result[k].reconciliationGroup = find(result[k].reconciliationGroup)
 	}
 	slices.SortStableFunc(result, func(a, b Workout) int { return a.Start.Compare(b.Start) })
 	return result

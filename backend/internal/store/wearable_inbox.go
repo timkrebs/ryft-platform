@@ -161,9 +161,9 @@ func coachingConsent(ctx context.Context, tx pgx.Tx, user uuid.UUID, policy stri
 	if policy == "" {
 		return true, nil
 	}
+	// Use the same current grant as the coaching sex gate (D357), with the write lock.
 	var granted bool
-	err := tx.QueryRow(ctx, `SELECT policy_version=$2 FROM public.consents WHERE user_id=$1
-		AND kind='health_processing' AND revoked_at IS NULL ORDER BY granted_at DESC LIMIT 1 FOR SHARE`, user, policy).Scan(&granted)
+	err := tx.QueryRow(ctx, "SELECT policy_version=$2 FROM ("+currentConsentSQL+" FOR SHARE) AS current_grant", user, policy).Scan(&granted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

@@ -4049,6 +4049,7 @@
       "source": "Strap",
       "start_at": "2026-10-05T17:55:00+00:00",
       "strain": 6.9,
+      "strain_measured": true,
       "trimp": 31.8,
       "zone_minutes": [24, 8, 0, 0, 0]
     },
@@ -4070,6 +4071,7 @@
       "source": "Apple Watch",
       "start_at": "2026-10-05T17:57:00+00:00",
       "strain": 14.1,
+      "strain_measured": true,
       "trimp": 31.8,
       "zone_minutes": [24, 8, 0, 0, 0]
     },
@@ -4091,6 +4093,7 @@
       "source": "ryft-session",
       "start_at": "2026-10-07T18:00:00+00:00",
       "strain": 8.7,
+      "strain_measured": true,
       "trimp": 0,
       "zone_minutes": [0, 0, 0, 0, 0]
     },
@@ -4112,6 +4115,7 @@
       "source": "Apple Watch",
       "start_at": "2026-10-09T17:57:00+00:00",
       "strain": 13.8,
+      "strain_measured": true,
       "trimp": 28.3,
       "zone_minutes": [17, 6, 0, 0, 0]
     },
@@ -4133,6 +4137,7 @@
       "source": "Strap",
       "start_at": "2026-10-12T17:55:00+00:00",
       "strain": 6.6,
+      "strain_measured": true,
       "trimp": 30.4,
       "zone_minutes": [24, 3, 0, 0, 0]
     },
@@ -4154,6 +4159,7 @@
       "source": "Apple Watch",
       "start_at": "2026-10-12T17:57:00+00:00",
       "strain": 12.6,
+      "strain_measured": true,
       "trimp": 30.4,
       "zone_minutes": [24, 3, 0, 0, 0]
     },
@@ -4175,6 +4181,7 @@
       "source": "ryft-session",
       "start_at": "2026-10-14T18:00:00+00:00",
       "strain": 10.8,
+      "strain_measured": true,
       "trimp": 0.2,
       "zone_minutes": [0, 0, 0, 0, 0]
     },
@@ -4196,6 +4203,7 @@
       "source": "Apple Watch",
       "start_at": "2026-10-16T17:57:00+00:00",
       "strain": 12.6,
+      "strain_measured": true,
       "trimp": 30.6,
       "zone_minutes": [23, 9, 0, 0, 0]
     },
@@ -4217,6 +4225,7 @@
       "source": "Strap",
       "start_at": "2026-10-19T17:55:00+00:00",
       "strain": 6.3,
+      "strain_measured": true,
       "trimp": 28.7,
       "zone_minutes": [25, 4, 0, 0, 0]
     },
@@ -4238,6 +4247,7 @@
       "source": "Apple Watch",
       "start_at": "2026-10-19T17:57:00+00:00",
       "strain": 12.4,
+      "strain_measured": true,
       "trimp": 28.7,
       "zone_minutes": [25, 4, 0, 0, 0]
     },
@@ -4259,6 +4269,7 @@
       "source": "ryft-session",
       "start_at": "2026-10-21T18:10:00+00:00",
       "strain": 12.1,
+      "strain_measured": true,
       "trimp": 0.2,
       "zone_minutes": [0, 0, 0, 0, 0]
     },
@@ -4280,6 +4291,7 @@
       "source": "Apple Watch",
       "start_at": "2026-10-23T17:57:00+00:00",
       "strain": 12.7,
+      "strain_measured": true,
       "trimp": 31.7,
       "zone_minutes": [22, 8, 0, 0, 0]
     },
@@ -4301,6 +4313,7 @@
       "source": "Strap",
       "start_at": "2026-10-26T17:55:00+00:00",
       "strain": 7.1,
+      "strain_measured": true,
       "trimp": 33,
       "zone_minutes": [23, 10, 0, 0, 0]
     },
@@ -4322,6 +4335,7 @@
       "source": "Apple Watch",
       "start_at": "2026-10-26T17:57:00+00:00",
       "strain": 15.1,
+      "strain_measured": true,
       "trimp": 33,
       "zone_minutes": [23, 10, 0, 0, 0]
     },
@@ -4343,6 +4357,7 @@
       "source": "Apple Watch",
       "start_at": "2026-10-28T17:57:00+00:00",
       "strain": 12.4,
+      "strain_measured": true,
       "trimp": 28.7,
       "zone_minutes": [23, 5, 0, 0, 0]
     },
@@ -4364,6 +4379,7 @@
       "source": "Apple Watch",
       "start_at": "2026-10-30T17:57:00+00:00",
       "strain": 14.8,
+      "strain_measured": true,
       "trimp": 29,
       "zone_minutes": [24, 5, 0, 0, 0]
     },
@@ -4385,6 +4401,7 @@
       "source": "Strap",
       "start_at": "2026-11-02T17:55:00+00:00",
       "strain": 6.8,
+      "strain_measured": true,
       "trimp": 31.6,
       "zone_minutes": [22, 9, 0, 0, 0]
     },
@@ -4406,6 +4423,7 @@
       "source": "Apple Watch",
       "start_at": "2026-11-02T17:57:00+00:00",
       "strain": 15,
+      "strain_measured": true,
       "trimp": 31.6,
       "zone_minutes": [22, 9, 0, 0, 0]
     }
