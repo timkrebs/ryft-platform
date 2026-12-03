@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { PageShell } from '@/components/chrome';
 import { Container, Label } from '@/components/ui';
-import { format, messages, type Locale } from '@/lib/i18n';
+import { format, messages } from '@/lib/i18n';
 import { pageMetadata } from '@/lib/metadata';
 import { BUILD_YEAR } from '@/lib/site';
 import styles from './Licenses.module.css';
@@ -15,12 +15,12 @@ function load(): Licenses {
   return JSON.parse(readFileSync(path.join(process.cwd(), 'src/generated/licenses.json'), 'utf8'));
 }
 
-export function licensesMetadata(locale: Locale) {
+export function licensesMetadata(locale: 'en') {
   const t = messages(locale).licenses;
   return pageMetadata({ locale, path: '/licenses', title: t.title, description: t.description });
 }
 
-export function LicensesPage({ locale }: { locale: Locale }) {
+export function LicensesPage({ locale }: { locale: 'en' }) {
   const t = messages(locale).licenses;
   const data = load();
   const [before, after] = t.copyright.split('{holder}');
@@ -70,7 +70,7 @@ function Group({
   title: string;
   intro: string;
   items: Component[];
-  locale: Locale;
+  locale: 'en';
 }) {
   const t = messages(locale).licenses;
   return (

@@ -1,5 +1,5 @@
-// The privacy policy version: ours (content/legal/en/privacy/<version>.mdx; the site is
-// English only, web D18) against PRIVACY_POLICY_VERSION, which consent is recorded against, in
+// The privacy policy version: the English policy in force (content/legal/en/privacy/<version>.mdx)
+// against PRIVACY_POLICY_VERSION, which consent is recorded against, in
 // this repository's deploy/run/config.env (the published version: Cloud Run's api and ingest get
 // it from there) and in the local stack's docker-compose.yml, which must agree.
 // content/legal/privacy-versions.json lists every version anyone may have consented to, oldest

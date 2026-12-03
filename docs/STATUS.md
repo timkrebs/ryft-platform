@@ -15,16 +15,40 @@
   estimate's oldest night reads the strain of the day before its window (D341). RYFT Age admits day inputs from
   2026.12.3 only, so a stored week waits for its whole window to be rescored (D341). Overnight readings ≤ 0 are
   dropped and a wearable night needs `hrv_ms > 0` (D342). No golden value moved.
+- **Codex r2, last round (2026-12-03).** The reconcile decides once per model version (0095, stored with the base),
+  so a retried rescore ends on the first run's base and rows; it rechecks the admitting grant under lockApply, so a
+  withdrawal mid-reconcile changes nothing (D340). RYFT Age computes and stores no week, and no live age, from a
+  window that still holds older-model rows: the stored newest week is held, else a locked card without progress
+  (D339, API changelog 2026-12-03).
 - **Open.** The strain scale's anchors on the female curve (D343). Nutrition's strain budget still uses the male
   reference, so women's and unspecified accounts' refuel targets move (D343, owner's call). The MORNING_SCORE push
   stops on phone-only in-bed nights (D340). The privacy policy PR that names sex for strain (the §3 sentence plus
   its version in `NamesSexInStrain`, D343) is the owner's; sex counts only after it and a rescore, whose timing
   under the 13 Dec–1 Jan model freeze the owner decides. The iOS app must show a `null`
   recovery/readiness as "no score" and label `sleep_estimated` nights.
-- **On merge.** `deploy.yml` runs the migrate job (no new migration) and rolls the services; then the one-off job
-  with `--args=rescore,-days,455` per OPERATIONS.md → Rescoring → Every account on GCP (it reconciles each
-  account's learned sleep base first; log `sleep baseline reconciled`). Until it has run, stored RYFT Age weeks are
-  served as stored. No flag change.
+- **On merge.** `deploy.yml` runs the migrate job (0095: two nullable `users` columns) and rolls the services; then
+  the one-off job with `--args=rescore,-days,455` per OPERATIONS.md → Rescoring → Every account on GCP (it reconciles
+  each account's learned sleep base first; log `sleep baseline reconciled`, `repeat` on a rerun). Until it has run,
+  stored RYFT Age weeks are served as stored. No flag change.
+
+## RFT-196 German legal pages and public beta (2026-12-02, web D27)
+
+- **Done.** German privacy, terms, Impressum and support drafts, plus public beta pages in English
+  and German. A German draft is served only at its permalink (`/de/privacy/2026-12-01`,
+  `/de/terms/2026-11-26`, `/de/impressum/2026-11-27`, `/de/support/2026-11-26`), noindex and linked
+  from nowhere; `/de/privacy`, `/de/terms`, `/de/impressum` and `/de/support` keep the 301 to English
+  until the page is published (#312 r1). The beta pages and `/open` show pre-launch copy unless
+  the build has both `BETA_OPEN=1` and `TESTFLIGHT_URL`.
+- **Open.** The owner publishes the German drafts after legal review (which language binds:
+  RFT-156): `status: published` and `effective` per file, in a PR; the alias, links, sitemap and
+  hreflang follow. Privacy §2/§3, terms §2/§4 and support (EN and DE) still say "invited testers"
+  and "Google sign-in not offered yet": the owner's new texts (for privacy, his decision on a new
+  version) merge before `BETA_OPEN` is set. The English support page's deletion and withdrawal
+  paragraph is shorter than privacy §8 (the German one now follows §8): the owner's call.
+  Launch: `gh variable set TESTFLIGHT_URL --body '<public link>'`, `gh variable set BETA_OPEN
+  --body 1`, then a green `gh workflow run ci.yml --ref main` and `gh workflow run deploy.yml --ref main`.
+- **On merge.** The site job in `deploy.yml` ships the static export when `SITE_DEPLOY` is on.
+  The privacy version and consent stay as they are.
 
 ## RFT-186 RYFT Age follow-ups before testers (2026-12-02, D351, PR #306)
 

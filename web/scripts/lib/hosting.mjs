@@ -14,12 +14,64 @@
 // matches the whole path or searches it. ANY is any character, a line break included: `.` stops at
 // \n in RE2 and in JavaScript, and a decoded path may hold one.
 import { adminPolicy, policy } from './csp.mjs';
+import { resolve } from 'node:path';
+import { readGermanPaths } from './german-paths.mjs';
+
+const german = readGermanPaths(resolve(import.meta.dirname, '../..'));
+/** The paths under /de that Hosting serves itself: /beta, every permalink, the published aliases. */
+export const germanServed = german.served;
+/** The subset that links, the sitemap and hreflang may point to (web D27, #312 r1). */
+export const germanPublished = german.published;
+/** The aliases (/privacy, …) whose German page is a draft: Hosting still 301s them to English. */
+export const germanDraftAliases = [
+  ...new Set(germanServed.filter((path) => /^\/[^/]+\/[^/]+$/.test(path)).map((path) => path.split('/')[1])),
+]
+  .map((doc) => `/${doc}`)
+  .filter((alias) => !germanServed.includes(alias));
 
 const ANY = '[\\s\\S]';
 // #156: what a redirect may put into Location. It starts with a letter or digit, so Location never
 // begins with "//" or "/\" (another host to a browser), and holds no backslash, space or control
 // character.
 const SAFE = '[A-Za-z0-9][A-Za-z0-9/._-]*';
+
+const LETTERS_AND_DIGITS = ['ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz', '0123456789'];
+const NON_SLASH = [...LETTERS_AND_DIGITS, '.', '_', '-'];
+const SAFE_END = `[A-Za-z0-9/._-]*[A-Za-z0-9._-]`;
+
+// Keep the pattern compact by emitting runs of allowed characters as ranges.
+function characterClass(alphabet, excluded) {
+  const ranges = alphabet.flatMap((run) =>
+    run.split('').reduce((ranges, char, index) => {
+      if (excluded.has(char)) return ranges;
+      if (index && !excluded.has(run[index - 1])) ranges.at(-1).push(char);
+      else ranges.push([char]);
+      return ranges;
+    }, []),
+  );
+  return ranges.map((chars) => (chars.length > 2 ? `${chars[0]}-${chars.at(-1)}` : chars.join(''))).join('');
+}
+
+// Walk the prefixes of the German paths. A safe English-only path either ends
+// at a non-German prefix or departs from the tree at the next character. Slash
+// endings are handled by the preceding trailing-slash redirect.
+function englishOnly(paths, prefix = '') {
+  const next = new Set(paths.filter(Boolean).map((path) => path[0]));
+  const other = characterClass(prefix ? NON_SLASH : LETTERS_AND_DIGITS, next);
+  const alternatives = [];
+  if (prefix && !prefix.endsWith('/') && !paths.includes('')) alternatives.push('');
+  if (other) alternatives.push(`[${other}](?:${SAFE_END})?`);
+  if (prefix && !next.has('/')) alternatives.push(`/${SAFE_END}`);
+  for (const character of next) {
+    const suffixes = paths.filter((path) => path.startsWith(character)).map((path) => path.slice(1));
+    const literal = character === '.' ? '[.]' : character;
+    alternatives.push(`${literal}${englishOnly(suffixes, prefix + character)}`);
+  }
+  return `(?:${alternatives.join('|')})`;
+}
+
+/** The RE2 pattern of every safe /de/<path> that is not served: those 301 to the English page. */
+export const englishOnlyPattern = (served) => englishOnly(served.map((path) => path.slice(1)));
 
 /** The first path segments of the app's universal links (the AASA); a device without the app gets open.html. */
 export const APP_LINKS = ['day', 'sleep', 'insights', 'journal', 'train', 'auth', 'invite'];
@@ -92,7 +144,8 @@ const cache = (regex, value) => ({ regex, headers: [header('Cache-Control', valu
  * policy is script-src 'none'); `adminHashes`: the admin page's one; `config`: config/admin.json
  * (the admin policy's connect-src).
  */
-export function firebaseJson({ hashes, adminHashes, config }) {
+export function firebaseJson({ hashes, adminHashes, config, served = germanServed }) {
+  const ENGLISH_ONLY = englishOnlyPattern(served);
   return {
     hosting: {
       public: 'out',
@@ -107,7 +160,7 @@ export function firebaseJson({ hashes, adminHashes, config }) {
       redirects: [
         { regex: `^/(?P<p>${SAFE})/$`, destination: '/:p', type: 301 },
         { source: '/de', destination: '/', type: 301 },
-        { regex: `^/de/(?P<p>${SAFE})$`, destination: '/:p', type: 301 },
+        { regex: `^/de/(?P<p>${ENGLISH_ONLY})$`, destination: '/:p', type: 301 },
       ],
       rewrites: [{ regex: `^/(${APP_LINKS.join('|')})(/.*)?$`, destination: '/open.html' }],
       headers: [
@@ -121,7 +174,7 @@ export function firebaseJson({ hashes, adminHashes, config }) {
         // After /_next/static/ and before /de and the app links, as nginx's locations ranked them.
         cache(`^/${ANY}*\\.(?:${DAY_EXTENSIONS.join('|')})$`, CACHE.files),
         // Exactly the paths redirects 2 and 3 answer.
-        cache(`^/de(?:/${SAFE})?$`, CACHE.german),
+        cache(`^/de(?:/${ENGLISH_ONLY})?$`, CACHE.german),
         cache(`^/(?:${APP_LINKS.join('|')})(?:/${ANY}*)?$`, CACHE.never),
         cache('^/privacy$', CACHE.inForce),
         {

@@ -70,7 +70,7 @@ describe('lighthouserc.json', () => {
         },
       },
       {
-        matchingUrlPattern: '^http://localhost:8080/(science|beta)?$',
+        matchingUrlPattern: '^http://localhost:8080/(science|beta|de/beta)?$',
         assertions: { 'categories:seo': ['error', { minScore: 0.9 }] },
       },
     ]);

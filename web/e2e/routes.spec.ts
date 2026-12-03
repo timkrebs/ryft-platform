@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { sitePath } from '../scripts/check-hosting.mjs';
+import { germanDraftAliases, germanPublished, germanServed } from '../scripts/lib/hosting.mjs';
 
 // The URLs the app links to, the AASA, and how Firebase Hosting answers around them (its emulator:
 // npm run e2e:hosting, web D19). What Hosting's docs leave open (header merging, headers on
@@ -14,29 +15,63 @@ test.describe('routes the app depends on', () => {
     });
   }
 
-  // The German pages are gone (web D18); older builds of the app still link to /de/….
+  // Served: /beta, every permalink, the aliases of published texts (web D27, #312 r1). The English
+  // page of a German path: the same path, but the alias for a single document's permalink.
+  const english = (path: string) => (/^\/(?:privacy|terms)\//.test(path) ? path : `/${path.split('/')[1]}`);
+  for (const path of germanServed) {
+    test(`/de${path} is a German page with a language link`, async ({ page }) => {
+      const res = await page.goto(`/de${path}`);
+      expect(res?.status()).toBe(200);
+      expect(res?.headers()['cache-control']).toBe('public, max-age=300');
+      expect(res?.headers()['content-security-policy']).toContain("script-src 'none';");
+      await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+      // Every German page links to its English page, a draft included.
+      const other = page.getByRole('link', { name: 'English', exact: true });
+      await expect(other).toHaveAttribute('href', english(path));
+      await expect(other).toHaveAttribute('hreflang', 'en');
+      await expect(other).toHaveAttribute('lang', 'en');
+      await other.click();
+      // The way back exists only for a published German page; a draft is not linked.
+      const german = page.getByRole('link', { name: 'Deutsch', exact: true });
+      if (germanPublished.includes(english(path))) {
+        await expect(german).toHaveAttribute('href', `/de${english(path)}`);
+        await expect(german).toHaveAttribute('hreflang', 'de');
+        await expect(german).toHaveAttribute('lang', 'de');
+      } else {
+        await expect(german).toHaveCount(0);
+      }
+    });
+  }
+  // A draft's permalink is the only way to it: noindex, and its alias is a 301 to English.
+  for (const path of germanServed.filter((p) => /^\/[^/]+\/[^/]+$/.test(p) && !germanPublished.includes(p))) {
+    test(`/de${path} is a draft: noindex, no consent note`, async ({ page }) => {
+      await page.goto(`/de${path}`);
+      await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /noindex/);
+      await expect(page.locator('link[rel="alternate"]')).toHaveCount(0);
+      await expect(page.getByText('die App bittet dich um deine Einwilligung in diese Version')).toHaveCount(
+        0,
+      );
+    });
+  }
   test('the old German URLs redirect to the English page', async ({ request, baseURL }) => {
     for (const [from, to] of [
       ['/de', '/'],
-      ['/de/privacy', '/privacy'],
-      ['/de/terms', '/terms'],
-      ['/de/impressum', '/impressum'],
-      ['/de/support', '/support'],
       ['/de/science', '/science'],
-      ['/de/beta', '/beta'],
       ['/de/licenses', '/licenses'],
       ['/de/privacy/2026-10-20', '/privacy/2026-10-20'],
       ['/de/terms/2026-10-20', '/terms/2026-10-20'],
       // The trailing slash goes first (to /de…), then the language: two hops.
       ['/de/', '/de'],
       ['/de/privacy/', '/de/privacy'],
+      // The alias of a German text that is still a draft (web D27, #312 r1).
+      ...germanDraftAliases.map((alias): [string, string] => [`/de${alias}`, alias]),
     ]) {
       const res = await request.get(from, { maxRedirects: 0 });
       expect.soft(res.status(), from).toBe(301);
       expect.soft(sitePath(baseURL!, res.headers()['location']), from).toBe(to);
     }
     // Followed to the end, every old link lands on an English page.
-    for (const from of ['/de/', '/de/privacy/', '/de/impressum']) {
+    for (const from of ['/de/', '/de/science/', '/de/licenses']) {
       const res = await request.get(from);
       expect(res.status(), from).toBe(200);
       expect(new URL(res.url()).pathname, from).not.toMatch(/^\/de/);
