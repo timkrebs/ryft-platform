@@ -334,6 +334,13 @@ func (h *handler) dailyNutrition(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// n2rConsented is the brief's Nutrition consent check (D358): the current grant is to the
+// version in force, whatever CONSENT_ENFORCE says. Stricter than n2rConsent only when
+// PRIVACY_POLICY_VERSION is empty, which the api refuses at start (RequirePolicy).
+func (h *handler) n2rConsented(user model.User) bool {
+	return gate.Consented(h.beta, user)
+}
+
 func (h *handler) n2rConsent(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		consent := h.beta
