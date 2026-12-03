@@ -366,10 +366,12 @@ func TestEngineCalibratingReasonFollowsTheRescore(t *testing.T) {
 // The safety net sees a stale count behind baseline_days: HRV every night, a
 // resting HR on 4 mornings only (09-15 .. 09-18; 09-19 takes 09-18's), so
 // baseline_days is the resting-HR count and does not move when the HRV count
-// does. 10-10 is scored when 20 days lie before it (H 20, R 5), then the days
-// between are scored without the re-score after them (a lost cascade): 10-10's
-// window now has H 30, R 5. Neither baseline_days nor a missing baseline shows
-// it; baseline_hrv_days 20 < 30 does, and once re-scored it is not picked again.
+// does. 10-10 is scored when 09-01..09-20 are stored; its window is the 30
+// calendar days before it (D341), 09-10..10-09, so it holds 11 of them (H 11,
+// R 5). Then the days between are scored without the re-score after them (a
+// lost cascade): 10-10's window now has H 30, R 5. Neither baseline_days nor a
+// missing baseline shows it; baseline_hrv_days 11 < 30 does, and once
+// re-scored it is not picked again.
 func TestEngineRescoreBehindSeesAStaleCount(t *testing.T) {
 	st, engine, user := engineStore(t)
 	ctx := context.Background()
@@ -395,7 +397,7 @@ func TestEngineRescoreBehindSeesAStaleCount(t *testing.T) {
 		}
 	}
 	if got := calibOf(t, scoresByDay(t, st, user, "2026-10-10", "2026-10-10")["2026-10-10"]); got !=
-		(calib{5, 20, 5, true, model.CalibratingShortHistory}) {
+		(calib{5, 11, 5, true, model.CalibratingShortHistory}) {
 		t.Fatalf("10-10 before the safety net: %+v", got)
 	}
 	behind, err := st.BehindHistoryDays(ctx, user, "2026-09-01", baselineDays, 50)
@@ -415,11 +417,11 @@ func TestEngineRescoreBehindSeesAStaleCount(t *testing.T) {
 }
 
 // Freshly scored days are never "behind": for every stored row, the counts the
-// engine wrote (from ScoreHistory, in Go) equal the counts of the 30 stored rows
+// engine wrote (from ScoreHistory, in Go) equal the counts in the 30 calendar days
 // before it, and store.BehindHistoryDays (the same window in SQL) picks nothing,
 // so the 15-minute pass cannot re-pick a day it, or a sync, just scored. Five
 // accounts: both signals in order; no HRV source; days missing in between (no
-// row: the window is rows, not dates); 31 empty days before the first data; a
+// row); 31 empty days before the first data; a
 // backfill newest first, settled by the re-score after each day.
 func TestEngineSafetyNetConvergesOnFreshScores(t *testing.T) {
 	var all []string
@@ -471,7 +473,11 @@ func TestEngineSafetyNetConvergesOnFreshScores(t *testing.T) {
 			}
 			for k, r := range rows {
 				var h, n int
-				for _, p := range rows[max(0, k-baselineDays):k] {
+				first := addDays(r.Day, -baselineDays)
+				for _, p := range rows[:k] {
+					if p.Day < first {
+						continue
+					}
 					if p.HRVms != nil && *p.HRVms > 0 {
 						h++
 					}
@@ -480,7 +486,7 @@ func TestEngineSafetyNetConvergesOnFreshScores(t *testing.T) {
 					}
 				}
 				if got := calibOf(t, r); got.hrv != h || got.rhr != n || got.days != min(h, n) {
-					t.Errorf("%s: stored H/R %d/%d (baseline_days %d), its 30 rows before hold %d/%d",
+					t.Errorf("%s: stored H/R %d/%d (baseline_days %d), its prior 30 calendar days hold %d/%d",
 						r.Day, got.hrv, got.rhr, got.days, h, n)
 				}
 			}

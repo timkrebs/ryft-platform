@@ -1148,7 +1148,8 @@ content-type: application/json
 ```
 
 **Learned baseline.** Every Sunday from 04:00 local time, scoring estimates the
-baseline from the last 30 scored days. It needs at least 14 nights of sleep, of which at
+baseline from the 30 calendar days ending today. A *measured* night has recorded minutes asleep; a night recorded only
+as time in bed (`sleep_estimated`) and a day without a night do not count. It needs at least 14 measured nights, of which at
 least 7 *qualify*: the morning's recovery was ≥ 67 after a day with strain < 10. The
 estimate is the median minutes asleep of the qualifying nights, clamped to 360–570. Unless
 the source is `manual`, `sleep_base_min` takes the estimate when it changes, and the last
@@ -2191,6 +2192,19 @@ scored days in `[from, to]`, oldest first; days that were never scored are absen
   "details": { … }, "computed_at": "2026-10-18T07:15:02.123456Z" }
 ```
 
+A night recorded only as time in bed still reports Sleep: estimated asleep minutes (90 % of the time in bed,
+`sleep_estimated: true`), performance and quality, plus sleep need and debt. The estimated performance does not enter
+Recovery or Readiness. Recovery uses the available HRV, resting heart rate and respiratory rate. Without any of them,
+Recovery and Readiness are both `null`. With a Recovery, Readiness equals it less the same overreach penalty as on any
+day (the `readiness` row), with no sleep-performance term.
+
+<!-- type: model.DailyScore shape -->
+```json
+{ "day": "2026-12-02", "sleep_estimated": true, "sleep_actual_min": 427, "sleep_performance": 89,
+  "sleep_need_min": 480, "sleep_debt_min": 0, "sleep_quality": 89, "recovery": null, "readiness": null,
+  "state": "calibrating" }
+```
+
 `DailyScore`:
 
 | Field | Type | Notes |
@@ -2199,7 +2213,7 @@ scored days in `[from, to]`, oldest first; days that were never scored are absen
 | `readiness` | int? | 1–100. Today's headline: `round(0.6·recovery + 0.4·sleep_performance)` minus up to 10 points when yesterday's strain was > 14 on a recovery < 50. `null` when there is no recovery. |
 | `state` | string | `balanced` (readiness ≥ 67), `strained` (34–66), `depleted` (< 34), `calibrating` (fewer than 7 nights of baseline, or no readiness). |
 | `recovery` | int? | 1–100. ≥ 67 green, 34–66 yellow, < 34 red. |
-| `strain` | number? | 0–21, one decimal: heart-rate load plus the muscular load of completed strength sessions (`SCORING.md` → Strength). `null` when there was neither heart-rate data nor such a session that day. |
+| `strain` | number? | 0–21, one decimal: heart-rate load plus the muscular load of completed strength sessions (`SCORING.md` → Strength). `null` when there was neither heart-rate data nor such a session that day. The heart-rate load uses the midpoint coefficients (0.75 / 1.795) whatever `sex` says: the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (D343). When a later version names that use, the sex counts for accounts whose current consent is to such a version, after a rescore. Then a change of `sex` (or of that consent) re-scores nothing by itself: the app sends `POST /v1/recompute`, as after a max-HR change (`PATCH /v1/me`). |
 | `steps` | int? | Steps that day (local day), counting each hour from one device only (`SCORING.md`). `null` when no step samples arrived; days scored before this field existed stay `null` until rescored. |
 | `active_kcal` | int? | Active energy that day in whole kcal, de-duplicated the same way. `null` without samples. |
 | `strength_min` | int? | Minutes of the completed strength sessions started that day. `null` without one. |
@@ -2214,17 +2228,18 @@ scored days in `[from, to]`, oldest first; days that were never scored are absen
 | `sleep_quality` | int? | 0–100, the night's quality (`DayDetail.sleep.quality`, `SCORING.md` → Sleep): `0.6·performance + 0.2·efficiency + 0.2·restorative`. `null` without a night. |
 | `sleep_consistency` | int? | 0–100: how regular bedtime and wake time were over the last 7 nights, `100 − 0.5·(σ bedtime + σ wake time)` in minutes. Needs 5 nights with data, else `null`. |
 | `sleep_actual_min` | int? | Minutes asleep last night. |
-| `sleep_debt_min` | int? | Decayed shortfall of the 7 nights before last night. |
+| `sleep_estimated` | bool? | `true` when `sleep_actual_min` is estimated from time in bed alone (90 % of it). **Omitted otherwise, never `false` and never `null`**: read an absent key as a measured night (or no night). Also absent on rows scored before model 2026.12.3 until they are rescored. |
+| `sleep_debt_min` | int? | Decayed shortfall of the 7 calendar nights before last night. A night without data contributes 0. |
 | `hrv_ms` | number? | Overnight mean SDNN, ms; RMSSD instead on a day whose `coverage.hrv_metric` is `rmssd` (Connections, from the platform PR `connect/scoring`). Never compare values of different metrics. |
-| `rhr` | number? | Resting HR, bpm. |
+| `rhr` | number? | Resting HR, bpm: the latest positive reading of the day, or the previous day's value when the day has none (then `details.rhr_carried` is `true`). |
 | `resp_rate` | number? | Overnight breaths/min. |
-| `spo2` | number? | Overnight mean, percent. |
-| `hrv_baseline_ms` | number? | The 30-day HRV baseline `hrv_ms` was scored against: geometric mean of up to 30 scored days before `day`. In the same metric as `hrv_ms`, from days of that metric only (`coverage.hrv_metric`). |
+| `spo2` | number? | Overnight mean, percent. For overnight source selection, see below. |
+| `hrv_baseline_ms` | number? | The 30-day HRV baseline `hrv_ms` was scored against: geometric mean from the 30 calendar days before `day`. In the same metric as `hrv_ms`, from days of that metric only (`coverage.hrv_metric`). |
 | `rhr_baseline` | number? | The 30-day resting-HR baseline `rhr` was scored against. |
-| `baseline_days` | int | Nights of history behind the baselines (the smaller of HRV and resting-HR days among the 30 scored days before `day`), 0–30. "Calibrating — N nights to go" is `7 − baseline_days` and holds only when `calibrating_reason` is `short_history`; with `no_hrv` / `no_rhr` waiting does not end it. |
+| `baseline_days` | int | Nights of history behind the baselines (the smaller of HRV and resting-HR days within the 30 calendar days before `day`), 0–30. "Calibrating — N nights to go" is `7 − baseline_days` and holds only when `calibrating_reason` is `short_history`; with `no_hrv` / `no_rhr` waiting does not end it. |
 | `calibrating` | bool | `baseline_days < 7` on a scored day; `false` on a day that was never scored (the placeholder of `GET /v1/days/{day}`). |
-| `baseline_hrv_days` | int? | N of the HRV baseline: scored days among the 30 before `day` that have an overnight HRV (from the platform PR `connect/scoring`: an HRV of the day's metric, `coverage.hrv_metric`), 0-30. `baseline_days = min(baseline_hrv_days, baseline_rhr_days)`. `null` (read it as unknown) on a day that was never scored, on rows scored before this field existed (until rescored), and on a row last written by an older scoring image after a rollback that disagrees with `baseline_days` / `calibrating` (the server serves such a row's fields as unknown). |
-| `baseline_rhr_days` | int? | The same for resting HR (scored days among the 30 before `day` with a resting HR), 0-30. Same `null` rule. |
+| `baseline_hrv_days` | int? | N of the HRV baseline: days within the 30 calendar days before `day` that have an overnight HRV (from the platform PR `connect/scoring`: an HRV of the day's metric, `coverage.hrv_metric`), 0-30. `baseline_days = min(baseline_hrv_days, baseline_rhr_days)`. `null` (read it as unknown) on a day that was never scored, on rows scored before this field existed (until rescored), and on a row last written by an older scoring image after a rollback that disagrees with `baseline_days` / `calibrating` (the server serves such a row's fields as unknown). |
+| `baseline_rhr_days` | int? | The same for resting HR (days within the 30 calendar days before `day` with a resting HR), 0-30. Same `null` rule. |
 | `calibrating_reason` | string? | Why `calibrating` is `true`: `short_history`, `no_hrv` or `no_rhr` (closed enum, rule below). `null` when `calibrating` is `false` and on a day that was never scored. Also `null` on a calibrating row scored before this field existed (until it is rescored) or written by an older scoring image after a rollback: treat that as "unknown", not as a fourth reason. |
 | `scoring_state` | string | `scored`, `pending` (data newer than the score: scoring is queued or running), `waiting_for_sleep` (today: no night uploaded yet), `stale` (today: no new data for over 20 h). Past days are `scored` or `pending`. Closed enum, as `SyncStatus.today.state`. |
 | `coverage` | `ScoreCoverage?` | What the day's night and heart rate are based on, and whether the night is complete: `status` `provisional` or `final`. `null` on a day that was never scored and on rows scored before 2026-10-31 (until rescored): read `null` as **final, nothing known**. See **Coverage and provisional scores** below. |
@@ -2243,6 +2258,11 @@ scored days in `[from, to]`, oldest first; days that were never scored are absen
 | `vo2max_delta_7d` | number? | D304, from the platform PR `days: VO2 max with its 7-day change, heart-rate recovery, active time`. `vo2max` minus the same value as of 7 days earlier; `null` when either is `null`, and **`null` unless a `vo2max` reading lies within the last 7 days up to the day's end** (an older reading alone is not a change). The earlier value is the `vo2max` the same rule gives for the day 7 days earlier, from whichever source it came (a switch to another device's estimate is a change), and both are taken as shown, with one decimal, so the change is exactly the difference of the two values (D311). **Also `null` when the day 7 days earlier has no stored score** (no `daily_scores` row, so the app was never shown a `vo2max` for it), even if a reading lies in its window. **`null` unless the account's current consent is to a privacy policy version that covers the Fitness types** (see below). |
 | `hrr_bpm` | number? | D304, from the platform PR `days: VO2 max with its 7-day change, heart-rate recovery, active time`. Heart-rate recovery in bpm: the mean of the day's `heart_rate_recovery` samples (the 1-minute drop after a workout) from 0 to 120 bpm, both inclusive (0 counts), rounded once to one decimal, half away from zero (D349); `null` without one. **`null` unless the account's current consent is to a privacy policy version that covers the Fitness types** (see below). |
 | `active_min` | int? | D304, from the platform PR `days: VO2 max with its 7-day change, heart-rate recovery, active time`. Active time in minutes: the union of the day's workout time and the minutes with heart rate in zone 1 or above (50 % of heart-rate reserve or more, as `strain.zone_min`), so overlapping minutes count once. A workout counts on every local day it overlaps, clipped to it (a 23:20–00:40 run counts 40 minutes on each day). `null` without heart rate and without a workout. Also `null` on rows scored before model 2026.11.2, until they are rescored. Not `strain.hr_min`, which is the minutes the watch was worn. **`null` unless the account's current consent is to a privacy policy version that covers the Fitness types**: the versions that let `POST /v1/sync` store `heart_rate_recovery` (2026-11-28 and later ones that name the types). With no consent, after a withdrawal, or with a consent to an earlier version, `vo2max`, `vo2max_delta_7d`, `hrr_bpm` and `active_min` are `null` on both day routes, whatever the consent enforcement mode (D311). |
+
+Overnight SDNN, respiratory rate and SpO₂ each use one source. The source selected for the night's sleep wins
+when it has samples of that type. Otherwise the source with the most samples in the overnight window wins,
+with ties ordered by source name. Resting heart rate is not a source choice: it is the latest positive reading of
+the day or, when the day has none, the previous day's value (`details.rhr_carried: true`, D351).
 
 **The day keys `heart_zone_minutes` and `hr_minutes_awake` for consenting adults (D334, D336, D339).** One rule, for the two typed fields and the two `details` keys alike:
 
@@ -2264,9 +2284,9 @@ Example with a carried resting heart rate, an in-bed-only night and no heart-rat
 
 #### `calibrating_reason`
 
-With `H = baseline_hrv_days`, `R = baseline_rhr_days` and `W` = the days with any data among the (up to) 30
-scored days before `day` (the engine's window; a day stored without data, e.g. before the account's first sync, does
-not count), the engine decides in this order:
+With `H = baseline_hrv_days`, `R = baseline_rhr_days` and `W` = the days with any data within the 30 calendar
+days before `day` (the engine's window; a day stored without data, e.g. before the account's first sync, and a
+calendar day with no stored score do not count), the engine decides in this order:
 
 1. `min(H, R) >= 7` (`calibrating == false`) gives `null`.
 2. If the day brings a signal its window never had (`H == 0` and the day has an HRV, or `R == 0` and the day has a resting HR), `short_history`, for both signals: the source has just appeared.
@@ -2434,8 +2454,8 @@ The daily load behind it:
     (`0` while it is not scored yet). The day's TRIMP does not hold it, because the day integrates samples only. A
     session rating never adds on top. This holds **whether the ratings flag is on or off.**
   - Without an `avg_hr`, and with a valid session RPE (1-10): the rating's TRIMP, on `strain.trimp`'s scale and its
-    0.25 heart-rate-reserve floor, so a rating below 3 adds no load (it still makes a data day); `sex` does not enter
-    the load. Ratings count only while `recovery.checkin` is on for the account (the flag is their kill switch,
+    0.25 heart-rate-reserve floor, so a rating below 3 adds no load (it still makes a data day). The calculation uses the midpoint coefficients (0.75 / 1.795) whatever `sex` says: the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (D343). When a later version names that use, it applies to accounts whose current consent is to such a version, on every read at once (a change of `sex` shows on
+    `GET /v1/days` without a recompute). Ratings count only while `recovery.checkin` is on for the account (the flag is their kill switch,
     **Recovery without a watch**).
 
   Whether a curve was integrated is what each day's scoring run recorded with that day's TRIMP, never a recount of
@@ -2564,8 +2584,10 @@ A day with a status: no target, the other two as usual.
 | `form_state` | string? | `fresh`, `neutral` or `fatigued` (**closed**), from the combined loads against the `training_load` band (below). `null` exactly when `form` is. |
 | `reasons` | `[string]` | Why the range is where it is, recovery first: `recovery_high` (≥ 67), `recovery_medium` (34–66), `recovery_low` (< 34); then `load_above_usual` (`form_state` `fatigued`), `load_below_usual` (`fresh` with `recovery_high`: the range moved up). **Open**: ignore a value you don't know. |
 
-**When it is `null`:** the flag is off for the account; the day has no recovery (neither `DailyScore.recovery` nor,
-while `recovery.checkin` is on, a current check-in); the recovery is a wearable one on a day that is `calibrating`
+**When it is `null`:** the flag is off for the account; the day has neither a wearable night (asleep stages or
+HRV readings in the sleep window, and a non-null `DailyScore.recovery`: **Recovery without a watch**, *The wearable
+night*; a night recorded only as time in bed is not one, even though it now reports an estimated Sleep) nor,
+while `recovery.checkin` is on, a current check-in; the recovery is a wearable one on a day that is `calibrating`
 with `calibrating_reason` `short_history` or `null` (fewer than 7 nights of baseline, or a reason not known); or the
 day has an `athlete_status`. `no_hrv` and `no_rhr` do not withhold it: waiting does not end them, and a check-in
 recovery is used whatever the day's `calibrating` (a phone-only account is always calibrating). Then the app shows
@@ -2573,8 +2595,10 @@ the fixed band, labelled as a band.
 
 **How it is computed** (a pure function, `SCORING.md` → **Strain target**; pinned by its tests):
 
-1. The recovery: `DailyScore.recovery` when it is not `null` (`wearable`); else, while `recovery.checkin` is on, the
-   `recovery_score` of the day's current, not superseded check-in (`checkin`); else no target.
+1. The recovery is `DailyScore.recovery` on a wearable night (D291, defined above; `wearable`). A non-null
+   `DailyScore.recovery` without a wearable night is not used. Otherwise, while `recovery.checkin` is on, use the
+   `recovery_score` of the day's current, not superseded check-in (`checkin`). Without either source there is no
+   target.
 2. The base range is centred on `6 + 0.1 × recovery` and 4 wide: `min = 4 + 0.1 × recovery`, `max = 8 + 0.1 ×
    recovery` (recovery 72: 11.2–15.2; 50: 9.0–13.0; 20: 6.0–10.0).
 3. The load: `training_load` as of the **day before** `day` (so today's training never moves today's target),
@@ -2638,12 +2662,12 @@ malformed day. `sleep` is `null` when no sleep was recorded for the night ending
 ```json
 {
   "start": "2026-10-17T21:00:00Z", "end": "2026-10-18T05:12:00Z",
-  "total_min": 468, "in_bed_min": 492, "efficiency": 95,
-  "stages": [ {"stage":"deep","min":112,"pct":24}, {"stage":"light","min":261,"pct":56},
-              {"stage":"rem","min":95,"pct":20},  {"stage":"awake","min":10,"pct":2} ],
-  "quality": 91, "quality_label": "good", "restorative": 100, "has_stages": true,
-  "need": { "base": 460, "strain": 37, "debt": 41, "nap_credit": 0, "total": 538 },
-  "segments": [ {"stage":"light","start":"2026-10-17T21:12:00Z","end":"2026-10-17T21:40:00Z"}, … ]
+  "total_min": 427, "in_bed_min": 475, "efficiency": 90, "sleep_estimated": true,
+  "stages": [ {"stage":"deep","min":0,"pct":0}, {"stage":"light","min":0,"pct":0},
+              {"stage":"rem","min":0,"pct":0}, {"stage":"awake","min":0,"pct":0} ],
+  "quality": 89, "quality_label": "good", "restorative": 89, "has_stages": false,
+  "need": { "base": 480, "strain": 0, "debt": 0, "nap_credit": 0, "total": 480 },
+  "segments": []
 }
 ```
 
@@ -2651,6 +2675,7 @@ malformed day. `sleep` is `null` when no sleep was recorded for the night ending
 | --- | --- | --- |
 | `start`, `end` | timestamp | First and last sleep segment of the night (including `inbed`). |
 | `total_min` | int | Minutes asleep (= `score.sleep_actual_min`). |
+| `sleep_estimated` | bool? | `true` when `total_min` is estimated from time in bed alone (90 % of `in_bed_min`; `stages` are all 0 and `has_stages` is `false`). **Omitted otherwise, never `false` and never `null`**: read an absent key as a measured night. Also served on `SleepDay` with the same rule. |
 | `in_bed_min` | int | Recorded time in bed; without an `inbed` record, the span `start`→`end`; never less than asleep + awake. |
 | `efficiency` | int | `round(100 · total_min / in_bed_min)`, 0–100. |
 | `stages` | `[SleepStage]` | Always four entries in this order: `deep`, `light`, `rem`, `awake`. HealthKit `core` is reported as `light`. |
@@ -2672,7 +2697,7 @@ malformed day. `sleep` is `null` when no sleep was recorded for the night ending
 
 | Field | Type | Notes |
 | --- | --- | --- |
-| `trimp` | int | Banister TRIMP for the whole day. |
+| `trimp` | int | Banister TRIMP for the whole day. It uses the midpoint coefficients (0.75 / 1.795) whatever `sex` says; the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (D343). Once one does, a change of `sex` is re-scored only by `POST /v1/recompute`, as for a max-HR change (see `DailyScore.strain`). |
 | `hr_min` | int | Minutes of usable heart-rate data (watch worn). |
 | `zone_min` | `[int]` | Five entries: minutes at 50–60, 60–70, 70–80, 80–90 and ≥ 90 % of heart-rate reserve. |
 | `steps` | int? | Same as `score.steps`, for the Strain screen. |
@@ -2731,9 +2756,9 @@ default today. `422` on another `range`, `400` on a malformed `to`.
 ```json
 {
   "range": "week", "from": "2026-10-12", "to": "2026-10-18", "nights": 7,
-  "days": [ { "day": "2026-10-12", "start": "…", "end": "…", "total_min": 475, "in_bed_min": 511,
-              "efficiency": 93, "stages": [ … ], "quality": 93, "quality_label": "good", "restorative": 96,
-              "has_stages": true, "consistency": 84, "nap_min": 0 }, … ],
+  "days": [ { "day": "2026-10-12", "start": "…", "end": "…", "total_min": 427, "in_bed_min": 475,
+              "efficiency": 90, "stages": [ … ], "quality": 89, "quality_label": "good", "restorative": 89,
+              "has_stages": false, "sleep_estimated": true, "consistency": 84, "nap_min": 0 }, … ],
   "avg_total_min": 455, "avg_in_bed_min": 486, "avg_efficiency": 94, "avg_quality": 90, "avg_consistency": 83,
   "avg_stages": [ {"stage":"deep","min":85,"pct":19}, … ],
   "bedtimes": [ { "day": "2026-10-12", "bed": "2026-10-11T21:08:00Z", "wake": "2026-10-12T05:01:00Z" }, … ]
@@ -2768,7 +2793,7 @@ when it is missing or not `HH:MM`.
 | `wake` | timestamp | The wake time asked for, resolved. |
 | `need_min` | int | Tonight's need: `base + strain_topup + debt_topup − nap_credit`. |
 | `in_bed_min` | int | Time in bed for the full need: `need_min / efficiency`. |
-| `efficiency` | int | The efficiency planned with: the mean of the last 7 nights, never below 85 (90 without nights). |
+| `efficiency` | int | The efficiency planned with: the mean of available values in the last 7 calendar nights through today, never below 85 (90 without nights). |
 | `bedtime_100`, `bedtime_85`, `bedtime_70` | timestamp | When to go to bed to get 100 %, 85 % and 70 % of the need: `wake − share · in_bed_min`. Ascending. |
 | `basis.base` | int | `User.sleep_base_min`. |
 | `basis.strain_topup` | int | **Today's** strain so far × 3 min, at most 60 (the night's score will use the day's final strain). |
@@ -2860,7 +2885,7 @@ Returns every `Workout` field plus:
 | `HRSample.t` | timestamp | |
 | `HRSample.bpm` | int | Rounded bpm. |
 | `zone_min` | `[int]?` | Five entries, minutes in the heart-rate-reserve zones (as `DayStrain`). `null` until scored. |
-| `trimp` | int? | Banister TRIMP of the workout. `null` until scored. |
+| `trimp` | int? | Banister TRIMP of the workout. It uses the midpoint coefficients (0.75 / 1.795) whatever `sex` says; the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (D343). Once one does, a change of `sex` moves it only after `POST /v1/recompute`, as for a max-HR change. `null` until scored. |
 | `strain` | number? | 0–21. Omitted until scored. |
 
 A workout logged without heart-rate samples is scored from `avg_hr` and duration:
@@ -2974,14 +2999,18 @@ Checks 4 and 5 come before 6 on purpose: an account that is not yet in its 19th 
 | --- | --- | --- |
 | `ok` | An age from at least 5 valid weeks. | Every field; `window` (and `trend`) `null` only for a held headline (below). |
 | `preliminary` | An age from 2 to 4 valid weeks: shown with a wider range, `confidence` at best `medium`, and no `trend`. | Every field; `trend` is `null`; `window` `null` only for a held headline (below). |
-| `locked` | No age yet. `locked.reason` says why; for `not_enough_data` `locked.progress` and `window` say how far the account is. | `status`, `floor_applied` (`false`), `locked`, `window` (`not_enough_data` only), `components` and `options` (`[]`), `history`; every other field `null`. |
+| `locked` | No age yet. `locked.reason` says why; for `not_enough_data` `locked.progress` and `window` say how far the account is (both `null` while a rescore defers the age, below). | `status`, `floor_applied` (`false`), `locked`, `window` (`not_enough_data` only, `null` while a rescore defers), `components` and `options` (`[]`), `history`; every other field `null`. |
 | `unavailable` | `year(window.to) − birth_year < 19` (check 5). | `status` only. |
 
-Before a rescore finishes, if yesterday's window would be `locked` for `not_enough_data` and the latest
-closed week is held while its window awaits scoring, that committed week supplies the headline. The headline
+Before a rescore finishes, no age is computed from days an older model scored. While yesterday's window holds such a
+day there is no live age: if the latest closed week is stored, that committed week supplies the headline; otherwise
+the headline is `locked` with `locked.reason` `not_enough_data` and **`window` and `locked.progress` `null`** (nothing
+to count yet). The latest closed week also supplies the headline when yesterday's window would be `locked` for
+`not_enough_data` and that week's own window awaits scoring. A held headline
 uses the week's status, age, interval, confidence, components and model version. It has `locked: null`,
 `window: null`, `trend: null` and `options: []`. The week's dates and valid-week count are in `history[0]`.
-A live age takes precedence. An older history entry alone leaves the headline locked. **The app recognises a held
+A live age from a rescored window takes precedence. An older history entry alone leaves the headline locked. A week
+not yet stored whose window holds such a day is neither computed nor stored until the rescore reaches it. **The app recognises a held
 headline by `status` `ok` or `preliminary` with `window: null`:** show the age with the week's dates from `history[0]`,
 no window progress and no what-if. It occurs only while a week's window still holds days an older model scored, which
 the rescore after a model change ends (D339, D351).
@@ -2997,7 +3026,7 @@ the rescore after a model change ends (D339, D351).
 | `interval` | `RyftAgeInterval?` | The range the age could lie in, `low` ≤ `age` ≤ `high` (years, one decimal, each at least 18.0), `level` the confidence level of the range, always `90` (a whole-number percent). From resampling the counted days (D335): the same account and window give the same range, a preliminary age a wider one. It shows the spread of the data; `confidence` shows what the data cannot say; show both. `null` while `locked`. |
 | `confidence` | string? | `high`, `medium` or `low` (**closed**; said in words, never as a percent). One point for each of `resting_hr`, `steps`, `sleep_duration` and `heart_zone_minutes` whose `quality` is `estimated` or `missing` or whose `state` is `limited`, and one for a `preliminary` age; 0 points is `high`, 1 `medium`, 2 or more `low`. `vo2max` and `sleep_regularity` never lower it. `null` while `locked`. |
 | `trend` | number? | Years, one decimal: the `delta` of the 4 newest weeks minus the `delta` of all 13. **Negative: the last four weeks are worth more years younger than the 13-week number.** `null` while `preliminary`, and unless at least 3 of the 4 newest weeks are valid. Only inputs both windows have count in both (like with like). |
-| `window` | `RyftAgeWindow?` | The days the live age rests on. `null` for `birth_year_missing` or when the latest held week supplies the headline. |
+| `window` | `RyftAgeWindow?` | The days the live age rests on. `null` for `birth_year_missing`, when the latest held week supplies the headline, or while a rescore leaves yesterday's window unscored and no week is stored (above). |
 | `floor_applied` | bool | `true` when `chronological_age + delta` is below 18, so `age` is 18.0 and not that sum. `delta` and `components` are not changed by it (they still add up). The what-if cannot show a change in an age that is at the floor: do not offer it then. |
 | `locked` | `RyftAgeLocked?` | `null` unless `status` is `locked`. |
 | `components` | `[RyftAgeComponent]` | **Always all six inputs, in this fixed order:** `resting_hr`, `steps`, `sleep_duration`, `heart_zone_minutes`, `vo2max`, `sleep_regularity`; `[]` while `locked`. |
@@ -3009,7 +3038,7 @@ Numbers may arrive without their decimal point (`-3` for `-3.0`): decode every n
 
 `RyftAgeWindow`: `from`, `to` (`YYYY-MM-DD`, local days; `to` is the last finished local day, **yesterday, never today**, whose steps and heart rate are still arriving), `days` (91), `weeks` (13: seven-day blocks counted back from `to`), `valid_weeks` (blocks with at least 2 complete days), `counted_days` (the complete days that lie in valid weeks: every mean and the range run over them). A **complete day** has steps (more than 0) and a main night: a device night from model 2026.12.1 or later, or the morning check-in when the day has no admitted device night, **and a check-in completes a day only while `flags["recovery.checkin"]` is on for the account** (with the flag off, a day without a measured night is not complete, whatever check-ins are stored). Heart rate is not needed. `ok` needs `valid_weeks` ≥ 5, `preliminary` 2 to 4, fewer is `locked`.
 
-`RyftAgeLocked`: `reason` (string, **open**; `birth_year_missing` or `not_enough_data` in v1: a missing input never locks, it is a component with `state` `missing`) and `progress` (`RyftAgeProgress?`, `null` for `birth_year_missing`): `valid_weeks` (what the account has, as `window.valid_weeks`), `weeks_for_preliminary` (2) and `weeks_for_full` (5), the numbers of valid weeks needed. "1 of 2 weeks" and "4 more weeks to a full age" come from these three.
+`RyftAgeLocked`: `reason` (string, **open**; `birth_year_missing` or `not_enough_data` in v1: a missing input never locks, it is a component with `state` `missing`) and `progress` (`RyftAgeProgress?`, `null` for `birth_year_missing`, and for `not_enough_data` while a rescore leaves yesterday's window unscored: show the locked card without progress): `valid_weeks` (what the account has, as `window.valid_weeks`), `weeks_for_preliminary` (2) and `weeks_for_full` (5), the numbers of valid weeks needed. "1 of 2 weeks" and "4 more weeks to a full age" come from these three.
 
 **`RyftAgeComponent`** (each of the six; also the items of `RyftAgeWeek.components`):
 
@@ -5037,6 +5066,7 @@ struct DailyScore: Codable, Identifiable {
     let sleepPerformance: Int?
     let sleepNeedMin: Int?
     let sleepActualMin: Int?
+    let sleepEstimated: Bool?
     let sleepDebtMin: Int?
     let sleepNeedBaseMin: Int?
     let sleepNeedStrainMin: Int?
@@ -5134,7 +5164,7 @@ struct RyftAgeLockedReason: RawRepresentable, Codable, Hashable {   // RyftAgeLo
     init(from decoder: Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
     func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(rawValue) }
     static let birthYearMissing = RyftAgeLockedReason(rawValue: "birth_year_missing")   // card asks for the birth year; progress is nil
-    static let notEnoughData = RyftAgeLockedReason(rawValue: "not_enough_data")         // progress says how far
+    static let notEnoughData = RyftAgeLockedReason(rawValue: "not_enough_data")         // progress says how far; nil during a rescore
 }
 
 struct RyftAgeInput: RawRepresentable, Codable, Hashable {   // RyftAgeComponent.input, RyftAgeOption.input: OPEN
@@ -5204,7 +5234,7 @@ struct RyftAgeProgress: Codable {   // RyftAgeLocked.progress
 
 struct RyftAgeLocked: Codable {     // RyftAge.locked, non-nil only while locked
     let reason: RyftAgeLockedReason
-    let progress: RyftAgeProgress?  // nil for birth_year_missing
+    let progress: RyftAgeProgress?  // nil for birth_year_missing, and for not_enough_data during a rescore
 }
 
 struct RyftAgeComponent: Codable {  // RyftAge.components (always six, fixed order) and RyftAgeWeek.components
@@ -5390,6 +5420,7 @@ struct SleepDetail: Codable {
     let start: Date
     let end: Date
     let totalMin: Int
+    let sleepEstimated: Bool?
     let inBedMin: Int
     let efficiency: Int
     let stages: [SleepStage]
@@ -5444,6 +5475,7 @@ struct SleepDay: Codable, Identifiable {
     let start: Date
     let end: Date
     let totalMin: Int
+    let sleepEstimated: Bool?
     let inBedMin: Int
     let efficiency: Int
     let stages: [SleepStage]
@@ -6355,6 +6387,11 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-12-03 | **RYFT Age during a rescore (D339, D351; Codex #311 r2).** Behaviour only, no field, route or code changes. While any day of the 91 ending yesterday is still scored by a model older than 2026.12.3, `GET /v1/age` computes no live age: it answers the newest closed week's stored result as the held headline (`window`, `trend` and `locked` `null`, `options` `[]`) when one exists, otherwise `locked` with `locked.reason` `not_enough_data` and **`window` and `locked.progress` `null`**. A closed week whose own window holds such a day is never computed or stored for the first time; a stored one is served as stored. Once both windows are rescored nothing changes. **The app:** show a `not_enough_data` card without progress when `locked.progress` is `null`. **Swift:** none; `progress` is already optional. |
+| 2026-12-02 | **Profile sex in Strain (D343, RFT-183).** The heart-rate loads (`DailyScore.strain`, `DayStrain.trimp`, `Workout.trimp` and the workout strain, the Fitness rated-workout load on `GET /v1/days`) use the midpoint coefficients 0.75 / 1.795 for every account, whatever `sex` says: the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (the profile-body consent, D310, does not cover it). **Behaviour:** every account moves from the male coefficients (0.64 / 1.92), which all accounts used before model 2026.12.3, to the midpoint: a 60-minute run at 75 % of heart-rate reserve scores 14.9 instead of 14.4, and the rated-workout load for RPE 8 over 60 minutes is 123.1 instead of 115.1 (stored values after the rescore, the rated load at once). When a later policy version names this use, the sex counts for accounts whose current consent is to such a version: stored Strain and workout TRIMP after a rescore, the Fitness rated-workout load (a session RPE without `avg_hr`, **Training load**) at once on read. Women's Strain then rises by about a point at moderate-to-high effort, which can raise the next night's sleep need and the readiness penalty. A change of `sex` (or of the consent) re-scores nothing by itself, as after a max-HR change (`PATCH /v1/me`). **The app:** once a version names it, send `POST /v1/recompute` after a `PATCH /v1/me` that changes `sex` (model 2026.12.3). **Swift:** none; existing fields and types cover these values. |
+| 2026-12-02 | **One source per overnight signal (D342, A-23).** Overnight SDNN, respiratory rate and SpO₂ come from the sleep source when it recorded that signal. Otherwise the source with the most readings supplies it, with ties ordered by name. Values can change on nights with several devices. Existing fields and Swift types cover these values. |
+| 2026-12-02 | **Calendar windows for Sleep and Recovery (D341, RFT-177).** The HRV and resting-HR baselines (`hrv_baseline_ms`, `rhr_baseline`) and their counts `baseline_hrv_days`, `baseline_rhr_days` and `baseline_days` use the 30 calendar days before `day`, not the last 30 scored days; the window `W` of `calibrating_reason` is the same. The learned sleep baseline (`User.sleep_base_learned_min`) uses the 30 calendar days through today and counts only measured nights (not time-in-bed-only ones). Sleep debt (`sleep_debt_min`) and the planner's efficiency (`GET /v1/sleep/plan` → `efficiency`) use the seven calendar nights before last night and through today, respectively; a missing night contributes zero debt. **Behaviour:** after a gap in the data the counts fall and `calibrating` can be `true` again; stored baseline values can be `null` more often when older readings fall outside the window; the numbers move after the rescore (model 2026.12.3). **The app:** nothing to change; read the counts as served. **Swift:** none; existing fields and types cover these values. |
+| 2026-12-02 | **Estimated Sleep (D340, RFT-176).** `DailyScore`, `SleepDetail` and `SleepDay` add optional `sleep_estimated`, present as `true` on nights recorded only as time in bed and **omitted otherwise (never `false`, never `null`)**: read an absent key as a measured night. On such a night asleep minutes are 90 % of the time in bed, and `stages` are all 0 with `has_stages: false`. The night still has sleep need, debt, performance and quality, but the estimated performance does not enter Recovery or Readiness. Recovery uses the available HRV, resting HR and respiratory rate; with Recovery, Readiness equals it less the overreach penalty. `recovery` and `readiness` are now `null` more often, and then `state` is `calibrating`, including phone-only nights with no HRV, resting heart rate or respiratory rate. The daily strain target follows the wearable-night rule and uses an eligible check-in on other nights when enabled. **Swift:** `sleepEstimated: Bool?` on all three shapes. |
 | 2026-12-02 | **RYFT Age follow-ups (D351, RFT-186).** Model 2026.12.2 uses the latest positive resting heart rate and collapses simultaneous heart-rate readings. Zero-only heart-rate days count as missing, and time-in-bed-only source ranking uses the union. A deleted check-in immediately invalidates weeks whose windows include it. If the live headline lacks data during a rescore, the latest held closed week can supply the headline, with `locked`, `window` and `trend` null and `options` empty: `status` `ok` or `preliminary` with `window: null` marks it. `GET /v1/workouts/{id}`: `hr[]` holds one point per instant (the higher of two simultaneous readings), and an `avg_hr`/`max_hr` derived from the curve when the workout has none follows it. No field, route or code changes. **Numbers that move (model 2026.12.2, behaviour only):** (1) **Sleep cutoffs on clock-change days.** The night window (D−1 20:00 to D 13:00) and the nap window (to D 20:00) are the civil date plus those local clock times, not hours elapsed from local midnight. On a date with a clock change in the account's zone (for example Europe/Berlin 2026-03-29 and 2026-10-25, or America/Santiago 2026-09-06, where midnight is skipped), `sleep`, nap credit and sleep need, and what follows from them (the Sleep and Recovery scores), can differ from before; a block can no longer count both as one day's nap and in the next night. Other days are unchanged. `Workout.trimp` and heart-zone minutes are unchanged. (2) **History after a check-in delete:** the erased weeks of `RyftAgeWeek` are rebuilt on the next eligible age read back to the earliest erased week (within the 52 stored weeks), not only the newest 12. **The app:** treat `window: null` on a non-locked age as the held headline (no window progress, no what-if); expect the numbers above to move after the rescore. **Swift:** none; the mirror already decodes these nullable fields. |
 | 2026-12-02 | **`SessionExercise.shown_target_kg` (D352, RFT-188).** `PUT /v1/sessions/{id}` accepts the optional target shown during the session, and every `Session` echoes it as a number or null. The server stores it but `PlanTarget.target_kg` doesn't use it yet: every attempt, a late-synced one too, is replayed in start order under the existing rule (D349), so `target_kg` is the same with or without the field. **Old builds:** behavior stays the same and saves without the field keep any stored value. **The app:** after a `Session` response carries the key, send the `target_kg` from `GET /v1/plans/today` that was displayed for the exercise. **Swift:** `SessionExercise.shownTargetKg: Double?`. |
 | 2026-12-02 | **Served numbers as shown (D349, RFT-173).** No field, route, code or shape changes; three served values follow their documented rule, computed on read, so nothing stored moves and there is no model version. **`PlanTarget.target_kg`** (`GET /v1/plans/today`, kind `kg` with a linear progression): each attempt whose session starts from this release on is scored against the weight it was shown (the 2.5 kg-rounded target), so lifting the shown weight counts as met; before, a target off the grid (e.g. `target_value` 101, or `increment_kg` 1) showed a rounded weight but needed the unrounded one, and doing what was shown ended in a 10 % deload. The deload is 10 % off the shown weight. Attempts whose session started before keep the old rule, so the target served right after the release is the one served before it; the rule changes the next targets only. **`hrr_bpm`:** the sum of the readings divided by their number, rounded once to one decimal, half away from zero, now in exact decimal arithmetic (19.8, 18.0, 18.3 and 18.1 served 18.5, now 18.6); on a day whose midnight is skipped (America/Santiago in September) the readings are the day's from 01:00 to midnight, no longer 23:00 the evening before to 23:00. **`DayEnergy.resting_kcal` today** (`partial_day: true`): on a day whose midnight is skipped (the day starts at 01:00, e.g. America/Santiago in September) the elapsed share runs from 01:00, no longer an hour ahead. **The app:** nothing to do; show the values as served. **Swift:** none. |

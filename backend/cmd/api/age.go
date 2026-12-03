@@ -100,7 +100,9 @@ func ageWithCommittedHistory(headline model.RyftAge, committed []store.AgeWeekRo
 	}
 	last := ryftage.ClosedWeek(end)
 	week := headline.History[0]
-	if week.WeekEnd != last.Format(time.DateOnly) || snapshot.WindowRescored(last) {
+	// Held while the newest closed week's window or yesterday's holds an unrescored day: ageResponse deferred the live
+	// age, and the stored week is the newest answer computed from rescored rows.
+	if week.WeekEnd != last.Format(time.DateOnly) || (snapshot.WindowRescored(last) && snapshot.WindowRescored(end)) {
 		return headline
 	}
 	// The committed week supplies the age. History contains its window dates.
@@ -238,7 +240,13 @@ func ageResponse(user model.User, snapshot store.AgeSnapshot, end, now time.Time
 	for _, row := range snapshot.Weeks {
 		stored[row.WeekEnd] = row
 	}
-	headline := snapshot.Evaluate(user.ID, end, scoring.ModelVersion, true)
+	// The live age needs yesterday's window rescored too: while a day row of an older model sits in it (a rescore that
+	// runs oldest first leaves the newest days for last) nothing is derived from the mixed rows. The headline then
+	// defers to a stored week (ageWithCommittedHistory) or stays locked without a window.
+	headline := ryftage.Locked("not_enough_data", nil)
+	if snapshot.WindowRescored(end) {
+		headline = snapshot.Evaluate(user.ID, end, scoring.ModelVersion, true)
+	}
 	for week := last; !week.Before(snapshot.Oldest); week = week.AddDate(0, 0, -7) {
 		key := week.Format(time.DateOnly)
 		old, found := stored[key]
@@ -248,15 +256,17 @@ func ageResponse(user model.User, snapshot store.AgeSnapshot, end, now time.Time
 			}
 			continue
 		}
-		// One rule: a stored week waits while its window holds a day row an older model scored (D339). Its inputs read
-		// as missing, so a rewrite would be wrong and a lock would delete a week the rescore will make right. It is
-		// served as stored; the rescore job (docs/OPERATIONS.md → Rescoring) ends the wait.
-		if found && !snapshot.WindowRescored(week) {
-			headline.History = append(headline.History, ryftage.RoundedWeek(old.RyftAgeWeek))
+		// One rule, checked before anything is computed: a week waits while its window holds a day row an older model
+		// scored (D339). Its inputs read as missing, so a rewrite would be wrong, a lock would delete a week the rescore
+		// will make right, and a first-time week would be saved from mixed rows. A stored week is served as stored, an
+		// unstored one is neither computed nor saved; the rescore job (docs/OPERATIONS.md → Rescoring) ends the wait.
+		if !snapshot.WindowRescored(week) {
+			if found {
+				headline.History = append(headline.History, ryftage.RoundedWeek(old.RyftAgeWeek))
+			} else {
+				waitsForRescore = true
+			}
 			continue
-		}
-		if !found && !snapshot.WindowRescored(week) {
-			waitsForRescore = true
 		}
 		digest, err := snapshot.Digest(week)
 		if err != nil {

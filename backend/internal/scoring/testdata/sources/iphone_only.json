@@ -1,11 +1,12 @@
 {
   "name": "iPhone only",
   "notes": [
-    "No watch, no ring, no sleep tracking: steps (64 x 75) and energy (64 x 5) from the phone, eight days in a row.",
+    "No watch or ring: steps (64 x 75) and energy (64 x 5) from the phone, eight days in a row. On the final night the phone records 475 minutes in bed.",
     "No heart rate: no strain (null, not 0), no recovery, no readiness, and the state stays calibrating on day 8 as on day 1, since nothing will ever fill the baselines. The no-heart-rate-source card says why.",
     "Why it calibrates (calibrating_reason): days 1-7 have fewer than 7 scored days before them (0..6), so short_history, as for any new account; day 8 has 7, none with an overnight HRV (nor a resting heart rate), so no_hrv, by precedence over no_rhr. Waiting will not end it."
   ],
   "tz": "Europe/Berlin",
+  "sleep_base_min": 480,
   "days": [
     {
       "day": "2026-10-18",
@@ -78,7 +79,15 @@
           "value": 5
         }
       ],
-      "sleep": [],
+      "sleep": [
+        {
+          "source": "Tim's iPhone",
+          "bundle_id": "com.apple.health.3F0A9C12",
+          "stage": "inbed",
+          "from": "-1d23:00",
+          "to": "06:55"
+        }
+      ],
       "workouts": [],
       "expect": {
         "hr_hours": {},
@@ -94,8 +103,11 @@
         "strain": null,
         "steps": 4800,
         "active_kcal": 320,
-        "sleep_source": "",
-        "asleep_min": 0,
+        "sleep_source": "Tim's iPhone",
+        "asleep_min": 427,
+        "sleep_estimated": true,
+        "sleep_performance": 89,
+        "recovery_null": true,
         "has_stages": false,
         "workout_source": "",
         "readiness_null": true,
@@ -110,6 +122,7 @@
       "bundle_id": "com.apple.health.3F0A9C12",
       "kinds": [
         "energy",
+        "sleep",
         "steps"
       ]
     }

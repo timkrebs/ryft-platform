@@ -25,10 +25,11 @@ import (
 // (constant heart rate per stretch makes it arithmetic), and written down
 // there: nothing is snapshotted from the code.
 type sourceFixture struct {
-	Name  string   `json:"name"`
-	Notes []string `json:"notes"`
-	TZ    string   `json:"tz"`
-	Days  []struct {
+	SleepBaseMin *int     `json:"sleep_base_min"`
+	Name         string   `json:"name"`
+	Notes        []string `json:"notes"`
+	TZ           string   `json:"tz"`
+	Days         []struct {
 		Day    string `json:"day"`
 		Repeat int    `json:"repeat"` // the same data on this many days, ending on Day
 		Series []struct {
@@ -65,19 +66,25 @@ type sourceFixture struct {
 }
 
 type dayExpect struct {
-	HRHours       map[string]int `json:"hr_hours"`
-	RHR           float64        `json:"rhr"`
-	HRMin         float64        `json:"hr_min"`
-	ZoneMin       [5]float64     `json:"zone_min"`
-	Strain        *float64       `json:"strain"` // null: no heart rate, no strain
-	Steps         int            `json:"steps"`
-	ActiveKcal    int            `json:"active_kcal"`
-	SleepSource   string         `json:"sleep_source"` // "": no night
-	AsleepMin     int            `json:"asleep_min"`
-	HasStages     bool           `json:"has_stages"`
-	WorkoutSource string         `json:"workout_source"`
-	ReadinessNull bool           `json:"readiness_null"`
-	State         string         `json:"state"` // checked by the engine test when set
+	HRV              *float64       `json:"hrv_ms"`
+	RespRate         *float64       `json:"resp_rate"`
+	SpO2             *float64       `json:"spo2"`
+	SleepEstimated   bool           `json:"sleep_estimated"`
+	SleepPerformance *int           `json:"sleep_performance"`
+	RecoveryNull     bool           `json:"recovery_null"`
+	HRHours          map[string]int `json:"hr_hours"`
+	RHR              float64        `json:"rhr"`
+	HRMin            float64        `json:"hr_min"`
+	ZoneMin          [5]float64     `json:"zone_min"`
+	Strain           *float64       `json:"strain"` // null: no heart rate, no strain
+	Steps            int            `json:"steps"`
+	ActiveKcal       int            `json:"active_kcal"`
+	SleepSource      string         `json:"sleep_source"` // "": no night
+	AsleepMin        int            `json:"asleep_min"`
+	HasStages        bool           `json:"has_stages"`
+	WorkoutSource    string         `json:"workout_source"`
+	ReadinessNull    bool           `json:"readiness_null"`
+	State            string         `json:"state"` // checked by the engine test when set
 	// calibrating_reason, checked by the engine test when set ("none": null).
 	CalibratingReason string `json:"calibrating_reason"`
 }
@@ -239,7 +246,8 @@ func checkFixtureDay(t *testing.T, d fixtureDay, all []model.Sample, segs []mode
 	if rhr != e.RHR {
 		t.Errorf("%sresting heart rate %v, want %v", at, rhr, e.RHR)
 	}
-	s := Strain(hrPoints(hr), rhr, DefaultMaxHR)
+	// The midpoint (nil sex): every account's curve while no policy version names sex for Strain (D343).
+	s := Strain(hrPoints(hr), rhr, DefaultMaxHR, nil)
 	if math.Abs(s.Minutes-e.HRMin) > 1e-6 || !zonesNear(s.ZoneMinutes, e.ZoneMin) {
 		t.Errorf("%s%.2f heart-rate minutes, zones %v; want %v, %v", at, s.Minutes, s.ZoneMinutes, e.HRMin, e.ZoneMin)
 	}
@@ -264,6 +272,17 @@ func checkFixtureDay(t *testing.T, d fixtureDay, all []model.Sample, segs []mode
 		t.Errorf("%snight from %v: %d min asleep, stages %v; want %v, %d, %v", at, src, sleep.AsleepMin, sleep.HasStages,
 			want, e.AsleepMin, e.HasStages)
 	}
+
+	if sleep.InBedOnly != e.SleepEstimated {
+		t.Errorf("%ssleep estimated %t, want %t", at, sleep.InBedOnly, e.SleepEstimated)
+	}
+
+	overnight := splitSleep(segs, day)
+	from, to := overnightWindow(overnight.sleep, day)
+	checkOvernightFixture(t, at, e,
+		overnightMean(samplesOf(all, model.SampleHRVSDNN, from, to), overnight.sleepSource),
+		overnightMean(samplesOf(all, model.SampleRespiratoryRate, from, to), overnight.sleepSource),
+		overnightMean(samplesOf(all, model.SampleSpO2, from, to), overnight.sleepSource))
 
 	for _, w := range d.workouts {
 		from, to := SampleWindow(w.Start, WorkoutWindowEnd(w))
@@ -345,7 +364,14 @@ func TestEngineSourceFixtures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st, engine, user := engineStore(t)
 			ctx := context.Background()
-			if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &f.TZ}, nil); err != nil {
+			// A male profile under the profile-body consent: the sex still does not count for Strain while no
+			// policy version names it (D343), so the stored strain is the midpoint's, as the pure check computes.
+			if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+				t.Fatal(err)
+			}
+			patch := model.UserPatch{TZ: &f.TZ, SleepBaseMin: f.SleepBaseMin}
+			patch.Sex.Set, patch.Sex.Value = true, ptrTo("male")
+			if _, err := st.UpdateUser(ctx, user, patch, nil); err != nil {
 				t.Fatal(err)
 			}
 			days := f.expand(t)
@@ -393,6 +419,7 @@ func TestEngineSourceFixtures(t *testing.T) {
 func checkEngineDay(t *testing.T, s model.DailyScore, e dayExpect) {
 	t.Helper()
 	at := s.Day + ": "
+	checkOvernightFixture(t, at, e, s.HRVms, s.RespRate, s.SpO2)
 	if (s.Strain == nil) != (e.Strain == nil) || (e.Strain != nil && *s.Strain != *e.Strain) {
 		t.Errorf("%sstored strain %v, want %v", at, s.Strain, e.Strain)
 	}
@@ -401,6 +428,15 @@ func checkEngineDay(t *testing.T, s model.DailyScore, e dayExpect) {
 	}
 	if want := e.AsleepMin; (want == 0) != (s.SleepActualMin == nil) || (want > 0 && *s.SleepActualMin != want) {
 		t.Errorf("%sstored sleep %v, want %d", at, s.SleepActualMin, want)
+	}
+	if s.SleepEstimated != e.SleepEstimated {
+		t.Errorf("%sstored sleep estimated %t, want %t", at, s.SleepEstimated, e.SleepEstimated)
+	}
+	if e.SleepPerformance != nil && deref(s.SleepPerformance) != *e.SleepPerformance {
+		t.Errorf("%ssleep performance %d, want %d", at, deref(s.SleepPerformance), *e.SleepPerformance)
+	}
+	if e.RecoveryNull && s.Recovery != nil {
+		t.Errorf("%srecovery %d, want none", at, *s.Recovery)
 	}
 	if e.ReadinessNull && s.Readiness != nil {
 		t.Errorf("%sreadiness %d, want none", at, *s.Readiness)
@@ -419,5 +455,21 @@ func checkEngineDay(t *testing.T, s model.DailyScore, e dayExpect) {
 	}
 	if s.ModelVersion == nil || *s.ModelVersion != ModelVersion {
 		t.Errorf("%smodel_version %v", at, s.ModelVersion)
+	}
+}
+
+func checkOvernightFixture(t *testing.T, at string, e dayExpect, hrv, resp, spo2 *float64) {
+	t.Helper()
+	for _, tc := range []struct {
+		name      string
+		got, want *float64
+	}{
+		{"hrv_ms", hrv, e.HRV},
+		{"resp_rate", resp, e.RespRate},
+		{"spo2", spo2, e.SpO2},
+	} {
+		if tc.want != nil && (tc.got == nil || *tc.got != *tc.want) {
+			t.Errorf("%s%s = %.1f (present %t), want %.1f", at, tc.name, deref(tc.got), tc.got != nil, *tc.want)
+		}
 	}
 }

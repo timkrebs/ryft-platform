@@ -153,7 +153,7 @@ var stepCases = []stepCase{
 			s.nights("2026-10-13", "2026-10-14")
 			s.heartRate(165, "2026-10-13 09:30", "2026-10-13 10:30")
 		},
-		want: map[string]any{"details.yesterday_strain": 16.5, "sleep_need_strain_min": 50.0,
+		want: map[string]any{"details.yesterday_strain": 16.9, "sleep_need_strain_min": 51.0,
 			"details.readiness_penalty": 0.0, "readiness": 75.0}},
 	{step: "baselines", name: "consistency counts the last 7 nights, this one included",
 		days: []string{"2026-10-10", "2026-10-11", "2026-10-12", "2026-10-13", "2026-10-14"},
@@ -184,19 +184,19 @@ var stepCases = []stepCase{
 			s.samples(model.SampleRestingHR, "count/min", 45, "2026-10-10 09:00", "2026-10-11 09:00", "2026-10-12 09:00")
 			s.heartRate(150, "2026-10-14 09:00", "2026-10-14 10:00")
 		},
-		want: map[string]any{"rhr": nil, "rhr_baseline": 45.0, "strain": 13.3, "details.trimp": 80.0}},
+		want: map[string]any{"rhr": nil, "rhr_baseline": 45.0, "strain": 13.9, "details.trimp": 87.0}},
 	{step: "strain", name: "without any resting HR the day's strain uses 60",
 		days: []string{"2026-10-14"},
 		seed: func(s *stepSeed) {
 			s.heartRate(150, "2026-10-14 09:00", "2026-10-14 10:00")
 		},
-		want: map[string]any{"rhr": nil, "strain": 12.1, "details.trimp": 69.0}},
+		want: map[string]any{"rhr": nil, "strain": 12.8, "details.trimp": 75.0}},
 	{step: "strain", name: "a workout without heart rate takes its load from its average (D9)",
 		days: []string{"2026-10-14"},
 		seed: func(s *stepSeed) {
 			s.workoutAvg("running", 150, "2026-10-14 18:00", "2026-10-14 19:00")
 		},
-		want: map[string]any{"strain": nil, "details.workouts": 1.0, "workout.strain": 12.3, "workout.trimp": 70.3}},
+		want: map[string]any{"strain": nil, "details.workouts": 1.0, "workout.strain": 12.9, "workout.trimp": 76.5}},
 	{step: "strain", name: "the day ends at the next local midnight, 25 hours later",
 		// Steps, energy and heart rate at 23:30 on the 25-hour day are still
 		// the day's (D22: calendar days, not 24 h).

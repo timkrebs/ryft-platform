@@ -157,7 +157,8 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 	if len(rows) == 0 {
 		return nil
 	}
-	ctx, userID := r.Context(), userOf(r).ID
+	ctx, user := r.Context(), userOf(r)
+	userID := user.ID
 	// Stored days are valid dates. Step in UTC before turning the bounds into
 	// local midnights, independent of the length of a local day.
 	first, err := time.Parse(dayLayout, rows[0].Day)
@@ -259,7 +260,7 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 				}
 				input.HasHR = true
 			case rated:
-				input.RatedTRIMP += scoring.RatedWorkoutTRIMP(workout.End.Sub(workout.Start).Minutes(), *workout.SessionRPE)
+				input.RatedTRIMP += scoring.RatedWorkoutTRIMP(workout.End.Sub(workout.Start).Minutes(), *workout.SessionRPE, scoring.StrainSex(user))
 			}
 		}
 		inputs[day] = input

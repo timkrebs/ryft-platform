@@ -232,9 +232,7 @@ func TestEngineRescoreCapped(t *testing.T) {
 	}
 }
 
-// Stored days months apart: the re-score follows the 30 stored days after
-// the change, as ScoreHistory reads them, not 30 calendar days; and the safety
-// net, whose window a gap cuts short, picks nothing that is right.
+// Stored days months apart: both the re-score and the safety net use calendar windows.
 func TestEngineRescoreAcrossACalendarGap(t *testing.T) {
 	st, engine, user := engineStore(t)
 	ctx := context.Background()
@@ -246,16 +244,16 @@ func TestEngineRescoreAcrossACalendarGap(t *testing.T) {
 	if err := engine.ComputeRange(ctx, user, "2026-09-01", "2026-09-10"); err != nil {
 		t.Fatal(err)
 	}
-	if g := scoresByDay(t, st, user, "2026-09-01", "2026-09-01")["2026-09-01"]; g.BaselineDays != 20 {
-		t.Fatalf("09-01 reads May's nights: baseline_days=%d", g.BaselineDays)
+	if g := scoresByDay(t, st, user, "2026-09-01", "2026-09-01")["2026-09-01"]; g.BaselineDays != 0 {
+		t.Fatalf("09-01 picked up May's nights: baseline_days=%d", g.BaselineDays)
 	}
 	lateHRV(t, st, user, "2026-05-15")
 	cascade := rescored("history")
 	if err := engine.ComputeDay(ctx, user, "2026-05-15"); err != nil {
 		t.Fatal(err)
 	}
-	if n := rescored("history") - cascade; n != 5+10 {
-		t.Fatalf("re-scored %v days, want 15 (05-16 .. 05-20, 09-01 .. 09-10)", n)
+	if n := rescored("history") - cascade; n != 5 {
+		t.Fatalf("re-scored %v days, want 5 (05-16 .. 05-20)", n)
 	}
 	var stored []string
 	for d := range scoresByDay(t, st, user, "2026-05-01", "2026-09-10") {
@@ -302,5 +300,55 @@ func TestEngineRescoreBehindMissingBaselines(t *testing.T) {
 	}
 	if n, err := engine.RescoreBehind(ctx, user, "2026-10-12", 50); err != nil || n != 0 {
 		t.Fatalf("the next pass: %d %v", n, err)
+	}
+}
+
+func TestEngineHistoryIndependentOfEmptyGapRows(t *testing.T) {
+	st, engine, user := engineStore(t)
+	ctx := context.Background()
+	const day = "2026-10-10"
+	write := func(offset int, empty bool) {
+		t.Helper()
+		score := model.DailyScore{Day: addDays(day, offset), State: model.StateCalibrating, Calibrating: true}
+		if !empty {
+			score.HRVms = ptrTo(40.0)
+			score.SleepNeedMin, score.SleepActualMin = ptrTo(480), ptrTo(420)
+			if offset < -30 {
+				score.HRVms, score.RHR = ptrTo(80.0), ptrTo(55.0)
+			}
+		}
+		if _, err := st.UpsertDailyScore(ctx, user, store.ScoreRow{DailyScore: score}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for offset := -40; offset <= -1; offset++ {
+		if offset < -10 {
+			write(offset, false)
+		}
+	}
+	addSamples(t, st, user, day, model.SampleHRVSDNN, "ms", 50, 3*time.Hour)
+	score := func() dayScore {
+		t.Helper()
+		p, err := engine.scoreSteps(ctx, user, day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	absent := score()
+	for offset := -10; offset <= -1; offset++ {
+		write(offset, true)
+	}
+	stored := score()
+	for _, p := range []dayScore{absent, stored} {
+		row := scoreRow(p)
+		if p.base.window != 20 || p.base.lnHRVBase.N != 20 || p.base.rhrBase.N != 0 ||
+			deref(row.HRVBaselineMS) != 40 || row.RHRBaseline != nil || !row.Calibrating ||
+			row.CalibratingReason == nil || *row.CalibratingReason != model.CalibratingNoRHR ||
+			p.sleep.debt != 0 || p.rec.Score != 82 {
+			t.Errorf("gap: W/H/R=%d/%d/%d, HRV baseline=%g, calibrating=%t, reason=%v, debt=%d, recovery=%d",
+				p.base.window, p.base.lnHRVBase.N, p.base.rhrBase.N, deref(row.HRVBaselineMS),
+				row.Calibrating, row.CalibratingReason, p.sleep.debt, p.rec.Score)
+		}
 	}
 }

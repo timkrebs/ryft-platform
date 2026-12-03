@@ -112,6 +112,9 @@
       "nullable": true,
       "type": "integer"
     },
+    "sleep_estimated": {
+      "type": "boolean"
+    },
     "sleep_need_base_min": {
       "nullable": true,
       "type": "integer"

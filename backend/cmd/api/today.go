@@ -65,7 +65,7 @@ func (h *handler) withTodayRecommendation(r *http.Request, rows []model.DailySco
 }
 
 func targetRecovery(day model.DailyScore, checkins map[string]int) (int, string, bool) {
-	if day.Recovery != nil {
+	if day.WearableNight && day.Recovery != nil {
 		if day.Calibrating && (day.CalibratingReason == nil || *day.CalibratingReason == model.CalibratingShortHistory) {
 			return 0, "", false
 		}

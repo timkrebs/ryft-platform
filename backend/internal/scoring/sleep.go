@@ -136,16 +136,17 @@ func NightSummary(n store.SleepNight) (s model.SleepSummary, ok bool) {
 		quality = *n.Quality
 	}
 	return model.SleepSummary{
-		Start:        n.Start.UTC(),
-		End:          n.End.UTC(),
-		TotalMin:     total,
-		InBedMin:     inBed,
-		Efficiency:   SleepEfficiency(total, inBed),
-		Stages:       SleepStageBreakdown(val(n.DeepMin), val(n.LightMin), val(n.REMMin), val(n.AwakeMin), inBed),
-		Quality:      quality,
-		QualityLabel: SleepQualityLabel(quality),
-		Restorative:  restorative,
-		HasStages:    n.HasStages,
+		Start:          n.Start.UTC(),
+		End:            n.End.UTC(),
+		TotalMin:       total,
+		InBedMin:       inBed,
+		Efficiency:     SleepEfficiency(total, inBed),
+		Stages:         SleepStageBreakdown(val(n.DeepMin), val(n.LightMin), val(n.REMMin), val(n.AwakeMin), inBed),
+		Quality:        quality,
+		QualityLabel:   SleepQualityLabel(quality),
+		Restorative:    restorative,
+		HasStages:      n.HasStages,
+		SleepEstimated: n.InBedOnly,
 	}, true
 }
 
@@ -368,11 +369,16 @@ func SleepNeedParts(baseMin int, strain float64, debtMin, napMin int) NeedParts 
 }
 
 // LearnedSleepBase estimates the baseline need from scored days (newest first,
-// as store.ScoreHistory returns them): at least 14 nights of sleep, of which at
-// least 7 qualify — that morning's recovery ≥ 67 after a day with strain < 10
-// (a day without strain counts as below). The median minutes asleep of the
+// as store.ScoreHistory returns them): at least 14 measured nights among the 30
+// dates through today, of which at least 7 qualify — that morning's recovery ≥ 67
+// after a day with strain < 10 (a day without strain counts as below). The day
+// before the 30 is read for its strain only. The median minutes asleep of the
 // qualifying nights, clamped to 360–570.
-func LearnedSleepBase(hist []store.History) (int, bool) {
+func LearnedSleepBase(today string, hist []store.History) (int, bool) {
+	first := addDays(today, 1-learnDays)
+	if first == "" {
+		return 0, false
+	}
 	strainOn := map[string]*float64{}
 	for _, h := range hist {
 		strainOn[h.Day] = h.Strain
@@ -380,7 +386,7 @@ func LearnedSleepBase(hist []store.History) (int, bool) {
 	nights := 0
 	var mins []int
 	for _, h := range hist {
-		if h.SleepActualMin == nil || *h.SleepActualMin <= 0 {
+		if h.Day < first || h.Day > today || h.SleepInBedOnly || h.SleepActualMin == nil || *h.SleepActualMin <= 0 {
 			continue
 		}
 		nights++
@@ -504,18 +510,28 @@ func NeedOf(d model.DailyScore) model.SleepNeed {
 		NapCredit: val(d.SleepNeedNapMin), Total: total}
 }
 
-// SleepDebtFrom is the debt the next night carries: SleepDebt over the 7 most
-// recent of hist (newest first, as store.ScoreHistory returns it) that have a
-// need and a night.
-func SleepDebtFrom(hist []store.History) int {
-	var needs, actuals []int
-	for idx, h := range hist {
-		if idx < debtDays && h.SleepNeedMin != nil && h.SleepActualMin != nil {
-			needs = append(needs, *h.SleepNeedMin)
-			actuals = append(actuals, *h.SleepActualMin)
+// SleepDebtFrom is the shortfall over the seven calendar nights before day (D341).
+// A missing night leaves its slot at zero and the decay advances by one day.
+func SleepDebtFrom(day string, hist []store.History) int {
+	end, err := time.Parse(dayLayout, day)
+	if err != nil {
+		return 0
+	}
+	var needs, actuals [debtDays]int
+	for _, h := range hist {
+		if h.SleepNeedMin == nil || h.SleepActualMin == nil {
+			continue
+		}
+		date, err := time.Parse(dayLayout, h.Day)
+		if err != nil {
+			continue
+		}
+		k := int(end.Sub(date) / (24 * time.Hour))
+		if k >= 1 && k <= debtDays {
+			needs[k-1], actuals[k-1] = *h.SleepNeedMin, *h.SleepActualMin
 		}
 	}
-	return SleepDebt(needs, actuals)
+	return SleepDebt(needs[:], actuals[:])
 }
 
 // TonightPlan is GET /v1/sleep/plan: tonight's need from the baseline, today's
@@ -525,15 +541,17 @@ func TonightPlan(base int, today string, hist []store.History, wake time.Time) m
 	var strain float64
 	var nap int
 	var effs []int
-	for idx, h := range hist {
-		if idx == 0 && h.Day == today {
+	tomorrow := addDays(today, 1)
+	firstNight := addDays(tomorrow, -debtDays)
+	for _, h := range hist {
+		if h.Day == today {
 			strain, nap = deref(h.Strain), val(h.NapMin)
 		}
-		if idx < debtDays && h.Efficiency != nil {
+		if h.Day >= firstNight && h.Day < tomorrow && h.Efficiency != nil {
 			effs = append(effs, *h.Efficiency)
 		}
 	}
-	return SleepPlan(SleepNeedParts(base, strain, SleepDebtFrom(hist), nap), wake, PlanEfficiency(effs))
+	return SleepPlan(SleepNeedParts(base, strain, SleepDebtFrom(tomorrow, hist), nap), wake, PlanEfficiency(effs))
 }
 
 // NextWake resolves a local "HH:MM" to the next time it occurs after now

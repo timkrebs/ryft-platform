@@ -1,12 +1,17 @@
 package main
 
 import (
+	"maps"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/ryftage"
 	"github.com/timkrebs/ryft/internal/scoring"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // The rescore job covers RescoreDays dates in chunks the engine accepts (scoring.MaxRangeDays, D22): consecutive,
@@ -105,7 +110,8 @@ func TestRescoreChunksScoreEachSantiagoDateOnce(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if err := rescoreAccount(ctx, engine, user, chunks); err != nil {
+	// The chunks alone: rescoreAccount's sleep-base step scores its own window first, on purpose.
+	if err := scoreChunks(ctx, engine, user, chunks); err != nil {
 		t.Fatal(err)
 	}
 	var missing, duplicates int
@@ -137,4 +143,247 @@ func TestRescoreChunksScoreEachSantiagoDateOnce(t *testing.T) {
 			t.Errorf("%s got %d steps, want %d", day, got, want)
 		}
 	}
+}
+
+// Codex #311 r1 (D340): the old model learned a sleep base from phone nights (time in bed only). The new learner
+// cannot confirm it from measured nights, so the rescore puts it back to the default before it scores the range, and
+// the rescored days carry the default; an account with a base set by hand keeps it, and the unconfirmed estimate is
+// dropped so turning the manual base off cannot bring it back. A second run (a retry) changes nothing.
+func TestRescoreResetsALearnedBaseThatMeasuredNightsCannotConfirm(t *testing.T) {
+	st, engine, auto := scoringStore(t)
+	ctx := t.Context()
+	manual := uuid.New()
+	if _, err := st.EnsureUser(ctx, store.Identity{ID: manual}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateUser(ctx, manual, model.UserPatch{TZ: new("UTC"), SleepBaseMin: new(450)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, manual, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	today := ryftage.CivilDate(now)
+	for _, id := range []uuid.UUID{auto, manual} {
+		// 30 phone nights, 23:00–07:00 in bed and nothing else, before today.
+		var segs []model.SleepSegment
+		for k := 1; k <= 30; k++ {
+			wake := today.AddDate(0, 0, -k)
+			segs = append(segs, model.SleepSegment{Start: wake.Add(-time.Hour), End: wake.Add(7 * time.Hour),
+				Stage: model.SleepInBed, Source: "iPhone"})
+		}
+		if _, err := st.UpsertSleep(ctx, id, segs); err != nil {
+			t.Fatal(err)
+		}
+		// What the old model's weekly estimate left behind.
+		if _, err := st.SetLearnedBase(ctx, id, 540); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(run int) {
+		t.Helper()
+		u, _, err := st.GetUser(ctx, auto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.SleepBaseMin != 460 || u.SleepBaseSource != model.BaseDefault || u.SleepBaseLearnedMin != nil || u.SleepBaseLearnedAt != nil {
+			t.Errorf("run %d: base %d (%s), learned %v at %v; want the default 460 and no estimate",
+				run, u.SleepBaseMin, u.SleepBaseSource, u.SleepBaseLearnedMin, u.SleepBaseLearnedAt)
+		}
+		// Yesterday, and a day of the learner's window before a 7-day range (the reconcile scored it with 540 first).
+		for _, back := range []int{1, 20} {
+			day := today.AddDate(0, 0, -back).Format(time.DateOnly)
+			rows, err := st.DailyScores(ctx, auto, day, day)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("run %d: %d rows for %s: %v", run, len(rows), day, err)
+			}
+			if d := rows[0]; !d.SleepEstimated || d.SleepNeedBaseMin == nil || *d.SleepNeedBaseMin != 460 {
+				t.Errorf("run %d: %s estimated=%t need base %v; want an estimated night scored with the default 460",
+					run, day, d.SleepEstimated, d.SleepNeedBaseMin)
+			}
+		}
+		m, _, err := st.GetUser(ctx, manual)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.SleepBaseMin != 450 || m.SleepBaseSource != model.BaseManual || m.SleepBaseLearnedMin != nil {
+			t.Errorf("run %d: manual base %d (%s), learned %v; want 450 by hand and no estimate",
+				run, m.SleepBaseMin, m.SleepBaseSource, m.SleepBaseLearnedMin)
+		}
+	}
+	// Run 1 is a short range (-days 7): the reset widens it to the learner's window. Run 2, the retry, is longer.
+	for _, r := range []struct{ run, days int }{{1, 7}, {2, 40}} {
+		for _, id := range []uuid.UUID{auto, manual} {
+			if err := rescoreAccount(ctx, engine, id, rescoreChunks(now, r.days)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(r.run)
+	}
+}
+
+// thresholdNights stores 29 measured nights (a watch's core sleep, waking at 07:00 UTC on each of the 29 dates before
+// today) whose recovery the sleep base decides, and the base an older model learned, 540 (Codex #311 r2). The account
+// has no heart rate, HRV or resting HR, so a night's recovery is its sleep performance alone, against a need of the
+// base plus the debt term (no strain, no naps). The nights repeat 430, 470 and 360 minutes asleep:
+//
+//   - scored with 540, the shortfall holds the debt term at its cap, a need of 600: recovery 72, 78 and 60. The 430 and
+//     470 nights reach the learner's 67 (20 of 29), the 360 nights miss it by 7: median 450.
+//   - scored with 450, a need of 510 at most: recovery 84, 92 and 71. All 29 nights qualify: median 430.
+//
+// So the learner moves 540 to 450 on the window scored with 540, and 450 to 430 on the same window scored with 450:
+// a reconcile that learns again from the rows its own range scored ends on another base. Every recovery is at least 4
+// points from the threshold.
+func thresholdNights(t *testing.T, st *store.Store, id uuid.UUID, today time.Time) {
+	t.Helper()
+	asleep := [3]int{360, 430, 470}
+	var segs []model.SleepSegment
+	for k := 1; k <= 29; k++ {
+		wake := today.AddDate(0, 0, -k).Add(7 * time.Hour)
+		segs = append(segs, model.SleepSegment{Start: wake.Add(-time.Duration(asleep[k%3]) * time.Minute), End: wake,
+			Stage: model.SleepCore, Source: "watch"})
+	}
+	if _, err := st.UpsertSleep(t.Context(), id, segs); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetLearnedBase(t.Context(), id, 540); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// learnedState is the account's sleep base and its daily_scores rows, each as JSON without the user and computed_at,
+// by day: what a rescore leaves behind.
+type learnedState struct {
+	base    int
+	source  string
+	learned *int
+	rows    map[string]string
+}
+
+func learnedStateOf(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) learnedState {
+	t.Helper()
+	ctx := t.Context()
+	var s learnedState
+	if err := pool.QueryRow(ctx, `SELECT sleep_base_min, sleep_base_source, sleep_base_learned_min FROM users WHERE id=$1`,
+		id).Scan(&s.base, &s.source, &s.learned); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(ctx, `SELECT to_char(day, 'YYYY-MM-DD'), (to_jsonb(d) - 'user_id' - 'computed_at')::text
+		FROM daily_scores d WHERE user_id=$1`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	s.rows = map[string]string{}
+	for rows.Next() {
+		var day, row string
+		if err := rows.Scan(&day, &row); err != nil {
+			t.Fatal(err)
+		}
+		s.rows[day] = row
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// sameLearnedState reports where got differs from want: the base, the estimate, a row.
+func sameLearnedState(t *testing.T, what string, got, want learnedState) {
+	t.Helper()
+	if got.base != want.base || got.source != want.source || (got.learned == nil) != (want.learned == nil) ||
+		(got.learned != nil && *got.learned != *want.learned) {
+		t.Errorf("%s: base %d (%s), learned %v; want %d (%s), learned %v", what, got.base, got.source, deref(got.learned),
+			want.base, want.source, deref(want.learned))
+	}
+	if !maps.Equal(got.rows, want.rows) {
+		n := 0
+		for day, row := range want.rows {
+			if got.rows[day] != row {
+				n++
+			}
+		}
+		t.Errorf("%s: %d of %d daily_scores rows differ (%d rows); want the same rows", what, n, len(want.rows), len(got.rows))
+	}
+}
+
+func deref(p *int) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+// Codex #311 r2 (D340): the reconcile decides once per model version. A completed rescore followed by a rerun (the
+// job started again) ends on the first run's base and the first run's rows: the rerun gets the stored decision back
+// and scores the same widened range with the same base. The fixture is checked first: the rows the first run left
+// teach the learner another base, so a rerun that learned again would move it.
+func TestRescoreRerunEndsOnTheFirstRunsBaseAndRows(t *testing.T) {
+	st, engine, id, pool := scoringStoreAndPool(t)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	thresholdNights(t, st, id, ryftage.CivilDate(now))
+	chunks := rescoreChunks(now, 7) // the base moves, so the range widens to the learner's window
+	today := chunks[len(chunks)-1].to
+
+	if err := rescoreAccount(ctx, engine, id, chunks); err != nil {
+		t.Fatal(err)
+	}
+	first := learnedStateOf(t, pool, id)
+	if first.source != model.BaseLearned || first.base == 540 || first.learned == nil || *first.learned != first.base {
+		t.Fatalf("first run: base %d (%s), learned %v; want a learned base moved from 540 (450)", first.base, first.source,
+			deref(first.learned))
+	}
+	hist, err := st.ScoreHistory(ctx, id, ryftage.CivilDate(now).AddDate(0, 0, 1).Format(time.DateOnly), 31)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, ok := scoring.LearnedSleepBase(today, hist); !ok || again == first.base {
+		t.Fatalf("fixture: the rows scored with %d teach %d (%v); want another base (430)", first.base, again, ok)
+	}
+
+	if err := rescoreAccount(ctx, engine, id, chunks); err != nil {
+		t.Fatal(err)
+	}
+	sameLearnedState(t, "rerun", learnedStateOf(t, pool, id), first)
+}
+
+// Codex #311 r2 (D340): a run interrupted right after the reconcile stored the new base (before the range) and
+// retried ends where one uninterrupted run of a twin account with the same data ends: the same base, the same rows.
+func TestRescoreRetryAfterTheBaseWriteEndsLikeOneRun(t *testing.T) {
+	st, engine, interrupted, pool := scoringStoreAndPool(t)
+	ctx := t.Context()
+	twin := uuid.New()
+	if _, err := st.EnsureUser(ctx, store.Identity{ID: twin}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateUser(ctx, twin, model.UserPatch{TZ: new("UTC")}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, twin, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, id := range []uuid.UUID{interrupted, twin} {
+		thresholdNights(t, st, id, ryftage.CivilDate(now))
+	}
+	chunks := rescoreChunks(now, 7)
+	today := chunks[len(chunks)-1].to
+
+	// The interrupted run: the reconcile alone (window, estimate, base write), then the job again from the start.
+	outcome, err := engine.ReconcileLearnedBase(ctx, interrupted, today)
+	if err != nil || outcome != scoring.LearnApplied {
+		t.Fatalf("reconcile before the interruption: %q, %v; want %q", outcome, err, scoring.LearnApplied)
+	}
+	if err := rescoreAccount(ctx, engine, interrupted, chunks); err != nil {
+		t.Fatal(err)
+	}
+	if err := rescoreAccount(ctx, engine, twin, chunks); err != nil {
+		t.Fatal(err)
+	}
+	want := learnedStateOf(t, pool, twin)
+	if want.source != model.BaseLearned || want.base == 540 {
+		t.Fatalf("one run: base %d (%s); want a learned base moved from 540 (450)", want.base, want.source)
+	}
+	sameLearnedState(t, "retry after the base write", learnedStateOf(t, pool, interrupted), want)
 }

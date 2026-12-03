@@ -23,6 +23,9 @@
     "restorative": {
       "type": "integer"
     },
+    "sleep_estimated": {
+      "type": "boolean"
+    },
     "stages": {
       "items": {
         "$ref": "SleepStage"

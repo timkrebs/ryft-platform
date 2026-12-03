@@ -1,7 +1,9 @@
 package scoring
 
 import (
+	"encoding/json"
 	"math"
+	"os"
 	"testing"
 	"time"
 
@@ -119,5 +121,70 @@ func TestDominantIsCycling(t *testing.T) {
 		if DominantIsCycling(minutes) {
 			t.Errorf("no unique cycling leader in %v", minutes)
 		}
+	}
+}
+
+// TestStrainSexNeedsSexInStrainConsent pins D310 for the strain sex: the profile sex is read only under a consent whose
+// policy names it as a Strain input (model.NamesSexInStrain). No published version does, so a female profile scores the
+// midpoint under every one of them (S1: 60 min at 75 % of reserve, rest 60, max 190; and a 60-minute RPE 8 workout).
+func TestStrainSexNeedsSexInStrainConsent(t *testing.T) {
+	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	const rhr, maxHR, runBPM = 60, 190, 157.5
+	female := ptrTo("female")
+	score := func(t *testing.T, sex *string, strain, rated float64) {
+		t.Helper()
+		if got := Strain(hrSeries(start, 60, runBPM), rhr, maxHR, sex).Score; got != strain {
+			t.Errorf("S1 strain = %.1f, want %.1f", got, strain)
+		}
+		if got := math.Round(RatedWorkoutTRIMP(60, 8, sex)*10) / 10; got != rated {
+			t.Errorf("60-minute RPE 8 TRIMP = %.1f, want %.1f", got, rated)
+		}
+	}
+	data, err := os.ReadFile("../../../web/content/legal/privacy-versions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var published []string
+	if err := json.Unmarshal(data, &published); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range append(published, "2026-10-26", "2026-11-28", "2026-12-01") {
+		t.Run("published "+version, func(t *testing.T) {
+			sex := StrainSex(model.User{Sex: female, Consent: &model.Consent{PolicyVersion: version}})
+			if sex != nil {
+				t.Fatalf("StrainSex read the sex under %s, which no published text names for Strain", version)
+			}
+			score(t, sex, 14.9, 123.1)
+		})
+	}
+	t.Run("no consent", func(t *testing.T) {
+		score(t, StrainSex(model.User{Sex: female}), 14.9, 123.1)
+	})
+
+	// The open path, for the day a policy names it: the naming list is injected.
+	const naming = "2099-01-01"
+	names := func(version string) bool { return version == naming }
+	under := &model.Consent{PolicyVersion: naming}
+	for _, tc := range []struct {
+		name    string
+		user    model.User
+		strain  float64
+		rated   float64
+		wantSex bool
+	}{
+		{"female under a naming version", model.User{Sex: female, Consent: under}, 15.3, 128.8, true},
+		{"male under a naming version", model.User{Sex: ptrTo("male"), Consent: under}, 14.4, 115.1, true},
+		{"unspecified under a naming version", model.User{Sex: ptrTo("unspecified"), Consent: under}, 14.9, 123.1, true},
+		{"unset sex under a naming version", model.User{Consent: under}, 14.9, 123.1, false},
+		{"female under another version", model.User{Sex: female, Consent: &model.Consent{PolicyVersion: "2026-12-01"}}, 14.9, 123.1, false},
+		{"female without consent", model.User{Sex: female}, 14.9, 123.1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sex := strainSexUnder(tc.user, names)
+			if (sex != nil) != tc.wantSex {
+				t.Fatalf("sex read = %v, want %v", sex != nil, tc.wantSex)
+			}
+			score(t, sex, tc.strain, tc.rated)
+		})
 	}
 }

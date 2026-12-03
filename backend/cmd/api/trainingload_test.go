@@ -22,7 +22,7 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 	rr := newRecoveryRig(t)
 	ctx := context.Background()
 	a, b := rr.user(), rr.user()
-	if _, err := rr.pool.Exec(ctx, `UPDATE users SET tz='Europe/Berlin' WHERE id=$1`, a); err != nil {
+	if _, err := rr.pool.Exec(ctx, `UPDATE users SET tz='Europe/Berlin', sex='male' WHERE id=$1`, a); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rr.pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, trimp, hr_min, muscular_trimp, hr_workouts) VALUES
@@ -67,7 +67,7 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A phone-only workout on a local date without a score row (Oct 23, 00:30
-	// Berlin): it still counts, 60 min at RPE 10 → 261.925, and as a data day.
+	// Berlin): it still counts, 60 min at RPE 10 → 270.876 (midpoint), and as a data day.
 	addWorkout(a, midnightWorkout.AddDate(0, 0, -2), "phone", nil, 10)
 	addWorkout(a, curveWorkout.Add(12*time.Hour+30*time.Minute), "phone", nil, 2.5)
 	// A rated Train session's workout without heart rate (Oct 25, 17:00 Berlin):
@@ -77,7 +77,7 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Sept 27, 23:30 Berlin: inside the padded workout read, before the lookback
-	// of the first row (Sept 28): dropped, else 261.9 would move its chronic load.
+	// of the first row (Sept 28): dropped, else 270.9 would move its chronic load.
 	addWorkout(a, time.Date(2026, 9, 27, 21, 30, 0, 0, time.UTC), "phone", nil, 10)
 	addWorkout(b, midnightWorkout, "watch", nil, 10)
 
@@ -107,13 +107,15 @@ func TestDaysServeTrainingLoad(t *testing.T) {
 	part := func(acute, chronic float64, days int) model.LoadPart {
 		return model.LoadPart{Acute7D: acute, Chronic28DWeekly: chronic, DaysWithData: days, WindowDays: 28}
 	}
-	// Cardio acute is 261.925 (Oct 23, unscored) + 10.04 + 33.37 + 115.112… =
-	// 420.447; Sept 28 (16.21) contributes only to the first row's chronic window.
-	// Data days: Oct 23 (rating), 24 (heart rate), 25 (ratings), and on the
-	// second row Oct 26 (the 2.5 rating: no load, but data).
+	// Cardio acute is 270.876 (Oct 23, unscored, RPE 10) + 10.04 + 33.37 + 123.08 (RPE 8) =
+	// 437.37, the ratings at the midpoint coefficients 0.75/1.795 that every account uses
+	// while no policy version names sex for Strain (D343; the male curve gave 261.925 +
+	// … + 115.112 = 420.447). Sept 28 (16.21) contributes only to the first row's
+	// chronic window. Data days: Oct 23 (rating), 24 (heart rate), 25 (ratings), and on
+	// the second row Oct 26 (the 2.5 rating: no load, but data).
 	for i, want := range []model.TrainingLoad{
-		{Cardio: part(420.4, 109.2, 3), Muscular: part(13.4, 3.4, 1)},
-		{Cardio: part(420.4, 105.1, 4), Muscular: part(13.4, 3.4, 2)},
+		{Cardio: part(437.4, 113.4, 3), Muscular: part(13.4, 3.4, 1)},
+		{Cardio: part(437.4, 109.3, 4), Muscular: part(13.4, 3.4, 2)},
 	} {
 		got := rows[i].TrainingLoad
 		if got == nil || !reflect.DeepEqual(*got, want) {
@@ -333,7 +335,7 @@ func TestDaysAgreeOnAWorkoutAcrossMidnightWhateverTheEnd(t *testing.T) {
 		// load is D's trimp (none) alone. Read through D alone, the old count never saw Nov 11 and added 115.1.
 		{"two samples after midnight", lr, true, 0},
 		// No samples anywhere: no row lists it, so the rating counts on D, in every read.
-		{"no samples", plain, false, round1(scoring.RatedWorkoutTRIMP(60, 8))},
+		{"no samples", plain, false, round1(scoring.RatedWorkoutTRIMP(60, 8, nil))},
 	} {
 		c.rig.workout(start, 60, "phone", nil, nil, 8)
 		if c.hr {
@@ -376,7 +378,7 @@ func TestDaysCompetingSourcesAcrossMidnightCountOnce(t *testing.T) {
 	}
 	want := round1(before + after)
 	if c := lr.cardio("2026-11-11"); c.Acute7D != want || c.DaysWithData != 2 {
-		t.Errorf("cardio %+v, want acute %v over 2 data days (not %v more from the rating)", c, want, round1(scoring.RatedWorkoutTRIMP(30, 8)))
+		t.Errorf("cardio %+v, want acute %v over 2 data days (not %v more from the rating)", c, want, round1(scoring.RatedWorkoutTRIMP(30, 8, nil)))
 	}
 }
 
@@ -396,7 +398,7 @@ func TestDaysOneSampleEachSideOfMidnightKeepsTheFallback(t *testing.T) {
 	if a, b := lr.dayTRIMP("2026-11-10"), lr.dayTRIMP("2026-11-11"); a != 0 || b != 0 {
 		t.Fatalf("trimp %v and %v, want none (one sample a date)", a, b)
 	}
-	want := round1(scoring.RatedWorkoutTRIMP(20, 8))
+	want := round1(scoring.RatedWorkoutTRIMP(20, 8, nil))
 	for _, day := range []string{"2026-11-10", "2026-11-11"} {
 		if c := lr.cardio(day); c.Acute7D != want {
 			t.Errorf("%s: cardio %+v, want acute %v (the rating, once)", day, c, want)
@@ -446,7 +448,7 @@ func TestDaysLateSamplesReplaceTheFallbackAtTheRescore(t *testing.T) {
 	t0 := time.Date(2026, 11, 10, 10, 0, 0, 0, time.UTC)
 	id := lr.workout(t0, 60, "phone", nil, nil, 8)
 	lr.score("2026-11-10")
-	rated := round1(scoring.RatedWorkoutTRIMP(60, 8))
+	rated := round1(scoring.RatedWorkoutTRIMP(60, 8, nil))
 	if c := lr.cardio("2026-11-10"); c.Acute7D != rated {
 		t.Errorf("scored without heart rate: cardio %+v, want acute %v (the rating)", c, rated)
 	}
@@ -479,7 +481,7 @@ func TestDaysRowsBeforeTheListWithholdTheFallbackOnlyOverACurve(t *testing.T) {
 	// Nov 12 has none: both add.
 	lr.workout(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC), 60, "phone", nil, nil, 8)
 	lr.workout(time.Date(2026, 11, 12, 15, 0, 0, 0, time.UTC), 60, "watch", &avg, &stored, 0)
-	want := round1(40 + scoring.RatedWorkoutTRIMP(60, 8) + stored)
+	want := round1(40 + scoring.RatedWorkoutTRIMP(60, 8, nil) + stored)
 	if c := lr.cardio("2026-11-12"); c.Acute7D != want || c.DaysWithData != 2 {
 		t.Errorf("cardio %+v, want acute %v (Nov 10's trimp, Nov 12's rating and average) over 2 data days", c, want)
 	}
@@ -499,5 +501,37 @@ func TestDaysLookbackStopsAtYearOne(t *testing.T) {
 	lr.call(lr.user, http.MethodGet, "/v1/days/0001-01-15", nil, 200, &detail)
 	if detail.Score.TrainingLoad == nil || detail.Score.TrainingLoad.Cardio.Acute7D != 12 {
 		t.Errorf("year-1 day: %+v", detail.Score.TrainingLoad)
+	}
+}
+
+// The profile sex is stored but not read for the rated-workout load while no published privacy text names it as a
+// Strain input (model.NamesSexInStrain, D310): every sex scores the midpoint under every published consent.
+func TestDaysFitnessRPEIgnoresProfileSex(t *testing.T) {
+	lr := newLoadRig(t)
+	lr.flags(nil, []uuid.UUID{lr.user})
+	const day = "2026-11-12"
+	lr.exec(`INSERT INTO daily_scores (user_id, day, hr_workouts) VALUES ($1, $2::date, '{}')`, lr.user, day)
+	lr.workout(time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC), 60, "phone", nil, nil, 8)
+	check := func(consent string) {
+		t.Helper()
+		for _, sex := range []*string{nil, ptr("male"), ptr("female"), ptr("unspecified")} {
+			lr.exec(`UPDATE users SET sex=$2 WHERE id=$1`, lr.user, sex)
+			name := "unset"
+			if sex != nil {
+				name = *sex
+			}
+			if got := lr.cardio(day).Acute7D; got != 123.1 {
+				t.Errorf("%s, sex %s: Fitness rating load = %.1f, want the midpoint 123.1", consent, name, got)
+			}
+		}
+	}
+	// The rig's consent (the nutrition policy) and the published versions before and after profile body data:
+	// the sex is not read (D310).
+	check("rig consent")
+	for _, version := range []string{"2026-10-26", "2026-11-28", "2026-12-01"} {
+		if err := lr.st.GrantConsent(context.Background(), lr.user, version, nil); err != nil {
+			t.Fatal(err)
+		}
+		check("consent " + version)
 	}
 }

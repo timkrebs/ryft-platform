@@ -44,9 +44,9 @@ func (x Exercise) Load() float64 {
 	return x.RPETRIMP
 }
 
-// banister returns Banister's TRIMP weighting constants a and b for the sex
-// (Banister 1991; 0.64/1.92 male, 0.86/1.67 female, the midpoint otherwise).
-func banister(sex string) (float64, float64) {
+// BanisterCoefficients returns Banister's TRIMP weighting constants a and b for the sex
+// (Banister 1991; 0.64/1.92 male, 0.86/1.67 female, RYFT’s midpoint otherwise).
+func BanisterCoefficients(sex string) (float64, float64) {
 	switch sex {
 	case "female":
 		return .86, 1.67
@@ -86,7 +86,7 @@ func SessionRPETRIMP(minutes, rpe float64, sex string) float64 {
 	if !validRPE(rpe) || !(minutes > 0) {
 		return 0
 	}
-	a, b := banister(sex)
+	a, b := BanisterCoefficients(sex)
 	r := rpe / 10
 	return minutes * r * a * math.Exp(b*r)
 }
@@ -124,7 +124,7 @@ func Workout(w wearables.Workout, p Physiology) Exercise {
 	reserve, validHR := Reserve(w, p)
 	x := Exercise{HasTRIMP: validHR}
 	if validHR {
-		a, b := banister(p.Sex)
+		a, b := BanisterCoefficients(p.Sex)
 		x.TRIMP = mins * reserve * a * math.Exp(b*reserve)
 	}
 	ftp := w.FTP

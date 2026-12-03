@@ -228,7 +228,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 
 | Package | Owns | Depends on | Tested by |
 | --- | --- | --- | --- |
-| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | app, appattest, apple, auth, behavior, config, connect, connect/fake, db, eventbus, events, events/outbox, flags, gate, httpx, insights, metrics, model, notify, nutrition, nutrition/score, periodization, ratelimit, ryftage, scoring, sealed, store, train, wearables | 70 files (Postgres) |
+| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | app, appattest, apple, auth, behavior, config, connect, connect/fake, db, eventbus, events, events/outbox, flags, gate, httpx, insights, metrics, model, notify, nutrition, nutrition/score, periodization, ratelimit, ryftage, scoring, sealed, store, train, wearables | 71 files (Postgres) |
 | `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 17 files (Postgres) |
 | `cmd/migrate` | migrate applies the migrations as the schema owner, loads the built-in exercises and plans, and sets the service roles' passwords where they changed. | db, httpx, smoke | none |
 | `cmd/notify` | notify wires internal/notify to its push routes and the 15-minute tick. | apns, app, config, eventbus, events, logx, notify, store | 1 file |
@@ -269,11 +269,11 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/ratelimit` | owns the in-memory token bucket per user and the platform's per-request-class limits. | none | 2 files |
 | `internal/retry` | owns start-up retry with backoff and jitter for dependencies that may not be up yet. | none | 1 file |
 | `internal/ryftage` | computes RYFT Age from a window of gated daily inputs. | behavior, model | 7 files |
-| `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, events, localday, metrics, model, periodization, scoring/workoutdup, store, train, wearables | 44 files (Postgres) |
+| `internal/scoring` | owns the Recovery, Strain, Sleep and Readiness model and the Engine that applies it to stored data and writes the daily rows. | config, energy, events, localday, metrics, model, periodization, scoring/workoutdup, store, train, wearables | 45 files (Postgres) |
 | `internal/scoring/workoutdup` | owns the two rules that make one activity one workout: the same-source fold and the cross-source duplicate mark. | model | 1 file |
 | `internal/sealed` | encrypts the few secrets the platform stores (Apple refresh tokens, direct connections' tokens and PKCE verifiers) with AES-256-GCM. | none | 1 file |
 | `internal/smoke` | owns the Go end-to-end smoke against a running stack. | model | 1 file |
-| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, train, wearables | 66 files (Postgres) |
+| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, train, wearables | 67 files (Postgres) |
 | `internal/testsupport` | holds the helpers the Postgres-backed tests of several packages share. | none | via cmd/api, cmd/ingest, db, events/outbox, store |
 | `internal/train` | holds the pure rules of the Train feature that are not scoring. | model | 2 files |
 | `internal/wearables` | normalizes workout facts and resolves overlapping observations. | model | 2 files |
@@ -332,7 +332,11 @@ day's strain line up.
 one: per hour for heart rate, steps and active energy, and per night for sleep. See
 [`SCORING.md`](SCORING.md).
 
-**Baselines.** Each overnight signal is compared to the last 30 scored days before it.
+**Overnight sources.** HRV (SDNN), respiratory rate and SpO₂ each use one source's mean. Prefer the
+night's sleep source when it has samples of that type. Otherwise choose the largest sample count
+for that type in the window, with ties ordered by source name. Resting HR uses the latest eligible reading.
+
+**Baselines.** Each overnight signal is compared to the last 30 calendar days before it.
 HRV is compared in log space (it is log-normally distributed). With fewer than 7
 days the row is flagged `calibrating` and a population SD is used instead of yours;
 `calibrating_reason` says whether more nights end it (`short_history`) or a signal is
@@ -344,7 +348,7 @@ debt, consistency, yesterday's strain) are read from the stored rows before a da
 day can be scored before its history (a backfill that arrives newest first, a late
 HRV sample, a range replayed out of order). So when scoring a day writes a new row or
 changes what later days are computed from (`store.historyInputs`), scoring re-scores
-the next 30 scored days after it in the same pass, oldest first, never past today,
+stored days within the next 30 calendar days in the same pass, oldest first, never past today,
 each day once (`Engine.ComputeDays`); a re-score that changes nothing stops there,
 except on a retried event, whose earlier attempt may have written the change and
 failed before the days after (`events.Redelivered`). The 15-minute pass re-scores
@@ -361,26 +365,30 @@ latest stored baseline. No extra tables or rollups: 90 rows per request.
 **Recovery (1–100).** Sub-scores map a z-score through `100 / (1 + e^(-1.2 z))`
 (z=0 → 50, +1 → 77, −1 → 23). Weights: HRV 0.45, resting HR 0.25 (lower is better),
 sleep performance 0.25, respiratory rate 0.05 (higher is worse — the illness tell).
-Missing signals drop out and the weights renormalise. Bands: ≥67 green, 34–66 yellow,
+Missing signals and estimated sleep performance drop out and the weights renormalise.
+With only estimated sleep and no overnight HRV, resting HR or respiratory rate, Recovery is null. Bands: ≥67 green, 34–66 yellow,
 <34 red.
 
 **Readiness (1–100) and state.** The Today screen's headline:
 `round(0.6 · recovery + 0.4 · sleep performance)`, minus an overreach penalty when
 yesterday's strain was above 14 on a recovery below 50 — 0 points at strain 14
-ramping linearly to 10 at strain 21. Without a night of sleep, readiness is
-recovery alone (the weights renormalise); without recovery it is `null`. `state` is
+ramping linearly to 10 at strain 21. With missing or estimated sleep, Readiness starts from Recovery alone
+and applies the same penalty. Without Recovery it is `null`. `state` is
 the word under the greeting: `balanced` ≥ 67, `strained` 34–66, `depleted` < 34,
 `calibrating` while fewer than 7 nights of baseline exist or there is no readiness.
 Both are stored on `daily_scores` (migration 0002); the penalty is in
 `details.readiness_penalty`.
 
 **Strain (0–21).** Heart-rate reserve `HRR = (HR − RHR) / (maxHR − RHR)` per sample,
-integrated over time (gaps > 5 min credit nothing — the watch was off). Intensity
-`i = max(0, HRR − 0.25) / 0.75` so sitting earns nothing; TRIMP per minute is
-Banister's `i · 0.64 · e^(1.92 i)`; score `21 · (1 − e^(−TRIMP/80))`. Calibration:
-sitting all day ≈ 0, an hour's brisk walk ≈ 2, a 60-min run at 75 % HRR ≈ 14, a
-two-hour race effort ≈ 20. Each workout gets its own strain over its window; if a
-workout has no HR samples the average HR × duration is used.
+integrated over time (each sample credits up to 5 minutes). Intensity
+`i = max(0, HRR − 0.25) / 0.75` so sitting earns nothing. TRIMP per minute is
+Banister's `i · a · e^(b i)` with coefficients for your sex (male 0.64 / 1.92, female 0.86 / 1.67).
+The profile's sex counts only under a privacy policy version that names sex for strain (`model.NamesSexInStrain`);
+no version does yet, so every account, like one with sex unspecified, gets RYFT's own midpoint 0.75 / 1.795 for
+now. Once sex counts, a sex change moves stored days only after a recompute or rescore (D343). The score is `21 · (1 − e^(−TRIMP/80))`.
+At the male calibration anchors, sitting gives 0.0, a 60-minute walk at 40 % HRR gives 2.8,
+a 60-minute run at 75 % gives 14.4 and a two-hour race effort at 85 % gives 20.4. Each workout gets its own strain over its window.
+When the workout has an average HR and no usable curve, its load uses that average for the duration.
 
 **Strain detail.** Integration also yields minutes in five HRR zones (50–60, 60–70,
 70–80, 80–90, ≥ 90 %). Scoring stores zones + TRIMP on each workout row and on the
@@ -392,8 +400,10 @@ day it started; the day's strain counts only that day's samples.
 
 **Sleep.** `need = base + min(60, 3 · yesterday's strain) + min(60, 0.3 · debt) −
 yesterday's naps (≤ 90)`, each term stored on `daily_scores`, where debt is the shortfall
-over the last 7 nights with 0.7/day decay. `performance = actual / need`, capped at 100.
-If a source records only `inbed` (old firmware), 90 % of it counts as asleep. The night
+over the previous 7 calendar nights with 0.7/day decay. A missing night contributes zero. `performance = actual / need`, capped at 100.
+If a source records only `inbed`, Sleep estimates asleep minutes at 90 % of time in bed and marks them
+with `sleep_estimated`; that estimate stays out of Recovery and Readiness, which then use the available HRV,
+resting HR and respiratory rate and are `null` without any (D340). The night
 is the longest block of sleep in its window; other blocks ending from 10:00, and sleep
 ending 13:00–20:00, are naps. `base` is learned weekly from good nights unless the user
 set it. Details, quality and consistency: [`SCORING.md`](SCORING.md) → Sleep.

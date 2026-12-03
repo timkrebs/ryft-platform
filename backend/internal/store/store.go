@@ -483,6 +483,124 @@ func (s *Store) SetLearnedBase(ctx context.Context, id uuid.UUID, minutes int) (
 	return changed, err
 }
 
+// ResetLearnedBase drops a learned estimate the measured nights cannot confirm
+// (scoring.ReconcileLearnedBase, D340): no estimate, and a baseline not set by
+// hand goes back to the default. A baseline set by hand stays as it is. changed
+// says whether the baseline in use moved. Absolute values, so a repeat changes
+// nothing.
+func (s *Store) ResetLearnedBase(ctx context.Context, id uuid.UUID) (changed bool, err error) {
+	err = s.pool.QueryRow(ctx, `WITH old AS (SELECT sleep_base_min FROM users WHERE id=$1 FOR UPDATE)
+		UPDATE users u SET sleep_base_learned_min=NULL, sleep_base_learned_at=NULL,
+		  sleep_base_min = CASE WHEN u.sleep_base_manual THEN u.sleep_base_min ELSE $2 END,
+		  sleep_base_source = CASE WHEN u.sleep_base_manual THEN 'manual' ELSE 'default' END
+		FROM old WHERE u.id=$1
+		RETURNING NOT u.sleep_base_manual AND old.sleep_base_min IS DISTINCT FROM $2`, id, defaultSleepBase).Scan(&changed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return changed, err
+}
+
+// The outcomes of a sleep-base reconciliation, as users.sleep_base_reconciled_outcome stores them (0095's CHECK).
+const (
+	BaseApplied      = "applied"      // an estimate, and the base in use moved to it
+	BaseKept         = "kept"         // an estimate, and the base in use stayed (the same value, or set by hand)
+	BaseInsufficient = "insufficient" // no estimate, and the base in use stayed
+	BaseReset        = "reset"        // no estimate, and the base in use went back to the default
+)
+
+// SleepBaseReconciled is the account's stored sleep-base reconciliation: the scoring model version it ran for and its
+// outcome, both "" before the first (0095).
+func (s *Store) SleepBaseReconciled(ctx context.Context, id uuid.UUID) (modelVersion, outcome string, err error) {
+	var m, o *string
+	err = s.pool.QueryRow(ctx, `SELECT sleep_base_reconciled_model, sleep_base_reconciled_outcome FROM users WHERE id=$1`,
+		id).Scan(&m, &o)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil || m == nil || o == nil {
+		return "", "", err
+	}
+	return *m, *o, nil
+}
+
+// BaseReconcile is what ReconcileSleepBase decides with.
+type BaseReconcile struct {
+	// Model is the scoring model version the decision is for (scoring.ModelVersion).
+	Model string
+	// Grant is the consent that admitted the account, rechecked under lockApply; nil when admission required none
+	// (the consent check not on), and then nothing is rechecked.
+	Grant *model.Consent
+	// Before and Days select the rows the estimate reads: ScoreHistory(Before, Days)'s.
+	Before string
+	Days   int
+	// Estimate is the learner on those rows: a base in minutes, or false when they cannot confirm one.
+	Estimate func([]History) (minutes int, ok bool)
+}
+
+// ReconcileSleepBase is the rescore's sleep-base decision for r.Model (scoring.ReconcileLearnedBase, D340), in one
+// transaction. It takes lockApply (the lock a withdrawal and a grant take) and reads the current consent: unless
+// r.Grant, when set, is still the current consent (the comparison UpsertDailyScore makes for its grants), nothing is
+// read or written, ErrConsentChanged. Then it locks the users row: a decision already stored for r.Model is returned
+// as it is, decided false, and nothing is written. Otherwise it reads the score rows, runs r.Estimate on them, and
+// stores, in one statement with the decision: an estimate as SetLearnedBase stores it (BaseApplied when the base in
+// use moved, else BaseKept), or no estimate as ResetLearnedBase drops one (BaseReset when the base in use moved, else
+// BaseInsufficient). Locks in DeleteUser's order: lockApply, then rows; a withdrawal takes the same two.
+func (s *Store) ReconcileSleepBase(ctx context.Context, id uuid.UUID, r BaseReconcile) (outcome string, decided bool, err error) {
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		outcome, decided = "", false
+		current, err := consentUnderLock(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if r.Grant != nil && !sameGrant(current, r.Grant) {
+			return ErrConsentChanged
+		}
+		// The row lock also orders this with the weekly estimate (SetLearnedBase), which takes no lockApply.
+		var m, o *string
+		err = tx.QueryRow(ctx, `SELECT sleep_base_reconciled_model, sleep_base_reconciled_outcome FROM users
+			WHERE id=$1 FOR NO KEY UPDATE`, id).Scan(&m, &o)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if m != nil && o != nil && *m == r.Model {
+			outcome = *o
+			return nil
+		}
+		hist, err := scoreHistory(ctx, tx, id, r.Before, r.Days)
+		if err != nil {
+			return err
+		}
+		// SET reads the row before the update, so sleep_base_min in a CASE is the base in use until now.
+		if minutes, ok := r.Estimate(hist); ok {
+			err = tx.QueryRow(ctx, `UPDATE users SET sleep_base_learned_min=$2, sleep_base_learned_at=now(),
+				  sleep_base_min = CASE WHEN sleep_base_manual THEN sleep_base_min ELSE $2 END,
+				  sleep_base_source = CASE WHEN sleep_base_manual THEN 'manual' ELSE 'learned' END,
+				  sleep_base_reconciled_model = $3,
+				  sleep_base_reconciled_outcome = CASE WHEN NOT sleep_base_manual AND sleep_base_min IS DISTINCT FROM $2
+				    THEN 'applied' ELSE 'kept' END
+				WHERE id=$1 RETURNING sleep_base_reconciled_outcome`, id, minutes, r.Model).Scan(&outcome)
+		} else {
+			err = tx.QueryRow(ctx, `UPDATE users SET sleep_base_learned_min=NULL, sleep_base_learned_at=NULL,
+				  sleep_base_min = CASE WHEN sleep_base_manual THEN sleep_base_min ELSE $2 END,
+				  sleep_base_source = CASE WHEN sleep_base_manual THEN 'manual' ELSE 'default' END,
+				  sleep_base_reconciled_model = $3,
+				  sleep_base_reconciled_outcome = CASE WHEN NOT sleep_base_manual AND sleep_base_min IS DISTINCT FROM $2
+				    THEN 'reset' ELSE 'insufficient' END
+				WHERE id=$1 RETURNING sleep_base_reconciled_outcome`, id, defaultSleepBase, r.Model).Scan(&outcome)
+		}
+		decided = err == nil
+		return err
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return outcome, decided, nil
+}
+
 // TouchDevice records a sync from a device, with the app and OS version it
 // sent (nil keeps the stored one). Device IDs are per install, so one phone
 // used by two accounts has a row per account.
@@ -1015,6 +1133,7 @@ type History struct {
 	Strain         *float64
 	SleepNeedMin   *int
 	SleepActualMin *int
+	SleepInBedOnly bool       // estimated sleep is excluded from the learned base and from HasData
 	Recovery       *int       // the learned baseline's qualifier
 	NapMin         *int       // the next night's nap credit
 	SleepStart     *time.Time // consistency
@@ -1022,7 +1141,7 @@ type History struct {
 	Efficiency     *int // the planner (asleep / in bed)
 	// HasData: one of dataColumns is set: an overnight HRV, a resting HR or a
 	// respiratory rate, a strain (heart-rate minutes or a logged session), a
-	// night's sleep, steps, active energy or resting (basal) energy (D310). A range or a rescore also stores
+	// measured night's sleep, steps, active energy or resting (basal) energy (D310). A range or a rescore also stores
 	// days before an account's first data, with none of it; they do not count
 	// as history for calibrating_reason. Neither does a day with only an SpO2,
 	// a nap, time in bed or a workout without heart rate: rare, and it errs
@@ -1030,28 +1149,38 @@ type History struct {
 	HasData bool
 }
 
-// dataColumns are the daily_scores columns History.HasData looks at. Each is a
+// dataColumns are the columns that count toward HasData whenever present.
+// Sleep is checked separately because an estimate alone does not count. Each is a
 // history input (historyInputs, by value or by presence), so a day gaining or
 // losing data re-scores the days after it; TestHistoryInputsCoverHistory
 // checks that.
-var dataColumns = []string{"hrv_ms", "rhr", "resp_rate", "strain", "sleep_actual_min", "steps", "active_kcal", "resting_kcal"}
+var dataColumns = []string{"hrv_ms", "rhr", "resp_rate", "strain", "steps", "active_kcal", "resting_kcal"}
 
-var hasData = "num_nonnulls(" + strings.Join(dataColumns, ", ") + ") > 0"
+const sleepInBedOnlyInput = "details->>'sleep_in_bed_only'"
+const sleepInBedOnlySQL = "COALESCE(" + sleepInBedOnlyInput + " = 'true', false)"
 
-// ScoreHistory returns up to n scored days strictly before `day`, newest first.
+var hasData = "num_nonnulls(" + strings.Join(dataColumns, ", ") + ", CASE WHEN NOT " +
+	sleepInBedOnlySQL + " THEN sleep_actual_min END) > 0"
+
+// ScoreHistory returns stored rows in [day - n, day) by calendar date, newest first (D341).
 func (s *Store) ScoreHistory(ctx context.Context, userID uuid.UUID, day string, n int) ([]History, error) {
-	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), hrv_ms, rhr, resp_rate, strain, sleep_need_min, sleep_actual_min,
+	return scoreHistory(ctx, s.pool, userID, day, n)
+}
+
+// scoreHistory is ScoreHistory on q: the pool, or a transaction (ReconcileSleepBase).
+func scoreHistory(ctx context.Context, q querier, userID uuid.UUID, day string, n int) ([]History, error) {
+	rows, err := q.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), hrv_ms, rhr, resp_rate, strain, sleep_need_min, sleep_actual_min,
 		recovery, nap_min, sleep_start, sleep_end,
 		CASE WHEN in_bed_min > 0 THEN round(100.0 * least(sleep_actual_min, in_bed_min) / in_bed_min)::int END,
-		`+hasData+`
-		FROM daily_scores WHERE user_id=$1 AND day < $2::date ORDER BY day DESC LIMIT $3`, userID, day, n)
+		`+hasData+`, `+sleepInBedOnlySQL+`
+		FROM daily_scores WHERE user_id=$1 AND day >= $2::date - $3::int AND day < $2::date ORDER BY day DESC`, userID, day, n)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (History, error) {
 		var h History
 		err := r.Scan(&h.Day, &h.HRV, &h.RHR, &h.RespRate, &h.Strain, &h.SleepNeedMin, &h.SleepActualMin,
-			&h.Recovery, &h.NapMin, &h.SleepStart, &h.SleepEnd, &h.Efficiency, &h.HasData)
+			&h.Recovery, &h.NapMin, &h.SleepStart, &h.SleepEnd, &h.Efficiency, &h.HasData, &h.SleepInBedOnly)
 		return h, err
 	})
 }
@@ -1070,6 +1199,7 @@ type SleepNight struct {
 	REMMin      *int
 	AwakeMin    *int
 	HasStages   bool
+	InBedOnly   bool
 	Performance *int
 	// Read back only; scoring writes them from DailyScore.
 	Quality     *int
@@ -1132,7 +1262,7 @@ type ScoreWrite struct {
 // (HasData needs no more: the steps a day gains with every sync change no
 // later day). Constants only; the comparison below is built from them once.
 var historyInputs = []string{"hrv_ms", "rhr", "resp_rate", "strain", "sleep_need_min", "sleep_actual_min",
-	"sleep_start", "sleep_end", "nap_min", "steps IS NULL", "active_kcal IS NULL", "resting_kcal IS NULL"}
+	"sleep_start", "sleep_end", "nap_min", "steps IS NULL", "active_kcal IS NULL", "resting_kcal IS NULL", sleepInBedOnlyInput}
 
 var (
 	historyColumns   = strings.Join(inputColumns(historyInputs), ", ")
@@ -1144,7 +1274,8 @@ var (
 func inputColumns(inputs []string) []string {
 	var cols []string
 	for _, in := range inputs {
-		if c := strings.Fields(in)[0]; !slices.Contains(cols, c) {
+		c, _, _ := strings.Cut(strings.Fields(in)[0], "->")
+		if !slices.Contains(cols, c) {
 			cols = append(cols, c)
 		}
 	}
@@ -1361,7 +1492,7 @@ func (s *Store) ScoredDaysAfter(ctx context.Context, userID uuid.UUID, after, th
 
 // BehindHistoryDays returns up to n stored days from `from` on, oldest first,
 // that were scored before their history arrived, judged against the `window`
-// stored rows before them as computeDay counts them from ScoreHistory: a
+// calendar days before them as computeDay counts them from ScoreHistory: a
 // baseline_days below the smaller of their HRV and resting-HR nights now, an
 // HRV or resting-HR baseline missing although the window has such a night (an
 // account without HRV has baseline_days 0 either way), or one of the two
@@ -1369,17 +1500,14 @@ func (s *Store) ScoredDaysAfter(ctx context.Context, userID uuid.UUID, after, th
 // moves without baseline_days, and its baseline with it. Rows scored before
 // 0027 have no counts and are not picked for that. It sees counts and missing
 // baselines, not a stale value behind a right count. The scan starts
-// 2×window days before `from`, so the windows of daily rows are whole; a
-// window cut short by a gap only undercounts, so it can hide a row but never
-// picks one a re-score would leave as it is. One pass over the user's rows by
-// the primary key, no index of its own.
+// one window before `from` so each requested row has its full history.
 func (s *Store) BehindHistoryDays(ctx context.Context, userID uuid.UUID, from string, window, n int) ([]string, error) {
 	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD') FROM (
 		  SELECT day, baseline_days, hrv_baseline_ms, rhr_baseline, baseline_hrv_days, baseline_rhr_days,
 		    count(*) FILTER (WHERE hrv_ms > 0) OVER w AS n_hrv,
 		    count(*) FILTER (WHERE rhr > 0) OVER w AS n_rhr
-		  FROM daily_scores WHERE user_id=$1 AND day >= $2::date - 2 * $3::int
-		  WINDOW w AS (ORDER BY day ROWS BETWEEN $3::int PRECEDING AND 1 PRECEDING)
+		  FROM daily_scores WHERE user_id=$1 AND day >= $2::date - $3::int
+		  WINDOW w AS (ORDER BY day - DATE '0001-01-01' RANGE BETWEEN $3::int PRECEDING AND 1 PRECEDING)
 		) h
 		WHERE day >= $2::date AND (baseline_days < least(n_hrv, n_rhr)
 		  OR (hrv_baseline_ms IS NULL AND n_hrv > 0) OR (rhr_baseline IS NULL AND n_rhr > 0)
@@ -1445,7 +1573,7 @@ func (s *Store) TrainingLoadDays(ctx context.Context, userID uuid.UUID, from, to
 func (s *Store) SleepNights(ctx context.Context, userID uuid.UUID, from, to string) ([]SleepNight, error) {
 	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), sleep_start, sleep_end, sleep_actual_min,
 		in_bed_min, deep_min, light_min, rem_min, awake_min, sleep_has_stages, sleep_performance,
-		sleep_quality, sleep_consistency, nap_min
+		sleep_quality, sleep_consistency, nap_min, `+sleepInBedOnlySQL+`
 		FROM daily_scores WHERE user_id=$1 AND day >= $2::date AND day <= $3::date AND sleep_actual_min IS NOT NULL
 		ORDER BY day`, userID, from, to)
 	if err != nil {
@@ -1454,7 +1582,7 @@ func (s *Store) SleepNights(ctx context.Context, userID uuid.UUID, from, to stri
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (SleepNight, error) {
 		var n SleepNight
 		err := r.Scan(&n.Day, &n.Start, &n.End, &n.TotalMin, &n.InBedMin, &n.DeepMin, &n.LightMin,
-			&n.REMMin, &n.AwakeMin, &n.HasStages, &n.Performance, &n.Quality, &n.Consistency, &n.NapMin)
+			&n.REMMin, &n.AwakeMin, &n.HasStages, &n.Performance, &n.Quality, &n.Consistency, &n.NapMin, &n.InBedOnly)
 		return n, err
 	})
 }
@@ -1469,8 +1597,8 @@ func (s *Store) DailyScores(ctx context.Context, userID uuid.UUID, from, to stri
 		strength_min, volume_kg, sleep_performance, sleep_need_min,
 		sleep_need_base_min, sleep_need_strain_min, sleep_need_debt_min, sleep_need_nap_min, nap_min, sleep_quality, sleep_consistency,
 		sleep_actual_min, sleep_debt_min, hrv_ms, rhr, resp_rate, spo2, hrv_baseline_ms, rhr_baseline, baseline_days,
-		baseline_hrv_days, baseline_rhr_days, calibrating, calibrating_reason, details, computed_at, model_version, active_min
-		FROM daily_scores WHERE user_id=$1 AND day >= $2::date AND day <= $3::date ORDER BY day`, userID, from, to)
+		baseline_hrv_days, baseline_rhr_days, calibrating, calibrating_reason, details, computed_at, model_version, active_min, `+wearableNightSQL+`
+		FROM daily_scores d WHERE user_id=$1 AND day >= $2::date AND day <= $3::date ORDER BY day`, userID, from, to)
 	if err != nil {
 		return nil, err
 	}
@@ -1483,7 +1611,7 @@ func (s *Store) DailyScores(ctx context.Context, userID uuid.UUID, from, to stri
 			&d.SleepActualMin,
 			&d.SleepDebtMin, &d.HRVms, &d.RHR, &d.RespRate, &d.SpO2, &d.HRVBaselineMS, &d.RHRBaseline,
 			&d.BaselineDays, &d.BaselineHRVDays, &d.BaselineRHRDays, &d.Calibrating, &d.CalibratingReason,
-			&details, &d.ComputedAt, &d.ModelVersion, &d.ActiveMin)
+			&details, &d.ComputedAt, &d.ModelVersion, &d.ActiveMin, &d.WearableNight)
 		if err != nil {
 			return d, err
 		}
@@ -1491,6 +1619,7 @@ func (s *Store) DailyScores(ctx context.Context, userID uuid.UUID, from, to stri
 		if len(details) > 0 {
 			_ = json.Unmarshal(details, &d.Details)
 		}
+		d.SleepEstimated, _ = d.Details["sleep_in_bed_only"].(bool)
 		if d.Details == nil {
 			d.Details = map[string]any{}
 		}

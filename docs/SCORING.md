@@ -20,6 +20,7 @@ scoring never sums or mixes sources that overlap; it picks one.
 | --- | --- | --- | --- |
 | `heart_rate`, `steps`, `active_energy`, `basal_energy` | each sample type, each clock hour | the source with the most samples in that hour; tie: the name that sorts first | `DedupSources` |
 | sleep segments | one night (the night window of a day) | the source with the most asleep minutes (deep + core + REM + asleep), then the most minutes overall, then the name. A source with time in bed and no asleep minutes ranks by the union of its in-bed intervals | `DedupSleepSources` |
+| `hrv_sdnn`, `respiratory_rate`, `spo2` | each signal, in the overnight window | the sleep source when it has usable samples of that signal; otherwise the most usable samples, ties to the name that sorts first. A reading ≤ 0 is unusable: it neither ranks a source nor enters the mean, and a night with none usable has no value | `overnightMean` (D342) |
 | workouts, **same source** | copies of one recording: same `source`, same `activity`, \|Δstart\| ≤ 120 s **and** \|Δend\| ≤ 120 s **and** an overlap ≥ 50 % of the shorter one, connected components | the copy uploaded last (`created_at`), tie: the higher `id`; ingest **deletes** the others | `workoutdup.SameWorkout`, `FoldClusters` |
 | workouts, **different sources** | recordings of one activity: different `source`, same `activity` (or either is `other`), overlap ≥ 80 % of the shorter one | a specific activity before `other`, then ≥ 2 heart-rate samples **from its own source** inside its window, then the longer one, then the lower `id`; scoring **hides** the others (`duplicate_of`) | `workoutdup.CrossSourceDuplicates` |
 
@@ -148,8 +149,8 @@ here first.
 
 **No heart rate** (`no-heart-rate-source`, info): data arrived in the last 7 days but no
 heart rate (an iPhone alone, or a tracker that does not share it with Apple Health).
-Strain, recovery and readiness all start from heart rate, so the card says what is
-missing instead of leaving the user with empty scores.
+The card explains which scores a heart-rate source can help fill. Time in bed alone
+gives estimated Sleep and leaves Recovery and Readiness empty.
 
 ## Steps and active energy
 
@@ -301,10 +302,11 @@ Model and weights: Lee, Esmaeilpour et al., arXiv:2611.08568v1 (2026), effective
 **still open** (the PDF lies outside this repository). A missing input is 0 years with the weights unchanged.
 
 - **Window (D333):** E a finished local day (yesterday for the headline, a Sunday for a stored week); 91 days in 13
-  seven-day blocks back from E; a complete day has steps > 0 and a main night (a device night from model ≥ 2026.12.1, else the check-in); a valid
+  seven-day blocks back from E; a complete day has steps > 0 and a main night (a device night from model ≥ `ryftage.FirstZoneModel`, else the check-in); a valid
   week ≥ 2 complete days; `ok` ≥ 5 valid weeks, `preliminary` 2–4, else `locked`. **Unavailable** unless
   `model.RyftAgeAdult(year(E), birth_year)` (certainly 18 on E); `locked` without a birth year.
-- **Inputs (D339):** RYFT Age reads resting HR, device nights and heart-zone keys from model ≥ 2026.12.1.
+- **Inputs (D339):** RYFT Age reads resting HR, device nights and heart-zone keys from model ≥ 2026.12.3
+  (`ryftage.FirstZoneModel`; 2026.12.1 until 2026.12.3 moved the resting-HR fallback behind the zone minutes, D341).
   Scoring takes the latest positive resting-HR reading on the local date, falling back to the previous date's
   latest positive reading for daily scoring (two positive readings at that instant: the higher, so row order never
   decides, `lastRestingHR`). RYFT Age admits only positive readings from the date itself and is
@@ -370,8 +372,9 @@ holds a current consent to a version in `model.NamesRyftAge` **and** the account
 `model.RyftAgeAdult(year(day), birth_year)`, i.e. `year(day) − birth_year ≥ 19` by the day's local calendar year
 (`scoring.heartZoneGrant`, `TestHeartZoneGrantAdultRule`: born 2008, no key through 2026-12-31, keys from 2027-01-01).
 The grant travels with the row (`store.ScoreRow.HeartZoneGrant`); `UpsertDailyScore` rechecks the grant and the birth
-year under `lockApply`, as `active_min`. A day also needs heart-rate data. The API and RYFT Age read
-the keys only from model 2026.12.1 or later, so previous ambiguous zeroes and overlaps are excluded until rescored.
+year under `lockApply`, as `active_min`. A day also needs heart-rate data. The API reads
+the keys only from model 2026.12.1 or later, RYFT Age only from 2026.12.3 (`ryftage.FirstZoneModel`, whose resting-HR
+fallback its weeks must not mix with an older one), so previous ambiguous zeroes and overlaps are excluded until rescored.
 The grant gate applies independently of `age.enabled` and `CONSENT_ENFORCE`. Pins: `TestHeartZoneMinutes` (every row of D334's table);
 the wiring (the night, the 48-h lookback, hidden duplicates, `rhr`/`maxHR`) `TestHeartZoneOverlappingWorkouts` and,
 on Postgres, `TestEngineHeartZoneWiring` (140 heart-zone and 59 awake minutes on one day); missing versus measured
@@ -685,15 +688,12 @@ feeds, and nothing more, because there is nothing more: the model has no strain 
 | The learned sleep baseline's qualifier (a strain under 10 the day before) | yes | |
 | The HRV, resting-HR and breathing baselines | no | the days have none of them |
 | `calibrating_reason`'s `W` (days with data) | yes: a logged session's strain is data | after a long import it can name `no_hrv` / `no_rhr` from the first synced day, which is then true of that account; a first night with HRV is still `short_history` |
-| Sleep debt | no | it counts nights with sleep only |
+| Sleep debt | no | it uses recorded Sleep with a need over seven calendar nights; gaps contribute zero |
 
-A day gets a row when it is scored, at most one per day, so imported days cannot crowd the
-30-row baseline window of the days that have nights: they are either days without a row
-(before the account's first data, or a gap) or days that already have one. Scoring an
-import walks on from each changed day through the next 30 stored rows (`walk`, capped at
-`MaxRangeDays`); a new row's strain moves the next day's need, so the walk crosses every
-stored row from the oldest imported day on. For 50 sessions that is at most the 400-day
-window and the 90 dependent days, seconds to a minute of scoring per request.
+Scoring stores at most one row per calendar day. Imported days with no overnight readings contribute
+no readings to the 30-day baselines. The import walk re-scores stored days within 30 calendar days
+of every changed input, up to the configured cap. An imported session can change the next night's
+need through the day's Strain, and each changed history input extends the walk in the same way.
 
 **Imported records are silent** (D136): no `PR` push and no `pr` card, however recent
 (`store.PRsSince` leaves out records held by an imported session). They are history the
@@ -717,6 +717,33 @@ minutes out (`null`) instead of counting 60.
 sessions, and both add their load to the day (a strain-11 session twice is 16). The app's
 import skips a file workout that overlaps a session logged in RYFT (it has them from
 `GET /v1/sessions`) and says so; scoring adds a rule only if the beta shows such pairs (D137).
+
+## Heart-rate strain (D343)
+
+Strain credits effective intensity `i = max(0, HRR − 0.25) / 0.75`. Each minute at that intensity
+adds `i × a × exp(b × i)` to TRIMP. The day and workout paths use the shared Banister coefficients
+`a / b`: 0.64 / 1.92 for male and 0.86 / 1.67 for female. The profile's `sex` counts only while the
+account's current consent is to a policy version that names sex for strain (`model.NamesSexInStrain`; a withdrawn
+consent reads as not naming). That list is empty today, so **every account is scored at the midpoint** 0.75 / 1.795
+until a privacy policy version names sex for strain; the profile-body consent (`model.NamesProfileBody`, D310)
+does not open it. The midpoint also applies when the profile sex is unspecified, absent or unrecognised. The
+midpoint is RYFT's choice. When a policy version is added to the list, a rescore moves the accounts consenting to
+it to their curve. The conversion `21 × (1 − exp(−TRIMP / 80))` retains its existing scale.
+
+| Example (resting HR 60, max HR 190) | Male Strain | Female Strain | Midpoint Strain |
+| --- | ---: | ---: | ---: |
+| Sitting below 25 % HRR | 0.0 | 0.0 | 0.0 |
+| 60 min at 40 % HRR | 2.8 | 3.5 | 3.1 |
+| 60 min at 75 % HRR | 14.4 | 15.3 | 14.9 |
+| 120 min at 85 % HRR | 20.4 | 20.6 | 20.5 |
+| Five minutes credited at 75 % HRR across a sample gap | 1.9 | 2.2 | 2.1 |
+
+Like a change to max HR, a change to profile sex (or to the consent that lets it count) moves stored days and
+workout loads only through a recompute (`POST /v1/recompute`) or a rescore. The Fitness RPE fallback reads the
+current sex (under the same consent) at once, so until that recompute a rated workout and a heart-rate workout of
+the same days can use different curves. The scale of 80 and its anchors were set on the male curve; validating
+them for the female curve remains open. Nutrition's strain budget (`nutrition/score/strain_budget.go`) still
+compares workout strain with the male curve's 0.7317 TRIMP/min at 60 % HRR (D343).
 
 ## Sleep (M4)
 
@@ -750,13 +777,19 @@ night window covers), also from one source. Pauses under **30 min** join one nap
 counts from **20 min** asleep; the day's total is capped at **90 min**. That is
 `daily_scores.nap_min` (`0` without naps).
 
+A night recorded only as time in bed estimates asleep minutes at 90 % of that time. The night still
+has sleep need, debt, performance and quality, and carries `sleep_estimated: true`.
+Estimated sleep performance drops out of both Recovery and Readiness. Recovery renormalises
+over available HRV, resting HR and respiratory rate. Without those signals both scores are null.
+Readiness with any Recovery uses the same path as a night without sleep, including the overreach penalty.
+
 **Need, term by term.**
 
 | Term | Value | Column |
 | --- | --- | --- |
 | base | `users.sleep_base_min` (below) | `sleep_need_base_min` |
 | strain | `min(60, 3 · yesterday's strain)`, rounded | `sleep_need_strain_min` |
-| debt | `min(60, 0.3 · debt)`, rounded; debt as before (7 nights, 0.7/day decay) | `sleep_need_debt_min` |
+| debt | `min(60, 0.3 · debt)`, rounded; debt over 7 calendar nights (0.7/day decay; a missing night contributes zero) | `sleep_need_debt_min` |
 | nap credit | **yesterday's** naps (day D−1), at most 90 | `sleep_need_nap_min` |
 
 `sleep_need_min = base + strain + debt − nap credit`. Each top-up is now rounded on its
@@ -780,15 +813,22 @@ around the same times → 85, ± 45 min → 55.
 **Learned baseline.** Every Sunday from **04:00** local (scoring's 15-minute pass, once
 per user and Sunday; skipped when the last estimate is younger than 6 days):
 
-1. take the last **30** scored days up to today;
-2. a night *qualifies* when that morning's recovery is **≥ 67** and the day before had a
-   strain **< 10** (no score that day counts as easy);
-3. with at least **14** nights of sleep and **7** qualifying ones, the estimate is the
+1. take the last **30 calendar days** through today, and the day before them for its strain only;
+2. a measured night *qualifies* when that morning's recovery is **≥ 67** and the day before had a
+   strain **< 10** (no score that day counts as easy; the oldest night's day before is the extra
+   day read in step 1, `TestLearnedSleepBaseReadsTheDayBeforeItsWindow`);
+3. with at least **14** measured nights and **7** qualifying ones, the estimate is the
    median minutes asleep of the qualifying nights, clamped to **360–570**;
 4. it is stored as `sleep_base_learned_min` / `_at`. Unless the user set the baseline by
    hand (`sleep_base_source = manual`, which wins), it becomes `sleep_base_min` with
    source `learned`, and when that value moved the **last 7 days** are rescored in the
    same process, oldest first.
+
+With too few nights the weekly estimate keeps the stored one. The rescore job does not (D340): before an
+account's range it rescores the learner's window and runs the estimate on it (`ReconcileLearnedBase`); an estimate
+the measured nights cannot confirm is dropped (`sleep_base_learned_min` / `_at` cleared) and a base not set by hand
+goes back to 460, so the range is scored with it. A base set by hand stays
+(`TestRescoreResetsALearnedBaseThatMeasuredNightsCannotConfirm`).
 
 `scoring learn-baselines` runs the estimate for every user at once (`OPERATIONS.md`).
 `PATCH /v1/me` with `sleep_base_min` makes the source `manual`; `sleep_base_manual:
@@ -797,7 +837,7 @@ had already changed 460 as manual.
 
 **Planner** (`GET /v1/sleep/plan`). Tonight's need from the baseline, **today's** strain
 so far, the debt including last night and today's naps; time in bed = need ÷
-efficiency, with efficiency the mean of the last 7 nights, **90** without any and never
+efficiency, with efficiency the mean of available readings in the last 7 calendar nights through today, **90** without any and never
 below **85**; bedtimes `wake − share · in bed` for 100, 85 and 70 %. Pin: the API example
 (need 512, 569 in bed, 19:31 / 20:56 / 22:22 for a 05:00 wake).
 
@@ -876,13 +916,12 @@ are recomputed after every `PATCH /v1/me`.
 
 ## Calibrating and its reason
 
-Recovery compares each overnight signal with the day's **window**: the scored days
-stored before it, at most 30 (`store.ScoreHistory`; stored rows, not calendar days, so
-a week without data does not shorten it). Three counts come out of that window:
+Recovery compares each overnight signal with readings from the **last 30 calendar days** before the scored day
+(`store.ScoreHistory`). Three counts come out of that window:
 
 | Count | What it is | Stored as |
 | --- | --- | --- |
-| `W` | days in the window with data: an overnight HRV, a resting HR or a respiratory rate, a strain (heart-rate minutes or a logged session), a night's sleep, steps or active energy (`store.History.HasData`, from `store.dataColumns`), 0–30. A day with only an SpO2, a nap, time in bed, a single heart-rate sample or a workout without heart rate does not count: rare, and it errs toward `short_history` | not stored |
+| `W` | days in the window with data: an overnight HRV, a resting HR or a respiratory rate, a strain (heart-rate minutes or a logged session), a measured night's sleep, steps, active energy or resting energy (`store.History.HasData`), 0–30. A day with only an SpO2, a nap, estimated sleep, a single heart-rate sample or a workout without heart rate does not count: rare, and it errs toward `short_history` | not stored |
 | `H` | of them, days with an overnight HRV (`hrv_ms > 0`): the N of the ln-HRV baseline | `baseline_hrv_days` (migration 0027) |
 | `R` | of them, days with a resting HR (`rhr > 0`): the N of the resting-HR baseline | `baseline_rhr_days` (0027) |
 
@@ -1025,7 +1064,7 @@ Overlapping workouts contribute the highest weight at each instant. Workout minu
 count the wall-clock union. For a known strain above zero, recover TRIMP as
 `−80 × ln(1 − min(strain, 20.9)/21)`. Divide by the workout's full wall-clock minutes for its rate. The weight
 is the smaller of 1 and `rate / 0.7317`. The reference rate of 0.7317 TRIMP/min comes from 60% heart-rate reserve
-in the strain model, with `i = (0.60 − 0.25)/0.75` and `0.64 × i × exp(1.92 × i)`. The 20.9 cap keeps the inverse
+on the male curve, with `i = (0.60 − 0.25)/0.75` and `0.64 × i × exp(1.92 × i)`. The 20.9 cap keeps the inverse
 finite. A strain of 0 counts as measured (weight 0) when the workout has a heart rate; without one it counts as
 missing. With no strain, recorded HIIT and strength sessions with muscular load of at least 12 have weight 1.
 Other workouts with unknown intensity have weight 0.5, a RYFT heuristic (about 48% heart-rate reserve). Under
@@ -1165,7 +1204,9 @@ For the **coaching load** (acute 7 d, chronic 28 d, ACWR, TSB; `energy.Load`) a 
 heart rate (no heart-rate reserve: no TRIMP) nor power (no TSS) counts on the TRIMP scale (`energy.RatedWorkout`,
 D293): Banister's TRIMP with `r = RPE / 10` in place of the heart-rate-reserve fraction,
 `minutes × r × a × e^(b·r)`, with the heart-rate path's constants for the sex (Banister 1991: 0.64/1.92 male,
-0.86/1.67 female; 0.75/1.795, their midpoint, otherwise). Reading RPE × 10 as the reserve percentage is a **RYFT
+0.86/1.67 female; RYFT's midpoint of 0.75/1.795 otherwise, and also without a consent to a policy version that
+names sex for strain, `model.NamesSexInStrain`, empty today, so the midpoint for every account for now; read at
+once, see **Heart-rate strain**). Reading RPE × 10 as the reserve percentage is a **RYFT
 heuristic**. A flat AU → TRIMP factor was rejected: TRIMP per AU is `0.075·e^(0.1795·RPE)` with the default
 constants (0.13 at RPE 3, 0.32 at 8), so one factor overstates easy sessions up to 2.3×.
 
@@ -1257,19 +1298,18 @@ number, so the scoring model version stays the same. The current day includes lo
   rated workout on it still adds its RPE-derived TRIMP and an average-heart-rate workout its stored
   load, and either makes it a cardio data day (a phone-only day is the case the rating is for). Muscular data days count calendar dates even across gaps in scores.
 
-`RatedWorkoutTRIMP(minutes, rpe)` uses the workout's elapsed minutes, including fractions. Set
-`i = max(0, rpe / 10 − 0.25) / 0.75`, then compute `minutes × i × 0.64 × exp(1.92 × i)`. This uses
-the same coefficients and heart-rate-reserve floor as day strain. Invalid ratings and non-positive
-durations contribute zero. Sex does not enter the Fitness calculation. The coaching pilot's
-`CoachingBriefing.training_load` uses `energy.Load`, with sex-specific TRIMP coefficients and power
-load (TSS).
+`RatedWorkoutTRIMP(minutes, rpe, sex)` uses the workout's elapsed minutes, including fractions. Set
+`i = max(0, rpe / 10 − 0.25) / 0.75`, then compute `minutes × i × a × exp(b × i)` using the
+account's current profile sex and the same coefficients as day strain. Invalid ratings and non-positive
+durations contribute zero. The coaching pilot uses the reserve fraction directly for TRIMP and also
+accepts power load (TSS).
 
-| 60 minutes at | TRIMP to one decimal |
-| --- | --- |
-| RPE 3 | 2.9 |
-| RPE 5 | 24.3 |
-| RPE 8 | 115.1 |
-| RPE 10 | 261.9 |
+| 60 minutes at | Male TRIMP | Female TRIMP | Midpoint TRIMP |
+| --- | ---: | ---: | ---: |
+| RPE 3 | 2.9 | 3.8 | 3.4 |
+| RPE 5 | 24.3 | 30.0 | 27.3 |
+| RPE 8 | 115.1 | 128.8 | 123.1 |
+| RPE 10 | 261.9 | 274.1 | 270.9 |
 
 For each part, acute load sums the last **7** local calendar dates. Chronic load sums the last
 **28** and divides by **4** for weekly units. Both windows include the selected date. Below **21**
@@ -1296,7 +1336,7 @@ of D's recovery and the `training_load` of **D − 1**, computed on read; no sto
 version stays. It reuses the Fitness load (above) instead of a second load model: no 42-day/7-day
 fitness-fatigue model (D331 says why).
 
-**Recovery.** `DailyScore.recovery` (`wearable`); else, while `recovery.checkin` is on for the account, the
+**Recovery.** `DailyScore.recovery` on a wearable night (D291); otherwise, while `recovery.checkin` is on, the
 `recovery_score` of D's current check-in (`checkin`, 0–100); else none. A `wearable` recovery on a day calibrating
 with `calibrating_reason` `short_history` or `null` gives none (`no_hrv` and `no_rhr` do not end by waiting, so they
 do not withhold it). A day with an athlete status (D332) gives none.
@@ -1401,7 +1441,7 @@ Wittmann et al. (2006)'s MSF − MSW with the weekend standing in for free days 
 
 ## Model version
 
-`internal/scoring/version.go` names the model, `ModelVersion = "2026.12.2"`
+`internal/scoring/version.go` names the model, `ModelVersion = "2026.12.3"`
 (year.month.n). Scoring writes it on every `daily_scores` row and every workout it puts
 a load on (`model_version`, migration 0018); rows scored before 2026-10-20 have `null`
 until they are rescored. `GET /v1/model` serves it with the changelog
@@ -1449,6 +1489,7 @@ digest and the field digest did not (CI runs it: the `golden-guard` job).
 
 | Version | Date | What moved | Decisions |
 | --- | --- | --- | --- |
+| 2026.12.3 | 2026-12-02 | Time in bed alone gives estimated Sleep. Recovery and Readiness use the available measured signals. Today uses the wearable-night rule for its strain target. Baselines and Sleep history follow calendar dates. Each overnight signal uses one source, from its readings above 0. RYFT Age admits day inputs from this model on (`ryftage.FirstZoneModel`: the resting-HR fallback behind the zone minutes moved), so a stored week waits until its whole window is rescored. The rescore resets a learned sleep base the measured nights cannot confirm before it scores the range. Strain and Fitness workout loads use the profile sex only under a policy version that names sex for strain (`model.NamesSexInStrain`, empty today), else the midpoint, so every account moves to the midpoint for now (S1: men 14.4 → 14.9, women 14.4 → 14.9); once sex counts, a sex change moves stored days only after a recompute or rescore. Rescore 455 days after the deploy. | D340, D341, D342, D343 |
 | 2026.12.2 | 2026-12-02 | Latest positive resting HR, one highest-BPM reading per timestamp after source selection, no measured minutes from zero-only heart rate, and union-based ranking of in-bed-only sources. Rescore chunks walk civil dates and scoring resolves each date's local bounds. Sleep and nap cutoffs are the civil date's local clock times (a skipped time is the transition, a repeated one its first occurrence), so consecutive days' windows tile across DST (RFT-186 F2); this moves `sleep`, nap credit and sleep need (and the Sleep and Recovery that follow) only on days with a local clock change. Workout `trimp` is unchanged (RFT-186 F3's split was reverted, D351 item 3). The input-admission floor stays at 2026.12.1. Rescore 455 days after the deploy (RYFT Age stays on meanwhile: 2026.12.1 days are admitted). | D351 |
 | 2026.12.1 | 2026-12-02 | Heart-zone keys are absent without heart rate (a 0 reading or a 0 average is missing, not measured; two samples at one instant do not hide a workout's average), and overlapping average-only workouts and sampled time count once. RYFT Age's heart-zone average leaves out days without heart rate; steps and sleep still use them. RYFT Age uses each day’s own resting heart rate and, for in-bed-only nights, the union of the time-in-bed records (`details.sleep_in_bed_union_min`: overlapping records count once; the sleep columns keep the sum). Details record both kinds of provenance. The two day keys and RYFT Age’s resting HR and device sleep inputs require this model or later. Rescore 455 days before enabling RYFT Age; a stored RYFT Age week is kept as stored until its window is rescored. `affects`: `[]`. | D339 |
 | 2026.11.3 | 2026-11-30 | Heart-zone minutes per day: `details.heart_zone_minutes` and `details.hr_minutes_awake` (see Heart-zone minutes per day), written only under a consent that names RYFT Age (`model.NamesRyftAge`, empty until 2026-12-01, D337) and for `year(day) − birth_year ≥ 19`. No stored score or trend metric moves; the golden files change only in `model_version` (no golden consent names RYFT Age). Rescore: the routine one after the deploy (moves `model_version`, fills no key); the one that fills the keys runs once 2026-12-01 is in force (every consenting account, 400 days; OPERATIONS → Rescoring). `affects`: `[]`. | D334, D336 |
@@ -1495,9 +1536,9 @@ scored again (today and yesterday by the 15-minute pass, imported and dependent 
 it.
 
 **Numbers of past days can change without a new version.** A day's baselines (the
-last 30 scored days), sleep debt and need, consistency and yesterday's strain come from
+last 30 calendar days), sleep debt and need, consistency and yesterday's strain come from
 the stored days before it. When late data changes one of those on a stored day,
-scoring re-scores the next 30 scored days with the same model, oldest first, never past
+scoring re-scores stored days within the next 30 calendar days with the same model, oldest first, never past
 today (a retried event, or a dead letter replayed with `scripts/dlq.sh`, does so even
 when its own day is already up to date); the
 15-minute pass re-scores days whose `baseline_days` (or one of its two counts) is
@@ -1514,11 +1555,11 @@ processing (D78): a day or a range returns `ErrNoConsent` (counted as
 the 15-minute pass and `scoring rescore` / `learn-baselines` skip the user. Their
 stored scores stay readable until they delete the account.
 
-## What is left alone
+## Overnight signal sources and rescoring
 
-Not de-duplicated: HRV, resting heart rate, respiratory rate and SpO₂. They are a few
-readings per night that are averaged (or the latest one is taken), so a second source
-moves the value slightly but never doubles it.
+Resting heart rate uses the latest positive reading of the day or its carry from the previous day (D351).
+SDNN, respiratory rate and SpO₂ each pick one source as described under Several sources. A second device
+leaves the mean alone when the selected sleep source supplies that signal.
 
 Changing these rules changes stored scores, so it bumps the model version (above).
 After a deploy, rescore history (`OPERATIONS.md` → Rescoring): `scoring rescore` for every user

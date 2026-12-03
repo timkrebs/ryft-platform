@@ -145,10 +145,10 @@ func TestSleepNeedStep(t *testing.T) {
 		performance, total int // performance -1: none
 	}{
 		{"no night: a need, no performance", 0, overnight{}, 0, 0, -1, 480},
-		// 16.5 is the strain the engine case stores for 60 min at 165 bpm.
-		{"yesterday's strain and nap", 16.5, night, 50, 60, 100, 470},
+		// 16.9 is the strain the engine case stores for 60 min at 165 bpm.
+		{"yesterday's strain and nap", 16.9, night, 51, 60, 100, 471},
 	} {
-		s := sleepNeed(480, nil, baselineSet{yesterdayStrain: c.yStrain}, c.n, time.UTC)
+		s := sleepNeed(480, nil, baselineSet{yesterdayStrain: c.yStrain}, c.n, time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC))
 		perf := -1
 		if s.performance != nil {
 			perf = *s.performance
@@ -199,7 +199,7 @@ func TestWorkoutLoad(t *testing.T) {
 		{"fewer than two samples: its average", withAvg(150), hr[:1], 13.2, 79.5},
 		{"neither: no load", run, nil, 0, 0},
 	} {
-		got := workoutLoad(c.w, c.around, 48, 190)
+		got := workoutLoad(c.w, c.around, 48, 190, ptrTo("male"))
 		if got.Score != c.strain || math.Round(got.TRIMP*10)/10 != c.trimp {
 			t.Errorf("%s: strain %v trimp %v, want %v %v", c.name, got.Score, got.TRIMP, c.strain, c.trimp)
 		}
@@ -320,5 +320,38 @@ func TestDayDetailsRestingHRProvenance(t *testing.T) {
 		if present != carried || (present && flag != true) {
 			t.Fatalf("rhr_carried = %v, present=%t, want present=%t", flag, present, carried)
 		}
+	}
+}
+
+func TestInBedOnlySleepScores(t *testing.T) {
+	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	sleep := SummarizeSleep([]model.SleepSegment{seg("phone", model.SleepInBed, day.Add(-time.Hour), 475)})
+	for _, tc := range []struct {
+		name string
+		rhr  *float64
+		want int
+	}{
+		{"phone_only", nil, 0},
+		{"resting_hr_only", ptrTo(60.0), 50},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := dayScore{loc: time.UTC, night: overnight{sleep: sleep, rhr: tc.rhr}}
+			p.sleep = sleepNeed(480, nil, p.base, p.night, day)
+			p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
+			row := scoreRow(p)
+			summary, ok := NightSummary(row.Sleep)
+			if !row.SleepEstimated || !ok || !summary.SleepEstimated || summary.TotalMin != 427 {
+				t.Fatalf("expected estimated Sleep on both day and night, got day flag %t and summary %+v", row.SleepEstimated, summary)
+			}
+			if deref(row.SleepActualMin) != 427 || deref(row.SleepPerformance) != 89 || deref(row.SleepQuality) != 89 {
+				t.Fatalf("sleep actual/performance/quality = %d/%d/%d, want 427/89/89", deref(row.SleepActualMin), deref(row.SleepPerformance), deref(row.SleepQuality))
+			}
+			if got := deref(row.Recovery); got != tc.want || (row.Recovery == nil) != (tc.want == 0) {
+				t.Errorf("recovery = %d, want %d (0 means null)", got, tc.want)
+			}
+			if got := deref(row.Readiness); got != tc.want || (row.Readiness == nil) != (tc.want == 0) {
+				t.Errorf("readiness = %d, want %d (0 means null)", got, tc.want)
+			}
+		})
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/timkrebs/ryft/internal/model"
 )
 
 // ScoreHistory's HasData is what dataColumns say, in the database: a stored
@@ -44,7 +46,7 @@ func TestScoreHistoryHasData(t *testing.T) {
 	if dataIn("") {
 		t.Fatal("a stored row without data has data")
 	}
-	for _, c := range dataColumns {
+	for _, c := range append(slices.Clone(dataColumns), "sleep_actual_min") {
 		if !dataIn(c) {
 			t.Errorf("a row with only %s set has no data", c)
 		}
@@ -53,6 +55,13 @@ func TestScoreHistoryHasData(t *testing.T) {
 		if dataIn(c) {
 			t.Errorf("a row with only %s set has data; it is not in dataColumns", c)
 		}
+	}
+	if _, err := pool.Exec(ctx, `UPDATE daily_scores SET sleep_actual_min = 427,
+		details = '{"sleep_in_bed_only":true}' WHERE user_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if dataIn("") || !dataIn("rhr") {
+		t.Error("in-bed-only sleep should count only when another input is present")
 	}
 }
 
@@ -70,7 +79,8 @@ func TestHistoryInputsCoverHistory(t *testing.T) {
 		// or by presence ("col IS NULL": the steps a day gains with every sync
 		// change no later day), or a day gaining only that would move W without a
 		// re-score of the days after it.
-		"HasData": nil,
+		"HasData":        {"sleep_actual_min", sleepInBedOnlyInput},
+		"SleepInBedOnly": {sleepInBedOnlyInput},
 	}
 	for _, c := range dataColumns {
 		switch {
@@ -111,7 +121,46 @@ func TestHistoryInputsCoverHistory(t *testing.T) {
 	}
 	// The old row's CTE selects each column once, presence entries included.
 	if got := inputColumns(historyInputs); !slices.Equal(got, []string{"hrv_ms", "rhr", "resp_rate", "strain",
-		"sleep_need_min", "sleep_actual_min", "sleep_start", "sleep_end", "nap_min", "steps", "active_kcal", "resting_kcal"}) {
+		"sleep_need_min", "sleep_actual_min", "sleep_start", "sleep_end", "nap_min", "steps", "active_kcal", "resting_kcal", "details"}) {
 		t.Errorf("inputColumns: %v", got)
+	}
+}
+
+// UpsertDailyScore reports a change in a history input read from the details JSON: details.sleep_in_bed_only moves
+// the sleep window of the days after it (dataColumns, ScoreHistory), while another details key (the hr minutes, the
+// heart-zone minutes) changes none. Needs RYFT_TEST_POSTGRES_URL.
+func TestUpsertDailyScoreInputsChangedFollowsInBedOnlyDetail(t *testing.T) {
+	st, _ := testStore(t)
+	ctx := context.Background()
+	id := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+		t.Fatal(err)
+	}
+	score := model.DailyScore{Day: "2026-12-01", Details: map[string]any{"hr_minutes": 300, "heart_zone_minutes": 20}}
+	write := func() bool {
+		t.Helper()
+		w, err := st.UpsertDailyScore(ctx, id, ScoreRow{DailyScore: score})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w.InputsChanged
+	}
+	if !write() {
+		t.Fatal("a new row is a change")
+	}
+	if write() {
+		t.Error("the same row again changed an input")
+	}
+	score.Details = map[string]any{"hr_minutes": 300, "heart_zone_minutes": 20, "sleep_in_bed_only": true}
+	if !write() {
+		t.Error("details.sleep_in_bed_only flipped on, and no input changed")
+	}
+	score.Details = map[string]any{"hr_minutes": 410, "heart_zone_minutes": 45, "sleep_in_bed_only": true}
+	if write() {
+		t.Error("only the hr and heart-zone minutes changed, and an input did")
+	}
+	score.Details = map[string]any{"hr_minutes": 410, "heart_zone_minutes": 45}
+	if !write() {
+		t.Error("details.sleep_in_bed_only flipped off, and no input changed")
 	}
 }

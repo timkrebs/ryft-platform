@@ -1,5 +1,36 @@
 # RYFT platform — status
 
+## RFT-176, RFT-177, RFT-183 Core scores: in-bed-only nights first (2026-12-02, D340–D343)
+
+- **Done (PR #311).** Model 2026.12.3 marks Sleep estimated (`sleep_estimated`) when the device records only time
+  in bed; that estimate enters neither Recovery nor Readiness, nor `W` nor the learned sleep base, so a phone-only
+  night without overnight signals has both `null` (R2/P3: 89/89 → null/null). Today's strain target uses the
+  wearable-night rule, else the eligible check-in. Baselines, `W`, debt and the planner use calendar days (D2 60 →
+  42, D5 126 → 0). HRV, respiratory rate and SpO₂ each come from one source per night (66.9 → 70 or 42). Strain uses
+  Banister's coefficients by sex only under a policy version that names sex for strain (`model.NamesSexInStrain`,
+  empty), so every account gets the midpoint for now (S1: men and women 14.4 → 14.9; 15.3 for women only later).
+  Golden files regenerated on CI's Postgres and reviewed value by value (`docs/work/2026-12-02-audit-p2`).
+- **Codex r1 fix round (2026-12-03).** The rescore job reconciles the learned sleep base first: one the measured
+  nights cannot confirm goes back to 460 (a manual base stays), and the 455 days are scored with it (D340). The
+  estimate's oldest night reads the strain of the day before its window (D341). RYFT Age admits day inputs from
+  2026.12.3 only, so a stored week waits for its whole window to be rescored (D341). Overnight readings ≤ 0 are
+  dropped and a wearable night needs `hrv_ms > 0` (D342). No golden value moved.
+- **Codex r2, last round (2026-12-03).** The reconcile decides once per model version (0095, stored with the base),
+  so a retried rescore ends on the first run's base and rows; it rechecks the admitting grant under lockApply, so a
+  withdrawal mid-reconcile changes nothing (D340). RYFT Age computes and stores no week, and no live age, from a
+  window that still holds older-model rows: the stored newest week is held, else a locked card without progress
+  (D339, API changelog 2026-12-03).
+- **Open.** The strain scale's anchors on the female curve (D343). Nutrition's strain budget still uses the male
+  reference, so women's and unspecified accounts' refuel targets move (D343, owner's call). The MORNING_SCORE push
+  stops on phone-only in-bed nights (D340). The privacy policy PR that names sex for strain (the §3 sentence plus
+  its version in `NamesSexInStrain`, D343) is the owner's; sex counts only after it and a rescore, whose timing
+  under the 13 Dec–1 Jan model freeze the owner decides. The iOS app must show a `null`
+  recovery/readiness as "no score" and label `sleep_estimated` nights.
+- **On merge.** `deploy.yml` runs the migrate job (0095: two nullable `users` columns) and rolls the services; then
+  the one-off job with `--args=rescore,-days,455` per OPERATIONS.md → Rescoring → Every account on GCP (it reconciles
+  each account's learned sleep base first; log `sleep baseline reconciled`, `repeat` on a rerun). Until it has run,
+  stored RYFT Age weeks are served as stored. No flag change.
+
 ## RFT-196 German legal pages and public beta (2026-12-02, web D27)
 
 - **Done.** German privacy, terms, Impressum and support drafts, plus public beta pages in English

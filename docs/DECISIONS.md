@@ -9750,7 +9750,121 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
     (`ryftage.RescoreDays`). `rescore -days` takes 1–455 (default 455) and runs the engine in chunks of at most 400
     (D22's cap stays). **A stored week is neither rewritten nor deleted while its 91-day window holds a day row
     scored before 2026.12.1**; it is served as stored. So a partial or failed rescore loses no week: the same command
-    again finishes it. Weeks not stored are computed as before.
+    again finishes it. A week not stored whose window holds such a row is neither computed nor stored until the
+    rescore reaches it, and while yesterday's window holds one there is no live age: the newest closed week, when
+    stored, is the held headline (D351), else `locked` `not_enough_data` without `window` or `progress` (Codex #311
+    r2: a first materialization or a live age from mixed-version rows would be wrong and, once stored, kept).
+
+## D340 — Time in bed alone estimates Sleep (RFT-176, 2026-12-02)
+
+- **Rule.** Keep the 90 % fallback for Sleep and expose `sleep_estimated`. Exclude that performance from Recovery
+  and Readiness, and exclude estimated nights from the learned sleep base. A day with only estimated sleep does not
+  add to calibration's `W`. The Today target uses D291's wearable-night rule and the eligible check-in fallback.
+- **R2/P3.** 475 minutes in bed gives 427 estimated asleep and 89 performance. Recovery and Readiness go from
+  89 to null. With resting HR 60 alone and no baseline, both scores are 50. A current check-in of 60 drives the
+  target on a non-wearable night.
+- **What moves.** Recovery, Readiness, their calibration reason, and the learned base can change. Today selects its
+  target on read; the strain target is `null` on a day without a recovery and without an eligible check-in (the app
+  keeps its fixed band). The MORNING_SCORE push needs a recovery (`notify/service.go` counts the day `stale`
+  without one), so it stops on in-bed-only nights without HRV, resting HR or respiratory rate, the usual
+  phone-only case. RYFT Age keeps the stored in-bed union under D339. Whether to change the 90 % estimate remains
+  open.
+- **The learned base in the rollout (Codex #311 r1, finding 1).** An older model may have learned the base from
+  phone nights, and the weekly estimate keeps a stored base when it finds too few nights, so the rescore alone left
+  it. The rescore job now reconciles it first, per account (`ReconcileLearnedBase`): it
+  rescores the learner's window (30 dates through today and the day before) with the base in use and runs the
+  estimate on those rows. A confirmed estimate is stored as the weekly one is; an unconfirmed one is dropped
+  (`sleep_base_learned_min` / `_at` cleared) and a base not set by hand returns to 460. A base set by hand is never
+  changed, though its unconfirmed estimate is dropped too, so turning manual off cannot bring it back. The 455-day
+  range then runs with the base this leaves. It also resets a base learned from a watch the account no longer wears
+  (fewer than 14 measured nights in 30 days): the rule is "confirmed by measured nights", and the weekly estimate
+  learns again once there are enough. When the base moves and the range is shorter than the window (`-days` below
+  31), the range starts at the window, so no day keeps the old base. The weekly estimate keeps its "too few nights
+  keeps the base" rule (D67).
+- **One decision per rollout (Codex #311 r2, findings 1 and 3).** The window is scored with the base in use before
+  the estimate, and the base reaches recovery through sleep performance, so a retry that learned again from rows
+  scored with the new base could end on another one (nights near the recovery threshold of 67: 540 → 450, then 430).
+  The decision is therefore stored per model version: migration 0095 adds `users.sleep_base_reconciled_model` and
+  `_outcome`, written in the statement that sets or resets the base (`store.ReconcileSleepBase`). A rerun or a retry
+  for the same version gets the stored outcome back without rescoring the window or learning again, widens a short
+  range the same way, and so ends on the first run's base and rows; the decision is rechecked under the row lock, so
+  of two concurrent runs one decides. The next model version reconciles afresh; the weekly estimate ignores it. The
+  history read, the estimate and the write run in one transaction under lockApply, and with consent enforcement on
+  the grant that admitted the account must still be the current one: after a withdrawal (or a new grant) nothing
+  changes and the account fails with `ErrNoConsent` for this run.
+- **Rollback.** Revert D340 and rescore with the restored model to restore the previous scores and history inputs.
+  The optional API field can be absent, and the existing JSON keys need no migration. 0095's two columns stay
+  (nullable, read by nothing older); a rescore of a later model reconciles afresh.
+
+## D341 — Calendar history for baselines and Sleep (RFT-177, 2026-12-02)
+
+- **Rule.** Baselines and `W` use the preceding 30 calendar days. The learned Sleep base uses 30 dates through
+  today. Debt applies 0.7 decay per calendar night for seven nights, with missing nights contributing zero. The
+  planner uses seven calendar nights through today for debt and available efficiency readings.
+- **Vectors.** D2 gives 42 minutes of debt (was 60). D5 gives 0 (was 126). Planner efficiency is 95 % with
+  505 minutes in bed (was 85 % and 565). In the 40-day history with a ten-day gap, `W` is 20 and the HRV baseline
+  is 40 ms with or without stored empty rows.
+- **What moves.** Baselines, calibration, debt, need and scores that use them can change after a rescore.
+  The planner changes on read. The decay and window lengths stay fixed. Recalibration of the decay remains open.
+- **The learned base's window (Codex #311 r1, finding 4).** The estimate's candidates are the 30 dates through
+  today; the day before them is read for its strain only, so the oldest night is judged like the others (it used to
+  count as after an easy day).
+- **RYFT Age (Codex #311 r1, finding 2).** The calendar window also moves the resting-HR fallback (the baseline mean
+  on a day without its own resting HR) behind Strain and the heart-zone minutes. RYFT Age's input floor
+  (`ryftage.FirstZoneModel`) is now 2026.12.3, not 2026.12.1: a day row of an older model is unrescored, so a stored
+  week whose window holds one is served as stored (D339's hold) until the rescore reaches all 91 days, and a
+  partially rescored week never mixes the two fallbacks. Chosen over keeping the old row-count fallback for the zone
+  input: that would keep a second history read and a rule nothing else uses, for one rollout. The cost is that
+  stored weeks wait for the rescore after the deploy, as they did for 2026.12.1. The API's heart-zone keys keep
+  their 2026.12.1 floor (`scoring.HeartZoneModel`): a single day mixes nothing.
+- **Rollback.** Revert the calendar bounds and rescore with the restored model. Both models read the same rows.
+
+## D342 — Use one source per overnight signal (A-23, 2026-12-02)
+
+- **Rule.** For each of SDNN, respiratory rate and SpO₂, average the sleep winner's samples in the overnight
+  window. If that source has none or the night has no sleep record, use the source with the most samples of
+  that type, with ties ordered by source name. Resting HR continues to use D351.
+- **Vector.** Three watch readings at 42 ms and 24 ring readings at 70 ms previously gave 66.9 ms.
+  Ring sleep gives 70.0 ms, watch sleep gives 42.0 ms, and a night without sleep gives 70.0 ms.
+- **Unusable readings (Codex #311 r1, finding 3).** A reading ≤ 0 is none: it neither ranks a source nor enters the
+  mean, and a night with no usable reading has `null`. Five zeros from the sleep winner beside two ring readings of
+  55 and 57 ms gave 0.0 ms; they now give 56.0. The wearable-night rule (`wearableNightSQL`) needs `hrv_ms > 0`, so a
+  stored 0 from an older model makes no wearable night.
+- **What moves.** Overnight readings, their baselines, Recovery and Readiness may change on multi-device nights
+  and on nights with zero readings. Comparing readings from different devices on successive nights remains open.
+- **Rollback.** Revert the source selection and rescore with the restored model to return to pooled readings.
+
+## D343 — Use the profile sex for heart-rate strain (RFT-183, 2026-12-02)
+
+- **Rule.** One set of coefficients feeds coaching and scoring. Day and workout TRIMP and the Fitness RPE
+  fallback use 0.64 / 1.92 for male, 0.86 / 1.67 for female and RYFT’s 0.75 / 1.795 midpoint otherwise.
+  The profile's sex counts only once the account's current consent is to a policy version that names sex for
+  strain (`model.NamesSexInStrain`); that list is empty today, so every account gets the midpoint until then.
+  The profile-body consent (`model.NamesProfileBody`, D310) does not open it: its §3 lists sex's uses as resting
+  energy and RYFT Age only, and an Art. 9(2)(a) consent must name the purpose (security-privacy review, round 2).
+  The effective intensity floor and scale of 80 stay fixed.
+- **S1.** At 75 % heart-rate reserve for 60 minutes (resting HR 60, max HR 190), male gives 92.07 TRIMP and
+  14.4 Strain, female gives 104.73 and 15.3, and the midpoint gives 99.27 and 14.9.
+- **What moves now.** Every account moves to the midpoint: men's Strain rises by about 0.5 in S1 (14.4 → 14.9),
+  women's by about 0.5 as well (from the male curve's 14.4 to the midpoint's 14.9, not to 15.3). A 60-minute
+  rated workout at RPE 8 counts 123.1 TRIMP in Fitness for everyone. The higher Strain can raise the next night's
+  need by the existing three minutes per point and increase the Readiness penalty; workout loads and Fitness load
+  rise too. Nutrition's strain budget (`nutrition/score/strain_budget.go`) still compares workout strain with the
+  male curve's 0.7317 TRIMP/min at 60 % HRR, so the same session's higher midpoint Strain raises its intensity
+  weight and can move refuel and carb targets.
+- **When the policy ships.** The privacy policy PR (the owner's) adds the §3 sentence that names sex for strain
+  and adds its version to `NamesSexInStrain` in the same PR (and updates the published-versions pin in
+  `scoring/profile_test.go`, which fails until it does); a rescore then moves accounts consenting to that
+  version and with a profile sex to their curve (men back to 14.4, women to 15.3 in S1). The 13 Dec–1 Jan model
+  freeze applies to that rescore's timing; the owner decides when it runs.
+- **Open.** The scoring scientist calibrated the scale of 80 and its anchors on the male curve. Validation of the
+  anchors on the female curve remains open. A per-sex reference in Nutrition's strain budget is the Nutrition
+  owner's call. Once sex counts, a sex change (or a consent that lets it count) moves stored days and workout
+  loads only after a recompute or rescore, while the Fitness rating fallback reads the current sex at once. Sex is
+  not re-checked under the consent lock at save (accepted, review round 2 item 3). Coaching's load reads sex from
+  the n2r profile outside `StrainSex` and without a consent check, and neither privacy text names sex for training
+  load; that is pre-existing, out of scope here (item 4) and needs its own ticket.
+- **Rollback.** Revert the scoring change and rescore with the restored model to return to the male curve.
 
 ## D344 — Coaching macros fit the energy budget (RFT-173, 2026-12-02)
 

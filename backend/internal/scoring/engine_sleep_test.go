@@ -136,6 +136,36 @@ func TestEngineLearnsSleepBase(t *testing.T) {
 	}
 }
 
+// Codex #311 r1: the window is the 30 dates through today (10-02 … 10-31), and its oldest night is judged by the day
+// before it (10-01), which lies outside. 14 measured nights (10-02 … 10-15) and 7 green ones (10-02 … 10-08); 10-01
+// was a hard day (strain 15), so the 10-02 night does not qualify and 6 are too few. 10-01's own green night lies
+// outside the window and is never a candidate.
+func TestEngineLearnedBaseReadsTheStrainBeforeItsWindow(t *testing.T) {
+	st, engine, user := engineStore(t)
+	ctx := context.Background()
+	easy, hard, asleep := 5.0, 15.0, 500
+	for k := range 15 {
+		day := time.Date(2026, 10, 1+k, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+		strain, recovery := easy, 80
+		if k == 0 {
+			strain = hard
+		}
+		if k > 7 {
+			recovery = 50
+		}
+		row := model.DailyScore{Day: day, Strain: &strain, Recovery: &recovery, SleepActualMin: &asleep}
+		if _, err := st.UpsertDailyScore(ctx, user, store.ScoreRow{DailyScore: row}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := engine.LearnBaseline(ctx, user, "2026-10-31"); err != nil || out != LearnInsufficient {
+		t.Fatalf("learned: %s %v; want insufficient (6 qualifying nights after the hard 10-01)", out, err)
+	}
+	if u, _, _ := st.GetUser(ctx, user); u.SleepBaseLearnedMin != nil || u.SleepBaseSource == model.BaseLearned {
+		t.Fatalf("nothing learned: %+v", u)
+	}
+}
+
 // The morning hook: today's first recovery after a night with sleep calls it
 // once, with the user and the day only; a rescore of today, and past days, never.
 // "Today" is the user's local date. The engine reads the wall clock, so the

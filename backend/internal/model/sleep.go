@@ -30,16 +30,17 @@ type SleepStage struct {
 
 // SleepSummary is one night as the Sleep screen shows it.
 type SleepSummary struct {
-	Start        time.Time    `json:"start"`
-	End          time.Time    `json:"end"`
-	TotalMin     int          `json:"total_min"`  // asleep
-	InBedMin     int          `json:"in_bed_min"` // asleep + awake + time to fall asleep
-	Efficiency   int          `json:"efficiency"` // total / in bed, 0..100
-	Stages       []SleepStage `json:"stages"`     // always deep, light, rem, awake in that order
-	Quality      int          `json:"quality"`    // 0..100: 0.6·performance + 0.2·efficiency + 0.2·restorative
-	QualityLabel string       `json:"quality_label"`
-	Restorative  int          `json:"restorative"` // 0..100, deep + REM against 40 % of sleep
-	HasStages    bool         `json:"has_stages"`  // false: the source recorded no stages, deep/light/rem are 0
+	Start          time.Time    `json:"start"`
+	End            time.Time    `json:"end"`
+	TotalMin       int          `json:"total_min"`  // asleep
+	InBedMin       int          `json:"in_bed_min"` // asleep + awake + time to fall asleep
+	Efficiency     int          `json:"efficiency"` // total / in bed, 0..100
+	Stages         []SleepStage `json:"stages"`     // always deep, light, rem, awake in that order
+	Quality        int          `json:"quality"`    // 0..100: 0.6·performance + 0.2·efficiency + 0.2·restorative
+	QualityLabel   string       `json:"quality_label"`
+	Restorative    int          `json:"restorative"` // 0..100, deep + REM against 40 % of sleep
+	SleepEstimated bool         `json:"sleep_estimated,omitempty"`
+	HasStages      bool         `json:"has_stages"` // false: the source recorded no stages, deep/light/rem are 0
 }
 
 // SleepInterval is one bar of the hypnogram.

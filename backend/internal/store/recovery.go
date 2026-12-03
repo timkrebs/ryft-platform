@@ -74,7 +74,9 @@ func (s *Store) RecoveryEnabled(ctx context.Context, user uuid.UUID) (bool, erro
 // regularity's nights and the readiness path all use it, D291): DailyScore.recovery is not null, and the night
 // ending on the day has asleep stages (a segment of stage asleep, core, deep or rem ending in scoring's night window,
 // from D−1 20:00 to D 13:00 on the user's local clock; an inbed-only night, the iPhone's, has none) or an
-// overnight HRV (hrv_ms, the sleep-window value scoring stores). A resting heart rate alone does not make one: a
+// overnight HRV above zero (hrv_ms, the sleep-window value scoring stores; an older model could store 0 from a zero
+// reading, which is none; COALESCE keeps the rule true or false, never NULL, since DailyScores scans it into a
+// bool). A resting heart rate alone does not make one: a
 // watch worn by day writes it every day. sleep_has_stages (core, deep or rem seen when it was scored) and hrv_ms
 // answer first, so the sleep_segments lookup (index sleep_user_end) runs only for a day with a recovery and neither.
 //
@@ -86,7 +88,7 @@ func (s *Store) RecoveryEnabled(ctx context.Context, user uuid.UUID) (bool, erro
 // time under the offset before the transition and a repeated one under the offset after it. That cannot matter
 // here: 20:00 and 13:00 fall in no current zone's transition (clocks change between 00:00 and 03:00 local).
 // TestWearableNightWindowIsScoringsOnClockChangeDays pins both ends for Europe/Berlin on both clock-change days.
-const wearableNightSQL = `d.recovery IS NOT NULL AND (d.sleep_has_stages OR d.hrv_ms IS NOT NULL OR EXISTS (
+const wearableNightSQL = `d.recovery IS NOT NULL AND (d.sleep_has_stages OR COALESCE(d.hrv_ms > 0, false) OR EXISTS (
 	SELECT 1 FROM sleep_segments g WHERE g.user_id = d.user_id AND g.stage IN ('asleep', 'core', 'deep', 'rem')
 	AND g.end_at >= (((d.day - 1)::timestamp + interval '20 hours') AT TIME ZONE (SELECT u.tz FROM users u WHERE u.id = d.user_id))
 	AND g.end_at < ((d.day::timestamp + interval '13 hours') AT TIME ZONE (SELECT u.tz FROM users u WHERE u.id = d.user_id))))`

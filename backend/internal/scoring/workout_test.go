@@ -19,11 +19,11 @@ func TestHRRZoneBoundaries(t *testing.T) {
 }
 
 func TestLoadFromAverageCreditsOneZone(t *testing.T) {
-	r := LoadFromAverage(155, 50, 190, 60*time.Minute) // 75 % HRR → zone 3 (70-80)
+	r := LoadFromAverage(155, 50, 190, 60*time.Minute, nil) // 75 % HRR → zone 3 (70-80)
 	if r.ZoneMinutes != [5]float64{0, 0, 60, 0, 0} || r.Minutes != 60 {
 		t.Fatalf("zones %v minutes %.0f", r.ZoneMinutes, r.Minutes)
 	}
-	if r.Score != StrainFromAverage(155, 50, 190, 60*time.Minute) {
+	if r.Score != StrainFromAverage(155, 50, 190, 60*time.Minute, nil) {
 		t.Fatal("LoadFromAverage and StrainFromAverage must agree")
 	}
 }

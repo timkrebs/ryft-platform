@@ -758,21 +758,15 @@ func TestCurrentConsentSQLHoldsItsUserParameterOnce(t *testing.T) {
 	}
 }
 
-const ageInputModel = "2026.12.1"
+// ageInputModel is the route's floor (cmd/api/age.go admits ryftage.FirstZoneModel or later).
+const ageInputModel = ryftage.FirstZoneModel
 
 func admitTestAgeDay(row ageDayRow) ryftage.Day {
 	return admitAgeDay(row, AgeRead{
 		BirthYear: 1990,
 		Location:  time.UTC,
 		HasZoneModel: func(version string) bool {
-			switch version {
-			case "2026.11.3":
-				return ryftage.FirstZoneModel == "2026.11.3"
-			case ageInputModel, "2026.12.3":
-				return true
-			default:
-				return false
-			}
+			return version == ageInputModel
 		},
 	})
 }
@@ -789,11 +783,11 @@ func ageTestRow(day time.Time) ageDayRow {
 
 func TestAgeDayInputModelFloor(t *testing.T) {
 	day := time.Date(2026, 11, 29, 0, 0, 0, 0, time.UTC)
-	for _, version := range []*string{nil, ptr("garbage"), ptr("2026.11.3"), ptr(ageInputModel), ptr("2026.12.3")} {
+	for _, version := range []*string{nil, ptr("garbage"), ptr("2026.11.3"), ptr("2026.12.1"), ptr("2026.12.2"), ptr(ageInputModel)} {
 		row := ageTestRow(day)
 		row.version, row.day.RestingHR = version, ptr(62.0)
 		d := admitTestAgeDay(row)
-		want := version != nil && (*version == ageInputModel || *version == "2026.12.3")
+		want := version != nil && *version == ageInputModel
 		if (d.ZoneMinutes != nil) != want || (d.AwakeHR == 300) != want ||
 			(d.RestingHR != nil) != want || (d.Night != nil) != want || d.Steps != 8000 {
 			label := "<nil>"

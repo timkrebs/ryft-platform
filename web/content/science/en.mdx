@@ -1,11 +1,11 @@
 ---
 title: 'How RYFT calculates its scores'
-description: 'Every formula, weight, baseline and band behind Readiness, Recovery, Strain and Sleep, for scoring model 2026.12.2.'
-model: '2026.12.2'
+description: 'Every formula, weight, baseline and band behind Readiness, Recovery, Strain and Sleep, for scoring model 2026.12.3.'
+model: '2026.12.3'
 checked: '2026-12-02'
 ---
 
-This page describes scoring model **2026.12.2**, as documented in the RYFT platform's scoring reference on 2 December 2026. Every score RYFT stores carries the version of the model that computed it, so a number on this page and a number in the app can always be matched up.
+This page describes scoring model **2026.12.3**, as documented in the RYFT platform's scoring reference on 2 December 2026. Every score RYFT stores carries the version of the model that computed it, so a number on this page and a number in the app can always be matched up.
 
 The constants are starting points. They are pinned by tests, and the beta will tune them; each change gets a new model version (see [Model versions](#versions)).
 
@@ -22,13 +22,13 @@ Hours rather than days, because a watch charges for an hour and the phone's samp
 
 When a watch and a second tracker record the same workout, it is shown once, and a copy that a tracker re-wrote is merged into one.
 
-HRV, resting heart rate, respiratory rate and blood oxygen are a few readings per night that are averaged (or the latest is taken). A second source moves them slightly but never doubles them, so they are not de-duplicated.
+HRV, respiratory rate and blood oxygen each use one source per night. When the source that tracked your sleep has readings of that type, the average uses only those readings. Otherwise the source with the most readings of that type supplies the average, with ties settled by source name. Resting heart rate uses the latest available reading from that day or the previous day.
 
-Without any heart rate (an iPhone alone, or a tracker that doesn't share it with Apple Health), Strain, Recovery and Readiness stay empty, and an info card says what is missing.
+If your phone records only time in bed, Sleep is estimated and that estimate does not count toward Recovery and Readiness. They use whatever HRV, resting heart rate and respiratory rate you have, and stay empty only when none of these exists. An info card explains which scores a heart-rate source can help fill.
 
 <h2 id="baselines">Baselines and calibration</h2>
 
-Recovery compares each overnight signal with **your own previous 30 scored days**, as a z-score: how many standard deviations tonight's value is from your mean.
+Recovery compares each overnight signal with **your own readings from the previous 30 calendar days**, as a z-score: how many standard deviations tonight's value is from your mean.
 
 <Formula tex={String.raw`z = \frac{x - \bar{x}_{30}}{\sigma_{30}}`} />
 
@@ -45,7 +45,7 @@ Each overnight signal becomes a sub-score from 0 to 100 through a logistic curve
 
 <Formula tex={String.raw`s(z) = \frac{100}{1 + e^{-1.2\,z}}`} />
 
-Last night's sleep performance (0–100, see [Sleep](#sleep)) enters as it is. Recovery is the weighted mean of the sub-scores that exist, rounded and kept between 1 and 100:
+Last night's sleep performance (0–100, see [Sleep](#sleep)) enters when sleep was measured. Recovery is the weighted mean of the available sub-scores, rounded and kept between 1 and 100.
 
 <Formula tex={String.raw`\text{Recovery} = \frac{\sum_k w_k\, s_k}{\sum_k w_k}`} />
 
@@ -68,7 +68,7 @@ The penalty applies only when yesterday's strain was above 14 **and** today's re
 
 <Formula tex={String.raw`P = \operatorname{round}\!\left(10 \cdot \frac{\text{Strain}_{\text{yesterday}} - 14}{7}\right)`} />
 
-- Without a night of sleep, Readiness is Recovery alone; without Recovery there is no Readiness.
+- With missing or estimated sleep, Readiness starts from Recovery alone and applies the same penalty. Readiness is empty without Recovery.
 - The word under the greeting: **balanced** from 67, **strained** from 34 to 66, **depleted** below 34, and **calibrating** while fewer than 7 nights of baseline exist.
 
 <h2 id="strain">Strain (0–21)</h2>
@@ -77,18 +77,18 @@ Strain measures the load your heart carried, from heart-rate reserve (HRR): wher
 
 <Formula tex={String.raw`\text{HRR} = \frac{\text{HR} - \text{HR}_{\text{rest}}}{\text{HR}_{\max} - \text{HR}_{\text{rest}}}, \qquad i = \frac{\max(0,\ \text{HRR} - 0.25)}{0.75}`} />
 
-Below 25 % of your reserve (sitting, an easy stroll) earns nothing. Each minute adds Banister's training impulse, and the day's total is compressed onto 0–21, so the last points are much harder to earn than the first:
+Below 25 % of your reserve (sitting, an easy stroll) earns nothing. Each minute adds Banister's training impulse, and the day's total is compressed onto 0–21, so the last points are much harder to earn than the first.
 
-<Formula tex={String.raw`\text{TRIMP} = \sum_{\text{minutes}} i \cdot 0.64\, e^{1.92\, i}, \qquad \text{Strain} = 21 \cdot \left(1 - e^{-\text{TRIMP}/80}\right)`} />
+<Formula tex={String.raw`\text{TRIMP} = \sum_{\text{minutes}} i \cdot a\, e^{b\, i}, \qquad \text{Strain} = 21 \cdot \left(1 - e^{-\text{TRIMP}/80}\right)`} />
 
-Gaps of more than 5 minutes between samples count nothing: the watch was off. Calibration points:
+The coefficients (a and b) are Banister's 0.64 and 1.92 for male, and 0.86 and 1.67 for female. Your profile's sex counts only once you have agreed to a privacy policy version that names it for strain; no version does yet. Until then, and whenever sex is unspecified, RYFT uses the midpoint of the two for everyone, 0.75 and 1.795: RYFT's own choice, not a published value. The scale (80) was set on the male curve; checking it for the female curve is open. Like a changed maximum heart rate, a changed sex does not rescore past days by itself. Each sample credits up to 5 minutes.
 
-| Day | Strain |
-| --- | --- |
-| Sitting all day | ≈ 0 |
-| An hour's brisk walk | ≈ 2 |
-| A 60-minute run at 75 % HRR | ≈ 14 |
-| A two-hour race effort | ≈ 20 |
+| Day | Male | Female | Midpoint |
+| --- | --- | --- | --- |
+| Sitting all day | 0.0 | 0.0 | 0.0 |
+| A 60-minute walk at 40 % HRR | 2.8 | 3.5 | 3.1 |
+| A 60-minute run at 75 % HRR | 14.4 | 15.3 | 14.9 |
+| A two-hour race effort at 85 % HRR | 20.4 | 20.6 | 20.5 |
 
 The same integration counts minutes in five zones of heart-rate reserve: 50–60, 60–70, 70–80, 80–90 and 90 % and above. Each workout gets its own strain over its own window.
 
@@ -114,7 +114,7 @@ The estimated one-rep max (Epley, reps capped at 12) is your best of the 90 days
 
 <Formula tex={String.raw`\text{need} = \text{base} + \min(60,\ 3 \cdot \text{Strain}_{\text{yesterday}}) + \min(60,\ 0.3 \cdot \text{debt}) - \text{naps}_{\text{yesterday}}`} />
 
-Debt is the shortfall over the last 7 nights, each night counting 0.7 times the one after it. Yesterday's naps are credited up to 90 minutes.
+Debt is the shortfall over the previous 7 calendar nights. Each night weighs 0.7 times as much as the next night. A missing night contributes zero. Yesterday's naps are credited up to 90 minutes.
 
 **Performance** is what you got against what you needed, capped at 100 %. If a source records only time in bed, 90 % of it counts as asleep.
 
@@ -128,7 +128,7 @@ Efficiency is time asleep over time in bed. Without stage data, restorative equa
 
 **Consistency** is 100 − 0.5 × (standard deviation of bedtime + of wake time), in minutes, over the last 7 nights with at least 5 of them recorded: going to bed and getting up within ±15 minutes gives 85, within ±45 minutes 55.
 
-**The base** is learned every Sunday from your good nights: of the last 30 scored days, a night counts when that morning's recovery was 67 or more after a day with strain below 10. With at least 14 nights of sleep and 7 that count, the base becomes their median time asleep, kept between 6 h and 9 h 30 min. Until then it is 7 h 40 min. A base you set by hand always wins.
+**The base** is learned every Sunday from your good nights: of the last 30 calendar days through today, a measured night counts when that morning's recovery was 67 or more after a day with strain below 10. With at least 14 measured nights and 7 that count, the base becomes their median time asleep, kept between 6 h and 9 h 30 min. Until then it is 7 h 40 min. A base you set by hand always wins.
 
 <h2 id="journal">Journal: habits and the morning after</h2>
 
@@ -144,7 +144,7 @@ A habit unlocks with at least **5 days with and 5 without** a scored recovery. T
 
 <h2 id="versions">Model versions: no silent changes</h2>
 
-The model has a version, year.month.n, currently **2026.12.2**. Scoring writes it on every daily score and every workout it puts a load on.
+The model has a version, year.month.n, currently **2026.12.3**. Scoring writes it on every daily score and every workout it puts a load on.
 
 - **The bump rule:** any change that moves a stored number (a formula, a constant, a source rule, a new input) gets a new version in the same change, with a changelog entry in English and German that lists the metrics it moves. A refactor that keeps every number does not.
 - After a new version, history is scored again with it, so old and new days are comparable.

@@ -119,6 +119,23 @@ func NamesRyftAge(version string) bool {
 	return false
 }
 
+// Space-separated policy versions whose text names sex among the inputs to Strain (the heart-rate weighting and the
+// rated-workout load), a purpose of its own under Art. 9(2)(a): 2026-11-28 and 2026-12-01 list sex's uses as resting
+// energy and RYFT Age only. No published version names it yet. The policy PR that adds the section 3 sentence adds its
+// version here, in the same PR as its text, and every later privacy policy PR adds its version too: a missing version
+// scores Strain at the midpoint for every account consenting to it (D310).
+const sexInStrainPolicyVersions = ""
+
+// NamesSexInStrain reports whether the policy version covers the profile sex as a Strain input.
+func NamesSexInStrain(version string) bool {
+	for named := range strings.FieldsSeq(sexInStrainPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
 // RyftAgeAdultYears is how many calendar years must lie between the birth year and a date's year before RYFT Age or
 // the per-day heart-zone values may be computed for that date (D336). RYFT stores the birth year only, so in the year
 // someone turns 18 it cannot tell 17 from 18: 19 years by the calendar means certainly 18.

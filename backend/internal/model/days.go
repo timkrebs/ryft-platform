@@ -26,6 +26,7 @@ type DailyScore struct {
 	Readiness        *int     `json:"readiness"` // 1..100, the Today headline
 	State            string   `json:"state"`     // State* constant
 	Recovery         *int     `json:"recovery"`
+	WearableNight    bool     `json:"-"` // store.wearableNightSQL, for the strain target
 	Strain           *float64 `json:"strain"`
 	Steps            *int     `json:"steps"`        // day total, null without step samples
 	ActiveKcal       *int     `json:"active_kcal"`  // day total of active energy, null without samples
@@ -36,6 +37,7 @@ type DailyScore struct {
 	SleepPerformance *int     `json:"sleep_performance"`
 	SleepNeedMin     *int     `json:"sleep_need_min"`
 	SleepActualMin   *int     `json:"sleep_actual_min"`
+	SleepEstimated   bool     `json:"sleep_estimated,omitempty"`
 	SleepDebtMin     *int     `json:"sleep_debt_min"`
 	// The need term by term (M4): need = base + strain + debt − nap credit.
 	SleepNeedBaseMin   *int     `json:"sleep_need_base_min"`

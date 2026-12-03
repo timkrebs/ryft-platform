@@ -69,9 +69,10 @@ func scoringDayOffset(d time.Time, days int) time.Time {
 
 // overnight is what loadNight read for a day: its night from one source
 // (SplitDay), the nap credits of the day and the day before, and the
-// overnight signals (not de-duplicated: SCORING.md → What is left alone).
+// overnight signals (one source per signal, D342).
 type overnight struct {
 	sleep                SleepTotals
+	sleepSource          *string
 	napMin, napYesterday int
 	hrv, resp, spo2, rhr *float64
 	rhrCarried           bool
@@ -90,9 +91,9 @@ func (e *Engine) loadNight(ctx context.Context, userID uuid.UUID, d time.Time) (
 	}
 	n := splitSleep(segs, d)
 	from, to = overnightWindow(n.sleep, d)
-	n.hrv = e.mean(ctx, userID, model.SampleHRVSDNN, from, to)
-	n.resp = e.mean(ctx, userID, model.SampleRespiratoryRate, from, to)
-	n.spo2 = e.mean(ctx, userID, model.SampleSpO2, from, to)
+	n.hrv = e.mean(ctx, userID, model.SampleHRVSDNN, from, to, n.sleepSource)
+	n.resp = e.mean(ctx, userID, model.SampleRespiratoryRate, from, to, n.sleepSource)
+	n.spo2 = e.mean(ctx, userID, model.SampleSpO2, from, to, n.sleepSource)
 	n.rhr, n.rhrCarried = e.restingHR(ctx, userID, d)
 	return n, nil
 }
@@ -116,7 +117,12 @@ func (e *Engine) restingHR(ctx context.Context, userID uuid.UUID, d time.Time) (
 func splitSleep(segs []model.SleepSegment, d time.Time) overnight {
 	nightSegs, napMin := SplitDay(segs, d)
 	_, napYesterday := SplitDay(segs, scoringDayOffset(d, -1))
-	return overnight{sleep: SummarizeSleep(nightSegs), napMin: napMin, napYesterday: napYesterday}
+	n := overnight{sleep: SummarizeSleep(nightSegs), napMin: napMin, napYesterday: napYesterday}
+	if len(nightSegs) > 0 {
+		source := nightSegs[0].Source
+		n.sleepSource = &source
+	}
+	return n
 }
 
 // overnightWindow is where the overnight signals are averaged: the night as
@@ -140,7 +146,7 @@ type baselineSet struct {
 }
 
 // baselines draws the personal baselines from hist (ScoreHistory: the stored
-// days before the day that starts at d, newest first), with yesterday's strain
+// rows in the 30 calendar days before d, newest first), with yesterday's strain
 // and the bedtimes of the last 7 nights; sleep is the day's own night.
 func baselines(hist []store.History, sleep SleepTotals, d time.Time) baselineSet {
 	var b baselineSet
@@ -186,18 +192,26 @@ type sleepScores struct {
 // sleepNeed is the night's need term by term (SCORING.md → Sleep) and, for a
 // night with sleep, its performance against that need and its quality; the
 // consistency needs 5 of the last 7 nights (SleepConsistency).
-func sleepNeed(baseMin int, hist []store.History, b baselineSet, n overnight, loc *time.Location) sleepScores {
-	s := sleepScores{debt: SleepDebtFrom(hist)}
+func sleepNeed(baseMin int, hist []store.History, b baselineSet, n overnight, day time.Time) sleepScores {
+	s := sleepScores{debt: SleepDebtFrom(day.Format(dayLayout), hist)}
 	s.need = SleepNeedParts(baseMin, b.yesterdayStrain, s.debt, n.napYesterday)
 	if n.sleep.AsleepMin > 0 {
 		p := SleepPerformance(n.sleep.AsleepMin, s.need.Total())
 		q, _ := NightQuality(n.sleep.AsleepMin, InBedMinutes(n.sleep), n.sleep.DeepMin, n.sleep.REMMin, n.sleep.HasStages, p)
 		s.performance, s.quality = &p, &q
 	}
-	if c, ok := SleepConsistency(b.bedtimes, loc); ok {
+	if c, ok := SleepConsistency(b.bedtimes, day.Location()); ok {
 		s.consistency = &c
 	}
 	return s
+}
+
+// measuredSleepPerformance is the sleep input shared by Recovery and Readiness (D340).
+func measuredSleepPerformance(sleep SleepTotals, performance *int) *int {
+	if sleep.InBedOnly {
+		return nil
+	}
+	return performance
 }
 
 // recoveryOf scores the night's signals against their baselines (Recovery).
@@ -207,7 +221,7 @@ func recoveryOf(n overnight, b baselineSet, sleepPerf *int) RecoveryResult {
 		LnHRVBase:        b.lnHRVBase,
 		RHRBase:          b.rhrBase,
 		RespBase:         b.respBase,
-		SleepPerformance: sleepPerf,
+		SleepPerformance: measuredSleepPerformance(n.sleep, sleepPerf),
 	})
 }
 
@@ -259,7 +273,7 @@ type strainDay struct {
 // scores its strength sessions and stores every workout's load, in that order.
 // Active time only when granted (p.activeGrant != nil): otherwise it stays nil. The heart-zone minutes and
 // hr_minutes_awake (D334) only under p.heartZoneGrant, from the same points, rhr and maxHR as Strain.
-func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, p *dayScore) (strainDay, error) {
+func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, sex *string, p *dayScore) (strainDay, error) {
 	var out strainDay
 	dayStart, dayEnd := localDay(d)
 	hrSamples, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, dayStart, dayEnd)
@@ -268,7 +282,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 	}
 	hr := collapseHeartRate(DedupSources(hrSamples))
 	points := hrPoints(hr)
-	out.hr = Strain(points, rhr, maxHR)
+	out.hr = Strain(points, rhr, maxHR, sex)
 
 	// Cross-source duplicates before the sessions: a session attaches to a
 	// workout the user sees, so the hiding must be decided first (D147, D60;
@@ -312,10 +326,10 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 		return out, err
 	}
 	out.hrWorkouts = HRCoveredWorkouts(hr, append(before, out.workouts...))
-	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR); err != nil {
+	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR, sex); err != nil {
 		return out, err
 	}
-	return out, e.crossingLoads(ctx, userID, day, d, before, maxHR)
+	return out, e.crossingLoads(ctx, userID, day, d, before, maxHR, sex)
 }
 
 // crossingLoads stores again the load of the day before's workouts whose
@@ -327,7 +341,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 // its stored load instead of the average heart rate's. Each workout keeps the
 // resting HR of its own start date (strainRHROn), so the number is the one
 // that date's rollup stores, whichever of the two is scored last.
-func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string, d time.Time, before []model.Workout, maxHR float64) error {
+func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string, d time.Time, before []model.Workout, maxHR float64, sex *string) error {
 	dayStart, _ := localDay(d)
 	var crossing []model.Workout
 	for _, w := range before {
@@ -342,11 +356,11 @@ func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string
 	if err != nil {
 		return err
 	}
-	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR)
+	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR, sex)
 }
 
 // workoutLoads stores each workout's load (workoutLoad) with its strain.
-func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64) error {
+func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64, sex *string) error {
 	for _, w := range workouts {
 		// Each workout loads its own window rather than filtering the day's
 		// samples (D22): a 23:20–00:40 run must count its minutes after midnight too,
@@ -357,7 +371,7 @@ func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []
 		if err != nil {
 			return err
 		}
-		load := workoutLoad(w, around, rhr, maxHR)
+		load := workoutLoad(w, around, rhr, maxHR, sex)
 		if err := e.st.SetWorkoutLoad(ctx, userID, w.ID, strainOf(load, w), load.TRIMP, load.ZoneMinutes, ModelVersion); err != nil {
 			return err
 		}
@@ -369,13 +383,13 @@ func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []
 // to its window, WorkoutSamples). Without a usable interval inside it there is no
 // curve to integrate, so the load comes from the workout's average heart rate
 // over its whole duration (D9); without either it is zero.
-func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64) StrainResult {
+func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64, sex *string) StrainResult {
 	inWindow := hrPoints(WorkoutSamples(w, around))
 	switch {
 	case hasHeartRateInterval(inWindow):
-		return Strain(inWindow, rhr, maxHR)
+		return Strain(inWindow, rhr, maxHR, sex)
 	case w.AvgHR != nil:
-		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start))
+		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start), sex)
 	}
 	return StrainResult{}
 }
@@ -509,11 +523,11 @@ func sleepNight(day string, sleep SleepTotals, perf *int) store.SleepNight {
 	start, end, inBed := sleep.Start.UTC(), sleep.End.UTC(), InBedMinutes(sleep)
 	return store.SleepNight{Day: day, Start: &start, End: &end, TotalMin: &sleep.AsleepMin,
 		InBedMin: &inBed, DeepMin: &sleep.DeepMin, LightMin: &sleep.CoreMin, REMMin: &sleep.REMMin,
-		AwakeMin: &sleep.AwakeMin, HasStages: sleep.HasStages, Performance: perf}
+		AwakeMin: &sleep.AwakeMin, HasStages: sleep.HasStages, InBedOnly: sleep.InBedOnly, Performance: perf}
 }
 
 // calibration is the counts behind baseline_days, and why the day calibrates.
-// The window is the stored rows the baselines were drawn from that hold any
+// The window counts rows in the previous 30 calendar dates that hold any
 // data, not the nights with a value: a phone-only month is 30 days of steps
 // without an HRV; a new account has none, even after a range stored empty days
 // for it. The day's own signals count too: the first night of a new source is
@@ -534,7 +548,7 @@ func scoreRow(p dayScore) store.ScoreRow {
 	if p.rec.Score > 0 {
 		recovery = &p.rec.Score
 	}
-	readiness, penalty, state := readinessOf(p.rec, s.performance, p.base.yesterdayStrain)
+	readiness, penalty, state := readinessOf(p.rec, measuredSleepPerformance(sleep, s.performance), p.base.yesterdayStrain)
 	strain, load := strainScore(p.strain.hr, p.strain.strength)
 	var actual *int
 	if sleep.AsleepMin > 0 {
@@ -547,8 +561,8 @@ func scoreRow(p dayScore) store.ScoreRow {
 		Day: p.day, Readiness: readiness, State: state, Recovery: recovery, Strain: strain, Steps: p.steps, ActiveKcal: p.kcal,
 		ActiveMin:        p.strain.active,
 		RestingKcal:      p.restingKcal,
-		SleepPerformance: s.performance,
-		SleepNeedMin:     &need, SleepActualMin: actual, SleepDebtMin: &s.debt,
+		SleepPerformance: s.performance, SleepEstimated: sleep.InBedOnly,
+		SleepNeedMin: &need, SleepActualMin: actual, SleepDebtMin: &s.debt,
 		HRVms: p.night.hrv, RHR: p.night.rhr, RespRate: p.night.resp, SpO2: p.night.spo2,
 		HRVBaselineMS: HRVBaselineMS(p.base.lnHRVBase), RHRBaseline: RHRBaseline(p.base.rhrBase),
 		BaselineDays: min(hrvDays, rhrDays), BaselineHRVDays: &hrvDays, BaselineRHRDays: &rhrDays,

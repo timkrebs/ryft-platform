@@ -80,14 +80,14 @@ func TestStrainScale(t *testing.T) {
 	start := time.Date(2026, 10, 18, 8, 0, 0, 0, time.UTC)
 	const rhr, maxHR = 50.0, 190.0
 
-	rest := Strain(hrSeries(start, 600, 60), rhr, maxHR)  // 10h at ~7% HRR
-	tempo := Strain(hrSeries(start, 60, 155), rhr, maxHR) // 60 min at 75% HRR
-	race := Strain(hrSeries(start, 120, 170), rhr, maxHR) // 2h at 86% HRR
+	rest := Strain(hrSeries(start, 600, 60), rhr, maxHR, ptrTo("male"))  // 10h at ~7% HRR
+	tempo := Strain(hrSeries(start, 60, 155), rhr, maxHR, ptrTo("male")) // 60 min at 75% HRR
+	race := Strain(hrSeries(start, 120, 170), rhr, maxHR, ptrTo("male")) // 2h at 86% HRR
 
 	if rest.Score > 0.5 {
 		t.Fatalf("sitting all day should be ~0 strain, got %.1f", rest.Score)
 	}
-	walk := Strain(hrSeries(start, 60, 100), rhr, maxHR) // 60-min brisk walk at ~36% HRR
+	walk := Strain(hrSeries(start, 60, 100), rhr, maxHR, ptrTo("male")) // 60-min brisk walk at ~36% HRR
 	if walk.Score < 1 || walk.Score > 4 {
 		t.Fatalf("an hour's walk should register as light strain, got %.1f", walk.Score)
 	}
@@ -130,7 +130,7 @@ func TestStrainCalibrationSentences(t *testing.T) {
 		{"two samples 10 min apart at 75 % HRR", []HRPoint{{start, bpm(0.75)}, {start.Add(10 * time.Minute), bpm(0.75)}}, 1.9, 5},
 	}
 	for _, c := range cases {
-		r := Strain(c.pts, rhr, maxHR)
+		r := Strain(c.pts, rhr, maxHR, ptrTo("male"))
 		if r.Score != c.strain || math.Abs(r.Minutes-c.minutes) > 1e-9 {
 			t.Errorf("%s: strain %.1f over %.1f min, want %.1f over %.0f min (TRIMP %.2f)", c.name, r.Score, r.Minutes, c.strain, c.minutes, r.TRIMP)
 		}
@@ -140,7 +140,7 @@ func TestStrainCalibrationSentences(t *testing.T) {
 func TestStrainIgnoresGaps(t *testing.T) {
 	start := time.Date(2026, 10, 18, 8, 0, 0, 0, time.UTC)
 	pts := []HRPoint{{start, 160}, {start.Add(3 * time.Hour), 160}} // watch off for 3h
-	r := Strain(pts, 50, 190)
+	r := Strain(pts, 50, 190, nil)
 	if r.Minutes > 5 {
 		t.Fatalf("a 3h gap must credit at most 5 min, credited %.1f", r.Minutes)
 	}
@@ -148,8 +148,8 @@ func TestStrainIgnoresGaps(t *testing.T) {
 
 func TestStrainFromAverageMatchesIntegration(t *testing.T) {
 	start := time.Date(2026, 10, 18, 8, 0, 0, 0, time.UTC)
-	integrated := Strain(hrSeries(start, 60, 155), 50, 190).Score
-	avg := StrainFromAverage(155, 50, 190, 60*time.Minute)
+	integrated := Strain(hrSeries(start, 60, 155), 50, 190, nil).Score
+	avg := StrainFromAverage(155, 50, 190, 60*time.Minute, nil)
 	if math.Abs(integrated-avg) > 0.5 {
 		t.Fatalf("average-based estimate %.1f should match integrated %.1f", avg, integrated)
 	}
@@ -303,6 +303,53 @@ func TestSummarizeSleepInBedOnly(t *testing.T) {
 			if tc.inBedOnly && (row.Sleep.InBedMin == nil || *row.Sleep.InBedMin != 390 ||
 				row.SleepActualMin == nil || *row.SleepActualMin != 351) {
 				t.Fatal("the sleep columns must still store 390 min in bed and 351 min estimated asleep")
+			}
+		})
+	}
+}
+
+func TestStrainSexCalibration(t *testing.T) {
+	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
+	const rhr, maxHR, runBPM = 60, 190, 157.5
+	cases := []struct {
+		name                          string
+		sex                           *string
+		trimp                         float64
+		sitting, walk, run, race, gap float64
+		rated                         float64
+	}{
+		{"male", ptrTo("male"), 92.07, 0, 2.8, 14.4, 20.4, 1.9, 115.1},
+		{"female", ptrTo("female"), 104.73, 0, 3.5, 15.3, 20.6, 2.2, 128.8},
+		{"unspecified", ptrTo("unspecified"), 99.27, 0, 3.1, 14.9, 20.5, 2.1, 123.1},
+		{"absent", nil, 99.27, 0, 3.1, 14.9, 20.5, 2.1, 123.1},
+		{"other", ptrTo("other"), 99.27, 0, 3.1, 14.9, 20.5, 2.1, 123.1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := Strain(hrSeries(start, 60, runBPM), rhr, maxHR, tc.sex)
+			avg := LoadFromAverage(runBPM, rhr, maxHR, time.Hour, tc.sex)
+			for _, load := range []StrainResult{run, avg} {
+				if math.Round(load.TRIMP*100)/100 != tc.trimp || load.Score != tc.run || load.Minutes != 60 {
+					t.Errorf("run TRIMP/strain/minutes = %.2f/%.1f/%.0f, want %.2f/%.1f/60",
+						load.TRIMP, load.Score, load.Minutes, tc.trimp, tc.run)
+				}
+			}
+			for _, cal := range []struct {
+				name   string
+				points []HRPoint
+				want   float64
+			}{
+				{"sitting", hrSeries(start, 16*60, 70), tc.sitting},
+				{"walk", hrSeries(start, 60, 112), tc.walk},
+				{"race", hrSeries(start, 120, 170.5), tc.race},
+				{"gap", []HRPoint{{start, runBPM}, {start.Add(10 * time.Minute), runBPM}}, tc.gap},
+			} {
+				if got := Strain(cal.points, rhr, maxHR, tc.sex).Score; got != cal.want {
+					t.Errorf("%s strain = %.1f, want %.1f", cal.name, got, cal.want)
+				}
+			}
+			if got := math.Round(RatedWorkoutTRIMP(60, 8, tc.sex)*10) / 10; got != tc.rated {
+				t.Errorf("60-minute RPE 8 TRIMP = %.1f, want %.1f", got, tc.rated)
 			}
 		})
 	}

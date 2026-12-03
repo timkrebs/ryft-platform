@@ -2,9 +2,9 @@
   "name": "Garmin one day, Apple Watch the next",
   "notes": [
     "Monday: the Garmin, from the night before until 22:00, then the Apple Watch for the night. Tuesday: the watch all day. The phone counts steps on both days but loses every hour it shares (3 samples against 4 or 6).",
-    "Monday's heart rate: the Garmin's 22 hours, the watch's 2 (22:00-24:00), never both in an hour. Minutes: 539 + 1 gaps of 2 to 18:00 (1080), 60 of the run, 89 gaps of 2 to 21:58 (178), the gap to the watch's 22:45 capped at 5, 14 gaps of 5 (70): 1393. The run, 145 bpm with a resting rate of 52, is 93/138 = 67 % of reserve (zone 60-70): TRIMP 60 x 1.071 = 64.2, strain 11.6.",
+    "Monday's heart rate: the Garmin's 22 hours, the watch's 2 (22:00-24:00), never both in an hour. Minutes: 539 + 1 gaps of 2 to 18:00 (1080), 60 of the run, 89 gaps of 2 to 21:58 (178), the gap to the watch's 22:45 capped at 5, 14 gaps of 5 (70): 1393. The run, 145 bpm with a resting rate of 52, is 93/138 = 67 % of reserve (zone 60-70): TRIMP on the midpoint weighting (D343) 60 x 1.169 = 70.1, strain 12.3.",
     "Monday's steps: the Garmin every hour 07:00-23:00, 16 x 4 x 90 = 5760; energy 16 x 4 x 6 = 384. The Garmin's night (100 + 70 + 110 + 60 + 70 + 30 = 440 min) beats the phone's time in bed.",
-    "Tuesday: the watch's heart rate all 24 hours (a 35-min gap at 07:00 capped at 5): 415 + 5 + 625 + 5 + 30 + 325 = 1405 min. The intervals, 160 bpm with a resting rate of 54, are 106/136 = 78 % (zone 70-80): TRIMP 30 x 1.752 = 52.6, strain 10.1. Steps: the phone at 07:00 and 22:00 (3 x 100 each), the watch in between (14 x 6 x 60): 5640; energy the watch's 84 x 4 = 336. The watch's night: 440 min."
+    "Tuesday: the watch's heart rate all 24 hours (a 35-min gap at 07:00 capped at 5): 415 + 5 + 625 + 5 + 30 + 325 = 1405 min. The intervals, 160 bpm with a resting rate of 54, are 106/136 = 78 % (zone 70-80): TRIMP 30 x 1.880 = 56.4, strain 10.6. Steps: the phone at 07:00 and 22:00 (3 x 100 each), the watch in between (14 x 6 x 60): 5640; energy the watch's 84 x 4 = 336. The watch's night: 440 min."
   ],
   "tz": "Europe/Berlin",
   "days": [
@@ -165,7 +165,7 @@
           0,
           0
         ],
-        "strain": 11.6,
+        "strain": 12.3,
         "steps": 5760,
         "active_kcal": 384,
         "sleep_source": "Garmin Connect",
@@ -330,7 +330,7 @@
           0,
           0
         ],
-        "strain": 10.1,
+        "strain": 10.6,
         "steps": 5640,
         "active_kcal": 336,
         "sleep_source": "Tim's Apple Watch",

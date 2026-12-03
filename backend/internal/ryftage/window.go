@@ -25,9 +25,12 @@ const (
 // (HistoryWeeks-1)*7 + WindowDays + 7 = 455 dates.
 const RescoreDays = 7*(HistoryWeeks-1) + WindowDays + 7
 
-// FirstZoneModel is the floor for reliable heart-zone keys and provenance of resting HR and device sleep.
-// Earlier models may store unknown zeroes, overlapping minutes and unmarked estimates (D339).
-const FirstZoneModel = model.RyftAgeInputModel
+// FirstZoneModel is the floor for the day inputs RYFT Age admits: reliable heart-zone keys and provenance of resting
+// HR and device sleep. Models before model.RyftAgeInputModel may store unknown zeroes, overlapping minutes and
+// unmarked estimates (D339); 2026.12.3 moved the resting-HR fallback behind the zone minutes (D341's calendar
+// window). A day row of an older model is unrescored, so a stored week is held until its whole window is rescored
+// and never mixes the two fallbacks.
+const FirstZoneModel = "2026.12.3"
 
 // Day contains only the inputs the read admitted, indexed by civil date.
 type Day struct {

@@ -145,7 +145,7 @@ func TestSkippedMidnightSegmentCountsOnce(t *testing.T) {
 	if n7.sleep.AsleepMin != 520 || n7.napYesterday != 30 || n7.napMin != 0 {
 		t.Errorf("2026-09-07: night %d min, credit %d, nap %d; want 520, 30, 0", n7.sleep.AsleepMin, n7.napYesterday, n7.napMin)
 	}
-	if s := sleepNeed(480, nil, baselineSet{}, n7, loc); s.need.Nap != 30 || s.need.Total() != 450 {
+	if s := sleepNeed(480, nil, baselineSet{}, n7, d7); s.need.Nap != 30 || s.need.Total() != 450 {
 		t.Errorf("2026-09-07: need %+v (total %d); want the 6th's 30-minute nap credit only, 450", s.need, s.need.Total())
 	}
 }
