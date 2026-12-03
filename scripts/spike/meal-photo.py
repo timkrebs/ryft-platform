@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Coach D0: the meal-photo spike. One JPEG inline to Claude on Vertex AI's `eu` multi-region.
+"""Coach D0: the meal-photo spike. One JPEG inline to Claude on Vertex AI's `eu` multi-region or the direct API.
 
 The owner runs it with his own identity on his own meal photos. It measures whether image input
 works on `eu`, latency, tokens, cost and schema validity (docs/work/2026-12-03-meal-photo/spike.md).
@@ -7,6 +7,13 @@ Standard library only; macOS (`sips` does the downsizing).
 
   scripts/spike/meal-photo.py --dry-run PHOTO
   scripts/spike/meal-photo.py --project ryftlab-prod DIR_OR_PHOTOS...
+  scripts/spike/meal-photo.py --provider anthropic DIR_OR_PHOTOS...   # key from $ANTHROPIC_API_KEY
+
+--provider vertex (the default): Vertex AI, the owner's gcloud identity, the model in the URL and
+anthropic_version in the body. --provider anthropic: POST https://api.anthropic.com/v1/messages, the
+key from the environment variable ANTHROPIC_API_KEY (never an argument, never printed, never written
+to the output folder), anthropic-version as a header and the model in the body. The direct API is for
+the owner's own photos and synthetic data only, never a user's or a tester's (spike.md).
 
 Each photo is downsized to every --sizes long edge (sips), converted to JPEG, turned upright and
 stripped of its metadata (every APPn segment and comment: EXIF, GPS, XMP, ICC, maker notes). Each
@@ -17,11 +24,12 @@ quantity, unit, assumptions and alternatives, clarification prompts and a result
 
 Privacy: the image and the model's labels are written only to the output folder (default under
 /tmp). The terminal shows the metrics alone: status, latency, tokens, validity, the result kind and
-the item count. The access token is never printed. Nothing is committed. Delete the folder after
-copying the summary: rm -rf <out>.
+the item count. The access token and the API key are never printed. Nothing is committed. Delete the
+folder after copying the summary: rm -rf <out>.
 
 Arguments, not constants: the model, the host, the location, anthropic_version, the sizes, the
-prices and the image limit. Limits and prices are cited in spike.md (read 2026-12-03).
+prices and the image limit; host, version and prices default per provider (DEFAULTS). Limits and
+prices are cited in spike.md (read 2026-12-03).
 """
 import argparse
 import base64
@@ -40,6 +48,15 @@ import urllib.request
 from datetime import datetime
 
 PHOTO_EXT = {".jpg", ".jpeg", ".heic", ".heif", ".png"}
+KEY_ENV = "ANTHROPIC_API_KEY"
+
+# Per-provider defaults for the arguments left unset (spike.md cites each value, read 2026-12-03).
+DEFAULTS = {
+    "vertex": {"host": "aiplatform.eu.rep.googleapis.com", "anthropic_version": "vertex-2023-10-16",
+               "price_in": 0.11, "price_out": 0.55},
+    "anthropic": {"host": "api.anthropic.com", "anthropic_version": "2026-10-21",
+                  "price_in": 0.10, "price_out": 0.50},
+}
 UNITS = ["g", "ml", "piece", "slice", "cup", "tbsp", "tsp", "bowl", "plate", "portion"]
 
 # The answer's schema. Structured outputs need every object closed (additionalProperties false) and
@@ -245,14 +262,40 @@ def url(host, project, location, model):
     return f"https://{host}/v1/projects/{project}/locations/{location}/publishers/anthropic/models/{model}:rawPredict"
 
 
+def anthropic_url(host):
+    return f"https://{host}/v1/messages"
+
+
+def resolve(a):
+    """Fill the arguments left unset with the provider's defaults."""
+    for k, v in DEFAULTS[a.provider].items():
+        if getattr(a, k, None) is None:
+            setattr(a, k, v)
+    return a
+
+
+def request_headers(a, secret):
+    """The request headers. secret is the Vertex access token or the Anthropic API key; the dry run
+    passes a placeholder, so the key is not even read there."""
+    h = {"Content-Type": "application/json; charset=utf-8"}
+    if a.provider == "anthropic":
+        h.update({"x-api-key": secret, "anthropic-version": a.anthropic_version})
+    else:
+        h["Authorization"] = f"Bearer {secret}"
+    return h
+
+
 def request_body(b64, lang, market, a, mode):
+    """The Messages body. Vertex: anthropic_version in the body, the model in the URL. The direct API:
+    the model in the body, anthropic-version a header. Everything else is the same on both."""
     hint = f"Language: {lang}. Market: {market}. Name the foods in this photo."
     system = SYSTEM
     if mode == "prompt":
         system += ("\nAnswer with one JSON object and nothing else, valid against this JSON Schema:\n"
                    + json.dumps(SCHEMA, separators=(",", ":")))
+    head = {"model": a.model} if a.provider == "anthropic" else {"anthropic_version": a.anthropic_version}
     body = {
-        "anthropic_version": a.anthropic_version,
+        **head,
         "max_tokens": a.max_tokens,
         "system": system,
         "messages": [{"role": "user", "content": [
@@ -341,13 +384,21 @@ def gcloud(*args):
 
 # ---------------------------------------------------------------- the run
 
-def call(endpoint, token, body, timeout):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is answered as the HTTP error it is: the key or token never follows it to another host."""
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
+def call(endpoint, headers, body, timeout):
     data = json.dumps(body).encode()
-    req = urllib.request.Request(endpoint, data=data, method="POST", headers={
-        "Authorization": f"Bearer {token}", "Content-Type": "application/json; charset=utf-8"})
+    req = urllib.request.Request(endpoint, data=data, method="POST", headers=headers)
     t0 = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with OPENER.open(req, timeout=timeout) as r:
             status, raw = r.status, r.read()
     except urllib.error.HTTPError as e:
         status, raw = e.code, e.read()
@@ -380,7 +431,9 @@ FIELDS = ["photo", "size", "width", "height", "jpeg_bytes", "est_visual_tokens",
 
 
 def summarize(rows, sizes, a):
-    lines = [f"model {a.model} on {a.host} (location {a.location}), mode {a.mode}, "
+    where = (f"{a.host} (direct Anthropic API, anthropic-version {a.anthropic_version})" if a.provider == "anthropic"
+             else f"{a.host} (location {a.location}, anthropic_version {a.anthropic_version})")
+    lines = [f"model {a.model} on {where}, mode {a.mode}, "
              f"prices in/out ${a.price_in}/${a.price_out} per MTok", ""]
     lines.append("| size | calls | HTTP 200 | latency p50 ms | p95 ms | input tok mean | output tok mean | "
                  "cost per photo USD | schema valid | no_food results | nutrient mentions |")
@@ -422,7 +475,7 @@ def out_dir(path, prefix):
     return path
 
 
-def measure(a, endpoint, token, src, n, s, out, row):
+def measure(a, endpoint, headers, src, n, s, out, row):
     """One photo at one size: prepare, send, read the answer into row. Only metrics and the enum value of
     `result` go into row; the answer itself goes to the response file."""
     try:
@@ -435,7 +488,7 @@ def measure(a, endpoint, token, src, n, s, out, row):
     if len(b64) > a.max_image_mb * 1024 * 1024:
         row["error"] = f"over the {a.max_image_mb} MB base64 limit"
         return
-    status, ms, body = call(endpoint, token, request_body(b64, a.lang, a.market, a, a.mode), a.timeout)
+    status, ms, body = call(endpoint, headers, request_body(b64, a.lang, a.market, a, a.mode), a.timeout)
     row.update(http_status=status, latency_ms=ms)
     with open(os.path.join(out, "responses", f"{n:02d}-{s}.json"), "w") as f:
         json.dump({"http_status": status, "latency_ms": ms, "body": body}, f, indent=2, ensure_ascii=False)
@@ -463,20 +516,28 @@ def measure(a, endpoint, token, src, n, s, out, row):
 
 
 def run(a):
+    if a.provider == "anthropic" and not a.dry_run and not os.environ.get(KEY_ENV, "").strip():
+        sys.exit(f"no API key: set {KEY_ENV} in this shell first (spike.md shows how, without shell history)")
     files = photos(a.photos)
     if not files and not a.dry_run:
         sys.exit("no photos given (files or a folder of .jpg/.jpeg/.heic/.png)")
     if not shutil.which("sips") and files:
         sys.exit("sips not found: this script downsizes with macOS's sips")
     sizes = [int(s) for s in a.sizes.split(",")]
-    project = a.project or gcloud("config", "get-value", "project") or ("PROJECT_ID" if a.dry_run else "")
-    if not project:
-        sys.exit("no project: pass --project or run `gcloud config set project <id>`")
-    endpoint = url(a.host, project, a.location, a.model)
+    if a.provider == "anthropic":
+        endpoint = anthropic_url(a.host)
+        placeholder = f"<${KEY_ENV}, redacted>"
+    else:
+        project = a.project or gcloud("config", "get-value", "project") or ("PROJECT_ID" if a.dry_run else "")
+        if not project:
+            sys.exit("no project: pass --project or run `gcloud config set project <id>`")
+        endpoint = url(a.host, project, a.location, a.model)
+        placeholder = "<gcloud auth print-access-token>"
 
     if a.dry_run:
         print(f"POST {endpoint}")
-        print("Authorization: Bearer <gcloud auth print-access-token>")
+        for k, v in request_headers(a, placeholder).items():
+            print(f"{k}: {v}")
         keep = out_dir(a.out, "ryft-meal-dry-") if a.keep_images and files else None
         b64 = "A" * 8
         with tempfile.TemporaryDirectory(prefix="ryft-meal-dry-") as tmp:
@@ -498,9 +559,15 @@ def run(a):
         print("dry run: nothing was sent")
         return 0
 
-    token = gcloud("auth", "print-access-token")
-    if not token:
-        sys.exit("no access token: run `gcloud auth login` first")
+    if a.provider == "anthropic":
+        secret = os.environ[KEY_ENV].strip()  # checked at the top of run()
+        print("direct Anthropic API: the owner's own photos and synthetic data only, never a user's or a tester's")
+    else:
+        secret = gcloud("auth", "print-access-token")
+        if not secret:
+            sys.exit("no access token: run `gcloud auth login` first")
+    headers = request_headers(a, secret)
+    del secret
     out = out_dir(a.out, "ryft-meal-spike-")
     os.makedirs(os.path.join(out, "responses"), exist_ok=True)
     os.makedirs(os.path.join(out, "work"), exist_ok=True)
@@ -518,7 +585,7 @@ def run(a):
                            input_tokens=0, output_tokens=0, latency_ms=0, http_status=0)
                 rows.append(row)
                 try:
-                    measure(a, endpoint, token, src, n, s, out, row)
+                    measure(a, endpoint, headers, src, n, s, out, row)
                 except Exception as e:  # one broken call must not cost the run its metrics
                     row["error"] = row["error"] or f"unexpected: {type(e).__name__}"
                 row["error"] = " ".join(str(row["error"]).split())
@@ -602,14 +669,44 @@ def self_test():
         pass
 
     class A:
-        anthropic_version, max_tokens = "vertex-2023-10-16", 1024
+        provider, model, max_tokens = "vertex", "claude-haiku-5-5", 1024
+        host = anthropic_version = price_in = price_out = None
+    resolve(A)
+    assert (A.host, A.anthropic_version, A.price_in, A.price_out) == (
+        "aiplatform.eu.rep.googleapis.com", "vertex-2023-10-16", 0.11, 0.55)
     body = request_body("QUJD" * 100, "de", "DE", A, "structured")
-    assert "model" not in body and body["output_config"]["format"]["schema"] is SCHEMA and "tools" not in body
+    assert "model" not in body and body["anthropic_version"] == "vertex-2023-10-16"
+    assert body["output_config"]["format"]["schema"] is SCHEMA and "tools" not in body
     r = json.dumps(redacted(body))
     assert "QUJD" not in r and "400 base64 characters omitted" in r
     assert "output_config" not in request_body("QUJD", "de", "DE", A, "prompt")
+    assert request_headers(A, "tok")["Authorization"] == "Bearer tok" and "x-api-key" not in request_headers(A, "tok")
     assert url("aiplatform.eu.rep.googleapis.com", "p", "eu", "claude-haiku-5-5") == (
         "https://aiplatform.eu.rep.googleapis.com/v1/projects/p/locations/eu/publishers/anthropic/models/claude-haiku-5-5:rawPredict")
+
+    # The direct API: the same image block, system prompt and schema; the model in the body, the version
+    # and the key in headers. An explicit argument wins over the provider's default.
+    class B:
+        provider, model, max_tokens = "anthropic", "claude-haiku-5-5", 1024
+        host = anthropic_version = price_out = None
+        price_in = 0.2
+    resolve(B)
+    assert (B.host, B.anthropic_version, B.price_in, B.price_out) == ("api.anthropic.com", "2026-10-21", 0.2, 0.50)
+    assert anthropic_url(B.host) == "https://api.anthropic.com/v1/messages"
+    ab = request_body("QUJD" * 100, "de", "DE", B, "structured")
+    assert ab["model"] == "claude-haiku-5-5" and "anthropic_version" not in ab and "tools" not in ab
+    assert ab["output_config"]["format"] == {"type": "json_schema", "schema": SCHEMA}
+    vb = request_body("QUJD" * 100, "de", "DE", A, "structured")
+    strip = lambda d: {k: v for k, v in d.items() if k not in ("model", "anthropic_version")}  # noqa: E731
+    assert strip(ab) == strip(vb), "the two providers must get the same prompt, image block and schema"
+    assert strip(request_body("QUJD", "de", "DE", B, "prompt")) == strip(request_body("QUJD", "de", "DE", A, "prompt"))
+    assert "output_config" not in request_body("QUJD", "de", "DE", B, "prompt")
+    h = request_headers(B, "sk-test")
+    assert h["x-api-key"] == "sk-test" and h["anthropic-version"] == "2026-10-21" and "Authorization" not in h
+    r = json.dumps(redacted(ab))
+    assert "QUJD" not in r and "400 base64 characters omitted" in r
+    dry = json.dumps(request_headers(B, f"<${KEY_ENV}, redacted>"))
+    assert "redacted" in dry and "sk-" not in dry
     print("ok: meal-photo self-test")
     return 0
 
@@ -617,18 +714,22 @@ def self_test():
 def main():
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("photos", nargs="*", help="photo files or folders (.jpg .jpeg .heic .png)")
-    p.add_argument("--project", help="GCP project (default: gcloud config get-value project)")
-    p.add_argument("--model", default="claude-haiku-5-5")
-    p.add_argument("--host", default="aiplatform.eu.rep.googleapis.com", help="the endpoint host")
-    p.add_argument("--location", default="eu")
-    p.add_argument("--anthropic-version", default="vertex-2023-10-16")
+    p.add_argument("--provider", choices=["vertex", "anthropic"], default="vertex",
+                   help=f"vertex: Vertex AI eu with your gcloud identity; anthropic: the direct API, key from ${KEY_ENV} "
+                        "(the owner's own photos only)")
+    p.add_argument("--project", help="GCP project, vertex only (default: gcloud config get-value project)")
+    p.add_argument("--model", default="claude-haiku-5-5", help="the same ID on both providers (spike.md)")
+    p.add_argument("--host", help="the endpoint host (default: aiplatform.eu.rep.googleapis.com or api.anthropic.com)")
+    p.add_argument("--location", default="eu", help="vertex only")
+    p.add_argument("--anthropic-version", help="vertex: in the body (default vertex-2023-10-16); "
+                                               "anthropic: the header (default 2026-10-21)")
     p.add_argument("--mode", choices=["structured", "prompt"], default="structured",
                    help="structured: output_config json_schema; prompt: the schema in the system prompt, checked locally")
     p.add_argument("--sizes", default="1568,768", help="long edges in px, comma-separated")
     p.add_argument("--max-tokens", type=int, default=1024)
     p.add_argument("--max-image-mb", type=float, default=5.0, help="per-image limit, base64-encoded (spike.md)")
-    p.add_argument("--price-in", type=float, default=0.11, help="USD per million input tokens (spike.md)")
-    p.add_argument("--price-out", type=float, default=0.55, help="USD per million output tokens (spike.md)")
+    p.add_argument("--price-in", type=float, help="USD per million input tokens (default: vertex eu 0.11, anthropic 0.10; spike.md)")
+    p.add_argument("--price-out", type=float, help="USD per million output tokens (default: vertex eu 0.55, anthropic 0.50; spike.md)")
     p.add_argument("--lang", default="de")
     p.add_argument("--market", default="DE")
     p.add_argument("--out", help="output folder (default: a new folder under /tmp)")
@@ -640,7 +741,7 @@ def main():
     a = p.parse_args()
     if a.self_test:
         return self_test()
-    return run(a)
+    return run(resolve(a))
 
 
 if __name__ == "__main__":

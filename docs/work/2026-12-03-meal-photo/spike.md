@@ -8,8 +8,16 @@ Nothing here touches product code, data, Terraform or a flag. No photo enters th
 **Stop rule.** If image input fails on `eu`, stop. Do not fall back to the global endpoint or to another
 provider. The result goes on the "Needs you" list.
 
+**Changed by the owner on 2026-12-04.** Vertex refuses every call: the project's quota for Claude on `eu` is 0
+and Google denies increases automatically. Meal recognition is tested and tuned on the **direct Anthropic API**
+now and moves to Vertex `eu` later. The boundary is in "The direct Anthropic API" below. The stop rule still holds
+for user data: nothing but the owner's own photos goes anywhere but Vertex `eu`.
+
 Script: `scripts/spike/meal-photo.py` (standard library; `sips` on macOS). Its pure parts are checked in CI by
-`scripts/tests/meal_photo_spike_test.sh` (`--self-test`: no network, no `sips`).
+`scripts/tests/meal_photo_spike_test.sh` (`--self-test` and both providers' dry runs: no network, no `sips`; a
+fake key must not appear in the dry run's output). The real run's key handling is checked by reading the code:
+the key goes into the request headers only, errors record their type and never their text, redirects are not
+followed.
 
 ## What the documentation says (read 2026-12-03)
 
@@ -168,7 +176,7 @@ python3 scripts/spike/meal-photo.py --project ryftlab-prod ~/meal-spike
 python3 scripts/spike/meal-photo.py --project ryftlab-prod --anthropic-version 2026-10-21 ~/meal-spike
 python3 scripts/spike/meal-photo.py --project ryftlab-prod --mode prompt ~/meal-spike
 
-# 7. Copy the summary table into "Results" below (the no_food column counts every photo: check which
+# 7. Copy the summary table into "Results, Vertex `eu`" below (the no_food column counts every photo: check which
 #    photos they were in the output folder's photos.txt), then delete the local output
 rm -rf /tmp/ryft-meal-spike-* /tmp/ryft-meal-dry
 ```
@@ -177,7 +185,101 @@ If step 6 answers 403 or 404, check step 3 (the model is not enabled in the proj
 `eu` quota before calling it a failure. If image input fails on `eu` with the model enabled, stop: see the stop
 rule.
 
-## Results (the owner fills this in)
+## The direct Anthropic API (owner decision, 2026-12-04)
+
+### The boundary
+
+- The direct API sees **only the owner's own photos and synthetic data**. Never a user's photo, never a tester's,
+  never anything from production or the alpha. No people in the photos.
+- Production and alpha user data stay on **Vertex AI `eu`**, unless the owner decides otherwise with the lawyer.
+  The direct API is not an EU route: it is global by default [A-P], and the script does not set `inference_geo`.
+- The script is the same file with `--provider anthropic`; no product code, flag, secret or Terraform calls it.
+  The key lives in one shell's environment, never in a file, an argument, the repository or the output folder.
+
+### What the documentation says (read 2026-12-03)
+
+Extra sources: [A-M] Models overview: https://platform.claude.com/docs/en/about-claude/models/overview ·
+[A-VER] Versioning: https://platform.claude.com/docs/en/api/versioning · [A-P], [A-SO], [A-VI] as above.
+
+| Fact | Value | Source |
+|---|---|---|
+| Endpoint | `POST https://api.anthropic.com/v1/messages` | [A-VI], [A-SO] (their examples) |
+| Headers | `x-api-key` (from `$ANTHROPIC_API_KEY`), `anthropic-version: 2026-10-21` (the current version), `content-type: application/json` | [A-VER], [A-SO] |
+| Model ID | `claude-haiku-5-5`, the Claude API ID and alias; a pinned snapshot ("every Claude model ID is a pinned snapshot, including the dateless IDs used from the 4.6 generation on"). The same ID as on Vertex | [A-M] |
+| Model in the body | yes (`"model"`); `anthropic_version` is a header, not a body field | [A-SO] |
+| Structured outputs | `output_config.format` with `type: json_schema`, no beta header; `claude-haiku-5-5` is listed as supported. Same schema limits as above | [A-SO] |
+| Image block | the same: `{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":…}}` | [A-VI] |
+| Image size | 10 MB base64 per image; the script keeps `--max-image-mb 5`, so both providers get the same photos | [A-VI] |
+| Price | Haiku 5.5, prompts up to 100,000 tokens: **$0.10** per million input, **$0.50** per million output (over 100,000: $0.50 / $2.50; ours are about 3,000). No regional surcharge: global by default; `inference_geo` US-only would cost 1.1x | [A-P] |
+
+The script's defaults for `--provider anthropic`: host `api.anthropic.com`, `--anthropic-version 2026-10-21`,
+`--price-in 0.10`, `--price-out 0.50`. Everything else is shared with Vertex: the model ID, `SYSTEM`, `SCHEMA`, the
+hint, the sizes, `--max-tokens`, `--mode` and the local schema check. The self-test pins it: both providers'
+bodies are equal except `model` (direct) and `anthropic_version` (Vertex). The fallback is unchanged: if the
+direct API refuses `output_config`, rerun with `--mode prompt`.
+
+### The owner's commands (direct API)
+
+From a checkout of this PR's branch. The key goes into this one shell only; `read -s` does not echo it, and the
+history keeps only the `read` line, not the key. Best a fresh key in its own Console workspace with a low spend
+limit, revoked after the spike.
+
+```bash
+# 1. The key, for this shell only (zsh and bash): paste it, press Enter. Nothing is shown.
+read -rs ANTHROPIC_API_KEY
+export ANTHROPIC_API_KEY
+
+# 2. The same photo folder as step 4 above (your own photos only, no people). The dry run sends nothing and shows
+#    the request with the image and the key redacted.
+python3 scripts/spike/meal-photo.py --provider anthropic --dry-run --keep-images --out /tmp/ryft-meal-dry ~/meal-spike
+open /tmp/ryft-meal-dry                          # every image upright?
+
+# 3. The run: every photo at 1568 and 768 px
+python3 scripts/spike/meal-photo.py --provider anthropic ~/meal-spike
+
+# 3a. Only if step 3 answered HTTP 400 naming output_config
+python3 scripts/spike/meal-photo.py --provider anthropic --mode prompt ~/meal-spike
+
+# 4. Copy the summary into the table below, then drop the key and the local output
+unset ANTHROPIC_API_KEY
+rm -rf /tmp/ryft-meal-spike-* /tmp/ryft-meal-dry
+```
+
+Keep the photo folder (`~/meal-spike`): the Vertex rerun needs the same photos. Tuning (a prompt or schema change)
+is a commit on this script; note the commit with each run.
+
+### Results, direct API (the owner fills this in)
+
+Run on: ____ · script commit: ____ · photos: __ meal + __ without food · mode: `structured` / `prompt` ·
+`anthropic-version`: 2026-10-21 · prices: $0.10 / $0.50
+
+| Size (long edge) | Calls | HTTP 200 | Latency p50 ms | p95 ms | Input tokens (mean) | Output tokens (mean) | Cost per photo USD | Schema valid | `no_food` results (which photos) | Nutrient mentions |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1568 px | | | | | | | | | | |
+| 768 px | | | | | | | | | | |
+
+- Structured outputs: accepted / refused (fallback used: ____)
+- The no-food photos: ____
+- Label and amount quality, 768 vs 1568 px, in a sentence: ____
+- Prompt or schema changes while tuning (commit, why): ____
+
+### The later switch to Vertex `eu`
+
+Once Vertex `eu` has quota, the same photos run there before any user data does. Equal on both runs:
+
+- the model ID (`claude-haiku-5-5`), `SYSTEM`, `SCHEMA` and the hint: the **same script commit** as the last
+  direct-API run;
+- `--mode`, `--sizes`, `--max-tokens`, `--lang`, `--market`;
+- the **same photo folder** (`~/meal-spike`), so the result is a comparison and not a new sample.
+
+What differs, and only this: the host and route, `anthropic_version` (in the body, `vertex-2023-10-16`, or
+`2026-10-21` per the ladder above) and the price ($0.11 / $0.55 on `eu`). The rerun is "The owner's commands, in
+order" above, steps 1 to 7, with no `--provider` (Vertex is the default). Compare per size: HTTP 200 and schema
+validity, the result kind per photo (`photos.txt` maps the index), item and clarification counts, input tokens
+(expected about equal), latency and cost. Fill in "Results, Vertex `eu`" below. A difference in the result kinds or the
+schema validity blocks the contract until it is explained.
+
+## Results, Vertex `eu` (the owner fills this in)
 
 Run on: ____ · by: the owner · photos: __ meal + __ without food · mode: `structured` / `prompt` ·
 `anthropic_version`: ____ · price confirmed on Google's list: yes / no (P_in ____, P_out ____)
