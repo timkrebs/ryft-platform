@@ -676,7 +676,9 @@ func TestRatedWorkoutCountsInTheCoachingLoad(t *testing.T) {
 		t.Fatalf("an unrated workout without heart rate has no load: %v", got)
 	}
 	rr.call(a, http.MethodPut, "/v1/workouts/"+hk.ID.String()+"/rpe", map[string]any{"session_rpe": 8}, 200, nil)
-	for sex, want := range map[string]float64{"unspecified": 151, "male": 143, "female": 157} {
+	// No published policy names sex for Strain, so every profile sex takes the midpoint (D357, RFT-204); the
+	// sex-specific path under a naming policy is pinned in store's TestCoachingProfileSexRequiresNamingConsent.
+	for sex, want := range map[string]float64{"unspecified": 151, "male": 151, "female": 151} {
 		rr.call(a, http.MethodPut, nutritionPrefix+"/n2r/profile", model.N2RProfile{Sex: sex, BodyMassKG: 70, ExpectedBedtime: "23:15"}, 200, nil)
 		if got := acute(); math.Round(got) != want {
 			t.Errorf("sex %s: acute load %v, want %v", sex, got, want)
