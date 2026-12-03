@@ -410,8 +410,11 @@ func readCoachNights(ctx context.Context, tx pgx.Tx, user uuid.UUID, start, end 
 // is on: only then do a current check-in count for readiness where the HRV path yields UNKNOWN (D294) and a
 // session RPE for the load of a workout without heart rate or power (D293). namesStatus is the status gate's policy
 // list (sickStatusDays): nil for a status-independent read. namesSex is the policy list that names profile sex as a
-// coaching input; nil or a version outside it plans with the sex-neutral midpoint.
-func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last, asOf time.Time, profile *coachingProfile, withRecovery bool, namesStatus func(string) bool, calendar n2rCalendar, namesSex func(string) bool) (coachingData, error) {
+// coaching input; nil or a version outside it plans with the sex-neutral midpoint. first and last are date keys, the
+// first and last day to plan: every step and key below comes from them as civil dates (D375). An instant parsed in
+// the account's zone is the day before where the zone skips midnight (America/Santiago, 2026-09-06), so keys derived
+// from first and last instants lose the last day.
+func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, first, last string, asOf time.Time, profile *coachingProfile, withRecovery bool, namesStatus func(string) bool, calendar n2rCalendar, namesSex func(string) bool) (coachingData, error) {
 	var out coachingData
 	if profile == nil || profile.birthYear == nil {
 		return out, nil
@@ -428,8 +431,8 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		sex = p.Sex
 	}
 	out.profile = profile
-	start := first.AddDate(0, 0, -coachingHistoryDays)
-	firstKey, lastKey := start.Format(time.DateOnly), last.Format(time.DateOnly)
+	firstKey, lastKey := addCivilDays(first, -coachingHistoryDays), last
+	start := calendar.date(firstKey)
 	workouts, err := readWorkoutFacts(ctx, tx, user, calendar.start(start, 0).Add(-48*time.Hour), asOf, withRecovery)
 	if err != nil {
 		return out, err
@@ -478,8 +481,8 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 	out.forecasts = map[string]float64{}
 	active := profile.active.Format(time.DateOnly)
 	lastMass := p.BodyMassKG
-	for day := start; !day.After(last); day = day.AddDate(0, 0, 1) {
-		key := day.Format(time.DateOnly)
+	for key := firstKey; key <= lastKey; key = addCivilDays(key, 1) {
+		day, priorKey := calendar.date(key), addCivilDays(key, -1)
 		from, next := calendar.start(day, 0), calendar.start(day, 1)
 		f := feedback[key]
 		i := intakes[key]
@@ -496,11 +499,11 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			input.Intake = &zero
 			input.Carbs = &zero
 		}
-		age := day.Year() - *profile.birthYear
+		age := civilDay(key).Year() - *profile.birthYear
 		phys := energy.Physiology{MassKG: lastMass, RMR: energy.MifflinStJeor(lastMass, profile.HeightCM, age, sex), GME: profile.GME, FTP: coachingVal(profile.FTP, 0), MaxHR: coachingVal(profile.HRMax, float64(profile.maxHR)), Sex: sex}
 		bio := nights[key].b
-		prior := nights[day.AddDate(0, 0, -1).Format(time.DateOnly)].b
-		phys.RestHR = coachingVal(profile.HRRest, coachingVal(nights[key].resting, coachingVal(nights[day.AddDate(0, 0, -1).Format(time.DateOnly)].resting, 0)))
+		prior := nights[priorKey].b
+		phys.RestHR = coachingVal(profile.HRRest, coachingVal(nights[key].resting, coachingVal(nights[priorKey].resting, 0)))
 		minutes, peak, power := 0., 0., 0.
 		source, sport := "none", "none"
 		for _, w := range workouts {
@@ -523,13 +526,13 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		}
 		input.HighStrain = peak >= .75 || minutes >= 90
 		if key == lastKey {
-			if morning, err := morningN2R(ctx, tx, user, day, p.Location, asOf); err != nil {
+			if morning, err := morningN2R(ctx, tx, user, civilDay(key), p.Location, asOf); err != nil {
 				return out, err
 			} else if morning != nil {
 				bio = *morning
 			}
 			if prior.RMSSDCV == nil {
-				if previous, err := morningN2R(ctx, tx, user, day.AddDate(0, 0, -1), p.Location, asOf); err != nil {
+				if previous, err := morningN2R(ctx, tx, user, civilDay(priorKey), p.Location, asOf); err != nil {
 					return out, err
 				} else if previous != nil {
 					prior = *previous
@@ -547,7 +550,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 			recovery.RMRRatio = &v
 		}
 		for offset := 0; offset < 7; offset++ {
-			b := nights[day.AddDate(0, 0, -offset).Format(time.DateOnly)].b
+			b := nights[addCivilDays(key, -offset)].b
 			if b.RMSSDDelta == nil || b.SWC == nil || *b.SWC <= 0 || *b.RMSSDDelta > -3*(*b.SWC) {
 				break
 			}
@@ -563,10 +566,10 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		if frozenDay, ok := frozen[key]; ok {
 			out.forecasts[key] = frozenDay.projection
 		}
-		if day.Before(first) || key < active || phys.RMR <= 0 {
+		if key < first || key < active || phys.RMR <= 0 {
 			continue
 		}
-		prev := latestFrozenTDEE(frozen, day)
+		prev := latestFrozenTDEE(frozen, civilDay(key))
 		var switched time.Time
 		if profile.switched != nil {
 			switched = calendar.date(profile.switched.Format(time.DateOnly))

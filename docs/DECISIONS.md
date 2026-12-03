@@ -10257,3 +10257,59 @@ changes.
   comes from the N2R profile and feeds the training load; the profile-body consent (D310) names the account
   profile's sex for resting energy, not this use. When the owner's policy names sex for Strain, coaching
   follows with no code change. Closes the gap noted in D343's Open item.
+- **Superseded in part by D375.** Coaching no longer reads `model.NamesSexInStrain`; it has its own list.
+
+## D375 — Coaching stays honest about consent and evidence (#314 Codex r1, RFT-187, RFT-204, 2026-12-03)
+
+- **Context.** Codex r1 on #314 found that a Strain-only policy would have switched on sex in coaching; that live
+  calibration kept a half-life learned from unverified pairs; that one after-midnight coffee fed two nights; that
+  `n2r-recompute` could commit a partial reset when a consent changed mid-run; that a skipped midnight shifted the
+  wake and intake keys; that overlap trimming joined different Train sessions; that a measured zero from a sampled
+  heart-rate curve read as unknown; and that a pre-1.2.0 (possibly sex-shaped) expenditure still seeded forecasts.
+- **Decision.**
+  - **Consent.** Coaching reads profile sex only under `model.NamesSexInCoaching`, coaching's own list (the owner's
+    rule, 2026-12-03). It is empty until a published privacy version names that use, so coaching is sex-neutral.
+    The Strain list never applies to coaching.
+  - **Calibration provenance.** `nutrition.n2r_profiles.calibration_version` and `calibration_verified_through`
+    (migration 0096) are written by `tuneN2R` with the half-life and watermark. A half-life and watermark count
+    only when the stamp is verified and the pair matches. An older revision that tunes during the rollout moves
+    the watermark without the pair, so its value reads as the prior. A saved night's snapshot is kept only from
+    verified versions.
+  - **Caffeine window.** Each night's caffeine evidence is (previous bedtime, this bedtime] by instant. The
+    subtotal and the completeness check use that one slice.
+  - **Rebuild.** `RecomputeN2RNights` takes the account's apply lock first. Consent grants and withdrawals take
+    the same lock, so they serialize with the rebuild. A lost consent or profile inside a rebuild is an error that
+    rolls the account back.
+  - **Dates.** Wake, intake and coaching keys are civil dates.
+  - **Sessions.** Reconcile still trims overlaps but never groups recordings of different Train sessions, and
+    `joinSessions` rechecks.
+  - **Measured strain.** Scoring writes `workouts.strain_measured` (0096) with the strain. Coaching counts a stored
+    zero as measured by it; NULL rows use the old average-heart-rate rule.
+  - **Seeding.** Only frozen expenditure from coaching 1.2.0 (`seedingModelVersions`) seeds a new forecast.
+    Frozen plans stay served as shown.
+- **Rejected.**
+  - Making `n2r-recompute` the only guard against legacy learning: deploying alone must be honest.
+  - A stamp without the watermark pair: an older revision could overwrite a stamped row.
+  - Ending the caffeine window at midnight.
+  - Rewriting frozen plans: the served history stays as served.
+- **What moves.**
+  - Accounts with a half-life learned before 1.2.0 drop to the prior (5 h) until verified pairs support a raise.
+  - An item after the previous bedtime counts for the next night only.
+  - Separate Train sessions keep separate refuel windows.
+  - A sampled zero strain has weight 0.
+  - The first forecast after the rollout restarts from the prior where only pre-1.2.0 rows exist. `coach.enabled`
+    is on for nobody, so no user sees this.
+  - Scoring numbers do not move (`ModelVersion` unchanged).
+- **Accepted.**
+  - A rebuild holds the account's apply lock for its duration: seconds in practice, two minutes at most. That
+    account's syncs and consent changes wait (runbook: off-peak).
+  - Pre-1.2.0 frozen plans still set the energy target when N2R rewrites their nights, as served.
+  - Projected nights take the expected bedtime above and the measured one below.
+  - Workouts scored before 0096 keep the old rule until they are scored again.
+- **Open.**
+  - `workouts.strain` is weighted by the Strain sex list once that list names a version, and N2R's refuel tiers
+    read it. Decide before any Strain-sex version ships.
+  - When `NamesSexInCoaching` first names a version, record sex use per frozen row or bump the coaching version,
+    so a sex-shaped expenditure cannot seed under a non-naming grant.
+- **Rollback.** Revert the code; the 0096 columns stay, unused. Re-run `n2r-recompute` under the restored code.
+  [Runbook](OPERATIONS.md#nutrition-to-recovery-nights-api-n2r-recompute)

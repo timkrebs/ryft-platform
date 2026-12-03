@@ -27,15 +27,20 @@ type n2rProfile struct {
 }
 
 // readN2RProfile reads the account's settings. The learned half-life and its watermark count only when they were
-// stamped by a verified version (calibration_version in verifiedN2RExposureVersions); learned by an older version
-// (NULL or another stamp: pairs that may be partial subtotals), both read as absent, so the account starts from the
-// prior and learns again from verified pairs on the normal live path (D375). The old code never writes the stamp.
+// stamped by a verified version (calibration_version in verifiedN2RExposureVersions) and the watermark that write
+// set is still the row's (calibration_verified_through = last_calibrated_day); learned by an older version (NULL or
+// another stamp: pairs that may be partial subtotals) or moved by an old pod during the rollout (it writes the
+// watermark and leaves the stamp), both read as absent, so the account starts from the prior and learns again from
+// verified pairs on the normal live path (D375).
 func readN2RProfile(ctx context.Context, tx pgx.Tx, user uuid.UUID, lock bool) (*n2rProfile, error) {
 	stmt := `SELECT p.body_mass_kg,p.sex,p.sweat_rate_l_per_h,p.sweat_na_mg_per_l,p.caffeine_half_life_h,
 		coalesce(to_char(p.expected_bedtime,'HH24:MI'),''),p.next_workout_start_at,u.tz,
-		CASE WHEN p.calibration_version = ANY($2::text[]) THEN coalesce(p.calibrated_half_life_h,0) ELSE 0 END,
-		CASE WHEN p.calibration_version = ANY($2::text[]) THEN p.last_calibrated_day END
-		FROM nutrition.n2r_profiles p JOIN users u ON u.id=p.user_id WHERE p.user_id=$1`
+		CASE WHEN v.ok THEN coalesce(p.calibrated_half_life_h,0) ELSE 0 END,
+		CASE WHEN v.ok THEN p.last_calibrated_day END
+		FROM nutrition.n2r_profiles p JOIN users u ON u.id=p.user_id
+		CROSS JOIN LATERAL (SELECT coalesce(p.calibration_version = ANY($2::text[]) AND
+			p.calibration_verified_through IS NOT DISTINCT FROM p.last_calibrated_day, false) AS ok) v
+		WHERE p.user_id=$1`
 	if lock {
 		stmt += ` FOR UPDATE OF p`
 	}
@@ -69,8 +74,8 @@ func (s *Store) N2RProfile(ctx context.Context, user uuid.UUID) (*model.N2RProfi
 func validN2RSetting(v *float64, low, high float64) bool { return v == nil || *v >= low && *v <= high }
 
 // PutN2RProfile enrolls the account or replaces its settings. Changing the caffeine half-life setting clears the
-// learned half-life but, as before, keeps the watermark, and with it the calibration_version stamp that says who
-// wrote the watermark (D375).
+// learned half-life but, as before, keeps the watermark, and with it the calibration_version stamp and
+// calibration_verified_through that say who wrote the watermark (D375): they still match, the half-life reads as absent.
 func (s *Store) PutN2RProfile(ctx context.Context, user uuid.UUID, p model.N2RProfile) (model.N2RProfile, error) {
 	if p.Sex == "" {
 		p.Sex = "unspecified"
@@ -239,7 +244,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	// day across a skipped midnight.
 	historyKey := addCivilDays(from, -n2rLookback)
 	startKey := addCivilDays(historyKey, -1)
-	history, start, last := calendar.date(historyKey), calendar.date(startKey), calendar.date(to)
+	start, last := calendar.date(startKey), calendar.date(to)
 	// One night earlier than the range: the first date's caffeine window starts at the night before's bedtime.
 	var err error
 	h.Bedtimes, h.BedSource, err = nutritionBedtimesWith(ctx, tx, user, addCivilDays(from, -1), to, recovery)
@@ -273,7 +278,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	if err != nil {
 		return h, err
 	}
-	h.Coaching, err = loadCoaching(ctx, tx, user, p, history, last, asOf, coaching, recovery, namesStatus, calendar, coachingNamesSex)
+	h.Coaching, err = loadCoaching(ctx, tx, user, p, historyKey, to, asOf, coaching, recovery, namesStatus, calendar, coachingNamesSex)
 	if err != nil {
 		return h, err
 	}

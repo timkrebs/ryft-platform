@@ -12,6 +12,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition/score"
+	"github.com/timkrebs/ryft/internal/periodization"
 )
 
 func TestCivilDayStepsAcrossASkippedMidnight(t *testing.T) {
@@ -45,6 +46,41 @@ func TestSkippedMidnightNeighbourKeys(t *testing.T) {
 		if len(in.PriorMeals) != 1 || in.PriorMeals[0].ID != want.ID {
 			t.Errorf("%s: prior meals %v, want the meal of the day before", date, in.PriorMeals)
 		}
+	}
+}
+
+// The stored refresh path (served=false) plans the last intake day too where the zone skips midnight: its instant is
+// the day before, but loadCoaching walks the date keys, so the night waking 2026-09-07 holds the plan for the
+// intake of 2026-09-06 (D375, F5).
+func TestSkippedMidnightStoredNightHasItsCoachingPlan(t *testing.T) {
+	st, root, user, _ := r1Account(t, "America/Santiago", "23:00")
+	ctx := context.Background()
+	if _, err := root.Exec(ctx, "UPDATE users SET birth_year=1990 WHERE id=$1", user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutCoachingGoal(ctx, user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, utc("2026-08-01T12:00:00Z")); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		p, err := readN2RProfile(ctx, tx, user, false)
+		if err != nil {
+			return err
+		}
+		h, err := readN2RHistoryWith(ctx, tx, user, *p, "2026-09-06", "2026-09-06", utc("2026-09-07T12:00:00Z"), false)
+		if err != nil {
+			return err
+		}
+		for _, key := range []string{"2026-09-05", "2026-09-06"} {
+			if _, ok := h.Coaching.plans[key]; !ok {
+				t.Errorf("no coaching plan for %s; plans: %d days", key, len(h.Coaching.plans))
+			}
+		}
+		if in := h.input("2026-09-06", true); in.Coaching == nil {
+			t.Error("the night waking 2026-09-07 scores without the coaching plan of its intake day")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -139,15 +175,18 @@ func TestN2RCalibrationIsReadOnlyWhenVerified(t *testing.T) {
 		name    string
 		version *string
 		half    float64
+		through string // calibration_verified_through as the stamping write set it
 		tuned   string
 	}{
-		{"stamped by a verified version", &v120, 6.5, "2026-11-19"},
-		{"learned by the previous version", &v110, 0, ""},
-		{"unstamped (old code never writes the column)", nil, 0, ""},
+		{"stamped by a verified version", &v120, 6.5, "2026-11-19", "2026-11-19"},
+		{"learned by the previous version", &v110, 0, "2026-11-19", ""},
+		{"unstamped (old code never writes the column)", nil, 0, "", ""},
+		{"stamped, then the watermark moved by an old write", &v120, 0, "2026-11-18", ""},
+		{"stamped with no verified watermark", &v120, 0, "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := root.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=6.5,last_calibrated_day='2026-11-19',
-				calibration_version=$2 WHERE user_id=$1`, user, tc.version); err != nil {
+				calibration_version=$2,calibration_verified_through=nullif($3,'')::date WHERE user_id=$1`, user, tc.version, tc.through); err != nil {
 				t.Fatal(err)
 			}
 			var p *n2rProfile
@@ -175,18 +214,55 @@ func TestN2RLiveRefreshKeepsAndStampsVerifiedCalibration(t *testing.T) {
 	seedN2RRecoveryDays(t, root, user, "2026-11-13", 9, "2026-11-20")
 	n2rMealWithNutrients(t, st, root, user, utc("2026-11-19T08:00:00Z"), n2rCoffee100)
 	if _, err := root.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=6,last_calibrated_day='2026-11-19',
-		calibration_version=$2 WHERE user_id=$1`, user, score.N2RVersion); err != nil {
+		calibration_version=$2,calibration_verified_through='2026-11-19' WHERE user_id=$1`, user, score.N2RVersion); err != nil {
 		t.Fatal(err)
 	}
 	r1Refresh(t, st, user, "2026-11-20", utc("2026-11-21T12:00:00Z"), policy)
 	var half *float64
-	var tuned, stamp string
-	if err := root.QueryRow(ctx, `SELECT calibrated_half_life_h,last_calibrated_day::text,coalesce(calibration_version,'')
-		FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&half, &tuned, &stamp); err != nil {
+	var tuned, stamp, through string
+	if err := root.QueryRow(ctx, `SELECT calibrated_half_life_h,last_calibrated_day::text,coalesce(calibration_version,''),
+		coalesce(calibration_verified_through::text,'') FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&half, &tuned, &stamp, &through); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, night, _ := r1Stored(t, root, user, "2026-11-20"); !near(night, 6) || !near(half, 6) || tuned != "2026-11-20" || stamp != score.N2RVersion {
-		t.Fatalf("night half-life %v, stored %v through %q stamped %q. Want 6 kept, the watermark moved and the stamp %s", night, half, tuned, stamp, score.N2RVersion)
+	if _, _, night, _ := r1Stored(t, root, user, "2026-11-20"); !near(night, 6) || !near(half, 6) || tuned != "2026-11-20" ||
+		stamp != score.N2RVersion || through != tuned {
+		t.Fatalf("night half-life %v, stored %v through %q stamped %q verified through %q. Want 6 kept, the watermark moved, the stamp %s and the verified watermark equal to it",
+			night, half, tuned, stamp, through, score.N2RVersion)
+	}
+}
+
+// An old pod running during the rollout tunes a row a new pod already stamped: it moves the watermark and the
+// half-life and leaves the stamp and calibration_verified_through, so the pair no longer matches and the live refresh
+// starts from the prior, then tunes and stamps the pair again.
+func TestN2RLiveRefreshIgnoresCalibrationAnOldPodWrote(t *testing.T) {
+	st, root, user, policy := r1Account(t, "UTC", "23:00")
+	ctx := context.Background()
+	seedN2RRecoveryDays(t, root, user, "2026-11-13", 9, "2026-11-20")
+	n2rMealWithNutrients(t, st, root, user, utc("2026-11-19T08:00:00Z"), n2rCoffee100)
+	if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_biometric_baselines
+		(user_id,wake_date,rhr_delta,change,alcohol_g_kg,caffeine_calibration_mg,late_meal_penalty,effective_caffeine_half_life_h,n2r_score_breakdown)
+		SELECT $1,'2026-11-14'::date+i,0,'stable',0,20,0,5,'{"version":"1.2.0"}'::jsonb FROM generate_series(0,4) i`, user); err != nil {
+		t.Fatal(err)
+	}
+	// A new pod stamped the row through the 18th; an old pod then tuned through the 19th (it never touches the new columns).
+	if _, err := root.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=6,last_calibrated_day='2026-11-18',
+		calibration_version=$2,calibration_verified_through='2026-11-18' WHERE user_id=$1`, user, score.N2RVersion); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=7.5,last_calibrated_day='2026-11-19' WHERE user_id=$1`, user); err != nil {
+		t.Fatal(err)
+	}
+	r1Refresh(t, st, user, "2026-11-20", utc("2026-11-21T12:00:00Z"), policy)
+	_, _, half, _ := r1Stored(t, root, user, "2026-11-20")
+	var calibrated *float64
+	var tuned, through string
+	if err := root.QueryRow(ctx, `SELECT calibrated_half_life_h,coalesce(last_calibrated_day::text,''),coalesce(calibration_verified_through::text,'')
+		FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&calibrated, &tuned, &through); err != nil {
+		t.Fatal(err)
+	}
+	if !near(half, 5) || calibrated != nil || tuned != "2026-11-20" || through != tuned {
+		t.Fatalf("night half-life %v, stored calibration %v through %q verified through %q. Want the prior 5, no calibration and the watermark tuned again",
+			half, calibrated, tuned, through)
 	}
 }
 
@@ -196,19 +272,19 @@ func TestN2RRecomputeClearsCalibrationStamp(t *testing.T) {
 	ctx := context.Background()
 	seedN2RRecoveryDays(t, root, user, "2026-11-05", 16, "2026-11-15")
 	if _, err := root.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=6,last_calibrated_day='2026-11-20',
-		calibration_version=$2 WHERE user_id=$1`, user, score.N2RVersion); err != nil {
+		calibration_version=$2,calibration_verified_through='2026-11-20' WHERE user_id=$1`, user, score.N2RVersion); err != nil {
 		t.Fatal(err)
 	}
 	if n, _, _, err := st.RecomputeN2RNights(ctx, user, 10, utc("2026-11-21T12:00:00Z"), policy); err != nil || n != 10 {
 		t.Fatalf("recompute: %d, %v", n, err)
 	}
 	var half *float64
-	var tuned, stamp *string
-	if err := root.QueryRow(ctx, `SELECT calibrated_half_life_h,last_calibrated_day::text,calibration_version
-		FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&half, &tuned, &stamp); err != nil {
+	var tuned, stamp, through *string
+	if err := root.QueryRow(ctx, `SELECT calibrated_half_life_h,last_calibrated_day::text,calibration_version,calibration_verified_through::text
+		FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&half, &tuned, &stamp, &through); err != nil {
 		t.Fatal(err)
 	}
-	if half != nil || tuned != nil || stamp != nil { // no exposure in the window: nothing was learned again
-		t.Fatalf("after the rebuild: %v, %v, %v. Want all three cleared", half, tuned, stamp)
+	if half != nil || tuned != nil || stamp != nil || through != nil { // no exposure in the window: nothing was learned again
+		t.Fatalf("after the rebuild: %v, %v, %v, %v. Want all four cleared", half, tuned, stamp, through)
 	}
 }

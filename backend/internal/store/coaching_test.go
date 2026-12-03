@@ -384,7 +384,7 @@ func TestCoachingProfileSexRequiresNamingConsent(t *testing.T) {
 		calendar := n2rCalendar{loc: p.Location, served: true}
 		date := now.Format(time.DateOnly)
 		day := calendar.date(date)
-		out, err := loadCoaching(ctx, tx, user, *p, day, day, now, profile, false, nil, calendar,
+		out, err := loadCoaching(ctx, tx, user, *p, date, date, now, profile, false, nil, calendar,
 			func(version string) bool { return version == policy })
 		if err != nil {
 			return err

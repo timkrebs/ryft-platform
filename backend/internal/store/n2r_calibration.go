@@ -172,7 +172,7 @@ func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int
 // preserving verified evidence outside the rebuild window (D354).
 func resetN2RCalibration(ctx context.Context, tx pgx.Tx, user uuid.UUID, firstDate, lastDate string) error {
 	if _, err := tx.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=NULL,last_calibrated_day=NULL,
-		calibration_version=NULL WHERE user_id=$1`, user); err != nil {
+		calibration_version=NULL,calibration_verified_through=NULL WHERE user_id=$1`, user); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE nutrition.daily_biometric_baselines SET caffeine_calibration_mg=NULL
@@ -331,8 +331,8 @@ func tuneN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, wake 
 	if calibrated > base && calibrated <= 7.5 {
 		raised = &calibrated
 	}
-	_, err = tx.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=$2,last_calibrated_day=$3::date,calibration_version=$4
-		WHERE user_id=$1`, user, raised, date, score.N2RVersion)
+	_, err = tx.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=$2,last_calibrated_day=$3::date,calibration_version=$4,
+		calibration_verified_through=$3::date WHERE user_id=$1`, user, raised, date, score.N2RVersion)
 	if err != nil {
 		return fmt.Errorf("persist N2R calibration: %w", err)
 	}

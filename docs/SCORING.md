@@ -1052,12 +1052,17 @@ the Today screen has the reason within a pass of the deploy. Older days keep `nu
 ## Nutrition-to-Recovery
 
 N2R 1.2.0 combines food quality, CGM impact, fuel adequacy and penalties based on dose and timing.
-The bedtime caffeine subtotal includes meals on the next local date through the selected bedtime. The same
+A night's caffeine evidence is every logged item after the previous night's bedtime through this night's selected
+bedtime, by instant (measured, else expected; with no earlier bedtime the window opens at the intake date's start), so
+an after-midnight coffee counts for exactly one night (D375). Wake and intake dates are civil dates in the account's
+zone, also across a skipped midnight. The same
 nighttime calibration applies to every enrolled account and uses a fixed five-hour reference exposure. A night
 adds a calibration pair only when every item logged up to bedtime has a known caffeine amount. A night with an
 unknown amount shows its partial subtotal. It supplies no calibration pair and does not advance the tuning
 watermark (D346, D354). Tuning admits pairs from verified model versions, currently 1.2.0. Verified pairs outside a
-bounded rebuild can still tune within each rewritten night's 29-day lookback. Alcohol uses the common dose and
+bounded rebuild can still tune within each rewritten night's 29-day lookback. The learned half-life, its watermark
+and a saved night's half-life snapshot count only when a verified version wrote them (`calibration_version` and
+`calibration_verified_through`, migration 0096); anything older reads as the prior, on the live tick too (D375). Alcohol uses the common dose and
 timing rules. The EPA+DHA depot uses the Nutrition Score's scale, with linear points from zero to 10 at 250 mg.
 [Calibration and context rules](architecture/nutrition/10-nutrition-to-recovery.md)
 
@@ -1067,13 +1072,15 @@ count the wall-clock union. For a known strain above zero, recover TRIMP as
 `−80 × ln(1 − min(strain, 20.9)/21)`. Divide by the workout's full wall-clock minutes for its rate. The weight
 is the smaller of 1 and `rate / 0.7317`. The reference rate of 0.7317 TRIMP/min comes from 60% heart-rate reserve
 on the male curve, with `i = (0.60 − 0.25)/0.75` and `0.64 × i × exp(1.92 × i)`. The 20.9 cap keeps the inverse
-finite. A measured zero strain carries weight 0. The original workout's heart rate establishes that zero as
-measured, and a replacement file keeps that evidence through reconciliation even when it carries no heart rate.
+finite. A measured zero strain carries weight 0. Scoring records whether it measured the strain from heart rate (a
+sampled curve, the average heart rate, or a Train muscular load: `workouts.strain_measured`, 0096); a row scored
+before 0096 counts a zero as measured only with an average heart rate (D375). A replacement file keeps that evidence
+through reconciliation even when it carries no heart rate.
 With unknown strain, recorded HIIT and strength sessions with muscular load of at least 12 have weight 1.
 Other workouts with unknown intensity have weight 0.5, a RYFT heuristic (about 48% heart-rate reserve).
 A reconciled fragment keeps its share of the TRIMP, `21 × (1 − (1 − strain/21)^share)`, at the original rate.
 Fragments of one recording at most one minute apart form one session for qualification, refuel windows and
-turnaround. The session's combined strain is `21 × (1 − Π(1 − strainᵢ/21))`. The budget still integrates load
+turnaround. Overlap trimming never joins recordings of different Train sessions (D375). The session's combined strain is `21 × (1 − Π(1 − strainᵢ/21))`. The budget still integrates load
 and energy from the individual fragments (D355).
 
 | Load tier | Rule in descending priority | Carbohydrate |
@@ -1093,9 +1100,12 @@ Burke 2016 (a 90-minute ride at 50% heart-rate reserve weighs 0.55, so about 50 
 
 The coaching plan fits protein, carbohydrate and fat to the day's energy target. Calculations use kcal and grams.
 Coaching 1.2.0 uses the workout evidence in D355 and the race-day floor in D356. Coaching resolves sex once
-from the current health-processing consent. Only versions named in `model.NamesSexInStrain` admit profile sex.
-The `unspecified` path uses the −78 Mifflin–St Jeor offset, midpoint heart-rate coefficients and the existing
-unspecified availability thresholds (D357). All published policy versions currently use that path.
+from the current health-processing consent. Only versions named in `model.NamesSexInCoaching`, coaching's own
+list, admit profile sex; a version naming sex for Strain only does not (D375). The `unspecified` path uses the −78
+Mifflin–St Jeor offset, midpoint heart-rate coefficients and the existing unspecified availability thresholds
+(D357). The list is empty, so every account uses that path. Only a frozen expenditure from coaching 1.2.0 seeds a new
+forecast's learned expenditure; older rows (possibly sex-shaped) fall back to the prior, while frozen plans are
+still served as shown (D375).
 
 1. Maintenance `M = Base + 0.72 × NetExercise`. Base is the estimated expenditure without the exercise contribution.
    Until a workout is measured on the day, `NetExercise` is the planned session's projected exercise, from before

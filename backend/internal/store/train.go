@@ -1023,7 +1023,7 @@ func ensureSessionWorkout(ctx context.Context, q execQueryer, userID, workoutID,
 		}
 		// The load columns start over as a new row's do: the day's pass scores the workout again.
 		_, err = q.Exec(ctx, `UPDATE workouts SET muscular_load=$3, session_id=$4,
-			strain=NULL, trimp=NULL, zone_minutes=NULL, model_version=NULL
+			strain=NULL, strain_measured=NULL, trimp=NULL, zone_minutes=NULL, model_version=NULL
 			WHERE user_id=$1 AND id=$2 AND source=$5`, userID, workoutID, load, sessionID, model.SessionSource)
 		return err
 	case !errors.Is(err, pgx.ErrNoRows):

@@ -4054,12 +4054,16 @@ rollout. The database supplies the flag state. Each account is rebuilt in one tr
 the learned caffeine half-life and calibration watermark, clears pairs inside the window and clears pairs with
 unverified provenance outside it. Tuning uses rewritten pairs and any verified pairs within each night's
 29-day lookback (D354). Nights older than `-days` keep their scores and any verified exposure pairs.
-The reset holds the profile row the API's minute tick locks. The tick may log `nutrition calibration pass failed`
+Each account's rebuild first takes the account's apply lock (D375), the one `/v1/sync`, consent grants and
+withdrawals, profile edits and the other account writes take: for that account they wait until its rebuild commits
+(seconds in practice, two minutes at most; a RYFT Age save answers 503 with `Retry-After`). Run the job off-peak.
+A consent lost during a rebuild fails the account and rolls it back. The reset holds the profile row the API's minute tick locks. The tick may log `nutrition calibration pass failed`
 on its 8 s timeout and retries next minute. Each account has two minutes. An account that runs out of time
 rolls back and counts as `failed`. Rewritten nights use the job's start as `processed_at`, so each later night
 in the rebuild sees the earlier ones. Run this one-off job from the repository root after deployment.
-After the 1.2.0 deploy it is required, not optional: tuning then reads verified (1.2.0) pairs only, but a
-half-life an account already learned from older pairs stays in place until the job resets it (D354).
+After the 1.2.0 deploy it is required, not optional, once `deploy.yml` is green and no older api revision serves:
+the live path already ignores half-lives learned before 1.2.0 (D375), but only the job rewrites the stored
+nights at 1.2.0, and it clears anything an older revision tuned while the rollout overlapped (D354, D375).
 
 ```bash
 P=ryftlab-prod R=europe-west1
