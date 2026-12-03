@@ -257,10 +257,17 @@ the cause once at warn (the line `not ready`, with `err`), and reuse their resul
 however often a probe asks, the checks run (and the warning is logged) at most once in 5 s.
 Without `K_SERVICE` the ready paths keep today's body, the failing check named (API.md → Health).
 
-The scoring tick runs `coach due` before the scoring pass. Notify runs
-`coach log retention` after the stale check. The guardrail send logs and push
-counter use the category `coach`. Failed writes use `op=coach_log_write` and a
-SQLSTATE or failure class. These lines carry no brief fields.
+The scoring tick runs `coach due` after the scoring pass, and takes the account lock only for the
+(account, day) pairs of the last three days that have no due marker yet. Notify runs
+`coach log retention` after the stale check (it also deletes `COACH_GUARDRAIL`
+claims older than 61 days). A guardrail push is counted
+(`ryft_push_notifications_total{category="coach"}`) and **never logged next to
+a user** (D361): a successful send and a changed binding write no line; an APNs
+refusal and a store error write one `category=coach` line with the status or the
+SQLSTATE or failure class and no `user_id`, `request_id`, `day`, `device_id` or
+`reason`. The guardrail never defers an event, so no `event deferred` line exists
+for it. Failed decision-log writes use `op=coach_log_write` and a SQLSTATE or
+failure class. These lines carry no brief fields.
 
 ## Metrics
 
@@ -471,7 +478,7 @@ pod logs has the `gcloud logging read` queries.
 | `metrics server` | `err` | the `/metrics` port could not be bound or its server failed (compose); the service runs on without it |
 | `panic` | `task` (a server), `check` (a ready check: `db`, `auth`) or `step` (a tick step), `panic`, `stack` | a server's panic: counted in `ryft_goroutine_panics_total`, the service shuts down in order and exits 2. A check's: counted there too, the service runs on. A tick step's: counted in `ryft_http_panics_total` (`route="POST /internal/tick"`), the tick goes on with its next step |
 | `tick` | `result` (`ok`, `error`), `message_id`, `took` | one per tick handled (`ryft_ticks_total`). On Cloud Run the log-based metric `ryft_ticks` counts these lines by `result` alone (D236; policy 3, Tick missing): renaming the message or the key, or changing its values, is a change to `infra/gcp/monitoring.tf` too |
-| `tick: step failed` | `step`, `err`, `took` | a step returned an error or panicked; the tick goes on. `step` is a closed set: `db ping`, `outbox sweep`, `coach due`, `scoring pass`, `stale check`, `coach log retention`, `account reconcile`, `invite settings`, `invite email purge`, `app attest purge`, `ryft age sweep` (api; its own 8 s, up to 100 accounts per tick: past it the step fails with `the RYFT Age sweep ran out of time, the next tick goes on`), `finally`; api's `connect purge`, `connect gauges` (8 s each), `connect refresh`, `connect deregister` (25 s each; in that order, last in the tick: a step past its own deadline fails with `the step ran out of its <d>, the next tick goes on` and the next one starts) and ingest's `connect inbox` |
+| `tick: step failed` | `step`, `err`, `took` | a step returned an error or panicked; the tick goes on. `step` is a closed set: `db ping`, `outbox sweep`, `scoring pass`, `coach due`, `stale check`, `coach log retention`, `account reconcile`, `invite settings`, `invite email purge`, `app attest purge`, `ryft age sweep` (api; its own 8 s, up to 100 accounts per tick: past it the step fails with `the RYFT Age sweep ran out of time, the next tick goes on`), `finally`; api's `connect purge`, `connect gauges` (8 s each), `connect refresh`, `connect deregister` (25 s each; in that order, last in the tick: a step past its own deadline fails with `the step ran out of its <d>, the next tick goes on` and the next one starts) and ingest's `connect inbox` |
 | `tick: the budget is spent, step skipped` | `step`, `budget` | the tick's budget (45 s; scoring 240 s) ended before that step began |
 | `tick: the final step failed` | `err` | the metrics push at the end of the tick failed: `otlp push: HTTP <status>: …` or the transport's error (only with the push configured, which nothing committed does: The OTLP push (dormant) above) |
 | `tick: the previous one still runs, skipping this one` | `message_id` | a tick arrived while one runs in this instance (`result="overlap"`) |

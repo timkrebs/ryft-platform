@@ -95,18 +95,27 @@ func (s *Store) admitCoachDue(ctx context.Context, tx pgx.Tx, user uuid.UUID, da
 	return true, err
 }
 
-// CoachDueCandidate identifies an account eligible for the end-of-day sweep.
+// CoachDueCandidate is one (account, local day) the end-of-day sweep may still have to mark.
 type CoachDueCandidate struct {
 	User uuid.UUID
 	TZ   string
+	Day  string // YYYY-MM-DD in the account's time zone, by the database clock
 }
 
-// CoachDueCandidates lists accounts whose current grant names the log.
+// CoachDueCandidates lists the (account, day) pairs of the last three local days, today excluded,
+// for accounts whose current grant names the log and that have no due marker for the day yet, so
+// the sweep takes the account lock only for work that is not done. EnqueueCoachDue's marker check
+// stays the authority: a marker written after this read makes the enqueue a no-op.
 func (s *Store) CoachDueCandidates(ctx context.Context, versions []string) ([]CoachDueCandidate, error) {
-	rows, err := s.pool.Query(ctx, `SELECT u.id,u.tz FROM users u
+	rows, err := s.pool.Query(ctx, `SELECT u.id,u.tz,((clock_timestamp() AT TIME ZONE u.tz)::date + o.n)::text
+		FROM users u
+		JOIN pg_timezone_names z ON z.name=u.tz
 		JOIN LATERAL (SELECT policy_version FROM consents WHERE user_id=u.id AND kind='health_processing'
 			AND revoked_at IS NULL ORDER BY granted_at DESC,id DESC LIMIT 1) c ON true
-		WHERE c.policy_version=ANY($1::text[]) ORDER BY u.id`, versions)
+		CROSS JOIN generate_series(-3,-1) AS o(n)
+		LEFT JOIN coach_decision_due due ON due.user_id=u.id AND due.day=(clock_timestamp() AT TIME ZONE u.tz)::date + o.n
+		WHERE c.policy_version=ANY($1::text[]) AND due.user_id IS NULL
+		ORDER BY u.id,2,3`, versions)
 	if err != nil {
 		return nil, err
 	}
@@ -215,8 +224,20 @@ func (s *Store) DropExpiredCoachPending(ctx context.Context, user uuid.UUID, wor
 	return err
 }
 
-// PruneCoachLog removes bounded batches of expired decisions and pending records.
+// GuardrailClaimDays is how long a COACH_GUARDRAIL claim in notifications_sent can still matter:
+// ClaimGuardrail looks back at most 60 days (an open period); one more covers the user's own zone.
+const GuardrailClaimDays = 61
+
+// PruneCoachLog removes bounded batches of expired decisions and pending records, and of
+// COACH_GUARDRAIL claims older than GuardrailClaimDays: the claim's category says the user had a
+// guardrail, so it does not outlive the lookback that reads it (D361).
 func (s *Store) PruneCoachLog(ctx context.Context) error {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM notifications_sent WHERE ctid IN (
+		SELECT n.ctid FROM notifications_sent n JOIN users u ON u.id=n.user_id
+		WHERE n.category=$1 AND n.day < (now() AT TIME ZONE u.tz)::date - $2::int ORDER BY n.day LIMIT 5000)`,
+		model.NotifyCoachGuardrail, GuardrailClaimDays); err != nil {
+		return err
+	}
 	for _, table := range []string{"coach_decisions", "coach_decision_pending"} {
 		if _, err := s.pool.Exec(ctx, `DELETE FROM `+table+` WHERE ctid IN (
 			SELECT d.ctid FROM `+table+` d JOIN users u ON u.id=d.user_id

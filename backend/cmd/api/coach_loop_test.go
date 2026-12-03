@@ -70,6 +70,12 @@ func TestGuardrailCategoryServedByFlag(t *testing.T) {
 	const path = "/v1/me/notifications"
 	patch := `{"categories":{"COACH_GUARDRAIL":false}}`
 	r.call(user, http.MethodPatch, path, patch, 422, nil)
+	// The 422 names the categories this account is served: the guardrail only while the brief is.
+	unknown := `{"categories":{"NOT_A_CATEGORY":true}}`
+	off := r.do(user, http.MethodPatch, path, unknown)
+	if off.Code != 422 || !strings.Contains(off.Body.String(), "(MORNING_SCORE, SESSION_SCORED, PR, SYNC_STALE)") {
+		t.Fatalf("flag off: %d %s", off.Code, off.Body.String())
+	}
 	var read model.User
 	r.call(user, http.MethodGet, "/v1/me", nil, 200, &read)
 	if _, ok := read.Notifications.Categories[model.NotifyCoachGuardrail]; ok {
@@ -80,6 +86,9 @@ func TestGuardrailCategoryServedByFlag(t *testing.T) {
 			t.Fatal(err)
 		}
 		if on {
+			if resp := r.do(user, http.MethodPatch, path, unknown); resp.Code != 422 || !strings.Contains(resp.Body.String(), "SYNC_STALE, COACH_GUARDRAIL)") {
+				t.Fatalf("flag on: %d %s", resp.Code, resp.Body.String())
+			}
 			var out model.NotificationPrefs
 			r.call(user, http.MethodPatch, path, patch, 200, &out)
 			if enabled, ok := out.Categories[model.NotifyCoachGuardrail]; !ok || enabled {

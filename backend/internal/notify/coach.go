@@ -43,10 +43,9 @@ func (s *Service) scored(ctx context.Context, ev model.ScoredEvent) error {
 	if served && s.APNs != nil {
 		guardrailErr = s.guardrail(ctx, ev, all)
 	}
-	for _, err := range []error{morningErr, guardrailErr} {
-		if _, deferred := events.Deferred(err); deferred {
-			return err
-		}
+	// Only the morning alert defers an event: the guardrail never does (see guardrailDelivery).
+	if _, deferred := events.Deferred(morningErr); deferred {
+		return morningErr
 	}
 	return errors.Join(morningErr, drainErr, guardrailErr)
 }
@@ -60,14 +59,14 @@ func (s *Service) drainCoach(ctx context.Context, ev model.ScoredEvent, all []mo
 }
 
 func (s *Service) guardrail(ctx context.Context, ev model.ScoredEvent, all []model.FeatureFlag) error {
-	err := s.guardrailDelivery(ctx, ev, all)
-	if _, deferred := events.Deferred(err); deferred {
-		return err
-	}
-	return coach.SafeError(err)
+	return coach.SafeError(s.guardrailDelivery(ctx, ev, all))
 }
 
-// guardrailDelivery claims the period under the grant used by the brief (D380).
+// guardrailDelivery claims the period under the grant used by the brief (D380). It never
+// defers the event: a deferral that exists only for a guardrail would be logged by the event
+// bus, and say that the account had one (D361). In quiet hours it sends nothing and takes no
+// claim: when the morning alert defers, the redelivery runs this again once they end; when it
+// does not, the next day in the same period sends it.
 func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, all []model.FeatureFlag) error {
 	const category = model.NotifyCoachGuardrail
 	r, ok, err := s.recipient(ctx, ev.UserID, category)
@@ -89,13 +88,9 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 	if err != nil || len(result.Brief.Guardrails) == 0 {
 		return err
 	}
-	if until, quiet := QuietUntil(r.Prefs, now); quiet {
-		if until.Format(dayLayout) != ev.Day {
-			count(category, "quiet")
-			return nil
-		}
-		count(category, "deferred")
-		return events.Defer(until.Sub(now))
+	if _, quiet := QuietUntil(r.Prefs, now); quiet {
+		count(category, "quiet")
+		return nil
 	}
 	since := result.Brief.Guardrails[0].Since
 	for _, guardrail := range result.Brief.Guardrails[1:] {
@@ -110,7 +105,7 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		return nil
 	}
 	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, func(string) ([]byte, string, time.Time) {
-		m := Guardrail(ev.Day, now)
+		m := Guardrail(ev.Day)
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
 	})
 }

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -13,17 +14,16 @@ import (
 )
 
 type coachLogRig struct {
-	t     *testing.T
-	st    *Store
-	db    *pgxpool.Pool
-	user  uuid.UUID
-	today time.Time
+	t    *testing.T
+	st   *Store
+	db   *pgxpool.Pool
+	user uuid.UUID
 }
 
 func newCoachLogRig(t *testing.T) coachLogRig {
 	t.Helper()
 	st, pool := testStore(t)
-	r := coachLogRig{t: t, st: st, db: pool, user: uuid.New(), today: time.Now().UTC()}
+	r := coachLogRig{t: t, st: st, db: pool, user: uuid.New()}
 	st.CoachLogNames = func(version string) bool { return version == "A" || version == "B" }
 	r.exec(`INSERT INTO users (id,tz) VALUES ($1,'UTC')`, r.user)
 	if _, _, err := st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagTodayRecommendation, Enabled: true,
@@ -42,7 +42,18 @@ func (r coachLogRig) exec(query string, args ...any) {
 	}
 }
 
-func (r coachLogRig) date(back int) string { return r.today.AddDate(0, 0, -back).Format(time.DateOnly) }
+// date is the test user's local date `back` days ago by the database clock in the user's zone (UTC), the
+// clock admitCoachDue compares with, never the test process's: a Go date and the database's can differ
+// around midnight and on a machine with another zone.
+func (r coachLogRig) date(back int) string {
+	r.t.Helper()
+	var day string
+	if err := r.db.QueryRow(r.t.Context(), `SELECT ((clock_timestamp() AT TIME ZONE tz)::date - $2::int)::text FROM users WHERE id=$1`,
+		r.user, back).Scan(&day); err != nil {
+		r.t.Fatal(err)
+	}
+	return day
+}
 
 func (r coachLogRig) grant(version string) {
 	r.t.Helper()
@@ -119,6 +130,42 @@ func TestEnqueueCoachDueFixesTheDueMoment(t *testing.T) {
 	}
 }
 
+// The sweep takes the account lock only for a (user, day) that has no due marker: the candidates are the
+// last three local days, today excluded, minus the marked ones, for accounts whose grant names the log.
+func TestCoachDueCandidatesSkipMarkedDays(t *testing.T) {
+	r := newCoachLogRig(t)
+	days := func(user uuid.UUID, versions ...string) []string {
+		t.Helper()
+		all, err := r.st.CoachDueCandidates(t.Context(), versions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, c := range all {
+			if c.User == user {
+				out = append(out, c.Day)
+			}
+		}
+		return out
+	}
+	if got, want := days(r.user, "A"), []string{r.date(3), r.date(2), r.date(1)}; !slices.Equal(got, want) {
+		t.Fatalf("candidates = %v, want %v", got, want)
+	}
+	r.enqueue(2, model.CoachDueEndOfDay) // marks date(2)
+	if got, want := days(r.user, "A"), []string{r.date(3), r.date(1)}; !slices.Equal(got, want) {
+		t.Fatalf("candidates after a marker = %v, want %v", got, want)
+	}
+	if got := days(r.user, "other"); len(got) != 0 {
+		t.Fatalf("a grant that does not name the log is a candidate: %v", got)
+	}
+	if err := r.st.RevokeConsent(t.Context(), r.user); err != nil {
+		t.Fatal(err)
+	}
+	if got := days(r.user, "A"); len(got) != 0 {
+		t.Fatalf("a withdrawn account is a candidate: %v", got)
+	}
+}
+
 func TestEnqueueRefusesGrantAfterDue(t *testing.T) {
 	r := newCoachLogRig(t)
 	r.grant("B")
@@ -177,17 +224,53 @@ func TestCoachLogReplayWritesNothingNew(t *testing.T) {
 	}
 }
 
+// The write re-reads the account under the lock. Two things can have moved since the brief was
+// computed under grant A: a withdrawal (the pending record is gone, so the write is a no-op) and a
+// new grant B of a naming version (the pending record still exists, rebound to B, and only the grant
+// check refuses: the brief was computed under A).
 func TestCoachLogRecheckUnderLock(t *testing.T) {
-	r := newCoachLogRig(t)
-	r.enqueue(0, "scored")
-	work, grant := r.pending()[0], r.current()
-	if err := r.st.RevokeConsent(t.Context(), r.user); err != nil {
-		t.Fatal(err)
+	decision := func(day string) model.CoachDecision {
+		return model.CoachDecision{Brief: model.CoachBrief{Day: day, Stance: "hold"}, ModelVersion: "test", CoachingVersion: "test"}
 	}
-	r.write(work, grant, "hold")
-	if len(r.rows()) != 0 {
-		t.Fatal("withdrawal between compute and write admitted a row")
-	}
+	t.Run("withdrawal", func(t *testing.T) {
+		r := newCoachLogRig(t)
+		r.enqueue(0, "scored")
+		work, grant := r.pending()[0], r.current()
+		if err := r.st.RevokeConsent(t.Context(), r.user); err != nil {
+			t.Fatal(err)
+		}
+		r.write(work, grant, "hold")
+		if len(r.rows()) != 0 || len(r.pending()) != 0 {
+			t.Fatal("withdrawal between compute and write admitted a row or kept the work")
+		}
+	})
+	t.Run("a new grant", func(t *testing.T) {
+		r := newCoachLogRig(t)
+		r.enqueue(0, "scored")
+		work, grantA := r.pending()[0], r.current()
+		r.grant("B") // the same naming policy, no withdrawal: the rebind moves the pending work to B
+		grantB := r.current()
+		if grantB.ID == grantA.ID {
+			t.Fatal("the second grant did not become current, the test would prove nothing")
+		}
+		if pending := r.pending(); len(pending) != 1 || pending[0].GrantID != grantB.ID {
+			t.Fatalf("pending after the grant = %+v, want the one record rebound to B", pending)
+		}
+		err := r.st.WriteCoachDecision(t.Context(), r.user, work, grantA, r.st.CoachDecisionNames, decision(work.Day))
+		if !errors.Is(err, errCoachPendingChanged) {
+			t.Fatalf("a brief computed under A written under B: err = %v, want errCoachPendingChanged", err)
+		}
+		if r.count("coach_decisions") != 0 || len(r.pending()) != 1 {
+			t.Fatal("the refused write left a row or consumed the pending work")
+		}
+		// The redelivery reads the work and the grant again and writes under B.
+		r.write(r.pending()[0], r.current(), "hold")
+		var written int64
+		if err := r.db.QueryRow(t.Context(), `SELECT grant_id FROM coach_decisions WHERE user_id=$1 AND day=$2::date`,
+			r.user, work.Day).Scan(&written); err != nil || written != grantB.ID || len(r.pending()) != 0 {
+			t.Fatalf("redelivery: grant_id %d (%v), pending %d, want B's %d and none", written, err, len(r.pending()), grantB.ID)
+		}
+	})
 }
 
 func TestOutcomeNeverInserts(t *testing.T) {
@@ -226,6 +309,26 @@ func TestCoachLogRetention(t *testing.T) {
 	if r.count("coach_decisions") != 1 || r.count("coach_decision_pending") != 1 ||
 		len(r.rows()) != 1 || r.rows()[0].Day != r.date(399) {
 		t.Fatal("retention did not keep precisely the export window")
+	}
+}
+
+func TestPruneGuardrailClaims(t *testing.T) {
+	r := newCoachLogRig(t)
+	for _, back := range []int{60, 61, 62, 200} {
+		r.exec(`INSERT INTO notifications_sent(user_id,day,category) VALUES ($1,$2,'COACH_GUARDRAIL')`, r.user, r.date(back))
+	}
+	r.exec(`INSERT INTO notifications_sent(user_id,day,category) VALUES ($1,$2,'MORNING_SCORE')`, r.user, r.date(200))
+	if err := r.st.PruneCoachLog(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := r.db.Query(t.Context(), `SELECT day::text||'/'||category FROM notifications_sent WHERE user_id=$1 ORDER BY day DESC`, r.user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	want := []string{r.date(60) + "/COACH_GUARDRAIL", r.date(61) + "/COACH_GUARDRAIL", r.date(200) + "/MORNING_SCORE"}
+	if err != nil || !slices.Equal(kept, want) {
+		t.Fatalf("claims kept = %v (%v), want %v", kept, err, want)
 	}
 }
 

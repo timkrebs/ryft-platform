@@ -77,8 +77,8 @@ func TestBuildPartsArePushRoutesAndTheTickStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parts.Push) != 1 || len(parts.Ticks) != 2 || parts.Ticks[0].Name != "coach due" || parts.Ticks[1].Name != "scoring pass" {
-		t.Fatalf("push %d, ticks %+v: want one push handling and the scoring pass", len(parts.Push), parts.Ticks)
+	if len(parts.Push) != 1 || len(parts.Ticks) != 2 || parts.Ticks[0].Name != "scoring pass" || parts.Ticks[1].Name != "coach due" {
+		t.Fatalf("push %d, ticks %+v: want one push handling, the scoring pass, then coach due (it must not starve the pass)", len(parts.Push), parts.Ticks)
 	}
 	if parts.Routes != nil || parts.Checks != nil {
 		t.Fatal("scoring serves no /v1, and app adds the db check")

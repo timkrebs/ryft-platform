@@ -86,9 +86,11 @@ func (h *handler) patchNotifications(w http.ResponseWriter, r *http.Request) {
 		coachBriefUnavailable(w, r, err)
 		return
 	}
+	categories := model.NotifyCategoriesFor(served)
 	for c := range p.Categories {
-		if !slices.Contains(model.NotifyCategoriesFor(served), c) {
-			httpx.WriteError(w, 422, "unknown category "+c+" (MORNING_SCORE, SESSION_SCORED, PR, SYNC_STALE)")
+		if !slices.Contains(categories, c) {
+			// The message names what this account is served: COACH_GUARDRAIL only while the brief is.
+			httpx.WriteError(w, 422, "unknown category "+c+" ("+strings.Join(categories, ", ")+")")
 			return
 		}
 	}

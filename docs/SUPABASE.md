@@ -176,10 +176,20 @@ on Cloud Run `scripts/check_cloudrun.py` requires them in `deploy/run/api.yaml`.
   exports the row under `GET /v1/coach/decisions`. Notify keeps 400 local days.
 - `coach_decision_pending` holds the grant-bound row and outcome work. An
   accepted naming version rebinds pending work in the grant transaction.
-  Withdrawal deletes pending work, the log and the guardrail send claims.
+  Withdrawal deletes pending work, the log and the guardrail send claims;
+  notify's `coach log retention` tick also deletes claims older than 61 days.
 - `coach_decision_due` fixes the original due moment for seven days and
-  survives a consent withdrawal. All three tables cascade on account deletion
-  and use RLS with explicit service grants.
+  survives a consent withdrawal (so a regrant cannot rebuild an erased day). It
+  is operational data: account, day, the due time and its trigger, no health
+  value, not exported (like `outbox`). All three tables cascade on account
+  deletion and use RLS with explicit service grants.
+- `notifications_sent` rows with category `COACH_GUARDRAIL` are the guardrail's
+  once-per-period claims. A claim's day says a guardrail period was open, so it
+  is health data: deleted on withdrawal and after 61 days, never logged.
+- notify (0100) also reads `consents`, `athlete_status_periods`,
+  `recovery_checkins`, `workouts`, `workout_ratings` and
+  `daily_scores.hrv_metric` through `USING (true)` service policies, to compute
+  the brief (D379 amends D291/D332's "only the api reads them").
 
 Scoring inserts due markers and pending work with its outbox transaction.
 Notify reads the brief inputs under the same nutrition account scoping as the

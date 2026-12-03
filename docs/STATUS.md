@@ -2,14 +2,24 @@
 
 ## RFT-170 Coach A3: fuel, decisions and notifications (2026-12-03, D379–D380)
 
-- **Done.** The daily brief uses the complete-day fuel term and serves the plan
-  variants. Nutrition's daily briefing shares the plan while
-  `today.recommendation` is on. The decision export, due and retention steps,
-  and the two push changes are wired. Six-hour guardrail alerts share a period
-  across YELLOW and RED. Coaching 1.3.0 keeps the verified forecast seed.
-- **Open.** Run the database-backed tests on PostgreSQL 17 in CI. The January
-  privacy change must name the decision log before rows are written. A4 ships
-  the push catalog keys before the operator widens the flag.
+- **Done.** The daily brief uses the complete-day fuel term (Jonas `ease`
+  6.7–10.7, deficit loosened to 2,900 kcal; the guardrail example `recover`
+  6.0–10.0) and serves the plan variants: two of {load above usual, recovery
+  low, fuel low} halve a fat-loss deficit, three or `avail` RED pause it,
+  protein constant, carbohydrate first. Nutrition's daily briefing serves the
+  same plan while `today.recommendation` is on. The decision log (0097, empty
+  until a privacy version names it), `GET /v1/coach/decisions`, the due and
+  retention steps; `MORNING_SCORE_BODY_BRIEF` by flag (one morning push);
+  `COACH_GUARDRAIL` once per YELLOW/RED period, delivered now or never, never
+  logged next to a user. Coaching 1.3.0 keeps the verified forecast seed. No
+  scoring model version, no stored score moves. The golden test has no masks.
+- **Open.** The database-backed tests' first run is CI's PostgreSQL 17 (no local
+  Postgres in the session). The January privacy version must name the decision
+  log, notify's reads (0100), the guardrail claims (61 days) and the guardrail
+  push via APNs before rows are written or the flag widens. A4 ships the push
+  catalog keys before the operator widens the flag. D380's known gap (muted
+  `MORNING_SCORE` + quiet hours at the first sync: no guardrail push). The sex
+  rule for load (D376) is still open.
 - **On merge.** `deploy.yml` applies migrations 0097 and 0100, then rolls the
   services. Notify renders `PRIVACY_POLICY_VERSION` and 512 MiB. The Pub/Sub
   topology and rollout flags stay as configured. Check the workflow with

@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -176,10 +178,36 @@ func TestFrozenPlanDoesNotOutliveTheKillSwitch(t *testing.T) {
 	}
 }
 
+// The N2R budget and the evaluation's adherence read the saved, rule-independent plan, never the variant the
+// brief serves (D360). The test needs a day the brief actually moves, or it proves nothing: Jonas's shape (F2),
+// a fat-loss goal, a deficit the plan runs and two coinciding signals, which loosen it to maintenance minus half
+// the deficit. The rig's frozen days run no deficit (no complete intake), so 11-22's saved plan is replaced by
+// one that does, with its Fit beside it, as the capture saves it.
 func TestVariantsLeaveN2RAndAdherence(t *testing.T) {
 	r := newFrozenBriefRig(t)
-	const day = "2026-11-24"
-	observe := func() (model.N2RScore, string) {
+	const day, evaluated = "2026-11-23", "2026-11-22" // the evaluation of 11-22 is written on 11-23
+	fit := periodization.Fit{Maintenance: 2700, Deficit: 500, Mass: 70, ProteinG: 130, CarbFloorG: 130, CarbCeilingG: 400}
+	stored := model.CoachingPlan{EnergyKcal: 2200, ProteinG: 130, CarbsG: 310, FatG: 48.9, SessionClass: periodization.Rest}
+	saved, err := json.Marshal(map[string]any{
+		"energy_target_kcal": stored.EnergyKcal, "protein_target_g": stored.ProteinG, "carb_target_g": stored.CarbsG,
+		"fat_target_g": stored.FatG, "session_class": stored.SessionClass, "deficit_suspended": false, "deficit_suspended_reason": nil,
+		"fit": fit,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(t, `UPDATE nutrition.daily_energy_states SET plan=(plan-'recovery_off') || $2::jsonb WHERE user_id=$1 AND day=$3::date`, r.athlete, string(saved), evaluated)
+
+	// What the brief serves for that day with two signals: not the stored plan.
+	decision := periodization.DecideDeficit(stored, periodization.FatLoss, false,
+		periodization.DeficitSignals{LoadAboveUsual: true, FuelLow: true})
+	served := periodization.Variant(stored, fit, decision, "")
+	if decision.State != periodization.DeficitLoosened || !decision.Moved || served.EnergyKcal != 2450 ||
+		served.CarbsG == stored.CarbsG || served.EnergyKcal == stored.EnergyKcal {
+		t.Fatalf("the day must be one the brief loosens: decision %+v, stored %+v, served %+v", decision, stored, served)
+	}
+
+	observe := func() (model.N2RScore, string, float64) {
 		t.Helper()
 		var result model.N2RScore
 		err := r.st.nutritionTx(t.Context(), r.athlete, pgx.TxOptions{}, func(tx pgx.Tx) error {
@@ -187,29 +215,42 @@ func TestVariantsLeaveN2RAndAdherence(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			history, err := readN2RHistoryWith(t.Context(), tx, r.athlete, *profile, "2026-11-23", day, r.read, false)
+			history, err := readN2RHistoryWith(t.Context(), tx, r.athlete, *profile, evaluated, day, r.read, false)
 			if err != nil {
 				return err
 			}
-			result = history.n2r("2026-11-23", false)
+			result = history.n2r(evaluated, false)
 			return writeCoachingEvaluation(t.Context(), tx, r.athlete, day, time.UTC, r.read, history, false)
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		var evaluation string
-		if err := r.root.QueryRow(t.Context(), `SELECT to_jsonb(e)::text FROM nutrition.model_evaluation_logs e
-			WHERE user_id=$1 AND day='2026-11-23'`, r.athlete).Scan(&evaluation); err != nil {
+		var carbs float64
+		if err := r.root.QueryRow(t.Context(), `SELECT to_jsonb(e)::text,(adherence->>'carbs')::float8 FROM nutrition.model_evaluation_logs e
+			WHERE user_id=$1 AND day=$2::date`, r.athlete, evaluated).Scan(&evaluation, &carbs); err != nil {
 			t.Fatal(err)
 		}
-		return result, evaluation
+		return result, evaluation, carbs
 	}
-	with, before := observe()
+	with, before, carbs := observe()
+
+	// The budget is the saved plan's, not the served variant's.
+	if with.Budget.EnergyTarget != stored.EnergyKcal || with.Budget.CarbTarget != stored.CarbsG {
+		t.Fatalf("N2R budget %+v, want the saved plan's %v kcal and %v g (served: %v kcal, %v g)",
+			with.Budget, stored.EnergyKcal, stored.CarbsG, served.EnergyKcal, served.CarbsG)
+	}
+	// The adherence is the logged carbohydrate (200 g, the rig's lunch on 11-22) against the saved plan's target.
+	if want := 200 / stored.CarbsG; math.Abs(carbs-want) > 1e-9 || math.Abs(carbs-200/served.CarbsG) < 1e-9 {
+		t.Fatalf("carbohydrate adherence %v, want %v against the saved plan (not %v against the served variant)", carbs, want, 200/served.CarbsG)
+	}
+
+	// Without the saved Fit nothing a variant is built from exists, and the numbers stay the same.
 	r.exec(t, `UPDATE nutrition.daily_energy_states SET plan=plan-'fit'-'recovery_off_fit'-'protective_fit'-'protective_recovery_off_fit'
 		WHERE user_id=$1`, r.athlete)
 	r.exec(t, `DELETE FROM nutrition.model_evaluation_logs WHERE user_id=$1`, r.athlete)
-	without, after := observe()
+	without, after, _ := observe()
 	if !reflect.DeepEqual(with, without) || before != after {
-		t.Fatal("adding the brief fits changed the N2R budget or the adherence evaluation")
+		t.Fatal("removing the brief fits changed the N2R budget or the adherence evaluation")
 	}
 }

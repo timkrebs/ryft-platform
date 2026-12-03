@@ -107,7 +107,7 @@ func TestCatalog(t *testing.T) {
 	}
 	r := 70
 	now := time.Now()
-	for _, m := range []Message{Guardrail("d", now), Morning("d", 1, &r, model.StateBalanced, berlin, "en", true), Morning("d", 1, &r, model.StateBalanced, berlin, "en", false), Morning("d", 1, &r, model.StateStrained, berlin, "en", false),
+	for _, m := range []Message{Guardrail("d"), Morning("d", 1, &r, model.StateBalanced, berlin, "en", true), Morning("d", 1, &r, model.StateBalanced, berlin, "en", false), Morning("d", 1, &r, model.StateStrained, berlin, "en", false),
 		Morning("d", 1, &r, model.StateDepleted, berlin, "en", false), Morning("d", 1, &r, model.StateCalibrating, berlin, "en", false),
 		Session("d", "s", "t", 1, 0, now, "en"), Session("d", "s", "", 1, 1, now, "en"), Session("d", "s", "t", 1, 2, now, "en"),
 		Record("d", "s", "x", model.PRE1RM, 1, now, "en"), Record("d", "s", "x", model.PRMaxWeight, 1, now, "en"),
@@ -257,6 +257,8 @@ type fakeAPNs struct {
 	mu     sync.Mutex
 	sent   []apns.Notification
 	down   bool
+	refuse bool                    // APNs answers 400 BadTopic: a refusal that keeps the token
+	status int                     // with refuse: the status instead of 400 (429, 503 ...)
 	gone   time.Time               // InvalidSince of a 410
 	onSend func(apns.Notification) // runs after APNs took n (a handoff in between sends)
 }
@@ -268,10 +270,16 @@ func (f *fakeAPNs) Send(_ context.Context, n apns.Notification) (apns.Result, er
 		return apns.Result{}, errors.New("connection refused")
 	}
 	f.sent = append(f.sent, n)
-	hook, gone := f.onSend, f.gone
+	hook, gone, refuse, status := f.onSend, f.gone, f.refuse, f.status
 	f.mu.Unlock()
 	if hook != nil {
 		hook(n)
+	}
+	if refuse {
+		if status != 0 {
+			return apns.Result{Status: status, Reason: "TooManyRequests"}, nil
+		}
+		return apns.Result{Status: 400, Reason: "BadTopic"}, nil
 	}
 	if strings.HasPrefix(n.Token, "dead") {
 		return apns.Result{Status: 410, Reason: "Unregistered", InvalidSince: gone}, nil

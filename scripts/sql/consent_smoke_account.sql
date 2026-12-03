@@ -34,7 +34,9 @@
 -- Its times are consent event times (store.consentEventAtSQL): the database clock after the lock, but after
 -- every grant and withdrawal the account has, so the rows keep the lock's order even after a clock step; the
 -- added row is dated after the withdrawals. Any change moves the account's consent revision (users.consent_rev),
--- as the app's writes do, so an app grant read before this run is refused (409 consent_changed).
+-- as the app's writes do, so an app grant read before this run is refused (409 consent_changed). Replacing the
+-- current consent is a withdrawal and a grant, so it also erases the account's coach decision log, pending
+-- work and COACH_GUARDRAIL claims, as store.RevokeConsent does (D361); the due markers stay.
 -- Revoking the other rows is fine here: this is the synthetic smoke account (D286), not a person; a person's
 -- consents are never touched by it.
 
@@ -48,6 +50,7 @@ DECLARE
     v_mail    text;
     v_n       integer;
     v_keep    bigint;      -- the current row, kept when it is the version's
+    v_new     bigint;      -- the row added for the version
     v_current text;
     v_at      timestamptz;
 BEGIN
@@ -92,8 +95,19 @@ BEGIN
         UPDATE public.consents SET revoked_at = v_at
          WHERE user_id = v_id AND kind = 'health_processing' AND revoked_at IS NULL AND id IS DISTINCT FROM v_keep;
         IF v_keep IS NULL THEN
+            -- The current consent is withdrawn, so the coach's side effects of a withdrawal follow, exactly the
+            -- deletes of store.RevokeConsent (D361): the logged decisions, the pending work and the account's
+            -- COACH_GUARDRAIL claims. The due markers and every other claim stay, as they do there.
+            DELETE FROM public.coach_decisions WHERE user_id = v_id;
+            DELETE FROM public.coach_decision_pending WHERE user_id = v_id;
+            DELETE FROM public.notifications_sent WHERE user_id = v_id AND category = 'COACH_GUARDRAIL';
             INSERT INTO public.consents (user_id, kind, policy_version, app_version, granted_at)
-            VALUES (v_id, 'health_processing', v_version, 'operator-sql', v_at + interval '1 microsecond');
+            VALUES (v_id, 'health_processing', v_version, 'operator-sql', v_at + interval '1 microsecond')
+            RETURNING id INTO v_new;
+            -- The grant's own side effect, as store.grantConsent does it (rebindCoachPending): pending work moves
+            -- to the new grant. This file always withdraws first, so there is none left and the statement moves
+            -- nothing; it stays so the file mirrors grantConsent if the order ever changes.
+            UPDATE public.coach_decision_pending SET grant_id = v_new WHERE user_id = v_id;
         END IF;
         -- The account's consent revision moves, as on the app's grant and withdrawal (store.bumpConsentRev).
         UPDATE public.users SET consent_rev = consent_rev + 1 WHERE id = v_id;

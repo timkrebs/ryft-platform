@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"sync"
 	"time"
@@ -286,7 +287,10 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, category, day, pushType string,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) error {
 	accepted, lastErr := s.sendAll(ctx, r, category, pushType, build)
-	if accepted == 0 && (lastErr != nil || category == model.NotifyCoachGuardrail) {
+	// Release only when nothing was delivered and the failure can pass: a refusal is final for every
+	// category, the guardrail's included (D361). sendAll sets lastErr for the guardrail only on a
+	// transport error, 429 or 5xx.
+	if accepted == 0 && lastErr != nil {
 		if err := s.St.ReleaseNotification(ctx, r.ID, day, category); err != nil {
 			s.pushError(ctx, category, "release claim", err)
 		}
@@ -301,9 +305,7 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 		result = "failed"
 	}
 	count(category, result)
-	if category == model.NotifyCoachGuardrail {
-		s.Log.InfoContext(ctx, "push", "category", "coach", "devices", accepted, "of", len(r.Tokens))
-	} else {
+	if category != model.NotifyCoachGuardrail { // a guardrail push is counted, never logged next to a user (D361)
 		s.Log.InfoContext(ctx, "push", "category", category, "day", day, "devices", accepted, "of", len(r.Tokens))
 	}
 	return nil
@@ -374,9 +376,11 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			}
 		default:
 			if category == model.NotifyCoachGuardrail {
-				s.Log.WarnContext(ctx, "apns refused", "category", "coach", "status", res.Status)
-				if lastErr == nil {
-					lastErr = errors.New("APNs refused coach push")
+				// No user, request or device on the line: it says only that APNs refused a coach push (D361).
+				s.Log.WarnContext(logx.WithoutFields(ctx), "apns refused", "category", "coach", "status", res.Status)
+				// A refusal is final, as for the other categories; only APNs being busy or down is retried.
+				if (res.Status == http.StatusTooManyRequests || res.Status >= http.StatusInternalServerError) && lastErr == nil {
+					lastErr = errors.New("APNs could not take the coach push")
 				}
 			} else {
 				s.Log.WarnContext(ctx, "apns refused", "category", category, "status", res.Status, "reason", res.Reason, "device_id", t.DeviceID)
@@ -395,9 +399,7 @@ var errBindingChanged = errors.New("push binding changed")
 // error is a store that could not be read.
 func (s *Service) bindingSkipped(ctx context.Context, category string, t model.PushToken, err error) bool {
 	if errors.Is(err, errBindingChanged) {
-		if category == model.NotifyCoachGuardrail {
-			s.Log.InfoContext(ctx, "push binding changed", "category", "coach")
-		} else {
+		if category != model.NotifyCoachGuardrail { // the guardrail leaves no line next to a user (D361)
 			s.Log.InfoContext(ctx, "push binding changed", "category", category, "device_id", t.DeviceID)
 		}
 		return true
@@ -482,7 +484,7 @@ func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
 
 func (s *Service) pushError(ctx context.Context, category, message string, err error) {
 	if category == model.NotifyCoachGuardrail {
-		s.Log.WarnContext(ctx, message, "category", "coach", coach.ErrorAttribute(err))
+		s.Log.WarnContext(logx.WithoutFields(ctx), message, "category", "coach", coach.ErrorAttribute(err))
 		return
 	}
 	s.Log.WarnContext(ctx, message, "err", err)

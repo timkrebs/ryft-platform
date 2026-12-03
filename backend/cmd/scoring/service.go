@@ -61,9 +61,11 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 		func(ctx context.Context, learn *learner, behind *catchUp) {
 			refreshActive(ctx, d.Log, st, engine, learn, behind)
 		}, housekeeping(d.Log, st))
+	// The scoring pass first: the end-of-day sweep takes the account lock per (user, day) it has to
+	// mark, and must not use up the tick's budget before the pass has run.
 	return app.Parts{
 		Push:  []app.PushRoutes{push},
-		Ticks: []eventbus.Tick{{Name: "coach due", Run: coachDue(st, enqueue)}, {Name: "scoring pass", Run: passStep(pass)}},
+		Ticks: []eventbus.Tick{{Name: "scoring pass", Run: passStep(pass)}, {Name: "coach due", Run: coachDue(st, enqueue)}},
 	}, nil
 }
 
@@ -114,8 +116,9 @@ func coachDue(st *store.Store, enqueue func(context.Context, model.ScoredEvent, 
 		if err != nil {
 			return coach.SafeError(err)
 		}
-		now := time.Now()
 		var result error
+		// Only (user, day) pairs without a due marker come back, so a day already marked never
+		// takes the account lock again.
 		for _, candidate := range candidates {
 			if ctx.Err() != nil {
 				return coach.SafeError(ctx.Err())
@@ -128,13 +131,14 @@ func coachDue(st *store.Store, enqueue func(context.Context, model.ScoredEvent, 
 				result = err
 				continue
 			}
-			today, _ := time.Parse(time.DateOnly, now.In(loc).Format(time.DateOnly))
-			for offset := -3; offset < 0; offset++ {
-				day := today.AddDate(0, 0, offset)
-				due := localday.DayStartIn(day.Year(), day.Month(), day.Day()+1, loc)
-				if err := enqueue(ctx, model.ScoredEvent{UserID: candidate.User, Day: day.Format(time.DateOnly), Due: model.CoachDueEndOfDay}, &due); err != nil {
-					result = err
-				}
+			day, err := time.Parse(time.DateOnly, candidate.Day)
+			if err != nil {
+				result = err
+				continue
+			}
+			due := localday.DayStartIn(day.Year(), day.Month(), day.Day()+1, loc)
+			if err := enqueue(ctx, model.ScoredEvent{UserID: candidate.User, Day: candidate.Day, Due: model.CoachDueEndOfDay}, &due); err != nil {
+				result = err
 			}
 		}
 		return coach.SafeError(result)

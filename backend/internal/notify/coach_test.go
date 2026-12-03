@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"reflect"
 	"strings"
 	"testing"
@@ -39,8 +38,8 @@ func TestMorningBriefBodyByteEqual(t *testing.T) {
 
 func TestGuardrailQuietPrefsExpiry(t *testing.T) {
 	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
-	m := Guardrail(now.Format(time.DateOnly), now)
-	if m.Expiration() != now.Add(6*time.Hour) || len(m.BodyArgs) != 0 || len(m.TitleArgs) != 0 {
+	m := Guardrail(now.Format(time.DateOnly))
+	if m.Expiration() != apns.Immediately || len(m.BodyArgs) != 0 || len(m.TitleArgs) != 0 {
 		t.Fatalf("guardrail delivery = %+v", m)
 	}
 	prefs := model.NotificationPrefs{Categories: map[string]bool{m.Category: false},
@@ -221,27 +220,5 @@ func TestEndOfDayScoredSendsNoPush(t *testing.T) {
 	s, f, ap := coachPushRig(&now)
 	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: now.Format(time.DateOnly), Due: model.CoachDueEndOfDay}}); err != nil || len(ap.sent) != 0 {
 		t.Fatal("end-of-day work must not send a push", err)
-	}
-}
-
-func TestNoCoachValueInLogs(t *testing.T) {
-	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
-	s, f, ap := coachPushRig(&now)
-	var logs bytes.Buffer
-	s.Log = slog.New(slog.NewJSONHandler(&logs, nil))
-	f.avail[13].State = periodization.AvailabilityRed
-	all, _ := f.Flags(t.Context())
-	ev := model.ScoredEvent{UserID: f.user.ID, Day: now.Format(time.DateOnly)}
-	if err := s.guardrail(t.Context(), ev, all); err != nil || len(ap.sent) != 1 {
-		t.Fatal("expected a guardrail", err)
-	}
-	log := logs.String()
-	if !strings.Contains(log, `"category":"coach"`) {
-		t.Fatal("missing redacted category")
-	}
-	for _, sensitive := range []string{ev.Day, model.NotifyCoachGuardrail, "availability_red", "recover", "6.0", "10.0", "\"day\""} {
-		if strings.Contains(log, sensitive) {
-			t.Fatalf("log contains %q", sensitive)
-		}
 	}
 }
