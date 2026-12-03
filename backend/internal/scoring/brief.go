@@ -37,6 +37,10 @@ type BriefRules struct {
 	Calibration *model.CoachCalibration
 	Reasons     []model.CoachReason
 	Levers      []model.CoachStep
+	// DeficitSignals are the deficit decision's signals (SCORING → Deficit decision): load_above_usual (fatigued),
+	// recovery_low (R < 34; no R is not low) and fuel_low (through the gate). The read passes them, with AvailRED
+	// through the gate, to periodization.DecideDeficit.
+	DeficitSignals periodization.DeficitSignals
 }
 
 // EvaluateBrief applies the coach rules to the selected day's evidence.
@@ -58,6 +62,9 @@ func EvaluateBrief(in BriefInputs) BriefRules {
 		Stance: stance, Train: briefTarget(in.Recovery, form, stance, fuelLow), Confidence: confidence,
 		Calibration: calibration, Reasons: briefReasons(in, form, acute, chronic, confidence.Recovery),
 		Levers: briefLevers(in, stance, form, fuelLow),
+		DeficitSignals: periodization.DeficitSignals{
+			LoadAboveUsual: form == model.FormFatigued, RecoveryLow: in.Recovery != nil && *in.Recovery < recoveryMedium, FuelLow: fuelLow,
+		},
 	}
 }
 
@@ -174,15 +181,20 @@ func briefLevers(in BriefInputs, stance, form string, fuelLow bool) []model.Coac
 	return out[:min(2, len(out))]
 }
 
-// BriefFuelDay holds intake evidence and the original frozen energy target.
+// BriefFuelDay holds a completed day's intake evidence and ref(d), its reference energy.
 type BriefFuelDay struct {
 	energy.Day
+	// FrozenEnergy is ref(d) (SCORING → Inputs): the energy target of the rule-independent plan the reader picks
+	// for d (the frozen plan, with D295's recovery_off and D332's protective variant where they count), never the
+	// brief's own variants, so a loosened or paused day does not feed back into the balance (vector E16). 0 when d
+	// has no frozen plan. The name is A2's; the value is ref.
 	FrozenEnergy float64
 }
 
-// BriefFuelCountingDays takes 14 completed dates, oldest first (D-14 to D-1).
-func BriefFuelCountingDays(history [14]BriefFuelDay) int {
-	var days [14]energy.Day
+// briefFuelCounting reads the 14 completed dates, oldest first (D-14 to D-1): the days with a fasting day without a
+// log as zero intake, and which of days3 (D-3, D-2, D-1) count: credible against the median of the 14, complete
+// (intake_complete), and with a frozen plan.
+func briefFuelCounting(history [14]BriefFuelDay) (days [14]energy.Day, counts [3]bool) {
 	for i, entry := range history {
 		day := entry.Day
 		if day.Fasting && day.Intake == nil {
@@ -192,9 +204,19 @@ func BriefFuelCountingDays(history [14]BriefFuelDay) int {
 		days[i] = day
 	}
 	median := energy.MedianLogged(days[:])
+	for i := range counts {
+		d := len(days) - 3 + i
+		counts[i] = days[d].IntakeConfirmed && history[d].FrozenEnergy > 0 && energy.CredibleIntake(days[d], median)
+	}
+	return days, counts
+}
+
+// BriefFuelCountingDays takes 14 completed dates, oldest first (D-14 to D-1).
+func BriefFuelCountingDays(history [14]BriefFuelDay) int {
+	_, counts := briefFuelCounting(history)
 	count := 0
-	for i := len(days) - 3; i < len(days); i++ {
-		if days[i].IntakeConfirmed && history[i].FrozenEnergy > 0 && energy.CredibleIntake(days[i], median) {
+	for _, c := range counts {
+		if c {
 			count++
 		}
 	}
@@ -204,6 +226,108 @@ func BriefFuelCountingDays(history [14]BriefFuelDay) int {
 // BriefFuelGate opens when the day has a plan and two recent days count.
 func BriefFuelGate(hasPlan bool, history [14]BriefFuelDay) bool {
 	return hasPlan && BriefFuelCountingDays(history) >= 2
+}
+
+// The fuel term's constants (SCORING → Fuel term; D360). RYFT heuristics informed by self-report's 12–14 %
+// under-reporting (Subar 2003): the margin is max(300 kcal, 15 % of the mean ref) per day, unrounded, strict <.
+const (
+	briefFuelMarginFloor = 300.
+	briefFuelMarginShare = .15
+	briefFuelGateDays    = 2
+	// BriefUnderfueledTag is the N2R tag on D − 1's result the fuel term reads (fuelMultiplier < 1 on a high day).
+	BriefUnderfueledTag = "underfueled_high_strain"
+)
+
+// BriefFuelTerm is the fuel term for day D (SCORING → Fuel term, Levers rule 1). Every signal is through the gate:
+// with the gate closed Low, AvailRED, Guardrail, EatToPlanDays and Reasons are all empty, whatever avail says.
+type BriefFuelTerm struct {
+	Gate     bool // a plan and at least 2 of days3 count; also confidence.fuel measured
+	Counting int  // days3 that count
+	// Balance is mean(intake(d) − ref(d)) and Margin max(300, 0.15 · mean(ref(d))) over the counting days; both 0
+	// when the gate is closed.
+	Balance, Margin float64
+	Low             bool   // fuel_low
+	AvailRED        bool   // avail RED: the stance's recover and the deficit decision's row 2
+	Guardrail       string // avail's state for the guardrail, YELLOW or RED; "" otherwise
+	EatToPlanDays   *int   // the eat_to_plan lever's days: set only when the balance fired
+	Reasons         []model.CoachReason
+}
+
+// Inputs copies the term into the brief's inputs.
+func (t BriefFuelTerm) Inputs(in *BriefInputs) {
+	in.FuelGate, in.FuelLow, in.AvailRED, in.EatToPlanDays, in.FuelReasons = t.Gate, t.Low, t.AvailRED, t.EatToPlanDays, t.Reasons
+}
+
+// EvaluateBriefFuel is the fuel term from the 14 completed days D-14…D-1 (oldest first, FrozenEnergy = ref(d)),
+// whether D − 1's N2R result carries BriefUnderfueledTag, and the brief's availability avail
+// (periodization.CompleteAvailability). fuel_low holds, with the gate open, when avail is YELLOW or RED, when D − 1
+// counts and is tagged, or when the balance is below −margin. Reasons, in this order: fuel_low (the balance, whole
+// kcal per day, days = counting days) when the balance fired, availability_yellow / availability_red (avail's energy
+// availability, kcal per kg FFM to one decimal), underfueled_yesterday (D − 1's balance, whole kcal, 1 day) when the
+// tag fired.
+func EvaluateBriefFuel(hasPlan bool, history [14]BriefFuelDay, taggedYesterday bool, avail model.Availability) BriefFuelTerm {
+	days, counts := briefFuelCounting(history)
+	out := BriefFuelTerm{Reasons: []model.CoachReason{}}
+	var balance [3]float64
+	sum, ref := 0., 0.
+	for i, c := range counts {
+		if !c {
+			continue
+		}
+		d := len(days) - 3 + i
+		balance[i] = *days[d].Intake - history[d].FrozenEnergy
+		sum += balance[i]
+		ref += history[d].FrozenEnergy
+		out.Counting++
+	}
+	out.Gate = hasPlan && out.Counting >= briefFuelGateDays
+	if !out.Gate {
+		return out
+	}
+	n := float64(out.Counting)
+	out.Balance, out.Margin = sum/n, max(briefFuelMarginFloor, briefFuelMarginShare*ref/n)
+	low := out.Balance < -out.Margin
+	tagged := counts[2] && taggedYesterday
+	guard := avail.State == periodization.AvailabilityYellow || avail.State == periodization.AvailabilityRed
+	out.Low, out.AvailRED = low || tagged || guard, avail.State == periodization.AvailabilityRed
+	fuel, measured := "fuel", "measured"
+	if low {
+		// Levers rule 1: the smallest k whose window, the newest 3 − k of days3 that count plus k days at balance 0,
+		// has a mean of at least −margin. k = 3 always does.
+		for k := 1; k <= 3; k++ {
+			rest, count := 0., k
+			for i := k; i < 3; i++ {
+				if counts[i] {
+					rest += balance[i]
+					count++
+				}
+			}
+			if rest/float64(count) >= -out.Margin {
+				out.EatToPlanDays = &k
+				break
+			}
+		}
+		unit, value, over := "kcal_per_day", float64(BriefWhole(out.Balance)), out.Counting
+		out.Reasons = append(out.Reasons, model.CoachReason{Code: "fuel_low", Pillar: &fuel, Value: &value, Unit: &unit, Days: &over, Quality: measured})
+	}
+	if guard {
+		out.Guardrail = avail.State
+		unit, code := "kcal_per_kg_ffm", "availability_yellow"
+		if out.AvailRED {
+			code = "availability_red"
+		}
+		var value *float64
+		if avail.Energy != nil {
+			v := math.Round(*avail.Energy*10) / 10
+			value = &v
+		}
+		out.Reasons = append(out.Reasons, model.CoachReason{Code: code, Pillar: &fuel, Value: value, Unit: &unit, Quality: measured})
+	}
+	if tagged {
+		unit, value, over := "kcal_per_day", float64(BriefWhole(balance[2])), 1
+		out.Reasons = append(out.Reasons, model.CoachReason{Code: "underfueled_yesterday", Pillar: &fuel, Value: &value, Unit: &unit, Days: &over, Quality: measured})
+	}
+	return out
 }
 
 // BriefUsualWake takes the stored main nights from D-6 through D.
@@ -243,12 +367,27 @@ func BriefSleepWindow(nights []Night, base int, history []store.History, now tim
 
 // BriefFuel projects the served plans and computes the change from yesterday.
 func BriefFuel(plan, yesterday *store.CoachBriefPlan) *model.CoachFuel {
+	return BriefFuelDecided(plan, yesterday, BriefPlanDecision{}, BriefPlanDecision{})
+}
+
+// BriefPlanDecision is how the brief decided a day's served plan (A3): the deficit decision and whether the class
+// came from the target. The zero value is the plan as the plan computes it.
+type BriefPlanDecision struct {
+	Deficit    periodization.DeficitDecision
+	FromTarget bool
+}
+
+// BriefFuelDecided projects the served plans, each already periodization.Variant of its rule-independent plan with
+// its decision, and computes the change from yesterday as served. A deficit the brief moved is served as decided
+// (loosened or paused, its reason and signals); a deficit the plan paused keeps the plan's reason (D376's projection
+// for a plan saved without one); the class from the target has the source target.
+func BriefFuelDecided(plan, yesterday *store.CoachBriefPlan, today, before BriefPlanDecision) *model.CoachFuel {
 	if plan == nil {
 		return nil
 	}
-	out := briefPlanFuel(plan)
+	out := briefDecidedFuel(plan, today)
 	if yesterday != nil {
-		prev := briefPlanFuel(yesterday)
+		prev := briefDecidedFuel(yesterday, before)
 		out.Delta = &model.CoachFuelDelta{
 			EnergyKcal: out.EnergyKcal - prev.EnergyKcal, ProteinG: out.ProteinG - prev.ProteinG,
 			CarbG: out.CarbG - prev.CarbG, FatG: out.FatG - prev.FatG,
@@ -256,6 +395,17 @@ func BriefFuel(plan, yesterday *store.CoachBriefPlan) *model.CoachFuel {
 		}
 	}
 	return &out
+}
+
+func briefDecidedFuel(plan *store.CoachBriefPlan, d BriefPlanDecision) model.CoachFuel {
+	out := briefPlanFuel(plan)
+	if d.Deficit.Moved {
+		out.Deficit, out.DeficitReason, out.DeficitSignals = d.Deficit.State, d.Deficit.Reason, d.Deficit.Signals
+	}
+	if d.FromTarget {
+		out.SessionClassSource = "target"
+	}
+	return out
 }
 
 func briefPlanFuel(plan *store.CoachBriefPlan) model.CoachFuel {
@@ -310,7 +460,9 @@ func briefDeltaReason(plan, prev model.CoachFuel) string {
 	switch {
 	case plan.Deficit == "paused" && prev.Deficit != "paused":
 		return "deficit_paused"
-	case plan.Deficit == "active" && prev.Deficit == "paused":
+	case plan.Deficit == periodization.DeficitLoosened && prev.Deficit != periodization.DeficitLoosened:
+		return "deficit_loosened"
+	case plan.Deficit == "active" && (prev.Deficit == "paused" || prev.Deficit == periodization.DeficitLoosened):
 		return "deficit_resumed"
 	case plan.SessionClass != prev.SessionClass:
 		if plan.SessionClassSource == "race" || prev.SessionClassSource == "race" {
