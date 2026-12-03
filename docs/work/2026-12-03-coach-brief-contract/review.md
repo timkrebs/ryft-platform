@@ -220,3 +220,25 @@ Verdict needs-attention at a5dc62bc: two high, two medium. No r3: the architect 
 | 2 | The Nutrition check covers `yesterday`: `strain_target` → D331's range for yesterday, `stance`/`energy_kcal`/`energy_target_kcal` `null`, `effect` load only; the row stays stored and exported. SCORING `plan` input; API field rows, a paragraph, the guarantee, the Swift comments, changelog; D358 | Vector E17b (retained `recover` 6.0–10.0 at R 58 → 9.8–13.8, `stance` `null`, `effect` `[]`); CheckFixtures: `consent` ⇒ yesterday's stance and intake `null`, no fuel effect |
 | 3 | D361 item 4: the transaction recording a new grant rebinds the account's pending records to it when its version names the log (deletes them when it does not); a record that exists survived every withdrawal, so nothing erased is rebuilt and no new day is admitted | A3 test (D361): row, outcome queued under A, accept B, deliver twice → one row with one outcome; the withdrawal replay tests stay |
 | 4 | Guardrail period = the run of days the brief's `avail` is `YELLOW` or `RED`, either; only `GREEN` ends it; `UNKNOWN` and gate-closed days neither start nor end it; `since` is its first day. API push table and section, `CoachGuardrail.since`, changelog; D358 | A3 test (API push section, D358): `YELLOW` → `YELLOW` vs `YELLOW` → `RED`, byte-equal notification sequences, one `COACH_GUARDRAIL` |
+
+## The owner's rest-day rule (2026-12-03): code-reviewer
+
+Amendment: no blanket rest-day pause; the deficit moves only on coinciding signals (`load_above_usual`, `recovery_low`,
+`fuel_low`: two → loosened by half, three → paused, `signals`), `avail` `RED` pauses on its own (architect's reading,
+owner to confirm); protein constant, carbohydrate first; the target class only a carbohydrate ceiling within energy.
+Written by scoring-scientist (SCORING, D360, plan.md, STATUS) and api-contract-owner (API, Swift, Go, schema,
+CheckFixtures). No blocker; arithmetic of (a)–(d), (c′), F2, F5, E2, E8, E16 checked by hand against `Plan`.
+
+| # | Severity | Finding | Fix |
+| --- | --- | --- | --- |
+| 1 | should fix | `pr.body.md` still describes the first draft (class through the solver, E18's pause) | Lead rewrites the PR body; asks the owner to confirm the RED guard |
+| 2 | should fix | API.md 3639/3651: "`macro_floors` only for the class of a planned or recorded session" is wrong: the frozen `REST` plan can hit it (50 kg, FFM 40, base 1,400) | SCORING's wording: the session-derived class, `REST` included, never caused by the target class |
+| 3 | should fix | `CoachFuelDelta.reason` `fuel_low` can no longer be produced | Drop it (never served) in API, Go comment, Swift; SCORING's "first draft's `fuel_low` reason" names `deficit_reason` |
+| 4 | nit | API 3640/3657 "recovery below 34" should say `R` (withheld while `short_history`; the reason code reads `R_shown`) | Name `R` |
+| 5 | nit | plan.md:59 `delta.reason` lacks `deficit_loosened` | Add |
+| 6 | nit | STATUS.md:15 names "the class table", gone | Name vectors (a)–(d) and F2 |
+| 7 | nit | D360's formula lacks SCORING's `max(Cc, …)` | Match SCORING |
+
+All seven fixed (2–4 by api-contract-owner; 1, 5–7 and SCORING's "first draft's" line by the lead).
+`make check-api-doc`, `go vet ./...`, `go test ./internal/model/... ./internal/periodization/...`,
+`make check-swift FIXTURES_ONLY=1` green.

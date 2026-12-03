@@ -47,7 +47,11 @@ expect(ease.train.strainTarget?.min == 6.7 && ease.train.strainTarget?.max == 10
 expect(ease.confidence.recovery == .estimated, "ease: recovery estimated (a check-in)")
 expect(ease.confidence.overall == .medium, "ease: overall medium")
 expect(ease.train.shift.contains(.fuelLow) && ease.train.shift.contains(.loadAboveUsual), "ease: shift has fuel_low and load_above_usual")
-expect(ease.fuel?.deficit == .paused && ease.fuel?.deficitReason == .fuelLow, "ease: deficit paused for fuel_low")
+expect(ease.fuel?.deficit == .loosened && ease.fuel?.deficitReason == .signals, "ease: deficit loosened by signals")
+expect(ease.fuel?.deficitSignals == [.loadAboveUsual, .fuelLow], "ease: the two signals, load_above_usual and fuel_low (recovery 52 is not low)")
+expect(ease.fuel?.energyKcal == 2900 && ease.fuel?.proteinG == 182 && ease.fuel?.carbG == 398 && ease.fuel?.fatG == 64, "ease: SCORING F2's loosened plan 2,900 / 182 / 398 / 64")
+expect(ease.fuel?.delta?.energyKcal == 250 && ease.fuel?.delta?.proteinG == 0 && ease.fuel?.delta?.carbG == 50 && ease.fuel?.delta?.fatG == 5 && ease.fuel?.delta?.reason == .deficitLoosened, "ease: delta +250 / 0 / +50 / +5, deficit_loosened")
+expect(ease.yesterday?.effect == [.targetLowered, .deficitLoosened], "ease: yesterday's effect target_lowered, deficit_loosened")
 expect(ease.fuel?.sessionClass == .zone2Low, "ease: class ZONE2_LOW from the target")
 expect(ease.levers.count == 2 && ease.levers[0].code == .eatToPlan && ease.levers[0].days == 2, "ease: levers eat_to_plan 2 days, sleep_window")
 expect(ease.yesterday?.stance == .hold && ease.yesterday?.effect.count == 2, "ease: yesterday's stance and effect")
@@ -112,7 +116,7 @@ for (i, b) in briefs.enumerated() {
         // Codex r2 on #316, finding 2: the check also withholds what the decision log projects into yesterday.
         if let y = b.yesterday {
             expect(y.stance == nil && y.energyKcal == nil && y.energyTargetKcal == nil, "\(n): no consent means no stored stance or intake for yesterday")
-            expect(!y.effect.contains(.deficitPaused) && !y.effect.contains(.carbsRaised), "\(n): no consent means no fuel effect from yesterday")
+            expect(!y.effect.contains(.deficitPaused) && !y.effect.contains(.deficitLoosened) && !y.effect.contains(.carbsRaised), "\(n): no consent means no fuel effect from yesterday")
         }
     }
     if !b.guardrails.isEmpty { expect(b.confidence.fuel == .measured, "\(n): a guardrail needs the fuel pillar measured") }
@@ -123,7 +127,13 @@ for (i, b) in briefs.enumerated() {
         expect(!b.reasons.contains { $0.pillar == .fuel }, "\(n): fuel missing has no fuel reason")
     }
     if b.stance == .recover { expect(b.confidence.fuel == .measured, "\(n): recover needs the fuel pillar measured") }
-    if let f = b.fuel { expect((f.deficit == .paused) == (f.deficitReason != nil), "\(n): deficit_reason exactly when paused") }
+    if let f = b.fuel {
+        expect((f.deficit == .paused || f.deficit == .loosened) == (f.deficitReason != nil), "\(n): deficit_reason exactly when paused or loosened")
+        expect(f.deficit != .loosened || f.deficitReason == .signals, "\(n): loosened always has the reason signals")
+        expect((f.deficitReason == .signals) == !f.deficitSignals.isEmpty, "\(n): deficit_signals is non-empty exactly when the reason is signals")
+        if f.deficitReason == .signals { expect(f.deficitSignals.count == (f.deficit == .loosened ? 2 : 3), "\(n): two signals loosen, three pause") }
+        if f.deficitSignals.contains(.fuelLow) { expect(b.confidence.fuel == .measured, "\(n): the fuel_low signal needs the fuel pillar measured") }
+    }
     expect(b.levers.count <= 2, "\(n): at most two levers")
     if b.calibration != nil { expect(b.confidence.overall != .high && b.stance != .build, "\(n): calibrating is never high or build") }
 }

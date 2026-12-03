@@ -52,8 +52,9 @@ type CoachFuel struct {
 	ProteinG           int             `json:"protein_g"`
 	CarbG              int             `json:"carb_g"`
 	FatG               int             `json:"fat_g"`
-	Deficit            string          `json:"deficit"`              // active, paused, none (open)
-	DeficitReason      *string         `json:"deficit_reason"`       // the plan's deficit_suspended_reason values plus fuel_low (open)
+	Deficit            string          `json:"deficit"`              // active, loosened, paused, none (open)
+	DeficitReason      *string         `json:"deficit_reason"`       // exactly when deficit is paused or loosened: the plan's deficit_suspended_reason values, or signals (open)
+	DeficitSignals     []string        `json:"deficit_signals"`      // load_above_usual, recovery_low, fuel_low, in that order; non-empty only when deficit_reason is signals, else [] (open)
 	SessionClass       string          `json:"session_class"`        // the plan's classes (open)
 	SessionClassSource string          `json:"session_class_source"` // session, race, target, none (open)
 	Delta              *CoachFuelDelta `json:"delta"`                // null without yesterday's plan
@@ -65,7 +66,7 @@ type CoachFuelDelta struct {
 	ProteinG   int    `json:"protein_g"`
 	CarbG      int    `json:"carb_g"`
 	FatG       int    `json:"fat_g"`
-	Reason     string `json:"reason"` // fuel_low, deficit_paused, deficit_resumed, session_class, race_window, other (open)
+	Reason     string `json:"reason"` // deficit_paused, deficit_loosened, deficit_resumed, session_class, race_window, other (open)
 }
 
 // CoachRecover is tonight's sleep window.
@@ -124,7 +125,7 @@ type CoachYesterday struct {
 	EnergyKcal       *int        `json:"energy_kcal"`
 	EnergyTargetKcal *int        `json:"energy_target_kcal"` // the target the day closed with
 	Stance           *string     `json:"stance"`             // from the decision log
-	Effect           []string    `json:"effect"`             // target_lowered, target_raised, deficit_paused, carbs_raised (open)
+	Effect           []string    `json:"effect"`             // target_lowered, target_raised, deficit_paused, deficit_loosened, carbs_raised (open)
 }
 
 // CoachDecision is one row of the decision log: GET /v1/coach/decisions.

@@ -10383,21 +10383,32 @@ changes.
   `CoachYesterday.energy_target_kcal` (the served closing target, which `fuel.delta` keeps using); the API said it
   was until Codex r1 on #316 (finding 2). SCORING vector E16: 1,880 kcal on two days against 2,200 is −320 within a
   margin of 330, and yesterday's served 2,600 does not make it fire.
-- **On a fuel-low day the plan's deficit is paused** (`deficit_reason` `fuel_low`, after the plan's own reasons), so
-  the brief and the Nutrition screens show the same plan.
+- **The deficit moves only when signals coincide** (Amended, the owner, 2026-12-03: replaces the first draft's
+  "fuel low pauses the deficit" and E18's consequence, a deficit paused by `macro_floors` on most rest days, which
+  would stall users with 3–4 rest days a week). A rest day alone, a class from the target alone and fuel low alone
+  never pause or loosen it. Signals: `load_above_usual` (`fatigued`), `recovery_low` (`R` < 34, D331's low band,
+  already "below usual" because the score is relative to the person's baselines; the medium band would make every
+  middling day a signal), `fuel_low` (this decision's fuel term). Two coincide → **loosened**, half the deficit
+  (`fuel.deficit` `loosened`); three → **paused** at maintenance; both with `deficit_reason` `signals` and
+  `fuel.deficit_signals` naming them. Half, a RYFT heuristic: on E18's body 172.5 kcal, all carbohydrate (+43 g) for
+  the glycogen the load or the night calls for, about 22 g of fat-loss progress for the day, so the trust cost is
+  small; the full pause needs all three pillars. Order: the plan's own reasons (D344, `macro_floors` for the
+  session-derived class included) keep theirs, then the brief's `avail` `RED` → paused, `availability`, whatever
+  the count (**the architect's reading of the owner's rule, awaiting the owner's confirmation in #316**), then
+  `signals`. The extra energy goes to carbohydrate first; protein stays constant (Helms 2014: 2.3–3.1 g/kg fat-free
+  mass in a deficit; Phillips 1997: synthesis raised up to 48 h after resistance work); fat at the plan's floor.
+  SCORING → Deficit decision, vectors (a)–(d): E18's rest day keeps 1,955 kcal at 224.75 g carbohydrate (a recorded
+  moderate hour: 2,243 kcal, 292.6 g), protein 156 g on both; `fatigued` at recovery 30 → 2,128 kcal, 268 g.
 - **Class from the target** (plan 4.4.1): with no planned or recorded session and no race window, the plan's class
   follows the brief's range instead of `REST`: midpoint < 9 → `ZONE2_LOW`, else `MODERATE` (the light 3–5 and the
   moderate 5–7 g/kg bands of Thomas, Erdman & Burke 2016); never `KEY_HIGH_INTENSITY`, `TAPER_CARB_LOAD` or `RACE`
-  from a target; no range → `REST`. A recorded session replaces it. **The class goes through the plan's own macro
-  solver** (Codex r1 on #316, finding 6, which corrects "only the carbohydrate share changes"): `MODERATE`'s 3 g/kg
-  training floor can lift the floors' minimum above a deficit target, and then the solver raises the energy and
-  pauses the deficit with `macro_floors`, as for any class. Pause order: the plan's reasons, `fuel_low`,
-  `macro_floors`. SCORING vector E18 (80 kg, fat-free mass 60, base 2,300, fat loss on `GREEN`): `REST` holds 1,955
-  kcal; `MODERATE` needs 2,016 for its floors, so 2,300 kcal, carbohydrate 304 g, `macro_floors`. For such a body
-  every session-free day with a range midpoint of 9.0 or more pauses the deficit; it runs on `ZONE2_LOW` days only.
-  Owner to know before A3 ships (it follows from D344's floors, not from a new constant).
+  from a target; no range → `REST`. A recorded session replaces it. **It only sets the carbohydrate ceiling within
+  the energy the plan has for `REST` after the deficit decision** (Amended, the owner, 2026-12-03: replaces "the
+  class goes through the plan's own macro solver", Codex r1 on #316, finding 6): carbohydrate = max(the `REST`
+  floor, min(max(the `REST` target, the class's g/kg × mass), the room after protein and the fat floor)). No 3 g/kg training floor, never
+  more energy, never `macro_floors`, for every goal.
 - **How A3 builds the plan side: D332's pattern.** The frozen plan (`nutrition.daily_energy_states.plan`) stays
-  rule-independent; the brief's variants (deficit paused, class from target) are saved beside it and chosen per date
+  rule-independent; the brief's variants (deficit loosened or paused, class from target) are saved beside it and chosen per date
   at read time where the flag allows. The Nutrition-to-Recovery budget and the evaluation's adherence keep reading
   the rule-independent plan, so no stored N2R score moves. If a variant ever fed the N2R budget, that would be an N2R
   version and a rescore: stop and ask, not in A3 during the model freeze. The **coaching** version moves with A3;

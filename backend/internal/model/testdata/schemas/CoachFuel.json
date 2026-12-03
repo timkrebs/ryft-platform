@@ -11,6 +11,13 @@
       "nullable": true,
       "type": "string"
     },
+    "deficit_signals": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
     "delta": {
       "$ref": "CoachFuelDelta",
       "nullable": true
@@ -35,6 +42,7 @@
     "carb_g",
     "deficit",
     "deficit_reason",
+    "deficit_signals",
     "delta",
     "energy_kcal",
     "fat_g",
