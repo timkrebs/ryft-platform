@@ -109,3 +109,33 @@ Golden files do not move (generated overnight values are all positive; the gener
   `DailyScores` failed to scan it into a bool (four `internal/scoring` engine tests, `TestTodayRecommendationReads`).
   Fix: `COALESCE(d.hrv_ms > 0, false)`; `TestWearableNightNeedsAPositiveHRV` now reads the rule as a column and through
   `DailyScores`, so a NULL fails it. The new PG tests of this round passed on that run (`cmd/scoring`, `internal/store`).
+
+## Codex r2 narrow, last round (3 December 2026, on 7f8794f8)
+
+- **R2-1 [high], retry learns another base: fixed.** 0095 adds `users.sleep_base_reconciled_model` / `_outcome`
+  (paired CHECK, UPDATE granted to `ryft_scoring`). `store.ReconcileSleepBase` writes the decision in the statement
+  that sets or resets the base; `ReconcileLearnedBase` returns a decision stored for `ModelVersion` without the window,
+  the estimate or a write, and the store rechecks it under the row lock. Tests: `TestRescoreRerunEndsOnTheFirstRunsBaseAndRows`,
+  `TestRescoreRetryAfterTheBaseWriteEndsLikeOneRun` (cmd/scoring, PG). Natural fixture: 29 watch nights cycling
+  430/470/360 min, no HR/HRV; base 540 → median 450; with 450 the 360 nights reach 67 and the median is 430, which
+  7f8794f8 lands on in the retry. Plus `internal/store/sleep_reconcile_test.go`.
+- **R2-2 [medium], mixed-version first materialization: fixed.** `ageResponse` checks each week's window before the
+  digest, evaluation or save; an unstored mixed week is neither computed nor saved. The live headline is evaluated
+  only when yesterday's window is rescored; otherwise the stored newest closed week is held, else `locked`
+  `not_enough_data` with `window` and `progress` null. Tests (`cmd/api/age_mixed_test.go`):
+  `TestAgeFirstReadDuringAPartialRescoreSavesNothing` (PG), `TestAgeUnrescoredDaysAfterTheLastClosedWeekHoldTheHeadline`
+  (PG), `TestAgeResponseDefersTheLiveAgeWhileYesterdaysWindowIsUnrescored` (no DB).
+- **R2-3 [medium], write after withdrawal: fixed.** The admitting grant (consent mode `on`) goes into the reconcile
+  transaction; `ReconcileSleepBase` takes lockApply and refuses (`ErrConsentChanged` → `ErrNoConsent`) unless it is
+  still the current grant, before it reads history or writes. Test:
+  `TestReconcileLearnedBaseStopsAtAWithdrawalAfterTheWindow` (internal/scoring, PG, hook after the window).
+- Lead glue: `internal/db/roles_test.go` pins scoring's UPDATE on the two new columns.
+- No local database in this session: the PG tests ran first in CI.
+- **code-reviewer on the round: no blockers.** Should-fix: D339 still said unstored weeks are "computed as before"
+  and no entry recorded the deferred headline (fixed: D339 amended); API.md's `locked` status row did not say
+  `window`/`progress` can be null during a rescore (fixed). Nits: `e.admitted` in the reconcile counted a gate
+  refusal per warn-mode account on every run (fixed: GetUser + Admits, as the job does); a retry on a later day with a
+  short `-days` widens only to the new day's window (also on HEAD; OPERATIONS note left for later, out of scope);
+  a new grant mid-reconcile fails that account for the run (documented in D340); `ResetLearnedBase` now unused
+  (kept, out of scope); SCORING.md not updated (out of scope). Sound: UPDATE CASE semantics, 0095 CHECKs/grant,
+  lock order, concurrent runs, age held/deferred paths, each new test fails on 7f8794f8.

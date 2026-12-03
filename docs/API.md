@@ -2999,14 +2999,18 @@ Checks 4 and 5 come before 6 on purpose: an account that is not yet in its 19th 
 | --- | --- | --- |
 | `ok` | An age from at least 5 valid weeks. | Every field; `window` (and `trend`) `null` only for a held headline (below). |
 | `preliminary` | An age from 2 to 4 valid weeks: shown with a wider range, `confidence` at best `medium`, and no `trend`. | Every field; `trend` is `null`; `window` `null` only for a held headline (below). |
-| `locked` | No age yet. `locked.reason` says why; for `not_enough_data` `locked.progress` and `window` say how far the account is. | `status`, `floor_applied` (`false`), `locked`, `window` (`not_enough_data` only), `components` and `options` (`[]`), `history`; every other field `null`. |
+| `locked` | No age yet. `locked.reason` says why; for `not_enough_data` `locked.progress` and `window` say how far the account is (both `null` while a rescore defers the age, below). | `status`, `floor_applied` (`false`), `locked`, `window` (`not_enough_data` only, `null` while a rescore defers), `components` and `options` (`[]`), `history`; every other field `null`. |
 | `unavailable` | `year(window.to) − birth_year < 19` (check 5). | `status` only. |
 
-Before a rescore finishes, if yesterday's window would be `locked` for `not_enough_data` and the latest
-closed week is held while its window awaits scoring, that committed week supplies the headline. The headline
+Before a rescore finishes, no age is computed from days an older model scored. While yesterday's window holds such a
+day there is no live age: if the latest closed week is stored, that committed week supplies the headline; otherwise
+the headline is `locked` with `locked.reason` `not_enough_data` and **`window` and `locked.progress` `null`** (nothing
+to count yet). The latest closed week also supplies the headline when yesterday's window would be `locked` for
+`not_enough_data` and that week's own window awaits scoring. A held headline
 uses the week's status, age, interval, confidence, components and model version. It has `locked: null`,
 `window: null`, `trend: null` and `options: []`. The week's dates and valid-week count are in `history[0]`.
-A live age takes precedence. An older history entry alone leaves the headline locked. **The app recognises a held
+A live age from a rescored window takes precedence. An older history entry alone leaves the headline locked. A week
+not yet stored whose window holds such a day is neither computed nor stored until the rescore reaches it. **The app recognises a held
 headline by `status` `ok` or `preliminary` with `window: null`:** show the age with the week's dates from `history[0]`,
 no window progress and no what-if. It occurs only while a week's window still holds days an older model scored, which
 the rescore after a model change ends (D339, D351).
@@ -3022,7 +3026,7 @@ the rescore after a model change ends (D339, D351).
 | `interval` | `RyftAgeInterval?` | The range the age could lie in, `low` ≤ `age` ≤ `high` (years, one decimal, each at least 18.0), `level` the confidence level of the range, always `90` (a whole-number percent). From resampling the counted days (D335): the same account and window give the same range, a preliminary age a wider one. It shows the spread of the data; `confidence` shows what the data cannot say; show both. `null` while `locked`. |
 | `confidence` | string? | `high`, `medium` or `low` (**closed**; said in words, never as a percent). One point for each of `resting_hr`, `steps`, `sleep_duration` and `heart_zone_minutes` whose `quality` is `estimated` or `missing` or whose `state` is `limited`, and one for a `preliminary` age; 0 points is `high`, 1 `medium`, 2 or more `low`. `vo2max` and `sleep_regularity` never lower it. `null` while `locked`. |
 | `trend` | number? | Years, one decimal: the `delta` of the 4 newest weeks minus the `delta` of all 13. **Negative: the last four weeks are worth more years younger than the 13-week number.** `null` while `preliminary`, and unless at least 3 of the 4 newest weeks are valid. Only inputs both windows have count in both (like with like). |
-| `window` | `RyftAgeWindow?` | The days the live age rests on. `null` for `birth_year_missing` or when the latest held week supplies the headline. |
+| `window` | `RyftAgeWindow?` | The days the live age rests on. `null` for `birth_year_missing`, when the latest held week supplies the headline, or while a rescore leaves yesterday's window unscored and no week is stored (above). |
 | `floor_applied` | bool | `true` when `chronological_age + delta` is below 18, so `age` is 18.0 and not that sum. `delta` and `components` are not changed by it (they still add up). The what-if cannot show a change in an age that is at the floor: do not offer it then. |
 | `locked` | `RyftAgeLocked?` | `null` unless `status` is `locked`. |
 | `components` | `[RyftAgeComponent]` | **Always all six inputs, in this fixed order:** `resting_hr`, `steps`, `sleep_duration`, `heart_zone_minutes`, `vo2max`, `sleep_regularity`; `[]` while `locked`. |
@@ -3034,7 +3038,7 @@ Numbers may arrive without their decimal point (`-3` for `-3.0`): decode every n
 
 `RyftAgeWindow`: `from`, `to` (`YYYY-MM-DD`, local days; `to` is the last finished local day, **yesterday, never today**, whose steps and heart rate are still arriving), `days` (91), `weeks` (13: seven-day blocks counted back from `to`), `valid_weeks` (blocks with at least 2 complete days), `counted_days` (the complete days that lie in valid weeks: every mean and the range run over them). A **complete day** has steps (more than 0) and a main night: a device night from model 2026.12.1 or later, or the morning check-in when the day has no admitted device night, **and a check-in completes a day only while `flags["recovery.checkin"]` is on for the account** (with the flag off, a day without a measured night is not complete, whatever check-ins are stored). Heart rate is not needed. `ok` needs `valid_weeks` ≥ 5, `preliminary` 2 to 4, fewer is `locked`.
 
-`RyftAgeLocked`: `reason` (string, **open**; `birth_year_missing` or `not_enough_data` in v1: a missing input never locks, it is a component with `state` `missing`) and `progress` (`RyftAgeProgress?`, `null` for `birth_year_missing`): `valid_weeks` (what the account has, as `window.valid_weeks`), `weeks_for_preliminary` (2) and `weeks_for_full` (5), the numbers of valid weeks needed. "1 of 2 weeks" and "4 more weeks to a full age" come from these three.
+`RyftAgeLocked`: `reason` (string, **open**; `birth_year_missing` or `not_enough_data` in v1: a missing input never locks, it is a component with `state` `missing`) and `progress` (`RyftAgeProgress?`, `null` for `birth_year_missing`, and for `not_enough_data` while a rescore leaves yesterday's window unscored: show the locked card without progress): `valid_weeks` (what the account has, as `window.valid_weeks`), `weeks_for_preliminary` (2) and `weeks_for_full` (5), the numbers of valid weeks needed. "1 of 2 weeks" and "4 more weeks to a full age" come from these three.
 
 **`RyftAgeComponent`** (each of the six; also the items of `RyftAgeWeek.components`):
 
@@ -5160,7 +5164,7 @@ struct RyftAgeLockedReason: RawRepresentable, Codable, Hashable {   // RyftAgeLo
     init(from decoder: Decoder) throws { rawValue = try decoder.singleValueContainer().decode(String.self) }
     func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(rawValue) }
     static let birthYearMissing = RyftAgeLockedReason(rawValue: "birth_year_missing")   // card asks for the birth year; progress is nil
-    static let notEnoughData = RyftAgeLockedReason(rawValue: "not_enough_data")         // progress says how far
+    static let notEnoughData = RyftAgeLockedReason(rawValue: "not_enough_data")         // progress says how far; nil during a rescore
 }
 
 struct RyftAgeInput: RawRepresentable, Codable, Hashable {   // RyftAgeComponent.input, RyftAgeOption.input: OPEN
@@ -5230,7 +5234,7 @@ struct RyftAgeProgress: Codable {   // RyftAgeLocked.progress
 
 struct RyftAgeLocked: Codable {     // RyftAge.locked, non-nil only while locked
     let reason: RyftAgeLockedReason
-    let progress: RyftAgeProgress?  // nil for birth_year_missing
+    let progress: RyftAgeProgress?  // nil for birth_year_missing, and for not_enough_data during a rescore
 }
 
 struct RyftAgeComponent: Codable {  // RyftAge.components (always six, fixed order) and RyftAgeWeek.components
@@ -6383,6 +6387,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-12-03 | **RYFT Age during a rescore (D339, D351; Codex #311 r2).** Behaviour only, no field, route or code changes. While any day of the 91 ending yesterday is still scored by a model older than 2026.12.3, `GET /v1/age` computes no live age: it answers the newest closed week's stored result as the held headline (`window`, `trend` and `locked` `null`, `options` `[]`) when one exists, otherwise `locked` with `locked.reason` `not_enough_data` and **`window` and `locked.progress` `null`**. A closed week whose own window holds such a day is never computed or stored for the first time; a stored one is served as stored. Once both windows are rescored nothing changes. **The app:** show a `not_enough_data` card without progress when `locked.progress` is `null`. **Swift:** none; `progress` is already optional. |
 | 2026-12-02 | **Profile sex in Strain (D343, RFT-183).** The heart-rate loads (`DailyScore.strain`, `DayStrain.trimp`, `Workout.trimp` and the workout strain, the Fitness rated-workout load on `GET /v1/days`) use the midpoint coefficients 0.75 / 1.795 for every account, whatever `sex` says: the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (the profile-body consent, D310, does not cover it). **Behaviour:** every account moves from the male coefficients (0.64 / 1.92), which all accounts used before model 2026.12.3, to the midpoint: a 60-minute run at 75 % of heart-rate reserve scores 14.9 instead of 14.4, and the rated-workout load for RPE 8 over 60 minutes is 123.1 instead of 115.1 (stored values after the rescore, the rated load at once). When a later policy version names this use, the sex counts for accounts whose current consent is to such a version: stored Strain and workout TRIMP after a rescore, the Fitness rated-workout load (a session RPE without `avg_hr`, **Training load**) at once on read. Women's Strain then rises by about a point at moderate-to-high effort, which can raise the next night's sleep need and the readiness penalty. A change of `sex` (or of the consent) re-scores nothing by itself, as after a max-HR change (`PATCH /v1/me`). **The app:** once a version names it, send `POST /v1/recompute` after a `PATCH /v1/me` that changes `sex` (model 2026.12.3). **Swift:** none; existing fields and types cover these values. |
 | 2026-12-02 | **One source per overnight signal (D342, A-23).** Overnight SDNN, respiratory rate and SpO₂ come from the sleep source when it recorded that signal. Otherwise the source with the most readings supplies it, with ties ordered by name. Values can change on nights with several devices. Existing fields and Swift types cover these values. |
 | 2026-12-02 | **Calendar windows for Sleep and Recovery (D341, RFT-177).** The HRV and resting-HR baselines (`hrv_baseline_ms`, `rhr_baseline`) and their counts `baseline_hrv_days`, `baseline_rhr_days` and `baseline_days` use the 30 calendar days before `day`, not the last 30 scored days; the window `W` of `calibrating_reason` is the same. The learned sleep baseline (`User.sleep_base_learned_min`) uses the 30 calendar days through today and counts only measured nights (not time-in-bed-only ones). Sleep debt (`sleep_debt_min`) and the planner's efficiency (`GET /v1/sleep/plan` → `efficiency`) use the seven calendar nights before last night and through today, respectively; a missing night contributes zero debt. **Behaviour:** after a gap in the data the counts fall and `calibrating` can be `true` again; stored baseline values can be `null` more often when older readings fall outside the window; the numbers move after the rescore (model 2026.12.3). **The app:** nothing to change; read the counts as served. **Swift:** none; existing fields and types cover these values. |

@@ -9750,7 +9750,10 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
     (`ryftage.RescoreDays`). `rescore -days` takes 1–455 (default 455) and runs the engine in chunks of at most 400
     (D22's cap stays). **A stored week is neither rewritten nor deleted while its 91-day window holds a day row
     scored before 2026.12.1**; it is served as stored. So a partial or failed rescore loses no week: the same command
-    again finishes it. Weeks not stored are computed as before.
+    again finishes it. A week not stored whose window holds such a row is neither computed nor stored until the
+    rescore reaches it, and while yesterday's window holds one there is no live age: the newest closed week, when
+    stored, is the held headline (D351), else `locked` `not_enough_data` without `window` or `progress` (Codex #311
+    r2: a first materialization or a live age from mixed-version rows would be wrong and, once stored, kept).
 
 ## D340 — Time in bed alone estimates Sleep (RFT-176, 2026-12-02)
 
@@ -9768,7 +9771,7 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   open.
 - **The learned base in the rollout (Codex #311 r1, finding 1).** An older model may have learned the base from
   phone nights, and the weekly estimate keeps a stored base when it finds too few nights, so the rescore alone left
-  it. The rescore job now reconciles it first, per account and without a migration (`ReconcileLearnedBase`): it
+  it. The rescore job now reconciles it first, per account (`ReconcileLearnedBase`): it
   rescores the learner's window (30 dates through today and the day before) with the base in use and runs the
   estimate on those rows. A confirmed estimate is stored as the weekly one is; an unconfirmed one is dropped
   (`sleep_base_learned_min` / `_at` cleared) and a base not set by hand returns to 460. A base set by hand is never
@@ -9776,14 +9779,22 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   range then runs with the base this leaves. It also resets a base learned from a watch the account no longer wears
   (fewer than 14 measured nights in 30 days): the rule is "confirmed by measured nights", and the weekly estimate
   learns again once there are enough. When the base moves and the range is shorter than the window (`-days` below
-  31), the range starts at the window, so no day keeps the old base. Each step sets absolute values from the rows it
-  reads, so a retry is safe, but not always a no-op: the window is scored with the base in use before the estimate,
-  and the base reaches recovery through sleep performance, so a rerun after the range was scored with the new base
-  can end on another base for an account whose nights sit at the recovery threshold of 67 (code-reviewer). Accepted:
-  either base is one the rows of that run support, and the weekly estimate reads the rescored rows on Sunday. The
-  weekly estimate keeps its "too few nights keeps the base" rule (D67).
+  31), the range starts at the window, so no day keeps the old base. The weekly estimate keeps its "too few nights
+  keeps the base" rule (D67).
+- **One decision per rollout (Codex #311 r2, findings 1 and 3).** The window is scored with the base in use before
+  the estimate, and the base reaches recovery through sleep performance, so a retry that learned again from rows
+  scored with the new base could end on another one (nights near the recovery threshold of 67: 540 → 450, then 430).
+  The decision is therefore stored per model version: migration 0095 adds `users.sleep_base_reconciled_model` and
+  `_outcome`, written in the statement that sets or resets the base (`store.ReconcileSleepBase`). A rerun or a retry
+  for the same version gets the stored outcome back without rescoring the window or learning again, widens a short
+  range the same way, and so ends on the first run's base and rows; the decision is rechecked under the row lock, so
+  of two concurrent runs one decides. The next model version reconciles afresh; the weekly estimate ignores it. The
+  history read, the estimate and the write run in one transaction under lockApply, and with consent enforcement on
+  the grant that admitted the account must still be the current one: after a withdrawal (or a new grant) nothing
+  changes and the account fails with `ErrNoConsent` for this run.
 - **Rollback.** Revert D340 and rescore with the restored model to restore the previous scores and history inputs.
-  The optional API field can be absent, and the existing JSON keys need no migration.
+  The optional API field can be absent, and the existing JSON keys need no migration. 0095's two columns stay
+  (nullable, read by nothing older); a rescore of a later model reconciles afresh.
 
 ## D341 — Calendar history for baselines and Sleep (RFT-177, 2026-12-02)
 

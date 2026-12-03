@@ -23,3 +23,17 @@ files, engine tests) and `make smoke`: this session cannot start a database.
 per `docs/OPERATIONS.md` → Rescoring → Every account on GCP with `--args=rescore,-days,455`.
 
 **Rollback:** revert the PR and redeploy; the rescore with the older image restores the old numbers.
+
+## Codex r2 narrow, last round (3 December 2026, head 7f8794f8)
+
+The owner closed the review loop: exactly these three, each with a test that fails on 7f8794f8, one push, no merge.
+
+| # | Finding | Owner | Fix | Test |
+| --- | --- | --- | --- | --- |
+| R2-1 | [high] a retried rescore learns another base | scoring-scientist | the reconcile outcome is stored per model version on `users` in the statement that moves the base; a run whose model already has one reuses it (no prepass, no estimate) | PG: completed rerun, and an interruption right after the base write, end on the first run's base and the same rows as one uninterrupted run |
+| R2-2 | [medium] RYFT Age saves a week from mixed-version rows | backend-engineer | the window check comes before any weekly compute or save and before the live headline; a stored week is served, otherwise deferred | PG: first materialization during a partial rescore stores nothing and serves no live age |
+| R2-3 | [medium] the reconcile writes after a withdrawal | scoring-scientist | the admitting grant goes into the reconcile transaction and is rechecked under lockApply before the history read and the profile update | PG: withdrawal between the prepass and the base update leaves the profile as it was |
+
+Files: R2-1/R2-3 `internal/scoring/learn.go`, `internal/store` (reconcile), one migration, `cmd/scoring/rescore*.go`;
+R2-2 `cmd/api/age*.go`. Lead: `docs/API.md` (held/deferred headline), D340, PR body. Verification: code-reviewer;
+CI is the Postgres test bed (no local database in this session).
