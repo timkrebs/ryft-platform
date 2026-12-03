@@ -103,3 +103,5 @@ Golden files do not move (generated overnight values are all positive; the gener
 | 2 | nit | `rescore -days` < 31 leaves window days scored with the old base after a change | fixed: a changed base widens a shorter range to the window |
 | 3 | nit | the store test stub still admits 2026.12.1 | fixed: the stub's floor is `ryftage.FirstZoneModel` |
 | 4 | nit | `age_rebuild_test.go` comment says 2026.12.1 | fixed |
+- **code-reviewer, re-verification (8bbbaa8a, 97ed2d91):** all four cleared, no blockers. New nit, accepted: the
+  job's `user rescored` line logs the requested `from`, not the window a moved base widens a short range to.
