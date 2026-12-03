@@ -222,7 +222,10 @@ func TestDayEqualsRoute(t *testing.T) {
 
 func TestF2JonasThroughStore(t *testing.T) {
 	v := newCoachVectorRig(t, 52, true)
-	p, fit := periodization.PlanWithFit(periodization.Input{Profile: model.GoalProfile{Goal: periodization.FatLoss},
+	// F2's assumed body (SCORING → F2's fuel block): a 20 % adjustment makes the deficit the 500 kcal cap and the
+	// frozen REST plan 2,650 kcal, equal to ref. The default 15 % would freeze 2,677.5 and loosen to 2,914.
+	adjustment := .20
+	p, fit := periodization.PlanWithFit(periodization.Input{Profile: model.GoalProfile{Goal: periodization.FatLoss, GoalAdjustment: &adjustment},
 		Day: v.day, Mass: 90, FFM: 70, Base: 3150, Availability: model.Availability{State: periodization.AvailabilityGreen}})
 	v.freeze(0, p, fit, nil)
 	for back := 1; back <= 3; back++ {
@@ -231,7 +234,8 @@ func TestF2JonasThroughStore(t *testing.T) {
 	}
 	out := v.brief()
 	if out.Stance != "ease" || out.Train.StrainTarget == nil || *out.Train.StrainTarget != (model.CoachRange{Min: 6.7, Max: 10.7}) ||
-		out.Fuel == nil || out.Fuel.Deficit != "loosened" || out.Fuel.EnergyKcal != 2900 || out.Fuel.ProteinG != 182 {
+		out.Fuel == nil || out.Fuel.Deficit != "loosened" || out.Fuel.EnergyKcal != 2900 || out.Fuel.ProteinG != 182 || out.Fuel.CarbG != 398 || out.Fuel.FatG != 64 ||
+		!slices.Equal(out.Fuel.DeficitSignals, []string{"load_above_usual", "fuel_low"}) {
 		t.Fatalf("Jonas did not serve the loosened day: %+v", out)
 	}
 }

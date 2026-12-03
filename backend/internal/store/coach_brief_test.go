@@ -42,9 +42,17 @@ func TestReadCoachBriefNutritionServesTheSamePlan(t *testing.T) {
 	if got.Yesterday == nil || got.Yesterday.CarbsG < sickCarbFloor {
 		t.Fatal("yesterday should serve the frozen protective variant")
 	}
-	if got.TodayEvidence.History[13].FrozenEnergy != frozen["energy_target_kcal"] || !got.TodayEvidence.History[13].IntakeConfirmed || !got.TodayEvidence.History[13].Fasting ||
+	// The gate's reference is ref(d) (SCORING → Inputs): the frozen plan with D332's protective variant where it
+	// counts, never the brief's own variants. The day is sick under the flag, so ref is the protective energy, which
+	// on this rig is not the plan's (the 4.5 g/kg carbohydrate floor lifts it above the maintenance the plan keeps);
+	// with the flag off, below, it is the plan's.
+	protective, _ := frozen["protective"].(map[string]any)
+	if protective == nil {
+		t.Fatalf("the rig must freeze a protective variant (D332): %v", frozen)
+	}
+	if got.TodayEvidence.History[13].FrozenEnergy != protective["energy_target_kcal"] || !got.TodayEvidence.History[13].IntakeConfirmed || !got.TodayEvidence.History[13].Fasting ||
 		got.TodayEvidence.History[13].Intake == nil || *got.TodayEvidence.History[13].Intake != 0 {
-		t.Fatal("gate history must carry the original frozen plan and the fasting feedback")
+		t.Fatal("gate history must carry the protective plan the status gate picks for the sick day and the fasting feedback")
 	}
 	// The fasting feedback is not a meal entry in yesterday's projection.
 	if got.YesterdayKcal != nil {
@@ -54,6 +62,9 @@ func TestReadCoachBriefNutritionServesTheSamePlan(t *testing.T) {
 	got = read(next.Format(time.DateOnly), next)
 	if got.Yesterday == nil || got.Yesterday.CarbsG != frozen["carb_target_g"] {
 		t.Fatal("status off should serve the original frozen plan")
+	}
+	if got.TodayEvidence.History[13].FrozenEnergy != frozen["energy_target_kcal"] {
+		t.Fatal("status off: the gate history should carry the original frozen plan")
 	}
 
 	if err := st.RevokeConsent(ctx, user); err != nil {

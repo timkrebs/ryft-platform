@@ -142,3 +142,18 @@ S1, S2, S3, B1, Ca, Cd fixed; S7 fixed with a new gap. **Blockers: none.**
 - Nits, not changed: an unattributed "apns refused" line next to a user's MORNING_SCORE "push" line could be linked by
   timing (low); `coach log write failed` carries `user_id` but no guardrail fact; `CoachDueCandidates` joins
   `pg_timezone_names` per tick (correct, costly).
+
+### CI round 1 (PR #324, head 6c115543, run 47169019529), 2026-12-03
+
+The DB tests' first run. Red: `manifests` (docker-compose.yml's `PRIVACY_POLICY_VERSION` is a YAML anchor
+`&privacy-policy`, the check wants config.env's 2026-12-01), and in `test`/`pooler`: `TestF2JonasThroughStore`
+(`cmd/api/coach_loop_test.go:235`, not loosened), `TestCoachProducerAsNotifyRole` (`db/coach_producer_test.go:61`,
+`[]uuid.UUID` encode with OID 0), `TestReadCoachBriefNutritionServesTheSamePlan` (`store/coach_brief_test.go:47`),
+`TestVariantsLeaveN2RAndAdherence` (`store/coaching_killswitch_test.go:236`, NULL into float64). Everything else green
+(smoke, lint, secrets, topology, vulns). → debugger.
+- debugger: (1) compose literal `"2026-12-01"` for notify (anchor removed); (2) F2 rig used the default 15 %
+  adjustment, SCORING's F2 body is 20 % (2,650 frozen) — rig fixed, assertion widened to 398 g / 64 g and the
+  signals; (3) the role test's `AfterConnect` dropped `registerTypes` (`[]uuid.UUID` in `PutFlag`) — restored, no
+  production query affected; (4) stale assertion: on a counted sick day `ref(d)` is the protective energy (SCORING →
+  Inputs), flag-off case added; (5) the rig's meal had no carbohydrate (NULL adherence) — 200 g set, assertions
+  unchanged. Production code unchanged.

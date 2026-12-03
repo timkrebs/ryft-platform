@@ -197,6 +197,11 @@ func TestVariantsLeaveN2RAndAdherence(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.exec(t, `UPDATE nutrition.daily_energy_states SET plan=(plan-'recovery_off') || $2::jsonb WHERE user_id=$1 AND day=$3::date`, r.athlete, string(saved), evaluated)
+	// The rig's lunch is the seeded apple, which has no carbohydrate value (the seed gives energy, protein and fat),
+	// so its day has no carbohydrate intake and the evaluation no carbohydrate adherence. Give it the 200 g the
+	// assertions below read, as TestFrozenPlanDoesNotOutliveTheKillSwitch does.
+	r.exec(t, `UPDATE nutrition.meal_items i SET nutrients = i.nutrients || '{"carbohydrates":{"amount":200}}'::jsonb
+		FROM nutrition.meals m WHERE m.id=i.meal_id AND m.user_id=i.user_id AND m.user_id=$1 AND m.local_date=$2::date`, r.athlete, evaluated)
 
 	// What the brief serves for that day with two signals: not the stored plan.
 	decision := periodization.DecideDeficit(stored, periodization.FatLoss, false,

@@ -25,7 +25,10 @@ func TestCoachProducerAsNotifyRole(t *testing.T) {
 		t.Helper()
 		cfg := root.Config()
 		cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+		// The services' own AfterConnect first (registerTypes): in exec mode an id slice has no parameter type
+		// without it (PutFlag's allow_user_ids), so replacing it would test a connection no service has.
 		cfg.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			registerTypes(conn.TypeMap())
 			_, err := conn.Exec(ctx, "SET ROLE "+role)
 			return err
 		}
