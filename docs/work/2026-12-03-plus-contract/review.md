@@ -49,6 +49,38 @@ PR clears it, and a pushed branch is never rewritten. This PR replaces #315 from
 one commit and a low-entropy example token (`00000000-0000-4000-8000-000000000001`). Lesson for B2 and B3 fixtures:
 example tokens and IDs under a key named `*token*`, `*key*` or `*secret*` use low-entropy placeholders.
 
+## Codex r1 on #317 (head `f1af64d`), run by the head-architect
+
+### Verified (before fixing)
+
+Each finding was checked against Apple's current documentation (the JSON of each page under
+`https://developer.apple.com/tutorials/data/documentation/<page>.json`, read 2026-12-03) and the contract's text.
+Apple's Node library source (the review's link for finding 1) could not be read in this session (WebFetch and `gh`
+were refused); Apple's own field list settles the point.
+
+| # | Finding | Holds? | Why (doc checked) |
+| --- | --- | --- | --- |
+| C1 | Renewal info has no `bundleId`; D363 required it to match the outer payload | **holds** | `appstoreserverapi/jwsrenewalinfodecodedpayload`: the properties are `appAccountToken`, `appTransactionId`, `autoRenewProductId`, `autoRenewStatus`, `currency`, …, `environment`, …, `originalTransactionId`, …, `renewalPrice`, `signedDate`; no `bundleId`. `appstoreservernotifications/data` has `bundleId` and `environment`; the transaction payload has `bundleId`. D363 and API.md required the renewal info's `bundleId` to equal the outer one: every genuine `DID_RENEW` would have been `invalid` |
+| C2 | An unbound purchase goes to the first sender | **holds** | `appstoreserverapi/set-app-account-token`: "customers can purchase … outside of your app, for example, by redeeming an offer code in the App Store. In that case, the original transaction doesn't include an app account token." D365 rule 2 bound such a purchase to whoever sent its JWS first; possession of a JWS (shareable bytes) proves nothing about the buyer |
+| C3 | The 60-day purge makes a refunded purchase replayable | **holds** | D365 and API.md: an unbound record is deleted 60 days after it became unbound; the claim compared only with retained facts; the reconcile was optional and asynchronous. A pre-refund JWS (Apple's `revocationDate` is set only on a re-signed transaction) then reads as a live period. C2's fix closes the submission path; the gap remains for a purchase whose record is gone and whose transaction carries a live token (an operator's unbind, then 60 days) |
+| C4 | The sandbox is accepted globally in production | **holds** | Apple, "Testing subscriptions and in-app purchases in TestFlight" (HTML, read 2026-12-03): TestFlight apps "operate in a sandbox environment". D364's `PLUS_SANDBOX=accept` counted every verified sandbox purchase for every account; the flag gated only the routes, not the webhook's bind or the entitlement |
+| C5 | Storing the raw webhook payload contradicts the no-price rule and the notice | **holds** | `appstoreserverapi/jwstransactiondecodedpayload` has `price`, `currency`, `storefront`, `storefrontId`; renewal info has `currency`, `renewalPrice`; the notification's `data` carries both JWS. API.md and D363 stored the row with the payload until processing; `privacy-lines.md` said "Nothing is collected before … `plus.enabled` is on" and "RYFT receives no price", both false for the webhook, which is not behind the flag |
+| C6 | The mirror throws on an unknown code; fixtures with ellipses | **holds** | Swift's synthesized `Decodable` for `var code: APIErrorCode?` uses `decodeIfPresent`, which returns nil for a missing or null key but throws `dataCorrupted` for a string that is not a raw value: "a build reads them as no `code`" was false (for Connections' codes too). Six Plus excerpts (`GET /v1/me` → `plus` ×3 blocks, `GET /v1/config` → `plus` ×2, the `PlusToken` `http` block) were not parseable JSON. The enum itself cannot gain the cases before B2: `apidoc_errors_test.go` pins it to the Go constants |
+
+### Fixed, and the test each fix requires
+
+| # | What changed | B2 / B3 test the contract now requires |
+| --- | --- | --- |
+| C1 | D363 (payload checks per kind, kinds, Apple pages), API.md (transactions route, webhook processing): app identity on the outer payload and the transaction; renewal info verified on its own and tied by `environment` and `originalTransactionId` to its transaction | B2: a valid `DID_RENEW` whose renewal info has no `bundleId` extends Plus; renewal info whose `environment` differs from its transaction's is refused (`invalid` on the webhook, `422` on the app's route) |
+| C2 | D365 rule 2: no token (or a dead one) and bound to none → nobody gets it from a submission, `409 plus_unlinked` (new code, additive); linked only by a live token (rule 1) or by support's new key-only `POST /v1/admin/users/{id}/plus/link` (the buyer's Apple order ID → Look Up Order ID → verify → current state → bind → Set App Account Token). API.md: Errors, `plus` rules, token route, transactions route, unbind, link, account deletion | B2: the same unbound signed fixture sent by two accounts: both `409 plus_unlinked`, neither unlocks, the facts stay unbound; the link route with Apple stubbed binds to the named account only and `501` without the key |
+| C3 | D365 "No history": a purchase without a record and with a `purchaseDate` more than 24 hours old counts only after Apple's Get All Subscription Statuses; meanwhile nothing unlocks and the app's route answers `503` (the transaction stays unfinished); the link route always asks Apple | B2: an authorised claim (the caller's own token) with a pre-refund fixture, no record, old `purchaseDate`: Apple stubbed as refunded → `active: false`; Apple unavailable → `503`, nothing unlocked; a fresh first purchase activates without the call |
+| C4 | D364 (architect's ruling): `PLUS_SANDBOX` = `refuse` / `allowlist` (production) / `accept` (compose and CI only; B2 refuses it on Cloud Run, `check_cloudrun.py` pins `allowlist`); a sandbox purchase counts only for an account on `plus.enabled`'s allow-list at evaluation, never by percentage; App Review accounts are named on the same list. API.md: `plus.environment`, rules, flag | B2: the same valid sandbox purchase unlocks for an allow-listed account, not after its removal, not for an account inside the rollout percentage only; a production purchase is unaffected |
+| C5 | D362 privacy, D363 notification route, API.md webhook: outer and inner JWS verified in the request; one DB transaction commits the row, the allowed facts and the outbox event before `200`; nothing raw anywhere; `privacy-lines.md` rewritten (webhook intake while dark, price received and dropped, the order ID, the order of owner steps, a fourth question for the lawyer) | B2: a notification whose transaction carries `price`, `currency`, `storefront`, with the outbox worker paused: the committed rows hold none of them and no JWS |
+| C6 | Literal `json` fixtures for `Plus` (×5), `PlusToken`, `PlusConfig` (×2) and the three error bodies; the API doc test allow-lists them as `literal:` (parsed now; each entry fails once B2 adds its type). Swift: `APIErrorBody` decodes `code` leniently and keeps `rawCode`; `scripts/swift/CheckMirror.swift` asserts an unknown code decodes as nil with `requestId` | B2: annotate each Plus block with its `model.*` type (the test forces it). B3: the documented `409 plus_other_account` body decodes to `.plusOtherAccount`; an unknown code decodes with `code == nil`, `rawCode` and `requestId` kept |
+
+The Swift mirror was **not compiled** in this session (`swiftc` needs an approval the headless session does not
+have); `make check-api-doc` (the Go doc tests) is green.
+
 ## Checked and sound (both reviewers)
 
 The webhook's order (verify, store, `200`, process), no oracle in the `409`, the key-only read, the mirror's

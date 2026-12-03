@@ -5,11 +5,15 @@
 - **PR `docs: the RYFT Plus contract (RFT-144)`:** docs only, nothing served. `User.plus` and `RemoteConfig.plus`
   (product IDs, subscription group, feature map with `nutrition.photo`), `GET /v1/me/plus/token`,
   `POST /v1/me/plus/transactions`, `POST /v1/webhooks/app-store` (V2), `403 plus_required`, `409 plus_other_account`,
-  the admin grant, revoke and read, the flag `plus.enabled` (documented; B2's migration seeds it). D362 the entitlement
-  model, D363 verification on the standard library (Apple's pages cited), D364 the sandbox rule, D365 the purchase
-  token. Plan, privacy lines: `docs/work/2026-12-03-plus-contract/`.
+  `409 plus_unlinked`, the admin grant, revoke, read, unbind and link, the flag `plus.enabled` (documented; B2's
+  migration seeds it). D362 the entitlement model, D363 verification on the standard library (Apple's pages cited),
+  D364 the sandbox rule (only the flag's allow-list), D365 the purchase token (an unlinked purchase unlocks nothing from
+  a submission; no history → Apple's current state first). Amended after Codex r1 (six findings, all held; the B2 and
+  B3 tests each fix requires are in `review.md`). Plan, review, privacy lines: `docs/work/2026-12-03-plus-contract/`.
 - **Open:** B2 (Codex draft after the merge; confirms Apple's root and the leaf OID before pinning, D363), B3 (app). The
-  App Store Connect steps and the privacy PR are the owner's (the PR body lists them). No deploy, no flag, no migration.
+  App Store Connect steps and the privacy PR are the owner's (the PR body lists them): the privacy version in force
+  before the notification URL is set; an allow-listed App Review demo account; no offer codes until B2's link route and
+  the in-app purchase key are live. No deploy, no flag, no migration.
 
 ## RFT-176, RFT-177, RFT-183 Core scores: in-bed-only nights first (2026-12-02, D340–D343)
 

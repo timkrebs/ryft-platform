@@ -32,10 +32,24 @@ this branch if A1 lands first; never rebase.
 
 - **Apple's root and leaf marker unverified from Apple's pages** (the PKI page and the library source could not be fetched
   this session). D363 marks them; B2 confirms them against Apple's App Store Server Library before pinning.
-- **App Review buys in the sandbox against the production server.** D364 keeps sandbox purchases accepted in production
-  until the owner decides otherwise.
-- **The doc tests pin the Errors tables and `APIErrorCode` to the code's constants.** The two new codes are written as
-  prose in Errors and next to the mirror's enum; B2 adds them to both tables and the enum with the constants.
+- **App Review buys in the sandbox against the production server.** After Codex r1, D364 counts a sandbox purchase
+  only for an account on `plus.enabled`'s allow-list; a reviewer on a fresh account of its own would see a purchase
+  that does not unlock. Mitigation: the owner gives App Review an allow-listed demo account (App Store Connect → App
+  Review Information) before each submission that shows Plus.
+- **Unlinked purchases need support** (D365 after Codex r1): an offer code redeemed in the App Store and a restore
+  after the account was deleted answer `409 plus_unlinked` until support links them by the buyer's order ID, which
+  needs the in-app purchase key. Offer codes should wait until B2's link route and the key are live.
+- **The doc tests pin the Errors tables and `APIErrorCode` to the code's constants.** The three new codes are written
+  as prose and literal bodies in Errors and next to the mirror's enum; B2 adds them to both tables and the enum with
+  the constants.
+
+## Codex r1 (2026-12-03): what changed
+
+All six findings held (`review.md` → Codex r1). Renewal info verified without a bundle ID (D363); unbound purchases
+unlock nothing from a submission, `409 plus_unlinked` and a support link by Apple order ID (D365, API.md, admin
+route); no history → Apple's current state first (D365); the sandbox counts only for the allow-list (D364); nothing
+raw stored, the webhook commits facts in one transaction (D362, D363, privacy lines); literal fixtures and a lenient
+`APIErrorBody` (D362, Swift mirror, the API doc test's `literal:` allow-list entries).
 
 ## Rollback
 

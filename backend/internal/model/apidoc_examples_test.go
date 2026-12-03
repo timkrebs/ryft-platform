@@ -51,6 +51,37 @@ var docExampleAllowList = []struct{ firstLine, reason, missingType string }{
 	{`"code": "c1b2`, "POST /v1/me/apple-authorization body: decoded into a handler-local struct, no model type", ""},
 	{`"aps": { "alert"`, "APNs payload sent to Apple, not an API type", ""},
 	{`"sleep_hr_minutes": 170`, "TODO(drift, api-contract-owner): documented type ScoreCoverage (DailyScore.coverage) does not exist in the code, see docDrift", "ScoreCoverage"},
+	// RYFT Plus (D362–D365): the contract is ahead of the code; B2 adds the types, and each entry then fails until its
+	// blocks carry `<!-- type: model.X -->` and decode strictly. Until then they must at least be literal JSON.
+	{`{ "active": `, literalReason + "RYFT Plus contract (B1): GET /v1/me → plus and the 200 of POST /v1/me/plus/transactions; served by B2", "Plus"},
+	{`{ "app_account_token": "00000000-0000-4000-8000-000000000001" }`, literalReason + "RYFT Plus contract (B1): GET /v1/me/plus/token; served by B2", "PlusToken"},
+	{`{ "product_ids": [`, literalReason + "RYFT Plus contract (B1): GET /v1/config → plus; served by B2", "PlusConfig"},
+	{`"code": "plus_`, literalReason + "RYFT Plus contract (B1): the plus_* error bodies; written by httpx (no model type), the codes are constants with B2", ""},
+}
+
+// literalReason starts the reason of an allow-list entry whose blocks are literal JSON (no "…", no type names): they
+// are parsed, value by value, though no Go type checks their fields.
+const literalReason = "literal: "
+
+// literalJSON reports why body is not a sequence of JSON values, or nil.
+func literalJSON(body string) error {
+	dec := json.NewDecoder(strings.NewReader(body))
+	n := 0
+	for {
+		var v any
+		err := dec.Decode(&v)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		n++
+	}
+	if n == 0 {
+		return errors.New("no JSON value")
+	}
+	return nil
 }
 
 // docDrift lists fields that docs/API.md documents and the Go type does not
@@ -389,6 +420,11 @@ func TestAPIDocExamples(t *testing.T) {
 			for i, a := range docExampleAllowList {
 				if strings.Contains(firstLine(b.body), a.firstLine) {
 					usedAllow[i], allowed = true, true
+					if strings.HasPrefix(a.reason, literalReason) {
+						if err := literalJSON(b.body); err != nil {
+							t.Errorf("docs/API.md:%d: allow-listed as literal JSON (%q), but it does not parse: %v", b.line, a.firstLine, err)
+						}
+					}
 				}
 			}
 			if !allowed {
