@@ -30,7 +30,12 @@ func (s *Store) StoredNights(ctx context.Context, user uuid.UUID, from, to strin
 // CurrentCheckinRecoveries reads the unsuperseded check-in scores in [from, to].
 // The caller checks recovery.checkin before using these values.
 func (s *Store) CurrentCheckinRecoveries(ctx context.Context, user uuid.UUID, from, to string) (map[string]int, error) {
-	rows, err := s.pool.Query(ctx, `SELECT c.wake_date::text, c.recovery_score
+	return currentCheckinRecoveries(ctx, s.pool, user, from, to)
+}
+
+// currentCheckinRecoveries is CurrentCheckinRecoveries in the caller's snapshot (CoachBriefMorning).
+func currentCheckinRecoveries(ctx context.Context, q querier, user uuid.UUID, from, to string) (map[string]int, error) {
+	rows, err := q.Query(ctx, `SELECT c.wake_date::text, c.recovery_score
 		FROM recovery_checkins c WHERE c.user_id=$1 AND c.wake_date BETWEEN $2::date AND $3::date
 		AND NOT EXISTS (SELECT 1 FROM daily_scores d
 			WHERE d.user_id=c.user_id AND d.day=c.wake_date AND `+wearableNightSQL+`)`, user, from, to)

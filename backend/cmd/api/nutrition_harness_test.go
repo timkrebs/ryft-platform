@@ -45,7 +45,11 @@ type nutritionRig struct {
 
 func newNutritionRig(t *testing.T, configure ...func(*handler)) *nutritionRig {
 	t.Helper()
-	pool := testPool(t)
+	return newNutritionRigOnPool(t, testPool(t), configure...)
+}
+
+func newNutritionRigOnPool(t *testing.T, pool *pgxpool.Pool, configure ...func(*handler)) *nutritionRig {
+	t.Helper()
 	rig := &nutritionRig{t: t, pool: pool, st: store.New(pool), logs: &lockedBuffer{}}
 	log := logx.NewWriter(rig.logs, "api", slog.LevelDebug)
 	beta := config.Beta{Gate: config.ModeOff, Consent: config.ModeOn, PrivacyPolicyVersion: nutritionPolicy}

@@ -1547,6 +1547,13 @@ row wins:
 | 4 | `n` = 2 | `loosened` | `signals` | maintenance − deficit / 2 |
 | 5 | `n` ≤ 1 | `active` | `null` | the plan's deficit target |
 
+**Row 1 for plans saved before D344** (coaching 1.1.0): such a plan paused its deficit without saving a reason, so
+`deficit_reason` would be `null` beside `paused`. The brief projects one from what the row kept, in
+`periodization.Plan`'s order (`scoring.briefDeficitReason`, D376): `availability` when the saved availability state
+is set and not `GREEN` (`UNKNOWN` counts, as in the old and the new rule), else `race_window` when the session class
+is `RACE` or `TAPER_CARB_LOAD`, else the open fallback `unknown`. `protective` is never inferred by elimination (the
+row keeps no readiness). A saved reason passes through unchanged. No stored number moves; `delta.reason` is unchanged.
+
 Maintenance and the deficit are the plan's own (`M = Base + 0.72 × NetExercise`, deficit `min(500, Base ×
 adjustment)`), so a loosened or paused day keeps the day's measured or planned exercise. `fuel.deficit_signals`
 (always present) names the signals in the order `load_above_usual`, `recovery_low`, `fuel_low` exactly when

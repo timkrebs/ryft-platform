@@ -282,6 +282,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("DELETE /v1/devices/{id}/push", h.deletePush)
 	api.HandleFunc("GET /v1/days", h.days)
 	api.HandleFunc("GET /v1/days/{day}", h.day)
+	api.HandleFunc("GET "+coachBriefPath, h.coachBrief)
 	api.HandleFunc("GET /v1/sleep", h.sleepRange)
 	api.HandleFunc("GET /v1/sleep/plan", h.sleepPlan)
 	api.HandleFunc("GET /v1/workouts", h.workouts)

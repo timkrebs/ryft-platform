@@ -10323,6 +10323,15 @@ changes.
   test: `YELLOW` → `YELLOW` and `YELLOW` → `RED` give byte-equal notification sequences.
 - **What moves.** Nothing: docs and wire types. No stored score, no scoring-model version, no rescore, no migration.
 - **Rollback.** Revert the PR; no route serves these types yet.
+- **Amended by Codex r1 on #321 (2026-12-03): `deficit_reason` `unknown`.** A plan saved before D344 can have a
+  paused deficit with no saved reason, but the brief guarantees a reason for every paused deficit. The brief
+  therefore projects one in the plan's own order:
+  1. `availability` when the saved availability state is set and not `GREEN`;
+  2. otherwise `race_window` for `RACE` or `TAPER_CARB_LOAD`;
+  3. otherwise the new **open** value `unknown`: a legacy pause whose cause the saved plan doesn't establish.
+  The app shows `unknown` as a pause with no named cause. `protective` is never inferred by elimination, because the
+  saved plan keeps no readiness. This is additive (API changelog, the A2 row; Swift `CoachDeficitReason.unknown`).
+  `GET /v1/coaching/daily-briefing` still serves `null` for such a plan. D376 implements it.
 
 ## D359 — Stance, confidence, levers, calibration and the sleep window (RFT-170, 2026-12-03)
 
@@ -10939,6 +10948,53 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
     A rollback must therefore also clear `calibration_version`/`calibration_verified_through` and
     `strain_measured`, then re-run `n2r-recompute`.
+
+## D376 — The daily brief served from existing fields; the fuel signals wait for A3 (RFT-170, RFT-204, 2026-12-03)
+
+- **Context.** Package A2 of the owner's build brief: `GET /v1/coach/brief` from fields stored today, against the
+  contract of D358–D361. The architect's brief scopes A2 as "stance **without** the fuel term (that is A3)" and also
+  asks that Jonas come out `ease` 6.7–10.7. Jonas's `ease` needs `fuel_low` (R 52 is not low; without it he is
+  `hold`, 7.7–11.7), so both cannot hold in the served brief.
+- **Decision.** The rules in `internal/scoring` (`EvaluateBrief`) take the fuel signals as inputs (`FuelLow`,
+  `AvailRED`, the `eat_to_plan` days, the fuel reasons), so the whole of SCORING → Stance, Target, Confidence and
+  Levers is pinned now, Jonas included (F2 → `ease` 6.7–10.7 with `FuelLow`). The handler passes no fuel signal:
+  A3 computes `fuel_low` (`avail` on complete days, the tag, the balance against `ref`) and plugs it in, with
+  guardrails, `eat_to_plan`, the deficit variants and the class from target. A2 computes the fuel **gate** (2 of
+  `days3` credible, complete and with a frozen plan), which decides `confidence.fuel`. Until A3 the served brief is
+  the A3-free reading of the contract (API changelog 2026-12-03, A2): Jonas `hold` 7.7–11.7, the guardrail example
+  `hold` 9.8–13.8. The API golden test masks each A3 field by name with a reason and pins the A2 value.
+- **The brief's load is sex-neutral.** The brief passes no strain sex to the rated-workout load (coaching reads sex
+  only under `NamesSexInCoaching`, D375), while `GET /v1/days` passes `StrainSex(user)`. Both lists are empty, so
+  nothing differs today; once a version names sex for Strain only, an account with rated workouts can see a
+  different `form_state` and `yesterday.strain_target` in the brief than in the day read. Decide with D375's open
+  item before any Strain-sex version ships.
+- **`yesterday` before the decision log.** `strain` from D − 1's score, `strain_target` D331's range for D − 1 (as
+  the day read computes it), `energy_kcal` the known subtotal of D − 1's food log (`null` without an item carrying
+  energy) and `energy_target_kcal` the served plan, both under the Nutrition check; `stance` `null`, `effect` `[]`.
+  A diary-only account (no plan) sees its logged energy for yesterday: covered by the current policy only while the
+  flag stays on its allow-list (security-privacy-reviewer); the January version must name the brief before the
+  flag widens (D358).
+- **The shared auth chain.** The route sits on the `/v1` mux with the shared account loader, as `GET /v1/days`
+  (the draft's private, read-only loader answered a deleted account differently and was removed).
+- **What moves.** Nothing stored: no migration (0097 unused), no scoring `ModelVersion`, no coaching version, no
+  rescore. `api` serves one new route behind a flag that is off for everyone outside its allow-list.
+- **Rollback.** Revert the PR; nothing is written.
+- **Amended by Codex r1 on #321 (2026-12-03).** Four findings held, each with a test that fails on `d59ca80`
+  (`docs/work/2026-12-03-coach-brief-read/review.md` → Codex r1):
+  - *Logs.* A failed read logs the fixed message, `op` `coach_brief_read`, and either an SQLSTATE (a `pgconn.PgError`
+    code matching `^[0-9A-Z]{5}$`) or a `class` (`timeout`, `canceled`, `other`). It never logs error text, because
+    Postgres messages can quote a stored value (a `22P02` on a meal item's energy amount), and D361 keeps health values
+    and free text out of logs. The shared `auth.fail` and `httpx.Recover` logs are a follow-up outside the brief.
+  - *One snapshot.* The scores and the current check-ins come from one repeatable-read, read-only transaction
+    (`CoachBriefMorning`). Before, a wearable score committed between two separate reads could hide today's check-in
+    and serve yesterday as `stale`.
+  - *A frozen day is read boundedly.* The rows serve D and D − 1, with no 60-day walk and no morning biometrics, when
+    both have a saved row captured by `now`, neither is today, both are on or after the goal's active date, and a
+    sick day's row has its protective variant. Anything else takes the live walk unchanged. The bounded path skips
+    `loadCoaching`'s `RMR > 0` check, because a saved row implies it held at capture.
+  - *A legacy pause without a reason* projects `availability`, `race_window` or the open `unknown` (D358, amended).
+  - The end-to-end E15d case runs through the route and the store.
+  - Nothing stored moves, and there is still no migration.
 
 ## D377 — RYFT Plus stores verified purchase facts and processes notifications through the outbox (RFT-144, 2026-12-03)
 

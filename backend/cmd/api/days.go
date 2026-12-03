@@ -158,26 +158,46 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		return nil
 	}
 	ctx, user := r.Context(), userOf(r)
-	userID := user.ID
-	// Stored days are valid dates. Step in UTC before turning the bounds into
-	// local midnights, independent of the length of a local day.
-	first, err := time.Parse(dayLayout, rows[0].Day)
-	if err != nil {
-		return fmt.Errorf("training load first day: %w", err)
-	}
-	last, err := time.Parse(dayLayout, rows[len(rows)-1].Day)
-	if err != nil {
-		return fmt.Errorf("training load last day: %w", err)
-	}
-	to := last.Format(dayLayout)
-	// Postgres has no year 0: the lookback of a row in year 1 starts at 0001-01-01.
-	minDay := time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
-	todayOn, err := h.st.TodayRecommendationEnabled(ctx, userID)
+	todayOn, err := h.st.TodayRecommendationEnabled(ctx, user.ID)
 	if err != nil {
 		return err
 	}
-	lookbackDays := 1 - scoring.TrainingLoadWindowDays
+	ratingsOn, err := h.st.RecoveryEnabled(ctx, user.ID)
+	if err != nil {
+		return fmt.Errorf("read training load rating flag: %w", err)
+	}
+	inputs, firstDay, firstSessionDay, err := h.trainingLoadInputs(ctx, user.ID, loc, rows[0].Day, rows[len(rows)-1].Day, todayOn, ratingsOn, scoring.StrainSex(user))
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		load := scoring.TrainingLoadOn(rows[i].Day, inputs, firstSessionDay)
+		rows[i].TrainingLoad = &load
+	}
 	if todayOn {
+		return h.withTodayRecommendation(r, rows, firstDay, ratingsOn, inputs, firstSessionDay)
+	}
+	return nil
+}
+
+// trainingLoadInputs reads the Fitness evidence shared by the day and brief reads.
+// includePrevious extends the lookback to compute a target from the preceding day's load.
+func (h *handler) trainingLoadInputs(ctx context.Context, userID uuid.UUID, loc *time.Location, from, to string,
+	includePrevious, ratingsOn bool, strainSex *string) (map[string]scoring.TrainingLoadDay, string, string, error) {
+	// Stored days are valid dates. Step in UTC before turning the bounds into
+	// local midnights, independent of the length of a local day.
+	first, err := time.Parse(dayLayout, from)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("training load first day: %w", err)
+	}
+	last, err := time.Parse(dayLayout, to)
+	if err != nil {
+		return nil, "", "", fmt.Errorf("training load last day: %w", err)
+	}
+	// Postgres has no year 0: the lookback of a row in year 1 starts at 0001-01-01.
+	minDay := time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
+	lookbackDays := 1 - scoring.TrainingLoadWindowDays
+	if includePrevious {
 		lookbackDays--
 	}
 	first = first.AddDate(0, 0, lookbackDays)
@@ -194,23 +214,15 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 	// below take only dates up to their own (TrainingLoadOn).
 	stored, err := h.st.TrainingLoadDays(ctx, userID, firstDay, last.AddDate(0, 0, 1).Format(dayLayout))
 	if err != nil {
-		return fmt.Errorf("read training load days: %w", err)
-	}
-	// Ratings count only while recovery.checkin is on for the account: the flag
-	// is the kill switch for counting them anywhere (D298, D299), so with it off
-	// the load is heart rate and sessions alone. The workouts are read either
-	// way: an average-heart-rate workout carries load whatever the flag says.
-	ratingsOn, err := h.st.RecoveryEnabled(ctx, userID)
-	if err != nil {
-		return fmt.Errorf("read training load rating flag: %w", err)
+		return nil, "", "", fmt.Errorf("read training load days: %w", err)
 	}
 	workouts, err := h.st.TrainingLoadWorkouts(ctx, userID, start, end)
 	if err != nil {
-		return fmt.Errorf("read training load workouts: %w", err)
+		return nil, "", "", fmt.Errorf("read training load workouts: %w", err)
 	}
 	firstSession, err := h.st.FirstCompletedSessionStart(ctx, userID)
 	if err != nil {
-		return fmt.Errorf("read first completed session: %w", err)
+		return nil, "", "", fmt.Errorf("read first completed session: %w", err)
 	}
 	firstSessionDay := ""
 	if firstSession != nil {
@@ -260,19 +272,12 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 				}
 				input.HasHR = true
 			case rated:
-				input.RatedTRIMP += scoring.RatedWorkoutTRIMP(workout.End.Sub(workout.Start).Minutes(), *workout.SessionRPE, scoring.StrainSex(user))
+				input.RatedTRIMP += scoring.RatedWorkoutTRIMP(workout.End.Sub(workout.Start).Minutes(), *workout.SessionRPE, strainSex)
 			}
 		}
 		inputs[day] = input
 	}
-	for i := range rows {
-		load := scoring.TrainingLoadOn(rows[i].Day, inputs, firstSessionDay)
-		rows[i].TrainingLoad = &load
-	}
-	if todayOn {
-		return h.withTodayRecommendation(r, rows, firstDay, ratingsOn, inputs, firstSessionDay)
-	}
-	return nil
+	return inputs, firstDay, firstSessionDay, nil
 }
 
 // withFitnessTiles attaches the Fitness tiles to stored scores (oldest day first, D304, D311).
