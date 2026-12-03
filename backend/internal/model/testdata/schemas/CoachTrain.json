@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "shift": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "strain_target": {
+      "$ref": "CoachRange",
+      "nullable": true
+    }
+  },
+  "required": [
+    "shift",
+    "strain_target"
+  ],
+  "title": "CoachTrain",
+  "type": "object"
+}

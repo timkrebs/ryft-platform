@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "missing": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "state": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "missing",
+    "state"
+  ],
+  "title": "CoachSetup",
+  "type": "object"
+}

@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "load_days": {
+      "type": "integer"
+    },
+    "load_days_needed": {
+      "type": "integer"
+    },
+    "nights": {
+      "type": "integer"
+    },
+    "nights_needed": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "load_days",
+    "load_days_needed",
+    "nights",
+    "nights_needed"
+  ],
+  "title": "CoachCalibration",
+  "type": "object"
+}

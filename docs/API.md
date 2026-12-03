@@ -13,7 +13,7 @@ know. Response enums are **closed** in v1 — `state`, `quality_label`, sleep `s
 `severity`, `calibrating_reason` will not gain values without `/v2`, so they can be decoded as Swift enums;
 so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The actor) and `BetaInvite.status`
 (`open`, `used`, `expired`, `revoked`, Admin routes → Invites for a person).
-`Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed.
+`Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed. In the daily brief (`GET /v1/coach/brief`, not served yet) and the decision log (`GET /v1/coach/decisions`) **every string enum is open**, `confidence.*` and `quality` included (unlike RYFT Age's): `stance`, `setup.state`, `setup.missing`, `train.shift`, `fuel.deficit`, `deficit_reason`, `deficit_signals`, `session_class`, `session_class_source`, `delta.reason`, `reasons[].code`, `pillar`, `unit` and `quality`, `confidence.overall` and the three pillars, a guardrail's `code` and `changed`, a step's `code`, `yesterday.stance` and `effect`, and `outcome.athlete_status`.
 
 ## Screens → endpoints
 
@@ -30,6 +30,8 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Strain — workout | HR curve, zones, avg/max HR, TRIMP, strain | `GET /v1/workouts/{id}` |
 | Today — strain target (M3; D331, served behind the flag) | today's recommended strain range from today's recovery and the training load up to yesterday, why, and the sleep regularity and social jetlag beside it | `GET /v1/days/{day}` → `score.strain_target`, `score.sleep_regularity`, `score.social_jetlag_min`, `score.athlete_status`; `GET /v1/days?from&to` per day (**Today: strain target, sleep regularity, status** under `GET /v1/days`); behind `flags["today.recommendation"]` |
 | Today / Profile — status switch (D332, served behind the flag) | normal, sick, injured, travelling, on a break, with an optional end date; anything but normal hides the strain target, marks the days in Trends, and `sick` is the Nutrition sick mode | `GET`/`PUT`/`DELETE /v1/me/status`; `DailyScore.athlete_status`; `Trend.status_periods`; behind `flags["today.recommendation"]` |
+| Today — the daily brief (D358–D361, served behind the flag; not served yet) | the stance (build, hold, ease, recover, paused), today's strain range, the fuel plan and what changed since yesterday, tonight's sleep window, the Why sheet (the reasons with their numbers and how sure the brief is), calibration progress, how yesterday went against it, up to two things to do; the app writes every sentence | `GET /v1/coach/brief[?day=]` (**Coach — the daily brief** below); behind `flags["today.recommendation"]`; a `404` without a `code` hides it; the notification: **Push notifications** → *The morning notification with the brief* |
+| Profile — Privacy: the coach's decision log (D361; not served before A3) | what each brief said and what the day turned out to be, as history and as the data export; deleted with a withdrawal and with the account | `GET /v1/coach/decisions?from&to` (**The decision log** below); whatever the flag, outside the beta gate; rows exist only under a consent to a version that names the log |
 | Today / Profile — RYFT Age (D333–D336, served behind the flag; not served yet) | an age in years from the last 91 days (the calendar age plus or minus the years each input is worth), its range and how sure it is, the years per input with where each came from and what is missing, what changing one habit would do, the 4-week trend, the weekly history (the export); locked with its progress, preliminary | `GET /v1/age` (**RYFT Age** under `GET /v1/age`); behind `flags["age.enabled"]`; from the calendar year the user turns 19 (`year − birth_year ≥ 19`; `unavailable` below); needs a consent to a privacy version that names RYFT Age (`403 consent_required`; 2026-12-01 is the first, D337); `DailyScore.heart_zone_minutes`, `DailyScore.hr_minutes_awake` (typed; the same two keys in `details`) and `POST /v1/recompute` after the grant |
 | Fitness — load tiles (D304, D308) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
 | Nutrition — net energy (D304, D310) | intake, active and resting energy and the day's balance, what is missing, how sure it is, whether the day is still going | `GET /v1/days/{day}` → `score.energy`; `GET /v1/days?from&to` → `energy` per day (**Net energy** under `GET /v1/days`) |
@@ -49,7 +51,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Profile — Notifications | per-category toggles, quiet hours | `User.notifications`, `PATCH /v1/me/notifications` |
 | (launch, then every 6 h) | feature flags | `GET /v1/config` |
 | (after the first sync, on every token change; sign-out) | push registration | `POST` / `DELETE /v1/devices/{id}/push` |
-| Notifications | morning score, scored session, record, no new data; silent refresh | **Push notifications** below |
+| Notifications | morning score (with the brief's stance and range while the brief is served), scored session, record, no new data, a guardrail change (not served yet); silent refresh | **Push notifications** below |
 | (after Sign in with Apple) | let deletion revoke the Apple grant | `POST /v1/me/apple-authorization` |
 | (after sign-in, then about hourly; D245, D247: `501` until the server has its token key) | App Attest: one key per account and install, an app token for every request | `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys`, `POST /v1/app-attest/token`; the headers `X-RYFT-App-Token` and `X-RYFT-App-Build`; `GET /v1/config` → `app_attest` (Conventions → **App Attest**) |
 | Strain — Train | start a workout, today's plan, live session, summary with load and PRs | `GET /v1/plans/today`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` |
@@ -102,7 +104,7 @@ not on the message. Closed enum:
 
 | `code` | Status | Do |
 | --- | --- | --- |
-| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
+| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `GET /v1/coach/decisions` (D361, not served yet), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
 | `consent_required` | `403` | `POST /v1/sync`, `POST /v1/train/import`, `POST /v1/me/connections/{provider}/start` or `/confirm`, **D338:** the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}` and `POST /v1/sessions/{id}/complete` (`warn` acts as `on`; the Train `DELETE`s and every Train read are never refused for consent: deleting one's own data needs no consent), and (behind the flag `recovery.checkin`) `PUT /v1/recovery/checkins/{date}` or `PUT /v1/workouts/{id}/rpe` without a consent to the current privacy policy (`GET /v1/config` → `privacy_policy_version`): show the consent screen, `POST /v1/me/consent`, then send again. Reads keep working. **D306:** also `PATCH /v1/me` whose body sets `sex` or `weight_kg` to a value without a consent to a policy version that names them; the whole request is refused, so `goal`, a `null` and the other fields in it are not applied (a body whose `sex` and `weight_kg` are absent or `null` is never refused for consent: clearing needs no consent, D316). **D332 (not served yet):** also `PUT /v1/me/status` with a status other than `normal` without a consent to a policy version that names the status (`normal` is never refused). **D336 (not served yet):** also `GET /v1/age` (RYFT Age) while the account's current consent is not to a policy version that names RYFT Age, whatever the enforcement mode (`warn` and `off` act as `on`); 2026-12-01 is the first version that names it (D337), so every account gets it until it consents to that version or a later naming one. If `User.consent.policy_version` already equals `GET /v1/config` → `privacy_policy_version`, that version does not name RYFT Age: show nothing, do not show the consent screen again. (For an account the route answers `unavailable` to, there is no consent step: the check on the year comes first.) |
 | `consent_changed` | `409` | `POST /v1/me/consent` only (D319): another grant or a withdrawal of this account (another device, an earlier request still on its way) was recorded after this request read the account, so **nothing was recorded**, and a withdrawal is never undone by a grant sent before it. Read `GET /v1/me` again. If its `consent` still does not match `GET /v1/config` → `privacy_policy_version`, keep the consent screen and let the user agree again (a new request); never send the same request again on your own. Builds without the case read it as no code: an error on the consent step, which the user taps again. |
 | `import_in_progress` | `429` | `POST /v1/train/import` while another import of this account is still running (this device's earlier request, or another device): wait `Retry-After` (10) seconds and send the same request again. It is safe: nothing of this request was processed. |
@@ -162,12 +164,12 @@ Connections routes, which it does not call.
 | `400` | — | Malformed JSON (a raw 0x00 byte in the body included), unknown body field (in `POST /v1/train/import` also `origin` and `import_source` on a session), malformed date / UUID in query or path, a path or query holding `%00` or bytes that are not UTF-8 | Fix the request: sent again unchanged it fails the same way. A client bug, not for the user to fix; log `request_id`. Do not retry. |
 | `401` | — | The token is missing, malformed, expired, not signed by the project, or not a signed-in user's token, or the account was deleted (checked before routing, so any `/v1/*` path). `/v1/admin/*` has its own rules (Admin routes → Who may call): there a `401` also means a valid token that is not an operator's. | Refresh the session and send the request again once; a second `401` means sign in again (Authentication). A `503` is never a reason to sign out. |
 | `403` | `invite_required`, `consent_required`, `import_not_enabled`, `app_attest_required`, `mfa_required`, or none | Changing a built-in exercise, plan or behavior; and the `code`s of the table above: `invite_required` (no beta access), `consent_required` (sync, import, a connection's start or confirm, since D338 the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` (the Train `DELETE`s and reads are not refused for consent), a recovery check-in or a session RPE without consent to the current policy; since D306, a `PATCH /v1/me` that sets `sex` or `weight_kg` to a value without consent to a policy version that names them; a `null` is never refused, D316; D336, `GET /v1/age` without a consent to a version that names RYFT Age), `import_not_enabled` (the import is off for the account), `app_attest_required` (under `APP_ATTEST=on`, no valid app token); on `/v1/admin/*` only: `mfa_required` (no recent second factor), or no `code` for a route that needs the admin key | Without a `code` the target is a built-in: do not retry, drop the edit. With a `code`, act on it as in the `code` table: `invite_required` shows the invite screen, `consent_required` the consent screen and then sends again, `import_not_enabled` hides the import, `app_attest_required` gets a new app token and sends again once, keeping a refused write queued (never "drop the edit"). `mfa_required` is never sent to the app: the operator's page runs the TOTP challenge and sends again. |
-| `404` | `app_attest_key_unknown`, `unknown_provider`, or none | Resource does not exist or is not the user's (`/v1/workouts/{id}`, exercises, plans, sessions), or unknown route or method; `POST /v1/app-attest/token` only: `app_attest_key_unknown` (the `key_id` is not one of the account's keys); `POST /v1/me/connections/{provider}/start` and `/confirm` only: `unknown_provider` (the provider is not served or not enabled for the account) | Branch on the `code` first. `app_attest_key_unknown`: drop the `key_id`, attest a new key, then get a token. `unknown_provider`: hide that provider's Connect entry. Without a `code` the resource is gone or not the user's: do not retry, drop the local reference and refresh the list. An unknown route or method is a `404` too: the app is newer than the server (on `POST /v1/app-attest/challenge`: App Attest is not live, send no app token). **Exception, the recovery writes and status** (`PUT /v1/recovery/checkins/{date}`, `GET /v1/recovery/status`, `PUT /v1/workouts/{id}/rpe`; served from 2026-11-27 behind `recovery.checkin`): a `404` without a `code` there means the feature is off for the account or the server is older: hide it, and never drop the workout or other local data. **The same for `GET /v1/age`** (RYFT Age, D336, behind `age.enabled`): hide it. |
+| `404` | `app_attest_key_unknown`, `unknown_provider`, or none | Resource does not exist or is not the user's (`/v1/workouts/{id}`, exercises, plans, sessions), or unknown route or method; `POST /v1/app-attest/token` only: `app_attest_key_unknown` (the `key_id` is not one of the account's keys); `POST /v1/me/connections/{provider}/start` and `/confirm` only: `unknown_provider` (the provider is not served or not enabled for the account) | Branch on the `code` first. `app_attest_key_unknown`: drop the `key_id`, attest a new key, then get a token. `unknown_provider`: hide that provider's Connect entry. Without a `code` the resource is gone or not the user's: do not retry, drop the local reference and refresh the list. An unknown route or method is a `404` too: the app is newer than the server (on `POST /v1/app-attest/challenge`: App Attest is not live, send no app token). **Exception, the recovery writes and status** (`PUT /v1/recovery/checkins/{date}`, `GET /v1/recovery/status`, `PUT /v1/workouts/{id}/rpe`; served from 2026-11-27 behind `recovery.checkin`): a `404` without a `code` there means the feature is off for the account or the server is older: hide it, and never drop the workout or other local data. **The same for `GET /v1/age`** (RYFT Age, D336, behind `age.enabled`): hide it. **The same for `GET /v1/coach/brief`** (the daily brief, D358, behind `today.recommendation`, not served yet): a `404` without a `code` hides the card and the Why sheet, and drops nothing local; on `GET /v1/coach/decisions` it only means a server older than the implementation: hide the history. |
 | `409` | `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` is never sent to the app. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. |
 | `410` | `connect_expired` | `POST /v1/me/connections/{provider}/confirm` only (Connections): more than 10 minutes after the callback (a repeat of a confirm that worked included); the grant waiting for it is dropped. | Do not resend it. Read `GET /v1/me/connections`: connected, done; not connected, start again. |
 | `413` | — | Request body over the limit (32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB otherwise). | Do not resend unchanged. `POST /v1/sync`: send smaller pages. Anywhere else the app broke a limit it knows: split or shorten the request. |
 | `415` | — | A coaching relay fixture sends a missing, repeated or unsupported `Content-Type`. | Send one `Content-Type` matching the body. Use JSON for Garmin or JSON or form encoding for Suunto. |
-| `422` | `app_attest_challenge_invalid`, `app_attest_invalid`, or none | Well-formed but invalid: out-of-range value, unknown or missing enum parameter (`range`, `metric`; an enum parameter holding `%00` is `400`: the URL is refused before the parameter is read), `from > to`, recompute range over 400 days, unknown timezone, a string in the body containing NUL (`\u0000`); `POST /v1/train/import`: an unknown `source`, over 5 plans, 50 sessions or 2 500 sets, the same id twice in the request; `PUT /v1/recovery/checkins/{date}` and `PUT /v1/workouts/{id}/rpe`: a value out of range, a wake day that does not match, older than 14 days or in the future, a hidden duplicate rated; `POST /v1/app-attest/keys` and `/token` only: `app_attest_challenge_invalid` (the challenge is unknown, used up, expired or another account's), `app_attest_invalid` (the attestation or the assertion fails a check) | Without a `code`: do not resend unchanged: show the problem to the user (a field error) or correct the value. A string with `\u0000`: strip it and send again (Errors → NUL). Not transient. `app_attest_challenge_invalid`: a new challenge, then the same step again, once. `app_attest_invalid`: drop the `key_id` and attest a new key, once. |
+| `422` | `app_attest_challenge_invalid`, `app_attest_invalid`, or none | Well-formed but invalid: out-of-range value, unknown or missing enum parameter (`range`, `metric`; an enum parameter holding `%00` is `400`: the URL is refused before the parameter is read), `from > to` (`GET /v1/coach/decisions` too), recompute range over 400 days (`GET /v1/coach/decisions` too), `GET /v1/coach/brief`'s `day` outside today − 13 … today, unknown timezone, a string in the body containing NUL (`\u0000`); `POST /v1/train/import`: an unknown `source`, over 5 plans, 50 sessions or 2 500 sets, the same id twice in the request; `PUT /v1/recovery/checkins/{date}` and `PUT /v1/workouts/{id}/rpe`: a value out of range, a wake day that does not match, older than 14 days or in the future, a hidden duplicate rated; `POST /v1/app-attest/keys` and `/token` only: `app_attest_challenge_invalid` (the challenge is unknown, used up, expired or another account's), `app_attest_invalid` (the attestation or the assertion fails a check) | Without a `code`: do not resend unchanged: show the problem to the user (a field error) or correct the value. A string with `\u0000`: strip it and send again (Errors → NUL). Not transient. `app_attest_challenge_invalid`: a new challenge, then the same step again, once. `app_attest_invalid`: drop the `key_id` and attest a new key, once. |
 | `429` | `import_in_progress`, or none | The per-user rate limit (see **Conventions**), a second `POST /v1/recompute` within a minute, the limits of `POST /v1/feedback` (10 a day) and `POST /v1/me/invite` (5 an hour), or a second import while one runs (`code` `import_in_progress`); `/v1/admin/*` is limited per client address instead of per user (Admin routes). api and ingest also limit each client address (20/s, bursts of 50; counted per instance, an IPv6 address by its /64) before any token is checked, on every route but the health paths; that `429` has the plain-text body `Too Many Requests` (`text/plain; charset=utf-8`, no `request_id` in the body, `X-Request-ID` in the headers as always), so do not require JSON on a `429`. | Wait `Retry-After` seconds, then send the same request again. The per-address `429` sends `Retry-After` too (the delay rounded up, at least 1, usually 1) and `X-Retry-In` (the delay as a Go duration, e.g. `37.5ms`; informative only); a `429` without `Retry-After`: wait 1 s. If the wait is longer than the app will hold (`POST /v1/feedback` after 10 in a day: up to 24 h; `POST /v1/me/invite`: up to about 12 minutes), stop and tell the user. `import_in_progress`: wait `Retry-After` (10 s) and resend unchanged. |
 | `500` | — | Unexpected server error. The message is always `"internal error"`; the details are in the server log under `request_id`. A database call that fails in the middle of a request is a `500`, except where the `503` row says otherwise. | Not the user's fault, maybe transient: retry later with jittered backoff, a few times at most (the first retry may be immediate), and show `request_id` if it persists. |
 | `503` | — | The server cannot answer now, always with `Retry-After` except for `GET /readyz`: the token or the account could not be loaded at the start of the request (Supabase keys or the database unreachable — **not** a sign-in problem; `Retry-After: 5`); the request ran out of time (`"request timed out"`; 5); `POST /v1/sync` could not apply its page (the database, or a concurrent sync of the same account; 5) or `POST /v1/train/import` could not finish (5); the queue is down (`POST /v1/recompute`, or the completion or edit of a session, which is already stored; 30); Apple is unreachable (`POST /v1/me/apple-authorization`; 5); the account lookup for a code bound to an email is unavailable (`POST /v1/me/invite`; 5); on `/v1/admin/*` the signing keys or the database for an admin token (5); the service is still starting (a cold start on Cloud Run, `"temporarily unavailable, send the request again"`; 5). `GET /readyz` and `GET /health/ready` answer `503` without `Retry-After` when a dependency is down. | Wait `Retry-After` seconds and send the same request again (a sync and an import are idempotent; after a `POST /v1/recompute` `503` the retry can get `429` with `Retry-After: 60`, since the minute is already used); keep the session. The `503` of the ready paths is for probes, not the app. |
@@ -762,7 +764,7 @@ The signed-in, allow-listed Nutrition account uses the same v1 auth, App Attest 
 
 New coaching plans use sex-neutral energy and training calculations unless the account's current health-processing consent names sex for Strain. A race day's carbohydrate target covers the fueling plan's combined pre-race and in-race minimums.
 
-The plan includes `energy_target_kcal`, `protein_target_g`, `carb_target_g`, `fat_target_g`, estimated `net_exercise_kcal`, `session_class`, `deficit_suspended`, `deficit_suspended_reason`, `train_low`, availability evidence and optional fueling. The reason is null when no deficit is suspended. On new plans the first applicable reason wins in this order, `availability`, `race_window`, `protective`, `rapid_weight_loss` and `macro_floors`. This is an open set. Older saved plans can lack a reason. Its energy and carb targets also feed `n2r.budget` in existing Nutrition routes. Availability can be `UNKNOWN`, `GREEN`, `YELLOW` or `RED`. The colors are product guardrails for calorie deficits. The probability used in the evaluation is a shadow score. Athlete-facing medical diagnosis and injury predictions are outside this contract.
+The plan includes `energy_target_kcal`, `protein_target_g`, `carb_target_g`, `fat_target_g`, estimated `net_exercise_kcal`, `session_class`, `deficit_suspended`, `deficit_suspended_reason`, `train_low`, availability evidence and optional fueling. The reason is null when no deficit is suspended. On new plans the first applicable reason wins in this order, `availability`, `race_window`, `protective`, `rapid_weight_loss` and `macro_floors`. This is an open set: once the coach's brief is served it also holds `signals` (three coinciding signals paused the deficit), and a deficit the brief loosened to half is **not** suspended (`deficit_suspended` `false`, reason `null`); see [Coach — the daily brief](#coach--the-daily-brief-d358d361-served-behind-the-flag-not-served-yet) → `CoachFuel`. Older saved plans can lack a reason. Its energy and carb targets also feed `n2r.budget` in existing Nutrition routes. Availability can be `UNKNOWN`, `GREEN`, `YELLOW` or `RED`. The colors are product guardrails for calorie deficits. The probability used in the evaluation is a shadow score. Athlete-facing medical diagnosis and injury predictions are outside this contract.
 
 <!-- type: model.CoachingPlan -->
 ```json
@@ -1740,7 +1742,7 @@ user and flag, so raising a rollout only adds users. The operator sets flags
 | `nutrition.diary_enabled` | off (disabled at 0% until the diary cohort is authorized) |
 | `recovery.checkin` | off (enabled, 0 %: on only for allow-listed testers, and only after a published privacy version names the check-in; no percentage rollout without a new decision; served from 2026-11-27, D295) |
 | `app.structure_v2` | off (enabled, 0 %, an empty allow-list: on only for allow-listed testers; from 2026-11-28, D314) |
-| `today.recommendation` | off (enabled, 0 %, an empty allow-list; D331, D332). The strain target, sleep regularity, social jetlag, the status switch and the Nutrition sick mode; the status itself needs a privacy version that names it |
+| `today.recommendation` | off (enabled, 0 %, an empty allow-list; D331, D332). The strain target, sleep regularity, social jetlag, the status switch and the Nutrition sick mode; the status itself needs a privacy version that names it. Later also the daily brief (D358), so it **stays allow-list-only until the January privacy version is live** (the owner's decision of 2026-12-03) |
 | `age.enabled` | off (enabled, 0 %, an empty allow-list; D336, migration 0084; not served yet). RYFT Age (`GET /v1/age`): an age in years from the last 91 days; it needs a privacy version that names RYFT Age |
 
 `age.enabled` (D336; not served yet) gates RYFT Age ([`GET /v1/age`](#get-v1age--ryft-age-d333d336-served-behind-the-flag)): while it is off for the account the route answers `404` without a `code`, the server computes and stores nothing for it, and the app shows no RYFT Age entry. The endpoint checks it too, so the app offers RYFT Age only while it is `true` in the last answer. Turning it off keeps the account's weekly values stored (unread, unwritten); they are available on request. A server without it omits the key: use the compiled default, off. The flag does not depend on RYFT Plus, and on is not enough: the account also needs a consent to a privacy version that names RYFT Age (`403 consent_required`) and a birth year that makes it at least 19 in the calendar year of `window.to` (`unavailable`). **The flag does not gate the per-day values** `DailyScore.heart_zone_minutes` and `hr_minutes_awake`: they are a day measure of their own for consenting adults (`DailyScore` → rule below), served whatever the flag says.
@@ -1758,7 +1760,7 @@ user and flag, so raising a rollout only adds users. The operator sets flags
 ### `PATCH /v1/me/notifications` — push preferences
 
 Body `NotificationPatch`, both fields optional: `categories` (`{category: bool}`, merged
-into the stored ones; the four categories above), `quiet_hours` (`{"from": "22:30", "to":
+into the stored ones; the four categories above, and `COACH_GUARDRAIL` once it is served), `quiet_hours` (`{"from": "22:30", "to":
 "07:00"}`, local times; `from` later than `to` spans midnight, equal times mean none;
 `null` clears them, leaving the field out keeps them). Returns `NotificationPrefs`:
 
@@ -1804,10 +1806,11 @@ bundle ID as topic. **Until the APNs key is configured** (Apple Developer Progra
 
 | Category | Sent when | Title · body keys (arguments) | Opens (`ryft.url`) |
 | --- | --- | --- | --- |
-| `MORNING_SCORE` | Today's day is **final** (`score.coverage.status`) with a recovery and a night's sleep for the first time: not on a provisional scoring (a 03:00 sync of half a night sends nothing), but when the night is complete or at 10:00 local, whichever comes first; if sleep only arrives after the 10:00 ceiling, when it does. Once a day; during quiet hours it waits until they end, the score as it is then. | `MORNING_SCORE_TITLE` (recovery `82%`) · `MORNING_SCORE_BODY_BALANCED`, `_STRAINED`, `_DEPLETED` or `_CALIBRATING` by `state` (readiness) | `https://ryftlab.de/day/<day>` |
+| `MORNING_SCORE` | Today's day is **final** (`score.coverage.status`) with a recovery and a night's sleep for the first time: not on a provisional scoring (a 03:00 sync of half a night sends nothing), but when the night is complete or at 10:00 local, whichever comes first; if sleep only arrives after the 10:00 ceiling, when it does. Once a day; during quiet hours it waits until they end, the score as it is then. | `MORNING_SCORE_TITLE` (recovery `82%`) · `MORNING_SCORE_BODY_BALANCED`, `_STRAINED`, `_DEPLETED` or `_CALIBRATING` by `state` (readiness); **while the daily brief is served** (A3, not served yet) the body is `MORNING_SCORE_BODY_BRIEF`, one key for every stance, no argument (**The morning notification with the brief** below) | `https://ryftlab.de/day/<day>` |
 | `SESSION_SCORED` | A completed strength session has its load (scoring has run), within 12 h of its end. The first one each day; not during quiet hours. | `SESSION_SCORED_TITLE` (session title) or `SESSION_SCORED_TITLE_UNTITLED` · `SESSION_SCORED_BODY` (strain), `_PR` (strain) or `_PRS` (strain, number of records) | `https://ryftlab.de/train/session/<id>` |
 | `PR` | Instead of `SESSION_SCORED` when that category is off and the session set a record. | `PR_TITLE` (exercise name) · `PR_BODY_E1RM`, `_MAX_WEIGHT`, `_MAX_REPS` or `_MAX_VOLUME` (value) | `https://ryftlab.de/train/session/<id>` |
 | `SYNC_STALE` | No heart-rate or step sample for 20 hours (users with data in the last 7 days), once a day between 09:00 and 21:00 local, not during quiet hours. | `SYNC_STALE_TITLE` · `SYNC_STALE_BODY` (hours) | — |
+| `COACH_GUARDRAIL` (**not served yet**; sent by package A3, the owner's decision of 2026-12-03) | The daily brief lists a fuel guardrail (`CoachGuardrail`) for the first time in its period (the run of days the brief's availability is `YELLOW` or `RED`, either, from `since`; a change between `YELLOW` and `RED` stays in the same period, only a `GREEN` day ends it): **at most once per guardrail period**, never during quiet hours. | `COACH_GUARDRAIL_TITLE` · `COACH_GUARDRAIL_BODY`, **no arguments and no health value** | `https://ryftlab.de/day/<day>` |
 
 With every `MORNING_SCORE` event, also when that category is off or quiet hours hold
 it back, a **silent** push (`content-available`, background priority) tells the app to
@@ -1864,6 +1867,44 @@ The keys, as the app ships them in `Localizable.xcstrings` (`%@` and positional
 | `SYNC_STALE_BODY` | Nothing new from your watch for %@ hours. Open RYFT to sync. | Seit %@ Stunden nichts Neues von deiner Uhr. Öffne RYFT zum Synchronisieren. |
 | `SYNC_STALE_TITLE` | No new data | Keine neuen Daten |
 
+#### The morning notification with the brief; the guardrail notification (D358; A3; not served yet)
+
+While `flags["today.recommendation"]` is on for the account **and** the day has a brief (`GET /v1/coach/brief`), the `MORNING_SCORE` alert says that the day's brief is ready instead of giving the readiness sentence. It is still **one morning notification**: the same category, the same send conditions and the same title key `MORNING_SCORE_TITLE` (recovery `82%`); the body is **one key for every brief, `MORNING_SCORE_BODY_BRIEF`, with no argument**, whatever the stance:
+
+| Brief | `loc-key` | `loc-args` |
+| --- | --- | --- |
+| any stance (`build`, `hold`, `ease`, `recover`, `paused`, or one the server does not know), with or without a range | `MORNING_SCORE_BODY_BRIEF` | none |
+
+**Why one body** (Codex r1 on #316, finding 5, and its re-verify). The title shows the recovery, so anything in the body that depends on the stance can be checked against it by whoever sees the lock screen. A range can: at recovery 72 an ordinary range tops out at 12.7 or more (11.2–15.2 less both shifts, 8.7–12.7), while `recover` caps it at 10.0, and a `hold` range 1.0 below D331's base shows the fuel shift. A stance word can too: which stances an ordinary day can have at a given recovery depends on whether the account has a measured fuel pillar (`ease` at 72 needs the load above the usual **and** the fuel low), so for most testers, who log no food, "72 %" with "ease" could only mean a status. No mapping of `recover` and `paused` onto an ordinary word is safe for every account, and telling someone who is sick, or in an energy guardrail, to keep the usual routine is not acceptable. So the lock screen shows the recovery, as it does today, and nothing the brief decided; the stance, the range and the reasons are in the app. The payloads below are byte-for-byte equal; A3 pins them with a test:
+
+| Recovery 72, the day | Brief | `title-loc-args` | `loc-key` | `loc-args` |
+| --- | --- | --- | --- | --- |
+| ordinary, no food log | `build`, 11.2–15.2 | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
+| ordinary: load above the usual | `hold`, 9.7–13.7 | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
+| ordinary: load above the usual, fuel low | `ease`, 8.7–12.7 | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
+| availability `RED` | `recover`, 6.0–10.0 | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
+| a counted `sick` status | `paused`, no range | `["72%"]` | `MORNING_SCORE_BODY_BRIEF` | none |
+
+The notification holds the recovery (the title, as today) and nothing else from the brief: no stance, no range, no recovery reason, no energy figure, no status, no guardrail. Its payload is deliver-now-or-never as before (`apns-expiration: 0`).
+
+```json
+{ "aps": { "alert": { "title-loc-key": "MORNING_SCORE_TITLE", "title-loc-args": ["52%"],
+                      "loc-key": "MORNING_SCORE_BODY_BRIEF" },
+           "sound": "default", "category": "MORNING_SCORE", "thread-id": "MORNING_SCORE",
+           "mutable-content": 1 },
+  "ryft": { "category": "MORNING_SCORE", "day": "2027-01-18", "url": "https://ryftlab.de/day/2027-01-18" } }
+```
+
+| Key | en | de |
+| --- | --- | --- |
+| `COACH_GUARDRAIL_BODY` | Open RYFT to see what changed and why. | Öffne RYFT, um zu sehen, was sich geändert hat und warum. |
+| `COACH_GUARDRAIL_TITLE` | Today's plan has changed | Dein Plan für heute hat sich geändert |
+| `MORNING_SCORE_BODY_BRIEF` | Your brief for today is ready. | Dein Briefing für heute ist da. |
+
+**`COACH_GUARDRAIL`** (a new category; **not served yet**; sent by package A3, beside `MORNING_SCORE`, the owner's decision of 2026-12-03): sent on the first day the brief lists a fuel guardrail within its period (the period is the run of days the brief's availability, from complete intake days, `SCORING.md` → `avail`, is `YELLOW` or `RED`, **either: a change from `YELLOW` to `RED` or back stays in the same period**, so the lock screen never tells an escalation from a guardrail that holds (Codex r2 on #316, finding 4); only a `GREEN` day ends it; its first day is `CoachGuardrail.since`; a day the brief does not list it, because the fuel pillar is `missing` or that availability is `UNKNOWN`, sends nothing and neither starts nor ends a period, so a gate that opens late sends it once, later, and a gate that flaps does not send it again), **at most once per guardrail period**, never during quiet hours, with the title and body above: **no argument and no health value**, so it does not say what the guardrail is. It opens the day's page like the others (`ryft.url`), collapses with `apns-collapse-id` per category and day, and expires after 6 hours (it holds no health value, like `SYNC_STALE`). The category joins `User.notifications.categories` and the keys `PATCH /v1/me/notifications` accepts **only when the server serves it** (until then `PATCH` answers `422` for it, as for any unknown category): an app builds its toggle from the keys of the last `GET /v1/me` and never from its own list. Analytics events and logs carry no guardrail. **A3's test:** two consecutive days outside quiet hours, guardrail alerts on, the same recovery, `YELLOW` → `YELLOW` against `YELLOW` → `RED`: the two full notification sequences (every `MORNING_SCORE` and `COACH_GUARDRAIL` payload, in order) are byte-equal, one `COACH_GUARDRAIL` on day 1 and none on day 2.
+
+**Before a flag moves.** An alert whose `loc-key` the installed app does not have shows the raw key. The app therefore ships the `MORNING_SCORE_BODY_BRIEF` string (and `COACH_GUARDRAIL_*`) in the build that reads the brief (A4), and the operator turns `today.recommendation` on only for accounts on such a build: the server does not read the app's build for this.
+
 ### `POST /v1/me/consent` · `DELETE /v1/me/consent` — consent to health-data processing
 
 Heart rate, sleep and the rest are health data (GDPR Art. 9); RYFT processes them on
@@ -1881,7 +1922,7 @@ one than the user's newest grant, becomes the current consent. `409 consent_chan
 withdrawal of the account was recorded after this request read it: nothing is recorded (Errors; D319). `DELETE` withdraws it (`204`, also when there was none): from then on
 `POST /v1/sync` answers `403 consent_required`, at once, and no day is scored any more
 (stored scores stay readable). Withdrawing deletes nothing, **with two exceptions (D336, not served yet): it erases the RYFT Age weekly values** (`GET /v1/age` → `history`, derived data that a withdrawal would otherwise leave stored and unreadable, since `GET /v1/age` answers `403` without a consent that names RYFT Age), **and it strips `heart_zone_minutes` and `hr_minutes_awake` from the account's stored day rows** (`DailyScore.heart_zone_minutes`, `hr_minutes_awake` and the same two keys in `details`; they are `null` / absent from the next read on, and the rest of the day is untouched). A grant to a version that does not name RYFT Age strips the two values too (the server's sweep), and the app sends `POST /v1/recompute` after a later grant to a version that names it; the
-app offers export and deletion next to it (`DELETE /v1/me`), and the export of those values first. Every grant and withdrawal
+app offers export and deletion next to it (`DELETE /v1/me`), and the export of those values first. **A withdrawal also deletes the coach's decision log** (D361, not served yet: `GET /v1/coach/decisions` is `[]` from then on; the log exists only under a consent to a version that names it), so the app offers that export before a withdrawal too. Every grant and withdrawal
 is kept with its time, policy version and app version.
 
 ### `POST /v1/me/invite` — redeem an invite code
@@ -3527,6 +3568,492 @@ content-type: application/json
 - The data export reads `history` from this route and `heart_zone_minutes` and `hr_minutes_awake` from the day routes (`DailyScore`). Offer the export before the consent is withdrawn: the withdrawal erases the weekly values and strips the two per-day values from the stored days.
 - After a `PATCH /v1/me` that changes `sex`, `weight_kg` or `birth_year`, read `GET /v1/age` again and expect a shorter `history` for a while (the server deleted the stored weeks and rebuilds them); never keep a local copy of it as the truth.
 - Analytics events, push payloads and logs carry no RYFT Age value (the server's rule too, D336).
+
+### Coach — the daily brief (D358–D361, served behind the flag; not served yet)
+
+The brief is one read that says what today asks of the user: a **stance** (`build`, `hold`, `ease`, `recover`, `paused`), the day's strain range, the fuel plan and what changed in it since yesterday, tonight's sleep window, the reasons as codes and numbers, how sure it is, and up to two things the user can do. It joins what the platform already holds (recovery, the training load, the status, the coaching plan, the energy balance) and is **computed on read**: no stored score moves, there is no scoring-model version and no rescore. It is a training guide, not a medical statement: it describes load and habits ("above your usual load", "a suggested range"), and the app's copy never says that something is unsafe or a sign of anything about the body.
+
+**No display text.** The response holds codes and numbers; the app writes every sentence, in the user's language. **Every string enum is open** in responses (a code a later server adds must not fail the screen). **Every field is always present**: a nullable field is `null`, a list is `[]`. Numbers with a fraction may arrive without their decimal point (`6` for `6.0`): decode them as doubles; kcal, grams, minutes and scores are whole numbers.
+
+**Served.** Behind the flag `today.recommendation` (`GET /v1/config`; enabled at 0 %, the flag of the strain target and the status switch). **Not served yet:** the contract comes first so that the app can build the card, the Why sheet and the notifications against the examples below. A server before the implementation answers `404` without a `code` (an unknown route), exactly like the flag being off: on that `404` hide the brief and drop nothing local. `GET /v1/coaching/daily-briefing` stays the Nutrition pilot's read and does not change; `/v1/coach/*` is the coach's own prefix (the brief now, a note and a review later). No field asks the entitlement: nothing here depends on RYFT Plus (a later version adds optional fields, additively).
+
+#### `GET /v1/coach/brief[?day=YYYY-MM-DD]` — the brief for a day
+
+No body. `day` is the only parameter (an unknown parameter is ignored). An api route under the Conventions: bearer token, rate limits, App Attest and the beta gate (`403 invite_required`, like `GET /v1/days`). There is no consent gate on the read (reads keep working, never a `403 consent_required`), but three inputs count only under a consent: **the fuel pillar** under the Nutrition pilot's check (below), the status (D332) and the decision log (D361, below).
+
+**The fuel pillar needs the Nutrition consent.** The coaching plan, the food log and everything computed from them (`fuel`, the fuel term, `guardrails`, the fuel reasons, `yesterday.energy_kcal` and `energy_target_kcal`, the `fuel_low` shift and the plan's `deficit_paused`, `deficit_loosened` and `carbs_raised` `effect`s) are read only while the account passes the check the Nutrition routes apply (`GET /v1/coaching/daily-briefing` answers `403 consent_required` without it: the current grant is to the privacy version in force, whatever `CONSENT_ENFORCE` says). Without it the brief is still `200`, with `fuel` `null`, `setup.missing` holding `consent`, `confidence.fuel` `missing`, `guardrails` `[]`, no fuel reason, and D331's range moved by the load shift only, as if there were no plan. A profile's contents and a food log kept after a withdrawal are never read for the brief; `setup` still says whether a profile exists (`state`) and lists `consent` with whatever else is missing. **The flag stays on its allow-list until the January privacy version is live** (the owner's decision of 2026-12-03, D358).
+
+**The checks, in this order:**
+
+| # | Check | Answer |
+| --- | --- | --- |
+| 1 | The bearer token and App Attest (Conventions) | `401`, or `403 app_attest_required`, as on every route |
+| 2 | The beta gate | `403 invite_required` |
+| 3 | `day` is not a date | `400`; a date outside today − 13 … today (the account's local today) is `422` |
+| 4 | `flags["today.recommendation"]` is off for the account | `404` without a `code` |
+| 5 | The computation | `200 CoachBrief`; a failed read of the stored days is `503` with `Retry-After: 5` (never a brief from partial data) |
+
+**Which day.**
+
+- `day` absent: the account's local today once today has a **morning input** (a wearable night with a recovery, or a current check-in while `flags["recovery.checkin"]` is on). Before that, yesterday's brief, with `stale: true`, when yesterday had a morning input: it is computed now for yesterday exactly as `?day=` would compute it (not read from the decision log). Otherwise today's brief, with the recovery `missing` (`confidence.recovery`).
+- `day` present: that day, `stale` is `false`. A past day's brief is computed now from what is stored for that day and the days before it; it can differ from the decision log's row for that day, which is the brief as it was produced then.
+
+**The status** counts only while the flag is on **and** the account's current consent is to a privacy version that names it (D332): otherwise the stance is never `paused` and no `status_*` reason appears. **The decision log** (D361) is written only under a consent that names it; the brief is served either way, with `yesterday.stance` `null` and `yesterday.effect` `[]` while there is no log row.
+
+`CoachBrief`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `day` | string | The brief's local day, `YYYY-MM-DD`. |
+| `as_of` | timestamp | When the server computed it. |
+| `stale` | bool | `true` when `day` is before the account's local today (served before today's morning input, above). Never `true` when the request had `day`. |
+| `setup` | `CoachSetup` | Whether the account has what the coaching plan needs. |
+| `stance` | string | `build`, `hold`, `ease`, `recover`, `paused`. **Open:** show an unknown value like `hold`. The rules are pure functions (`SCORING.md` → **Daily brief**); the app never derives the stance. |
+| `train` | `CoachTrain` | The day's strain range after the brief's shifts. |
+| `fuel` | `CoachFuel?` | The day's coaching plan. `null` without a plan (`setup.missing` says why). |
+| `recover` | `CoachRecover?` | Tonight's sleep window. `null` without a usual wake time. |
+| `reasons` | `[CoachReason]` | Why the brief is what it is, as codes and numbers. Recovery first, then training, then fuel, then the rest. May be `[]`. |
+| `confidence` | `CoachConfidence` | How sure the brief is, per pillar and overall. |
+| `calibration` | `CoachCalibration?` | Non-null while the training load has no part with 21 days of data, or while the recovery baseline calibrates with `short_history`. |
+| `guardrails` | `[CoachGuardrail]` | The fuel guardrails in force on `day`, and what each changed. Usually `[]`. |
+| `yesterday` | `CoachYesterday?` | How yesterday went against what it asked for. `null` when yesterday has neither a score row nor a plan. |
+| `levers` | `[CoachStep]` | At most two things the user can do, most useful first. Behaviours only. May be `[]`. |
+
+`CoachSetup`: `state` (string: `ready`, `incomplete`, `not_started`; **open**) and `missing` (`[string]`: `birth_year`, `goal`, `height`, `weight`, `nutrition_access`, `consent`; **open**, `[]` when `ready`). `not_started` means the account has neither a goal profile nor a Nutrition-to-Recovery profile; `incomplete` means a profile exists and something in `missing` is not there. `consent`: no current consent to the privacy version in force, so the plan is not read (above); the app offers the consent screen, not the Nutrition setup. Without a plan `fuel` is `null`.
+
+`CoachTrain`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `strain_target` | `CoachRange?` | The strain range for the day: D331's range (**The strain target** under `GET /v1/days`) after the brief's shifts. `null` when there is no target: stance `paused`, no recovery, or a wearable recovery while the baseline calibrates (D331's `null` rule). |
+| `shift` | `[string]` | What moved the range from D331's base, in the order applied. **Open:** `load_above_usual`, `load_below_usual` (the training load, as D331's shift), `fuel_low` (the fuel term: both ends down; only with at least 2 credible, complete intake days of the last 3 completed, i.e. `confidence.fuel` `measured`, it fires on availability `YELLOW` or `RED` computed from complete intake days only, on yesterday's under-fuelled hard day, or on the 3-day energy balance, and `reasons` names which), `availability_red` (the range is then capped to the light range, below). Without those 2 days no fuel signal moves the range or the stance, whatever the plan's availability says. `[]` when nothing moved it. |
+
+`CoachRange`: `min`, `max` (numbers on the 0–21 strain scale, one decimal, `max` = `min` + 4.0 exactly). Both ends are from D331's base `min = 4 + 0.1 × recovery`, `max = min + 4.0`, moved by `shift`: the load shift (−1.5 for `load_above_usual`, +1.0 for `load_below_usual` with a high recovery) and the fuel shift (−1.0 for `fuel_low`), together at most −2.5; the shifts never raise the range above D331's, and on a `fuel_low` day the load's +1.0 is dropped. `availability_red` then caps the shifted range: `max = min(max, 10.0)`, `min = max − 4.0` (never above D331's range). The exact rules and their constants are in `SCORING.md` → **Daily brief**; the app shows the range as served.
+
+`CoachFuel`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `energy_kcal`, `protein_g`, `carb_g`, `fat_g` | int | The day's targets from the coaching plan (`energy_target_kcal`, `protein_target_g`, `carb_target_g`, `fat_target_g`), rounded to whole numbers. |
+| `deficit` | string | `active` (a deficit is running at its target), `loosened` (running at half: the brief's signals say so, below), `paused` (suspended: `deficit_reason` says why) or `none` (the goal has no deficit). **Open:** show an unknown value's numbers as served, without a deficit label. `loosened` never comes from a rest day, from fuel low alone or from the class from the target. |
+| `deficit_reason` | string? | Set **exactly when** `deficit` is `paused` or `loosened`, else `null`. The plan's own `deficit_suspended_reason` values (`availability`, `race_window`, `protective`, `rapid_weight_loss`, `macro_floors`; `macro_floors` for the session-derived class, `REST` included, never caused by the class from the target) come first and always mean `paused`. `availability` is also the brief's own value when its availability (complete intake days only) is `RED`, whatever the signals. **`signals`** is the brief's own: two coinciding signals (`loosened`) or three (`paused`), named by `deficit_signals`. **Open.** `fuel_low` is **not** a `deficit_reason` (an earlier draft's value, never served): it stays a `shift` and a reason code. |
+| `deficit_signals` | `[string]` | The signals that decided a `signals` deficit, in this order: `load_above_usual` (the 7-day load above the usual, `fatigued`), `recovery_low` (the recovery the stance reads is below 34; it is withheld while the baseline calibrates with `short_history`, whereas the `recovery_low` reason code reads the recovery the user sees, so a calibrating day can list the reason without the signal), `fuel_low` (the fuel term). **Open.** Non-empty **only when** `deficit_reason` is `signals` (two values `loosened`, three `paused`); `[]` otherwise, a deficit the plan or `RED` availability paused included, so the app never names a signal that did not decide it. Always present. The rule is in `SCORING.md` → Daily brief → **Deficit decision**. |
+| `session_class` | string | The plan's class: `REST`, `ZONE2_LOW`, `MODERATE`, `KEY_HIGH_INTENSITY`, `TAPER_CARB_LOAD`, `RACE`. **Open.** |
+| `session_class_source` | string | Where the class came from: `session` (a planned or recorded session), `race` (a race window), `target` (no session and no race window: the class follows the day's `strain_target`, a midpoint below 9 is `ZONE2_LOW`, else `MODERATE`; never `KEY_HIGH_INTENSITY`, `TAPER_CARB_LOAD` or `RACE` from a target. **The class from the target only sets the carbohydrate ceiling within the energy the plan has for the day** (`SCORING.md` → Class from target): it never raises `energy_kcal`, imposes no training floor, never pauses or loosens a deficit and never gives `macro_floors`; on a deficit day the room left after protein and the fat floor binds first, so both classes serve the plan's numbers, and the extra carbohydrate shows only on a loosened, paused or surplus day) or `none` (no target: `REST`). **Open.** |
+| `delta` | `CoachFuelDelta?` | Today's plan minus **yesterday's plan as the same read serves it now** (its frozen plan with the variants that count, the energy of yesterday's recorded training included), so `delta.energy_kcal` = `energy_kcal` − `yesterday.energy_target_kcal`. `null` without yesterday's plan. |
+
+`CoachFuelDelta`: `energy_kcal`, `protein_g`, `carb_g`, `fat_g` (ints, signed, today minus yesterday) and `reason` (string, the change that explains most of it: `deficit_paused`, `deficit_loosened`, `deficit_resumed`, `session_class`, `race_window`, `other`; **open**; `deficit_loosened` is the half deficit of a `signals` day, next to `deficit_paused`).
+
+**The deficit decision** (`SCORING.md` → Daily brief → **Deficit decision**; the owner's rule of 2026-12-03). The deficit moves only when signals coincide: fuel low alone, a rest day, a heavy week alone, a poor night alone and a class from the target never pause or loosen it. Only a deficit the frozen plan runs can move. The first applicable row wins:
+
+| # | Condition | `deficit` | `deficit_reason` | `deficit_signals` | Energy |
+| --- | --- | --- | --- | --- | --- |
+| 1 | the plan's own reason holds (availability outside `GREEN`, race window, protective, rapid weight loss, `macro_floors` for the session-derived class, `REST` included) | `paused` | the plan's | `[]` | the plan's |
+| 2 | the brief's availability is `RED` (complete intake days only, `confidence.fuel` `measured`), whatever the signals | `paused` | `availability` | `[]` | maintenance |
+| 3 | three signals | `paused` | `signals` | all three | maintenance |
+| 4 | two signals | `loosened` | `signals` | the two that hold | maintenance minus half the deficit |
+| 5 | at most one signal | `active` | `null` | `[]` | the plan's deficit target |
+
+The signals are `load_above_usual` (the 7-day load above the usual), `recovery_low` (the recovery the stance reads, below 34; none, or withheld while `short_history`, is not low) and `fuel_low` (the fuel term, so only with `confidence.fuel` `measured`). Maintenance keeps the day's measured or planned exercise. The extra energy of a loosened or paused day goes to carbohydrate first: **protein is the same on every variant of a day** and fat stays at the plan's floor until the class's carbohydrate ceiling is reached. A deficit the frozen plan does not run (`none`, or one the plan paused) stays as it is, with `deficit_signals` `[]`.
+
+**`GET /v1/coaching/daily-briefing` serves the same day** (A3, from the same variant; the brief is the only place with the explanation). A **loosened** day has `plan.energy_target_kcal`, `protein_target_g`, `carb_target_g` and `fat_target_g` as the brief's `fuel` has them (the loosened energy and macros), **`deficit_suspended` `false`** and **`deficit_suspended_reason` `null`**, and no new field: the deficit is still running, at half. A **paused** day has `deficit_suspended` `true`; its `deficit_suspended_reason` is the plan's own value, `availability` for the brief's `RED`, and `signals` for three signals (a new value of the open set; an older client shows it as an unknown reason). A frozen past plan does not change, and the Nutrition-to-Recovery budget and the evaluation keep reading the plan without the brief's variants.
+
+`CoachRecover`: `bedtime_from`, `bedtime_to`, `wake` (local `HH:MM`, the account's timezone; `wake` is the usual wake time, `bedtime_from` the planner's full-need bedtime for it, `wake − need_min ÷ efficiency` as `GET /v1/sleep/plan` → `bedtime_100`, floored to the quarter hour, and `bedtime_to` 30 minutes later; either can be after midnight), `need_min` (int, the night's sleep need in whole minutes, as the planner's). The rule is in `SCORING.md` → Daily brief → Sleep window.
+
+`CoachReason`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `code` | string | **Open**; the table below. |
+| `pillar` | string? | `training`, `recovery`, `fuel`, or `null` for a status code. **Open.** |
+| `value` | number? | The number behind the code, in `unit`. |
+| `usual` | number? | The account's usual for the same number, in `unit`. |
+| `unit` | string? | `score`, `load_weekly`, `kcal_per_day`, `kcal_per_kg_ffm`. **Open.** |
+| `days` | int? | How many days `value` rests on. |
+| `quality` | string | `measured` or `estimated`; `missing` is reserved (a pillar that is missing shows in `confidence`, not as a reason). **Open.** |
+
+| `code` | `pillar` | `value` | `usual` | `unit` | `days` |
+| --- | --- | --- | --- | --- | --- |
+| `recovery_high` (≥ 67), `recovery_medium` (34–66), `recovery_low` (< 34) | `recovery` | the recovery the user sees, 0–100: the wearable's (also while its baseline is short, then `estimated`), else the current check-in's | `null` | `score` | `null` |
+| `load_above_usual`, `load_below_usual` | `training` | the acute 7-day load (the parts with 21 days of data added) | the chronic weekly load | `load_weekly` | `null` |
+| `fuel_low` | `fuel` | the mean daily energy balance against the rule-independent plan (`SCORING.md` → `ref`, not `yesterday.energy_target_kcal`), negative below it | `null` | `kcal_per_day` | the days averaged (2 or 3) |
+| `availability_yellow`, `availability_red` | `fuel` | the energy availability | `null` | `kcal_per_kg_ffm` | `null` |
+| `underfueled_yesterday` | `fuel` | yesterday's balance against the rule-independent plan (`ref`), negative | `null` | `kcal_per_day` | 1 |
+| `status_sick`, `status_injured`, `status_travelling`, `status_on_break` | `null` | `null` | `null` | `null` | `null` |
+
+A status reason has `quality` `measured` (the user set it). The app shows the numbers it is given and never recomputes them.
+
+`CoachConfidence`: `overall` (`high`, `medium`, `low`) and one per pillar, `training`, `recovery`, `fuel` (`measured`, `estimated`, `missing`); all **open**. Training is `measured` when a load part has 21 days of data, else `missing` (`estimated` is reserved). Recovery is `measured` for a wearable recovery outside `short_history`, `estimated` for a check-in or a wearable recovery while `short_history`, `missing` without one. Fuel is `measured` with at least 2 credible, complete intake days of the last 3 completed, `missing` otherwise or without a plan (`estimated` is reserved). Overall is `high` when all three are `measured`, `low` when the recovery is `missing` or two pillars are, `medium` otherwise. **A brief with `overall` `low` is never `build`.**
+
+`CoachCalibration`: `load_days` (days of data the larger load part has), `load_days_needed` (21), `nights` (nights of the recovery baseline) and `nights_needed` (7), ints.
+
+`CoachGuardrail`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `code` | string | `availability_red` or `availability_yellow`. **Open.** |
+| `since` | string | `YYYY-MM-DD`: the first day of the guardrail period `day` is in: the run of days the brief's availability (complete intake days, `SCORING.md` → `avail`) is `YELLOW` or `RED`, either (a change between them does not start a new period; a `GREEN` day ends it; an `UNKNOWN` day neither starts nor ends it). So on a `RED` day it can be a day that was `YELLOW`. It can be before the first day the brief listed the guardrail (the fuel pillar was `missing` on the days between). |
+| `changed` | `[string]` | What the guardrail changed in this brief: `target_capped`, `deficit_paused`, `energy_raised`, `carb_floor`. **Open.** |
+| `clears_when` | `CoachStep` | The behaviour that ends it, e.g. `eat_to_plan`; `days` is `null` for an availability guardrail (it clears over the availability's own 7-day window). |
+
+`CoachStep`: `code` (string: `eat_to_plan`, `sleep_window`, `easy_day`, `check_in`; **open**) and `days` (int?: for `eat_to_plan` the number of days of eating to the plan; `null` otherwise). Behaviours only: a step never names a number the app has to compute, and never a health value.
+
+`CoachYesterday`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `strain` | number? | Yesterday's strain (`DailyScore.strain`). |
+| `strain_target` | `CoachRange?` | The range yesterday's brief gave (from the decision log; before it, D331's range). `null` without one. Without the Nutrition consent check (below) D331's range for yesterday, never the row's. |
+| `energy_kcal` | int? | The energy eaten yesterday (the day's `energy.intake_kcal`). `null` without a food log, and without the Nutrition consent check. |
+| `energy_target_kcal` | int? | The target yesterday **closed with**: yesterday's plan as the coaching read serves it now, its variants included (a deficit the brief loosened or paused, the class from the target), the energy of the training that was recorded included. The same plan `fuel.delta` is measured against. It is **not** the reference of the fuel term's balance: that is the rule-independent plan (`SCORING.md` → Daily brief → `ref`), so a variant served yesterday never feeds back into today's `fuel_low` (vector E16). The two differ on a day whose deficit the brief loosened or paused. `null` without the Nutrition consent check. |
+| `stance` | string? | Yesterday's stance, from the decision log (A3). `null` before it, without a row, and without the Nutrition consent check. |
+| `effect` | `[string]` | What yesterday (its load, its intake, its stored brief) changed in **today's** brief: `target_lowered`, `target_raised`, `deficit_paused`, `deficit_loosened`, `carbs_raised`. **Open.** `deficit_loosened` and `deficit_paused` say that today's deficit is at half or suspended because of what yesterday (with the days before) showed; `[]` without a log row or when nothing changed. It describes today, so it can differ from yesterday's own `stance`. Without the Nutrition consent check only what yesterday's load changed (no `deficit_paused`, no `deficit_loosened`, no `carbs_raised`, no `target_lowered` from the fuel term). |
+
+**`yesterday` and the Nutrition consent check.** A decision row is an earlier read of the plan and the food log, and it survives a change of privacy version (only a withdrawal deletes it, D361). So the check that withholds `fuel` (`setup.missing` `consent`) also withholds what the row and the food log would project into `yesterday`: `strain_target` falls back to D331's range for yesterday, `stance`, `energy_kcal` and `energy_target_kcal` are `null`, `effect` keeps only the load's. The row itself is still stored and still in `GET /v1/coach/decisions` (the user's own export). `SCORING.md` vector E17b: yesterday's `recover` row (6.0–10.0 at recovery 58) under a policy not yet accepted gives `yesterday.strain_target` 9.8–13.8, `stance` `null`, `effect` `[]`.
+
+**What the app can rely on** (each is a rule of the server, pinned by tests there, and holds in every example below):
+
+- `stance` `paused`: `train.strain_target` is `null` and `reasons` holds a `status_*` code.
+- `stance` `build`: `train.strain_target` is not `null`, `confidence.overall` is not `low`, `calibration` is `null`, `guardrails` is `[]`, and `train.shift` has none of `load_above_usual`, `fuel_low`, `availability_red`.
+- `stance` `recover`: `confidence.fuel` is `measured`, `guardrails` holds `availability_red`, and `train.strain_target`, when not `null`, has `max` ≤ 10.0 (`train.shift` holds `availability_red` only when the cap lowered it; recovery 20 gives 5.0–9.0 with `fuel_low` alone).
+- `confidence.recovery` `missing`: `train.strain_target` is `null`, `stance` is not `build`, `reasons` has no `recovery_*` code, and, unless the stance is `paused`, `levers` holds `check_in` while `flags["recovery.checkin"]` is on.
+- `stance` `paused`: `levers` is `[]`.
+- `calibration` non-null: `confidence.overall` is not `high` and `stance` is not `build`.
+- `fuel` `null`: `confidence.fuel` is `missing`.
+- `fuel.deficit_reason` is not `null` exactly when `fuel.deficit` is `paused` or `loosened`. `fuel.deficit_signals` is not `[]` exactly when `deficit_reason` is `signals`: two values with `loosened`, three with `paused`, in the order `load_above_usual`, `recovery_low`, `fuel_low`; with `fuel_low` among them `confidence.fuel` is `measured`. `loosened` always has `deficit_reason` `signals`.
+- `confidence.fuel` `missing`: `stance` is not `recover`, `train.shift` has neither `fuel_low` nor `availability_red`, `guardrails` is `[]`, and `reasons` has no `fuel` code (no log, no signal: the plan's availability alone never moves the brief). `fuel`, when not `null`, is still the plan as the plan computes it, so its `deficit_reason` can be `availability` with no guardrail listed: show it as the plan's own pause, without a guardrail.
+- `setup.missing` holds `consent`: `fuel` is `null`, and `yesterday`, when not `null`, has `stance`, `energy_kcal` and `energy_target_kcal` `null` and none of `deficit_paused`, `deficit_loosened` and `carbs_raised` in `effect`.
+- `guardrails` is not `[]`: `confidence.fuel` is `measured`. The brief's availability reads complete intake days only, so `fuel.deficit_reason` `availability` (the plan's own pause, from every credible day) can come with `guardrails` `[]` even when `confidence.fuel` is `measured` (`SCORING.md` vector E15d).
+
+**Examples.** All nine are real shapes of the same response, decoded strictly by the tests and by the Swift mirror (`scripts/check_swift.sh`, the fixture step). Dates are 2027-01-18 (a Monday) unless said. The stance, range, shift, class and its source, confidence, levers and guardrails follow `SCORING.md`'s vectors; the gram and kcal figures are illustrative (no body mass is given, so they are not solver output) and only their signs and reasons are pinned, except the ease day's fuel block, which is `SCORING.md` F2's, pinned against the plan's solver.
+
+A build day: recovery 72 from a wearable night, the load as usual, the plan measured. The class follows the day's range (`MODERATE`), which adds 40 g of carbohydrate against yesterday's plan.
+
+<!-- type: model.CoachBrief -->
+```json
+{
+  "day": "2027-01-18",
+  "as_of": "2027-01-18T06:42:17Z",
+  "stale": false,
+  "setup": { "state": "ready", "missing": [] },
+  "stance": "build",
+  "train": { "strain_target": { "min": 11.2, "max": 15.2 }, "shift": [] },
+  "fuel": { "energy_kcal": 2395, "protein_g": 130, "carb_g": 300, "fat_g": 75,
+            "deficit": "none", "deficit_reason": null, "deficit_signals": [],
+            "session_class": "MODERATE", "session_class_source": "target",
+            "delta": { "energy_kcal": 90, "protein_g": 0, "carb_g": 40, "fat_g": -8, "reason": "session_class" } },
+  "recover": { "bedtime_from": "22:00", "bedtime_to": "22:30", "wake": "06:45", "need_min": 465 },
+  "reasons": [
+    { "code": "recovery_high", "pillar": "recovery", "value": 72, "usual": null, "unit": "score", "days": null, "quality": "measured" }
+  ],
+  "confidence": { "overall": "high", "training": "measured", "recovery": "measured", "fuel": "measured" },
+  "calibration": null,
+  "guardrails": [],
+  "yesterday": { "strain": 11.6, "strain_target": { "min": 10.9, "max": 14.9 }, "energy_kcal": 2290, "energy_target_kcal": 2305,
+                 "stance": "build", "effect": [] },
+  "levers": []
+}
+```
+
+An ease day: recovery 52 from a morning check-in (`estimated`), the 7-day load above the usual (810 against 600), and 640 kcal a day under the plan for 3 days. Both shifts apply (−1.5 and −1.0 from D331's 9.2–13.2), and the plan's class follows the lowered range (`ZONE2_LOW`). Two signals coincide, `load_above_usual` and `fuel_low` (recovery 52 is not low), so the deficit that was running (the plan's availability is `GREEN`) is **loosened** to half: 250 kcal instead of the 500 kcal cap, all of it carbohydrate (`SCORING.md` F2's fuel block: a 90 kg body with 70 kg of fat-free mass, the frozen plan 2,650 kcal; protein unchanged at 182 g). Fuel low alone would have left the deficit as it was. Eating to the plan for 2 days brings the 3-day balance back within its margin.
+
+<!-- type: model.CoachBrief -->
+```json
+{
+  "day": "2027-01-18",
+  "as_of": "2027-01-18T07:05:44Z",
+  "stale": false,
+  "setup": { "state": "ready", "missing": [] },
+  "stance": "ease",
+  "train": { "strain_target": { "min": 6.7, "max": 10.7 }, "shift": ["load_above_usual", "fuel_low"] },
+  "fuel": { "energy_kcal": 2900, "protein_g": 182, "carb_g": 398, "fat_g": 64,
+            "deficit": "loosened", "deficit_reason": "signals", "deficit_signals": ["load_above_usual", "fuel_low"],
+            "session_class": "ZONE2_LOW", "session_class_source": "target",
+            "delta": { "energy_kcal": 250, "protein_g": 0, "carb_g": 50, "fat_g": 5, "reason": "deficit_loosened" } },
+  "recover": { "bedtime_from": "21:15", "bedtime_to": "21:45", "wake": "06:30", "need_min": 495 },
+  "reasons": [
+    { "code": "recovery_medium", "pillar": "recovery", "value": 52, "usual": null, "unit": "score", "days": null, "quality": "estimated" },
+    { "code": "load_above_usual", "pillar": "training", "value": 810, "usual": 600, "unit": "load_weekly", "days": null, "quality": "measured" },
+    { "code": "fuel_low", "pillar": "fuel", "value": -640, "usual": null, "unit": "kcal_per_day", "days": 3, "quality": "measured" }
+  ],
+  "confidence": { "overall": "medium", "training": "measured", "recovery": "estimated", "fuel": "measured" },
+  "calibration": null,
+  "guardrails": [],
+  "yesterday": { "strain": 15.8, "strain_target": { "min": 10.6, "max": 14.6 }, "energy_kcal": 2010, "energy_target_kcal": 2650,
+                 "stance": "hold", "effect": ["target_lowered", "deficit_loosened"] },
+  "levers": [ { "code": "eat_to_plan", "days": 2 }, { "code": "sleep_window", "days": null } ]
+}
+```
+
+Calibrating: day 9 of the 21 load days and 4 of the 7 nights. The wearable recovery (61) is `estimated` while the baseline is short, so D331 gives no range; no food log, so the fuel pillar is `missing`, and with the training pillar missing too the overall is `low`. The plan has no target to follow: `REST`, source `none`. Four nights are enough for a usual wake time, so the sleep window is there and is the one lever.
+
+<!-- type: model.CoachBrief -->
+```json
+{
+  "day": "2027-01-18",
+  "as_of": "2027-01-18T06:58:03Z",
+  "stale": false,
+  "setup": { "state": "ready", "missing": [] },
+  "stance": "hold",
+  "train": { "strain_target": null, "shift": [] },
+  "fuel": { "energy_kcal": 2020, "protein_g": 120, "carb_g": 250, "fat_g": 60,
+            "deficit": "none", "deficit_reason": null, "deficit_signals": [],
+            "session_class": "REST", "session_class_source": "none", "delta": null },
+  "recover": { "bedtime_from": "21:45", "bedtime_to": "22:15", "wake": "06:45", "need_min": 480 },
+  "reasons": [
+    { "code": "recovery_medium", "pillar": "recovery", "value": 61, "usual": null, "unit": "score", "days": null, "quality": "estimated" }
+  ],
+  "confidence": { "overall": "low", "training": "missing", "recovery": "estimated", "fuel": "missing" },
+  "calibration": { "load_days": 9, "load_days_needed": 21, "nights": 4, "nights_needed": 7 },
+  "guardrails": [],
+  "yesterday": { "strain": 7.4, "strain_target": null, "energy_kcal": null, "energy_target_kcal": null, "stance": null, "effect": [] },
+  "levers": [ { "code": "sleep_window", "days": null } ]
+}
+```
+
+Paused: the status is `sick` (counted: the flag is on and the consent names it). No range, the plan is the protective one (the deficit paused with `protective`, class `REST`), and the reasons still show the recovery.
+
+<!-- type: model.CoachBrief -->
+```json
+{
+  "day": "2027-01-18",
+  "as_of": "2027-01-18T06:35:50Z",
+  "stale": false,
+  "setup": { "state": "ready", "missing": [] },
+  "stance": "paused",
+  "train": { "strain_target": null, "shift": [] },
+  "fuel": { "energy_kcal": 2190, "protein_g": 130, "carb_g": 260, "fat_g": 70,
+            "deficit": "paused", "deficit_reason": "protective", "deficit_signals": [],
+            "session_class": "REST", "session_class_source": "none",
+            "delta": { "energy_kcal": 180, "protein_g": 0, "carb_g": 45, "fat_g": 0, "reason": "deficit_paused" } },
+  "recover": { "bedtime_from": "21:00", "bedtime_to": "21:30", "wake": "06:30", "need_min": 510 },
+  "reasons": [
+    { "code": "recovery_low", "pillar": "recovery", "value": 31, "usual": null, "unit": "score", "days": null, "quality": "measured" },
+    { "code": "status_sick", "pillar": null, "value": null, "usual": null, "unit": null, "days": null, "quality": "measured" }
+  ],
+  "confidence": { "overall": "medium", "training": "measured", "recovery": "measured", "fuel": "missing" },
+  "calibration": null,
+  "guardrails": [],
+  "yesterday": { "strain": 8.4, "strain_target": { "min": 10.2, "max": 14.2 }, "energy_kcal": 1960, "energy_target_kcal": 2010,
+                 "stance": "hold", "effect": [] },
+  "levers": []
+}
+```
+
+A guardrail day: energy availability 24 kcal per kg of fat-free mass since 2027-01-16 (`availability_red`). RED availability is a fuel-low signal, so D331's range for recovery 58 (9.8–13.8) first moves down by the fuel shift (8.8–12.8) and is then capped to the light range, 6.0–10.0, which makes the class `ZONE2_LOW`; the deficit is paused, the energy raised and the carbohydrate floor applies. The step that clears it is eating to the plan; `days` is `null` because availability clears over its own 7-day window, not a count the brief can promise.
+
+<!-- type: model.CoachBrief -->
+```json
+{
+  "day": "2027-01-18",
+  "as_of": "2027-01-18T06:47:29Z",
+  "stale": false,
+  "setup": { "state": "ready", "missing": [] },
+  "stance": "recover",
+  "train": { "strain_target": { "min": 6.0, "max": 10.0 }, "shift": ["fuel_low", "availability_red"] },
+  "fuel": { "energy_kcal": 2480, "protein_g": 140, "carb_g": 300, "fat_g": 80,
+            "deficit": "paused", "deficit_reason": "availability", "deficit_signals": [],
+            "session_class": "ZONE2_LOW", "session_class_source": "target",
+            "delta": { "energy_kcal": 80, "protein_g": 0, "carb_g": 20, "fat_g": 0, "reason": "other" } },
+  "recover": { "bedtime_from": "21:30", "bedtime_to": "22:00", "wake": "06:45", "need_min": 495 },
+  "reasons": [
+    { "code": "recovery_medium", "pillar": "recovery", "value": 58, "usual": null, "unit": "score", "days": null, "quality": "measured" },
+    { "code": "availability_red", "pillar": "fuel", "value": 24, "usual": null, "unit": "kcal_per_kg_ffm", "days": null, "quality": "measured" }
+  ],
+  "confidence": { "overall": "high", "training": "measured", "recovery": "measured", "fuel": "measured" },
+  "calibration": null,
+  "guardrails": [
+    { "code": "availability_red", "since": "2027-01-16",
+      "changed": ["target_capped", "deficit_paused", "energy_raised", "carb_floor"],
+      "clears_when": { "code": "eat_to_plan", "days": null } }
+  ],
+  "yesterday": { "strain": 5.2, "strain_target": { "min": 6.0, "max": 10.0 }, "energy_kcal": 1890, "energy_target_kcal": 2400,
+                 "stance": "recover", "effect": ["target_lowered", "deficit_paused"] },
+  "levers": [ { "code": "eat_to_plan", "days": null }, { "code": "sleep_window", "days": null } ]
+}
+```
+
+No food log: recovery 70, the plan is there, but no intake was logged, so `confidence.fuel` is `missing` and the overall `medium`. The brief still builds.
+
+<!-- type: model.CoachBrief -->
+```json
+{
+  "day": "2027-01-18",
+  "as_of": "2027-01-18T06:31:48Z",
+  "stale": false,
+  "setup": { "state": "ready", "missing": [] },
+  "stance": "build",
+  "train": { "strain_target": { "min": 11.0, "max": 15.0 }, "shift": [] },
+  "fuel": { "energy_kcal": 2540, "protein_g": 150, "carb_g": 305, "fat_g": 80,
+            "deficit": "none", "deficit_reason": null, "deficit_signals": [],
+            "session_class": "MODERATE", "session_class_source": "target",
+            "delta": { "energy_kcal": 120, "protein_g": 0, "carb_g": 30, "fat_g": 0, "reason": "session_class" } },
+  "recover": { "bedtime_from": "21:45", "bedtime_to": "22:15", "wake": "06:30", "need_min": 465 },
+  "reasons": [
+    { "code": "recovery_high", "pillar": "recovery", "value": 70, "usual": null, "unit": "score", "days": null, "quality": "measured" }
+  ],
+  "confidence": { "overall": "medium", "training": "measured", "recovery": "measured", "fuel": "missing" },
+  "calibration": null,
+  "guardrails": [],
+  "yesterday": { "strain": 10.2, "strain_target": { "min": 10.6, "max": 14.6 }, "energy_kcal": null, "energy_target_kcal": 2420,
+                 "stance": "hold", "effect": [] },
+  "levers": []
+}
+```
+
+Not set up: no goal and no Nutrition-to-Recovery profile, so there is no plan (`fuel` is `null`) and `setup` names what is missing. Recovery 55 gives D331's range, 9.5–13.5, and `hold`.
+
+<!-- type: model.CoachBrief -->
+```json
+{
+  "day": "2027-01-18",
+  "as_of": "2027-01-18T06:50:12Z",
+  "stale": false,
+  "setup": { "state": "not_started", "missing": ["goal", "height", "weight"] },
+  "stance": "hold",
+  "train": { "strain_target": { "min": 9.5, "max": 13.5 }, "shift": [] },
+  "fuel": null,
+  "recover": { "bedtime_from": "21:45", "bedtime_to": "22:15", "wake": "07:00", "need_min": 495 },
+  "reasons": [
+    { "code": "recovery_medium", "pillar": "recovery", "value": 55, "usual": null, "unit": "score", "days": null, "quality": "measured" }
+  ],
+  "confidence": { "overall": "medium", "training": "measured", "recovery": "measured", "fuel": "missing" },
+  "calibration": null,
+  "guardrails": [],
+  "yesterday": { "strain": 8.6, "strain_target": { "min": 9.2, "max": 13.2 }, "energy_kcal": null, "energy_target_kcal": null,
+                 "stance": "hold", "effect": [] },
+  "levers": [ { "code": "sleep_window", "days": null } ]
+}
+```
+
+Stale: served at 05:10 on 2027-01-18, before the morning input, so it is the brief of the day before, `stale: true`. The app shows it as yesterday's and asks again when the night arrives.
+
+<!-- type: model.CoachBrief -->
+```json
+{
+  "day": "2027-01-17",
+  "as_of": "2027-01-18T05:10:00Z",
+  "stale": true,
+  "setup": { "state": "ready", "missing": [] },
+  "stance": "build",
+  "train": { "strain_target": { "min": 10.9, "max": 14.9 }, "shift": [] },
+  "fuel": { "energy_kcal": 2305, "protein_g": 130, "carb_g": 260, "fat_g": 83,
+            "deficit": "none", "deficit_reason": null, "deficit_signals": [],
+            "session_class": "ZONE2_LOW", "session_class_source": "session", "delta": null },
+  "recover": { "bedtime_from": "22:00", "bedtime_to": "22:30", "wake": "06:45", "need_min": 465 },
+  "reasons": [
+    { "code": "recovery_high", "pillar": "recovery", "value": 69, "usual": null, "unit": "score", "days": null, "quality": "measured" }
+  ],
+  "confidence": { "overall": "high", "training": "measured", "recovery": "measured", "fuel": "measured" },
+  "calibration": null,
+  "guardrails": [],
+  "yesterday": { "strain": 10.4, "strain_target": { "min": 10.4, "max": 14.4 }, "energy_kcal": null, "energy_target_kcal": null,
+                 "stance": "hold", "effect": [] },
+  "levers": []
+}
+```
+
+No recovery: a phone-only night and no check-in, so the recovery pillar is `missing`: no range, `hold`, the overall `low`, and the one thing that helps is the morning check-in.
+
+<!-- type: model.CoachBrief -->
+```json
+{
+  "day": "2027-01-18",
+  "as_of": "2027-01-18T06:20:31Z",
+  "stale": false,
+  "setup": { "state": "ready", "missing": [] },
+  "stance": "hold",
+  "train": { "strain_target": null, "shift": [] },
+  "fuel": { "energy_kcal": 2215, "protein_g": 125, "carb_g": 260, "fat_g": 75,
+            "deficit": "active", "deficit_reason": null, "deficit_signals": [],
+            "session_class": "REST", "session_class_source": "none",
+            "delta": { "energy_kcal": -240, "protein_g": 0, "carb_g": -60, "fat_g": 0, "reason": "deficit_resumed" } },
+  "recover": { "bedtime_from": "22:00", "bedtime_to": "22:30", "wake": "07:00", "need_min": 480 },
+  "reasons": [],
+  "confidence": { "overall": "low", "training": "measured", "recovery": "missing", "fuel": "measured" },
+  "calibration": null,
+  "guardrails": [],
+  "yesterday": { "strain": 9.9, "strain_target": { "min": 9.8, "max": 13.8 }, "energy_kcal": 2390, "energy_target_kcal": 2455,
+                 "stance": "hold", "effect": [] },
+  "levers": [ { "code": "check_in", "days": null } ]
+}
+```
+
+**Unknown values.** Every string above is open. An unknown `stance` shows like `hold` (the range if `train.strain_target` is not `null`, else no range); an unknown `reasons[].code` is left out of the Why sheet (its numbers are not shown on their own); an unknown `levers[].code` is left out; an unknown `session_class` shows the plan's numbers without its name; an unknown `setup.state` is treated as `incomplete`. A `404` without a `code` hides the brief:
+
+```http
+HTTP/2 404
+content-type: application/json
+
+{ "error": "…", "request_id": "01a14ffa-eb7c-73e3-9cf9-262c70d5ed9c" }
+```
+
+**What the app does.**
+
+- Offer the brief only while `flags["today.recommendation"]` is `true` in the last `GET /v1/config`, and treat a `404` without a `code` as "off": hide it, drop nothing local, keep showing the fixed band and the plain Today as today.
+- Decode every field as optional and every enum as an open string (the mirror's structs); never fail the screen on an unknown value.
+- Build the card, the Why sheet and the notifications from the nine examples above before the server serves it (A4). Write every sentence in the app: the server sends none.
+- Show the strain range as served, as "a suggested range" (never "target you must keep to", never that exceeding it is unsafe); never compute, shift or round a figure.
+- Show `confidence` with the stance: `estimated` and `missing` are said in words ("based on your check-in", "no recovery yet"), and `calibration` as progress ("day 9 of 21").
+- `stale: true`: show it as the previous day's brief, and read again when the morning input arrives (a refresh push, `GET /v1/me/sync`).
+- Copy stays with load, habits and plans ("above your usual load", "under your plan for 3 days"). It makes no medical statement, names no injury or diagnosis, and does not say why a body feels as it does. Analytics events, push payloads and logs carry no brief value (the server's rule too).
+
+#### `GET /v1/coach/decisions?from=YYYY-MM-DD&to=YYYY-MM-DD` — the decision log (D361; not served before A3)
+
+The server keeps what each brief said and what the day turned out to be, one row per account and day, so the user can see their own history and take it with them (GDPR Art. 15 and 20). This is the history and the export of that log. Both parameters are optional; the default is the 30 days ending today (local), as `GET /v1/days`. Returns `[CoachDecision]`, oldest `day` first, `[]` when there are none. `400` on a malformed date; `422` when `from > to` or the range is over 400 days (`to − from`).
+
+**Whatever the flag**, and outside the beta gate (never `invite_required`; like `GET /v1/me/status`), so the export keeps working when the brief is off or the account's access ends. A server older than the implementation answers `404` without a `code` (an unknown route): then there is nothing to export.
+
+**Rows exist only under a consent to a privacy version that names the decision log** (D361). No privacy version names it yet; the January version will, and until it is in force the server writes no row for anyone, so the answer is `[]`. **A withdrawal of the consent deletes the rows** (and the work still pending for them: a later consent never brings an erased day back, D361), and so does deleting the account, so the app offers the export before either (`DELETE /v1/me/consent`, `DELETE /v1/me`). **A row is kept 400 days** (its `day` older than today − 399 is deleted), so one request with `from` = today − 399 and `to` = today returns everything stored: the export asks for exactly that, not the 30-day default.
+
+`CoachDecision`:
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `day` | string | The local day the brief was for. |
+| `brief` | `CoachBrief` | The brief as it was produced and stored, every field as above (`stale` is `false`: a row is written when the day's own brief is produced). |
+| `model_version` | string | The scoring model the numbers came from (`GET /v1/model`), e.g. `2026.12.3`. |
+| `coaching_version` | string | The coaching plan's version that produced the fuel block, e.g. `1.2.0`. |
+| `written_at` | timestamp | When the row was written. |
+| `outcome` | `CoachOutcome?` | What the day turned out to be. `null` until the day is over (the next day's first final scoring, or at the latest the end of the next day, D361). |
+
+`CoachOutcome`: `strain` (number?), `energy_kcal` (int?), `energy_target_kcal` (int?: the target the day closed with, as `CoachYesterday`), `athlete_status` (string?: the status that covered the day **as it counted** (D332: the flag on and a consent that names the status), `null` for normal and for a status that did not count; **open**) and `final_at` (timestamp: when the outcome was written).
+
+<!-- type: []model.CoachDecision -->
+```json
+[
+  {
+    "day": "2027-01-17",
+    "brief": {
+      "day": "2027-01-17",
+      "as_of": "2027-01-17T06:38:52Z",
+      "stale": false,
+      "setup": { "state": "ready", "missing": [] },
+      "stance": "build",
+      "train": { "strain_target": { "min": 10.9, "max": 14.9 }, "shift": [] },
+      "fuel": { "energy_kcal": 2235, "protein_g": 130, "carb_g": 260, "fat_g": 75,
+                "deficit": "none", "deficit_reason": null, "deficit_signals": [],
+                "session_class": "ZONE2_LOW", "session_class_source": "session", "delta": null },
+      "recover": { "bedtime_from": "22:00", "bedtime_to": "22:30", "wake": "06:45", "need_min": 465 },
+      "reasons": [
+        { "code": "recovery_high", "pillar": "recovery", "value": 69, "usual": null, "unit": "score", "days": null, "quality": "measured" }
+      ],
+      "confidence": { "overall": "high", "training": "measured", "recovery": "measured", "fuel": "measured" },
+      "calibration": null,
+      "guardrails": [],
+      "yesterday": { "strain": 10.4, "strain_target": { "min": 10.4, "max": 14.4 }, "energy_kcal": null, "energy_target_kcal": null,
+                     "stance": "hold", "effect": [] },
+      "levers": []
+    },
+    "model_version": "2026.12.3",
+    "coaching_version": "1.2.0",
+    "written_at": "2027-01-17T06:38:53Z",
+    "outcome": { "strain": 11.6, "energy_kcal": 2290, "energy_target_kcal": 2305, "athlete_status": null, "final_at": "2027-01-18T06:42:18Z" }
+  }
+]
+```
+
+**What the app does.** Offer the history and the export only from a server that serves the route (a `404` without a `code` hides them). Add the rows to the data export and offer the export before a consent is withdrawn. Never show another day's row as today's.
 
 ### Train — exercises, plans, sessions
 
@@ -5320,6 +5847,324 @@ extension RyftAge {
     }
 }
 
+// ---- The coach's daily brief (D358–D361; GET /v1/coach/brief and GET /v1/coach/decisions, behind flags["today.recommendation"]; not served yet) ----
+// Every string enum of the brief is OPEN, so each is a struct (the RyftAgeStatus pattern, written once in CoachOpenCode):
+// a value a later server adds still decodes and the screen shows it like the nearest known one. Every field is always on the
+// wire (a nullable one is null, a list is []); the app decodes them as written here or more leniently, never less.
+
+protocol CoachOpenCode: RawRepresentable, Codable, Hashable where RawValue == String {
+    init(rawValue: String)
+}
+extension CoachOpenCode {
+    init(from decoder: Decoder) throws { self.init(rawValue: try decoder.singleValueContainer().decode(String.self)) }
+    func encode(to encoder: Encoder) throws { var c = encoder.singleValueContainer(); try c.encode(rawValue) }
+}
+
+struct CoachStance: CoachOpenCode {   // CoachBrief.stance, CoachYesterday.stance: an unknown value shows like hold
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let build = CoachStance(rawValue: "build")
+    static let hold = CoachStance(rawValue: "hold")
+    static let ease = CoachStance(rawValue: "ease")
+    static let recover = CoachStance(rawValue: "recover")
+    static let paused = CoachStance(rawValue: "paused")   // the status is not normal: no range
+}
+
+struct CoachSetupState: CoachOpenCode {   // CoachSetup.state: an unknown value is treated as incomplete
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let ready = CoachSetupState(rawValue: "ready")
+    static let incomplete = CoachSetupState(rawValue: "incomplete")
+    static let notStarted = CoachSetupState(rawValue: "not_started")   // no goal profile and no N2R profile
+}
+
+struct CoachSetupNeed: CoachOpenCode {   // CoachSetup.missing[]
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let birthYear = CoachSetupNeed(rawValue: "birth_year")
+    static let goal = CoachSetupNeed(rawValue: "goal")
+    static let height = CoachSetupNeed(rawValue: "height")
+    static let weight = CoachSetupNeed(rawValue: "weight")
+    static let nutritionAccess = CoachSetupNeed(rawValue: "nutrition_access")
+    static let consent = CoachSetupNeed(rawValue: "consent")   // no current consent to the privacy version in force
+}
+
+struct CoachShift: CoachOpenCode {   // CoachTrain.shift[]: what moved the range from D331's base
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let loadAboveUsual = CoachShift(rawValue: "load_above_usual")
+    static let loadBelowUsual = CoachShift(rawValue: "load_below_usual")
+    static let fuelLow = CoachShift(rawValue: "fuel_low")
+    static let availabilityRed = CoachShift(rawValue: "availability_red")   // the range is capped to the light range
+}
+
+struct CoachDeficit: CoachOpenCode {   // CoachFuel.deficit
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let active = CoachDeficit(rawValue: "active")
+    static let loosened = CoachDeficit(rawValue: "loosened")   // half the deficit: two coinciding signals
+    static let paused = CoachDeficit(rawValue: "paused")
+    static let noDeficit = CoachDeficit(rawValue: "none")
+}
+
+struct CoachDeficitReason: CoachOpenCode {   // CoachFuel.deficitReason: set exactly when deficit is paused or loosened
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let availability = CoachDeficitReason(rawValue: "availability")
+    static let raceWindow = CoachDeficitReason(rawValue: "race_window")
+    static let protective = CoachDeficitReason(rawValue: "protective")
+    static let rapidWeightLoss = CoachDeficitReason(rawValue: "rapid_weight_loss")
+    static let macroFloors = CoachDeficitReason(rawValue: "macro_floors")
+    static let signals = CoachDeficitReason(rawValue: "signals")   // the brief's own: two signals loosened it, three paused it
+}
+
+struct CoachDeficitSignal: CoachOpenCode {   // CoachFuel.deficitSignals[]: the order of this list; non-empty only with reason signals
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let loadAboveUsual = CoachDeficitSignal(rawValue: "load_above_usual")
+    static let recoveryLow = CoachDeficitSignal(rawValue: "recovery_low")
+    static let fuelLow = CoachDeficitSignal(rawValue: "fuel_low")
+}
+
+struct CoachSessionClass: CoachOpenCode {   // CoachFuel.sessionClass: the coaching plan's classes
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let rest = CoachSessionClass(rawValue: "REST")
+    static let zone2Low = CoachSessionClass(rawValue: "ZONE2_LOW")
+    static let moderate = CoachSessionClass(rawValue: "MODERATE")
+    static let keyHighIntensity = CoachSessionClass(rawValue: "KEY_HIGH_INTENSITY")
+    static let taperCarbLoad = CoachSessionClass(rawValue: "TAPER_CARB_LOAD")
+    static let race = CoachSessionClass(rawValue: "RACE")
+}
+
+struct CoachSessionClassSource: CoachOpenCode {   // CoachFuel.sessionClassSource
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let session = CoachSessionClassSource(rawValue: "session")
+    static let race = CoachSessionClassSource(rawValue: "race")
+    static let target = CoachSessionClassSource(rawValue: "target")   // follows the day's strain range
+    static let noSource = CoachSessionClassSource(rawValue: "none")   // no range: REST
+}
+
+struct CoachFuelDeltaReason: CoachOpenCode {   // CoachFuelDelta.reason
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let deficitPaused = CoachFuelDeltaReason(rawValue: "deficit_paused")
+    static let deficitLoosened = CoachFuelDeltaReason(rawValue: "deficit_loosened")
+    static let deficitResumed = CoachFuelDeltaReason(rawValue: "deficit_resumed")
+    static let sessionClass = CoachFuelDeltaReason(rawValue: "session_class")
+    static let raceWindow = CoachFuelDeltaReason(rawValue: "race_window")
+    static let other = CoachFuelDeltaReason(rawValue: "other")
+}
+
+struct CoachPillar: CoachOpenCode {   // CoachReason.pillar; nil for a status code
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let training = CoachPillar(rawValue: "training")
+    static let recovery = CoachPillar(rawValue: "recovery")
+    static let fuel = CoachPillar(rawValue: "fuel")
+}
+
+struct CoachReasonCode: CoachOpenCode {   // CoachReason.code: leave an unknown one out of the Why sheet
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let recoveryHigh = CoachReasonCode(rawValue: "recovery_high")
+    static let recoveryMedium = CoachReasonCode(rawValue: "recovery_medium")
+    static let recoveryLow = CoachReasonCode(rawValue: "recovery_low")
+    static let loadAboveUsual = CoachReasonCode(rawValue: "load_above_usual")
+    static let loadBelowUsual = CoachReasonCode(rawValue: "load_below_usual")
+    static let fuelLow = CoachReasonCode(rawValue: "fuel_low")
+    static let availabilityYellow = CoachReasonCode(rawValue: "availability_yellow")
+    static let availabilityRed = CoachReasonCode(rawValue: "availability_red")
+    static let underfueledYesterday = CoachReasonCode(rawValue: "underfueled_yesterday")
+    static let statusSick = CoachReasonCode(rawValue: "status_sick")
+    static let statusInjured = CoachReasonCode(rawValue: "status_injured")
+    static let statusTravelling = CoachReasonCode(rawValue: "status_travelling")
+    static let statusOnBreak = CoachReasonCode(rawValue: "status_on_break")
+}
+
+struct CoachReasonUnit: CoachOpenCode {   // CoachReason.unit
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let score = CoachReasonUnit(rawValue: "score")
+    static let loadWeekly = CoachReasonUnit(rawValue: "load_weekly")
+    static let kcalPerDay = CoachReasonUnit(rawValue: "kcal_per_day")
+    static let kcalPerKgFfm = CoachReasonUnit(rawValue: "kcal_per_kg_ffm")
+}
+
+struct CoachQuality: CoachOpenCode {   // CoachReason.quality and CoachConfidence.training / recovery / fuel
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let measured = CoachQuality(rawValue: "measured")
+    static let estimated = CoachQuality(rawValue: "estimated")
+    static let missing = CoachQuality(rawValue: "missing")
+}
+
+struct CoachOverallConfidence: CoachOpenCode {   // CoachConfidence.overall; low is never build
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let high = CoachOverallConfidence(rawValue: "high")
+    static let medium = CoachOverallConfidence(rawValue: "medium")
+    static let low = CoachOverallConfidence(rawValue: "low")
+}
+
+struct CoachGuardrailCode: CoachOpenCode {   // CoachGuardrail.code
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let availabilityRed = CoachGuardrailCode(rawValue: "availability_red")
+    static let availabilityYellow = CoachGuardrailCode(rawValue: "availability_yellow")
+}
+
+struct CoachGuardrailChange: CoachOpenCode {   // CoachGuardrail.changed[]
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let targetCapped = CoachGuardrailChange(rawValue: "target_capped")
+    static let deficitPaused = CoachGuardrailChange(rawValue: "deficit_paused")
+    static let energyRaised = CoachGuardrailChange(rawValue: "energy_raised")
+    static let carbFloor = CoachGuardrailChange(rawValue: "carb_floor")
+}
+
+struct CoachStepCode: CoachOpenCode {   // CoachStep.code: leave an unknown one out
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let eatToPlan = CoachStepCode(rawValue: "eat_to_plan")   // days: how many days
+    static let sleepWindow = CoachStepCode(rawValue: "sleep_window")
+    static let easyDay = CoachStepCode(rawValue: "easy_day")
+    static let checkIn = CoachStepCode(rawValue: "check_in")
+}
+
+struct CoachEffect: CoachOpenCode {   // CoachYesterday.effect[]
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let targetLowered = CoachEffect(rawValue: "target_lowered")
+    static let targetRaised = CoachEffect(rawValue: "target_raised")
+    static let deficitPaused = CoachEffect(rawValue: "deficit_paused")
+    static let deficitLoosened = CoachEffect(rawValue: "deficit_loosened")
+    static let carbsRaised = CoachEffect(rawValue: "carbs_raised")
+}
+
+struct CoachSetup: Codable {      // CoachBrief.setup
+    let state: CoachSetupState
+    let missing: [CoachSetupNeed]
+}
+
+struct CoachRange: Codable {      // 0–21 strain scale, one decimal; max = min + 4.0
+    let min: Double
+    let max: Double
+}
+
+struct CoachTrain: Codable {      // CoachBrief.train
+    let strainTarget: CoachRange?   // nil: no target (paused, no recovery, a wearable recovery still calibrating)
+    let shift: [CoachShift]
+}
+
+struct CoachFuelDelta: Codable {  // CoachFuel.delta: today's plan minus yesterday's plan as served now
+    let energyKcal: Int           // wire keys energy_kcal, protein_g, carb_g, fat_g; signed
+    let proteinG: Int
+    let carbG: Int
+    let fatG: Int
+    let reason: CoachFuelDeltaReason
+}
+
+struct CoachFuel: Codable {       // CoachBrief.fuel: nil without a coaching plan
+    let energyKcal: Int
+    let proteinG: Int
+    let carbG: Int
+    let fatG: Int
+    let deficit: CoachDeficit
+    let deficitReason: CoachDeficitReason?   // non-nil exactly when deficit is paused or loosened
+    let deficitSignals: [CoachDeficitSignal] // wire key deficit_signals, always present; [] unless deficitReason is signals
+    let sessionClass: CoachSessionClass
+    let sessionClassSource: CoachSessionClassSource
+    let delta: CoachFuelDelta?               // nil without yesterday's plan
+}
+
+struct CoachRecover: Codable {    // CoachBrief.recover: nil without a usual wake time
+    let bedtimeFrom: String       // local HH:MM; the bedtime that gives needMin before wake
+    let bedtimeTo: String         // local HH:MM; later, can be after midnight
+    let wake: String              // local HH:MM
+    let needMin: Int
+}
+
+struct CoachReason: Codable {     // CoachBrief.reasons: recovery first, then training, then fuel, then the rest
+    let code: CoachReasonCode
+    let pillar: CoachPillar?      // nil for a status code
+    let value: Double?            // in unit; recovery 0–100; fuel_low negative below the plan
+    let usual: Double?
+    let unit: CoachReasonUnit?
+    let days: Int?
+    let quality: CoachQuality     // measured or estimated; missing is reserved
+}
+
+struct CoachConfidence: Codable { // CoachBrief.confidence
+    let overall: CoachOverallConfidence
+    let training: CoachQuality
+    let recovery: CoachQuality
+    let fuel: CoachQuality
+}
+
+struct CoachCalibration: Codable { // CoachBrief.calibration: non-nil while the baselines calibrate
+    let loadDays: Int
+    let loadDaysNeeded: Int       // 21
+    let nights: Int
+    let nightsNeeded: Int         // 7
+}
+
+struct CoachStep: Codable {       // CoachBrief.levers, CoachGuardrail.clearsWhen
+    let code: CoachStepCode
+    let days: Int?                // eat_to_plan: how many days; nil otherwise
+}
+
+struct CoachGuardrail: Codable {  // CoachBrief.guardrails
+    let code: CoachGuardrailCode
+    let since: String             // YYYY-MM-DD: the first day of the period
+    let changed: [CoachGuardrailChange]
+    let clearsWhen: CoachStep
+}
+
+struct CoachYesterday: Codable {  // CoachBrief.yesterday: nil without a score row and a plan
+    let strain: Double?
+    let strainTarget: CoachRange?
+    let energyKcal: Int?          // nil without a food log or without the Nutrition consent check
+    let energyTargetKcal: Int?    // the target the day closed with; the same plan fuel.delta is measured against
+    let stance: CoachStance?      // from the decision log; nil before it, without a row, without the Nutrition consent check
+    let effect: [CoachEffect]
+}
+
+struct CoachBrief: Codable {      // GET /v1/coach/brief
+    let day: String               // YYYY-MM-DD
+    let asOf: Date
+    let stale: Bool               // day is before the account's local today
+    let setup: CoachSetup
+    let stance: CoachStance
+    let train: CoachTrain
+    let fuel: CoachFuel?
+    let recover: CoachRecover?
+    let reasons: [CoachReason]
+    let confidence: CoachConfidence
+    let calibration: CoachCalibration?
+    let guardrails: [CoachGuardrail]
+    let yesterday: CoachYesterday?
+    let levers: [CoachStep]       // at most two
+}
+
+struct CoachOutcome: Codable {    // CoachDecision.outcome
+    let strain: Double?
+    let energyKcal: Int?
+    let energyTargetKcal: Int?
+    let athleteStatus: String?    // open; nil for normal
+    let finalAt: Date
+}
+
+struct CoachDecision: Codable {   // GET /v1/coach/decisions: [CoachDecision], oldest day first
+    let day: String
+    let brief: CoachBrief         // as produced and stored
+    let modelVersion: String
+    let coachingVersion: String
+    let writtenAt: Date
+    let outcome: CoachOutcome?    // nil until the day is over
+}
+
 // ---- Fitness training load (D304, D308) ----
 
 enum LoadState: String, Codable { case below, optimal, above }   // closed; LoadPart.state is null while daysWithData < 21
@@ -5856,6 +6701,9 @@ struct AnalyticsConfig: Codable {   // RemoteConfig.analytics (PostHog EU Cloud)
 
 enum NotificationCategory: String, Codable, CaseIterable {
     case morningScore = "MORNING_SCORE", sessionScored = "SESSION_SCORED", pr = "PR", syncStale = "SYNC_STALE"
+    // COACH_GUARDRAIL (D358) is NOT a case yet: the server does not list it in User.notifications.categories until it
+    // serves it, and scripts/swift/CheckMirror.swift requires the categories to equal allCases. The build that serves
+    // it adds `case coachGuardrail = "COACH_GUARDRAIL"` here; build toggles from the keys of the last GET /v1/me.
 }
 
 struct QuietHours: Codable, Equatable {
@@ -6389,6 +7237,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-12-03 | **The coach's daily brief (contract)** (D358–D361; RFT-170, package A1 of the coach build; platform PR `docs: the daily brief (contract)`, branch `docs/coach-brief-contract`; no `API_REQUESTS.md` entry, the owner's build brief of 2026-12-03). Additive; docs and wire types only, so the app can build the card, the Why sheet and the notifications before the server has them: no v1 field renamed, removed or retyped. **New routes:** [`GET /v1/coach/brief[?day=]`](#coach--the-daily-brief-d358d361-served-behind-the-flag-not-served-yet) → `CoachBrief`, behind `flags["today.recommendation"]` (the strain target's flag, 0 %; `404` without a `code` while off or on an older server: hide the card), the beta gate, no consent gate on the read, but **the fuel pillar only under the Nutrition pilot's consent check** (without it `fuel` `null`, `setup.missing` `consent`, D331's range with the load shift only) and **no fuel signal without 2 credible, complete intake days of the last 3** (the plan's availability alone never makes `recover`, a guardrail or a shift; the availability the brief acts on is computed from complete intake days only), the same consent check also withholding what the decision log projects into `yesterday` (stance, the stored range, intake); **its own route** (it joins scoring, nutrition, the status and later the decision log, is per account and day, has its own lifecycle), `GET /v1/coaching/daily-briefing` is unchanged; `day` from today − 13 to today (`400` not a date, `422` outside), absent: today once it has a morning input, else yesterday's with `stale: true`; **computed on read**: no stored score moves, no scoring-model version, no rescore. `GET /v1/coach/decisions?from&to` → `[CoachDecision]` (the decision log's history and export, served from A3; whatever the flag, **outside the beta gate** like `GET /v1/me/status`, range at most 400 days, `422` for `from > to`, `[]` when none). **Shape (`CoachBrief`):** `day`, `as_of`, `stale`, `setup` (`state` `ready`/`incomplete`/`not_started`, `missing`), `stance` (`build`/`hold`/`ease`/`recover`/`paused`), `train` (`strain_target` `{min, max}?` = D331's range after the brief's shifts, `shift`), `fuel` (`CoachFuel?`: the plan's four targets, `deficit` `active`/`loosened`/`paused`/`none`, `deficit_reason` (set exactly when `deficit` is `paused` or `loosened`), `deficit_signals`, `session_class` and `session_class_source` `session`/`race`/`target`/`none`, `delta` against yesterday's plan), `recover` (`CoachRecover?`: bedtime window, wake, `need_min`), `reasons` (`CoachReason`: `code`, `pillar`, `value`, `usual`, `unit`, `days`, `quality`), `confidence` (`overall` and the three pillars), `calibration` (`CoachCalibration?`), `guardrails` (`CoachGuardrail`: `code`, `since`, `changed`, `clears_when`), `yesterday` (`CoachYesterday?`), `levers` (`CoachStep`, at most two, behaviours only). **The deficit and the class from the target** (the owner's rule of 2026-12-03, D360): the deficit of a fat-loss plan moves only when signals coincide. The signals are `load_above_usual` (`form_state` `fatigued`), `recovery_low` (recovery below 34) and `fuel_low` (the fuel term): two coinciding **loosen** it (half the deficit, `deficit` `loosened`), three **pause** it (`paused`), both with `deficit_reason` `signals` and `deficit_signals` naming them; the brief's availability `RED` pauses it on its own (`deficit_reason` `availability`, `deficit_signals` `[]`), and the plan's own reasons (`race_window`, `protective`, `rapid_weight_loss`, `macro_floors`, availability outside `GREEN`) come first. **Fuel low alone, a rest day or a class from the target alone never pause or loosen it**, and `fuel_low` is not a `deficit_reason` (it stays a `shift` and a reason code). The extra energy of a loosened or paused day goes to carbohydrate; protein is the same on every variant of a day. The class from the target (`session_class_source` `target`) only sets the carbohydrate ceiling within the plan's energy: it never raises energy, imposes no training floor and never gives `macro_floors`. `GET /v1/coaching/daily-briefing` serves the same day (A3): a loosened day has the loosened energy and macros, `deficit_suspended` `false` and `deficit_suspended_reason` `null` (no new field there); a day paused by three signals has `deficit_suspended` `true` and the new open reason `signals`. New open values: `fuel.deficit` `loosened`, `deficit_reason` `signals`, `deficit_signals` (`load_above_usual`, `recovery_low`, `fuel_low`), `deficit_loosened` in `fuel.delta.reason` and `yesterday.effect` (next to `deficit_paused`). Old builds ignore all of it. **No display text:** codes and numbers; the app writes every sentence. **Every string enum is open**, `confidence.*` and `quality` included; every field is always present (nullable ones `null`, lists `[]`). Nine examples (build, ease, calibrating, paused, guardrail day, no food log, not set up, stale, no recovery) and one decision list, **decoded strictly by the tests and by the Swift mirror offline** (`scripts/check_swift.sh`, the fixture step; `FIXTURES_ONLY=1` runs only it). **Push:** while the brief is served the `MORNING_SCORE` alert (still one morning notification, same category and title) says that the day's brief is ready: one body key `MORNING_SCORE_BODY_BRIEF` for every stance, no argument (next to the recovery in the title a range or a stance word could name a guardrail or a status, so the lock screen shows nothing the brief decided), English and German texts in the strings table; a new category `COACH_GUARDRAIL` (sent by A3; at most once per guardrail period, a run of `YELLOW` or `RED` days whichever, so an escalation sends nothing new; never in quiet hours, `COACH_GUARDRAIL_TITLE` and `_BODY`, no argument and no health value) joins `User.notifications.categories` only when served. **Errors:** no new `code`; `GET /v1/coach/decisions` joins the routes `invite_required` is not answered on; `422` for `day` outside the window. **Behaviour:** none yet; no route, no row, no notification is served. **Old builds:** never call the routes and ignore the keys; an installed build without the `MORNING_SCORE_BODY_BRIEF` string would show the raw key, so the operator turns the flag on only for accounts on a build that has them. **The app (A4):** decode every field as optional and every enum as an open string; an unknown stance shows like `hold`; build the card, the Why sheet and the notifications from the nine examples; show the range as a suggested range, never compute or round a figure, and keep copy to load, habits and plans (no medical statement, no injury or diagnosis); offer the brief only while the flag is `true` and hide it on a `404` without a `code`; add `GET /v1/coach/decisions` to the data export and offer the export before a consent is withdrawn. **Privacy (not in this change):** the decision log stores what each brief said about a person's recovery, load, fuel and status; **the January privacy version must name it** (D361), the server writes no row before an account consents to that version, a row is kept 400 days (the export asks for `from` = today − 399), and a withdrawal and account deletion delete the rows; the morning notification shows no stance, range or status; the status inside a brief counts only under a consent that names it (D332). **Swift:** `CoachBrief`, `CoachSetup`, `CoachTrain`, `CoachRange`, `CoachFuel`, `CoachFuelDelta`, `CoachRecover`, `CoachReason`, `CoachConfidence`, `CoachCalibration`, `CoachGuardrail`, `CoachStep`, `CoachYesterday`, `CoachDecision`, `CoachOutcome`, and the open sets as structs (`CoachOpenCode`, the `RyftAgeStatus` pattern written once): `CoachStance`, `CoachSetupState`, `CoachSetupNeed`, `CoachShift`, `CoachDeficit`, `CoachDeficitReason`, `CoachDeficitSignal`, `CoachSessionClass`, `CoachSessionClassSource`, `CoachFuelDeltaReason`, `CoachPillar`, `CoachReasonCode`, `CoachReasonUnit`, `CoachQuality`, `CoachOverallConfidence`, `CoachGuardrailCode`, `CoachGuardrailChange`, `CoachStepCode`, `CoachEffect`; `NotificationCategory` gains no case until `COACH_GUARDRAIL` is served. **Go:** the wire types `model.CoachBrief` … `model.CoachOutcome` exist (types only, in `contractTypes`, with schema snapshots), so the examples are fixtures decoded strictly; this deviates from "`http` blocks until the server has the model types" on purpose. |
 | 2026-12-03 | **N2R and coaching 1.2.0 (D354–D357, RFT-187 and RFT-204).** N2R's bedtime caffeine subtotal and calibration include meals through bedtime, including on the next local date. Refuel sessions track reconciled recordings and keep measured zero workout load through replacement. New race-day plans cover the combined pre-race and in-race fueling minimums. Coaching uses sex-neutral calculations under all currently published policy versions. **Swift:** existing `N2RScore.version` and `CoachingPlan` types cover these values. |
 | 2026-12-03 | **RYFT Age during a rescore (D339, D351; Codex #311 r2).** Behaviour only, no field, route or code changes. While any day of the 91 ending yesterday is still scored by a model older than 2026.12.3, `GET /v1/age` computes no live age: it answers the newest closed week's stored result as the held headline (`window`, `trend` and `locked` `null`, `options` `[]`) when one exists, otherwise `locked` with `locked.reason` `not_enough_data` and **`window` and `locked.progress` `null`**. A closed week whose own window holds such a day is never computed or stored for the first time; a stored one is served as stored. Once both windows are rescored nothing changes. **The app:** show a `not_enough_data` card without progress when `locked.progress` is `null`. **Swift:** none; `progress` is already optional. |
 | 2026-12-02 | **Profile sex in Strain (D343, RFT-183).** The heart-rate loads (`DailyScore.strain`, `DayStrain.trimp`, `Workout.trimp` and the workout strain, the Fitness rated-workout load on `GET /v1/days`) use the midpoint coefficients 0.75 / 1.795 for every account, whatever `sex` says: the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (the profile-body consent, D310, does not cover it). **Behaviour:** every account moves from the male coefficients (0.64 / 1.92), which all accounts used before model 2026.12.3, to the midpoint: a 60-minute run at 75 % of heart-rate reserve scores 14.9 instead of 14.4, and the rated-workout load for RPE 8 over 60 minutes is 123.1 instead of 115.1 (stored values after the rescore, the rated load at once). When a later policy version names this use, the sex counts for accounts whose current consent is to such a version: stored Strain and workout TRIMP after a rescore, the Fitness rated-workout load (a session RPE without `avg_hr`, **Training load**) at once on read. Women's Strain then rises by about a point at moderate-to-high effort, which can raise the next night's sleep need and the readiness penalty. A change of `sex` (or of the consent) re-scores nothing by itself, as after a max-HR change (`PATCH /v1/me`). **The app:** once a version names it, send `POST /v1/recompute` after a `PATCH /v1/me` that changes `sex` (model 2026.12.3). **Swift:** none; existing fields and types cover these values. |

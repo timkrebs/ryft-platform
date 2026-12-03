@@ -1455,6 +1455,335 @@ Wittmann et al. (2006)'s MSF − MSW with the weekend standing in for free days 
 | four weekday nights | `null` |
 | two weekend nights with midpoints 00:00 and 12:00 | `null` (no mean) |
 
+## Daily brief (D359, D360)
+
+`CoachBrief` for day D (API.md → `GET /v1/coach/brief`; design in
+`docs/work/2026-12-03-coach-brief-contract/plan.md`). Every rule below is a pure function of stored values, **computed
+on read**: no stored number moves, no scoring `ModelVersion`, no `changelog.json` entry, no rescore. `DailyScore.strain_target`
+(D331) stays as served; the brief's `train.strain_target` is its own field. The brief reads no `sex` (it uses
+recovery, the Fitness load, the plan's availability as the plan computes it, sex-neutral after #314, and the
+planner). Codes and numbers only; the app writes every sentence, descriptive ("above your usual load"), never a
+risk, an injury or a diagnosis. Wellness, not medicine: no constant here is a clinical threshold.
+
+**The plan-side effects follow D332's read-time-variant pattern.** The deficit decision (a deficit loosened or
+paused when signals coincide, below) and the class from target change the coaching plan served for D, never the
+frozen plan: `nutrition.daily_energy_states.plan` stays
+rule-independent, and A3 builds the variants beside it and picks them at read time. Persisted rows keep reading the
+rule-independent plan: the N2R night's budget and the evaluation's adherence (`model_evaluation_logs`), as D332 does for
+the status. If A3 instead fed a variant into the N2R budget, a stored N2R score would move (N2R version, rescore): not
+part of this contract. When A3 ships the variants, the **coaching** version moves, not the scoring model.
+
+### Inputs
+
+| Input | Definition |
+| --- | --- |
+| `status` | D's `athlete_status` as D332 counts it (the flag and a current grant naming it), else none. |
+| `R` (recovery for the stance and target) | D331's recovery input for D: the wearable `DailyScore.recovery`, withheld while D calibrates with `short_history` or a `null` reason; else, with `recovery.checkin` on, D's current check-in `recovery_score`; else none. Bands as D331: high ≥ 67, medium 34–66, low < 34. "Not high" includes none. |
+| `R_shown` (recovery for the pillar, the levers and the `recovery_*` reason) | The recovery the user sees: the wearable recovery also while `short_history`, else the check-in's, else none. |
+| `form_state` | D331's, from `training_load` of D − 1 (parts with ≥ 21 data days). "Load above usual" = `fatigued`. |
+| `D331(D)` | D331's range in tenths before its shift, `(40 + R, 80 + R)`, or none (no `R`, or a status). |
+| `plan` | The coaching plan for D. Read (with the food log and everything derived from it) **only while the account passes the Nutrition pilot's consent check** (`n2rConsent` on `GET /v1/coaching/daily-briefing`: the account's current grant is to the privacy version in force, whatever `CONSENT_ENFORCE` says). Without it there is no plan: `fuel` `null`, `setup.missing` holds `consent`, and nothing below that reads intake or the plan applies (Codex r1 on #316, finding 4). **The same check covers what the decision log projects into `yesterday`** (a stored row is an earlier read of the plan and the food log): without it `yesterday.strain_target` is D331's range for D − 1 as served (not the row's), `yesterday.stance` is `null`, `yesterday.energy_kcal` and `energy_target_kcal` are `null`, and `effect` holds only what yesterday's load changed (no `deficit_paused` or `deficit_loosened`, no `carbs_raised`, no `target_lowered` from the fuel term). A row kept across a policy change (no withdrawal, so D361 keeps it) is still stored and exported, never projected (Codex r2 on #316, finding 2; vector E17b). |
+| `avail` (the brief's availability) | `periodization.CheckAvailability` (unchanged) over the plan's own inputs for D, except that every day whose feedback lacks `intake_complete: true` is passed as unlogged (`Intake` and `Carbs` nil). So it rests on **complete** intake only and needs 7 credible, complete days in the window; fewer give `UNKNOWN`, which is neither `YELLOW` nor `RED`. The plan's own `availability.state` reads every credible day (no `intake_complete`), so it can be `YELLOW` or `RED` where `avail` is `UNKNOWN`: it still shapes the plan the brief serves (its pause, its floors), never the brief's stance, range, guardrails or reasons (Codex r2 on #316, finding 1; vector E15d). The `availability_*` reasons' values are `avail`'s. |
+| `days3` | D − 3, D − 2, D − 1. A day **counts** when its intake is credible (`energy.CredibleIntake`, against `energy.MedianLogged` of D − 14 … D − 1, the 50 % cut of `Learn`), the day's feedback has `intake_complete: true`, and the day has a frozen plan with `energy_kcal > 0`. A logged fasting day is credible (as in `CredibleIntake`) and counts. |
+| `gate` (the fuel gate) | A `plan` for D and at least **2** of `days3` count; the same condition makes the fuel pillar `measured`. Every fuel signal (availability, the tag, the balance) acts on the brief only through it. |
+| `ref(d)` | The energy target of the plan the reader picks for day d **without the brief's own variants**: the frozen plan, with D295's `recovery_off` and D332's protective variant where they count. Not the variant the brief served (that would make the balance depend on the previous brief, and a paused or loosened deficit would keep itself so while the user eats to the deficit plan). So `ref(D − 1)` is **not** `CoachYesterday.energy_target_kcal`, which is the plan as served, its variants included (vector E16). |
+| `calibrating` | `CoachCalibration` non-null: no load part with 21 data days, or `R_shown` wearable while `short_history`. |
+
+### Fuel term
+
+`fuel_low(D)` is true when the `gate` is open (a plan and at least **2** of `days3` count) and any of:
+
+1. `avail` is `YELLOW` or `RED`;
+2. D − 1 counts (above) and its N2R result carries `underfueled_high_strain`;
+3. `balance = mean(intake(d) − ref(d))` over the counting days is below `−margin`, with
+   `margin = max(300, 0.15 · mean(ref(d)))` kcal/day over the same days. Unrounded; strict `<`.
+
+No log, no signal: with the gate closed (no plan, or fewer than 2 counting days), fuel is not low, nothing shifts,
+the stance is never `recover` (Stance, rule 2), `guardrails` is `[]` and no fuel reason is served, **whatever `avail`
+says**. The plan's availability is computed from credible intake without `intake_complete`, so seven credible but
+incomplete logs can make it `YELLOW` (low carbohydrate on a high-strain day) or `RED`; the brief does not act on that,
+and a tagged yesterday alone does not open the gate either (Codex r1 on #316, finding 1; vectors E15a–c). **An open
+gate does not let incomplete logs back in:** `avail` (Inputs) reads complete days only, so two complete days that
+open the gate beside five incomplete ones give `UNKNOWN`, not the plan's `YELLOW` (Codex r2 on #316, finding 1;
+vector E15d). The plan's own availability is unchanged: `fuel` still shows the plan as the plan computes it (a
+deficit it paused for `availability` stays paused, with its floors); only the brief's stance, range, guardrails and
+reasons ignore it.
+
+- **Margin, 15 % with a 300 kcal floor** (RYFT heuristic, informed by cited data). Self-report under-reports energy
+  by about 12–14 % with 24-hour recalls against doubly labelled water (Subar et al. 2003, the OPEN study, *Am J
+  Epidemiol* 158:1), and a portion error of a few hundred kcal on one day halves over a 3-day mean. 15 % of the target
+  sits above that, so a normal logging error does not fire; 300 kcal keeps a 1,800 kcal target (15 % = 270) from firing
+  on one forgotten snack. Jonas (−640 against 2,650, margin 397.5) fires. Upper bound: the fixture's `eat_to_plan` of
+  2 days needs a margin below 426.7 at his target (see Levers); 15 % keeps it (16 % would too, 17 % would not).
+  Habitual under-reporters near 15 % will see it more often; its effect is conservative (a lower range; the deficit
+  moves only with a second signal, below). To be checked against production after A3: the share of counting days on which it fires.
+- **2 of 3 days:** one day is one log; requiring all 3 would let one unlogged day hide a deficit. The same count makes
+  the fuel pillar `measured`.
+- **The tag** is N2R's (`fuelMultiplier < 1`: a high or ultra day eaten below 75 % of its energy or carbohydrate
+  target). **Availability** is the plan's own guardrail, recomputed on complete days only (`avail`).
+- **Effect on the target:** `fuel = −10` tenths (−1.0). **Effect on the plan:** none on its own. `fuel_low` is one
+  of the three signals of the deficit decision (below); fuel low alone never pauses or loosens a deficit (the
+  owner, 2026-12-03, replacing the `fuel_low` pause of the first draft).
+
+### Deficit decision
+
+Amended by the owner on 2026-12-03 (D360): a rest day on its own, and a class from the target on its own, never
+pause or loosen a fat-loss deficit; it moves only when signals coincide. An A3 variant of the plan served for D.
+
+| Signal | Definition (all existing brief inputs) |
+| --- | --- |
+| `load_above_usual` | `form_state` `fatigued` (D − 1's training load). |
+| `recovery_low` | `R` < 34 (D331's low band). The recovery score is already scored against the person's own baselines, so its low band is "below usual"; the medium band would make every middling day a signal. No `R` is not low. |
+| `fuel_low` | The fuel term as above (the `gate`, complete days, the margin). |
+
+`n` = the number of signals that hold. Only a deficit the frozen plan runs (`active`) can move; the first applicable
+row wins:
+
+| # | Condition | `fuel.deficit` | `deficit_reason` | Energy |
+| --- | --- | --- | --- | --- |
+| 1 | the plan's own reason (availability outside `GREEN`, race window, protective, rapid weight loss, the solver's `macro_floors` for the session-derived class) | `paused` | the plan's | the plan's |
+| 2 | `avail` = `RED` (complete days only, the `gate` open), whatever `n` | `paused` | `availability` | maintenance |
+| 3 | `n` = 3 | `paused` | `signals` | maintenance |
+| 4 | `n` = 2 | `loosened` | `signals` | maintenance − deficit / 2 |
+| 5 | `n` ≤ 1 | `active` | `null` | the plan's deficit target |
+
+Maintenance and the deficit are the plan's own (`M = Base + 0.72 × NetExercise`, deficit `min(500, Base ×
+adjustment)`), so a loosened or paused day keeps the day's measured or planned exercise. `fuel.deficit_signals`
+(always present) names the signals in the order `load_above_usual`, `recovery_low`, `fuel_low` exactly when
+`deficit_reason` is `signals`, else `[]` (a deficit the plan or `RED` paused lists none, so the app never names a
+signal that did not decide it). The **extra energy goes to carbohydrate first**, through `periodization.Plan`'s own
+arithmetic: protein strictly constant, fat at the plan's floor `Ff(T)`, carbohydrate `min(ceiling, (T − 4P −
+9Ff(T)) / 4)`; only above the class's carbohydrate ceiling (below) does the rest go to fat. The signals are read on
+any day with a running deficit, a session day included; the class from target is separate (it never moves energy).
+
+- **Row 2, the safety guard** (the architect's reading of the owner's rule, awaiting the owner's confirmation in
+  #316): `RED` alone pauses, as the plan's availability does today. Normally the plan's own availability is `RED`
+  too (it reads the same latest window and more credible days), so row 1 applies with the RED energy floor and the
+  4.5 g/kg carbohydrate floor; row 2 covers the plan frozen before yesterday's log was complete. It pauses only (at
+  maintenance): the RED floors stay the plan's own.
+- **Half the deficit at `n` = 2** (RYFT heuristic). One loosened day on E18's body is 172.5 kcal, all of it
+  carbohydrate (+43 g), for the glycogen a heavy load or a poor night calls for: carbohydrate need scales with the
+  work (Thomas, Erdman & Burke 2016; Impey et al. 2018, *Sports Med* 48:1031, "fuel for the work required"). Its
+  cost to fat loss is small, about 22 g of body mass (172.5 kcal at the ~7,700 kcal/kg of the weight-loss rule of
+  thumb, Wishnofsky 1958, *Am J Clin Nutr* 6:542), so one day does not cost the user's trust in the plan. The
+  full pause needs all three pillars to agree. No trial pins a one-day half deficit; the amount is ours, to be
+  checked against the share of loosened days per fat-loss account after A3.
+- **Protein constant** (cited): in an energy deficit lean mass is kept with high protein, 2.3–3.1 g/kg fat-free mass
+  for resistance-trained people (Helms et al. 2014, *IJSNEM* 24:127; the plan's 2.6 g/kg is inside it), and muscle
+  protein synthesis stays raised for up to 48 h after resistance exercise (Phillips et al. 1997, *Am J Physiol*
+  273:E99), so neither a rest day nor a loosened day lowers it.
+- **Codes.** `fuel.deficit` gains the open value `loosened`; `deficit_reason` `signals` replaces the first draft's
+  `fuel_low`; `fuel.deficit_signals` is new. `delta.reason` and `yesterday.effect` say `deficit_loosened` where a
+  loosening explains the change, beside `deficit_paused` (open values; the contract adds them with this amendment).
+- **The coach note** (C1/C3, its system prompt): rest-day copy speaks of lower carbohydrate and unchanged protein,
+  never of "eating more because you rest"; when the deficit is loosened or paused it names the signals
+  (`deficit_signals`, or `RED` availability) in the app's descriptive words, never a risk or a diagnosis.
+
+### Stance
+
+First match wins:
+
+| # | Predicate | Stance |
+| --- | --- | --- |
+| 1 | `status` is set | `paused` |
+| 2 | `avail` = `RED` and the `gate` is open | `recover` |
+| 3 | `fuel_low` and (`form_state` = `fatigued` or `R` not high) | `ease` |
+| 4 | `R` < 34 | `ease` |
+| 5 | `R` ≥ 67, `form_state` ≠ `fatigued` (`null` allowed), not `fuel_low`, `overall` ≠ `low`, not `calibrating` | `build` |
+| 6 | otherwise (a missing `R` and calibrating included) | `hold` |
+
+`fuel_low` with `R` high and no `fatigued` load (the only way to have it outside rules 2–3) is `hold`. `overall` is
+`low` only with training `missing`, which is calibrating anyway; the two conditions are kept apart because they answer
+different questions.
+
+### Target after the brief
+
+`target(D)`, in exact tenths; none when `D331(D)` is none or the stance is `paused`:
+
+1. `load = −15` when `fatigued`; `+10` when `fresh`, `R` ≥ 67 **and not `fuel_low`**; else 0. Fuel never raises:
+   a `fresh` week on a fuel-low day keeps D331's base, so the +1.0 is dropped, not netted against the −1.0.
+2. `fuel = −10` when `fuel_low`, else 0.
+3. `total = max(load + fuel, −25)`; `min = 40 + R + total`, `max = 80 + R + total`; both clamped to 0–210 (D331's
+   guard, never binds: the lowest is 15).
+4. `recover` only: `max = min(max, 100)`, `min = max − 40`. Lowers or keeps, never raises; the range stays 4.0 wide.
+5. `shift`, in this order, each only when it moved the range: `load_above_usual` (load −15), `load_below_usual`
+   (load +10), `fuel_low` (fuel −10), `availability_red` (step 4 lowered `max`).
+
+- **−1.0 confirmed** (RYFT heuristic): the size of D331's upward step, smaller than its −1.5 for a heavy week,
+  because fuel is evidence about the inputs, the load about the measured response.
+- **−2.5 confirmed** (RYFT guard): the two shifts' sum, so a fatigued, under-fuelled day goes down at most 2.5. With
+  today's constants the floor is reached (Jonas) and never cuts; it stops any later shift from stacking.
+- **The `recover` cap at 10.0** (RYFT heuristic): the top of the light band below the app's moderate 10–14, so the
+  range stays light while availability is RED; kept as the API examples use it (58 → 9.8–13.8 → 8.8–12.8 → 6.0–10.0).
+  The fuel shift applies before it, so a RED day is never above a YELLOW day at the same recovery (recovery 20:
+  both 5.0–9.0).
+
+### Class from target
+
+When `periodization.SessionClass` falls through to `REST` (no planned session, no recorded minutes, no peak reserve
+≥ 0.75, no race or taper day), the A3 variant sets the class from the target: `ZONE2_LOW` when the midpoint
+`(min + max) / 2 < 90` tenths, else `MODERATE`; `session_class_source` `target`. No target → `REST` (`none`). Never
+`KEY_HIGH_INTENSITY`, `TAPER_CARB_LOAD` or `RACE` from a target: those need a plan, a race date or a measured session.
+A recorded workout later in the day replaces it (`session`).
+
+**The class only sets the carbohydrate ceiling, within the plan's energy** (the owner, 2026-12-03, replacing the
+first draft's "through the plan's own macro solver", whose `MODERATE` training floor paused E18's deficit with
+`macro_floors` on most rest days). The energy is the plan's for the session-derived class (`REST`) after the deficit
+decision above; the target's class never raises it, for every goal, and imposes no training floor (no 3 g/kg) and
+no `macro_floors`. With `T` that energy, `P` the plan's protein, `Cf` the `REST` floor (130 g; 4.5 g/kg on a
+protective, `YELLOW` or `RED` day) and `Cc` the plan's `REST` class target (3.5 g/kg, with the same raises):
+
+- carbohydrate `C = max(Cf, min(max(Cc, rate(class) × mass), (T − 4P − 9Ff(T)) / 4))`, with `rate` 4.5 g/kg for
+  `ZONE2_LOW` and 6 for `MODERATE` (the plan's class rates), `Ff(T)` the plan's fat floor;
+- fat `(T − 4P − 4C) / 9`, so fat is at its floor whenever the room binds, and the three add up to `T`.
+
+Both rates are above `REST`'s 3.5, so the class from target never lowers carbohydrate; it moves energy from fat to
+carbohydrate only where the room left after protein and the fat floor exceeds 3.5 g/kg (a paused, loosened or
+surplus day). On a deficit day of a body like E18's the room binds first, and both classes serve the frozen plan.
+
+**Vectors on E18's body** (80 kg, fat-free mass 60 kg, base 2,300 kcal, `FAT_LOSS_RECOMP`, availability `GREEN`
+unless stated, `gate` open, no session unless stated; maintenance 2,300, deficit 345 = 15 % of base, protein 2.6 ×
+60 = 156 g; pinned against `periodization.Plan` at 2026-12-03, the loosened energy via a 7.5 % adjustment, the
+paused via 0 %, the ceiling by the rule above):
+
+| # | Brief | Deficit decision | Served plan (kcal / protein / carbohydrate / fat) |
+| --- | --- | --- | --- |
+| a | R 72, `neutral`, fuel within margin: `build`, 11.2–15.2, `MODERATE` (target, mid 13.2) | `n` = 0: `active`, `deficit_signals` `[]` | 1,955 / 156 / 224.75 / 48 (the fat floor 0.6 × 80; room 224.75 g < 280 g, so the class does not bind). The same plan on a recorded 60-minute moderate session (`MODERATE` from the session, net exercise 400 kcal, maintenance 2,588): 2,243 / 156 / 292.6 / 49.8. The rest day has 67.85 g less carbohydrate, the same protein, fat at its floor, and the same 345 kcal deficit |
+| b | R 72, `fatigued`, fuel within margin: `hold`, 9.7–13.7 (`load_above_usual`), `MODERATE` (11.7); lever `easy_day` | `n` = 1 (`load_above_usual`): `active`, `[]` | as (a): 1,955 / 156 / 224.75 / 48 |
+| c | R 30, `fatigued`, fuel within margin: `ease`, 5.5–9.5 (`shift` `load_above_usual`), `ZONE2_LOW` (7.5); `reasons` `recovery_low` 30, `load_above_usual`; levers `sleep_window`, `easy_day` | `n` = 2: `loosened`, `deficit_reason` `signals`, `deficit_signals` [`load_above_usual`, `recovery_low`] | 2,127.5 (served 2,128) / 156 / 267.875 (268) / 48: the 172.5 kcal are all carbohydrate (+43.1 g), protein and fat unchanged |
+| c′ | as (c) with fuel low: 3 counting days at 1,555 against `ref` 1,955, balance −400 < −300 (margin `max(300, 293.25)`): `ease`, 4.5–8.5 (`load_above_usual`, `fuel_low`), `ZONE2_LOW` (6.5); `reasons` `recovery_low`, `load_above_usual`, `fuel_low` −400 (3 days); levers `eat_to_plan` 1, `sleep_window` | `n` = 3: `paused`, `signals`, [`load_above_usual`, `recovery_low`, `fuel_low`] | 2,300 / 156 / 304 / 51.1 (fat floor 20 % of 2,300; `REST`'s ceiling alone would give 280 / 61.8) |
+| d | R 72, `neutral`, balance within margin, `avail` `RED`: `recover`, 6.0–10.0 (`fuel_low`, `availability_red`; 11.2–15.2 → 10.2–14.2 → cap), `ZONE2_LOW` (8.0); guardrail `availability_red`; lever `eat_to_plan` `null` | `n` = 1 (`fuel_low`), paused by `RED`: `paused`, `availability`, `[]` | the plan's own availability `RED` too (row 1, the usual case): 2,700 / 156 / 360 / 70.7 (the RED floor 45 × 60 kcal, the unspecified-sex optimum; carbohydrate floor 4.5 g/kg; `changed` `target_capped`, `deficit_paused`, `energy_raised`, `carb_floor`). The frozen plan still `GREEN` (row 2, the guard): 2,300 / 156 / 304 / 51.1 (`changed` `target_capped`, `deficit_paused`) |
+
+**What this means for a fat-loss user** (the owner's rule): on an ordinary rest day the deficit runs at its target,
+with less carbohydrate than a training day and the same protein; it is halved only when two of load, recovery and
+fuel say so, and paused when all three do or availability is `RED`. A user with 3–4 rest days a week keeps the full
+deficit on each of them unless the signals coincide.
+
+**Why 9.0** (threshold RYFT heuristic; the rates cited): a midpoint below 9 caps the range below 11, about
+−80 · ln(1 − 11/21) ≈ 59 TRIMP, roughly 80 minutes at 60 % heart-rate reserve and less above the day's background:
+an easy hour, the 3–5 g/kg band for light activity in Thomas, Erdman & Burke 2016, so `ZONE2_LOW`'s 4.5 g/kg. From 9 the
+range reaches into the app's moderate band, about an hour of moderate work, their 5–7 g/kg, so `MODERATE`'s 6 g/kg as a
+ceiling (its 3 g/kg training floor needs a session). `REST`'s 3.5 g/kg as the ceiling would leave a day with room in
+its energy short of carbohydrate for the session the brief itself suggests; within the energy, never above it.
+
+### Confidence
+
+| Pillar | `measured` | `estimated` | `missing` |
+| --- | --- | --- | --- |
+| `training` | a load part with 21 data days (`form_state` non-null) | reserved | otherwise |
+| `recovery` | `R_shown` wearable outside `short_history` / a `null` reason | a check-in, or a wearable while `short_history` / `null` reason | no `R_shown` |
+| `fuel` | the `gate` is open (a `plan`, under the Nutrition consent, and ≥ 2 counting days of `days3`) | reserved (A5, fat-free mass) | otherwise, or no plan |
+
+`overall`: `high` when all three are `measured`; `low` when recovery is `missing` or any two pillars are `missing`;
+`medium` otherwise.
+
+### Levers
+
+Candidates, in this order, at most two:
+
+1. `eat_to_plan` when `fuel_low`. `days`: when rule 3 of the fuel term fired, the smallest k in 1–3 such that
+   the window of day D + k (the newest 3 − k of `days3` that count, plus k days at balance 0) has a mean of at least
+   `−margin` (today's margin); `null` when only availability or the tag fired (availability clears over 7-day
+   windows; its guardrail's `clears_when` says so).
+2. `sleep_window` when `R_shown` is present and < 67 and `recover` is non-null.
+3. `easy_day` when `fatigued` and not `fuel_low`.
+4. `check_in` when `R_shown` is none and `recovery.checkin` is on.
+
+`paused` has no levers (the status says what the user is doing). `eat_to_plan` and `easy_day` exclude each other, as do
+`sleep_window` and `check_in`, so the cap of two never binds with these four; it stays as the contract's guard.
+Behaviours only: a lever never names a score to reach.
+
+### Sleep window (`recover`)
+
+- **Usual wake time:** the main nights stored with D − 6 … D, their `details.sleep_end` as minutes on the wall clock
+  of their own day (D331's placement; the night window keeps it in −240 … 780, no wrap). With at least **3**, the
+  median (an even count: the mean of the two middle values, floored to the minute), as `HH:MM` mod 1440. Fewer → no
+  window, `recover` `null`.
+- **Tonight:** `GET /v1/sleep/plan`'s rules for that wake time at `as_of` (need, efficiency, `bedtime_100`).
+  `bedtime_from` = `bedtime_100` on the local clock floored to the quarter hour; `bedtime_to` = from + 30 min; `wake`
+  the usual wake time; `need_min` the planner's.
+- **Why** (RYFT heuristic): flooring never asks for less than the full need at the window's start; the late end costs
+  15–30 minutes in bed, about 94–97 % of the need, always before `bedtime_85` (15 % of any time in bed over 200 minutes
+  is more than 30). Median, not mean: one late morning does not move it. 7 days and 3 nights as the check-in's
+  `suggested_wake_time`.
+
+| Input | Result |
+| --- | --- |
+| wakes 06:40, 06:55, 07:10, 06:30, 07:45 | usual 06:55 |
+| wakes 06:30, 06:40, 07:00, 07:20 | usual 06:50 |
+| 2 nights | `recover` `null` |
+| wake 06:30, need 480, efficiency 90 (in bed 533) | `bedtime_100` 21:37 → 21:30–22:00 (`bedtime_85` 22:57) |
+
+### Vectors
+
+`m`/`e`/`–` = measured / estimated / missing (training / recovery / fuel). Balances are against `ref`. Unless a row
+says otherwise: no status, availability `GREEN` (the plan's and `avail`, every logged day complete), no session, not
+calibrating, `recovery.checkin` on, a usual wake time, the Nutrition consent check passed.
+
+| # | Inputs | Stance | Target | `shift` | Class (source) | Confidence | Levers |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| F1 Mara 2027-01-18 | R 72 wearable; 520 / 560 `neutral`; 3 counting days, within margin; HYPERTROPHY | `build` | 11.2–15.2 | | `MODERATE` (target, mid 13.2) | high (m/m/m) | |
+| F2 Jonas | R 52 check-in; 810 / 600 `fatigued`; 3 days 2,010 vs `ref` 2,650: −640 < −397.5; FAT_LOSS_RECOMP, deficit active in the frozen plan | `ease` | 6.7–10.7 (9.2 − 2.5 / 13.2 − 2.5) | `load_above_usual`, `fuel_low` | `ZONE2_LOW` (target, mid 8.7); deficit `loosened`, `signals` [`load_above_usual`, `fuel_low`] (`n` = 2; R 52 is not low) | medium (m/e/m) | `eat_to_plan` 2 (k = 1: −426.7), `sleep_window` |
+| F3 calibrating | 9 of 21 load days, 4 of 7 nights; R_shown 61 wearable `short_history` (R none); no food log | `hold` | none | | `REST` (none) | low (–/e/–) | `sleep_window` |
+| F4 paused | `sick`; protective plan | `paused` | none | | `REST` (none); deficit `protective` | as computed | |
+| F5 guardrail | `RED` since 2027-01-16 (24 kcal/kg FFM); R 58 wearable, `neutral` | `recover` | 6.0–10.0 (9.8–13.8 → 8.8–12.8 → cap) | `fuel_low`, `availability_red` | `ZONE2_LOW` (target, mid 8.0); deficit `availability` (the plan's own; `n` = 1) | high (m/m/m) | `eat_to_plan` (`null` unless the balance fires too), `sleep_window` |
+| F6 no food log | R 70 wearable, `neutral`, plan, < 2 counting days | `build` | 11.0–15.0 | | `MODERATE` (target, mid 13.0) | medium (m/m/–) | |
+| F7 not set up | no goal, no N2R profile; R 55 wearable, `neutral` | `hold` | 9.5–13.5 | | (`fuel` `null`) | medium (m/m/–) | `sleep_window` |
+| F8 stale 2027-01-17 | Mara's day before, R 69; an easy run planned that day | `build` | 10.9–14.9 | | `ZONE2_LOW` (session; the target would give `MODERATE`, mid 12.9) | high | |
+| F9 null recovery | phone-only night, no check-in (check-ins on), `neutral`, fuel measured, fuel not low | `hold` | none | | `REST` (none) | low (m/–/m) | `check_in` |
+| E1 fresh + fuel low | R 72, `fresh`; 3 days −500 vs 2,500 (margin 375) | `hold` | 10.2–14.2 (+1.0 dropped, −1.0) | `fuel_low` | `MODERATE` (12.2) | high | `eat_to_plan` 1 (−333.3) |
+| E2 floor reached | R 0 check-in, `fatigued`, `YELLOW`, balance within margin | `ease` | 1.5–5.5 (4.0–8.0, total −2.5) | `load_above_usual`, `fuel_low` | `ZONE2_LOW` (3.5); deficit `availability` (the plan's own wins over the signals' `n` = 3; `deficit_signals` `[]`) | medium (m/e/m) | `eat_to_plan` `null`, `sleep_window` |
+| E3 RED before fuel | R 72, `fatigued`, `RED` | `recover` | 6.0–10.0 (8.7–12.7 → cap) | `load_above_usual`, `fuel_low`, `availability_red` | `ZONE2_LOW` (8.0) | high | `eat_to_plan` `null` |
+| E4 RED, low recovery | R 20, `neutral`, `RED` | `recover` | 5.0–9.0 (cap does not bind) | `fuel_low` | `ZONE2_LOW` (7.0) | high | `eat_to_plan` `null`, `sleep_window` |
+| E5 status first | `sick`, `RED`, R 20, balance −640 | `paused` | none | | `REST` (none); deficit `availability` | as computed | |
+| E6 no credible intake | R 50, `neutral`; D − 3 … D − 1 = 400, 2,300, 380 against a median 2,200 (cut 1,100): 1 counting day | `hold` | 9.0–13.0 | | `MODERATE` (11.0) | medium (m/m/–) | `sleep_window` |
+| E7 low confidence | R 80 check-in; 20 load days (no part with a state); no food log | `hold` | 12.0–16.0 | | `MODERATE` (14.0) | low (–/e/–) | |
+| E8 null recovery, fuel low | no `R`; 3 days −640 vs 2,650 | `ease` | none | | `REST` (none); deficit `active` (`n` = 1: fuel low alone; no `R` is not `recovery_low`) | low (m/–/m) | `eat_to_plan` 2, `check_in` |
+| E9 heavy week | R 72, `fatigued`, fuel within margin | `hold` | 9.7–13.7 | `load_above_usual` | `MODERATE` (11.7) | high | `easy_day` |
+| E10 low recovery | R 30 / 29, `neutral` | `ease` | 7.0–11.0 / 6.9–10.9 | | `MODERATE` (mid 9.0, not < 9) / `ZONE2_LOW` (8.9) | high | `sleep_window` |
+| E11 the tag | R 60, `neutral`; D − 1 counts and carries `underfueled_high_strain`; balance −200 vs 2,600 | `ease` | 9.0–13.0 | `fuel_low` | `MODERATE` (11.0) | high | `eat_to_plan` `null`, `sleep_window` |
+| E12 the tag, day incomplete | as E11, D − 1 `intake_complete: false` (D − 3, D − 2 count) | `hold` | 10.0–14.0 | | `MODERATE` (12.0) | high | `sleep_window` |
+| E13 margin floor | `ref` 1,800 (15 % = 270 → margin 300); balance −290 / −310 | `hold` / `ease` | R 60: 10.0–14.0 / 9.0–13.0 | – / `fuel_low` | `MODERATE` | high | `sleep_window` / `eat_to_plan` 1, `sleep_window` |
+| E14 two counting days | R 60, `neutral`; D − 3 unlogged; D − 2, D − 1 at −450 vs 2,400 (margin 360) | `ease` | 9.0–13.0 | `fuel_low` | `MODERATE` (11.0) | high (m/m/m) | `eat_to_plan` 1 ((−900 + 0) / 3 = −300), `sleep_window` |
+| E15a availability on incomplete logs | R 60 wearable, `neutral`; the plan's `YELLOW` from 7 credible logs (`avail` `UNKNOWN`) (the 7-day mean carbohydrate below 3 g/kg with a high-strain day in the window), every day `intake_complete: false`: 0 counting days | `hold` | 10.0–14.0 | | `MODERATE` (12.0); a fat-loss deficit stays paused with the plan's own `availability`, `guardrails` `[]` | medium (m/m/–) | `sleep_window` |
+| E15b | as E15a with `RED` | `hold` (not `recover`) | 10.0–14.0 | | `MODERATE` (12.0); the plan's own `availability` pause and RED energy floor stay, `guardrails` `[]`, no `COACH_GUARDRAIL` | medium (m/m/–) | `sleep_window` |
+| E15c the tag alone | as E15a with `GREEN`; D − 1 counts and carries `underfueled_high_strain`, D − 3 and D − 2 do not: 1 counting day | `hold` | 10.0–14.0 | | `MODERATE` (12.0) | medium (m/m/–) | `sleep_window` |
+| E15d the gate open, availability on incomplete logs | R 60 wearable, `neutral`; 80 kg, fat-free mass 60 kg, `ref` 2,300 (margin 345). D − 2, D − 1 complete at 2,300 kcal and 300 g carbohydrate (on target, untagged): 2 counting days, the gate open, balance 0. D − 7 … D − 3 credible but incomplete at 2,000 kcal and 150 g, D − 5 high strain. The plan's availability `YELLOW` (`low_carbohydrate_availability`: 2.41 g/kg over 7 days, EA 34.8); `avail` `UNKNOWN` (2 complete days of 7). Both pinned against `periodization.CheckAvailability` at 2026-12-03 | `hold` | 10.0–14.0 | | `MODERATE` (12.0); a fat-loss deficit stays paused with the plan's own `availability`, `guardrails` `[]`, no `COACH_GUARDRAIL` | high (m/m/m) | `sleep_window` |
+| E16 the balance reads `ref`, not the served plan | R 60, `neutral`; D − 3 unlogged; D − 2, D − 1 at 1,880 against frozen 2,200 each; D − 1 was served 2,600 (its deficit paused by the signals, `deficit_reason` `signals`), so `yesterday.energy_target_kcal` is 2,600: balance −320 > −330 (margin 15 % of 2,200). Against the served plan it would be −520 < −360 and fire | `hold` | 10.0–14.0 | | `MODERATE` (12.0) | high (m/m/m) | `sleep_window` |
+| E17 Nutrition consent withdrawn | R 60, `neutral`; profile and food log retained (3 days −640 vs 2,650), no current grant to the version in force | `hold` | 10.0–14.0 | | (`fuel` `null`; `setup.missing` `consent`) | medium (m/m/–) | `sleep_window` |
+| E17b policy rollover, yesterday's RED row kept | D − 1 was F5 under policy A (its row: `recover`, 6.0–10.0 at R 58, `neutral`, deficit paused, intake logged). Policy B is in force today and not yet accepted: the Nutrition check fails, nothing was withdrawn, so the row stays. Today R 60, `neutral` | `hold` | 10.0–14.0 | | (`fuel` `null`; `setup.missing` `consent`); `yesterday`: `strain_target` 9.8–13.8 (D331's range for D − 1, not the row's 6.0–10.0), `stance` `null`, `energy_kcal` and `energy_target_kcal` `null`, `effect` `[]` | medium (m/m/–) | `sleep_window` |
+
+**F2 and the plan's reason.** `deficit_reason` `signals` needs Jonas's frozen plan to have an active deficit, i.e.
+availability `GREEN` (D344: no deficit without it); with availability `UNKNOWN` (EA between the severe level and the
+optimum, common at a sustained deficit) the plan's own `availability` comes first and the brief serves that.
+
+**F2's fuel block** (the fixture gives no body, so one is assumed: 90 kg, fat-free mass 70 kg, base 3,150 kcal, a
+20 % adjustment, so the deficit is the 500 kcal cap and the frozen `REST` plan is 2,650 kcal, equal to `ref`; pinned
+against `periodization.Plan` at 2026-12-03 with the ceiling rule above). Loosened: 3,150 − 250 = **2,900 kcal**,
+protein 2.6 × 70 = **182 g**, carbohydrate **398 g** (the room `(2,900 − 728 − 580) / 4`; `ZONE2_LOW`'s ceiling 405 g
+does not bind), fat **64 g** (its floor, 20 % of 2,900); `deficit` `loosened`, `deficit_reason` `signals`,
+`deficit_signals` [`load_above_usual`, `fuel_low`]. Yesterday as served, assumed the frozen 2,650 kcal at its
+deficit with its `MODERATE` target class (10.6–14.6): 2,650 / 182 / 348 / 59, so `delta` +250 kcal, protein 0,
+carbohydrate +50 g, fat +5 g (from the served integers), reason `deficit_loosened`; `yesterday.effect`
+`target_lowered`, `deficit_loosened`. On `REST`'s ceiling alone the same 2,900 kcal would be 315 g and 101 g of fat:
+the target's class turns the extra energy into carbohydrate.
+
+### What A3 implements (plan side)
+
+1. The signal count `n` (`load_above_usual`, `recovery_low`, `fuel_low`) and the deficit decision's table, in its
+   order: the plan's own reasons, then `avail` `RED` (`availability`), then `signals`.
+2. The loosened (maintenance − deficit / 2) and paused (maintenance) variants beside the frozen plan, D332's
+   pattern: `nutrition.daily_energy_states.plan` stays rule-independent, the variant is chosen at read time, and
+   `GET /v1/coaching/daily-briefing` serves the same variant as the brief.
+3. The class from target as a carbohydrate ceiling within the variant's energy (the formula above): no training
+   floor, no energy raise, no `macro_floors`, for every goal.
+4. The new values: `fuel.deficit` `loosened`, `deficit_reason` `signals`, `fuel.deficit_signals`,
+   `deficit_loosened` in `delta.reason` and `yesterday.effect`; the first draft's `deficit_reason` `fuel_low` and
+   `delta.reason` `fuel_low` are not produced.
+5. The **coaching** version moves; the scoring `ModelVersion` does not, and no stored score moves.
+6. The N2R budget and the evaluation's adherence keep reading the rule-independent plan (no N2R version, no
+   rescore). Tests: vectors (a)–(d) and F2's block above, protein equal across every variant of a day.
+
 ## Model version
 
 `internal/scoring/version.go` names the model, `ModelVersion = "2026.12.3"`

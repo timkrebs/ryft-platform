@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "carb_g": {
+      "type": "integer"
+    },
+    "energy_kcal": {
+      "type": "integer"
+    },
+    "fat_g": {
+      "type": "integer"
+    },
+    "protein_g": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "carb_g",
+    "energy_kcal",
+    "fat_g",
+    "protein_g",
+    "reason"
+  ],
+  "title": "CoachFuelDelta",
+  "type": "object"
+}

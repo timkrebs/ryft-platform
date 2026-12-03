@@ -1,0 +1,55 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "carb_g": {
+      "type": "integer"
+    },
+    "deficit": {
+      "type": "string"
+    },
+    "deficit_reason": {
+      "nullable": true,
+      "type": "string"
+    },
+    "deficit_signals": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "delta": {
+      "$ref": "CoachFuelDelta",
+      "nullable": true
+    },
+    "energy_kcal": {
+      "type": "integer"
+    },
+    "fat_g": {
+      "type": "integer"
+    },
+    "protein_g": {
+      "type": "integer"
+    },
+    "session_class": {
+      "type": "string"
+    },
+    "session_class_source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "carb_g",
+    "deficit",
+    "deficit_reason",
+    "deficit_signals",
+    "delta",
+    "energy_kcal",
+    "fat_g",
+    "protein_g",
+    "session_class",
+    "session_class_source"
+  ],
+  "title": "CoachFuel",
+  "type": "object"
+}
