@@ -9766,6 +9766,22 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   without one), so it stops on in-bed-only nights without HRV, resting HR or respiratory rate, the usual
   phone-only case. RYFT Age keeps the stored in-bed union under D339. Whether to change the 90 % estimate remains
   open.
+- **The learned base in the rollout (Codex #311 r1, finding 1).** An older model may have learned the base from
+  phone nights, and the weekly estimate keeps a stored base when it finds too few nights, so the rescore alone left
+  it. The rescore job now reconciles it first, per account and without a migration (`ReconcileLearnedBase`): it
+  rescores the learner's window (30 dates through today and the day before) with the base in use and runs the
+  estimate on those rows. A confirmed estimate is stored as the weekly one is; an unconfirmed one is dropped
+  (`sleep_base_learned_min` / `_at` cleared) and a base not set by hand returns to 460. A base set by hand is never
+  changed, though its unconfirmed estimate is dropped too, so turning manual off cannot bring it back. The 455-day
+  range then runs with the base this leaves. It also resets a base learned from a watch the account no longer wears
+  (fewer than 14 measured nights in 30 days): the rule is "confirmed by measured nights", and the weekly estimate
+  learns again once there are enough. When the base moves and the range is shorter than the window (`-days` below
+  31), the range starts at the window, so no day keeps the old base. Each step sets absolute values from the rows it
+  reads, so a retry is safe, but not always a no-op: the window is scored with the base in use before the estimate,
+  and the base reaches recovery through sleep performance, so a rerun after the range was scored with the new base
+  can end on another base for an account whose nights sit at the recovery threshold of 67 (code-reviewer). Accepted:
+  either base is one the rows of that run support, and the weekly estimate reads the rescored rows on Sunday. The
+  weekly estimate keeps its "too few nights keeps the base" rule (D67).
 - **Rollback.** Revert D340 and rescore with the restored model to restore the previous scores and history inputs.
   The optional API field can be absent, and the existing JSON keys need no migration.
 
@@ -9779,6 +9795,17 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   is 40 ms with or without stored empty rows.
 - **What moves.** Baselines, calibration, debt, need and scores that use them can change after a rescore.
   The planner changes on read. The decay and window lengths stay fixed. Recalibration of the decay remains open.
+- **The learned base's window (Codex #311 r1, finding 4).** The estimate's candidates are the 30 dates through
+  today; the day before them is read for its strain only, so the oldest night is judged like the others (it used to
+  count as after an easy day).
+- **RYFT Age (Codex #311 r1, finding 2).** The calendar window also moves the resting-HR fallback (the baseline mean
+  on a day without its own resting HR) behind Strain and the heart-zone minutes. RYFT Age's input floor
+  (`ryftage.FirstZoneModel`) is now 2026.12.3, not 2026.12.1: a day row of an older model is unrescored, so a stored
+  week whose window holds one is served as stored (D339's hold) until the rescore reaches all 91 days, and a
+  partially rescored week never mixes the two fallbacks. Chosen over keeping the old row-count fallback for the zone
+  input: that would keep a second history read and a rule nothing else uses, for one rollout. The cost is that
+  stored weeks wait for the rescore after the deploy, as they did for 2026.12.1. The API's heart-zone keys keep
+  their 2026.12.1 floor (`scoring.HeartZoneModel`): a single day mixes nothing.
 - **Rollback.** Revert the calendar bounds and rescore with the restored model. Both models read the same rows.
 
 ## D342 — Use one source per overnight signal (A-23, 2026-12-02)
@@ -9788,8 +9815,12 @@ then each hit read again in the code. The triage is in `docs/work/2026-11-30-aik
   that type, with ties ordered by source name. Resting HR continues to use D351.
 - **Vector.** Three watch readings at 42 ms and 24 ring readings at 70 ms previously gave 66.9 ms.
   Ring sleep gives 70.0 ms, watch sleep gives 42.0 ms, and a night without sleep gives 70.0 ms.
-- **What moves.** Overnight readings, their baselines, Recovery and Readiness may change on multi-device nights.
-  Comparing readings from different devices on successive nights remains open.
+- **Unusable readings (Codex #311 r1, finding 3).** A reading ≤ 0 is none: it neither ranks a source nor enters the
+  mean, and a night with no usable reading has `null`. Five zeros from the sleep winner beside two ring readings of
+  55 and 57 ms gave 0.0 ms; they now give 56.0. The wearable-night rule (`wearableNightSQL`) needs `hrv_ms > 0`, so a
+  stored 0 from an older model makes no wearable night.
+- **What moves.** Overnight readings, their baselines, Recovery and Readiness may change on multi-device nights
+  and on nights with zero readings. Comparing readings from different devices on successive nights remains open.
 - **Rollback.** Revert the source selection and rescore with the restored model to return to pooled readings.
 
 ## D343 — Use the profile sex for heart-rate strain (RFT-183, 2026-12-02)

@@ -80,3 +80,26 @@ Rules sound; walk terminates; SQL valid on PG 11+; `overnightMean` deterministic
   through `StrainSex`; nil under every published version; tests catch a listed version without the profile-body
   text and pin the open path; user texts claim no use of sex today. Remaining: coaching's n2r sex read without a
   consent check (medium, pre-existing: its own ticket, D343); D343 now says the policy PR also updates the test pin.
+
+## Round 4: Codex review of c9464b1 (r1)
+
+Source: the architect's `docs/work/2026-11-29-codex-reviews/plattform311-c9464b1-r1.md` (root workspace).
+
+| # | Level | Finding | Test (fails on c9464b1) | Fix |
+| --- | --- | --- | --- | --- |
+| 1 | high | the rescore keeps a sleep base learned from phone nights when the new learner is insufficient | `TestRescoreResetsALearnedBaseThatMeasuredNightsCannotConfirm` (PG, cmd/scoring) | 360b784d: `ReconcileLearnedBase` before the range; `store.ResetLearnedBase` |
+| 2 | medium | RYFT Age weeks can mix two resting-HR fallbacks while the rescore is partial | `TestAgeTreatsRowsBeforeTheZoneFallbackChangeAsUnrescored` (ran red on c9464b1) | f415f215: `ryftage.FirstZoneModel` = 2026.12.3 (D339's hold) |
+| 3 | medium | a zero reading wins the overnight source | `TestOvernightMeanSkipsUnusableReadings` (ran red on c9464b1), `TestWearableNightNeedsAPositiveHRV` (PG) | 9161d990: drop readings ≤ 0; `hrv_ms > 0` |
+| 4 | medium | the learned-base window loses the oldest night's prior-day strain | `TestEngineLearnedBaseReadsTheStrainBeforeItsWindow` (PG), `TestLearnedSleepBaseReadsTheDayBeforeItsWindow` | 360b784d: one extra date for strain only |
+
+The PG tests could not run in this session (no local Postgres reachable); traced by hand and by code-reviewer, CI runs them.
+Golden files do not move (generated overnight values are all positive; the generator never runs the estimate).
+
+- **code-reviewer:** no blockers.
+
+| # | Level | Finding | Disposition |
+| --- | --- | --- | --- |
+| 1 | should | "a rerun repeats it to the same base" is false: the window is scored with the base in use, which moves recovery on borderline nights | fixed: the comment, D340 and OPERATIONS say a rerun reconciles again from the rescored rows and can end on another base for such an account |
+| 2 | nit | `rescore -days` < 31 leaves window days scored with the old base after a change | fixed: a changed base widens a shorter range to the window |
+| 3 | nit | the store test stub still admits 2026.12.1 | fixed: the stub's floor is `ryftage.FirstZoneModel` |
+| 4 | nit | `age_rebuild_test.go` comment says 2026.12.1 | fixed |

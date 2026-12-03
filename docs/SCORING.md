@@ -20,7 +20,7 @@ scoring never sums or mixes sources that overlap; it picks one.
 | --- | --- | --- | --- |
 | `heart_rate`, `steps`, `active_energy`, `basal_energy` | each sample type, each clock hour | the source with the most samples in that hour; tie: the name that sorts first | `DedupSources` |
 | sleep segments | one night (the night window of a day) | the source with the most asleep minutes (deep + core + REM + asleep), then the most minutes overall, then the name. A source with time in bed and no asleep minutes ranks by the union of its in-bed intervals | `DedupSleepSources` |
-| `hrv_sdnn`, `respiratory_rate`, `spo2` | each signal, in the overnight window | the sleep source when it has samples of that signal; otherwise the most samples, ties to the name that sorts first | `overnightMean` (D342) |
+| `hrv_sdnn`, `respiratory_rate`, `spo2` | each signal, in the overnight window | the sleep source when it has usable samples of that signal; otherwise the most usable samples, ties to the name that sorts first. A reading ≤ 0 is unusable: it neither ranks a source nor enters the mean, and a night with none usable has no value | `overnightMean` (D342) |
 | workouts, **same source** | copies of one recording: same `source`, same `activity`, \|Δstart\| ≤ 120 s **and** \|Δend\| ≤ 120 s **and** an overlap ≥ 50 % of the shorter one, connected components | the copy uploaded last (`created_at`), tie: the higher `id`; ingest **deletes** the others | `workoutdup.SameWorkout`, `FoldClusters` |
 | workouts, **different sources** | recordings of one activity: different `source`, same `activity` (or either is `other`), overlap ≥ 80 % of the shorter one | a specific activity before `other`, then ≥ 2 heart-rate samples **from its own source** inside its window, then the longer one, then the lower `id`; scoring **hides** the others (`duplicate_of`) | `workoutdup.CrossSourceDuplicates` |
 
@@ -302,10 +302,11 @@ Model and weights: Lee, Esmaeilpour et al., arXiv:2611.08568v1 (2026), effective
 **still open** (the PDF lies outside this repository). A missing input is 0 years with the weights unchanged.
 
 - **Window (D333):** E a finished local day (yesterday for the headline, a Sunday for a stored week); 91 days in 13
-  seven-day blocks back from E; a complete day has steps > 0 and a main night (a device night from model ≥ 2026.12.1, else the check-in); a valid
+  seven-day blocks back from E; a complete day has steps > 0 and a main night (a device night from model ≥ `ryftage.FirstZoneModel`, else the check-in); a valid
   week ≥ 2 complete days; `ok` ≥ 5 valid weeks, `preliminary` 2–4, else `locked`. **Unavailable** unless
   `model.RyftAgeAdult(year(E), birth_year)` (certainly 18 on E); `locked` without a birth year.
-- **Inputs (D339):** RYFT Age reads resting HR, device nights and heart-zone keys from model ≥ 2026.12.1.
+- **Inputs (D339):** RYFT Age reads resting HR, device nights and heart-zone keys from model ≥ 2026.12.3
+  (`ryftage.FirstZoneModel`; 2026.12.1 until 2026.12.3 moved the resting-HR fallback behind the zone minutes, D341).
   Scoring takes the latest positive resting-HR reading on the local date, falling back to the previous date's
   latest positive reading for daily scoring (two positive readings at that instant: the higher, so row order never
   decides, `lastRestingHR`). RYFT Age admits only positive readings from the date itself and is
@@ -371,8 +372,9 @@ holds a current consent to a version in `model.NamesRyftAge` **and** the account
 `model.RyftAgeAdult(year(day), birth_year)`, i.e. `year(day) − birth_year ≥ 19` by the day's local calendar year
 (`scoring.heartZoneGrant`, `TestHeartZoneGrantAdultRule`: born 2008, no key through 2026-12-31, keys from 2027-01-01).
 The grant travels with the row (`store.ScoreRow.HeartZoneGrant`); `UpsertDailyScore` rechecks the grant and the birth
-year under `lockApply`, as `active_min`. A day also needs heart-rate data. The API and RYFT Age read
-the keys only from model 2026.12.1 or later, so previous ambiguous zeroes and overlaps are excluded until rescored.
+year under `lockApply`, as `active_min`. A day also needs heart-rate data. The API reads
+the keys only from model 2026.12.1 or later, RYFT Age only from 2026.12.3 (`ryftage.FirstZoneModel`, whose resting-HR
+fallback its weeks must not mix with an older one), so previous ambiguous zeroes and overlaps are excluded until rescored.
 The grant gate applies independently of `age.enabled` and `CONSENT_ENFORCE`. Pins: `TestHeartZoneMinutes` (every row of D334's table);
 the wiring (the night, the 48-h lookback, hidden duplicates, `rhr`/`maxHR`) `TestHeartZoneOverlappingWorkouts` and,
 on Postgres, `TestEngineHeartZoneWiring` (140 heart-zone and 59 awake minutes on one day); missing versus measured
@@ -811,15 +813,22 @@ around the same times → 85, ± 45 min → 55.
 **Learned baseline.** Every Sunday from **04:00** local (scoring's 15-minute pass, once
 per user and Sunday; skipped when the last estimate is younger than 6 days):
 
-1. take the last **30 calendar days** through today;
+1. take the last **30 calendar days** through today, and the day before them for its strain only;
 2. a measured night *qualifies* when that morning's recovery is **≥ 67** and the day before had a
-   strain **< 10** (no score that day counts as easy);
+   strain **< 10** (no score that day counts as easy; the oldest night's day before is the extra
+   day read in step 1, `TestLearnedSleepBaseReadsTheDayBeforeItsWindow`);
 3. with at least **14** measured nights and **7** qualifying ones, the estimate is the
    median minutes asleep of the qualifying nights, clamped to **360–570**;
 4. it is stored as `sleep_base_learned_min` / `_at`. Unless the user set the baseline by
    hand (`sleep_base_source = manual`, which wins), it becomes `sleep_base_min` with
    source `learned`, and when that value moved the **last 7 days** are rescored in the
    same process, oldest first.
+
+With too few nights the weekly estimate keeps the stored one. The rescore job does not (D340): before an
+account's range it rescores the learner's window and runs the estimate on it (`ReconcileLearnedBase`); an estimate
+the measured nights cannot confirm is dropped (`sleep_base_learned_min` / `_at` cleared) and a base not set by hand
+goes back to 460, so the range is scored with it. A base set by hand stays
+(`TestRescoreResetsALearnedBaseThatMeasuredNightsCannotConfirm`).
 
 `scoring learn-baselines` runs the estimate for every user at once (`OPERATIONS.md`).
 `PATCH /v1/me` with `sleep_base_min` makes the source `manual`; `sleep_base_manual:
@@ -1480,7 +1489,7 @@ digest and the field digest did not (CI runs it: the `golden-guard` job).
 
 | Version | Date | What moved | Decisions |
 | --- | --- | --- | --- |
-| 2026.12.3 | 2026-12-02 | Time in bed alone gives estimated Sleep. Recovery and Readiness use the available measured signals. Today uses the wearable-night rule for its strain target. Baselines and Sleep history follow calendar dates. Each overnight signal uses one source. Strain and Fitness workout loads use the profile sex only under a policy version that names sex for strain (`model.NamesSexInStrain`, empty today), else the midpoint, so every account moves to the midpoint for now (S1: men 14.4 → 14.9, women 14.4 → 14.9); once sex counts, a sex change moves stored days only after a recompute or rescore. Rescore 455 days after the deploy. | D340, D341, D342, D343 |
+| 2026.12.3 | 2026-12-02 | Time in bed alone gives estimated Sleep. Recovery and Readiness use the available measured signals. Today uses the wearable-night rule for its strain target. Baselines and Sleep history follow calendar dates. Each overnight signal uses one source, from its readings above 0. RYFT Age admits day inputs from this model on (`ryftage.FirstZoneModel`: the resting-HR fallback behind the zone minutes moved), so a stored week waits until its whole window is rescored. The rescore resets a learned sleep base the measured nights cannot confirm before it scores the range. Strain and Fitness workout loads use the profile sex only under a policy version that names sex for strain (`model.NamesSexInStrain`, empty today), else the midpoint, so every account moves to the midpoint for now (S1: men 14.4 → 14.9, women 14.4 → 14.9); once sex counts, a sex change moves stored days only after a recompute or rescore. Rescore 455 days after the deploy. | D340, D341, D342, D343 |
 | 2026.12.2 | 2026-12-02 | Latest positive resting HR, one highest-BPM reading per timestamp after source selection, no measured minutes from zero-only heart rate, and union-based ranking of in-bed-only sources. Rescore chunks walk civil dates and scoring resolves each date's local bounds. Sleep and nap cutoffs are the civil date's local clock times (a skipped time is the transition, a repeated one its first occurrence), so consecutive days' windows tile across DST (RFT-186 F2); this moves `sleep`, nap credit and sleep need (and the Sleep and Recovery that follow) only on days with a local clock change. Workout `trimp` is unchanged (RFT-186 F3's split was reverted, D351 item 3). The input-admission floor stays at 2026.12.1. Rescore 455 days after the deploy (RYFT Age stays on meanwhile: 2026.12.1 days are admitted). | D351 |
 | 2026.12.1 | 2026-12-02 | Heart-zone keys are absent without heart rate (a 0 reading or a 0 average is missing, not measured; two samples at one instant do not hide a workout's average), and overlapping average-only workouts and sampled time count once. RYFT Age's heart-zone average leaves out days without heart rate; steps and sleep still use them. RYFT Age uses each day’s own resting heart rate and, for in-bed-only nights, the union of the time-in-bed records (`details.sleep_in_bed_union_min`: overlapping records count once; the sleep columns keep the sum). Details record both kinds of provenance. The two day keys and RYFT Age’s resting HR and device sleep inputs require this model or later. Rescore 455 days before enabling RYFT Age; a stored RYFT Age week is kept as stored until its window is rescored. `affects`: `[]`. | D339 |
 | 2026.11.3 | 2026-11-30 | Heart-zone minutes per day: `details.heart_zone_minutes` and `details.hr_minutes_awake` (see Heart-zone minutes per day), written only under a consent that names RYFT Age (`model.NamesRyftAge`, empty until 2026-12-01, D337) and for `year(day) − birth_year ≥ 19`. No stored score or trend metric moves; the golden files change only in `model_version` (no golden consent names RYFT Age). Rescore: the routine one after the deploy (moves `model_version`, fills no key); the one that fills the keys runs once 2026-12-01 is in force (every consenting account, 400 days; OPERATIONS → Rescoring). `affects`: `[]`. | D334, D336 |

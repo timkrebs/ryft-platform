@@ -3972,6 +3972,16 @@ last 30 days, oldest first; the log shows `user rescored … n of N`, then `resc
 
 Model 2026.12.3 needs the same one-off 455-day rescore after deploy as 2026.12.2.
 
+**The learned sleep base goes first (D340).** Before an account's range, the job reconciles its learned sleep base
+with the current learner (`scoring.ReconcileLearnedBase`, no migration): it rescores the learner's 31 dates through
+today with the base in use, then learns from them. An estimate the measured nights confirm is stored as the weekly
+estimate stores it; one they cannot confirm (an older model learned it from phone nights, D340) is dropped, and a
+base not set by hand goes back to the default 460. A base set by hand is never changed. The range then runs with
+the base this leaves (when the base moved, a `-days` below 31 is widened to the window). The log line `sleep baseline
+reconciled` carries the `outcome` (`applied`, `kept`, `reset`, `insufficient`), never minutes. A rerun is safe and
+repeats both steps from the rows the first run left; an account whose nights sit at the recovery threshold can end on
+another base then (D340).
+
 **Every account on GCP: a one-off Cloud Run job (D337).** `scoring rescore` runs as a Cloud Run job
 (`CLOUD_RUN_JOB`: no push identity, no `GCP_PROJECT`; `DATABASE_URL` and the password are all it
 reads) with the live scoring image, scoring's own service account and database role. The operator
@@ -4002,7 +4012,8 @@ job runs each user's range as consecutive chunks of at most 400 days, oldest fir
 one of 55; the log line `user rescored` carries `chunks`).
 
 **Stored weeks wait for their window.** The age read leaves a stored week as it is, neither rewriting nor deleting
-it, while any of its 91 window days still has a day row scored before model 2026.12.1; a week that was never stored is
+it, while any of its 91 window days still has a day row scored before model 2026.12.3 (`ryftage.FirstZoneModel`;
+2026.12.1 until 2026.12.3 moved the resting-HR fallback behind the zone minutes, D341); a week that was never stored is
 computed from what exists. Until the rescore has reached a week's window, the app sees the week as stored; once it
 has, the next read rewrites it under the new model (and deletes it only if its inputs now say so). A run that stopped
 part way (a `failed` above 0, a job timeout) is retried with the same command: the weeks whose windows the earlier

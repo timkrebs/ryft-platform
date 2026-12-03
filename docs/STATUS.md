@@ -10,6 +10,11 @@
   Banister's coefficients by sex only under a policy version that names sex for strain (`model.NamesSexInStrain`,
   empty), so every account gets the midpoint for now (S1: men and women 14.4 → 14.9; 15.3 for women only later).
   Golden files regenerated on CI's Postgres and reviewed value by value (`docs/work/2026-12-02-audit-p2`).
+- **Codex r1 fix round (2026-12-03).** The rescore job reconciles the learned sleep base first: one the measured
+  nights cannot confirm goes back to 460 (a manual base stays), and the 455 days are scored with it (D340). The
+  estimate's oldest night reads the strain of the day before its window (D341). RYFT Age admits day inputs from
+  2026.12.3 only, so a stored week waits for its whole window to be rescored (D341). Overnight readings ≤ 0 are
+  dropped and a wearable night needs `hrv_ms > 0` (D342). No golden value moved.
 - **Open.** The strain scale's anchors on the female curve (D343). Nutrition's strain budget still uses the male
   reference, so women's and unspecified accounts' refuel targets move (D343, owner's call). The MORNING_SCORE push
   stops on phone-only in-bed nights (D340). The privacy policy PR that names sex for strain (the §3 sentence plus
@@ -17,7 +22,9 @@
   under the 13 Dec–1 Jan model freeze the owner decides. The iOS app must show a `null`
   recovery/readiness as "no score" and label `sleep_estimated` nights.
 - **On merge.** `deploy.yml` runs the migrate job (no new migration) and rolls the services; then the one-off job
-  with `--args=rescore,-days,455` per OPERATIONS.md → Rescoring → Every account on GCP. No flag change.
+  with `--args=rescore,-days,455` per OPERATIONS.md → Rescoring → Every account on GCP (it reconciles each
+  account's learned sleep base first; log `sleep baseline reconciled`). Until it has run, stored RYFT Age weeks are
+  served as stored. No flag change.
 
 ## RFT-186 RYFT Age follow-ups before testers (2026-12-02, D351, PR #306)
 
