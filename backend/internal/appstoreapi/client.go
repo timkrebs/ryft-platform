@@ -161,6 +161,8 @@ func (c *Client) request(ctx context.Context, environment, method, path string, 
 	}
 	defer res.Body.Close()
 	switch {
+	case res.StatusCode == http.StatusNotFound && retryableNotFound(res.Body):
+		return ErrUnavailable // Apple asks for a retry: not an answer
 	case method == http.MethodPut && (res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusNotFound):
 		return ErrRefused
 	case res.StatusCode == http.StatusNotFound:
@@ -176,6 +178,24 @@ func (c *Client) request(ctx context.Context, environment, method, path string, 
 		return ErrUnavailable
 	}
 	return nil
+}
+
+// retryableNotFound reports whether a 404's body carries one of Apple's retryable error codes: 4040002
+// (AccountNotFoundRetryableError), 4040004 (AppNotFoundRetryableError) and 4040006
+// (OriginalTransactionIdNotFoundRetryableError). Apple answers those while its own data is not ready, so they
+// are no statement that the subscription does not exist. An unreadable body is a definite 404.
+func retryableNotFound(body io.Reader) bool {
+	var e struct {
+		ErrorCode int `json:"errorCode"`
+	}
+	if json.NewDecoder(io.LimitReader(body, 4<<10)).Decode(&e) != nil {
+		return false
+	}
+	switch e.ErrorCode {
+	case 4040002, 4040004, 4040006:
+		return true
+	}
+	return false
 }
 
 func (c *Client) jwt(now time.Time) (string, error) {

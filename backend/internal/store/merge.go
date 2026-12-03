@@ -121,7 +121,7 @@ func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool,
 	if dryRun {
 		return res, nil
 	}
-	if err := eraseUser(ctx, tx, from); err != nil {
+	if err := s.eraseUser(ctx, tx, from); err != nil {
 		return res, fmt.Errorf("erase merged account: %w", err)
 	}
 	return res, tx.Commit(ctx)

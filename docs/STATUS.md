@@ -12,11 +12,15 @@
   grant, revoke, unbind, link and read, the purge, and a per-tick reconcile batch.
   Codex drafted. Lead behaviour review, `security-privacy-reviewer` and `code-reviewer`, with a re-check
   (`docs/work/2026-12-03-plus-entitlement/review.md`).
-- **Open.** Codex r1/r2 (the architect). Contract questions are in the PR body: relinking after a mistaken link,
-  deletion (erase or unbind), Apple's "not found" on the transactions route, and a lifetime product. The Postgres
-  tests ran first in CI.
+- **Codex r1 (2026-12-04).** Five findings, all confirmed by tests that failed on `7e7acbf` (draft #325), are now
+  fixed. The link checks the latest stored token; renewal info counts per period; the reconcile runs after a local
+  expiry; the audit holds no transaction IDs; the signature must decode to 64 bytes. The owner's two decisions are
+  in: on deletion only a keyed hash stays (`plus_erased`, `PLUS_ERASURE_KEY`), and Apple's "not found" answers
+  `409 plus_purchase_not_found`.
+- **Open.** Codex r2 (the architect). Support relinking after a mistaken link is a follow-up after B2. The owner's
+  lawyer decides how long the erasure hash is kept.
 - **On merge.** **Apply Terraform first**: `terraform -chdir=infra/gcp plan`, then `apply`. That creates the
-  `appstore-key-p8` container, `ryft-plus-changed` and `ryft-dlq-api`, and their subscriptions. Then `deploy.yml`
+  `appstore-key-p8` and `plus-erasure-key` containers, `ryft-plus-changed` and `ryft-dlq-api`, and their subscriptions. Then `deploy.yml`
   runs migrate (0098, 0099) and rolls `api`. The owner's App Store Connect, product ID, notification URL and key
   steps are in the PR body and in [OPERATIONS → RYFT Plus](OPERATIONS.md#ryft-plus).
 

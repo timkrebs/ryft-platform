@@ -30,8 +30,19 @@ func Current(periods []model.PlusPeriod) model.PlusPeriod {
 	return current
 }
 
+// RenewalFor returns the renewal info that describes the period p: the info Apple signed while p was current.
+// Info signed before p began belongs to an earlier period (a billing retry of the one before, say), so it counts
+// as unknown, the zero renewal (D365, RFT-144 Codex r1 X2).
+func RenewalFor(p model.PlusPeriod, r model.PlusRenewal) model.PlusRenewal {
+	if !r.SignedAt.IsZero() && r.SignedAt.Before(p.PurchaseAt) {
+		return model.PlusRenewal{}
+	}
+	return r
+}
+
 // Status classifies a purchase period for the entitlement and the operator read.
 func Status(p model.PlusPeriod, r model.PlusRenewal, s Settings, now time.Time) string {
+	r = RenewalFor(p, r)
 	switch {
 	case !s.Counts(p):
 		return "not_counted"
@@ -67,7 +78,7 @@ func Entitlement(purchases []model.PlusPurchase, grant *time.Time, settings Sett
 			continue
 		}
 		p := Current(purchase.Periods)
-		r := purchase.Renewal
+		r := RenewalFor(p, purchase.Renewal)
 		status := Status(p, r, settings, now)
 		if status != "active" && status != "grace" {
 			continue

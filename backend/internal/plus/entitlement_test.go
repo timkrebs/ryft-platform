@@ -161,6 +161,32 @@ func TestTransactionAnswerOrderD365(t *testing.T) {
 	}
 }
 
+func TestRenewalForKeepsOnlyInfoSignedForThePeriod(t *testing.T) {
+	start := time.Unix(1800000000, 0).UTC()
+	grace := start.Add(time.Hour)
+	p := model.PlusPeriod{PurchaseAt: start}
+	for _, tc := range []struct {
+		name string
+		r    model.PlusRenewal
+		kept bool
+	}{
+		{"none known", model.PlusRenewal{}, true}, // the zero renewal stays the zero renewal
+		{"signed before the period", model.PlusRenewal{SignedAt: start.Add(-time.Nanosecond), WillRenew: true, BillingRetry: true, GraceEnd: &grace}, false},
+		{"signed at its start", model.PlusRenewal{SignedAt: start, BillingRetry: true, GraceEnd: &grace}, true},
+		{"signed during it", model.PlusRenewal{SignedAt: start.Add(time.Minute), WillRenew: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RenewalFor(p, tc.r)
+			if tc.kept && (got.SignedAt != tc.r.SignedAt || got.WillRenew != tc.r.WillRenew || got.BillingRetry != tc.r.BillingRetry || got.GraceEnd != tc.r.GraceEnd) {
+				t.Fatalf("renewal info of the period was dropped: %+v", got)
+			}
+			if !tc.kept && (!got.SignedAt.IsZero() || got.WillRenew || got.BillingRetry || got.GraceEnd != nil) {
+				t.Fatalf("renewal info of an earlier period was kept: %+v", got)
+			}
+		})
+	}
+}
+
 func TestMay(t *testing.T) {
 	features := map[string]bool{"coach.note": true, "coach.ask": false}
 	if May(model.Plus{}, features, "coach.note") || !May(model.Plus{Active: true}, features, "coach.note") ||

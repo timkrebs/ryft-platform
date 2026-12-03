@@ -143,8 +143,13 @@ RING_SERVICES = ("api", "ingest")
 GARMIN_SECRET_ENV, GARMIN_SECRET = "CONNECT_GARMIN_CLIENT_SECRET", "connect-garmin-client-secret"
 APPSTORE_KEY_ENV, APPSTORE_SECRET = "APPSTORE_KEY_P8", "appstore-key-p8"
 APPSTORE_IDS = ("APPSTORE_ISSUER_ID", "APPSTORE_KEY_ID")
+# PLUS_ERASURE_KEY: the HMAC key (base64 of 32 random bytes) for the hashes of Apple's original transaction ids
+# kept after an account deletion. Optional like the App Store key, pinned by number once the owner added a
+# version, never plain env, and required once the App Store key is pinned (selling needs the erasure hash).
+ERASURE_KEY_ENV, ERASURE_SECRET = "PLUS_ERASURE_KEY", "plus-erasure-key"
 OPTIONAL_SECRET_ENV = {"api": {"POSTHOG_PROJECT_KEY": "posthog-project-key", RING_ENV: RING,
-                               GARMIN_SECRET_ENV: GARMIN_SECRET, APPSTORE_KEY_ENV: APPSTORE_SECRET},
+                               GARMIN_SECRET_ENV: GARMIN_SECRET, APPSTORE_KEY_ENV: APPSTORE_SECRET,
+                               ERASURE_KEY_ENV: ERASURE_SECRET},
                        "ingest": {RING_ENV: RING}}
 # Plain env a file may hold or leave out, any non-empty value: Garmin's client id (phase 2, with the pin).
 GARMIN_ID_ENV = "CONNECT_GARMIN_CLIENT_ID"
@@ -158,7 +163,8 @@ FAKE_RE = re.compile(r"CONNECT_FAKE(?:_[A-Z0-9_]*)?")
 ACCESSORS = {**{f"db-password-{s}": {s, "migrate"} for s in SERVICES}, "db-password-owner": {"migrate"},
              "supabase-secret-key": {"api"}, "admin-api-key": {"api"}, "apple-key-p8": {"api"},
              "apns-key-p8": {"notify"}, "data-key": {"api"}, "otlp-token": set(SERVICES),
-             "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}, APPSTORE_SECRET: {"api"}}
+             "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}, APPSTORE_SECRET: {"api"},
+             ERASURE_SECRET: {"api"}}
 P5 = ("ALLOW_INSECURE_APIKEY_AUTH", "API_KEY", "USER_ID", "ALLOW_INSECURE_PUSH", "PORT")
 P5_RE = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(P5) + r")(?![A-Za-z0-9_])")
 VERSION = re.compile(r"[1-9][0-9]*")
@@ -507,6 +513,8 @@ def check_env(name, env, want_plain, cfg):
     if plain.get("AUTH_MODE", "supabase") != "supabase":
         fail(where, f"AUTH_MODE={plain['AUTH_MODE']}: on Cloud Run only supabase (P5)")
     plains[name] = plain
+    if ERASURE_KEY_ENV in plain:
+        fail(where, f"{ERASURE_KEY_ENV} is a secret: a secretKeyRef to {ERASURE_SECRET} pinned by number, never a value")
     may_plain = OPTIONAL_PLAIN.get(name, ())
     for n in sorted(set(plain) - set(want_plain) - set(may_plain)):
         if not FAKE_RE.fullmatch(n):
@@ -539,6 +547,9 @@ def check_env(name, env, want_plain, cfg):
         ids = [bool(plain.get(k)) for k in APPSTORE_IDS]
         if any(ids + [key_set]) and not all(ids + [key_set]):
             fail(where, "the App Store key pin and both App Store IDs must be set together")
+        if key_set and ERASURE_KEY_ENV not in secrets:
+            fail(where, f"{APPSTORE_KEY_ENV} is pinned but {ERASURE_KEY_ENV} is not: selling needs the erasure hash, "
+                        f"pin {ERASURE_SECRET} together with the App Store key")
     return secrets
 
 

@@ -29,6 +29,8 @@ import (
 type Store struct {
 	pool  *pgxpool.Pool
 	rules ImportRules // the import's comparisons (WithImportRules)
+	// plusKey is the key of the Plus erasure hash (WithPlusErasureKey); empty: no hash is kept or checked.
+	plusKey []byte
 }
 
 // ErrNotFound is returned by single-row reads when the row does not exist.
@@ -184,9 +186,10 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 // its consent rows and the users row (the revision), so a delete that locked the users row first and then waited
 // for the consent rows would cross it and be aborted as a deadlock (40P01), either side (D319).
 //
-// RYFT Plus binds a purchase by locking the purchase row and then, through the foreign key, the users row; the
-// delete holds the users row and then deletes the purchase rows. Postgres aborts one of the two as a deadlock;
-// when it is the delete, it runs once more, as MergeUsers does (B2 review CR5).
+// RYFT Plus binds a purchase by locking the purchase row and then, through the foreign key, the users row (BindPlus,
+// and FinishPlusLink, which also takes the token rows FOR SHARE); the delete holds the users row and then locks and
+// deletes the purchase rows. Postgres aborts one of the two as a deadlock; when it is the delete, it runs once more,
+// as MergeUsers does (B2 review CR5, CR15).
 func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
 	err := s.deleteUser(ctx, id)
 	if isDeadlock(err) {
@@ -202,19 +205,25 @@ func (s *Store) deleteUser(ctx context.Context, id uuid.UUID) error {
 				return err
 			}
 		}
-		return eraseUser(ctx, tx, id)
+		return s.eraseUser(ctx, tx, id)
 	})
 }
 
 // eraseUser is DeleteUser's body, in the caller's transaction, which holds lockUser(id) and lockApply(id): the tombstone, the
 // lock on the users row, the Apple token and the connection tokens kept for their revocation, and every delete.
 // MergeUsers runs it on the account it merged away, so the move and the erasure commit together.
-func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
+func (s *Store) eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 	if _, err := tx.Exec(ctx, `INSERT INTO deleted_users (id) VALUES ($1) ON CONFLICT (id) DO NOTHING`, id); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id=$1 FOR UPDATE`, id); err != nil {
 		return err
+	}
+	// One keyed hash per purchase of the account survives it (D362), the unbound purchases that carry its tokens are
+	// deleted and hashed too, and its tokens leave other accounts' transactions; a merge moved the purchases and
+	// tokens already. Before plus_tokens is deleted.
+	if err := s.erasePlusPurchases(ctx, tx, id); err != nil {
+		return fmt.Errorf("erase Plus purchases: %w", err)
 	}
 	// An Apple refresh token moves, still encrypted, to the tombstone until
 	// Apple confirms its revocation (MarkAppleRevoked).

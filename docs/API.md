@@ -33,7 +33,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Today — the daily brief (D358–D361, served behind the flag; not served yet) | the stance (build, hold, ease, recover, paused), today's strain range, the fuel plan and what changed since yesterday, tonight's sleep window, the Why sheet (the reasons with their numbers and how sure the brief is), calibration progress, how yesterday went against it, up to two things to do; the app writes every sentence | `GET /v1/coach/brief[?day=]` (**Coach — the daily brief** below); behind `flags["today.recommendation"]`; a `404` without a `code` hides it; the notification: **Push notifications** → *The morning notification with the brief* |
 | Profile — Privacy: the coach's decision log (D361; not served before A3) | what each brief said and what the day turned out to be, as history and as the data export; deleted with a withdrawal and with the account | `GET /v1/coach/decisions?from&to` (**The decision log** below); whatever the flag, outside the beta gate; rows exist only under a consent to a version that names the log |
 | Today / Profile — RYFT Age (D333–D336, served behind the flag; not served yet) | an age in years from the last 91 days (the calendar age plus or minus the years each input is worth), its range and how sure it is, the years per input with where each came from and what is missing, what changing one habit would do, the 4-week trend, the weekly history (the export); locked with its progress, preliminary | `GET /v1/age` (**RYFT Age** under `GET /v1/age`); behind `flags["age.enabled"]`; from the calendar year the user turns 19 (`year − birth_year ≥ 19`; `unavailable` below); needs a consent to a privacy version that names RYFT Age (`403 consent_required`; 2026-12-01 is the first, D337); `DailyScore.heart_zone_minutes`, `DailyScore.hr_minutes_awake` (typed; the same two keys in `details`) and `POST /v1/recompute` after the grant |
-| RYFT Plus — the Plus introduction, Profile → Plus, Restore purchases (D362–D365, behind the flag; not served yet) | whether the account has Plus, from where (the App Store or a grant), until when, whether it renews, a billing grace period, a test (sandbox) purchase; which products to load from StoreKit; which features need Plus | `GET /v1/me` → `plus`; `GET /v1/config` → `plus`; `GET /v1/me/plus/token` before a purchase; `POST /v1/me/plus/transactions` after every verified transaction (**RYFT Plus** below); behind `flags["plus.enabled"]` |
+| RYFT Plus — the Plus introduction, Profile → Plus, Restore purchases (D362–D365, behind the flag; not served yet) | whether the account has Plus, from where (the App Store or a grant), until when, whether it renews, a billing grace period, a test (sandbox) purchase; which products to load from StoreKit; which features need Plus | `GET /v1/me` → `plus`; `GET /v1/config` → `plus`; `GET /v1/me/plus/token` before a purchase; `POST /v1/me/plus/transactions` after every verified transaction, and after Restore purchases (`409 plus_purchase_not_found`: "Plus could not be confirmed with the App Store", offer Restore purchases) (**RYFT Plus** below); behind `flags["plus.enabled"]` |
 | Fitness — load tiles (D304, D308) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
 | Nutrition — net energy (D304, D310) | intake, active and resting energy and the day's balance, what is missing, how sure it is, whether the day is still going | `GET /v1/days/{day}` → `score.energy`; `GET /v1/days?from&to` → `energy` per day (**Net energy** under `GET /v1/days`) |
 | Fitness — VO₂ max, heart-rate recovery, active time, zones, muscle freshness (D304, D309) | VO₂ max with its 7-day change, heart-rate recovery, active minutes, active kcal, the five heart-rate zones, a freshness figure per muscle | `GET /v1/days/{day}` → `score.vo2max`, `vo2max_delta_7d`, `hrr_bpm`, `active_min`, `score.active_kcal`, `strain.zone_min`, `muscles` (**Fitness tiles** under `GET /v1/days`) |
@@ -123,6 +123,7 @@ not on the message. Closed enum:
 | `plus_required` | `403` | Show the Plus introduction where offered. |
 | `plus_other_account` | `409` | Sign in to the account that owns the purchase or contact support. |
 | `plus_unlinked` | `409` | Contact support for a production purchase. For a test purchase, buy again through the app. |
+| `plus_purchase_not_found` | `409` | `POST /v1/me/plus/transactions` only: Apple answered that it knows no such subscription. Say Plus could not be confirmed with the App Store and offer "Restore purchases"; no automatic retry. |
 
 `request_id` equals the `X-Request-ID` response header. It is present on every error the
 services produce; decode it as optional anyway (a proxy in front may answer on its own).
@@ -163,7 +164,8 @@ on both `warn` acts as `on` (as for the import). They are in both tables above a
 `APIErrorCode`. A build that does not know them reads them as no `code`; it only meets them on the
 Connections routes, which it does not call.
 
-**RYFT Plus (D362, D365; not served yet).** Three `code`s come with RYFT Plus (**RYFT Plus** below). They join the
+**RYFT Plus (D362, D365; not served yet).** Four `code`s come with RYFT Plus (**RYFT Plus** below; the fourth,
+`plus_purchase_not_found`, since 2026-12-04). They join the
 two tables of this section and the mirror's `APIErrorCode` with the implementing PR (B2), which adds their constants:
 the tables are checked against the code, so they cannot be listed before it. The bodies, literally (B2 writes the
 `error` texts and pins them; branch on the `code`, never on the text):
@@ -183,6 +185,11 @@ the tables are checked against the code, so they cannot be listed before it. The
 { "error": "human-readable message", "code": "plus_unlinked", "request_id": "00000000-0000-7000-8000-000000000410" }
 ```
 
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "code": "plus_purchase_not_found", "request_id": "00000000-0000-7000-8000-000000000411" }
+```
+
 - **`plus_required` (`403`)**: a route or a field that needs Plus, for an account without it (`GET /v1/me` →
   `plus.active` is `false`). No route answers it yet; the coach's routes (C1) are the first. Do: show the Plus
   introduction where the app offers one (`flags["plus.enabled"]` is `true` and the feature's own flag is on), else hide
@@ -196,15 +203,25 @@ the tables are checked against the code, so they cannot be listed before it. The
 - **`plus_unlinked` (`409`)**: `POST /v1/me/plus/transactions` only. The purchase is genuine but carries no app account
   token of a live RYFT account and is bound to none (bought outside the app's purchase flow, an offer code redeemed in
   the App Store, or its account was deleted; D365): sending it proves nothing about who bought it, so it unlocks
-  nothing from the submission alone. Nothing changed for anyone. Do: say that this App Store purchase is not linked to
-  a RYFT account yet and that support can link it with the order ID from Apple's receipt e-mail (a test purchase cannot
-  be linked: buy again in the app); finish the StoreKit transaction; don't retry.
+  nothing from the submission alone. **A purchase whose account was deleted answers it from any account, even one
+  whose token the transaction carries, until support links it** (D362, D365: the deletion left a keyed hash of the
+  purchase, and a completed link removes it). Nothing changed for anyone. Do: say that this App Store purchase is not
+  linked to a RYFT account yet and that support can link it with the order ID from Apple's receipt e-mail (a test
+  purchase cannot be linked: buy again in the app); finish the StoreKit transaction; don't retry.
+- **`plus_purchase_not_found` (`409`; since 2026-12-04)**: `POST /v1/me/plus/transactions` only, at step 4 of the
+  order of answers. The server asked Apple (Get All Subscription Statuses) and Apple answered that it knows no such
+  subscription (not found). Nothing unlocks, nothing is bound, and the purchase's facts stay unconfirmed; nothing
+  unlocks until Apple confirms (a later notification, the status API on a later send, support). Do: finish the StoreKit
+  transaction; say that Plus could not be confirmed with the App Store and offer "Restore purchases"
+  (`AppStore.sync()`, then send every verified entry of `Transaction.currentEntitlements`); no automatic retry.
 
-**A code the build does not know** (these three for a build before them, any later one for every build) must never
+**A code the build does not know** (these four for a build before them, any later one for every build) must never
 fail the decoding of the error body: the mirror's `APIErrorBody` decodes `code` leniently (an unknown string is
 `code: nil`, kept as `rawCode`, with `error` and `request_id` intact), so the build falls back to the status: `403`
-as a built-in refusal, `409` as a conflict not to resend unchanged. Only builds with the Plus surface call the routes
-that answer the two `409`s.
+as a built-in refusal, `409` as a conflict not to resend unchanged. **A build from before 2026-12-04 reads
+`plus_purchase_not_found` as no code and branches on the `409`**: it does not resend the same request, and it
+finishes the transaction as it does for the other two. Only builds with the Plus surface call the routes that
+answer the three `409`s.
 
 | Status | `code` | When | Do |
 | --- | --- | --- | --- |
@@ -212,7 +229,7 @@ that answer the two `409`s.
 | `401` | — | The token is missing, malformed, expired, not signed by the project, or not a signed-in user's token, or the account was deleted (checked before routing, so any `/v1/*` path). `/v1/admin/*` has its own rules (Admin routes → Who may call): there a `401` also means a valid token that is not an operator's. | Refresh the session and send the request again once; a second `401` means sign in again (Authentication). A `503` is never a reason to sign out. |
 | `403` | `plus_required`, `invite_required`, `consent_required`, `import_not_enabled`, `app_attest_required`, `mfa_required`, or none | Changing a built-in exercise, plan or behavior; and the `code`s of the table above: `invite_required` (no beta access), `consent_required` (sync, import, a connection's start or confirm, since D338 the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` (the Train `DELETE`s and reads are not refused for consent), a recovery check-in or a session RPE without consent to the current policy; since D306, a `PATCH /v1/me` that sets `sex` or `weight_kg` to a value without consent to a policy version that names them; a `null` is never refused, D316; D336, `GET /v1/age` without a consent to a version that names RYFT Age), `import_not_enabled` (the import is off for the account), `app_attest_required` (under `APP_ATTEST=on`, no valid app token); on `/v1/admin/*` only: `mfa_required` (no recent second factor), or no `code` for a route that needs the admin key | Without a `code` the target is a built-in: do not retry, drop the edit. With a `code`, act on it as in the `code` table: `invite_required` shows the invite screen, `consent_required` the consent screen and then sends again, `import_not_enabled` hides the import, `app_attest_required` gets a new app token and sends again once, keeping a refused write queued (never "drop the edit"). `mfa_required` is never sent to the app: the operator's page runs the TOTP challenge and sends again. |
 | `404` | `app_attest_key_unknown`, `unknown_provider`, or none | Resource does not exist or is not the user's (`/v1/workouts/{id}`, exercises, plans, sessions), or unknown route or method; `POST /v1/app-attest/token` only: `app_attest_key_unknown` (the `key_id` is not one of the account's keys); `POST /v1/me/connections/{provider}/start` and `/confirm` only: `unknown_provider` (the provider is not served or not enabled for the account) | Branch on the `code` first. `app_attest_key_unknown`: drop the `key_id`, attest a new key, then get a token. `unknown_provider`: hide that provider's Connect entry. Without a `code` the resource is gone or not the user's: do not retry, drop the local reference and refresh the list. An unknown route or method is a `404` too: the app is newer than the server (on `POST /v1/app-attest/challenge`: App Attest is not live, send no app token). **Exception, the recovery writes and status** (`PUT /v1/recovery/checkins/{date}`, `GET /v1/recovery/status`, `PUT /v1/workouts/{id}/rpe`; served from 2026-11-27 behind `recovery.checkin`): a `404` without a `code` there means the feature is off for the account or the server is older: hide it, and never drop the workout or other local data. **The same for `GET /v1/age`** (RYFT Age, D336, behind `age.enabled`): hide it. **The same for `GET /v1/coach/brief`** (the daily brief, D358, behind `today.recommendation`, not served yet): a `404` without a `code` hides the card and the Why sheet, and drops nothing local; on `GET /v1/coach/decisions` it only means a server older than the implementation: hide the history. |
-| `409` | `plus_other_account`, `plus_unlinked`, `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` is never sent to the app. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. |
+| `409` | `plus_other_account`, `plus_unlinked`, `plus_purchase_not_found`, `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection); `POST /v1/me/plus/transactions` only: `plus_other_account`, `plus_unlinked` and `plus_purchase_not_found` (Apple knows no such subscription; D365). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` is never sent to the app. The three Plus codes: as in the code table (Errors → RYFT Plus); `finish()` the transaction, don't resend it. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. |
 | `410` | `connect_expired` | `POST /v1/me/connections/{provider}/confirm` only (Connections): more than 10 minutes after the callback (a repeat of a confirm that worked included); the grant waiting for it is dropped. | Do not resend it. Read `GET /v1/me/connections`: connected, done; not connected, start again. |
 | `413` | — | Request body over the limit (32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB otherwise). | Do not resend unchanged. `POST /v1/sync`: send smaller pages. Anywhere else the app broke a limit it knows: split or shorten the request. |
 | `415` | — | A coaching relay fixture sends a missing, repeated or unsupported `Content-Type`. | Send one `Content-Type` matching the body. Use JSON for Garmin or JSON or form encoding for Suunto. |
@@ -1328,7 +1345,8 @@ An operator's grant:
 | A sandbox purchase for an account that is not on the allow-list of `flags["plus.enabled"]` when Plus is computed, or while the server refuses the sandbox (D364) | unlocks nothing; it counts while the account is on the allow-list (removed from it: off at the next read) |
 | A grant by the operator | on until its end date, independent of the store |
 | The purchase belongs to another RYFT account (D365) | unlocks nothing here; `409 plus_other_account` |
-| The purchase carries no live account's token and is bound to none (D365) | unlocks nothing from a submission; `409 plus_unlinked`; support links it after checking the buyer's order ID with Apple |
+| The purchase carries no live account's token and is bound to none (D365); or its account was deleted (the erasure hash, D362), even when the transaction carries a live account's token | unlocks nothing from a submission; `409 plus_unlinked`; support links it after checking the buyer's order ID with Apple |
+| Apple knows no such subscription when the server asks about an unconfirmed purchase (D365, step 4) | unlocks nothing, binds nothing; `409 plus_purchase_not_found`; the app offers "Restore purchases" |
 | A purchase the server holds no Apple-confirmed fact for, bought more than 24 hours ago (D365) | counts only once Apple confirms its current state (Apple's App Store Server API, or a later notification); until then nothing unlocks (`503`, sent again later); sending it again does not confirm it |
 | Plus ends | **nothing is deleted**: notes, reviews and everything else stay readable; only what needs Plus stops |
 
@@ -1337,12 +1355,20 @@ An operator's grant:
 without. No guardrail, target, reason, score, history or export is gated by Plus. A feature that needs Plus says so in
 `GET /v1/config` → `plus.features` and is refused with `403 plus_required` (Errors → RYFT Plus).
 
-**The account.** `DELETE /v1/me` deletes the account's purchase records, tokens and grants with everything else. It
-cannot cancel the App Store subscription: **before deleting, the app tells a user whose `plus.source` is `app_store`
-and `will_renew` is `true` to cancel it in the App Store** (Manage subscription) first; RYFT cannot do it. A new
-account restoring the same purchase gets `409 plus_unlinked` (its transactions carry the deleted account's token):
-support links it after checking the buyer's order ID with Apple (D365). When the operator merges two accounts, the purchases and the tokens
-move to the account that stays, and so does the grant (when both hold one, the one that ends later stays).
+**The account.** `DELETE /v1/me` erases the account's link to its purchases and every raw purchase identifier (Apple's
+original transaction ID, the transaction IDs, the app account token, the stored facts, the links and the notification
+rows), and the grants, with everything else. It cannot cancel the App Store subscription: **before deleting, the app
+tells a user whose `plus.source` is `app_store` and `will_renew` is `true` to cancel it in the App Store** (Manage
+subscription) first; RYFT cannot do it. **What remains is one keyed hash of Apple's original transaction ID per erased
+purchase** (HMAC-SHA256 under a key only the API holds; no account reference and no date at all). While it
+exists, no submission and no notification binds that purchase to any account, **even with a live account's own
+token**: `POST /v1/me/plus/transactions` answers `409 plus_unlinked` for it from any account, and nothing unlocks,
+until support links it after checking the buyer's order ID with Apple (a completed link removes the hash; D362, D365).
+So a user who deleted their account and subscribes again with the same Apple Account in the same subscription group,
+or restores, needs support once. Nothing in the answer tells the app that the purchase was erased: it is the same
+`409 plus_unlinked`. The hash has no expiry in the first release; how long it may be kept is for the owner's lawyer to
+decide. When the operator merges two accounts, the purchases and the tokens
+move to the account that stays (a merge leaves no hash), and so does the grant (when both hold one, the one that ends later stays).
 
 ### `PATCH /v1/me` — change settings
 
@@ -1882,7 +1908,7 @@ The answer's body, literally (a `Plus`):
 **What the server checks** (D363; a failure is `422` without a `code`, nothing stored): the JWS's certificate chain up
 to Apple's root pinned in the repository, the signature, that it is a signed transaction, the bundle ID (the app's),
 the environment (`Production` or `Sandbox`; a transaction signed by Xcode's local StoreKit testing fails here on every
-server), and the product ID (one of the configured Plus products, offered or retired). `signed_renewal_info` is
+server), the signature segment (it must decode to exactly 64 bytes, `r||s`; anything else is refused), and the product ID (one of the configured Plus products, offered or retired). `signed_renewal_info` is
 verified on its own (chain, signature, the kind): Apple's renewal info carries **no bundle ID**, so it is tied to the
 app through the transaction instead: its `environment` and `originalTransactionId` must equal the transaction's. The
 server keeps only the purchase facts D362 lists: the JWS itself is never stored, and its price, currency and
@@ -1912,19 +1938,30 @@ checks above:
    1); without one, the purchase stays with the account it is bound to (by an earlier token, or by support's link;
    rule 2). Another account: `409 plus_other_account`. **Bound to none: nobody gets it from this request**,
    `409 plus_unlinked` (its facts stay on the unbound record); support links a production purchase after checking
-   the buyer's order ID with Apple. A test (sandbox) purchase cannot be linked by support (Apple's order lookup is
+   the buyer's order ID with Apple. **A purchase whose account was deleted is bound to none** while its erasure hash
+   exists, **even when the transaction carries a live account's token** (rule 1 does not apply; `DELETE /v1/me`
+   above): the same `409 plus_unlinked`, from any account, until support links it. A test (sandbox) purchase cannot be linked by support (Apple's order lookup is
    production only): the tester buys again through the app, with the token.
 4. **Unconfirmed** (step 1) **or a provisional expiry** (step 2): the server asks Apple (Get All Subscription
    Statuses). Active, or in billing grace (`in_grace: true`): go on to step 5. Expired, billing retry without grace,
    or revoked: `200` with the caller's `Plus`, nothing unlocked. Apple cannot be asked now (no answer):
-   `503` with `Retry-After`, nothing unlocked.
+   `503` with `Retry-After`, nothing unlocked. **Apple answers that it knows no such subscription (not found):
+   `409 plus_purchase_not_found`** (since 2026-12-04): nothing unlocks, nothing is bound, the facts stay unconfirmed,
+   and nothing unlocks until Apple confirms (a later notification, the status API on a later send, support). The app
+   finishes the transaction, says that Plus could not be confirmed with the App Store and offers "Restore purchases";
+   no automatic retry.
 5. Otherwise the binding is made or kept and the answer is `200` with the caller's `Plus`.
 
 The server needs Apple's in-app purchase key for step 4 (and for the reconcile and support's link): it is a
 precondition of selling Plus beyond the allow-list (D365), so `503` for want of a key happens only in the pilot.
 
 Without `signed_renewal_info`, a subscription in its period counts as renewing (`will_renew: true`, `in_grace: false`)
-until renewal info arrives, from a later request or from Apple's notification. Facts are kept per transaction: the
+until renewal info arrives, from a later request or from Apple's notification. **Renewal info describes the period
+that was current when Apple signed it** (since 2026-12-04): it counts for the current period only when its
+`signedDate` is at or after that period's `purchaseDate`. Renewal info signed earlier (a billing retry or a grace
+period of an earlier period) is ignored for the new period, which counts as renewing (`will_renew: true`,
+`in_grace: false`) until newer renewal info arrives; so a fresh paid period activates despite an earlier billing
+failure. Facts are kept per transaction: the
 current period is the transaction with the latest `purchaseDate` (ties by `transactionId`), and `signedDate` orders
 only versions of the same object (a transaction re-signed with a revocation, a newer renewal info). An old transaction
 that Apple signs again at a restore never replaces a later period, and an older version never overwrites a newer one.
@@ -1935,7 +1972,8 @@ that Apple signs again at a restore never replaces a later period, and an older 
 | `400` | — | Not JSON, an unknown field, `signed_transaction` missing | A client bug; don't resend unchanged. Keep the transaction unfinished. |
 | `404` | — | `flags["plus.enabled"]` is off for the account, or the server is older | Keep the transaction unfinished (StoreKit offers it again at the next launch); show no purchase surface. Apple's notification still reaches the server. |
 | `409` | `plus_other_account` | The purchase belongs to another RYFT account (D365) | Say that this App Store subscription is linked to another RYFT account (never which); `finish()` it; don't retry. |
-| `409` | `plus_unlinked` | The purchase carries no live account's token and is bound to none (D365) | Say that it is not linked to a RYFT account yet and that support links it with the order ID from Apple's receipt e-mail (for a test purchase: buy again in the app); `finish()` it; don't retry. After support has linked it, `GET /v1/me` shows it. |
+| `409` | `plus_unlinked` | The purchase carries no live account's token and is bound to none (D365), or its account was deleted (the erasure hash, even with a live account's token) | Say that it is not linked to a RYFT account yet and that support links it with the order ID from Apple's receipt e-mail (for a test purchase: buy again in the app); `finish()` it; don't retry. After support has linked it, `GET /v1/me` shows it. |
+| `409` | `plus_purchase_not_found` | Step 4: the server asked Apple and Apple knows no such subscription (since 2026-12-04). Nothing unlocked, nothing bound, the facts stay unconfirmed | `finish()` it; say that Plus could not be confirmed with the App Store and offer "Restore purchases" (`AppStore.sync()`, then send `Transaction.currentEntitlements`); no automatic retry. |
 | `413` | — | Body over 64 KiB | A client bug: a JWS is a few KiB. Don't resend unchanged. |
 | `422` | — | Not a valid RYFT transaction: malformed, the chain, the signature, the kind, the bundle, the environment or the product fails (D363) | Keep the transaction unfinished; show "could not activate" with `request_id`; send it again at the next launch, not before (a server whose configuration is fixed then accepts it). |
 | `403`, `401`, `429`, `5xx` | as in Errors | The beta gate, App Attest, the bearer, the limits, the server; `503` also for an unconfirmed purchase Apple cannot be asked about now (step 4 above) | As in Errors. On `429` and `5xx` keep the transaction unfinished and send it again later. |
@@ -1947,7 +1985,7 @@ that Apple signs again at a restore never replaces a later period, and an older 
   `subscriptionGroupID` is `plus.subscription_group_id` (a retired Plus product is no longer offered but still renews)
   to this route, with the subscription's signed renewal info when StoreKit has it. StoreKit's own verification
   (`.verified`) is a precondition, not the decision: the server verifies again.
-- **Finish after the platform's answer**, not before: after `200` and either `409`. Leave it unfinished after `400`, `404`,
+- **Finish after the platform's answer**, not before: after `200` and any of the three `409`s. Leave it unfinished after `400`, `404`,
   `422`, `429`, `5xx` or no answer; it comes back through `Transaction.unfinished` (send each at most once per launch).
 - **Restore purchases**: `try await AppStore.sync()`, then send every verified entry of `Transaction.currentEntitlements`
   that is a Plus purchase (as above), then read `GET /v1/me`.
@@ -2013,14 +2051,19 @@ the outer one and the app's, its `environment` the outer `data.environment`). Th
 its `environment` and `originalTransactionId`, which must equal the transaction's (a `DID_RENEW` whose renewal info
 lacks a bundle ID is valid and extends Plus). An inner object that fails is not applied (`invalid`, counted, alerted).
 Duplicates and notifications out of order change nothing: idempotent on `notificationUUID`, and facts ordered as for
-`POST /v1/me/plus/transactions` (the period by `purchaseDate`, versions of one object by `signedDate`).
+`POST /v1/me/plus/transactions` (the period by `purchaseDate`, versions of one object by `signedDate`; renewal info
+counts for a period only when signed at or after that period's `purchaseDate`, above). **A missed `DID_RENEW` is
+recovered by the daily reconcile** (D363, D378): a bound subscription stays in it after its period (or billing grace)
+has ended until Apple has answered successfully after that end; a failed call does not count.
 
 **A purchase no account holds** (bought without a token, or with the token of an account deleted since): its
 notifications are applied to the purchase's record, which is deleted 60 days after the purchase became unbound,
 however many notifications follow. It is bound to an account only by a transaction that carries a live account's
 token, or by support after it has checked the buyer's order ID and the purchase's current state with Apple (D365),
 never by a submission alone; the record, with any refund or expiry it has learned, then goes with it, and a
-transaction older than the record never overwrites it.
+transaction older than the record never overwrites it. **A purchase whose account was deleted is the exception:**
+while its erasure hash exists, neither a notification nor a transaction binds it, whatever token it carries
+(`DELETE /v1/me` above); only support's link binds it, and a completed link removes the hash.
 
 **What is kept.** Per notification the server keeps Apple's
 `notificationUUID`, the type, subtype, environment, signed time, received time and outcome, and the purchase it
@@ -5988,32 +6031,40 @@ gave it at once; the purchase is then unbound (its facts kept, D365): the accoun
 carries gets it, or support links it with the route below. A submission alone never does
 (`POST /v1/me/plus/transactions` answers `409 plus_unlinked`). When that next transaction carries the token of the
 account it was released from, the purchase goes back there (D365, rule 1): release only a purchase that account did
-not buy with its own token. Audited with the account and the original transaction ID.
+not buy with its own token. Audited with the account and the outcome; **the audit holds no transaction or original
+transaction ID** (it outlives the account, and the route is recorded as its pattern, never with the ID in it).
 
 #### `POST /v1/admin/users/{id}/plus/link` — link an unlinked purchase (key only)
 
 For a buyer whose purchase answers `409 plus_unlinked` (an offer code redeemed in the App Store, a purchase made
-outside the app's flow, a restore after the account was deleted). The buyer gives support the **order ID** from
+outside the app's flow, a restore after the account was deleted: a purchase whose account was deleted answers it from
+any account until this route links it, and a completed link removes the purchase's erasure hash, D362). The buyer gives support the **order ID** from
 Apple's receipt e-mail, which only the buyer has. Body `{ "order_id": "MQ00000001" }`. The server asks Apple's App Store
 Server API (Look Up Order ID) for the order's signed transactions, verifies each as D363 says, keeps the Plus ones,
 asks Apple for each purchase's current state (Get All Subscription Statuses, so a refund or an expiry since is
 applied), then binds the purchase to `{id}` and sets the account's app account token on it with Apple's Set App
 Account Token, so its renewals and notifications carry the account from then on (D365, rule 1). `200` with the
 account's `Plus`. Apple serves Look Up Order ID in production only, so a sandbox purchase is never linked here.
-Audited with the account, the original transaction IDs and the outcome (never the order ID).
+Audited with the actor, the account, the outcome and the **number of purchases**: **`admin_audit` outlives the account,
+so it holds no transaction ID, no original transaction ID and no order ID** (D365). The IDs live in the Plus rows
+(`plus_links`, `plus_purchases`), which are erased with the account.
 
 **The order of writes** (D365, Support's link): Apple's token can change only after RYFT has checked both owners,
 and the link is a pending state until Apple has answered.
 
 1. Apple is read (the order, the signed transactions, the current statuses); no binding is written.
-2. **The owner check, both sides**: the app account token of Apple's most recent verified transaction for the
-   purchase, and RYFT's binding. Either naming another live account, or a pending link to another account:
+2. **The owner check, three sides**: the app account token of Apple's most recent verified transaction for the
+   purchase, **the latest stored verified transaction of the purchase** (a later period than Apple's answer may
+   already be on file, sent by the app but not yet bound; since 2026-12-04), and RYFT's binding. Any naming another
+   live account, or a pending link to another account:
    `409` with `code` `plus_other_account`, audited, **no binding change and no write to Apple**. The purchase belongs
    to the account whose token Apple holds (D365, rule 1); a link never takes it, and a bound one is released there
    first.
 3. A **pending link** is recorded (audited): it binds and unlocks nothing.
 4. Apple's Set App Account Token. Apple's `200`: the purchase is bound to `{id}` and the link is done, in one
-   database transaction; `200`. Apple refuses: the link fails, nothing is bound, `502`. **No answer (a timeout,
+   database transaction, **which checks the stored transactions' tokens again before binding** (a token of another
+   live account stored meanwhile: the link fails, audited, `502`, as for the residual risk in D365); `200`. Apple
+   refuses: the link fails, nothing is bound, `502`. **No answer (a timeout,
    `429`, `5xx`): the outcome is unknown**, the link stays pending, `502`.
 
 **Retry after a `502`**: send the same request again. It resumes a pending link: when Apple's most recent
@@ -6026,10 +6077,10 @@ token, the next transaction binds `{id}` (rule 1). The key-only read below lists
 | --- | --- | --- |
 | `200` | — | Linked (or already linked to `{id}`); the account's `Plus` |
 | `404` | — | Apple knows no such order, or it holds no Plus purchase |
-| `409` | `plus_other_account` | Apple's current token or RYFT's binding names another live account, or a link to another account is pending; nothing changed |
+| `409` | `plus_other_account` | Apple's current token, the latest stored verified transaction's token or RYFT's binding names another live account, or a link to another account is pending; nothing changed |
 | `422` | — | A malformed `order_id` |
 | `501` | — | No in-app purchase key: Apple cannot be asked; nothing changed |
-| `502` | — | Apple did not answer before step 3 (nothing changed), refused the token (the link failed), or its answer to the token is unknown (the link is pending): send the same request again |
+| `502` | — | Apple did not answer before step 3 (nothing changed), refused the token (the link failed), a token of another live account was stored before the bind (the link failed; the same request again answers `409`), or its answer to the token is unknown (the link is pending): send the same request again |
 
 #### `GET /v1/admin/users/{id}/plus` — the account's purchase state (key only)
 
@@ -7778,14 +7829,17 @@ enum APIErrorCode: String, Codable {
     case plusRequired = "plus_required"
     case plusOtherAccount = "plus_other_account"
     case plusUnlinked = "plus_unlinked"
+    case plusPurchaseNotFound = "plus_purchase_not_found"    // 409 on POST /v1/me/plus/transactions: Apple knows no such subscription; finish(), offer Restore purchases, no automatic retry
     case mergeHasConnections = "merge_has_connections"       // 409 on /v1/admin/* only; the app never receives it
 }
 // App Attest (D245, D247): the four app_attest_* cases reach the app only once the server has its token key
 // (until then the three routes answer 501). A build without them reads them as no code (Errors → App Attest).
 // Connections (D257): the five connection codes are sent from the platform PR connect/foundation on (Errors → Connections).
-// RYFT Plus (D362, D365; not served yet): the implementing PR (B2) adds three values to APIErrorCode with their
+// RYFT Plus (D362, D365; not served yet): the implementing PR (B2) adds four values to APIErrorCode with their
 // constants (the API doc test pins the enum to them): plusRequired for "plus_required" (403), plusOtherAccount for
-// "plus_other_account" (409) and plusUnlinked for "plus_unlinked" (409; both POST /v1/me/plus/transactions only).
+// "plus_other_account" (409), plusUnlinked for "plus_unlinked" (409) and, since 2026-12-04, plusPurchaseNotFound for
+// "plus_purchase_not_found" (409: Apple answered that it knows no such subscription; the three 409s are
+// POST /v1/me/plus/transactions only). A build from before the fourth reads it as code == nil and branches on 409.
 // A code this build does not know decodes as code == nil with rawCode, error and requestId kept (below), never as a
 // decoding failure (Errors → RYFT Plus).
 
@@ -7812,6 +7866,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-04 | **RYFT Plus, Codex r1 on #323 and the owner's decisions of 2026-12-04 (D362, D363, D365, D377, D378; not served yet).** Additive. **New code `409 plus_purchase_not_found`** (`POST /v1/me/plus/transactions` only, step 4 of the order of answers): the server asked Apple (Get All Subscription Statuses) and Apple knows no such subscription; nothing unlocks, nothing is bound, the facts stay unconfirmed. It joins the code table, the `409` row of the status table, the literal error bodies (`request_id` `00000000-0000-7000-8000-000000000411`), the route's status table and `APIErrorCode`; the Go constant is `model.CodePlusPurchaseNotFound`. **Old builds** read the unknown code as `code: nil` (lenient `APIErrorBody`, `rawCode` kept) and branch on `409`: a conflict not to resend unchanged. **The app:** `finish()` the transaction after `200` and any of the three `409`s (it was "either `409`"); on `plus_purchase_not_found` say that Plus could not be confirmed with the App Store and offer "Restore purchases" (`AppStore.sync()`, then send every verified `Transaction.currentEntitlements` entry); no automatic retry. **Behaviour changes, no shape changes:** (1) `DELETE /v1/me` erases the account link and every raw purchase identifier; one keyed hash of Apple's original transaction ID remains per erased purchase, and while it exists no submission and no notification binds that purchase to any account, even with a live account's token: `POST /v1/me/plus/transactions` answers `409 plus_unlinked` from any account until support links it (a completed link removes the hash); a user who deletes the account and subscribes again in the same group needs support once; the hash has no expiry yet (the owner's lawyer decides a limit). (2) Support's link: the owner check also reads the latest stored verified transaction of the purchase (`409 plus_other_account`, audited, no write to Apple), and the bind's database transaction checks it again (a token stored meanwhile: the link fails, audited, `502`). (3) `admin_audit` holds no transaction, original transaction or order ID, only the actor, the action, the outcome and the number of purchases. (4) Renewal info counts for the current period only when signed at or after that period's `purchaseDate`; earlier renewal info is ignored for the new period, which counts as renewing until newer renewal info arrives, so a fresh paid period activates (`will_renew: true`, `in_grace: false`) despite an earlier billing failure. (5) The daily reconcile keeps a bound subscription after its period (or billing grace) ended until Apple answered successfully after that end, so a missed `DID_RENEW` is recovered. (6) The signature segment of an Apple JWS must decode to exactly 64 bytes, else `422` (`signature`; the notification route: `400`). **Swift:** `APIErrorCode.plusPurchaseNotFound` (`"plus_purchase_not_found"`); no other type changes. |
 | 2026-12-03 | **The coach's daily brief, served from existing fields (A2)** (D376; RFT-170, RFT-204; platform PR `coach: the daily brief from existing fields (RFT-170)`, branch `feat/coach-brief-read`). **Behaviour:** `GET /v1/coach/brief[?day=]` answers behind `flags["today.recommendation"]` (allow-list only until the January privacy version, D358): the checks as documented (`400`, `422`, then `404` without a `code` while the flag is off, `503` with `Retry-After: 5` on a failed stored read). Computed on read; no stored score moves, no scoring-model version, no rescore, no migration. **No shape change:** no field added, renamed, removed or retyped; every field present. **Until A3** the brief carries no fuel signal: `train.shift` and `reasons` never hold `fuel_low` or `availability_*`, the stance is never `recover`, `guardrails` is `[]`, `levers` never `eat_to_plan`, `fuel.deficit` is the frozen plan's (`active`, `paused` or `none`, never `loosened`; `deficit_signals` `[]`), `session_class_source` is `session`, `race` or `none` (never `target`), and `yesterday.stance` is `null` and `effect` `[]` (no decision row exists). So Jonas's example (2) is served as `hold` 7.7–11.7 and the guardrail example (5) as `hold` 9.8–13.8 until A3; the other examples differ only in their A3 fields. `confidence.fuel` is `measured` with 2 credible, complete intake days of the last 3 (D359). The fuel block, the food log and `yesterday`'s energy fields need the Nutrition consent check (E17, E17b); `sex` is not read (D375). **The app:** nothing new; decode as the contract says, offer the brief while the flag is `true`. (Amended by Codex r1 on #321: `CoachFuel.deficit_reason` gains the open value `unknown`, additive; the brief projects a reason for a saved plan from before D344 with `deficit_suspended` `true` and none saved, in the plan's order: `availability` when the saved `availability.state` is set and not `GREEN`, else `race_window` when `session_class` is `RACE` or `TAPER_CARB_LOAD`, else `unknown`, so `deficit_reason` stays non-null exactly when `deficit` is `paused` or `loosened`; `GET /v1/coaching/daily-briefing` is unchanged and can still serve `null`; an old build decodes `unknown` as an unknown reason and shows a pause without a named cause. Behaviour fixes that change no shape: a failed read logs only an operation name and an SQLSTATE or error class, the morning input (scores and check-ins) is read from one snapshot, and a day whose plan and the previous day's are both frozen is served from the saved rows without the live calculation. **Swift:** `CoachDeficitReason.unknown`.) |
 | 2026-12-03 | **RYFT Plus, the contract (D362–D365, RFT-144; not served yet).** Additive. `User.plus` (`Plus`: `active`, `source`, `product`, `expires_at`, `will_renew`, `in_grace`, `environment`; always present from the implementing server on, `active: false` for every account today). `RemoteConfig.plus` (`PlusConfig`: `product_ids`, `subscription_group_id`, `features`, the feature map with `coach.note`, `coach.weekly_review`, `coach.proposals`, `coach.ask`, `nutrition.photo`). `GET /v1/me/plus/token` (the app account token for StoreKit, D365), `POST /v1/me/plus/transactions` (a signed transaction and optionally its signed renewal info, verified on the standard library, D363; the owner of a purchase by its token, D365), `POST /v1/webhooks/app-store` (App Store Server Notifications V2; Apple calls it, no bearer). The codes `403 plus_required`, `409 plus_other_account` and `409 plus_unlinked` (they join the Errors tables and `APIErrorCode` with the implementing PR; their bodies are literal blocks under Errors → RYFT Plus). Admin: `POST /v1/admin/users/{id}/plus` (grant), `POST /v1/admin/users/{id}/plus/revoke`, `GET /v1/admin/users/{id}/plus`, `POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind`, `POST /v1/admin/users/{id}/plus/link` (support links an unlinked purchase by the buyer's Apple order ID). The flag `plus.enabled` (enabled, 0 %, an empty allow-list) gates the purchase surface and the two purchase routes, not `plus` itself; its allow-list is also the cohort whose sandbox purchases count (D364). A purchase without a live account's token and bound to none unlocks nothing from a submission (`409 plus_unlinked`); a purchase without an Apple-confirmed fact, bought more than 24 hours earlier, counts only after Apple confirms its state (`503` until then; a resend does not confirm it); the order of the route's answers is fixed (verify, unlocks-nothing `200`, the two `409`s, `503`, `200`). Apple's renewal info has no bundle ID and is tied to its transaction by environment and original transaction ID. Nothing raw from Apple or the app is stored. No field outside `plus` depends on the entitlement; nothing is deleted when Plus ends. No price, currency or product name anywhere. Every Plus shape has a literal `json` example. (Amended by Codex r1 on #317 before anything was served.) (Amended by Codex r2 on #317: Apple's confirmation is per period, so a notification about an older renewal never confirms a later one; an expiry seen only in an unconfirmed transaction is provisional and asks Apple, `503` while Apple cannot be asked, active when Apple reports billing grace; support's link checks Apple's current token as well as RYFT's binding (`409 plus_other_account`, no write to Apple), records a pending link before Set App Account Token, and resumes it on the same request after a `502`; `AdminPlus.links`.) **The app (B3):** decode both `plus` fields as optional; buy with the token; send every verified Plus transaction with its renewal info; finish after `200` and either `409` only; unlock only on `plus.active`. **Swift:** `Plus`, `PlusSource`, `PlusEnvironment`, `PlusConfig`, `PlusToken`, `PlusTransactionPost`, `User.plus`, `RemoteConfig.plus`; `APIErrorBody` decodes `code` leniently (`rawCode` keeps an unknown one). |
 | 2026-12-03 | **The coach's daily brief (contract)** (D358–D361; RFT-170, package A1 of the coach build; platform PR `docs: the daily brief (contract)`, branch `docs/coach-brief-contract`; no `API_REQUESTS.md` entry, the owner's build brief of 2026-12-03). Additive; docs and wire types only, so the app can build the card, the Why sheet and the notifications before the server has them: no v1 field renamed, removed or retyped. **New routes:** [`GET /v1/coach/brief[?day=]`](#coach--the-daily-brief-d358d361-served-behind-the-flag-not-served-yet) → `CoachBrief`, behind `flags["today.recommendation"]` (the strain target's flag, 0 %; `404` without a `code` while off or on an older server: hide the card), the beta gate, no consent gate on the read, but **the fuel pillar only under the Nutrition pilot's consent check** (without it `fuel` `null`, `setup.missing` `consent`, D331's range with the load shift only) and **no fuel signal without 2 credible, complete intake days of the last 3** (the plan's availability alone never makes `recover`, a guardrail or a shift; the availability the brief acts on is computed from complete intake days only), the same consent check also withholding what the decision log projects into `yesterday` (stance, the stored range, intake); **its own route** (it joins scoring, nutrition, the status and later the decision log, is per account and day, has its own lifecycle), `GET /v1/coaching/daily-briefing` is unchanged; `day` from today − 13 to today (`400` not a date, `422` outside), absent: today once it has a morning input, else yesterday's with `stale: true`; **computed on read**: no stored score moves, no scoring-model version, no rescore. `GET /v1/coach/decisions?from&to` → `[CoachDecision]` (the decision log's history and export, served from A3; whatever the flag, **outside the beta gate** like `GET /v1/me/status`, range at most 400 days, `422` for `from > to`, `[]` when none). **Shape (`CoachBrief`):** `day`, `as_of`, `stale`, `setup` (`state` `ready`/`incomplete`/`not_started`, `missing`), `stance` (`build`/`hold`/`ease`/`recover`/`paused`), `train` (`strain_target` `{min, max}?` = D331's range after the brief's shifts, `shift`), `fuel` (`CoachFuel?`: the plan's four targets, `deficit` `active`/`loosened`/`paused`/`none`, `deficit_reason` (set exactly when `deficit` is `paused` or `loosened`), `deficit_signals`, `session_class` and `session_class_source` `session`/`race`/`target`/`none`, `delta` against yesterday's plan), `recover` (`CoachRecover?`: bedtime window, wake, `need_min`), `reasons` (`CoachReason`: `code`, `pillar`, `value`, `usual`, `unit`, `days`, `quality`), `confidence` (`overall` and the three pillars), `calibration` (`CoachCalibration?`), `guardrails` (`CoachGuardrail`: `code`, `since`, `changed`, `clears_when`), `yesterday` (`CoachYesterday?`), `levers` (`CoachStep`, at most two, behaviours only). **The deficit and the class from the target** (the owner's rule of 2026-12-03, D360): the deficit of a fat-loss plan moves only when signals coincide. The signals are `load_above_usual` (`form_state` `fatigued`), `recovery_low` (recovery below 34) and `fuel_low` (the fuel term): two coinciding **loosen** it (half the deficit, `deficit` `loosened`), three **pause** it (`paused`), both with `deficit_reason` `signals` and `deficit_signals` naming them; the brief's availability `RED` pauses it on its own (`deficit_reason` `availability`, `deficit_signals` `[]`), and the plan's own reasons (`race_window`, `protective`, `rapid_weight_loss`, `macro_floors`, availability outside `GREEN`) come first. **Fuel low alone, a rest day or a class from the target alone never pause or loosen it**, and `fuel_low` is not a `deficit_reason` (it stays a `shift` and a reason code). The extra energy of a loosened or paused day goes to carbohydrate; protein is the same on every variant of a day. The class from the target (`session_class_source` `target`) only sets the carbohydrate ceiling within the plan's energy: it never raises energy, imposes no training floor and never gives `macro_floors`. `GET /v1/coaching/daily-briefing` serves the same day (A3): a loosened day has the loosened energy and macros, `deficit_suspended` `false` and `deficit_suspended_reason` `null` (no new field there); a day paused by three signals has `deficit_suspended` `true` and the new open reason `signals`. New open values: `fuel.deficit` `loosened`, `deficit_reason` `signals`, `deficit_signals` (`load_above_usual`, `recovery_low`, `fuel_low`), `deficit_loosened` in `fuel.delta.reason` and `yesterday.effect` (next to `deficit_paused`). Old builds ignore all of it. **No display text:** codes and numbers; the app writes every sentence. **Every string enum is open**, `confidence.*` and `quality` included; every field is always present (nullable ones `null`, lists `[]`). Nine examples (build, ease, calibrating, paused, guardrail day, no food log, not set up, stale, no recovery) and one decision list, **decoded strictly by the tests and by the Swift mirror offline** (`scripts/check_swift.sh`, the fixture step; `FIXTURES_ONLY=1` runs only it). **Push:** while the brief is served the `MORNING_SCORE` alert (still one morning notification, same category and title) says that the day's brief is ready: one body key `MORNING_SCORE_BODY_BRIEF` for every stance, no argument (next to the recovery in the title a range or a stance word could name a guardrail or a status, so the lock screen shows nothing the brief decided), English and German texts in the strings table; a new category `COACH_GUARDRAIL` (sent by A3; at most once per guardrail period, a run of `YELLOW` or `RED` days whichever, so an escalation sends nothing new; never in quiet hours, `COACH_GUARDRAIL_TITLE` and `_BODY`, no argument and no health value) joins `User.notifications.categories` only when served. **Errors:** no new `code`; `GET /v1/coach/decisions` joins the routes `invite_required` is not answered on; `422` for `day` outside the window. **Behaviour:** none yet; no route, no row, no notification is served. **Old builds:** never call the routes and ignore the keys; an installed build without the `MORNING_SCORE_BODY_BRIEF` string would show the raw key, so the operator turns the flag on only for accounts on a build that has them. **The app (A4):** decode every field as optional and every enum as an open string; an unknown stance shows like `hold`; build the card, the Why sheet and the notifications from the nine examples; show the range as a suggested range, never compute or round a figure, and keep copy to load, habits and plans (no medical statement, no injury or diagnosis); offer the brief only while the flag is `true` and hide it on a `404` without a `code`; add `GET /v1/coach/decisions` to the data export and offer the export before a consent is withdrawn. **Privacy (not in this change):** the decision log stores what each brief said about a person's recovery, load, fuel and status; **the January privacy version must name it** (D361), the server writes no row before an account consents to that version, a row is kept 400 days (the export asks for `from` = today − 399), and a withdrawal and account deletion delete the rows; the morning notification shows no stance, range or status; the status inside a brief counts only under a consent that names it (D332). **Swift:** `CoachBrief`, `CoachSetup`, `CoachTrain`, `CoachRange`, `CoachFuel`, `CoachFuelDelta`, `CoachRecover`, `CoachReason`, `CoachConfidence`, `CoachCalibration`, `CoachGuardrail`, `CoachStep`, `CoachYesterday`, `CoachDecision`, `CoachOutcome`, and the open sets as structs (`CoachOpenCode`, the `RyftAgeStatus` pattern written once): `CoachStance`, `CoachSetupState`, `CoachSetupNeed`, `CoachShift`, `CoachDeficit`, `CoachDeficitReason`, `CoachDeficitSignal`, `CoachSessionClass`, `CoachSessionClassSource`, `CoachFuelDeltaReason`, `CoachPillar`, `CoachReasonCode`, `CoachReasonUnit`, `CoachQuality`, `CoachOverallConfidence`, `CoachGuardrailCode`, `CoachGuardrailChange`, `CoachStepCode`, `CoachEffect`; `NotificationCategory` gains no case until `COACH_GUARDRAIL` is served. **Go:** the wire types `model.CoachBrief` … `model.CoachOutcome` exist (types only, in `contractTypes`, with schema snapshots), so the examples are fixtures decoded strictly; this deviates from "`http` blocks until the server has the model types" on purpose. |

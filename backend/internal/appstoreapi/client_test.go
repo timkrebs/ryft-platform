@@ -112,6 +112,12 @@ func TestServerAPIRefusals(t *testing.T) {
 		want       error
 	}{
 		{name: "status 404", code: http.StatusNotFound, want: ErrNotFound},
+		{name: "status 404 with a definite code", code: http.StatusNotFound, body: `{"errorCode":4040010,"errorMessage":"Transaction id not found."}`, want: ErrNotFound},
+		{name: "status 404 with a code that is not a number", code: http.StatusNotFound, body: `{"errorCode":"4040006"}`, want: ErrNotFound},
+		{name: "status 404 account not found, retryable", code: http.StatusNotFound, body: `{"errorCode":4040002}`, want: ErrUnavailable},
+		{name: "status 404 app not found, retryable", code: http.StatusNotFound, body: `{"errorCode":4040004}`, want: ErrUnavailable},
+		{name: "status 404 original transaction not found, retryable", code: http.StatusNotFound, body: `{"errorCode":4040006,"errorMessage":"Original transaction id not found. Please try again later."}`, want: ErrUnavailable},
+		{name: "lookup 404 retryable", lookup: true, code: http.StatusNotFound, body: `{"errorCode":4040006}`, want: ErrUnavailable},
 		{name: "status 500", code: http.StatusInternalServerError, want: ErrUnavailable},
 		{name: "status not JSON", body: "{", want: ErrUnavailable},
 		{name: "status only another purchase", body: statuses(item("9", 1, chain.Sign(t, func() map[string]any {
@@ -159,6 +165,40 @@ func TestServerAPIRefusals(t *testing.T) {
 	}
 	if err := c.SetToken(t.Context(), "Sandbox", "1", "00000000-0000-4000-8000-000000000001"); err != nil || !strings.Contains(host, "sandbox") {
 		t.Fatalf("sandbox host %q: %v", host, err)
+	}
+}
+
+// The token write: a 400 or a definite 404 is Apple's refusal; a retryable 404 (Apple's data is not ready) is not an
+// answer, so the link is retried, not failed (B2 review CR11).
+func TestSetTokenMapsRetryable404ToUnavailable(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, body string
+		code       int
+		want       error
+	}{
+		{"bad request", `{"errorCode":4000001}`, http.StatusBadRequest, ErrRefused},
+		{"definite 404", `{"errorCode":4040010}`, http.StatusNotFound, ErrRefused},
+		{"404 without a body", ``, http.StatusNotFound, ErrRefused},
+		{"original transaction not found, retryable", `{"errorCode":4040006}`, http.StatusNotFound, ErrUnavailable},
+		{"account not found, retryable", `{"errorCode":4040002}`, http.StatusNotFound, ErrUnavailable},
+		{"app not found, retryable", `{"errorCode":4040004}`, http.StatusNotFound, ErrUnavailable},
+		{"server error", ``, http.StatusInternalServerError, ErrUnavailable},
+		{"ok", ``, http.StatusOK, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New("issuer", "key", "dev.timkrebs.ryft", key, nil)
+			c.http.Transport = recorderTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.code)
+				fmt.Fprint(w, tc.body)
+			})}
+			if err := c.SetToken(t.Context(), "Production", "1", "00000000-0000-4000-8000-000000000001"); !errors.Is(err, tc.want) {
+				t.Fatalf("err %v, want %v", err, tc.want)
+			}
+		})
 	}
 }
 

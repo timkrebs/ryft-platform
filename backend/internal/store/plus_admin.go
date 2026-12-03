@@ -70,7 +70,7 @@ func (s *Store) BeginPlusLinks(ctx context.Context, user uuid.UUID, items []stor
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		for _, i := range order {
 			var err error
-			resume[i], err = beginPlusLink(ctx, tx, user, items[i], now)
+			resume[i], err = s.beginPlusLink(ctx, tx, user, items[i], now)
 			if err != nil {
 				return err
 			}
@@ -80,8 +80,8 @@ func (s *Store) BeginPlusLinks(ctx context.Context, user uuid.UUID, items []stor
 	return resume, err
 }
 
-func beginPlusLink(ctx context.Context, tx pgx.Tx, user uuid.UUID, p storekit.Transaction, now time.Time) (bool, error) {
-	state, err := plusOwnership(ctx, tx, p)
+func (s *Store) beginPlusLink(ctx context.Context, tx pgx.Tx, user uuid.UUID, p storekit.Transaction, now time.Time) (bool, error) {
+	state, err := s.plusOwnership(ctx, tx, p) // locks the purchase row
 	if err != nil {
 		return false, err
 	}
@@ -89,7 +89,14 @@ func beginPlusLink(ctx context.Context, tx pgx.Tx, user uuid.UUID, p storekit.Tr
 	if err != nil {
 		return false, err
 	}
-	if (state.Owner != uuid.Nil && state.Owner != user) || (appleOwner != uuid.Nil && appleOwner != user) {
+	// Apple's answer can be an older period naming nobody while a later stored one names a live account: that
+	// account owns the purchase too (D365's order of answers), and no write to Apple may follow.
+	latestOwner, err := plusLatestPeriodOwner(ctx, tx, p.OriginalID)
+	if err != nil {
+		return false, err
+	}
+	if (state.Owner != uuid.Nil && state.Owner != user) || (appleOwner != uuid.Nil && appleOwner != user) ||
+		(latestOwner != uuid.Nil && latestOwner != user) {
 		return false, ErrPlusOwner
 	}
 	var target uuid.UUID
@@ -107,6 +114,24 @@ func beginPlusLink(ctx context.Context, tx pgx.Tx, user uuid.UUID, p storekit.Tr
 	_, err = tx.Exec(ctx, `INSERT INTO plus_links(original_id,user_id,state,created_at,updated_at) VALUES ($1,$2,'pending',$3,$3)
  ON CONFLICT (original_id) DO UPDATE SET user_id=excluded.user_id,state='pending',created_at=excluded.created_at,updated_at=excluded.updated_at`, p.OriginalID, user, now)
 	return false, err
+}
+
+// plusLatestPeriodOwner is the live account named by the latest stored PURCHASED period of the purchase (by
+// purchase_at, ties by transaction_id, as everywhere); uuid.Nil when none is stored or its token names no live
+// account. Begin and finish of a support link ask the same question, so a token stored between them is seen by both
+// the same way (B2 review CR14).
+func plusLatestPeriodOwner(ctx context.Context, tx pgx.Tx, originalID string) (uuid.UUID, error) {
+	var token *string
+	err := tx.QueryRow(ctx, `SELECT app_account_token::text FROM plus_transactions
+ WHERE original_id=$1 AND ownership='PURCHASED'
+ ORDER BY purchase_at DESC,transaction_id COLLATE "C" DESC LIMIT 1`, originalID).Scan(&token)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && token == nil) {
+		return uuid.Nil, nil
+	}
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return plusTokenOwner(ctx, tx, *token)
 }
 
 // FinishPlusLink ends a pending link and binds the purchase when Apple accepted the token.
@@ -129,16 +154,29 @@ func (s *Store) FinishPlusLink(ctx context.Context, user uuid.UUID, id string, s
 		}
 		state = "failed"
 		if success {
-			tag, err := tx.Exec(ctx, `UPDATE plus_purchases SET user_id=$2,unbound_since=NULL,
-   (bound_purchase_at,bound_transaction_id)=(SELECT purchase_at,transaction_id FROM plus_transactions
-   WHERE original_id=$1 ORDER BY purchase_at DESC,transaction_id COLLATE "C" DESC LIMIT 1)
-   WHERE original_id=$1 AND (user_id IS NULL OR user_id=$2)`, id, user)
+			// A token of another live account stored since the link began (step 2 to step 4) names the owner: the
+			// link fails and binds nothing.
+			other, err := plusLatestPeriodOwner(ctx, tx, id)
 			if err != nil {
 				return err
 			}
-			lost = tag.RowsAffected() == 0
+			lost = other != uuid.Nil && other != user
+			if !lost {
+				tag, err := tx.Exec(ctx, `UPDATE plus_purchases SET user_id=$2,unbound_since=NULL,
+   (bound_purchase_at,bound_transaction_id)=(SELECT purchase_at,transaction_id FROM plus_transactions
+   WHERE original_id=$1 ORDER BY purchase_at DESC,transaction_id COLLATE "C" DESC LIMIT 1)
+   WHERE original_id=$1 AND (user_id IS NULL OR user_id=$2)`, id, user)
+				if err != nil {
+					return err
+				}
+				lost = tag.RowsAffected() == 0
+			}
 			if !lost {
 				state = "done"
+				// Support's link is the one way back for an erased purchase: its hash goes (D362).
+				if err = s.forgetPlusErasure(ctx, tx, id); err != nil {
+					return err
+				}
 			}
 		}
 		if _, err := tx.Exec(ctx, `UPDATE plus_links SET state=$3,updated_at=$4 WHERE original_id=$1 AND user_id=$2`, id, user, state, now); err != nil {
@@ -146,7 +184,8 @@ func (s *Store) FinishPlusLink(ctx context.Context, user uuid.UUID, id string, s
 		}
 		if audit != nil {
 			entry := *audit
-			entry.Details = map[string]any{"original_transaction_id": id, "outcome": state}
+			// The audit outlives the account: no transaction reference (D365, Support's link).
+			entry.Details = map[string]any{"outcome": state}
 			return writeAudit(ctx, tx, entry)
 		}
 		return nil
@@ -169,20 +208,29 @@ type PlusLink struct {
 // PlusReconcileItem identifies a bound purchase to check with Apple.
 type PlusReconcileItem struct{ ID, Environment string }
 
-// PlusReconcileItems lists subscriptions with current or provisional periods.
+// PlusReconcileItems lists subscriptions with current or provisional periods, and those whose period (or billing
+// grace) has ended until Apple has answered successfully after that end: a renewal charged without a notification
+// reaching us is found by the next answer (RFT-144 Codex r1 X3, D378). A purchase Apple last reported in billing
+// retry (apple_status 3) stays in until Apple's status changes, even after one answer past the end: its recovery may
+// arrive without a notification (B2 review CR13).
 //
 // At most limit purchases, the ones Apple was asked about longest ago first, and none asked within the last
 // 20 hours: every tick takes a small batch, so each purchase is checked about once a day however many there are,
-// and no tick waits on Apple for long (B2 review CR2).
+// and no tick waits on Apple for long (B2 review CR2). A call that failed marks the purchase as asked
+// (MarkPlusReconciled) but leaves apple_answered_at, so the purchase is asked again the next day.
 func (s *Store) PlusReconcileItems(ctx context.Context, now time.Time, limit int) ([]PlusReconcileItem, error) {
 	rows, err := s.pool.Query(ctx, `SELECT p.original_id,t.environment FROM plus_purchases p
  JOIN LATERAL (SELECT * FROM plus_transactions WHERE original_id=p.original_id
  ORDER BY purchase_at DESC,transaction_id COLLATE "C" DESC LIMIT 1) t ON true
+ LEFT JOIN plus_renewals r ON r.original_id=p.original_id AND r.signed_at >= t.purchase_at
  WHERE p.user_id IS NOT NULL AND t.ownership='PURCHASED'
  AND (p.reconciled_at IS NULL OR p.reconciled_at < $1::timestamptz - interval '20 hours')
  AND (NOT t.confirmed OR NOT t.renewal_confirmed OR
- (t.revoked_at IS NULL AND t.apple_status NOT IN (2,3,5) AND
-  (t.expires_at IS NULL OR t.expires_at>$1 OR EXISTS(SELECT 1 FROM plus_renewals r WHERE r.original_id=p.original_id AND r.grace_end>$1))))
+ (t.revoked_at IS NULL AND t.apple_status <> 5 AND
+  (t.apple_status = 3 OR
+   (t.apple_status <> 2 AND (t.expires_at IS NULL OR t.expires_at>$1 OR r.grace_end>$1)) OR
+   (GREATEST(t.expires_at,r.grace_end) <= $1 AND
+    (p.apple_answered_at IS NULL OR p.apple_answered_at < GREATEST(t.expires_at,r.grace_end))))))
  ORDER BY p.reconciled_at NULLS FIRST,p.original_id LIMIT $2`, now, limit)
 	if err != nil {
 		return nil, err
@@ -198,6 +246,14 @@ func (s *Store) PlusReconcileItems(ctx context.Context, now time.Time, limit int
 // purchase Apple cannot answer for does not hold the head of the queue.
 func (s *Store) MarkPlusReconciled(ctx context.Context, id string, now time.Time) error {
 	_, err := s.pool.Exec(ctx, `UPDATE plus_purchases SET reconciled_at=$2 WHERE original_id=$1`, id, now)
+	return err
+}
+
+// MarkPlusNotFound records that Apple definitely knows no such subscription (its 404 for the purchase, a sandbox
+// reset): that is Apple's answer, so the purchase leaves the reconcile once its period has ended, and it is marked
+// as asked like any other call (B2 review CR12).
+func (s *Store) MarkPlusNotFound(ctx context.Context, id string, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `UPDATE plus_purchases SET reconciled_at=$2,apple_answered_at=$2 WHERE original_id=$1`, id, now)
 	return err
 }
 

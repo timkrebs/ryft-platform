@@ -49,3 +49,15 @@ revert. `plus.enabled` stays at 0 % with an empty allow-list throughout; nothing
 
 Listed in the PR body: Terraform plan/apply for the secret, topic and DLQ; App Store Connect (products, subscription
 group, Server Notifications V2 URLs, in-app purchase key); Secret Manager version; the pin PR; the privacy text.
+
+## Codex r1 round (2026-12-04)
+
+Round 1 of at most 2. One push, CI in the foreground, no merge, flag, deploy or apply.
+
+| Ticket | Owner | Acceptance |
+| --- | --- | --- |
+| R1 red tests X1-X5 | test-engineer | compile on `7e7acbf`, fail there (draft-PR CI run), no production code touched |
+| R2 contract | api-contract-owner | `plus_purchase_not_found` (`409`) in API.md (tables, literal block, route table, Swift enum, changelog); deletion keyed hash, per-period renewal, reconcile, link and audit amendments in D362/D363/D365/D377/D378; `make check-api-doc` |
+| R3 config | gitops-engineer, infra-engineer | `plus-erasure-key` container (API only), optional pinned `PLUS_ERASURE_KEY`, required with the App Store key pin; script and Terraform tests |
+| R4 fixes | backend-engineer | X1-X5 fixed, R1 green, erasure hash and the new code implemented with tests, coverage gate untouched |
+| R5 verify | code-reviewer, security-privacy-reviewer | findings in review.md, blockers fixed and re-checked |

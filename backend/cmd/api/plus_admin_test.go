@@ -2,11 +2,14 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"fmt"
 	"log/slog"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/appstoreapi"
 	"github.com/timkrebs/ryft/internal/httpx"
@@ -243,6 +246,98 @@ func TestPlusSupportLinkLeavesNoTransactionReferenceInTheAuditAfterDeletion(t *t
 		if err = pool.QueryRow(t.Context(), query, args...).Scan(&n); err != nil || n != 0 {
 			t.Errorf("%s still holds %d row(s) of the deleted account's purchase (%v)", table, n, err)
 		}
+	}
+}
+
+// D362 and D365 rule 1 (the owner's decisions of 2026-12-04): deleting the account leaves one keyed hash of its
+// purchase, and while it exists a live account's token binds nothing: the submission answers 409 plus_unlinked, a
+// notification stays unbound, and support's link binds the purchase and removes the hash.
+func TestPlusErasedPurchaseWaitsForSupportsLink(t *testing.T) {
+	pool := testPool(t)
+	h, chain, now := plusFixture(t)
+	key := make([]byte, 32) // made at run time: no secret-looking literal in the repository
+	if _, err := rand.Read(key); err != nil {
+		t.Fatal(err)
+	}
+	h.st = store.New(pool).WithPlusErasureKey(key)
+	enablePlus(t, h, nil)
+	a, c := plusTestUser(t, h), plusTestUser(t, h)
+	ta, err := h.st.PlusToken(t.Context(), a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tc, err := h.st.PlusToken(t.Context(), c.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = "2000000412345"
+	first := storekittest.Transaction(now)
+	first["originalTransactionId"], first["transactionId"], first["appAccountToken"] = original, "2000000412399", ta.String()
+	if w := sendPlusTransaction(h, a, chain.Sign(t, first)); w.Code != 200 || !strings.Contains(w.Body.String(), `"active":true`) {
+		t.Fatalf("setup: the purchase: %d %s", w.Code, w.Body)
+	}
+	if err = h.st.DeleteUser(t.Context(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	hashes := func() int {
+		var n int
+		if err := pool.QueryRow(t.Context(), `SELECT count(*) FROM plus_erased`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	holder := func() (user *uuid.UUID) {
+		if err := pool.QueryRow(t.Context(), `SELECT user_id FROM plus_purchases WHERE original_id=$1`, original).Scan(&user); err != nil {
+			t.Fatal(err)
+		}
+		return user
+	}
+	if hashes() != 1 {
+		t.Fatalf("%d hash rows after the deletion, want 1", hashes())
+	}
+
+	next := storekittest.Transaction(now)
+	next["originalTransactionId"], next["transactionId"], next["appAccountToken"] = original, "2000000412400", tc.String()
+	next["purchaseDate"] = now.Add(-30 * time.Minute).UnixMilli()
+	signed := chain.Sign(t, next)
+	if w := sendPlusTransaction(h, c, signed); w.Code != 409 || !strings.Contains(w.Body.String(), model.CodePlusUnlinked) {
+		t.Fatalf("a later period with a live token: %d %s, want 409 %s", w.Code, w.Body, model.CodePlusUnlinked)
+	}
+	if holder() != nil {
+		t.Fatal("the submission bound an erased purchase")
+	}
+	notice := storekittest.Notification(now, signed, "")
+	notice["notificationUUID"] = uuid.NewString()
+	if w := sendPlusNotice(h, chain.Sign(t, notice)); w.Code != 200 {
+		t.Fatalf("notification: %d", w.Code)
+	}
+	var outcome string
+	if err = pool.QueryRow(t.Context(), `SELECT outcome FROM plus_notifications WHERE notification_uuid=$1`, notice["notificationUUID"]).Scan(&outcome); err != nil || outcome != "unbound" {
+		t.Fatalf("notification outcome %q (%v), want unbound", outcome, err)
+	}
+	if holder() != nil {
+		t.Fatal("the notification bound an erased purchase")
+	}
+	if got, err := h.plusEntitlement(t.Context(), c.ID, now); err != nil || got.Active {
+		t.Fatalf("entitlement before the link: %+v (%v)", got, err)
+	}
+
+	tx, err := h.plusVerifier.Transaction(signed, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.plusApple = &plusAppleStub{status: appstoreapi.Status{Transaction: tx, State: 1}}
+	adminMux := adminRoutes(h, adminOptions{Key: testAdminKey, Limiter: wide(), Timeout: 5 * time.Second})
+	admins := httpx.Instrument(h.log, httpx.NewClientKeys(1), redactPrivatePath(adminMux))
+	got := do(admins, "POST", "/v1/admin/users/"+c.ID.String()+"/plus/link", testAdminKey, `{"order_id":"MQ00000001"}`)
+	if got.status != 200 || !strings.Contains(got.body, `"active":true`) {
+		t.Fatalf("link: %d %s", got.status, got.body)
+	}
+	if user := holder(); user == nil || *user != c.ID {
+		t.Fatalf("the link left the purchase with %v, want %v", user, c.ID)
+	}
+	if hashes() != 0 {
+		t.Fatalf("%d hash rows after the link, want none", hashes())
 	}
 }
 

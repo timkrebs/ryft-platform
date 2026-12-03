@@ -61,18 +61,24 @@ func (s *Store) RecordPlus(ctx context.Context, p storekit.Transaction, r *store
 	var state PlusState
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
-		state, err = recordPlus(ctx, tx, p, r, e, now)
+		state, err = s.recordPlus(ctx, tx, p, r, e, now)
 		return err
 	})
 	return state, err
 }
 
-func recordPlus(ctx context.Context, tx pgx.Tx, p storekit.Transaction, r *storekit.Renewal, e PlusEvidence, now time.Time) (PlusState, error) {
+func (s *Store) recordPlus(ctx context.Context, tx pgx.Tx, p storekit.Transaction, r *storekit.Renewal, e PlusEvidence, now time.Time) (PlusState, error) {
 	if _, err := tx.Exec(ctx, `INSERT INTO plus_purchases (original_id,unbound_since) VALUES ($1,$2) ON CONFLICT DO NOTHING`, p.OriginalID, now); err != nil {
 		return PlusState{}, err
 	}
 	if err := lockPlusPurchase(ctx, tx, p.OriginalID); err != nil {
 		return PlusState{}, err
+	}
+	if e.Status != 0 {
+		// Apple's status API answered for the purchase: the reconcile reads when it last did (PlusReconcileItems).
+		if _, err := tx.Exec(ctx, `UPDATE plus_purchases SET apple_answered_at=$2 WHERE original_id=$1`, p.OriginalID, now); err != nil {
+			return PlusState{}, err
+		}
 	}
 	var state PlusState
 	var err error
@@ -137,7 +143,7 @@ func recordPlus(ctx context.Context, tx pgx.Tx, p storekit.Transaction, r *store
 	if err != nil {
 		return state, err
 	}
-	state, err = plusOwnership(ctx, tx, p)
+	state, err = s.plusOwnership(ctx, tx, p)
 	if err != nil {
 		return state, err
 	}
@@ -149,7 +155,9 @@ func lockPlusPurchase(ctx context.Context, tx pgx.Tx, id string) error {
 	return tx.QueryRow(ctx, `SELECT original_id FROM plus_purchases WHERE original_id=$1 FOR UPDATE`, id).Scan(&id)
 }
 
-func plusOwnership(ctx context.Context, tx pgx.Tx, p storekit.Transaction) (PlusState, error) {
+// plusOwnership reads who holds the purchase and who the token names. A purchase whose account was deleted
+// (its erasure hash exists) and is bound to none has no candidate: no token names its owner (D362, D365).
+func (s *Store) plusOwnership(ctx context.Context, tx pgx.Tx, p storekit.Transaction) (PlusState, error) {
 	var state PlusState
 	var owner *uuid.UUID
 	var later bool
@@ -162,6 +170,12 @@ func plusOwnership(ctx context.Context, tx pgx.Tx, p storekit.Transaction) (Plus
 		state.Owner = *owner
 	}
 	state.Candidate = state.Owner
+	if owner == nil {
+		erased, err := s.plusErased(ctx, tx, p.OriginalID)
+		if err != nil || erased {
+			return state, err
+		}
+	}
 	if later || owner == nil {
 		user, err := plusTokenOwner(ctx, tx, p.Token)
 		if err != nil {
@@ -179,7 +193,7 @@ func (s *Store) BindPlus(ctx context.Context, p storekit.Transaction) (uuid.UUID
 	var owner uuid.UUID
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
-		owner, err = bindPlus(ctx, tx, p)
+		owner, err = s.bindPlus(ctx, tx, p)
 		return err
 	})
 	return owner, err
@@ -198,7 +212,7 @@ func (s *Store) BindPlusFor(ctx context.Context, p storekit.Transaction, user uu
 		if err != nil {
 			return err
 		}
-		state, err = plusOwnership(ctx, tx, p)
+		state, err = s.plusOwnership(ctx, tx, p)
 		if err != nil {
 			return err
 		}
@@ -206,7 +220,7 @@ func (s *Store) BindPlusFor(ctx context.Context, p storekit.Transaction, user uu
 		if err != nil || state.Candidate != user || !mayBind(state) {
 			return err
 		}
-		state.Owner, err = bindPlus(ctx, tx, p)
+		state.Owner, err = s.bindPlus(ctx, tx, p)
 		return err
 	})
 	return state, err
@@ -238,7 +252,7 @@ func latestPlusToken(ctx context.Context, tx pgx.Tx, p storekit.Transaction) (st
 	return p, nil
 }
 
-func bindPlus(ctx context.Context, tx pgx.Tx, p storekit.Transaction) (uuid.UUID, error) {
+func (s *Store) bindPlus(ctx context.Context, tx pgx.Tx, p storekit.Transaction) (uuid.UUID, error) {
 	if err := lockPlusPurchase(ctx, tx, p.OriginalID); err != nil {
 		return uuid.Nil, err
 	}
@@ -246,7 +260,7 @@ func bindPlus(ctx context.Context, tx pgx.Tx, p storekit.Transaction) (uuid.UUID
 	if err != nil {
 		return uuid.Nil, err
 	}
-	state, err := plusOwnership(ctx, tx, p)
+	state, err := s.plusOwnership(ctx, tx, p)
 	if err != nil || state.Candidate == uuid.Nil {
 		return state.Candidate, err
 	}

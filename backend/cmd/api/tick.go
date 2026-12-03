@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/appstoreapi"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/store"
@@ -135,6 +136,15 @@ func (h *handler) reconcilePlus(ctx context.Context) error {
 		status, err := h.plusApple.Status(ctx, environment, item.ID)
 		if ctx.Err() != nil {
 			return ctx.Err() // the step's deadline cut the call: this purchase stays at the head for the next tick
+		}
+		if errors.Is(err, appstoreapi.ErrNotFound) {
+			// Apple definitely knows no such subscription (a sandbox reset): that is its answer, so the purchase
+			// leaves the reconcile once its period has ended instead of being asked every day (B2 review CR12).
+			metrics.PlusTransactions.WithLabelValues("reconcile_not_found").Inc()
+			if err = h.st.MarkPlusNotFound(ctx, item.ID, now); err != nil {
+				return errors.New("mark Plus subscription not found")
+			}
+			continue
 		}
 		if err != nil {
 			// Apple did not answer for it: marked, so it does not hold the head of the queue; asked again tomorrow.

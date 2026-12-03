@@ -313,9 +313,13 @@ func (v *Verifier) verify(jws string, now time.Time, dst any) error {
 	if len(sigPart) != base64.RawURLEncoding.EncodedLen(64) {
 		return refusal("signature")
 	}
+	// The decoder skips line breaks, so the encoded length does not fix the decoded one: check it before slicing.
 	sig, err := base64.RawURLEncoding.DecodeString(sigPart)
+	if err != nil || len(sig) != 64 {
+		return refusal("signature")
+	}
 	digest := sha256.Sum256([]byte(headerPart + "." + payloadPart))
-	if err != nil || !ecdsa.Verify(pub, digest[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
+	if !ecdsa.Verify(pub, digest[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
 		return refusal("signature")
 	}
 	if signedAt.After(now.Add(5 * time.Minute)) {

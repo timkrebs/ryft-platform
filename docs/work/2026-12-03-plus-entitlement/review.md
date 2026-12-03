@@ -109,3 +109,63 @@ verified and fixed:
 | RC5 | The binding race passes even unserialized, and would catch an older period winning only half the time | The earlier period, bound alone, must already go to the later period's owner |
 | RC6 | No test for the reconcile batch | `TestPlusReconcileBatch` (limit, order, 20-hour window) |
 | RC7 | The webhook's non-UUID notification ID comes after the outer verify (nit) | It writes the alert kind |
+
+## Codex r1 (head-architect, on `7e7acbf`, 2026-12-04)
+
+Verdict "needs-attention", as received (the architect pasted it; the lead cannot read the root workspace):
+
+| # | Sev. | Finding (file:line on `7e7acbf`) |
+| --- | --- | --- |
+| X1 | high, blocks | Support's link can overwrite a newer verified owner: `beginPlusLink` checks Apple's (stale) T1 and the empty binding; a precommitted, unbound T2 carrying B's live token is not looked at, so Set App Account Token replaces B's token and `FinishPlusLink` binds A with T2 as the cursor (`store/plus_admin.go:83-108`). |
+| X2 | high, blocks | An old billing failure suppresses a new paid period: `plus_renewals` is per original ID, so T1's `billing_retry` is read against a fresh T2 sent without renewal info; terminal `200` with `active: false` (`store/plus.go:128-131`). |
+| X3 | high, blocks | The reconcile drops a bound subscription once its local expiry passes, so a missed `DID_RENEW` is never recovered (`store/plus_admin.go:177-186`). |
+| X4 | medium, blocks | Raw original transaction IDs stay in the append-only `admin_audit.details` after account deletion (`cmd/api/plus_admin.go:174-189`). |
+| X5 | medium, should fix | A signature segment with line breaks passes the encoded-length check and decodes to < 32 bytes; `sig[:32]` panics (`storekit/verify.go:313-319`). |
+
+Owner decisions (2026-12-04), folded in this round: on deletion only a keyed hash of `originalTransactionId` stays
+(server-side key, no account reference) and blocks a new binding of that purchase until support links it (X4 folds
+in); Apple's "not found" at the confirm step is a stable `409` code, the app offers Restore purchases. Not in this
+round: support re-link after a wrong link (follow-up after B2); no lifetime product.
+
+### Verified (before fixing)
+
+Red evidence: the tests below, committed alone on `7e7acbf` and run by CI on a draft PR (no local Postgres: `initdb`
+needs approval in this session).
+
+| # | Holds? | How verified | Test (red on `7e7acbf`) | Fix | State |
+| --- | --- | --- | --- | --- | --- |
+| X1 | yes | read + red: link `200`, 1 Apple write, A bound | `TestPlusSupportLinkRefusesWhenALaterRecordedPeriodNamesAnotherAccount` | `beginPlusLink` and `FinishPlusLink` check the latest stored period's live token under the purchase lock (`plusLatestTokenOwner`) | fixed |
+| X2 | yes | read + red: T2 `200` with `active: false`; pure `billing_retry` | `TestPlusBillingRetryOfAnEarlierPeriodDoesNotHoldBackTheNextPeriod`, `TestRenewalInfoBelongsToItsPeriod` | `plus.RenewalFor`: renewal info counts only for the period current when Apple signed it | fixed |
+| X3 | yes | read + red: second reconcile never asked Apple | `TestPlusReconcileAsksAboutAConfirmedPurchaseAfterItsLocalExpiry` | `apple_answered_at`; an ended period stays eligible until Apple answered after its end | fixed |
+| X4 | yes | read + red: link, pending and unbind audits hold the original ID | `TestPlusSupportLinkLeavesNoTransactionReferenceInTheAuditAfterDeletion` | audit holds outcome and count only; deletion keeps a keyed hash (`plus_erased`) | fixed |
+| X5 | yes | read + red: panic `slice bounds out of range [32:15]` | `TestShortDecodedSignatureIsRefusedNotAPanic` | exactly 64 decoded bytes before slicing | fixed |
+
+Red run: draft PR #325 (closed, branch deleted), CI run 47184262654, job `test`: exactly these six tests failed,
+with the messages quoted above. Postgres tests for the fixes get their first run on #323's CI.
+
+## Review of the r1 fixes (uncommitted diff on `fad5fb9c`)
+
+### security-privacy-reviewer (SR-r1)
+
+| # | Sev. | Finding | Decision | State |
+| --- | --- | --- | --- | --- |
+| SR8 | blocker | `plus_erased.erased_at` = `now()` in the transaction that writes `deleted_users.deleted_at` (same transaction start time): a join names the account (`store/plus_erasure.go:59`, 0098) | Holds. Drop the column; no date at all. A retention limit, once the lawyer sets one, gets a coarse bucket in a later migration | fix |
+| SR9 | should-fix | Erasure covers only purchases bound to the account; unbound purchases whose transactions carry its token keep raw IDs and the token up to 60 days and get no hash (`store.go:222,296`) | Holds against the owner's "every raw identifier". Hash and delete those purchases too; null the account's token on transactions of purchases bound to others | fix |
+| SR10 | should-fix | A period stored between `BeginPlusLinks` and `SetToken` still gets its token overwritten at Apple; `FinishPlusLink` refuses but does not undo | D365's recorded residual risk (link ends `failed`, audited, support resolves); the precommitted case Codex named is closed. Not changed; named in the PR body | accepted |
+| SR11 | nit | `plusConfig.ErasureKey` source slice never cleared (`main.go:120`) | `clear()` it | fix |
+| SR12 | nit | Without a key, existing `plus_erased` rows are silently ignored | Warn at startup (with CR-r1 8) | fix |
+
+Privacy lines for the owner's lawyer: in the PR body.
+
+### code-reviewer (CR-r1), no blocker
+
+| # | Sev. | Finding | Decision | State |
+| --- | --- | --- | --- | --- |
+| CR11 | should-fix | Every Apple 404 is `ErrNotFound`, including retryable `errorCode`s 4040002/4040004/4040006, so a transient 404 gives a final `409 plus_purchase_not_found` (`appstoreapi/client.go:166`, `cmd/api/plus.go:214`) | Holds. Map retryable codes to `ErrUnavailable` (`503`) | fix |
+| CR12 | should-fix | An ended purchase Apple answers 404 for (sandbox reset) is asked daily forever (`store/plus_admin.go:221`) | A definite not-found counts as Apple's answer | fix |
+| CR13 | should-fix | One answer in billing retry (`apple_status` 3) after the end drops the purchase; a later recovery with a lost notification is missed | Keep status 3 eligible until Apple's status changes | fix |
+| CR14 | nit | `FinishPlusLink`'s recheck looks at every stored period, begin only at Apple's and later ones | Anchor both on the latest period by `purchase_at` | fix |
+| CR15 | nit | `FinishPlusLink` token `FOR SHARE` vs `eraseUser`: same deadlock class as CR5 (retried once) | Name it in the `DeleteUser` comment | fix |
+| CR16 | nit | OPERATIONS says the check refuses either pin alone (it refuses only the App Store key alone); D377 says an erased purchase's old JWS "goes to Apple" (it answers `409 plus_unlinked`) | Fix the docs | fix |
+| CR17 | nit | Tests miss the renewal `signed_at >= purchase_at` filter in SQL and the 20-hour hold-back | Add both | fix |
+| CR18 | nit | A missing key logs at Info | Warn | fix |

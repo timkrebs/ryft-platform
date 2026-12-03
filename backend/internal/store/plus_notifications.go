@@ -38,7 +38,7 @@ func (s *Store) StorePlusNotification(ctx context.Context, n storekit.Notificati
 			if _, err = tx.Exec(ctx, `INSERT INTO plus_purchases (original_id,unbound_since) VALUES ($1,$2) ON CONFLICT DO NOTHING`, p.OriginalID, now); err != nil {
 				return err
 			}
-			state, err := plusOwnership(ctx, tx, p)
+			state, err := s.plusOwnership(ctx, tx, p)
 			if err != nil {
 				return err
 			}
@@ -50,12 +50,12 @@ func (s *Store) StorePlusNotification(ctx context.Context, n storekit.Notificati
 				}
 				active = previous(state.Candidate, facts, end)
 			}
-			if _, err = recordPlus(ctx, tx, p, r, PlusEvidence{Notification: true, At: time.UnixMilli(n.SignedDate), RefundReversed: n.Type == "REFUND_REVERSED"}, now); err != nil {
+			if _, err = s.recordPlus(ctx, tx, p, r, PlusEvidence{Notification: true, At: time.UnixMilli(n.SignedDate), RefundReversed: n.Type == "REFUND_REVERSED"}, now); err != nil {
 				return err
 			}
 			owner := state.Owner
 			if p.Ownership == "PURCHASED" {
-				owner, err = bindPlus(ctx, tx, p)
+				owner, err = s.bindPlus(ctx, tx, p)
 				if err != nil {
 					return err
 				}

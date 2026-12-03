@@ -102,15 +102,16 @@ func (a admin) plusUnbind(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	id := r.PathValue("original_transaction_id")
-	auditDetail(r, "original_transaction_id", id)
-	err := a.h.st.UnbindPlus(r.Context(), user, id, a.h.plusNow())
+	// The audit outlives the account, so it names no transaction reference, only the outcome (D365).
+	err := a.h.st.UnbindPlus(r.Context(), user, r.PathValue("original_transaction_id"), a.h.plusNow())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
+		auditDetail(r, "outcome", "not_found")
 		httpx.NotFound(w, r)
 	case err != nil:
 		plusRetry(w)
 	default:
+		auditDetail(r, "outcome", "unbound")
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -171,7 +172,7 @@ func (a admin) plusLink(w http.ResponseWriter, r *http.Request) {
 		httpx.NotFound(w, r)
 		return
 	}
-	auditDetail(r, "original_transaction_ids", ids)
+	auditDetail(r, "purchases", len(ids))
 	// Resolve every verified status before any write to Apple.
 	for _, status := range statuses {
 		if _, err = h.recordPlusStatus(ctx, status, now); err != nil {
@@ -185,7 +186,7 @@ func (a admin) plusLink(w http.ResponseWriter, r *http.Request) {
 	}
 	actor, _ := adminActorFrom(ctx)
 	pendingAudit := store.AuditEntry{Action: "POST /v1/admin/users/{id}/plus/link", TargetUser: &user, Status: http.StatusAccepted,
-		KeyFingerprint: actor.fingerprint, RequestID: requestID(r), Details: map[string]any{"outcome": "pending", "original_transaction_ids": ids}}
+		KeyFingerprint: actor.fingerprint, RequestID: requestID(r), Details: map[string]any{"outcome": "pending", "purchases": len(ids)}}
 	resumes, err := h.st.BeginPlusLinks(ctx, user, transactions, pendingAudit, now)
 	if errors.Is(err, store.ErrPlusOwner) {
 		auditDetail(r, "outcome", "refused")
@@ -274,16 +275,17 @@ func (a admin) plusRead(w http.ResponseWriter, r *http.Request) {
 	purchases := make([]plusAdminPurchase, 0, len(facts))
 	for _, p := range facts {
 		x := plus.Current(p.Periods)
-		status := plus.Status(x, p.Renewal, settings, now)
+		renewal := plus.RenewalFor(x, p.Renewal) // renewal info of an earlier period says nothing about this one
+		status := plus.Status(x, renewal, settings, now)
 		if p.TokenConflicts {
 			status = "not_counted"
 		}
 		end := x.ExpiresAt
 		if status == "grace" {
-			end = p.Renewal.GraceEnd
+			end = renewal.GraceEnd
 		}
 		purchases = append(purchases, plusAdminPurchase{p.ID, x.Product, x.Environment, x.Ownership, status, end,
-			p.Renewal.WillRenew || (status == "active" && p.Renewal.SignedAt.IsZero() && x.ExpiresAt != nil), x.RevokedAt, x.SignedAt})
+			renewal.WillRenew || (status == "active" && renewal.SignedAt.IsZero() && x.ExpiresAt != nil), x.RevokedAt, x.SignedAt})
 	}
 	httpx.WriteJSON(w, 200, struct {
 		Plus          model.Plus          `json:"plus"`

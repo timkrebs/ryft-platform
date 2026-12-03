@@ -51,4 +51,6 @@ const (
 	CodePlusRequired     = "plus_required"
 	CodePlusOtherAccount = "plus_other_account"
 	CodePlusUnlinked     = "plus_unlinked"
+	// CodePlusPurchaseNotFound: 409 on POST /v1/me/plus/transactions: Apple knows no such subscription (D365).
+	CodePlusPurchaseNotFound = "plus_purchase_not_found"
 )

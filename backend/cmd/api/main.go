@@ -117,7 +117,13 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	analytics config.Analytics, attest config.AppAttest, conn config.Connect, plusConfig config.Plus) (app.Parts, error) {
 	log := d.Log
 	// The import's comparisons are internal/train's pure rules (D131).
-	st := store.New(d.Pool).WithImportRules(importRules())
+	st := store.New(d.Pool).WithImportRules(importRules()).WithPlusErasureKey(plusConfig.ErasureKey)
+	if len(plusConfig.ErasureKey) == 0 {
+		// Deletion then erases a purchase without the hash that keeps it from the next sender (D362), and the hashes
+		// already in plus_erased are not enforced. Never the key.
+		log.Warn("Plus erasure hash off: deletions leave no hash and existing hashes are not enforced", "reason", "key_unconfigured")
+	}
+	clear(plusConfig.ErasureKey) // the store holds its own copy: no second copy of the key stays in memory
 	verifier, err := auth.FromConfig(ctx, authCfg)
 	if err != nil {
 		return app.Parts{}, app.ConfigError{Msg: "auth", Err: err}

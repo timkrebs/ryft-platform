@@ -197,6 +197,7 @@ func TestPlusTransactionsVerifyAndStoreBeforeOwnerAnswer(t *testing.T) {
 type plusAppleStub struct {
 	status        appstoreapi.Status
 	unavailable   bool
+	notFound      bool // Apple knows no such subscription
 	writes, reads int
 	failAfterSet  bool
 }
@@ -206,6 +207,9 @@ func (s *plusAppleStub) Status(context.Context, string, string) (appstoreapi.Sta
 	s.reads++
 	if s.unavailable {
 		return appstoreapi.Status{}, appstoreapi.ErrUnavailable
+	}
+	if s.notFound {
+		return appstoreapi.Status{}, appstoreapi.ErrNotFound
 	}
 	return s.status, nil
 }
@@ -220,6 +224,52 @@ func (s *plusAppleStub) SetToken(_ context.Context, _, _, token string) error {
 		return appstoreapi.ErrUnavailable
 	}
 	return nil
+}
+
+// D365 step 4 (the owner's decision of 2026-12-04): asked about an unconfirmed purchase, Apple answers that it knows
+// no such subscription. The route answers 409 plus_purchase_not_found, nothing unlocks or binds, the facts stay
+// unconfirmed, and a resend asks Apple again.
+func TestPlusAppleNotFoundAnswersPurchaseNotFound(t *testing.T) {
+	pool := testPool(t)
+	h, chain, now := plusFixture(t)
+	h.st = store.New(pool)
+	user := plusTestUser(t, h)
+	enablePlus(t, h, nil)
+	own, err := h.st.PlusToken(t.Context(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := storekittest.Transaction(now)
+	old["purchaseDate"], old["appAccountToken"] = now.Add(-48*time.Hour).UnixMilli(), own.String()
+	jws := chain.Sign(t, old)
+	stub := &plusAppleStub{notFound: true}
+	h.plusApple = stub
+	counter := metrics.PlusTransactions.WithLabelValues("not_found")
+	before := count(counter)
+	for i := 1; i <= 2; i++ {
+		w := sendPlusTransaction(h, user, jws)
+		var body model.APIError
+		if w.Code != 409 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body.Code == nil || *body.Code != model.CodePlusPurchaseNotFound {
+			t.Fatalf("send %d: %d %s, want 409 %s", i, w.Code, w.Body, model.CodePlusPurchaseNotFound)
+		}
+		if stub.reads != i {
+			t.Fatalf("send %d: Apple was asked %d time(s), want %d", i, stub.reads, i)
+		}
+	}
+	if got := count(counter); got != before+2 {
+		t.Fatalf("not_found outcome counted %v times, want 2", got-before)
+	}
+	if got, err := h.plusEntitlement(t.Context(), user.ID, now); err != nil || got.Active {
+		t.Fatalf("entitlement %+v (%v), want none", got, err)
+	}
+	var confirmed bool
+	var holder *uuid.UUID
+	if err = pool.QueryRow(t.Context(), `SELECT t.confirmed,p.user_id FROM plus_transactions t JOIN plus_purchases p USING (original_id)`).Scan(&confirmed, &holder); err != nil {
+		t.Fatal(err)
+	}
+	if confirmed || holder != nil {
+		t.Fatalf("confirmed %v, bound to %v: nothing may be confirmed or bound", confirmed, holder)
+	}
 }
 
 func TestPlusNoHistoryAndProvisionalExpiry(t *testing.T) {
@@ -399,6 +449,53 @@ func TestPlusReconcileAsksAboutAConfirmedPurchaseAfterItsLocalExpiry(t *testing.
 	if got, err := h.plusEntitlement(t.Context(), user.ID, later); err != nil || !got.Active {
 		t.Fatalf("the renewal Apple reported was not taken: %+v %v", got, err)
 	}
+}
+
+// B2 review CR12: an ended purchase Apple answers 404 for (a sandbox reset) is Apple's answer, so the reconcile stops
+// asking after it; a failed call (unavailable, a retryable 404) is not, and the purchase is asked again.
+func TestPlusReconcileTakesADefiniteNotFoundForAnEndedPurchaseAsAnAnswer(t *testing.T) {
+	h, chain, now := plusFixture(t)
+	h.st = store.New(testPool(t))
+	user := plusTestUser(t, h)
+	enablePlus(t, h, nil)
+	own, err := h.st.PlusToken(t.Context(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := storekittest.Transaction(now)
+	p["appAccountToken"] = own.String()
+	t1, err := h.plusVerifier.Transaction(chain.Sign(t, p), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := &plusAppleStub{status: appstoreapi.Status{Transaction: t1, State: 1}}
+	h.plusApple = stub
+	if w := sendPlusTransaction(h, user, chain.Sign(t, p)); w.Code != 200 {
+		t.Fatalf("setup: T1: %d %s", w.Code, w.Body)
+	}
+	if err = h.reconcilePlus(t.Context()); err != nil || stub.reads != 1 {
+		t.Fatalf("setup: the first reconcile confirms T1: reads %d, %v", stub.reads, err)
+	}
+	at := now.Add(25 * time.Hour) // T1 ended 24 hours ago; Apple's last answer came before its end
+	step := func(label string, wantReads int) {
+		t.Helper()
+		h.plusClock = func() time.Time { return at }
+		before := stub.reads
+		if err := h.reconcilePlus(t.Context()); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		if got := stub.reads - before; got != wantReads {
+			t.Fatalf("%s: Apple was asked %d time(s), want %d", label, got, wantReads)
+		}
+		at = at.Add(21 * time.Hour) // past the 20-hour hold-back
+	}
+	stub.unavailable = true
+	step("a failed call", 1)
+	step("asked again after it", 1)
+	stub.unavailable, stub.notFound = false, true
+	step("Apple answers not found", 1)
+	step("after the answer", 0)
+	step("and the day after", 0)
 }
 
 func TestPlusSandboxAllowlistAndReadIsolation(t *testing.T) {

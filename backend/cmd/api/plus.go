@@ -51,7 +51,7 @@ func (h *handler) setupPlus(cfg config.Plus) error {
 			return errors.New("APPSTORE_KEY_P8 must be a P-256 Apple key")
 		}
 	}
-	cfg.KeyP8 = ""
+	cfg.KeyP8, cfg.ErasureKey = "", nil // the handler needs neither: the store holds the erasure key
 	h.plusConfig = cfg
 	h.plusVerifier = v
 	h.plusApple = appstoreapi.New(cfg.IssuerID, cfg.KeyID, cfg.Bundle, key, v)
@@ -211,6 +211,12 @@ func (h *handler) plusTransactions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		current, err := h.plusApple.Status(ctx, p.Environment, p.OriginalID)
+		if errors.Is(err, appstoreapi.ErrNotFound) {
+			// Apple knows no such subscription: nothing unlocks or binds, the facts stay unconfirmed (D365 step 4).
+			outcome = "not_found"
+			httpx.WriteCodedError(w, r, http.StatusConflict, model.CodePlusPurchaseNotFound, "App Store has no such subscription")
+			return
+		}
 		if err != nil {
 			plusRetry(w)
 			return

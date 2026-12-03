@@ -77,7 +77,9 @@ spec:
             #   { name: CONNECT_GARMIN_CLIENT_ID, value: <the programme's id> }
             #   { name: CONNECT_GARMIN_CLIENT_SECRET, valueFrom: { secretKeyRef: { name: connect-garmin-client-secret, key: "<n>" } } }
             # The fake provider (CONNECT_FAKE*) is compose only: check_cloudrun.py refuses it in any template.
-            # RYFT Plus (D378). Add both App Store IDs and the API-only key pin when the owner provisions them.
+            # RYFT Plus (D378). Add both App Store IDs and the API-only key pin when the owner provisions them,
+            # and with the App Store key pin (APPSTORE_KEY_P8) the erasure key pin: PLUS_ERASURE_KEY from
+            # plus-erasure-key, by version number, never plain (check_cloudrun.py requires both together).
             - { name: PLUS_SANDBOX, value: "${PLUS_SANDBOX}" }
             - { name: PLUS_PRODUCT_IDS, value: "${PLUS_PRODUCT_IDS}" }
             - { name: PLUS_RETIRED_PRODUCT_IDS, value: "${PLUS_RETIRED_PRODUCT_IDS}" }
