@@ -236,6 +236,25 @@ func TestAgeKeepsStoredWeeksUntilTheirWindowIsRescored(t *testing.T) {
 	})
 }
 
+// Codex #311 r1: 2026.12.3 moved the resting-HR fallback behind Strain and the heart-zone minutes (D341's calendar
+// window), so a day row of 2026.12.1 or 2026.12.2 holds a zone input the current model no longer gives. The route
+// admits a row's inputs with the rule below (age.go): such a row is unrescored, and the week whose window holds one is
+// served as stored (TestAgeKeepsStoredWeeksUntilTheirWindowIsRescored) until the rescore reaches all its days, so no
+// week mixes the two fallbacks.
+func TestAgeTreatsRowsBeforeTheZoneFallbackChangeAsUnrescored(t *testing.T) {
+	admitted := func(version string) bool { return scoring.ModelAtLeast(version, ryftage.FirstZoneModel) }
+	for version, want := range map[string]bool{
+		"2026.11.3": false, "2026.12.1": false, "2026.12.2": false, "2026.12.3": true, "2027.1.1": true,
+	} {
+		if got := admitted(version); got != want {
+			t.Errorf("a day row of %s admitted = %t, want %t", version, got, want)
+		}
+	}
+	if !admitted(scoring.ModelVersion) {
+		t.Errorf("a day row of the current model %s must be admitted", scoring.ModelVersion)
+	}
+}
+
 // RFT-186 (review): the save clears users.age_rebuild_from only for a read that saw it and rebuilt every unstored week
 // on rescored windows. An unstored week whose window holds an unrescored day may come back without an age and is not
 // written; clearing then would end the range at the oldest stored row once the rescore fixes the day.
