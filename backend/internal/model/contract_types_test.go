@@ -7,6 +7,13 @@ import "reflect"
 // TestContractTypesComplete fails when a struct is added to the package and not
 // here, so a new wire type cannot skip the snapshot.
 var contractTypes = map[string]reflect.Type{
+	"PlusRenewal":            reflect.TypeOf(PlusRenewal{}),
+	"PlusPurchase":           reflect.TypeOf(PlusPurchase{}),
+	"PlusPeriod":             reflect.TypeOf(PlusPeriod{}),
+	"PlusToken":              reflect.TypeOf(PlusToken{}),
+	"PlusConfig":             reflect.TypeOf(PlusConfig{}),
+	"Plus":                   reflect.TypeOf(Plus{}),
+	"APIError":               reflect.TypeOf(APIError{}),
 	"HealthKitCursor":        reflect.TypeOf(HealthKitCursor{}),
 	"GoalProfile":            reflect.TypeOf(GoalProfile{}),
 	"PlannedSession":         reflect.TypeOf(PlannedSession{}),

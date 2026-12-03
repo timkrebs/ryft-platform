@@ -1,5 +1,50 @@
 # RYFT platform — status
 
+## RFT-144 Plus B2: the entitlement, Apple's signed data and the App Store notifications (2026-12-03, D377–D378)
+
+- **Done (PR `plus: the entitlement, Apple's signed data and the App Store notifications (RFT-144)`).** The server
+  half of #317's contract (D362–D365). `internal/storekit` verifies Apple's JWS against Apple Root CA - G3, which is
+  pinned in the repository; its SHA-256 equals Apple's published fingerprint. `internal/plus` holds `Entitlement`,
+  the order of the answers and `May`, which nothing calls yet. `internal/appstoreapi` is skipped without the key.
+  Migrations 0098 (the tables) and 0099 (`plus.enabled`, enabled at 0 % with an empty allow-list). `plus` is always
+  present on `GET`/`PATCH /v1/me` and `GET /v1/config`. The token and transactions routes sit behind the flag. The
+  webhook commits the notification row, the facts and `plus.changed` in one transaction. Also served: the admin
+  grant, revoke, unbind, link and read, the purge, and a per-tick reconcile batch.
+  Codex drafted. Lead behaviour review, `security-privacy-reviewer` and `code-reviewer`, with a re-check
+  (`docs/work/2026-12-03-plus-entitlement/review.md`).
+- **Open.** Codex r1/r2 (the architect). Contract questions are in the PR body: relinking after a mistaken link,
+  deletion (erase or unbind), Apple's "not found" on the transactions route, and a lifetime product. The Postgres
+  tests ran first in CI.
+- **On merge.** **Apply Terraform first**: `terraform -chdir=infra/gcp plan`, then `apply`. That creates the
+  `appstore-key-p8` container, `ryft-plus-changed` and `ryft-dlq-api`, and their subscriptions. Then `deploy.yml`
+  runs migrate (0098, 0099) and rolls `api`. The owner's App Store Connect, product ID, notification URL and key
+  steps are in the PR body and in [OPERATIONS → RYFT Plus](OPERATIONS.md#ryft-plus).
+
+## RFT-170 Coach A2: the daily brief read from existing fields (2026-12-03, D376)
+
+- **Done (PR `coach: the daily brief from existing fields (RFT-170)`).** `GET /v1/coach/brief[?day=]` behind
+  `today.recommendation`, computed on read: stance, the D331 range after the load shift, confidence per pillar
+  (the fuel gate: 2 of the last 3 days credible, complete, with a frozen plan), calibration, `setup`, `stale`,
+  `recover` (the usual wake median, the planner floored to the quarter hour), levers, the `fuel` block as the frozen
+  plan serves it with its delta, `yesterday` (no decision rows yet). The Nutrition consent check gates the plan, the
+  food log and `yesterday`'s energy (E17, E17b); no `sex` read (RFT-204 stays done). Rules in
+  `internal/scoring/brief.go` take the fuel signals as inputs: F1–F9, E1–E10, E15a–c, E17 and the sleep-window rows
+  are tests, Jonas `ease` 6.7–10.7 at the rule level. The nine API examples are produced by the assembly with the
+  A3 fields masked by name. Codex drafted; lead behaviour review, code-reviewer, security-privacy-reviewer
+  (`docs/work/2026-12-03-coach-brief-read/review.md`).
+- **Open.** A3 plugs `fuel_low`, `recover`, guardrails, `eat_to_plan`, the deficit variants and the class from target
+  into `EvaluateBrief`/`BriefFuel` (D376); until then Jonas is served `hold` 7.7–11.7. The flag stays allow-list only
+  (D358). Codex r2 by the architect.
+- **Codex r1 (four findings, all held, fixed; D376 and D358 amended).**
+  - A failed read logs only `op` plus an SQLSTATE or class.
+  - Scores and check-ins come from one repeatable-read snapshot.
+  - Frozen D and D − 1 are served from their rows, without the live walk or the morning biometrics.
+  - A legacy pause without a reason projects `availability` or `race_window`, else the new open `deficit_reason`
+    `unknown` (additive; Swift `CoachDeficitReason.unknown`).
+  - E15d now runs end to end.
+  - Follow-up outside the brief: the shared `auth.fail` and `httpx.Recover` logs (raw error, stack).
+- **On merge.** `deploy.yml` rolls `api` (no migration, no flag change). Nothing for the owner to run.
+
 ## RFT-144 RYFT Plus: the contract (2026-12-03, D362–D365; package B1)
 
 - **PR `docs: the RYFT Plus contract (RFT-144)`:** docs only, nothing served. `User.plus` and `RemoteConfig.plus`

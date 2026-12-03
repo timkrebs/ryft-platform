@@ -227,7 +227,7 @@ run "logs_in_the_eu_for_14_days" {
       length(regexall("(?m)^\\s*filter\\s*=", file("${path.module}/logging.tf"))) == 1 &&
       length(regexall("(?m)^\\s*content\\s*\\{[^}]*\\n\\s*filter\\s*=\\s*exclusions\\.value\\.query\\n", file("${path.module}/logging.tf"))) == 1 &&
       google_logging_project_sink.ryft_logs.filter == null &&
-      [for e in google_logging_project_sink.ryft_logs.exclusions : e.name] == ["connect-callback"]
+      [for e in google_logging_project_sink.ryft_logs.exclusions : e.name] == ["connect-callback", "plus-unbind"]
     )
     error_message = "the sink routes everything into ryft-logs: no inclusion filter, and with the edge off only connect-callback (D257)"
   }
@@ -246,10 +246,17 @@ run "no_sink_keeps_a_connect_callback_url_edge_off" {
   command = plan
 
   assert {
+    condition = [
+      for e in google_logging_project_sink.ryft_logs.exclusions : e.filter if e.name == "plus-unbind"
+    ] == ["httpRequest.requestUrl=~\"^https?://[^/]+/v1/admin/users/[^/?]+/plus/purchases/[^/?]+/unbind([?]|$)\""]
+    error_message = "The load balancer and Cloud Run must exclude unbind URLs with an App Store transaction ID."
+  }
+
+  assert {
     condition = (
       length(regexall("(?m)^\\s*resource\\s+\"google_logging_(project|folder|organization|billing_account)_sink\"", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 1 &&
       google_logging_project_sink.ryft_logs.filter == null &&
-      [for e in google_logging_project_sink.ryft_logs.exclusions : [e.name, e.filter]] == [["connect-callback", "httpRequest.requestUrl=~\"^https?://[^/]+/v1/connect/[a-z0-9]+/callback([?]|$)\""]] &&
+      [for e in google_logging_project_sink.ryft_logs.exclusions : [e.name, e.filter] if e.name == "connect-callback"] == [["connect-callback", "httpRequest.requestUrl=~\"^https?://[^/]+/v1/connect/[a-z0-9]+/callback([?]|$)\""]] &&
       alltrue([for e in google_logging_project_sink.ryft_logs.exclusions : e.disabled != true])
     )
     error_message = "edge off: one sink, and it excludes every entry whose URL is a direct-connection callback (connect-callback, anchored, enabled), unconditionally"

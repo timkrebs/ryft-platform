@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"go/ast"
 	"go/doc"
 	"go/parser"
 	"go/token"
@@ -609,5 +610,51 @@ func TestArchCheckersCatchMistakes(t *testing.T) {
 	write("doc.go", "// Package x owns y.\npackage x\n")
 	if got = docProblems(node{Path: "internal/x", Dir: dir, Files: []string{"doc.go", "a.go"}}); len(got) != 0 {
 		t.Errorf("a correct package is reported: %v", got)
+	}
+}
+
+func TestPlusIsOnlyUsedByAPI(t *testing.T) {
+	err := filepath.WalkDir("..", func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if strings.HasPrefix(d.Name(), ".") && path != ".." {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			return err
+		}
+		local := strings.TrimPrefix(filepath.ToSlash(path), "../")
+		for _, imp := range file.Imports {
+			if imp.Path.Value == "\"github.com/timkrebs/ryft/internal/plus\"" && !strings.HasPrefix(local, "cmd/api/") &&
+				(!strings.HasPrefix(local, "internal/plus/") || !strings.HasSuffix(path, "_test.go")) {
+				t.Errorf("%s imports the entitlement outside api", path)
+			}
+		}
+		if !strings.HasPrefix(local, "internal/plus/") || !strings.HasSuffix(path, "_test.go") {
+			ast.Inspect(file, func(n ast.Node) bool {
+				expr, ok := n.(*ast.SelectorExpr)
+				if ok && expr.Sel.Name == "May" {
+					t.Errorf("%s references the Plus gate before its callers ship", path)
+				}
+				if call, ok := n.(*ast.CallExpr); ok && strings.HasPrefix(local, "internal/plus/") {
+					if id, ok := call.Fun.(*ast.Ident); ok && id.Name == "May" {
+						t.Errorf("%s calls May outside its tests", path)
+					}
+				}
+				return true
+			})
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }

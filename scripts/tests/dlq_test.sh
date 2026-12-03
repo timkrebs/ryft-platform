@@ -141,11 +141,12 @@ def inbox($u): {inbox_id: 42, user_id: $u, provider: "fake", kind: "sleep", revi
 jq '.scoring' "$t/fixtures/all.json" > "$t/fixtures/dlq-scoring-hold.json"
 jq '.notify' "$t/fixtures/all.json" > "$t/fixtures/dlq-notify-hold.json"
 jq '.ingest' "$t/fixtures/all.json" > "$t/fixtures/dlq-ingest-hold.json"
+printf '[]\n' > "$t/fixtures/dlq-api-hold.json"
 
 reset() { # the fixtures back in the store, no leases, no calls
   [ ! -s "$t/calls.jsonl" ] || cat "$t/calls.jsonl" >> "$t/all-calls.jsonl"
   rm -f "$t/store/"* "$t/n"; : > "$t/calls.jsonl"
-  cp "$t/fixtures/dlq-scoring-hold.json" "$t/fixtures/dlq-notify-hold.json" "$t/fixtures/dlq-ingest-hold.json" "$t/store/"
+  cp "$t/fixtures/"dlq-*-hold.json "$t/store/"
 }
 run() { PATH="$t/bin:$PATH" bash "$ROOT/scripts/dlq.sh" "$@"; }
 # calls <jq condition> <what>: the condition over the run's calls (an array), with the helpers below and
@@ -191,7 +192,7 @@ refused --project "$P" show scoring x; refused --project "$P" show scoring 0; re
 refused --project "$P" show scoring 1001; refused --project "$P" show scoring al; refused --project "$P" replay scoring -1
 refused --project "$P" replay scoring 5O; refused --project "$P" replay scoring all --dry-run; refused --project "$P" replay scoring 1 2
 refused --project "$P" purge; refused --project "$P" purge scoring 5; refused --project "$P" purge dlq-other-hold
-refused --project "$P" show api; refused --project "$P" replay ingest 0; refused --project "$P" purge ingest 1
+refused --project "$P" replay ingest 0; refused --project "$P" purge ingest 1
 refused --project "$P" --force list; refused --project; refused --project= list; refused --context ryft-prod-euc1 list
 refused --project Ryft-Prod list; refused --project 'ryft-test-proj;id' list; refused --project "$P" replay dlq.scoring
 PUBSUB_EMULATOR_HOST=localhost refused --project "$P" list
@@ -226,7 +227,8 @@ sed -n '2,10p' <<<"$out" | jq -e -s '
   and all(.[]; .replayed_before == false and (has("data") | not))' >/dev/null || fail "list's scoring lines: $out"
 sed -n '12,15p' <<<"$out" | jq -e -s '[.[].verdict] == ["replay","replay","refused","refused"] and [.[].key] == ["scored","refresh","ingested",null]' >/dev/null \
   || fail "list's notify lines: $out"
-[ "$(sed -n 16p <<<"$out")" = "dlq-ingest-hold: 5" ] && [ "$(wc -l <<<"$out" | tr -d ' ')" = 21 ] || fail "list printed (ingest): $out"
+[ "$(sed -n 16p <<<"$out")" = "dlq-ingest-hold: 5" ] && [ "$(wc -l <<<"$out" | tr -d ' ')" = 22 ] || fail "list printed (ingest): $out"
+[ "$(sed -n 22p <<<"$out")" = "dlq-api-hold: 0" ] || fail "list printed (api): $out"
 sed -n '17,21p' <<<"$out" | jq -e -s '
   [.[].letter_id] == ["I1","I2","I3","I4","I5"]
   and [.[].verdict] == ["replay","replay","refused","refused","refused"]
@@ -235,7 +237,7 @@ sed -n '17,21p' <<<"$out" | jq -e -s '
   and .[0].source == "ingest-inbox-received" and .[0].message_id == "inbox:42:2" and .[1].error == "decode: unexpected end of JSON input"' >/dev/null \
   || fail "list's ingest lines: $out"
 calls 'all(.[]; .argv[-2:] == ["--project=" + $p, "--quiet"] and .endpoint == "https://europe-west1-pubsub.googleapis.com/" and .nocred == "")
-  and ([.[] | select(cmd == "pubsub subscriptions pull") | .argv[3]] | unique) == ["dlq-ingest-hold", "dlq-notify-hold", "dlq-scoring-hold"]
+  and ([.[] | select(cmd == "pubsub subscriptions pull") | .argv[3]] | unique) == ["dlq-api-hold", "dlq-ingest-hold", "dlq-notify-hold", "dlq-scoring-hold"]
   and all(.[] | select(cmd == "pubsub subscriptions pull"); flag("format") == "json" and (has_flag("auto-ack") | not))
   and acks == [] and pubs == [] and ([.[] | select(cmd == "pubsub subscriptions seek")] == [])
   and (released | sort) == ["I1","I2","I3","I4","I5","L1","L2","L3","L4","L5","L6","L7","L8","L9","N1","N2","N3","N4"]' "list acks nothing and hands every letter back"

@@ -1,9 +1,9 @@
 # The edge (D242, edge.tf): each phase of var.edge set explicitly, so a flip of gates.auto.tfvars never
 # changes what these runs pin. Plan-only, every provider mocked: this machine has real gcloud
 # credentials, and a real provider here could create what it tests.
-#   off     as before D242: no edge resource, 16 APIs, the sink with connect-callback only, today's dashboard,
+#   off     as before D242: no edge resource, 16 APIs, the sink with private URL exclusions, today's dashboard,
 #           api. and ingest. CNAMEs to the mappings
-#   built   the load balancer, Cloud Armor, the certificates, 18 APIs, the sink's three exclusions, the
+#   built   the load balancer, Cloud Armor, the certificates, 18 APIs, the sink's four exclusions, the
 #           metrics and tiles; DNS still CNAMEs, the mappings stay
 #   live    api. and ingest. A records at the address; the mappings stay
 #   locked  no mapping; the A records stay
@@ -104,7 +104,7 @@ run "off_is_as_before_the_edge" {
   }
 
   assert {
-    condition     = [for e in google_logging_project_sink.ryft_logs.exclusions : e.name] == ["connect-callback"] && google_logging_project_sink.ryft_logs.filter == null
+    condition     = [for e in google_logging_project_sink.ryft_logs.exclusions : e.name] == ["connect-callback", "plus-unbind"] && google_logging_project_sink.ryft_logs.filter == null
     error_message = "edge off: the sink takes everything but the direct-connection callback (D257), no edge exclusion"
   }
 
@@ -446,11 +446,11 @@ run "built_logs_keep_only_denials_and_preview_matches" {
 
   assert {
     condition = (
-      [for e in google_logging_project_sink.ryft_logs.exclusions : e.name] == ["connect-callback", "lb-requests-unflagged", "run-requests"] &&
+      [for e in google_logging_project_sink.ryft_logs.exclusions : e.name] == ["connect-callback", "lb-requests-unflagged", "plus-unbind", "run-requests"] &&
       google_logging_project_sink.ryft_logs.filter == null &&
       google_logging_project_sink.ryft_logs.destination == "logging.googleapis.com/projects/ryftlab-prod/locations/europe-west1/buckets/ryft-logs"
     )
-    error_message = "edge built: everything into ryft-logs but exactly the three exclusions"
+    error_message = "edge built: everything into ryft-logs but exactly the four exclusions"
   }
 
   # Review S4 (D257): the callback's URL (OAuth state and code) is kept in no log, the load balancer's
@@ -720,7 +720,7 @@ run "locked_drops_the_mappings" {
       alltrue([for r in google_dns_record_set.host : r.type == "A" && r.ttl == 300 && r.rrdatas == tolist(["203.0.113.10"])]) &&
       length(google_compute_backend_service.edge) == 2 &&
       length(google_compute_global_forwarding_rule.edge_https) == 1 &&
-      length(google_logging_project_sink.ryft_logs.exclusions) == 3
+      length(google_logging_project_sink.ryft_logs.exclusions) == 4
     )
     error_message = "edge locked: the A records, the edge and the sink's exclusions stay"
   }

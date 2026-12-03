@@ -30,6 +30,10 @@ locals {
         "httpRequest.requestUrl=~\"^https?://[^/]+/v1/connect/[a-z0-9]+/callback([?]|$)\"",
       ])
     }
+    "plus-unbind" = {
+      description = "Request URLs for operator unbinds contain the App Store original transaction ID (D378)"
+      query       = "httpRequest.requestUrl=~\"^https?://[^/]+/v1/admin/users/[^/?]+/plus/purchases/[^/?]+/unbind([?]|$)\""
+    }
   }
 
   # The edge's (D242), from edge = built on. With them a client's IP address is stored only with a
@@ -67,7 +71,7 @@ locals {
   }
 }
 
-# Everything into ryft-logs (no inclusion filter) less connect-callback, and from edge = built on less
+# Everything into ryft-logs (no inclusion filter) less the private URLs, and from edge = built on less
 # the edge's two exclusions as well. The bucket is in this project, so the sink's writer identity
 # needs no grant.
 resource "google_logging_project_sink" "ryft_logs" {

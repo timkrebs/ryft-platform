@@ -26,6 +26,7 @@ import (
 	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/sealed"
 	"github.com/timkrebs/ryft/internal/store"
+	"github.com/timkrebs/ryft/internal/storekit"
 )
 
 func main() {
@@ -42,13 +43,14 @@ func main() {
 // whole of it (Parts.Handler).
 func spec() app.Spec {
 	var (
-		authCfg   config.Auth
-		beta      config.Beta
-		adminCfg  config.Admin
-		analytics config.Analytics
-		attest    config.AppAttest
-		conn      config.Connect
-		key       adminKey // ADMIN_API_KEY as the edge limit compares it; set by Load
+		authCfg    config.Auth
+		beta       config.Beta
+		adminCfg   config.Admin
+		analytics  config.Analytics
+		attest     config.AppAttest
+		conn       config.Connect
+		plusConfig config.Plus
+		key        adminKey // ADMIN_API_KEY as the edge limit compares it; set by Load
 	)
 	return app.Spec{
 		Name:       "api",
@@ -98,10 +100,13 @@ func spec() app.Spec {
 				return app.ConfigError{Msg: "connect config", Err: err}
 			}
 			log.Info("connect", "providers", conn.Providers, "callback_base", conn.CallbackBase != "")
+			if plusConfig, err = config.LoadPlus(); err != nil {
+				return app.ConfigError{Msg: "Plus config", Err: err}
+			}
 			return nil
 		},
 		Build: func(ctx context.Context, d app.Deps) (app.Parts, error) {
-			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn)
+			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig)
 		},
 	}
 }
@@ -109,7 +114,7 @@ func spec() app.Spec {
 // build makes the api's mux on the opened pool and transport. ctx is Build's: the JWKS
 // refresher runs on it.
 func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Beta, adminCfg config.Admin,
-	analytics config.Analytics, attest config.AppAttest, conn config.Connect) (app.Parts, error) {
+	analytics config.Analytics, attest config.AppAttest, conn config.Connect, plusConfig config.Plus) (app.Parts, error) {
 	log := d.Log
 	// The import's comparisons are internal/train's pure rules (D131).
 	st := store.New(d.Pool).WithImportRules(importRules())
@@ -133,6 +138,16 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	h := &handler{partners: partners, st: st, bus: events.Publisher{Sender: ob}, outbox: ob, log: log, cache: newInsightCache(), accounts: acct,
 		engine: scoring.NewEngine(st, log), beta: beta,
 		emails: acct, webURL: adminCfg.PublicWebURL, analytics: analyticsConfig(analytics), attestMode: attest.Mode}
+	if err = h.setupPlus(plusConfig); err != nil {
+		return app.Parts{}, app.ConfigError{Msg: "Plus config", Err: err}
+	}
+	var plusPush app.PushRoutes
+	if d.Bus != nil {
+		plusPush, err = d.Bus.Push(events.ConsumerAPI, events.PlusHandler(h.consumePlus), nil)
+		if err != nil {
+			return app.Parts{}, err
+		}
+	}
 	// The three /v1/app-attest routes are served only with the ring (D247); without it they answer 501.
 	if attest.Ring != nil {
 		v, err := appattest.NewVerifier(attest.AppID())
@@ -183,6 +198,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		ageSweep:  st.SweepRyftAgeWeeks,
 
 		connect: h.conn.ticks(),
+		plus:    h.plusTicks(),
 	}.ticks()...)
 	if err != nil {
 		return app.Parts{}, err
@@ -197,6 +213,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 			return verifier.Ready(ctx)
 		},
 		tick:     tick,
+		plusPush: plusPush,
 		gate:     beta.Gate,
 		attest:   attest,
 		admin:    adminCfg,
@@ -210,9 +227,10 @@ type muxOptions struct {
 	log      *slog.Logger
 	verifier auth.Verifier
 	ready    func(context.Context) error // /readyz
-	tick     http.Handler                // POST /internal/tick (the transport's: its token is checked there)
-	gate     config.Mode                 // BETA_GATE
-	attest   config.AppAttest            // APP_ATTEST and its ring: the token check of /v1/ and the import
+	plusPush app.PushRoutes
+	tick     http.Handler     // POST /internal/tick (the transport's: its token is checked there)
+	gate     config.Mode      // BETA_GATE
+	attest   config.AppAttest // APP_ATTEST and its ring: the token check of /v1/ and the import
 	admin    config.Admin
 	authMode string
 	clients  *httpx.ClientKeys // the process's (app.Deps.Clients): the admin limit keys by it
@@ -230,6 +248,10 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	mux := http.NewServeMux()
 	httpx.Health(mux, o.ready)
 	mux.Handle(http.MethodPost+" "+eventbus.PathTick, o.tick)
+	if o.plusPush != nil {
+		o.plusPush.Register(mux)
+	}
+	mux.Handle("POST /v1/webhooks/app-store", httpx.Timeout(readTimeout, http.HandlerFunc(h.plusWebhook)))
 	mux.HandleFunc("POST /v1/webhooks/garmin", h.partnerWebhook("garmin"))
 	mux.HandleFunc("POST /v1/webhooks/suunto", h.partnerWebhook("suunto"))
 
@@ -242,6 +264,8 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("GET /v1/model", h.modelInfo)
 	api.HandleFunc("GET /v1/age", h.getAge) // RYFT Age and its beta gate (D333–D336)
 	api.HandleFunc("GET /v1/me", h.me)
+	api.HandleFunc("GET /v1/me/plus/token", h.plusToken)
+	api.HandleFunc("POST /v1/me/plus/transactions", h.plusTransactions)
 	api.HandleFunc("GET /v1/me/sync", h.syncStatus)
 	api.HandleFunc("GET /v1/me/status", h.getStatus)
 	api.HandleFunc("PUT /v1/me/status", h.putStatus)
@@ -389,6 +413,10 @@ type publisher interface {
 }
 
 type handler struct {
+	plusConfig    config.Plus
+	plusVerifier  *storekit.Verifier
+	plusApple     plusApple
+	plusClock     func() time.Time
 	partners      partnerConfig
 	coachingClock func() time.Time
 	st            *store.Store
@@ -445,7 +473,24 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 		profileFail(w, r, err)
 		return
 	}
+	if u, err = h.withPlus(r, u); err != nil {
+		plusRetry(w)
+		return
+	}
 	httpx.WriteJSON(w, 200, u)
+}
+
+// withPlus adds User.plus, which every answer that carries a User has from B2 on (D362: always present).
+func (h *handler) withPlus(r *http.Request, u model.User) (model.User, error) {
+	entitlement := model.Plus{}
+	if h.plusVerifier != nil {
+		var err error
+		if entitlement, err = h.plusEntitlement(r.Context(), u.ID, h.plusNow()); err != nil {
+			return u, err
+		}
+	}
+	u.Plus = &entitlement
+	return u, nil
 }
 
 // sourcesWindow is how far back User.sources looks.
@@ -549,6 +594,10 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if u, err = h.withWeight(r, u); err != nil {
 		profileFail(w, r, err)
+		return
+	}
+	if u, err = h.withPlus(r, u); err != nil {
+		plusRetry(w)
 		return
 	}
 	httpx.WriteJSON(w, 200, u)

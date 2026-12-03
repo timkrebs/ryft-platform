@@ -183,7 +183,19 @@ func (s *Store) EnsureUser(ctx context.Context, id Identity) (model.User, error)
 // Locks, in the merge's order (D302): lockUser, then lockApply, then rows. A withdrawal holds lockApply and then
 // its consent rows and the users row (the revision), so a delete that locked the users row first and then waited
 // for the consent rows would cross it and be aborted as a deadlock (40P01), either side (D319).
+//
+// RYFT Plus binds a purchase by locking the purchase row and then, through the foreign key, the users row; the
+// delete holds the users row and then deletes the purchase rows. Postgres aborts one of the two as a deadlock;
+// when it is the delete, it runs once more, as MergeUsers does (B2 review CR5).
 func (s *Store) DeleteUser(ctx context.Context, id uuid.UUID) error {
+	err := s.deleteUser(ctx, id)
+	if isDeadlock(err) {
+		err = s.deleteUser(ctx, id)
+	}
+	return err
+}
+
+func (s *Store) deleteUser(ctx context.Context, id uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		for _, lock := range []string{lockUser, lockApply} {
 			if _, err := tx.Exec(ctx, lock, id); err != nil {
@@ -272,6 +284,12 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		// WHERE leaves a repeated deletion with nothing to update. 0038 cleans the lists of earlier deletions.
 		// Last but one: the rows are shared by every account, so their locks are held only briefly.
 		`UPDATE feature_flags SET allow_user_ids = array_remove(allow_user_ids, $1), updated_at = clock_timestamp() WHERE $1 = ANY(allow_user_ids)`,
+		`DELETE FROM outbox WHERE routing_key='plus.changed' AND payload->>'notification_id' IN (
+          SELECT n.id::text FROM plus_notifications n JOIN plus_purchases p USING(original_id) WHERE p.user_id=$1)`,
+		`DELETE FROM plus_purchases WHERE user_id=$1`,
+		`DELETE FROM plus_tokens WHERE user_id=$1`,
+		`DELETE FROM plus_grants WHERE user_id=$1`,
+		`DELETE FROM plus_links WHERE user_id=$1`,
 		`DELETE FROM users WHERE id=$1`,
 	} {
 		if _, err := tx.Exec(ctx, q, id); err != nil {

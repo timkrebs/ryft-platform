@@ -67,6 +67,9 @@ func privateLogPath(p string) string {
 }
 
 func cleanLogPath(p string) string {
+	if strings.HasPrefix(p, "/v1/admin/users/") && strings.Contains(p, "/plus/purchases/") {
+		return "/v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind"
+	}
 	if p == nutritionPrefix || strings.HasPrefix(p, nutritionPrefix+"/") {
 		return nutritionPrefix
 	}

@@ -152,7 +152,7 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
 {
   printf '%s\n' "PRIVACY_POLICY_VERSION=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' "$HERE/deploy/run/config.env")" LOG_LEVEL=info \
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
-    CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_MIN_POLICY_VERSION=
+    CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
   printf '%s\n' "SUPABASE_PROJECT_REF=$ref" SUPABASE_POOLER_HOST=aws-0-eu-central-1.pooler.supabase.com \
     "APPLE_KEY_ID=$akey" "APNS_KEY_ID=$nkey"
@@ -738,6 +738,26 @@ bad "the smoke account's email where its ID goes" "SMOKE_SA_ID='ryft-smoke@ryftl
 edit config.env 'SMOKE_USER_ID=' 'FILL_ME_IN' '00000000-0000-4000-8000-000000000077'
 edit config.env 'SMOKE_SA_ID=' 'FILL_ME_IN' '200000000000000000000'
 ok "the smoke ids set"
+
+# RYFT Plus runs allow-listed on Cloud Run, and only the API can pin the key.
+edit config.env 'PLUS_SANDBOX=' 'allowlist' 'accept'
+bad "Plus sandbox accept" "PLUS_SANDBOX='accept'"
+edit api.yaml 'name: PLUS_SANDBOX,' '${PLUS_SANDBOX}' 'refuse'
+bad "Plus sandbox refuse" "want 'allowlist'"
+ASTORE_ROW='- { name: APPSTORE_KEY_P8, valueFrom: { secretKeyRef: { name: appstore-key-p8, key: "2" } } }'
+ASTORE_LATEST_ROW='- { name: APPSTORE_KEY_P8, valueFrom: { secretKeyRef: { name: appstore-key-p8, key: "latest" } } }'
+add api.yaml 'name: PLUS_SANDBOX,' "$ASTORE_ROW"
+bad "Plus key without IDs" "the App Store key pin and both App Store IDs must be set together"
+add ingest.yaml 'name: LOG_LEVEL,' "$ASTORE_ROW"
+bad "Plus key on ingest" "ingest reads appstore-key-p8, which only api can access"
+add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_ISSUER_ID, value: "issuer" }'
+add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_KEY_ID, value: "key" }'
+add api.yaml 'name: PLUS_SANDBOX,' "$ASTORE_LATEST_ROW"
+bad "Plus key latest" "a version number, never latest"
+add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_ISSUER_ID, value: "issuer" }'
+add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_KEY_ID, value: "key" }'
+add api.yaml 'name: PLUS_SANDBOX,' "$ASTORE_ROW"
+ok "the optional App Store key pinned on api"
 
 # What the renderer refuses fails the check too.
 edit config.env 'LOG_LEVEL=' 'info' 'verbose'

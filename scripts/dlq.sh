@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # The dead letters on Pub/Sub (design 2.2, D218; docs/OPERATIONS.md → GCP → Dead letters and the outbox):
-# the hold subscriptions dlq-scoring-hold, dlq-notify-hold and dlq-ingest-hold keep for 14 days what
-# ryft-dlq-scoring, ryft-dlq-notify and ryft-dlq-ingest receive (ingest's: the inbox's inbox.received,
-# D257). Through gcloud, as you, in the project you name (there is no default):
+# the hold subscriptions dlq-scoring-hold, dlq-notify-hold, dlq-ingest-hold and dlq-api-hold keep for 14 days what
+# ryft-dlq-scoring, ryft-dlq-notify, ryft-dlq-ingest and ryft-dlq-api receive. Through gcloud, as you, in the project you name (there is no default):
 #
 #   scripts/dlq.sh --project <id> list                     per hold subscription the letters pulled, one
 #                                                          line each (nothing acked)
@@ -15,13 +14,13 @@
 #   scripts/dlq.sh --project <id> purge <consumer>         every letter of the consumer's hold subscription
 #                                                          published until now (asks first)
 #
-# <consumer> is scoring, notify or ingest (or dlq-scoring-hold / dlq-notify-hold / dlq-ingest-hold); n is
+# <consumer> is scoring, notify, ingest or api (or the matching dlq-*-hold name); n is
 # 1 to 1000, all is 1000.
 # list and show pull without --auto-ack and hand the letters back at once; one pass returns at most 1000
 # and may return fewer than a subscription holds (Monitoring's num_undelivered_messages is the count).
 #
 # A replay republishes only the keys the consumer handles (scoring: ingested, session.completed; notify:
-# scored, session.scored, refresh; ingest: inbox.received), read from infra/gcp/pubsub.auto.tfvars.json,
+# scored, session.scored, refresh; ingest: inbox.received; api: plus.changed), read from infra/gcp/pubsub.auto.tfvars.json,
 # which cmd/pubsub-topology writes from topology.go. The key is read where a publisher cannot write it (D150):
 #   - a letter Pub/Sub dead-lettered (attribute CloudPubSubDeadLetterSourceSubscription) is filed under its
 #     source subscription's key (scoring-ingested: ingested); its ryft-key must be absent or that key; from
@@ -76,7 +75,8 @@ consumer_of() {
     scoring|dlq-scoring-hold) echo scoring ;;
     notify|dlq-notify-hold) echo notify ;;
     ingest|dlq-ingest-hold) echo ingest ;;
-    *) refuse "the consumer is scoring, notify or ingest (dlq-scoring-hold, dlq-notify-hold, dlq-ingest-hold), not $1" ;;
+    api|dlq-api-hold) echo api ;;
+    *) refuse "the consumer is scoring, notify, ingest or api, not $1" ;;
   esac
 }
 count_of() { # n|all → 1..MAX
@@ -274,7 +274,7 @@ extend() { # HOLD FILE: the leases of FILE's letters to LEASE seconds
 
 case "$cmd" in
   list)
-    for c in scoring notify ingest; do
+    for c in scoring notify ingest api; do
       h=$(hold_of "$c")
       pull_all "$h" $MAX "$tmp/$c.json"
       echo "$h: $(jq length "$tmp/$c.json")"

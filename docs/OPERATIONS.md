@@ -5704,3 +5704,71 @@ curl -fsS -X POST https://<host>/v1/recompute -H "Authorization: Bearer $ACCESS_
   -H 'Content-Type: application/json' \
   -d "{\"from\":\"$(date -v-90d +%F 2>/dev/null || date -d '-90 days' +%F)\",\"to\":\"$(date +%F)\"}"
 ```
+
+## RYFT Plus
+
+The API serves the entitlement on `GET /v1/me`. The `plus.enabled` flag controls the app's purchase surface
+and purchase routes. Under the production sandbox policy, the flag's allow-list also determines which accounts get
+Plus from test purchases. The rollout percentage is independent of sandbox eligibility.
+
+- **Grant or revoke.** Send `POST /v1/admin/users/{id}/plus` with an RFC 3339 `until` up to 730 days ahead, a
+  `reason` of `founder`, `tester`, `support`, `press` or `other`, and an optional `note` up to 200 characters.
+  To end a grant, send the same reason enum to `POST /v1/admin/users/{id}/plus/revoke`.
+- **Inspect.** Use the admin key on `GET /v1/admin/users/{id}/plus` to see the entitlement, purchase state, grant
+  history, links and recent notifications. Keep the returned purchase identifiers in support tools.
+- **Refund.** Direct the buyer to Apple's refund flow. Apple updates the App Store purchase and sends its notification.
+- **Unbind.** For a purchase on the wrong account, call
+  `POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind` with the admin key. A subsequent
+  verified transaction carrying the original account's token can bind it again. **Known gap:** when a link put the
+  wrong account's token on the purchase at Apple (a forwarded receipt, D365), a later link to the real buyer answers
+  `409` for as long as that account lives, because Apple's current token names it. There is no route for this case
+  yet (a contract question on the B2 PR): escalate to the platform lead and do not delete accounts to work around it.
+- **Link.** Send the buyer's production order ID as `order_id` to `POST /v1/admin/users/{id}/plus/link` using the
+  admin key. A `409` means support must resolve the conflicting owner first. After a `502`, resend the same
+  request and inspect the link state. Keep the order ID out of logs and audit notes.
+- **Reconcile and purge.** With the App Store key, every tick (15 min) asks Apple about up to 20 bound purchases
+  not asked about for 20 hours, the longest-unchecked first, so each is checked about once a day, under the step's
+  own 25 s deadline and after the connect steps. Each tick also resumes links whose token Apple already holds.
+  Links still pending after seven days fail and are audited. Purging runs without the key. It clears notification
+  rows after 30 days and unbound purchases 60 days after they became unbound, except one with a pending link.
+- **Provisioning, in this order.** (1) The privacy version that names purchase data is in force. (2) The product IDs
+  are deployed (`PLUS_PRODUCT_IDS`, `PLUS_RETIRED_PRODUCT_IDS`, `PLUS_SUBSCRIPTION_GROUP_ID` through `config.env`):
+  **before** the notification URL, because a notification for a product the server does not know is stored as
+  `invalid`, answered `200`, and Apple's retries are then dropped as duplicates, so it is lost. (3) App Store Server
+  Notifications V2 at `https://api.ryftlab.de/v1/webhooks/app-store`, for production and the sandbox. (4) A version
+  of the API-only `appstore-key-p8` secret, pinned as `APPSTORE_KEY_P8` with `APPSTORE_ISSUER_ID` and
+  `APPSTORE_KEY_ID`, before the rollout percentage rises above 0 (D365). Leave `PLUS_SANDBOX=allowlist` on Cloud Run.
+  The bundle ID is the api's default (`dev.timkrebs.ryft`); Cloud Run cannot override it.
+
+### Notifications
+
+Check the `App Store notification rejected` line and its `step` when the notices alert opens. The line is written
+only when Apple's outer payload verified and an object inside it failed, so it is Apple's data meeting a wrong
+configuration, never a stranger's request (a refusal of the outer payload is only counted,
+`ryft_plus_rejected_total`). Compare the offered and retired product IDs with App Store Connect. Keep signed payloads in Apple's tools.
+A 503 requests a retry. The daily reconcile covers missed production and sandbox deliveries. For a dead-lettered
+processing event, inspect the API hold with `scripts/dlq.sh --project ryftlab-prod show api`. Its body carries the
+internal notification row ID.
+
+### Export on request
+
+Run this statement for the account after verifying the requester's identity. It exports the purchase facts,
+tokens, grants, links and retained notification history. A grant is exported without the operator who made or
+ended it (their account or key fingerprint is not the requester's data).
+
+```sql
+-- plus account export
+WITH account AS (SELECT '<user-id>'::uuid AS user_id),
+purchases AS (SELECT p.* FROM plus_purchases p JOIN account a USING (user_id))
+SELECT jsonb_build_object(
+    'tokens', (SELECT coalesce(jsonb_agg(t), '[]'::jsonb) FROM plus_tokens t JOIN account a USING (user_id)),
+    'purchases', (SELECT coalesce(jsonb_agg(p), '[]'::jsonb) FROM purchases p),
+    'transactions', (SELECT coalesce(jsonb_agg(t), '[]'::jsonb) FROM plus_transactions t JOIN purchases p USING (original_id)),
+    'renewals', (SELECT coalesce(jsonb_agg(r), '[]'::jsonb) FROM plus_renewals r JOIN purchases p USING (original_id)),
+    'grants', (SELECT coalesce(jsonb_agg(jsonb_build_object('until_at', g.until_at, 'reason', g.reason, 'note', g.note,
+                   'created_at', g.created_at, 'ended_at', g.ended_at, 'ended_reason', g.ended_reason)), '[]'::jsonb)
+               FROM plus_grants g JOIN account a USING (user_id)),
+    'links', (SELECT coalesce(jsonb_agg(l), '[]'::jsonb) FROM plus_links l JOIN account a USING (user_id)),
+    'notifications', (SELECT coalesce(jsonb_agg(n), '[]'::jsonb) FROM plus_notifications n JOIN purchases p USING (original_id))
+);
+```

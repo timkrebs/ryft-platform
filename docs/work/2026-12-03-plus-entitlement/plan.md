@@ -1,0 +1,51 @@
+# B2 · RYFT Plus on the server: entitlement, verification, Apple's notifications (RFT-144)
+
+Package B2 of the owner's build brief of 2026-12-03 and Deliverable 2 of the 30 November Plus brief. The contract is
+merged (#317, `f13eaeb`): `docs/API.md` → RYFT Plus, Errors → RYFT Plus, Admin → RYFT Plus for an account; D362–D365;
+`docs/work/2026-12-03-plus-contract/` (review, privacy lines). Contract changes are out of scope: gaps go into the PR
+body as questions.
+
+**Numbers:** migrations 0098–0099 (0097 is held for A2); decisions D377–D378, plus the amendment D363 asks for (the
+pinned root and OIDs). No scoring-version bump. Branch `feat/plus-entitlement`, worktree `.claude/worktrees/plus`
+from `origin/main` at `f13eaeb`.
+
+## Pinned before the draft (lead)
+
+- **Apple Root CA - G3.** WebFetch and `security` were refused this session. The PEM (now `backend/internal/storekit/apple_root_g3.pem`) parses to
+  `CN=Apple Root CA - G3`, serial `2DC5FC88D2C54B95`, not after 2039-04-30, self-signature valid, SHA-256
+  `63343ABFB89A6A03EBB57E9B3F5FA7BE7C4F5C756F3017B3A8C488C3653E9179`, which equals the fingerprint Apple publishes in
+  its root list (support.apple.com 121672, via search). A wrong copy cannot pass the pin test.
+- **Marker OIDs.** Leaf `1.2.840.113635.100.6.11.1` (seen in the Node library's verifier via search; Apple's library
+  checks it), intermediate `1.2.840.113635.100.6.2.1` (Apple's page, D363). Recorded in D363's amendment.
+
+## Tickets
+
+| # | Ticket | Owner | Done when |
+| --- | --- | --- | --- |
+| 1 | `.codex-prompt.md` from the 3.2 template: the contract, every B2 test of D362–D365, the numbers, invariants 5, 6, 9 | lead | Written; Codex run once |
+| 2 | Draft: `internal/storekit` (JWS verification, pinned root), `internal/plus` (Entitlement, May, feature map), `internal/appstoreapi` (Apple's server API client), migrations 0098–0099, store, routes, webhook, admin, tick steps, event, metrics, deploy/run, check_cloudrun, infra/gcp, docs | Codex | Tests first; `codex-notes.md` left; vet/test/lint/cloudrun-check/check-api-doc green |
+| 3 | Behaviour review against D362–D365 (invariants that compile and are wrong) | lead | `review.md` → Behaviour; each finding verified before fixing |
+| 4 | Security and privacy review: verification, the webhook, the link route, logs, retention | `security-privacy-reviewer` | Findings in `review.md`, verified, fixed, re-checked |
+| 5 | Code review | `code-reviewer` | As above |
+| 6 | Store tests against a throwaway Postgres (port 54329) | lead | `RYFT_TEST_POSTGRES_URL` run green |
+| 7 | PR, CI in the foreground, prompt and notes files deleted | lead | One ready PR, `RFT-144` in the body, CI green |
+
+## Risks
+
+- **Size.** About four packages, two migrations, a dozen routes. Codex may leave gaps; the behaviour review is
+  against the test list in the prompt, row by row.
+- **A new topic** (`ryft-plus-changed`) and an api DLQ need `terraform apply` before the merge's deploy publishes to
+  them; until then the outbox retries. Owner order below.
+- **The in-app purchase key is absent**: step 4, the reconcile and the link route answer 503/skip/501 until it is
+  pinned. The secret is optional in `check_cloudrun.py` until the owner adds the version pin.
+- **No local smoke** if docker/podman is refused; CI's smoke job is the test then.
+
+## Rollback
+
+Revert the merge commit. The migrations are additive (new tables and a flag row); the tables stay unused after a
+revert. `plus.enabled` stays at 0 % with an empty allow-list throughout; nothing is switched.
+
+## Needs the owner (after review, in order)
+
+Listed in the PR body: Terraform plan/apply for the secret, topic and DLQ; App Store Connect (products, subscription
+group, Server Notifications V2 URLs, in-app purchase key); Secret Manager version; the pin PR; the privacy text.

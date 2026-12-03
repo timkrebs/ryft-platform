@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "Confirmed": {
+      "type": "boolean"
+    },
+    "Environment": {
+      "type": "string"
+    },
+    "ExpiresAt": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "ID": {
+      "type": "string"
+    },
+    "Ownership": {
+      "type": "string"
+    },
+    "Product": {
+      "type": "string"
+    },
+    "PurchaseAt": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "RecordedAt": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "RenewalConfirmed": {
+      "type": "boolean"
+    },
+    "RevokedAt": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "SignedAt": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "Status": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "Confirmed",
+    "Environment",
+    "ExpiresAt",
+    "ID",
+    "Ownership",
+    "Product",
+    "PurchaseAt",
+    "RecordedAt",
+    "RenewalConfirmed",
+    "RevokedAt",
+    "SignedAt",
+    "Status"
+  ],
+  "title": "PlusPeriod",
+  "type": "object"
+}

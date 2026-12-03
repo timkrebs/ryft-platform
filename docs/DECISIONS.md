@@ -10664,6 +10664,18 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   `appstoreserverapi/app-store-server-api-changelog`. Not read: `storekit/transaction/jwsrepresentation` (404),
   Apple's PKI page and the library source (fetch refused).
 
+- **B2 pin.** The verifier embeds `backend/internal/storekit/apple_root_g3.pem`, copied byte for byte from the
+  checked Apple Root CA - G3 PEM. The DER SHA-256 is
+  `63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179`.
+  The leaf marker is `1.2.840.113635.100.6.11.1`, the intermediate marker is
+  `1.2.840.113635.100.6.2.1`, and the algorithm is ES256. The lead checked the PEM against the fingerprint
+  Apple publishes in [Apple Root Certificates](https://support.apple.com/121672) because Apple's PKI page
+  could not be fetched.
+- **B2, the order of the checks.** "In order" above holds with one exception: the payload is decoded for
+  `signedDate` alone before the chain is checked, because the chain is checked at that time. Nothing else in
+  the payload is read, and nothing is trusted, before the signature verifies. Apple's library works the same way
+  (B2 review SR6).
+
 ## D364 — RYFT Plus: the sandbox rule (RFT-144, 2026-12-03)
 
 - **The sandbox counts per account, read at evaluation** (amended by Codex r1 on #317 and the architect's ruling:
@@ -10927,3 +10939,61 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
     A rollback must therefore also clear `calibration_version`/`calibration_verified_through` and
     `strain_measured`, then re-run `n2r-recompute`.
+
+## D377 — RYFT Plus stores verified purchase facts and processes notifications through the outbox (RFT-144, 2026-12-03)
+
+- **Decision.** Migration 0098 gives the API seven tables for account tokens, purchase ownership, transaction
+  periods, renewal information, grant history, notifications and support links. The API writes only the signed
+  facts D362 allows. A purchase row serializes ownership changes and a conditional update compares the purchase
+  date and transaction ID. An account merge preserves both token mappings and keeps the longer grant.
+- **Delivery.** The notification row, purchase facts and `plus.changed` outbox row commit together. The
+  `ryft-plus-changed` topic pushes to `/push/plus.changed` on the API. Its message carries the internal notification
+  row ID. The consumer recomputes the bound account's entitlement and records processing once. Pub/Sub holds
+  bad deliveries in the API DLQ. The entitlement is computed from the current facts on reads.
+- **Retention.** The tick purges notification rows after 30 days and unbound purchases after 60 days. Account
+  deletion removes the account's purchase facts and pending event rows. The operator export includes the Plus
+  records; a grant is exported without the operator who made it.
+- **Deletion erases; it does not unbind** (B2 review SR2). D362 says the purchase records are "deleted with" the
+  account. D365 says deletion leaves the purchase unbound, its facts kept 60 days. B2 follows D362: the cascade
+  from `users` removes the purchase, its transactions, renewal info, links and notification rows at once. This is
+  the stronger privacy reading, and it loses no protection. The deleted account's token is gone, so nothing binds
+  by it. An old JWS sent later has no history and goes to Apple (D365, no history). Support's link always asks
+  Apple. Apple keeps notifying about a subscription the user did not cancel, and each such notification creates a
+  new unbound record, kept 60 days. The privacy lines in the PR body say so.
+- **Where the order of versions lives** (B2 review B1). Each transaction is one row. `recordPlus`'s conditional
+  `ON CONFLICT` keeps the newest version of each fact by `signedDate`, keeps a revocation until Apple's
+  `REFUND_REVERSED`, and confirms per period (D365). `plus.Entitlement` is the pure function over those rows. Its
+  table test has a row per line of plan 15.4. The rows whose behaviour lives in the store (duplicate, out of order,
+  refund reversed, unknown type, merge, deletion) name the Postgres test that pins them. Alternative not taken:
+  keep every version as a row and fold them in the pure function. That would put the whole rule in one tested
+  function, but it adds rows on every notification and needs a second purge.
+- **Alternatives considered.** Keeping Apple's payload for replay would retain prices and storefronts. Persisting a
+  separate active entitlement would add a second authority for expiry and refunds. The normalized facts support
+  replay, audit and current reads.
+- **Rollback.** Roll back the API image and keep the additive tables and purchase data. The older API stops
+  accepting notifications and purchase submissions. Restore the Plus revision and reconcile with Apple before
+  reopening the sales surface.
+
+## D378 — Configure and reconcile RYFT Plus in the API (RFT-144, 2026-12-03)
+
+- **Decision.** `PLUS_SANDBOX` controls sandbox evaluation. Cloud Run requires `allowlist`.
+  `PLUS_PRODUCT_IDS` and `PLUS_RETIRED_PRODUCT_IDS` identify Plus products in offered order and retired products
+  still accepted by the verifier. `PLUS_SUBSCRIPTION_GROUP_ID` and `PLUS_FEATURES` shape the app's config.
+  `APPSTORE_BUNDLE_ID` defaults to `dev.timkrebs.ryft`. Set `APPSTORE_ISSUER_ID`, `APPSTORE_KEY_ID` and
+  `APPSTORE_KEY_P8` together. The API alone can read the `appstore-key-p8` secret container. The owner provisions
+  its value and pins a numeric version before general sales.
+- **Operations.** The tick purges independently of the key. It never purges an unbound purchase whose support
+  link is pending. With the key, every tick reconciles the pending links and a batch of 20 bound purchases. The
+  batch holds purchases not asked about for 20 hours, the longest-unchecked first (`plus_purchases.reconciled_at`),
+  so each purchase is checked about once a day. That is D365's daily reconcile, without one 06:00 batch that grows
+  with sales. The step runs last, after the connect steps, under its own 25 s deadline (B2 review CR2). Pending
+  links fail after seven days, with an audit record. Metrics use fixed verification steps, notification types,
+  transaction outcomes and transitions. Rejected notifications join the existing notices policy, but only when
+  Apple's outer payload verified (B2 review SR3).
+- **Alternatives considered.** A separate worker would need a new identity and purchase-data access. The API already
+  handles verification, ownership and the tick, so it performs reconciliation with the same store and verifier.
+  The public API host already routes the webhook and applies the per-address limit. Its WAF signatures are in
+  preview and the signed body is compact base64url, so this rollout leaves the route in the existing policy.
+  The log sink excludes the admin unbind URL because its path holds an App Store transaction ID.
+- **Rollback.** Restore the previous API template and image. The additive flag, secret container and event topics
+  can stay provisioned while the owner prepares the restored revision.

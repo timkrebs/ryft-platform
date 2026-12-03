@@ -9,6 +9,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
@@ -21,6 +23,7 @@ const (
 	KeyScored           = "scored"
 	KeySessionScored    = "session.scored"
 	KeyRefresh          = "refresh"
+	KeyPlusChanged      = "plus.changed"
 	KeyInboxReceived    = "inbox.received" // ingest's own: a provider record stored by the hook (D257)
 )
 
@@ -28,6 +31,7 @@ const (
 const (
 	ConsumerScoring = "scoring"
 	ConsumerNotify  = "notify"
+	ConsumerAPI     = "api"
 	ConsumerIngest  = "ingest"
 )
 
@@ -36,6 +40,7 @@ const (
 var (
 	ScoringKeys = []string{KeyIngested, KeySessionCompleted}
 	NotifyKeys  = []string{KeyScored, KeySessionScored, KeyRefresh}
+	APIKeys     = []string{KeyPlusChanged}
 	IngestKeys  = []string{KeyInboxReceived}
 )
 
@@ -445,4 +450,25 @@ func WithRedelivery(ctx context.Context) context.Context {
 func Redelivered(ctx context.Context) bool {
 	v, _ := ctx.Value(redeliveryKey{}).(bool)
 	return v
+}
+
+type plusChanged struct {
+	NotificationID uuid.UUID `json:"notification_id"`
+}
+
+// PlusChanged encodes the internal notification row ID for the API consumer.
+func PlusChanged(id uuid.UUID) (Message, error) {
+	return encode(KeyPlusChanged, "plus", "plus:"+id.String(), plusChanged{id})
+}
+
+// PlusHandler validates a Plus event and hands its row ID to the consumer.
+func PlusHandler(fn func(context.Context, uuid.UUID) error) Handler {
+	return func(ctx context.Context, key string, body []byte) error {
+		var msg plusChanged
+		if key != KeyPlusChanged || json.Unmarshal(body, &msg) != nil || msg.NotificationID == uuid.Nil {
+			return Bad(errors.New("invalid plus.changed event"))
+		}
+		SetReason(ctx, "plus")
+		return fn(ctx, msg.NotificationID)
+	}
 }

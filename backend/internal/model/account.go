@@ -20,6 +20,7 @@ type AccountHint struct {
 // per request (auth.UserFrom). Email and Provider come from the token, not from the
 // client.
 type User struct {
+	Plus         *Plus     `json:"plus,omitempty"`
 	ID           uuid.UUID `json:"id"`
 	Name         string    `json:"name"`     // display name; from the sign-in (Apple full name), may be empty
 	Email        *string   `json:"email"`    // from the token; null when unknown

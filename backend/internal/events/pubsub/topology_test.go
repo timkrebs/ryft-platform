@@ -136,7 +136,7 @@ func TestSpecValidates(t *testing.T) {
 func TestNames(t *testing.T) {
 	for key, topic := range map[string]string{
 		events.KeyIngested: TopicIngested, events.KeySessionCompleted: TopicSessionCompleted, events.KeyScored: TopicScored,
-		events.KeySessionScored: TopicSessionScored, events.KeyRefresh: TopicRefresh, events.KeyInboxReceived: TopicInboxReceived,
+		events.KeySessionScored: TopicSessionScored, events.KeyRefresh: TopicRefresh, events.KeyInboxReceived: TopicInboxReceived, events.KeyPlusChanged: TopicPlusChanged,
 	} {
 		if got, ok := TopicFor(key); !ok || got != topic {
 			t.Errorf("TopicFor(%s) = %s %v, want %s", key, got, ok, topic)
@@ -170,8 +170,8 @@ func TestNames(t *testing.T) {
 	if d, _ := DLQTopic(events.ConsumerNotify); d != TopicDLQNotify {
 		t.Error(d)
 	}
-	if _, ok := DLQTopic("api"); ok {
-		t.Error("api is no consumer")
+	if d, _ := DLQTopic(events.ConsumerAPI); d != TopicDLQAPI {
+		t.Error(d)
 	}
 	if got := strings.Join(PushPaths(ServiceScoring), " "); got != "/push/ingested /push/session.completed" {
 		t.Errorf("scoring serves %s", got)
@@ -182,8 +182,8 @@ func TestNames(t *testing.T) {
 	if got := strings.Join(PushPaths(ServiceIngest), " "); got != "/push/inbox.received" {
 		t.Errorf("ingest serves %s", got)
 	}
-	if len(PushPaths(ServiceAPI)) != 0 {
-		t.Error("api serves the tick only")
+	if got := strings.Join(PushPaths(ServiceAPI), " "); got != "/push/plus.changed" {
+		t.Errorf("api serves %s", got)
 	}
 	if d, _ := DLQTopic(events.ConsumerIngest); d != TopicDLQIngest {
 		t.Error(d)

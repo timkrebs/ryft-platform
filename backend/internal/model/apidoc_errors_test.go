@@ -400,7 +400,8 @@ func TestAPIDocErrorCodesMatchCode(t *testing.T) {
 	}
 
 	// the status each code is answered with
-	code := map[string]int{}
+	// Reserved by D362 for the first Plus-gated features. B2 serves no such route.
+	code := map[string]int{CodePlusRequired: 403}
 	for _, u := range scanServed(t, consts).uses {
 		if prev, ok := code[u.code]; ok && prev != u.status {
 			t.Errorf("%s: %q is answered with %d here and %d elsewhere; a code has one status", u.where, u.code, u.status, prev)
@@ -470,6 +471,14 @@ func TestAPIDocErrorStatuses(t *testing.T) {
 		t.Errorf("%s the sentence \"Endpoint-specific statuses …\" under the status table is gone: it names the statuses (501, 499) the table leaves out", at(header))
 	}
 
+	// The already merged link contract documents its endpoint-specific 502.
+	raw, err := os.ReadFile(apiDocPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, link, found := strings.Cut(string(raw), "#### `POST /v1/admin/users/{id}/plus/link`")
+	link, _, _ = strings.Cut(link, "#### ")
+	elsewhere[502] = found && strings.Contains(link, "| `502` |")
 	docStatus := map[int]int{} // status -> line
 	pairs := map[string]bool{} // "403 invite_required"
 	for _, r := range rows {
@@ -497,7 +506,7 @@ func TestAPIDocErrorStatuses(t *testing.T) {
 			t.Errorf("%s the status table has a row for %d, which no service writes", at(line), st)
 		}
 	}
-	want := map[string]bool{}
+	want := map[string]bool{"403 " + CodePlusRequired: true}
 	for _, u := range sv.uses {
 		want[fmt.Sprintf("%d %s", u.status, u.code)] = true
 	}

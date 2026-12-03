@@ -567,3 +567,15 @@ miss and conflict outcomes. The one-shot import emits duration, reason counts an
 supports a catalog source count with `-stats`. Application telemetry omits query terms, barcodes, notes,
 photos and individual nutrient snapshots. Managed dashboards and hosted access-log retention are rollout
 checks. See [Nutrition security and privacy](architecture/nutrition/05-security-and-privacy.md).
+
+## RYFT Plus (D377–D378)
+
+| Signal | Labels / meaning |
+| --- | --- |
+| `ryft_plus_notifications_total` | `type` is a recognized App Store notification type or `other`. `outcome` reports applied, unbound, ignored, invalid or duplicate. |
+| `ryft_plus_rejected_total` | `step` is a fixed verification step or `stale`. |
+| `ryft_plus_transactions_total` | `outcome` reports bound, no unlock, other account, unlinked, invalid, unavailable or reconcile unavailable. |
+| `ryft_plus_transitions_total` | `transition` reports activated, ended or unchanged on the first consumption of a notification. |
+| `ryft_notices` | The API's `plus_notification_rejected` log kind joins the notices alert. It is written only when Apple's outer payload verified and an inner object failed (a refusal of the outer payload is anyone's request and is only counted in `ryft_plus_rejected_total`). Use the fixed `step` field to diagnose the refusal. |
+
+The purchase identifiers, app account tokens, order IDs and signed objects stay out of logs and metric labels.

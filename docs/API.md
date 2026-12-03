@@ -120,6 +120,9 @@ not on the message. Closed enum:
 | `connect_ticket_invalid` | `409` | `POST /v1/me/connections/{provider}/confirm` only (Connections): the ticket is unknown, another account's or another provider's (also an expired ticket already cleaned up), or a repeat of a confirm that worked once that connection has ended (moved to another RYFT account, replaced, removed at the provider or disconnected). Nothing changed. Don't resend it; read `GET /v1/me/connections`; not connected: start again. |
 | `connect_expired` | `410` | `POST /v1/me/connections/{provider}/confirm` only (Connections): more than 10 minutes after the callback, a repeat of a confirm that worked included; the grant waiting for it is dropped. Read `GET /v1/me/connections`; not connected: start again. |
 | `merge_has_connections` | `409` | Only on `/v1/admin/*` (`POST /v1/admin/users/{id}/merge-into/{to}`, also with `force=1`); the app never receives it. The account `{id}` still holds a connection: ask the user to disconnect first, then merge again. |
+| `plus_required` | `403` | Show the Plus introduction where offered. |
+| `plus_other_account` | `409` | Sign in to the account that owns the purchase or contact support. |
+| `plus_unlinked` | `409` | Contact support for a production purchase. For a test purchase, buy again through the app. |
 
 `request_id` equals the `X-Request-ID` response header. It is present on every error the
 services produce; decode it as optional anyway (a proxy in front may answer on its own).
@@ -165,14 +168,17 @@ two tables of this section and the mirror's `APIErrorCode` with the implementing
 the tables are checked against the code, so they cannot be listed before it. The bodies, literally (B2 writes the
 `error` texts and pins them; branch on the `code`, never on the text):
 
+<!-- type: model.APIError -->
 ```json
 { "error": "human-readable message", "code": "plus_required", "request_id": "00000000-0000-7000-8000-000000000403" }
 ```
 
+<!-- type: model.APIError -->
 ```json
 { "error": "human-readable message", "code": "plus_other_account", "request_id": "00000000-0000-7000-8000-000000000409" }
 ```
 
+<!-- type: model.APIError -->
 ```json
 { "error": "human-readable message", "code": "plus_unlinked", "request_id": "00000000-0000-7000-8000-000000000410" }
 ```
@@ -204,9 +210,9 @@ that answer the two `409`s.
 | --- | --- | --- | --- |
 | `400` | — | Malformed JSON (a raw 0x00 byte in the body included), unknown body field (in `POST /v1/train/import` also `origin` and `import_source` on a session), malformed date / UUID in query or path, a path or query holding `%00` or bytes that are not UTF-8 | Fix the request: sent again unchanged it fails the same way. A client bug, not for the user to fix; log `request_id`. Do not retry. |
 | `401` | — | The token is missing, malformed, expired, not signed by the project, or not a signed-in user's token, or the account was deleted (checked before routing, so any `/v1/*` path). `/v1/admin/*` has its own rules (Admin routes → Who may call): there a `401` also means a valid token that is not an operator's. | Refresh the session and send the request again once; a second `401` means sign in again (Authentication). A `503` is never a reason to sign out. |
-| `403` | `invite_required`, `consent_required`, `import_not_enabled`, `app_attest_required`, `mfa_required`, or none | Changing a built-in exercise, plan or behavior; and the `code`s of the table above: `invite_required` (no beta access), `consent_required` (sync, import, a connection's start or confirm, since D338 the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` (the Train `DELETE`s and reads are not refused for consent), a recovery check-in or a session RPE without consent to the current policy; since D306, a `PATCH /v1/me` that sets `sex` or `weight_kg` to a value without consent to a policy version that names them; a `null` is never refused, D316; D336, `GET /v1/age` without a consent to a version that names RYFT Age), `import_not_enabled` (the import is off for the account), `app_attest_required` (under `APP_ATTEST=on`, no valid app token); on `/v1/admin/*` only: `mfa_required` (no recent second factor), or no `code` for a route that needs the admin key | Without a `code` the target is a built-in: do not retry, drop the edit. With a `code`, act on it as in the `code` table: `invite_required` shows the invite screen, `consent_required` the consent screen and then sends again, `import_not_enabled` hides the import, `app_attest_required` gets a new app token and sends again once, keeping a refused write queued (never "drop the edit"). `mfa_required` is never sent to the app: the operator's page runs the TOTP challenge and sends again. |
+| `403` | `plus_required`, `invite_required`, `consent_required`, `import_not_enabled`, `app_attest_required`, `mfa_required`, or none | Changing a built-in exercise, plan or behavior; and the `code`s of the table above: `invite_required` (no beta access), `consent_required` (sync, import, a connection's start or confirm, since D338 the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` (the Train `DELETE`s and reads are not refused for consent), a recovery check-in or a session RPE without consent to the current policy; since D306, a `PATCH /v1/me` that sets `sex` or `weight_kg` to a value without consent to a policy version that names them; a `null` is never refused, D316; D336, `GET /v1/age` without a consent to a version that names RYFT Age), `import_not_enabled` (the import is off for the account), `app_attest_required` (under `APP_ATTEST=on`, no valid app token); on `/v1/admin/*` only: `mfa_required` (no recent second factor), or no `code` for a route that needs the admin key | Without a `code` the target is a built-in: do not retry, drop the edit. With a `code`, act on it as in the `code` table: `invite_required` shows the invite screen, `consent_required` the consent screen and then sends again, `import_not_enabled` hides the import, `app_attest_required` gets a new app token and sends again once, keeping a refused write queued (never "drop the edit"). `mfa_required` is never sent to the app: the operator's page runs the TOTP challenge and sends again. |
 | `404` | `app_attest_key_unknown`, `unknown_provider`, or none | Resource does not exist or is not the user's (`/v1/workouts/{id}`, exercises, plans, sessions), or unknown route or method; `POST /v1/app-attest/token` only: `app_attest_key_unknown` (the `key_id` is not one of the account's keys); `POST /v1/me/connections/{provider}/start` and `/confirm` only: `unknown_provider` (the provider is not served or not enabled for the account) | Branch on the `code` first. `app_attest_key_unknown`: drop the `key_id`, attest a new key, then get a token. `unknown_provider`: hide that provider's Connect entry. Without a `code` the resource is gone or not the user's: do not retry, drop the local reference and refresh the list. An unknown route or method is a `404` too: the app is newer than the server (on `POST /v1/app-attest/challenge`: App Attest is not live, send no app token). **Exception, the recovery writes and status** (`PUT /v1/recovery/checkins/{date}`, `GET /v1/recovery/status`, `PUT /v1/workouts/{id}/rpe`; served from 2026-11-27 behind `recovery.checkin`): a `404` without a `code` there means the feature is off for the account or the server is older: hide it, and never drop the workout or other local data. **The same for `GET /v1/age`** (RYFT Age, D336, behind `age.enabled`): hide it. **The same for `GET /v1/coach/brief`** (the daily brief, D358, behind `today.recommendation`, not served yet): a `404` without a `code` hides the card and the Why sheet, and drops nothing local; on `GET /v1/coach/decisions` it only means a server older than the implementation: hide the history. |
-| `409` | `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` is never sent to the app. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. |
+| `409` | `plus_other_account`, `plus_unlinked`, `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` is never sent to the app. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. |
 | `410` | `connect_expired` | `POST /v1/me/connections/{provider}/confirm` only (Connections): more than 10 minutes after the callback (a repeat of a confirm that worked included); the grant waiting for it is dropped. | Do not resend it. Read `GET /v1/me/connections`: connected, done; not connected, start again. |
 | `413` | — | Request body over the limit (32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB otherwise). | Do not resend unchanged. `POST /v1/sync`: send smaller pages. Anywhere else the app broke a limit it knows: split or shorten the request. |
 | `415` | — | A coaching relay fixture sends a missing, repeated or unsupported `Content-Type`. | Send one `Content-Type` matching the body. Use JSON for Garmin or JSON or form encoding for Suunto. |
@@ -1271,6 +1277,7 @@ purchase StoreKit reports shows "activating" until `POST /v1/me/plus/transaction
 `plus`, literally (one `Plus`; the B2 PR ties each block to its Go type so the API doc test decodes it strictly, and
 B3 decodes the same blocks with the mirror). An account without Plus (every account today):
 
+<!-- type: model.Plus -->
 ```json
 { "active": false, "source": null, "product": null, "expires_at": null, "will_renew": false, "in_grace": false, "environment": null }
 ```
@@ -1279,18 +1286,21 @@ A monthly App Store subscription that renews; the product IDs in these examples 
 configuration (`GET /v1/config` → `plus.product_ids`). A purchase in a TestFlight build has `"environment": "sandbox"`
 (Apple's sandbox, D364, which shortens the periods: a TestFlight subscription renews about daily):
 
+<!-- type: model.Plus -->
 ```json
 { "active": true, "source": "app_store", "product": "dev.timkrebs.ryft.plus.monthly", "expires_at": "2027-01-03T09:41:07Z", "will_renew": true, "in_grace": false, "environment": "production" }
 ```
 
 The renewal failed and Apple's billing grace period runs (Plus stays on until its end):
 
+<!-- type: model.Plus -->
 ```json
 { "active": true, "source": "app_store", "product": "dev.timkrebs.ryft.plus.yearly", "expires_at": "2027-12-19T08:00:00Z", "will_renew": true, "in_grace": true, "environment": "production" }
 ```
 
 An operator's grant:
 
+<!-- type: model.Plus -->
 ```json
 { "active": true, "source": "grant", "product": null, "expires_at": "2027-06-30T00:00:00Z", "will_renew": false, "in_grace": false, "environment": null }
 ```
@@ -1823,6 +1833,7 @@ The **app account token** the app passes to StoreKit with every purchase
 carry the RYFT account (D365). A random UUID, **not** the account ID. No body. The answer `200 PlusToken`, literally
 (the B2 PR ties the block to its Go type):
 
+<!-- type: model.PlusToken -->
 ```json
 { "app_account_token": "00000000-0000-4000-8000-000000000001" }
 ```
@@ -1860,6 +1871,7 @@ content-type: application/json
 
 The answer's body, literally (a `Plus`):
 
+<!-- type: model.Plus -->
 ```json
 { "active": true, "source": "app_store", "product": "dev.timkrebs.ryft.plus.monthly", "expires_at": "2026-12-03T09:46:07Z", "will_renew": true, "in_grace": false, "environment": "sandbox" }
 ```
@@ -2067,12 +2079,14 @@ still ends in `ignored.samples.unknown_type`.
 **`plus` (RYFT Plus, D362; not served yet).** The value of `GET /v1/config` → `plus`, literally (one `PlusConfig`; the
 B2 PR ties each block to its Go type; the product IDs are examples, the real ones are the server's configuration):
 
+<!-- type: model.PlusConfig -->
 ```json
 { "product_ids": ["dev.timkrebs.ryft.plus.monthly", "dev.timkrebs.ryft.plus.yearly"], "subscription_group_id": "21480001", "features": { "coach.note": true, "coach.weekly_review": true, "coach.proposals": true, "coach.ask": true, "nutrition.photo": true } }
 ```
 
 A server without product IDs configured (local compose, or before the owner has created the products):
 
+<!-- type: model.PlusConfig -->
 ```json
 { "product_ids": [], "subscription_group_id": null, "features": { "coach.note": true, "coach.weekly_review": true, "coach.proposals": true, "coach.ask": true, "nutrition.photo": true } }
 ```
@@ -7760,6 +7774,9 @@ enum APIErrorCode: String, Codable {
     case connectionLimit = "connection_limit"                // Connections: 409 on start/confirm: the provider is full; no automatic retry
     case connectTicketInvalid = "connect_ticket_invalid"     // Connections: 409 on confirm: GET /v1/me/connections; not connected: start again
     case connectExpired = "connect_expired"                  // Connections: 410 on confirm: GET /v1/me/connections; not connected: start again
+    case plusRequired = "plus_required"
+    case plusOtherAccount = "plus_other_account"
+    case plusUnlinked = "plus_unlinked"
     case mergeHasConnections = "merge_has_connections"       // 409 on /v1/admin/* only; the app never receives it
 }
 // App Attest (D245, D247): the four app_attest_* cases reach the app only once the server has its token key

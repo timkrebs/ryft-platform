@@ -45,3 +45,10 @@ const (
 	// CodeMergeHasConnections: 409 on the admin merge: the source account still holds a connection.
 	CodeMergeHasConnections = "merge_has_connections"
 )
+
+// RYFT Plus error codes (D362 and D365).
+const (
+	CodePlusRequired     = "plus_required"
+	CodePlusOtherAccount = "plus_other_account"
+	CodePlusUnlinked     = "plus_unlinked"
+)
