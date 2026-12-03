@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"math"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
@@ -199,5 +201,138 @@ func TestN2RRecomputeHoldsAccountLock(t *testing.T) {
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A single legacy row would complete a 14-pair tuning window and raise the
+// half-life if the query admitted it.
+func TestN2RTuningRequiresVerifiedExposureVersion(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := context.Background()
+	wake := utc("2026-11-20T00:00:00Z")
+	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_biometric_baselines
+		(user_id,wake_date,rhr_delta,change,alcohol_g_kg,caffeine_calibration_mg,late_meal_penalty,effective_caffeine_half_life_h,n2r_score_breakdown)
+		SELECT $1,$2::date-13+i,i*.5,'stable',0,i*5,0,5,
+			jsonb_build_object('version',CASE WHEN i=12 THEN '1.1.0' ELSE '1.2.0' END)
+		FROM generate_series(0,13) i`, user, wake.Format(time.DateOnly)); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		return tuneN2R(ctx, tx, user, n2rProfile{}, wake)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var half float64
+	if err := root.QueryRow(ctx, `SELECT coalesce(calibrated_half_life_h,5) FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&half); err != nil || half != 5 {
+		t.Fatalf("half-life %g, want 5 after excluding the legacy exposure: %v", half, err)
+	}
+}
+
+func TestN2RNightIncludesCaffeineAfterMidnightBeforeBed(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := context.Background()
+	const policy = "2026-10-01"
+	const date = "2026-11-20"
+	bed := utc("2026-11-20T01:30:00Z")
+	now := utc("2026-11-20T09:00:00Z")
+	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -5))
+	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Exec(ctx, `INSERT INTO daily_scores(user_id,day,rhr,sleep_start,sleep_end,sleep_actual_min)
+		VALUES($1,$2::date,55,$3,$4,390)`, user, date, bed, bed.Add(390*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	n2rMealWithNutrients(t, st, root, user, bed.Add(-time.Hour), n2rCoffee100)
+	n2rMealWithNutrients(t, st, root, user, bed.Add(time.Hour), n2rNoCaffeine)
+	refresh := func() (shown, exposure *float64) {
+		t.Helper()
+		if written, err := st.refreshN2RNight(ctx, dueNight{UserID: user, Date: date}, now, policy); err != nil || !written {
+			t.Fatalf("refresh: %v, %v", written, err)
+		}
+		if err := root.QueryRow(ctx, `SELECT caffeine_bed_mg,caffeine_calibration_mg
+			FROM nutrition.daily_biometric_baselines WHERE user_id=$1 AND wake_date=$2::date`, user, date).Scan(&shown, &exposure); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	shown, exposure := refresh()
+	want := 100 * math.Exp2(-1.0/5)
+	if shown == nil || exposure == nil || math.Abs(*shown-want) > .001 || math.Abs(*exposure-want) > .001 {
+		t.Fatalf("want %g mg at bed and for calibration from the pre-bed coffee; got %v, %v", want, shown, exposure)
+	}
+	briefing, err := st.CoachingBriefing(ctx, user, now)
+	if err != nil || briefing.Yesterday == nil || briefing.Yesterday.CaffeineBedMg == nil || math.Abs(*briefing.Yesterday.CaffeineBedMg-want) > .001 {
+		t.Fatalf("briefing should show the same exposure: %+v, %v", briefing.Yesterday, err)
+	}
+	// The daily summary fetches only the intake date. Exercise the expected
+	// fallback there with no recorded bedtime and the coffee on the wake date.
+	if _, err := root.Exec(ctx, `UPDATE daily_scores SET sleep_start=NULL WHERE user_id=$1 AND day=$2::date`, user, date); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "01:30"}); err != nil {
+		t.Fatal(err)
+	}
+	days := []model.NutritionDaily{{LocalDate: bed.AddDate(0, 0, -1).Format(time.DateOnly)}}
+	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		return addN2RDays(ctx, tx, user, days, now)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	daily := days[0].N2R
+	if daily == nil || daily.BedtimeSource != model.N2RBedtimeExpected ||
+		daily.CaffeineBedMg == nil || math.Abs(*daily.CaffeineBedMg-want) > .001 {
+		t.Fatalf("daily score should include the coffee before expected bedtime: %+v", daily)
+	}
+	n2rMealWithNutrients(t, st, root, user, bed.Add(-30*time.Minute), n2rNoCaffeine)
+	shown, exposure = refresh()
+	if shown == nil || math.Abs(*shown-want) > .001 || exposure != nil {
+		t.Fatalf("pre-bed item of unknown amount: want the partial subtotal and no calibration exposure, got %v, %v", shown, exposure)
+	}
+}
+
+func TestN2RRecomputePreservesOlderVerifiedPairs(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := context.Background()
+	const policy = "2026-10-01"
+	now := utc("2026-11-30T12:00:00Z") // window starts 1 November
+	if _, err := root.Exec(ctx, "UPDATE users SET tz='UTC' WHERE id=$1", user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Thirteen verified pairs just outside the rebuild, within the first
+	// rebuilt night's lookback. The evening coffee completes the window. Each saved breakdown carries the bedtime it
+	// used (the expected 23:00 of its intake date), as every saved night with an exposure does: the rebuilt night of
+	// 1 November checks its neighbour's against its own window (D375, r2 F1).
+	if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_biometric_baselines
+		(user_id,wake_date,rhr_delta,change,alcohol_g_kg,caffeine_calibration_mg,late_meal_penalty,effective_caffeine_half_life_h,n2r_score_breakdown)
+		SELECT $1,'2026-10-18'::date+i,i*.5,'stable',0,i*5,0,5,
+			jsonb_build_object('version',CASE WHEN i=0 THEN '1.1.0' ELSE '1.2.0' END,
+				'bedtime',('2026-10-18'::date+i-1+time '23:00') AT TIME ZONE 'UTC')
+		FROM generate_series(0,13) i`, user); err != nil {
+		t.Fatal(err)
+	}
+	seedN2RRecoveryDays(t, root, user, "2026-10-25", 7, "2026-11-01")
+	n2rMealWithNutrients(t, st, root, user, utc("2026-10-31T23:00:00Z"), n2rCoffee100)
+	if n, enrolled, eligible, err := st.RecomputeN2RNights(ctx, user, 30, now, policy); err != nil || n != 1 || !enrolled || !eligible {
+		t.Fatalf("recompute: %d nights, enrolled %v, eligible %v, %v", n, enrolled, eligible, err)
+	}
+	var verified, legacy int
+	if err := root.QueryRow(ctx, `SELECT count(caffeine_calibration_mg) FILTER (WHERE wake_date>'2026-10-18'),
+		count(caffeine_calibration_mg) FILTER (WHERE wake_date='2026-10-18')
+		FROM nutrition.daily_biometric_baselines WHERE user_id=$1 AND wake_date<'2026-11-01'`, user).Scan(&verified, &legacy); err != nil || verified != 13 || legacy != 0 {
+		t.Errorf("older pairs: %d verified, %d legacy; want 13 and 0: %v", verified, legacy, err)
+	}
+	var half float64
+	if err := root.QueryRow(ctx, `SELECT coalesce(calibrated_half_life_h,5) FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&half); err != nil || half != 5.5 {
+		t.Fatalf("half-life %g, want 5.5 with preserved pairs: %v", half, err)
 	}
 }

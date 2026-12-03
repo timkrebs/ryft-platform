@@ -712,7 +712,7 @@ When enrolled with current consent, `GET /v1/nutrition/daily` and each summary r
 
 The `budget.strain` load tier counts overlapping workouts once at the highest intensity. It is `moderate` from 30 intensity-weighted workout minutes, `high` from 75 or after a qualifying high-strain endurance workout, `ultra` above 150 or, on a day that is otherwise `high`, when a workout opens a refuel window and another such workout (or the profile's `next_workout_start_at`) starts less than ten hours after it ends, and `low` otherwise. The rule and its constants are in `SCORING.md` → Nutrition-to-Recovery (D345).
 
-The same caffeine calibration applies to every enrolled account. Alcohol uses the same dose and timing rules for every account.
+The same caffeine calibration applies to every enrolled account. N2R 1.2.0 includes meals after local midnight through the selected bedtime in its caffeine subtotal. Reconciled fragments of one recording can form one refuel session. Separate workouts open their own windows when they qualify. Alcohol uses the same dose and timing rules for every account.
 
 `GET /v1/nutrition/guidance/current` includes the current waking day's N2R breakdown, morning biometrics when available and prioritized cards. Live guidance uses the account timezone and expected bedtime, including the previous waking day before an early-morning bedtime. Food suggestions may be empty when the catalog lacks a match. An unenrolled account receives empty cards and a null score.
 
@@ -720,7 +720,7 @@ The same caffeine calibration applies to every enrolled account. Alcohol uses th
 ```json
 {
   "local_date": "2026-11-24",
-  "score": {"version": "1.1.0", "n2r_score": null, "quality_score": null, "budget": {"energy_target_kcal": 2400, "strain": "high", "carb_target_g": 560}, "fuel_multiplier": 0.85, "tags": ["underfueled_high_strain"]},
+  "score": {"version": "1.2.0", "n2r_score": null, "quality_score": null, "budget": {"energy_target_kcal": 2400, "strain": "high", "carb_target_g": 560}, "fuel_multiplier": 0.85, "tags": ["underfueled_high_strain"]},
   "morning_biometrics": {"wake_date": "2026-11-24", "ln_rmssd_7d_mean": 3.9, "ln_rmssd_7d_sd": 0.16, "ln_rmssd_7d_cv": 4.10, "swc": 0.032, "ln_rmssd_delta": -0.17, "rhr_delta": 3.0, "change": "moderate"},
   "cards": [{"code": "POST_WORKOUT_ENDURANCE_REFEED", "actions": ["Refuel with fast-digesting carbohydrates."], "targets": {"carb_min_g": 56, "carb_max_g": 84}, "foods": []}]
 }
@@ -759,6 +759,8 @@ The signed-in, allow-listed Nutrition account uses the same v1 auth, App Attest 
 ```json
 {"local_date":"2026-11-24","plan":null,"readiness":"UNKNOWN","readiness_display":"UNKNOWN","readiness_reasons":[],"training_load":{"acute_7d":0,"chronic_28d_weekly":0,"acwr":null,"tsb":0},"n2r":null,"yesterday_n2r":null,"morning_biometrics":null,"cards":[],"recovery":null}
 ```
+
+New coaching plans use sex-neutral energy and training calculations unless the account's current health-processing consent names sex for Strain. A race day's carbohydrate target covers the fueling plan's combined pre-race and in-race minimums.
 
 The plan includes `energy_target_kcal`, `protein_target_g`, `carb_target_g`, `fat_target_g`, estimated `net_exercise_kcal`, `session_class`, `deficit_suspended`, `deficit_suspended_reason`, `train_low`, availability evidence and optional fueling. The reason is null when no deficit is suspended. On new plans the first applicable reason wins in this order, `availability`, `race_window`, `protective`, `rapid_weight_loss` and `macro_floors`. This is an open set. Older saved plans can lack a reason. Its energy and carb targets also feed `n2r.budget` in existing Nutrition routes. Availability can be `UNKNOWN`, `GREEN`, `YELLOW` or `RED`. The colors are product guardrails for calorie deficits. The probability used in the evaluation is a shadow score. Athlete-facing medical diagnosis and injury predictions are outside this contract.
 
@@ -4614,8 +4616,8 @@ the check-in has no `n2r` part (an excerpt: `…` stands for fields that do not 
   "readiness": "LOW_RECOVERY_UNEXPLAINED", "readiness_display": "LOW_RECOVERY_UNEXPLAINED",
   "readiness_reasons": ["checkin_low_quality_and_freshness"],
   "training_load": { "acute_7d": 151.3, "chronic_28d_weekly": 37.8, "acwr": 4.0, "tsb": -113.5 },
-  "n2r": { "version": "1.1.0", "n2r_score": null, …, "bedtime": "2026-11-26T22:00:00Z", "bedtime_source": "expected", "tags": [] },
-  "yesterday_n2r": { "version": "1.1.0", "n2r_score": null, …, "bedtime": "2026-11-26T00:40:00Z", "bedtime_source": "checkin", "tags": [] },
+  "n2r": { "version": "1.2.0", "n2r_score": null, …, "bedtime": "2026-11-26T22:00:00Z", "bedtime_source": "expected", "tags": [] },
+  "yesterday_n2r": { "version": "1.2.0", "n2r_score": null, …, "bedtime": "2026-11-26T00:40:00Z", "bedtime_source": "checkin", "tags": [] },
   "morning_biometrics": null, "cards": [ … ],
   "recovery": { "date": "2026-11-26", "source": "checkin", "confidence": "low", "recovery_score": 31, "needs_checkin": false,
                 "checkin": { "date": "2026-11-26", "bedtime": "2026-11-26T00:40:00Z", "wake_time": "2026-11-26T05:40:00Z", "tz_offset_sec": 3600,
@@ -6387,6 +6389,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
+| 2026-12-03 | **N2R and coaching 1.2.0 (D354–D357, RFT-187 and RFT-204).** N2R's bedtime caffeine subtotal and calibration include meals through bedtime, including on the next local date. Refuel sessions track reconciled recordings and keep measured zero workout load through replacement. New race-day plans cover the combined pre-race and in-race fueling minimums. Coaching uses sex-neutral calculations under all currently published policy versions. **Swift:** existing `N2RScore.version` and `CoachingPlan` types cover these values. |
 | 2026-12-03 | **RYFT Age during a rescore (D339, D351; Codex #311 r2).** Behaviour only, no field, route or code changes. While any day of the 91 ending yesterday is still scored by a model older than 2026.12.3, `GET /v1/age` computes no live age: it answers the newest closed week's stored result as the held headline (`window`, `trend` and `locked` `null`, `options` `[]`) when one exists, otherwise `locked` with `locked.reason` `not_enough_data` and **`window` and `locked.progress` `null`**. A closed week whose own window holds such a day is never computed or stored for the first time; a stored one is served as stored. Once both windows are rescored nothing changes. **The app:** show a `not_enough_data` card without progress when `locked.progress` is `null`. **Swift:** none; `progress` is already optional. |
 | 2026-12-02 | **Profile sex in Strain (D343, RFT-183).** The heart-rate loads (`DailyScore.strain`, `DayStrain.trimp`, `Workout.trimp` and the workout strain, the Fitness rated-workout load on `GET /v1/days`) use the midpoint coefficients 0.75 / 1.795 for every account, whatever `sex` says: the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (the profile-body consent, D310, does not cover it). **Behaviour:** every account moves from the male coefficients (0.64 / 1.92), which all accounts used before model 2026.12.3, to the midpoint: a 60-minute run at 75 % of heart-rate reserve scores 14.9 instead of 14.4, and the rated-workout load for RPE 8 over 60 minutes is 123.1 instead of 115.1 (stored values after the rescore, the rated load at once). When a later policy version names this use, the sex counts for accounts whose current consent is to such a version: stored Strain and workout TRIMP after a rescore, the Fitness rated-workout load (a session RPE without `avg_hr`, **Training load**) at once on read. Women's Strain then rises by about a point at moderate-to-high effort, which can raise the next night's sleep need and the readiness penalty. A change of `sex` (or of the consent) re-scores nothing by itself, as after a max-HR change (`PATCH /v1/me`). **The app:** once a version names it, send `POST /v1/recompute` after a `PATCH /v1/me` that changes `sex` (model 2026.12.3). **Swift:** none; existing fields and types cover these values. |
 | 2026-12-02 | **One source per overnight signal (D342, A-23).** Overnight SDNN, respiratory rate and SpO₂ come from the sleep source when it recorded that signal. Otherwise the source with the most readings supplies it, with ties ordered by name. Values can change on nights with several devices. Existing fields and Swift types cover these values. |

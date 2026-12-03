@@ -371,8 +371,9 @@ func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []
 		if err != nil {
 			return err
 		}
-		load := workoutLoad(w, around, rhr, maxHR, sex)
-		if err := e.st.SetWorkoutLoad(ctx, userID, w.ID, strainOf(load, w), load.TRIMP, load.ZoneMinutes, ModelVersion); err != nil {
+		load, measured := workoutLoadMeasured(w, around, rhr, maxHR, sex)
+		if err := e.st.SetWorkoutLoad(ctx, userID, w.ID, strainOf(load, w), load.TRIMP, load.ZoneMinutes, ModelVersion,
+			measured || loadFromSession(w)); err != nil {
 			return err
 		}
 	}
@@ -384,15 +385,28 @@ func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []
 // curve to integrate, so the load comes from the workout's average heart rate
 // over its whole duration (D9); without either it is zero.
 func workoutLoad(w model.Workout, around []model.Sample, rhr, maxHR float64, sex *string) StrainResult {
+	load, _ := workoutLoadMeasured(w, around, rhr, maxHR, sex)
+	return load
+}
+
+// workoutLoadMeasured is workoutLoad with its provenance: measured is true when the load came from heart rate, a
+// sampled interval or the workout's average (a positive one: a stored 0 bpm is no measurement), and false for the
+// zero of a workout with neither. A measured load can be 0 (a walk below the heart-rate-reserve floor); coaching
+// reads that apart from a missing one (workouts.strain_measured, D375).
+func workoutLoadMeasured(w model.Workout, around []model.Sample, rhr, maxHR float64, sex *string) (load StrainResult, measured bool) {
 	inWindow := hrPoints(WorkoutSamples(w, around))
 	switch {
 	case hasHeartRateInterval(inWindow):
-		return Strain(inWindow, rhr, maxHR, sex)
+		return Strain(inWindow, rhr, maxHR, sex), true
 	case w.AvgHR != nil:
-		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start), sex)
+		return LoadFromAverage(*w.AvgHR, rhr, maxHR, w.End.Sub(w.Start), sex), *w.AvgHR > 0
 	}
-	return StrainResult{}
+	return StrainResult{}, false
 }
+
+// loadFromSession says the stored strain also carries an attached Train session's muscular load (strainOf), which is
+// a measurement whatever the heart rate says.
+func loadFromSession(w model.Workout) bool { return w.MuscularLoad != nil && *w.MuscularLoad > 0 }
 
 // activity sums the day's steps and active and basal energy over the local calendar day
 // with one source per hour (DayTotal), so a phone and a watch that both count

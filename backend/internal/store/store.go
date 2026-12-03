@@ -963,6 +963,9 @@ func (s *Store) TrainingLoadWorkouts(ctx context.Context, userID uuid.UUID, from
 }
 
 // queryWorkouts is the shared read; trimp adds workouts.trimp as the second result (nil entries otherwise).
+// StrainKnown follows scoring's provenance as the coaching read does (strain_measured; a row scored before 0096
+// falls back to a positive average heart rate): N2R without a coaching profile reads workouts here, and a measured
+// zero is a light session, not an unknown one (D375).
 func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to time.Time, includeHidden, ratings, trimp bool) ([]model.Workout, []*float64, error) {
 	stored := `NULL::float8`
 	if trimp {
@@ -983,6 +986,7 @@ func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to ti
 		      WHERE p.user_id = w.user_id AND p.id = w.duplicate_of AND p.duplicate_of IS NULL)) AS hidden
 		  FROM workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.start_at < $3)
 		SELECT w.id, w.activity, w.start_at, w.end_at, w.avg_hr, w.max_hr, w.energy_kcal, w.distance_m, w.source, w.strain,
+		  w.strain IS NOT NULL AND coalesce(w.strain_measured, coalesce(w.avg_hr,0)>0),
 		  w.muscular_load, w.session_id, w.model_version, dups.sources, CASE WHEN w.hidden THEN w.duplicate_of END,
 		  `+rating+`, `+stored+`
 		FROM ws w LEFT JOIN dups ON dups.id = w.id AND NOT w.hidden
@@ -996,7 +1000,7 @@ func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to ti
 		var w model.Workout
 		var rpe, t *float64
 		err := r.Scan(&w.ID, &w.Activity, &w.Start, &w.End, &w.AvgHR, &w.MaxHR, &w.EnergyKcal, &w.DistanceM, &w.Source, &w.Strain,
-			&w.MuscularLoad, &w.SessionID, &w.ModelVersion, &w.AlsoRecordedBy, &w.DuplicateOf, &rpe, &t)
+			&w.StrainKnown, &w.MuscularLoad, &w.SessionID, &w.ModelVersion, &w.AlsoRecordedBy, &w.DuplicateOf, &rpe, &t)
 		withRating(&w, rpe)
 		trimps = append(trimps, t)
 		return w, err
@@ -1056,16 +1060,19 @@ func (s *Store) SetWorkoutDuplicates(ctx context.Context, userID uuid.UUID, day 
 }
 
 // SetWorkoutLoad stores what scoring computed for one workout: strain, TRIMP
-// and minutes in the five heart-rate-reserve zones.
-func (s *Store) SetWorkoutLoad(ctx context.Context, userID, id uuid.UUID, strain, trimp float64, zones [5]float64, version string) error {
+// and minutes in the five heart-rate-reserve zones. measured says the load came from heart rate (a sampled interval
+// or the workout's average) or a Train session's muscular load, so a stored 0 is a measurement; false is the 0
+// scoring writes for a workout with none (strain_measured, D375). Both are written together, so a rescore never
+// leaves one from an earlier run beside the other.
+func (s *Store) SetWorkoutLoad(ctx context.Context, userID, id uuid.UUID, strain, trimp float64, zones [5]float64, version string, measured bool) error {
 	z, err := json.Marshal(roundZones(zones[:]))
 	if err != nil {
 		return err
 	}
 	// string(z), not z: in pgx's exec mode (the transaction pooler, D221) a []byte goes as bytea,
 	// which a jsonb column refuses.
-	_, err = s.pool.Exec(ctx, `UPDATE workouts SET strain=$3, trimp=$4, zone_minutes=$5, model_version=$6 WHERE user_id=$1 AND id=$2`,
-		userID, id, strain, math.Round(trimp*10)/10, string(z), version)
+	_, err = s.pool.Exec(ctx, `UPDATE workouts SET strain=$3, trimp=$4, zone_minutes=$5, model_version=$6, strain_measured=$7 WHERE user_id=$1 AND id=$2`,
+		userID, id, strain, math.Round(trimp*10)/10, string(z), version, measured)
 	return err
 }
 

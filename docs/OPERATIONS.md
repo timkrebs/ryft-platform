@@ -4047,18 +4047,23 @@ keep it.
 
 ### Nutrition-to-Recovery nights (api n2r-recompute)
 
-After the API deploy with N2R 1.1.0, use the live API image and database role to refresh stored nights beyond
+After the API deploy with N2R 1.2.0, use the live API image and database role to refresh stored nights beyond
 the regular tick's two-day range. The job includes today in each account's local calendar and handles 30–120
-days (default 60; at least the 29-day tuning lookback and today, so every pair tuning reads is rewritten). It runs oldest first for dates with daily scores, under the current policy and Nutrition
-rollout. The database supplies the flag state. Each account is rebuilt in one transaction: the job first resets
-its learned caffeine half-life, the calibration watermark and every saved calibration exposure (all wake dates,
-not only the window), then rewrites each night oldest first with tuning, so the half-life is relearned only from
-complete pairs (D346, D347). The reset holds the profile row the API's minute tick locks: the tick waits (it may log
-`nutrition calibration pass failed` on its 8 s timeout and retries next minute) and sees the finished account.
-Each account has two minutes; one that runs out is rolled back and counted in `failed`. Nights older than `-days`
-keep their scores but lose their calibration pairs; N2R exists since 2026-11-24 (D268), so the default 60
-covers all of it. Rewritten nights carry the job's start as `processed_at`, so each later night of the rebuild
-sees the earlier ones. Run this one-off job from the repository root after deployment.
+days (default 60). It runs oldest first for dates with daily scores, under the current policy and Nutrition
+rollout. The database supplies the flag state. Each account is rebuilt in one transaction. The job resets
+the learned caffeine half-life and calibration watermark, clears pairs inside the window and clears pairs with
+unverified provenance outside it. Tuning uses rewritten pairs and any verified pairs within each night's
+29-day lookback (D354). Nights older than `-days` keep their scores and any verified exposure pairs.
+Each account's rebuild first takes the account's apply lock (D375), the one `/v1/sync`, consent grants and
+withdrawals, profile edits and the other account writes take: for that account they wait until its rebuild commits
+(seconds in practice, two minutes at most; a RYFT Age save answers 503 with `Retry-After`). Run the job off-peak.
+A consent lost during a rebuild fails the account and rolls it back. The reset holds the profile row the API's minute tick locks. The tick may log `nutrition calibration pass failed`
+on its 8 s timeout and retries next minute. Each account has two minutes. An account that runs out of time
+rolls back and counts as `failed`. Rewritten nights use the job's start as `processed_at`, so each later night
+in the rebuild sees the earlier ones. Run this one-off job from the repository root after deployment.
+After the 1.2.0 deploy it is required, not optional, once `deploy.yml` is green and no older api revision serves:
+the live path already ignores half-lives learned before 1.2.0 (D375), but only the job rewrites the stored
+nights at 1.2.0, and it clears anything an older revision tuned while the rollout overlapped (D354, D375).
 
 ```bash
 P=ryftlab-prod R=europe-west1

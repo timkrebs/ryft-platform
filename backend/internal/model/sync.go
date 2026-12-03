@@ -150,6 +150,9 @@ type Workout struct {
 	DistanceM  *float64  `json:"distance_m,omitempty"`
 	Source     string    `json:"source"`
 	Strain     *float64  `json:"strain,omitempty"` // read-only, filled by scoring
+	// Reconciliation preserves recording identity and measured zero strain in memory (D355).
+	ReconciliationGroup int  `json:"-"`
+	StrainKnown         bool `json:"-"`
 	// Read-only, filled by scoring: the muscular load of the strength session
 	// attached to this workout, and that session.
 	MuscularLoad *float64   `json:"muscular_load,omitempty"`
