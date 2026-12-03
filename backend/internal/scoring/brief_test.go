@@ -7,6 +7,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/energy"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/periodization"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -131,6 +132,67 @@ func TestCoachBriefFuelGate(t *testing.T) {
 			}
 			if gate && got.Confidence.Fuel != "measured" {
 				t.Fatalf("open gate: %+v", got.Confidence)
+			}
+		})
+	}
+}
+
+// A fat-loss plan saved before D344 (coaching 1.1.0) paused its deficit without a reason.
+// The brief projects one in periodization.Plan's order (D376): availability outside GREEN,
+// then the race window, else unknown; protective is never inferred by elimination.
+func TestCoachBriefFuelLegacyPausedReason(t *testing.T) {
+	legacy := func(state, class string, reason *string) *store.CoachBriefPlan {
+		return &store.CoachBriefPlan{Goal: periodization.FatLoss, CoachingPlan: model.CoachingPlan{
+			EnergyKcal: 2200, ProteinG: 150, CarbsG: 250, FatG: 60, SessionClass: class,
+			DeficitSuspended: true, DeficitSuspendedReason: reason, Availability: model.Availability{State: state},
+		}}
+	}
+	for _, tt := range []struct {
+		name, state, class string
+		saved              *string
+		want               string
+	}{
+		{"YELLOW", periodization.AvailabilityYellow, periodization.Zone2, nil, "availability"},
+		{"UNKNOWN", periodization.AvailabilityUnknown, periodization.Race, nil, "availability"},
+		{"RED on a key day", periodization.AvailabilityRed, periodization.Key, nil, "availability"},
+		{"GREEN race", periodization.AvailabilityGreen, periodization.Race, nil, "race_window"},
+		{"GREEN carb load", periodization.AvailabilityGreen, periodization.CarbLoad, nil, "race_window"},
+		{"no state carb load", "", periodization.CarbLoad, nil, "race_window"},
+		{"GREEN training", periodization.AvailabilityGreen, periodization.Moderate, nil, "unknown"},
+		{"no state rest", "", periodization.Rest, nil, "unknown"},
+		{"saved macro_floors", periodization.AvailabilityYellow, periodization.Moderate, briefPtr("macro_floors"), "macro_floors"},
+		{"saved protective", periodization.AvailabilityGreen, periodization.Race, briefPtr("protective"), "protective"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := BriefFuel(legacy(tt.state, tt.class, tt.saved), nil)
+			if got.Deficit != "paused" || got.DeficitReason == nil || *got.DeficitReason != tt.want {
+				t.Fatalf("deficit %q, reason %v, want paused %q", got.Deficit, got.DeficitReason, tt.want)
+			}
+			if tt.saved != nil && got.DeficitReason != tt.saved {
+				t.Fatalf("saved reason not passed through")
+			}
+		})
+	}
+
+	// delta.reason is unchanged when either day is a legacy paused plan.
+	active := &store.CoachBriefPlan{Goal: periodization.FatLoss, CoachingPlan: model.CoachingPlan{
+		EnergyKcal: 1700, SessionClass: periodization.Moderate, Availability: model.Availability{State: periodization.AvailabilityGreen}}}
+	for _, tt := range []struct {
+		name            string
+		plan, yesterday *store.CoachBriefPlan
+		want            string
+	}{
+		{"resumed after legacy pause", active, legacy(periodization.AvailabilityGreen, periodization.Moderate, nil), "deficit_resumed"},
+		{"paused after active", legacy(periodization.AvailabilityYellow, periodization.Moderate, nil), active, "deficit_paused"},
+		{"legacy pause kept", legacy(periodization.AvailabilityYellow, periodization.Moderate, nil), legacy(periodization.AvailabilityGreen, periodization.Moderate, nil), "other"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := BriefFuel(tt.plan, tt.yesterday)
+			if got.Delta == nil || got.Delta.Reason != tt.want {
+				t.Fatalf("delta %+v, want reason %q", got.Delta, tt.want)
+			}
+			if got.Deficit == "paused" && got.DeficitReason == nil {
+				t.Fatalf("paused without a reason")
 			}
 		})
 	}
