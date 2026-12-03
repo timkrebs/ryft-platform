@@ -168,3 +168,38 @@ func TestMay(t *testing.T) {
 		t.Fatal("wrong gate decision")
 	}
 }
+
+// Renewal info counts only for the period that was current when Apple signed it (renewal SignedAt >= the
+// period's PurchaseAt, RFT-144 Codex r1 X2): billing retry recorded for the period before is not this
+// period's. Until renewal info for the period is known, a subscription in its period counts as renewing.
+func TestRenewalInfoBelongsToItsPeriod(t *testing.T) {
+	now := time.Unix(1800000000, 0).UTC()
+	later, past := now.Add(time.Hour), now.Add(-30*time.Minute)
+	t2 := model.PlusPeriod{ID: "3", PurchaseAt: now.Add(-time.Hour), SignedAt: now, ExpiresAt: &later, Ownership: "PURCHASED",
+		Environment: "production", Product: "plus", Confirmed: true, RenewalConfirmed: true}
+	for _, tc := range []struct {
+		name    string
+		renewal model.PlusRenewal
+		active  bool
+		status  string
+	}{
+		{"renewal signed before the period, grace over", model.PlusRenewal{SignedAt: t2.PurchaseAt.Add(-time.Minute), BillingRetry: true, GraceEnd: &past}, true, "active"},
+		{"renewal signed before the period, no grace", model.PlusRenewal{SignedAt: t2.PurchaseAt.Add(-2 * time.Hour), BillingRetry: true}, true, "active"},
+		{"renewal signed after the period start", model.PlusRenewal{SignedAt: now, BillingRetry: true}, false, "billing_retry"},
+		{"renewal signed at the period start", model.PlusRenewal{SignedAt: t2.PurchaseAt, BillingRetry: true}, false, "billing_retry"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := Settings{Sandbox: "allowlist"}
+			if got := Status(t2, tc.renewal, s, now); got != tc.status {
+				t.Fatalf("status %q, want %q", got, tc.status)
+			}
+			got := Entitlement([]model.PlusPurchase{{Periods: []model.PlusPeriod{t2}, Renewal: tc.renewal}}, nil, s, now)
+			if got.Active != tc.active || got.InGrace {
+				t.Fatalf("entitlement %+v, want active %v and no grace", got, tc.active)
+			}
+			if tc.active && !got.WillRenew {
+				t.Fatalf("an earlier renewal info is ignored as if none were known: will_renew %+v", got)
+			}
+		})
+	}
+}

@@ -136,6 +136,116 @@ func TestPlusSupportLinkOwnershipTimeoutResumeAndReconcile(t *testing.T) {
 	}
 }
 
+// Apple's answer for the order can be an older period that names nobody, while a later period of the same
+// subscription already carries another live account's token: the link has to refuse before it writes to Apple
+// (RFT-144 Codex r1 X1, D365's order of answers).
+func TestPlusSupportLinkRefusesWhenALaterRecordedPeriodNamesAnotherAccount(t *testing.T) {
+	pool := testPool(t)
+	h, chain, now := plusFixture(t)
+	h.st = store.New(pool)
+	a, b := plusTestUser(t, h), plusTestUser(t, h)
+	if _, err := h.st.PlusToken(t.Context(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+	tb, err := h.st.PlusToken(t.Context(), b.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale, err := h.plusVerifier.Transaction(chain.Sign(t, storekittest.Transaction(now)), now) // period "2", names nobody
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := storekittest.Transaction(now)
+	next["transactionId"], next["purchaseDate"], next["expiresDate"], next["appAccountToken"] = "3", now.Add(-30*time.Minute).UnixMilli(), now.Add(24*time.Hour).UnixMilli(), tb.String()
+	later, err := h.plusVerifier.Transaction(chain.Sign(t, next), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.st.RecordPlus(t.Context(), later, nil, store.PlusEvidence{}, now); err != nil { // RecordPlus never binds
+		t.Fatal(err)
+	}
+	stub := &plusAppleStub{status: appstoreapi.Status{Transaction: stale, State: 1}}
+	h.plusApple = stub
+	adminMux := adminRoutes(h, adminOptions{Key: testAdminKey, Limiter: wide(), Timeout: 5 * time.Second})
+	admins := httpx.Instrument(h.log, httpx.NewClientKeys(1), redactPrivatePath(adminMux))
+
+	got := do(admins, "POST", "/v1/admin/users/"+a.ID.String()+"/plus/link", testAdminKey, `{"order_id":"MQ00000001"}`)
+	if got.status != 409 || got.code() != model.CodePlusOtherAccount {
+		t.Errorf("link: %d %s, want 409 %s", got.status, got.body, model.CodePlusOtherAccount)
+	}
+	if stub.writes != 0 {
+		t.Errorf("the link wrote the account's token to Apple %d time(s) although a later period names another account", stub.writes)
+	}
+	if purchases, _, err := h.st.PlusFacts(t.Context(), a.ID); err != nil || len(purchases) != 0 {
+		t.Errorf("the account holds %d purchase(s) (%v), want none", len(purchases), err)
+	}
+	var holder string
+	if err = pool.QueryRow(t.Context(), `SELECT COALESCE(user_id::text,'') FROM plus_purchases WHERE original_id=$1`, stale.OriginalID).Scan(&holder); err != nil || holder == a.ID.String() {
+		t.Errorf("the purchase is bound to the linked account (holder %q, %v)", holder, err)
+	}
+}
+
+// The operator audit is append-only and outlives the account, so it never holds Apple's transaction references
+// (RFT-144 Codex r1 X4): after the account is deleted nothing of the purchase is left anywhere.
+func TestPlusSupportLinkLeavesNoTransactionReferenceInTheAuditAfterDeletion(t *testing.T) {
+	pool := testPool(t)
+	h, chain, now := plusFixture(t)
+	h.st = store.New(pool)
+	a := plusTestUser(t, h)
+	const original, transaction = "2000000412345", "2000000412399"
+	p := storekittest.Transaction(now)
+	p["originalTransactionId"], p["transactionId"] = original, transaction
+	tx, err := h.plusVerifier.Transaction(chain.Sign(t, p), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := &plusAppleStub{status: appstoreapi.Status{Transaction: tx, State: 1}}
+	h.plusApple = stub
+	adminMux := adminRoutes(h, adminOptions{Key: testAdminKey, Limiter: wide(), Timeout: 5 * time.Second})
+	admins := httpx.Instrument(h.log, httpx.NewClientKeys(1), redactPrivatePath(adminMux))
+	path := "/v1/admin/users/" + a.ID.String() + "/plus"
+	link := func() {
+		t.Helper()
+		if got := do(admins, "POST", path+"/link", testAdminKey, `{"order_id":"MQ00000001"}`); got.status != 200 {
+			t.Fatalf("setup: link: %d %s", got.status, got.body)
+		}
+	}
+	link()
+	if got := do(admins, "POST", path+"/purchases/"+original+"/unbind", testAdminKey, ""); got.status != 204 {
+		t.Fatalf("setup: unbind: %d %s", got.status, got.body)
+	}
+	link()
+	if err = h.st.DeleteUser(t.Context(), a.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	audits, err := h.st.AuditSince(t.Context(), now.Add(-time.Hour), 100)
+	if err != nil || len(audits) == 0 {
+		t.Fatalf("audit: %d entries (%v)", len(audits), err)
+	}
+	for _, entry := range audits {
+		for _, id := range []string{original, transaction} {
+			if strings.Contains(string(entry.Details), id) {
+				t.Errorf("audit entry %q holds the transaction reference %s: %s", entry.Action, id, entry.Details)
+			}
+		}
+	}
+	for _, table := range []string{"plus_purchases", "plus_transactions", "plus_renewals", "plus_links", "plus_notifications"} {
+		var n int
+		query := `SELECT count(*) FROM ` + table + ` WHERE original_id=$1`
+		if table == "plus_transactions" {
+			query += ` OR transaction_id=$2`
+		}
+		args := []any{original}
+		if table == "plus_transactions" {
+			args = append(args, transaction)
+		}
+		if err = pool.QueryRow(t.Context(), query, args...).Scan(&n); err != nil || n != 0 {
+			t.Errorf("%s still holds %d row(s) of the deleted account's purchase (%v)", table, n, err)
+		}
+	}
+}
+
 func TestPlusAdminGrantReplacementRevokeAndUnbind(t *testing.T) {
 	h, _, now := plusFixture(t)
 	h.st = store.New(testPool(t))

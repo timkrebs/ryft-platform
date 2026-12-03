@@ -244,6 +244,58 @@ func TestNewUsesThePinnedRoot(t *testing.T) {
 	}
 }
 
+// A signature segment of the 86 characters a 64-byte signature takes, which decodes to fewer bytes because
+// base64 decoding skips line breaks, is a refused signature and never a slice out of range (RFT-144 Codex r1 X5).
+func TestShortDecodedSignatureIsRefusedNotAPanic(t *testing.T) {
+	now := time.Now()
+	chain := storekittest.New(t, now, storekittest.Options{})
+	v := storekit.WithRoot(chain.Root, "dev.timkrebs.ryft", []string{"plus.monthly"})
+	transaction := chain.Sign(t, storekittest.Transaction(now))
+	notification := chain.Sign(t, storekittest.Notification(now, "", ""))
+	if _, err := v.Transaction(transaction, now); err != nil {
+		t.Fatalf("setup: the unaltered transaction must verify: %v", err)
+	}
+	if _, err := v.Notification(notification, now); err != nil {
+		t.Fatalf("setup: the unaltered notification must verify: %v", err)
+	}
+	withSignature := func(jws, sig string) string { return jws[:strings.LastIndexByte(jws, '.')+1] + sig }
+	for _, tc := range []struct {
+		name     string
+		sig      string
+		decodedN int
+	}{
+		{"15 bytes", strings.Repeat("A", 20) + strings.Repeat("\n", 66), 15},
+		{"31 bytes", strings.Repeat("A", 42) + strings.Repeat("\n", 44), 31},
+		{"no bytes", strings.Repeat("\r\n", 43), 0},
+	} {
+		if len(tc.sig) != base64.RawURLEncoding.EncodedLen(64) {
+			t.Fatalf("setup %s: the segment is %d characters, want %d", tc.name, len(tc.sig), base64.RawURLEncoding.EncodedLen(64))
+		}
+		if got, err := base64.RawURLEncoding.DecodeString(tc.sig); err != nil || len(got) != tc.decodedN {
+			t.Fatalf("setup %s: decodes to %d bytes (%v), want %d", tc.name, len(got), err, tc.decodedN)
+		}
+		for kind, verify := range map[string]func(jws string) error{
+			"transaction":  func(jws string) error { _, err := v.Transaction(jws, now); return err },
+			"notification": func(jws string) error { _, err := v.Notification(jws, now); return err },
+		} {
+			jws := transaction
+			if kind == "notification" {
+				jws = notification
+			}
+			t.Run(tc.name+" "+kind, func(t *testing.T) {
+				defer func() {
+					if r := recover(); r != nil {
+						t.Fatalf("verify panicked: %v", r)
+					}
+				}()
+				if got := storekit.Step(verify(withSignature(jws, tc.sig))); got != "signature" {
+					t.Fatalf("step %q, want %q", got, "signature")
+				}
+			})
+		}
+	}
+}
+
 func TestRevocationDateIsKeptIndependentlyOfRevocationType(t *testing.T) {
 	now := time.Now()
 	chain := storekittest.New(t, now, storekittest.Options{})

@@ -318,6 +318,89 @@ func TestPlusPerPeriodD365(t *testing.T) {
 	}
 }
 
+// Billing retry belongs to the period it was signed for (RFT-144 Codex r1 X2): the renewal info Apple signed for
+// the period before does not hold back a fresh period the account sends without renewal info of its own.
+func TestPlusBillingRetryOfAnEarlierPeriodDoesNotHoldBackTheNextPeriod(t *testing.T) {
+	h, chain, now := plusFixture(t)
+	h.st = store.New(testPool(t))
+	user := plusTestUser(t, h)
+	enablePlus(t, h, nil)
+	own, err := h.st.PlusToken(t.Context(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failedAt := now.Add(-5 * time.Hour)
+	t1 := storekittest.Transaction(now)
+	t1["signedDate"], t1["purchaseDate"], t1["expiresDate"], t1["appAccountToken"] = failedAt.UnixMilli(), now.Add(-30*time.Hour).UnixMilli(), now.Add(-6*time.Hour).UnixMilli(), own.String()
+	retry := storekittest.Renewal(now)
+	retry["signedDate"], retry["isInBillingRetryPeriod"] = failedAt.UnixMilli(), true
+	n := storekittest.Notification(failedAt, chain.Sign(t, t1), chain.Sign(t, retry))
+	n["notificationType"] = "DID_FAIL_TO_RENEW"
+	if w := sendPlusNotice(h, chain.Sign(t, n)); w.Code != 200 {
+		t.Fatalf("setup: billing retry notification: %d", w.Code)
+	}
+	if got, err := h.plusEntitlement(t.Context(), user.ID, now); err != nil || got.Active {
+		t.Fatalf("setup: T1 in billing retry must not count: %+v %v", got, err)
+	}
+	t2 := storekittest.Transaction(now)
+	t2["transactionId"], t2["purchaseDate"], t2["expiresDate"], t2["appAccountToken"] = "3", now.Add(-2*time.Hour).UnixMilli(), now.Add(22*time.Hour).UnixMilli(), own.String()
+	w := sendPlusTransaction(h, user, chain.Sign(t, t2))
+	var got model.Plus
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("T2: %d %s", w.Code, w.Body)
+	}
+	if !got.Active || got.InGrace || !got.WillRenew {
+		t.Fatalf("T2 sent without renewal info: %s, want active, not in grace, will renew", w.Body)
+	}
+}
+
+// A subscription Apple last confirmed as running, whose period ended locally, is still asked about: the renewal
+// may have been charged without a notification reaching us (RFT-144 Codex r1 X3).
+func TestPlusReconcileAsksAboutAConfirmedPurchaseAfterItsLocalExpiry(t *testing.T) {
+	h, chain, now := plusFixture(t)
+	h.st = store.New(testPool(t))
+	user := plusTestUser(t, h)
+	enablePlus(t, h, nil)
+	own, err := h.st.PlusToken(t.Context(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := storekittest.Transaction(now)
+	p["appAccountToken"] = own.String()
+	t1, err := h.plusVerifier.Transaction(chain.Sign(t, p), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := &plusAppleStub{status: appstoreapi.Status{Transaction: t1, State: 1}}
+	h.plusApple = stub
+	if w := sendPlusTransaction(h, user, chain.Sign(t, p)); w.Code != 200 || !strings.Contains(w.Body.String(), `"active":true`) {
+		t.Fatalf("setup: T1: %d %s", w.Code, w.Body)
+	}
+	if err = h.reconcilePlus(t.Context()); err != nil || stub.reads != 1 {
+		t.Fatalf("setup: the first reconcile confirms T1: reads %d, %v", stub.reads, err)
+	}
+
+	later := now.Add(25 * time.Hour) // T1 ended an hour into it, and the purchase was last asked about more than 20 hours ago
+	h.plusClock = func() time.Time { return later }
+	renewal := storekittest.Transaction(later)
+	renewal["transactionId"], renewal["purchaseDate"], renewal["expiresDate"], renewal["appAccountToken"] = "3", now.Add(time.Hour).UnixMilli(), later.Add(24*time.Hour).UnixMilli(), own.String()
+	t2, err := h.plusVerifier.Transaction(chain.Sign(t, renewal), later)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub.status = appstoreapi.Status{Transaction: t2, State: 1}
+	reads := stub.reads
+	if err = h.reconcilePlus(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if stub.reads <= reads {
+		t.Fatal("the reconcile did not ask Apple about a purchase whose confirmed period ended locally")
+	}
+	if got, err := h.plusEntitlement(t.Context(), user.ID, later); err != nil || !got.Active {
+		t.Fatalf("the renewal Apple reported was not taken: %+v %v", got, err)
+	}
+}
+
 func TestPlusSandboxAllowlistAndReadIsolation(t *testing.T) {
 	h, chain, now := plusFixture(t)
 	h.st = store.New(testPool(t))
