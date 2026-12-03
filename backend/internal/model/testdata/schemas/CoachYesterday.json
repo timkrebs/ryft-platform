@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "effect": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "energy_kcal": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "energy_target_kcal": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "stance": {
+      "nullable": true,
+      "type": "string"
+    },
+    "strain": {
+      "nullable": true,
+      "type": "number"
+    },
+    "strain_target": {
+      "$ref": "CoachRange",
+      "nullable": true
+    }
+  },
+  "required": [
+    "effect",
+    "energy_kcal",
+    "energy_target_kcal",
+    "stance",
+    "strain",
+    "strain_target"
+  ],
+  "title": "CoachYesterday",
+  "type": "object"
+}

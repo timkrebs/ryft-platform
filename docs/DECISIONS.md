@@ -10200,3 +10200,148 @@ changes.
   SQL. The raw floating-point `HRRMean` helper is removed.
 - **What moves.** Served boundaries only; the progression target is the one main serves. No stored score or model
   version moves and no rescore is needed.
+
+## D358 — The daily brief: one read, its own route, free, computed on read; the two notifications (RFT-170, 2026-12-03)
+
+- **Context.** The owner's build brief of 2026-12-03, package A1 (plan of 2026-11-30, sections 4, 13.6, 14): one
+  object per account and day that joins training, recovery and fuel, from which the app draws the brief card, the
+  Why sheet, the coach rows and the morning notification. Contract only; A2 (the read) and A3 (the fuel term, the
+  decision log, the notification) are drafted by Codex against it.
+- **Its own route, `GET /v1/coach/brief[?day=]`, not a field of the day read.** It joins scoring, the coaching
+  plan, the status and the decision log; it is per account and day, not per stored day row; and it has its own
+  lifecycle (C1 adds the Plus fields). `GET /v1/coaching/daily-briefing` stays the Nutrition pilot's read, unchanged;
+  `/v1/coach/*` is the coach's prefix (the note, the review and the AI consent later).
+- **Gates as the day read:** bearer, App Attest, the beta gate; no consent gate on a read. Behind the existing flag
+  `today.recommendation` (`404` without a `code` when off, after `400`/`422`), the flag the app's card already uses.
+  `day` is optional, today − 13 … today. Without it the server serves today once today has a morning input (a
+  wearable night with a recovery, or a current check-in), before that yesterday's brief with `stale: true`, so the
+  card is never empty before the night syncs. `stale` is an explicit field rather than the app comparing `day` with
+  its own clock: the account's timezone decides "today", not the phone's.
+- **Free.** No field asks the entitlement; Free and Plus see the same brief. `plus` is not in this contract: C1 adds
+  it additively, so A1 commits to no note state before C1 has decided them.
+- **Codes and numbers only, every enum open, every field present.** The app writes every sentence; the server
+  sends no display text in the brief. Unknown stance → shown like `hold`.
+- **Served without the nutrition feature.** Without a coaching plan (no goal profile, no Nutrition-to-Recovery
+  profile, no adult birth year, or not on the Nutrition allow-list) the brief is served with `fuel: null`,
+  `confidence.fuel` `missing` and `setup` saying what is missing (`setup.state` `ready`, `incomplete`,
+  `not_started`). Two pillars still give a brief, and a missing pillar never hides it.
+- **The app's five goals and the plan.** `GoalProfile.goal` keeps winning for nutrition targets (D304). `User.goal`
+  alone makes no plan in A1–A3: `health` and `performance` have no coaching goal, so their fuel block stays `null`
+  with `setup.missing` `goal` until A5 ("a plan for every goal", February) adds a maintenance plan for them; D304's
+  pre-fill table (`endurance` → `MARATHON`/`CYCLING_RACE`, `strength` → `HYPERTROPHY`, `body_composition` →
+  `FAT_LOSS_RECOMP`) stays the way the app fills the goal profile. Recorded now so that A5 starts from it.
+- **Wire types in the contract PR.** Until now a docs-only contract used `http` blocks until the server had the
+  model types. Here the Go wire types (`model.CoachBrief` … `model.CoachOutcome`, types only, no behaviour) land with
+  the contract, so the nine examples are ```json fixtures decoded strictly by `TestAPIDocExamples`, frozen by the
+  schema snapshots, and decoded by the Swift mirror in a new offline step of `scripts/check_swift.sh`
+  (`FIXTURES_ONLY=1`). The build brief asks for examples the app decodes as fixtures, and Codex drafts A2 against a
+  shape it cannot drift from.
+- **Notifications (A3).** With the brief on, `MORNING_SCORE` carries the stance and the range in new body keys
+  (`MORNING_SCORE_BODY_BRIEF_*`), same category, same title, same timing: still one morning notification. A new
+  category `COACH_GUARDRAIL`: at most once per guardrail period, never in quiet hours, no health value and no
+  argument in its text. The build brief assigns no platform package to send it: question for the owner (proposal:
+  A3, beside `MORNING_SCORE`).
+- **What moves.** Nothing: docs and wire types. No stored score, no scoring-model version, no rescore, no migration.
+- **Rollback.** Revert the PR; no route serves these types yet.
+
+## D359 — Stance, confidence, levers, calibration and the sleep window (RFT-170, 2026-12-03)
+
+- **Context.** The plan's decision matrix (4.2) and its rules (14.3), as pure functions on stored values, pinned in
+  `SCORING.md` → **Daily brief** with vectors that include the two sample people (Mara `build` 11.2–15.2, Jonas
+  `ease` 6.7–10.7) and the nine API fixtures.
+- **Stance, first match wins:** a counted status (flag and a naming consent, D332) → `paused`; availability `RED` →
+  `recover`; fuel low and (load above usual or recovery not high) → `ease`; recovery < 34 → `ease`; recovery ≥ 67,
+  load not above usual, no fuel flag, overall confidence not `low`, not calibrating → `build`; otherwise `hold`.
+  D331's recovery bands and `form_state` are the inputs, so the brief speaks Today's vocabulary (plan 4.4.3); the
+  coaching `readiness` states are not a second verdict. "Recovery not high" includes a missing one.
+- **A `null` recovery** (D340–D343: a phone-only night without a check-in) is the pillar `missing`: no range, and
+  the overall confidence is `low`, so it can never be `build`. Never read as zero.
+- **Confidence per pillar** (`measured`, `estimated`, `missing`): training measured with a load part of 21 data
+  days; recovery measured from a wearable outside `short_history`, estimated from a check-in or a wearable while
+  `short_history`; fuel measured with at least 2 of the last 3 completed days credible and complete. `estimated` is
+  reserved for training, and for fuel until A5's estimated fat-free mass. **Overall** `high` when all three are
+  measured, `low` when recovery is missing or two pillars are, else `medium`. So "no food log" alone still allows
+  `build`: most testers have no diary until RFT-105, and a missing pillar must not hide the brief or flatten it.
+- **Calibration** is served as progress (`load_days` of 21, `nights` of 7) and is never `build`.
+- **Levers:** at most two behaviours, never an outcome: `eat_to_plan` (with the days that bring the 3-day balance
+  back within the margin, `null` when only availability or the tag fired), `sleep_window`, `easy_day`, `check_in`.
+  `paused` has none.
+- **Sleep window:** tonight's planner for the usual wake time (the median of the last 7 days' wake times, at least
+  3 nights), from the full-need bedtime floored to the quarter hour, 30 minutes wide.
+- **Not adopted from the plan's table:** maintenance for `injured` and `on_break` (4.2 row 1). D332 stands: those
+  statuses hide the target and leave the plan alone; only `sick` is protective.
+- **What moves.** Nothing stored; computed on read; no model version.
+
+## D360 — The fuel term and the class from the target (RFT-170, 2026-12-03)
+
+- **Fuel only lowers or holds.** Fuel is low on credible, complete intake only (`energy.CredibleIntake` and the
+  day's `intake_complete`): availability `YELLOW` or `RED`, yesterday tagged `underfueled_high_strain`, or the mean
+  daily balance over the counting days of the last three completed (at least 2) below `−max(300 kcal, 15 % of the
+  mean plan target)`. Effect: −1.0 on both ends of D331's range; with the load shift at most −2.5 in total; a fresh
+  week's +1.0 is dropped on such a day, not netted. RED then caps the range at 10.0, 4.0 wide. No log, no signal:
+  without two counting days the pillar is `missing` and nothing shifts.
+- **The constants** (scoring-scientist): 15 % sits above self-report's usual under-reporting of about 12–14 % (Subar
+  2003), and 300 kcal keeps one forgotten snack from firing on a small target; 2 of 3 days because one day is one log
+  and requiring 3 would let one unlogged day hide a deficit; −1.0, the size of D331's upward step and smaller than its
+  −1.5, because fuel is evidence about the inputs and the load about the body's response; −2.5 as a guard equal to the
+  two shifts' sum. RYFT heuristics, to be checked against the owner's own data before the term is switched on.
+- **The balance is measured against the rule-independent plan**, never the plan the brief served: otherwise each
+  brief depends on the one before, and a paused deficit keeps itself paused.
+- **On a fuel-low day the plan's deficit is paused** (`deficit_reason` `fuel_low`, after the plan's own reasons), so
+  the brief and the Nutrition screens show the same plan.
+- **Class from the target** (plan 4.4.1): with no planned or recorded session and no race window, the plan's class
+  follows the brief's range instead of `REST`: midpoint < 9 → `ZONE2_LOW`, else `MODERATE` (the light 3–5 and the
+  moderate 5–7 g/kg bands of Thomas, Erdman & Burke 2016); never `KEY_HIGH_INTENSITY`, `TAPER_CARB_LOAD` or `RACE`
+  from a target; no range → `REST`. A recorded session replaces it.
+- **How A3 builds the plan side: D332's pattern.** The frozen plan (`nutrition.daily_energy_states.plan`) stays
+  rule-independent; the brief's variants (deficit paused, class from target) are saved beside it and chosen per date
+  at read time where the flag allows. The Nutrition-to-Recovery budget and the evaluation's adherence keep reading
+  the rule-independent plan, so no stored N2R score moves. If a variant ever fed the N2R budget, that would be an N2R
+  version and a rescore: stop and ask, not in A3 during the model freeze. The **coaching** version moves with A3;
+  the scoring model does not.
+- **No `sex`.** The brief reads none; the plan's availability comes as the plan computes it (sex-neutral since #314,
+  D357).
+
+## D361 — The decision log: health data, named before it is written, exported, deleted on withdrawal (RFT-170, 2026-12-03)
+
+- **What.** One row per account and local day: the brief as it was produced (its `reasons` carry the inputs the
+  decision used, with their values and the user's usual), the scoring-model and coaching versions, and once the day
+  is over its outcome (strain reached, intake against the target the day closed with, the status **as it counted**:
+  `null` unless the flag and a consent that names the status held, D332). It feeds `yesterday.stance` and
+  `yesterday.effect`, the weekly review (C5), and the calibration of the constants **in aggregate only** (no operator
+  reads a person's rows; security-privacy-reviewer). Phase 2's model snapshot may read it only under C1's AI consent
+  and its processor terms, decided in C1, not here. The table, its migration, grants and RLS are A3's (a migration
+  number assigned with A3).
+- **When.** The row is written through the outbox (D101) when D's score row is first `final` in the morning (the
+  moment of `MORNING_SCORE`), or at the latest when D is over; idempotent on `(user, day)` (D100: a replayed event
+  writes nothing new). The outcome is added once D is over (when D + 1 is first final, or at the latest at the end of
+  D + 1), again idempotent. The event carries the account and the day only, never a brief value (Pub/Sub and its
+  dead-letter retention would outlast an erasure). The consent is checked again under the account's lock in the
+  writing transaction (D332's rule), so a withdrawal in between writes nothing. A test per replay.
+- **Consent.** Health data (Art. 9 GDPR): written only while the account's current consent is to a privacy version
+  that names it, `model.NamesCoachDecisions`, empty until the January version adds itself in the same PR as its text
+  (the `Names…` pattern of D306, D332; the check ignores `CONSENT_ENFORCE`). Every version in it must also be in
+  `NamesAthleteStatus`, since a row can hold a status (a test, as D332's drift test). The brief is served either way,
+  with `yesterday.stance` `null` and `effect` `[]`.
+- **Kept 400 days.** A row whose day is older than today − 399 is deleted, so one `GET /v1/coach/decisions` with
+  `from` = today − 399 is the whole export (Art. 20) and nothing is kept without an end (Art. 5(1)(e)). 400 days cover
+  a year's review and the model's 28 rows with room.
+- **Account merge.** Rows move only into a target whose current consent names the log; otherwise they are dropped
+  (D332's rule for status periods).
+- **Withdrawal deletes the rows**, unlike the status periods (D332), which stay listed and removable: the log is
+  RYFT's derived record, not something the user entered, and it has no use without the consent. Account deletion
+  deletes them (a foreign key to `users`; D330's delete-coverage test insists), and the export reads them through
+  `GET /v1/coach/decisions` (whatever the flag, outside the beta gate, like `GET /v1/me/status`). The app offers the
+  export before a withdrawal or a deletion.
+- **No outflow.** No brief value, stance or status in a log line, metric label, trace attribute, error body or
+  analytics event. The morning notification shows `build`, `hold` or `ease` and the range only, as `MORNING_SCORE`
+  shows the recovery today: `recover` is sent as `ease` and `paused` as `hold` without a range, because `recover` would
+  name an availability guardrail and `paused` a status on the lock screen (security-privacy-reviewer, blocker).
+- **Declined: a consent gate on the brief read** (security-privacy-reviewer, should-fix 4). The brief is computed from
+  data the current policy covers (the coaching plan already reads the food log for the allow-listed Nutrition pilot),
+  like D331's strain target; the status and the log count only under their naming consents; and the flag stays at its
+  allow-list until the January version is in force, which is the owner's step. Reads keep working without consent,
+  as on every route.
+- **The lines the January privacy version needs** are in `docs/work/2026-12-03-coach-brief-contract/privacy-note.md`
+  (the daily brief and its fuel term, the decision log and its retention, the stance on the lock screen).
+- **Rollback.** Nothing is stored before A3 and the January version; A3's table is additive.

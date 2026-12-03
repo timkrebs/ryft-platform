@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "days": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "pillar": {
+      "nullable": true,
+      "type": "string"
+    },
+    "quality": {
+      "type": "string"
+    },
+    "unit": {
+      "nullable": true,
+      "type": "string"
+    },
+    "usual": {
+      "nullable": true,
+      "type": "number"
+    },
+    "value": {
+      "nullable": true,
+      "type": "number"
+    }
+  },
+  "required": [
+    "code",
+    "days",
+    "pillar",
+    "quality",
+    "unit",
+    "usual",
+    "value"
+  ],
+  "title": "CoachReason",
+  "type": "object"
+}

@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "fuel": {
+      "type": "string"
+    },
+    "overall": {
+      "type": "string"
+    },
+    "recovery": {
+      "type": "string"
+    },
+    "training": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "fuel",
+    "overall",
+    "recovery",
+    "training"
+  ],
+  "title": "CoachConfidence",
+  "type": "object"
+}

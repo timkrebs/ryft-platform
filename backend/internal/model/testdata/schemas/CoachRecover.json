@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "bedtime_from": {
+      "type": "string"
+    },
+    "bedtime_to": {
+      "type": "string"
+    },
+    "need_min": {
+      "type": "integer"
+    },
+    "wake": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "bedtime_from",
+    "bedtime_to",
+    "need_min",
+    "wake"
+  ],
+  "title": "CoachRecover",
+  "type": "object"
+}
