@@ -178,7 +178,6 @@ func TestRescoreResetsALearnedBaseThatMeasuredNightsCannotConfirm(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	yesterday := today.AddDate(0, 0, -1).Format(time.DateOnly)
 	check := func(run int) {
 		t.Helper()
 		u, _, err := st.GetUser(ctx, auto)
@@ -189,13 +188,17 @@ func TestRescoreResetsALearnedBaseThatMeasuredNightsCannotConfirm(t *testing.T) 
 			t.Errorf("run %d: base %d (%s), learned %v at %v; want the default 460 and no estimate",
 				run, u.SleepBaseMin, u.SleepBaseSource, u.SleepBaseLearnedMin, u.SleepBaseLearnedAt)
 		}
-		rows, err := st.DailyScores(ctx, auto, yesterday, yesterday)
-		if err != nil || len(rows) != 1 {
-			t.Fatalf("run %d: %d rows for %s: %v", run, len(rows), yesterday, err)
-		}
-		if d := rows[0]; !d.SleepEstimated || d.SleepNeedBaseMin == nil || *d.SleepNeedBaseMin != 460 {
-			t.Errorf("run %d: %s estimated=%t need base %v; want an estimated night scored with the default 460",
-				run, yesterday, d.SleepEstimated, d.SleepNeedBaseMin)
+		// Yesterday, and a day of the learner's window before a 7-day range (the reconcile scored it with 540 first).
+		for _, back := range []int{1, 20} {
+			day := today.AddDate(0, 0, -back).Format(time.DateOnly)
+			rows, err := st.DailyScores(ctx, auto, day, day)
+			if err != nil || len(rows) != 1 {
+				t.Fatalf("run %d: %d rows for %s: %v", run, len(rows), day, err)
+			}
+			if d := rows[0]; !d.SleepEstimated || d.SleepNeedBaseMin == nil || *d.SleepNeedBaseMin != 460 {
+				t.Errorf("run %d: %s estimated=%t need base %v; want an estimated night scored with the default 460",
+					run, day, d.SleepEstimated, d.SleepNeedBaseMin)
+			}
 		}
 		m, _, err := st.GetUser(ctx, manual)
 		if err != nil {
@@ -206,13 +209,13 @@ func TestRescoreResetsALearnedBaseThatMeasuredNightsCannotConfirm(t *testing.T) 
 				run, m.SleepBaseMin, m.SleepBaseSource, m.SleepBaseLearnedMin)
 		}
 	}
-	chunks := rescoreChunks(now, 40)
-	for run := 1; run <= 2; run++ {
+	// Run 1 is a short range (-days 7): the reset widens it to the learner's window. Run 2, the retry, is longer.
+	for _, r := range []struct{ run, days int }{{1, 7}, {2, 40}} {
 		for _, id := range []uuid.UUID{auto, manual} {
-			if err := rescoreAccount(ctx, engine, id, chunks); err != nil {
+			if err := rescoreAccount(ctx, engine, id, rescoreChunks(now, r.days)); err != nil {
 				t.Fatal(err)
 			}
 		}
-		check(run)
+		check(r.run)
 	}
 }

@@ -88,6 +88,10 @@ func (e *Engine) learnedBase(ctx context.Context, userID uuid.UUID, today string
 	return minutes, ok, nil
 }
 
+// LearnWindowFrom is the first date ReconcileLearnedBase rescores for today: the learner's 30 dates and the day
+// before them ("" for a bad day).
+func LearnWindowFrom(today string) string { return addDays(today, -learnDays) }
+
 // LearnReset is ReconcileLearnedBase's outcome when a learned base the measured nights cannot confirm went back to
 // the default.
 const LearnReset = "reset"
@@ -98,10 +102,12 @@ const LearnReset = "reset"
 // the base in use, and the estimate runs on those rows: a confirmed estimate is stored as LearnBaseline stores it
 // (LearnApplied, LearnKept); an unconfirmed one is dropped and an automatic base goes back to the default (LearnReset,
 // or LearnInsufficient when that changes nothing). A base set by hand is never changed. It rescores nothing else: the
-// job's range follows, scored with the reconciled base. Every step reads the rows and sets absolute values, so a
-// retry after a failure anywhere repeats it to the same base.
+// job's range follows, scored with the reconciled base. Every step sets absolute values from the rows it reads, so a
+// retry is safe; but the window is scored with the base in use before the estimate, and that base moves recovery
+// through sleep performance, so a rerun after the range was scored with a new base reconciles from those rows and can
+// end on another base for an account whose nights sit at the recovery threshold.
 func (e *Engine) ReconcileLearnedBase(ctx context.Context, userID uuid.UUID, today string) (string, error) {
-	from := addDays(today, -learnDays)
+	from := LearnWindowFrom(today)
 	if from == "" {
 		return "", fmt.Errorf("bad day %q", today)
 	}

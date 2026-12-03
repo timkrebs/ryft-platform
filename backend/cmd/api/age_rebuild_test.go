@@ -158,11 +158,11 @@ func TestAgeCheckinDeleteOnTheOldestWeeksSundayIsRebuilt(t *testing.T) {
 	}
 }
 
-// RFT-186 (review): a rebuild that meets a window holding a day row scored before ryftage.FirstZoneModel (2026.12.1)
+// RFT-186 (review): a rebuild that meets a window holding a day row scored before ryftage.FirstZoneModel (2026.12.3)
 // evaluates it on inputs that read as missing: the week may come back with no age and is not written. The save must
 // then leave the marker, or the rescore that fixes those days finds the range ending at the oldest stored row and the
-// erased weeks stay gone. Delete, read while a window day is pre-2026.12.1 (marker kept), rescore the day, read (the
-// weeks are rebuilt and the marker cleared).
+// erased weeks stay gone. Delete, read while a window day is from an older model (marker kept), rescore the day, read
+// (the weeks are rebuilt and the marker cleared).
 func TestAgeRebuildMarkerStaysWhileAWindowDayAwaitsItsRescore(t *testing.T) {
 	r := newAgeRebuildRoute(t)
 	r.store26Weeks(t)

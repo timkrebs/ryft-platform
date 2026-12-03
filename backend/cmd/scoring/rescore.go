@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os/signal"
+	"slices"
 	"syscall"
 	"time"
 
@@ -80,13 +81,21 @@ func rescore(args []string) int {
 }
 
 // rescoreAccount first reconciles the account's learned sleep base with the current learner (D340), so the range,
-// oldest first, is scored with the base it leaves; a rerun of the job repeats both steps.
+// oldest first, is scored with the base it leaves; a rerun of the job repeats both steps. The reconcile scored the
+// learner's window with the base in use, so when the base moved, a range shorter than that window (-days below 31)
+// starts at the window instead.
 func rescoreAccount(ctx context.Context, engine *scoring.Engine, id uuid.UUID, chunks []dayRange) error {
 	if len(chunks) == 0 {
 		return nil
 	}
-	if _, err := engine.ReconcileLearnedBase(ctx, id, chunks[len(chunks)-1].to); err != nil {
+	today := chunks[len(chunks)-1].to
+	outcome, err := engine.ReconcileLearnedBase(ctx, id, today)
+	if err != nil {
 		return fmt.Errorf("sleep base: %w", err)
+	}
+	if from := scoring.LearnWindowFrom(today); (outcome == scoring.LearnApplied || outcome == scoring.LearnReset) && from < chunks[0].from {
+		chunks = slices.Clone(chunks)
+		chunks[0].from = from
 	}
 	return scoreChunks(ctx, engine, id, chunks)
 }
