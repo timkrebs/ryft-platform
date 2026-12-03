@@ -97,18 +97,48 @@ func TestX2ZeroFitPlanUnderAvailabilityREDSuspendsTheProducerPlan(t *testing.T) 
 	}
 }
 
-// X2: pausing never serves less energy than the frozen deficit plan (maintenance is the plan's energy plus its deficit).
+// X2, Y4: pausing without a validated maintenance serves more than the frozen deficit plan and never more than the
+// maintenance (2,300): 1,955 + min(500, 1,955 / 9) = 2,172 kcal, the smallest deficit a 10 % adjustment runs (before
+// Y4 the fail-safe added the largest one, 2,444 kcal, 144 above E18's maintenance). Protein and carbohydrate the plan's.
 func TestX2ZeroFitPlanUnderAvailabilityREDNeverServesLessEnergyThanTheFrozenPlan(t *testing.T) {
 	t.Parallel()
 	out := x2Day(t, x2LegacyPlan(), periodization.AvailabilityRed)
 	if out.Brief.Fuel == nil {
 		t.Fatal("no fuel block")
 	}
-	if got := out.Brief.Fuel.EnergyKcal; got <= 1955 {
-		t.Fatalf("served %d kcal under RED, want more than the frozen deficit plan's 1,955 (E18 d serves 2,300)", got)
+	if got := out.Brief.Fuel.EnergyKcal; got <= 1955 || got > 2300 {
+		t.Fatalf("served %d kcal under RED, want more than the frozen deficit plan's 1,955 and at most E18's maintenance 2,300", got)
 	}
-	if got := out.Brief.Fuel.ProteinG; got != 156 {
-		t.Fatalf("served protein %d g, want the plan's 156 on every variant", got)
+	if got := out.Brief.Fuel; got.EnergyKcal != 2172 || got.ProteinG != 156 || got.CarbG != 225 || got.FatG != 72 {
+		t.Fatalf("served %d / %d / %d / %d, want 2172 / 156 / 225 / 72 (1,955 + 1,955 / 9, carbohydrate held at 224.75)",
+			got.EnergyKcal, got.ProteinG, got.CarbG, got.FatG)
+	}
+}
+
+// Y4 (Codex r2): a row whose mass the walk can't confirm (a weight backfilled after the capture, 75 kg against E18's
+// 80) still has a validated maintenance (projected_kcal 2,300, the running deficit 345 = 15 %). Under RED the brief
+// pauses at exactly that maintenance: 2,300 / 156 / 224.75 (held, the class ceiling needs the mass) / 86.33, the
+// plan's own class (no class from target), never the fail-safe's guess.
+func TestX2HeldFitPlanUnderAvailabilityREDPausesAtTheRowsMaintenance(t *testing.T) {
+	t.Parallel()
+	plan := x2LegacyPlan()
+	plan.Fit, _ = periodization.RebuildFit(plan.CoachingPlan, plan.Goal, 2300, 75, false)
+	out := x2Day(t, plan, periodization.AvailabilityRed)
+	fuel := out.Brief.Fuel
+	if fuel == nil {
+		t.Fatal("no fuel block")
+	}
+	if fuel.Deficit != periodization.DeficitPaused || fuel.DeficitReason == nil || *fuel.DeficitReason != periodization.DeficitReasonAvailability {
+		t.Fatalf("deficit %q under RED, want paused for availability", fuel.Deficit)
+	}
+	if got := [4]int{fuel.EnergyKcal, fuel.ProteinG, fuel.CarbG, fuel.FatG}; got != [4]int{2300, 156, 225, 86} {
+		t.Fatalf("served %v, want [2300 156 225 86] (the row's maintenance, carbohydrate held at 224.75, fat 86.33)", got)
+	}
+	if fuel.SessionClass != periodization.Rest || fuel.SessionClassSource == "target" {
+		t.Fatalf("class %s from %s, want the plan's own REST (the class from target needs the mass)", fuel.SessionClass, fuel.SessionClassSource)
+	}
+	if out.Plan == nil || out.Plan.EnergyKcal != 2300 || !out.Plan.DeficitSuspended {
+		t.Fatalf("producer plan %+v, want suspended at 2,300", out.Plan)
 	}
 }
 

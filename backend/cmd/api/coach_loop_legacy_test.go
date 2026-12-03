@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
@@ -160,7 +161,8 @@ func x2AssertRED(t *testing.T, out model.CoachBrief) {
 // reference), so the brief reads its plans through liveCoachBriefPlans and loadCoaching, where state.Fit is the
 // saved row's briefFit: zero. Under complete-day availability RED the deficit must still be paused for availability
 // at maintenance (E18 d). The frozen fast path cannot meet RED: it is taken only with both fuel gates closed, and the
-// fuel term (so AvailRED) is empty with the gate closed.
+// fuel term (so AvailRED) is empty with the gate closed. This is Y4's rebuild path: the walk reads 80 kg, the capture's
+// mass, so Plan at 80 kg gives the row exactly and the class from the target applies (304 g, ZONE2_LOW).
 func TestX2LegacyFrozenPlanUnderAvailabilityREDThroughTheLiveWalk(t *testing.T) {
 	v := x2RedRig(t, true)
 	before := v.frozenRows()
@@ -171,6 +173,77 @@ func TestX2LegacyFrozenPlanUnderAvailabilityREDThroughTheLiveWalk(t *testing.T) 
 			t.Fatalf("the read changed the saved rows:\nbefore %q\nafter  %q", before, after)
 		}
 	})
+}
+
+// backfillWeight records a weight of kg on the day back from D, as a sync that arrives after the rows were captured
+// would (the rows keep the 80 kg plan, the walk reads kg from that day on).
+func (v coachVectorRig) backfillWeight(back int, kg float64) {
+	v.t.Helper()
+	v.exec(`INSERT INTO nutrition.wearable_weights(user_id,provider,at_time,mass_kg) VALUES($1,'garmin',$2,$3)`,
+		v.user, v.day.AddDate(0, 0, -back).Add(-2*time.Hour), kg)
+}
+
+// Y4 (Codex r2), the fallback path: the same 1.2.0 rows read with a weight of 75 kg backfilled on D-3, so the walk's
+// mass on D can't reproduce the row (at 75 kg Plan gives 231.5 g of carbohydrate at 1,955 kcal, not 224.75) and
+// RebuildFit refuses it. The row's maintenance still validates (projected_kcal 2,300, the deficit 345 = 15 %), so RED
+// pauses at exactly 2,300 kcal: protein 156 g, carbohydrate held at the frozen 224.75 g (every mass the row admits had
+// a ceiling at or above it, and the class ceiling needs the mass), the rest fat (2,300 − 624 − 899) / 9 = 86.33 g,
+// the plan's own class REST (no class from target without the mass). Before Y4 this served the fail-safe's 2,444 kcal,
+// 144 above the maintenance.
+func TestX2LegacyFrozenPlanUnderAvailabilityREDWithABackfilledWeight(t *testing.T) {
+	v := x2RedRig(t, true)
+	v.backfillWeight(3, 75)
+	before := v.frozenRows()
+	out := v.brief()
+	if len(out.Guardrails) != 1 || out.Guardrails[0].Code != "availability_red" || out.Fuel == nil {
+		t.Fatalf("rig: the brief's complete-day availability is not RED: %+v %+v", out.Guardrails, out.Fuel)
+	}
+	t.Run("paused for availability at the row's maintenance (2300 / 156 / 225 / 86)", func(t *testing.T) {
+		if out.Fuel.Deficit != "paused" || x2Reason(out.Fuel) != "availability" || len(out.Fuel.DeficitSignals) != 0 {
+			t.Fatalf("deficit %q reason %s signals %v, want paused for availability", out.Fuel.Deficit, x2Reason(out.Fuel), out.Fuel.DeficitSignals)
+		}
+		if got := [4]int{out.Fuel.EnergyKcal, out.Fuel.ProteinG, out.Fuel.CarbG, out.Fuel.FatG}; got != [4]int{2300, 156, 225, 86} {
+			t.Fatalf("served %v, want [2300 156 225 86] (2,300 / 156 / 224.75 / 86.33)", got)
+		}
+	})
+	t.Run("the plan's own class", func(t *testing.T) {
+		if out.Fuel.SessionClass != periodization.Rest || out.Fuel.SessionClassSource == "target" {
+			t.Fatalf("class %s from %s, want REST, not from the target", out.Fuel.SessionClass, out.Fuel.SessionClassSource)
+		}
+	})
+	t.Run("the read leaves the saved rows as they were", func(t *testing.T) {
+		if after := v.frozenRows(); !slices.Equal(before, after) {
+			t.Fatalf("the read changed the saved rows:\nbefore %q\nafter  %q", before, after)
+		}
+	})
+}
+
+// Y4, the fallback path with two signals: E18's 1.2.0 rows with the backfilled 75 kg, on the fast-path rig (D and D-1
+// saved; the fast path declines rows without a fit, so the live walk serves them) and the live-walk rig (only D
+// saved). The held fit loosens at the row's maintenance: 2,300 − 345 / 2 = 2,127.5 kcal, carbohydrate held at
+// 224.75 g, fat (2,127.5 − 624 − 899) / 9 = 67.17 g. Before Y4 the deficit stayed active at 1,955.
+func TestX2LegacyFrozenPlanTwoSignalsWithABackfilledWeight(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		backs []int
+	}{{"fast path", []int{0, 1}}, {"live walk", []int{0}}} {
+		t.Run(tt.name, func(t *testing.T) {
+			v := x2SignalsRig(t, true, tt.backs...)
+			v.backfillWeight(3, 75)
+			before := v.frozenRows()
+			out := v.brief()
+			if out.Fuel == nil || out.Fuel.Deficit != "loosened" || x2Reason(out.Fuel) != "signals" ||
+				!slices.Equal(out.Fuel.DeficitSignals, []string{"load_above_usual", "recovery_low"}) {
+				t.Fatalf("fuel %+v, want loosened for signals [load_above_usual recovery_low]", out.Fuel)
+			}
+			if got := [4]int{out.Fuel.EnergyKcal, out.Fuel.ProteinG, out.Fuel.CarbG, out.Fuel.FatG}; got != [4]int{2128, 156, 225, 67} {
+				t.Fatalf("served %v, want [2128 156 225 67] (2,127.5 / 156 / 224.75 / 67.17)", got)
+			}
+			if after := v.frozenRows(); !slices.Equal(before, after) {
+				t.Fatalf("the read changed the saved rows:\nbefore %q\nafter  %q", before, after)
+			}
+		})
+	}
 }
 
 // X2 control (green on 51458140): the same rig with the 1.3.0 row, the fit saved, serves E18 (d).

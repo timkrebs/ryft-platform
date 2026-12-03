@@ -123,9 +123,10 @@ func (f *coachPushData) ObserveGuardrailPeriod(_ context.Context, _ uuid.UUID, o
 	if grant == nil || f.period == nil {
 		return nil
 	}
-	seen, _ := time.Parse(time.DateOnly, f.period.seen)
-	day, _ := time.Parse(time.DateOnly, o.Day)
-	if seen.Before(day.AddDate(0, 0, -14)) || store.GuardrailPeriodEnds(f.period.claimed, o) {
+	if o.Day < f.period.claimed { // a brief computed late, dated before the claim: not part of this period
+		return nil
+	}
+	if store.GuardrailPeriodEnds(f.period.claimed, o) { // a period has no timeout
 		f.period = nil
 		return nil
 	}

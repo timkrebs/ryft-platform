@@ -3,12 +3,14 @@ package notify
 import (
 	"context"
 	"errors"
+	"net/http"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/model"
@@ -109,6 +111,124 @@ func TestGuardrailQuietHoursBeginBetweenClaimAndSend(t *testing.T) {
 	if guardrailClaims(base.claims) != 1 || base.period == nil || len(guardrailAlerts(ap)) != 1 {
 		t.Fatalf("next morning: claims %v, period %v, guardrail pushes %d, want one of each",
 			base.claims.claims, base.period, len(guardrailAlerts(ap)))
+	}
+}
+
+// bindingClockStore is the rig's notification store whose binding read takes time: once the guardrail's
+// claim exists, the read moves the service's clock to advanceTo (the last blocking call before APNs).
+type bindingClockStore struct {
+	*fakeStore
+	now       *time.Time
+	advanceTo time.Time
+	reads     int
+}
+
+func (f *bindingClockStore) PushBindingCurrent(ctx context.Context, user uuid.UUID, token model.PushToken) (bool, error) {
+	if guardrailClaims(f.fakeStore) != 0 {
+		f.reads++
+		*f.now = f.advanceTo
+	}
+	return f.fakeStore.PushBindingCurrent(ctx, user, token)
+}
+
+// expiringSender is APNs answering every alert with ExpiredProviderToken, as apns.Client.Send does: after the
+// first request (and during, the moment it is in flight) it asks BeforeResend and, only when that allows it,
+// sends once more. Both requests are recorded in the wrapped fake.
+type expiringSender struct {
+	*fakeAPNs
+	during func()
+}
+
+func (e *expiringSender) Send(ctx context.Context, n apns.Notification) (apns.Result, error) {
+	res, err := e.fakeAPNs.Send(ctx, n)
+	if err != nil || n.PushType != apns.PushAlert {
+		return res, err
+	}
+	if e.during != nil {
+		e.during()
+	}
+	if n.BeforeResend != nil {
+		if err := n.BeforeResend(ctx); err != nil {
+			return apns.Result{Status: http.StatusForbidden, Reason: "ExpiredProviderToken"}, err
+		}
+	}
+	return e.fakeAPNs.Send(ctx, n)
+}
+
+// quietNightRig is the guardrail rig with quiet hours 22:00-07:00 and the morning alert muted.
+func quietNightRig(now *time.Time) (*Service, *coachPushData, *fakeAPNs) {
+	s, base, ap := coachPushRig(now)
+	base.claims.recipient.Prefs = model.NotificationPrefs{
+		QuietHours: &model.QuietHours{From: "22:00", To: "07:00"},
+		Categories: map[string]bool{model.NotifyMorningScore: false},
+	}
+	base.avail[13].State = periodization.AvailabilityRed
+	return s, base, ap
+}
+
+// X4 (Codex r2): the binding read is the last blocking call before APNs. Quiet hours (or midnight) that
+// begin during it win: the post-claim check passed at 21:59:59, the read returns at 22:00:01, and nothing
+// goes to APNs; the claim goes back with its period. Without the clock jump the same read sends once and
+// keeps the claim.
+func TestGuardrailQuietHoursBeginDuringBindingRead(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		advanceTo time.Time
+		pushes    int // guardrail pushes to APNs
+		claims    int
+	}{
+		{"quiet hours begin during the read", time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC), 0, 0},
+		{"the day ends during the read", time.Date(2027, 1, 19, 0, 0, 1, 0, time.UTC), 0, 0},
+		{"control: no clock jump", time.Date(2027, 1, 18, 21, 59, 59, 0, time.UTC), 1, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			now := time.Date(2027, 1, 18, 21, 59, 59, 0, time.UTC)
+			s, base, ap := quietNightRig(&now)
+			f := &bindingClockStore{fakeStore: base.claims, now: &now, advanceTo: c.advanceTo}
+			s.St = f
+			if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}}); err != nil {
+				t.Fatal(err)
+			}
+			if f.reads == 0 {
+				t.Fatal("the binding was never read after the claim, the test would pass vacuously")
+			}
+			if n := len(guardrailAlerts(ap)); n != c.pushes {
+				t.Fatalf("guardrail pushes to APNs %d, want %d", n, c.pushes)
+			}
+			if n := guardrailClaims(base.claims); n != c.claims || (base.period != nil) != (c.claims == 1) {
+				t.Fatalf("claims %v, period %v, want %d claims", base.claims.claims, base.period, c.claims)
+			}
+		})
+	}
+}
+
+// X4 (Codex r2): the resend after an expired provider token is the other late send. A clock that crossed
+// into quiet hours while the first request was in flight stops it (one request, not two; no failure and no
+// retry for the event); without the crossing the resend goes out.
+func TestGuardrailQuietHoursBeginBeforeTheResend(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		advanceTo time.Time
+		pushes    int
+		claims    int
+	}{
+		{"quiet hours begin during the first request", time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC), 1, 0},
+		{"control: no clock jump", time.Date(2027, 1, 18, 21, 59, 59, 0, time.UTC), 2, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			now := time.Date(2027, 1, 18, 21, 59, 59, 0, time.UTC)
+			s, base, ap := quietNightRig(&now)
+			s.APNs = &expiringSender{fakeAPNs: ap, during: func() { now = c.advanceTo }}
+			if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}}); err != nil {
+				t.Fatalf("a resend stopped by quiet hours is no failure: %v", err)
+			}
+			if n := len(guardrailAlerts(ap)); n != c.pushes {
+				t.Fatalf("guardrail requests to APNs %d, want %d (the resend must not follow)", n, c.pushes)
+			}
+			if n := guardrailClaims(base.claims); n != c.claims || (base.period != nil) != (c.claims == 1) {
+				t.Fatalf("claims %v, period %v, want %d claims", base.claims.claims, base.period, c.claims)
+			}
+		})
 	}
 }
 

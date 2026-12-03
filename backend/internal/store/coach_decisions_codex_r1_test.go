@@ -178,6 +178,92 @@ func TestCoachFlagOffStillFinalizesTheExistingDecision(t *testing.T) {
 	}
 }
 
+// lateGrantAfterFailedMorning is Codex r2's scenario. Two policy versions name the log. D (yesterday) has its
+// decision row, written under grant A. Then D+1's (today's) morning enqueue fails after the score committed its
+// due marker, and the user accepts naming grant B (no withdrawal) after that due moment. The flag is set as
+// asked before the failed morning. It returns D, D+1 and grant B, with the end-of-day sweep still to run.
+func (r coachLogRig) lateGrantAfterFailedMorning(flagOn bool) (d, next string, grantB *model.Consent) {
+	r.t.Helper()
+	d = r.date(1)
+	r.enqueue(1, model.CoachDueEndOfDay)
+	r.write(r.pending()[0], r.current(), "hold")
+	if len(r.rows()) != 1 || len(r.pending()) != 0 {
+		r.t.Fatal("setup: day D must have its row and no work left")
+	}
+	if !flagOn {
+		r.flagOff()
+	}
+	next = r.failedMorning()
+	r.grant("B")
+	grantB = r.current()
+	if due, _, _, _ := r.marker(next); !grantB.GrantedAt.After(due) {
+		r.t.Fatalf("setup: grant B at %s is not after D+1's due moment %s, the test would prove nothing", grantB.GrantedAt, due)
+	}
+	return d, next, grantB
+}
+
+// drainOutcomes writes the outcome of every pending outcome record under the grant that is current now, as the
+// delivery does, and fails on any other kind of work.
+func (r coachLogRig) drainOutcomes() {
+	r.t.Helper()
+	for _, work := range r.pending() {
+		if work.Kind != "outcome" {
+			r.t.Fatalf("admitted %+v: only an outcome may be admitted here", work)
+		}
+		strain := 11.0
+		if err := r.st.WriteCoachOutcome(r.t.Context(), r.user, work, r.current(), r.st.CoachDecisionNames,
+			model.CoachOutcome{Strain: &strain}); err != nil {
+			r.t.Fatalf("the outcome of %s admitted under grant %d was refused: %v", work.Day, work.GrantID, err)
+		}
+	}
+}
+
+// Codex r2 on X5. The stored due moment (the grant given before it) governs a NEW row only. D's decision row
+// survives under grant A; the grant B accepted after D+1's due moment must still finalize D, whatever its
+// granted_at, and D+1 gets no row. D361: D finalizes under B.
+func TestCoachLateGrantStillFinalizesTheSurvivingRow(t *testing.T) {
+	r := newCoachLogRig(t)
+	d, next, grantB := r.lateGrantAfterFailedMorning(false)
+
+	r.sweep(next)
+
+	if pending := r.pending(); len(pending) != 1 || pending[0].Day != d || pending[0].Kind != "outcome" || pending[0].GrantID != grantB.ID {
+		t.Fatalf("pending after the sweep = %+v, want the outcome of %s under grant B (%d)", pending, d, grantB.ID)
+	}
+	r.drainOutcomes()
+
+	rows := r.rows()
+	if len(rows) != 1 || rows[0].Day != d {
+		t.Fatalf("decision rows = %+v, want exactly day %s: the late grant must not admit a row for %s", rows, d, next)
+	}
+	if rows[0].Outcome == nil {
+		t.Fatalf("day %s kept no outcome: the grant given after %s's due moment skipped it", d, next)
+	}
+	if row, outcome := r.kinds(next); row || outcome || len(r.pending()) != 0 {
+		t.Fatal("work is left over or queued for the day of the late grant")
+	}
+	if _, _, emitted, ok := r.marker(next); !ok || emitted == nil {
+		t.Fatal("the sweep did not settle the marker")
+	}
+}
+
+// Guard (green before and after the fix) for the same scenario with the flag on: a grant given after D+1's
+// due moment still admits no row for D+1, the cutoff governs new rows.
+func TestCoachLateGrantAdmitsNoNewRowWithTheFlagOn(t *testing.T) {
+	r := newCoachLogRig(t)
+	d, next, _ := r.lateGrantAfterFailedMorning(true)
+
+	r.sweep(next)
+	r.drainOutcomes()
+
+	if row, _ := r.kinds(next); row || r.count("coach_decision_pending") != 0 {
+		t.Fatal("a grant given after the due moment admitted a row for the day")
+	}
+	if rows := r.rows(); len(rows) != 1 || rows[0].Day != d {
+		t.Fatalf("decision rows = %+v, want exactly day %s", rows, d)
+	}
+}
+
 func (r coachLogRig) flagOff() {
 	r.t.Helper()
 	if _, _, err := r.st.PutFlag(r.t.Context(), model.FeatureFlag{Key: model.FlagTodayRecommendation, Enabled: false,

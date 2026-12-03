@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// 0101 (D380): the account's guardrail period. notify claims, observes and prunes it (UPDATE of seen_on only);
+// 0101 (D380): the account's guardrail period. notify claims it and ends it on a GREEN day (UPDATE of seen_on only);
 // the api erases it (a withdrawal, a merge); nobody else, and no API role of Supabase, touches it. RLS is on.
 func TestGuardrailPeriodGrants(t *testing.T) {
 	pool := freshDB(t, true)
