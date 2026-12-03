@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
 # Contract check from the iOS side (macOS + Swift toolchain; not part of smoke/CI).
+# 0. Offline, no stack: compiles the "Swift mirror" block of docs/API.md and decodes the
+#    daily brief's examples in it (the json blocks annotated model.CoachBrief and
+#    []model.CoachDecision) with the app's decoder settings, asserting the facts each
+#    example is for (scripts/swift/CheckFixtures.swift).
 # 1. Compiles the "Swift mirror" block of docs/API.md and decodes every endpoint of a
 #    running stack with the app's decoder settings.
 # 2. If the app checkout exists (APP_DIR, default ../app/Ryft), compiles the app's
 #    current wire models (APP_SOURCES, relative to APP_DIR) and decodes every endpoint
 #    the app calls, asserting the lenient decoders did not silently drop data.
 #   API_URL=http://localhost:8082 API_KEY=... ./scripts/check_swift.sh [YYYY-MM-DD]
+#   FIXTURES_ONLY=1 ./scripts/check_swift.sh   # step 0 only: no running stack needed
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$HERE")
@@ -21,6 +26,27 @@ doc = open(sys.argv[1]).read().split("## Swift mirror", 1)[1]
 block = re.search(r"```swift\n(.*?)```", doc, re.S)
 open(sys.argv[2], "w").write(block.group(1))
 PY
+
+# Step 0: the daily brief's examples, offline. The blocks keep the order of the doc (nine briefs, one decision list).
+python3 - "$ROOT/docs/API.md" "$WORK/coach" <<'PY'
+import os, re, sys
+doc = open(sys.argv[1]).read()
+out = sys.argv[2]
+os.makedirs(out)
+briefs = re.findall(r"<!-- type: model\.CoachBrief -->\n```json\n(.*?)```", doc, re.S)
+decisions = re.findall(r"<!-- type: \[\]model\.CoachDecision -->\n```json\n(.*?)```", doc, re.S)
+if len(briefs) != 9 or len(decisions) != 1:
+    sys.exit("docs/API.md: want 9 CoachBrief blocks and 1 []CoachDecision block, found %d and %d" % (len(briefs), len(decisions)))
+for i, b in enumerate(briefs, 1):
+    open(os.path.join(out, "brief_%d.json" % i), "w").write(b)
+open(os.path.join(out, "decisions.json"), "w").write(decisions[0])
+PY
+echo "→ the daily brief's examples (offline)"
+mkdir "$WORK/fixtures"
+cp "$HERE/swift/CheckFixtures.swift" "$WORK/fixtures/main.swift"
+swiftc -swift-version 5 -o "$WORK/fixtures/check" "$WORK/Mirror.swift" "$HERE/swift/Support.swift" "$WORK/fixtures/main.swift"
+COACH_FIXTURES="$WORK/coach" "$WORK/fixtures/check" "$TODAY"
+if [ -n "${FIXTURES_ONLY:-}" ]; then exit 0; fi
 
 # The documented answer of POST /v1/train/import, decoded with the mirror as it stands in the doc.
 python3 - "$ROOT/docs/API.md" "$WORK/import_response.json" <<'PY'

@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "athlete_status": {
+      "nullable": true,
+      "type": "string"
+    },
+    "energy_kcal": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "energy_target_kcal": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "final_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "strain": {
+      "nullable": true,
+      "type": "number"
+    }
+  },
+  "required": [
+    "athlete_status",
+    "energy_kcal",
+    "energy_target_kcal",
+    "final_at",
+    "strain"
+  ],
+  "title": "CoachOutcome",
+  "type": "object"
+}

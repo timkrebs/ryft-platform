@@ -150,6 +150,27 @@ func TestReconciledStrengthRefuelC24(t *testing.T) {
 	expectNear(t, "strength refuel allowance", b.CarbAllowance, 35)
 }
 
+// D355 end to end: a FIT file over the first 61 minutes of a 122-minute Apple run leaves the Apple tail touching
+// it. Reconcile puts both in one session, so the budget opens one refuel window after the run, not a zero-gap
+// turnaround (the D345 M1 split).
+func TestReconciledHeadAndTailAreOneSession(t *testing.T) {
+	apple := wearables.Workout{Provider: wearables.HealthKit, ExternalID: "run", Sport: "running",
+		Start: atHour(7), End: atHour(7).Add(122 * time.Minute), AvgHR: 150, Strain: 14}
+	head := wearables.Workout{Provider: wearables.GarminFIT, ExternalID: "head", Sport: "running",
+		Start: atHour(7), End: atHour(7).Add(61 * time.Minute), AvgHR: 150}
+	var work []model.Workout
+	for _, w := range wearables.Reconcile([]wearables.Workout{apple, head}) {
+		work = append(work, w.Model())
+	}
+	if len(work) != 2 {
+		t.Fatalf("want the FIT head and the Apple tail, got %+v", work)
+	}
+	b, windows, _ := workoutBudget(model.N2RProfile{BodyMassKG: 70}, 2000, work, n2rDay, atHour(24))
+	if len(windows) != 1 || b.Strain == "ultra" || windows[0].end.Sub(apple.End) != standardRefuel {
+		t.Fatalf("one run: want one standard window after it and no turnaround, got %+v, %v", b, windows)
+	}
+}
+
 // Review M1: the ultra tier needs a qualifying session, not only a long aggregate load.
 func TestUltraNeedsQualifyingSessionM1(t *testing.T) {
 	walk := model.Workout{Activity: "walking", Start: atHour(6), End: atHour(6).Add(301 * time.Minute)}
@@ -186,8 +207,8 @@ func TestReconciledFragmentsAreOneSessionM1(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pieces := []model.Workout{
-				{Activity: "running", Start: start, End: mid, Strain: numberPtr(tc.strain)},
-				{Activity: "running", Start: mid.Add(tc.gap), End: end, Strain: numberPtr(tc.strain)},
+				{Activity: "running", Start: start, End: mid, Strain: numberPtr(tc.strain), ReconciliationGroup: 1},
+				{Activity: "running", Start: mid.Add(tc.gap), End: end, Strain: numberPtr(tc.strain), ReconciliationGroup: 1},
 			}
 			b, windows, _ := workoutBudget(model.N2RProfile{BodyMassKG: 70}, 2000, pieces, n2rDay, atHour(24))
 			if len(windows) != len(wantWindows) || b.Strain != want.Strain || b.CarbTarget != want.CarbTarget ||
@@ -218,4 +239,18 @@ func TestReconciledFragmentsAreOneSessionM1(t *testing.T) {
 			t.Fatalf("a run and a ride are two sessions: %v", windows)
 		}
 	})
+}
+
+func TestSeparateRunsOneMinuteApartKeepTheirRefuelWindows(t *testing.T) {
+	start := atHour(7)
+	second := start.Add(62 * time.Minute)
+	work := []model.Workout{
+		{Activity: "running", Start: start, End: start.Add(61 * time.Minute)},
+		{Activity: "running", Start: second, End: second.Add(61 * time.Minute)},
+	}
+	b, windows, _ := workoutBudget(model.N2RProfile{BodyMassKG: 70}, 2000, work, n2rDay, atHour(24))
+	if b.Strain != "moderate" || len(windows) != 2 || windows[1].end.Sub(work[0].End) != quickRefuel {
+		t.Fatalf("two separate moderate-load runs should have two refuel windows: %+v, %v", b, windows)
+	}
+	expectNear(t, "refuel allowance", b.CarbAllowance, 406)
 }

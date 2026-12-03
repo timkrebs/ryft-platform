@@ -15,6 +15,9 @@ import (
 	"github.com/muktihari/fit/profile/mesgdef"
 	"github.com/muktihari/fit/profile/typedef"
 	"github.com/muktihari/fit/proto"
+
+	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/nutrition/score"
 )
 
 func TestReconcileSensorPriorityAndOverlap(t *testing.T) {
@@ -133,6 +136,13 @@ func TestMeasuredZeroStrainSurvives(t *testing.T) {
 	if m := got[0].Model(); m.Strain == nil || *m.Strain != 0 {
 		t.Fatalf("the partner file lost the dropped copy's measured zero: %v", m.Strain)
 	}
+	// Unknown intensity would give this 150-minute workout 75 weighted minutes.
+	m := got[0].Model()
+	strain := score.N2R(score.N2RInput{Profile: model.N2RProfile{BodyMassKG: 70},
+		Start: start, End: start.Add(24 * time.Hour), Workouts: []model.Workout{m}}).Budget.Strain
+	if m.AvgHR != nil || strain != "low" {
+		t.Fatalf("partner without HR should keep zero load, got HR %v and tier %q", m.AvgHR, strain)
+	}
 	// A partner file that a better recording covers in part keeps the measurement on its remaining piece.
 	apple := Workout{Provider: HealthKit, ExternalID: "ride", Sport: "cycling", Start: start, End: start.Add(90 * time.Minute),
 		AvgHR: 100, Strain: 0, StrainKnown: true}
@@ -151,4 +161,43 @@ func TestMeasuredZeroStrainSurvives(t *testing.T) {
 	if pieces != 1 {
 		t.Fatalf("the partner file should keep one piece, kept %d", pieces)
 	}
+}
+
+// D355: the group is the session, not the file. A recording cut around another one of the same sport shares its
+// group (the D345 M1 split: a FIT file over the first hour of a longer Apple run leaves a touching tail, which
+// must not become a zero-gap turnaround); recordings that never overlap keep their own.
+func TestReconciliationGroupFollowsSessionThroughModel(t *testing.T) {
+	start := time.Date(2026, 11, 24, 8, 0, 0, 0, time.UTC)
+	groups := func(t *testing.T, input ...Workout) []int {
+		t.Helper()
+		var out []int
+		for _, w := range Reconcile(input) {
+			g := w.Model().ReconciliationGroup
+			if g == 0 {
+				t.Fatalf("a reconciled piece has no group: %+v", w)
+			}
+			out = append(out, g)
+		}
+		return out
+	}
+	apple := Workout{Provider: HealthKit, ExternalID: "run", Sport: "running", Start: start, End: start.Add(122 * time.Minute)}
+	t.Run("FIT head and Apple tail", func(t *testing.T) {
+		head := Workout{Provider: GarminFIT, ExternalID: "head", Sport: "running", Start: start, End: start.Add(61 * time.Minute)}
+		if g := groups(t, apple, head); len(g) != 2 || g[0] != g[1] {
+			t.Fatalf("want two pieces of one session, got groups %v", g)
+		}
+	})
+	t.Run("a 30-minute cover in the middle", func(t *testing.T) {
+		cover := Workout{Provider: GarminFIT, ExternalID: "cover", Sport: "running", Start: start.Add(45 * time.Minute), End: start.Add(75 * time.Minute)}
+		if g := groups(t, apple, cover); len(g) != 3 || g[0] != g[1] || g[1] != g[2] {
+			t.Fatalf("want three pieces of one session, got groups %v", g)
+		}
+	})
+	t.Run("two runs a minute apart", func(t *testing.T) {
+		first := Workout{Provider: HealthKit, ExternalID: "a", Sport: "running", Start: start, End: start.Add(61 * time.Minute)}
+		second := Workout{Provider: HealthKit, ExternalID: "b", Sport: "running", Start: start.Add(62 * time.Minute), End: start.Add(123 * time.Minute)}
+		if g := groups(t, first, second); len(g) != 2 || g[0] == g[1] {
+			t.Fatalf("want two sessions, got groups %v", g)
+		}
+	})
 }

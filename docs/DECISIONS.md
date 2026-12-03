@@ -10201,6 +10201,305 @@ changes.
 - **What moves.** Served boundaries only; the progression target is the one main serves. No stored score or model
   version moves and no rescore is needed.
 
+## D354 — Verified bedtime caffeine exposure and bounded N2R rebuilds (RFT-187, 2026-12-03)
+
+- **Context.** Legacy caffeine pairs could describe a partial subtotal. The intake date alone missed a
+  coffee after midnight before bed. A bounded rebuild also erased verified evidence beyond its window.
+- **Decision.** Tune only from breakdown versions that verify complete exposures, initially 1.2.0. Use the
+  selected measured or expected bedtime for both the caffeine subtotal and its completeness check, including
+  meals after midnight through bedtime. The rebuild clears pairs inside its window and unverified pairs
+  outside it. Eligible older pairs still enter the 29-day lookback of an early rewritten night. Live refresh
+  keeps the saved shared N2R half-life snapshot from 1.1.0 onward.
+- **Rejected.** Treating every non-null pair as complete, ending the caffeine window at midnight, and clearing
+  all exposures before a bounded replay.
+- **What moves.** N2R advances to 1.2.0. Late caffeine subtotals, calibration pairs and future half-lives can move.
+  The bounded rebuild refreshes the selected nights.
+- **Rollback.** Revert the model and query together. The older query admits legacy pairs again. Re-run the
+  bounded rebuild under 1.2.0 after rolling forward. [Runbook](OPERATIONS.md#nutrition-to-recovery-nights-api-n2r-recompute)
+
+## D355 — Preserve recording groups and measured zero strain (RFT-187, 2026-12-03)
+
+- **Context.** Nearby workouts of the same activity could merge into a single refuel session. A replacement
+  recording without average heart rate lost the evidence that a transferred zero strain was measured.
+- **Decision.** Each reconciliation result gives fragments of one session a shared in-memory identity: the
+  pieces of one recording, and a recording that was cut around another one of the same sport joins that one's
+  group (a FIT file over the first hour of a longer Apple run and the Apple tail are one session, the D345 M1
+  case; review finding). Refuel qualification, windows and turnaround join nearby fragments only within that group. Carry measured
+  zero strain from the original recording through the replacement and its fragments into the load budget.
+- **Rejected.** Using activity and a short gap to infer recording identity or supplying heart rate to a
+  replacement solely to signal a measured strain.
+- **What moves.** N2R and coaching advance to 1.2.0. Separate workouts have separate refuel windows when
+  eligible, and a transferred measured zero has weight 0.
+- **Rollback.** Revert the calculation and rebuild stored N2R nights with the restored version as needed.
+
+## D356 — Cover the pre-race carbohydrate minimum in the day plan (RFT-187, 2026-12-03)
+
+- **Context.** The daily floor could cover the minimum during a long race while leaving too little for the
+  prescribed pre-race meal.
+- **Decision.** Add the fueling plan's minimum grams for the pre-race meal to its in-race minimum before
+  fitting the day's macros.
+- **Rejected.** Using only the hourly rate or the class target as the race fueling floor.
+- **What moves.** New coaching 1.2.0 targets can rise when the race fueling minimum exceeds the class target.
+  Frozen plans retain their served values.
+
+## D357 — Coaching gates profile sex on the current health-processing consent (RFT-204, 2026-12-03)
+
+- **Context.** Coaching used the N2R profile sex for resting energy, workout physiology and availability
+  without checking the consent's policy version.
+- **Decision.** Resolve one effective sex per coaching load from the current health-processing grant.
+  `model.NamesSexInStrain` admits profile sex for the named versions. The default `unspecified` path uses the
+  midpoint physiology and the existing unspecified availability thresholds. N2R continues to use its own
+  profile for its dose rules.
+- **Rejected.** Taking profile sex as evidence of consent or using the mere presence of a grant as permission.
+- **What moves.** New coaching 1.2.0 calculations use the sex-neutral path under every published policy
+  version. The plan history follows the existing forecast freeze.
+- **Open.** One gate covers coaching's resting energy as well as its training physiology, because the sex
+  comes from the N2R profile and feeds the training load; the profile-body consent (D310) names the account
+  profile's sex for resting energy, not this use. When the owner's policy names sex for Strain, coaching
+  follows with no code change. Closes the gap noted in D343's Open item.
+- **Superseded in part by D375.** Coaching no longer reads `model.NamesSexInStrain`; it has its own list.
+
+## D358 — The daily brief: one read, its own route, free, computed on read; the two notifications (RFT-170, 2026-12-03)
+
+- **Context.** The owner's build brief of 2026-12-03, package A1 (plan of 2026-11-30, sections 4, 13.6, 14): one
+  object per account and day that joins training, recovery and fuel, from which the app draws the brief card, the
+  Why sheet, the coach rows and the morning notification. Contract only; A2 (the read) and A3 (the fuel term, the
+  decision log, the notification) are drafted by Codex against it.
+- **Its own route, `GET /v1/coach/brief[?day=]`, not a field of the day read.** It joins scoring, the coaching
+  plan, the status and the decision log; it is per account and day, not per stored day row; and it has its own
+  lifecycle (C1 adds the Plus fields). `GET /v1/coaching/daily-briefing` stays the Nutrition pilot's read, unchanged;
+  `/v1/coach/*` is the coach's prefix (the note, the review and the AI consent later).
+- **Gates as the day read:** bearer, App Attest, the beta gate; no consent gate on a read. Behind the existing flag
+  `today.recommendation` (`404` without a `code` when off, after `400`/`422`), the flag the app's card already uses.
+  **The flag stays allow-list-only until the January privacy version is live** (the owner's decision of 2026-12-03):
+  no percentage rollout and no account outside the allow-list before that version is in force.
+  `day` is optional, today − 13 … today. Without it the server serves today once today has a morning input (a
+  wearable night with a recovery, or a current check-in), before that yesterday's brief with `stale: true`, so the
+  card is never empty before the night syncs. `stale` is an explicit field rather than the app comparing `day` with
+  its own clock: the account's timezone decides "today", not the phone's.
+- **The fuel pillar takes the Nutrition pilot's consent check** (Codex r1 on #316, finding 4). The read stays
+  ungated, but the coaching plan and the food log are read for the brief only while the account passes the check
+  `n2rConsent` applies to `GET /v1/coaching/daily-briefing` (the current grant is to the version in force, whatever
+  `CONSENT_ENFORCE` says). Otherwise `fuel` is `null` with `setup.missing` `consent`, and the brief is D331's range
+  with the load shift: a profile and a food log kept after a withdrawal must not feed a fresh recommendation the
+  pilot itself refuses to compute (SCORING vector E17). **The check also covers `yesterday`** (Codex r2 on #316,
+  finding 2): a decision row is an earlier read of the plan and the food log and survives a policy change (only a
+  withdrawal deletes it), so without the check `yesterday.strain_target` is D331's range for yesterday, `stance`,
+  `energy_kcal` and `energy_target_kcal` are `null`, and `effect` keeps only the load's (SCORING vector E17b: a
+  retained `recover` row at 6.0–10.0 gives 9.8–13.8 and no stance). The row stays stored and exported.
+  **Every producer runs the same check** (A3): the decision
+  log row, its outcome's intake and `COACH_GUARDRAIL` are computed outside the api, and `notify` and `scoring` have
+  no `PRIVACY_POLICY_VERSION` today, so A3 adds one shared store-level check that every producer calls, the env to
+  each service that produces brief data (each calls `RequirePolicy`, so it refuses to start without one), and its
+  rows in `scripts/check_cloudrun.py` (security-privacy-reviewer).
+- **Free.** No field asks the entitlement; Free and Plus see the same brief. `plus` is not in this contract: C1 adds
+  it additively, so A1 commits to no note state before C1 has decided them.
+- **Codes and numbers only, every enum open, every field present.** The app writes every sentence; the server
+  sends no display text in the brief. Unknown stance → shown like `hold`.
+- **Served without the nutrition feature.** Without a coaching plan (no goal profile, no Nutrition-to-Recovery
+  profile, no adult birth year, or not on the Nutrition allow-list) the brief is served with `fuel: null`,
+  `confidence.fuel` `missing` and `setup` saying what is missing (`setup.state` `ready`, `incomplete`,
+  `not_started`). Two pillars still give a brief, and a missing pillar never hides it.
+- **The app's five goals and the plan.** `GoalProfile.goal` keeps winning for nutrition targets (D304). `User.goal`
+  alone makes no plan in A1–A3: `health` and `performance` have no coaching goal, so their fuel block stays `null`
+  with `setup.missing` `goal` until A5 ("a plan for every goal", February) adds a maintenance plan for them; D304's
+  pre-fill table (`endurance` → `MARATHON`/`CYCLING_RACE`, `strength` → `HYPERTROPHY`, `body_composition` →
+  `FAT_LOSS_RECOMP`) stays the way the app fills the goal profile. Recorded now so that A5 starts from it.
+- **Wire types in the contract PR.** Until now a docs-only contract used `http` blocks until the server had the
+  model types. Here the Go wire types (`model.CoachBrief` … `model.CoachOutcome`, types only, no behaviour) land with
+  the contract, so the nine examples are ```json fixtures decoded strictly by `TestAPIDocExamples`, frozen by the
+  schema snapshots, and decoded by the Swift mirror in a new offline step of `scripts/check_swift.sh`
+  (`FIXTURES_ONLY=1`). The build brief asks for examples the app decodes as fixtures, and Codex drafts A2 against a
+  shape it cannot drift from.
+- **Notifications (A3).** With the brief on, `MORNING_SCORE` says the brief is ready in one new body key
+  (`MORNING_SCORE_BODY_BRIEF`, no argument, every stance), same category, same title, same timing: still one
+  morning notification. The stance and the range stay in the app (D361, "No outflow"). A new category
+  `COACH_GUARDRAIL`: at most once per guardrail period, never in quiet hours, no health value and no argument in its
+  text. **A3 sends it**, beside `MORNING_SCORE` (the owner's decision of 2026-12-03), on the first day the brief lists
+  a guardrail within its guardrail period (none while the fuel pillar is `missing`, D360), so a gate that opens late
+  or flaps sends it once. **The period is the run of days the brief's availability is `YELLOW` or `RED`, either**
+  (Codex r2 on #316, finding 4): when `YELLOW` → `RED` started a new period, a second push told an escalation from a
+  guardrail that held on the lock screen. Only a `GREEN` day ends it; `CoachGuardrail.since` is its first day. A3's
+  test: `YELLOW` → `YELLOW` and `YELLOW` → `RED` give byte-equal notification sequences.
+- **What moves.** Nothing: docs and wire types. No stored score, no scoring-model version, no rescore, no migration.
+- **Rollback.** Revert the PR; no route serves these types yet.
+
+## D359 — Stance, confidence, levers, calibration and the sleep window (RFT-170, 2026-12-03)
+
+- **Context.** The plan's decision matrix (4.2) and its rules (14.3), as pure functions on stored values, pinned in
+  `SCORING.md` → **Daily brief** with vectors that include the two sample people (Mara `build` 11.2–15.2, Jonas
+  `ease` 6.7–10.7) and the nine API fixtures.
+- **Stance, first match wins:** a counted status (flag and a naming consent, D332) → `paused`; availability `RED`
+  (from complete days, D360) with the fuel pillar `measured` (D360's two-day gate) → `recover`; fuel low and (load above usual or recovery
+  not high) → `ease`; recovery < 34 → `ease`; recovery ≥ 67, load not above usual, no fuel flag, overall
+  confidence not `low`, not calibrating → `build`; otherwise `hold`.
+  D331's recovery bands and `form_state` are the inputs, so the brief speaks Today's vocabulary (plan 4.4.3); the
+  coaching `readiness` states are not a second verdict. "Recovery not high" includes a missing one.
+- **A `null` recovery** (D340–D343: a phone-only night without a check-in) is the pillar `missing`: no range, and
+  the overall confidence is `low`, so it can never be `build`. Never read as zero.
+- **Confidence per pillar** (`measured`, `estimated`, `missing`): training measured with a load part of 21 data
+  days; recovery measured from a wearable outside `short_history`, estimated from a check-in or a wearable while
+  `short_history`; fuel measured with at least 2 of the last 3 completed days credible and complete. `estimated` is
+  reserved for training, and for fuel until A5's estimated fat-free mass. **Overall** `high` when all three are
+  measured, `low` when recovery is missing or two pillars are, else `medium`. So "no food log" alone still allows
+  `build`: most testers have no diary until RFT-105, and a missing pillar must not hide the brief or flatten it.
+- **Calibration** is served as progress (`load_days` of 21, `nights` of 7) and is never `build`.
+- **Levers:** at most two behaviours, never an outcome: `eat_to_plan` (with the days that bring the 3-day balance
+  back within the margin, `null` when only availability or the tag fired), `sleep_window`, `easy_day`, `check_in`.
+  `paused` has none.
+- **Sleep window:** tonight's planner for the usual wake time (the median of the last 7 days' wake times, at least
+  3 nights), from the full-need bedtime floored to the quarter hour, 30 minutes wide.
+- **Not adopted from the plan's table:** maintenance for `injured` and `on_break` (4.2 row 1). D332 stands: those
+  statuses hide the target and leave the plan alone; only `sick` is protective.
+- **What moves.** Nothing stored; computed on read; no model version.
+
+## D360 — The fuel term and the class from the target (RFT-170, 2026-12-03)
+
+- **Fuel only lowers or holds.** Fuel is low on credible, complete intake only (`energy.CredibleIntake` and the
+  day's `intake_complete`): availability `YELLOW` or `RED`, yesterday tagged `underfueled_high_strain`, or the mean
+  daily balance over the counting days of the last three completed (at least 2) below `−max(300 kcal, 15 % of the
+  mean plan target)`. Effect: −1.0 on both ends of D331's range; with the load shift at most −2.5 in total; a fresh
+  week's +1.0 is dropped on such a day, not netted. RED then caps the range at 10.0, 4.0 wide. No log, no signal:
+  without two counting days the pillar is `missing` and nothing shifts.
+- **The two-day gate comes before every fuel signal** (Codex r1 on #316, finding 1). `CheckAvailability` reads
+  credible intake but not `intake_complete`, so seven credible, incomplete logs can make the plan `YELLOW` or `RED`,
+  and a tagged yesterday is one day. So availability, the tag and the balance act on the brief only with at least 2
+  counting days of the last 3: without them no `fuel_low`, no `recover`, no guardrail, no fuel reason (SCORING
+  vectors E15a–c: `YELLOW`, `RED` and the tag alone at recovery 60 give `hold`, 10.0–14.0, fuel `missing`). The
+  plan's own availability still shapes the plan it serves; the brief only stops acting on it.
+- **The availability the brief acts on reads complete days only** (Codex r2 on #316, finding 1). An open gate is
+  not enough: two complete days on target beside five credible, incomplete low-carbohydrate days still made the
+  plan `YELLOW` and the brief `ease`. So the brief runs `CheckAvailability` (unchanged) with every day lacking
+  `intake_complete` passed as unlogged: it needs 7 complete days, else `UNKNOWN`, no signal. SCORING vector E15d
+  (pinned against `CheckAvailability`): the plan `YELLOW` at 2.41 g/kg, the brief's `UNKNOWN`, `hold`, 10.0–14.0,
+  no guardrail. The guardrail period and `since` follow the same availability (D358).
+- **The constants** (scoring-scientist): 15 % sits above self-report's usual under-reporting of about 12–14 % (Subar
+  2003), and 300 kcal keeps one forgotten snack from firing on a small target; 2 of 3 days because one day is one log
+  and requiring 3 would let one unlogged day hide a deficit; −1.0, the size of D331's upward step and smaller than its
+  −1.5, because fuel is evidence about the inputs and the load about the body's response; −2.5 as a guard equal to the
+  two shifts' sum. RYFT heuristics, to be checked against the owner's own data before the term is switched on.
+- **The balance is measured against the rule-independent plan**, never the plan the brief served: otherwise each
+  brief depends on the one before, and a paused deficit keeps itself paused. So the balance's reference is not
+  `CoachYesterday.energy_target_kcal` (the served closing target, which `fuel.delta` keeps using); the API said it
+  was until Codex r1 on #316 (finding 2). SCORING vector E16: 1,880 kcal on two days against 2,200 is −320 within a
+  margin of 330, and yesterday's served 2,600 does not make it fire.
+- **The deficit moves only when signals coincide** (Amended, the owner, 2026-12-03: replaces the first draft's
+  "fuel low pauses the deficit" and E18's consequence, a deficit paused by `macro_floors` on most rest days, which
+  would stall users with 3–4 rest days a week). A rest day alone, a class from the target alone and fuel low alone
+  never pause or loosen it. Signals: `load_above_usual` (`fatigued`), `recovery_low` (`R` < 34, D331's low band,
+  already "below usual" because the score is relative to the person's baselines; the medium band would make every
+  middling day a signal), `fuel_low` (this decision's fuel term). Two coincide → **loosened**, half the deficit
+  (`fuel.deficit` `loosened`); three → **paused** at maintenance; both with `deficit_reason` `signals` and
+  `fuel.deficit_signals` naming them. Half, a RYFT heuristic: on E18's body 172.5 kcal, all carbohydrate (+43 g) for
+  the glycogen the load or the night calls for, about 22 g of fat-loss progress for the day, so the trust cost is
+  small; the full pause needs all three pillars. Order: the plan's own reasons (D344, `macro_floors` for the
+  session-derived class included) keep theirs, then the brief's `avail` `RED` → paused, `availability`, whatever
+  the count (**the architect's reading of the owner's rule, awaiting the owner's confirmation in #316**), then
+  `signals`. The extra energy goes to carbohydrate first; protein stays constant (Helms 2014: 2.3–3.1 g/kg fat-free
+  mass in a deficit; Phillips 1997: synthesis raised up to 48 h after resistance work); fat at the plan's floor.
+  SCORING → Deficit decision, vectors (a)–(d): E18's rest day keeps 1,955 kcal at 224.75 g carbohydrate (a recorded
+  moderate hour: 2,243 kcal, 292.6 g), protein 156 g on both; `fatigued` at recovery 30 → 2,128 kcal, 268 g.
+- **Class from the target** (plan 4.4.1): with no planned or recorded session and no race window, the plan's class
+  follows the brief's range instead of `REST`: midpoint < 9 → `ZONE2_LOW`, else `MODERATE` (the light 3–5 and the
+  moderate 5–7 g/kg bands of Thomas, Erdman & Burke 2016); never `KEY_HIGH_INTENSITY`, `TAPER_CARB_LOAD` or `RACE`
+  from a target; no range → `REST`. A recorded session replaces it. **It only sets the carbohydrate ceiling within
+  the energy the plan has for `REST` after the deficit decision** (Amended, the owner, 2026-12-03: replaces "the
+  class goes through the plan's own macro solver", Codex r1 on #316, finding 6): carbohydrate = max(the `REST`
+  floor, min(max(the `REST` target, the class's g/kg × mass), the room after protein and the fat floor)). No 3 g/kg training floor, never
+  more energy, never `macro_floors`, for every goal.
+- **How A3 builds the plan side: D332's pattern.** The frozen plan (`nutrition.daily_energy_states.plan`) stays
+  rule-independent; the brief's variants (deficit loosened or paused, class from target) are saved beside it and chosen per date
+  at read time where the flag allows. The Nutrition-to-Recovery budget and the evaluation's adherence keep reading
+  the rule-independent plan, so no stored N2R score moves. If a variant ever fed the N2R budget, that would be an N2R
+  version and a rescore: stop and ask, not in A3 during the model freeze. The **coaching** version moves with A3;
+  the scoring model does not.
+- **No `sex`.** The brief reads none; the plan's availability comes as the plan computes it (sex-neutral since #314,
+  D357).
+
+## D361 — The decision log: health data, named before it is written, exported, deleted on withdrawal (RFT-170, 2026-12-03)
+
+- **What.** One row per account and local day: the brief as it was produced (its `reasons` carry the inputs the
+  decision used, with their values and the user's usual), the scoring-model and coaching versions, and once the day
+  is over its outcome (strain reached, intake against the target the day closed with, the status **as it counted**:
+  `null` unless the flag and a consent that names the status held, D332). It feeds `yesterday.stance` and
+  `yesterday.effect`, the weekly review (C5), and the calibration of the constants **in aggregate only** (no operator
+  reads a person's rows; security-privacy-reviewer). Phase 2's model snapshot may read it only under C1's AI consent
+  and its processor terms, decided in C1, not here. The table, its migration, grants and RLS are A3's (a migration
+  number assigned with A3).
+- **When.** The row is written through the outbox (D101) when D's score row is first `final` in the morning (the
+  moment of `MORNING_SCORE`), or at the latest when D is over; idempotent on `(user, day)` (D100: a replayed event
+  writes nothing new). The outcome is added once D is over (when D + 1 is first final, or at the latest at the end of
+  D + 1), again idempotent. The event carries the account and the day only, never a brief value (Pub/Sub and its
+  dead-letter retention would outlast an erasure). The consent is checked again under the account's lock in the
+  writing transaction (D332's rule), so a withdrawal in between writes nothing. A test per replay.
+- **Pending work keeps its admitting grant** (Codex r1 on #316, finding 3; D332's `sameGrant` rule, D319). A
+  current-policy check alone is not enough: write under grant A, withdraw (the row is deleted, the key `(user, day)`
+  is free), grant the same policy again as B, then replay the old event, and B passes. So:
+  1. The transaction that enqueues the event writes a **pending record** keyed `(user, day, kind)` (`kind` the row or
+     the outcome) in its own private table, not on the outbox row (the relay deletes those), holding the immutable id
+     of the grant that admitted it. The Pub/Sub payload stays account and day.
+  2. **A grant admits only the days whose row falls due after it**: D's due moment is the earlier of D's first final
+     scoring and the end of D, fixed once it has passed (a first final scoring after the end of D, from a late sync,
+     never moves it and never queues D again). A row is enqueued only while the grant current at that moment names
+     the log and its `granted_at` is before it. A regrant after the due moment does not admit D, so neither the
+     end-of-D fallback nor a late final scoring can rebuild a day a withdrawal erased; a day whose due moment comes
+     after the regrant had no row to erase and falls due normally.
+  3. The writer, under the account's lock, writes only while the pending record exists and its grant is the same
+     current grant naming the log (`sameGrant`); it deletes the record in the same transaction, and refuses a `day`
+     older than today − 399 (a late dead-letter redrive). The row keeps its admitting grant id (not exported).
+  4. **A re-consent without a withdrawal re-admits what is pending** (Codex r2 on #316, finding 3: under item 3 alone
+     an outcome queued under grant A and delivered after the account accepted version B was refused, and the row
+     never got its outcome). The transaction that records the new grant, under the account's lock, **rebinds the
+     account's pending records to it** when its version names the log, and deletes them when it does not (nothing
+     could be written for them). A pending record that exists survived every withdrawal since it was queued (item 5
+     deletes them all), so a rebind rebuilds nothing erased; it carries only records that exist and admits no new
+     day (item 2 still decides what is queued). The event in flight then passes item 3 under the new grant.
+     **The outcome only updates** an existing row, while the current grant names the log; it never inserts. A row
+     that exists survived every withdrawal since it was written (a withdrawal deletes them all), so a re-consent to a
+     new policy version does not cost yesterday its outcome.
+  5. A withdrawal deletes the account's rows and pending records in one transaction; an **account merge** drops the
+     source's pending records (never rebinds them), and the rows it moves (as below) take the target's current grant.
+  A3's tests: write → withdraw → regrant → replay, the end-of-D fallback and a late first final scoring →
+  `GET /v1/coach/decisions` is `[]`; and write the row, queue its outcome under A, accept B (it names the log, no
+  withdrawal), deliver the outcome event twice → one row with one outcome.
+  The table shape is A3's (database-engineer).
+- **Consent.** Health data (Art. 9 GDPR): written only while the account's current consent is to a privacy version
+  that names it, `model.NamesCoachDecisions`, empty until the January version adds itself in the same PR as its text
+  (the `Names…` pattern of D306, D332; the check ignores `CONSENT_ENFORCE`). Every version in it must also be in
+  `NamesAthleteStatus`, since a row can hold a status (a test, as D332's drift test). The brief is served either way,
+  with `yesterday.stance` `null` and `effect` `[]`.
+- **Kept 400 days.** A row whose day is older than today − 399 is deleted, so one `GET /v1/coach/decisions` with
+  `from` = today − 399 is the whole export (Art. 20) and nothing is kept without an end (Art. 5(1)(e)). 400 days cover
+  a year's review and the model's 28 rows with room.
+- **Account merge.** Rows move only into a target whose current consent names the log; otherwise they are dropped
+  (D332's rule for status periods).
+- **Withdrawal deletes the rows**, unlike the status periods (D332), which stay listed and removable: the log is
+  RYFT's derived record, not something the user entered, and it has no use without the consent. Account deletion
+  deletes them (a foreign key to `users`; D330's delete-coverage test insists), and the export reads them through
+  `GET /v1/coach/decisions` (whatever the flag, outside the beta gate, like `GET /v1/me/status`). The app offers the
+  export before a withdrawal or a deletion.
+- **No outflow.** No brief value, stance or status in a log line, metric label, trace attribute, error body or
+  analytics event. **The morning body names no stance and no range**: `MORNING_SCORE` keeps its title (the recovery,
+  as today) and every brief sends one argument-free body. `recover` would name an availability guardrail and
+  `paused` a status on the lock screen (security-privacy-reviewer, blocker), and so can any per-stance body (Codex r1
+  on #316, finding 5, and its re-verify). Next to the title's
+  recovery a range is checkable (at 72 an ordinary range tops out at 12.7 or more, the cap gives 6.0–10.0; a `hold`
+  1.0 below D331's base shows the fuel shift), and so is a stance word: which stances are ordinary at a recovery
+  depends on whether the account's fuel pillar is measured (`ease` at 72 needs a heavy week and low fuel), so for
+  an account without a food log "72 %, ease" could only be a status, and no word for `recover` and `paused` is both
+  ordinary for every account and safe to tell someone sick or in a guardrail. So every brief sends one
+  argument-free `MORNING_SCORE_BODY_BRIEF` ("Your brief for today is ready."); API.md's payload table at recovery 72
+  (five stances, byte-equal) is A3's test. The lock screen loses the stance; the app shows it on opening.
+- **Declined: a consent gate on the brief read** (security-privacy-reviewer, should-fix 4). The brief is computed from
+  data the current policy covers (the coaching plan already reads the food log for the allow-listed Nutrition pilot),
+  like D331's strain target; the status and the log count only under their naming consents; and the flag stays at its
+  allow-list until the January version is in force (the owner's decision, D358). Reads keep working without consent,
+  as on every route. **Narrowed by Codex r1 on #316** (finding 4): the read is still ungated, but its fuel pillar
+  takes the Nutrition pilot's consent check (D358), so a withdrawal stops the food log from feeding the brief.
+- **The lines the January privacy version needs** are in `docs/work/2026-12-03-coach-brief-contract/privacy-note.md`
+  (the daily brief and its fuel term, the decision log and its retention, the stance on the lock screen).
+- **Rollback.** Nothing is stored before A3 and the January version; A3's table is additive.
+
 ## D362 — RYFT Plus: the platform's entitlement, one pure function, one gate (RFT-144, 2026-12-03)
 
 The contract for RYFT Plus (`docs/API.md` → **RYFT Plus**; plan section 15 of the closed-loop coaching plan, package
@@ -10546,3 +10845,85 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Set App Account Token** (App Store Server API 1.16, 2025-06-09) is used by support's link (above); it supports
   neither `FAMILY_SHARED` nor `ASSIGNED`, which unlock nothing anyway.
 - **On the wire** the token is lower case; the server compares UUIDs, never strings (Swift's `uuidString` is upper case).
+
+## D375 — Coaching stays honest about consent and evidence (#314 Codex r1, RFT-187, RFT-204, 2026-12-03)
+
+- **Context.** Codex r1 on #314 found that a Strain-only policy would have switched on sex in coaching; that live
+  calibration kept a half-life learned from unverified pairs; that one after-midnight coffee fed two nights; that
+  `n2r-recompute` could commit a partial reset when a consent changed mid-run; that a skipped midnight shifted the
+  wake and intake keys; that overlap trimming joined different Train sessions; that a measured zero from a sampled
+  heart-rate curve read as unknown; and that a pre-1.2.0 (possibly sex-shaped) expenditure still seeded forecasts.
+- **Decision.**
+  - **Consent.** Coaching reads profile sex only under `model.NamesSexInCoaching`, coaching's own list (the owner's
+    rule, 2026-12-03). It is empty until a published privacy version names that use, so coaching is sex-neutral.
+    The Strain list never applies to coaching.
+  - **Calibration provenance.** `nutrition.n2r_profiles.calibration_version` and `calibration_verified_through`
+    (migration 0096) are written by `tuneN2R` with the half-life and watermark. A half-life and watermark count
+    only when the stamp is verified and the pair matches. An older revision that tunes during the rollout moves
+    the watermark without the pair, so its value reads as the prior. A saved night's snapshot is kept only from
+    verified versions.
+  - **Caffeine window.** Each night's caffeine evidence is (previous bedtime, this bedtime] by instant. The
+    subtotal and the completeness check use that one slice.
+  - **Rebuild.** `RecomputeN2RNights` takes the account's apply lock first. Consent grants and withdrawals take
+    the same lock, so they serialize with the rebuild. A lost consent or profile inside a rebuild is an error that
+    rolls the account back.
+  - **Dates.** Wake, intake and coaching keys are civil dates.
+  - **Sessions.** Reconcile still trims overlaps but never groups recordings of different Train sessions, and
+    `joinSessions` rechecks.
+  - **Measured strain.** Scoring writes `workouts.strain_measured` (0096) with the strain. Coaching counts a stored
+    zero as measured by it; NULL rows use the old average-heart-rate rule.
+  - **Seeding.** Only frozen expenditure from coaching 1.2.0 (`seedingModelVersions`) seeds a new forecast.
+    Frozen plans stay served as shown.
+- **Rejected.**
+  - Making `n2r-recompute` the only guard against legacy learning: deploying alone must be honest.
+  - A stamp without the watermark pair: an older revision could overwrite a stamped row.
+  - Ending the caffeine window at midnight.
+  - Rewriting frozen plans: the served history stays as served.
+- **What moves.**
+  - Accounts with a half-life learned before 1.2.0 drop to the prior (5 h) until verified pairs support a raise.
+  - An item after the previous bedtime counts for the next night only.
+  - Separate Train sessions keep separate refuel windows.
+  - A sampled zero strain has weight 0.
+  - The first forecast after the rollout restarts from the prior where only pre-1.2.0 rows exist. `coach.enabled`
+    is on for nobody, so no user sees this.
+  - Scoring numbers do not move (`ModelVersion` unchanged).
+- **Accepted.**
+  - A rebuild holds the account's apply lock for its duration: seconds in practice, two minutes at most. That
+    account's syncs and consent changes wait (runbook: off-peak).
+  - Pre-1.2.0 frozen plans still set the energy target when N2R rewrites their nights, as served.
+  - Projected nights take the expected bedtime above and the measured one below.
+  - Workouts scored before 0096 keep the old rule until they are scored again.
+- **Open.**
+  - `workouts.strain` is weighted by the Strain sex list once that list names a version, and N2R's refuel tiers
+    read it. Decide before any Strain-sex version ships.
+  - When `NamesSexInCoaching` first names a version, record sex use per frozen row or bump the coaching version,
+    so a sex-shaped expenditure cannot seed under a non-naming grant.
+- **Rollback.** Revert the code; the 0096 columns stay, unused. Re-run `n2r-recompute` under the restored code.
+  [Runbook](OPERATIONS.md#nutrition-to-recovery-nights-api-n2r-recompute)
+- **Amended after Codex r2 (2026-12-03).**
+  - **Shared boundary.** A saved night's breakdown records where its caffeine window opened
+    (`caffeine_window_from`, null when it opened at the start of the intake date). Readers parse it into
+    `model.N2RScore` and drop it, so the API does not change. Every write of a night that has a bedtime checks both
+    neighbours before tuning. A night without one has no window and leaves its neighbours alone. The earlier night loses its verified exposure when its saved `bedtime` is not this window's floor. The
+    later night loses its exposure when its saved floor is not this night's bedtime. Their scores stay.
+    So a bedtime measured after one side was saved (a backfill, with the other night outside the tick's two
+    dates) cannot leave one coffee in two verified nights.
+  - **Rejected:** recomputing the stale neighbour in the tick. Its own other boundary can be stale too, so the
+    tick would cascade back through the 30-day tuning window.
+  - **Meals across zones.** The night's meal load takes every meal consumed by the last bedtime that is logged
+    under a date up to two days after the range. Zones are at most 26 hours apart and the bedtime is before noon.
+    A coffee logged in a zone a day ahead still counts once.
+  - **Train identity before deduplication.** Recordings of different Train sessions are never one recording,
+    however closely they coincide. They go to the overlap trimming: the shared time counts once, both ids
+    survive in their own groups, and each session's refuel qualification judges its own uncovered time. D345's
+    105 g stays pinned.
+  - **N2R without coaching.** The shared workout read carries the same measured-zero rule as coaching
+    (`strain_measured`, else a positive average heart rate).
+  - **Coaching evaluation.** The capture's civil date key drives the evaluation, the frozen-plan lookup, the
+    sleep-stage window (`localday.DayStartIn`) and the calibration date.
+  - **Known, rollback only (follow-up).** Two r2 findings matter only after a rollback:
+    - A legacy rebuild could restore a watermark date that matches `calibration_verified_through`.
+    - Legacy scoring rewrites `strain` without clearing `strain_measured`.
+
+    A rollback must therefore also clear `calibration_version`/`calibration_verified_through` and
+    `strain_measured`, then re-run `n2r-recompute`.

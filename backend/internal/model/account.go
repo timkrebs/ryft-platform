@@ -136,6 +136,22 @@ func NamesSexInStrain(version string) bool {
 	return false
 }
 
+// Space-separated policy versions whose text names sex among coaching's inputs (resting energy, workout physiology
+// and energy availability in the coaching plan), a use of its own: naming sex for Strain does not cover it (D357,
+// D375). No published version names it; until one does, coaching is sex-neutral. The policy PR that names this use
+// adds its version here, in the same PR as its text, and every later privacy policy PR adds its version too.
+const sexInCoachingPolicyVersions = ""
+
+// NamesSexInCoaching reports whether the policy version covers the profile sex as a coaching input.
+func NamesSexInCoaching(version string) bool {
+	for named := range strings.FieldsSeq(sexInCoachingPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
 // RyftAgeAdultYears is how many calendar years must lie between the birth year and a date's year before RYFT Age or
 // the per-day heart-zone values may be computed for that date (D336). RYFT stores the birth year only, so in the year
 // someone turns 18 it cannot tell 17 from 18: 19 years by the calendar means certainly 18.

@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "max": {
+      "type": "number"
+    },
+    "min": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "max",
+    "min"
+  ],
+  "title": "CoachRange",
+  "type": "object"
+}

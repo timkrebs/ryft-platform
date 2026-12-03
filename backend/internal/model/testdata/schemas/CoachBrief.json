@@ -1,0 +1,82 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "as_of": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "calibration": {
+      "$ref": "CoachCalibration",
+      "nullable": true
+    },
+    "confidence": {
+      "$ref": "CoachConfidence"
+    },
+    "day": {
+      "type": "string"
+    },
+    "fuel": {
+      "$ref": "CoachFuel",
+      "nullable": true
+    },
+    "guardrails": {
+      "items": {
+        "$ref": "CoachGuardrail"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "levers": {
+      "items": {
+        "$ref": "CoachStep"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "reasons": {
+      "items": {
+        "$ref": "CoachReason"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "recover": {
+      "$ref": "CoachRecover",
+      "nullable": true
+    },
+    "setup": {
+      "$ref": "CoachSetup"
+    },
+    "stale": {
+      "type": "boolean"
+    },
+    "stance": {
+      "type": "string"
+    },
+    "train": {
+      "$ref": "CoachTrain"
+    },
+    "yesterday": {
+      "$ref": "CoachYesterday",
+      "nullable": true
+    }
+  },
+  "required": [
+    "as_of",
+    "calibration",
+    "confidence",
+    "day",
+    "fuel",
+    "guardrails",
+    "levers",
+    "reasons",
+    "recover",
+    "setup",
+    "stale",
+    "stance",
+    "train",
+    "yesterday"
+  ],
+  "title": "CoachBrief",
+  "type": "object"
+}

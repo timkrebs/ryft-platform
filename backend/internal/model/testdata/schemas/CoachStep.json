@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "days": {
+      "nullable": true,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "code",
+    "days"
+  ],
+  "title": "CoachStep",
+  "type": "object"
+}

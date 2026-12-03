@@ -45,6 +45,7 @@ func TestSensitivePolicyVersionsMatchPublishedPrivacy(t *testing.T) {
 		{"athlete status", athleteStatusPolicyVersions, "", NamesAthleteStatus},
 		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", NamesRyftAge},
 		{"sex in Strain", sexInStrainPolicyVersions, "", NamesSexInStrain},
+		{"sex in coaching", sexInCoachingPolicyVersions, "", NamesSexInCoaching},
 	} {
 		t.Run(policy.category, func(t *testing.T) {
 			versions := strings.Fields(policy.versions)
@@ -83,6 +84,22 @@ func TestSexInStrainPoliciesNameProfileBody(t *testing.T) {
 	for _, version := range []string{"2026-10-26", "2026-11-28", "2026-12-01", "", "x"} {
 		if NamesSexInStrain(version) {
 			t.Errorf("NamesSexInStrain(%q) = true, but no published privacy text names it", version)
+		}
+	}
+}
+
+// Coaching's sex gate is its own list (D357, D375): naming sex for Strain does not cover resting energy, workout
+// physiology or energy availability. The coaching sex is read from the profile, so a version that names it must name
+// profile body data too. No published version names the coaching use, so nothing may match today.
+func TestSexInCoachingPoliciesNameProfileBody(t *testing.T) {
+	for _, version := range strings.Fields(sexInCoachingPolicyVersions) {
+		if !NamesProfileBody(version) {
+			t.Errorf("sex-in-coaching policy %s must also cover profile body", version)
+		}
+	}
+	for _, version := range []string{"2026-10-26", "2026-11-28", "2026-12-01", "", "x"} {
+		if NamesSexInCoaching(version) {
+			t.Errorf("NamesSexInCoaching(%q) = true, but no published privacy text names it", version)
 		}
 	}
 }
