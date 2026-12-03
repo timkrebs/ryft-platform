@@ -8,9 +8,20 @@
   `User.ai_consent` and `POST /v1/me/ai-consent` (one route for `granted` and `declined`), `CoachReason.source`; the
   new fields serve `null`. `docs/COACH.md`: Vertex AI `eu` only, Haiku 5.5 for the note with one Sonnet 5.5 retry,
   Sonnet 5.5 for the review, model IDs as configuration; gates G1–G11 (default-off switch, ceiling 0, both flags, age,
-  Plus, both consents, stance, budget); the validator V1–V9; the prompt's fixed requirements P1–P10 (the rest-day
+  Plus, both consents, stance, budget); the validator V1–V9 (V1–V10 since Codex r1); the prompt's fixed requirements P1–P10 (the rest-day
   rule, the signals, descriptive wording only); C3's test set. D369 answers the app's CB1–CB6. code-reviewer and
   security-privacy-reviewer: no blockers, 25 findings fixed, re-verified (`docs/work/2026-12-03-coach-note-contract/`).
+- **Codex r1 (2026-12-04): 7 findings, all hold, amended in place** (D366–D369): the AI choice's revision
+  (`User.ai_consent_revision`, `AIConsentPost.revision`, compare-and-set; `declined` unconditional), every model
+  attempt authorized under the account's lock against the live pending record and both grants, an allow-listed model
+  input with nothing a status decided, freshness by a fingerprint of the model brief, the claim lexicon and V10 on
+  the rendered note (safety words banned, the ready example's `fuel_low.days` fixed), CB5's generic copy, one
+  feature-map check (`coach.note` absent / `false` / `true`). Pinned cases for C2: COACH GW1–GW8, AC1–AC6, the
+  sick-day projection, N1–N3, VC1–VC8. Re-reviewed by code-reviewer and security-privacy-reviewer; their findings
+  (snapshot behaviours allow-listed, status days left out, `deficit_reason` never sent, no client resend, HMAC
+  fingerprint, text normalisation) are in the same commit.
+- **Owner calls pending:** no note on `paused` days; a stored `declined`; note retention (400 days stands, the
+  architect proposes 90).
 - **Open:** C2 (the service; serves CB1's recovery `usual` and CB3's `source`), C3 (test set), C4 (app). The owner:
   Vertex AI quota, the privacy version that names the coach (then `NamesCoachAI`), the lawyer's answer to plan
   section 10. No deploy, no flag, no migration; the model freeze (13 Dec – 1 Jan) is untouched.

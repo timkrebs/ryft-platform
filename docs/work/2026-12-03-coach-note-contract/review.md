@@ -58,3 +58,43 @@ as the processor and Anthropic as the model's developer, Google's sub-processors
 whether prompts are kept for abuse monitoring or caching; the data sent (codes, numbers, dates, 28 days) and what is
 never sent; the stored notes, 400 days, the deletion triggers, and that data already sent cannot be recalled; the AI
 label, not medical advice, 18 and over by stated birth year, how to withdraw, the export.
+
+## Codex r1 (2026-12-04): verification and re-review of the amendment (commit a76aa10a)
+
+All seven Codex findings hold (verified against the text; table in the PR body). Re-review of the amendment:
+
+code-reviewer: no blockers. CR1 the ready example names no Signal-family phrase (V7 vs VC3); CR2 VC7's German
+"wie an jedem Tag deines Plans" trips V10 triggers, and no brief example is the German note's input; CR3 the
+dispatch lock spans connect/TLS; CR4 "your intake averaged −640" reads as negative intake; CR5 Plus still a plain
+gate at API.md brief `plus` row, the POST answers paragraph, COACH two-orders note, D366/D368 lines; CR6 the build
+example's deficit is `none`, not `active`; CR7 superseded text unmarked (D366 freshness, D367 window, D368 input,
+V1–V9 mentions, the ease example's prose); CR8 the sick-day test's banned `deficit_paused` is legit elsewhere.
+
+security-privacy-reviewer: SP-B1 (blocker) the snapshot's behaviour-impact results can carry journal states
+(`sick`, `travel`) and custom behaviours (user-typed names); SP2 omitting only `protective` leaks by absence, and a
+journal-sick protective day's delta/yesterday still go; SP3 Go's HTTP client can resend a POST after the lock
+(GetBody); SP4 `declined` waits on a DB tx across network I/O: state timeouts, test a stalled dispatch; SP5 the
+pending record's id must be random; SP6 normalise text (NFKC), reject zero-width/non-Latin, add medical words and
+comparison claim words; SP7 the status day's `paused` row still says a status covered it; SP8 AC4 malformed
+revision; SP9 HMAC the fingerprint; SP10 the revision random.
+
+Resolution (same commit as the Codex r1 fixes): CR1 Comparison/Average phrases name their signals (V7, lexicon);
+CR2 German clause dropped, VC7 on the calibrating example, German rest-day seeds; CR3/SP3/SP4 token, request and
+connection prepared outside the lock, only check + write inside (2 s), no client resend (no GetBody), GW6b/GW6c,
+the withdrawal's lock wait ≥ 5 s; CR4 "your balance against your plan averaged"; CR5 Plus mentions follow the
+feature map; CR6 VC5 says `none`; CR7 superseded text marked in D366–D368, V1–V10; CR8 `deficit_paused` banned only in
+today's brief, `fuel_low` / `underfueled_yesterday` kept with the reason. SP-B1 snapshot behaviours allow-listed
+(no custom, no journal sickness/travel); SP2 `deficit_reason` never sent, the day after a protective day reduced;
+SP5 random pending-record id; SP6 NFKC, zero-width and non-Latin rejected, medical words and comparison triggers;
+SP7 status days left out entirely (privacy text says so); SP8 AC4 malformed revisions; SP9 HMAC fingerprint; SP10
+random revision. Left: the ease brief example's prose "640 kcal a day under the plan for 3 days" is main's text
+(#316) and #324 carries it too; changing it here would conflict, so C2 fixes it with the examples it updates.
+
+Privacy text lines added: days a status covered are not sent to the model; the snapshot's behaviours are named
+built-in ones only.
+
+Narrow re-verify (security-privacy-reviewer) of the fix: B1, 2, 3 and 7 closed. New: a protective day's and the
+day-after's guardrail `changed: deficit_paused` still pointed at the left-out day (medium), and the journal-sick
+fixture checked too little (low). Fixed: those rows drop `deficit_paused` from `changed` (and `fuel.delta`,
+`yesterday`), `reasons` is an allow-list of codes, the third fixture checks every forbidden string; the privacy line
+adds "nor what they changed in the day after".

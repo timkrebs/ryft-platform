@@ -40,6 +40,10 @@ type User struct {
 	// AIConsent is the account's current choice about the coach's model (D367; docs/API.md → The AI consent): null =
 	// never asked, the default. Served null until the coach service (C2) records choices. Always present.
 	AIConsent *AIConsent `json:"ai_consent"`
+	// AIConsentRevision is the AI choice's opaque revision (D367, Codex r1 on #330): it exists before the first
+	// choice, a granted must send it back (AIConsentPost.revision) and is compared with it atomically at the write,
+	// and every accepted choice replaces it. Served null until the coach service (C2). Always present.
+	AIConsentRevision *string `json:"ai_consent_revision"`
 	// ConsentRev is the account's consent revision as this request read it (users.consent_rev, D319): every grant
 	// that records and every withdrawal bumps it under the apply lock. Never served.
 	ConsentRev int64 `json:"-"`
@@ -194,11 +198,14 @@ type AIConsent struct {
 	DecidedAt     time.Time `json:"decided_at"`
 }
 
-// AIConsentPost is POST /v1/me/ai-consent (D367). choice is a closed request enum: granted or declined.
+// AIConsentPost is POST /v1/me/ai-consent (D367). choice is a closed request enum: granted or declined. Revision is
+// User.ai_consent_revision as the screen read it: required for granted (compared atomically at the write, 409
+// consent_changed on a mismatch), never checked for declined.
 type AIConsentPost struct {
-	Choice        string `json:"choice"` // granted, declined (closed in requests)
-	PolicyVersion string `json:"policy_version"`
-	AppVersion    string `json:"app_version"`
+	Choice        string  `json:"choice"` // granted, declined (closed in requests)
+	PolicyVersion string  `json:"policy_version"`
+	AppVersion    string  `json:"app_version"`
+	Revision      *string `json:"revision"`
 }
 
 // InvitePost is POST /v1/me/invite.

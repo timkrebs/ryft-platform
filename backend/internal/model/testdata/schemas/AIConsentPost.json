@@ -9,12 +9,17 @@
     },
     "policy_version": {
       "type": "string"
+    },
+    "revision": {
+      "nullable": true,
+      "type": "string"
     }
   },
   "required": [
     "app_version",
     "choice",
-    "policy_version"
+    "policy_version",
+    "revision"
   ],
   "title": "AIConsentPost",
   "type": "object"
