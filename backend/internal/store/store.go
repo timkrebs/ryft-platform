@@ -483,6 +483,24 @@ func (s *Store) SetLearnedBase(ctx context.Context, id uuid.UUID, minutes int) (
 	return changed, err
 }
 
+// ResetLearnedBase drops a learned estimate the measured nights cannot confirm
+// (scoring.ReconcileLearnedBase, D340): no estimate, and a baseline not set by
+// hand goes back to the default. A baseline set by hand stays as it is. changed
+// says whether the baseline in use moved. Absolute values, so a repeat changes
+// nothing.
+func (s *Store) ResetLearnedBase(ctx context.Context, id uuid.UUID) (changed bool, err error) {
+	err = s.pool.QueryRow(ctx, `WITH old AS (SELECT sleep_base_min FROM users WHERE id=$1 FOR UPDATE)
+		UPDATE users u SET sleep_base_learned_min=NULL, sleep_base_learned_at=NULL,
+		  sleep_base_min = CASE WHEN u.sleep_base_manual THEN u.sleep_base_min ELSE $2 END,
+		  sleep_base_source = CASE WHEN u.sleep_base_manual THEN 'manual' ELSE 'default' END
+		FROM old WHERE u.id=$1
+		RETURNING NOT u.sleep_base_manual AND old.sleep_base_min IS DISTINCT FROM $2`, id, defaultSleepBase).Scan(&changed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	return changed, err
+}
+
 // TouchDevice records a sync from a device, with the app and OS version it
 // sent (nil keeps the stored one). Device IDs are per install, so one phone
 // used by two accounts has a row per account.

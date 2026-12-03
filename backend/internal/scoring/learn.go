@@ -35,7 +35,8 @@ func LearnDue(now time.Time, learnedAt *time.Time) bool {
 }
 
 // LearnBaseline estimates the user's sleep baseline from the last 30 calendar
-// days up to today (local) and stores it. When the baseline in use moves (the
+// days up to today (local) and stores it; with too few nights it keeps the stored
+// one (ReconcileLearnedBase drops it in the rescore). When the baseline in use moves (the
 // user did not set it by hand), the last 7 days are rescored with it here,
 // oldest first, so the need and debt chain through the new value.
 func (e *Engine) LearnBaseline(ctx context.Context, userID uuid.UUID, today string) (outcome string, err error) {
@@ -49,11 +50,10 @@ func (e *Engine) LearnBaseline(ctx context.Context, userID uuid.UUID, today stri
 	if err != nil {
 		return "", fmt.Errorf("bad day %q: %w", today, err)
 	}
-	hist, err := e.st.ScoreHistory(ctx, userID, d.AddDate(0, 0, 1).Format("2006-01-02"), learnDays)
+	minutes, ok, err := e.learnedBase(ctx, userID, today)
 	if err != nil {
 		return "", err
 	}
-	minutes, ok := LearnedSleepBase(hist)
 	if !ok {
 		return LearnInsufficient, nil
 	}
@@ -71,4 +71,66 @@ func (e *Engine) LearnBaseline(ctx context.Context, userID uuid.UUID, today stri
 		return "", fmt.Errorf("rescore after learning: %w", err)
 	}
 	return LearnApplied, nil
+}
+
+// learnedBase runs LearnedSleepBase on the learnDays dates through today, read with the day before them, whose
+// strain decides the oldest night (D341).
+func (e *Engine) learnedBase(ctx context.Context, userID uuid.UUID, today string) (int, bool, error) {
+	tomorrow := addDays(today, 1)
+	if tomorrow == "" {
+		return 0, false, fmt.Errorf("bad day %q", today)
+	}
+	hist, err := e.st.ScoreHistory(ctx, userID, tomorrow, learnDays+1)
+	if err != nil {
+		return 0, false, err
+	}
+	minutes, ok := LearnedSleepBase(today, hist)
+	return minutes, ok, nil
+}
+
+// LearnReset is ReconcileLearnedBase's outcome when a learned base the measured nights cannot confirm went back to
+// the default.
+const LearnReset = "reset"
+
+// ReconcileLearnedBase is the rescore job's first step for an account (D340). A base an older model learned may rest
+// on nights the learner no longer counts (phone estimates), and the weekly estimate keeps a stored base when it
+// finds too few nights. So the learner's window (learnDays dates through today and the day before) is rescored with
+// the base in use, and the estimate runs on those rows: a confirmed estimate is stored as LearnBaseline stores it
+// (LearnApplied, LearnKept); an unconfirmed one is dropped and an automatic base goes back to the default (LearnReset,
+// or LearnInsufficient when that changes nothing). A base set by hand is never changed. It rescores nothing else: the
+// job's range follows, scored with the reconciled base. Every step reads the rows and sets absolute values, so a
+// retry after a failure anywhere repeats it to the same base.
+func (e *Engine) ReconcileLearnedBase(ctx context.Context, userID uuid.UUID, today string) (string, error) {
+	from := addDays(today, -learnDays)
+	if from == "" {
+		return "", fmt.Errorf("bad day %q", today)
+	}
+	if err := e.ComputeRangeChunk(ctx, userID, from, today); err != nil {
+		return "", fmt.Errorf("rescore the learning window: %w", err)
+	}
+	minutes, ok, err := e.learnedBase(ctx, userID, today)
+	if err != nil {
+		return "", err
+	}
+	var changed bool
+	outcome := LearnInsufficient
+	if ok {
+		if changed, err = e.st.SetLearnedBase(ctx, userID, minutes); err != nil {
+			return "", err
+		}
+		outcome = LearnKept
+		if changed {
+			outcome = LearnApplied
+		}
+	} else {
+		if changed, err = e.st.ResetLearnedBase(ctx, userID); err != nil {
+			return "", err
+		}
+		if changed {
+			outcome = LearnReset
+		}
+	}
+	// Not the minutes: a person's usual sleep is a health value.
+	e.log.InfoContext(ctx, "sleep baseline reconciled", "outcome", outcome)
+	return outcome, nil
 }

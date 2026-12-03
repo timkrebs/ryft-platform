@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
 	"os/signal"
 	"syscall"
@@ -22,7 +23,7 @@ import (
 // scoring rules, oldest first so the baselines build up, then exits. The default,
 // ryftage.RescoreDays (455), reaches the oldest window of the RYFT Age history; the
 // engine takes at most scoring.MaxRangeDays per call, so the range runs in chunks
-// (rescoreChunks). It runs
+// (rescoreChunks), after the account's learned sleep base is reconciled (rescoreAccount). It runs
 // with scoring's own role and credentials, on GCP as a one-off Cloud Run job
 // (docs/OPERATIONS.md → Rescoring, D337), locally through scripts/rescore_all.sh;
 // no user tokens, no admin key, no recompute gate.
@@ -78,7 +79,20 @@ func rescore(args []string) int {
 	return 0
 }
 
+// rescoreAccount first reconciles the account's learned sleep base with the current learner (D340), so the range,
+// oldest first, is scored with the base it leaves; a rerun of the job repeats both steps.
 func rescoreAccount(ctx context.Context, engine *scoring.Engine, id uuid.UUID, chunks []dayRange) error {
+	if len(chunks) == 0 {
+		return nil
+	}
+	if _, err := engine.ReconcileLearnedBase(ctx, id, chunks[len(chunks)-1].to); err != nil {
+		return fmt.Errorf("sleep base: %w", err)
+	}
+	return scoreChunks(ctx, engine, id, chunks)
+}
+
+// scoreChunks scores each chunk once, oldest first.
+func scoreChunks(ctx context.Context, engine *scoring.Engine, id uuid.UUID, chunks []dayRange) error {
 	for _, chunk := range chunks {
 		if err := engine.ComputeRangeChunk(ctx, id, chunk.from, chunk.to); err != nil {
 			return err

@@ -369,11 +369,16 @@ func SleepNeedParts(baseMin int, strain float64, debtMin, napMin int) NeedParts 
 }
 
 // LearnedSleepBase estimates the baseline need from scored days (newest first,
-// as store.ScoreHistory returns them): at least 14 measured nights, of which at
-// least 7 qualify — that morning's recovery ≥ 67 after a day with strain < 10
-// (a day without strain counts as below). The median minutes asleep of the
+// as store.ScoreHistory returns them): at least 14 measured nights among the 30
+// dates through today, of which at least 7 qualify — that morning's recovery ≥ 67
+// after a day with strain < 10 (a day without strain counts as below). The day
+// before the 30 is read for its strain only. The median minutes asleep of the
 // qualifying nights, clamped to 360–570.
-func LearnedSleepBase(hist []store.History) (int, bool) {
+func LearnedSleepBase(today string, hist []store.History) (int, bool) {
+	first := addDays(today, 1-learnDays)
+	if first == "" {
+		return 0, false
+	}
 	strainOn := map[string]*float64{}
 	for _, h := range hist {
 		strainOn[h.Day] = h.Strain
@@ -381,7 +386,7 @@ func LearnedSleepBase(hist []store.History) (int, bool) {
 	nights := 0
 	var mins []int
 	for _, h := range hist {
-		if h.SleepInBedOnly || h.SleepActualMin == nil || *h.SleepActualMin <= 0 {
+		if h.Day < first || h.Day > today || h.SleepInBedOnly || h.SleepActualMin == nil || *h.SleepActualMin <= 0 {
 			continue
 		}
 		nights++

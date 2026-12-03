@@ -125,12 +125,13 @@ func TestLearnedSleepBase(t *testing.T) {
 			h.Recovery = ip(50)
 		}
 	})
-	got, ok := LearnedSleepBase(hist)
+	const today = "2026-10-18"
+	got, ok := LearnedSleepBase(today, hist)
 	// qualifying: k = 0, 2, …, 18 → 400, 410, …, 490; median of 10 = (440 + 450) / 2.
 	if !ok || got != 445 {
 		t.Fatalf("learned %d ok=%v", got, ok)
 	}
-	if _, ok := LearnedSleepBase(hist[:13]); ok {
+	if _, ok := LearnedSleepBase(today, hist[:13]); ok {
 		t.Fatal("fewer than 14 nights: nothing learned")
 	}
 	// A hard day before kills the next night: every second day hard leaves too few.
@@ -140,17 +141,45 @@ func TestLearnedSleepBase(t *testing.T) {
 			h.Strain = &high
 		}
 	})
-	if _, ok := LearnedSleepBase(hard); ok {
+	if _, ok := LearnedSleepBase(today, hard); ok {
 		t.Fatal("fewer than 7 qualifying nights: nothing learned")
 	}
 	long := history(14, func(k int, h *store.History) { h.SleepActualMin, h.Recovery = ip(620), ip(90) })
-	if got, ok := LearnedSleepBase(long); !ok || got != 570 {
+	if got, ok := LearnedSleepBase(today, long); !ok || got != 570 {
 		t.Fatalf("clamped to 570: %d %v", got, ok)
 	}
 	estimated := slices.Clone(hist)
 	estimated[0].SleepInBedOnly = true
-	if got, ok := LearnedSleepBase(estimated[:14]); ok {
+	if got, ok := LearnedSleepBase(today, estimated[:14]); ok {
 		t.Errorf("13 measured nights and one estimated night learned %d min; want no estimate", got)
+	}
+}
+
+// Codex #311 r1: the 30 dates through 10-18 are 09-19 … 10-18; the history reaches 09-18 for its strain. 14 green
+// nights, 7 of them in the window from 09-19 on, after easy days; a hard 09-18 disqualifies the 09-19 night, and
+// 09-18's own green night is no candidate, so 6 qualify and nothing is learned. An easy 09-18 makes it 7.
+func TestLearnedSleepBaseReadsTheDayBeforeItsWindow(t *testing.T) {
+	easy, hard := 5.0, 15.0
+	hist := history(31, func(k int, h *store.History) {
+		h.Strain = &easy
+		switch {
+		case k == 30: // 09-18: outside the window
+			h.SleepActualMin, h.Recovery, h.Strain = ip(500), ip(80), &hard
+		case k >= 23: // 09-19 … 09-25: green
+			h.SleepActualMin, h.Recovery = ip(500), ip(80)
+		case k >= 16: // 09-26 … 10-02: measured, not green
+			h.SleepActualMin, h.Recovery = ip(500), ip(50)
+		}
+	})
+	if hist[30].Day != "2026-09-18" || hist[29].Day != "2026-09-19" {
+		t.Fatalf("setup: %s %s", hist[30].Day, hist[29].Day)
+	}
+	if got, ok := LearnedSleepBase("2026-10-18", hist); ok {
+		t.Errorf("learned %d min from 6 qualifying nights after a hard 09-18; want no estimate", got)
+	}
+	hist[30].Strain = &easy
+	if got, ok := LearnedSleepBase("2026-10-18", hist); !ok || got != 500 {
+		t.Errorf("an easy 09-18: learned %d ok=%t; want 500", got, ok)
 	}
 }
 

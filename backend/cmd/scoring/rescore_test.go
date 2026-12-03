@@ -4,9 +4,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/ryftage"
 	"github.com/timkrebs/ryft/internal/scoring"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // The rescore job covers RescoreDays dates in chunks the engine accepts (scoring.MaxRangeDays, D22): consecutive,
@@ -105,7 +108,8 @@ func TestRescoreChunksScoreEachSantiagoDateOnce(t *testing.T) {
 	`); err != nil {
 		t.Fatal(err)
 	}
-	if err := rescoreAccount(ctx, engine, user, chunks); err != nil {
+	// The chunks alone: rescoreAccount's sleep-base step scores its own window first, on purpose.
+	if err := scoreChunks(ctx, engine, user, chunks); err != nil {
 		t.Fatal(err)
 	}
 	var missing, duplicates int
@@ -136,5 +140,79 @@ func TestRescoreChunksScoreEachSantiagoDateOnce(t *testing.T) {
 		if got != want {
 			t.Errorf("%s got %d steps, want %d", day, got, want)
 		}
+	}
+}
+
+// Codex #311 r1 (D340): the old model learned a sleep base from phone nights (time in bed only). The new learner
+// cannot confirm it from measured nights, so the rescore puts it back to the default before it scores the range, and
+// the rescored days carry the default; an account with a base set by hand keeps it, and the unconfirmed estimate is
+// dropped so turning the manual base off cannot bring it back. A second run (a retry) changes nothing.
+func TestRescoreResetsALearnedBaseThatMeasuredNightsCannotConfirm(t *testing.T) {
+	st, engine, auto := scoringStore(t)
+	ctx := t.Context()
+	manual := uuid.New()
+	if _, err := st.EnsureUser(ctx, store.Identity{ID: manual}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateUser(ctx, manual, model.UserPatch{TZ: new("UTC"), SleepBaseMin: new(450)}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, manual, "test", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	today := ryftage.CivilDate(now)
+	for _, id := range []uuid.UUID{auto, manual} {
+		// 30 phone nights, 23:00–07:00 in bed and nothing else, before today.
+		var segs []model.SleepSegment
+		for k := 1; k <= 30; k++ {
+			wake := today.AddDate(0, 0, -k)
+			segs = append(segs, model.SleepSegment{Start: wake.Add(-time.Hour), End: wake.Add(7 * time.Hour),
+				Stage: model.SleepInBed, Source: "iPhone"})
+		}
+		if _, err := st.UpsertSleep(ctx, id, segs); err != nil {
+			t.Fatal(err)
+		}
+		// What the old model's weekly estimate left behind.
+		if _, err := st.SetLearnedBase(ctx, id, 540); err != nil {
+			t.Fatal(err)
+		}
+	}
+	yesterday := today.AddDate(0, 0, -1).Format(time.DateOnly)
+	check := func(run int) {
+		t.Helper()
+		u, _, err := st.GetUser(ctx, auto)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if u.SleepBaseMin != 460 || u.SleepBaseSource != model.BaseDefault || u.SleepBaseLearnedMin != nil || u.SleepBaseLearnedAt != nil {
+			t.Errorf("run %d: base %d (%s), learned %v at %v; want the default 460 and no estimate",
+				run, u.SleepBaseMin, u.SleepBaseSource, u.SleepBaseLearnedMin, u.SleepBaseLearnedAt)
+		}
+		rows, err := st.DailyScores(ctx, auto, yesterday, yesterday)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("run %d: %d rows for %s: %v", run, len(rows), yesterday, err)
+		}
+		if d := rows[0]; !d.SleepEstimated || d.SleepNeedBaseMin == nil || *d.SleepNeedBaseMin != 460 {
+			t.Errorf("run %d: %s estimated=%t need base %v; want an estimated night scored with the default 460",
+				run, yesterday, d.SleepEstimated, d.SleepNeedBaseMin)
+		}
+		m, _, err := st.GetUser(ctx, manual)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.SleepBaseMin != 450 || m.SleepBaseSource != model.BaseManual || m.SleepBaseLearnedMin != nil {
+			t.Errorf("run %d: manual base %d (%s), learned %v; want 450 by hand and no estimate",
+				run, m.SleepBaseMin, m.SleepBaseSource, m.SleepBaseLearnedMin)
+		}
+	}
+	chunks := rescoreChunks(now, 40)
+	for run := 1; run <= 2; run++ {
+		for _, id := range []uuid.UUID{auto, manual} {
+			if err := rescoreAccount(ctx, engine, id, chunks); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(run)
 	}
 }
