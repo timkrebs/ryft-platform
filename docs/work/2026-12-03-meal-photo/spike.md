@@ -15,7 +15,8 @@ for user data: nothing but the owner's own photos goes anywhere but Vertex `eu`.
 
 Script: `scripts/spike/meal-photo.py` (standard library; `sips` on macOS). Its pure parts are checked in CI by
 `scripts/tests/meal_photo_spike_test.sh` (`--self-test` and both providers' dry runs: no network, no `sips`; a
-fake key must not appear in the dry run's output). The real run's key handling is checked by reading the code:
+fake key must not appear in the dry run's output; prompt v1 pinned, the post-checks and `--compare` on fake
+runs). The real run's key handling is checked by reading the code:
 the key goes into the request headers only, errors record their type and never their text, redirects are not
 followed.
 
@@ -234,7 +235,8 @@ export ANTHROPIC_API_KEY
 python3 scripts/spike/meal-photo.py --provider anthropic --dry-run --keep-images --out /tmp/ryft-meal-dry ~/meal-spike
 open /tmp/ryft-meal-dry                          # every image upright?
 
-# 3. The run: every photo at 1568 and 768 px
+# 3. The run: every photo at 1568 and 768 px (now prompt v2 and max_tokens 2048 by default; the first run
+#    was --prompt v1 --max-tokens 1024. For v1 against v2 use "the comparison run" below)
 python3 scripts/spike/meal-photo.py --provider anthropic ~/meal-spike
 
 # 3a. Only if step 3 answered HTTP 400 naming output_config
@@ -248,28 +250,138 @@ rm -rf /tmp/ryft-meal-spike-* /tmp/ryft-meal-dry
 Keep the photo folder (`~/meal-spike`): the Vertex rerun needs the same photos. Tuning (a prompt or schema change)
 is a commit on this script; note the commit with each run.
 
-### Results, direct API (the owner fills this in)
+### Results, direct API: prompt v1
 
-Run on: ____ · script commit: ____ · photos: __ meal + __ without food · mode: `structured` / `prompt` ·
-`anthropic-version`: 2026-10-21 · prices: $0.10 / $0.50
+The owner's first run: 13 of his own photos at both sizes, `claude-haiku-5-5`, `--mode structured`,
+`--max-tokens 1024`, prompt v1 (the script at `2b3693a`), `anthropic-version` 2026-10-21, prices $0.10 / $0.50.
+The architect read the answers; no photo and no answer text is recorded here.
 
-| Size (long edge) | Calls | HTTP 200 | Latency p50 ms | p95 ms | Input tokens (mean) | Output tokens (mean) | Cost per photo USD | Schema valid | `no_food` results (which photos) | Nutrient mentions |
-|---|---|---|---|---|---|---|---|---|---|---|
-| 1568 px | | | | | | | | | | |
-| 768 px | | | | | | | | | | |
+| Size (long edge) | Calls | HTTP 200 | Latency p50 ms | p95 ms | Input tokens (mean) | Output tokens (mean) | Cost per photo USD | Schema valid |
+|---|---|---|---|---|---|---|---|---|
+| 1568 px | 13 | 13 | 4018 | 7462 | 3077 | 673 | 0.000644 | 11/13 |
+| 768 px | 13 | 13 | 4279 | 6136 | 1410 | 718 | 0.000500 | 11/13 |
 
-- Structured outputs: accepted / refused (fallback used: ____)
-- The no-food photos: ____
-- Label and amount quality, 768 vs 1568 px, in a sentence: ____
-- Prompt or schema changes while tuning (commit, why): ____
+- Structured outputs: accepted, no fallback.
+- **Recognition is right.** The owner checked every answer against his photos (2026-12-04): the foods and the
+  amounts were all right. The problems are format, units, truncation and granularity, and v2 must not lose
+  the recognition.
+- Input tokens at 768 px are less than half of those at 1568 px. Output is about half the cost at 1568 px and
+  over two thirds at 768 px, and output tokens drive the latency: shorter answers pay twice.
+
+The failure classes, each now a rule in v2 and a metric in the script:
+
+| # | Failure in v1 | v2 rule | Metric |
+|---|---|---|---|
+| 1 | **Truncation:** 4 of 26 answers stopped at `max_tokens` 1024 mid-JSON (7 items with 2 to 4 alternatives each): the 2 invalid answers per size. Output tokens also drive latency | at most 8 items, 2 assumptions and 2 alternatives per item, each under 8 words; `max_tokens` 2048 for both prompts | `max_tokens` stops; answers over 8 items, lists over 2, strings of 8+ words; output tokens |
+| 2 | **Units:** a red wine in `piece`; a beer of 0.5 `ml` (meant 0.5 l: a 1000x error). The enum has no `l` and no `glass` | every drink in `ml`, never `piece`, `slice` or `g`; solid foods in `g`, `piece`/`slice` only for countable things | implausible units (rules below) |
+| 3 | **Granularity unstable:** the same photo gives a cheese sandwich as one item at one size and bread and cheese at the other; a cauliflower bake with or without its topping | split a plate into components a food database can match; a standard composite dish (burger, spaghetti Bolognese) stays one item | items per photo (mean) and how they differ between the two sizes of the same photo |
+| 4 | **Double counting:** a 500 ml bottle of water and the 250 ml glass poured from it | a bottle and the glass poured from it are one item | read by the owner in `compare.md` |
+| 5 | **Shared tables:** wine, beer and water on one photo; nothing asks whose they are | one clarification ("Is everything on the table yours?"); such items listed only if central to the plate | read by the owner in `compare.md` |
+| 6 | The nutrient check hit once: a frying fat named "Fett" in an assumption. Not a nutrition value, but the rule stands | no nutrient words anywhere; preparation words ("in Öl gebraten") are fine | nutrient mentions (unchanged) |
+
+## Prompt v2
+
+`--prompt v1|v2` (default `v2`). v1 is the first run's system prompt, byte for byte (the self-test pins its
+SHA-256). v2 changes the system prompt only: the schema, the hint, the image block and `max_tokens` are the
+same for both, so a comparison measures the prompt. v2's rules, in addition to v1's:
+
+- Drinks always in `ml` (a glass of wine about 150 ml, a bottle of beer 330 or 500 ml), never `piece`, `slice`
+  or `g`. Solid foods in `g`; `piece` or `slice` only for countable things (an egg, a roll, a slice of bread).
+- Split a plate into components a food database can match (bread, cheese, butter; cauliflower and its
+  topping). A standard composite dish stays one item (a burger, a pizza, spaghetti Bolognese).
+- A bottle and the glass poured from it are one item, never two.
+- Foods or drinks on the table that may belong to someone else: one clarification, "Is everything on the
+  table yours?" (in the given language); such items are listed only if central to the plate.
+- At most 8 items; per item at most 2 assumptions and 2 alternatives, each under 8 words.
+- No nutrient words anywhere; preparation words are fine.
+
+`--max-tokens` defaults to **2048** for both prompts: v1's truncations were a budget problem as much as a
+prompt problem, and a v1 rerun at 2048 separates the two.
+
+### The post-checks (structured outputs cannot bound them)
+
+Structured outputs bound neither strings nor numbers nor list lengths, so v2's bounds are prompt rules and
+the script checks them on every schema-valid answer, per call (`calls.csv`, the terminal line) and in the
+summary:
+
+- **Caps:** answers over 8 items; assumption or alternative lists over 2; strings of 8 words or more.
+- **Unit plausibility**, one rule per item: a drink in a unit other than `ml` or `cup` (`drink_unit`); a drink
+  under 20 ml (`drink_ml_lt_20`); `g` under 1 (`g_lt_1`); `piece` over 20 (`piece_gt_20`); a quantity of 0 or
+  less (`quantity_not_positive`). The first run's red wine in `piece` and beer of 0.5 ml both fail.
+- A drink is recognised **by its label** here, a German and English word list: Rotwein, Mineralwasser and red
+  wine are drinks; Wassermelone, Milchreis, Schwein, Rotwein-Soße and milk chocolate are not. **A rough
+  metric**: an ingredient juice (Zitronensaft at 5 ml) still counts as a drink, and an unlisted drink is
+  missed. The schema has no field that says "drink"; whether D2's answer carries one is a contract question
+  (below).
+- **Summary columns added:** `max_tokens` stops, items per photo (mean over `food` answers), implausible units,
+  answers over 8 items, lists over 2, strings of 8+ words; below the table how many photos have a different
+  item count at the two sizes (and the mean difference), and which unit rules were hit how often.
+- A reused `--out` folder starts clean (old answers removed), so `--compare` never reads an earlier run.
+
+### v1 against v2: recognition must not drop
+
+`--compare RUN_A RUN_B` reads two runs' output folders (refused unless both ran on the same photos:
+`photos.txt` must match; a warning when provider, model, mode, `max_tokens` or sizes differ) and reports per
+photo and size whether B names the same foods as A. A label of A counts as found in B when the two share a
+word, or a word of 4+ letters is the head or tail of a compound on the other side, so a split compound still
+matches (Käsebrot against Brot and Käse; Rotwein against Wein) and Wein does not match Schweinebraten. The
+terminal gets counts only (items per side, A labels found in B, B labels found in A, the result kinds, a photo
+missing or invalid on one side) and per size the photos where every A label was found. The labels side by side, with the unmatched ones on each side, go to `compare.md` in B's folder,
+local like the answers: the owner judges the differences there (a lost food is a regression; a split
+composite is the point).
+
+### The owner's commands: the comparison run (direct API)
+
+From a checkout of this PR's branch, the key in the shell as in step 1 above, the same photo folder. Both
+prompts, both sizes (the default `--sizes 1568,768`), `--max-tokens` 2048 (the default) for both.
+
+```bash
+python3 scripts/spike/meal-photo.py --provider anthropic --prompt v1 --out /tmp/ryft-meal-v1 ~/meal-spike
+python3 scripts/spike/meal-photo.py --provider anthropic --prompt v2 --out /tmp/ryft-meal-v2 ~/meal-spike
+python3 scripts/spike/meal-photo.py --compare /tmp/ryft-meal-v1 /tmp/ryft-meal-v2
+open /tmp/ryft-meal-v2/compare.md                # judge the label differences per photo
+
+# Copy both summaries and the compare counts into the table below, then drop the key and the output
+unset ANTHROPIC_API_KEY
+rm -rf /tmp/ryft-meal-v1 /tmp/ryft-meal-v2
+```
+
+### Results, direct API: v1 against v2 (the owner fills this in)
+
+Run on: ____ · script commit: ____ · photos: __ · mode: `structured` · `max_tokens` 2048
+
+| Prompt | Size | HTTP 200 | p50 ms | p95 ms | Output tok mean | Cost per photo USD | Schema valid | `max_tokens` stops | Items per photo | Implausible units | Over the caps (items / lists / strings) | Nutrient mentions |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| v1 | 1568 px | | | | | | | | | | | |
+| v1 | 768 px | | | | | | | | | | | |
+| v2 | 1568 px | | | | | | | | | | | |
+| v2 | 768 px | | | | | | | | | | | |
+
+- Item count differs between sizes: v1 __ of __ photos, v2 __ of __
+- Every v1 label found in v2 (`--compare`): 1568 px __ of __ photos, 768 px __ of __
+- The differences in `compare.md`, in the owner's words (lost foods? splits? the bottle and the glass? the
+  shared-table question asked?): ____
+- Decision: v2 / v1 / v3 needed (why): ____
+
+### What D2 takes over
+
+- **Unit plausibility runs server-side on every answer**, whatever the prompt: the same rules as the post-check
+  above. An implausible amount is never stored: D2 rejects the item or asks the user (the clarification path),
+  it does not guess a correction. A prompt rule lowers the rate; only the server check guarantees it.
+- The caps (8 items, 2 assumptions, 2 alternatives, short strings) are prompt rules plus a server-side check
+  too, since the schema cannot bound them; an answer over a cap is trimmed or refused, never trusted to fit.
+- Open for the contract: how the server knows an item is a drink. The spike uses a label word list; D2 wants
+  the answer to say it (a `kind` or similar field in the schema), decided with the contract, not here.
+- `max_tokens` sized from the v2 measurements (output tokens p95 plus headroom), and a `max_tokens` stop
+  handled as a failed answer, never parsed.
 
 ### The later switch to Vertex `eu`
 
 Once Vertex `eu` has quota, the same photos run there before any user data does. Equal on both runs:
 
-- the model ID (`claude-haiku-5-5`), `SYSTEM`, `SCHEMA` and the hint: the **same script commit** as the last
-  direct-API run;
-- `--mode`, `--sizes`, `--max-tokens`, `--lang`, `--market`;
+- the model ID (`claude-haiku-5-5`), the system prompt (`--prompt`), `SCHEMA` and the hint: the **same script
+  commit** as the last direct-API run;
+- `--prompt`, `--mode`, `--sizes`, `--max-tokens`, `--lang`, `--market`;
 - the **same photo folder** (`~/meal-spike`), so the result is a comparison and not a new sample.
 
 What differs, and only this: the host and route, `anthropic_version` (in the body, `vertex-2023-10-16`, or
