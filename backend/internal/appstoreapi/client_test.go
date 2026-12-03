@@ -86,6 +86,82 @@ func TestServerAPI(t *testing.T) {
 	}
 }
 
+// Every answer that is not a verified, unique Plus period is ErrNotFound or ErrUnavailable, never a status.
+func TestServerAPIRefusals(t *testing.T) {
+	now := time.Now()
+	chain := storekittest.New(t, now, storekittest.Options{})
+	verifier := storekit.WithRoot(chain.Root, "dev.timkrebs.ryft", []string{"plus.monthly"})
+	tx := chain.Sign(t, storekittest.Transaction(now))
+	other := storekittest.Transaction(now)
+	other["productId"] = "other"
+	otherTx := chain.Sign(t, other)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := func(original string, status int, jws string) string {
+		return fmt.Sprintf(`{"originalTransactionId":%q,"status":%d,"signedTransactionInfo":%q}`, original, status, jws)
+	}
+	statuses := func(items ...string) string {
+		return `{"data":[{"lastTransactions":[` + strings.Join(items, ",") + `]}]}`
+	}
+	for _, tc := range []struct {
+		name, body string
+		code       int
+		lookup     bool
+		want       error
+	}{
+		{name: "status 404", code: http.StatusNotFound, want: ErrNotFound},
+		{name: "status 500", code: http.StatusInternalServerError, want: ErrUnavailable},
+		{name: "status not JSON", body: "{", want: ErrUnavailable},
+		{name: "status only another purchase", body: statuses(item("9", 1, chain.Sign(t, func() map[string]any {
+			p := storekittest.Transaction(now)
+			p["originalTransactionId"] = "9"
+			return p
+		}()))), want: ErrNotFound},
+		{name: "status unsigned", body: statuses(item("1", 1, "x.y.z")), want: ErrUnavailable},
+		{name: "status mismatched original", body: statuses(item("8", 1, tx)), want: ErrUnavailable},
+		{name: "status out of range", body: statuses(item("1", 0, tx)), want: ErrUnavailable},
+		{name: "status other product", body: statuses(item("1", 1, otherTx)), want: ErrUnavailable},
+		{name: "status twice", body: statuses(item("1", 1, tx), item("1", 2, tx)), want: ErrUnavailable},
+		{name: "lookup without status", lookup: true, body: `{}`, want: ErrUnavailable},
+		{name: "lookup invalid order", lookup: true, body: `{"status":1}`, want: ErrNotFound},
+		{name: "lookup unsigned", lookup: true, body: `{"status":0,"signedTransactions":["x.y.z"]}`, want: ErrUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := New("issuer", "key", "dev.timkrebs.ryft", key, verifier)
+			c.http.Transport = recorderTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.code != 0 {
+					w.WriteHeader(tc.code)
+				}
+				fmt.Fprint(w, tc.body)
+			})}
+			if tc.lookup {
+				_, err = c.Lookup(t.Context(), "MQ00000001")
+			} else {
+				_, err = c.Status(t.Context(), "Production", "1")
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err %v, want %v", err, tc.want)
+			}
+		})
+	}
+
+	// A sandbox request goes to the sandbox host; an order's other products are dropped, not refused.
+	c := New("issuer", "key", "dev.timkrebs.ryft", key, verifier)
+	var host string
+	c.http.Transport = recorderTransport{http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host = r.Host
+		fmt.Fprintf(w, `{"status":0,"signedTransactions":[%q]}`, otherTx)
+	})}
+	if items, err := c.Lookup(t.Context(), "MQ00000001"); err != nil || len(items) != 0 {
+		t.Fatalf("lookup of another product: %v %v", items, err)
+	}
+	if err := c.SetToken(t.Context(), "Sandbox", "1", "00000000-0000-4000-8000-000000000001"); err != nil || !strings.Contains(host, "sandbox") {
+		t.Fatalf("sandbox host %q: %v", host, err)
+	}
+}
+
 func TestNotConfigured(t *testing.T) {
 	c := New("", "", "", nil, nil)
 	if _, err := c.Lookup(t.Context(), "MQ00000001"); !errors.Is(err, ErrNotConfigured) {

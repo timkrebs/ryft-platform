@@ -107,6 +107,143 @@ func TestKindsAndRenewalIdentity(t *testing.T) {
 	}
 }
 
+// The outer envelope's identity comes from data, summary, appData or an external purchase token, in that order,
+// and an envelope with none of them, or with another version, is the wrong kind.
+func TestNotificationEnvelopes(t *testing.T) {
+	now := time.Now()
+	chain := storekittest.New(t, now, storekittest.Options{})
+	v := storekit.WithRoot(chain.Root, "dev.timkrebs.ryft", []string{"plus.monthly"})
+	base := func() map[string]any {
+		n := storekittest.Notification(now, "", "")
+		delete(n, "data")
+		return n
+	}
+	identity := map[string]any{"bundleId": "dev.timkrebs.ryft", "environment": "Sandbox"}
+	for _, tc := range []struct {
+		name, step, environment string
+		change                  func(map[string]any)
+	}{
+		{name: "summary", environment: "Sandbox", change: func(n map[string]any) { n["summary"] = identity }},
+		{name: "app data", environment: "Sandbox", change: func(n map[string]any) { n["appData"] = identity }},
+		{name: "external sandbox", environment: "Sandbox", change: func(n map[string]any) {
+			n["externalPurchaseToken"] = map[string]any{"bundleId": "dev.timkrebs.ryft", "externalPurchaseId": "SANDBOX_1"}
+		}},
+		{name: "external production", environment: "Production", change: func(n map[string]any) {
+			n["externalPurchaseToken"] = map[string]any{"bundleId": "dev.timkrebs.ryft", "externalPurchaseId": "1"}
+		}},
+		{name: "external without a token", step: "kind", change: func(n map[string]any) {
+			n["externalPurchaseToken"] = map[string]any{"bundleId": "dev.timkrebs.ryft"}
+		}},
+		{name: "no identity", step: "kind", change: func(map[string]any) {}},
+		{name: "version 1", step: "kind", change: func(n map[string]any) { n["summary"] = identity; n["version"] = "1.0" }},
+		{name: "other bundle", step: "bundle", change: func(n map[string]any) {
+			n["summary"] = map[string]any{"bundleId": "other", "environment": "Sandbox"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := base()
+			tc.change(p)
+			n, err := v.Notification(chain.Sign(t, p), now)
+			if got := storekit.Step(err); got != tc.step {
+				t.Fatalf("step %q, want %q", got, tc.step)
+			}
+			if err == nil && n.Environment != tc.environment {
+				t.Fatalf("environment %q, want %q", n.Environment, tc.environment)
+			}
+			if err == nil {
+				if tx, ri, err := v.Inner(n, now); err != nil || tx.ID != "" || ri != nil {
+					t.Fatalf("an envelope without data has no inner objects: %+v %+v %v", tx, ri, err)
+				}
+			}
+		})
+	}
+}
+
+// Inner without signed objects, a transaction from the other environment, and the renewal's own checks.
+func TestInnerAndRenewalChecks(t *testing.T) {
+	now := time.Now()
+	chain := storekittest.New(t, now, storekittest.Options{})
+	v := storekit.WithRoot(chain.Root, "dev.timkrebs.ryft", []string{"plus.monthly"})
+	n, err := v.Notification(chain.Sign(t, storekittest.Notification(now, "", "")), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx, ri, err := v.Inner(n, now); err != nil || tx.ID != "" || ri != nil {
+		t.Fatalf("empty data: %+v %+v %v", tx, ri, err)
+	}
+	sandbox := storekittest.Transaction(now)
+	sandbox["environment"] = "Sandbox"
+	n.Data.Transaction = chain.Sign(t, sandbox)
+	if _, _, err := v.Inner(n, now); storekit.Step(err) != "environment" {
+		t.Fatalf("a sandbox transaction in a production envelope: %v", err)
+	}
+	n.Data.Transaction = chain.Sign(t, storekittest.Transaction(now))
+	if tx, ri, err := v.Inner(n, now); err != nil || tx.ID != "2" || ri != nil {
+		t.Fatalf("a transaction without renewal: %+v %+v %v", tx, ri, err)
+	}
+
+	tx, err := v.Transaction(chain.Sign(t, storekittest.Transaction(now)), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, step string
+		change     func(map[string]any)
+	}{
+		{name: "other product", step: "product", change: func(r map[string]any) { r["productId"] = "other" }},
+		{name: "auto-renew status 2", step: "kind", change: func(r map[string]any) { r["autoRenewStatus"] = 2 }},
+		{name: "no auto-renew status", step: "kind", change: func(r map[string]any) { delete(r, "autoRenewStatus") }},
+		{name: "other purchase", step: "kind", change: func(r map[string]any) { r["originalTransactionId"] = "9" }},
+		{name: "valid", change: func(map[string]any) {}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := storekittest.Renewal(now)
+			tc.change(r)
+			ri, err := v.Renewal(chain.Sign(t, r), tx, now)
+			if got := storekit.Step(err); got != tc.step {
+				t.Fatalf("step %q, want %q", got, tc.step)
+			}
+			if err == nil && (ri == nil || ri.OriginalID != "1") {
+				t.Fatalf("renewal %+v", ri)
+			}
+		})
+	}
+	other := storekittest.Renewal(now)
+	other["productId"] = "other"
+	if ri, err := v.PurchaseRenewal(chain.Sign(t, other), tx, now); err != nil || ri == nil || ri.Product != "other" {
+		t.Fatalf("PurchaseRenewal keeps another product for the caller to filter: %+v %v", ri, err)
+	}
+	if _, err := v.Renewal("x.y", tx, now); storekit.Step(err) != "malformed" {
+		t.Fatalf("a malformed renewal: %v", err)
+	}
+
+	p := storekittest.Transaction(now)
+	p["productId"] = "lifetime.other"
+	if got, err := v.Purchase(chain.Sign(t, p), now); err != nil || v.HasProduct(got.Product) {
+		t.Fatalf("Purchase verifies another product and HasProduct refuses it: %+v %v", got, err)
+	}
+	delete(p, "purchaseDate")
+	if _, err := v.Purchase(chain.Sign(t, p), now); storekit.Step(err) != "kind" {
+		t.Fatalf("a transaction without a purchase date: %v", err)
+	}
+	if storekit.Step(nil) != "" {
+		t.Fatal("Step(nil)")
+	}
+}
+
+// New pins Apple Root CA - G3: an ephemeral chain does not verify under it.
+func TestNewUsesThePinnedRoot(t *testing.T) {
+	now := time.Now()
+	v, err := storekit.New("dev.timkrebs.ryft", []string{"plus.monthly"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chain := storekittest.New(t, now, storekittest.Options{})
+	if _, err := v.Transaction(chain.Sign(t, storekittest.Transaction(now)), now); storekit.Step(err) != "chain" {
+		t.Fatalf("an ephemeral chain under the pinned root: %v", err)
+	}
+}
+
 func TestRevocationDateIsKeptIndependentlyOfRevocationType(t *testing.T) {
 	now := time.Now()
 	chain := storekittest.New(t, now, storekittest.Options{})
