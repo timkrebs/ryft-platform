@@ -169,8 +169,8 @@ the tables are checked against the code, so they cannot be listed before it.
   `request_id`; don't retry. It is never answered for a guardrail, a target, a reason, the history or an export
   (D362).
 - **`plus_other_account` (`409`)**: `POST /v1/me/plus/transactions` only. The App Store purchase in the signed
-  transaction belongs to another RYFT account (it was bought or restored there first). Nothing changed for either
-  account. Do: say that this App Store subscription is linked to another RYFT account and that signing in with that
+  transaction belongs to another RYFT account (it carries that account's purchase token, or it is bound there and
+  carries none; D365). Nothing changed for the caller. Do: say that this App Store subscription is linked to another RYFT account and that signing in with that
   account unlocks it; never say which account. Finish the StoreKit transaction; don't retry.
 
 A build that does not know them reads them as no `code`: `plus_required` as the `403` of a built-in (it drops
@@ -1253,8 +1253,9 @@ content-type: application/json
                "will_renew": false, "in_grace": false, "environment": null }, … }
 ```
 
-A monthly App Store subscription that renews, bought in a TestFlight build (Apple's sandbox, D364); the product IDs in
-these examples are examples, the real ones are configuration (`GET /v1/config` → `plus.product_ids`):
+A monthly App Store subscription that renews; the product IDs in these examples are examples, the real ones are
+configuration (`GET /v1/config` → `plus.product_ids`). A purchase in a TestFlight build has `"environment": "sandbox"`
+(Apple's sandbox, D364; it renews every few minutes):
 
 ```http
 HTTP/2 200
@@ -1262,7 +1263,7 @@ content-type: application/json
 
 { …, "plus": { "active": true, "source": "app_store", "product": "dev.timkrebs.ryft.plus.monthly",
                "expires_at": "2027-01-03T09:41:07Z", "will_renew": true, "in_grace": false,
-               "environment": "sandbox" }, … }
+               "environment": "production" }, … }
 ```
 
 The renewal failed and Apple's billing grace period runs (Plus stays on until its end), and an operator's grant:
@@ -1282,10 +1283,10 @@ content-type: application/json
 | Field | Type | Notes |
 | --- | --- | --- |
 | `active` | bool | The account has Plus now. The only field the app branches on to unlock; the others are for display. |
-| `source` | string? | Why it is on: `app_store` (a verified App Store purchase) or `grant` (the operator's grant, Admin routes → RYFT Plus for an account). **Closed** enum. `null` exactly when `active` is `false`. When both hold, `app_store` is shown (it carries the renewal state) and the grant keeps Plus on after the purchase ends. |
+| `source` | string? | Why it is on: `app_store` (a verified App Store purchase) or `grant` (the operator's grant, Admin routes → RYFT Plus for an account). **Closed** enum. `null` exactly when `active` is `false`. When both hold, `app_store` is shown (it carries the renewal state), and `expires_at` is the later of the two ends (below). |
 | `product` | string? | The App Store product ID of the current period (one of `GET /v1/config` → `plus.product_ids`, or an ID configured earlier). `null` unless `source` is `app_store`. An identifier, never a name or a price: show the name and the price StoreKit gives for this ID. |
-| `expires_at` | timestamp? | When Plus ends unless something renews it: the end of the paid period, during a billing grace period the end of the grace period, for a grant its end date. `null` when `active` is `false`, and for an active purchase without an end (a lifetime product; none is offered today). |
-| `will_renew` | bool | The App Store subscription renews at `expires_at` (the user has not turned auto-renew off). `false` for a grant and when `active` is `false`. With `false` and `active: true` the app says "ends on …", not "renews on …". |
+| `expires_at` | timestamp? | When Plus ends unless something renews it: the end of the paid period, during a billing grace period the end of the grace period, for a grant its end date; when a purchase and a grant both hold, the later of the two. `null` when `active` is `false`, and for an active purchase without an end (a lifetime product; none is offered today). |
+| `will_renew` | bool | The App Store subscription renews at the end of its period (the user has not turned auto-renew off). `false` for a grant alone and when `active` is `false`. With `false` and `active: true` the app says "ends on …", not "renews on …". Until the server has the subscription's renewal info, a subscription in its period counts as renewing. |
 | `in_grace` | bool | A renewal failed and Apple's billing grace period runs: Plus stays on until `expires_at`. The app may say that the payment needs attention and offer Manage subscription (Apple's sheet). `false` otherwise. |
 | `environment` | string? | `production` or `sandbox` (a TestFlight, App Review or Xcode-sandbox purchase, which costs nothing). **Closed** enum. `null` unless `source` is `app_store`. The app may mark a `sandbox` Plus as a test purchase. |
 
@@ -1312,8 +1313,8 @@ without. No guardrail, target, reason, score, history or export is gated by Plus
 **The account.** `DELETE /v1/me` deletes the account's purchase records, tokens and grants with everything else. It
 cannot cancel the App Store subscription: **before deleting, the app tells a user whose `plus.source` is `app_store`
 and `will_renew` is `true` to cancel it in the App Store** (Manage subscription) first; RYFT cannot do it. A new
-account restoring the same purchase gets it (D365). When the operator merges two accounts, the purchases, the tokens
-and the grants move to the account that stays.
+account restoring the same purchase gets it (D365). When the operator merges two accounts, the purchases and the tokens
+move to the account that stays, and so does the grant (when both hold one, the one that ends later stays).
 
 ### `PATCH /v1/me` — change settings
 
@@ -1815,7 +1816,8 @@ content-type: application/json
   with the account (the Keychain is fine) and get it again after a change of account. Lower case on the wire; Swift's
   `UUID` reads either case, and the server compares UUIDs, not strings.
 - **Call it before a purchase** and pass the result: `try await product.purchase(options: [.appAccountToken(token)])`.
-  A purchase without the token still works (D365: the first account to send it gets it), but the token is what ties
+  A purchase without the token still works (D365: when no account holds it, the account that sends it gets it), but
+  the token is what decides the owner (a resubscribe under another RYFT account moves the purchase there) and what ties
   Apple's notifications to the account before the app has sent the transaction.
 - `404` without a `code`: `flags["plus.enabled"]` is off for the account, or the server is older: show no purchase
   surface. The beta gate (`403 invite_required`) and App Attest apply as on other routes; there is no consent check
@@ -1824,28 +1826,43 @@ content-type: application/json
 #### `POST /v1/me/plus/transactions` — a verified transaction from the device
 
 Body `PlusTransactionPost`: the transaction exactly as StoreKit 2 signed it, the JWS of
-`VerificationResult<Transaction>.jwsRepresentation` (header, payload and signature, base64url, separated by dots).
-Answer `200` with the account's `Plus` after the server has verified the transaction and written the entitlement:
-the unlock is immediate, without waiting for Apple's notification.
+`VerificationResult<Transaction>.jwsRepresentation` (header, payload and signature, base64url, separated by dots),
+and for a subscription, when StoreKit has it, the signed renewal info of the same subscription
+(`Product.SubscriptionInfo.Status.renewalInfo.jwsRepresentation`) as `signed_renewal_info` (optional). Answer `200`
+with the account's `Plus` after the server has verified the transaction and written the entitlement: the unlock is
+immediate, without waiting for Apple's notification. Unknown body fields are `400`, as everywhere.
 
 ```http
 POST /v1/me/plus/transactions HTTP/2
 content-type: application/json
 
-{ "signed_transaction": "eyJhbGciOiJFUzI1NiIsIng1YyI6WyJNSUlFTURDQ0E3YWdBd0lCQWdJUWZUbGZk…" }
+{ "signed_transaction": "eyJhbGciOiJFUzI1NiIsIng1YyI6WyJNSUlFTURDQ0E3YWdBd0lCQWdJUWZUbGZk…",
+  "signed_renewal_info": "eyJhbGciOiJFUzI1NiIsIng1YyI6WyJNSUlFTURDQ0E3YWdBd0lCQWdJUWZUbGZk…" }
 
 HTTP/2 200
 content-type: application/json
 
 { "active": true, "source": "app_store", "product": "dev.timkrebs.ryft.plus.monthly",
-  "expires_at": "2027-01-03T09:41:07Z", "will_renew": true, "in_grace": false, "environment": "sandbox" }
+  "expires_at": "2026-12-03T09:46:07Z", "will_renew": true, "in_grace": false, "environment": "sandbox" }
 ```
 
-**What the server checks** (D363; any failure is `422` without a `code`, nothing stored): the JWS's certificate chain
-up to Apple's root pinned in the repository, the signature, the bundle ID (the app's), the environment (`Production`
-or `Sandbox`; a transaction signed by Xcode's local StoreKit testing fails here on every server), the product ID (one
-of the configured Plus products, offered or retired), and the app account token against the account (D365). A transaction
-that passes is stored once (by Apple's transaction ID; sending it again is safe and answers the same `Plus`).
+(A sandbox purchase: Apple's sandbox renews a monthly subscription every few minutes, hence the near `expires_at`.)
+
+**What the server checks** (D363; a failure is `422` without a `code`, nothing stored): the JWS's certificate chain up
+to Apple's root pinned in the repository, the signature, that it is a signed transaction (and `signed_renewal_info` a
+signed renewal info of the same `originalTransactionId`), the bundle ID (the app's), the environment (`Production` or
+`Sandbox`; a transaction signed by Xcode's local StoreKit testing fails here on every server), and the product ID (one
+of the configured Plus products, offered or retired). A transaction that passes is stored once (by Apple's
+transaction ID; sending it again is safe and answers the same `Plus`). **Then the owner of the purchase** (D365): the
+transaction's app account token, when a live account holds it, names the account the purchase belongs to; without a
+token, or with one no live account holds, the purchase stays with the account it is bound to, or is bound to the
+caller when it is bound to none. When that account is not the caller, the answer is `409 plus_other_account`.
+
+Without `signed_renewal_info`, a subscription in its period counts as renewing (`will_renew: true`, `in_grace: false`)
+until renewal info arrives, from a later request or from Apple's notification. Facts are kept per transaction: the
+current period is the transaction with the latest `purchaseDate` (ties by `transactionId`), and `signedDate` orders
+only versions of the same object (a transaction re-signed with a revocation, a newer renewal info). An old transaction
+that Apple signs again at a restore never replaces a later period, and an older version never overwrites a newer one.
 
 A verified transaction that unlocks nothing (expired, refunded, shared through Family Sharing, a sandbox purchase while
 the server does not accept the sandbox) is **not** an error: the answer is `200` with `active: false` (or the account's
@@ -1854,21 +1871,27 @@ other Plus, a grant). Show what it says.
 | Status | `code` | When | The app does |
 | --- | --- | --- | --- |
 | `200` | — | Verified; the body is the account's `Plus` | Show it. `finish()` the transaction. |
+| `400` | — | Not JSON, an unknown field, `signed_transaction` missing | A client bug; don't resend unchanged. Keep the transaction unfinished. |
 | `404` | — | `flags["plus.enabled"]` is off for the account, or the server is older | Keep the transaction unfinished (StoreKit offers it again at the next launch); show no purchase surface. Apple's notification still reaches the server. |
 | `409` | `plus_other_account` | The purchase belongs to another RYFT account (D365) | Say that this App Store subscription is linked to another RYFT account (never which); `finish()` it; don't retry. |
 | `413` | — | Body over 64 KiB | A client bug: a JWS is a few KiB. Don't resend unchanged. |
-| `422` | — | Not a valid RYFT transaction: malformed, the chain, the signature, the bundle, the environment or the product fails (D363) | `finish()` it; show "could not activate" with `request_id`; don't retry. |
+| `422` | — | Not a valid RYFT transaction: malformed, the chain, the signature, the kind, the bundle, the environment or the product fails (D363) | Keep the transaction unfinished; show "could not activate" with `request_id`; send it again at the next launch, not before (a server whose configuration is fixed then accepts it). |
 | `403`, `401`, `429`, `5xx` | as in Errors | The beta gate, App Attest, the bearer, the limits, the server | As in Errors. On `429` and `5xx` keep the transaction unfinished and send it again later. |
 
 **The app's rules** (package B3).
 
 - **A listener from launch.** Iterate `Transaction.updates` from app launch, and `Transaction.unfinished` once after
-  sign-in; send every **verified** transaction for a Plus product (`GET /v1/config` → `plus.product_ids`) to this route.
-  StoreKit's own verification (`.verified`) is a precondition, not the decision: the server verifies again.
-- **Finish after the platform's answer**, not before: after `200`, `409` and `422`. Leave it unfinished after `404`,
-  `429`, `5xx` or no answer; it comes back through `Transaction.unfinished`.
+  sign-in; send every **verified** transaction whose `productID` is in `GET /v1/config` → `plus.product_ids` or whose
+  `subscriptionGroupID` is `plus.subscription_group_id` (a retired Plus product is no longer offered but still renews)
+  to this route, with the subscription's signed renewal info when StoreKit has it. StoreKit's own verification
+  (`.verified`) is a precondition, not the decision: the server verifies again.
+- **Finish after the platform's answer**, not before: after `200` and `409`. Leave it unfinished after `400`, `404`,
+  `422`, `429`, `5xx` or no answer; it comes back through `Transaction.unfinished` (send each at most once per launch).
 - **Restore purchases**: `try await AppStore.sync()`, then send every verified entry of `Transaction.currentEntitlements`
-  for a Plus product, then read `GET /v1/me`.
+  that is a Plus purchase (as above), then read `GET /v1/me`.
+- **A cached `plus` past its `expires_at` is stale**: read `GET /v1/me` again before showing Plus as on. Offline, show
+  the cached state with its date and unlock nothing locally: the server gates every Plus feature. The server has no
+  leeway: Plus ends at `expires_at` unless a renewal has arrived (Apple renews before the period ends).
 - **"Activating"**: between a successful StoreKit purchase and the `200`, show that Plus is being activated; never show
   Plus as on from StoreKit alone.
 - **One account at a time.** Send transactions with the bearer of the signed-in account. After a change of account, get
@@ -1883,7 +1906,10 @@ App Store Server Notifications **version 2**, configured in App Store Connect (t
 and it is Apple's to change, not ours). One URL for production and the sandbox: `https://api.ryftlab.de/v1/webhooks/app-store`;
 the payload says which environment it comes from. No bearer, no app token, no gate: **the signature is the
 authentication** (D363). Exempt from App Attest (Conventions → App Attest → Exempt); the per-address rate limit and the
-64 KiB body limit apply.
+64 KiB body limit apply (Apple sends a few notifications per subscription and month, far below either; a `429` is
+retried by Apple in production, and the daily reconcile catches a sandbox notification Apple sends only once).
+**Unlike every other route, unknown fields are ignored** in this body and in every payload inside it: the shapes are
+Apple's, and a field Apple adds must never fail the route.
 
 ```http
 POST /v1/webhooks/app-store HTTP/2
@@ -1896,9 +1922,10 @@ HTTP/2 200
 
 | Situation | Answer |
 | --- | --- |
-| The outer JWS verifies (chain, signature, bundle ID); the notification is stored once by Apple's `notificationUUID` | `200`, no body, **only after the row is stored**; processing (the inner signed transaction and renewal info, the entitlement) follows from that row |
+| The outer JWS verifies (chain, signature, a notification's fields, bundle ID); the notification is stored once by Apple's `notificationUUID` | `200`, no body, **only after the row is stored**; processing (the inner signed transaction and renewal info, the entitlement) follows from that row |
 | The same `notificationUUID` again (Apple's retry) | `200`, no change |
-| The body is not JSON, has no `signedPayload`, or the JWS fails verification | `400`, the error shape, nothing stored (Apple retries; a forged request gets nothing) |
+| The outer JWS verifies but was signed more than 30 days ago (longer than Apple's retries and than the rows are kept) | `200`, not applied, counted (`stale`) |
+| The body is not JSON, has no `signedPayload`, or the JWS fails verification (a JWS that is not a notification included) | `400`, the error shape with a fixed message, nothing stored (Apple retries; a forged request gets nothing) |
 | Over 64 KiB | `413` |
 | The database cannot store the row | `503` with `Retry-After` (Apple retries) |
 
@@ -1909,10 +1936,25 @@ subscription's state (`SUBSCRIBED`, `DID_RENEW`, `DID_CHANGE_RENEWAL_STATUS`, `D
 check of the URL) and the types that never change whether Plus is on (`CONSUMPTION_REQUEST`,
 `REFUND_DECLINED`, `PRICE_INCREASE`, `RENEWAL_EXTENSION`, `EXTERNAL_PURCHASE_TOKEN`, `ONE_TIME_CHARGE`, `METADATA_UPDATE`,
 `MIGRATION`, `PRICE_CHANGE`, `RESCIND_CONSENT`, `UNCLAIM_SEATS`) and **a type the server does not know** are stored,
-counted and otherwise ignored: Apple adds types (four since 2025), and a new one must never fail the route. Duplicates
-and notifications out of order change nothing: idempotent on `notificationUUID`, ordered by the signed date of the
-transaction they carry. A notification for a purchase no account holds (an unknown or deleted account's token) is
-stored and changes nothing until an account sends that purchase (D365). The raw payload is dropped once processed.
+counted and otherwise ignored: Apple adds types (four since 2025), and a new one must never fail the route. The inner
+signed transaction and renewal info get every check of D363, their bundle ID and environment must equal the outer
+payload's, and both must name the same `originalTransactionId`; an inner object that fails is not applied (`invalid`,
+counted, alerted). Duplicates and notifications out of order change nothing: idempotent on `notificationUUID`, and
+facts ordered as for `POST /v1/me/plus/transactions` (the period by `purchaseDate`, versions of one object by
+`signedDate`).
+
+**A purchase no account holds** (bought without a token, or with the token of an account deleted since): its
+notifications are applied to the purchase's record, which is deleted 60 days after the purchase became unbound,
+however many notifications follow. When an account sends that purchase (`POST /v1/me/plus/transactions`, D365), the record, with any
+refund or expiry it has learned, is bound to the account; a transaction older than the record never overwrites it.
+
+**What is kept.** The raw payload is dropped once processed. Per notification the server keeps Apple's
+`notificationUUID`, the type, subtype, environment, signed time, received time and outcome, and the purchase it
+concerned, for 30 days (the duplicate check and support); they are deleted with the account. The outcome is one of
+`applied`, `duplicate`, `ignored` (a type that changes nothing, or one the server does not know), `unbound` (no account
+holds the purchase yet), `invalid` (an inner object failed), and `stale`, which is only counted (no row).
+
+### `GET /v1/config` — remote config
 
 Feature flags, evaluated for the caller. Load on launch and again after `ttl_sec`; keep
 the last answer (and compiled-in defaults) when offline.
@@ -5035,6 +5077,7 @@ answer a token with `403` (no `code`); the attempt is audited.
 | `POST /v1/admin/users/{id}/resync-hint` | yes | **403** | no |
 | `GET /v1/admin/users/{id}/plus` | yes | **403** | no (an account's purchase state for support; RYFT Plus, D362, not served yet) |
 | `POST /v1/admin/users/{id}/plus`, `POST /v1/admin/users/{id}/plus/revoke` | yes | yes | not yet (grant and revoke Plus; RYFT Plus, D362, not served yet) |
+| `POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind` | yes | **403** | no (release a purchase bound to the wrong account; D365, not served yet) |
 | `GET /v1/admin/audit[?since=]` | yes | yes | Audit, read-only (no `since`, so the default 7 days) |
 
 `{id}` is a user id or its first 8 hex digits (`404` when none matches, `409` when the short id is
@@ -5328,7 +5371,8 @@ Apple's and cannot be revoked here (a refund is Apple's, through the user). Ever
 | `note` | string? | optional, at most 200 characters (`422`); for the operator only: never shown to the user, never in a log or in the audit's `details` |
 
 One grant per account: a new grant replaces the account's current one (it may extend or shorten it), and the replaced
-one stays in the history with the time it was replaced. `200` with the account's `AdminPlus` (below).
+one stays in the history with the time it was replaced. `200` with the account's `Plus` (as `GET /v1/me` → `plus`
+shows it; the page needs nothing more, and Apple's IDs stay on the key-only read below).
 
 ```http
 POST /v1/admin/users/9f8e7d6c/plus HTTP/1.1
@@ -5340,7 +5384,17 @@ content-type: application/json
 #### `POST /v1/admin/users/{id}/plus/revoke` — revoke
 
 Body `{ "reason": "support" }` (the same enum, required). Ends the account's current grant now. `204`; also when there
-is none (idempotent; nothing is recorded then). The account keeps any App Store purchase.
+is none (idempotent: no grant changes, and the call is audited like every other). The account keeps any App Store
+purchase.
+
+#### `POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind` — release a purchase (key only)
+
+Releases the binding of one App Store purchase from the account (D365), for support when a purchase landed on the
+wrong account. No body. `204`; `404` when the account holds no such purchase. The account loses what the purchase
+gave it at once; the next account that sends the purchase (`POST /v1/me/plus/transactions`, Restore purchases) gets
+it, or the account whose token its next transaction carries. When that next transaction carries the token of the
+account it was released from, the purchase goes back there (D365, rule 1): release only a purchase that account did
+not buy with its own token. Audited with the account and the original transaction ID.
 
 #### `GET /v1/admin/users/{id}/plus` — the account's purchase state (key only)
 
@@ -5356,7 +5410,7 @@ content-type: application/json
             "will_renew": false, "in_grace": false, "environment": null },
   "grants": [ { "until": "2027-06-30T00:00:00Z", "reason": "founder", "note": "beta cohort 1",
                 "created_at": "2026-12-10T09:00:00Z", "created_by": { "kind": "user", "id": "1b2c3d4e-5f60-4718-9a2b-3c4d5e6f7081" },
-                "ended_at": null, "ended_by": null } ],
+                "ended_at": null, "ended_by": null, "ended_reason": null } ],
   "purchases": [ { "original_transaction_id": "2000000812345678", "product": "dev.timkrebs.ryft.plus.monthly",
                    "environment": "sandbox", "ownership": "PURCHASED", "status": "expired",
                    "expires_at": "2026-12-08T09:41:07Z", "will_renew": false, "revoked_at": null,
@@ -5368,8 +5422,10 @@ content-type: application/json
 `AdminPlus.purchases[].status` is **closed**: `active`, `grace`, `billing_retry`, `expired`, `revoked`, `not_counted`
 (a verified purchase that unlocks nothing: shared, assigned, or a sandbox purchase while the sandbox is not accepted).
 `notifications[].outcome` is **closed**: `applied`, `duplicate`, `ignored` (a type that changes nothing, or one the
-server does not know), `unbound` (no account holds the purchase). `type` and `subtype` are Apple's strings as sent
-(open). The page does not use this route; its shape may grow.
+server does not know), `unbound` (no account held the purchase then), `invalid` (an inner signed object failed).
+`grants[].ended_reason` is **closed**: `replaced` (a new grant), `revoked` (with the revoke's `reason` in the audit),
+`expired`, `merged` (a merge kept the other account's grant); `null` while the grant runs. `type` and `subtype` are
+Apple's strings as sent (open). The page does not use this route; its shape may grow.
 
 ## Swift mirror
 
@@ -6232,7 +6288,10 @@ struct PlusToken: Codable {   // GET /v1/me/plus/token
 
 struct PlusTransactionPost: Encodable {   // POST /v1/me/plus/transactions
     let signedTransaction: String       // VerificationResult<Transaction>.jwsRepresentation, unchanged
-    enum CodingKeys: String, CodingKey { case signedTransaction = "signed_transaction" }
+    var signedRenewalInfo: String? = nil   // the subscription's status.renewalInfo.jwsRepresentation, when StoreKit has it
+    enum CodingKeys: String, CodingKey {
+        case signedTransaction = "signed_transaction", signedRenewalInfo = "signed_renewal_info"
+    }
 }
 
 enum NotificationCategory: String, Codable, CaseIterable {
@@ -6773,7 +6832,7 @@ struct APIErrorBody: Codable {
 
 | Date | Change |
 | --- | --- |
-| 2026-12-03 | **RYFT Plus, the contract (D362–D365, RFT-144; not served yet).** Additive. `User.plus` (`Plus`: `active`, `source`, `product`, `expires_at`, `will_renew`, `in_grace`, `environment`; always present from the implementing server on, `active: false` for every account today). `RemoteConfig.plus` (`PlusConfig`: `product_ids`, `subscription_group_id`, `features`, the feature map with `coach.note`, `coach.weekly_review`, `coach.proposals`, `coach.ask`, `nutrition.photo`). `GET /v1/me/plus/token` (the app account token for StoreKit, D365), `POST /v1/me/plus/transactions` (a signed transaction, verified on the standard library, D363), `POST /v1/webhooks/app-store` (App Store Server Notifications V2; Apple calls it, no bearer). The codes `403 plus_required` and `409 plus_other_account` (they join the Errors tables and `APIErrorCode` with the implementing PR). Admin: `POST /v1/admin/users/{id}/plus` (grant), `POST /v1/admin/users/{id}/plus/revoke`, `GET /v1/admin/users/{id}/plus`. The flag `plus.enabled` (enabled, 0 %, an empty allow-list) gates the purchase surface and the two purchase routes, not `plus` itself. Sandbox purchases count while the server accepts the sandbox (D364). No field outside `plus` depends on the entitlement; nothing is deleted when Plus ends. No price, currency or product name anywhere. **The app (B3):** decode both `plus` fields as optional; buy with the token; send every verified transaction; finish after `200`, `409`, `422`; unlock only on `plus.active`. **Swift:** `Plus`, `PlusSource`, `PlusEnvironment`, `PlusConfig`, `PlusToken`, `PlusTransactionPost`, `User.plus`, `RemoteConfig.plus`. |
+| 2026-12-03 | **RYFT Plus, the contract (D362–D365, RFT-144; not served yet).** Additive. `User.plus` (`Plus`: `active`, `source`, `product`, `expires_at`, `will_renew`, `in_grace`, `environment`; always present from the implementing server on, `active: false` for every account today). `RemoteConfig.plus` (`PlusConfig`: `product_ids`, `subscription_group_id`, `features`, the feature map with `coach.note`, `coach.weekly_review`, `coach.proposals`, `coach.ask`, `nutrition.photo`). `GET /v1/me/plus/token` (the app account token for StoreKit, D365), `POST /v1/me/plus/transactions` (a signed transaction and optionally its signed renewal info, verified on the standard library, D363; the owner of a purchase by its token, D365), `POST /v1/webhooks/app-store` (App Store Server Notifications V2; Apple calls it, no bearer). The codes `403 plus_required` and `409 plus_other_account` (they join the Errors tables and `APIErrorCode` with the implementing PR). Admin: `POST /v1/admin/users/{id}/plus` (grant), `POST /v1/admin/users/{id}/plus/revoke`, `GET /v1/admin/users/{id}/plus`, `POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind`. The flag `plus.enabled` (enabled, 0 %, an empty allow-list) gates the purchase surface and the two purchase routes, not `plus` itself. Sandbox purchases count while the server accepts the sandbox (D364). No field outside `plus` depends on the entitlement; nothing is deleted when Plus ends. No price, currency or product name anywhere. **The app (B3):** decode both `plus` fields as optional; buy with the token; send every verified Plus transaction with its renewal info; finish after `200` and `409` only; unlock only on `plus.active`. **Swift:** `Plus`, `PlusSource`, `PlusEnvironment`, `PlusConfig`, `PlusToken`, `PlusTransactionPost`, `User.plus`, `RemoteConfig.plus`. |
 | 2026-12-03 | **RYFT Age during a rescore (D339, D351; Codex #311 r2).** Behaviour only, no field, route or code changes. While any day of the 91 ending yesterday is still scored by a model older than 2026.12.3, `GET /v1/age` computes no live age: it answers the newest closed week's stored result as the held headline (`window`, `trend` and `locked` `null`, `options` `[]`) when one exists, otherwise `locked` with `locked.reason` `not_enough_data` and **`window` and `locked.progress` `null`**. A closed week whose own window holds such a day is never computed or stored for the first time; a stored one is served as stored. Once both windows are rescored nothing changes. **The app:** show a `not_enough_data` card without progress when `locked.progress` is `null`. **Swift:** none; `progress` is already optional. |
 | 2026-12-02 | **Profile sex in Strain (D343, RFT-183).** The heart-rate loads (`DailyScore.strain`, `DayStrain.trimp`, `Workout.trimp` and the workout strain, the Fitness rated-workout load on `GET /v1/days`) use the midpoint coefficients 0.75 / 1.795 for every account, whatever `sex` says: the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (the profile-body consent, D310, does not cover it). **Behaviour:** every account moves from the male coefficients (0.64 / 1.92), which all accounts used before model 2026.12.3, to the midpoint: a 60-minute run at 75 % of heart-rate reserve scores 14.9 instead of 14.4, and the rated-workout load for RPE 8 over 60 minutes is 123.1 instead of 115.1 (stored values after the rescore, the rated load at once). When a later policy version names this use, the sex counts for accounts whose current consent is to such a version: stored Strain and workout TRIMP after a rescore, the Fitness rated-workout load (a session RPE without `avg_hr`, **Training load**) at once on read. Women's Strain then rises by about a point at moderate-to-high effort, which can raise the next night's sleep need and the readiness penalty. A change of `sex` (or of the consent) re-scores nothing by itself, as after a max-HR change (`PATCH /v1/me`). **The app:** once a version names it, send `POST /v1/recompute` after a `PATCH /v1/me` that changes `sex` (model 2026.12.3). **Swift:** none; existing fields and types cover these values. |
 | 2026-12-02 | **One source per overnight signal (D342, A-23).** Overnight SDNN, respiratory rate and SpO₂ come from the sleep source when it recorded that signal. Otherwise the source with the most readings supplies it, with ties ordered by name. Values can change on nights with several devices. Existing fields and Swift types cover these values. |

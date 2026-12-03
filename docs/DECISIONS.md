@@ -10214,8 +10214,13 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **One pure function over stored events.** `Entitlement(purchases, grants, config, now)` gives `Plus`; B2 pins it with
   a table test that has one row per line of plan 15.4 (purchase, renewal, resubscribe, grace, expiry, refund, refund
   reversed, revoke, auto-renew off, Family Sharing, sandbox while refused, unknown type, duplicate, out of order, grant,
-  merge, deletion). Out-of-order notifications are ordered by the signed date of the transaction they carry; Apple's
-  `notificationUUID` makes them idempotent.
+  merge, deletion). Facts are kept per transaction (`transactionId`) and per subscription's renewal info; the current
+  period is the transaction with the latest `purchaseDate` (ties by `transactionId`), and `signedDate` orders only the
+  versions of the same object (a transaction re-signed with a `revocationDate`, a newer renewal info), so an older
+  version never overwrites a newer one, whichever route brought it, and an old transaction Apple signed again at a
+  restore never replaces a later period; Apple's `notificationUUID` makes notifications idempotent. The
+  app may send the subscription's signed renewal info with the transaction; until renewal info is known, a
+  subscription in its period counts as renewing. No leeway at `expires_at`.
 - **What unlocks.** Only a purchase Apple marks `PURCHASED`. `FAMILY_SHARED` unlocks nothing (Family Sharing stays off in
   App Store Connect, plan 15.1). `ASSIGNED` (an organisation's purchase, in production since 2026-10-23) unlocks nothing
   either: RYFT sells to people, and Apple's Set App Account Token endpoint does not support either kind. Any
@@ -10249,7 +10254,9 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   the table rows and the enum cases together.
 - **Privacy.** Purchase data is personal data: Apple's original transaction ID and transaction IDs, the product ID,
   purchase, expiry and revocation dates, the environment, the ownership type, the renewal state and the app account
-  token, kept while the account exists, deleted with it; the raw notification payload is dropped once processed. The
+  token, kept while the account exists, deleted with it. The raw notification payload is dropped once processed; a
+  notification's ID, type, subtype, times and outcome are kept 30 days (the duplicate check, support) and deleted with
+  the account; a purchase no account holds is deleted 60 days after it became unbound. The
   lines for the privacy text are in `docs/work/2026-12-03-plus-contract/privacy-lines.md`; the privacy text and
   `PRIVACY_POLICY_VERSION` change in the owner's PR. Purchase data is not health data: the purchase routes need no
   health-data consent (Art. 6(1)(b), performance of the contract).
@@ -10272,7 +10279,22 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   `Sandbox` (D364), `productId` is a configured Plus product (offered or retired), and `appAccountToken` against the
   account (D365). The pattern of `internal/appattest`, with its own package, its own root and its own tests: a test
   chain, a wrong root, a chain of two, an expired leaf, a bad signature, a wrong bundle, a wrong environment, an unknown
-  product, and `alg: none`.
+  product, `alg: none`, a P-384 key, and a JWS of the wrong kind on each route.
+- **Limits before parsing.** A header of at most 16 KiB; exactly three certificates in `x5c`, each at most 4 KiB; the
+  leaf's key ECDSA P-256 and nothing else; `x509.Verify` with a pool holding only the pinned root, `x5c[1]` as the only
+  intermediate, and `KeyUsages: [Any]` (Go's default, server authentication, would refuse Apple's leaf, and the
+  temptation would then be to loosen the check).
+- **Kinds.** The transaction, the renewal info and the notification are signed by the same leaf, so each route checks
+  the kind by its required fields: a notification has `notificationType`, `notificationUUID`, `version` `2.0` and
+  `data.bundleId` and `data.environment` (or Apple's `summary` or another documented payload, which change nothing);
+  a transaction has `transactionId`, `originalTransactionId`, `bundleId`, `productId`, `type`, `inAppOwnershipType`;
+  renewal info has `originalTransactionId`, `autoRenewStatus`, `productId`. A JWS of another kind is refused. Inside a
+  notification the transaction and the renewal info get every check, their `bundleId` and `environment` must equal the
+  outer payload's, and both must carry the same `originalTransactionId`. Unknown fields are ignored in Apple's shapes.
+- **Nothing in the logs.** No JWS, no Apple transaction or original transaction ID, no `notificationUUID`, no app
+  account token in a log line, an error body or a metric label; a refusal logs a fixed step name (`chain`,
+  `signature`, `kind`, `bundle`, `environment`, `product`, `stale`), as App Attest does. The outbox event and the
+  Pub/Sub message carry the notification row's id only. The counter's `type` label is the known types plus `other`.
 - **Time.** The chain is checked at the payload's `signedDate` (a genuine JWS stays verifiable when the app sends an old
   transaction at a restore), and `signedDate` may not be more than five minutes in the future. Revocation (OCSP) is not
   checked in the request path: no network call there. Accepted risk, recorded: a revoked Apple leaf would still verify
@@ -10285,7 +10307,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **The notification route.** `POST /v1/webhooks/app-store` verifies the outer `signedPayload` before it stores anything
   (cheap, local); a payload that fails is `400` and not stored, so the route stores nothing an attacker sends. Then one
   row per `notificationUUID` and `200`, and processing from the row (the inner JWS, the entitlement) through the outbox,
-  idempotent (D100, D101). Apple treats 200–206 as success and retries a V2 notification five times (1, 12, 24, 48, 72
+  idempotent (D100, D101). An outer payload signed more than 30 days ago is answered `200` and not applied (`stale`):
+  the rows that catch duplicates are kept 30 days, and Apple's retries end after about 6.5 days. Apple treats 200–206 as success and retries a V2 notification five times (1, 12, 24, 48, 72
   hours apart) in production only; the sandbox sends once. Missed notifications are caught by a daily reconcile against
   Apple's App Store Server API (Get All Subscription Statuses), which needs Apple's in-app purchase key and is skipped
   without one, like APNs before its key.
@@ -10334,7 +10357,7 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   server.
 - **Shown, not hidden.** `plus.environment` tells the app a Plus is a sandbox one, so it can say "test purchase".
 
-## D365 — RYFT Plus: the purchase token is its own route, and the first account to send a purchase owns it (RFT-144, 2026-12-03)
+## D365 — RYFT Plus: the purchase token is its own route, and the token decides who owns a purchase (RFT-144, 2026-12-03)
 
 - **A route, not a field.** `GET /v1/me/plus/token` answers the account's app account token, a random version-4 UUID,
   minted on the first call and stable after. Not a field of `GET /v1/me`: (1) the token is minted only behind
@@ -10344,16 +10367,35 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Not the account ID.** Apple stores the token with every transaction and sends it back in every notification and
   renewal; the account ID would then sit in Apple's records and in the device's transaction history. A separate token
   can be moved by a merge and is deleted with the account, after which Apple's records point at nothing.
-- **Stable, never rotated.** Renewals carry the token of the original purchase; a rotated token would only add mappings.
-  An account can hold several tokens (its own, and those a merge moved to it); the route always answers its own.
-- **Ownership by Apple's original transaction ID.** A purchase (its `originalTransactionId`, which all its renewals
-  share) belongs to the first account that the platform binds it to: by its token (an account's token, live), or, when
-  it carries no token or one no live account holds (bought outside the app's flow, or the account was deleted), by the
-  account that sends it first with `POST /v1/me/plus/transactions`. A purchase bound to another live account is
-  `409 plus_other_account` and changes nothing for either; the answer never says which account. Ownership moves only by
-  a merge (with the tokens) or by the account's deletion (the binding is deleted; the next account to send the purchase
-  gets it: "restore on a new account" works). A notification for an unbound purchase is stored and changes nothing until
-  an account sends it.
+- **Stable, never rotated.** Renewals carry the token of the purchase that started them; a rotated token would only add
+  mappings. An account can hold several tokens (its own, and those a merge moved to it); the route always answers its
+  own.
+- **Who owns a purchase** (a purchase is Apple's `originalTransactionId`, which its renewals share and which, as known,
+  stays the same when the same Apple Account resubscribes in the group; B2 confirms on the sandbox):
+  1. **The token decides.** A verified transaction whose app account token a live account holds belongs to that
+     account. When it is a later purchase than the transaction the binding was made from (by its `purchaseDate`, ties by
+     `transactionId`; never by `signedDate`, since Apple signs old transactions again when they are fetched at a restore
+     or from the history, and an old one would otherwise move the purchase back: re-check of the security review), the
+     binding moves to that account, in one conditional update (only if still later), so two moves cannot both win. So an Apple ID that resubscribes while signed in to another RYFT account moves the subscription
+     there with the purchase it paid for; the review found the first-sender rule alone would have answered that buyer
+     `409` and given the renewals to the old account.
+  2. **No token, or one no live account holds** (bought outside the app's flow, an offer code, or the account was
+     deleted): the purchase stays with the account it is bound to; when it is bound to none, the account that sends it
+     with `POST /v1/me/plus/transactions` gets it (so "restore on a new account" works after a deletion).
+  3. **The caller is not the owner** that 1 or 2 names: `409 plus_other_account`. The verified transaction is still
+     applied to the owner's record (it is Apple's data about that purchase), and nothing changes for the caller. The
+     answer never says which account. A shared JWS gives Plus to one account only.
+  The bind is one atomic insert (unique on `originalTransactionId`), so two accounts sending the same purchase at once
+  get exactly one owner. Ownership moves otherwise only by a merge (with the tokens), by the account's deletion (the
+  binding goes; see 2), or by the operator's key-only, audited
+  `POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind` for a purchase that landed on the wrong
+  account (a JWS someone else sent first).
+  An unbind of a purchase whose next transaction carries a live account's token is undone by that transaction (rule 1).
+- **Unbound purchases keep their facts.** Apple's notifications for a purchase no account holds are applied to the
+  purchase's record, deleted 60 days after the purchase became unbound (bought without a token, or its account was
+  deleted), however many notifications follow. When an account claims it, the record (a refund
+  included) comes with it; an older transaction never overwrites it. Without this a refund that arrived while unbound
+  would be lost, and a JWS saved before the refund would unlock Plus again (security review).
 - **Later, optional.** Apple's Set App Account Token endpoint (App Store Server API 1.16, 2025-06-09) can stamp a purchase
   that carries no token with the owner's, once the in-app purchase key is configured; it supports neither
   `FAMILY_SHARED` nor `ASSIGNED`. Not needed for the rules above; B2 may add it with the reconcile.
