@@ -81,9 +81,11 @@ func rescore(args []string) int {
 }
 
 // rescoreAccount first reconciles the account's learned sleep base with the current learner (D340), so the range,
-// oldest first, is scored with the base it leaves; a rerun of the job repeats both steps. The reconcile scored the
-// learner's window with the base in use, so when the base moved, a range shorter than that window (-days below 31)
-// starts at the window instead.
+// oldest first, is scored with the base it leaves. The first run of a model version scored the learner's window with
+// the base in use, so when the base moved (applied, reset), a range shorter than that window (-days below 31) starts
+// at the window instead. The reconcile decides once per model version: a rerun of the job, or a retry after an
+// interruption, gets the stored outcome back without rescoring the window or learning again, and widens the range
+// from it the same way, so it ends on the first run's base and rows.
 func rescoreAccount(ctx context.Context, engine *scoring.Engine, id uuid.UUID, chunks []dayRange) error {
 	if len(chunks) == 0 {
 		return nil

@@ -501,6 +501,106 @@ func (s *Store) ResetLearnedBase(ctx context.Context, id uuid.UUID) (changed boo
 	return changed, err
 }
 
+// The outcomes of a sleep-base reconciliation, as users.sleep_base_reconciled_outcome stores them (0095's CHECK).
+const (
+	BaseApplied      = "applied"      // an estimate, and the base in use moved to it
+	BaseKept         = "kept"         // an estimate, and the base in use stayed (the same value, or set by hand)
+	BaseInsufficient = "insufficient" // no estimate, and the base in use stayed
+	BaseReset        = "reset"        // no estimate, and the base in use went back to the default
+)
+
+// SleepBaseReconciled is the account's stored sleep-base reconciliation: the scoring model version it ran for and its
+// outcome, both "" before the first (0095).
+func (s *Store) SleepBaseReconciled(ctx context.Context, id uuid.UUID) (modelVersion, outcome string, err error) {
+	var m, o *string
+	err = s.pool.QueryRow(ctx, `SELECT sleep_base_reconciled_model, sleep_base_reconciled_outcome FROM users WHERE id=$1`,
+		id).Scan(&m, &o)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil || m == nil || o == nil {
+		return "", "", err
+	}
+	return *m, *o, nil
+}
+
+// BaseReconcile is what ReconcileSleepBase decides with.
+type BaseReconcile struct {
+	// Model is the scoring model version the decision is for (scoring.ModelVersion).
+	Model string
+	// Grant is the consent that admitted the account, rechecked under lockApply; nil when admission required none
+	// (the consent check not on), and then nothing is rechecked.
+	Grant *model.Consent
+	// Before and Days select the rows the estimate reads: ScoreHistory(Before, Days)'s.
+	Before string
+	Days   int
+	// Estimate is the learner on those rows: a base in minutes, or false when they cannot confirm one.
+	Estimate func([]History) (minutes int, ok bool)
+}
+
+// ReconcileSleepBase is the rescore's sleep-base decision for r.Model (scoring.ReconcileLearnedBase, D340), in one
+// transaction. It takes lockApply (the lock a withdrawal and a grant take) and reads the current consent: unless
+// r.Grant, when set, is still the current consent (the comparison UpsertDailyScore makes for its grants), nothing is
+// read or written, ErrConsentChanged. Then it locks the users row: a decision already stored for r.Model is returned
+// as it is, decided false, and nothing is written. Otherwise it reads the score rows, runs r.Estimate on them, and
+// stores, in one statement with the decision: an estimate as SetLearnedBase stores it (BaseApplied when the base in
+// use moved, else BaseKept), or no estimate as ResetLearnedBase drops one (BaseReset when the base in use moved, else
+// BaseInsufficient). Locks in DeleteUser's order: lockApply, then rows; a withdrawal takes the same two.
+func (s *Store) ReconcileSleepBase(ctx context.Context, id uuid.UUID, r BaseReconcile) (outcome string, decided bool, err error) {
+	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		outcome, decided = "", false
+		current, err := consentUnderLock(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if r.Grant != nil && !sameGrant(current, r.Grant) {
+			return ErrConsentChanged
+		}
+		// The row lock also orders this with the weekly estimate (SetLearnedBase), which takes no lockApply.
+		var m, o *string
+		err = tx.QueryRow(ctx, `SELECT sleep_base_reconciled_model, sleep_base_reconciled_outcome FROM users
+			WHERE id=$1 FOR NO KEY UPDATE`, id).Scan(&m, &o)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if m != nil && o != nil && *m == r.Model {
+			outcome = *o
+			return nil
+		}
+		hist, err := scoreHistory(ctx, tx, id, r.Before, r.Days)
+		if err != nil {
+			return err
+		}
+		// SET reads the row before the update, so sleep_base_min in a CASE is the base in use until now.
+		if minutes, ok := r.Estimate(hist); ok {
+			err = tx.QueryRow(ctx, `UPDATE users SET sleep_base_learned_min=$2, sleep_base_learned_at=now(),
+				  sleep_base_min = CASE WHEN sleep_base_manual THEN sleep_base_min ELSE $2 END,
+				  sleep_base_source = CASE WHEN sleep_base_manual THEN 'manual' ELSE 'learned' END,
+				  sleep_base_reconciled_model = $3,
+				  sleep_base_reconciled_outcome = CASE WHEN NOT sleep_base_manual AND sleep_base_min IS DISTINCT FROM $2
+				    THEN 'applied' ELSE 'kept' END
+				WHERE id=$1 RETURNING sleep_base_reconciled_outcome`, id, minutes, r.Model).Scan(&outcome)
+		} else {
+			err = tx.QueryRow(ctx, `UPDATE users SET sleep_base_learned_min=NULL, sleep_base_learned_at=NULL,
+				  sleep_base_min = CASE WHEN sleep_base_manual THEN sleep_base_min ELSE $2 END,
+				  sleep_base_source = CASE WHEN sleep_base_manual THEN 'manual' ELSE 'default' END,
+				  sleep_base_reconciled_model = $3,
+				  sleep_base_reconciled_outcome = CASE WHEN NOT sleep_base_manual AND sleep_base_min IS DISTINCT FROM $2
+				    THEN 'reset' ELSE 'insufficient' END
+				WHERE id=$1 RETURNING sleep_base_reconciled_outcome`, id, defaultSleepBase, r.Model).Scan(&outcome)
+		}
+		decided = err == nil
+		return err
+	})
+	if err != nil {
+		return "", false, err
+	}
+	return outcome, decided, nil
+}
+
 // TouchDevice records a sync from a device, with the app and OS version it
 // sent (nil keeps the stored one). Device IDs are per install, so one phone
 // used by two accounts has a row per account.
@@ -1064,7 +1164,12 @@ var hasData = "num_nonnulls(" + strings.Join(dataColumns, ", ") + ", CASE WHEN N
 
 // ScoreHistory returns stored rows in [day - n, day) by calendar date, newest first (D341).
 func (s *Store) ScoreHistory(ctx context.Context, userID uuid.UUID, day string, n int) ([]History, error) {
-	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), hrv_ms, rhr, resp_rate, strain, sleep_need_min, sleep_actual_min,
+	return scoreHistory(ctx, s.pool, userID, day, n)
+}
+
+// scoreHistory is ScoreHistory on q: the pool, or a transaction (ReconcileSleepBase).
+func scoreHistory(ctx context.Context, q querier, userID uuid.UUID, day string, n int) ([]History, error) {
+	rows, err := q.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), hrv_ms, rhr, resp_rate, strain, sleep_need_min, sleep_actual_min,
 		recovery, nap_min, sleep_start, sleep_end,
 		CASE WHEN in_bed_min > 0 THEN round(100.0 * least(sleep_actual_min, in_bed_min) / in_bed_min)::int END,
 		`+hasData+`, `+sleepInBedOnlySQL+`

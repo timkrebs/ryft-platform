@@ -2,12 +2,16 @@ package scoring
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/metrics"
+	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // The weekly sleep-baseline estimate (docs/SCORING.md → Sleep, D67).
@@ -18,11 +22,11 @@ const (
 	learnRescore = 7                  // days rescored when the baseline in use moves
 )
 
-// Outcomes of LearnBaseline (the metric's label).
+// Outcomes of LearnBaseline (the metric's label), and of ReconcileLearnedBase as the store keeps them.
 const (
-	LearnApplied      = "applied"
-	LearnKept         = "kept"
-	LearnInsufficient = "insufficient"
+	LearnApplied      = store.BaseApplied
+	LearnKept         = store.BaseKept
+	LearnInsufficient = store.BaseInsufficient
 )
 
 // LearnDue says whether the weekly estimate is due: now is the user's local
@@ -92,51 +96,74 @@ func (e *Engine) learnedBase(ctx context.Context, userID uuid.UUID, today string
 // before them ("" for a bad day).
 func LearnWindowFrom(today string) string { return addDays(today, -learnDays) }
 
+// afterReconcileWindow, nil outside tests, runs in ReconcileLearnedBase between the window's rescore and the decision.
+var afterReconcileWindow func(userID uuid.UUID)
+
 // LearnReset is ReconcileLearnedBase's outcome when a learned base the measured nights cannot confirm went back to
 // the default.
-const LearnReset = "reset"
+const LearnReset = store.BaseReset
 
-// ReconcileLearnedBase is the rescore job's first step for an account (D340). A base an older model learned may rest
-// on nights the learner no longer counts (phone estimates), and the weekly estimate keeps a stored base when it
-// finds too few nights. So the learner's window (learnDays dates through today and the day before) is rescored with
-// the base in use, and the estimate runs on those rows: a confirmed estimate is stored as LearnBaseline stores it
-// (LearnApplied, LearnKept); an unconfirmed one is dropped and an automatic base goes back to the default (LearnReset,
-// or LearnInsufficient when that changes nothing). A base set by hand is never changed. It rescores nothing else: the
-// job's range follows, scored with the reconciled base. Every step sets absolute values from the rows it reads, so a
-// retry is safe; but the window is scored with the base in use before the estimate, and that base moves recovery
-// through sleep performance, so a rerun after the range was scored with a new base reconciles from those rows and can
-// end on another base for an account whose nights sit at the recovery threshold.
+// ReconcileLearnedBase is the rescore job's first step for an account (D340), decided once per ModelVersion. A base
+// an older model learned may rest on nights the learner no longer counts (phone estimates), and the weekly estimate
+// keeps a stored base when it finds too few nights. So the learner's window (learnDays dates through today and the
+// day before) is rescored with the base in use, and the estimate runs on those rows: a confirmed estimate is stored as
+// LearnBaseline stores it (LearnApplied, LearnKept); an unconfirmed one is dropped and an automatic base goes back to
+// the default (LearnReset, or LearnInsufficient when that changes nothing). A base set by hand is never changed. It
+// rescores nothing else: the job's range follows, scored with the reconciled base.
+//
+// The outcome is stored with the base, in one statement, for ModelVersion (store.ReconcileSleepBase). A decision
+// already stored for ModelVersion is returned as it is, without the window, the estimate or a write: a retry, or a
+// rerun after the range was scored with the new base, would otherwise learn from rows scored with that base, and the
+// base moves recovery through sleep performance, so an account whose nights sit at the recovery threshold could end on
+// another base. The store checks the decision again under the row lock, so of two concurrent runs one decides. The
+// next model version reconciles afresh; the weekly LearnBaseline does not look at the decision.
+//
+// The account is admitted as a day is (ErrNoConsent); the estimate and the write run under the withdrawal lock, and
+// with the consent check on they need the grant that admitted the account to be still the current one (ErrNoConsent
+// otherwise, and nothing changes).
 func (e *Engine) ReconcileLearnedBase(ctx context.Context, userID uuid.UUID, today string) (string, error) {
-	from := LearnWindowFrom(today)
-	if from == "" {
+	from, tomorrow := LearnWindowFrom(today), addDays(today, 1)
+	if from == "" || tomorrow == "" {
 		return "", fmt.Errorf("bad day %q", today)
+	}
+	// Admission as the job checks it (Admits); the window's days count a warn-mode refusal themselves.
+	user, _, err := e.st.GetUser(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	if !e.Admits(user) {
+		return "", ErrNoConsent
+	}
+	decidedFor, outcome, err := e.st.SleepBaseReconciled(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	if decidedFor == ModelVersion {
+		e.log.InfoContext(ctx, "sleep baseline reconciled", "outcome", outcome, "repeat", true)
+		return outcome, nil
 	}
 	if err := e.ComputeRangeChunk(ctx, userID, from, today); err != nil {
 		return "", fmt.Errorf("rescore the learning window: %w", err)
 	}
-	minutes, ok, err := e.learnedBase(ctx, userID, today)
+	if afterReconcileWindow != nil {
+		afterReconcileWindow(userID)
+	}
+	// What admission required, rechecked: with the consent check on, the grant it saw; otherwise nothing.
+	var grant *model.Consent
+	if e.consent == config.ModeOn {
+		grant = user.Consent
+	}
+	outcome, decided, err := e.st.ReconcileSleepBase(ctx, userID, store.BaseReconcile{
+		Model: ModelVersion, Grant: grant, Before: tomorrow, Days: learnDays + 1,
+		Estimate: func(hist []store.History) (int, bool) { return LearnedSleepBase(today, hist) },
+	})
+	if errors.Is(err, store.ErrConsentChanged) {
+		return "", ErrNoConsent
+	}
 	if err != nil {
 		return "", err
 	}
-	var changed bool
-	outcome := LearnInsufficient
-	if ok {
-		if changed, err = e.st.SetLearnedBase(ctx, userID, minutes); err != nil {
-			return "", err
-		}
-		outcome = LearnKept
-		if changed {
-			outcome = LearnApplied
-		}
-	} else {
-		if changed, err = e.st.ResetLearnedBase(ctx, userID); err != nil {
-			return "", err
-		}
-		if changed {
-			outcome = LearnReset
-		}
-	}
 	// Not the minutes: a person's usual sleep is a health value.
-	e.log.InfoContext(ctx, "sleep baseline reconciled", "outcome", outcome)
+	e.log.InfoContext(ctx, "sleep baseline reconciled", "outcome", outcome, "repeat", !decided)
 	return outcome, nil
 }

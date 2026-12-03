@@ -285,9 +285,9 @@ func TestServiceRoleGrants(t *testing.T) {
 			t.Errorf("%s %s %s.%s: %v, want %v", c.role, c.priv, c.table, c.col, has, c.want)
 		}
 	}
-	// scoring writes the learned sleep baseline (0013), nothing else of a user.
+	// scoring writes the learned sleep baseline (0013) and the rescore's decision on it (0095), nothing else of a user.
 	for col, want := range map[string]bool{"sleep_base_min": true, "sleep_base_source": true, "sleep_base_learned_min": true,
-		"sleep_base_learned_at": true, "sleep_base_manual": false, "tz": false, "max_hr": false, "email": false} {
+		"sleep_base_learned_at": true, "sleep_base_reconciled_model": true, "sleep_base_reconciled_outcome": true, "sleep_base_manual": false, "tz": false, "max_hr": false, "email": false} {
 		var has bool
 		if err := pool.QueryRow(ctx, `SELECT has_column_privilege('ryft_scoring', 'public.users', $1, 'UPDATE')`, col).Scan(&has); err != nil {
 			t.Fatal(err)
