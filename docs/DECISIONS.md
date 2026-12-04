@@ -10932,6 +10932,24 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
     mean balance, so it now says "over the last 3 days your balance against your plan averaged −640 kcal/day" and cites
     `fuel_low.value`; the validator keeps only that wording (COACH VC2, VC3).
   - **Retention 400 days waits on the owner** (the architect proposes 90); marked in COACH and API.md, unchanged.
+- **Amended by Codex r2 on #330** (the last round, before anything was served):
+  - **No note in a status lookback: `recent_pause`.** A status shapes later days too: `ref(d)` reads D332's
+    protective plan, so the fuel term over D − 3 … D − 1, `underfueled_yesterday`, the tag, `eat_to_plan`, `fuel.delta`
+    and `yesterday`, and through `fuel_low` the stance, the range and the deficit, carry a sick day for three days.
+    None can be made status-independent without describing a brief other than the user's, so when today or one of
+    the three days before it is *shaped* (a counted status, D332's protective variant, or the plan's own
+    `protective`), the gateway sends nothing for today and the brief serves `unavailable` with the new open
+    `unavailable_reason` `recent_pause` (after `stance_paused` in the user's order); decision rows follow the same
+    lookback. Pinned: COACH SD1–SD7 (the sick day at D − 1, D − 2, D − 3, D − 4, D − 10). **Alternatives not taken:**
+    recomputing the fuel fields against the status-independent plan for the model (the note would then describe
+    numbers the user's brief does not show, and the stance could differ); sending the day with the fuel fields
+    stripped (the stance and the range still carry `fuel_low`).
+  - **The export ignores the feature map.** `coach.note` absent closes `POST /v1/coach/note`, never
+    `GET /v1/coach/notes`, which keeps exporting retained notes (GW8).
+  - **Fuel claims:** the Average phrase says "across the ⟨n⟩ days you logged in full" (`fuel_low.days` counts the
+    qualifying days of D − 3 … D − 1, not a span: with D − 2 incomplete the mean is over D − 3 and D − 1);
+    "your intake is under your plan" needs `fuel_low` in `reasons` with a negative value; "your fuel is low for your
+    training" is the phrase for the other triggers (`avail`, the tag). Pinned: VC9, VC10.
 - **What moves.** Nothing: docs and wire types (`model.CoachPlus`, `CoachNote`, `CoachNoteSegment`, the field
   `CoachBrief.plus`, served `null`). No stored number, no scoring-model version, no rescore, no migration (the model
   freeze of 13 December – 1 January is untouched).
@@ -10997,6 +11015,13 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   `declined` stays unconditional: no revision, flag, gate or policy check. Pinned: COACH AC1–AC6.
   **Alternatives not taken:** a timestamp from the client (clocks), the choice's `decided_at` as the revision (it
   does not exist before the first choice, and two choices can share a second).
+- **Amended by Codex r2 on #330: `revision` is optional raw JSON.** The Go wire type decoded it as `*string`, so a
+  numeric revision failed the decode before the `declined` rule, and the schema required the key the Swift mirror
+  omits when `nil`. `AIConsentPost.Revision` is now `json.RawMessage` with `omitempty` (schema: not required, any
+  JSON); only `GrantRevision()` interprets it, for a `granted`, as a string of 1–64 characters without a control
+  character (else `422`). A `declined` with no revision, `null`, a number, an object or 10,000 characters decodes and
+  is `204`. Pinned: `model` tests (`TestAIConsentPostDeclinedDecodesAnyRevision`, `…GrantRevision`,
+  `…OmitsNilRevision`), the Swift fixture check, AC3 and AC4.
 - **What moves.** Docs and wire types (`model.AIConsent`, `AIConsentPost` with `revision`, the fields
   `User.ai_consent` and `User.ai_consent_revision`, served `null`). No migration in C1; C2 adds the table and the
   route.
@@ -11064,6 +11089,15 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
     the Latin script; V4–V8 and the new V10 run on the rendered note; V10 keeps a claim only as a phrase of the claim
     lexicon whose condition holds on the input, and discards a claim word outside it; V7 requires the rest-day pair
     (less carbohydrate, protein unchanged) when `fuel` is served. Pinned: VC1–VC8.
+- **Amended by Codex r2 on #330:**
+  - **The delivery names its record.** The message carried only the account and the day, so a worker resolving it
+    that way could pick up a record made after a withdrawal, a regrant and a new same-day request, and both grant
+    checks would pass. The dispatch message now carries the pending record's random id (internal, never logged next
+    to the account), the worker resolves the work by that id only, and a delivery whose record is gone is
+    acknowledged with nothing sent or written. Pinned: GW9.
+  - **G9 covers the status lookback** (D366's amendment, COACH section 5): the replacement of the r1 rule that sent
+    the day after a status or protective day without `fuel.delta` and `yesterday` but kept its `fuel_low`, which
+    still read the protective plan.
 - **What moves.** Docs only (`docs/COACH.md`). No service, Terraform, secret or migration in C1.
 - **Rollback.** Revert.
 

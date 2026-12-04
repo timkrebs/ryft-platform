@@ -98,3 +98,15 @@ day-after's guardrail `changed: deficit_paused` still pointed at the left-out da
 fixture checked too little (low). Fixed: those rows drop `deficit_paused` from `changed` (and `fuel.delta`,
 `yesterday`), `reasons` is an allow-list of codes, the third fixture checks every forbidden string; the privacy line
 adds "nor what they changed in the day after".
+
+## Codex r2 (2026-12-04, the architect's; the last round)
+
+| # | Sev | Finding | Holds? | Amendment |
+| --- | --- | --- | --- | --- |
+| 1 | high | Later days carry a status: `ref(d)` reads D332's protective plan, so `fuel_low`, `underfueled_yesterday` and the three-day fuel term (and through them the stance, range and deficit) keep a sick day for three days | Yes (`SCORING.md` → `ref(d)`, Fuel term) | COACH §5: a *shaped* day (counted status, protective variant, plan reason `protective`); the status lookback d − 3 … d; any shaped day in today's lookback → no call, `unavailable` `recent_pause` (new open value, API.md + Swift); decision rows by the same lookback; fields outside it listed (load, recovery, `avail`, confidence…). SD1–SD7 (D − 1, D − 2, D − 3, D − 4, D − 10, journal-sick, recheck) |
+| 2 | high | The delivery carries only account and day; an old message could drive a replacement record | Yes (COACH §7 "Pub/Sub carries the account and the day") | COACH §3 "The delivery names its record": the pending id in the message, resolved by id only; a gone record → ack, nothing sent. GW9 |
+| 3 | high | `revision *string` fails on a number; schema requires the key; Swift omits nil | Yes (`model.AIConsentPost`, snapshot) | `json.RawMessage` `omitempty`, `GrantRevision()` (1–64 chars, no control char) for `granted` only; schema regenerated; Go tests for absent/null/number/object/10k and the omit; Swift fixture check for an omitted key; API.md examples (absent, numeric) |
+| 4 | medium | "over the last ⟨n⟩" false when D − 2 incomplete; below-plan signal phrase approved from `fuel_low` alone | Yes (`days3` counts qualifying days; the fuel term fires from `avail`/tag) | Average: "across the ⟨n⟩ days you logged in full"; "under your plan" needs `fuel_low` in `reasons` with a negative value; "your fuel is low for your training" for the other triggers; trigger words widened. VC9, VC10; the ready example and its Swift check |
+| 5 | medium | The absent key's "the routes 404" hides the export | Yes (API.md overview) | Names `POST /v1/coach/note` only; `GET /v1/coach/notes` keeps exporting (API.md, COACH §3); GW8 asserts it |
+
+No Codex r3 (the brief); the architect reads the diff.

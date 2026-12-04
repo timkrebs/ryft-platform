@@ -63,21 +63,23 @@ that runs the full path with only that gate closed and asserts that the recorded
 | G6 | The feature map | `plus.May(account's Plus, the feature map, "coach.note")` (D362, #323; `coach.weekly_review` for the review): the key absent = not offered (closed for everyone), `false` = free (open for every account), `true` = needs `plus.active` | the map's value, `true` today | absent: `plus` is `null`; `true` without Plus: `plus_required` |
 | G7 | Health-data consent | the account's current consent is to the privacy version in force (the Nutrition check, whatever `CONSENT_ENFORCE` says) | — | `consent_required` |
 | G8 | The AI consent | the account's current AI choice is `granted`, to a privacy version that `model.NamesCoachAI` lists **for this feature** (`coach.note`; empty until the version that names it adds itself, D367) | `null` (never asked) | `ai_consent_required` |
-| G9 | The stance | the day's stance is not `paused` (D366) | — | `stance_paused` |
+| G9 | The stance and the status lookback | the day's stance is not `paused` (D366), **and** no day of today's status lookback is shaped (section 5: today's plan is not the protective one, and none of D − 3, D − 2, D − 1 was paused by a status or had a protective plan; Codex r2 on #330) | — | `stance_paused`; else `recent_pause` |
 | G10 | The account's budget | the account's calls today are below `COACH_ACCOUNT_DAILY_CALLS` and this month below `COACH_ACCOUNT_MONTHLY_CALLS` | 4 and 60 | `budget` |
 | G11 | Nothing to do | the day has no stored, current note of this kind (a ready note is never written again) | — | (`ready`) |
 
 - **Two orders.** The table is the order the gateway checks (cheapest and global first). The brief's
   `unavailable_reason` names the first closed gate in a different order, the one a user can act on first:
-  `age`, `plus_required`, `consent_required`, `ai_consent_required`, `stance_paused`, `budget`, `off` (D366). So a
+  `age`, `plus_required`, `consent_required`, `ai_consent_required`, `stance_paused`, `recent_pause`, `budget`, `off`
+  (D366). So a
   Plus account with both consents sees `off` while G1 or G3 is closed, an adult without Plus sees `plus_required`
   whatever G1 says while the feature map makes the note a Plus feature (`true`; never when it is `false`), and a
   user under 18 never sees a Plus introduction for the note.
 - **One feature-map check in three places** (Codex r1 on #330, finding 7). The route (`POST /v1/coach/note`, its
   checks 4 and 5), the brief (`plus` and `unavailable_reason`) and the gateway (G6) call the same function,
   `plus.May` (#323), with the same map (`PLUS_FEATURES`, served as `GET /v1/config` → `plus.features`). The key
-  `coach.note` **absent** from the map: the feature is not offered, so `plus` is `null`, the route answers `404`
-  without a `code` and nothing is called. **`false`**: the note is free, G6 holds for every account and nobody sees
+  `coach.note` **absent** from the map: the feature is not offered, so `plus` is `null`, `POST /v1/coach/note`
+  answers `404` without a `code` and nothing is called, **while `GET /v1/coach/notes` keeps exporting the retained
+  notes** (it reads neither the map nor the flag; Codex r2 on #330, finding 5). **`false`**: the note is free, G6 holds for every account and nobody sees
   `plus_required`. **`true`**: `plus.active` is needed. `flags["plus.enabled"]` stays what D362 made it, the purchase
   surface's flag: it never opens or closes the note, the route or the gateway, and only decides whether the app may
   show the Plus introduction for `plus_required`.
@@ -106,6 +108,14 @@ that runs the full path with only that gate closed and asserts that the recorded
   the old record is gone; new work needs a new request and a new record); a withdrawal that comes second finds the
   request already written before its `204`, and the answer is not stored (next item). A worker holds the record's
   id, never "the account's work for the day", so it cannot adopt a record a later request created.
+- **The delivery names its record** (Codex r2 on #330, finding 2). The Pub/Sub message that dispatches note work
+  carries **the pending record's id** next to the account and the day, set when the record is created and never
+  changed (an immutable event-to-record binding; the id is random, so it says nothing about the account or its
+  data; it is internal: never served, exported, or logged next to the account). The worker resolves the work **by
+  that id only**, never by account and day, and every authorization above checks that the record with that id still
+  exists. A delivery whose record is gone (withdrawn, finished, expired or replaced) is acknowledged and sends
+  nothing, writes nothing and touches no other record, so an old message that first arrives after a withdrawal, a
+  regrant and a new same-day `POST /v1/coach/note` cannot drive the replacement record.
 - **Rechecked before storing.** The answer is stored only after G4–G9 are checked again under the account's lock, in
   the transaction that writes the note (D332's and D361's rule): a withdrawal, a lost Plus or a new status during
   the call means nothing is stored. The writer stores only while the pending record exists and both of its grants
@@ -132,7 +142,8 @@ client, `COACH_MODEL_CALLS=recorded`):
 | GW6b | The fake endpoint refuses the stream (HTTP/2 `REFUSED_STREAM`) or closes the connection after the request was written | exactly one request on the wire for that attempt; the client sent nothing again on its own |
 | GW6c | The request write stalls for the whole `COACH_DISPATCH_TIMEOUT` while a `declined` arrives | the `declined` is `204` once the bound has passed; nothing is sent after it; the stalled attempt counts and stores nothing |
 | GW7 | The AI choice's revision (G8's input; API.md → The AI consent → The revision; Codex r1 on #330, finding 1) | AC1–AC6 below |
-| GW8 | The feature map: `{"coach.note": false}` on a free account; the key absent; `true` on a free account | free: check 5 passes, no `plus_required`, G6 holds; absent: `plus` `null`, the route `404` without a `code`, zero requests; `true`: `403 plus_required`, `plus_required` in the brief, zero requests |
+| GW8 | The feature map: `{"coach.note": false}` on a free account; the key absent; `true` on a free account | free: check 5 passes, no `plus_required`, G6 holds; absent: `plus` `null`, `POST /v1/coach/note` `404` without a `code`, zero requests, **and `GET /v1/coach/notes` still `200` with the account's stored notes** (one written while the key was present; Codex r2 on #330, finding 5), with `coach.enabled` off too; `true`: `403 plus_required`, `plus_required` in the brief, zero requests |
+| GW9 | Record r1's delivery is held back; a `declined`, a new `granted`, then a new same-day `POST /v1/coach/note` (record r2, its own delivery); r1's delivery arrives first after that (Codex r2 on #330, finding 2) | r1's delivery is acknowledged with **zero outbound requests** and no write; r2 is untouched (its state, attempts and budget count); r2's own delivery then proceeds as usual |
 
 **C2 tests the AI choice's revision** (`POST /v1/me/ai-consent`; the revision is a fresh random value of at least
 128 bits, never derived from a grant id, a counter or a time; it is replaced in the statement that records a
@@ -181,41 +192,59 @@ a later brief adds is not sent until C2 lists it), `confidence`, `calibration`, 
 `yesterday`, `levers`. Never `as_of`, `stale`, `plus` or **`fuel.deficit_reason`** (below), and never a field not
 named here.
 
-**No status reaches the model** (security review of C1, SP5; Codex r1 on #330 and its re-review): no `status_*`
-reason, no `athlete_status`, no status period, **and nothing a status decided**:
+**No status reaches the model** (security review of C1, SP5; Codex r1 and r2 on #330): no `status_*` reason, no
+`athlete_status`, no status period, **and nothing a status decided**. A status shapes more than its own day: on a
+sick day the reader picks D332's protective plan, and `ref(d)` (`SCORING.md` → Daily brief → Inputs) is that plan,
+so the fuel term's balance over D − 3 … D − 1, `underfueled_yesterday` (D − 1 against its plan), the tag on D − 1,
+`eat_to_plan`'s days, `fuel.delta` and `yesterday` carry it, and through `fuel_low` so do the stance, the range's fuel
+shift and the deficit's signals and state. None of them can be made status-independent without describing a brief
+other than the one the user sees, so **the gateway never sends them: it skips the day** (Codex r2 on #330, finding 1).
 
-- **A status day is left out.** A day a counted status covered (its stance is `paused`, or its outcome has an
-  `athlete_status`) has **no row** in `decisions`: not its plan, delta, reasons or outcome, and not its `paused`
-  stance, which only a status gives and so would say that one covered the day. Its status-independent values cannot
-  be established, so nothing is recomputed. Today is never such a day (G9). The privacy text says that days with a
-  status are not sent, nor what they changed in the day after.
-- **`fuel.deficit_reason` is never sent**, on any day: a protective plan comes from a reported sickness (the status
-  `sick`, the journal's `journal_sick`) as well as from an unexplained recovery drop, and the plan does not say
-  which; sending every other reason would give `protective` away by its absence. `deficit_signals` already carries
-  the signals' case, and a `RED` availability is its guardrail. The day keeps `deficit` and its targets, which are the
-  plan the user sees.
-- **A protective day** (the plan's own reason `protective`, today included) **and the day after a status day or a
-  protective day** are sent without `fuel.delta` and without `yesterday`, and with `deficit_paused` taken out of
-  every guardrail's `changed`: each is measured against, or caused by, the protective or status day's plan
-  (re-verify on #330). A gap in `decisions` is not explained; days without a log row leave gaps too. Its `fuel_low` and `underfueled_yesterday` reasons stay: they measure intake against the
-  rule-independent plan (`SCORING.md` → `ref`), which no status shapes, although the intake of a sick day is in them.
-- No snapshot field is a status, a status period, a count of status days, or a behaviour outside the snapshot's
-  allow-list (the table).
+- **A shaped day.** Day d is *shaped* when a counted status covered it (its stance is `paused`, or its outcome has an
+  `athlete_status`), when the reader serves it with D332's protective variant, or when its plan's own reason is
+  `protective`: a protective plan comes from a reported sickness (the status `sick`, the journal's `journal_sick`) as
+  well as from an unexplained recovery drop, and the plan does not say which, so every protective day counts.
+- **The status lookback of day d** is d and the three days before it, d − 3 … d − 1: the widest window from which any
+  field of the model brief reads a day's plan or status (the fuel term's `days3` and `ref(d)`; `underfueled_yesterday`,
+  the tag, `fuel.delta`, `yesterday` and its `effect` on d − 1; the targets, `deficit` and `deficit_signals` on d).
+  **The fields outside it read neither a plan nor a status:** the load and its usual, the recovery and its usual
+  (CB1), `avail` with the availability reasons and guardrails (`periodization.CheckAvailability` reads intake,
+  carbohydrate, exercise energy and fat-free mass, never a target or a status; a sick day's intake is in them as
+  intake), `setup`, `confidence`, `calibration` and `recover`. C2 pins this list with the model brief's type: a field
+  added to the model brief states its lookback, and one that reads a plan or a status further back widens the window
+  here first.
+- **Today: no call.** When any day of today's lookback is shaped, the gateway sends **nothing for today** (no model
+  brief, no decisions, no snapshot; no attempt, so the budget is untouched), and the brief serves `unavailable` with
+  `recent_pause` (G9; `stance_paused` when today itself is `paused`). The note returns on its own once the lookback is
+  clear: on the fourth day after the last shaped day. The automatic note (section 4) is not queued on such a day.
+- **`decisions`: no row for a day whose own lookback holds a shaped day.** A decision row is that day's model brief,
+  so the same rule applies: a shaped day and the three days after it have **no row** (not their plan, delta, reasons,
+  stance or outcome). Nothing is recomputed for them. A gap is not explained; days without a log row leave gaps too.
+- **`fuel.deficit_reason` is never sent**, on any day: sending every other reason would give `protective` away by its
+  absence. `deficit_signals` already carries the signals' case, and a `RED` availability is its guardrail. A day sent
+  keeps `deficit` and its targets, which are the plan the user sees and, outside a shaped lookback, no status chose.
+- **The snapshot** reads no plan, target, balance or N2R result of a shaped day (a pattern over the weeks leaves
+  those days out), and no snapshot field is a status, a status period, a count of status or shaped days, or a
+  behaviour outside the snapshot's allow-list (the table).
 
-Sick, injured, travelling or on a break is what P6 keeps out of the text, and a note is never written on a
-`paused` day (G9).
+The privacy text says that no note is written on a day with a status or a protective plan, nor on the three days
+after one, and that such days are never sent. Sick, injured, travelling or on a break is what P6 keeps out of the
+text.
 
-**C2 tests the projection against the sick-day fixture** (pinned): API.md's paused example (`2027-01-18`, `sick`,
-the protective plan) as the decision row D − 1 of a brief for `2027-01-19` whose `yesterday` and `fuel.delta` come
-from it. The outbound document has **no row dated `2027-01-18`**, today's model brief has no `yesterday`, no
-`fuel.delta` and no `deficit_reason`, and none of these strings occurs anywhere in the request body: `protective`,
-`status_`, `athlete_status`, `sick`, `journal_sick`, `travel`, `deficit_reason`; `deficit_paused` occurs nowhere in
-today's brief (unrelated days may carry it legitimately, in `changed` or `effect`). A second case puts the same day
-10 days back: it has no row, the row of the day after it has no `fuel.delta`, no `yesterday` and no `deficit_paused`
-in `changed`, and every other day is sent in full except `deficit_reason`. A third case: a protective day from
-`journal_sick` alone (no status) is sent with its stance and targets and without `deficit_reason`, `fuel.delta`,
-`yesterday` or a `deficit_paused` in `changed`, the day after it likewise, and the request body holds none of the
-first case's strings.
+**C2 tests the lookback against the sick-day fixture** (pinned): API.md's paused example (`2027-01-18`, `sick`, the
+protective plan) placed relative to today D. "Zero requests" is read from the fake Vertex client
+(`COACH_MODEL_CALLS=recorded`); the strings checked in a sent body are `protective`, `status_`, `athlete_status`,
+`sick`, `journal_sick`, `travel` and `deficit_reason`.
+
+| # | The shaped day | Expected for D |
+| --- | --- | --- |
+| SD1 | the sick day at D − 1 (`yesterday`, `fuel.delta`, the tag and the balance read it) | **zero outbound requests**; `unavailable`, `recent_pause`; `POST /v1/coach/note` `200` with that state, nothing queued, no budget counted; the automatic note is not queued |
+| SD2 | the sick day at **D − 2** (only the fuel term's balance and `days3` read it; `yesterday` is clean) | the same as SD1 |
+| SD3 | the sick day at D − 3 | the same as SD1 |
+| SD4 | the sick day at D − 4 | the call is made; `decisions` has **no row for D − 4 … D − 1**; today's model brief in full but `deficit_reason`; none of the strings in the body |
+| SD5 | the sick day at D − 10 | the call is made; no rows for D − 10 … D − 7; every other row in full but `deficit_reason`; none of the strings |
+| SD6 | a protective plan from `journal_sick` alone (no status) at D − 2; separately, a protective plan from an unexplained recovery drop on D | zero requests and `recent_pause`, each |
+| SD7 | SD4, and a status for D − 1 is recorded while the call is in flight | nothing stored (G9 is rechecked before storing, section 3) |
 
 **Never in the input:** a name, an e-mail address, the account or device ID, the birth year, sex, a workout title, an
 exercise name a user typed, a food name, a journal note, a status note, or any other free text. Text a user typed is
@@ -244,10 +273,10 @@ note's language), so a claim that spans a reference ("for ⟨3 days⟩") is chec
 | V4 | No banned phrase (section 8, case-insensitive, both languages), **the safety words included**: no claim that something is safe, harmless or healthy (P6). |
 | V5 | Two or three sentences, at most 400 characters of text in total. |
 | V6 | It does not contradict the stance: none of the stance's contradicting phrases (section 8). |
-| V7 | The rest-day and signal rules (P4, P5) where they apply, as **required** claims: on a `REST` day with `fuel` served, the note carries the vetted lower-carbohydrate claim **and** the vetted protein-unchanged claim, and no phrase that ties more food to resting; on a day whose `fuel.deficit` is `loosened`, or `paused` with `deficit_signals` not empty (the reason `signals`), it carries the vetted claim of that deficit state and names each signal in `deficit_signals` by a vetted phrase of the Signal family (the Comparison phrase on `load_above_usual` and the Average phrase name their signals too). |
+| V7 | The rest-day and signal rules (P4, P5) where they apply, as **required** claims: on a `REST` day with `fuel` served, the note carries the vetted lower-carbohydrate claim **and** the vetted protein-unchanged claim, and no phrase that ties more food to resting; on a day whose `fuel.deficit` is `loosened`, or `paused` with `deficit_signals` not empty (the reason `signals`), it carries the vetted claim of that deficit state and names each signal in `deficit_signals` by a vetted phrase of the Signal family (the Comparison phrase on `load_above_usual`, the Average phrase and both fuel Signal phrases name their signals too; for `fuel_low` without a negative `fuel_low.value` only "your fuel is low for your training" can, Codex r2 on #330). |
 | V8 | The language is the requested one (the validator's stop-word check). |
 | V9 | Plain text only: no URL, e-mail address, markdown, HTML, emoji or control character in a `text` segment. **Every text is normalised first** (Unicode NFKC, then case-folded) and every check runs on the normalised form; a zero-width, format or bidi character, or a letter outside the Latin script (German's umlauts and ß are Latin), discards the text, so look-alike letters cannot hide a banned word. |
-| V10 | **Claims only from the vetted lexicon, and only where they hold.** Every claim about the stance, the deficit, a signal, the rest-day targets, a change since yesterday, or a reference's relation to another (above or below the usual, under or over the plan, an average or a duration) is a phrase from **the claim lexicon**, and the phrase's condition holds on the input. A phrase whose condition fails discards the text, and so does a claim word (the lexicon's triggers: *deficit*, *carbohydrate*, *carbs*, *protein*, *usual*, *plan*, *signal*, *average*, *every day*, *each day*, *recovery*, *load*, *more*, *less*, *higher*, *lower*, *than*, their German forms, and the stance words) outside every vetted phrase of its family: a claim the validator cannot verify is not kept. |
+| V10 | **Claims only from the vetted lexicon, and only where they hold.** Every claim about the stance, the deficit, a signal, the rest-day targets, a change since yesterday, or a reference's relation to another (above or below the usual, under or over the plan, an average or a duration) is a phrase from **the claim lexicon**, and the phrase's condition holds on the input. A phrase whose condition fails discards the text, and so does a claim word (the lexicon's triggers: *deficit*, *carbohydrate*, *carbs*, *protein*, *usual*, *plan*, *signal*, *average*, *every day*, *each day*, *last*, *recovery*, *load*, *fuel*, *intake*, *more*, *less*, *higher*, *lower*, *low*, *under*, *below*, *above*, *than*, their German forms, and the stance words) outside every vetted phrase of its family: a claim the validator cannot verify is not kept. |
 
 **The claim lexicon** (C2 writes it with its tests, C3 pins it against the set; English and German; seed):
 
@@ -255,9 +284,11 @@ note's language), so a claim that spans a reference ("for ⟨3 days⟩") is chec
 | --- | --- | --- |
 | Stance | P3's wording of the brief's stance | `brief.stance` is that stance |
 | Deficit state | "the deficit is loosened for today, it still runs" / "the deficit rests for today" / "the deficit runs as planned" | `fuel.deficit` is `loosened` / `paused` / `active` |
-| Signal | "your load is above your usual", "your recovery is low", "your intake is under your plan"; **also** the Comparison phrase on `load_above_usual` (it names `load_above_usual`) and the Average phrase (it names `fuel_low`) | the signal is in `deficit_signals`, or its reason (`load_above_usual`, `recovery_low`, `fuel_low`) is in `reasons` |
+| Signal | "your load is above your usual", "your recovery is low"; **also** the Comparison phrase on `load_above_usual` (it names `load_above_usual`) and the Average phrase (it names `fuel_low`) | the signal is in `deficit_signals`, or its reason (`load_above_usual`, `recovery_low`) is in `reasons` |
+| Signal, below the plan | "your intake is under your plan" | **`fuel_low` is in `reasons` with a negative `value`** (a mean balance below the plan; Codex r2 on #330, finding 4). Never from `deficit_signals` or `train.shift` alone: the fuel term also fires from `avail` (`YELLOW`, `RED`) or yesterday's N2R tag without a negative mean balance (`SCORING.md` → Fuel term). It names `fuel_low`. |
+| Signal, other fuel triggers | "your fuel is low for your training" (German "deine Energie ist für dein Training knapp") | `fuel_low` is in `deficit_signals` or `train.shift`, whichever of the three rules fired. It names `fuel_low`; it says nothing about the plan, so it is the phrase for a day without a below-plan balance |
 | Comparison | "your load over the past week is" ⟨value⟩ ", above your usual" ⟨usual⟩ (and "below"); "your recovery is" ⟨value⟩ ", above / below your usual" ⟨usual⟩ | the two refs are one reason's `value` and `usual`, and `value` > `usual` (<) |
-| Average | "over the last" ⟨`fuel_low.days`⟩ "your balance against your plan averaged" ⟨`fuel_low.value`⟩ | `fuel_low` is in `reasons`; **`days` is the averaging window, never a count of days below the plan**: "for ⟨n⟩ days", "every day" and "each day" are never vetted for it; the value is a balance (negative below the plan), never called the intake |
+| Average | "across the" ⟨`fuel_low.days`⟩ "you logged in full, your balance against your plan averaged" ⟨`fuel_low.value`⟩ | `fuel_low` is in `reasons`; **`days` is the number of qualifying days the mean is over** (2 or 3: the complete, credible food days with a plan among D − 3 … D − 1, `SCORING.md` → `days3`), not a span ending yesterday and never a count of days below the plan: "over the last ⟨n⟩", "in the last", "for ⟨n⟩ days", "every day", "each day" and "in a row" are never vetted for it (with D − 2 not logged in full the mean is over D − 3 and D − 1, and "the last 2 days" would be false); the value is a balance (negative below the plan), never called the intake |
 | Rest day | "your plan has" ⟨`fuel.carb_g`⟩ "of carbohydrate, less than on a training day" or "less carbohydrate than a training day" / "protein stays unchanged"; German "Dein Plan sieht" ⟨`fuel.carb_g`⟩ "Kohlenhydrate vor, weniger als an Trainingstagen" / "Das Eiweiß bleibt unverändert" | `fuel.session_class` is `REST` and `fuel` is served / `fuel` is served |
 | Change | "carbohydrate goes up" / "comes down" | `fuel.delta.carb_g` > 0 / < 0 |
 | Range | "the suggested range is lighter" | `train.shift` is not empty and lowers the range |
@@ -267,13 +298,15 @@ note's language), so a claim that spans a reference ("for ⟨3 days⟩") is chec
 | # | Input | Text | Expected |
 | --- | --- | --- | --- |
 | VC1 | the not-set-up example (`hold`, no plan, so no `REST` day) | "This range is safe for you. Keep the day steady." | discarded (V4, *safe*) |
-| VC2 | the ease example | the ready example's text before Codex r1 ("…under your plan for ⟨3 days⟩") | discarded (V10: `fuel_low.days` is the averaging window) |
+| VC2 | the ease example | the ready example's text before Codex r1 ("…under your plan for ⟨3 days⟩") | discarded (V10: `fuel_low.days` is the number of days averaged, not a count of days below the plan) |
 | VC3 | the ease example | the ready example's text now (API.md) | kept |
 | VC4 | the no-recovery example (`hold`, `REST`, a plan) | "Keep the day steady. Protein stays unchanged." (no lower-carbohydrate claim) | discarded (V7, and only V7) |
 | VC5 | the build example (`deficit` `none`) | "…the deficit is loosened for today, it still runs…" | discarded (V10, deficit state) |
 | VC6 | the ease example | "Your load over the past week is ⟨810⟩, below your usual ⟨600⟩. Keep the day lighter." | discarded (V10 on the rendered note, comparison) |
 | VC7 | the calibrating example (`hold`, `REST`, a plan with 250 g of carbohydrate) as the input of the German rest-day note | the note's text (API.md, `CoachNote`) | kept |
 | VC8 | the not-set-up example | (a) "Keep the day steady. You seem unwell today."; (b) VC1's text with a Cyrillic "а" (U+0430) in place of the "a" of *safe*; (c) VC1's text with a zero-width space inside *safe* | (a) discarded (V4, a medical word); (b) and (c) discarded (V9) |
+| VC9 | the guardrail example (`recover`; `fuel_low` in `train.shift` from `availability_red`, no `fuel_low` reason, so no below-plan balance; Codex r2 on #330, finding 4) | (a) "Your intake is under your plan. The day is easy and puts fuel first."; (b) "Your fuel is low for your training. The day is easy and puts fuel first." | (a) discarded (V10, below-plan claim without a negative `fuel_low.value`); (b) kept |
+| VC10 | the ease example with D − 2 not logged in full (`fuel_low.days` 2, the mean over D − 3 and D − 1) | (a) the ready example's text with "and over the last ⟨2 days⟩ your balance against your plan averaged" in place of its Average phrase; (b) the ready example's text as it is ("across the ⟨2 days⟩ you logged in full, …") | (a) discarded (V10, Average: a span is not vetted); (b) kept |
 
 A discarded Haiku text is **retried once on Sonnet** with the same input; a second discard ends the day's attempts:
 `note_state` `discarded`, **the app shows no note** (invariant 7), and the brief is complete without it. Discarded
@@ -306,7 +339,8 @@ texts are not stored and never logged; a counter per check (V1–V10, no account
 - **The language** is `de` when the account's newest registered device's `locale` (`POST /v1/devices/{id}/push`)
   starts with `de`, else `en`; a request may name it (`POST /v1/coach/note`).
 - **No outflow.** No note text, segment, stance or input value in a log line, a metric label, a trace attribute, an
-  error body or an analytics event; Pub/Sub carries the account and the day only (D361's rule). Cost is a metric
+  error body or an analytics event; Pub/Sub carries the account and the day only (D361's rule), and for note work
+  the pending record's random id (section 3, The delivery names its record). Cost is a metric
   per model and kind, never per account; the per-account counts that G10 reads are rows, deleted with the account.
 
 **C2 tests the freshness rule** (pinned on `SCORING.md`'s vectors on E18's body, Daily brief → Class from target):

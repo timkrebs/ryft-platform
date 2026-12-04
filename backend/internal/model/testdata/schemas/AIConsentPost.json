@@ -11,15 +11,13 @@
       "type": "string"
     },
     "revision": {
-      "nullable": true,
-      "type": "string"
+      "description": "raw JSON"
     }
   },
   "required": [
     "app_version",
     "choice",
-    "policy_version",
-    "revision"
+    "policy_version"
   ],
   "title": "AIConsentPost",
   "type": "object"

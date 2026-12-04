@@ -20,6 +20,14 @@
   sick-day projection, N1–N3, VC1–VC8. Re-reviewed by code-reviewer and security-privacy-reviewer; their findings
   (snapshot behaviours allow-listed, status days left out, `deficit_reason` never sent, no client resend, HMAC
   fingerprint, text normalisation) are in the same commit.
+- **Codex r2 (2026-12-04, the last round): 5 findings, all hold, amended in place** (D366–D368): no model call while
+  today or one of the three days before it is a status or protective day (new open `unavailable_reason`
+  `recent_pause`; decision rows follow the same lookback; COACH SD1–SD7, the sick day at D − 1 … D − 4 and D − 10); the
+  dispatch message carries the pending record's id (GW9); `AIConsentPost.revision` is optional raw JSON, bounded only
+  for a `granted` (Go tests, schema, Swift check); the fuel claims "across the ⟨n⟩ days you logged in full",
+  below-plan wording only with a negative balance, "your fuel is low for your training" for the other triggers
+  (VC9, VC10); the absent `coach.note` key closes only `POST /v1/coach/note`, the export stays (GW8). `origin/main`
+  (#324) merged in; #324's "No field asks the entitlement" now says "except `plus` (D366)".
 - **Owner calls pending:** no note on `paused` days; a stored `declined`; note retention (400 days stands, the
   architect proposes 90).
 - **Open:** C2 (the service; serves CB1's recovery `usual` and CB3's `source`), C3 (test set), C4 (app). The owner:

@@ -176,11 +176,12 @@ if let n = readyPlus.note {
         if let t = s.text { expect(t.rangeOfCharacter(from: .decimalDigits) == nil, "note: a text segment holds no digit") }
     }
     let refs = n.segments.filter { $0.ref != nil }
-    // Codex r1 on #330: fuel_low.days is the averaging window, so the note cites the average (fuel_low.value) over it.
+    // Codex r1 and r2 on #330: fuel_low.days counts the qualifying days averaged, so the note cites the average
+    // (fuel_low.value) across them, never a span ("over the last").
     expect(refs.count == 4 && refs[0].value == 810 && refs[0].unit == .loadWeekly && refs[1].value == 600 && refs[2].value == 3 && refs[2].unit == .days && refs[3].value == -640 && refs[3].unit == .kcalPerDay, "plus ready: the refs 810, 600 load_weekly, 3 days and -640 kcal_per_day")
     // Rendered the way the app does: the text and the values, in order (no unit words here: the app adds them).
     let plain = n.segments.map { $0.text ?? String(Int($0.value ?? 0)) }.joined()
-    expect(plain.hasPrefix("Your load over the past week is 810, above your usual 600, and over the last 3 your balance against your plan averaged -640. With both showing,"), "plus ready: the segments read as one paragraph")
+    expect(plain.hasPrefix("Your load over the past week is 810, above your usual 600, and across the 3 you logged in full, your balance against your plan averaged -640. With both showing,"), "plus ready: the segments read as one paragraph")
     expect(!plain.contains("under your plan for"), "plus ready: never a count of days below the plan")
 }
 let pendingPlus = decodeFixture(CoachPlus.self, "plus_2.json")
@@ -205,5 +206,8 @@ let postEncoder = JSONEncoder()
 postEncoder.keyEncodingStrategy = .convertToSnakeCase
 let grantBody = String(data: try! postEncoder.encode(AIConsentPost(choice: .granted, policyVersion: "2027-01-15", appVersion: "1.3.0 (58)", revision: "Yq3v9TzKmP2w")), encoding: .utf8)!
 expect(grantBody.contains("\"revision\":\"Yq3v9TzKmP2w\"") && grantBody.contains("\"policy_version\":\"2027-01-15\""), "ai consent: a granted sends its revision")
+// Codex r2 on #330: a declined without a revision omits the key, which the server's schema allows (not required).
+let declineBody = String(data: try! postEncoder.encode(AIConsentPost(choice: .declined, policyVersion: "2027-01-15", appVersion: "1.3.0 (58)")), encoding: .utf8)!
+expect(!declineBody.contains("revision") && declineBody.contains("\"choice\":\"declined\""), "ai consent: a declined without a revision omits the key")
 print("✓ CoachPlus, CoachNote, [CoachNote], the recovery reasons and AIConsent ← the examples")
 print("✓ every brief fixture of docs/API.md decodes with the mirror")

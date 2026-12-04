@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -216,12 +218,38 @@ type AIConsent struct {
 
 // AIConsentPost is POST /v1/me/ai-consent (D367). choice is a closed request enum: granted or declined. Revision is
 // User.ai_consent_revision as the screen read it: required for granted (compared atomically at the write, 409
-// consent_changed on a mismatch), never checked for declined.
+// consent_changed on a mismatch), never read for declined. It is optional raw JSON (Codex r2 on #330, finding 3), so
+// no value of it (absent, null, a number, an object, any length) can fail the decode before the handler has applied
+// the declined rule; only GrantRevision interprets it, for a granted.
 type AIConsentPost struct {
-	Choice        string  `json:"choice"` // granted, declined (closed in requests)
-	PolicyVersion string  `json:"policy_version"`
-	AppVersion    string  `json:"app_version"`
-	Revision      *string `json:"revision"`
+	Choice        string          `json:"choice"` // granted, declined (closed in requests)
+	PolicyVersion string          `json:"policy_version"`
+	AppVersion    string          `json:"app_version"`
+	Revision      json.RawMessage `json:"revision,omitempty"`
+}
+
+// AIConsentRevisionMaxLen is the longest revision a granted may carry, in characters (User.ai_consent_revision).
+const AIConsentRevisionMaxLen = 64
+
+// GrantRevision is the revision a granted carries: a JSON string of 1 to AIConsentRevisionMaxLen characters without a
+// control character. ok is false for anything else (absent, null, a number, an object, an empty, longer or
+// control-character string), and a granted is then 422. A declined never calls it.
+func (p AIConsentPost) GrantRevision() (rev string, ok bool) {
+	if len(p.Revision) == 0 {
+		return "", false
+	}
+	if err := json.Unmarshal(p.Revision, &rev); err != nil {
+		return "", false
+	}
+	if rev == "" || utf8.RuneCountInString(rev) > AIConsentRevisionMaxLen {
+		return "", false
+	}
+	for _, r := range rev {
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	return rev, true
 }
 
 // InvitePost is POST /v1/me/invite.
