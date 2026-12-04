@@ -261,7 +261,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/logx` | owns the services' JSON logging: one logger per service, with the request's identity added to every line. | none | 2 files |
 | `internal/logx/logcheck` | owns the test-side half of "no health values in logs": it checks captured log lines against the keys each message may carry. | none | 1 file |
 | `internal/metrics` | owns every Prometheus metric the services export, declared in one place, and serves them on /metrics or pushes them by OTLP. | none | 1 file |
-| `internal/model` | owns the wire types of docs/API.md, the event payloads the services exchange, and the error code constants. | none | 9 files |
+| `internal/model` | owns the wire types of docs/API.md, the event payloads the services exchange, and the error code constants. | none | 10 files |
 | `internal/notify` | decides what RYFT pushes, to whom and when. | apns, coach, events, flags, localday, logx, metrics, model, store | 8 files |
 | `internal/nutrition` | validates catalog and meal inputs and computes food nutrient snapshots. | model | 3 files |
 | `internal/nutrition/importer` | streams and validates versioned food datasets for the Nutrition catalog. | model, nutrition | 1 file |
