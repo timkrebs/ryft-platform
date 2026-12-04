@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active": {
+      "type": "boolean"
+    },
+    "environment": {
+      "nullable": true,
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "in_grace": {
+      "type": "boolean"
+    },
+    "product": {
+      "nullable": true,
+      "type": "string"
+    },
+    "source": {
+      "nullable": true,
+      "type": "string"
+    },
+    "will_renew": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "active",
+    "environment",
+    "expires_at",
+    "in_grace",
+    "product",
+    "source",
+    "will_renew"
+  ],
+  "title": "Plus",
+  "type": "object"
+}

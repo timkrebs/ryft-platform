@@ -210,6 +210,8 @@ check(sr["avg_consistency"] == (rnd(sum(cons) / len(cons)) if cons else None), f
 ok(f"/v1/sleep?range=week: avg consistency {sr['avg_consistency']}, {len(sr['bedtimes'])} bedtimes")
 
 me = get("/v1/me")
+check(set(me["plus"]) == {"active", "source", "product", "expires_at", "will_renew", "in_grace", "environment"},
+      "/v1/me includes the complete Plus entitlement")
 plan = get("/v1/sleep/plan?wake=07:00")
 pb = plan["basis"]
 wake = datetime.fromisoformat(plan["wake"].replace("Z", "+00:00"))
@@ -366,11 +368,13 @@ ok(f"PATCH /v1/me: manual 481 → {m['sleep_base_source']} {m['sleep_base_min']}
 
 # ---- remote config (GET /v1/config, /v1/admin/flags) ---------------------------
 APP_FLAGS = {"train.enabled", "sleep.planner", "today.redesign", "coach.enabled", "push.enabled", "physiology.card",
-             "analytics.enabled"}
+             "analytics.enabled", "plus.enabled"}
 cfg = get("/v1/config")
+check(set(cfg["plus"]) == {"product_ids", "subscription_group_id", "features"},
+      "/v1/config includes the Plus configuration")
 # The messages name the keys, never the values: analytics.project_key is a credential of its own (D231).
 check(set(cfg) == {"flags", "evaluated_at", "ttl_sec", "privacy_policy_version", "privacy_policy_url", "analytics",
-                   "app_attest"}
+                   "app_attest", "plus"}
       and cfg["ttl_sec"] == 21600 and cfg["app_attest"] == "off", f"/v1/config shape: {sorted(cfg)}")
 an = cfg["analytics"]
 got = sorted(an) if isinstance(an, dict) else type(an).__name__

@@ -48,6 +48,7 @@ type FlagInput struct {
 
 // RemoteConfig is GET /v1/config: every flag evaluated for the caller.
 type RemoteConfig struct {
+	Plus                 PlusConfig      `json:"plus"`
 	Flags                map[string]bool `json:"flags"`
 	EvaluatedAt          time.Time       `json:"evaluated_at"`
 	TTLSec               int             `json:"ttl_sec"`

@@ -48,13 +48,13 @@ run "publisher_matrix_per_topic" {
   command = plan
 
   assert {
-    condition     = length(google_pubsub_topic.this) == 11 && length(google_pubsub_subscription.push) == 11 && length(google_pubsub_subscription.hold) == 3
-    error_message = "the committed topology has 11 topics, 11 push and 3 hold subscriptions (D257: ryft-inbox-received and ryft-dlq-ingest, ingest-inbox-received, dlq-ingest-hold)"
+    condition     = length(google_pubsub_topic.this) == 13 && length(google_pubsub_subscription.push) == 12 && length(google_pubsub_subscription.hold) == 4
+    error_message = "the committed topology has 13 topics, 12 push and 4 hold subscriptions (D377)"
   }
 
   assert {
     condition = (
-      length(google_pubsub_topic_iam_binding.publisher) == 11 &&
+      length(google_pubsub_topic_iam_binding.publisher) == 13 &&
       alltrue([for b in google_pubsub_topic_iam_binding.publisher : b.role == "roles/pubsub.publisher"])
     )
     error_message = "one authoritative publisher binding per topic"
@@ -97,6 +97,11 @@ run "publisher_matrix_per_topic" {
   }
 
   assert {
+    condition     = google_pubsub_topic_iam_binding.publisher["ryft-plus-changed"].members == toset(["serviceAccount:ryft-api@ryftlab-prod.iam.gserviceaccount.com"])
+    error_message = "ryft-plus-changed: only api publishes (D377)"
+  }
+
+  assert {
     condition     = google_pubsub_topic_iam_binding.publisher["ryft-tick"].members == toset(["serviceAccount:service-123456789012@gcp-sa-cloudscheduler.iam.gserviceaccount.com"])
     error_message = "ryft-tick: only the Cloud Scheduler service agent publishes"
   }
@@ -109,6 +114,10 @@ run "publisher_matrix_per_topic" {
       ]) &&
       google_pubsub_topic_iam_binding.publisher["ryft-dlq-notify"].members == toset([
         "serviceAccount:ryft-notify@ryftlab-prod.iam.gserviceaccount.com",
+        "serviceAccount:service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com",
+      ]) &&
+      google_pubsub_topic_iam_binding.publisher["ryft-dlq-api"].members == toset([
+        "serviceAccount:ryft-api@ryftlab-prod.iam.gserviceaccount.com",
         "serviceAccount:service-123456789012@gcp-sa-pubsub.iam.gserviceaccount.com",
       ]) &&
       google_pubsub_topic_iam_binding.publisher["ryft-dlq-ingest"].members == toset([
@@ -235,7 +244,7 @@ run "push_subscriptions" {
   assert {
     condition = (
       toset(keys(google_pubsub_subscription_iam_binding.dead_letter_source)) == toset([
-        "ingest-inbox-received", "notify-refresh", "notify-scored", "notify-session-scored", "notify-wait", "scoring-ingested", "scoring-session-completed",
+        "api-plus-changed", "ingest-inbox-received", "notify-refresh", "notify-scored", "notify-session-scored", "notify-wait", "scoring-ingested", "scoring-session-completed",
       ]) &&
       alltrue([
         for b in google_pubsub_subscription_iam_binding.dead_letter_source :

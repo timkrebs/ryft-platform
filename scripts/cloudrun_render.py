@@ -71,6 +71,9 @@ KEYS = {
     # calendar date not after PRIVACY_POLICY_VERSION (checked below, after every key's shape).
     "CONNECT_MIN_POLICY_VERSION": (False, r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
                                    "empty, or a YYYY-MM-DD date not after PRIVACY_POLICY_VERSION"),
+    "PLUS_SANDBOX": (True, r"allowlist", "allowlist"),
+    "PLUS_PRODUCT_IDS": (False, r"[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*", "empty or a comma-separated list of product IDs"),
+    "PLUS_RETIRED_PRODUCT_IDS": (False, r"[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*", "empty or a comma-separated list of product IDs"),
     "GCP_PROJECT_NUMBER": (True, r"[1-9][0-9]{5,19}", "the project number, digits only"),
     "PUSH_SA_ID": (True, r"[1-9][0-9]{11,24}", "ryft-push's unique ID, digits only"),
     "SUPABASE_PROJECT_REF": (True, r"[a-z]{20}", "the Supabase project ref, 20 lower-case letters"),
@@ -101,7 +104,7 @@ CONNECT_ON_CLOUD_RUN = ("garmin",)
 VARS = ("IMAGE", "DATABASE_URL", "PUSH_AUDIENCE", "PRIVACY_POLICY_VERSION", "LOG_LEVEL", "SUPABASE_PROJECT_REF",
         "PUSH_SA_ID", "APPLE_KEY_ID", "APNS_KEY_ID", "BETA_GATE", "XFF_TRUSTED_HOPS", "APP_ATTEST",
         "APP_ATTEST_EXEMPT_USERS", "CONNECT_PROVIDERS", "CONNECT_GARMIN_USER_CAP", "CONNECT_MIN_POLICY_VERSION",
-        "SMOKE_USER_ID", "SMOKE_SA_ID")
+        "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 LINE = re.compile(r"([A-Z][A-Z0-9_]*)=(.*)")
 PLACE = re.compile(r"\$\{([A-Za-z0-9_]*)\}")

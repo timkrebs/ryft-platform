@@ -1,0 +1,13 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "app_account_token": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "app_account_token"
+  ],
+  "title": "PlusToken",
+  "type": "object"
+}

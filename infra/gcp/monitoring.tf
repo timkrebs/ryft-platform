@@ -117,12 +117,13 @@ resource "google_logging_metric" "errors" {
 # while their condition holds, so condition 6 notifies once a day per kind, not every 15 minutes.
 # Each message is matched on the service that writes it. In Logging's query language OR binds tighter
 # than AND, so every group has its parentheses. The label kind is the line's message, a closed set of
-# seven by the filter; the lines' ids (feedback_id, user_id, request_id, admin_actor), counts and
+# eight by the filter; the lines' ids (feedback_id, user_id, request_id, admin_actor), counts and
 # providers stay in the log and never become a label.
 locals {
   notices_api = join(" OR ", concat(
     [for m in ["feedback received", "admin signed in"] : "jsonPayload.message=\"${m}\""],
     ["(jsonPayload.message=\"admin auth rejected\" AND NOT jsonPayload.reason=\"missing\" AND NOT jsonPayload.reason=\"expired\")"],
+    ["jsonPayload.kind=\"plus_notification_rejected\""],
     [for m in ["connect capacity", "connect no data", "connect deregistration stuck"] : "jsonPayload.message=\"${m}\""],
   ))
   notices_ingest = "jsonPayload.message=\"connect inbox failed\""
@@ -132,7 +133,7 @@ resource "google_logging_metric" "notices" {
   project         = var.project_id
   name            = "ryft_notices"
   deletion_policy = "PREVENT"
-  description     = "api's feedback received, admin signed in, admin auth rejected (not for reason missing or expired) and connection notices, ingest's connect inbox failed, by kind (infra/gcp, D244, D257)"
+  description     = "api's feedback received, admin signed in, admin auth rejected (not for reason missing or expired), connection notices and rejected App Store notifications, ingest's connect inbox failed, by kind (infra/gcp, D244, D257)"
   filter = join("\n", [
     "resource.type=\"cloud_run_revision\"",
     local.log_stdout,

@@ -107,3 +107,10 @@ func TestEnabled(t *testing.T) {
 		t.Fatal("disabled is off, the allow-list too")
 	}
 }
+
+func TestListedIgnoresRolloutAndEnabled(t *testing.T) {
+	all := []model.FeatureFlag{{Key: "plus.enabled", RolloutPct: 100, AllowUserIDs: []uuid.UUID{alice}}}
+	if !Listed(all, "plus.enabled", alice) || Listed(all, "plus.enabled", bob) || Listed(all, "missing", alice) {
+		t.Fatal("sandbox membership must read the flag's list directly")
+	}
+}

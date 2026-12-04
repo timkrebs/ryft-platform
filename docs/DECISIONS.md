@@ -10547,7 +10547,15 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   version never overwrites a newer one, whichever route brought it, and an old transaction Apple signed again at a
   restore never replaces a later period; Apple's `notificationUUID` makes notifications idempotent. The
   app may send the subscription's signed renewal info with the transaction; until renewal info is known, a
-  subscription in its period counts as renewing. No leeway at `expires_at`.
+  subscription in its period counts as renewing. No leeway at `expires_at`. **Renewal info belongs to a period**
+  (amended by Codex r1 on #323 and the owner's decisions of 2026-12-04): it describes the period that was current
+  when Apple signed it, so it counts for the current period only when its `signedDate` is at or after that period's
+  `purchaseDate`. Renewal info signed earlier (a billing retry or a grace period of an earlier period) is ignored for
+  the new period, which counts as renewing (`will_renew: true`, `in_grace: false`) until newer renewal info arrives.
+  So a fresh paid period activates despite an earlier billing failure. **B2 test:** period P1 with renewal info in
+  billing retry (or grace), then P2 whose `purchaseDate` is after that renewal info's `signedDate`: `active: true`,
+  `will_renew: true`, `in_grace: false`; renewal info signed at or after P2's `purchaseDate` and in grace:
+  `in_grace: true`.
 - **What unlocks.** Only a purchase Apple marks `PURCHASED`. `FAMILY_SHARED` unlocks nothing (Family Sharing stays off in
   App Store Connect, plan 15.1). `ASSIGNED` (an organisation's purchase, in production since 2026-10-23) unlocks nothing
   either: RYFT sells to people, and Apple's Set App Account Token endpoint does not support either kind. Any
@@ -10571,14 +10579,25 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   and the two purchase routes only. Not `plus` itself, not Apple's notifications, not grants: turning the flag off must
   not take Plus from someone who paid, and Apple's refunds must still arrive. Its allow-list (not its percentage) is
   also the cohort whose sandbox purchases count (D364).
-- **Account lifecycle.** `DELETE /v1/me` deletes the purchase records, the tokens and the grants (the delete-coverage
-  test lists the tables); RYFT cannot cancel an App Store subscription, so the app tells the user to cancel first. A
-  merge moves purchases, tokens and grants to the account that stays (when both hold a grant, the later end wins). The
-  operator's export for an access request carries them; the app's export takes `GET /v1/me` → `plus`.
+- **Account lifecycle.** `DELETE /v1/me` erases the account link and every raw purchase identifier: Apple's original
+  transaction ID, the transaction IDs, the app account token, the facts, the links and the notification rows, and the
+  grants (the delete-coverage test lists the tables); RYFT cannot cancel an App Store subscription, so the app tells
+  the user to cancel first. A merge moves purchases, tokens and grants to the account that stays (when both hold a
+  grant, the later end wins). The operator's export for an access request carries them; the app's export takes
+  `GET /v1/me` → `plus`. **Nothing remains** (the owner's decision of 2026-12-04, replacing r1's keyed hash, which
+  Codex r2 on #323 showed could be joined to the deleted account through PostgreSQL's transaction IDs, failed open
+  without its key and broke on rotation): deletion erases everything Plus holds for the account (its purchases,
+  periods, renewal facts, links, notification rows, tokens and grants, the unbound purchases that carry its token,
+  and its token on other accounts' periods) and keeps no hash, digest or tombstone. A later account on the same Apple
+  ID is treated as for any purchase (D365 rule 1): a period carrying its own token binds to it by the normal
+  submission. That is fair: only that Apple ID can present the signed transaction, and Family Sharing is off. A
+  restore that carries only the deleted account's token answers `409 plus_unlinked`, and support links it (D365).
 - **No price, currency, storefront or product name** is stored, served or written in the repository. Apple's
   transaction carries `price`, `currency` and `storefront`; B2 does not store them. Product IDs are configuration.
 - **Codes.** `403 plus_required` (a Plus feature without Plus), `409 plus_other_account` and `409 plus_unlinked`
-  (D365). The Errors tables and `APIErrorCode` are checked against the code's constants, so the contract names them in
+  (D365), and a fourth, `409 plus_purchase_not_found` (D365's order of answers, step 4; amended by Codex r1 on #323 and
+  the owner's decisions of 2026-12-04; Go constant `model.CodePlusPurchaseNotFound`, `APIErrorCode.plusPurchaseNotFound`,
+  a literal body block with the other three). The Errors tables and `APIErrorCode` are checked against the code's constants, so the contract names them in
   prose and in literal error bodies; B2 adds the constants, the table rows and the enum cases together. The mirror's
   `APIErrorBody` decodes `code` leniently (Codex r1 on #317: a synthesized optional enum throws on an unknown string,
   so "a build reads an unknown code as no code" was false): an unknown code is `nil`, kept as `rawCode`, with `error`
@@ -10590,7 +10609,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   the same blocks with the mirror.
 - **Privacy.** Purchase data is personal data: Apple's original transaction ID and transaction IDs, the product ID,
   purchase, expiry and revocation dates, the environment, the ownership type, the renewal state and the app account
-  token, kept while the account exists, deleted with it. **Nothing raw is stored** (Codex r1 on #317): no JWS and no
+  token, kept while the account exists, deleted with it, nothing kept in its place (Account lifecycle).
+  **Nothing raw is stored** (Codex r1 on #317): no JWS and no
   decoded payload from the app or Apple is written to a table, a queue, the outbox or a log; Apple's `price`,
   `currency`, `storefront` and the renewal info's `renewalPrice` are dropped in memory. The webhook verifies the outer
   and inner JWS in the request and commits the notification row, the allowed facts and the outbox event in one
@@ -10630,7 +10650,10 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   chain, a wrong root, a chain of two, an expired leaf, a bad signature, a wrong bundle, a wrong environment, an unknown
   product, `alg: none`, a P-384 key, and a JWS of the wrong kind on each route.
 - **Limits before parsing.** A header of at most 16 KiB; exactly three certificates in `x5c`, each at most 4 KiB; the
-  leaf's key ECDSA P-256 and nothing else; `x509.Verify` with a pool holding only the pinned root, `x5c[1]` as the only
+  leaf's key ECDSA P-256 and nothing else; the signature segment must decode to **exactly 64 bytes** (`r||s`, ES256's
+  fixed form) and anything else is refused at step `signature` (amended by Codex r1 on #323 and the owner's decisions
+  of 2026-12-04: base64 ignores line breaks, so the encoded length alone does not bound it; **B2 test:** a signature
+  segment of 63 and of 65 bytes, and one with line breaks inside, each refused at `signature`); `x509.Verify` with a pool holding only the pinned root, `x5c[1]` as the only
   intermediate, and `KeyUsages: [Any]` (Go's default, server authentication, would refuse Apple's leaf, and the
   temptation would then be to loosen the check).
 - **Kinds.** The transaction, the renewal info and the notification are signed by the same leaf, so each route checks
@@ -10665,7 +10688,13 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   the rows that catch duplicates are kept 30 days, and Apple's retries end after about 6.5 days. Apple treats 200–206 as success and retries a V2 notification five times (1, 12, 24, 48, 72
   hours apart) in production only; the sandbox sends once. Missed notifications are caught by a daily reconcile against
   Apple's App Store Server API (Get All Subscription Statuses), which needs Apple's in-app purchase key and is skipped
-  without one, like APNs before its key; the key is a precondition of selling beyond the pilot (D365).
+  without one, like APNs before its key; the key is a precondition of selling beyond the pilot (D365). **A missed
+  `DID_RENEW` is recovered** (amended by Codex r1 on #323 and the owner's decisions of 2026-12-04): a bound
+  subscription stays in the reconcile after its period (or its billing grace) has ended, until Apple has answered
+  successfully after that end; a failed call does not count (D378, Operations). **B2 test:** a bound subscription whose
+  period ended, Apple's call failing: it is asked again on the next run; Apple then answering with a later period:
+  Plus on; Apple answering that the subscription is expired: the purchase is not asked again for being past its
+  end.
 - **Types.** Apple's list today has 24 types; four arrived since 2025 (`METADATA_UPDATE` and `MIGRATION` on 2025-03-24,
   `RESCIND_CONSENT` on 2025-11-04, `UNCLAIM_SEATS` on 2026-11-03), and `PRICE_CHANGE` is listed without a changelog
   entry. **The plan's "Apple added two in April 2026" does not hold:** the 2026-04-27 entry adds commitment fields, no
@@ -10691,6 +10720,18 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   `appstoreservernotifications/app-store-server-notifications-changelog`,
   `appstoreserverapi/app-store-server-api-changelog`. Not read: `storekit/transaction/jwsrepresentation` (404),
   Apple's PKI page and the library source (fetch refused).
+
+- **B2 pin.** The verifier embeds `backend/internal/storekit/apple_root_g3.pem`, copied byte for byte from the
+  checked Apple Root CA - G3 PEM. The DER SHA-256 is
+  `63343abfb89a6a03ebb57e9b3f5fa7be7c4f5c756f3017b3a8c488c3653e9179`.
+  The leaf marker is `1.2.840.113635.100.6.11.1`, the intermediate marker is
+  `1.2.840.113635.100.6.2.1`, and the algorithm is ES256. The lead checked the PEM against the fingerprint
+  Apple publishes in [Apple Root Certificates](https://support.apple.com/121672) because Apple's PKI page
+  could not be fetched.
+- **B2, the order of the checks.** "In order" above holds with one exception: the payload is decoded for
+  `signedDate` alone before the chain is checked, because the chain is checked at that time. Nothing else in
+  the payload is read, and nothing is trusted, before the signature verifies. Apple's library works the same way
+  (B2 review SR6).
 
 ## D364 — RYFT Plus: the sandbox rule (RFT-144, 2026-12-03)
 
@@ -10748,7 +10789,11 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
      `409` and given the renewals to the old account.
   2. **No token, or one no live account holds** (bought outside the app's flow, an offer code redeemed in the App
      Store, or the account was deleted): the purchase stays with the account it is bound to (by an earlier token, or
-     by support's link). **When it is bound to none, nobody gets it from a submission** (amended by Codex r1 on #317:
+     by support's link). **A purchase whose account was deleted is no exception** (the owner's decision of
+     2026-12-04, replacing r1's erasure hash): it is erased with the account (D362, Account lifecycle), and a later
+     period carrying a live account's own token binds to that account by rule 1. **B2 test:** erase an account that
+     holds a purchase; nothing of it is left; the same purchase's next period carrying a later account's own token
+     answers `200` and binds that account. **When it is bound to none, nobody gets it from a submission** (amended by Codex r1 on #317:
      the first-sender rule gave Plus to whoever sent the JWS first, which proves possession of a copy, not the
      purchase; Apple confirms that an offer code redeemed in the App Store yields a transaction without a token, Set
      App Account Token, read 2026-12-03). `POST /v1/me/plus/transactions` answers `409 plus_unlinked`; the purchase's
@@ -10767,13 +10812,16 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
      answer never says which account.
   The bind (by a token, or by support's link) is one atomic insert or conditional update (unique on
   `originalTransactionId`), so two binds at once get exactly one owner. Ownership moves otherwise only by a merge (with
-  the tokens), by the account's deletion (the binding goes; the purchase is unbound, see 2), or by the operator's
+  the tokens), by the account's deletion (the purchase, its binding and its links are erased, nothing kept, see 2),
+  or by the operator's
   key-only, audited `POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind` for a purchase that
   landed on the wrong account. An unbind of a purchase whose next transaction carries a live account's token is undone
   by that transaction (rule 1).
 - **Unbound purchases keep their facts.** Apple's notifications for a purchase no account holds are applied to the
-  purchase's record, deleted 60 days after the purchase became unbound (bought without a token, or its account was
-  deleted), however many notifications follow. When it is bound (rule 1 or support's link), the record (a refund
+  purchase's record, deleted 60 days after the purchase became unbound (bought without a token, or released by
+  support; after its account's deletion the old record is erased, and a later submission or notification starts a new
+  unbound one, amended by Codex r1 on #323 and the owner's decisions of 2026-12-04), however many notifications
+  follow. When it is bound (rule 1 or support's link), the record (a refund
   included) comes with it; an older transaction never overwrites it. Without this a refund that arrived while unbound
   would be lost (security review).
 - **No history: Apple decides, not an old JWS** (Codex r1 on #317: once the 60-day record is gone, a JWS saved before a
@@ -10824,9 +10872,24 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   nothing for anyone through this request (`FAMILY_SHARED`, `ASSIGNED`, a sandbox purchase not counted for the
   caller, or one that is over by the newest facts, a provisional expiry excepted, above) → `200` with the caller's `Plus`, nothing bound, so a family member
   is never sent to support for an order ID they do not have; (3) the owner: another account `409 plus_other_account`,
-  none `409 plus_unlinked`; (4) unconfirmed and Apple not reachable → `503`; (5) bind or keep, `200`. **B2 test:** one
-  row per step, including an unbound `FAMILY_SHARED` fixture (`200`, not `409`) and an unconfirmed purchase of another
-  account (`409 plus_other_account`, not `503`).
+  none `409 plus_unlinked`; (4) unconfirmed (or a provisional expiry) and Apple not reachable → `503`, and Apple
+  answering that it knows no such subscription (not found) → `409 plus_purchase_not_found`; (5) bind or keep, `200`.
+  **B2 test:** one row per step, including an unbound `FAMILY_SHARED` fixture (`200`, not `409`) and an unconfirmed
+  purchase of another account (`409 plus_other_account`, not `503`).
+  **`409 plus_purchase_not_found`** (amended by Codex r1 on #323 and the owner's decisions of 2026-12-04;
+  `POST /v1/me/plus/transactions` only): the server asked Apple (Get All Subscription Statuses) and Apple answered
+  not found, **by an explicit transaction-not-found code only** (`4040005` OriginalTransactionIdNotFoundError,
+  `4040010` TransactionIdNotFoundError; amended by Codex r2 on #323: any other `404`, the retryable codes, `4040001`
+  AccountNotFoundError, `4040003` AppNotFoundError or a body the server cannot read, is about our key or app or no
+  answer at all, so it is `503` with nothing recorded, and a token write refused that way leaves the link pending).
+  Nothing unlocks, nothing is bound, the facts stay unconfirmed; nothing unlocks until Apple confirms (a
+  later notification, the status API on a later send, support). The app `finish()`es the transaction, says that Plus
+  could not be confirmed with the App Store and offers "Restore purchases" (`AppStore.sync()`, then every verified
+  `Transaction.currentEntitlements` entry sent); no automatic retry. A build before the code reads it as `code: nil`
+  (lenient `APIErrorBody`) and branches on `409`: a conflict not to resend unchanged. **B2 test:** an unconfirmed
+  purchase of the caller's own token with Apple stubbed not found: `409 plus_purchase_not_found`, `Plus` unchanged,
+  nothing bound, the transaction still unconfirmed; the same JWS sent again asks Apple again (not found again); a
+  notification Apple signs for the period then confirms it.
 - **The in-app purchase key is a precondition of selling** beyond the pilot (the internal review: the no-history
   check, the reconcile and the link route all need it). `plus.enabled` may hold accounts on its allow-list without it;
   its rollout percentage stays 0 until the key is in Secret Manager and wired as a pinned secret (B2 adds the
@@ -10841,13 +10904,21 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   1. **Read Apple, write no binding.** Look Up Order ID, verify each transaction (D363), Get All Subscription
      Statuses. Apple's facts are applied to the purchase's record as any Apple data. A failure here: `501` (no key),
      `502` (Apple did not answer), `404`, `422`; no binding and no link change.
-  2. **The owner check, both sides.** The **app account token of Apple's most recent verified transaction** (the
-     status API's item) and the local binding. Either naming a live account other than `{id}`, or a pending link for
-     another account: `409 plus_other_account`, audited (outcome `refused`), **no binding change and no write to
-     Apple**. A token of `{id}`, of no live account, or none, with no other binding: go on.
+  2. **The owner check, three sides.** The **app account token of Apple's most recent verified transaction** (the
+     status API's item), **the stored periods later than Apple's answer** (amended by Codex r1 on #323 and the owner's
+     decisions of 2026-12-04: a later period than Apple's answer may already be on file, sent by the app but not yet
+     bound, and its token may name another account; amended by Codex r2: by rule 1 exactly as the app's binding
+     applies it, the latest later `PURCHASED` period that carries a live account's token, so a still later period
+     without a token does not hide it) and the local binding. Any of them naming a live
+     account other than `{id}`, or a pending link for another account: `409 plus_other_account`, audited (outcome
+     `refused`), **no binding change and no write to Apple**. A token of `{id}`, of no live account, or none, with no
+     other binding: go on.
   3. **A pending link** is recorded, audited: one row per original transaction ID (unique), the target account, the
      time, state `pending`. It binds and unlocks nothing.
-  4. **Set App Account Token** with `{id}`'s token. Apple's `200`: in one database transaction the purchase is bound
+  4. **Set App Account Token** with `{id}`'s token. Apple's `200`: in one database transaction, which **applies step
+     2's rule again, to the same answer of Apple's** (the daily reconcile's finish: to Apple's current answer), before
+     binding (a token of another live account stored meanwhile: the link
+     fails, audited, `502`, as for the residual risk below), the purchase is bound
      to `{id}` (conditional: still unbound, or already `{id}`) and the link is `done`; `200` with the account's
      `Plus`. A definite refusal (Apple's `400`, `404`): the link is `failed`, audited, nothing bound, `502`. **No
      answer, a timeout, `429` or `5xx`: the outcome is unknown**; the link stays `pending` and the route answers `502`.
@@ -10862,7 +10933,17 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   `409 plus_other_account`, audited, no binding, the Set App Account Token stub never called; (ii) the stub applies
   the token and then times out → `502`, the link `pending`, nothing bound; the same link again → `200`, one owner, and
   the stub's token equals B's; (iii) a pending link to B, then a link to C → `409`; (iv) the reconcile completes a
-  pending link whose token Apple holds. Residual risk, recorded: a new purchase made with A's token between step 2
+  pending link whose token Apple holds; (v) Apple's most recent transaction carries no token (or `{id}`'s) while a
+  stored, later verified transaction carries live account A's token, no local binding, a link to B →
+  `409 plus_other_account`, audited, no binding, the stub never called; (vi) a transaction with A's token stored
+  between step 2 and step 4 → the link fails, audited, `502`, nothing bound; (vii) as (v) with a still later stored
+  period that carries no token → `409 plus_other_account`, the stub never called, and at the finish (A's period and
+  the tokenless one stored after step 2) → the link fails, nothing bound (Codex r2 on #323). **Audit** (amended by Codex r1 on #323
+  and the owner's decisions of 2026-12-04): `admin_audit` outlives the account, so it carries **no transaction ID and
+  no original transaction ID** (nor the order ID); its `details` hold the actor, the action, the outcome and the
+  number of purchases. The IDs live in Plus-owned rows (`plus_links`, `plus_purchases`), erased with the account; the
+  unbind's audited route is the pattern `…/purchases/{original_transaction_id}/unbind`, never the path with its value.
+  Residual risk, recorded: a new purchase made with A's token between step 2
   and step 4 would have its token replaced by `{id}`'s; when it was bound to A meanwhile, the conditional bind fails,
   the link ends `failed`, audited, and support resolves it with both accounts' owners.
 - **Accepted residual risk: the order ID is a bearer secret too.** It sits in Apple's receipt e-mail, which can be
@@ -11003,6 +11084,97 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   - The end-to-end E15d case runs through the route and the store.
   - Nothing stored moves, and there is still no migration.
 - **Closed by A3 (D379, D380):** the fuel signals, the variants, the class from target, the decision log and the notifications are served.
+
+## D377 — RYFT Plus stores verified purchase facts and processes notifications through the outbox (RFT-144, 2026-12-03)
+
+- **Decision.** Migration 0098 gives the API seven tables for account tokens, purchase ownership, transaction
+  periods, renewal information, grant history, notifications and support links. The API writes only the signed
+  facts D362 allows. A purchase row serializes ownership changes and a conditional update compares the purchase
+  date and transaction ID. An account merge preserves both token mappings and keeps the longer grant.
+- **Delivery.** The notification row, purchase facts and `plus.changed` outbox row commit together. The
+  `ryft-plus-changed` topic pushes to `/push/plus.changed` on the API. Its message carries the internal notification
+  row ID. The consumer recomputes the bound account's entitlement and records processing once. Pub/Sub holds
+  bad deliveries in the API DLQ. The entitlement is computed from the current facts on reads.
+- **Retention.** The tick purges notification rows after 30 days and unbound purchases after 60 days. Account
+  deletion removes the account's purchase facts and pending event rows, and keeps nothing in their place (below). The operator export includes the Plus
+  records; a grant is exported without the operator who made it.
+- **Deletion erases everything and keeps nothing** (B2 review SR2; the owner's decision of 2026-12-04, which replaces
+  r1's keyed hash and closes Codex r2 findings 1, 2, 4 and 6 by removal). `DELETE /v1/me` removes the purchase (the
+  original transaction ID), its transaction IDs, the app account token, the facts, renewal info, links and
+  notification rows at once, as D362 says; no hash, digest or tombstone stands in for them. **The erasure reaches
+  purchases the account only carries** (SR9): an unbound purchase whose periods carry any of the account's tokens is
+  deleted with its facts, and on the periods of a purchase bound to another account those tokens are set to NULL.
+  **Deletion and purchase writes serialize on the account's token mappings** (Codex r2 finding 3): the deletion locks
+  the account's `plus_tokens` rows `FOR UPDATE` first, and only then searches for its purchases (locked by
+  `original_id`, the merge's order), all before the `users` row; every purchase write locks the mapping of the token
+  it carries `FOR SHARE` before any row of the purchase (`lockPlusToken`: `recordPlus` and the notification path,
+  Codex r2 CR19). A write that recorded a purchase carrying the
+  account's token therefore commits before the search, which then finds it; a write that comes later waits for the
+  deletion and stores an unbound record whose token names nobody, as any purchase arriving after the deletion does.
+  A bind, a purchase write reading a later period's token and a merge lock a purchase row before a token mapping,
+  so each can still deadlock with the deletion; `DeleteUser` and `MergeUsers` run once more on 40P01 (CR5, CR24),
+  and a refused purchase write answers `503` (Apple and the app retry). Two residuals, accepted: a token minted for
+  the account within the deletion's own milliseconds is not searched for (its mapping is deleted, so what it carries
+  is unbound and names nobody, CR22); and an unbound purchase goes whole when any period carries the account's
+  token, with a later period of another account and that account's pending link, which its next submission,
+  Apple's next notification or support binds again (CR23, SR15). A later account
+  is treated as for any purchase (D365 rule 1). Apple keeps notifying about a subscription the user did not cancel;
+  each such notification creates a new unbound record, kept 60 days, which binds to nobody until a period carries a
+  live account's token or support links it. **Audit** (amended by Codex r1 on #323): `admin_audit` outlives the
+  account and carries no transaction or original transaction ID; its `details` hold the actor, the action, the
+  outcome and the number of purchases (D365, Support's link). The IDs live in `plus_links` and `plus_purchases`,
+  erased with the account.
+- **Where the order of versions lives** (B2 review B1). Each transaction is one row. `recordPlus`'s conditional
+  `ON CONFLICT` keeps the newest version of each fact by `signedDate`, keeps a revocation until Apple's
+  `REFUND_REVERSED`, and confirms per period (D365). `plus.Entitlement` is the pure function over those rows. Its
+  table test has a row per line of plan 15.4. The rows whose behaviour lives in the store (duplicate, out of order,
+  refund reversed, unknown type, merge, deletion) name the Postgres test that pins them. Alternative not taken:
+  keep every version as a row and fold them in the pure function. That would put the whole rule in one tested
+  function, but it adds rows on every notification and needs a second purge.
+- **Alternatives considered.** Keeping Apple's payload for replay would retain prices and storefronts. Persisting a
+  separate active entitlement would add a second authority for expiry and refunds. The normalized facts support
+  replay, audit and current reads.
+- **Rollback.** Roll back the API image and keep the additive tables and purchase data. The older API stops
+  accepting notifications and purchase submissions. Restore the Plus revision and reconcile with Apple before
+  reopening the sales surface.
+
+## D378 — Configure and reconcile RYFT Plus in the API (RFT-144, 2026-12-03)
+
+- **Decision.** `PLUS_SANDBOX` controls sandbox evaluation. Cloud Run requires `allowlist`.
+  `PLUS_PRODUCT_IDS` and `PLUS_RETIRED_PRODUCT_IDS` identify Plus products in offered order and retired products
+  still accepted by the verifier. `PLUS_SUBSCRIPTION_GROUP_ID` and `PLUS_FEATURES` shape the app's config.
+  `APPSTORE_BUNDLE_ID` defaults to `dev.timkrebs.ryft`. Set `APPSTORE_ISSUER_ID`, `APPSTORE_KEY_ID` and
+  `APPSTORE_KEY_P8` together. The API alone can read the `appstore-key-p8` secret container. The owner provisions
+  its value and pins a numeric version before general sales. (r1's `PLUS_ERASURE_KEY` and its `plus-erasure-key`
+  container are gone with the erasure hash: the owner's decision of 2026-12-04, D362.)
+- **Operations.** The tick purges independently of the key. It never purges an unbound purchase whose support
+  link is pending. With the key, every tick reconciles the pending links and a batch of 20 bound purchases. The
+  batch holds purchases not asked about for 20 hours, the longest-unchecked first (`plus_purchases.reconciled_at`),
+  so each purchase is checked about once a day. That is D365's daily reconcile, without one 06:00 batch that grows
+  with sales. **A bound subscription stays in the reconcile after its period (or its billing grace) has ended until
+  Apple has answered successfully after that end** (amended by Codex r1 on #323 and the owner's decisions of
+  2026-12-04): `plus_purchases.apple_answered_at` moves only on a successful status answer (any route), so a
+  failed call does not count, **and only when the answer covers the latest stored period or a newer one** (Codex r2
+  finding 7: Apple's answer retires the period it covers and older ones; a stale answer about an older period leaves
+  a newer ended period in the reconcile); `reconciled_at` still moves on every attempt, so such a purchase is asked again after
+  20 hours, not every tick, and a missed `DID_RENEW` is recovered (D363). Two cases keep their own rule (B2 review
+  r1 CR12, CR13). A **definite not-found** (Apple's 404 for the purchase with `errorCode` 4040005 or 4040010, such
+  as a sandbox reset) is Apple's answer: it sets `apple_answered_at`, so an ended purchase leaves the reconcile;
+  **any other 404** (the retryable 4040002, 4040004, 4040006, the app- and account-level 4040001 and 4040003, another
+  code, a body the client cannot read; Codex r2 finding 8) is `ErrUnavailable` like any failed call: not an answer,
+  the route answers 503 instead of `409 plus_purchase_not_found`. A purchase whose last status from Apple is **billing retry**
+  (`apple_status` 3) stays in, behind the same 20-hour gate, until Apple's status changes (a revoked one does not),
+  so a recovery whose notification was lost is found. The step runs last, after the connect steps, under its own 25 s deadline (B2 review CR2). Pending
+  links fail after seven days, with an audit record. Metrics use fixed verification steps, notification types,
+  transaction outcomes and transitions. Rejected notifications join the existing notices policy, but only when
+  Apple's outer payload verified (B2 review SR3).
+- **Alternatives considered.** A separate worker would need a new identity and purchase-data access. The API already
+  handles verification, ownership and the tick, so it performs reconciliation with the same store and verifier.
+  The public API host already routes the webhook and applies the per-address limit. Its WAF signatures are in
+  preview and the signed body is compact base64url, so this rollout leaves the route in the existing policy.
+  The log sink excludes the admin unbind URL because its path holds an App Store transaction ID.
+- **Rollback.** Restore the previous API template and image. The additive flag, secret container and event topics
+  can stay provisioned while the owner prepares the restored revision.
 
 ## D379 — The decision log: notify writes it from the `scored` event; pending work, due markers (RFT-170, 2026-12-03)
 - **Context.** D361 fixes what the log is and its consent rules. A3 has to place the writer and the triggers without a

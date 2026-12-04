@@ -114,7 +114,8 @@ CALLBACK_BASE = "https://api.ryftlab.de"
 CONNECT_API = {"CONNECT_GARMIN_USER_CAP": None, "CONNECT_CALLBACK_BASE": CALLBACK_BASE}
 PLAIN = {
     "api": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_API, "ADMIN_WEB_ORIGINS": "https://ryftlab.de",
-            "APPLE_TEAM_ID": "M77SKHKG63", "APPLE_KEY_ID": None, "APPLE_CLIENT_ID": "dev.timkrebs.ryft"},
+            "APPLE_TEAM_ID": "M77SKHKG63", "APPLE_KEY_ID": None, "APPLE_CLIENT_ID": "dev.timkrebs.ryft",
+            "PLUS_SANDBOX": "allowlist", "PLUS_PRODUCT_IDS": None, "PLUS_RETIRED_PRODUCT_IDS": None},
     "ingest": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_INGEST},
     "scoring": dict(SHARED),
     "notify": {**SHARED, "PRIVACY_POLICY_VERSION": None, "APNS_TOPIC": "dev.timkrebs.ryft", "APNS_KEY_ID": None, "APNS_TEAM_ID": "M77SKHKG63"},
@@ -140,12 +141,16 @@ RING_SERVICES = ("api", "ingest")
 # CONNECT_GARMIN_CLIENT_SECRET (D257), phase 2: pinned once connect-garmin-client-secret has a version (a pin
 # to a missing version keeps the revision from starting), required while garmin is served (check_connect).
 GARMIN_SECRET_ENV, GARMIN_SECRET = "CONNECT_GARMIN_CLIENT_SECRET", "connect-garmin-client-secret"
+APPSTORE_KEY_ENV, APPSTORE_SECRET = "APPSTORE_KEY_P8", "appstore-key-p8"
+APPSTORE_IDS = ("APPSTORE_ISSUER_ID", "APPSTORE_KEY_ID")
 OPTIONAL_SECRET_ENV = {"api": {"POSTHOG_PROJECT_KEY": "posthog-project-key", RING_ENV: RING,
-                               GARMIN_SECRET_ENV: GARMIN_SECRET},
+                               GARMIN_SECRET_ENV: GARMIN_SECRET, APPSTORE_KEY_ENV: APPSTORE_SECRET},
                        "ingest": {RING_ENV: RING}}
 # Plain env a file may hold or leave out, any non-empty value: Garmin's client id (phase 2, with the pin).
 GARMIN_ID_ENV = "CONNECT_GARMIN_CLIENT_ID"
-OPTIONAL_PLAIN = {"api": (GARMIN_ID_ENV,)}
+# APPSTORE_BUNDLE_ID is not here on purpose: on Cloud Run the api uses its default, dev.timkrebs.ryft, the
+# bundle Apple's signed data must name (D363), so no template can point verification at another app.
+OPTIONAL_PLAIN = {"api": (GARMIN_ID_ENV, *APPSTORE_IDS, "PLUS_SUBSCRIPTION_GROUP_ID", "PLUS_FEATURES")}
 # The fake provider's env (CONNECT_FAKE, CONNECT_FAKE_USER_CAP, CONNECT_FAKE_PUSH_SECRET): compose only.
 FAKE_RE = re.compile(r"CONNECT_FAKE(?:_[A-Z0-9_]*)?")
 # The only service accounts that can access each secret (ticket-b.md, the accessor table; infra/gcp/secrets.tf).
@@ -153,7 +158,7 @@ FAKE_RE = re.compile(r"CONNECT_FAKE(?:_[A-Z0-9_]*)?")
 ACCESSORS = {**{f"db-password-{s}": {s, "migrate"} for s in SERVICES}, "db-password-owner": {"migrate"},
              "supabase-secret-key": {"api"}, "admin-api-key": {"api"}, "apple-key-p8": {"api"},
              "apns-key-p8": {"notify"}, "data-key": {"api"}, "otlp-token": set(SERVICES),
-             "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}}
+             "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}, APPSTORE_SECRET: {"api"}}
 P5 = ("ALLOW_INSECURE_APIKEY_AUTH", "API_KEY", "USER_ID", "ALLOW_INSECURE_PUSH", "PORT")
 P5_RE = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(P5) + r")(?![A-Za-z0-9_])")
 VERSION = re.compile(r"[1-9][0-9]*")
@@ -218,6 +223,11 @@ def fakes(committed):
     # The consent cutoff likewise (D259): check_cutoff compares it with the policy version, no secret.
     m = re.search(rf"^{CUTOFF_ENV}=(.*)$", committed, re.M)
     v[CUTOFF_ENV] = m.group(1) if m else ""
+    for name in ("PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS"):
+        matches = re.findall(rf"^{name}=(.*)$", committed, re.M)
+        if name == "PLUS_SANDBOX" and matches != ["allowlist"]:
+            fail("config.env", "PLUS_SANDBOX must be allowlist")
+        v[name] = matches[0] if matches else ""
     return v
 
 
@@ -524,6 +534,11 @@ def check_env(name, env, want_plain, cfg):
             fail(where, f"{n} reads secret {sec}, want {known[n]}")
         if name not in ACCESSORS.get(sec, set()):
             fail(where, f"{name} reads {sec}, which only {', '.join(sorted(ACCESSORS.get(sec, set()))) or 'nobody'} can access")
+    if name == "api":
+        key_set = APPSTORE_KEY_ENV in secrets
+        ids = [bool(plain.get(k)) for k in APPSTORE_IDS]
+        if any(ids + [key_set]) and not all(ids + [key_set]):
+            fail(where, "the App Store key pin and both App Store IDs must be set together")
     return secrets
 
 

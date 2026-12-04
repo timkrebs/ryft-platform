@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/model"
 )
@@ -77,6 +78,12 @@ type AuditEntry struct {
 
 // Audit records an admin call.
 func (s *Store) Audit(ctx context.Context, e AuditEntry) error {
+	return writeAudit(ctx, s.pool, e)
+}
+
+func writeAudit(ctx context.Context, db interface {
+	Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
+}, e AuditEntry) error {
 	details := e.Details
 	if details == nil {
 		details = map[string]any{}
@@ -85,7 +92,7 @@ func (s *Store) Audit(ctx context.Context, e AuditEntry) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.pool.Exec(ctx, `INSERT INTO admin_audit (key_fingerprint, actor_user, action, target_user, status, request_id, details)
+	_, err = db.Exec(ctx, `INSERT INTO admin_audit (key_fingerprint, actor_user, action, target_user, status, request_id, details)
 		VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), $7::jsonb)`,
 		e.KeyFingerprint, e.ActorUser, e.Action, e.TargetUser, e.Status, e.RequestID, string(raw))
 	return err

@@ -51,12 +51,6 @@ var docExampleAllowList = []struct{ firstLine, reason, missingType string }{
 	{`"code": "c1b2`, "POST /v1/me/apple-authorization body: decoded into a handler-local struct, no model type", ""},
 	{`"aps": { "alert"`, "APNs payload sent to Apple, not an API type", ""},
 	{`"sleep_hr_minutes": 170`, "TODO(drift, api-contract-owner): documented type ScoreCoverage (DailyScore.coverage) does not exist in the code, see docDrift", "ScoreCoverage"},
-	// RYFT Plus (D362–D365): the contract is ahead of the code; B2 adds the types, and each entry then fails until its
-	// blocks carry `<!-- type: model.X -->` and decode strictly. Until then they must at least be literal JSON.
-	{`{ "active": `, literalReason + "RYFT Plus contract (B1): GET /v1/me → plus and the 200 of POST /v1/me/plus/transactions; served by B2", "Plus"},
-	{`{ "app_account_token": "00000000-0000-4000-8000-000000000001" }`, literalReason + "RYFT Plus contract (B1): GET /v1/me/plus/token; served by B2", "PlusToken"},
-	{`{ "product_ids": [`, literalReason + "RYFT Plus contract (B1): GET /v1/config → plus; served by B2", "PlusConfig"},
-	{`"code": "plus_`, literalReason + "RYFT Plus contract (B1): the plus_* error bodies; written by httpx (no model type), the codes are constants with B2", ""},
 }
 
 // literalReason starts the reason of an allow-list entry whose blocks are literal JSON (no "…", no type names): they

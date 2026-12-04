@@ -1,5 +1,32 @@
 # RYFT platform — status
 
+## RFT-144 Plus B2: the entitlement, Apple's signed data and the App Store notifications (2026-12-03, D377–D378)
+
+- **Done (PR `plus: the entitlement, Apple's signed data and the App Store notifications (RFT-144)`).** The server
+  half of #317's contract (D362–D365). `internal/storekit` verifies Apple's JWS against Apple Root CA - G3, which is
+  pinned in the repository; its SHA-256 equals Apple's published fingerprint. `internal/plus` holds `Entitlement`,
+  the order of the answers and `May`, which nothing calls yet. `internal/appstoreapi` is skipped without the key.
+  Migrations 0098 (the tables) and 0099 (`plus.enabled`, enabled at 0 % with an empty allow-list). `plus` is always
+  present on `GET`/`PATCH /v1/me` and `GET /v1/config`. The token and transactions routes sit behind the flag. The
+  webhook commits the notification row, the facts and `plus.changed` in one transaction. Also served: the admin
+  grant, revoke, unbind, link and read, the purge, and a per-tick reconcile batch.
+  Codex drafted. Lead behaviour review, `security-privacy-reviewer` and `code-reviewer`, with a re-check
+  (`docs/work/2026-12-03-plus-entitlement/review.md`).
+- **Codex r1 (2026-12-04).** Five findings, all confirmed by tests that failed on `7e7acbf` (draft #325), are now
+  fixed. The link checks the latest stored token; renewal info counts per period; the reconcile runs after a local
+  expiry; the audit holds no transaction IDs; the signature must decode to 64 bytes. Apple's "not found" answers
+  `409 plus_purchase_not_found` (the owner's decision).
+- **Codex r2 (2026-12-04), the last round.** The owner replaced r1's erasure hash: deletion erases everything Plus
+  holds for the account and keeps nothing (`plus_erased`, `PLUS_ERASURE_KEY` and `plus-erasure-key` are gone), which
+  closes findings 1, 2, 4 and 6. Fixed, each with a test that failed on `e169c05` (draft #327): deletion and purchase
+  writes serialize on the token mapping (3); support's link uses the app's later-live-token rule at begin and finish
+  (5); Apple's answer retires only the period it covers (7); only Apple's 4040005/4040010 is "not found" (8).
+- **Open.** The architect's own read of the r2 diff. Support relinking after a mistaken link is a follow-up after B2.
+- **On merge.** **Apply Terraform first**: `terraform -chdir=infra/gcp plan`, then `apply`. That creates the
+  `appstore-key-p8` container, `ryft-plus-changed` and `ryft-dlq-api`, and their subscriptions. Then `deploy.yml`
+  runs migrate (0098, 0099) and rolls `api`. The owner's App Store Connect, product ID, notification URL and key
+  steps are in the PR body and in [OPERATIONS → RYFT Plus](OPERATIONS.md#ryft-plus).
+
 ## RFT-170 Coach A3: fuel, decisions and notifications (2026-12-03, D379–D380)
 
 - **Done.** The daily brief uses the complete-day fuel term (Jonas `ease`

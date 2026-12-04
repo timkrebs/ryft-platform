@@ -45,3 +45,12 @@ const (
 	// CodeMergeHasConnections: 409 on the admin merge: the source account still holds a connection.
 	CodeMergeHasConnections = "merge_has_connections"
 )
+
+// RYFT Plus error codes (D362 and D365).
+const (
+	CodePlusRequired     = "plus_required"
+	CodePlusOtherAccount = "plus_other_account"
+	CodePlusUnlinked     = "plus_unlinked"
+	// CodePlusPurchaseNotFound: 409 on POST /v1/me/plus/transactions: Apple knows no such subscription (D365).
+	CodePlusPurchaseNotFound = "plus_purchase_not_found"
+)

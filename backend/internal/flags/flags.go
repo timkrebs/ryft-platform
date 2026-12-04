@@ -56,3 +56,13 @@ func Enabled(all []model.FeatureFlag, key string, user uuid.UUID) bool {
 	}
 	return false
 }
+
+// Listed reads the allow-list independently of the flag's rollout and switch.
+func Listed(all []model.FeatureFlag, key string, user uuid.UUID) bool {
+	for _, f := range all {
+		if f.Key == key {
+			return slices.Contains(f.AllowUserIDs, user)
+		}
+	}
+	return false
+}

@@ -67,7 +67,9 @@ func (s *Store) ScoredDays(ctx context.Context, id uuid.UUID) (int, error) {
 // Scoring's session pass updates a sessions row and then inserts a workout (a key-share lock on users), the
 // reverse of the merge's order, so Postgres can abort one of the two as a deadlock (40P01), usually the
 // merge. The transaction is then rolled back whole and run once more: the pass has finished or is waiting
-// behind the merge's locks by then.
+// behind the merge's locks by then. RYFT Plus crosses it the same way: the merge moves from's purchases and
+// then its token mappings, a purchase write locks its token's mapping and then the purchase (lockPlusToken), so
+// one of the two can be aborted as a deadlock and the retry covers it (RFT-144 Codex r2 CR24).
 func (s *Store) MergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool) (MergeResult, error) {
 	res, err := s.mergeUsers(ctx, from, to, dryRun, namesAthleteStatus)
 	if isDeadlock(err) {
@@ -276,6 +278,9 @@ func (m merger) run(res *MergeResult, namesStatus, namesLog func(string) bool) e
 		return ageStoreError{err}
 	}
 	res.Tables = append(res.Tables, MergeTable{Table: "ryft_age_weeks", Dropped: ageWeeks, Rule: "derived"})
+	if err := m.mergePlus(res); err != nil {
+		return err
+	}
 	// Raw data: the same record from both accounts is one record.
 	if err := add(m.move("samples", `NOT EXISTS (SELECT 1 FROM samples t WHERE t.user_id = $2 AND t.type = s.type
 		AND t.start_at = s.start_at AND t.end_at = s.end_at AND t.source = s.source)
@@ -538,6 +543,33 @@ func (m merger) journal(res *MergeResult) error {
 	}
 	res.Tables = append(res.Tables, MergeTable{Table: "journal_days", Moved: moved, Dropped: total - moved,
 		Rule: "same day: to's kept, with its entries"})
+	return nil
+}
+
+func (m merger) mergePlus(res *MergeResult) error {
+	if _, err := m.exec(`UPDATE plus_tokens SET own=false WHERE user_id=$1 AND own AND EXISTS
+ (SELECT 1 FROM plus_tokens WHERE user_id=$2 AND own)`, m.from, m.to); err != nil {
+		return err
+	}
+	if _, err := m.exec(`WITH live AS (
+ SELECT id, row_number() OVER (ORDER BY until_at DESC,(user_id=$2) DESC) AS priority
+ FROM plus_grants WHERE user_id IN ($1,$2) AND ended_at IS NULL
+ ) UPDATE plus_grants SET ended_at=LEAST(now(),until_at),ended_reason=CASE WHEN until_at<=now() THEN 'expired' ELSE 'merged' END
+ WHERE id IN (SELECT id FROM live WHERE priority>1)`, m.from, m.to); err != nil {
+		return err
+	}
+	for _, item := range []struct{ table, sql string }{
+		{"plus_purchases", `UPDATE plus_purchases SET user_id=$2 WHERE user_id=$1`},
+		{"plus_tokens", `UPDATE plus_tokens SET user_id=$2 WHERE user_id=$1`},
+		{"plus_grants", `UPDATE plus_grants SET user_id=$2 WHERE user_id=$1`},
+		{"plus_links", `UPDATE plus_links SET user_id=$2 WHERE user_id=$1`},
+	} {
+		n, err := m.exec(item.sql, m.from, m.to)
+		if err != nil {
+			return err
+		}
+		res.Tables = append(res.Tables, MergeTable{Table: item.table, Moved: n, Rule: "purchase records and grant history follow the account"})
+	}
 	return nil
 }
 

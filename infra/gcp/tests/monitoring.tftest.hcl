@@ -275,7 +275,7 @@ run "the_conditions" {
     condition = alltrue([
       for c in google_monitoring_alert_policy.promql["dead-letters"].conditions[0].condition_prometheus_query_language : (
         strcontains(c.query, "subscription_num_undelivered_messages{") &&
-        strcontains(c.query, "subscription_id=~\"dlq-ingest-hold|dlq-notify-hold|dlq-scoring-hold\"") &&
+        strcontains(c.query, "subscription_id=~\"dlq-api-hold|dlq-ingest-hold|dlq-notify-hold|dlq-scoring-hold\"") &&
         endswith(c.query, "> 0")
       )
     ])
@@ -286,7 +286,7 @@ run "the_conditions" {
     condition = alltrue([
       for c in google_monitoring_alert_policy.promql["push-backlog"].conditions[0].condition_prometheus_query_language : (
         strcontains(c.query, "subscription_oldest_unacked_message_age{") &&
-        strcontains(c.query, "subscription_id=~\"ingest-inbox-received|notify-refresh|notify-scored|notify-session-scored|notify-wait|scoring-ingested|scoring-session-completed\"") &&
+        strcontains(c.query, "subscription_id=~\"api-plus-changed|ingest-inbox-received|notify-refresh|notify-scored|notify-session-scored|notify-wait|scoring-ingested|scoring-session-completed\"") &&
         !strcontains(c.query, "tick-") && !strcontains(c.query, "-hold") &&
         endswith(c.query, "> 900")
       )
@@ -606,7 +606,7 @@ run "the_log_based_metrics" {
         "logName=\"projects/ryftlab-prod/logs/run.googleapis.com%2Fstdout\"",
         join("", [
           "((resource.labels.service_name=\"api\" AND (jsonPayload.message=\"feedback received\" OR jsonPayload.message=\"admin signed in\" OR (jsonPayload.message=\"admin auth rejected\" AND NOT jsonPayload.reason=\"missing\" AND NOT jsonPayload.reason=\"expired\")",
-          " OR jsonPayload.message=\"connect capacity\" OR jsonPayload.message=\"connect no data\" OR jsonPayload.message=\"connect deregistration stuck\"))",
+          " OR jsonPayload.kind=\"plus_notification_rejected\" OR jsonPayload.message=\"connect capacity\" OR jsonPayload.message=\"connect no data\" OR jsonPayload.message=\"connect deregistration stuck\"))",
           " OR (resource.labels.service_name=\"ingest\" AND jsonPayload.message=\"connect inbox failed\"))",
         ]),
       ]) &&

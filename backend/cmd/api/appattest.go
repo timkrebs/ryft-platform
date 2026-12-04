@@ -31,6 +31,7 @@ import (
 // muxes of their own that App Attest never wraps; DELETE /v1/devices/{id}/push is matched in
 // attestExempt.
 var attestExemptRoutes = map[string]bool{
+	"POST /v1/webhooks/app-store":   true,
 	"POST /v1/app-attest/challenge": true, "POST /v1/app-attest/keys": true, "POST /v1/app-attest/token": true,
 	"POST /v1/me/apple-authorization": true, "DELETE /v1/me/consent": true, "POST /v1/feedback": true,
 }

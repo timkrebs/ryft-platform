@@ -40,6 +40,10 @@
     "notifications": {
       "$ref": "NotificationPrefs"
     },
+    "plus": {
+      "$ref": "Plus",
+      "nullable": true
+    },
     "provider": {
       "nullable": true,
       "type": "string"
