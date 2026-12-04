@@ -644,7 +644,7 @@ func TestNewPushRefuses(t *testing.T) {
 	good := PushOptions{Consumer: events.ConsumerScoring, Verifier: fakeVerifier{}, DLQ: &fakeDLQ{}, Log: quiet}
 	for name, o := range map[string]PushOptions{
 		"no consumer":    {Verifier: good.Verifier, DLQ: good.DLQ, Log: quiet},
-		"api":            {Consumer: "api", Verifier: good.Verifier, DLQ: good.DLQ, Log: quiet},
+		"unknown":        {Consumer: "nobody", Verifier: good.Verifier, DLQ: good.DLQ, Log: quiet},
 		"no verifier":    {Consumer: events.ConsumerScoring, DLQ: good.DLQ, Log: quiet},
 		"no dead letter": {Consumer: events.ConsumerScoring, Verifier: good.Verifier, Log: quiet},
 		"no logger":      {Consumer: events.ConsumerScoring, Verifier: good.Verifier, DLQ: good.DLQ},

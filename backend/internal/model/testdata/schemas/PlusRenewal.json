@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "BillingRetry": {
+      "type": "boolean"
+    },
+    "GraceEnd": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "SignedAt": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "WillRenew": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "BillingRetry",
+    "GraceEnd",
+    "SignedAt",
+    "WillRenew"
+  ],
+  "title": "PlusRenewal",
+  "type": "object"
+}

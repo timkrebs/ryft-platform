@@ -32,7 +32,7 @@ func (h *handler) remoteConfig(w http.ResponseWriter, r *http.Request) {
 	for k, on := range out {
 		metrics.FlagEvaluations.WithLabelValues(k, onOff(on)).Inc()
 	}
-	httpx.WriteJSON(w, 200, model.RemoteConfig{Flags: out, EvaluatedAt: time.Now().UTC().Truncate(time.Second), TTLSec: flags.TTL,
+	httpx.WriteJSON(w, 200, model.RemoteConfig{Plus: h.plusPublic(), Flags: out, EvaluatedAt: time.Now().UTC().Truncate(time.Second), TTLSec: flags.TTL,
 		PrivacyPolicyVersion: h.beta.PrivacyPolicyVersion, PrivacyPolicyURL: h.beta.PrivacyPolicyURL, Analytics: h.analytics,
 		AppAttest: attestModeValue(h.attestMode)})
 }

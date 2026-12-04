@@ -163,6 +163,11 @@ func (d *adminDB) calls() []adminRouteCall {
 		{"DELETE", "/v1/admin/users/" + u8 + "/access", "", false},
 		{"POST", "/v1/admin/users/ffffffff/merge-into/fffffffe", "", true},
 		{"POST", "/v1/admin/users/" + u8 + "/resync-hint", "", true},
+		{"GET", "/v1/admin/users/" + u8 + "/plus", "", true},
+		{"POST", "/v1/admin/users/" + u8 + "/plus", `{"until":"invalid","reason":"support"}`, false},
+		{"POST", "/v1/admin/users/" + u8 + "/plus/revoke", `{"reason":"support"}`, false},
+		{"POST", "/v1/admin/users/" + u8 + "/plus/purchases/1/unbind", "", true},
+		{"POST", "/v1/admin/users/" + u8 + "/plus/link", `{"order_id":"MQ00000001"}`, true},
 		{"GET", "/v1/admin/audit", "", false},
 	}
 }
@@ -178,7 +183,12 @@ func TestAdminRoutesAreClassified(t *testing.T) {
 		"GET /v1/admin/users": false, "GET /v1/admin/users/{id}": true,
 		"POST /v1/admin/users/{id}/access": false, "DELETE /v1/admin/users/{id}/access": false,
 		"POST /v1/admin/users/{id}/merge-into/{to}": true, "POST /v1/admin/users/{id}/resync-hint": true,
-		"GET /v1/admin/audit": false,
+		"GET /v1/admin/audit":                   false,
+		"GET /v1/admin/users/{id}/plus":         true,
+		"POST /v1/admin/users/{id}/plus":        false,
+		"POST /v1/admin/users/{id}/plus/revoke": false,
+		"POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind": true,
+		"POST /v1/admin/users/{id}/plus/link":                                       true,
 	}
 	got := map[string]bool{}
 	for _, r := range (admin{}).routes() {

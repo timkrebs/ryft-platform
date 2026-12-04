@@ -202,7 +202,7 @@ resource "google_monitoring_alert_policy" "promql" {
 # the next line opens a new one and notifies again (with the default, an open incident would swallow it
 # until auto_close). Only the opening is notified: no closing mail for every feedback. The connection
 # notices come at most once a day each (the tick of 06:00-06:14 UTC), so each notifies once a day while
-# its condition holds. One policy for all seven kinds, no seventh policy (D244's cap, D257). Gated by
+# its condition holds. One policy for all eight kinds, no seventh policy (D244's cap, D257). Gated by
 # alerting alone, like 1, 2, 4 and 5: under the stop line or with serve = false no line comes, so it
 # stays quiet, and the flips don't destroy and recreate it. Renaming it is an update in place.
 # Documentation variables: Google renders ${metric.label.kind}, a label group_by keeps; written $${...}
@@ -256,6 +256,7 @@ resource "google_monitoring_alert_policy" "notices" {
       - **connect capacity** (api, once a day while it holds): a provider's connections reached 80 % of its user cap. docs/OPERATIONS.md -> Direct connections -> The cap.
       - **connect no data** (api, once a day): a connected account has stored nothing from its provider for 36 h. First the dashboard RYFT · Connections (rejected pushes: the provider's secret or verification), then docs/OPERATIONS.md -> Direct connections -> Connected but no data.
       - **connect deregistration stuck** (api, once a day): a provider deregistration has waited over 24 h. docs/OPERATIONS.md -> Direct connections -> The deregistration queue.
+      - **App Store notification rejected** (api): inspect the fixed verification step. docs/OPERATIONS.md -> RYFT Plus -> Notifications.
       - **connect inbox failed** (ingest, once a day): inbox rows ingest could not process. docs/OPERATIONS.md -> Direct connections -> Failed inbox rows.
 
       ${local.alert_look}.

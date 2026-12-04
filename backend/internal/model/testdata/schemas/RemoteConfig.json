@@ -19,6 +19,9 @@
       "nullable": true,
       "type": "object"
     },
+    "plus": {
+      "$ref": "PlusConfig"
+    },
     "privacy_policy_url": {
       "type": "string"
     },
@@ -34,6 +37,7 @@
     "app_attest",
     "evaluated_at",
     "flags",
+    "plus",
     "privacy_policy_url",
     "privacy_policy_version",
     "ttl_sec"

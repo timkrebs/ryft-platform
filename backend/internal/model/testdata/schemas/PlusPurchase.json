@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ID": {
+      "type": "string"
+    },
+    "Periods": {
+      "items": {
+        "$ref": "PlusPeriod"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "Renewal": {
+      "$ref": "PlusRenewal"
+    },
+    "TokenConflicts": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "ID",
+    "Periods",
+    "Renewal",
+    "TokenConflicts"
+  ],
+  "title": "PlusPurchase",
+  "type": "object"
+}

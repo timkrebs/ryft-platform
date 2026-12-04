@@ -33,11 +33,13 @@ const (
 	TopicScored           = "ryft-scored"
 	TopicSessionScored    = "ryft-session-scored"
 	TopicRefresh          = "ryft-refresh"
+	TopicPlusChanged      = "ryft-plus-changed"
 	TopicInboxReceived    = "ryft-inbox-received"
 	TopicNotifyWait       = "ryft-notify-wait"
 	TopicTick             = "ryft-tick"
 	TopicDLQScoring       = "ryft-dlq-scoring"
 	TopicDLQNotify        = "ryft-dlq-notify"
+	TopicDLQAPI           = "ryft-dlq-api"
 	TopicDLQIngest        = "ryft-dlq-ingest"
 )
 
@@ -143,6 +145,7 @@ var consumers = []struct {
 	{events.ConsumerScoring, events.ScoringKeys, TopicDLQScoring, scoringAck},
 	{events.ConsumerNotify, events.NotifyKeys, TopicDLQNotify, notifyAck},
 	{events.ConsumerIngest, events.IngestKeys, TopicDLQIngest, ingestAck},
+	{events.ConsumerAPI, events.APIKeys, TopicDLQAPI, ingestAck},
 }
 
 // eventTopics are the six event keys' topics, with who publishes each (D99).
@@ -153,6 +156,7 @@ var eventTopics = []Topic{
 	{Name: TopicSessionScored, Key: events.KeySessionScored, Publishers: []string{ServiceScoring}},
 	{Name: TopicRefresh, Key: events.KeyRefresh, Publishers: []string{ServiceScoring}},
 	{Name: TopicInboxReceived, Key: events.KeyInboxReceived, Publishers: []string{ServiceIngest}},
+	{Name: TopicPlusChanged, Key: events.KeyPlusChanged, Publishers: []string{ServiceAPI}},
 }
 
 // TickServices are the services the tick reaches, a subscription each.

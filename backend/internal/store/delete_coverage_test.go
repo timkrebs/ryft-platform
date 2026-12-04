@@ -120,6 +120,12 @@ func TestDeleteUserCoversEveryUserKeyedColumn(t *testing.T) {
 		}
 	}
 
+	for _, name := range []string{"plus_tokens", "plus_purchases", "plus_grants", "plus_links"} {
+		if col, ok := columns["public."+name+".user_id"]; !ok || !col.anchored {
+			t.Errorf("%s is missing account deletion coverage", name)
+		}
+	}
+
 	for _, table := range []string{"coach_decisions", "coach_decision_pending", "coach_decision_due", "coach_guardrail_periods"} {
 		if column, ok := columns["public."+table+".user_id"]; !ok || !column.anchored {
 			t.Errorf("%s.user_id must cascade from users", table)

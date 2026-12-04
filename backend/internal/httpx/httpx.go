@@ -19,6 +19,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
+	"github.com/timkrebs/ryft/internal/model"
 )
 
 // Request body limits: settings and small commands, a whole Train document
@@ -45,22 +46,14 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 // WriteError writes the API's error shape {"error": msg, "request_id": id};
 // the request ID lets a user report a failure we can find in the logs.
 func WriteError(w http.ResponseWriter, status int, msg string) {
-	body := map[string]string{"error": msg}
-	if id := w.Header().Get(RequestIDHeader); id != "" {
-		body["request_id"] = id
-	}
-	WriteJSON(w, status, body)
+	WriteJSON(w, status, model.APIError{Error: msg, RequestID: w.Header().Get(RequestIDHeader)})
 }
 
 // WriteCodedError is WriteError with the body's code, which tells the client
 // what to do (model.Code*).
 func WriteCodedError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
 	SetCode(r, code)
-	body := map[string]string{"error": msg, "code": code}
-	if id := w.Header().Get(RequestIDHeader); id != "" {
-		body["request_id"] = id
-	}
-	WriteJSON(w, status, body)
+	WriteJSON(w, status, model.APIError{Error: msg, Code: &code, RequestID: w.Header().Get(RequestIDHeader)})
 }
 
 // SetCode records the answer's error code (or auth reason) for the access line.
