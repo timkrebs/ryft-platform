@@ -321,9 +321,10 @@ texts are not stored and never logged; a counter per check (V1–V10, no account
   document, no raw model output, no discarded text.
 - **Health data** (Art. 9): written only under G7 and G8; **deleted on a withdrawal of the AI consent** (a `declined`
   after a `granted`), on a withdrawal of the health-data consent (`DELETE /v1/me/consent`, as the decision log, D361),
-  with the account, and after **400 days** (the decision log's retention). **The 400 days wait on the owner:** the
-  architect proposes 90 (Codex r1 on #330); 400 stands until the owner answers, and a change is one number here, in
-  API.md and in C2's retention job. Exported by `GET /v1/coach/notes`.
+  with the account, and after **90 days** (`day` older than today − 89; D366, decided by the owner 2026-12-04 on the
+  architect's proposal from Codex r1 on #330; the decision log keeps its 400 days). C2's retention job deletes by
+  this number. Exported by `GET /v1/coach/notes`: one request with `from` = today − 89 returns everything stored; the
+  route's 400-day range limit stays (a longer range simply returns less).
 - **Served only while current** (Codex r1 on #330, finding 4). A note is bound to **the fingerprint of the brief it
   was written from**: HMAC-SHA-256, with a server key (`COACH_FINGERPRINT_KEY`, Secret Manager, so a stored value
   cannot be used to confirm a guessed brief), over the canonical JSON (keys sorted, no spaces, numbers as served) of
