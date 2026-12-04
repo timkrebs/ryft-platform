@@ -1,0 +1,24 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "app_version": {
+      "type": "string"
+    },
+    "choice": {
+      "type": "string"
+    },
+    "policy_version": {
+      "type": "string"
+    },
+    "revision": {
+      "description": "raw JSON"
+    }
+  },
+  "required": [
+    "app_version",
+    "choice",
+    "policy_version"
+  ],
+  "title": "AIConsentPost",
+  "type": "object"
+}

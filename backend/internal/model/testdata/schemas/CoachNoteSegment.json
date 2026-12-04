@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ref": {
+      "nullable": true,
+      "type": "string"
+    },
+    "text": {
+      "nullable": true,
+      "type": "string"
+    },
+    "unit": {
+      "nullable": true,
+      "type": "string"
+    },
+    "value": {
+      "nullable": true,
+      "type": "number"
+    }
+  },
+  "required": [
+    "ref",
+    "text",
+    "unit",
+    "value"
+  ],
+  "title": "CoachNoteSegment",
+  "type": "object"
+}

@@ -229,4 +229,12 @@ var contractTypes = map[string]reflect.Type{
 	"CoachYesterday":   reflect.TypeOf(CoachYesterday{}),
 	"CoachDecision":    reflect.TypeOf(CoachDecision{}),
 	"CoachOutcome":     reflect.TypeOf(CoachOutcome{}),
+
+	// The coach's note and the AI consent (D366, D367; contract before C2).
+	"CoachPlus":        reflect.TypeOf(CoachPlus{}),
+	"CoachNote":        reflect.TypeOf(CoachNote{}),
+	"CoachNoteSegment": reflect.TypeOf(CoachNoteSegment{}),
+	"CoachNotePost":    reflect.TypeOf(CoachNotePost{}),
+	"AIConsent":        reflect.TypeOf(AIConsent{}),
+	"AIConsentPost":    reflect.TypeOf(AIConsentPost{}),
 }

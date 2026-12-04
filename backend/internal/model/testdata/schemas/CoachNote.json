@@ -1,0 +1,51 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "day": {
+      "type": "string"
+    },
+    "generated_by": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "model": {
+      "nullable": true,
+      "type": "string"
+    },
+    "segments": {
+      "items": {
+        "$ref": "CoachNoteSegment"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "stance": {
+      "type": "string"
+    },
+    "written_at": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "day",
+    "generated_by",
+    "id",
+    "kind",
+    "language",
+    "model",
+    "segments",
+    "stance",
+    "written_at"
+  ],
+  "title": "CoachNote",
+  "type": "object"
+}

@@ -25,6 +25,7 @@ type CoachBrief struct {
 	Guardrails  []CoachGuardrail  `json:"guardrails"`
 	Yesterday   *CoachYesterday   `json:"yesterday"` // null without a score row and a plan for yesterday
 	Levers      []CoachStep       `json:"levers"`    // at most two, behaviours only
+	Plus        *CoachPlus        `json:"plus"`      // the coach's note (D366): null while coach.enabled is off and before C2
 }
 
 // CoachSetup says whether the account has what the coaching plan needs.
@@ -85,6 +86,7 @@ type CoachReason struct {
 	Unit    *string  `json:"unit"`    // score, load_weekly, kcal_per_day, kcal_per_kg_ffm (open)
 	Days    *int     `json:"days"`    // days the value rests on
 	Quality string   `json:"quality"` // measured, estimated, missing (open)
+	Source  *string  `json:"source"`  // wearable or checkin for recovery_*, null otherwise (open; D369, CB3; served from C2)
 }
 
 // CoachConfidence says how sure the brief is, per pillar and overall.

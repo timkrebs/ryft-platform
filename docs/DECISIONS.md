@@ -10955,6 +10955,269 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   neither `FAMILY_SHARED` nor `ASSIGNED`, which unlock nothing anyway.
 - **On the wire** the token is lower case; the server compares UUIDs, never strings (Swift's `uuidString` is upper case).
 
+## D366 — The coach note: the Plus field of the brief, references instead of numbers, served only while current (RFT-169, 2026-12-03)
+
+- **Context.** The owner's build brief, package C1: the contract for the coach's daily note before C2 builds the
+  service. D358 left the brief's Plus fields to C1; D362 named the feature `coach.note`. Design: `docs/COACH.md`.
+- **`CoachBrief.plus`, one nullable object** (`CoachPlus`: `note_state`, `unavailable_reason`, `note`). It is the
+  only place in the brief that depends on the entitlement, so invariant 5 ("Free and Plus see the same brief outside
+  `plus`") is checkable field by field. `null` while `coach.enabled` is off for the account (and from every server
+  before C2: the Go field lands now and serves `null`). The decision log stores the brief with `plus` `null`
+  always: the log is the free brief.
+- **States, one of them at a time** (open): `ready` (a current note, `note` non-null), `pending` (being written),
+  `none` (nothing written today; the app may ask), `outdated` (the stored note no longer matches the brief),
+  `discarded` (the validator discarded Haiku's text and Sonnet's retry; no further attempt that day), `unavailable`
+  (a gate is closed; `unavailable_reason` names the first in the order a user can act on: `age`, `plus_required`,
+  `consent_required`, `ai_consent_required`, `stance_paused`, `budget`, `off`; `age` first so that nobody under 18
+  is offered Plus for the note, code review of C1). `pending` falls back to `none` when the work fails or after 10
+  minutes. **The note also needs `today.recommendation`** (the brief's flag): no note for a brief the account cannot
+  read (code review of C1). A stored, current note is `ready`
+  even when a gate has closed since (D362: when Plus ends nothing is deleted, only new work stops), except the
+  consents, whose withdrawal deletes it.
+- **References, not numbers.** The model returns `segments` of `text` and `ref` (a path into its input); the server
+  resolves each reference to its `value` and `unit` and stores the resolved note. The app renders a reference's
+  value as it renders the brief's numbers (its locale, its unit) and never computes one. A text segment holds no
+  digit and no number word (the validator, COACH V3), so every number a user reads is the platform's.
+  **Alternatives not taken:** free text checked by a number extractor (locales, ranges and number words make the
+  check leaky; the plan's own "segments of text and number references" is stricter); a template sentence when a
+  text is discarded (the build brief 4.1, invariant 7: the app shows none).
+- **Served only while current.** A note is served with a brief only while its `stance` equals the brief's and every
+  reference into the brief still resolves to its stored value; otherwise `outdated`, no text. A note written at 07:00
+  never shows a number the brief changed at 12:00 after a food log. *(Superseded by the fingerprint, below.)*
+- **When.** Automatically once, when the day's morning brief is produced and its stance differs from yesterday's
+  (from the decision log, so not before the January privacy version), and on request (`POST /v1/coach/note`, today
+  only, `202` when it queues work, `200` with the state otherwise, `403 plus_required` without Plus when the feature
+  map asks for it, D362's gate).
+  **No read waits for a model** (invariant 8): the brief is served at once with `pending`; the app reads it again.
+- **No note on a `paused` day** (`stance_paused`). The stance is `paused` only for a counted status (sick, injured,
+  travelling, on a break): a text about a sick or injured day is where descriptive wording turns medical, and the
+  card already says the target is paused. **The owner may reverse this** (owner question 1).
+- **The AI marker.** `generated_by` (`ai`; open, `ryft` reserved for the fixed standard texts Ask will need), `model`
+  (the ID whose text was kept) and `written_at` on every note. The app labels every `ai` text.
+- **Stored, exported, deleted** (health data, Art. 9): one row per account, day and kind; `GET /v1/coach/notes` is
+  the export (whatever the flag, outside the beta gate, like `GET /v1/coach/decisions`); kept 400 days; deleted on a
+  withdrawal of either consent and with the account (D367). No input, raw output or discarded text is stored.
+- **Amended by Codex r1 on #330** (before anything was served):
+  - **Freshness by fingerprint.** Stance and cited numbers were not enough: on E18c → E18c′ the stance, the recovery
+    and the load stay and a new fuel signal pauses the deficit, so a note citing only the two would still say
+    "loosened". A note now keeps an HMAC-SHA-256 (a server key, so a stored value cannot confirm a guessed brief) of
+    the canonical model brief it was written from plus its `deficit_reason` (COACH section 5 and 7:
+    the deficit, its reason and signals, the class, the guardrails, the reasons' numbers and units, `yesterday`,
+    the levers; never `as_of` or `stale`) and is `outdated` when today's differs. Pinned: COACH N1–N3.
+    **Alternative not taken:** listing "semantic" fields by hand for the check (a field added later would silently
+    not count; the fingerprint follows the allow-list the model sees).
+  - **The feature map, one check** (with #323): `plus.May` with `PLUS_FEATURES` decides in the route, the brief and
+    the gateway: `coach.note` absent = not offered (`plus` `null`, `404`), `false` = free, `true` = Plus.
+    `plus.enabled` stays the purchase surface's flag. Pinned: COACH GW8.
+  - **The ready example** cited `fuel_low.days` as "under your plan for 3 days"; `days` is the averaging window of a
+    mean balance, so it now says "over the last 3 days your balance against your plan averaged −640 kcal/day" and cites
+    `fuel_low.value`; the validator keeps only that wording (COACH VC2, VC3).
+  - **Retention 400 days waits on the owner** (the architect proposes 90); marked in COACH and API.md, unchanged.
+- **Amended by Codex r2 on #330** (the last round, before anything was served):
+  - **No note in a status lookback: `recent_pause`.** A status shapes later days too: `ref(d)` reads D332's
+    protective plan, so the fuel term over D − 3 … D − 1, `underfueled_yesterday`, the tag, `eat_to_plan`, `fuel.delta`
+    and `yesterday`, and through `fuel_low` the stance, the range and the deficit, carry a sick day for three days.
+    None can be made status-independent without describing a brief other than the user's, so when today or one of
+    the three days before it is *shaped* (a counted status, D332's protective variant, or the plan's own
+    `protective`), the gateway sends nothing for today and the brief serves `unavailable` with the new open
+    `unavailable_reason` `recent_pause` (after `stance_paused` in the user's order); decision rows follow the same
+    lookback. Pinned: COACH SD1–SD7 (the sick day at D − 1, D − 2, D − 3, D − 4, D − 10). **Alternatives not taken:**
+    recomputing the fuel fields against the status-independent plan for the model (the note would then describe
+    numbers the user's brief does not show, and the stance could differ); sending the day with the fuel fields
+    stripped (the stance and the range still carry `fuel_low`).
+  - **The export ignores the feature map.** `coach.note` absent closes `POST /v1/coach/note`, never
+    `GET /v1/coach/notes`, which keeps exporting retained notes (GW8).
+  - **Fuel claims:** the Average phrase says "across the ⟨n⟩ days you logged in full" (`fuel_low.days` counts the
+    qualifying days of D − 3 … D − 1, not a span: with D − 2 incomplete the mean is over D − 3 and D − 1);
+    "your intake is under your plan" needs `fuel_low` in `reasons` with a negative value; "your fuel is low for your
+    training" is the phrase for the other triggers (`avail`, the tag). Pinned: VC9, VC10.
+- **What moves.** Nothing: docs and wire types (`model.CoachPlus`, `CoachNote`, `CoachNoteSegment`, the field
+  `CoachBrief.plus`, served `null`). No stored number, no scoring-model version, no rescore, no migration (the model
+  freeze of 13 December – 1 January is untouched).
+- **Rollback.** Revert; nothing serves or stores a note before C2.
+
+## D367 — The AI consent: its own choice, off by default, one route for both answers, withdrawal deletes the notes (RFT-169, 2026-12-03)
+
+- **Context.** The owner: AI consent is its own grant, off by default, both choices of equal weight; withdrawal stops
+  calls and deletes stored notes (plan 14.7). Sending a person's training, recovery and fuel data to a model run by
+  Google on Vertex AI is a processing the health-data consent of today does not name.
+- **Its own record, not a policy version that names it.** The `Names…` pattern (D306, D332, D361) widens what the one
+  health-data consent covers; a user cannot say yes to RYFT and no to the model. So the AI consent is a separate
+  choice per account, with its own history (time, privacy version, app version, choice), shown as
+  `User.ai_consent` (`AIConsent?`: `choice`, `policy_version`, `decided_at`; `null` = never asked, the default).
+- **Both answers through one route with the same body:** `POST /v1/me/ai-consent` `{choice, policy_version,
+  app_version}` (and `revision` since Codex r1, below), `choice` `granted` or `declined`, `204`. Recording `declined` lets every device know the user was
+  asked (no re-asking), and makes saying no exactly as heavy as saying yes. A `declined` after a `granted` **is the
+  withdrawal**: it stops calls at once (the gateway checks the current choice, and the writer rechecks it under the
+  account's lock before storing) and deletes the account's notes and pending note work in one transaction.
+  **Alternatives not taken:** a `DELETE` for the withdrawal (two routes of different weight for the two answers);
+  no server record of a refusal (each device asks again).
+- **When a grant is accepted.** `granted` needs: `coach.enabled` on for the account (else `404` without a `code`), a
+  birth year that passes the age gate (else `422`), and `policy_version` equal to the version in force **and** in
+  `model.NamesCoachAI` (else `422`). `NamesCoachAI` is empty until the privacy version that names the coach (Vertex
+  AI as the route, the data sent, the notes and their retention) adds itself in the same PR as its text, after the
+  lawyer's answer to plan section 10. **A `declined` is always accepted**: whatever the flag, outside the beta gate,
+  without the policy check, so a withdrawal can never fail.
+- **When a grant counts** (gate G8): the current choice is `granted` and its `policy_version` is listed in
+  `NamesCoachAI` **for the feature** (security review of C1: one grant must not cover purposes the user was never
+  told about). The daily note is the first feature; the weekly review, Ask and meal recognition each need a
+  version that names them. A later privacy version keeps an AI grant valid while the grant's version stays listed; a
+  version that changes the coach's processing takes the older versions out, so the app asks again
+  (`ai_consent_required`).
+- **D319's rule for the AI choice** (security review of C1): a `granted` that read the account before another AI
+  choice was recorded is `409 consent_changed` (the existing code, its Errors row widened) and records nothing. The
+  check sees only the window between the request's read and its write, so the app sends a `granted` only as the
+  direct answer to the screen, once, online, never queued or retried on its own (re-verify of C1). *(The window
+  check is superseded by the revision, below.)* A `declined` is never refused for it. Both strings are bounded (`policy_version` 32, `app_version` 64 characters, no control
+  characters): a `granted` outside them is `422`; a `declined` is never refused, the server cleans and cuts them and
+  records it.
+- **Art. 7(3) and 7(4) in the app.** Profile → Privacy shows the AI choice whenever `User.ai_consent` is not `null`,
+  whatever `coach.enabled` or Plus says, so a withdrawal is always possible; Plus never depends on the AI choice, and
+  the Plus introduction says the note needs it.
+- **The health-data consent stays a gate of its own** (G7): a note is computed from health data, so the current
+  consent to the version in force is needed too. **Its withdrawal also deletes the notes** (as D361 deletes the
+  decision log) and leaves the AI choice as it was.
+- **Equal weight in the app** (C4): two buttons of the same style, size and order weight, none preselected, no
+  default, nothing else in the app changes with the answer, and the brief is complete without the note.
+- **Pending work keeps its admitting grants** (D361's rule): a note is stored only while its pending record exists and
+  the AI grant and the health-data grant that queued it are both still current, so a withdraw-and-regrant of either
+  during a call does not bring it back; a re-consent to a new privacy version deletes pending note work rather than
+  rebinding it (security review of C1).
+- **Account lifecycle.** Deleted with the account (choices, notes, counters). A merge keeps the target's AI choice
+  and drops the source's notes, choices and pending note work (the target's user never agreed to them). The
+  operator's access export (Art. 15) carries the AI-choice history and the budget counters; the app's export takes
+  `GET /v1/me` → `ai_consent` and `GET /v1/coach/notes`.
+- **Amended by Codex r1 on #330: the revision replaces the read-to-write window.** The window check let a `granted`
+  that was sent before a `declined` but read the account after it pass and undo the withdrawal; "send it once,
+  online" was advice, not a guarantee. The account's AI choice now has an opaque revision, `User.ai_consent_revision`,
+  that exists before the first choice and is replaced by every accepted choice (a repeated `declined` included). A
+  `granted` must carry the revision its screen read (`AIConsentPost.revision`, `422` without it) and records only
+  when it is still current, compared in the statement that writes the choice (`409 consent_changed` otherwise). A
+  `declined` stays unconditional: no revision, flag, gate or policy check. Pinned: COACH AC1–AC6.
+  **Alternatives not taken:** a timestamp from the client (clocks), the choice's `decided_at` as the revision (it
+  does not exist before the first choice, and two choices can share a second).
+- **Amended by Codex r2 on #330: `revision` is optional raw JSON.** The Go wire type decoded it as `*string`, so a
+  numeric revision failed the decode before the `declined` rule, and the schema required the key the Swift mirror
+  omits when `nil`. `AIConsentPost.Revision` is now `json.RawMessage` with `omitempty` (schema: not required, any
+  JSON); only `GrantRevision()` interprets it, for a `granted`, as a string of 1–64 characters without a control
+  character (else `422`). A `declined` with no revision, `null`, a number, an object or 10,000 characters decodes and
+  is `204`. Pinned: `model` tests (`TestAIConsentPostDeclinedDecodesAnyRevision`, `…GrantRevision`,
+  `…OmitsNilRevision`), the Swift fixture check, AC3 and AC4.
+- **What moves.** Docs and wire types (`model.AIConsent`, `AIConsentPost` with `revision`, the fields
+  `User.ai_consent` and `User.ai_consent_revision`, served `null`). No migration in C1; C2 adds the table and the
+  route.
+- **Rollback.** Revert; nothing records a choice before C2.
+
+## D368 — The model gateway: Vertex AI `eu` only, models as configuration, eleven gates closed by default (RFT-169, 2026-12-03)
+
+- **Context.** The owner's decisions of 2026-12-03: Claude Haiku 5.5 for the daily note (and later the photo),
+  Sonnet 5.5 for the weekly review, a discarded Haiku text retried once on Sonnet; Vertex AI `eu` only for any
+  user's data; the project's quota is 0 today and live calls are not planned before February, so the gates must keep
+  outbound requests at zero until the owner turns them on. Build brief 4.1 (invariants 6, 7, 8) and 4.3.
+- **The route** (COACH section 2): only the multi-region `eu` endpoint (`aiplatform.eu.rep.googleapis.com`), the
+  service's own identity, REST on the standard library, no SDK, no API key, no tools, no batch, no Files API.
+  `COACH_VERTEX_LOCATION` other than `eu` refuses the start. C2 verifies 4.3's facts against Anthropic's page before
+  writing the client.
+- **Models are configuration** (`COACH_MODEL_NOTE`, `COACH_MODEL_NOTE_RETRY`, `COACH_MODEL_REVIEW`), not the scoring
+  model: no `ModelVersion`, no rescore, but frozen like it from 13 December to 1 January. Haiku for the note replaces
+  the plan's Sonnet (cost per note; the validator and the Sonnet retry carry the quality).
+- **The gates, in order** (COACH section 3): G1 `COACH_MODEL_CALLS` (`off` by default; `recorded` for CI, refused
+  on Cloud Run), G2 the route, G3 the global monthly ceiling (default 0), G4 `coach.enabled` and
+  `today.recommendation`, G5 age, G6 Plus (the feature map since Codex r1, below), G7 the health-data consent, G8 the AI consent for the feature, G9 the
+  stance not `paused`, G10 the account's daily and monthly budget, G11 no current note. Recording responses for C3
+  is a separate command over the repository's synthetic set, without a database, never deployed (security review
+  of C1): no path calls a model past these gates.
+  **Beyond the four of invariant 6** (Plus, the AI consent, the flag, age) because each closes a way out the four do
+  not: a default-off switch and a ceiling of 0 keep the service silent even if a flag is set by mistake, and the
+  health consent covers the input. One test per gate, each asserting zero recorded outbound requests; G4–G9 are
+  checked again under the account's lock before a note is stored.
+- **The input** (COACH section 5): the brief without `plus` (an allow-list since Codex r1, below), up to 28 decision rows, the nightly snapshot; codes,
+  numbers and dates only, never free text a user typed (food names, journal notes, titles), never a name, e-mail,
+  ID, birth year or sex, and **no status** (no `status_*` reason, no `athlete_status`, no status period; security
+  review of C1: sick or injured is what the wording rules keep out). **D361's open point is decided:** the decision log goes to the model only while the log's
+  naming consent and the AI consent both hold.
+- **The output and the validator** (COACH section 6): structured output of `text` and `ref` segments; V1–V9 (V1–V10 since Codex r1); a
+  discard retries once on Sonnet, a second discard is `discarded` and the app shows none.
+- **The prompt's fixed requirements** (COACH section 8, P1–P10), among them the owner's rest-day rule (D360, E18:
+  lower carbohydrate, unchanged protein, never "eat more because you rest"), naming the signals when the deficit is
+  loosened, descriptive wording only (no risk, injury, diagnosis, streaks), never contradicting the stance, never a
+  number not supplied. C3's set (about thirty synthetic athletes, offline from recorded responses) fails on a breach.
+- **Budgets and cost.** Per account 4 calls a day and 60 a month (configuration; the retry counts), the global
+  ceiling in euros; a timeout of 20 s and one transport retry. Cost is a metric per model and kind with an alert,
+  never per account in a label; the counters G10 reads are rows deleted with the account.
+- **No outflow.** No note text, segment, input value or stance in logs, labels, traces, error bodies or analytics;
+  Pub/Sub carries the account and the day. Toward Vertex AI: no `metadata.user_id`, no labels or headers with an
+  account, device or note ID, request-response logging off, no payloads in Data Access audit logs, Vertex error
+  bodies never logged; prompt caching for the fixed system prompt only.
+- **Amended by Codex r1 on #330** (requirements C2 implements, each pinned in COACH):
+  - **Bound at dispatch.** The pending record and its two grant ids were checked only at storage, so a worker could
+    pass the gates, lose the record to a withdrawal and still send, and a retry could pass after a regrant. Every
+    attempt (Haiku, the Sonnet retry, each transport retry) is now authorized under the account's lock against the
+    live pending record (a random id) and both original grants. The token, the request and the connection are
+    prepared outside the lock; only the check and the write of the request are inside, bounded at 2 s; the client
+    never resends on its own (no `GetBody`). So a withdrawal that takes the lock first leaves zero outbound
+    requests, also after a regrant, and a `declined` waits at most the bound. Pinned: GW1–GW6c. **Alternatives not
+    taken:** releasing the lock before sending (a withdrawal could then return `204` while an authorized request was
+    still about to leave); holding it across the connect (a `declined` would wait on TCP and TLS).
+  - **An allow-listed model input.** The input is C2's own type, built field by field, never the brief minus some
+    fields. A status day is left out of `decisions` (its `paused` stance alone says a status covered it);
+    `deficit_reason` is never sent (sending all but `protective` would give it away); the day after a status or
+    protective day has no `fuel.delta` and no `yesterday`; the snapshot's behaviours are an allow-list of built-in
+    ones, never custom behaviours or the journal's sickness and travel entries (security re-review). Pinned: the
+    sick-day fixture cases in COACH section 5. The privacy text says that days with a status are not sent.
+  - **Claims, not just words.** V4 bans the safety and medical words (*safe*, *harmless*, *healthy*, *unwell*,
+    *fever*, … and the German); V9 normalises the text (NFKC) and rejects zero-width characters and letters outside
+    the Latin script; V4–V8 and the new V10 run on the rendered note; V10 keeps a claim only as a phrase of the claim
+    lexicon whose condition holds on the input, and discards a claim word outside it; V7 requires the rest-day pair
+    (less carbohydrate, protein unchanged) when `fuel` is served. Pinned: VC1–VC8.
+- **Amended by Codex r2 on #330:**
+  - **The delivery names its record.** The message carried only the account and the day, so a worker resolving it
+    that way could pick up a record made after a withdrawal, a regrant and a new same-day request, and both grant
+    checks would pass. The dispatch message now carries the pending record's random id (internal, never logged next
+    to the account), the worker resolves the work by that id only, and a delivery whose record is gone is
+    acknowledged with nothing sent or written. Pinned: GW9.
+  - **G9 covers the status lookback** (D366's amendment, COACH section 5): the replacement of the r1 rule that sent
+    the day after a status or protective day without `fuel.delta` and `yesterday` but kept its `fuel_low`, which
+    still read the protective plan.
+- **What moves.** Docs only (`docs/COACH.md`). No service, Terraform, secret or migration in C1.
+- **Rollback.** Revert.
+
+## D369 — The app's brief gaps CB1–CB6: the recovery's usual and its source added, the rest documented (RFT-169, RFT-171, 2026-12-03)
+
+- **Context.** The app's `API_REQUESTS.md` → Coach brief (RFT-171, branch `feat/coach-components`), six items from
+  mirroring `GET /v1/coach/brief`. Answered in API.md (`CoachReason`, `CoachRecover`, "What the app does").
+- **CB1 (the recovery's `usual`): added.** For `recovery_*`, `usual` is the median of the recovery the user saw
+  (`R_shown`) over D − 28 … D − 1, whole number, on the `score` scale, when at least 7 of those days have one and D's
+  own recovery is not a wearable recovery with `short_history`; else `null`. Computed on read (SCORING → Daily brief →
+  Inputs): no stored number moves, no model version, nothing in the freeze. A median of the person's own days is the
+  "usual" the Why sheet's ruler means; the score is already relative to the baselines, so it is not a second
+  baseline. The coach's input needs the same number (the snapshot). **Served from C2**; `null` until then.
+- **CB2 (`usual` for `fuel_low`): `null` by design.** The fuel reasons are measured against the plan (zero balance)
+  and the availability against fixed bands, not against a personal usual; `null` for `fuel_low`,
+  `underfueled_yesterday` and `availability_*`.
+- **CB3 (why a recovery is `estimated`): added, `reasons[].source`** (string?, open): `wearable` or `checkin` for
+  `recovery_*`, `null` for every other code. `estimated` with `wearable` is the short baseline, with `checkin` the
+  check-in, so the app's two sentences need no guess. The app proposed `short_history` as a third value; it is a
+  quality, not a source, and `quality` plus `source` already says it. **Served from C2**; `null` until then (the Go
+  field lands now).
+- **CB4 (the usual as a band): not now.** A recovery band needs a definition RYFT has not checked against data, and
+  the load's optimal band is per part (the Fitness tiles) while the reason sums the parts. The ruler draws `usual` as
+  a tick; revisit with the weekly review (C5).
+- **CB5 (why the fuel pillar is `missing`): no new field.** With `fuel` non-null and no `consent` in
+  `setup.missing`, the logs were not enough: the app says so generically. **Amended by Codex r1 on #330:** the first
+  answer read a `null` `yesterday.energy_kcal` as "nothing logged", but #324 leaves it `null` for a day whose meals
+  carry no energy value too, so the app never says "no food logged yesterday". A log-presence signal is not added:
+  the generic sentence is true in both cases, and a new field would be one more health fact in the brief. Pinned:
+  C2 serves the brief of a day with meals and no item energy with `yesterday.energy_kcal` `null` and
+  `confidence.fuel` `missing` (#324's store test covers the `null`; C2 adds the brief case).
+- **CB6 (the sleep window's time zone): confirmed.** `recover.*` are local `HH:MM` in the account's time zone
+  (`User.tz`), the zone that decides `day` and `stale`; the app shows them as given, without converting to the
+  phone's zone. The window follows a new `tz` once the app sends it (`PATCH /v1/me`).
+- **What moves.** Docs and one wire field (`CoachReason.source`, served `null`). The nine brief examples keep `usual`
+  and `source` `null` for the recovery reasons, because the brief's example test compares each with the brief main
+  serves; a separate `[]CoachReason` block shows C2's values, and C2 updates the nine when it serves them.
+- **Rollback.** Revert; the field is `null` everywhere.
+
 ## D375 — Coaching stays honest about consent and evidence (#314 Codex r1, RFT-187, RFT-204, 2026-12-03)
 
 - **Context.** Codex r1 on #314 found that a Strain-only policy would have switched on sex in coaching; that live

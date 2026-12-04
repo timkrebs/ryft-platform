@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "choice": {
+      "type": "string"
+    },
+    "decided_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "policy_version": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "choice",
+    "decided_at",
+    "policy_version"
+  ],
+  "title": "AIConsent",
+  "type": "object"
+}

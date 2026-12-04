@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -38,6 +40,13 @@ type User struct {
 	// Beta: access through an invite code, and the current consent.
 	BetaAccess bool     `json:"beta_access"`
 	Consent    *Consent `json:"consent"`
+	// AIConsent is the account's current choice about the coach's model (D367; docs/API.md → The AI consent): null =
+	// never asked, the default. Served null until the coach service (C2) records choices. Always present.
+	AIConsent *AIConsent `json:"ai_consent"`
+	// AIConsentRevision is the AI choice's opaque revision (D367, Codex r1 on #330): it exists before the first
+	// choice, a granted must send it back (AIConsentPost.revision) and is compared with it atomically at the write,
+	// and every accepted choice replaces it. Served null until the coach service (C2). Always present.
+	AIConsentRevision *string `json:"ai_consent_revision"`
 	// ConsentRev is the account's consent revision as this request read it (users.consent_rev, D319): every grant
 	// that records and every withdrawal bumps it under the apply lock. Never served.
 	ConsentRev int64 `json:"-"`
@@ -198,6 +207,50 @@ type Consent struct {
 type ConsentPost struct {
 	PolicyVersion string  `json:"policy_version"`
 	AppVersion    *string `json:"app_version"`
+}
+
+// AIConsent is the account's current AI choice (D367): User.ai_consent. A choice of its own, apart from Consent: a
+// user can say yes to RYFT and no to the model. Choice is open in responses (granted, declined).
+type AIConsent struct {
+	Choice        string    `json:"choice"`         // granted, declined (open in responses)
+	PolicyVersion string    `json:"policy_version"` // the privacy version the choice was made under
+	DecidedAt     time.Time `json:"decided_at"`
+}
+
+// AIConsentPost is POST /v1/me/ai-consent (D367). choice is a closed request enum: granted or declined. Revision is
+// User.ai_consent_revision as the screen read it: required for granted (compared atomically at the write, 409
+// consent_changed on a mismatch), never read for declined. It is optional raw JSON (Codex r2 on #330, finding 3), so
+// no value of it (absent, null, a number, an object, any length) can fail the decode before the handler has applied
+// the declined rule; only GrantRevision interprets it, for a granted.
+type AIConsentPost struct {
+	Choice        string          `json:"choice"` // granted, declined (closed in requests)
+	PolicyVersion string          `json:"policy_version"`
+	AppVersion    string          `json:"app_version"`
+	Revision      json.RawMessage `json:"revision,omitempty"`
+}
+
+// AIConsentRevisionMaxLen is the longest revision a granted may carry, in characters (User.ai_consent_revision).
+const AIConsentRevisionMaxLen = 64
+
+// GrantRevision is the revision a granted carries: a JSON string of 1 to AIConsentRevisionMaxLen characters without a
+// control character. ok is false for anything else (absent, null, a number, an object, an empty, longer or
+// control-character string), and a granted is then 422. A declined never calls it.
+func (p AIConsentPost) GrantRevision() (rev string, ok bool) {
+	if len(p.Revision) == 0 {
+		return "", false
+	}
+	if err := json.Unmarshal(p.Revision, &rev); err != nil {
+		return "", false
+	}
+	if rev == "" || utf8.RuneCountInString(rev) > AIConsentRevisionMaxLen {
+		return "", false
+	}
+	for _, r := range rev {
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	return rev, true
 }
 
 // InvitePost is POST /v1/me/invite.

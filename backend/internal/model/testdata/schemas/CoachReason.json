@@ -15,6 +15,10 @@
     "quality": {
       "type": "string"
     },
+    "source": {
+      "nullable": true,
+      "type": "string"
+    },
     "unit": {
       "nullable": true,
       "type": "string"
@@ -33,6 +37,7 @@
     "days",
     "pillar",
     "quality",
+    "source",
     "unit",
     "usual",
     "value"
