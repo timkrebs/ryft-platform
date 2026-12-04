@@ -234,6 +234,10 @@ edit api.yaml 'PRIVACY_POLICY_URL' 'https://ryftlab.de/privacy' 'https://ryftlab
 bad "a wrong plain value" "PRIVACY_POLICY_URL='https://ryftlab.de/privacy-old', want"
 add api.yaml 'name: LOG_LEVEL,' '- { name: EXTRA_FLAG, value: "on" }'
 bad "an env outside the table" "EXTRA_FLAG is not in ticket-b.md's env table for api"
+drop notify.yaml 'name: PRIVACY_POLICY_VERSION,'
+bad "notify without PRIVACY_POLICY_VERSION" "PRIVACY_POLICY_VERSION is missing"
+edit notify.yaml 'memory:' '512Mi' '256Mi'
+bad "notify below 512Mi" "memory"
 drop notify.yaml 'name: PUSH_SA_ID,'
 bad "notify without PUSH_SA_ID" "PUSH_SA_ID is missing"
 add notify.yaml 'name: LOG_LEVEL,' '- { name: LOG_LEVEL, value: debug }'

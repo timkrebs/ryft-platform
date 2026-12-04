@@ -18,6 +18,17 @@ const (
 	NotifySyncStale     = "SYNC_STALE"
 )
 
+// NotifyCoachGuardrail is the coach plan change notification category.
+const NotifyCoachGuardrail = "COACH_GUARDRAIL"
+
+// NotifyCategoriesFor lists the categories served to an account.
+func NotifyCategoriesFor(brief bool) []string {
+	if brief {
+		return append(append([]string{}, NotifyCategories...), NotifyCoachGuardrail)
+	}
+	return NotifyCategories
+}
+
 // NotifyCategories is every category a user can turn off, in display order.
 var NotifyCategories = []string{NotifyMorningScore, NotifySessionScored, NotifyPR, NotifySyncStale}
 

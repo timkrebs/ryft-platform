@@ -14,8 +14,10 @@ package store
 //	                        native connection changes, inbox writes, consent changes, and a
 //	                        PATCH /v1/me with sex or weight_kg (D306), the status switch (D332), a check-in
 //	                        delete, before lockCheckin as PutCheckin's lockGrant (D351); the
-//	                        n2r-recompute (RecomputeN2RNights, one account's whole rebuild); and the
-//	                        account merge, for both accounts, after lockUser (D302)
+//	                        n2r-recompute (RecomputeN2RNights, one account's whole rebuild); the
+//	                        coach's writers, which re-read the grant and the flag under it: EnqueueCoachDue,
+//	                        WriteCoachDecision and WriteCoachOutcome (finishCoachPending), and notify's
+//	                        ClaimGuardrail (D361); and the account merge, for both accounts, after lockUser (D302)
 //	7419006  relayLock        the outbox relay, per publisher (internal/events/outbox; every
 //	                        drain of a Flush or a Sweep, so one publisher's rows go out in
 //	                        id order across instances, D101, D219)

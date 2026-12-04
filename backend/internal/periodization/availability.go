@@ -145,6 +145,21 @@ func CheckAvailability(days []energy.Day, mass, ffm float64, sex string, r Recov
 	return a
 }
 
+// CompleteAvailability is the daily brief's availability, avail (SCORING → Inputs; D360): CheckAvailability,
+// unchanged, over the days the plan's availability reads, with every day whose feedback lacks intake_complete passed
+// as unlogged (Intake and Carbs nil). It rests on complete intake only, so fewer than 7 credible, complete days in
+// the window give UNKNOWN. A fasting day counts only when complete, as in the fuel gate's days. days is not modified.
+func CompleteAvailability(days []energy.Day, mass, ffm float64, sex string, r Recovery) model.Availability {
+	complete := make([]energy.Day, len(days))
+	for i, d := range days {
+		if !d.IntakeConfirmed {
+			d.Intake, d.Carbs = nil, nil
+		}
+		complete[i] = d
+	}
+	return CheckAvailability(complete, mass, ffm, sex, r)
+}
+
 func redMarkers(r Recovery) []string {
 	var result []string
 	if r.RMRRatio != nil && *r.RMRRatio < .90 {

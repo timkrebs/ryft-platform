@@ -27,8 +27,9 @@ import (
 // database role: the role's grants, not this type, decide which methods work in
 // which service.
 type Store struct {
-	pool  *pgxpool.Pool
-	rules ImportRules // the import's comparisons (WithImportRules)
+	pool          *pgxpool.Pool
+	rules         ImportRules       // the import's comparisons (WithImportRules)
+	CoachLogNames func(string) bool // nil uses model.NamesCoachDecisions
 }
 
 // ErrNotFound is returned by single-row reads when the row does not exist.
@@ -411,8 +412,8 @@ func (s *Store) UpdateUser(ctx context.Context, id uuid.UUID, p model.UserPatch,
 // UpdateUserAt puts a manual weigh-in at the request time and checks the policy for body changes.
 func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatch, maxHREstimate *int, requestTime time.Time, namesProfileBody func(string) bool) (model.User, error) {
 	if p.TZ != nil {
-		if _, err := time.LoadLocation(*p.TZ); err != nil {
-			return model.User{}, fmt.Errorf("invalid tz: %w", err)
+		if !model.ValidTZ(*p.TZ) {
+			return model.User{}, errors.New("invalid tz: not an IANA time zone name")
 		}
 	}
 	manual := p.SleepBaseManual
@@ -1015,7 +1016,9 @@ func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to ti
 		    AND EXISTS (SELECT 1 FROM workouts p WHERE p.user_id = d.user_id AND p.id = d.duplicate_of AND p.duplicate_of IS NULL)
 		  GROUP BY d.duplicate_of),
 		  ws AS (
-		  SELECT w.*, (w.duplicate_of IS NOT NULL AND w.source <> $4 AND EXISTS (SELECT 1 FROM workouts p
+		  SELECT w.user_id,w.id,w.activity,w.start_at,w.end_at,w.avg_hr,w.max_hr,w.energy_kcal,w.distance_m,
+		    w.source,w.strain,w.strain_measured,w.muscular_load,w.session_id,w.model_version,w.duplicate_of,w.trimp,
+		    (w.duplicate_of IS NOT NULL AND w.source <> $4 AND EXISTS (SELECT 1 FROM workouts p
 		      WHERE p.user_id = w.user_id AND p.id = w.duplicate_of AND p.duplicate_of IS NULL)) AS hidden
 		  FROM workouts w WHERE w.user_id=$1 AND w.start_at >= $2 AND w.start_at < $3)
 		SELECT w.id, w.activity, w.start_at, w.end_at, w.avg_hr, w.max_hr, w.energy_kcal, w.distance_m, w.source, w.strain,
@@ -1280,6 +1283,11 @@ type ScoreRow struct {
 	// current consent, checked under the consent lock (D310, D319); nil: the total was skipped, and the stored one is
 	// kept.
 	RestingGrant *model.Consent
+	// LocalToday is the user's local today (YYYY-MM-DD) as scoring resolved it from the stored zone in Go, the day
+	// the morning push is announced for. The coach_decision_due marker is written only when the row's day is this
+	// day; "" writes no marker. The database never converts the stored zone here: PostgreSQL refuses names Go
+	// accepts ("Local"), and that would roll the score back (Codex r2 on #324).
+	LocalToday string
 }
 
 // ScoreWrite is what UpsertDailyScore changed.
@@ -1327,7 +1335,9 @@ func inputColumns(inputs []string) []string {
 // reports in ScoreWrite whether it was the day's first recovery (the morning push)
 // and whether an input of a later day's history changed (a re-score of the days
 // after follows, D112). The baselines are stored with the day (D11), so trends and insights read the one
-// definition recovery scored against.
+// definition recovery scored against. The same statement writes the day's coach_decision_due marker on the
+// first recovery of the local today (ScoreRow.LocalToday, resolved in Go as scoring resolves it) after a night
+// with sleep (D379), so the morning due moment is stored with the score and not with the enqueue that follows it.
 //
 // Two columns depend on a particular consent, so they are stored under the consent lock: with a value for either,
 // the write runs in a transaction that takes lockApply (the lock a withdrawal and a grant take) once, reads the
@@ -1389,9 +1399,12 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		if err != nil {
 			return err
 		}
+		// up is the upsert; marker fixes the day's morning due moment in the same statement (D361 item 2): the
+		// first recovery of the local today (LocalToday, $51) after a night with sleep writes coach_decision_due at this write's
+		// clock, whatever the flag and the consent, so a morning enqueue that fails later is retried against it.
 		return q.QueryRow(ctx, `WITH old AS (SELECT recovery, `+historyColumns+`
-		  FROM daily_scores WHERE user_id=$1 AND day=$2::date)
-		INSERT INTO daily_scores
+		  FROM daily_scores WHERE user_id=$1 AND day=$2::date),
+		up AS (INSERT INTO daily_scores
 		(user_id, day, recovery, strain, sleep_performance, sleep_need_min, sleep_actual_min, sleep_debt_min,
 		 hrv_ms, rhr, resp_rate, spo2, calibrating, details, readiness, state,
 		 sleep_start, sleep_end, in_bed_min, deep_min, light_min, rem_min, awake_min, sleep_has_stages,
@@ -1421,15 +1434,21 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		 baseline_rhr_days=EXCLUDED.baseline_rhr_days, calibrating_reason=EXCLUDED.calibrating_reason,
 		 hr_workouts=EXCLUDED.hr_workouts, active_min=EXCLUDED.active_min,
 		 resting_kcal=CASE WHEN $50::boolean THEN daily_scores.resting_kcal ELSE EXCLUDED.resting_kcal END, computed_at=now()
-		RETURNING (SELECT recovery FROM old) IS NULL AND recovery IS NOT NULL,
-		 NOT EXISTS (SELECT 1 FROM old o WHERE (`+oldHistoryInputs+`) IS NOT DISTINCT FROM (`+newHistoryInputs+`))`,
+		RETURNING user_id, day, sleep_actual_min,
+		 (SELECT recovery FROM old) IS NULL AND recovery IS NOT NULL AS first_recovery,
+		 NOT EXISTS (SELECT 1 FROM old o WHERE (`+oldHistoryInputs+`) IS NOT DISTINCT FROM (`+newHistoryInputs+`)) AS inputs_changed),
+		marker AS (INSERT INTO coach_decision_due (user_id, day, due_at, trigger)
+		 SELECT up.user_id, up.day, clock_timestamp(), 'scored' FROM up
+		 WHERE up.first_recovery AND up.sleep_actual_min > 0 AND up.day=NULLIF($51::text, '')::date
+		 ON CONFLICT DO NOTHING)
+		SELECT first_recovery, inputs_changed FROM up`,
 			userID, d.Day, d.Recovery, d.Strain, d.SleepPerformance, d.SleepNeedMin, d.SleepActualMin, d.SleepDebtMin,
 			d.HRVms, d.RHR, d.RespRate, d.SpO2, d.Calibrating, string(details), d.Readiness, d.State,
 			n.Start, n.End, n.InBedMin, n.DeepMin, n.LightMin, n.REMMin, n.AwakeMin, n.HasStages,
 			zones, l.TRIMP, l.HRMin, d.HRVBaselineMS, d.RHRBaseline, d.BaselineDays, d.Steps, d.ActiveKcal,
 			l.MuscularTRIMP, d.StrengthMin, d.VolumeKG, d.NapMin, d.SleepQuality, d.SleepConsistency,
 			d.SleepNeedBaseMin, d.SleepNeedStrainMin, d.SleepNeedDebtMin, d.SleepNeedNapMin, d.ModelVersion,
-			d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts, active, resting, keep).Scan(&w.FirstRecovery, &w.InputsChanged)
+			d.BaselineHRVDays, d.BaselineRHRDays, d.CalibratingReason, hrWorkouts, active, resting, keep, row.LocalToday).Scan(&w.FirstRecovery, &w.InputsChanged)
 	}
 	// A resting total without a grant is a bug: counted, never stored.
 	noGrantTotal := row.RestingGrant == nil && d.RestingKcal != nil

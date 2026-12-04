@@ -20,7 +20,10 @@ import (
 )
 
 // D355–D357 update workout evidence, the race-day floor and the consent gate.
-const coachingModelVersion = "1.2.0"
+const coachingModelVersion = "1.3.0"
+
+// CoachingVersion identifies the current coaching plan model.
+const CoachingVersion = coachingModelVersion
 
 type coachingDue struct {
 	Owner uuid.UUID
@@ -86,7 +89,7 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		// gate, are the same whatever the status; a reader picks the variant per date (frozenPlan). The evaluation's
 		// adherence is therefore measured against the status-independent plan.
 		protectiveOff := state.Protective
-		saved := frozenPlan{CoachingPlan: state.Plan, Protective: &protectiveOff}
+		saved := frozenPlan{CoachingPlan: state.Plan, Protective: &protectiveOff, Fit: state.Fit, ProtectiveFit: state.ProtectiveFit}
 		on, err := recoveryOn(ctx, tx, user)
 		if err != nil {
 			return err
@@ -97,13 +100,15 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 				return err
 			}
 			if shown, ok := live.Coaching.plans[key]; ok {
-				if !reflect.DeepEqual(shown.Plan, state.Plan) {
+				if !reflect.DeepEqual(shown.Plan, state.Plan) || shown.Fit != state.Fit {
 					off := state.Plan
 					saved.CoachingPlan, saved.RecoveryOff = shown.Plan, &off
+					saved.Fit, saved.RecoveryOffFit = shown.Fit, state.Fit
 				}
-				if !reflect.DeepEqual(shown.Protective, protectiveOff) {
+				if !reflect.DeepEqual(shown.Protective, protectiveOff) || shown.ProtectiveFit != state.ProtectiveFit {
 					protective := shown.Protective
 					saved.Protective, saved.ProtectiveRecoveryOff = &protective, &protectiveOff
+					saved.ProtectiveFit, saved.ProtectiveRecoveryOffFit = shown.ProtectiveFit, state.ProtectiveFit
 				}
 			}
 		}

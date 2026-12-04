@@ -10403,7 +10403,8 @@ changes.
   the glycogen the load or the night calls for, about 22 g of fat-loss progress for the day, so the trust cost is
   small; the full pause needs all three pillars. Order: the plan's own reasons (D344, `macro_floors` for the
   session-derived class included) keep theirs, then the brief's `avail` `RED` → paused, `availability`, whatever
-  the count (**the architect's reading of the owner's rule, awaiting the owner's confirmation in #316**), then
+  the count (**confirmed by the owner on 2026-12-03**: complete-day `avail` `RED` pauses the deficit on its own,
+  for RED-S safety; amended by Codex r1 on #324: a plan frozen without a fit, coaching 1.2.0, is decided too), then
   `signals`. The extra energy goes to carbohydrate first; protein stays constant (Helms 2014: 2.3–3.1 g/kg fat-free
   mass in a deficit; Phillips 1997: synthesis raised up to 48 h after resistance work); fat at the plan's floor.
   SCORING → Deficit decision, vectors (a)–(d): E18's rest day keeps 1,955 kcal at 224.75 g carbohydrate (a recorded
@@ -10422,6 +10423,24 @@ changes.
   the rule-independent plan, so no stored N2R score moves. If a variant ever fed the N2R budget, that would be an N2R
   version and a rescore: stop and ask, not in A3 during the model freeze. The **coaching** version moves with A3;
   the scoring model does not.
+- **A plan frozen without a fit is decided too** (amended by Codex r1 on #324, finding 2: coaching 1.2.0 rows have
+  no `fit`, and the brief served them undecided, so a deficit stayed `active` under `RED`). The brief's read rebuilds
+  the fit of such a row from the row itself (maintenance from its `projected_kcal`, the deficit as maintenance minus
+  its energy, protein and the class ceiling from the plan) and the walk's mass on the day
+  (`periodization.RebuildFit`), and serves it through the live walk (the frozen fast path declines a plan without a
+  fit). Nothing stored moves: capture, the N2R budget, adherence and the forecast seed read the row as saved.
+  **Amended by Codex r2 on #324 (finding 4; the lead's rule):** the walk's mass counts only if `Plan` at that mass
+  reproduces the row with no slack (the class ceiling is `Plan`'s at that mass, not raised to the plan's
+  carbohydrate): a fat-loss row with FFM fits two masses at most, and either one that is the walk's reproduces the
+  capture exactly. Otherwise (a weight backfilled after the capture, no mass) the brief gets a held fit: the row's
+  validated maintenance (`projected_kcal`, when its deficit lies in the allowed range), protein constant,
+  carbohydrate held at the frozen grams (every mass the row allows had a ceiling at or above them), the rest fat,
+  the plan's own class and no class from the target (it needs the mass); its pause and its two- and three-signal
+  variants move the energy. Without a validated maintenance, `RED` still pauses, at `E + min(500, (E − 0.72 × net
+  exercise) / 9)` (the smallest deficit a 10 % adjustment runs, never above maintenance). E18 under `RED`: rebuilt
+  (80 kg) 2,300 / 156 / 280 / 61.78; held (a backfilled 75 kg) 2,300 / 156 / 224.75 / 86.33; no validated maintenance
+  2,172.22 (the r1 fail-safe served 2,443.75, above maintenance). A 1.2.0 day whose profile has since lost its mass or
+  height gets no fuel block (the fast path served it). Such rows exist only for days captured before the deploy.
 - **No `sex`.** The brief reads none; the plan's availability comes as the plan computes it (sex-neutral since #314,
   D357).
 
@@ -11064,6 +11083,7 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   - *A legacy pause without a reason* projects `availability`, `race_window` or the open `unknown` (D358, amended).
   - The end-to-end E15d case runs through the route and the store.
   - Nothing stored moves, and there is still no migration.
+- **Closed by A3 (D379, D380):** the fuel signals, the variants, the class from target, the decision log and the notifications are served.
 
 ## D377 — RYFT Plus stores verified purchase facts and processes notifications through the outbox (RFT-144, 2026-12-03)
 
@@ -11155,3 +11175,103 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   The log sink excludes the admin unbind URL because its path holds an App Store transaction ID.
 - **Rollback.** Restore the previous API template and image. The additive flag, secret container and event topics
   can stay provisioned while the owner prepares the restored revision.
+
+## D379 — The decision log: notify writes it from the `scored` event; pending work, due markers (RFT-170, 2026-12-03)
+- **Context.** D361 fixes what the log is and its consent rules. A3 has to place the writer and the triggers without a
+  new topic, and make an erased day impossible to rebuild.
+- **Decision.** scoring enqueues and notify writes. The morning trigger is the `MORNING_SCORE` hook, and the
+  end-of-day trigger is a scoring tick step (end of X plus one tick, 3-day lookback). Both publish the existing `scored`
+  event (`due` field) through scoring's outbox, in one transaction with a due marker (`coach_decision_due`,
+  survives withdrawal, 7 days) and pending records (`coach_decision_pending`, grant id). A delivery drains every
+  pending record ≤ its day. The writer rechecks under `lockApply`, and the outcome only updates. notify's tick
+  deletes rows and pending records older than today−399. The brief moves to `internal/coach`. notify gets read
+  grants on the brief's inputs (0100) and `PRIVACY_POLICY_VERSION`.
+- **The due moment is the `MORNING_SCORE` hook** (the first recovery with sleep for today), not "D's first `final`
+  scoring": `final` is documented in API.md but not implemented in Go. Binding both to one hook keeps the row and
+  the push at the same moment when `final` lands.
+- **The morning due moment is stored with the score** (amended by Codex r1 on #324, finding 1: the marker used to be
+  written by the hook's enqueue, after the score committed, so a failed outbox insert rolled it back, the hook never
+  fired again, and the end-of-day marker at midnight admitted a grant given at noon). `UpsertDailyScore` writes the
+  marker in the same statement as the first-recovery transition (sleep in the night, the account's local today), for
+  every scored account whatever the flag or consent: the due moment is a fact about D. The
+  enqueue admits against the stored `due_at` and sets `emitted_at` in the transaction that writes the outbox row; the
+  end-of-day sweep retries a marker never emitted, against the same `due_at`. Amended by Codex r2 on #324 (time
+  zone): the local today is the one scoring resolves in Go (`ScoreRow.LocalToday`, the day the push is announced
+  for), passed as a parameter; the statement no longer converts the stored zone with `AT TIME ZONE`, because
+  PostgreSQL refuses names Go accepts (`Local`) and the error rolled the whole score back. `PATCH /v1/me` (and
+  `Store.UpdateUserAt`) now store IANA names only (`model.ValidTZ`: not empty, not `Local`), `422` with the existing
+  message. Older queries that convert the stored zone in SQL are left as they are; an account saved with such a zone
+  before this change is counted by the owner's read-only query in the PR, not migrated here.
+- **The flag gates new rows only** (amended by Codex r1 on #324, finding 5: a day written before the flag went off
+  never got its outcome). With `today.recommendation` off the marker is still fixed and only the outcomes of days
+  that have a row (or a row in flight) are admitted, under the current naming consent; no `row` record is queued.
+  The sweep no longer reads the flag. **The stored due moment governs new rows only** (amended by Codex r2 on #324,
+  finding 5: a naming grant accepted between a failed morning enqueue and the sweep skipped D's outcome too): the
+  outcomes of surviving rows are admitted under the current naming grant whatever its `granted_at`.
+- **The end-of-day step runs after `scoring pass`** (code review, Cb) and locks only the (user, day) pairs of the last
+  three local days that have no due marker yet (or an unemitted one), so it cannot starve scoring once a version
+  names the log.
+- **notify's reads widen** (0100; security review, S4). To compute the brief, `ryft_notify` reads the Nutrition
+  schema (its policies scoped to `nutrition.account()`), and `consents`, `athlete_status_periods`,
+  `recovery_checkins`, `workouts` (with `duplicate_of`), `workout_ratings` and `daily_scores.hrv_metric` through
+  `USING (true)` policies, as its other service reads. This amends the notes of D291 and D332 ("only the api reads
+  check-ins and status periods"): the api and notify do. notify writes nothing outside the log, the pending records,
+  `notifications_sent` and the guardrail period (0101, D380). The January privacy version names notify's reading of these data with the log.
+- **Merge** reads the target's current grant before the merge copies the source's consent, so a target without a
+  consent of its own drops the source's rows (S5, the safe side of D361's rule).
+- **Example bodies.** API.md's examples give no body, so the golden test's frozen rows carry fits chosen to
+  reproduce them; Jonas runs through `periodization.PlanWithFit`, and E18 and F2's block are pinned against
+  `periodization.Plan` (code review, Cn7).
+- **D358 said `notify` and `scoring` get `PRIVACY_POLICY_VERSION`.** scoring produces no brief value here (it writes
+  the due marker and the pending record, which carry none), so only notify gets it.
+- **Rejected.** A topic to api or scoring (Terraform, and notify would still need the reads for the guardrail);
+  admission by current policy alone (D361 item 1); a marker inside the pending table (a withdrawal would erase it).
+- **What moves.** The decision log stays empty until a privacy version names it. Coaching version 1.3.0 saves the macro fit beside each frozen plan and still seeds forecasts. No scoring `ModelVersion`.
+- **Rollback.** Revert while the naming list is empty. Once a version names the log, remove it from the list so erasure and retention keep running.
+
+## D380 — The morning body by flag, the guardrail period tracked until a GREEN day, one producer check (RFT-170, 2026-12-03)
+- **Context.** D358's two notifications and "every producer runs the same check".
+- **Decision.** `MORNING_SCORE_BODY_BRIEF` iff `today.recommendation` (its precondition is the brief's morning input).
+  `COACH_GUARDRAIL` is sent from the morning path, once per period, and counted only as `coach`.
+  The category is served per account with the flag.
+- **The period is tracked, not looked up** (amended by Codex r1 on #324, finding 3: a lookback of 60 days when the
+  14-day walk found no GREEN sent a 61-day period twice, and suppressed a new period after GREEN → 15 UNKNOWN → RED).
+  `coach_guardrail_periods` (0101) holds one row per account from the claim until a GREEN day ends it: every morning
+  brief notify computes observes it, sent or not. A GREEN served day, a GREEN day anywhere in the brief's 14-day
+  window after the claim (a GREEN day with no brief of its own; code review R1), or a walk that found a GREEN after
+  the claim ends it; UNKNOWN and missing days keep it and move `seen_on`. **No timeout** (amended by Codex r2 on
+  #324, finding 2: the r1 rule dropped a period unobserved for more than 14 days and pruned one unseen for 15, so
+  YELLOW → 15 days without a brief → RED sent a second alert; API.md promises one until a GREEN day): a period holds
+  through any sync gap until a GREEN day ends it. An observation is applied under the account's lock only with the
+  current grant, and one dated before the period's claim is ignored (finding 3: a late GREEN for D erased the D+1
+  claim). A YELLOW
+  or RED day claims only without a row, writing the row and the `notifications_sent` claim in one transaction under
+  the account's lock, the brief's grant and the flag. The row is deleted by a GREEN day, on a withdrawal, on a
+  merge (the source's) and with the account; a released claim takes the row it opened. `store.NutritionPilotGrant` is the one Nutrition check. `coach.Day`
+  is the only caller for the brief, and notify requires `PRIVACY_POLICY_VERSION`.
+- **The guardrail leaves no trace of itself** (security review, S1–S3, S7). The category is the inference, so:
+  - no log line names it next to a user: no success or binding line, and a refusal or error is logged through
+    `logx.WithoutFields` with the category `coach` and a status or SQLSTATE only;
+  - it is delivered now or never (`apns.Immediately`, D327's rule for alerts that carry a value), not held 6 hours;
+  - it never defers the `scored` event on its own (a deferral is logged with the user): in quiet hours it is dropped
+    without a claim, and the next morning in the same period sends it;
+  - its claims are deleted after 61 days and on a withdrawal (the period row, not the claim, decides a repeat).
+  An APNs refusal is final (as for `MORNING_SCORE`); only transport errors, 429 and 5xx release the claim and retry.
+- **Quiet hours win over the guardrail push** (confirmed by the owner on 2026-12-03). The `scored` event fires once a
+  day, at the first recovery after the night, so an account with `MORNING_SCORE` muted whose quiet hours cover that
+  first sync every day never gets the guardrail push (re-verify, S7′); the brief still lists the guardrail. No retry
+  from the end-of-day tick (it would push outside the morning); A4's notification settings may revisit it. The quiet
+  check reads a fresh clock right before the claim and again before the send (Codex r1 on #324, finding 4), so a brief
+  read that crosses into quiet hours claims and sends nothing; quiet hours that begin between the claim and the send
+  give the claim and its period row back. Amended by Codex r2 on #324 (finding 1): the day and quiet hours are read
+  again after each device's binding read and before each resend after an expired provider token; a gated device is
+  no failure, and a delivery in which the gate stopped a device and no device accepted gives the claim and its
+  period back (a stale token APNs answered with 410 or a refusal does not keep it). With no timeout, the period is
+  observed on every morning brief while the guardrail is served, before the push channel is checked: a muted
+  category, no device token or no APNs key still observe it, so their GREEN days end it (code review of r2). A store
+  error while observing fails the `scored` event and is redelivered (a missed observation would keep the period
+  open); the bus's line says "coach operation failed", never the guardrail, as for the decision log's drain. A failed release is logged without the user and does not fail the event
+  (security review R2: a redelivery would send nothing).
+- **Rollback.** Revert. The claims and the period rows are pruned by the same tick while it runs; after a revert they
+  stay until deleted by hand (`DELETE FROM notifications_sent WHERE category='COACH_GUARDRAIL'; DELETE FROM
+  coach_guardrail_periods;`), and the table goes with a migration that drops it.

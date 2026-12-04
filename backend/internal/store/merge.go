@@ -117,7 +117,7 @@ func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool,
 		}
 	}
 	m := merger{ctx: ctx, tx: tx, from: from, to: to}
-	if err := m.run(&res, namesStatus); err != nil {
+	if err := m.run(&res, namesStatus, s.CoachDecisionNames); err != nil {
 		return res, err
 	}
 	if dryRun {
@@ -258,7 +258,7 @@ func (m merger) ids(q string) ([]uuid.UUID, error) {
 	return ids, nil
 }
 
-func (m merger) run(res *MergeResult, namesStatus func(string) bool) error {
+func (m merger) run(res *MergeResult, namesStatus, namesLog func(string) bool) error {
 	if err := m.tx.QueryRow(m.ctx, `SELECT min(t) FROM (
 		  SELECT min(start_at) AS t FROM samples WHERE user_id = $1
 		  UNION ALL SELECT min(start_at) FROM sleep_segments WHERE user_id = $1
@@ -320,6 +320,10 @@ func (m merger) run(res *MergeResult, namesStatus func(string) bool) error {
 		return statusStoreError{err}
 	}
 	res.Tables = append(res.Tables, periods)
+	if err := m.moveCoachLog(res, namesLog); err != nil {
+		return statusStoreError{err}
+	}
+
 	if err := add(m.move("devices", `NOT EXISTS (SELECT 1 FROM devices t WHERE t.user_id = $2 AND t.id = s.id)`,
 		"same device id: to's kept")); err != nil {
 		return err
@@ -381,11 +385,18 @@ func (m merger) run(res *MergeResult, namesStatus func(string) bool) error {
 	case (toAny || toRev != 0) && fromConsent: // from's grant is held back; without one there is nothing to hold: "none"
 		res.Consent = "withdrawn"
 	case fromConsent:
-		if _, err := m.exec(`INSERT INTO consents (user_id, kind, policy_version, granted_at, app_version)
+		var grantID int64
+		var version string
+		if err := m.tx.QueryRow(m.ctx, `INSERT INTO consents (user_id, kind, policy_version, granted_at, app_version)
 			SELECT $2::uuid, kind, policy_version, granted_at, app_version FROM consents
-			WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL ORDER BY granted_at DESC, id DESC LIMIT 1`, m.from, m.to); err != nil {
+			WHERE user_id = $1 AND kind = 'health_processing' AND revoked_at IS NULL
+			ORDER BY granted_at DESC, id DESC LIMIT 1 RETURNING id,policy_version`, m.from, m.to).Scan(&grantID, &version); err != nil {
 			return err
 		}
+		if err := rebindCoachPending(m.ctx, m.tx, m.to, grantID, namesLog(version)); err != nil {
+			return err
+		}
+
 		// A consent event of to (D319): a grant request that read to before the merge is refused, not recorded.
 		if _, err := m.exec(bumpConsentRev, m.to); err != nil {
 			return err
@@ -559,5 +570,41 @@ func (m merger) mergePlus(res *MergeResult) error {
 		}
 		res.Tables = append(res.Tables, MergeTable{Table: item.table, Moved: n, Rule: "purchase records and grant history follow the account"})
 	}
+	return nil
+}
+
+func (m merger) moveCoachLog(result *MergeResult, namesLog func(string) bool) error {
+	grant, err := currentConsent(m.ctx, m.tx, m.to)
+	if err != nil {
+		return err
+	}
+	total, err := m.count(`SELECT count(*) FROM coach_decisions WHERE user_id=$1`, m.from)
+	if err != nil {
+		return err
+	}
+	var moved int64
+	if grant != nil && namesLog(grant.PolicyVersion) {
+		moved, err = m.exec(`UPDATE coach_decisions d SET user_id=$2,grant_id=$3 WHERE d.user_id=$1
+			AND NOT EXISTS (SELECT FROM coach_decisions t WHERE t.user_id=$2 AND t.day=d.day)`, m.from, m.to, grant.ID)
+		if err != nil {
+			return err
+		}
+	}
+	result.Tables = append(result.Tables, MergeTable{Table: "coach_decisions", Moved: moved, Dropped: total - moved,
+		Rule: "destination consent required; same day: destination kept"})
+	for _, table := range []string{"coach_decision_pending", "coach_decision_due"} {
+		n, err := m.exec("DELETE FROM "+table+" WHERE user_id=$1", m.from)
+		if err != nil {
+			return err
+		}
+		result.Tables = append(result.Tables, MergeTable{Table: table, Dropped: n, Rule: "source work dropped"})
+	}
+	// The source's guardrail period is health data of an account that is going away; the destination keeps
+	// its own period (D380).
+	n, err := m.exec(`DELETE FROM coach_guardrail_periods WHERE user_id=$1`, m.from)
+	if err != nil {
+		return err
+	}
+	result.Tables = append(result.Tables, MergeTable{Table: "coach_guardrail_periods", Dropped: n, Rule: "source state dropped"})
 	return nil
 }

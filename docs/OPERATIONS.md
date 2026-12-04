@@ -46,6 +46,35 @@ on Pub/Sub and Cloud Run.
 Each step ends with its stop rule. A stop means: do nothing further, find the cause, then start
 that step again.
 
+### Coach decision log
+
+The scoring tick looks back three local days for due work. The outbox relays each
+nudge on the scored topic. Notify drains the account's pending records up to the
+event day, and the next nudge drains records left behind by a delayed delivery.
+For pending work older than 26 hours, check the outbox and the existing Event
+backlog, Dead letters held and Tick missing alerts. Run these as the database
+operator. Both queries return aggregate counts.
+
+```sql
+SELECT count(*) FROM coach_decision_pending
+WHERE queued_at < now() - interval '26 hours';
+
+SELECT count(*) FROM outbox
+WHERE publisher = 'scoring' AND routing_key = 'scored' AND published_at IS NULL;
+```
+
+For repeating `coach_log_write` errors, diagnose the SQLSTATE or failure class
+and use `scripts/dlq.sh` to replay the held delivery after the fix. Pending records
+are consumed transactionally and replay refuses days past the 400-day retention
+window. Inspect counts and errors without reading the briefs.
+
+The merge deploys migrations 0097 and 0100 before the services roll. Notify needs
+the rendered `PRIVACY_POLICY_VERSION` and 512 MiB. Before any version names the
+log, reverting the code leaves the additive tables in place. Once a version
+names it, remove that version from the naming list to stop writes while
+withdrawal and retention continue.
+
+
 ### 0. Old org: the data key into 1Password
 
 **Done** (design §5.3 steps 1–2). The data key was read from the old org's state, once, into

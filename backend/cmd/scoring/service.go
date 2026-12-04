@@ -5,13 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/app"
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/events/outbox"
+	"github.com/timkrebs/ryft/internal/localday"
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
@@ -38,7 +44,8 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 	engine := scoring.NewEngine(st, d.Log)
 	engine.SetConsentMode(beta.Consent)
 	pub := events.Publisher{Sender: d.Outbox}
-	engine.OnScored(onScored(d.Log, pub))
+	enqueue := coachEnqueue(st, d.Outbox)
+	engine.OnScored(onScored(d.Log, enqueue))
 
 	handle := ingestHandler(d.Log, func(ctx context.Context, ev model.IngestedEvent) error {
 		return handleEvent(ctx, d.Log, engine, st, ev)
@@ -53,23 +60,89 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 		func(ctx context.Context, learn *learner, behind *catchUp) {
 			refreshActive(ctx, d.Log, st, engine, learn, behind)
 		}, housekeeping(d.Log, st))
+	// The scoring pass first: the end-of-day sweep takes the account lock per (user, day) it has to
+	// mark, and must not use up the tick's budget before the pass has run.
 	return app.Parts{
 		Push:  []app.PushRoutes{push},
-		Ticks: []eventbus.Tick{{Name: "scoring pass", Run: passStep(pass)}},
+		Ticks: []eventbus.Tick{{Name: "scoring pass", Run: passStep(pass)}, {Name: "coach due", Run: coachDue(st, model.CoachDecisionPolicyVersions, enqueue)}},
 	}, nil
 }
 
-// onScored is the morning push: notify sends it when today first gets a recovery. A
-// failed write loses that one push (the day is not "first" again); the score itself is
-// stored either way.
-func onScored(log *slog.Logger, pub events.Publisher) func(context.Context, model.ScoredEvent) {
+// onScored is the morning push hook. A failed enqueue leaves the score itself stored.
+func onScored(log *slog.Logger, enqueue func(context.Context, model.ScoredEvent, *time.Time) error) func(context.Context, model.ScoredEvent) {
 	return func(ctx context.Context, ev model.ScoredEvent) {
 		if f := logx.FieldsFrom(ctx); f != nil {
 			ev.RequestID = f.RequestID
 		}
-		if err := pub.PublishScored(ctx, ev); err != nil {
-			log.ErrorContext(ctx, "publish scored", "day", ev.Day, "err", err)
+		if err := enqueue(ctx, ev, nil); err != nil {
+			log.ErrorContext(ctx, "publish scored", "op", "coach_due", coach.ErrorAttribute(err))
 		}
+	}
+}
+
+func coachEnqueue(st *store.Store, relay *outbox.Outbox) func(context.Context, model.ScoredEvent, *time.Time) error {
+	return func(ctx context.Context, ev model.ScoredEvent, due *time.Time) error {
+		msg, err := events.Scored(ev)
+		if err != nil {
+			return err
+		}
+		trigger := "scored"
+		if ev.Due == model.CoachDueEndOfDay {
+			trigger = ev.Due
+		}
+		if err := st.EnqueueCoachDue(ctx, ev.UserID, ev.Day, due, trigger, func(tx pgx.Tx) error {
+			return outbox.Insert(ctx, tx, "scoring", msg)
+		}); err != nil {
+			return err
+		}
+		relay.Flush(ctx)
+		return nil
+	}
+}
+
+// dueStore is what the end-of-day sweep reads: the store, or a fake in a test.
+type dueStore interface {
+	PruneCoachDue(context.Context) error
+	CoachDueCandidates(context.Context, []string) ([]store.CoachDueCandidate, error)
+}
+
+// coachDue is the end-of-day sweep. It does not read the flag: with it off, EnqueueCoachDue still fixes the
+// day's marker and admits the outcomes of existing decisions, and queues no row (D379). versions is the list of
+// policies that name the log (model.CoachDecisionPolicyVersions in production).
+func coachDue(st dueStore, versions func() []string, enqueue func(context.Context, model.ScoredEvent, *time.Time) error) func(context.Context) error {
+	return func(ctx context.Context) error {
+		err := st.PruneCoachDue(ctx)
+		named := versions()
+		if len(named) == 0 || err != nil {
+			return coach.SafeError(err)
+		}
+		candidates, err := st.CoachDueCandidates(ctx, named)
+		if err != nil {
+			return coach.SafeError(err)
+		}
+		var result error
+		// Only (user, day) pairs whose marker is missing or was never emitted come back, so a day
+		// already settled never takes the account lock again.
+		for _, candidate := range candidates {
+			if ctx.Err() != nil {
+				return coach.SafeError(ctx.Err())
+			}
+			loc, err := coach.Location(candidate.TZ)
+			if err != nil {
+				result = err
+				continue
+			}
+			day, err := time.Parse(time.DateOnly, candidate.Day)
+			if err != nil {
+				result = err
+				continue
+			}
+			due := localday.DayStartIn(day.Year(), day.Month(), day.Day()+1, loc)
+			if err := enqueue(ctx, model.ScoredEvent{UserID: candidate.User, Day: candidate.Day, Due: model.CoachDueEndOfDay}, &due); err != nil {
+				result = err
+			}
+		}
+		return coach.SafeError(result)
 	}
 }
 

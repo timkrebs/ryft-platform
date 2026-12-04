@@ -51,8 +51,11 @@ await decode(JournalDay.self, "/v1/journal/\(today)")
 let impact = await decode(BehaviorImpacts.self, "/v1/behaviors/impact")
 precondition(impact.windowDays == 90, "impact window")
 let me = await decode(User.self, "/v1/me")
-precondition(Set(me.notifications.categories.keys) == Set(NotificationCategory.allCases.map(\.rawValue)), "every category")
 let config = await decode(RemoteConfig.self, "/v1/config")
+let servedCategories = NotificationCategory.allCases.filter {
+    $0 != .coachGuardrail || config.flags["today.recommendation"] == true
+}
+precondition(Set(me.notifications.categories.keys) == Set(servedCategories.map(\.rawValue)), "every served category")
 precondition(config.ttlSec == 21600 && config.flags["train.enabled"] != nil, "remote config")
 let syncStatus = await decode(SyncStatus.self, "/v1/me/sync")
 precondition(syncStatus.today.day == today, "today in the user's time zone")
