@@ -262,7 +262,9 @@ func testMigrateConnections(t *testing.T, supabase bool) {
 		mustNot(notify, "notify reads "+tbl, `SELECT 1 FROM `+tbl)
 	}
 	mustNot(notify, "notify reads samples.origin", `SELECT origin FROM samples`)
-	mustNot(notify, "notify reads daily_scores.hrv_metric", `SELECT hrv_metric FROM daily_scores`)
+	// D379: notify computes the brief (0100) and reads daily_scores.hrv_metric; it still writes none of it.
+	must(notify, "notify reads daily_scores.hrv_metric", `SELECT hrv_metric FROM daily_scores`)
+	mustNot(notify, "notify must not write daily_scores.hrv_metric", `UPDATE daily_scores SET hrv_metric = 'sdnn'`)
 	var day int
 	if err := notify.QueryRow(ctx, `SELECT count(*) FROM daily_scores WHERE user_id = $1 AND recovery IS NULL`, user).Scan(&day); err != nil || day != 1 {
 		t.Fatalf("notify's own columns still read through RLS: %d %v", day, err)

@@ -7,12 +7,12 @@ import (
 	"math"
 	"net/http"
 	"slices"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/auth"
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
@@ -29,22 +29,7 @@ func userOf(r *http.Request) model.User {
 
 // location is the caller's timezone; every day boundary the API uses is local to it.
 func (h *handler) location(r *http.Request) (*time.Location, error) {
-	return loadLocation(userOf(r).TZ)
-}
-
-// locations caches parsed timezones; there are only a few distinct ones.
-var locations sync.Map
-
-func loadLocation(name string) (*time.Location, error) {
-	if l, ok := locations.Load(name); ok {
-		return l.(*time.Location), nil
-	}
-	l, err := time.LoadLocation(name)
-	if err != nil {
-		return nil, fmt.Errorf("user tz %q: %w", name, err)
-	}
-	locations.Store(name, l)
-	return l, nil
+	return coach.Location(userOf(r).TZ)
 }
 
 // dateRange parses ?from=&to= (YYYY-MM-DD) with a default of the last 30 days.
@@ -166,7 +151,7 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 	if err != nil {
 		return fmt.Errorf("read training load rating flag: %w", err)
 	}
-	inputs, firstDay, firstSessionDay, err := h.trainingLoadInputs(ctx, user.ID, loc, rows[0].Day, rows[len(rows)-1].Day, todayOn, ratingsOn, scoring.StrainSex(user))
+	inputs, firstDay, firstSessionDay, err := coach.TrainingLoadInputs(ctx, h.st, user.ID, loc, rows[0].Day, rows[len(rows)-1].Day, todayOn, ratingsOn, scoring.StrainSex(user))
 	if err != nil {
 		return err
 	}
@@ -178,106 +163,6 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		return h.withTodayRecommendation(r, rows, firstDay, ratingsOn, inputs, firstSessionDay)
 	}
 	return nil
-}
-
-// trainingLoadInputs reads the Fitness evidence shared by the day and brief reads.
-// includePrevious extends the lookback to compute a target from the preceding day's load.
-func (h *handler) trainingLoadInputs(ctx context.Context, userID uuid.UUID, loc *time.Location, from, to string,
-	includePrevious, ratingsOn bool, strainSex *string) (map[string]scoring.TrainingLoadDay, string, string, error) {
-	// Stored days are valid dates. Step in UTC before turning the bounds into
-	// local midnights, independent of the length of a local day.
-	first, err := time.Parse(dayLayout, from)
-	if err != nil {
-		return nil, "", "", fmt.Errorf("training load first day: %w", err)
-	}
-	last, err := time.Parse(dayLayout, to)
-	if err != nil {
-		return nil, "", "", fmt.Errorf("training load last day: %w", err)
-	}
-	// Postgres has no year 0: the lookback of a row in year 1 starts at 0001-01-01.
-	minDay := time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC)
-	lookbackDays := 1 - scoring.TrainingLoadWindowDays
-	if includePrevious {
-		lookbackDays--
-	}
-	first = first.AddDate(0, 0, lookbackDays)
-	if first.Before(minDay) {
-		first = minDay
-	}
-	firstDay := first.Format(dayLayout)
-	// The workout read is padded by a day on each side, so no timezone or DST
-	// transition can cut off an edge date; the local date key decides below.
-	start := time.Date(first.Year(), first.Month(), first.Day()-1, 0, 0, 0, 0, loc)
-	end := time.Date(last.Year(), last.Month(), last.Day()+2, 0, 0, 0, 0, loc)
-	// Through the day after the last row: its hr_workouts decides for a workout
-	// of the last date that crosses midnight. Its load is not summed: the rows
-	// below take only dates up to their own (TrainingLoadOn).
-	stored, err := h.st.TrainingLoadDays(ctx, userID, firstDay, last.AddDate(0, 0, 1).Format(dayLayout))
-	if err != nil {
-		return nil, "", "", fmt.Errorf("read training load days: %w", err)
-	}
-	workouts, err := h.st.TrainingLoadWorkouts(ctx, userID, start, end)
-	if err != nil {
-		return nil, "", "", fmt.Errorf("read training load workouts: %w", err)
-	}
-	firstSession, err := h.st.FirstCompletedSessionStart(ctx, userID)
-	if err != nil {
-		return nil, "", "", fmt.Errorf("read first completed session: %w", err)
-	}
-	firstSessionDay := ""
-	if firstSession != nil {
-		firstSessionDay = firstSession.In(loc).Format(dayLayout)
-	}
-	inputs := make(map[string]scoring.TrainingLoadDay, len(stored))
-	rolled := make([]scoring.HRCoverageDay, 0, len(stored))
-	for _, d := range stored {
-		if d.Day <= to {
-			inputs[d.Day] = scoring.TrainingLoadDay{
-				CardioTRIMP: d.TRIMP, HasHR: d.HRMin > 0, MuscularTRIMP: d.MuscularTRIMP,
-			}
-		}
-		rolled = append(rolled, scoring.HRCoverageDay{Day: d.Day, TRIMP: d.TRIMP, Listed: d.HRListed, Workouts: d.HRWorkouts})
-	}
-	cov := scoring.NewHRCoverage(rolled)
-	// The workouts whose load depends on their heart rate: the visible, non-Train
-	// ones with an avg_hr (its stored load counts when no rollup integrated its
-	// curve) and the rated ones without (the rating counts then). A Train
-	// session's workout carries its load in the muscular part (its sets), so
-	// neither adds cardio (D308).
-	for _, workout := range workouts {
-		if workout.SessionID != nil || workout.Source == model.SessionSource {
-			continue
-		}
-		day := workout.Start.In(loc).Format(dayLayout)
-		if day < firstDay || day > to {
-			continue
-		}
-		rated := ratingsOn && workout.SessionRPE != nil && scoring.ValidWorkoutRPE(*workout.SessionRPE)
-		if workout.AvgHR == nil && !rated {
-			continue
-		}
-		// A workout counts on its local date whether or not the date has a score
-		// row: a phone-only day is exactly the case the rating is for.
-		input := inputs[day]
-		if rated {
-			input.HasRating = true
-		}
-		// No rollup integrated a curve for it: its load is the average-heart-rate
-		// one scoring stored (null: not scored yet), or the rating's.
-		if !cov.Covers(workout.Workout, loc) {
-			switch {
-			case workout.AvgHR != nil:
-				if workout.TRIMP != nil {
-					input.CardioTRIMP += *workout.TRIMP
-				}
-				input.HasHR = true
-			case rated:
-				input.RatedTRIMP += scoring.RatedWorkoutTRIMP(workout.End.Sub(workout.Start).Minutes(), *workout.SessionRPE, strainSex)
-			}
-		}
-		inputs[day] = input
-	}
-	return inputs, firstDay, firstSessionDay, nil
 }
 
 // withFitnessTiles attaches the Fitness tiles to stored scores (oldest day first, D304, D311).
@@ -529,17 +414,13 @@ func (h *handler) sleepPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	today := now.Format(dayLayout)
-	tomorrow := sleepPlanHistoryEnd(now)
+	tomorrow := coach.SleepPlanHistoryEnd(now)
 	hist, err := h.st.ScoreHistory(r.Context(), userOf(r).ID, tomorrow, 7)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, 200, scoring.TonightPlan(userOf(r).SleepBaseMin, today, hist, wake))
-}
-
-func sleepPlanHistoryEnd(now time.Time) string {
-	return todayIn(now, now.Location()).AddDate(0, 0, 1).Format(dayLayout)
 }
 
 // sleepRanges are the Sleep screen's Week / Month tabs, in days ending at `to`.

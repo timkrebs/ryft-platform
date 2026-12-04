@@ -4,6 +4,9 @@
     "day": {
       "type": "string"
     },
+    "due": {
+      "type": "string"
+    },
     "request_id": {
       "type": "string"
     },

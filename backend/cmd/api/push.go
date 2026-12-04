@@ -81,9 +81,16 @@ func (h *handler) patchNotifications(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteDecodeError(w, err)
 		return
 	}
+	served, err := h.st.TodayRecommendationEnabled(r.Context(), userOf(r).ID)
+	if err != nil {
+		coachBriefUnavailable(w, r, err)
+		return
+	}
+	categories := model.NotifyCategoriesFor(served)
 	for c := range p.Categories {
-		if !slices.Contains(model.NotifyCategories, c) {
-			httpx.WriteError(w, 422, "unknown category "+c+" (MORNING_SCORE, SESSION_SCORED, PR, SYNC_STALE)")
+		if !slices.Contains(categories, c) {
+			// The message names what this account is served: COACH_GUARDRAIL only while the brief is.
+			httpx.WriteError(w, 422, "unknown category "+c+" ("+strings.Join(categories, ", ")+")")
 			return
 		}
 	}
@@ -100,5 +107,16 @@ func (h *handler) patchNotifications(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	serveGuardrailPreference(&u.Notifications, served)
 	httpx.WriteJSON(w, 200, u.Notifications)
+}
+
+func serveGuardrailPreference(prefs *model.NotificationPrefs, served bool) {
+	if !served {
+		delete(prefs.Categories, model.NotifyCoachGuardrail)
+		return
+	}
+	if _, stored := prefs.Categories[model.NotifyCoachGuardrail]; !stored {
+		prefs.Categories[model.NotifyCoachGuardrail] = true
+	}
 }

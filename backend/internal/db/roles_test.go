@@ -51,7 +51,8 @@ var (
 	betaTables    = []string{"consents", "beta_invite_codes", "user_sources", "feedback", "admin_audit", "score_queue", "outbox", "admin_accounts", "beta_invite_uses",
 		"app_attest_keys", "app_attest_challenges", "smoke_account",
 		"connections", "connection_tokens", "connection_pending", "connection_states", "connection_deregistrations", "provider_inbox",
-		"recovery_checkins", "workout_ratings", "athlete_status_periods", "ryft_age_weeks"}
+		"recovery_checkins", "workout_ratings", "athlete_status_periods", "ryft_age_weeks",
+		"coach_decisions", "coach_decision_pending", "coach_decision_due", "coach_guardrail_periods"}
 )
 
 // trainTables are migration 0011's.
@@ -79,11 +80,14 @@ var grants = map[string]map[string][]string{
 		"workouts": {"SELECT", "DELETE"}, "daily_scores": {"SELECT", "INSERT", "UPDATE"}, "schema_migrations": {"SELECT"},
 		"exercises": {"SELECT"}, "sessions": {"SELECT"}, "session_exercises": {"SELECT"}, "session_sets": {"SELECT"},
 		"consents": {"SELECT"}, "score_queue": {"SELECT", "DELETE"}, "outbox": {"SELECT", "INSERT", "DELETE"},
+		"feature_flags": {"SELECT"}, "coach_decision_pending": {"SELECT", "INSERT"}, "coach_decision_due": {"SELECT", "INSERT", "DELETE"},
 	},
 	"ryft_notify": {
 		"push_tokens": {"SELECT", "DELETE"}, "notifications_sent": crud, "personal_records": {"SELECT"},
-		"schema_migrations": {"SELECT"},
-		"outbox":            {"SELECT", "INSERT", "DELETE"}, // 0034: its quiet-hours waits; UPDATE of the relay's columns only (below)
+		"feature_flags": {"SELECT"}, "coach_decisions": {"SELECT", "INSERT", "DELETE"}, "coach_decision_pending": {"SELECT", "DELETE"},
+		"coach_guardrail_periods": {"SELECT", "INSERT", "DELETE"}, // 0101; UPDATE of seen_on only (column grant)
+		"schema_migrations":       {"SELECT"},
+		"outbox":                  {"SELECT", "INSERT", "DELETE"}, // 0034: its quiet-hours waits; UPDATE of the relay's columns only (below)
 	},
 	"ryft_api": {
 		"users": {"SELECT", "INSERT", "UPDATE", "DELETE"}, "devices": {"SELECT", "DELETE"},
@@ -106,7 +110,9 @@ var grants = map[string]map[string][]string{
 		// 0064, 0065 (D291–D293): the api alone writes a check-in and a rating; no other service reads a check-in.
 		// 0082 (D332): the api alone reads and writes the status periods.
 		"recovery_checkins": crud, "workout_ratings": crud, "athlete_status_periods": crud, "ryft_age_weeks": crud,
-		"exercises": crud, "plans": crud, "plan_days": crud, "plan_exercises": crud, "plan_enrollments": crud,
+		"coach_decisions": {"SELECT", "DELETE"}, "coach_decision_pending": {"SELECT", "DELETE"}, "coach_decision_due": {"SELECT", "DELETE"},
+		"coach_guardrail_periods": {"SELECT", "DELETE"}, // 0101: erased on a withdrawal and a merge
+		"exercises":               crud, "plans": crud, "plan_days": crud, "plan_exercises": crud, "plan_enrollments": crud,
 		"sessions": crud, "session_exercises": crud, "session_sets": crud, "personal_records": crud,
 	},
 }
@@ -215,6 +221,24 @@ func TestServiceRoleGrants(t *testing.T) {
 			t.Errorf("ryft_scoring UPDATE score_queue.%s: %v, want %v", col, has, want)
 		}
 	}
+	// 0097 (D379): scoring stamps when a due marker's work was admitted and queued, and changes nothing else of it
+	// (the due moment is fixed once); no other service updates a marker.
+	for _, c := range []struct {
+		role, col string
+		want      bool
+	}{
+		{"ryft_scoring", "emitted_at", true}, {"ryft_scoring", "due_at", false}, {"ryft_scoring", "trigger", false},
+		{"ryft_scoring", "day", false}, {"ryft_scoring", "user_id", false},
+		{"ryft_api", "emitted_at", false}, {"ryft_notify", "emitted_at", false}, {"ryft_ingest", "emitted_at", false},
+	} {
+		var has bool
+		if err := pool.QueryRow(ctx, `SELECT has_column_privilege($1, 'public.coach_decision_due', $2, 'UPDATE')`, c.role, c.col).Scan(&has); err != nil {
+			t.Fatal(err)
+		}
+		if has != c.want {
+			t.Errorf("%s UPDATE coach_decision_due.%s: %v, want %v", c.role, c.col, has, c.want)
+		}
+	}
 	// notify may only stamp a delivered push on its token (0023).
 	for col, want := range map[string]bool{"last_success_at": true, "token": false, "env": false, "user_id": false, "auth_iat": false} {
 		var has bool
@@ -225,9 +249,9 @@ func TestServiceRoleGrants(t *testing.T) {
 			t.Errorf("ryft_notify UPDATE push_tokens.%s: %v, want %v", col, has, want)
 		}
 	}
-	// notify reads a user's time zone and notification settings, nothing else (0015).
+	// Notify reads time zone, notification settings and brief inputs (0015, 0100).
 	for col, want := range map[string]bool{"id": true, "tz": true, "notify_categories": true, "quiet_from": true,
-		"quiet_to": true, "email": false, "name": false, "sleep_base_min": false} {
+		"quiet_to": true, "email": false, "name": false, "sleep_base_min": true} {
 		var has bool
 		if err := pool.QueryRow(ctx, `SELECT has_column_privilege('ryft_notify', 'public.users', $1, 'SELECT')`, col).Scan(&has); err != nil {
 			t.Fatal(err)
@@ -236,8 +260,7 @@ func TestServiceRoleGrants(t *testing.T) {
 			t.Errorf("ryft_notify SELECT users.%s: %v, want %v", col, has, want)
 		}
 	}
-	// 0027: scoring writes why a day calibrates, the api reads it, notify and
-	// ingest do not see it (they have no business with it).
+	// Scoring writes why a day calibrates (0027). API and notify read it for the brief.
 	for _, col := range []string{"baseline_hrv_days", "baseline_rhr_days", "calibrating_reason"} {
 		for _, c := range []struct {
 			role, priv string
@@ -245,7 +268,7 @@ func TestServiceRoleGrants(t *testing.T) {
 		}{
 			{"ryft_scoring", "SELECT", true}, {"ryft_scoring", "INSERT", true}, {"ryft_scoring", "UPDATE", true},
 			{"ryft_api", "SELECT", true}, {"ryft_api", "UPDATE", false}, {"ryft_api", "INSERT", false},
-			{"ryft_notify", "SELECT", false}, {"ryft_ingest", "SELECT", false},
+			{"ryft_notify", "SELECT", true}, {"ryft_ingest", "SELECT", false},
 		} {
 			var has bool
 			if err := pool.QueryRow(ctx, `SELECT has_column_privilege($1, 'public.daily_scores', $2, $3)`, c.role, col, c.priv).Scan(&has); err != nil {
@@ -331,7 +354,7 @@ func TestServiceRoleGrants(t *testing.T) {
 		{"ryft_notify", "daily_scores", "details", "UPDATE", false}, {"ryft_ingest", "daily_scores", "details", "UPDATE", false},
 		{"ryft_api", "samples", "origin", "UPDATE", false}, {"ryft_api", "samples", "vendor", "SELECT", true},
 		{"ryft_notify", "samples", "origin", "SELECT", false}, {"ryft_notify", "samples", "vendor", "SELECT", false},
-		{"ryft_notify", "daily_scores", "hrv_metric", "SELECT", false}, {"ryft_notify", "daily_scores", "coverage", "SELECT", false},
+		{"ryft_notify", "daily_scores", "hrv_metric", "SELECT", true}, {"ryft_notify", "daily_scores", "coverage", "SELECT", false},
 		{"ryft_notify", "connections", "status", "SELECT", false},
 		{"ryft_ingest", "daily_scores", "hrv_metric", "SELECT", false},
 	} {
@@ -385,13 +408,13 @@ func TestServiceRoleGrants(t *testing.T) {
 		{"ryft_ingest", "session_rpe", "UPDATE", false}, {"ryft_ingest", "user_id", "UPDATE", false},
 		{"ryft_ingest", "session_rpe", "INSERT", false}, {"ryft_ingest", "workout_id", "INSERT", false},
 		{"ryft_api", "session_rpe", "UPDATE", true}, {"ryft_api", "session_rpe", "INSERT", true},
-		{"ryft_scoring", "session_rpe", "SELECT", false}, {"ryft_notify", "session_rpe", "SELECT", false},
+		{"ryft_scoring", "session_rpe", "SELECT", false}, {"ryft_notify", "session_rpe", "SELECT", true},
 		// scoring's re-attach moves a rating off a workout it deletes: the key columns, never the value.
 		{"ryft_scoring", "workout_id", "SELECT", true}, {"ryft_scoring", "user_id", "SELECT", true},
 		{"ryft_scoring", "workout_id", "UPDATE", true}, {"ryft_scoring", "updated_at", "UPDATE", true},
 		{"ryft_scoring", "session_rpe", "UPDATE", false}, {"ryft_scoring", "user_id", "UPDATE", false},
 		{"ryft_scoring", "session_rpe", "INSERT", false}, {"ryft_scoring", "workout_id", "INSERT", false},
-		{"ryft_notify", "workout_id", "SELECT", false},
+		{"ryft_notify", "workout_id", "SELECT", true},
 	} {
 		if has := scalar[bool](t, pool, `SELECT has_column_privilege($1, 'public.workout_ratings', $2, $3)`, c.role, c.col, c.priv); has != c.want {
 			t.Errorf("%s %s workout_ratings.%s: %v, want %v", c.role, c.priv, c.col, has, c.want)
@@ -524,7 +547,7 @@ func TestServiceRolesLogInAndPassRLS(t *testing.T) {
 	if _, err := notify.Exec(ctx, `INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, current_date, 'MORNING_SCORE')`, id); err != nil {
 		t.Fatalf("notify claims a send: %v", err)
 	}
-	for _, q := range []string{`SELECT email FROM users`, `SELECT value FROM samples`, `UPDATE users SET tz='UTC'`,
+	for _, q := range []string{`SELECT email FROM users`, `SELECT source FROM samples`, `UPDATE users SET tz='UTC'`,
 		`INSERT INTO push_tokens (user_id, device_id, token, env) VALUES ('` + id + `', gen_random_uuid(), repeat('a', 64), 'sandbox')`} {
 		if _, err := notify.Exec(ctx, q); err == nil {
 			t.Fatalf("notify must not: %s", q)

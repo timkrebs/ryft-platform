@@ -56,6 +56,14 @@ func WithFields(ctx context.Context, f *Fields) context.Context {
 	return context.WithValue(ctx, fieldsKey{}, f)
 }
 
+// WithoutFields returns ctx with no Fields: a line logged with it carries no request id, user,
+// route or trace. For a line whose mere existence next to a user would say something about
+// that user (the coach's guardrail push, D361); the request id is dropped too, as the api's own
+// lines carry it next to the user.
+func WithoutFields(ctx context.Context) context.Context {
+	return context.WithValue(ctx, fieldsKey{}, (*Fields)(nil))
+}
+
 // FieldsFrom returns the context's Fields, or nil.
 func FieldsFrom(ctx context.Context) *Fields {
 	f, _ := ctx.Value(fieldsKey{}).(*Fields)

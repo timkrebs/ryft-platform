@@ -35,6 +35,33 @@ func TestContextFieldsOnEveryLine(t *testing.T) {
 	}
 }
 
+func TestWithoutFieldsDropsEveryContextField(t *testing.T) {
+	var buf bytes.Buffer
+	log := NewCloud(&buf, "notify", slog.LevelInfo, "ryft-test")
+	ctx, f := NewContext(context.Background())
+	f.RequestID, f.ClientRequestID, f.UserID, f.Route, f.Trace = "req-1", "c-1", "user-1", "POST /x", "105445aa7843bc8bf206b12000100000"
+	log.InfoContext(WithoutFields(ctx), "plain", "k", "v")
+	log.InfoContext(ctx, "with")
+	lines := bytes.Split(bytes.TrimSpace(buf.Bytes()), []byte("\n"))
+	if len(lines) != 2 {
+		t.Fatalf("lines = %s", buf.String())
+	}
+	var plain, with map[string]any
+	_ = json.Unmarshal(lines[0], &plain)
+	_ = json.Unmarshal(lines[1], &with)
+	for _, k := range []string{"request_id", "client_request_id", "user_id", "route", TraceKey} {
+		if _, ok := plain[k]; ok {
+			t.Errorf("a line without fields carries %s", k)
+		}
+		if _, ok := with[k]; !ok {
+			t.Errorf("control line lacks %s", k)
+		}
+	}
+	if plain["k"] != "v" || plain["service"] != "notify" {
+		t.Errorf("own attributes lost: %v", plain)
+	}
+}
+
 // On Cloud Run the lines are Cloud Logging's (design §6): severity with its names and message
 // instead of level and msg, the trace of a request's line as projects/<p>/traces/<id>, and
 // every other key as before.

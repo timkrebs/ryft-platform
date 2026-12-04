@@ -20,10 +20,18 @@ func TestNutritionMigrationWithSupabaseExtensionAndRoles(t *testing.T) {
 	if err := Migrate(ctx, pool, quiet); err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range []string{"anon", "authenticated", "service_role", "ryft_ingest", "ryft_scoring", "ryft_notify"} {
+	for _, role := range []string{"anon", "authenticated", "service_role", "ryft_ingest", "ryft_scoring"} {
 		if scalar[bool](t, pool, "SELECT has_schema_privilege($1,'nutrition','USAGE')", role) {
 			t.Errorf("%s can access Nutrition", role)
 		}
+	}
+	// D379: notify computes the brief (0100); it reads the Nutrition inputs through column grants and
+	// per-account RLS, never the operator tables.
+	if !scalar[bool](t, pool, "SELECT has_schema_privilege('ryft_notify','nutrition','USAGE')") {
+		t.Error("notify cannot use the nutrition schema it computes the brief from")
+	}
+	if scalar[bool](t, pool, "SELECT has_table_privilege('ryft_notify','nutrition.import_jobs','SELECT')") {
+		t.Error("notify can read operator import jobs")
 	}
 	if scalar[bool](t, pool, "SELECT has_schema_privilege('ryft_api','extensions','USAGE')") {
 		t.Fatal("API role has direct access to the extensions schema")

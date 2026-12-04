@@ -1,5 +1,46 @@
 # RYFT platform — status
 
+## RFT-170 Coach A3: fuel, decisions and notifications (2026-12-03, D379–D380)
+
+- **Done.** The daily brief uses the complete-day fuel term (Jonas `ease`
+  6.7–10.7, deficit loosened to 2,900 kcal; the guardrail example `recover`
+  6.0–10.0) and serves the plan variants: two of {load above usual, recovery
+  low, fuel low} halve a fat-loss deficit, three or `avail` RED pause it,
+  protein constant, carbohydrate first. Nutrition's daily briefing serves the
+  same plan while `today.recommendation` is on. The decision log (0097, empty
+  until a privacy version names it), `GET /v1/coach/decisions`, the due and
+  retention steps; `MORNING_SCORE_BODY_BRIEF` by flag (one morning push);
+  `COACH_GUARDRAIL` once per YELLOW/RED period, delivered now or never, never
+  logged next to a user. Coaching 1.3.0 keeps the verified forecast seed. No
+  scoring model version, no stored score moves. The golden test has no masks.
+- **Codex r1 on #324 (fix round 1 of 2).** Five findings held, each shown red on
+  CI first (draft #326): the morning due moment is stored with the score
+  (`emitted_at`, retried by the sweep); a 1.2.0 plan without a fit gets a rebuilt
+  fit, and under `avail` RED a deficit is never served `active` (fail-safe); the
+  guardrail period is tracked in `coach_guardrail_periods` (0101) until a GREEN
+  day; a fresh clock before the claim and the send (quiet hours win, owner
+  2026-12-03); with the flag off existing rows still get outcomes. The owner
+  confirmed `avail` RED alone pauses the deficit (D360).
+- **Codex r2 on #324 (the last round).** Five findings, each shown red on CI
+  first (draft #328): quiet hours rechecked after each binding read and before a
+  resend; a guardrail period has no timeout (ends on GREEN) and ignores an
+  observation older than its claim; a 1.2.0 row's mass counts only when it
+  reproduces the row with no slack, else a held fit at the validated
+  maintenance, and the RED fallback never serves above maintenance (E18 2,300);
+  a surviving decision's outcome is admitted under a later naming grant.
+- **Open.** The January privacy version must name the decision
+  log, notify's reads (0100), the guardrail claims (61 days), the guardrail
+  period (0101, until a GREEN day), the per-day due markers (7 days, kept across a
+  withdrawal) and the guardrail push via APNs before rows are written or the
+  flag widens. A4 ships the push catalog keys before the operator widens the
+  flag. Quiet hours win over the guardrail push (muted `MORNING_SCORE` + quiet
+  hours at the first sync: no push; D380). The sex rule for load (D376) is still
+  open.
+- **On merge.** `deploy.yml` applies migrations 0097, 0100 and 0101, then rolls the
+  services. Notify renders `PRIVACY_POLICY_VERSION` and 512 MiB. The Pub/Sub
+  topology and rollout flags stay as configured. Check the workflow with
+  `gh run list --workflow deploy.yml --branch main --limit 1`.
+
 ## RFT-170 Coach A2: the daily brief read from existing fields (2026-12-03, D376)
 
 - **Done (PR `coach: the daily brief from existing fields (RFT-170)`).** `GET /v1/coach/brief[?day=]` behind

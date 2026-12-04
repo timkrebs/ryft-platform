@@ -107,8 +107,12 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 				return ErrConsentChanged
 			}
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version, app_version, granted_at)
-			VALUES ($1, 'health_processing', $2, $3, (`+consentEventAtSQL+`))`, userID, policyVersion, appVersion); err != nil {
+		var grantID int64
+		if err := tx.QueryRow(ctx, `INSERT INTO consents (user_id, kind, policy_version, app_version, granted_at)
+			VALUES ($1, 'health_processing', $2, $3, (`+consentEventAtSQL+`)) RETURNING id`, userID, policyVersion, appVersion).Scan(&grantID); err != nil {
+			return err
+		}
+		if err := rebindCoachPending(ctx, tx, userID, grantID, s.CoachDecisionNames(policyVersion)); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, bumpConsentRev, userID)
@@ -134,6 +138,16 @@ func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 		// deletes nothing").
 		if err := eraseRyftAge(ctx, tx, userID); err != nil {
 			return err
+		}
+		for _, query := range []string{
+			`DELETE FROM coach_decisions WHERE user_id=$1`,
+			`DELETE FROM coach_decision_pending WHERE user_id=$1`,
+			`DELETE FROM notifications_sent WHERE user_id=$1 AND category='COACH_GUARDRAIL'`,
+			`DELETE FROM coach_guardrail_periods WHERE user_id=$1`, // the period's state goes with its claim (D380)
+		} {
+			if _, err := tx.Exec(ctx, query, userID); err != nil {
+				return statusStoreError{err}
+			}
 		}
 		_, err := tx.Exec(ctx, bumpConsentRev, userID)
 		return err

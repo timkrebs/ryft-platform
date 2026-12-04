@@ -20,6 +20,14 @@ func spec() app.Spec {
 		// The APNs key is read before anything connects (D78); without one the service
 		// runs and counts what it would have sent.
 		Load: func(*slog.Logger) (err error) {
+			beta, err := config.LoadBeta()
+			if err == nil {
+				err = beta.RequirePolicy()
+			}
+			if err != nil {
+				return app.ConfigError{Msg: "beta config", Err: err}
+			}
+			push.policy = beta.PrivacyPolicyVersion
 			if push.cfg, push.on, err = config.LoadAPNs(); err != nil {
 				return app.ConfigError{Msg: "apns config", Err: err}
 			}

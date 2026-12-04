@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/gate"
 	"github.com/timkrebs/ryft/internal/httpx"
@@ -137,9 +138,5 @@ func (h *handler) deleteStatus(w http.ResponseWriter, r *http.Request) {
 
 // effectiveStatusPeriods checks the naming consent after the caller checks the rollout flag.
 func (h *handler) effectiveStatusPeriods(r *http.Request, from, to string) ([]model.StatusPeriod, error) {
-	u := userOf(r)
-	if u.Consent == nil || !h.statusPolicy()(u.Consent.PolicyVersion) {
-		return []model.StatusPeriod{}, nil
-	}
-	return h.st.ConsentedStatusPeriods(r.Context(), u.ID, from, to, u.Consent.PolicyVersion)
+	return coach.StatusPeriods(r.Context(), h.st, userOf(r), from, to, h.statusPolicy())
 }

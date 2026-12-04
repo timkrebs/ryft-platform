@@ -7,18 +7,21 @@ import (
 
 	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/app"
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/logx"
+	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/notify"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
 // pushSettings is the APNs key as Load read it; on is whether one was set.
 type pushSettings struct {
-	cfg config.APNs
-	on  bool
+	cfg    config.APNs
+	on     bool
+	policy string
 }
 
 // waitBox is where notify's deferrals wait (D219): app's wait box, the outbox of
@@ -53,8 +56,12 @@ func build(d app.Deps, push pushSettings) (app.Parts, error) {
 	}
 	d.Log.Info("consuming scored events") // the line the runbooks grep for
 	return app.Parts{
-		Push:  []app.PushRoutes{routes},
-		Ticks: []eventbus.Tick{{Name: "stale check", Run: svc.CheckStale}},
+		Push: []app.PushRoutes{routes},
+		Ticks: []eventbus.Tick{{Name: "stale check", Run: svc.CheckStale}, {Name: "coach log retention", Run: func(ctx context.Context) error {
+			// The log and its claims. A guardrail period has no retention: it lives until a GREEN day, a withdrawal,
+			// a merge or the account's deletion ends it (D380).
+			return coach.SafeError(store.New(d.Pool).PruneCoachLog(ctx))
+		}}},
 	}, nil
 }
 
@@ -71,7 +78,12 @@ func pushRoutes(tr *eventbus.Transport, handle func(context.Context, events.Noti
 // newService is the push service: with an APNs key it sends, without one it counts
 // what it would have sent. A key that does not parse is a ConfigError under "apns".
 func newService(d app.Deps, push pushSettings) (*notify.Service, error) {
-	svc := &notify.Service{St: store.New(d.Pool), Log: d.Log, Now: time.Now}
+	st := store.New(d.Pool)
+	svc := &notify.Service{St: st, Log: d.Log, Now: time.Now, CoachStore: st,
+		Coach: &coach.Coach{St: st, Now: time.Now, Policy: coach.Policy{
+			Version: push.policy, NamesStatus: model.NamesAthleteStatus, NamesLog: st.CoachDecisionNames,
+		}},
+	}
 	if !push.on {
 		d.Log.Warn("APNS_KEY_ID/APNS_TEAM_ID/APNS_KEY_P8 not set: nothing is sent (ryft_push_notifications_total{result=\"unconfigured\"})")
 		return svc, nil

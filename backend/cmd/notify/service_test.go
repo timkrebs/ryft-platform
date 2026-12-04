@@ -44,7 +44,7 @@ func TestMainRefusesHalfAnAPNsKeyBeforeConnecting(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestMainRefusesHalfAnAPNsKeyBeforeConnecting$")
-	cmd.Env = []string{"RYFT_TEST_MAIN=1", "DATABASE_URL=postgres://notify@127.0.0.1:1/ryft", "APNS_KEY_ID=ABC1234567",
+	cmd.Env = []string{"RYFT_TEST_MAIN=1", "PRIVACY_POLICY_VERSION=2026-12-01", "DATABASE_URL=postgres://notify@127.0.0.1:1/ryft", "APNS_KEY_ID=ABC1234567",
 		"PUBSUB_EMULATOR_HOST=127.0.0.1:1", "ALLOW_INSECURE_PUSH=true"}
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
@@ -83,7 +83,7 @@ func TestBuildWithoutAKeyRunsAndCountsWhatItWouldSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parts.Push) != 1 || len(parts.Ticks) != 1 || parts.Ticks[0].Name != "stale check" {
+	if len(parts.Push) != 1 || len(parts.Ticks) != 2 || parts.Ticks[0].Name != "stale check" || parts.Ticks[1].Name != "coach log retention" {
 		t.Fatalf("push %d, ticks %+v: want one push handling and the stale check", len(parts.Push), parts.Ticks)
 	}
 	if parts.Routes != nil || parts.Checks != nil {
@@ -150,6 +150,7 @@ func TestSpecFlags(t *testing.T) {
 
 // Load reads the APNs key: none is fine, a half is a ConfigError under "apns config".
 func TestSpecLoadReadsTheAPNsKey(t *testing.T) {
+	t.Setenv("PRIVACY_POLICY_VERSION", "2026-12-01")
 	for _, k := range []string{"APNS_KEY_ID", "APNS_TEAM_ID", "APNS_KEY_P8"} {
 		t.Setenv(k, "")
 	}
@@ -311,5 +312,13 @@ func TestADeferLandsInTheWaitBox(t *testing.T) {
 				t.Errorf("the handler got %+v: the second is the deferred scored event", handled)
 			}
 		})
+	}
+}
+
+func TestNotifyRequiresPrivacyPolicyVersion(t *testing.T) {
+	t.Setenv("PRIVACY_POLICY_VERSION", "")
+	t.Setenv("CONSENT_ENFORCE", "off")
+	if err := spec().Load(slog.Default()); err == nil || !strings.Contains(err.Error(), "PRIVACY_POLICY_VERSION") {
+		t.Fatalf("startup with no privacy policy = %v", err)
 	}
 }

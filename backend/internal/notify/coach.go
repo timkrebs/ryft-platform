@@ -1,0 +1,168 @@
+package notify
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/timkrebs/ryft/internal/apns"
+	"github.com/timkrebs/ryft/internal/coach"
+	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/flags"
+	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/store"
+)
+
+// CoachStore contains the notification producer's decision writes and period claim.
+type CoachStore interface {
+	coach.DecisionStore
+	ClaimGuardrail(context.Context, uuid.UUID, string, string, bool, *model.Consent) (bool, error)
+	ObserveGuardrailPeriod(context.Context, uuid.UUID, store.GuardrailObservation, *model.Consent) error
+}
+
+func (s *Service) scored(ctx context.Context, ev model.ScoredEvent) error {
+	if s.Coach == nil {
+		if ev.Due == model.CoachDueEndOfDay {
+			return nil
+		}
+		return s.morning(ctx, ev, false)
+	}
+	all, err := s.Coach.St.Flags(ctx)
+	if err != nil {
+		return coach.SafeError(err)
+	}
+	if ev.Due == model.CoachDueEndOfDay {
+		return s.drainCoach(ctx, ev, all)
+	}
+	served := flags.Enabled(all, model.FlagTodayRecommendation, ev.UserID)
+	// Send the morning alert before doing any brief read or decision work.
+	morningErr := s.morning(ctx, ev, served)
+	drainErr := s.drainCoach(ctx, ev, all)
+	var guardrailErr error
+	if served { // the observation needs no APNs client (see guardrailDelivery)
+		guardrailErr = s.guardrail(ctx, ev, all)
+	}
+	// Only the morning alert defers an event: the guardrail never does (see guardrailDelivery).
+	if _, deferred := events.Deferred(morningErr); deferred {
+		return morningErr
+	}
+	return errors.Join(morningErr, drainErr, guardrailErr)
+}
+
+func (s *Service) drainCoach(ctx context.Context, ev model.ScoredEvent, all []model.FeatureFlag) error {
+	err := s.Coach.Drain(ctx, s.CoachStore, ev.UserID, ev.Day, all)
+	if err != nil {
+		s.Log.ErrorContext(ctx, "coach log write failed", "op", "coach_log_write", coach.ErrorAttribute(err))
+	}
+	return coach.SafeError(err)
+}
+
+func (s *Service) guardrail(ctx context.Context, ev model.ScoredEvent, all []model.FeatureFlag) error {
+	return coach.SafeError(s.guardrailDelivery(ctx, ev, all))
+}
+
+// guardrailDelivery claims the period under the grant used by the brief (D380). It never
+// defers the event: a deferral that exists only for a guardrail would be logged by the event
+// bus, and say that the account had one (D361). Quiet hours win over the guardrail: it sends
+// nothing and keeps no claim in them (see guardrailMayGo, read again right before the claim
+// and right before the send, since the brief read takes time). When the morning alert defers,
+// the redelivery runs this again once they end; when it does not, the next day in the same
+// period sends it.
+//
+// Every brief is also an observation of the account's period (store.ObserveGuardrailPeriod),
+// sent or not: a GREEN day ends it, a day without a guardrail or in quiet hours keeps it. A period has
+// no timeout, so the observation comes first and depends on nothing of the push channel: not the device
+// token, the category preference or the APNs client, which are checked afterwards.
+func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, all []model.FeatureFlag) error {
+	const category = model.NotifyCoachGuardrail
+	subject, err := s.Coach.St.CoachSubject(ctx, ev.UserID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	loc, err := coach.Location(subject.TZ)
+	if err != nil {
+		return err
+	}
+	if s.Now().In(loc).Format(dayLayout) != ev.Day {
+		return nil
+	}
+	result, err := s.Coach.Day(ctx, subject, all, ev.Day, true)
+	if err != nil {
+		return err
+	}
+	observed := store.GuardrailObservation{Day: ev.Day, Availability: result.Availability, LastGreen: result.LastGreen}
+	if len(result.Brief.Guardrails) != 0 {
+		observed.Since, observed.Open = result.Brief.Guardrails[0].Since, result.GuardrailOpen
+		for _, guardrail := range result.Brief.Guardrails[1:] {
+			observed.Since = min(observed.Since, guardrail.Since)
+		}
+	}
+	if err := s.CoachStore.ObserveGuardrailPeriod(ctx, ev.UserID, observed, result.NutritionGrant); err != nil {
+		return err
+	}
+	if observed.Since == "" {
+		return nil
+	}
+	// The push channel comes after the observation: a period has no timeout, so every served account is
+	// observed, whether it has a device, allows the category or has an APNs client.
+	if s.APNs == nil {
+		count(category, "unconfigured")
+		return nil
+	}
+	r, ok, err := s.recipient(ctx, ev.UserID, category)
+	if !ok {
+		return err
+	}
+	if !Allowed(r.Prefs, category) {
+		count(category, "muted")
+		return nil
+	}
+	if !s.guardrailMayGo(&r, ev.Day) {
+		return nil
+	}
+	claimed, err := s.CoachStore.ClaimGuardrail(ctx, r.ID, ev.Day, observed.Since, result.GuardrailOpen, result.NutritionGrant)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		count(category, "duplicate")
+		return nil
+	}
+	if !s.guardrailMayGo(&r, ev.Day) { // quiet hours began after the claim: give it back, with its period
+		// A failed release is logged without the user and not retried (security review R2): a redelivery would
+		// find the period and send nothing, and its failure line would carry the user's fields.
+		if err := s.St.ReleaseNotification(ctx, r.ID, ev.Day, category); err != nil {
+			s.pushError(ctx, category, "release claim", err)
+		}
+		return nil
+	}
+	// The last blocking calls before APNs are each device's binding read and a resend after an expired provider
+	// token: quiet hours and the day are read again after them (sendAll's gate), and win over the send.
+	gate := func() bool { return s.guardrailMayGo(&r, ev.Day) }
+	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
+		m := Guardrail(ev.Day)
+		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
+	})
+}
+
+// guardrailMayGo reads a fresh clock: the guardrail goes out only while the user's local day still is
+// day and no quiet hours cover it (D380: quiet hours win). The handler's first reading is stale by
+// the brief read, a slow one can cross 22:00 or midnight; so this runs right before the claim, again
+// after it, and (as sendAll's gate) after each device's binding read and before each resend.
+func (s *Service) guardrailMayGo(r *store.Recipient, day string) bool {
+	now := s.Now().In(r.Loc)
+	if now.Format(dayLayout) != day {
+		count(model.NotifyCoachGuardrail, "stale")
+		return false
+	}
+	if _, quiet := QuietUntil(r.Prefs, now); quiet {
+		count(model.NotifyCoachGuardrail, "quiet")
+		return false
+	}
+	return true
+}

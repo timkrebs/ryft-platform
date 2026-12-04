@@ -102,6 +102,22 @@ func NamesAthleteStatus(version string) bool {
 	return false
 }
 
+// Add a version in the same PR as the text naming the decision log (D361).
+const coachDecisionPolicyVersions = ""
+
+// CoachDecisionPolicyVersions lists the policies that name the decision log.
+func CoachDecisionPolicyVersions() []string { return strings.Fields(coachDecisionPolicyVersions) }
+
+// NamesCoachDecisions reports whether the policy version covers the decision log.
+func NamesCoachDecisions(version string) bool {
+	for named := range strings.FieldsSeq(coachDecisionPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
 // Space-separated policy versions whose text names RYFT Age (D336).
 // Add each naming version in the same PR as its privacy text. 2026-12-01 is the first (D337).
 const ryftAgePolicyVersions = "2026-12-01"
@@ -186,6 +202,17 @@ type ConsentPost struct {
 // InvitePost is POST /v1/me/invite.
 type InvitePost struct {
 	Code string `json:"code"`
+}
+
+// ValidTZ reports whether name is an IANA time zone name a user may store. Go's time.LoadLocation also takes ""
+// (UTC) and "Local" (the process's zone), which are not zone names and which PostgreSQL's AT TIME ZONE refuses, so
+// both are turned away here (Codex r2 on #324).
+func ValidTZ(name string) bool {
+	if name == "" || name == "Local" || strings.ContainsAny(name, " \t\r\n") {
+		return false
+	}
+	_, err := time.LoadLocation(name)
+	return err == nil
 }
 
 // UserPatch is PATCH /v1/me. A nil field is left as it is; setting max_hr or
