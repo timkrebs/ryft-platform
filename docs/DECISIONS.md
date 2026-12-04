@@ -10991,11 +10991,12 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   **No read waits for a model** (invariant 8): the brief is served at once with `pending`; the app reads it again.
 - **No note on a `paused` day** (`stance_paused`). The stance is `paused` only for a counted status (sick, injured,
   travelling, on a break): a text about a sick or injured day is where descriptive wording turns medical, and the
-  card already says the target is paused. **The owner may reverse this** (owner question 1).
+  card already says the target is paused. **Decided by the owner 2026-12-04, as proposed** (owner question 1).
 - **The AI marker.** `generated_by` (`ai`; open, `ryft` reserved for the fixed standard texts Ask will need), `model`
   (the ID whose text was kept) and `written_at` on every note. The app labels every `ai` text.
 - **Stored, exported, deleted** (health data, Art. 9): one row per account, day and kind; `GET /v1/coach/notes` is
-  the export (whatever the flag, outside the beta gate, like `GET /v1/coach/decisions`); kept 400 days; deleted on a
+  the export (whatever the flag, outside the beta gate, like `GET /v1/coach/decisions`); kept 90 days (400 until the
+  owner's decision of 2026-12-04, below); deleted on a
   withdrawal of either consent and with the account (D367). No input, raw output or discarded text is stored.
 - **Amended by Codex r1 on #330** (before anything was served):
   - **Freshness by fingerprint.** Stance and cited numbers were not enough: on E18c → E18c′ the stance, the recovery
@@ -11012,7 +11013,7 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   - **The ready example** cited `fuel_low.days` as "under your plan for 3 days"; `days` is the averaging window of a
     mean balance, so it now says "over the last 3 days your balance against your plan averaged −640 kcal/day" and cites
     `fuel_low.value`; the validator keeps only that wording (COACH VC2, VC3).
-  - **Retention 400 days waits on the owner** (the architect proposes 90); marked in COACH and API.md, unchanged.
+  - **Retention 400 days waits on the owner** (the architect proposes 90); marked in COACH and API.md, unchanged. *(Decided: 90 days, below.)*
 - **Amended by Codex r2 on #330** (the last round, before anything was served):
   - **No note in a status lookback: `recent_pause`.** A status shapes later days too: `ref(d)` reads D332's
     protective plan, so the fuel term over D − 3 … D − 1, `underfueled_yesterday`, the tag, `eat_to_plan`, `fuel.delta`
@@ -11031,6 +11032,12 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
     qualifying days of D − 3 … D − 1, not a span: with D − 2 incomplete the mean is over D − 3 and D − 1);
     "your intake is under your plan" needs `fuel_low` in `reasons` with a negative value; "your fuel is low for your
     training" is the phrase for the other triggers (`avail`, the tag). Pinned: VC9, VC10.
+- **Decided by the owner 2026-12-04** (the three calls C1 left open): (1) no note on a `paused` day, as proposed;
+  (2) a `declined` AI choice is stored so the app does not ask again, as proposed (D367); (3) **the notes are kept 90
+  days, not 400**: `day` older than today − 89 is deleted, and one `GET /v1/coach/notes` with `from` = today − 89
+  returns everything stored. The route's general 400-day range limit stays (a longer range simply returns less); the
+  decision log's 400 days (`GET /v1/coach/decisions`, D361) do not change. Docs only (API.md, COACH section 7); C2's
+  retention job takes 90, and the privacy version that names the coach states 90.
 - **What moves.** Nothing: docs and wire types (`model.CoachPlus`, `CoachNote`, `CoachNoteSegment`, the field
   `CoachBrief.plus`, served `null`). No stored number, no scoring-model version, no rescore, no migration (the model
   freeze of 13 December – 1 January is untouched).
@@ -11051,7 +11058,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   withdrawal**: it stops calls at once (the gateway checks the current choice, and the writer rechecks it under the
   account's lock before storing) and deletes the account's notes and pending note work in one transaction.
   **Alternatives not taken:** a `DELETE` for the withdrawal (two routes of different weight for the two answers);
-  no server record of a refusal (each device asks again).
+  no server record of a refusal (each device asks again). **The stored `declined` was decided by the owner
+  2026-12-04, as proposed** (owner question 2, D366).
 - **When a grant is accepted.** `granted` needs: `coach.enabled` on for the account (else `404` without a `code`), a
   birth year that passes the age gate (else `422`), and `policy_version` equal to the version in force **and** in
   `model.NamesCoachAI` (else `422`). `NamesCoachAI` is empty until the privacy version that names the coach (Vertex

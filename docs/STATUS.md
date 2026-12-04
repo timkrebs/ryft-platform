@@ -28,8 +28,9 @@
   below-plan wording only with a negative balance, "your fuel is low for your training" for the other triggers
   (VC9, VC10); the absent `coach.note` key closes only `POST /v1/coach/note`, the export stays (GW8). `origin/main`
   (#324) merged in; #324's "No field asks the entitlement" now says "except `plus` (D366)".
-- **Owner calls pending:** no note on `paused` days; a stored `declined`; note retention (400 days stands, the
-  architect proposes 90).
+- **Owner calls decided 2026-12-04:** no note on `paused` days and a stored `declined`, both as proposed; the notes
+  are kept **90 days**, not 400 (the export's 400-day range limit and the decision log's 400 days stay). PR
+  `docs: the coach notes are kept 90 days (owner, 2026-12-04)`, docs only (API.md, COACH, D366, D367).
 - **Open:** C2 (the service; serves CB1's recovery `usual` and CB3's `source`), C3 (test set), C4 (app). The owner:
   Vertex AI quota, the privacy version that names the coach (then `NamesCoachAI`), the lawyer's answer to plan
   section 10. No deploy, no flag, no migration; the model freeze (13 Dec – 1 Jan) is untouched.
