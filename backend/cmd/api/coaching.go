@@ -47,9 +47,37 @@ func (h *handler) coachingRoutes(api *http.ServeMux) {
 		nutritionAnswer(w, r, 200, out, err)
 	})))
 	api.HandleFunc("GET /v1/coaching/daily-briefing", h.nutritionGate(h.n2rConsent(func(w http.ResponseWriter, r *http.Request) {
-		out, err := h.st.CoachingBriefing(r.Context(), userOf(r).ID, h.coachingNow(), h.statusPolicy())
-		nutritionAnswer(w, r, 200, out, err)
+		ctx, user := r.Context(), userOf(r)
+		out, err := h.st.CoachingBriefing(ctx, user.ID, h.coachingNow(), h.statusPolicy())
+		if err != nil || out.Plan == nil {
+			nutritionAnswer(w, r, 200, out, err)
+			return
+		}
+		all, err := h.st.Flags(ctx)
+		if err != nil {
+			coachBriefUnavailable(w, r, err)
+			return
+		}
+		if flags.Enabled(all, model.FlagTodayRecommendation, user.ID) {
+			result, err := h.coach().Day(ctx, user, all, out.Date, true)
+			if err != nil {
+				coachBriefUnavailable(w, r, err)
+				return
+			}
+			out.Plan = servedPlan(out.Plan, result.Plan)
+		}
+		nutritionAnswer(w, r, 200, out, nil)
 	})))
+}
+
+// servedPlan is the plan of the daily briefing once the brief is served: the brief's variant of it, or the
+// briefing's own when the brief has no plan for the day (it applies RyftAgeAdult and reads the day on its own
+// terms), never a null where the briefing had one.
+func servedPlan(own, brief *model.CoachingPlan) *model.CoachingPlan {
+	if brief == nil {
+		return own
+	}
+	return brief
 }
 
 func (a admin) evaluationMetrics(w http.ResponseWriter, r *http.Request) {

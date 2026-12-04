@@ -597,6 +597,9 @@ func scoreRow(p dayScore) store.ScoreRow {
 // (store.ScoreWrite.InputsChanged).
 func (e *Engine) persist(ctx context.Context, userID uuid.UUID, p dayScore) (bool, error) {
 	row := scoreRow(p)
+	// One local today for the coach marker the write stores and the push below (D379).
+	today := time.Now().In(p.loc).Format(dayLayout)
+	row.LocalToday = today
 	written, err := e.st.UpsertDailyScore(ctx, userID, row)
 	if err != nil {
 		return false, err
@@ -605,7 +608,7 @@ func (e *Engine) persist(ctx context.Context, userID uuid.UUID, p dayScore) (boo
 	// today after a night with sleep; a re-score or a past day announces nothing.
 	// The event names the day only: notify reads the score when it sends.
 	asleep := p.night.sleep.AsleepMin
-	if written.FirstRecovery && asleep > 0 && e.onScored != nil && p.day == time.Now().In(p.loc).Format(dayLayout) {
+	if written.FirstRecovery && asleep > 0 && e.onScored != nil && p.day == today {
 		e.onScored(ctx, model.ScoredEvent{UserID: userID, Day: p.day})
 	}
 	// Which day, by which model, and whether it moves the days after it: no

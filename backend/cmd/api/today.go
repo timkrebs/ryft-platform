@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
 )
@@ -53,7 +54,7 @@ func (h *handler) withTodayRecommendation(r *http.Request, rows []model.DailySco
 		if d.AthleteStatus != nil {
 			continue
 		}
-		recovery, source, ok := targetRecovery(*d, checkins)
+		recovery, source, ok := coach.TargetRecovery(*d, checkins)
 		if !ok {
 			continue
 		}
@@ -62,19 +63,4 @@ func (h *handler) withTodayRecommendation(r *http.Request, rows []model.DailySco
 		d.StrainTarget = ptr(scoring.StrainTarget(recovery, source, &yesterday))
 	}
 	return nil
-}
-
-func targetRecovery(day model.DailyScore, checkins map[string]int) (int, string, bool) {
-	if day.WearableNight && day.Recovery != nil {
-		if shortRecoveryHistory(day) {
-			return 0, "", false
-		}
-		return *day.Recovery, model.RecoverySourceWearable, true
-	}
-	score, ok := checkins[day.Day]
-	return score, model.RecoverySourceCheckin, ok
-}
-
-func shortRecoveryHistory(day model.DailyScore) bool {
-	return day.Calibrating && (day.CalibratingReason == nil || *day.CalibratingReason == model.CalibratingShortHistory)
 }

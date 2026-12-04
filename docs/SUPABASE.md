@@ -169,6 +169,44 @@ token, and the `.p8` key must not ship in the app, so the api does it:
 Without the `APPLE_*` values the endpoint answers `501` and deletion skips this step;
 on Cloud Run `scripts/check_cloudrun.py` requires them in `deploy/run/api.yaml`.
 
+## Coach decision log (0097, 0100, 0101, D379–D380)
+
+- `coach_decisions` stores the brief and its eventual outcome for an account and
+  local day. The private grant ID records what admitted the write. The API
+  exports the row under `GET /v1/coach/decisions`. Notify keeps 400 local days.
+- `coach_decision_pending` holds the grant-bound row and outcome work. An
+  accepted naming version rebinds pending work in the grant transaction.
+  Withdrawal deletes pending work, the log and the guardrail send claims;
+  notify's `coach log retention` tick also deletes claims older than 61 days.
+- `coach_decision_due` fixes the original due moment for seven days and
+  survives a consent withdrawal (so a regrant cannot rebuild an erased day). It
+  is operational data: account, day, the due time and its trigger, and
+  `emitted_at` (when the outbox row was written), no health value, not exported
+  (like `outbox`). scoring writes it with the day's first recovery, in the same
+  statement as the score, for every scored account whatever the flag or consent
+  (Codex r1 on #324), so a failed enqueue cannot move the due moment; the
+  end-of-day sweep retries a marker whose `emitted_at` is empty. All three
+  tables cascade on account deletion and use RLS with explicit service grants.
+- `notifications_sent` rows with category `COACH_GUARDRAIL` are the guardrail's
+  claims. A claim's day says a guardrail period was open, so it is health data:
+  deleted on withdrawal and after 61 days, never logged.
+- `coach_guardrail_periods` (0101) is the account's running guardrail period:
+  the day its alert was claimed and the last day a brief observed it. It is
+  health data (it says the account has a guardrail). notify writes and observes
+  it (a GREEN day ends it; no timeout, D380); a
+  withdrawal, an account merge (the source's row) and the consent smoke script
+  delete it; it cascades on account deletion. Not exported (inferred,
+  operational); an Art. 15 access answer lists it with the claims and markers.
+- notify (0100) also reads `consents`, `athlete_status_periods`,
+  `recovery_checkins`, `workouts`, `workout_ratings` and
+  `daily_scores.hrv_metric` through `USING (true)` service policies, to compute
+  the brief (D379 amends D291/D332's "only the api reads them").
+
+Scoring inserts due markers and pending work with its outbox transaction.
+Notify reads the brief inputs under the same nutrition account scoping as the
+API. Its additional writes are confined to the decision log. The published
+policy naming list is empty.
+
 ## Direct connections (migration 0042, D257)
 
 A provider (Garmin first, phase 2; a fake in compose) links an account by OAuth on the api and pushes

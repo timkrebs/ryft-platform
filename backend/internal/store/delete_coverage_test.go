@@ -120,6 +120,12 @@ func TestDeleteUserCoversEveryUserKeyedColumn(t *testing.T) {
 		}
 	}
 
+	for _, table := range []string{"coach_decisions", "coach_decision_pending", "coach_decision_due", "coach_guardrail_periods"} {
+		if column, ok := columns["public."+table+".user_id"]; !ok || !column.anchored {
+			t.Errorf("%s.user_id must cascade from users", table)
+		}
+	}
+
 	for _, exceptions := range []struct {
 		name    string
 		entries map[string]string

@@ -73,7 +73,7 @@ EXPECT = {  # design §3; api's and ingest's ingress follows the gate edge (chec
     "api": dict(timeout=60, concurrency=40, memory="512Mi", max_scale="3"),
     "ingest": dict(timeout=120, concurrency=4, memory="1Gi", max_scale="2"),
     "scoring": dict(timeout=300, concurrency=4, memory="512Mi", max_scale="1", ingress="internal"),
-    "notify": dict(timeout=60, concurrency=10, memory="256Mi", max_scale="1", ingress="internal"),
+    "notify": dict(timeout=60, concurrency=10, memory="512Mi", max_scale="1", ingress="internal"),
 }
 MIGRATE = dict(timeout=600, memory="512Mi")
 # Plain env per file: the fixed values; None means "the renderer's value" (compared below).
@@ -117,7 +117,7 @@ PLAIN = {
             "APPLE_TEAM_ID": "M77SKHKG63", "APPLE_KEY_ID": None, "APPLE_CLIENT_ID": "dev.timkrebs.ryft"},
     "ingest": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_INGEST},
     "scoring": dict(SHARED),
-    "notify": {**SHARED, "APNS_TOPIC": "dev.timkrebs.ryft", "APNS_KEY_ID": None, "APNS_TEAM_ID": "M77SKHKG63"},
+    "notify": {**SHARED, "PRIVACY_POLICY_VERSION": None, "APNS_TOPIC": "dev.timkrebs.ryft", "APNS_KEY_ID": None, "APNS_TEAM_ID": "M77SKHKG63"},
     "migrate": {"DATABASE_URL": None, "LOG_LEVEL": None},
 }
 # Secret env per file: env name -> Secret Manager secret (ticket-b.md → Secrets). OTLP_TOKEN went with

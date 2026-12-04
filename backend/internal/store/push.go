@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/periodization"
 )
 
 // prefsOf is the stored notification settings as the API shows them: every
@@ -19,6 +20,9 @@ func prefsOf(stored map[string]bool, from, to *string) model.NotificationPrefs {
 	for _, c := range model.NotifyCategories {
 		on, set := stored[c]
 		p.Categories[c] = !set || on
+	}
+	if on, exists := stored[model.NotifyCoachGuardrail]; exists {
+		p.Categories[model.NotifyCoachGuardrail] = on
 	}
 	if from != nil && to != nil {
 		p.QuietHours = &model.QuietHours{From: *from, To: *to}
@@ -213,11 +217,25 @@ func (s *Store) ClaimNotification(ctx context.Context, userID uuid.UUID, day, ca
 }
 
 // ReleaseNotification gives a claim back when nothing reached a device, so a
-// retry may send it.
+// retry may send it. A guardrail claim takes the period it opened with it (D380),
+// or the retry would find a running period and never send.
 func (s *Store) ReleaseNotification(ctx context.Context, userID uuid.UUID, day, category string) error {
-	_, err := s.pool.Exec(ctx, `DELETE FROM notifications_sent WHERE user_id=$1 AND day=$2::date AND category=$3`,
-		userID, day, category)
-	return err
+	if category != model.NotifyCoachGuardrail {
+		_, err := s.pool.Exec(ctx, `DELETE FROM notifications_sent WHERE user_id=$1 AND day=$2::date AND category=$3`,
+			userID, day, category)
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, userID); err != nil { // the claim's lock: no deadlock with it
+			return err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM notifications_sent WHERE user_id=$1 AND day=$2::date AND category=$3`,
+			userID, day, category); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM coach_guardrail_periods WHERE user_id=$1 AND claimed_on=$2::date`, userID, day)
+		return err
+	})
 }
 
 // NotificationSent records on how many devices APNs accepted the claimed send.
@@ -321,4 +339,112 @@ func (s *Store) MorningScore(ctx context.Context, userID uuid.UUID, day string) 
 		return m, ErrNotFound
 	}
 	return m, err
+}
+
+// GuardrailObservation is what one morning's brief says of the guardrail period (D380).
+type GuardrailObservation struct {
+	Day          string // the local day of the brief
+	Availability string // the served day's complete-day availability: GREEN, YELLOW, RED, UNKNOWN; "" without the grant
+	Since        string // the 14-day walk's first active day; "" when the brief has no guardrail
+	Open         bool   // the walk saw no GREEN
+	// LastGreen is the latest GREEN day of the brief's 14-day window, "" when it has none: a GREEN day that had
+	// no brief of its own (no sync, no device) still ends the period at the next observation (code review R1).
+	LastGreen string
+}
+
+// GuardrailPeriodEnds says whether the observation ends the period claimed on claimedOn: the day is GREEN,
+// the window holds a GREEN day on or after the claim day, or the walk saw a GREEN (it is not open) and its period
+// starts after the claim. UNKNOWN and missing days never end a period.
+func GuardrailPeriodEnds(claimedOn string, o GuardrailObservation) bool {
+	// A GREEN on the claim day itself (a later sync completed it) ends the period too.
+	return o.Availability == periodization.AvailabilityGreen || o.LastGreen != "" && o.LastGreen >= claimedOn ||
+		o.Since != "" && !o.Open && o.Since > claimedOn
+}
+
+// ObserveGuardrailPeriod follows the account's period on a morning brief, whether or not the day sends
+// (D380): a GREEN day, or a walk that saw one after the claim, ends it; any other day keeps it and moves
+// seen_on. A period has no timeout: it ends on a GREEN day, a withdrawal, a merge or the account's deletion,
+// however long nobody observed it, so one period sends at most one alert. Without a period it does nothing.
+// A nil grant (no Nutrition grant, so no availability) observes nothing, and neither does a grant that is no
+// longer the current one under the lock (as ClaimGuardrail). An observation dated before the period's claim
+// is a brief computed late, before the claim existed: it neither ends the period nor moves seen_on.
+func (s *Store) ObserveGuardrailPeriod(ctx context.Context, user uuid.UUID, o GuardrailObservation, grant *model.Consent) error {
+	if grant == nil {
+		return nil
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+			return err
+		}
+		current, err := currentConsent(ctx, tx, user)
+		if err != nil || current == nil || !sameGrant(current, grant) {
+			return err
+		}
+		var claimedOn string
+		var late bool
+		err = tx.QueryRow(ctx, `SELECT claimed_on::text, $2::date < claimed_on FROM coach_guardrail_periods
+			WHERE user_id=$1 FOR UPDATE`, user, o.Day).Scan(&claimedOn, &late)
+		if errors.Is(err, pgx.ErrNoRows) || err == nil && late {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if GuardrailPeriodEnds(claimedOn, o) {
+			_, err = tx.Exec(ctx, `DELETE FROM coach_guardrail_periods WHERE user_id=$1`, user)
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE coach_guardrail_periods SET seen_on=GREATEST(seen_on, $2::date) WHERE user_id=$1`, user, o.Day)
+		return err
+	})
+}
+
+// ClaimGuardrail claims the one COACH_GUARDRAIL alert of a period (D380): the account's period row and its
+// claim in notifications_sent are written in one transaction under the apply lock, which also rechecks the
+// grant used by the brief and the flag. A period that exists and is not ended by this brief's walk (since,
+// open) keeps its row, moves seen_on and claims nothing; an ended one is replaced. A period never times
+// out (see ObserveGuardrailPeriod); notify calls ObserveGuardrailPeriod first, which ends it on a GREEN day.
+func (s *Store) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since string, open bool, grant *model.Consent) (bool, error) {
+	var claimed bool
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+			return err
+		}
+		current, err := currentConsent(ctx, tx, user)
+		if err != nil || current == nil || !sameGrant(current, grant) {
+			return err
+		}
+		on, err := todayRecommendationOn(ctx, tx, user)
+		if err != nil || !on {
+			return err
+		}
+		var claimedOn string
+		err = tx.QueryRow(ctx, `SELECT claimed_on::text FROM coach_guardrail_periods WHERE user_id=$1 FOR UPDATE`, user).Scan(&claimedOn)
+		switch {
+		case err == nil:
+			if !GuardrailPeriodEnds(claimedOn, GuardrailObservation{Day: day, Since: since, Open: open}) {
+				_, err = tx.Exec(ctx, `UPDATE coach_guardrail_periods SET seen_on=GREATEST(seen_on, $2::date) WHERE user_id=$1`, user, day)
+				return err
+			}
+			if _, err = tx.Exec(ctx, `DELETE FROM coach_guardrail_periods WHERE user_id=$1`, user); err != nil {
+				return err
+			}
+		case !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
+		tag, err := tx.Exec(ctx, `INSERT INTO notifications_sent (user_id,day,category) VALUES ($1,$2::date,$3)
+			ON CONFLICT DO NOTHING`, user, day, model.NotifyCoachGuardrail)
+		if err != nil {
+			return err
+		}
+		// The period exists from the claim on, also when the day's claim was made before (a period that
+		// ended and began again within the day).
+		if _, err = tx.Exec(ctx, `INSERT INTO coach_guardrail_periods (user_id,claimed_on,seen_on) VALUES ($1,$2::date,$2::date)
+			ON CONFLICT (user_id) DO NOTHING`, user, day); err != nil {
+			return err
+		}
+		claimed = tag.RowsAffected() != 0
+		return nil
+	})
+	return claimed, err
 }

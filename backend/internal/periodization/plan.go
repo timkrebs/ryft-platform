@@ -89,6 +89,21 @@ func SessionClass(in Input) string {
 
 // Plan fits macros to the energy target and applies the availability guardrail (D344).
 func Plan(in Input) model.CoachingPlan {
+	out, _ := plan(in)
+	return out
+}
+
+// FitOf is the arithmetic Plan(in) fitted its macros with: what the brief's variants of the day (Variant) need.
+// It is the zero Fit when Plan fits no macros (no base or no mass).
+func FitOf(in Input) Fit {
+	_, fit := plan(in)
+	return fit
+}
+
+// PlanWithFit returns the plan and the macro fit used to produce it.
+func PlanWithFit(in Input) (model.CoachingPlan, Fit) { return plan(in) }
+
+func plan(in Input) (model.CoachingPlan, Fit) {
 	class := SessionClass(in)
 	risk := in.Availability.State
 	protective := in.StatusSick || protectiveReadiness(in.Readiness, in.ReadinessReasons)
@@ -111,7 +126,7 @@ func Plan(in Input) model.CoachingPlan {
 		out.DeficitSuspended, out.DeficitSuspendedReason = true, &reason
 	}
 	if in.Base <= 0 || in.Mass <= 0 {
-		return out
+		return out, Fit{}
 	}
 	maintenance := in.Base + energy.Compensation*in.NetExercise
 	redFloor := 0.
@@ -120,11 +135,13 @@ func Plan(in Input) model.CoachingPlan {
 	}
 	kcal := maintenance
 	deficit := goal == FatLoss && reason == ""
+	running := 0.
 	switch {
 	case goal == Hypertrophy:
 		kcal += in.Base * value(in.Profile.GoalAdjustment, .10)
 	case deficit:
-		kcal -= min(maximumDeficit, in.Base*value(in.Profile.GoalAdjustment, .15))
+		running = min(maximumDeficit, in.Base*value(in.Profile.GoalAdjustment, .15))
+		kcal -= running
 	}
 	if risk == AvailabilityRed {
 		kcal = max(kcal, redFloor)
@@ -167,17 +184,18 @@ func Plan(in Input) model.CoachingPlan {
 			kcal = maintenance
 		}
 		kcal = max(kcal, minimumKcal)
+		running = 0
 		if goal == FatLoss && reason == "" {
 			reason = deficitMacroFloors
 			out.DeficitSuspended, out.DeficitSuspendedReason = true, &reason
 		}
 	}
-	fatFloorKcal := max(fatMassFloorKcal, fatShare*kcal)
-	carb := max(carbFloor, min(classCarb, (kcal-proteinKcal-fatFloorKcal)/kcalCarbsProtein))
+	fit := Fit{Maintenance: maintenance, Deficit: running, Mass: in.Mass, ProteinG: protein, CarbFloorG: carbFloor, CarbCeilingG: classCarb}
 	// A protective day never trains low (a sick status with optimal readiness, D332).
 	out.TrainLow = in.Profile.TrainLow && risk == AvailabilityGreen && in.Readiness == ReadinessOptimal && class == Zone2 && !protective
-	out.EnergyKcal, out.ProteinG, out.CarbsG, out.FatG = kcal, protein, carb, (kcal-proteinKcal-kcalCarbsProtein*carb)/kcalFat
-	return out
+	out.EnergyKcal = kcal
+	out.ProteinG, out.CarbsG, out.FatG = fit.macros(kcal, classCarb)
+	return out, fit
 }
 
 // fuelingMinimumG is the carbohydrate the fueling plan prescribes at its minimum rate for the whole session.

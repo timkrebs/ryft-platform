@@ -50,10 +50,12 @@ func (m Message) Payload() []byte {
 // (MORNING_SCORE's recovery and readiness, SESSION_SCORED's strain, PR's
 // record) goes out deliver-now-or-never (apns.Immediately): APNs must not hold
 // it for an offline phone and hand it over after another account took over the
-// install's token (D327). A value-free alert (SYNC_STALE) keeps m.Expires.
+// install's token (D327). So does COACH_GUARDRAIL: it has no value, but its
+// category alone says something about the day (D361). A value-free alert
+// (SYNC_STALE) keeps m.Expires.
 func (m Message) Expiration() time.Time {
 	switch m.Category {
-	case model.NotifyMorningScore, model.NotifySessionScored, model.NotifyPR:
+	case model.NotifyMorningScore, model.NotifySessionScored, model.NotifyPR, model.NotifyCoachGuardrail:
 		return apns.Immediately
 	}
 	return m.Expires
@@ -102,7 +104,7 @@ const site = "https://ryftlab.de"
 
 // Morning is MORNING_SCORE: "Recovery 82%" and the readiness sentence for
 // its state. It expires at the end of the local day.
-func Morning(day string, recovery int, readiness *int, state string, loc *time.Location, lang string) Message {
+func Morning(day string, recovery int, readiness *int, state string, loc *time.Location, lang string, brief bool) Message {
 	r := recovery
 	if readiness != nil {
 		r = *readiness
@@ -112,12 +114,24 @@ func Morning(day string, recovery int, readiness *int, state string, loc *time.L
 	if key == "" {
 		key = "MORNING_SCORE_BODY_CALIBRATING"
 	}
+	args := []string{strconv.Itoa(r)}
+	if brief {
+		key, args = "MORNING_SCORE_BODY_BRIEF", nil
+	}
 	date, _ := time.Parse(time.DateOnly, day)
 	end := localday.DayStartIn(date.Year(), date.Month(), date.Day()+1, loc)
 	return Message{Category: model.NotifyMorningScore, Day: day,
 		TitleKey: "MORNING_SCORE_TITLE", TitleArgs: []string{pct(recovery, lang)},
-		BodyKey: key, BodyArgs: []string{strconv.Itoa(r)},
+		BodyKey: key, BodyArgs: args,
 		URL: site + "/day/" + day, Expires: end}
+}
+
+// Guardrail announces a change without projecting any part of the brief. It is
+// deliver-now-or-never (Expiration): its category alone is the inference.
+func Guardrail(day string) Message {
+	return Message{Category: model.NotifyCoachGuardrail, Day: day,
+		TitleKey: "COACH_GUARDRAIL_TITLE", BodyKey: "COACH_GUARDRAIL_BODY",
+		URL: site + "/day/" + day}
 }
 
 // Session is SESSION_SCORED: the session's title, its strain and how many
@@ -161,6 +175,9 @@ func Stale(day string, hours int, now time.Time) Message {
 // Localizable.xcstrings (docs/API.md → Push). The server sends only keys and
 // arguments; the catalog pins what each key says and how many arguments it takes.
 var Catalog = map[string][2]string{
+	"MORNING_SCORE_BODY_BRIEF":       {"Your brief for today is ready.", "Dein Briefing für heute ist da."},
+	"COACH_GUARDRAIL_TITLE":          {"Today's plan has changed", "Dein Plan für heute hat sich geändert"},
+	"COACH_GUARDRAIL_BODY":           {"Open RYFT to see what changed and why.", "Öffne RYFT, um zu sehen, was sich geändert hat und warum."},
 	"MORNING_SCORE_TITLE":            {"Recovery %@", "Erholung %@"},
 	"MORNING_SCORE_BODY_BALANCED":    {"Readiness %@. You're ready to perform: a good day to push.", "Bereitschaft %@. Du bist bereit: ein guter Tag für hohe Belastung."},
 	"MORNING_SCORE_BODY_STRAINED":    {"Readiness %@. Keep the load moderate today.", "Bereitschaft %@. Belaste dich heute moderat."},

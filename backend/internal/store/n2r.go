@@ -283,7 +283,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	if err != nil {
 		return h, err
 	}
-	h.Coaching, err = loadCoaching(ctx, tx, user, p, historyKey, to, asOf, coaching, recovery, namesStatus, calendar, coachingNamesSex)
+	h.Coaching, err = loadCoaching(ctx, tx, user, p, historyKey, to, asOf, coaching, recovery, namesStatus, calendar, coachingNamesSex, false)
 	if err != nil {
 		return h, err
 	}

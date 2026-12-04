@@ -556,6 +556,50 @@ func TestConsentSmokeAccountScript(t *testing.T) {
 		t.Fatalf("before the switch the account's unrevoked versions are %q", got)
 	}
 
+	// Replacing the current consent is a withdrawal and a grant (D361): the coach's decision log, pending work and
+	// COACH_GUARDRAIL claims go as store.RevokeConsent deletes them; the due markers, the other claims and another
+	// account's rows stay.
+	seedCoach := func(user string) {
+		t.Helper()
+		grant := scalar[int64](t, pool, `SELECT id FROM consents WHERE user_id = $1 AND revoked_at IS NULL`, user)
+		for _, q := range []struct {
+			sql  string
+			args []any
+		}{
+			{`INSERT INTO coach_decisions (user_id, day, brief, model_version, coaching_version, grant_id)
+				VALUES ($1, '2026-11-25', '{}', 'test', 'test', $2)`, []any{user, grant}},
+			{`INSERT INTO coach_decision_pending (user_id, day, kind, grant_id) VALUES ($1, '2026-11-26', 'row', $2)`, []any{user, grant}},
+			{`INSERT INTO coach_decision_due (user_id, day, due_at, trigger) VALUES ($1, '2026-11-26', now(), 'scored')`, []any{user}},
+			{`INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, '2026-11-26', 'COACH_GUARDRAIL'), ($1, '2026-11-26', 'MORNING_SCORE')`, []any{user}},
+			{`INSERT INTO coach_guardrail_periods (user_id, claimed_on, seen_on) VALUES ($1, '2026-11-26', '2026-11-26')`, []any{user}},
+		} {
+			if _, err := pool.Exec(ctx, q.sql, q.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	coachRows := func(user string) string { // decisions, pending, markers, guardrail claims, other claims, guardrail periods
+		t.Helper()
+		return scalar[string](t, pool, `SELECT (SELECT count(*) FROM coach_decisions WHERE user_id = $1)::text || '/'
+			|| (SELECT count(*) FROM coach_decision_pending WHERE user_id = $1) || '/'
+			|| (SELECT count(*) FROM coach_decision_due WHERE user_id = $1) || '/'
+			|| (SELECT count(*) FROM notifications_sent WHERE user_id = $1 AND category = 'COACH_GUARDRAIL') || '/'
+			|| (SELECT count(*) FROM notifications_sent WHERE user_id = $1 AND category <> 'COACH_GUARDRAIL') || '/'
+			|| (SELECT count(*) FROM coach_guardrail_periods WHERE user_id = $1)`, user)
+	}
+	seedCoach(smoke)
+	seedCoach(other)
+	if got := coachRows(smoke); got != "1/1/1/1/1/1" {
+		t.Fatalf("seeded coach rows %s", got)
+	}
+	// A rerun of the current version is not a withdrawal: the coach's rows stay.
+	if _, err := run("2026-11-26"); err != nil {
+		t.Fatalf("a rerun with coach rows: %v", err)
+	}
+	if got := coachRows(smoke); got != "1/1/1/1/1/1" {
+		t.Errorf("a rerun erased coach rows: %s", got)
+	}
+
 	// Forward: the next version adds its own row and revokes the older one; the last statement shows the new row.
 	tag, err = run("2027-03-01")
 	if err != nil || tag != "SELECT 1" {
@@ -569,6 +613,12 @@ func TestConsentSmokeAccountScript(t *testing.T) {
 	}
 	ordered("forward")
 	otherUntouched("forward")
+	if got := coachRows(smoke); got != "0/0/1/0/1/0" {
+		t.Errorf("after the switch the coach's decisions, pending work, guardrail claims and period must be gone, the marker and the other claim kept: %s", got)
+	}
+	if got := coachRows(other); got != "1/1/1/1/1/1" {
+		t.Errorf("another account's coach rows changed: %s", got)
+	}
 
 	// A rerun of the new version changes nothing, the consent revision included.
 	forward, forwardRev := snapshot("user_id = $1"), rev()

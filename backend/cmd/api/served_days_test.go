@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
@@ -180,7 +181,7 @@ func TestVO2TilesSkippedMidnight(t *testing.T) {
 
 func TestSleepPlannerHistoryEndSkippedMidnight(t *testing.T) {
 	loc, now := boundaryClock(t, "America/Santiago", "2026-09-05T23:30:00-04:00")
-	if got := sleepPlanHistoryEnd(now.In(loc)); got != "2026-09-06" {
+	if got := coach.SleepPlanHistoryEnd(now.In(loc)); got != "2026-09-06" {
 		t.Fatalf("exclusive history end = %s, want 2026-09-06", got)
 	}
 }

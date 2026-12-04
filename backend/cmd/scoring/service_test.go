@@ -77,8 +77,8 @@ func TestBuildPartsArePushRoutesAndTheTickStep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parts.Push) != 1 || len(parts.Ticks) != 1 || parts.Ticks[0].Name != "scoring pass" {
-		t.Fatalf("push %d, ticks %+v: want one push handling and the scoring pass", len(parts.Push), parts.Ticks)
+	if len(parts.Push) != 1 || len(parts.Ticks) != 2 || parts.Ticks[0].Name != "scoring pass" || parts.Ticks[1].Name != "coach due" {
+		t.Fatalf("push %d, ticks %+v: want one push handling, the scoring pass, then coach due (it must not starve the pass)", len(parts.Push), parts.Ticks)
 	}
 	if parts.Routes != nil || parts.Checks != nil {
 		t.Fatal("scoring serves no /v1, and app adds the db check")
@@ -258,22 +258,20 @@ func TestPushAnswersAfterItsPublishes(t *testing.T) {
 func TestOnScoredPublishesWithTheRequestID(t *testing.T) {
 	out := &sender{}
 	var logs bytes.Buffer
-	fn := onScored(slog.New(slog.NewJSONHandler(&logs, nil)), events.Publisher{Sender: out})
+	fn := onScored(slog.New(slog.NewJSONHandler(&logs, nil)), func(ctx context.Context, ev model.ScoredEvent, _ *time.Time) error {
+		return (events.Publisher{Sender: out}).PublishScored(ctx, ev)
+	})
 	ctx := context.Background()
 	fn(ctx, model.ScoredEvent{UserID: uuid.New(), Day: "2026-11-15"})
 	if got := out.keys(); !slices.Equal(got, []string{events.KeyScored}) {
 		t.Fatalf("sent %v", got)
 	}
-	failing := onScored(slog.New(slog.NewJSONHandler(&logs, nil)), events.Publisher{Sender: failSender{}})
+	failing := onScored(slog.New(slog.NewJSONHandler(&logs, nil)), func(context.Context, model.ScoredEvent, *time.Time) error { return errors.New("insert failed") })
 	failing(ctx, model.ScoredEvent{UserID: uuid.New(), Day: "2026-11-15"})
 	if !strings.Contains(logs.String(), `"msg":"publish scored"`) {
 		t.Errorf("a failed publish is logged: %s", logs.String())
 	}
 }
-
-type failSender struct{}
-
-func (failSender) Send(context.Context, events.Message) error { return errors.New("insert failed") }
 
 // The pass as a tick step fails only when the budget ended it: a user's error is the
 // pass's to log, so a pass that ran through is ok whatever it logged.
@@ -347,5 +345,75 @@ func TestEachUserStopsWhenTheContextEnds(t *testing.T) {
 	eachUser(context.Background(), users, func(context.Context, int, uuid.UUID) { all++ })
 	if all != len(users) {
 		t.Fatalf("a live context visits every user, got %d", all)
+	}
+}
+
+type dueFake struct {
+	candidates []store.CoachDueCandidate
+	versions   []string
+	pruned     int
+	err        error
+}
+
+func (f *dueFake) PruneCoachDue(context.Context) error { f.pruned++; return nil }
+func (f *dueFake) CoachDueCandidates(_ context.Context, versions []string) ([]store.CoachDueCandidate, error) {
+	f.versions = versions
+	return f.candidates, f.err
+}
+
+// X5 (D379): the end-of-day sweep does not read the flag. The fake store has no Flags method, so a sweep that
+// asked for one would not compile; every candidate the store lists, a flag-off account among them, is enqueued
+// with the end-of-day trigger at its local midnight after the day, and the policy list is the injected one.
+func TestCoachDueSweepsEveryCandidateWhateverItsFlag(t *testing.T) {
+	flagOff, flagOn := uuid.New(), uuid.New()
+	fake := &dueFake{candidates: []store.CoachDueCandidate{
+		{User: flagOff, TZ: "Europe/Berlin", Day: "2026-12-02"}, {User: flagOn, TZ: "UTC", Day: "2026-12-01"}}}
+	type call struct {
+		ev  model.ScoredEvent
+		due time.Time
+	}
+	var calls []call
+	run := coachDue(fake, func() []string { return []string{"2026-12-03"} },
+		func(_ context.Context, ev model.ScoredEvent, due *time.Time) error {
+			calls = append(calls, call{ev, *due})
+			return nil
+		})
+	if err := run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if fake.pruned != 1 || !slices.Equal(fake.versions, []string{"2026-12-03"}) {
+		t.Fatalf("pruned %d times, candidates read for %v", fake.pruned, fake.versions)
+	}
+	want := []call{
+		{model.ScoredEvent{UserID: flagOff, Day: "2026-12-02", Due: model.CoachDueEndOfDay}, time.Date(2026, 12, 2, 23, 0, 0, 0, time.UTC)},
+		{model.ScoredEvent{UserID: flagOn, Day: "2026-12-01", Due: model.CoachDueEndOfDay}, time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)},
+	}
+	if len(calls) != len(want) {
+		t.Fatalf("enqueued %d candidates, want %d", len(calls), len(want))
+	}
+	for i := range want {
+		if calls[i].ev != want[i].ev || !calls[i].due.Equal(want[i].due) {
+			t.Errorf("call %d = %+v, want %+v", i, calls[i], want[i])
+		}
+	}
+}
+
+// One failing enqueue does not stop the sweep for the others, and no policy that names the log is no sweep
+// at all (the list is empty until the January version names it, D361).
+func TestCoachDueSweepKeepsGoingAndWaitsForAPolicy(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	fake := &dueFake{candidates: []store.CoachDueCandidate{
+		{User: a, TZ: "UTC", Day: "2026-12-01"}, {User: b, TZ: "UTC", Day: "2026-12-01"}}}
+	var seen []uuid.UUID
+	enqueue := func(_ context.Context, ev model.ScoredEvent, _ *time.Time) error {
+		seen = append(seen, ev.UserID)
+		return errors.New("outbox down")
+	}
+	if err := coachDue(fake, func() []string { return []string{"v"} }, enqueue)(context.Background()); err == nil || !slices.Equal(seen, []uuid.UUID{a, b}) {
+		t.Fatalf("err %v, enqueued %v: want the error reported after both were tried", err, seen)
+	}
+	seen = nil
+	if err := coachDue(fake, func() []string { return nil }, enqueue)(context.Background()); err != nil || len(seen) != 0 || fake.pruned != 2 {
+		t.Fatalf("with no naming policy: err %v, enqueued %v, pruned %d (the markers are still pruned)", err, seen, fake.pruned)
 	}
 }

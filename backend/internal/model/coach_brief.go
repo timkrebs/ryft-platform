@@ -2,9 +2,8 @@ package model
 
 import "time"
 
-// The coach's daily brief (D358, D359, D360, D361; docs/API.md -> Coach, not
-// served yet).
-// Wire types only: no handler, store or rule uses them yet. Every field is
+// The coach's daily brief (D358, D359, D360, D361; docs/API.md -> Coach).
+// Every field is
 // always present on the wire (a nullable one is null, a list is []), so no tag
 // has omitempty. Every string enum is open: a value a later server adds must
 // not fail a client.

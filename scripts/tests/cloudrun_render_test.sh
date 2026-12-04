@@ -110,6 +110,8 @@ for s in api ingest; do
   # The ring's pin comes with the warn flip PR (D247), never from the renderer: no placeholder makes it.
   if grep -q '^ *- { name: APP_ATTEST_TOKEN_KEYS,.*\${' "$tpl/$s.yaml"; then fail "$s.yaml: the ring's pin from a placeholder"; fi
 done
+has notify.yaml "name: PRIVACY_POLICY_VERSION, value: \"$policy\" }"
+has notify.yaml 'memory: 512Mi'
 # The beta gate only where it is read (D238): scoring reads the consent mode alone, notify and migrate neither.
 for f in scoring notify migrate; do
   if grep -q 'BETA_GATE' "$out/$f.yaml"; then fail "$f.yaml has BETA_GATE: only api and ingest run the beta gate"; fi
