@@ -117,8 +117,9 @@ terraform -chdir=infra/gcp apply \
 
 #### Enable for testers
 
-Publish the privacy version that names meal photos and list it in `model.NamesMealPhotoAI` before enabling
-recognition. Until then every `granted` for `meal_photo` returns `422` and no photo can be sent.
+Publish the privacy version that names the direct Anthropic route for meal photos and add it to
+`mealPhotoAIPolicies` in `backend/internal/model/account.go` with `MealPhotoRouteAnthropic` in the same PR.
+Until then every `granted` for `meal_photo` returns `422` and no photo can be sent.
 
 Use the admin flag route (API.md → Admin routes → Users, feedback, flags) with `adm` and `API` from
 **Feature flags** below. Read the current flag first. The `PUT` replaces the allow-list, so include every
@@ -130,7 +131,9 @@ adm -X PUT "$API/v1/admin/flags/nutrition.recognition" \
   -d '{"enabled":true,"rollout_pct":0,"allow_user_ids":["<tester-account-uuid>"]}'
 ```
 
-Keep `rollout_pct` at 0. A percentage rollout needs a new decision (D370). Open G1 and G3 in a config PR by
+Keep `rollout_pct` at 0. The admin route rejects every nonzero value with `422` and leaves the flag unchanged.
+Evaluations use the flag's switch and explicit alpha allow-list, even if a direct database write sets a nonzero
+percentage (D384). Open G1 and G3 in a config PR by
 setting `MEAL_PHOTO_MODEL_CALLS=on` and `MEAL_PHOTO_MONTHLY_CEILING_USD=<n>` in `deploy/run/config.env`.
 Use an approved positive USD ceiling.
 
@@ -195,10 +198,18 @@ exists when it runs. Expiry, withdrawal, discard and deletion proceed as usual d
 
 #### Switch to Vertex AI later
 
+Publish a privacy version that names meal photo processing through Google Cloud Vertex AI in `eu` and map it to
+`MealPhotoRouteVertex` in `mealPhotoAIPolicies`. Vertex stays closed until that version is published, mapped and
+in force and each tester makes a fresh grant. Direct-route grants cease to authorize recognition at the switch.
+With the earlier photo gates satisfied, the app receives `403 ai_consent_required` and shows the meal photo consent
+screen for the new route.
+
+Disable recognition with the flag before switching providers so the old revision refuses new dispatches during
+the rollout. Restore the tester allow-list after the new revision serves traffic.
 Grant `roles/aiplatform.user` to the `ryft-api` service account in a Terraform change. In the config PR, set
 `MEAL_PHOTO_PROVIDER=vertex`, add `MEAL_PHOTO_VERTEX_PROJECT` and `MEAL_PHOTO_VERTEX_LOCATION=eu` to the api
 template and its config, and set `MEAL_PHOTO_MODEL` to the Vertex model ID. Extend the renderer and checker to
-carry the two new settings in that PR. The api image already supports Vertex and the switch requires no rebuild.
+carry the two new settings in that PR.
 
 #### Check cost
 

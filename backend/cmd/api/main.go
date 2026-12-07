@@ -445,8 +445,8 @@ type handler struct {
 	photoGateway                      *aigateway.Gateway
 	photoLimit, unsupportedPhotoLimit int
 	photoUploadSlots                  chan struct{}
-	namesMealPhoto                    func(string) bool // nil uses model.NamesMealPhotoAI.
-	photoAdmitted, photoClaimed       func()            // Tests arrange races before the next dispatch check.
+	namesMealPhoto                    func(version, route string) bool // nil uses model.NamesMealPhotoAI.
+	photoAdmitted, photoClaimed       func()                           // Tests arrange races before the next dispatch check.
 
 	plusConfig    config.Plus
 	plusVerifier  *storekit.Verifier

@@ -12226,3 +12226,64 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **A missing key with G1 `on`** starts the api with G2 closed (`503`, `Retry-After` ≥ 60), so a forgotten secret
   version never takes the whole api down. Unknown provider, model, switch or location values still refuse the start.
 - **Rollback.** Revert the PR. Migration 0103 is additive and stays.
+
+## D386 — D2's spend is reserved per attempt before egress; the alpha is allow-list only; a privacy version names its provider route (D2, Codex r1 on #337, 2026-12-07)
+
+- **Context.** Codex's first review of #337 found two highs: the ceiling read completed spend only, so concurrent calls
+  could all pass against the same balance, and a billed call could vanish from the ledger (a crash after the write, a
+  rolled-back final check, an erased admission). It also found four mediums: the percentage rollout, Plus and age
+  going stale before the write, consent reused across provider routes, and compact nutrient amounts (`95kcal`).
+  Migration 0103 is unapplied (main ends at 0102), so it changes in place.
+- **The spend reservation.**
+  - **Admission reserves.** It reserves `aigateway.Config.EstimateCostMicroUSD()` (D0's ~3,100 input tokens rounded up
+    to 3,300, plus `max_tokens` of output, at the configured prices) for the UTC month. One conditional
+    `UPDATE model_spend_monthly … WHERE cost + reserved + amount <= ceiling` makes the check and the reservation
+    atomic, and the row lock serialises admissions across accounts. If the amount doesn't fit, the answer is
+    `429 recognition_quota`, `Retry-After` to the next UTC month.
+  - **The attempt is opaque.** The reservation is a row of `model_spend_attempts`, keyed by a random attempt ID. It has
+    no account column and no foreign key, so a withdrawal, a deletion, a merge or the clean-up can't erase it. The
+    admission holds only `attempt_id`.
+  - **States.** `reserved` at admission; `armed` in the claim's transaction, before any byte can leave (the final
+    check needs a committed claim); then `settled` or `released`. Every transition is a conditional `UPDATE … WHERE
+    state IN (…)`, so each one happens once.
+  - **Release, on definite refusals only.** An unclaimed rollback; any gate refusal at the claim or the final check
+    (consent, flag, diary, Plus, age, ceiling, G1/G2); a send-deadline refusal (committed now, still a counted
+    `timeout` draft); a withdrawal or deletion of an unclaimed admission. A claimed attempt is never released by
+    erasure: it may have been written.
+  - **Settle.** The provider's reported cost, or the conservative estimate when it reported none, goes into the
+    attempt's month: `reserved −= amount`, `cost += actual`, `calls += 1`. A call that costs more than its estimate
+    is charged in full, so the ceiling can be passed by that difference (the Console's spend limit is the backstop,
+    D384). Per-account usage is unchanged.
+  - **The sweep, on every api tick (no client).** It charges `armed` attempts older than the budget plus one minute
+    at their reserved amount, and releases `reserved` ones (never claimed, so never sent). It deletes terminal
+    attempts after 7 days. `FOR UPDATE SKIP LOCKED` keeps it off an attempt that a final check holds.
+  - **The ceiling at the claim and the final check** is rechecked against current configuration (`cost + reserved`,
+    the own reservation included), so lowering it to 0 still stops admitted requests.
+  - **Lock order:** the account's lock, then the attempt, then the month row. Admission takes only the month row and
+    inserts new attempts, so no cycle forms.
+  - **Accepted cost:** a withdrawal between claim and final check leaves an armed attempt that never sent, and the
+    sweep charges it. That is one estimate too many, never too few.
+- **Plus and age at dispatch.**
+  - The claim and the final check reread `birth_year`/`tz` and the Plus facts in their transaction, at the database
+    clock. They use the rule the pre-upload gates use (`store.RecognitionAdult`, `RecognitionPlusPolicy`).
+  - The reads are coordinated with every writer: birth-year patches hold the account's lock; the `users` row, the
+    account's purchases (in byte order) and the current grant are read `FOR SHARE`; and erasure, the Plus purge and
+    the flag allow-list clean-up lock in the same order.
+  - A refusal is `404` (age) or `403 plus_required`, refunded and released.
+- **The alpha is allow-list only.** `internal/flags` evaluates `nutrition.recognition` by `enabled` and explicit
+  allow-list membership only, wherever it is read: the gates, the consent grant, the store's dispatch check and
+  `GET /v1/config`. The admin flag route rejects a nonzero `rollout_pct` for it (`422`), and a row with one written
+  around the route is ignored. Opening it beyond the allow-list needs a new decision (D384's scope).
+- **A privacy version names its provider route.**
+  - `model.mealPhotoAIPolicies` maps each privacy version whose text names meal-photo processing to the one route
+    it names (`MealPhotoRouteAnthropic`, `MealPhotoRouteVertex`, equal to `MEAL_PHOTO_PROVIDER`'s values, pinned by
+    a test).
+  - A grant needs a version mapped to the configured route, and so do the gates, admission, claim, final check and
+    draft store. Switching the provider therefore voids every grant made for the other route: `403
+    ai_consent_required`, then the consent screen.
+  - Vertex stays closed until a published text maps a version to `vertex`.
+  - The map is empty in this PR. The privacy PR (`legal/privacy-meal-photo`) adds its version with the direct route.
+- **The model-text filter** splits digit and letter runs (`95kcal`, `25g carbs`, `2BE`), and it also checks the
+  clarifications of an `unclear` answer. Product names (`7up`, `Snickers 50g`, `Vitamin B12`) stay clean, as the
+  fixtures pin.
+- **Rollback.** Revert the commits. Migration 0103 is still unapplied at that point.

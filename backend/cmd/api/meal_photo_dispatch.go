@@ -18,7 +18,7 @@ import (
 	"github.com/timkrebs/ryft/internal/store"
 )
 
-func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, policy store.RecognitionPolicy, jpeg []byte) {
+func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, jpeg []byte) {
 	ctx := r.Context()
 	finalDeadline := time.Now().Add(recognitionBudget - recognitionFinishBudget)
 	var sendBy time.Time
@@ -43,14 +43,14 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 		return
 	}
 	defer func() { _ = call.Close() }()
-	claim := store.ClaimInput{UserID: a.UserID, ID: a.ID, Policy: policy, Plus: h.photoPlusPolicy(a.UserID),
+	claim := store.ClaimInput{UserID: a.UserID, ID: a.ID, Policy: h.photoPolicy(), Plus: h.photoPlusPolicy(a.UserID),
 		SendWindow: recognitionBudget - aigateway.ModelTimeout, SendBy: sendBy,
 		CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD}
 	err = h.st.ClaimRecognition(ctx, claim, h.photoConfig.Open)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrSendDeadline):
-			h.finishPhoto(w, r, a, policy, failedPhoto(aigateway.FailureTimeout))
+			h.finishPhoto(w, r, a, failedPhoto(aigateway.FailureTimeout))
 		case photoDispatchRefused(err):
 			h.photoError(w, r, err)
 		default:
@@ -62,6 +62,7 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 	if h.photoClaimed != nil {
 		h.photoClaimed()
 	}
+	claim.Policy = h.photoPolicy()
 	// Honor the request context until the one write starts. The final
 	// transaction must still be able to commit if the client drops out then.
 	detached := context.WithoutCancel(r.Context())
@@ -86,7 +87,7 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 		return
 	}
 	if errors.Is(err, store.ErrSendDeadline) && started.IsZero() {
-		h.finishPhoto(w, r, a, policy, failedPhoto(aigateway.FailureTimeout))
+		h.finishPhoto(w, r, a, failedPhoto(aigateway.FailureTimeout))
 		return
 	}
 
@@ -114,7 +115,7 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 	if !started.IsZero() {
 		h.observePhotoCall(started, result, outcome)
 	}
-	h.finishPhoto(w, r, a, policy, draft)
+	h.finishPhoto(w, r, a, draft)
 }
 
 func (h *handler) recordPhotoUsage(ctx context.Context, a store.RecognitionAdmission, started time.Time, result *aigateway.Result) error {
@@ -218,8 +219,7 @@ func (h *handler) matchPhotoItems(ctx context.Context, a store.RecognitionAdmiss
 	return out, nil
 }
 
-func (h *handler) finishPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, policy store.RecognitionPolicy,
-	draft model.NutritionRecognitionDraft) {
+func (h *handler) finishPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, draft model.NutritionRecognitionDraft) {
 	estimate, err := h.estimatedPhotoUsage()
 	if err != nil {
 		h.photoError(w, r, err)
@@ -228,7 +228,7 @@ func (h *handler) finishPhoto(w http.ResponseWriter, r *http.Request, a store.Re
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), recognitionFinishBudget)
 	defer cancel()
 	saved, err := h.st.StoreRecognitionDraft(ctx, store.RecognitionDraftInput{
-		Admission: a, Policy: policy, Draft: draft, EstimatedUsage: estimate,
+		Admission: a, Policy: h.photoPolicy(), Draft: draft, EstimatedUsage: estimate,
 	})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {

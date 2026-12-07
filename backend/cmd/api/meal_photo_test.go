@@ -96,7 +96,9 @@ func newMealPhotoRig(t *testing.T, responses ...aigatewaytest.RecordedResponse) 
 	rig.recorder = aigatewaytest.NewRecorder(responses...)
 	t.Cleanup(rig.recorder.Close)
 	rig.gateway(nil)
-	rig.h.namesMealPhoto = func(v string) bool { return v == nutritionPolicy }
+	rig.h.namesMealPhoto = func(version, route string) bool {
+		return version == nutritionPolicy && route == model.MealPhotoRouteAnthropic
+	}
 	rig.h.photoLimit, rig.h.unsupportedPhotoLimit = 20, 20
 	rig.user = rig.account()
 	rig.sql("UPDATE users SET birth_year=2000 WHERE id=$1", rig.user)

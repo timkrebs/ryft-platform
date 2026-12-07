@@ -19,7 +19,7 @@ import (
 	"github.com/timkrebs/ryft/internal/store"
 )
 
-func (h *handler) mealPhotoPolicyNames() func(string) bool {
+func (h *handler) mealPhotoPolicyNames() func(version, route string) bool {
 	if h.namesMealPhoto != nil {
 		return h.namesMealPhoto
 	}
@@ -67,7 +67,7 @@ func (h *handler) postAIConsent(w http.ResponseWriter, r *http.Request) {
 		revision, ok := body.GrantRevision()
 		if !ok || !store.RecognitionAdult(u, time.Now()) || body.PolicyVersion == "" || body.PolicyVersion != h.beta.PrivacyPolicyVersion ||
 			body.PolicyVersion != clipAIConsentText(body.PolicyVersion, 32) ||
-			body.AppVersion != clipAIConsentText(body.AppVersion, 64) || !h.mealPhotoPolicyNames()(body.PolicyVersion) {
+			body.AppVersion != clipAIConsentText(body.AppVersion, 64) || !h.mealPhotoPolicyNames()(body.PolicyVersion, h.photoConfig.Provider) {
 			httpx.WriteError(w, 422, "invalid AI consent grant")
 			return
 		}

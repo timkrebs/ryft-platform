@@ -28,7 +28,10 @@ func recognitionTest(t *testing.T, health, ai bool) recognitionFixture {
 	t.Helper()
 	st, db, user, other := nutritionTestStore(t)
 	r := recognitionFixture{st: st, db: db, user: user, other: other, policy: RecognitionPolicy{
-		HealthVersion: recognitionTestPolicy, NamesMealPhotoAI: func(v string) bool { return v == recognitionTestPolicy },
+		HealthVersion: recognitionTestPolicy, ProviderRoute: model.MealPhotoRouteAnthropic,
+		NamesMealPhotoAI: func(version, route string) bool {
+			return version == recognitionTestPolicy && route == model.MealPhotoRouteAnthropic
+		},
 	}}
 	r.exec(t, `UPDATE users SET birth_year=2000 WHERE id IN ($1,$2)`, user, other)
 	if health {
@@ -308,7 +311,7 @@ func TestRecognitionAdmissionRefusals(t *testing.T) {
 			in.Request.AIConsentRevision = r.state(t, r.user).Revision
 		}},
 		{name: "AI policy no longer names photos", health: true, ai: true, want: ErrAIConsentRequired, change: func(_ *testing.T, _ recognitionFixture, in *AdmitInput) {
-			in.Policy.NamesMealPhotoAI = func(string) bool { return false }
+			in.Policy.NamesMealPhotoAI = func(string, string) bool { return false }
 		}},
 		{name: "missing health grant", ai: true, want: ErrConsentRequired},
 		{name: "older health grant", health: true, ai: true, want: ErrConsentRequired, change: func(_ *testing.T, _ recognitionFixture, in *AdmitInput) { in.Policy.HealthVersion = "later-policy" }},

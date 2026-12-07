@@ -977,7 +977,7 @@ The `image` above is the text "not a real photo" in base64, a placeholder: a rea
 | 4 | The age: `local year − birth_year ≥ 19` (`model.RyftAgeAdultYears`, D367's rule, which proves 18 or older on every day of the year; no birth year fails it) | `404` without a `code` |
 | 5 | RYFT Plus by the feature map, key `nutrition.photo` (`GET /v1/config` → `plus.features`): `true` and the account has no Plus | `403 plus_required`; a `false` is free for every account |
 | 6 | The health-data consent to the privacy version in force, **whatever `CONSENT_ENFORCE` says** (`off`, `warn` and `on` alike: COACH.md's G7 rule, not the meal writes', which serve under `off`; Codex r1 on #334, H1): a photo is sent to a processor, so a missing grant, one to an older version, and **no privacy version in force at all** (`PRIVACY_POLICY_VERSION` empty) refuse it | `403 consent_required` |
-| 7 | The AI consent for the purpose `meal_photo`: `granted`, to a version that names meal photos (`model.NamesMealPhotoAI`, D372) | `403 ai_consent_required` |
+| 7 | The AI consent for the purpose `meal_photo` is `granted` under a privacy version that names the configured provider route (`model.NamesMealPhotoAI`, D372, D384) | `403 ai_consent_required` |
 | 8 | The instance takes an upload slot before reading the body and holds it through image decoding. It waits up to 2 s. The body limit is 5 MiB. `MEAL_PHOTO_UPLOAD_SLOTS` defaults to 4 per instance. | `503` with `Retry-After: 2` when all slots stay busy, or `413` for an oversized body |
 | 9 | The body is not JSON, or has an unknown field | `400` |
 | 10 | A field other than `image` is invalid (`client_request_id` missing or all zero, `input_method`, `meal_type`, `language`, `market`, `timezone`, `consumed_at`, `ai_consent_revision` missing, empty, not a string, over 64 characters or holding a control character) | `422` without a `code` |
@@ -990,6 +990,11 @@ The `image` above is the text "not a real photo" in base64, a placeholder: a rea
 **A refusal at rows 3–7 or a busy upload slot drains the body** (up to 5 MiB, unparsed) before it answers, so the app sees the status and not a reset connection that it would resend.
 
 At the dispatch claim and immediately before sending, the server rechecks age and Plus eligibility. A refusal at either check returns `404` without a `code` for age or `403 plus_required` for Plus, sends nothing, and refunds the photo to its original quota day and releases the spend reservation.
+
+The claim and final check both require the account to remain explicitly allow-listed and its AI grant to cover the
+configured provider route. A flag refusal returns `404` without a `code`. An otherwise current grant for a different
+route returns `409 consent_changed` at either dispatch check. Both refusals send nothing, refund the daily count
+and release the spend reservation. Draft storage also requires the grant to cover the configured route.
 
 Why the gates come first: reading and decoding an image before knowing that the account may send one would decode untrusted images for every account and would tell a dark feature's existence to anyone with a token. **This is the owner's call to reverse** (D370: the build brief listed size and type first); the contract above is what D2 builds unless it is reversed. **A replay is recognised before the quota and the image** (row 11), so a request sent again after a lost connection gets its draft even after the account's last photo of the day; it still needs the gates of rows 1–7 (a replay after a withdrawal finds no draft anyway: the withdrawal deleted it). **A request whose `ai_consent_revision` is stale is never admitted** (row 11a, after the replay check): a resend from before a withdrawal and a new grant of either consent, also after the 7-day clean-up has removed its draft, gets `409 consent_changed` and sends nothing, so a photo is never uploaded again without the user's action.
 
@@ -2660,11 +2665,13 @@ holding (the flag off, `analytics` null, the opt-in withdrawn), stop sending and
 The event list, the pseudonymous identifier and the opt-in screen are the app's (the analytics
 plan, decisions 4–6); no IP is stored (D231).
 
-A flag is on for a user when it is enabled and the user is on its allow-list or in its
+Most flags are on for a user when enabled and the user is on the allow-list or in the
 first `rollout_pct` of 100 buckets: bucket = the first four bytes of SHA-256 of
 `"<key>:<user id>"` (the lowercase UUID), big-endian, modulo 100. The bucket is stable per
-user and flag, so raising a rollout only adds users. The operator sets flags
-(`OPERATIONS.md` → Feature flags), not the app. Shipped with:
+user and flag, so raising a rollout only adds users. For `nutrition.recognition`, the flag
+must be enabled and the account must be on its explicit alpha allow-list (D384).
+Every evaluation ignores a stored `rollout_pct` for this key, including `GET /v1/config`.
+The operator sets flags in the admin routes (`OPERATIONS.md` → Feature flags). Shipped with:
 
 | Key | Default |
 | --- | --- |
@@ -2879,8 +2886,11 @@ is kept with its time, policy version and app version.
 
 D2 serves `purpose: "meal_photo"`. The absent, null and explicit `coach` purpose return `404` without a code.
 Unknown or non-string purposes return `422`. `GET /v1/me` serves only `ai_consents.meal_photo` in the map.
-`ai_consent` and `ai_consent_revision` are null until C2. Meal photo grants require a published privacy version
-that names processing by the direct Anthropic API. The server's list starts empty.
+`ai_consent` and `ai_consent_revision` are null until C2. A meal photo grant requires an account on the enabled
+flag's alpha allow-list and a published privacy version in force that names the configured provider route.
+The server's policy map starts empty. Direct Anthropic and Google Cloud Vertex AI are separate routes. An existing
+grant for the previous route ceases to authorize recognition when the route changes. A photo request that reaches
+the AI consent gate then receives `403 ai_consent_required`, and the app shows the meal photo consent screen.
 
 The coach contract below describes C2.
 
@@ -2929,10 +2939,22 @@ A `declined` as the Swift mirror sends it without a revision, and one with a rev
 
 The two rows are the `coach` purpose's (the default). **The purpose `meal_photo` differs in these ways (D372):**
 
-- **`granted`:** the same order and rules, with the purpose's own values: `404` without a `code` while **`flags["nutrition.recognition"]`** is off for the account (nothing recorded); `422` when the version in force does not name meal photos (**`model.NamesMealPhotoAI`**, a policy list D2 adds next to `NamesCoachAI`, **empty until the privacy version that names meal photos is published** (the direct Anthropic API as the route, the photo kept only in memory, drafts kept 24 hours, after the lawyer has confirmed a consent per purpose as the basis), so **no `granted` for `meal_photo` is accepted by any server until then**); the age rule and the policy version in force as for `coach`; `409 consent_changed` when `revision` is not the account's current `ai_consents.meal_photo.revision` at the write. Otherwise `204`, `ai_consents.meal_photo` is `{choice: "granted", …}` at once with a new `revision`; the `coach` entry, `ai_consent` and `ai_consent_revision` do not change.
+- **`granted`** follows the same order and age rule with the purpose's own values. It returns `404` without a `code`
+  if `flags["nutrition.recognition"]` is disabled or the account is outside the alpha allow-list. It returns
+  `422` with `invalid AI consent grant` if the version in force has no entry in `mealPhotoAIPolicies` or the entry
+  names a different route. The map stays empty until the matching privacy text is published (D372, D384).
+  It returns `409 consent_changed` when `revision` is stale at the write. Otherwise it returns `204` and
+  updates `ai_consents.meal_photo` to a `granted` choice with a new `revision`. The update applies to `meal_photo` alone.
 - **`declined`:** a withdrawal after a `granted`. **The server makes no photo call for the account from then on** (the gateway checks the choice again at dispatch, D368's bound-at-dispatch rule) **and deletes every recognition draft of the account in the same transaction** (`GET /v1/nutrition/recognition/{id}` is then `404`). **A photo request already in flight stores nothing:** the draft is stored only under the account's lock and only while the request's admission row and both admitting grants (the `meal_photo` AI grant and the health-data grant) are still current; otherwise nothing is stored, the call still counts against the quota, and that request is answered `403 ai_consent_required` (`403 consent_required` for the health-data grant). **The photo request names the revision it was taken under** (`NutritionRecognitionImagePost.ai_consent_revision`, the `meal_photo` revision the app read): every choice for this purpose replaces it, so a request from before a withdrawal and a new grant answers `409 consent_changed` and sends nothing. The coach's notes and the coach choice are untouched, and a `declined` for `coach` leaves the photo choice and the drafts untouched.
 - **A withdrawal of the health-data consent** (`DELETE /v1/me/consent`) also deletes every recognition draft (and a request in flight stores nothing, as above), and leaves **both** AI choices as they were (as it leaves `ai_consent`, D367), **but replaces `ai_consents.meal_photo.revision`** (Codex r1 on #334, H2; the `choice` stays, `ai_consent_revision` and `ai_consents.coach` do not change; **a grant of the health-data consent replaces it too**): a photo request carries the revision it was taken under, so one from before the withdrawal can never be admitted again, and a `granted` screen for `meal_photo` that was read before it gets `409 consent_changed` and reads `GET /v1/me` again, as after any other choice.
 - **An account merge** (the operator's `POST /v1/admin/users/{id}/merge-into/{to}`; never the app) keeps the target account's choice per purpose and drops the source's choices and drafts: nothing the source granted carries over, and no draft moves.
+
+A meal photo grant under a privacy version for a different provider returns `422`.
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "request_id": "00000000-0000-7000-8000-000000000417" }
+```
 
 A `granted` counts **for a feature** only while its `policy_version` is one the server lists as naming that feature (`model.NamesCoachAI`, per feature: the daily note first; the weekly review, Ask and meal recognition each need a version that names them, D367): a later privacy version that changes the coach's processing takes the older versions out, the note's `plus.unavailable_reason` becomes `ai_consent_required` and the app asks again. The AI choice neither replaces the health-data consent nor RYFT Plus, and neither of them grants it: each is a gate of its own (`docs/COACH.md` → The gates).
 
@@ -6870,6 +6892,14 @@ reports the count. Ask the user to disconnect first.
 in request order, and the flag is left as it was. An id that has never had an account row is accepted if it has no
 tombstone. The `422` validation runs first.
 
+`PUT /v1/admin/flags/nutrition.recognition` requires `rollout_pct: 0` for the alpha allow-list (D384).
+A nonzero value returns `422` with a message naming the alpha allow-list and leaves the stored row unchanged.
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "request_id": "00000000-0000-7000-8000-000000000416" }
+```
+
 ### RYFT Plus for an account (D362; not served yet)
 
 The operator grants Plus to one account (support, founders, testers, press) and revokes it; App Store purchases are
@@ -9050,6 +9080,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-07 | **Meal photo alpha scope and provider consent (D2, D384).** `nutrition.recognition` requires explicit membership in the enabled flag's allow-list. Admin writes with a nonzero percentage return `422`. New AI grants require the current privacy version to name the configured provider route. After a provider switch, an old grant yields `403 ai_consent_required` at the photo gate or `409 consent_changed` at dispatch. The app uses the existing consent screen and error handling. Existing JSON shapes and Swift types apply. |
 | 2026-12-07 | **Meal photo eligibility at dispatch (D2).** The existing `404` without a `code` and `403 plus_required` can also occur after the upload, before the server sends the photo. The server refunds the daily photo count and releases the spend reservation. The JSON responses and Swift types are unchanged. |
 | 2026-12-07 | **Meal photo spend reservations (D2).** The global ceiling includes in-flight calls and refuses a request if its estimated cost will not fit. The existing `429 recognition_quota` JSON response, `Retry-After`, and Swift `APIErrorCode.recognitionQuota` still apply. |
 | 2026-12-07 | **Meal photo admission and accounting (D2).** All `User` responses include `ai_consents`. Busy upload slots use the existing `503` retry rule with `Retry-After: 2`. A busy draft store returns `503` with `Retry-After: 5` and keeps the billed attempt for timeout recovery. The existing Swift types cover these responses. |

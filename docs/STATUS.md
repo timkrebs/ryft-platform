@@ -17,9 +17,18 @@
   - **Deploy:** `deploy/run/api.yaml` pins `anthropic-api-key` at version 1, with G1 `off` and the ceiling 0. Terraform
     (`secrets.tf` and an import block) is prepared, not applied.
   - **Docs:** the OPERATIONS runbooks (secret, testers, kill switch, rotation, Art. 15 export, Vertex later, cost).
+  - **Codex r1 fixes (D386):**
+    - the spend is reserved per opaque attempt before egress, settled from the provider's usage and swept on the tick;
+    - Plus and age are rechecked at the claim and the final check;
+    - `nutrition.recognition` is allow-list only, and the admin route refuses a `rollout_pct`;
+    - a privacy version names its provider route;
+    - compact nutrient amounts (`95kcal`) fail the answer.
 - **Open.**
-  - Nothing can be sent yet: `model.NamesMealPhotoAI` is empty until the owner's privacy PR (the draft paragraph is
-    in `docs/work/2026-12-07-meal-recognition-d2/privacy-paragraph.md`), and G1 and the ceiling need a config PR.
+  - Nothing can be sent yet. `model.mealPhotoAIPolicies` is empty until the owner's privacy PR
+    (`legal/privacy-meal-photo`; the draft paragraph is in `docs/work/2026-12-07-meal-recognition-d2/privacy-paragraph.md`)
+    adds its version with `MealPhotoRouteAnthropic`. G1 and the ceiling still need a config PR.
+  - Known residual (D386, accepted): a withdrawal between the claim and the final check leaves an armed attempt that
+    never sent. The sweep charges its estimate (one estimate too many, never too few).
   - Lawyer items: D374 plus D384 (the transfer to the USA, Anthropic's retention).
   - Not in D2: the scoring-scientist's `measured`/`estimated` call (D374), D3 (the app), D4 (the test set).
 - **Before the merge (owner):** the secret container and version 1, then `terraform import` of the container and the

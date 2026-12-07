@@ -8,6 +8,8 @@ import (
 	"math/big"
 	"regexp"
 	"time"
+
+	"github.com/timkrebs/ryft/internal/model"
 )
 
 const (
@@ -24,8 +26,8 @@ const (
 )
 
 const (
-	anthropic = "anthropic"
-	vertex    = "vertex"
+	anthropic = model.MealPhotoRouteAnthropic
+	vertex    = model.MealPhotoRouteVertex
 	eu        = "eu"
 
 	callsOff      = "off"

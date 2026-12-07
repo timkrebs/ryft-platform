@@ -102,7 +102,8 @@ func isRecognitionDelete(r *http.Request) bool {
 }
 
 func (h *handler) photoPolicy() store.RecognitionPolicy {
-	return store.RecognitionPolicy{HealthVersion: h.beta.PrivacyPolicyVersion, NamesMealPhotoAI: h.mealPhotoPolicyNames()}
+	return store.RecognitionPolicy{HealthVersion: h.beta.PrivacyPolicyVersion, ProviderRoute: h.photoConfig.Provider,
+		NamesMealPhotoAI: h.mealPhotoPolicyNames()}
 }
 
 func (h *handler) photoPlusPolicy(user uuid.UUID) store.RecognitionPlusPolicy {
@@ -138,8 +139,7 @@ func (h *handler) photoGates(r *http.Request, u model.User) (model.AIConsentPurp
 		return model.AIConsentPurposeState{}, err
 	}
 	ai := choices[model.AIPurposeMealPhoto]
-	if ai.Choice == nil || *ai.Choice != "granted" || ai.PolicyVersion == nil || ai.DecidedAt == nil ||
-		!h.mealPhotoPolicyNames()(*ai.PolicyVersion) {
+	if !h.photoPolicy().AIGranted(ai) {
 		return model.AIConsentPurposeState{}, store.ErrAIConsentRequired
 	}
 	return ai, nil
@@ -172,8 +172,7 @@ func (h *handler) recognitionImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	policy := h.photoPolicy()
-	admission, err := h.st.AdmitRecognition(ctx, store.AdmitInput{UserID: u.ID, Request: in, Policy: policy,
+	admission, err := h.st.AdmitRecognition(ctx, store.AdmitInput{UserID: u.ID, Request: in, Policy: h.photoPolicy(),
 		PhotoLimit: h.photoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD, ReserveMicroUSD: estimate.CostMicroUSD})
 	if errors.Is(err, store.ErrRecognitionReplay) && h.recognitionReplay(w, r, u.ID, in.ClientRequestID, estimate) {
 		return
@@ -182,7 +181,7 @@ func (h *handler) recognitionImage(w http.ResponseWriter, r *http.Request) {
 		h.photoError(w, r, err)
 		return
 	}
-	h.dispatchPhoto(w, r, admission, policy, jpeg)
+	h.dispatchPhoto(w, r, admission, jpeg)
 }
 
 // intakePhoto bounds the lifetime of the encoded image, including while replay

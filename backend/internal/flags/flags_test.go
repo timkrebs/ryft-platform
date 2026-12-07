@@ -114,3 +114,32 @@ func TestListedIgnoresRolloutAndEnabled(t *testing.T) {
 		t.Fatal("sandbox membership must read the flag's list directly")
 	}
 }
+
+func TestMealPhotoRecognitionIgnoresRollout(t *testing.T) {
+	f := model.FeatureFlag{Key: model.FlagNutritionRecognition, Enabled: true, RolloutPct: 100,
+		AllowUserIDs: []uuid.UUID{alice}}
+	for _, tc := range []struct {
+		name    string
+		user    uuid.UUID
+		enabled bool
+		want    bool
+	}{
+		{"unlisted", bob, true, false},
+		{"listed", alice, true, true},
+		{"disabled", alice, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.Enabled = tc.enabled
+			all := []model.FeatureFlag{f}
+			if got := On(f, tc.user); got != tc.want {
+				t.Errorf("On = %t, want %t", got, tc.want)
+			}
+			if got := Enabled(all, f.Key, tc.user); got != tc.want {
+				t.Errorf("Enabled = %t, want %t", got, tc.want)
+			}
+			if got := Evaluate(all, tc.user)[f.Key]; got != tc.want {
+				t.Errorf("Evaluate = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

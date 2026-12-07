@@ -50,20 +50,22 @@ func recognitionLimit(cause error, now, resetsAt time.Time) error {
 	return &RecognitionLimitError{Cause: cause, RetryAfter: max(1, int(math.Ceil(resetsAt.Sub(now).Seconds())))}
 }
 
-// RecognitionPolicy holds the health policy in force and the list of prior
-// AI policy versions that still cover this feature. Both gates fail closed.
+// RecognitionPolicy holds the health policy in force and the provider route
+// the AI consent must cover. Both gates fail closed.
 type RecognitionPolicy struct {
 	HealthVersion    string
-	NamesMealPhotoAI func(string) bool
+	ProviderRoute    string
+	NamesMealPhotoAI func(version, route string) bool
 }
 
-func (p RecognitionPolicy) aiGranted(state model.AIConsentPurposeState) bool {
+// AIGranted reports whether state is a grant that covers the configured route.
+func (p RecognitionPolicy) AIGranted(state model.AIConsentPurposeState) bool {
 	names := p.NamesMealPhotoAI
 	if names == nil {
 		names = model.NamesMealPhotoAI
 	}
 	return state.Choice != nil && *state.Choice == "granted" && state.PolicyVersion != nil && state.DecidedAt != nil &&
-		names(*state.PolicyVersion)
+		names(*state.PolicyVersion, p.ProviderRoute)
 }
 
 // RequireRecognitionHealth checks the current health grant inside the caller's
@@ -156,7 +158,7 @@ func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (Recognitio
 		if ai.Revision != "" && ai.Revision != p.AIConsentRevision {
 			return ErrConsentChanged
 		}
-		if !in.Policy.aiGranted(ai) {
+		if !in.Policy.AIGranted(ai) {
 			return ErrAIConsentRequired
 		}
 		if err := RequireRecognitionHealth(ctx, tx, in.UserID, in.Policy.HealthVersion); err != nil {
@@ -537,7 +539,7 @@ func checkRecognitionGrants(ctx context.Context, tx pgx.Tx, a RecognitionAdmissi
 	if err != nil {
 		return err
 	}
-	if !policy.aiGranted(ai) || !ai.DecidedAt.Equal(a.aiDecidedAt) {
+	if !policy.AIGranted(ai) || !ai.DecidedAt.Equal(a.aiDecidedAt) {
 		return ErrAIConsentRequired
 	}
 	var rev int64
