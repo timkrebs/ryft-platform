@@ -11555,8 +11555,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   `If-Match` on `PUT` or `DELETE` requires a matching existing profile. `If-None-Match: *` on `PUT`
   creates only if absent. Requests without either header keep the unconditional behavior. On `412
   precondition_failed`, the response includes `current` and, when there is a profile, its `ETag` so the app
-  can show the change and ask before retrying. A `DELETE` conflict omits both `current` and `ETag` whenever the
-  Nutrition pilot flag or N2R consent would block `GET`, regardless of whether a profile exists.
+  can show the change and ask before retrying. After the compare-and-set, both `PUT` and `DELETE` recheck the
+  live Nutrition pilot flag and N2R consent and omit `current` and `ETag` if either gate fails or cannot be read.
 - **Removal and storage.** Opt-out deletes the row and its version. A read after removal returns JSON `null`
   without an `ETag`. Migration 0102 uses random UUIDs because a counter could restart at a previously served
   value after delete and re-create (ABA). A stale conditional update can neither recreate a removed profile

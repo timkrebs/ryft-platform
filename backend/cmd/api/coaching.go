@@ -152,14 +152,18 @@ func goalProfileMatchVersions(value string) []string {
 	return versions
 }
 
-func (h *handler) canReadCoachingGoal(ctx context.Context, user model.User) bool {
+func (h *handler) canReadCoachingGoal(ctx context.Context, userID uuid.UUID) bool {
 	all, err := h.st.Flags(ctx)
-	return err == nil && nutritionPilotEnabled(all, user.ID) && gate.ConsentAllows(h.n2rConsentPolicy(user), user)
+	if err != nil || !nutritionPilotEnabled(all, userID) {
+		return false
+	}
+	fresh, _, err := h.st.GetUser(ctx, userID)
+	return err == nil && gate.ConsentAllows(h.n2rConsentPolicy(fresh), fresh)
 }
 
 func (h *handler) coachingGoalAnswer(w http.ResponseWriter, r *http.Request, status int, out *model.GoalProfile, err error) {
 	changed := errors.Is(err, store.ErrGoalProfileChanged)
-	redacted := changed && r.Method == http.MethodDelete && !h.canReadCoachingGoal(r.Context(), userOf(r))
+	redacted := changed && !h.canReadCoachingGoal(r.Context(), userOf(r).ID)
 	if out != nil && (err == nil || (changed && !redacted)) {
 		w.Header().Set("ETag", strconv.Quote(out.Version))
 	}
