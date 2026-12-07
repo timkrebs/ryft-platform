@@ -16,7 +16,7 @@ import (
 // NutritionRecognitionImagePost is POST /v1/nutrition/recognition/image (D370, D371). The body is JSON, not
 // multipart: Image is one JPEG as standard base64 text (Swift's Data encodes the same way), at most 3 MiB decoded, sent
 // as upright pixels with the long edge at 1568 px. It is a string, not []byte, on purpose (review of D1): the server
-// decodes it only at the image check (gate 13), so bad base64 is 422 image_unsupported and not a 400 at decode time,
+// decodes it only at the image check (row 13), so bad base64 is 422 image_unsupported and not a 400 at decode time,
 // and a replay of the client_request_id decodes nothing. A missing or all-zero ClientRequestID is 422.
 type NutritionRecognitionImagePost struct {
 	ClientRequestID uuid.UUID `json:"client_request_id"` // the idempotency key: a replay answers 200 with the same draft and sends nothing; missing or all zero: 422
@@ -26,7 +26,13 @@ type NutritionRecognitionImagePost struct {
 	MealType        string    `json:"meal_type"`         // breakfast, lunch, dinner, snack, other (closed in requests)
 	Language        string    `json:"language"`          // BCP 47 tag of a language the catalog serves (de, en), no private-use subtag or extension, normalised by the server; required
 	Market          *string   `json:"market,omitempty"`  // ISO 3166-1 alpha-2 from the server's list, a hint for the model and the matching
-	Image           string    `json:"image"`             // standard base64 text of one JPEG; decoded only at gate 13 (bad base64 is 422 image_unsupported)
+	// AIConsentRevision is GET /v1/me -> ai_consents.meal_photo.revision as the app read it when the user took or chose
+	// the photo (Codex r1 on #334, H2). Required: 1 to 64 characters, no control character (row 10, else 422). It must
+	// be the account's current revision after the replay check (row 11a), at the admission and at dispatch, else
+	// 409 consent_changed with nothing sent or counted. Every meal_photo choice and a withdrawal of the health-data
+	// consent replace the revision, so a resend from before either can never be admitted again.
+	AIConsentRevision string `json:"ai_consent_revision"`
+	Image             string `json:"image"` // standard base64 text of one JPEG; decoded only at the image check (row 13; bad base64 is 422 image_unsupported)
 }
 
 // NutritionRecognitionDraft is a suggestion, not a record: the answer of POST /v1/nutrition/recognition/image and of

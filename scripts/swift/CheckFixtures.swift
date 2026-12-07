@@ -339,12 +339,12 @@ func canonical(_ any: Any) -> Any {
 func object(_ raw: Data) -> [String: Any] { try! JSONSerialization.jsonObject(with: raw) as! [String: Any] }
 
 let post = NutritionRecognitionImagePost(clientRequestId: UUID(uuidString: "2f9c1b7e-6a43-4d58-9e0b-7c1a5d3e8f12")!, inputMethod: .photoCapture,
-    consumedAt: Date(timeIntervalSince1970: 1_796_668_200), timezone: "Europe/Berlin", mealType: "dinner", language: "de-DE", market: "DE", image: Data("not a real photo".utf8))
+    consumedAt: Date(timeIntervalSince1970: 1_796_668_200), timezone: "Europe/Berlin", mealType: "dinner", language: "de-DE", market: "DE", aiConsentRevision: "Rm5xH8cL1vB6", image: Data("not a real photo".utf8))
 var postSent = object(try! recEncoder.encode(post)), postDoc = object(data("recognition_post.json"))
 expect(postSent["consumed_at"] as? String == "2026-12-07T18:30:00Z" && postDoc["consumed_at"] as? String == "2026-12-07T19:30:00+01:00", "image post: the same instant, written with another offset")
 postSent["consumed_at"] = nil; postDoc["consumed_at"] = nil
 expect(NSDictionary(dictionary: canonical(postSent) as! [String: Any]).isEqual(to: canonical(postDoc) as! [String: Any]), "image post: the Swift body is the doc's body (image as standard base64, the closed input method)")
-let postNoMarket = object(try! recEncoder.encode(NutritionRecognitionImagePost(clientRequestId: post.clientRequestId, inputMethod: .photoImport, consumedAt: post.consumedAt, timezone: post.timezone, mealType: "lunch", language: "en", image: Data())))
+let postNoMarket = object(try! recEncoder.encode(NutritionRecognitionImagePost(clientRequestId: post.clientRequestId, inputMethod: .photoImport, consumedAt: post.consumedAt, timezone: post.timezone, mealType: "lunch", language: "en", aiConsentRevision: "Rm5xH8cL1vB6", image: Data())))
 expect(postNoMarket["market"] == nil && postNoMarket["input_method"] as? String == "photo_import", "image post: a nil market omits the key")
 
 let confirm = NutritionRecognitionConfirm(items: [

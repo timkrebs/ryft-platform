@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "ai_consent_revision": {
+      "type": "string"
+    },
     "client_request_id": {
       "format": "uuid",
       "type": "string"
@@ -30,6 +33,7 @@
     }
   },
   "required": [
+    "ai_consent_revision",
     "client_request_id",
     "consumed_at",
     "image",

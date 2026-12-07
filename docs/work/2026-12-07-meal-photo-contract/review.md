@@ -57,3 +57,73 @@ DECISIONS.
 - Lead's run after the last fixes: `go vet ./...`, `go test ./internal/model/`, `make check-api-doc`,
   `scripts/pkgmap.sh --check` and `gofmt -l` are all clean. The contract owner's `make check-swift` passed its
   offline fixture part; the live-stack step needs a stack.
+
+## Codex r1 (fix round 1 of at most 2, 2026-12-07)
+
+All seven findings checked against the code and the contract; none disputed. Lead decisions:
+
+- **H1 (health consent bypassed under `CONSENT_ENFORCE=off`).** Confirmed: `cmd/api/recovery.go:80`, the meal-write
+  rule, serves the write under `off`. Gate 6 becomes G7's rule: the health-data grant to the version in force,
+  **whatever `CONSENT_ENFORCE` says**. The admission takes the account's consent lock (the one every withdrawal takes)
+  and records both grant revisions; the gateway checks both again at dispatch, so a withdrawal that commits first sends
+  nothing. Pinned D2 case: zero outbound requests with `CONSENT_ENFORCE=off`, `warn` and `on` for a missing and a stale
+  health grant.
+- **H2 (a resend after withdrawal and a new grant uploads again).** The request carries `ai_consent_revision`, the
+  `ai_consents.meal_photo.revision` the app read when the user took the photo. It must be the current revision after
+  the replay check, at the admission and at dispatch, else `409 consent_changed`. A withdrawal of the health-data
+  consent also replaces that revision (the choice stays). After any `403` or `409` the app never resends that
+  `client_request_id`: a new photo needs the user's action and a new key. Pinned D2 cases: a withdrawal and a new grant
+  for either consent, then a resend with the old key, means zero outbound requests and `409 consent_changed`. The same
+  after the 7-day clean-up.
+- **H3 (confirm against discard or withdrawal).** The confirm runs as one transaction under the account's lock. It
+  checks the draft's ownership, `ready` state, expiry and the health-data consent, inserts the meal and replaces the
+  draft with its `confirmed` tombstone. Both race orders and a crash are pinned.
+- **M4 (recovered timeout draft).** Amended differently from the recommendation: the admission row stores the draft
+  `id` and the five echoes from the first request, so a recovered `failed`/`timeout` draft keeps the wire rule
+  (echoes non-null on `failed`). Codex proposed null echoes, but that would break the invariant the app relies on.
+  The data is what the draft would hold anyway, and it is erased with it.
+- **M5 (two 503 rules).** One rule: after any `503` on this route the app resends the same request after `Retry-After`
+  while the resend starts within 45 s of the first send, then stops. A closed gateway switch answers
+  `Retry-After` ≥ 60, so the app stops at once. A connection still open 45 s after the first send is abandoned and
+  not resent.
+- **M6 (nutrient claims in model text).** The nutrient ban covers every model-authored text: a number with an energy
+  unit, or a nutrient name together with a number, in `label`, `assumptions`, `alternatives` or `clarifications`
+  fails the whole answer as `invalid_answer`. The check is a pure function with pinned de/en fixtures.
+- **M7 (access export vs expiry).** D374 now says when the export is captured: at the operator's run, on the day the
+  request is verified. It holds nothing back from expiry, withdrawal or deletion. A draft that expires before the run
+  appears as its tombstone (7 days). Pinned case: a request one minute before `expires_at` with the run after it.
+  Still a lawyer item (the Art. 15 scope).
+
+### Security re-review of the r1 amendments (security-privacy-reviewer)
+
+- **Blocker (H2):** a `503` for "coach unreachable" rolls the admission back even if `coach` already sent to Vertex,
+  so the resend uploads again. **Fix:** `sent_at` on the admission row, set in the dispatch transaction. Rollback only
+  while it is null; otherwise the request ends as a `failed` draft and stays counted.
+- H1: no privacy version in force must refuse (`n2rConsent` passes under `off` with an empty version,
+  nutrition.go:340). The dispatch re-check should use COACH.md's full bound-at-dispatch rule.
+- H2: a new health-data grant (without a withdrawal) must replace the revision too. API.md "is then a new request"
+  needs "subject to row 11a".
+- H3: pin that a confirm replay on a `confirmed` tombstone answers `200` before the expiry check.
+- M4: the admission row's echoes outlive a discard (7 days). Clear them when the draft is stored.
+- M5: bound "a few seconds" (≤ 10 s), and pin the route budget at ≤ 35 s so a recovered draft arrives inside 45 s.
+- M6: needs a proximity rule. Keep "2 Eiweiß", "1 TL Zucker", "eine Prise Salz", "Milch 1,5 % Fett",
+  "Protein-Riegel, 60 g". Refuse "25 g KH", "2 BE", "Brennwert", "Kilokalorien", "fünfundneunzig Kalorien".
+- M7: the export uses `GET`'s served view. State the clean-up's frequency.
+- Contradictions: D370 still says "lost and replays". The `consent_changed` table row does not list `POST …/image`.
+  Nothing says who rolls back the count when a withdrawal comes before the send.
+
+### Narrow re-verification (security-privacy-reviewer) and close-out
+
+All seven are closed, with no new blocker. The two points the contract owner left open were decided by the lead:
+a grant change between the admission and the send is `409 consent_changed`, nothing sent and nothing counted, and
+a connection abandoned at 45 s offers "try again" as a new request. Three follow-ups were applied:
+
+- **H2 medium:** `api` rolls back only on `coach`'s definite "not written". Any outcome that is unknown after the
+  write counts as sent.
+- **M6:** "a 60 g protein bar" is pinned as refused. "about 30 % carbs" is pinned as kept on purpose. The rule lists
+  `μg` in its NFKC form.
+- The reviewer withdrew its "API.md:114 does not list the image route": the r1 diff already had it.
+
+Checks: `go vet ./...`, `go test ./internal/model/ ./cmd/api/`, `gofmt -l`, `make check-api-doc` and
+`scripts/pkgmap.sh --check` are green. The offline fixture part of `make check-swift` is green (contract owner); its
+live part needs a stack.
