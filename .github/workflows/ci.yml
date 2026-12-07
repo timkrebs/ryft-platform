@@ -255,9 +255,21 @@ jobs:
           echo "::error title=pubsub emulator::no answer on $RYFT_TEST_PUBSUB_EMULATOR_HOST after 2 minutes"
           exit 1
       # -race makes the cover mode atomic; one profile for all packages (scripts/coverage.sh).
-      - run: |
+      # An explicit -timeout above go's 10 minutes per package, inside the job's budget (the step's
+      # timeout-minutes): a slow package fails here, loudly, with the table below. -json goes to a
+      # file; scripts/test_times.py prints the packages over 10 s, the 15 slowest tests and every
+      # failure's output, and writes the tables to the job summary.
+      - name: go test (race, coverage; times in the job summary)
+        timeout-minutes: 25
+        shell: bash
+        run: |
           mkdir -p coverage
-          go test -race -count=1 -coverprofile=coverage/coverage.out ./...
+          set +e
+          go test -race -count=1 -timeout 20m -json -coverprofile=coverage/coverage.out ./... > "$RUNNER_TEMP/go-test.json"
+          rc=$?
+          set -e
+          python3 ../scripts/test_times.py "$RUNNER_TEMP/go-test.json" 15
+          exit "$rc"
       # The goal-profile precondition tests (D381) by name, so the log shows they ran against the
       # Postgres above and passed; a skip (no RYFT_TEST_POSTGRES_URL) fails the step.
       - name: Goal-profile precondition tests, named
