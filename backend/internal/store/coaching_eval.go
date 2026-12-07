@@ -61,7 +61,7 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		if ok, err := coachingConsent(ctx, tx, user, policy); err != nil || !ok {
 			return err
 		}
-		profile, err := readCoachingProfile(ctx, tx, user, true)
+		profile, err := readCoachingState(ctx, tx, user, true)
 		if err != nil || profile == nil {
 			return err
 		}

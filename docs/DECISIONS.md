@@ -11546,3 +11546,31 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Rollback.** Revert. The claims and the period rows are pruned by the same tick while it runs; after a revert they
   stay until deleted by hand (`DELETE FROM notifications_sent WHERE category='COACH_GUARDRAIL'; DELETE FROM
   coach_guardrail_periods;`), and the table goes with a migration that drops it.
+
+## D381 — Conditional goal-profile writes (CB12, 2026-12-07)
+- **Context.** Setup edits goal and height by reading the current profile and replacing it with `PUT`. Another
+  device can replace the profile or opt out between those requests.
+- **Decision.** Each applied `PUT` issues a fresh opaque version, including an identical replacement. `GET`
+  and successful `PUT` return it in the profile and as a strong `ETag`. Calibration leaves it unchanged.
+  `If-Match` on `PUT` or `DELETE` requires a matching existing profile. `If-None-Match: *` on `PUT`
+  creates only if absent. Requests without either header keep the unconditional behavior. On `412
+  precondition_failed`, the response includes `current` and, when there is a profile, its `ETag` so the app
+  can show the change and ask before retrying. After the compare-and-set, both `PUT` and `DELETE` recheck the
+  live Nutrition pilot flag and N2R consent and omit `current` and `ETag` if either gate fails or cannot be read.
+- **Removal and storage.** Opt-out deletes the row and its version. A read after removal returns JSON `null`
+  without an `ETag`. Migration 0102 uses random UUIDs because a counter could restart at a previously served
+  value after delete and re-create (ABA). A stale conditional update can neither recreate a removed profile
+  nor replace a later enrollment. The version lives in its own column. A database trigger rotates it on every
+  settings update, including identical replacements. An echoed body version has no effect.
+- **Evaluation order.** Decode and validate the body first. After checking header syntax, the write transaction
+  checks the precondition under a row lock before applying the existing age rule. A create uses `ON CONFLICT
+  DO NOTHING` and reads the winning row in the same transaction if another create won. The API's table-level
+  grants cover the version column. Notify continues to read the existing calibration and settings columns.
+- **CB9.** Reading or replacing a goal profile requires the Nutrition pilot flag (`404` when off) and N2R
+  consent (`403 consent_required`). Erasure requires neither Nutrition access nor consent. Conditional full
+  replacement protects the app's existing read-modify-write flow, so the API keeps a single write shape and
+  omits the proposed field-level `PATCH`.
+- **Rollback.** Clients currently send neither `If-Match` nor `If-None-Match` for goal profiles. The app adopts
+  them with CB12. Keep the column, default and trigger on rollback so settings writes rotate versions under
+  any API revision. An API revision before #333 ignores `If-Match` on `DELETE`. Once the app relies on
+  conditional writes, use #333's merge or a later revision as the rollback target for the goal-profile API.

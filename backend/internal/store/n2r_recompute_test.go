@@ -70,7 +70,7 @@ func seedCoachingN2R(t *testing.T, st *Store, root *pgxpool.Pool, user uuid.UUID
 	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, Sex: "female", ExpectedBedtime: "23:00"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutCoachingGoal(ctx, user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, enrolled); err != nil {
+	if _, err := st.PutCoachingGoal(ctx, user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, enrolled, GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 }

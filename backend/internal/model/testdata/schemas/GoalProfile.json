@@ -43,6 +43,9 @@
     },
     "train_low": {
       "type": "boolean"
+    },
+    "version": {
+      "type": "string"
     }
   },
   "required": [
@@ -50,7 +53,8 @@
     "gut_trained",
     "height_cm",
     "recreational",
-    "train_low"
+    "train_low",
+    "version"
   ],
   "title": "GoalProfile",
   "type": "object"

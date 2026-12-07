@@ -123,7 +123,7 @@ func TestR2N2ROnlyMeasuredZeroWalkIsLow(t *testing.T) {
 	}
 	var budget model.N2RBudget
 	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if coaching, err := readCoachingProfile(ctx, tx, user, false); err != nil || coaching != nil {
+		if coaching, err := readCoachingState(ctx, tx, user, false); err != nil || coaching != nil {
 			t.Fatalf("setup: want an N2R-only enrollee, coaching profile %+v, %v", coaching, err)
 		}
 		p, err := readN2RProfile(ctx, tx, user, false)
