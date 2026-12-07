@@ -2,13 +2,20 @@
 
 ## Sentry for the Go services (2026-12-07, D388)
 
-- **Done.** `api`, `ingest`, `scoring` and `notify` share Sentry EU middleware, payload scrubbing and
-  a shutdown flush. Round 1 gates activation on the live privacy policy, reports unexpected 503s,
-  gives captured errors 500 ms to flush during the request, and preserves direct route labels.
-  User, operator, smoke and push authentication mark signing-key warm-up and refresh throttling as expected.
-  The service images carry the deploy commit as the Sentry release.
-- **Open.** #338 publishes the 2026-12-08 privacy policy naming Sentry and configures `SENTRY_DSN`.
-  Deployment with the empty DSN keeps monitoring off. Validate configuration with `make cloudrun-check`.
+- **Done.** `api`, `ingest`, `scoring` and `notify` share Sentry EU middleware, payload scrubbing
+  and a shutdown flush. Cloud Run ships with `SENTRY_ENABLED=off`. When enabled, deploy verifies the
+  published, in-force privacy policy and pins the numbered `sentry-dsn-server` secret in all four
+  services. Transactions require user or operator authentication, provider verification or a
+  verified Pub/Sub push. Expected 503s send no transactions. The service images carry the deploy
+  commit as the Sentry release.
+- **Open.** The owner plans and applies the new container and accessor binding in HCP workspace
+  `ryft-gcp` and adds the dedicated server DSN. #338 publishes the policy naming Sentry. Set
+  `SENTRY_ENABLED=on` and pin the secret version in a PR once the policy is in force. See
+  [OPERATIONS → Sentry](OPERATIONS.md#sentry) for the exact commands.
+- **Known residual.** The async transport and bounded shutdown flush handle delivery. With
+  request-based CPU allocation on Cloud Run, queued events can be delayed after the response
+  until another request or shutdown. An instance that terminates before the queue drains can
+  lose those events.
 
 ## D1 Meal recognition from a photo: the contract (2026-12-07, D370–D374)
 

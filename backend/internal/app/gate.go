@@ -265,6 +265,7 @@ func unavailable(w http.ResponseWriter, r *http.Request) {
 func (g *gate) tickToken(w http.ResponseWriter, r *http.Request) bool {
 	err := g.verify.VerifyPush(r)
 	if err == nil {
+		httpx.MarkVerified(r)
 		return true
 	}
 	var ae *auth.Error

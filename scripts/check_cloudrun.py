@@ -80,7 +80,7 @@ MIGRATE = dict(timeout=600, memory="512Mi")
 SHARED = {"GCP_PROJECT": PROJECT, "PUBSUB_ENDPOINT": "https://europe-west1-pubsub.googleapis.com",
           "PUSH_AUDIENCE": None, "PUSH_SA_EMAIL": f"ryft-push@{PROJECT}.iam.gserviceaccount.com",
           "PUSH_SA_ID": None, "LOG_LEVEL": None, "DATABASE_URL": None,
-          "SENTRY_DSN": None, "SENTRY_ENVIRONMENT": None, "SENTRY_TRACES_SAMPLE_RATE": None}
+          "SENTRY_ENVIRONMENT": None, "SENTRY_TRACES_SAMPLE_RATE": None}
 # BETA_GATE (D238), XFF_TRUSTED_HOPS (D240) and App Attest's pair (D245, D247) are the rows ticket-b.md's
 # tables lack, all from config.env, all in the two public services only: the beta gate's mode (scoring
 # reads only the consent mode), the proxies the edge limit trusts (scoring and notify are internal and run
@@ -147,6 +147,10 @@ APPSTORE_IDS = ("APPSTORE_ISSUER_ID", "APPSTORE_KEY_ID")
 OPTIONAL_SECRET_ENV = {"api": {"POSTHOG_PROJECT_KEY": "posthog-project-key", RING_ENV: RING,
                                GARMIN_SECRET_ENV: GARMIN_SECRET, APPSTORE_KEY_ENV: APPSTORE_SECRET},
                        "ingest": {RING_ENV: RING}}
+# D388: only the serving services can read the dedicated server DSN.
+SENTRY_ENV, SENTRY_SECRET = "SENTRY_DSN", "sentry-dsn-server"
+for service in SERVICES:
+    OPTIONAL_SECRET_ENV.setdefault(service, {})[SENTRY_ENV] = SENTRY_SECRET
 # Plain env a file may hold or leave out, any non-empty value: Garmin's client id (phase 2, with the pin).
 GARMIN_ID_ENV = "CONNECT_GARMIN_CLIENT_ID"
 # APPSTORE_BUNDLE_ID is not here on purpose: on Cloud Run the api uses its default, dev.timkrebs.ryft, the
@@ -159,7 +163,8 @@ FAKE_RE = re.compile(r"CONNECT_FAKE(?:_[A-Z0-9_]*)?")
 ACCESSORS = {**{f"db-password-{s}": {s, "migrate"} for s in SERVICES}, "db-password-owner": {"migrate"},
              "supabase-secret-key": {"api"}, "admin-api-key": {"api"}, "apple-key-p8": {"api"},
              "apns-key-p8": {"notify"}, "data-key": {"api"}, "otlp-token": set(SERVICES),
-             "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}, APPSTORE_SECRET: {"api"}}
+             "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}, APPSTORE_SECRET: {"api"},
+             SENTRY_SECRET: set(SERVICES)}
 P5 = ("ALLOW_INSECURE_APIKEY_AUTH", "API_KEY", "USER_ID", "ALLOW_INSECURE_PUSH", "PORT")
 P5_RE = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(P5) + r")(?![A-Za-z0-9_])")
 VERSION = re.compile(r"[1-9][0-9]*")
@@ -205,10 +210,9 @@ def fakes(committed):
          "SMOKE_USER_ID": "00000000-0000-4000-8000-0000000000a5", "SMOKE_SA_ID": digits[::-1]}
     m = re.search(r"^PRIVACY_POLICY_VERSION=(.*)$", committed, re.M)
     v["PRIVACY_POLICY_VERSION"] = m.group(1) if m else "2026-01-01"
-    # The renderer's lint already checked the policy floor (D388). Preserve the DSN's activation
-    # state when checking the rendered env below, with a fake key only when config enables it.
-    v["SENTRY_DSN"] = ("https://" + "a" * 32 + "@o123.ingest.de.sentry.io/456"
-                      if re.search(r"^SENTRY_DSN=.+$", committed, re.M) else "")
+    # Keep the activation and version: the checker compares the rendered pin with this config.
+    for name in ("SENTRY_ENABLED", "SENTRY_DSN_VERSION"):
+        v[name] = re.search(rf"^{name}=(.*)$", committed, re.M).group(1)
     # The committed gate mode (the lint before this has checked its shape), so the render is what deploys.
     m = re.search(r"^BETA_GATE=(.*)$", committed, re.M)
     v["BETA_GATE"] = m.group(1) if m else "off"
@@ -528,8 +532,7 @@ def check_env(name, env, want_plain, cfg):
             # The provider list compares as config reads it (provider_ids, P2-9); every other value exactly.
             same = provider_ids(plain[n]) == provider_ids(exp) if n == "CONNECT_PROVIDERS" else plain[n] == exp
             if not same:
-                fail(where, "SENTRY_DSN must come from config.env (D388)" if n == "SENTRY_DSN"
-                     else f"{n}={plain[n]!r}, want {exp!r}")
+                fail(where, f"{n}={plain[n]!r}, want {exp!r}")
     want_sec, may_sec = SECRET_ENV[name], OPTIONAL_SECRET_ENV.get(name, {})
     known = {**may_sec, **want_sec}
     for n in sorted(set(secrets) - set(known)):
@@ -541,6 +544,15 @@ def check_env(name, env, want_plain, cfg):
             fail(where, f"{n} reads secret {sec}, want {known[n]}")
         if name not in ACCESSORS.get(sec, set()):
             fail(where, f"{name} reads {sec}, which only {', '.join(sorted(ACCESSORS.get(sec, set()))) or 'nobody'} can access")
+    if name in SERVICES:
+        pin = secrets.get(SENTRY_ENV)
+        if cfg["SENTRY_ENABLED"] == "on":
+            if pin is None:
+                fail(where, f"{SENTRY_ENV} is missing with SENTRY_ENABLED=on")
+            elif pin[1] != cfg["SENTRY_DSN_VERSION"]:
+                fail(where, f"{SENTRY_ENV} pins version {pin[1]!r}, want SENTRY_DSN_VERSION={cfg['SENTRY_DSN_VERSION']!r}")
+        elif pin is not None:
+            fail(where, f"{SENTRY_ENV} must be absent with SENTRY_ENABLED=off")
     if name == "api":
         key_set = APPSTORE_KEY_ENV in secrets
         ids = [bool(plain.get(k)) for k in APPSTORE_IDS]

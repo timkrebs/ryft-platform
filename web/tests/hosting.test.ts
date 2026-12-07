@@ -534,10 +534,50 @@ describe('check-hosting.mjs', () => {
     expect(() => parseArgs(['--base', 'http://localhost:8080', '--emulator=no'])).toThrow();
   });
 
-  it('checks only the live privacy policy with --policy-only', async () => {
+  it('requires a policy version with --policy-only', () => {
+    expect(() => parseArgs(['--base', 'http://example.test', '--policy-only'])).toThrow(
+      '--policy-only requires --policy-version',
+    );
+  });
+
+  it.each([
+    { name: 'fully valid', failures: 0 },
+    { name: 'valid English export date', effective: 'In force since 8 December 2026', failures: 0 },
+    { name: 'wrong version', version: '2026-11-28', diagnostic: 'shows version', failures: 1 },
+    { name: 'matching draft', draft: true, diagnostic: 'is published', failures: 1 },
+    {
+      name: 'future effective date',
+      effective: 'In force since December 9, 2026',
+      diagnostic: 'is in force',
+      failures: 1,
+    },
+    { name: 'not yet in force', effective: 'Not yet in force', diagnostic: 'is in force', failures: 1 },
+    { name: 'no Sentry disclosure', disclosure: '', diagnostic: 'discloses Sentry', failures: 1 },
+    { name: 'HTTP failure', status: 503, diagnostic: 'HTTP 503', failures: 1 },
+    {
+      name: 'unlisted revision',
+      requested: '2099-12-31',
+      diagnostic: 'privacy version list',
+      failures: 1,
+    },
+    {
+      name: 'effective date outside the version metadata',
+      effective: '',
+      disclosure: 'In force since December 1, 2026. We use Sentry.',
+      diagnostic: 'is in force',
+      failures: 1,
+    },
+  ])('checks only the live privacy policy with --policy-only ($name)', async (test) => {
     const paths: string[] = [];
-    let responseVersion = '2026-12-01';
-    let status = 200;
+    const requested = test.requested ?? '2026-12-01';
+    const html = `<main>
+      ${test.draft ? '<aside><p>Draft — not yet in force</p></aside>' : ''}
+      <header><h1>Privacy policy</h1><p>
+        <span>Version ${test.version ?? requested} (revision note)</span>
+        <span>${test.effective ?? 'In force since December 8, 2026'}</span>
+      </p></header>
+      <article><p>${test.disclosure ?? 'We use Sentry.'}</p></article>
+    </main>`;
     const request = vi.spyOn(http, 'request').mockImplementation(((
       opts: http.RequestOptions,
       reply: (res: http.IncomingMessage) => void,
@@ -546,25 +586,32 @@ describe('check-hosting.mjs', () => {
       return Object.assign(new EventEmitter(), {
         end() {
           const res = new http.IncomingMessage(new Socket());
-          res.statusCode = status;
+          res.statusCode = test.status ?? 200;
           res.rawHeaders = ['Content-Type', 'text/html'];
           reply(res);
-          res.push(Buffer.from(`<span>Version ${responseVersion}</span>`));
+          res.push(Buffer.from(html));
           res.push(null);
         },
       });
     }) as typeof http.request);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
-      const args = ['--base', 'http://example.test', '--policy-only'];
-      expect(() => parseArgs(args)).toThrow('--policy-only requires --policy-version');
-      const opts = parseArgs([...args, '--policy-version', '2026-12-08']);
-      expect(await run(opts)).toBe(1);
-      responseVersion = '2026-12-08';
-      expect(await run(opts)).toBe(0);
-      status = 503;
-      expect(await run(opts)).toBe(1);
-      expect(paths).toEqual(['/privacy', '/privacy', '/privacy']);
+      const opts = parseArgs([
+        '--base',
+        'http://example.test',
+        '--policy-only',
+        '--policy-version',
+        requested,
+      ]);
+      expect(await run({ ...opts, now: new Date('2026-12-08T23:59:59Z') })).toBe(test.failures);
+      if (test.diagnostic) {
+        expect(
+          log.mock.calls.some(([line]) => line.startsWith('FAIL') && line.includes(test.diagnostic)),
+        ).toBe(true);
+      }
+      expect(paths).toEqual(['/privacy']);
     } finally {
+      log.mockRestore();
       request.mockRestore();
     }
   });

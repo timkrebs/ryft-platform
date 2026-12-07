@@ -129,6 +129,20 @@ func MarkExpectedUnavailable(r *http.Request) {
 	}
 }
 
+type verifiedKey struct{}
+
+// WithVerified supplies the request's authentication or provider verification marker.
+func WithVerified(ctx context.Context, mark func()) context.Context {
+	return context.WithValue(ctx, verifiedKey{}, mark)
+}
+
+// MarkVerified records that authentication or provider verification succeeded.
+func MarkVerified(r *http.Request) {
+	if mark, _ := r.Context().Value(verifiedKey{}).(func()); mark != nil {
+		mark()
+	}
+}
+
 // ReadJSON decodes the request body into v, rejecting unknown fields, bodies
 // over limit and, once the JSON decoded, a "\u0000" in any of its strings
 // (ErrNUL: Postgres cannot store it); json.RawMessage fields come out

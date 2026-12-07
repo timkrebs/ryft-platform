@@ -270,6 +270,7 @@ func (h *handler) partnerWebhook(kind string) http.HandlerFunc {
 			httpx.WriteError(w, 401, "invalid wearable signature")
 			return
 		}
+		httpx.MarkVerified(r)
 		contentTypes := r.Header.Values("Content-Type")
 		if len(contentTypes) != 1 {
 			httpx.WriteError(w, 415, "unsupported wearable content type")

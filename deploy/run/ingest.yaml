@@ -70,7 +70,7 @@ spec:
             - { name: SMOKE_OIDC_AUDIENCE, value: ryft-smoke }
             - { name: SMOKE_USER_ID, value: "${SMOKE_USER_ID}" }
             - { name: LOG_LEVEL, value: "${LOG_LEVEL}" }
-            - { name: SENTRY_DSN, value: "${SENTRY_DSN}" }
+            ${SENTRY_SECRET_ENV}
             - { name: SENTRY_ENVIRONMENT, value: "${SENTRY_ENVIRONMENT}" }
             - { name: SENTRY_TRACES_SAMPLE_RATE, value: "${SENTRY_TRACES_SAMPLE_RATE}" }
   traffic:

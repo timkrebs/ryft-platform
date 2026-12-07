@@ -77,6 +77,14 @@ run "no_key_and_no_secret_value_in_state" {
     )
     error_message = "connect-garmin-client-secret is a container with prevent_destroy (this), its value never in Terraform"
   }
+
+  assert {
+    condition = (
+      contains(keys(google_secret_manager_secret.this), "sentry-dsn-server") &&
+      !contains(keys(google_secret_manager_secret.retired), "sentry-dsn-server")
+    )
+    error_message = "sentry-dsn-server is a container with prevent_destroy (this)"
+  }
 }
 
 run "prevent_destroy_and_delayed_destruction" {

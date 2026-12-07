@@ -20,9 +20,6 @@ import (
 // FlushTimeout bounds the last delivery attempt during service shutdown.
 const FlushTimeout = 2 * time.Second
 
-// requestFlushTimeout keeps the request open briefly for error delivery on Cloud Run.
-const requestFlushTimeout = 500 * time.Millisecond
-
 const unexpectedUnavailableMessage = "unexpected 503 Service Unavailable"
 
 var buildRelease string // Set by the service image's linker flags.
@@ -174,8 +171,8 @@ func (m *Monitor) Middleware(next http.Handler) http.Handler {
 	if m == nil {
 		return next
 	}
-	// The SDK waits only for a captured panic, before re-raising it for Recover.
-	sdk := sentryhttp.New(sentryhttp.Options{Repanic: true, WaitForDelivery: true, Timeout: requestFlushTimeout})
+	// Panic capture queues the event and re-raises the panic for Recover.
+	sdk := sentryhttp.New(sentryhttp.Options{Repanic: true})
 	wrapped := sdk.Handle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serve(next, w, r)
 	}))
@@ -205,7 +202,8 @@ func serve(next http.Handler, w http.ResponseWriter, sdkRequest *http.Request) {
 	// for http.ResponseController, including the upload read deadlines.
 	response, _ := w.(interface{ Status() int })
 	var failure *sentry.Event
-	expectedUnavailable := false
+	verified, expectedUnavailable := false, false
+	ctx = httpx.WithVerified(ctx, func() { verified = true })
 	ctx = httpx.WithExpectedUnavailable(ctx, func() { expectedUnavailable = true })
 	ctx = httpx.WithServerErrorCapture(ctx, func(_ int, err error) {
 		if failure == nil {
@@ -232,6 +230,11 @@ func serve(next http.Handler, w http.ResponseWriter, sdkRequest *http.Request) {
 		span.Name, span.Source = route, sentry.SourceRoute
 		span.SetTag("route", route)
 		span.SetTag("status", strconv.Itoa(status))
+		// The SDK finishes the transaction after the handler returns. Keep the
+		// early sample decision only for verified requests that could run.
+		if !verified || (status == http.StatusServiceUnavailable && expectedUnavailable) {
+			span.Sampled = sentry.SampledFalse
+		}
 		if !completed || !serverError(status) || state.probe {
 			return
 		}
@@ -247,9 +250,7 @@ func serve(next http.Handler, w http.ResponseWriter, sdkRequest *http.Request) {
 			}
 			failure = hub.Client().EventFromException(errors.New(message), sentry.LevelError)
 		}
-		if hub.CaptureEvent(failure) != nil {
-			hub.Flush(requestFlushTimeout)
-		}
+		hub.CaptureEvent(failure)
 	}()
 	next.ServeHTTP(w, r)
 	completed = true

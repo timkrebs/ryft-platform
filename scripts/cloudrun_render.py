@@ -49,7 +49,8 @@ SENTRY_MIN_POLICY_VERSION = "2026-12-08"
 KEYS = {
     "PRIVACY_POLICY_VERSION": (True, r"[0-9]{4}-[0-9]{2}-[0-9]{2}", "a YYYY-MM-DD date"),
     "LOG_LEVEL": (True, r"debug|info|warn|error", "debug, info, warn or error"),
-    "SENTRY_DSN": (False, r"https://[0-9a-f]{32}@o[0-9]+\.ingest\.de\.sentry\.io/[0-9]+", "a Sentry EU HTTPS DSN"),
+    "SENTRY_ENABLED": (True, r"off|on", "off or on"),
+    "SENTRY_DSN_VERSION": (True, r"[1-9][0-9]*", "a positive Secret Manager version number"),
     "SENTRY_ENVIRONMENT": (True, r"[a-z][a-z0-9-]{0,31}", "a lowercase environment name (1 to 32 characters)"),
     "SENTRY_TRACES_SAMPLE_RATE": (True, r"0(?:\.[0-9]+)?|1(?:\.0+)?", "a decimal in [0,1]"),
     # The beta gate (D87, D238), api and ingest only: lower case, as committed; unset is no option here,
@@ -110,7 +111,7 @@ VARS = ("IMAGE", "DATABASE_URL", "PUSH_AUDIENCE", "PRIVACY_POLICY_VERSION", "LOG
         "PUSH_SA_ID", "APPLE_KEY_ID", "APNS_KEY_ID", "BETA_GATE", "XFF_TRUSTED_HOPS", "APP_ATTEST",
         "APP_ATTEST_EXEMPT_USERS", "CONNECT_PROVIDERS", "CONNECT_GARMIN_USER_CAP", "CONNECT_MIN_POLICY_VERSION",
         "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS",
-        "SENTRY_DSN", "SENTRY_ENVIRONMENT", "SENTRY_TRACES_SAMPLE_RATE")
+        "SENTRY_SECRET_ENV", "SENTRY_ENVIRONMENT", "SENTRY_TRACES_SAMPLE_RATE")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 LINE = re.compile(r"([A-Z][A-Z0-9_]*)=(.*)")
 PLACE = re.compile(r"\$\{([A-Za-z0-9_]*)\}")
@@ -152,7 +153,7 @@ def read_config(path, lint):
             errs.append(f"{path}: {k} is missing")
             continue
         v = vals[k]
-        if v == PLACEHOLDER:
+        if v == PLACEHOLDER and k not in ("SENTRY_ENABLED", "SENTRY_DSN_VERSION"):
             if required:
                 left.append(k)
                 if not lint:
@@ -165,8 +166,7 @@ def read_config(path, lint):
         if v == "":
             errs.append(f"{path}: {k} is empty: {what}")
         elif not re.fullmatch(rx, v):
-            label = k if k == "SENTRY_DSN" else f"{k}={v!r}"
-            errs.append(f"{path}: {label} does not have the shape {what}")
+            errs.append(f"{path}: {k}={v!r} does not have the shape {what}")
         elif k == "APP_ATTEST_EXEMPT_USERS" and len(set(v.split(","))) != v.count(",") + 1:
             errs.append(f"{path}: APP_ATTEST_EXEMPT_USERS names an account twice: each id once")
         elif k == "CONNECT_PROVIDERS" and "fake" in v.split(","):
@@ -189,8 +189,8 @@ def read_config(path, lint):
     if date.fullmatch(cut) and date.fullmatch(pol) and cut > pol:
         errs.append(f"{path}: CONNECT_MIN_POLICY_VERSION={cut} is after PRIVACY_POLICY_VERSION={pol}: the cutoff is "
                     "the oldest consent version still accepted, never a later one (D259)")
-    if vals.get("SENTRY_DSN") and date.fullmatch(pol) and pol < SENTRY_MIN_POLICY_VERSION:
-        errs.append(f"{path}: SENTRY_DSN requires PRIVACY_POLICY_VERSION={SENTRY_MIN_POLICY_VERSION} or later "
+    if vals.get("SENTRY_ENABLED") == "on" and date.fullmatch(pol) and pol < SENTRY_MIN_POLICY_VERSION:
+        errs.append(f"{path}: SENTRY_ENABLED=on requires PRIVACY_POLICY_VERSION={SENTRY_MIN_POLICY_VERSION} or later "
                     f"(got {pol}, D388)")
     if errs:
         raise Finding("\n".join(errs))
@@ -208,6 +208,12 @@ def values_for(name, cfg, digest):
         v["DATABASE_URL"] = (f"postgresql://ryft_{name}.{ref}@{host}:6543/postgres?sslmode=verify-full"
                              f"&sslrootcert={CA}&default_query_exec_mode=exec")
         v["PUSH_AUDIENCE"] = f"https://{name}-{cfg['GCP_PROJECT_NUMBER']}.{REGION}.run.app"
+        v["SENTRY_SECRET_ENV"] = ""
+        if cfg["SENTRY_ENABLED"] == "on":
+            v["SENTRY_SECRET_ENV"] = (
+                '- { name: SENTRY_DSN, valueFrom: { secretKeyRef: { name: sentry-dsn-server, '
+                f'key: "{cfg["SENTRY_DSN_VERSION"]}"' + ' } } }'
+            )
     return v
 
 
@@ -223,6 +229,8 @@ def template(templates, name):
         raise Finding(f"{path}: placeholder(s) outside the fixed list: {', '.join(bad)} (allowed: {', '.join(VARS)})")
     if "PUSH_AUDIENCE" in used and name == "migrate":
         raise Finding(f"{path}: migrate is no push target, it has no PUSH_AUDIENCE")
+    if "SENTRY_SECRET_ENV" in used and name == "migrate":
+        raise Finding(f"{path}: migrate does not use Sentry (D388)")
     rest = PLACE.sub("", text)
     if "$" in rest:
         raise Finding(f"{path}: a '$' that is not a ${{NAME}} placeholder (line {rest[:rest.index('$')].count(chr(10)) + 1})")

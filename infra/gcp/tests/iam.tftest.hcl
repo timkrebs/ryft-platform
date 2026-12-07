@@ -74,9 +74,9 @@ run "secret_accessors_exactly" {
     condition = toset(keys(google_secret_manager_secret.this)) == toset([
       "db-password-api", "db-password-ingest", "db-password-scoring", "db-password-notify", "db-password-owner",
       "supabase-secret-key", "admin-api-key", "apple-key-p8", "apns-key-p8", "data-key",
-      "posthog-project-key", "app-attest-token-key", "connect-garmin-client-secret", "appstore-key-p8",
+      "posthog-project-key", "app-attest-token-key", "connect-garmin-client-secret", "appstore-key-p8", "sentry-dsn-server",
     ])
-    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257) and appstore-key-p8 (D378); otlp-token is retired (step 11.6)"
+    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257) appstore-key-p8 (D378) and sentry-dsn-server (D388); otlp-token is retired (step 11.6)"
   }
 
   assert {
@@ -129,6 +129,14 @@ run "secret_accessors_exactly" {
       !contains(keys(google_secret_manager_secret.retired), "app-attest-token-key")
     )
     error_message = "the App Attest token ring: api and ingest only, bound on the secret, in the containers that keep prevent_destroy"
+  }
+
+  assert {
+    condition = google_secret_manager_secret_iam_binding.accessor["sentry-dsn-server"].members == toset([
+      for s in ["api", "ingest", "scoring", "notify"] :
+      "serviceAccount:ryft-${s}@ryftlab-prod.iam.gserviceaccount.com"
+    ])
+    error_message = "the Sentry server DSN is readable by api, ingest, scoring and notify only"
   }
 
   # Retired (step 11.6, PR 1): the same container and binding as before the move, so the apply changes

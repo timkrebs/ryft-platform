@@ -12047,8 +12047,7 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
 ## D388 — Sentry for the Go services, shipped off; what it may carry (2026-12-07)
 - **Decision.** `api`, `ingest`, `scoring` and `notify` can send errors and sampled HTTP traces to Sentry EU.
-  An empty `SENTRY_DSN` creates no client or transport. #338 names Sentry in privacy policy 2026-12-08 and
-  sets the DSN once that policy is in force. The DSN is a public client key in `deploy/run/config.env`.
+  An empty `SENTRY_DSN` creates no client or transport. #338 names Sentry in privacy policy 2026-12-08.
   Cloud Run sets `SENTRY_ENVIRONMENT=production` and `SENTRY_TRACES_SAMPLE_RATE=0.1`; Compose uses `local`
   and `1.0`. Invalid DSNs and sample rates fail startup. Logs, default PII and profiling are off.
 - **Error path.** Sentry sits just inside `Recover`: `Instrument → Recover → Sentry → SecurityHeaders →
@@ -12058,8 +12057,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   Sentry through `httpx.WithRouteSink`, which `WithRoutes` and the outer mux's `RecordRoutes` feed, so it
   needs no `RequestInfo`. `httpx.Fail` reports
   500 and 503 with their cause. Other 5xx responses, including Pub/Sub retries, are reported from the
-  response status, except a 503 written directly (the start gate's `starting`, a push before Google's keys
-  arrived: start-up and load, retried by design) and anything on a health or readiness path (an outage
+  response status, excluding marked expected 503s (for example the start gate's `starting` or a push
+  before Google's keys arrived) and anything on a health or readiness path (an outage
   would turn every uptime check into an event). Acked and dropped deliveries produce no error event. 4xx responses produce no event.
   The four health and readiness paths have zero trace sampling.
 - **Payload.** Sentry sees registered route patterns or `unmatched`, never the raw URL. The SDK starts a
@@ -12082,13 +12081,15 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   beside the push, pool and metrics steps after HTTP drains, and waits for it at most `FlushTimeout` (2 s)
   plus 250 ms from its start; it never calls the client's `Close` (with the SDK's transport that waits up to
   5 s for its processor and 30 s for a send in flight). A flush not done in time drops the events, logs a
-  warning and keeps the exit code. Empty the DSN in a config PR to
-  switch off, or roll traffic back to revisions with an empty DSN.
-- **Review round 1.** Rendering requires privacy policy 2026-12-08 or later for a populated DSN, and
-  deploy polls for the configured version to be live on `/privacy` before rolling any service.
-  Startup, readiness, signing-key warm-up, key refresh throttling and load shedding mark their expected
-  503s. Actual refresh failures with keys loaded and other unexpected 503s report a fixed diagnostic
-  or the cause supplied to `httpx.Fail`.
-  Captured errors get up to 500 ms to flush within the request, and a failed shutdown flush warns
-  without affecting the exit code. The middleware copies the mux pattern back for the outer access
-  log and metrics.
+  warning and keeps the exit code. Set `SENTRY_ENABLED=off` in a config PR to switch off, or roll traffic
+  back to revisions with Sentry off.
+- **Review round 1.** Startup, readiness, signing-key warm-up, key refresh throttling and load shedding
+  mark their expected 503s. Actual refresh failures with keys loaded and other unexpected 503s report
+  a fixed diagnostic or the cause supplied to `httpx.Fail`. The middleware copies the mux pattern back
+  for the outer access log and metrics.
+- **Amended (r2).** Cloud Run ships with `SENTRY_ENABLED=off`. Setting it to `on` pins the dedicated
+  `sentry-dsn-server` secret by number in all four services and requires policy 2026-12-08 or later.
+  Deploy waits for the configured revision to be published and in force on `/privacy`, with the Sentry
+  disclosure. Transactions require authentication or provider verification and exclude expected
+  503s. Errors and traces use the async transport, with a bounded flush at shutdown. Request-based
+  CPU allocation can delay delivery after the response.

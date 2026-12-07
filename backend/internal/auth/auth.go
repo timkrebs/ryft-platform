@@ -184,6 +184,7 @@ func Middleware(o Options, next http.Handler) http.Handler {
 				return
 			}
 		}
+		httpx.MarkVerified(r)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

@@ -318,6 +318,7 @@ func (h *handler) plusWebhook(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
+	httpx.MarkVerified(r)
 	kind, outcome := n.Type, "ignored"
 	change := slices.Contains(stateNotifications, kind)
 	if !change && !slices.Contains(ignoredNotifications, kind) {

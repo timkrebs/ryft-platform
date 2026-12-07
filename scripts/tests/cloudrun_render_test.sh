@@ -42,7 +42,7 @@ fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
     "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
-    "SENTRY_DSN=" "SENTRY_ENVIRONMENT=production" "SENTRY_TRACES_SAMPLE_RATE=0.1" > "$cfg"
+    "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TRACES_SAMPLE_RATE=0.1" > "$cfg"
   rm -rf "$tpl" "$out"
   mkdir "$tpl"
   cp "$HERE"/deploy/run/{api,ingest,scoring,notify,migrate}.yaml "$tpl/"
@@ -92,7 +92,7 @@ for s in api ingest scoring notify; do
   has "$s.yaml" "name: DATABASE_URL, value: \"postgresql://ryft_$s.$ref@$host:6543/postgres?sslmode=verify-full&sslrootcert=/etc/ryft/supabase-ca.crt&default_query_exec_mode=exec\" }"
   has "$s.yaml" "name: PUSH_AUDIENCE, value: \"https://$s-$pn.europe-west1.run.app\" }"
   has "$s.yaml" "name: PUSH_SA_ID, value: \"$said\" }"
-  has "$s.yaml" 'name: SENTRY_DSN, value: "" }'
+  if grep -q SENTRY_DSN "$out/$s.yaml"; then fail "$s.yaml has a DSN while Sentry is off"; fi
   has "$s.yaml" 'name: SENTRY_ENVIRONMENT, value: "production" }'
   has "$s.yaml" 'name: SENTRY_TRACES_SAMPLE_RATE, value: "0.1" }'
   if grep -q 'OTLP_' "$out/$s.yaml"; then fail "$s.yaml still has an OTLP_ variable (gone with Grafana Cloud, D236)"; fi
@@ -149,42 +149,55 @@ has notify.yaml "name: APNS_KEY_ID, value: \"$nkey\" }"
 
 # No environment variable reaches the output: the same render with the placeholders' names set.
 IMAGE=x DATABASE_URL=y PUSH_AUDIENCE=z LOG_LEVEL=debug PRIVACY_POLICY_VERSION=1999-01-01 BETA_GATE=off XFF_TRUSTED_HOPS=7 \
-  SENTRY_DSN="$sentry_dsn" SENTRY_ENVIRONMENT=local SENTRY_TRACES_SAMPLE_RATE=1 \
+  SENTRY_DSN="$sentry_dsn" SENTRY_ENABLED=on SENTRY_DSN_VERSION=9 SENTRY_ENVIRONMENT=local SENTRY_TRACES_SAMPLE_RATE=1 \
   APP_ATTEST=on APP_ATTEST_EXEMPT_USERS="$(uid 9)" CONNECT_PROVIDERS=fake CONNECT_GARMIN_USER_CAP=9 CONNECT_MIN_POLICY_VERSION=1999-01-01 CONNECT_FAKE=on SMOKE_USER_ID="$(uid 9)" SMOKE_SA_ID=999999999999 render "${R[@]}" --out "$tmp/again" "${D[@]}" >/dev/null 2>&1 || fail "the second render failed"
 diff -r "$out" "$tmp/again" >/dev/null || fail "the environment changed the output: $(diff -r "$out" "$tmp/again")"
 
-# D388: the first privacy policy naming Sentry is required only with a DSN.
+# D388: the enable flag requires the first privacy policy naming Sentry.
 fresh
 setcfg PRIVACY_POLICY_VERSION 2026-12-01
-render "${R[@]}" --out "$out" "${D[@]}" >/dev/null || fail "an empty DSN with the earlier policy failed"
-has api.yaml 'name: SENTRY_DSN, value: "" }'
+render "${R[@]}" --out "$out" "${D[@]}" >/dev/null || fail "Sentry off with the earlier policy failed"
+if grep -q SENTRY_DSN "$out/api.yaml"; then fail "api.yaml has a DSN while Sentry is off"; fi
 has api.yaml 'name: PRIVACY_POLICY_VERSION, value: "2026-12-01" }'
 fresh
 setcfg PRIVACY_POLICY_VERSION 2026-12-01
-setcfg SENTRY_DSN "$sentry_dsn"
-bad "an EU DSN with the earlier privacy policy" "SENTRY_DSN requires PRIVACY_POLICY_VERSION=2026-12-08 or later" "${R[@]}" --out "$out" "${D[@]}"
+setcfg SENTRY_ENABLED on
+bad "Sentry on with the earlier privacy policy" "SENTRY_ENABLED=on requires PRIVACY_POLICY_VERSION=2026-12-08 or later" "${R[@]}" --out "$out" "${D[@]}"
 setcfg PRIVACY_POLICY_VERSION 2026-12-01
-setcfg SENTRY_DSN "$sentry_dsn"
-bad "an EU DSN with the earlier privacy policy, linted" "SENTRY_DSN requires PRIVACY_POLICY_VERSION=2026-12-08 or later" "${R[@]}" --lint
+setcfg SENTRY_ENABLED on
+bad "Sentry on with the earlier privacy policy, linted" "SENTRY_ENABLED=on requires PRIVACY_POLICY_VERSION=2026-12-08 or later" "${R[@]}" --lint
 
-# D388: a generated EU DSN renders at the first qualifying policy, as do the sampling endpoints.
+# D388: every service pins the configured secret version; the sampling endpoints still render.
 for rate in 0 1 1.0; do
   fresh
   setcfg PRIVACY_POLICY_VERSION 2026-12-08
-  setcfg SENTRY_DSN "$sentry_dsn"
+  setcfg SENTRY_ENABLED on
+  setcfg SENTRY_DSN_VERSION 7
   setcfg SENTRY_ENVIRONMENT staging-eu2
   setcfg SENTRY_TRACES_SAMPLE_RATE "$rate"
-  render "${R[@]}" --out "$out" "${D[@]}" >/dev/null || fail "an EU DSN and sample rate $rate failed"
-  has api.yaml "name: SENTRY_DSN, value: \"$sentry_dsn\" }"
-  has api.yaml 'name: SENTRY_ENVIRONMENT, value: "staging-eu2" }'
-  has api.yaml "name: SENTRY_TRACES_SAMPLE_RATE, value: \"$rate\" }"
+  render "${R[@]}" --out "$out" "${D[@]}" >/dev/null || fail "Sentry on with sample rate $rate failed"
+  for svc in api ingest scoring notify; do
+    has "$svc.yaml" 'name: SENTRY_DSN, valueFrom: { secretKeyRef: { name: sentry-dsn-server, key: "7" } } }'
+    has "$svc.yaml" 'name: SENTRY_ENVIRONMENT, value: "staging-eu2" }'
+    has "$svc.yaml" "name: SENTRY_TRACES_SAMPLE_RATE, value: \"$rate\" }"
+  done
+  if grep -q 'SENTRY_' "$out/migrate.yaml"; then fail "migrate.yaml has Sentry settings"; fi
 done
 fresh
-for dsn in "${sentry_dsn/.de./.}" "${sentry_dsn/https:/http:}" "${sentry_dsn/$sentry_key/A$sentry_key}" "$sentry_dsn?x=y"; do
-  setcfg PRIVACY_POLICY_VERSION 2026-12-08
-  setcfg SENTRY_DSN "$dsn"
-  bad "invalid Sentry DSN shape" "SENTRY_DSN does not have the shape" "${R[@]}" --out "$out" "${D[@]}"
+printf 'SENTRY_DSN=%s\n' "$sentry_dsn" >> "$cfg"
+bad "a plain DSN in config.env" "SENTRY_DSN is not a key" "${R[@]}" --out "$out" "${D[@]}"
+for mode in yes On ""; do
+  setcfg SENTRY_ENABLED "$mode"
+  bad "invalid Sentry activation mode" "SENTRY_ENABLED" "${R[@]}" --out "$out" "${D[@]}"
 done
+setcfg SENTRY_ENABLED -
+bad "missing Sentry activation flag" "SENTRY_ENABLED is missing" "${R[@]}" --lint
+for version in latest 0 -1 01 1.5 ""; do
+  setcfg SENTRY_DSN_VERSION "$version"
+  bad "invalid Sentry secret version" "SENTRY_DSN_VERSION" "${R[@]}" --out "$out" "${D[@]}"
+done
+setcfg SENTRY_DSN_VERSION -
+bad "missing Sentry secret version" "SENTRY_DSN_VERSION is missing" "${R[@]}" --lint
 for environment in Production 1local local_eu ""; do
   setcfg SENTRY_ENVIRONMENT "$environment"
   bad "invalid Sentry environment" "SENTRY_ENVIRONMENT" "${R[@]}" --out "$out" "${D[@]}"

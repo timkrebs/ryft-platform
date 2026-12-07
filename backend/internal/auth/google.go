@@ -15,6 +15,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/time/rate"
 
+	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/metrics"
 )
 
@@ -178,6 +179,8 @@ func (g *GoogleOIDC) VerifyPush(r *http.Request) error {
 		}
 		ae.MarkExpectedUnavailable(r)
 		metrics.AuthFailures.WithLabelValues(ae.Reason).Inc()
+	} else {
+		httpx.MarkVerified(r)
 	}
 	return err
 }

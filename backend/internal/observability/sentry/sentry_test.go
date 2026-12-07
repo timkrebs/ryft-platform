@@ -5,16 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/getsentry/sentry-go"
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"go.uber.org/goleak"
 
@@ -254,43 +258,156 @@ func TestUnexpectedUnavailableIsCaptured(t *testing.T) {
 
 func TestHTTPErrorDelivery(t *testing.T) {
 	for _, tt := range []struct {
-		name        string
-		status      int
-		handler     http.HandlerFunc
-		wantEvents  int
-		wantFlushes int
+		name       string
+		status     int
+		handler    http.HandlerFunc
+		wantEvents []string
 	}{
-		{"ok", http.StatusOK, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }, 1, 0},
-		{"bad request", http.StatusBadRequest, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, 0, 0},
-		{"error response", http.StatusInternalServerError, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }, 2, 1},
-		{"panic", http.StatusInternalServerError, func(http.ResponseWriter, *http.Request) { panic("fixture") }, 2, 1},
+		{"ok", http.StatusOK, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }, []string{"transaction"}},
+		{"bad request", http.StatusBadRequest, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, nil},
+		{"error response", http.StatusInternalServerError, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}, []string{"error", "transaction"}},
+		{"panic", http.StatusInternalServerError, func(http.ResponseWriter, *http.Request) { panic("fixture") }, []string{"error", "transaction"}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			monitor, _, transport := testMonitor(t)
 			w := httptest.NewRecorder()
-			transport.onFlush = func() {
-				if len(transport.events) != 1 || transport.events[0].Type == "transaction" {
-					t.Errorf("flush must follow error capture and precede the transaction, got %v", transport.events)
+			var sent []string
+			transport.onSend = func(event *sentry.Event) {
+				if event.Type == "transaction" {
+					sent = append(sent, "transaction")
+					return
 				}
+				sent = append(sent, "error")
 				if tt.name == "panic" && w.Body.Len() != 0 {
-					t.Error("Recover wrote its response before the panic event was flushed")
+					t.Error("Recover wrote its response before the panic event was queued")
 				}
 			}
-			testChain(monitor, tt.handler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/fixture", nil))
-			if w.Code != tt.status || len(transport.events) != tt.wantEvents {
-				t.Errorf("response %d, events %d, want %d and %d events", w.Code, len(transport.events), tt.status, tt.wantEvents)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				httpx.MarkVerified(r)
+				tt.handler(w, r)
+			})
+			testChain(monitor, handler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/fixture", nil))
+			if w.Code != tt.status || !slices.Equal(sent, tt.wantEvents) {
+				t.Errorf("response %d, events %v, want %d and %v", w.Code, sent, tt.status, tt.wantEvents)
 			}
-			if len(transport.flushes) != tt.wantFlushes {
-				t.Fatalf("flushes before return = %v, want %d", transport.flushes, tt.wantFlushes)
-			}
-			for _, timeout := range transport.flushes {
-				if timeout <= 0 || timeout > 500*time.Millisecond {
-					t.Errorf("flush budget = %s, want a positive duration up to 500 ms", timeout)
-				}
+			if len(transport.flushes) != 0 {
+				t.Fatalf("the request flushed the shared client: %v", transport.flushes)
 			}
 		})
 	}
 }
+
+func TestConcurrentFailuresDoNotWaitForTransport(t *testing.T) {
+	defer goleak.VerifyNone(t, goleak.IgnoreCurrent())
+	const failures = 8
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	delivered := make(chan struct{}, 1+failures*2+1)
+	opts := clientOptions("api", settings{dsn: testDSN(), environment: "local", rate: 1})
+	opts.Transport = sentry.NewHTTPTransport()
+	opts.HTTPClient = &http.Client{Transport: fixtureRoundTripper(func(*http.Request) (*http.Response, error) {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-release
+		delivered <- struct{}{}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})}
+	client, err := sentry.NewClient(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	defer unblock()
+	client.CaptureMessage("fixture already in flight", nil, nil)
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the first event did not reach the stalled transport")
+	}
+
+	monitor := &Monitor{client: client}
+	handler := testChain(monitor, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/panic":
+			panic("fixture")
+		case "/error":
+			httpx.WriteError(w, http.StatusInternalServerError, "internal error")
+		default:
+			httpx.MarkVerified(r)
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	call := func(path string) int {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		return w.Code
+	}
+
+	begin := make(chan struct{})
+	statuses := make(chan int, failures)
+	var requests sync.WaitGroup
+	for i := range failures {
+		requests.Add(1)
+		go func() {
+			defer requests.Done()
+			<-begin
+			path := "/error"
+			if i%2 == 0 {
+				path = "/panic"
+			}
+			statuses <- call(path)
+		}()
+	}
+	defer func() {
+		unblock()
+		requests.Wait()
+	}()
+	close(begin)
+	healthy := make(chan int, 1)
+	requests.Add(1)
+	go func() {
+		defer requests.Done()
+		healthy <- call("/healthy")
+	}()
+	bound := time.NewTimer(300 * time.Millisecond)
+	defer bound.Stop()
+	select {
+	case status := <-healthy:
+		if status != http.StatusNoContent {
+			t.Errorf("healthy request returned %d", status)
+		}
+	case <-bound.C:
+		t.Fatal("healthy request waited for a stalled transport")
+	}
+	for range failures {
+		select {
+		case status := <-statuses:
+			if status != http.StatusInternalServerError {
+				t.Errorf("failed request returned %d", status)
+			}
+		case <-bound.C:
+			t.Fatal("failed requests waited for the stalled transport")
+		}
+	}
+	unblock()
+	requests.Wait()
+	if !client.Flush(FlushTimeout) {
+		t.Fatal("queued events did not drain after releasing the transport")
+	}
+	if len(delivered) != 2+failures {
+		t.Errorf("transport delivered %d events, want %d", len(delivered), 2+failures)
+	}
+}
+
+type fixtureRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f fixtureRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestDirectMuxRouteLabels(t *testing.T) {
 	const route = "POST /fixture/{id}/webhook"
@@ -357,6 +474,53 @@ type refusedFixture struct{}
 func (refusedFixture) Error() string    { return "refused fixture" }
 func (refusedFixture) SQLState() string { return "22021" }
 
+func TestHTTPTransactionsRequireVerification(t *testing.T) {
+	const token = "fixture-authorized"
+	for _, tt := range []struct {
+		name, path, token string
+		status, want      int
+	}{
+		{"no auth", "/public", "", http.StatusNoContent, 0},
+		{"rejected token", "/private", "invalid", http.StatusUnauthorized, 0},
+		{"rejected callback", "/v1/connect/fixture/callback", "", http.StatusFound, 0},
+		{"expected 503 after auth", "/private/unavailable", token, http.StatusServiceUnavailable, 0},
+		{"verified", "/private", token, http.StatusNoContent, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			monitor, _, transport := testMonitor(t)
+			mux := http.NewServeMux()
+			healthy := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			})
+			opts := auth.Options{Verifier: auth.NewAPIKey(token, uuid.Nil), Log: slog.New(slog.DiscardHandler)}
+			mux.Handle("GET /public", healthy)
+			mux.Handle("GET /private", auth.Middleware(opts, healthy))
+			mux.Handle("GET /private/unavailable", auth.Middleware(opts, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				httpx.MarkExpectedUnavailable(r)
+				w.WriteHeader(http.StatusServiceUnavailable)
+			})))
+			mux.HandleFunc("GET /v1/connect/{provider}/callback", func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, "/connection-failed", http.StatusFound)
+			})
+			r := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			if tt.token != "" {
+				r.Header.Set("Authorization", "Bearer "+tt.token)
+			}
+			w := httptest.NewRecorder()
+			testChain(monitor, httpx.WithRoutes(mux)).ServeHTTP(w, r)
+			count := 0
+			for _, event := range transport.events {
+				if event.Type == "transaction" {
+					count++
+				}
+			}
+			if w.Code != tt.status || count != tt.want {
+				t.Errorf("response %d, transactions %d, want %d and %d", w.Code, count, tt.status, tt.want)
+			}
+		})
+	}
+}
+
 func TestHTTPTransactions(t *testing.T) {
 	for _, tt := range []struct {
 		path, route string
@@ -374,6 +538,7 @@ func TestHTTPTransactions(t *testing.T) {
 				if r.Header.Get("Authorization") != "Bearer synthetic-auth-value" || r.PathValue("day") != "fixture-day" {
 					t.Fatal("handler lost its request")
 				}
+				httpx.MarkVerified(r)
 				child := sentry.StartSpan(r.Context(), "db")
 				child.SetData("query", "serialized-span-data")
 				child.SetTag("private", "serialized-span-tag")
@@ -381,7 +546,10 @@ func TestHTTPTransactions(t *testing.T) {
 				child.Finish()
 				w.WriteHeader(http.StatusNoContent)
 			})
-			mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+				httpx.MarkVerified(r)
+				w.WriteHeader(http.StatusNoContent)
+			})
 			r := httptest.NewRequest(http.MethodGet, tt.path, nil)
 			r.Header.Set("Authorization", "Bearer synthetic-auth-value")
 			r.Header.Set(sentry.SentryTraceHeader, strings.Repeat("a", 32)+"-"+strings.Repeat("b", 16)+"-1")
@@ -486,16 +654,18 @@ func testMonitor(t *testing.T) (*Monitor, *sentry.Hub, *recordingTransport) {
 type recordingTransport struct {
 	events  []*sentry.Event
 	flushes []time.Duration
-	onFlush func()
+	onSend  func(*sentry.Event)
 }
 
-func (t *recordingTransport) SendEvent(e *sentry.Event)    { t.events = append(t.events, e) }
+func (t *recordingTransport) SendEvent(e *sentry.Event) {
+	t.events = append(t.events, e)
+	if t.onSend != nil {
+		t.onSend(e)
+	}
+}
 func (*recordingTransport) Configure(sentry.ClientOptions) {}
 func (t *recordingTransport) Flush(timeout time.Duration) bool {
 	t.flushes = append(t.flushes, timeout)
-	if t.onFlush != nil {
-		t.onFlush()
-	}
 	return true
 }
 func (t *recordingTransport) FlushWithContext(ctx context.Context) bool {
