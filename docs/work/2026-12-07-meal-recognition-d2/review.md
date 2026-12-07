@@ -35,6 +35,13 @@
   refuses `aigateway.With*` outside tests.
 - **Note** `GET /v1/me` locks (= B1).
 
+## Re-verification of 69d41440 (code-reviewer)
+All of B1, S2–S5, N6 and N7 are fixed. One minor should-fix: if the usage write itself fails, the handler answers
+`503` and the recovered `timeout` draft records no usage, so the global spend undercounts. → Fix round 2 (an estimate
+on recovery, the global spend first, a `spend_recorded` flag).
+
+CI round 2 (run 47845004442): all green, including the Postgres, pooler and smoke jobs on their first real run.
+
 ## Disposition
 A Codex fix round for B1, S2–S6, N6, N7, SR-S1, SR-S2 hardening, and the recorder move. The lead fixes the privacy
 draft, OPERATIONS (Console limit), D385 (the single-caller guarantee). N8 and SR-S2's pin are kept.

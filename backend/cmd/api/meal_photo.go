@@ -254,7 +254,14 @@ func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.
 }
 
 func (h *handler) recognitionReplay(w http.ResponseWriter, r *http.Request, user, request uuid.UUID) bool {
-	draft, inflight, found, err := h.st.RecognitionReplay(r.Context(), user, request, time.Now())
+	estimate, err := h.estimatedPhotoUsage()
+	if err != nil {
+		h.photoError(w, r, err)
+		return true
+	}
+	draft, inflight, found, err := h.st.RecognitionReplay(r.Context(), store.RecognitionReplayInput{
+		UserID: user, ClientRequestID: request, Now: time.Now(), EstimatedUsage: estimate,
+	})
 	switch {
 	case err != nil:
 		h.photoError(w, r, err)

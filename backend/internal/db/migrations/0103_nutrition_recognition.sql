@@ -31,6 +31,7 @@ CREATE TABLE public.nutrition_recognition_admissions (
     quota_day date NOT NULL,
     claimed_at timestamptz,
     write_started boolean NOT NULL DEFAULT false,
+    write_started_at timestamptz,
     input_method text,
     consumed_at timestamptz,
     timezone text,
@@ -41,6 +42,7 @@ CREATE TABLE public.nutrition_recognition_admissions (
     ai_decided_at timestamptz NOT NULL,
     consent_rev bigint NOT NULL,
     drafted boolean NOT NULL DEFAULT false,
+    spend_recorded boolean NOT NULL DEFAULT false,
     usage_recorded boolean NOT NULL DEFAULT false,
     UNIQUE (user_id, client_request_id)
 );

@@ -186,15 +186,26 @@ func (rig *mealPhotoRig) holdApplyLock() func() {
 
 func (rig *mealPhotoRig) assertUsage(wantInput, wantOutput, wantCost int64) {
 	rig.t.Helper()
+	rig.assertAccountUsage(wantInput, wantOutput, wantCost)
+	rig.assertSpend(1, wantCost)
+}
+
+func (rig *mealPhotoRig) assertAccountUsage(wantInput, wantOutput, wantCost int64) {
+	rig.t.Helper()
 	var calls, input, output, cost int64
 	err := rig.pool.QueryRow(rig.t.Context(), `SELECT calls,input_tokens,output_tokens,cost_micro_usd
 		FROM nutrition_recognition_usage WHERE user_id=$1`, rig.user).Scan(&calls, &input, &output, &cost)
 	if err != nil || calls != 1 || input != wantInput || output != wantOutput || cost != wantCost {
 		rig.t.Fatalf("account usage = %d calls, %d/%d tokens, %d micro-USD: %v", calls, input, output, cost, err)
 	}
-	err = rig.pool.QueryRow(rig.t.Context(), `SELECT calls,cost_micro_usd FROM model_spend_monthly
-		WHERE purpose='meal_photo'`).Scan(&calls, &cost)
-	if err != nil || calls != 1 || cost != wantCost {
+}
+
+func (rig *mealPhotoRig) assertSpend(wantCalls, wantCost int64) {
+	rig.t.Helper()
+	var rows, calls, cost int64
+	err := rig.pool.QueryRow(rig.t.Context(), `SELECT count(*),coalesce(sum(calls),0),coalesce(sum(cost_micro_usd),0)
+		FROM model_spend_monthly WHERE purpose='meal_photo'`).Scan(&rows, &calls, &cost)
+	if err != nil || rows != wantCalls || calls != wantCalls || cost != wantCost {
 		rig.t.Fatalf("global spend = %d calls, %d micro-USD: %v", calls, cost, err)
 	}
 }
@@ -516,6 +527,12 @@ func TestMealPhotoD2_HappyPath(t *testing.T) {
 		t.Fatal("draft lost its language or items")
 	}
 	rig.recorded()
+	rig.assertUsage(3100, 300, 460)
+	replay := readPhotoDraft(t, rig.photo(), 200, "ready", "")
+	if !reflect.DeepEqual(d, replay) || rig.recorder.Count() != 1 {
+		t.Fatal("happy path replay changed the draft or sent a second request")
+	}
+	rig.assertUsage(3100, 300, 460)
 	rig.noLeaks("Synthetic assumption", "Synthetic pear", "Synthetic spring water")
 	p := model.NutritionRecognitionConfirm{}
 	want := make([]map[string]model.NutritionSnapValue, 2)
@@ -786,6 +803,59 @@ func TestMealPhotoD2_FinalCommitFailureSendsOnce(t *testing.T) {
 	err = rig.pool.QueryRow(t.Context(), `SELECT last_value,is_called FROM test_photo_final_commits`).Scan(&commits, &called)
 	if err != nil || !called || commits != 1 || rig.recorder.Count() != 1 || !reflect.DeepEqual(draft, replay) {
 		t.Fatalf("replay did not return the original failed draft after exactly one final check: %v", err)
+	}
+}
+
+func TestMealPhotoD2_UsageFailureRecoversOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, table        string
+		callsAfterFailure  int64
+		spendAfterFailure  int64
+		spendAfterRecovery int64
+	}{
+		{name: "global spend", table: "model_spend_monthly", spendAfterRecovery: 908},
+		{name: "account usage", table: "nutrition_recognition_usage", callsAfterFailure: 1, spendAfterFailure: 447, spendAfterRecovery: 447},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+			rig.gateway(map[string]string{"MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK": "0.12",
+				"MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK": "0.25"})
+			rig.sql(`CREATE FUNCTION refuse_recognition_usage() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN RAISE EXCEPTION 'synthetic usage commit failure'; END; $$`)
+			rig.sql(`CREATE CONSTRAINT TRIGGER refuse_recognition_usage AFTER INSERT OR UPDATE ON ` + tc.table + `
+				DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_recognition_usage()`)
+			res := rig.photo()
+			expectPhotoStatus(t, res, 503, "")
+			if res.Header().Get("Retry-After") != "5" || rig.recorder.Count() != 1 || rig.photos() != 1 {
+				t.Fatal("failed bookkeeping did not leave exactly one dispatched request for replay")
+			}
+			var started, spent, used, drafted bool
+			err := rig.pool.QueryRow(t.Context(), `SELECT write_started,spend_recorded,usage_recorded,drafted
+				FROM nutrition_recognition_admissions WHERE user_id=$1 AND client_request_id=$2`,
+				rig.user, rig.req.ClientRequestID).Scan(&started, &spent, &used, &drafted)
+			if err != nil || !started || spent != (tc.callsAfterFailure != 0) || used || drafted {
+				t.Fatalf("failed bookkeeping did not preserve the dispatched admission: %v", err)
+			}
+			var rows int
+			err = rig.pool.QueryRow(t.Context(), `SELECT count(*) FROM nutrition_recognition_usage WHERE user_id=$1`, rig.user).Scan(&rows)
+			if err != nil || rows != 0 {
+				t.Fatalf("account usage survived failed bookkeeping: %d rows: %v", rows, err)
+			}
+			rig.assertSpend(tc.callsAfterFailure, tc.spendAfterFailure)
+
+			rig.sql(`DROP TRIGGER refuse_recognition_usage ON ` + tc.table)
+			rig.sql(`UPDATE nutrition_recognition_admissions SET admitted_at=clock_timestamp()-interval '36 seconds'
+				WHERE user_id=$1 AND client_request_id=$2`, rig.user, rig.req.ClientRequestID)
+			draft := readPhotoDraft(t, rig.photo(), 200, "failed", "timeout")
+			rig.assertAccountUsage(3300, 2048, 908)
+			rig.assertSpend(1, tc.spendAfterRecovery)
+			replay := readPhotoDraft(t, rig.photo(), 200, "failed", "timeout")
+			if !reflect.DeepEqual(draft, replay) || rig.recorder.Count() != 1 || rig.photos() != 1 {
+				t.Fatal("second replay changed the recovered draft or sent a second request")
+			}
+			rig.assertAccountUsage(3300, 2048, 908)
+			rig.assertSpend(1, tc.spendAfterRecovery)
+		})
 	}
 }
 

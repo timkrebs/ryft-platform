@@ -100,22 +100,26 @@ type RecognitionAdmission struct {
 	QuotaDay        string     `json:"quota_day"`
 	ClaimedAt       *time.Time `json:"claimed_at"`
 	RecognitionEchoes
-	Market       *string `json:"market"`
-	AIRevision   string  `json:"-"`
-	ConsentRev   int64   `json:"-"`
-	Drafted      bool    `json:"drafted"`
-	aiDecidedAt  time.Time
-	writeStarted bool
+	Market         *string `json:"market"`
+	AIRevision     string  `json:"-"`
+	ConsentRev     int64   `json:"-"`
+	Drafted        bool    `json:"drafted"`
+	aiDecidedAt    time.Time
+	writeStarted   bool
+	writeStartedAt *time.Time
+	spendRecorded  bool
+	usageRecorded  bool
 }
 
 const recognitionAdmissionColumns = `id, user_id, client_request_id, admitted_at, quota_day::text, claimed_at,
-	input_method, consumed_at, timezone, meal_type, language, market, ai_revision, ai_decided_at, consent_rev, drafted, write_started`
+	input_method, consumed_at, timezone, meal_type, language, market, ai_revision, ai_decided_at, consent_rev,
+	drafted, write_started, write_started_at, spend_recorded, usage_recorded`
 
 func scanRecognitionAdmission(row pgx.Row) (RecognitionAdmission, error) {
 	var a RecognitionAdmission
 	err := row.Scan(&a.ID, &a.UserID, &a.ClientRequestID, &a.AdmittedAt, &a.QuotaDay, &a.ClaimedAt,
 		&a.InputMethod, &a.ConsumedAt, &a.Timezone, &a.MealType, &a.Language, &a.Market, &a.AIRevision, &a.aiDecidedAt, &a.ConsentRev,
-		&a.Drafted, &a.writeStarted)
+		&a.Drafted, &a.writeStarted, &a.writeStartedAt, &a.spendRecorded, &a.usageRecorded)
 	return a, err
 }
 
@@ -363,8 +367,8 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 		// window closed, returning an error also rolls back the write marker.
 		var clock pgx.Row
 		if final {
-			clock = tx.QueryRow(ctx, `UPDATE nutrition_recognition_admissions SET write_started=true WHERE user_id=$1 AND id=$2
-				RETURNING clock_timestamp()`, in.UserID, in.ID)
+			clock = tx.QueryRow(ctx, `UPDATE nutrition_recognition_admissions SET write_started=true, write_started_at=clock_timestamp()
+				WHERE user_id=$1 AND id=$2 RETURNING write_started_at`, in.UserID, in.ID)
 		} else {
 			clock = tx.QueryRow(ctx, `SELECT clock_timestamp()`)
 		}

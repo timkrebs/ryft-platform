@@ -121,11 +121,18 @@ func (r recognitionFixture) store(t *testing.T, a RecognitionAdmission) model.Nu
 }
 
 func (r recognitionFixture) draft(a RecognitionAdmission) RecognitionDraftInput {
-	return RecognitionDraftInput{Admission: a, Policy: r.policy,
+	return RecognitionDraftInput{Admission: a, Policy: r.policy, EstimatedUsage: recognitionTestUsage(time.Time{}),
 		Draft: model.NutritionRecognitionDraft{State: "ready", Items: []model.NutritionRecognitionItem{
 			{ID: uuid.New(), Label: "Test apple", Kind: "food"},
 		}, Clarifications: []string{"Test hint"}},
 	}
+}
+
+func (r recognitionFixture) replay(t *testing.T, request uuid.UUID, now time.Time) (model.NutritionRecognitionDraft, bool, bool, error) {
+	t.Helper()
+	return r.st.RecognitionReplay(t.Context(), RecognitionReplayInput{
+		UserID: r.user, ClientRequestID: request, Now: now, EstimatedUsage: recognitionTestUsage(time.Time{}),
+	})
 }
 
 func recognitionTestUsage(at time.Time) RecognitionUsage {
@@ -158,7 +165,7 @@ func TestRecognitionReplay(t *testing.T) {
 	a := r.admit(t, in)
 	replay := func(now time.Time) (model.NutritionRecognitionDraft, bool) {
 		t.Helper()
-		d, inflight, found, err := r.st.RecognitionReplay(t.Context(), r.user, in.Request.ClientRequestID, now)
+		d, inflight, found, err := r.replay(t, in.Request.ClientRequestID, now)
 		recognitionOK(t, err)
 		if !found {
 			t.Fatal("replay did not find the admission")
@@ -585,7 +592,7 @@ func TestRecognitionRetentionAndExport(t *testing.T) {
 		AND consumed_at IS NULL AND timezone IS NULL AND meal_type IS NULL AND language IS NULL AND market IS NULL`, orphan.ID); got != 1 {
 		t.Fatal("cleanup failed to clear all admission echoes")
 	}
-	replay, inflight, found, err := r.st.RecognitionReplay(t.Context(), r.user, in.Request.ClientRequestID, now)
+	replay, inflight, found, err := r.replay(t, in.Request.ClientRequestID, now)
 	recognitionOK(t, err)
 	if !found || inflight {
 		t.Fatal("expired orphan was not replayed")
@@ -760,7 +767,7 @@ func TestRecognitionLateUsageAndRepeatedFinalCheck(t *testing.T) {
 		return nil
 	}), ErrClaimLost)
 	r.exec(t, `UPDATE nutrition_recognition_admissions SET admitted_at=clock_timestamp()-interval '36 seconds' WHERE id=$1`, a.ID)
-	got, inflight, found, err := r.st.RecognitionReplay(t.Context(), r.user, in.Request.ClientRequestID, time.Now())
+	got, inflight, found, err := r.replay(t, in.Request.ClientRequestID, time.Now())
 	recognitionOK(t, err)
 	if inflight || !found || got.State != "failed" {
 		t.Fatalf("recovered timeout missing: %+v", got)
@@ -788,11 +795,68 @@ func TestRecognitionStoreAfterBudgetProducesTimeout(t *testing.T) {
 	}
 }
 
+func TestRecognitionReplayUsesDispatchMonth(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	in := r.input(t)
+	a := r.admit(t, in)
+	claim := r.dispatch(a)
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
+	recognitionOK(t, r.st.FinalCheckRecognition(t.Context(), claim, nil, func(context.Context) error { return nil }))
+	// Admission precedes midnight and dispatch falls in the next UTC month.
+	sent := time.Date(2026, time.December, 1, 0, 0, 1, 0, time.UTC)
+	r.exec(t, `UPDATE nutrition_recognition_admissions SET admitted_at=$2, write_started_at=$3 WHERE id=$1`,
+		a.ID, sent.Add(-2*time.Second), sent)
+	d, inflight, found, err := r.replay(t, in.Request.ClientRequestID, sent.Add(time.Minute))
+	recognitionOK(t, err)
+	if inflight || !found || d.State != "failed" {
+		t.Fatalf("recovered timeout missing: %+v", d)
+	}
+	if count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE month='2026-12-01' AND calls=1`) != 1 ||
+		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage WHERE month='2026-12-01' AND calls=1`) != 1 {
+		t.Fatal("replay did not bill the dispatch month")
+	}
+}
+
+func TestRecognitionStoreAfterBudgetAccountsForUnrecordedSend(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	a := r.admit(t, r.input(t))
+	claim := r.dispatch(a)
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
+	recognitionOK(t, r.st.FinalCheckRecognition(t.Context(), claim, nil, func(context.Context) error { return nil }))
+	r.exec(t, `UPDATE nutrition_recognition_admissions SET admitted_at=clock_timestamp()-interval '36 seconds' WHERE id=$1`, a.ID)
+	r.exec(t, `CREATE FUNCTION refuse_recognition_draft() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'synthetic draft commit failure'; END; $$;
+		CREATE CONSTRAINT TRIGGER refuse_recognition_draft AFTER INSERT ON nutrition_recognition_drafts
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_recognition_draft()`)
+	in := r.draft(a)
+	if _, err := r.st.StoreRecognitionDraft(t.Context(), in); err == nil {
+		t.Fatal("draft commit unexpectedly succeeded")
+	}
+	if count(t, r.db, `SELECT count(*) FROM model_spend_monthly`) != 0 ||
+		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage`) != 0 ||
+		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND (drafted OR spend_recorded OR usage_recorded)`, a.ID) != 0 {
+		t.Fatal("failed draft commit left accounting behind")
+	}
+	r.exec(t, `DROP TRIGGER refuse_recognition_draft ON nutrition_recognition_drafts`)
+	for range 2 {
+		d, err := r.st.StoreRecognitionDraft(t.Context(), in)
+		recognitionOK(t, err)
+		if d.State != "failed" || d.FailureReason == nil || *d.FailureReason != "timeout" {
+			t.Fatalf("late answer did not recover as a timeout: %+v", d)
+		}
+		if count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage WHERE user_id=$1 AND calls=1`, r.user) != 1 ||
+			count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=1`) != 1 ||
+			count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND drafted AND spend_recorded AND usage_recorded`, a.ID) != 1 {
+			t.Fatal("recovered timeout did not record exactly one call")
+		}
+	}
+}
+
 func TestRecognitionWithdrawalRefundsUnclaimedRecovery(t *testing.T) {
 	r := recognitionTest(t, true, true)
 	in := r.input(t)
 	a := r.admit(t, in)
-	d, inflight, found, err := r.st.RecognitionReplay(t.Context(), r.user, in.Request.ClientRequestID, a.AdmittedAt.Add(time.Minute))
+	d, inflight, found, err := r.replay(t, in.Request.ClientRequestID, a.AdmittedAt.Add(time.Minute))
 	recognitionOK(t, err)
 	if inflight || !found || d.State != "failed" {
 		t.Fatalf("unclaimed admission did not recover as a timeout: %+v", d)

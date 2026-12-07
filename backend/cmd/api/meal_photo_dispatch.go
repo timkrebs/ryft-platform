@@ -120,16 +120,21 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 func (h *handler) recordPhotoUsage(ctx context.Context, a store.RecognitionAdmission, started time.Time, result *aigateway.Result) error {
 	if !result.HasUsage {
 		// A failed write can be ambiguous, so account for every attempted send.
-		estimate, err := h.photoConfig.EstimateCostMicroUSD()
+		estimate, err := h.estimatedPhotoUsage()
 		if err != nil {
 			return err
 		}
-		result.InputTokens, result.OutputTokens, result.CostMicroUSD = aigateway.EstimatedInputTokens, aigateway.MaxTokens, estimate
+		result.InputTokens, result.OutputTokens, result.CostMicroUSD = int(estimate.InputTokens), int(estimate.OutputTokens), estimate.CostMicroUSD
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return h.st.RecordRecognitionAttemptUsage(ctx, a, store.RecognitionUsage{At: started, InputTokens: int64(result.InputTokens),
 		OutputTokens: int64(result.OutputTokens), CostMicroUSD: result.CostMicroUSD})
+}
+
+func (h *handler) estimatedPhotoUsage() (store.RecognitionUsage, error) {
+	cost, err := h.photoConfig.EstimateCostMicroUSD()
+	return store.RecognitionUsage{InputTokens: aigateway.EstimatedInputTokens, OutputTokens: aigateway.MaxTokens, CostMicroUSD: cost}, err
 }
 
 func photoDispatchRefused(err error) bool {
@@ -214,9 +219,16 @@ func (h *handler) matchPhotoItems(ctx context.Context, a store.RecognitionAdmiss
 
 func (h *handler) finishPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, policy store.RecognitionPolicy,
 	draft model.NutritionRecognitionDraft) {
+	estimate, err := h.estimatedPhotoUsage()
+	if err != nil {
+		h.photoError(w, r, err)
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), recognitionFinishBudget)
 	defer cancel()
-	saved, err := h.st.StoreRecognitionDraft(ctx, store.RecognitionDraftInput{Admission: a, Policy: policy, Draft: draft})
+	saved, err := h.st.StoreRecognitionDraft(ctx, store.RecognitionDraftInput{
+		Admission: a, Policy: policy, Draft: draft, EstimatedUsage: estimate,
+	})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			h.photoError(w, r, errPhotoInFlight)
