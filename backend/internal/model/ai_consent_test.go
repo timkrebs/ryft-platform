@@ -76,3 +76,44 @@ func TestAIConsentPostOmitsNilRevision(t *testing.T) {
 		t.Fatalf("a nil revision is encoded: %s", b)
 	}
 }
+
+// The purpose (D372): absent and null mean coach, so an existing client keeps its meaning; meal_photo is the second
+// purpose; anything else (another string, a number, an object) is not a purpose and the request is 422 (a declined
+// included). Every one of them decodes: the purpose is raw JSON, as the revision is, so none is a 400 (D367 r2).
+func TestAIConsentPostPurposeOrDefault(t *testing.T) {
+	head := `{"choice":"granted","policy_version":"2027-01-15","app_version":"1.3.0 (58)","revision":"Yq3v9TzKmP2w"`
+	for _, c := range []struct {
+		name, tail, want string
+		ok               bool
+	}{
+		{"absent", `}`, "coach", true},
+		{"null", `,"purpose":null}`, "coach", true},
+		{"coach", `,"purpose":"coach"}`, "coach", true},
+		{"meal_photo", `,"purpose":"meal_photo"}`, "meal_photo", true},
+		{"unknown", `,"purpose":"ask"}`, "", false},
+		{"empty", `,"purpose":""}`, "", false},
+		{"another case", `,"purpose":"Coach"}`, "", false},
+		{"a number", `,"purpose":7}`, "", false},
+		{"an object", `,"purpose":{"a":1}}`, "", false},
+		{"an array", `,"purpose":["coach"]}`, "", false},
+		{"a boolean", `,"purpose":true}`, "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			got, ok := decodeAIConsentPost(t, head+c.tail).PurposeOrDefault()
+			if got != c.want || ok != c.ok {
+				t.Fatalf("PurposeOrDefault() = %q, %v; want %q, %v", got, ok, c.want, c.ok)
+			}
+		})
+	}
+}
+
+// The server's own encoding agrees with the Swift mirror: no purpose, no key.
+func TestAIConsentPostOmitsNilPurpose(t *testing.T) {
+	b, err := json.Marshal(AIConsentPost{Choice: "declined", PolicyVersion: "2027-01-15", AppVersion: "1.3.0 (58)"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(b, []byte("purpose")) {
+		t.Fatalf("a nil purpose is encoded: %s", b)
+	}
+}

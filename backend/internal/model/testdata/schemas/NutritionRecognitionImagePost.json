@@ -1,0 +1,47 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "ai_consent_revision": {
+      "type": "string"
+    },
+    "client_request_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "consumed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "image": {
+      "type": "string"
+    },
+    "input_method": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "market": {
+      "nullable": true,
+      "type": "string"
+    },
+    "meal_type": {
+      "type": "string"
+    },
+    "timezone": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "ai_consent_revision",
+    "client_request_id",
+    "consumed_at",
+    "image",
+    "input_method",
+    "language",
+    "meal_type",
+    "timezone"
+  ],
+  "title": "NutritionRecognitionImagePost",
+  "type": "object"
+}

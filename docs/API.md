@@ -13,7 +13,7 @@ know. Response enums are **closed** in v1 — `state`, `quality_label`, sleep `s
 `severity`, `calibrating_reason` will not gain values without `/v2`, so they can be decoded as Swift enums;
 so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The actor) and `BetaInvite.status`
 (`open`, `used`, `expired`, `revoked`, Admin routes → Invites for a person).
-`Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed. In the daily brief (`GET /v1/coach/brief`, not served yet) and the decision log (`GET /v1/coach/decisions`) **every string enum is open**, `confidence.*` and `quality` included (unlike RYFT Age's): `stance`, `setup.state`, `setup.missing`, `train.shift`, `fuel.deficit`, `deficit_reason`, `deficit_signals`, `session_class`, `session_class_source`, `delta.reason`, `reasons[].code`, `pillar`, `unit` and `quality`, `confidence.overall` and the three pillars, a guardrail's `code` and `changed`, a step's `code`, `yesterday.stance` and `effect`, and `outcome.athlete_status`; the coach note's (D366, not served yet) `note_state`, `unavailable_reason`, `kind`, `language`, `stance`, `generated_by`, a segment's `unit` and `reasons[].source` are open too. The AI choice (D367) is open in `User.ai_consent.choice` and **closed** in the request `AIConsentPost.choice`, as is `CoachNotePost.language`.
+`Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed. In the daily brief (`GET /v1/coach/brief`, not served yet) and the decision log (`GET /v1/coach/decisions`) **every string enum is open**, `confidence.*` and `quality` included (unlike RYFT Age's): `stance`, `setup.state`, `setup.missing`, `train.shift`, `fuel.deficit`, `deficit_reason`, `deficit_signals`, `session_class`, `session_class_source`, `delta.reason`, `reasons[].code`, `pillar`, `unit` and `quality`, `confidence.overall` and the three pillars, a guardrail's `code` and `changed`, a step's `code`, `yesterday.stance` and `effect`, and `outcome.athlete_status`; the coach note's (D366, not served yet) `note_state`, `unavailable_reason`, `kind`, `language`, `stance`, `generated_by`, a segment's `unit` and `reasons[].source` are open too. The AI choice (D367) is open in `User.ai_consent.choice` and **closed** in the request `AIConsentPost.choice`, as is `CoachNotePost.language`. In meal recognition from a photo (D370–D374, not served yet) the draft's `state`, `failure_reason` and `generated_by`, an item's `kind`, `unit`, `recognition_confidence` and `portion_confidence`, a candidate's `match_confidence` and `match_basis`, and, with the AI consent per purpose (D372), the keys of `User.ai_consents` and each one's `choice` are **open**; the request enums `NutritionRecognitionImagePost.input_method` (`photo_capture`, `photo_import`) and `meal_type`, `AIConsentPost.purpose` (`coach`, `meal_photo`) and a confirm item's `unit` (`g`, `ml`, `portion`, `serving`) are **closed**.
 
 ## Screens → endpoints
 
@@ -34,7 +34,8 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Profile — Privacy: the coach's decision log (D361) | what each brief said and what the day turned out to be, as history and as the data export; deleted with a withdrawal and with the account | `GET /v1/coach/decisions?from&to` (**The decision log** below); whatever the flag, outside the beta gate; rows exist only under a consent to a version that names the log |
 | Today / Profile — RYFT Age (D333–D336, served behind the flag; not served yet) | an age in years from the last 91 days (the calendar age plus or minus the years each input is worth), its range and how sure it is, the years per input with where each came from and what is missing, what changing one habit would do, the 4-week trend, the weekly history (the export); locked with its progress, preliminary | `GET /v1/age` (**RYFT Age** under `GET /v1/age`); behind `flags["age.enabled"]`; from the calendar year the user turns 19 (`year − birth_year ≥ 19`; `unavailable` below); needs a consent to a privacy version that names RYFT Age (`403 consent_required`; 2026-12-01 is the first, D337); `DailyScore.heart_zone_minutes`, `DailyScore.hr_minutes_awake` (typed; the same two keys in `details`) and `POST /v1/recompute` after the grant |
 | Today — the coach note (RYFT Plus; D366–D368, not served yet) | a short written note on the brief card, in the user's language, with its numbers placed by RYFT and a mark that an AI wrote it; whether it is ready, being written, not written, outdated, discarded or not available and why; "write today's note" | `GET /v1/coach/brief` → `plus` (`note_state`, `unavailable_reason`, `note`), `POST /v1/coach/note` (**Coach — the note** below); behind `flags["coach.enabled"]` and the feature `coach.note` (`GET /v1/config` → `plus.features`); the brief is complete without it |
-| Profile — Privacy: the AI consent (D367, not served yet) | whether the user was asked whether the coach may send their data to an AI model, and what they chose; two answers of equal weight, changeable at any time | `GET /v1/me` → `ai_consent`, `POST /v1/me/ai-consent` (**The AI consent** below); a `granted` needs `flags["coach.enabled"]` |
+| Profile — Privacy: the AI consent (D367, D372, not served yet) | whether the user was asked whether the coach, and separately the photo meal, may send their data to an AI model, and what they chose for each purpose; two answers of equal weight, changeable at any time | `GET /v1/me` → `ai_consent` (the coach) and `ai_consents` (per purpose), `POST /v1/me/ai-consent` with an optional `purpose` (**The AI consent** below); a `granted` needs `flags["coach.enabled"]` for `coach` and `flags["nutrition.recognition"]` for `meal_photo` |
+| Nutrition — log a meal from a photo (D370–D374, alpha, not served yet) | take or choose a photo; an AI suggestion to review as an editable list (what it saw, how sure it is, the amount, the catalog matches with their calories); remove, add or change items; save as a meal | `POST /v1/nutrition/recognition/image` → `NutritionRecognitionDraft`, `GET`/`DELETE /v1/nutrition/recognition/{id}`, `POST /v1/nutrition/recognition/{id}/confirm` → `NutritionMeal` (**Meal recognition from a photo** under Nutrition); behind `flags["nutrition.recognition"]`, the diary flag, `plus.features["nutrition.photo"]` and the AI consent for `meal_photo`; the request carries `ai_consent_revision` = `GET /v1/me` → `ai_consents.meal_photo.revision` as read when the photo was taken or chosen (`409 consent_changed` otherwise) |
 | Profile — Privacy: the coach's notes (export; D366, not served yet) | every note the coach wrote for the account, as history and as the data export; deleted with a withdrawal of either consent and with the account | `GET /v1/coach/notes?from&to` (**Coach — the note** below); whatever the flag, outside the beta gate |
 | RYFT Plus — the Plus introduction, Profile → Plus, Restore purchases (D362–D365, behind the flag; not served yet) | whether the account has Plus, from where (the App Store or a grant), until when, whether it renews, a billing grace period, a test (sandbox) purchase; which products to load from StoreKit; which features need Plus | `GET /v1/me` → `plus`; `GET /v1/config` → `plus`; `GET /v1/me/plus/token` before a purchase; `POST /v1/me/plus/transactions` after every verified transaction, and after Restore purchases (`409 plus_purchase_not_found`: "Plus could not be confirmed with the App Store", offer Restore purchases) (**RYFT Plus** below); behind `flags["plus.enabled"]` |
 | Fitness — load tiles (D304, D308) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
@@ -77,7 +78,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Base URLs | Two services on two hosts. **ingest** serves only `POST /v1/sync`; **api** serves everything else. Production: **`https://api.ryftlab.de`** (api) and **`https://ingest.ryftlab.de`** (ingest), HTTPS only, no path (every path below starts with `/v1`). One host per service because a Cloud Run domain mapping points one host at one service and cannot route by path (D217). Configure the app with **both** URLs; the ingest URL is required in production: left empty, the sync goes to the api host, which answers `404` to `POST /v1/sync` (unknown route), and the ingest host answers `404` to every other `/v1/*` route. Neither host is served until the GCP runbook has run (D217). Local development with `docker-compose.yml`: ingest on `http://localhost:8081`, api on `http://localhost:8082` (from a device, the development machine's address with the same ports), so the app needs both URLs there too. |
 | Auth | Every `/v1/*` request carries `Authorization: Bearer <access token>`: the Supabase Auth access token of the signed-in user (a JWT; Sign in with Apple through Supabase). See **Authentication** below. `/health/live`, `/health/ready`, `/healthz`, `/readyz`, `/metrics` are unauthenticated. The one `/v1/` route without a bearer is `GET /v1/connect/{provider}/callback` (Connections, not served yet): a provider's sign-in page sends the browser there, never the app. **RYFT Plus (D362, not served yet)** adds `POST /v1/webhooks/app-store`: Apple's server calls it, never the app, and the signature of its payload is the authentication (**RYFT Plus** → Apple's notifications). |
 | Users | Every response is scoped to the token's user. There is no sign-up call: the platform creates the user on the first authenticated request. |
-| Content type | Requests and responses are `application/json`, UTF-8. Request bodies reject unknown fields (`400`). Max request body 32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB for everything else (`413`). |
+| Content type | Requests and responses are `application/json`, UTF-8. Request bodies reject unknown fields (`400`). Max request body 32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 5 MiB for `POST /v1/nutrition/recognition/image` (not served yet; D371), 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB for everything else (`413`). |
 | Text | Strings never contain U+0000 (NUL), which the database cannot store: a `\u0000` in a string of a request body is `422`, `%00` in the path or query `400` (Errors → **NUL**). Strip it from every string the app sends (typed text and HealthKit-derived names); `POST /v1/sync` removes it itself and accepts the page. |
 | Keys | `snake_case`. The app decodes with `.convertFromSnakeCase`. |
 | Timestamps | RFC 3339 strings, e.g. `"2026-10-18T05:12:00Z"`; fractional seconds may appear. |
@@ -91,7 +92,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Response headers | Every response sends `Cache-Control: no-store` (health data is never cached), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `Referrer-Policy: no-referrer` and `Strict-Transport-Security`. |
 | Rate limits | Per client address, before any token is checked: bursts of 50 requests, then 20 per second, on every route but the health paths (Errors → `429`: a plain-text answer). Per user: bursts of 60 requests, then 10 per second (`POST /v1/sync` and `PUT /v1/sessions/{id}`: 2 per second each, their own budgets). Normal app use never gets near it. Over the limit: `429` with `Retry-After` (whole seconds). `POST /v1/train/import` has its own budget, bursts of 5, then one every 5 seconds (one token however many items a request carries), and **one import per user runs at a time**: a second one while the first is running is `429` with `code` `import_in_progress` and `Retry-After: 10`. `POST /v1/me/connections/{provider}/start` has its own budget per account too (Connections, not served yet): bursts of 5, then one a minute. |
 | Import limits | `POST /v1/train/import`: body ≤ 1 MiB (`413`), ≤ 5 plans and ≤ 50 sessions per request (`422`), ≤ 2 500 sets per request (`422`); each session ≤ 50 exercises, ≤ 50 sets per exercise and ≤ 300 sets in all (else that session is `rejected` `invalid`), each plan as `PUT /v1/plans/{id}`. |
-| Timeouts | The server gives an API request 15 s, a sync and an import 50 s of database work; past that it answers `503 {"error":"request timed out"}` with `Retry-After`. Sync is idempotent, so retrying it is safe. |
+| Timeouts | The server gives an API request 15 s, a sync and an import 50 s of database work; past that it answers `503 {"error":"request timed out"}` with `Retry-After`. Sync is idempotent, so retrying it is safe. `POST /v1/nutrition/recognition/image` (not served yet) waits for a model and has a budget of its own, longer than 15 s (D2 sets it inside D368's 20 s model timeout, plus intake and matching): the app waits up to 45 s for it (a connection still open then is abandoned and not resent; any `503` on it is resent under one rule, Nutrition → Meal recognition from a photo → Answers). |
 | Units | Durations in whole minutes (`*_min`), heart rate in bpm, HRV in ms (SDNN; RMSSD on a day whose `coverage.hrv_metric` is `rmssd`, Connections), strain on the 0–21 scale, scores 0–100. Percentages (`pct`, `efficiency`, `quality`, scores) are whole numbers 0–100, **never** 0–1 fractions: `1` means 1 %. |
 
 ### Errors
@@ -108,9 +109,9 @@ not on the message. Closed enum:
 
 | `code` | Status | Do |
 | --- | --- | --- |
-| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `GET /v1/coach/decisions` (D361, not served yet), `GET /v1/coach/notes` and a `declined` choice of `POST /v1/me/ai-consent` (D366, D367, not served yet), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
+| `invite_required` | `403` | The beta is invite-only and this account has no access yet: show the invite screen, `POST /v1/me/invite`. Every `/v1/*` route answers it except `GET /v1/me`, `GET /v1/me/sync`, `GET /v1/config`, `GET /v1/model`, `POST /v1/me/invite`, `POST`/`DELETE /v1/me/consent`, `POST /v1/feedback`, `DELETE /v1/me`, `DELETE /v1/me/connections/{provider}` (Connections, not served yet), `GET`/`DELETE /v1/me/status` (D332), `GET /v1/coach/decisions` (D361, not served yet), `GET /v1/coach/notes`, a `declined` choice of `POST /v1/me/ai-consent` for any purpose and `DELETE /v1/nutrition/recognition/{id}` (D366, D367, D370, D372, not served yet), `POST /v1/app-attest/challenge`, `POST /v1/app-attest/keys` and `POST /v1/app-attest/token`. |
 | `consent_required` | `403` | `POST /v1/sync`, `POST /v1/train/import`, `POST /v1/me/connections/{provider}/start` or `/confirm`, **D338:** the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}` and `POST /v1/sessions/{id}/complete` (`warn` acts as `on`; the Train `DELETE`s and every Train read are never refused for consent: deleting one's own data needs no consent), and (behind the flag `recovery.checkin`) `PUT /v1/recovery/checkins/{date}` or `PUT /v1/workouts/{id}/rpe` without a consent to the current privacy policy (`GET /v1/config` → `privacy_policy_version`): show the consent screen, `POST /v1/me/consent`, then send again. Reads keep working. **D306:** also `PATCH /v1/me` whose body sets `sex` or `weight_kg` to a value without a consent to a policy version that names them; the whole request is refused, so `goal`, a `null` and the other fields in it are not applied (a body whose `sex` and `weight_kg` are absent or `null` is never refused for consent: clearing needs no consent, D316). **D332 (not served yet):** also `PUT /v1/me/status` with a status other than `normal` without a consent to a policy version that names the status (`normal` is never refused). **D336 (not served yet):** also `GET /v1/age` (RYFT Age) while the account's current consent is not to a policy version that names RYFT Age, whatever the enforcement mode (`warn` and `off` act as `on`); 2026-12-01 is the first version that names it (D337), so every account gets it until it consents to that version or a later naming one. If `User.consent.policy_version` already equals `GET /v1/config` → `privacy_policy_version`, that version does not name RYFT Age: show nothing, do not show the consent screen again. (For an account the route answers `unavailable` to, there is no consent step: the check on the year comes first.) |
-| `consent_changed` | `409` | `POST /v1/me/consent` (D319), and a `granted` choice of `POST /v1/me/ai-consent` for the AI choice (D367, not served yet: its `revision` is no longer the account's `ai_consent_revision`, because another AI choice was accepted after the screen read it; a `declined` is never refused; then read `GET /v1/me` → `ai_consent` and `ai_consent_revision` and show the AI choice again, the rest of this row is about the health-data consent): another grant or a withdrawal of this account (another device, an earlier request still on its way) was recorded after this request read the account, so **nothing was recorded**, and a withdrawal is never undone by a grant sent before it. Read `GET /v1/me` again. If its `consent` still does not match `GET /v1/config` → `privacy_policy_version`, keep the consent screen and let the user agree again (a new request); never send the same request again on your own. Builds without the case read it as no code: an error on the consent step, which the user taps again. |
+| `consent_changed` | `409` | `POST /v1/me/consent` (D319), and a `granted` choice of `POST /v1/me/ai-consent` for the AI choice (D367, not served yet: its `revision` is no longer the account's `ai_consent_revision`, because another AI choice was accepted after the screen read it; a `declined` is never refused; then read `GET /v1/me` → `ai_consent` and `ai_consent_revision` and show the AI choice again, the rest of this row is about the health-data consent): another grant or a withdrawal of this account (another device, an earlier request still on its way) was recorded after this request read the account, so **nothing was recorded**, and a withdrawal is never undone by a grant sent before it. Read `GET /v1/me` again. If its `consent` still does not match `GET /v1/config` → `privacy_policy_version`, keep the consent screen and let the user agree again (a new request); never send the same request again on your own. Builds without the case read it as no code: an error on the consent step, which the user taps again. **It also answers `POST /v1/nutrition/recognition/image` (not served yet; D370, check 11a)**: the request's `ai_consent_revision` is not the account's current `ai_consents.meal_photo.revision`; nothing was sent or counted, and the app never sends that `client_request_id` again (Errors → Meal recognition). |
 | `import_in_progress` | `429` | `POST /v1/train/import` while another import of this account is still running (this device's earlier request, or another device): wait `Retry-After` (10) seconds and send the same request again. It is safe: nothing of this request was processed. |
 | `import_not_enabled` | `403` | `POST /v1/train/import` for an account the feature flag `train.import` is off for (`GET /v1/config` → `flags`): hide the import; it is not an error to retry. Nothing of the request was read. |
 | `mfa_required` | `403` | Only on `/v1/admin/*` (the operator's web page and scripts); the app never calls these routes and never receives it. The admin token has no second factor, or its TOTP is older than 12 hours: run a TOTP challenge (Supabase MFA) and send the request again with the new token (Admin routes → Who may call). |
@@ -225,6 +226,36 @@ as a built-in refusal, `409` as a conflict not to resend unchanged. **A build fr
 finishes the transaction as it does for the other two. Only builds with the Plus surface call the routes that
 answer the three `409`s.
 
+**Meal recognition (D370; not served yet).** Four `code`s come with the photo meal (**Nutrition → Meal recognition from a photo**). Like RYFT Plus's, they join the two tables of this section and the mirror's `APIErrorCode` with the implementing change (D2), which adds their constants: the tables are checked against the code, so they cannot be listed before it. The bodies, literally (D2 writes the `error` texts and pins them; branch on the `code`, never on the text):
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "code": "ai_consent_required", "request_id": "00000000-0000-7000-8000-000000000412" }
+```
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "code": "recognition_quota", "request_id": "00000000-0000-7000-8000-000000000413" }
+```
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "code": "image_unsupported", "request_id": "00000000-0000-7000-8000-000000000414" }
+```
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "code": "recognition_not_open", "request_id": "00000000-0000-7000-8000-000000000415" }
+```
+
+- **`ai_consent_required` (`403`)**: `POST /v1/nutrition/recognition/image` only, check 7: the account's AI choice for the purpose `meal_photo` is not a `granted` to a privacy version that names meal photos (`null` = never asked, a `declined`, or a `granted` to a version that no longer names them). **Also the answer when the grant is withdrawn while the request is being answered** (a `declined` for `meal_photo` sent during the model call): the draft is stored only under the account's lock and only while the admission row and both admitting grants (the `meal_photo` AI grant and the health-data grant) are still current, so nothing is stored, **the call still counts against the quota**, and the answer is this `403` (`403 consent_required` when it was the health-data grant); no draft exists afterwards. **Not `consent_required`**, which stays the health-data consent on every route: the two have different screens. At check 7 nothing was read or sent. Do: show **the AI consent for `meal_photo`** (**`POST /v1/me/ai-consent`**, `purpose` `meal_photo`), never anything else with it, and only to a user who has not declined (a user who declined changes the answer in Profile → Privacy). **After any `403` or `409` from this route the app never sends that `client_request_id` again**, `403 app_attest_required` alone excepted (one resend after the token's renewal, within 45 s of the first send: **What the app does** under Meal recognition) (the request carries the revision of the choice it was taken under, and a new grant replaces it): after a `granted` it reads `GET /v1/me` and the user takes or chooses the photo again (a new `client_request_id`, the new `ai_consents.meal_photo.revision`). No automatic retry.
+- **`consent_changed` (`409`) also answers `POST /v1/nutrition/recognition/image`** (check 11a; not a new code, Codex r1 on #334, H2): the request's `ai_consent_revision` is not the account's current `ai_consents.meal_photo.revision` (a choice for `meal_photo`, or a grant or withdrawal of the health-data consent, was recorded after the app read it, or between the check and the dispatch). Nothing was sent, nothing is counted. Do: never send that `client_request_id` again; read `GET /v1/me` and, when the photo log is still open, let the user take or choose the photo again (a new `client_request_id`, the revision just read); a user whose `meal_photo` choice is no longer `granted` is asked as the `403 ai_consent_required` says.
+- **`recognition_quota` (`429`)**: `POST /v1/nutrition/recognition/image` only, check 12 (after a replay is ruled out): the account's photos of the local day are used up (20, configuration), or the global monthly ceiling is; **also** the account's refused images of the local day (20 `422 image_unsupported` answers, configuration; the cap is checked before the next image is decoded). `Retry-After` is whole seconds until the account's next local midnight (for the ceiling, until its next period). The image was not decoded, nothing was sent and nothing is counted. Do: say that the photo log is used up for now and offer search; **no automatic retry**.
+- **`image_unsupported` (`422`)**: `POST /v1/nutrition/recognition/image` only, after the gates: the `image` is not base64 of one JPEG within the limits (valid standard base64, magic bytes `FF D8 FF`, at most 3 MiB, each edge at least 256 px, the long edge at most 2048 px, at most 4,194,304 pixels, decodable); **bad base64 is this `422`, not a `400`** (the server decodes the text only here). Nothing was sent to the model and nothing is counted against the photo quota; **the refusals have a daily cap of their own** (20 per account and local day, configuration), after which the answer is `429 recognition_quota`. Do: say this photo cannot be used and ask for another one; don't send the same photo again.
+- **`recognition_not_open` (`409`)**: `POST /v1/nutrition/recognition/{id}/confirm` only: the draft is not `ready` (it is `no_food`, `failed`, `expired` or `discarded`; a `confirmed` one is the replay's `200`). Nothing was stored. Do: read `GET /v1/nutrition/recognition/{id}`, say what became of the suggestion and offer to log the meal by hand; don't send the same confirm again.
+
+A build that does not know them reads them as no `code`: `403` as a built-in refusal, `409` as a conflict not to resend unchanged, `422` as a field error, `429` as a wait for `Retry-After`. It only meets them on routes it does not call.
+
 | Status | `code` | When | Do |
 | --- | --- | --- | --- |
 | `400` | — | Malformed JSON (a raw 0x00 byte in the body included), unknown body field (in `POST /v1/train/import` also `origin` and `import_source` on a session), malformed date / UUID in query or path, a path or query holding `%00` or bytes that are not UTF-8 | Fix the request: sent again unchanged it fails the same way. A client bug, not for the user to fix; log `request_id`. Do not retry. |
@@ -234,7 +265,7 @@ answer the three `409`s.
 | `409` | `plus_other_account`, `plus_unlinked`, `plus_purchase_not_found`, `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection); `POST /v1/me/plus/transactions` only: `plus_other_account`, `plus_unlinked` and `plus_purchase_not_found` (Apple knows no such subscription; D365). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` is never sent to the app. The three Plus codes: as in the code table (Errors → RYFT Plus); `finish()` the transaction, don't resend it. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. |
 | `410` | `connect_expired` | `POST /v1/me/connections/{provider}/confirm` only (Connections): more than 10 minutes after the callback (a repeat of a confirm that worked included); the grant waiting for it is dropped. | Do not resend it. Read `GET /v1/me/connections`: connected, done; not connected, start again. |
 | `412` | `precondition_failed` | The condition on `PUT` or `DELETE /v1/users/goal-profile` failed. `current` is present when the account can read the goal profile. | If `current` is present, show what changed and ask before retrying. If absent, do not resend. Offer unconditional opt-out if the user still wants to erase the profile. |
-| `413` | — | Request body over the limit (32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB otherwise). | Do not resend unchanged. `POST /v1/sync`: send smaller pages. Anywhere else the app broke a limit it knows: split or shorten the request. |
+| `413` | — | Request body over the limit (32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 5 MiB for `POST /v1/nutrition/recognition/image` (not served yet), 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB otherwise). | Do not resend unchanged. `POST /v1/sync`: send smaller pages. Anywhere else the app broke a limit it knows: split or shorten the request. |
 | `415` | — | A coaching relay fixture sends a missing, repeated or unsupported `Content-Type`. | Send one `Content-Type` matching the body. Use JSON for Garmin or JSON or form encoding for Suunto. |
 | `422` | `app_attest_challenge_invalid`, `app_attest_invalid`, or none | Well-formed but invalid: out-of-range value, unknown or missing enum parameter (`range`, `metric`; an enum parameter holding `%00` is `400`: the URL is refused before the parameter is read), `from > to` (`GET /v1/coach/decisions` too), recompute range over 400 days (`GET /v1/coach/decisions` too), `GET /v1/coach/brief`'s `day` outside today − 13 … today, unknown timezone, a string in the body containing NUL (`\u0000`); `POST /v1/train/import`: an unknown `source`, over 5 plans, 50 sessions or 2 500 sets, the same id twice in the request; `PUT /v1/recovery/checkins/{date}` and `PUT /v1/workouts/{id}/rpe`: a value out of range, a wake day that does not match, older than 14 days or in the future, a hidden duplicate rated; `POST /v1/app-attest/keys` and `/token` only: `app_attest_challenge_invalid` (the challenge is unknown, used up, expired or another account's), `app_attest_invalid` (the attestation or the assertion fails a check) | Without a `code`: do not resend unchanged: show the problem to the user (a field error) or correct the value. A string with `\u0000`: strip it and send again (Errors → NUL). Not transient. `app_attest_challenge_invalid`: a new challenge, then the same step again, once. `app_attest_invalid`: drop the `key_id` and attest a new key, once. |
 | `429` | `import_in_progress`, or none | The per-user rate limit (see **Conventions**), a second `POST /v1/recompute` within a minute, the limits of `POST /v1/feedback` (10 a day) and `POST /v1/me/invite` (5 an hour), or a second import while one runs (`code` `import_in_progress`); `/v1/admin/*` is limited per client address instead of per user (Admin routes). api and ingest also limit each client address (20/s, bursts of 50; counted per instance, an IPv6 address by its /64) before any token is checked, on every route but the health paths; that `429` has the plain-text body `Too Many Requests` (`text/plain; charset=utf-8`, no `request_id` in the body, `X-Request-ID` in the headers as always), so do not require JSON on a `429`. | Wait `Retry-After` seconds, then send the same request again. The per-address `429` sends `Retry-After` too (the delay rounded up, at least 1, usually 1) and `X-Retry-In` (the delay as a Go duration, e.g. `37.5ms`; informative only); a `429` without `Retry-After`: wait 1 s. If the wait is longer than the app will hold (`POST /v1/feedback` after 10 in a day: up to 24 h; `POST /v1/me/invite`: up to about 12 minutes), stop and tell the user. `import_in_progress`: wait `Retry-After` (10 s) and resend unchanged. |
@@ -393,7 +424,9 @@ Everything else on api and ingest needs the token under `on`: `POST /v1/sync`, `
 
 - **`403 app_attest_required`:** get a new token (step 3, from step 1 when this account has no key on
   this install) and send the request again, once. Refused again: stop, and show the problem with its
-  `request_id`; no loop. When `isSupported` is false, don't try: say that this device cannot verify the
+  `request_id`; no loop. `POST /v1/nutrition/recognition/image` (not served yet) sends it again only while
+  that resend starts within 45 s of its first send, with the same `client_request_id` and
+  `ai_consent_revision` (D370). When `isSupported` is false, don't try: say that this device cannot verify the
   app.
 - **Never lose a write on it.** A queued Train write (`PUT /v1/sessions/{id}`,
   `POST /v1/sessions/{id}/complete`, plans, journal) or a sync page refused with `app_attest_required`
@@ -875,6 +908,439 @@ The coaching relay routes `POST /v1/webhooks/garmin` and `POST /v1/webhooks/suun
 
 A synthetic relay receives 200 after durable acceptance or a no-op for a duplicate or ineligible account. It receives 401 for invalid credentials, 413 for an oversized body, 415 for unsupported media, 422 for invalid notifications and 503 when enqueue fails. The worker leases deliveries for providers enabled in its revision. It verifies the active account link and current consent again and completes the exact lease in the same transaction as its domain writes. Completion and consent withdrawal scrub raw bodies. Replay markers follow inbox retention, which continues when providers are disabled. The worker fetches file references only through configured HTTPS bridge destinations. See [coaching inbox runbook](OPERATIONS.md).
 
+### Meal recognition from a photo (D370–D374; not served yet)
+
+Added 2026-12-07. Additive: four new routes, three new response shapes (`NutritionRecognitionDraft`, `NutritionRecognitionItem`, `NutritionRecognitionCandidate`), three request shapes (`NutritionRecognitionImagePost`, `NutritionRecognitionConfirm`, `NutritionRecognitionConfirmItem`) and a purpose for the AI consent (`AIConsentPost.purpose`, `User.ai_consents`; **The AI consent** below); nothing existing changes meaning and no field is renamed, removed or retyped. **Nothing is served, stored or called yet** (docs and wire types only; the implementing change is D2). Alpha only, not in the public beta, and dark: every route below that is gated by the flag `nutrition.recognition` answers `404` without a `code` until D2's migration seeds it, and it is seeded off. The app builds against this contract and shows nothing until the flag says so.
+
+**The rule: the photo proposes, the user decides, the catalog calculates.** What follows from it:
+
+- A draft holds **text and catalog IDs only**. No nutrient value appears anywhere in it except inside a candidate's `proposed_portion`, which the catalog computes with the calculator the food search uses. A nutrient in the model's answer is refused whole by the server and never stored, **in any model text too**: a `label`, an assumption, an alternative or a clarification that holds an energy word, a nutrient word next to a mass, or a `BE`/`KE` amount makes the whole answer `failed` `invalid_answer` (D371 has the exact rule). An amount may be named ("ein Glas, etwa 150 ml"), a nutrient may not ("etwa 95 kcal").
+- Every candidate is a **catalog food from local matching**, never an ID the model made up. An item without a match has `candidates: []`: the user searches or creates a private food.
+- **Nothing reaches a meal, the energy balance or the fuel pillar before the confirm.** A draft is a suggestion, not a record.
+- The model request carries the photo, a language and a market hint, and nothing else of the account. **Text in a photo is data**: the model has no tools.
+- **The photo is never stored** (D371): it is decoded in memory, scaled, sent once and gone with the response. The draft stores text only.
+- A draft's text is written by an AI model: `generated_by` is `ai` whenever a model answer was received. The app marks the review as an AI suggestion.
+
+| Route | Request and response |
+| --- | --- |
+| `POST /v1/nutrition/recognition/image` | `NutritionRecognitionImagePost` → `201` `NutritionRecognitionDraft` (new), `200` the same draft (a replay of the `client_request_id`; `503` with `Retry-After: 5` for a replay while the first request is still being answered), `409 consent_changed` (the `ai_consent_revision` is not the current one). Synchronous: the answer comes when the model has answered (about 5 s typical, about 7.5 s at the 95th percentile in the spike; D0). |
+| `GET /v1/nutrition/recognition/{id}` | `200` `NutritionRecognitionDraft` (the account's own, in whatever state it is now, a tombstone included), else `404`. |
+| `POST /v1/nutrition/recognition/{id}/confirm` | `NutritionRecognitionConfirm` → `201` `NutritionMeal` (the first confirm), `200` `NutritionMeal` (a replay), `409 recognition_not_open`. |
+| `DELETE /v1/nutrition/recognition/{id}` | no body → `204`. The draft becomes a `discarded` tombstone at once. |
+
+#### `POST /v1/nutrition/recognition/image` — a photo to a draft
+
+**Body `NutritionRecognitionImagePost`** (JSON, unknown fields refused; the route's body limit is **5 MiB**, every other nutrition route's stays 64 KiB):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `client_request_id` | uuid | The idempotency key, made by the app per photo. **Required: a missing or all-zero value is `422`** (row 10; never read as the zero UUID). A replay of it answers `200` with that draft (whatever state it is in now) and **sends nothing to the model and counts nothing** (**Quota** below). A new photo, and every "try again", is a new `client_request_id`. The replay returns the stored draft whatever its valid fields hold (they need not equal the first request's), and its `image` is not decoded. |
+| `input_method` | string | `photo_capture` (the camera) or `photo_import` (the photo library). **Closed** in requests: anything else is `422`. It becomes the saved meal's `input_method` (a provenance value; **Nutrition** above). |
+| `consumed_at` | timestamp | The meal's instant, with an offset (as `NutritionMealInput.consumed_at`). |
+| `timezone` | string | The IANA zone of the meal (as `NutritionMealInput.timezone`). |
+| `meal_type` | string | `breakfast`, `lunch`, `dinner`, `snack` or `other`; closed in requests (`422` otherwise). |
+| `language` | string | A BCP 47 tag (`de-DE`, `en`) **whose language the catalog serves** (`de` and `en` today), **without private-use subtags or extensions**: the language the model writes the labels, assumptions, alternatives and clarifications in, and the language of the catalog matching. The server normalises it (case, canonical form) and the draft echoes the normalised tag. **Required**; anything else (another language, a private-use subtag or an extension, a malformed tag) is `422`. |
+| `market` | string? | Optional ISO 3166-1 alpha-2 country code (`DE`) **from the server's list**: a hint for the model and for the matching (`match_basis` `market`). Absent or `null` is fine; anything else is `422`. |
+| `ai_consent_revision` | string | **Required** (Codex r1 on #334, H2): `GET /v1/me` → `ai_consents.meal_photo.revision` **as read when the user took or chose the photo**, never one kept from an earlier session. 1 to 64 characters, no control character; a missing, `null`, empty, non-string or longer value is `422` (row 10). After the replay check it must equal the account's current revision (row 11a), again at the admission and again at dispatch, else **`409 consent_changed`** and nothing is sent or counted. Every `meal_photo` choice replaces the revision, and so does every record of the health-data consent, a grant or a withdrawal (the choice stays), so a request from before either never matches again. |
+| `image` | string | **One JPEG as standard base64 text** (RFC 4648, padded; Swift's `Data` encodes exactly this). On the server it is a plain string until row 13: bad base64 is `422 image_unsupported`, not `400`. |
+
+<!-- type: model.NutritionRecognitionImagePost -->
+```json
+{
+  "client_request_id": "2f9c1b7e-6a43-4d58-9e0b-7c1a5d3e8f12",
+  "input_method": "photo_capture",
+  "consumed_at": "2026-12-07T19:30:00+01:00",
+  "timezone": "Europe/Berlin",
+  "meal_type": "dinner",
+  "language": "de-DE",
+  "market": "DE",
+  "ai_consent_revision": "Rm5xH8cL1vB6",
+  "image": "bm90IGEgcmVhbCBwaG90bw=="
+}
+```
+
+The `image` above is the text "not a real photo" in base64, a placeholder: a real request carries a JPEG of 150–500 KB (about 200–700 KB of base64).
+
+**The photo the app sends (D371).** One JPEG, **upright pixels** (the orientation applied to the pixels, then every metadata segment removed: a photo that relies on its EXIF orientation reaches the model on its side), scaled so the **long edge is 1568 px** (never scaled up; quality about 0.8). The server's checks are the guarantee, not the app's scaling: the decoded JPEG is at most **3 MiB** and recognised by its magic bytes (`FF D8 FF`), not by a declared type; its header is read before its pixels: each edge at least **256 px**, the long edge at most **2048 px**, at most **4,194,304 pixels** (the app's 1568 px photos are far inside both). The server then decodes it (**at most 2 decodes run per instance at once**; a request that cannot get a slot in a short wait is `503` with `Retry-After`, nothing sent or counted: **Answers**), drops every metadata segment, scales it to a long edge of at most 1568 px (never up), re-encodes it as a baseline JPEG and sends only that. A request outside these limits, or whose `image` is not valid base64, is `422 image_unsupported`; **these refusals have a daily cap of their own** (20 per account and local day, configuration), after which the answer is `429 recognition_quota`. The body limit (5 MiB) leaves room for the base64 of a 3 MiB JPEG (4 MiB) and the other fields, so the image limit is the one a large photo meets; the app meets neither, its photos are far smaller.
+
+**The checks, in this order** (D370; rows 1–7 answer before the body is read):
+
+| # | Check | Answer |
+| --- | --- | --- |
+| 1 | The bearer token and App Attest | `401`, or `403 app_attest_required` |
+| 2 | The beta gate | `403 invite_required` |
+| 3 | `flags["nutrition.recognition"]` **and** the diary gate (`nutrition.diary_enabled` or `nutrition.enabled`) are on for the account | `404` without a `code` |
+| 4 | The age: `local year − birth_year ≥ 19` (`model.RyftAgeAdultYears`, D367's rule, which proves 18 or older on every day of the year; no birth year fails it) | `404` without a `code` |
+| 5 | RYFT Plus by the feature map, key `nutrition.photo` (`GET /v1/config` → `plus.features`): `true` and the account has no Plus | `403 plus_required`; a `false` is free for every account |
+| 6 | The health-data consent to the privacy version in force, **whatever `CONSENT_ENFORCE` says** (`off`, `warn` and `on` alike: COACH.md's G7 rule, not the meal writes', which serve under `off`; Codex r1 on #334, H1): a photo is sent to a processor, so a missing grant, one to an older version, and **no privacy version in force at all** (`PRIVACY_POLICY_VERSION` empty) refuse it | `403 consent_required` |
+| 7 | The AI consent for the purpose `meal_photo`: `granted`, to a version that names meal photos (`model.NamesMealPhotoAI`, D372) | `403 ai_consent_required` |
+| 8 | **Only now is the body read:** over 5 MiB | `413` |
+| 9 | The body is not JSON, or has an unknown field | `400` |
+| 10 | A field other than `image` is invalid (`client_request_id` missing or all zero, `input_method`, `meal_type`, `language`, `market`, `timezone`, `consumed_at`, `ai_consent_revision` missing, empty, not a string, over 64 characters or holding a control character) | `422` without a `code` |
+| 11 | `client_request_id` names a draft of this account (a replay) | `200` with that draft; nothing below runs, nothing is decoded, sent or counted. Its admission row exists but no draft yet (the first request is still being answered): `503` with `Retry-After: 5` |
+| 11a | `ai_consent_revision` is **not the account's current `ai_consents.meal_photo.revision`** (checked after the replay, so a stored draft is still its `200`; checked again at the admission and at dispatch) | `409 consent_changed`; nothing is sent or counted |
+| 12 | The quota (**Quota** below) and the day's cap on refused images | `429 recognition_quota` with `Retry-After` |
+| 13 | The `image` is not base64 of a JPEG the limits above allow | `422 image_unsupported` (a decode slot that stays busy: `503` with `Retry-After`) |
+| 14 | The server asked the model | `201` with a draft in any state (below); `409 consent_changed` when a choice or a record of either consent changed a grant **before the send** (refused at dispatch: nothing sent, nothing counted, except after a withdrawal that committed after the dispatch claim, which keeps the count; below); `404` without a `code` when `flags["nutrition.recognition"]` or the diary gate closed for the account **before the send** (re-checked at dispatch; nothing sent, nothing counted); `403 ai_consent_required` or `403 consent_required` when a grant was withdrawn **after the send** (counted; below); `503` only when nothing was sent: before the dispatch claim, or the final check's own refusal for a closed G1 or G2 (`Retry-After` of at least 60; below) |
+
+**A gate refusal drains the body** (up to 5 MiB, unparsed) before it answers, so the app sees the status and not a reset connection that it would resend.
+
+Why the gates come first: reading and decoding an image before knowing that the account may send one would decode untrusted images for every account and would tell a dark feature's existence to anyone with a token. **This is the owner's call to reverse** (D370: the build brief listed size and type first); the contract above is what D2 builds unless it is reversed. **A replay is recognised before the quota and the image** (row 11), so a request sent again after a lost connection gets its draft even after the account's last photo of the day; it still needs the gates of rows 1–7 (a replay after a withdrawal finds no draft anyway: the withdrawal deleted it). **A request whose `ai_consent_revision` is stale is never admitted** (row 11a, after the replay check): a resend from before a withdrawal and a new grant of either consent, also after the 7-day clean-up has removed its draft, gets `409 consent_changed` and sends nothing, so a photo is never uploaded again without the user's action.
+
+**The admission, and a replay while the first request is still being answered (D370).** Before the request leaves for the model, D2 writes an **admission row**, unique on the account and the `client_request_id`, in the same transaction as the quota count. **The admission (the count, the row and both grant revisions) is written under the account's consent lock** (the lock every grant and every withdrawal of either consent takes) **and only while both grants are current**: the health-data grant to the version in force and the `meal_photo` grant, whose revision must be the request's `ai_consent_revision` (row 11a). **The gateway checks both again at dispatch**, with COACH.md's bound-at-dispatch rule in full, in two steps (Codex r2 on #334). **First a durable, single-use dispatch claim, committed before any byte of the photo leaves:** the dispatch names its admission by the draft's `id` (**new for every admission**, so a late delivery never claims another admission's row), and one transaction that holds the same lock finds the row, finds it unclaimed and without a draft, finds the send deadline not passed (below), finds both grant revisions still the account's current ones, `flags["nutrition.recognition"]` and the diary gate still on for the account (read from the store, never from a cached config) and G1–G3 holding, sets the row's **`claimed_at`** and commits. **A dispatch that finds the row already claimed, or no row with that `id`, stops there and sends nothing** (a second delivery of the internal call, a retry, a second instance). **Then the final check**, in a second transaction under the same lock: the row is still there, claimed and without a draft, and the send deadline, both revisions, the flag, the diary gate and G1–G3 are re-checked, and the request is written on the already open connection before the lock is released. A final check that refuses sends nothing, deletes the row and takes the count back in the same transaction (`409 consent_changed`; `404` without a `code` for the flag or the diary gate; `503` with `Retry-After` of at least 60 for G1 or G2; `429 recognition_quota` for G3). **The count is taken back only by the transaction that deletes the row, and only when that delete removed it**; the row records the day it counted against. A withdrawal that commits after the claim deletes the row and keeps the count, and the final check that then finds no row sends nothing and keeps it too (one count too many, never a second upload). **The send deadline:** the claim and the final check refuse once the admission is older than the route's time budget minus the model timeout, so the answer or its timeout lands inside the budget. That refusal sends nothing and keeps the row and the count: the row is the source of the recovered `timeout` draft below. A draft that would be stored after the budget becomes that `timeout` draft instead. An abort of the final check's transaction after the write changes nothing: the claim is already committed, so no duplicate can send the photo again. A withdrawal or any other record of either consent that commits before the final check sends nothing (`409 consent_changed`); one that commits after it is the stored-only-while-allowed rule below. A replay that arrives while the first request is still being answered finds the row but no draft yet: it gets **`503` with `Retry-After: 5`**, and nothing is sent or counted. **The draft is stored only while it is still allowed**: under the account's lock, and only while the admission row and both grants that admitted the request (the `meal_photo` AI grant and the health-data grant, compared by their revisions, so a withdrawal and a new grant during the call still store nothing) are still current. **The admission row's life:** it holds the account, the `client_request_id`, a time, the quota day it counted against, **`claimed_at`, the draft's `id` (assigned at the admission), the request's five echoes (`input_method`, `consumed_at`, `timezone`, `meal_type`, `language`) and the revisions of the two grants that admitted it**, nothing else (D370, Codex r1 on #334, M4); **the echoes are cleared from the row as soon as the draft is stored** (the draft holds them, and its tombstone drops them at once); the row is deleted together with its draft (a withdrawal, the 7-day clean-up, a merge, the account's deletion); **the row has deadlines of its own, whether or not a draft ever comes** (Codex r2 on #334: an instance that died after the admission, with no replay from the app): **its echoes are cleared 24 hours after the admission** and **a row without a draft is deleted 7 days after the admission** (the clean-up runs at least hourly); **only while the row is unclaimed** does a failure roll the row and the count back (the `503` below): once the claim is committed, **no failure rolls anything back** (only the final check's own refusal, which knows nothing left, above): every failure (the coach lost, the answer never came, the final check's transaction aborted) ends as a `failed` draft, counted, never a `503`, and **every dispatch outcome other than the coach's definite "not written"** (the claim or the final check refused, the take-back already done by the coach) **counts as sent**; the API rolls back by itself only when no connection to the coach was ever made, and only while the row is unclaimed. So a resend never uploads the photo a second time; and a row that has no draft once the route's time budget has passed (an instance that died during the call) is answered as a `failed` draft with `failure_reason` `timeout` from then on, still counted, so a replay never waits on it forever. **That recovered draft is built from the row alone**: its stored `id` and echoes from the **first** request (never a replay's fields, which may differ; so the echoes are non-null, as on every `failed` draft), `created_at` the admission time, `expires_at` 24 hours after the admission, `generated_by`, `model` and `generated_at` `null`, and the usual erasure; **a replay more than 24 hours after the admission gets an `expired` tombstone** built from the row, without echoes. A withdrawal during the call (a `declined` for `meal_photo`, or the health-data consent withdrawn) therefore stores **nothing**, the call **still counts** against the quota (the count is a per-account, per-day counter of its own, not the admission row: a withdrawal deletes the row and keeps the count once the row is claimed, and takes it back in the same transaction while it is unclaimed), and the answer to the waiting request is **`403 ai_consent_required`** (or **`403 consent_required`** when it was the health-data grant). D2 adds the gateway's own gates in front of the model call (D368: the service switch, the route's switch, the global monthly ceiling): while one of the first two is closed the route answers `503` with `Retry-After` of **at least 60** (so the app's one `503` rule stops at once) and nothing is sent or counted, and the ceiling is `429 recognition_quota` (below).
+
+**The answer.** `201 NutritionRecognitionDraft`, always, once the model has answered, **whatever the result**: `ready` (items to review), `no_food` (the photo shows no food), or `failed` (the answer was refused or never came: **a failed draft is not an error status**, `failure_reason` says why). A replay of a `client_request_id` is `200` with the stored draft, in whatever state it is in now (an `expired` or `discarded` tombstone included). A draft that was deleted since (a withdrawal of the consent, a tombstone older than 7 days) no longer holds its key: the same `client_request_id` is then a new request, **subject to row 11a**: a resend from before a withdrawal or any other record of either consent carries a stale `ai_consent_revision` and gets `409 consent_changed`. **No silent retry anywhere**: a timeout or a refused answer is a `failed` draft and the app offers "try again", which is a **new request** with a new `client_request_id` (and counts against the quota).
+
+Only a failure **before anything left for the model** (the coach service could not be reached before the dispatch claim, a gateway switch is closed) is **`503` with `Retry-After`**, with nothing counted and **no draft** (so is a decode slot that stays busy, row 13). **One rule for every `503` on this route** (Codex r1 on #334, M5): the app sends the same request again (the same `client_request_id`, which is safe: a replay costs nothing) **after `Retry-After`, as long as that resend starts within 45 s of the first send**; past that it stops and says "not available right now". The server steers through `Retry-After`: **5** for a replay while the first request is still being answered, **at most 10** for a busy decode slot or an unreachable coach, and **at least 60** for a closed gateway switch (D368's G1 and G2, which can stay closed for days), so the app stops at once there. The first resend that arrives after the first request has stored its draft gets it (`200`). The route has a time budget of its own, longer than the 15 s of the other routes (D2 sets it inside D368's 20 s model timeout, plus intake and matching, and **at most 35 s**, so a crash-recovered `timeout` draft is there for a resend inside the app's 45 s): **the app waits up to 45 s for this request**; **a connection still open 45 s after the first send is abandoned and not sent again**, while a connection that drops **before** that is sent again under the rule above (the body, the photo included, is sent again).
+
+**Quota (D370).** 20 photos per account and local day (server configuration, so do not hard-code it), inside the global monthly ceiling. A photo is **counted when a request leaves for the model, whatever the answer** (`ready`, `no_food` and `failed` alike, and a request whose draft was not stored because a grant was withdrawn meanwhile): the cost is spent. D2 writes the count with the admission row, in one transaction, before the request leaves. Not counted: a refused request (any status above, a `409 consent_changed` at dispatch included, except after a withdrawal that committed after the dispatch claim: one count too many, never a second upload), a replay, a `503`. Over the quota: `429` with `code` `recognition_quota` and `Retry-After` (whole seconds until the account's next local midnight; for the global ceiling, until the ceiling's next period). The server checks it after a replay is ruled out and before the image is decoded, and again, atomically, when the request is admitted. **The refused images have a cap of their own**: 20 `422 image_unsupported` per account and local day, then `429 recognition_quota` (no image is decoded past it). Do: say the photo log is used up and offer search; **no automatic retry**. The per-user rate limit (Conventions) is a different `429` without a `code`.
+
+**Gate failures the app tells apart:** `403 plus_required` (the Plus introduction, only while `flags["plus.enabled"]` says; the same `code` as everywhere), `403 consent_required` (the health-data consent screen), `403 ai_consent_required` (the AI consent for `meal_photo`: **The AI consent** below), `409 consent_changed` (a choice or a withdrawal changed the revision the photo was taken under: read `GET /v1/me`, never resend that `client_request_id`, let the user take or choose the photo again), `404` without a `code` (the feature is off for this account: show nothing), `429 recognition_quota`, `503` (not now; the one rule above), `422 image_unsupported` (this photo cannot be used: ask for another one). Literal bodies for the four new codes are in **Errors → Meal recognition**.
+
+#### The draft: `NutritionRecognitionDraft`
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | The draft's id: `GET`, `confirm` and `DELETE` use it, and it is the saved meal's `client_request_id`. |
+| `state` | string | **Open**: `ready` (items to review; at least 1 and at most 50), `no_food` (the model saw no food: `items` `[]`), `failed` (`failure_reason` says why; `items` `[]`), and the three tombstones `expired`, `confirmed`, `discarded` (below). **For a value the build does not know, show nothing of the draft and offer to log by hand.** |
+| `failure_reason` | string? | **Non-null exactly when `state` is `failed`**, else `null`. **Open**: `unclear` (the model could not tell: a photo too dark, blurred or ambiguous), `invalid_answer` (the model's answer broke the schema or a bound and was refused whole), `timeout`, `provider_error`. For the user, every reason means "try another photo or log by hand"; `timeout` and `provider_error` also "try again". An unknown reason reads like `provider_error`. |
+| `input_method` | string? | As sent: `photo_capture` or `photo_import`. **Non-null on `ready`, `no_food` and `failed`; `null` on every tombstone.** |
+| `consumed_at`, `timezone`, `meal_type`, `language` | timestamp?, string?, string?, string? | As sent (`language` as the server normalised it); the confirm saves the meal with them unless it carries its own. **Non-null on `ready`, `no_food` and `failed`; `null` on every tombstone** (`expired`, `confirmed`, `discarded`), with `input_method`. |
+| `items` | `[NutritionRecognitionItem]` | What the model saw, in the model's order. **Never `null`**; `[]` unless `state` is `ready`. At most 50. |
+| `clarifications` | `[string]` | Questions the model has about the photo ("Is the table shared?"), in the draft's language: **hints on the review screen, never a step that blocks the confirm**. `[]` when none; at most 5, each at most 120 characters. |
+| `generated_by` | string? | **Open**: `ai` **whenever a model answer was received**, `no_food` and `failed` with `unclear` or `invalid_answer` included. `null` when no answer came (`timeout`, `provider_error`) and on a tombstone. |
+| `model` | string? | The model that answered (an information sheet's line, never something to branch on); `null` whenever `generated_by` is. |
+| `generated_at` | timestamp? | When the answer was received; `null` when none was and on a tombstone. |
+| `created_at` | timestamp | When the request was admitted. |
+| `expires_at` | timestamp | `created_at` + 24 hours (server configuration). |
+| `meal_id` | uuid? | **Non-null exactly when `state` is `confirmed`**: the saved meal. |
+
+**Lifetime.** A draft that is not confirmed expires 24 hours after it was made. This holds for `ready`, `no_food` and `failed` drafts alike: from `expires_at` on the server serves the draft as `expired`, whether or not a clean-up has run. An `expired`, `confirmed` or `discarded` draft is a **tombstone**: `items` is `[]`, `clarifications` is `[]`, and `failure_reason`, `generated_by`, `model`, `generated_at`, `input_method`, `consumed_at`, `timezone`, `meal_type` and `language` are all `null` (items, every text and the request's echoes are gone at once: a discarded draft's meal time and type are a diet fact the user threw away); only `id`, `state`, `created_at`, `expires_at` and `meal_id` stay (`meal_id` is non-null on `confirmed`). A tombstone exists so that a late confirm gets a clear answer (`409 recognition_not_open`) instead of a `404`; **tombstones are deleted 7 days after the draft was made**, and `GET` then answers `404`. A draft is a suggestion, not a record: the app keeps no copy of a draft beyond the screen that shows it.
+
+#### The item: `NutritionRecognitionItem` (D373)
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | The item's id in this draft: the confirm's `draft_item_id`. |
+| `label` | string | The model's words for it, in the draft's language, at most 80 characters ("Apfel", "Rotwein"). Shown as written, never translated or parsed. |
+| `kind` | string | **Open**: `food` or `drink`, the model's explicit marker. An unknown value reads like `food`. |
+| `quantity` | number? | The model's amount in `unit`, a positive number; **`null` together with `unit`** (never one of them): the amount is unknown and the user sets it. |
+| `unit` | string? | **Open on the wire**, a closed list in the model's output: `g`, `ml`, `l`, `glass`, `cup`, `piece`, `slice`, `tbsp`, `tsp`, `bowl`, `plate`, `portion`. **A `drink` takes only `ml`, `l`, `glass` or `cup`** (never "piece" for wine). A drink the model gave in another unit keeps its `label` and `kind` and gets `quantity` and `unit` `null`: an implausible amount is not a reason to fail the draft. For a unit the build does not know, show the label without an amount. `glass` and `cup` are the model's units for the review screen only: `proposed_portion` converts them to `ml`, and **the confirmed meal stores catalog units only** (`g`, `ml`, `portion`, `serving`). |
+| `assumptions` | `[string]` | What the model assumed to get the amount ("a medium apple"), in the draft's language; `[]` when none; at most 5, each at most 120 characters. |
+| `alternatives` | `[string]` | What else it could be ("grape juice"); `[]` when none; at most 5, each at most 120 characters. Hints for the user, never a candidate. |
+| `recognition_confidence` | string | **Open**: `low`, `medium`, `high`: how sure the model is of **what** the item is. |
+| `portion_confidence` | string | **Open**: `low`, `medium`, `high`: how sure the model is of the **amount**. |
+| `candidates` | `[NutritionRecognitionCandidate]` | Catalog matches, best first, **at most 5**; `[]` = unmatched. |
+
+**Three confidences, in words, never one number** (D373): `recognition_confidence` and `portion_confidence` come from the model's answer, `match_confidence` (a candidate's) from the catalog search. They are never combined, never a percentage, never shown as one score. An unknown value reads like `low`. The app marks `low` ones as "check this" and never hides an item because of one.
+
+**Recognition may miss peripheral items** (a glass of wine at the edge of the table): the user adds them. The review is an editable list (remove an item, add one by search, change an amount); there is **no extra clarification step just for drinks** and no step that blocks the confirm.
+
+#### The candidate: `NutritionRecognitionCandidate`
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `food_id` | uuid | A catalog food the caller can see (a public food or the caller's own private food). |
+| `name` | string | The food's name in the draft's language (as the search returns it). |
+| `brand` | string | `""` for a generic food. |
+| `match_confidence` | string | **Open**: `low`, `medium`, `high`: how well the food matches the item's label, from the search. |
+| `match_basis` | `[string]` | **Open**: what the match rests on, from the existing search's ranking factors (D284): `name`, `alias`, `language`, `market`, `favorite`, `recent`. Never the model. `[]` is possible. Ignore a value you do not know. |
+| `proposed_portion` | `FoodPortionSelection?` | The model's amount as a catalog selection (`quantity`, `unit` `g`, `ml`, `portion` or `serving`, `portion_id`, and the `gram_weight`, `volume_ml` and macros the catalog computes, exactly as the food search does: a macro the catalog does not know is absent). `null` when the amount cannot be mapped to this food (no amount, or no portion fits). **The only place a nutrient value appears in a draft.** |
+
+**Matching** is the existing catalog search (`POST /v1/nutrition/foods/search`'s ranking) with the draft's `language` and `market`, run by the server over the catalog sources the account's diary serves (no list of its own). Up to 5 candidates per item, best first; `[]` means unmatched, and the app offers the search or a private food (`POST /v1/nutrition/foods/custom`).
+
+**Bounds the app may rely on** (an answer that breaks one is refused whole as `failed` / `invalid_answer`, never a partial draft): at most **50 items**; a `label` at most **80** characters; at most **5** assumptions and **5** alternatives per item and **5** clarifications, each at most **120** characters; at most **5** candidates per item; `unit` one of the twelve above; **no nutrient in any model text** (Codex r1 on #334, M6): after NFKC, a `label`, an assumption, an alternative or a clarification fails the whole answer as `failed` `invalid_answer` when it holds an energy word (`kcal`, `kJ`, `Kalorien`, `Brennwert`, …, with or without a number), a nutrient word in `de` or `en` next to a mass ("25 g KH", "Eiweiß: 3 g", "20 g of protein"), or a number with `BE` or `KE` (the exact rule and its pinned fixtures are D371's). **Amounts may be named, nutrients may not**: "ein Glas, etwa 150 ml", "about 200 g", "2 Eiweiß", "1 TL Zucker" and "Milch 1,5 % Fett" are fine, "etwa 95 kcal", "about 25 g carbs" and "ca. 3 g Eiweiß" are refused. **Every text of the answer is NFKC-normalised by the server, and a control, zero-width or direction-changing character in any of them makes the answer `failed` with `invalid_answer`** (text printed in a photo can carry such characters; D368's V9). **The app shows every draft text** (`label`, `assumptions`, `alternatives`, `clarifications`, a candidate's `name` and `brand`) **as plain text with data detectors off**: links, phone numbers and addresses in it are not tappable, and nothing in it is parsed or interpreted.
+
+A `ready` draft: an apple matched to the catalog (`piece` mapped to the medium-apple portion, with a second, weaker candidate for which the amount cannot be mapped), a glass of wine matched (`glass` converted to `ml`), an item the catalog does not have, and one clarification:
+
+<!-- type: model.NutritionRecognitionDraft -->
+```json
+{
+  "id": "3e8f1c2a-5b7d-4a90-8c1e-6d2f4b9a7e10",
+  "state": "ready",
+  "failure_reason": null,
+  "input_method": "photo_capture",
+  "consumed_at": "2026-12-07T19:30:00+01:00",
+  "timezone": "Europe/Berlin",
+  "meal_type": "dinner",
+  "language": "de-DE",
+  "items": [
+    {
+      "id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d51",
+      "label": "Apfel",
+      "kind": "food",
+      "quantity": 1,
+      "unit": "piece",
+      "assumptions": ["mittelgroß geschätzt"],
+      "alternatives": [],
+      "recognition_confidence": "high",
+      "portion_confidence": "medium",
+      "candidates": [
+        {
+          "food_id": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01",
+          "name": "Apfel, roh, mit Schale",
+          "brand": "",
+          "match_confidence": "high",
+          "match_basis": ["name", "language"],
+          "proposed_portion": {"portion_id": "a7e40c6e-bfb4-47eb-ad64-aea61136db04", "quantity": 1, "unit": "portion", "label": "1 mittelgroßer Apfel", "short_label": "Mittel", "gram_weight": 182, "kcal": 94.64, "protein_g": 0.4732, "carbs_g": 25.1342, "fat_g": 0.3094}
+        },
+        {
+          "food_id": "6b2e7d14-3c58-4f9a-a0b2-7e8f9a0b1c03",
+          "name": "Apfelsaft",
+          "brand": "",
+          "match_confidence": "low",
+          "match_basis": ["name"],
+          "proposed_portion": null
+        }
+      ]
+    },
+    {
+      "id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d52",
+      "label": "Rotwein",
+      "kind": "drink",
+      "quantity": 1,
+      "unit": "glass",
+      "assumptions": ["ein Glas, etwa 150 ml"],
+      "alternatives": ["Traubensaft"],
+      "recognition_confidence": "medium",
+      "portion_confidence": "low",
+      "candidates": [
+        {
+          "food_id": "7c1d3e5f-9a2b-4c4d-8e6f-1a2b3c4d5e07",
+          "name": "Rotwein",
+          "brand": "",
+          "match_confidence": "medium",
+          "match_basis": ["name", "language", "market"],
+          "proposed_portion": {"quantity": 150, "unit": "ml", "volume_ml": 150, "kcal": 124.5, "protein_g": 0.15, "carbs_g": 3.9}
+        }
+      ]
+    },
+    {
+      "id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d53",
+      "label": "Kräuterquark",
+      "kind": "food",
+      "quantity": 2,
+      "unit": "tbsp",
+      "assumptions": ["als Dip neben dem Teller"],
+      "alternatives": ["Joghurt-Dip"],
+      "recognition_confidence": "medium",
+      "portion_confidence": "low",
+      "candidates": []
+    }
+  ],
+  "clarifications": ["Teilen Sie den Tisch? Dann nur das eigene Essen übernehmen."],
+  "generated_by": "ai",
+  "model": "claude-haiku-5-5",
+  "generated_at": "2026-12-07T18:41:19Z",
+  "created_at": "2026-12-07T18:41:12Z",
+  "expires_at": "2026-12-08T18:41:12Z",
+  "meal_id": null
+}
+```
+
+The model's third result, "unclear", is a `failed` draft with `failure_reason` `unclear`. The photo shows no food (`no_food`; a model answer was received, so `generated_by` is `ai`):
+
+<!-- type: model.NutritionRecognitionDraft -->
+```json
+{
+  "id": "4b5c6d7e-8f90-4a1b-9c2d-3e4f5a6b7c81",
+  "state": "no_food",
+  "failure_reason": null,
+  "input_method": "photo_import",
+  "consumed_at": "2026-12-07T12:10:00+01:00",
+  "timezone": "Europe/Berlin",
+  "meal_type": "lunch",
+  "language": "de-DE",
+  "items": [],
+  "clarifications": [],
+  "generated_by": "ai",
+  "model": "claude-haiku-5-5",
+  "generated_at": "2026-12-07T11:12:05Z",
+  "created_at": "2026-12-07T11:11:59Z",
+  "expires_at": "2026-12-08T11:11:59Z",
+  "meal_id": null
+}
+```
+
+The model did not answer in time (`failed`, `timeout`; no answer, so `generated_by`, `model` and `generated_at` are `null`; the photo was sent, so it counted against the quota):
+
+<!-- type: model.NutritionRecognitionDraft -->
+```json
+{
+  "id": "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c82",
+  "state": "failed",
+  "failure_reason": "timeout",
+  "input_method": "photo_capture",
+  "consumed_at": "2026-12-07T19:30:00+01:00",
+  "timezone": "Europe/Berlin",
+  "meal_type": "dinner",
+  "language": "de-DE",
+  "items": [],
+  "clarifications": [],
+  "generated_by": null,
+  "model": null,
+  "generated_at": null,
+  "created_at": "2026-12-07T18:35:40Z",
+  "expires_at": "2026-12-08T18:35:40Z",
+  "meal_id": null
+}
+```
+
+The ready draft after 24 hours, as `GET /v1/nutrition/recognition/{id}` serves it (an `expired` tombstone: the five echoes, `generated_by`, `model`, `generated_at` and `failure_reason` are `null`; a `discarded` one is the same with `state` `discarded`):
+
+<!-- type: model.NutritionRecognitionDraft -->
+```json
+{
+  "id": "3e8f1c2a-5b7d-4a90-8c1e-6d2f4b9a7e10",
+  "state": "expired",
+  "failure_reason": null,
+  "input_method": null,
+  "consumed_at": null,
+  "timezone": null,
+  "meal_type": null,
+  "language": null,
+  "items": [],
+  "clarifications": [],
+  "generated_by": null,
+  "model": null,
+  "generated_at": null,
+  "created_at": "2026-12-07T18:41:12Z",
+  "expires_at": "2026-12-08T18:41:12Z",
+  "meal_id": null
+}
+```
+
+And after the confirm below (a `confirmed` tombstone, with the meal):
+
+<!-- type: model.NutritionRecognitionDraft -->
+```json
+{
+  "id": "3e8f1c2a-5b7d-4a90-8c1e-6d2f4b9a7e10",
+  "state": "confirmed",
+  "failure_reason": null,
+  "input_method": null,
+  "consumed_at": null,
+  "timezone": null,
+  "meal_type": null,
+  "language": null,
+  "items": [],
+  "clarifications": [],
+  "generated_by": null,
+  "model": null,
+  "generated_at": null,
+  "created_at": "2026-12-07T18:41:12Z",
+  "expires_at": "2026-12-08T18:41:12Z",
+  "meal_id": "d4f6a8b0-2c3e-4f50-9a1b-2c3d4e5f6a70"
+}
+```
+
+#### `POST /v1/nutrition/recognition/{id}/confirm` — save the corrected list as a meal
+
+**Body `NutritionRecognitionConfirm`** (the 64 KiB limit): the list the user ended with, not a diff against the draft.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `items` | `[NutritionRecognitionConfirmItem]` | **1 to 50** (`422` otherwise). An item the user removed is simply absent. |
+| `consumed_at`, `timezone`, `meal_type` | timestamp?, string?, string? | Optional: absent keeps the draft's. Valid as in `NutritionMealInput` (`422` otherwise). |
+| `name`, `notes` | string?, string? | Optional, as in `NutritionMealInput`; absent is `""`. |
+
+Each **`NutritionRecognitionConfirmItem`** is a meal item under the rules of `POST /v1/nutrition/meals` (**Nutrition food selection** above): `food_id`, `quantity` (positive), `unit` (**`g`, `ml`, `portion` or `serving` only**: the model's `glass`, `cup`, `piece` and the rest are never sent), `portion_id` (required for `portion` and `serving`, absent for `g` and `ml`) and an optional `language` (resolves the saved labels). Add **`draft_item_id`**: the `id` of the draft item the line came from, **absent or `null` for an item the user added** (the Swift mirror omits `nil`). A `draft_item_id` that is not an item of this draft, or one used twice, is `422`. It lets the server record per item whether the amount was confirmed unedited (D374); the wire carries no marker on the meal yet.
+
+For an item the app takes `quantity`, `unit` and `portion_id` from a candidate's `proposed_portion` (as the search's `default_portion` is used), or from the user's own choice in the portion picker. The server **recomputes everything from the chosen catalog records**: no weight, energy or nutrient the app or the draft showed is trusted.
+
+**What the server does** (Codex r1 on #334, H3): **one transaction under the account's lock** (the lock `DELETE …/{id}` and both withdrawals take). It checks that the draft is the account's, is `ready` and has `expires_at` later than the transaction's time, checks the health-data consent (the rule of `POST /v1/nutrition/meals`), saves the meal through the meal store's idempotent insert with the draft's `input_method` and **the draft's `id` as the meal's `client_request_id`**, replaces the draft with its `confirmed` tombstone (with `meal_id`) and commits. A crash before the commit leaves the draft `ready` and no meal; after it, both are written. **The races, as the app sees them:** a discard that committed first is `409 recognition_not_open` and no meal; a withdrawal (of `meal_photo` or of the health-data consent) that committed first is `404` and no meal; **a confirm that committed first** keeps the meal: a later `DELETE …/{id}` is `204` on the tombstone, and a later withdrawal deletes the tombstone, not the meal (a confirmed meal is a meal like any other).
+
+**Answers.** `201 NutritionMeal` for the first confirm; **`200 NutritionMeal` for a replay** (a second confirm of the same draft, from a dropped connection: the meal as it is stored now, including later edits, and nothing stored again; **a `confirmed` tombstone is a replay's `200` before any expiry check**, so a replay after `expires_at` still gets its meal). **`409 recognition_not_open`** when the draft is not `ready` (a `confirmed` one is the replay's `200`): it is `no_food`, `failed`, `expired` (also a confirm that arrives at or after `expires_at`, by a millisecond too) or `discarded`, and nothing is stored. `404` without a `code` for an unknown id, another account's, a draft a withdrawal deleted, a tombstone the 7-day clean-up already deleted, and while the diary gate is off. **The gates are those of `POST /v1/nutrition/meals` and no more**: the beta gate (`403 invite_required`), the diary gate (`nutrition.diary_enabled` or `nutrition.enabled`) and the health-data consent (`403 consent_required`; `warn` acts as `on`). Not the flag `nutrition.recognition`, not RYFT Plus, not the age rule and not the AI consent: no model is called, and the user's own suggestion can still be saved after the flag is turned off. A replay of a draft whose meal was deleted since is decided with the meal route's own rule for a deleted meal (D2 pins it); no second meal is ever made from one draft.
+
+<!-- type: model.NutritionRecognitionConfirm -->
+```json
+{
+  "items": [
+    {"draft_item_id": "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d51", "food_id": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01", "quantity": 1, "unit": "portion", "portion_id": "5d0b8c1e-2f47-4a6b-8e13-91c2d4e5f602", "language": "de-DE"},
+    {"draft_item_id": null, "food_id": "9d4e6f80-1b2c-4d3e-8f50-7a8b9c0d1e09", "quantity": 30, "unit": "g", "language": "de-DE"}
+  ],
+  "name": "Abendessen"
+}
+```
+
+The user changed the apple to a small one (the draft proposed a medium one, so this line is edited and keeps its `draft_item_id`), removed the wine and the quark, and added walnuts by search (`draft_item_id` `null`). `201`, the saved meal (`input_method` `photo_capture`, `client_request_id` the draft's `id`; the energy values are the catalog's, an example):
+
+<!-- type: model.NutritionMeal -->
+```json
+{
+  "id": "d4f6a8b0-2c3e-4f50-9a1b-2c3d4e5f6a70",
+  "client_request_id": "3e8f1c2a-5b7d-4a90-8c1e-6d2f4b9a7e10",
+  "consumed_at": "2026-12-07T18:30:00Z",
+  "timezone": "Europe/Berlin",
+  "local_date": "2026-12-07",
+  "meal_type": "dinner",
+  "input_method": "photo_capture",
+  "name": "Abendessen",
+  "notes": "",
+  "revision": 1,
+  "created_at": "2026-12-07T18:44:30Z",
+  "updated_at": "2026-12-07T18:44:30Z",
+  "items": [
+    {
+      "id": "e7f8091a-2b3c-4d4e-8f50-6172839405a1",
+      "food_id": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01",
+      "food_name": "Apfel, roh, mit Schale",
+      "brand": "",
+      "quantity": 1,
+      "unit": "portion",
+      "portion_id": "5d0b8c1e-2f47-4a6b-8e13-91c2d4e5f602",
+      "portion_label": "1 kleiner Apfel",
+      "portion_short_label": "Klein",
+      "weight_g": 149,
+      "volume_ml": null,
+      "nutrients": {"energy_kcal": {"amount": 77.48, "unit": "kcal", "source_id": "c4d5e6f7-0818-4a2b-9c3d-4e5f60718293", "reference_amount": 100, "reference_unit": "g", "method": "fdc:1008", "quality": "source_reported"}},
+      "sources": [{"id": "c4d5e6f7-0818-4a2b-9c3d-4e5f60718293", "provider": "usda", "external_id": "171688", "dataset_version": "SR Legacy 2018-04", "source_url": "https://fdc.nal.usda.gov/food-details/171688/nutrients", "license_identifier": "CC0-1.0"}],
+      "calculation_version": 1,
+      "created_at": "2026-12-07T18:44:30Z"
+    },
+    {
+      "id": "f8091a2b-3c4d-4e5f-9061-728394a5b6c2",
+      "food_id": "9d4e6f80-1b2c-4d3e-8f50-7a8b9c0d1e09",
+      "food_name": "Walnüsse",
+      "brand": "",
+      "quantity": 30,
+      "unit": "g",
+      "weight_g": 30,
+      "volume_ml": null,
+      "nutrients": {"energy_kcal": {"amount": 196.2, "unit": "kcal", "source_id": "d5e6f708-1929-4b3c-8d4e-5f6071829304", "reference_amount": 100, "reference_unit": "g", "method": "fdc:1008", "quality": "source_reported"}},
+      "sources": [{"id": "d5e6f708-1929-4b3c-8d4e-5f6071829304", "provider": "usda", "external_id": "170187", "dataset_version": "SR Legacy 2018-04", "source_url": "https://fdc.nal.usda.gov/food-details/170187/nutrients", "license_identifier": "CC0-1.0"}],
+      "calculation_version": 1,
+      "created_at": "2026-12-07T18:44:30Z"
+    }
+  ]
+}
+```
+
+#### `GET /v1/nutrition/recognition/{id}` and `DELETE /v1/nutrition/recognition/{id}`
+
+**`GET`** is the account's own draft, in whatever state it is now (a tombstone is `200` with `state` `expired`, `confirmed` or `discarded`); **another account's id, an unknown id and a tombstone older than 7 days are `404`** without a `code`. It needs the beta gate (`403 invite_required`) and nothing else: reading one's own draft needs no flag, no Plus and no consent, which is what lets the app show a draft after the flag is turned off. After a withdrawal of the AI consent for `meal_photo` or of the health-data consent every draft of the account is gone and `GET` answers `404`.
+
+**`DELETE`** answers **`204` for any well-formed id**, another account's included (which it does not touch), also with the flag off, without Plus, without either consent and **outside the beta gate** (never `invite_required`): erasing one's own data needs none of them. A malformed id is `404`. It turns the account's own `ready`, `no_food` or `failed` draft into a `discarded` tombstone at once (items, every text and the request's echoes gone); a tombstone stays as it is (a `confirmed` one keeps its `meal_id`, and the meal is deleted with `DELETE /v1/nutrition/meals/{id}`). Repeating it is `204`. The app deletes a draft when the user leaves the review without saving.
+
+#### Data rights, cost (D374)
+
+Drafts belong to the account: `DELETE /v1/me` deletes them, a merge drops the source account's, and **a withdrawal of the AI consent for `meal_photo` or of the health-data consent deletes every draft of the account** (the coach's notes and the coach's choice are untouched by the first, and both AI choices stay as they were after the second, **but the second replaces `ai_consents.meal_photo.revision`**, **The AI consent** below). A confirmed meal is a meal like any other: it is in `GET /v1/me/nutrition-export` with its `input_method`. **The app's export does not list drafts** (D374): a draft is a model's suggestion that lives at most 24 hours, and the user's decision, the confirmed meal, is in the nutrition export; **the operator's access export (Art. 15) is captured when the operator runs it** (on the day the request is verified): it lists what exists then (open drafts with their text, tombstones, admission rows through the same filter, so a row older than 24 hours appears without its echoes whether or not it ever got a draft, the AI choice per purpose and the quota counters) and the categories with their retention, and **nothing is held back from expiry, withdrawal, discard or deletion for it** (it reads the drafts as `GET` serves them, so a draft that expired before the run appears as its tombstone; the clean-up runs at least hourly; D374). No log line, trace attribute, queue message or error body carries image bytes, a label or any other text from the model's answer. Tokens and cost are counted per call and per account, never per account in a metric label; the user sees no cost.
+
+#### What the app does
+
+- **Offer the photo log only while all of these hold**: `flags["nutrition.recognition"]` and the diary flag are `true` in the last `GET /v1/config`, `plus.features["nutrition.photo"]` is a key (an absent key: not offered; the compiled default is off) and, when its value is `true`, `GET /v1/me` → `plus.active` is `true` (else the Plus introduction, only while `flags["plus.enabled"]` says), and the user is at least 19 by their birth year. The server decides again at every request.
+- **The first time the user opens the photo log**, while it is otherwise available, ask the AI consent for the purpose `meal_photo` (**`POST /v1/me/ai-consent`**): never at sign-up, never in the same sheet as the coach's ask or the health-data consent, two buttons of equal weight. The text says what is sent (the photo and the language), to whom, that the photo is not kept and that the draft's text lives 24 hours. A `403 ai_consent_required` sends the user to that screen.
+- Send **upright, metadata-free pixels, 1568 px on the long edge**, one photo per request, one `client_request_id` per photo (never the zero UUID). Send `language` as a tag of `de` or `en` (`de-DE`, `en`) and a `market` only from the ISO list the user's region gives. **Send `ai_consent_revision`**: `GET /v1/me` → `ai_consents.meal_photo.revision` as read when the user took or chose the photo (offer no photo without one: a `null` `ai_consents` means no photo log). Keep the request open for up to 45 s; **a connection that drops before then is sent again with the same `client_request_id`, one still open at 45 s is abandoned and not sent again**: say "not available right now" and offer "try again", which is a new request with a new `client_request_id` (it may count against the quota; the abandoned one may have counted too).
+- **One rule for every `503` on this route.** D2 writes an admission row (unique on the account and `client_request_id`) with the quota count before the request leaves. After **any** `503` (a replay while the first request is still being answered: `Retry-After: 5`; a busy decode slot or an unreachable coach: at most 10; a closed gateway switch: at least 60) **send the same request again (the same `client_request_id`) after `Retry-After`, as long as that resend starts within 45 s of the first send**; past that stop and say "not available right now". A `Retry-After` of 60 or more therefore stops the app at once.
+- **`403 app_attest_required` is the one exception** (Codex r2 on #334): row 1 refuses before anything is read, admitted, sent or counted, so App Attest's rule applies (**App Attest → The app's rules**): renew the token, then send **the same request once more**, the same body with the same `client_request_id` and the same `ai_consent_revision`, **as long as that resend starts within 45 s of the first send**. Refused again, or past 45 s: stop, say "not available right now" and offer "try again" (a new request with a new `client_request_id`).
+- **After any other `403`, and after any `409`, from this route never send that `client_request_id` again.** A **`403 ai_consent_required`** (or **`403 consent_required`**) can also arrive for a request that passed the gates: the user withdrew the grant while the model was being called. Nothing was stored, the photo counted; show the screen the `code` names and let the user decide. After a new grant (or a **`409 consent_changed`**, nothing sent or counted) read `GET /v1/me` and let the user take or choose the photo again: a new `client_request_id` and the revision just read. The app never resends a photo the user did not just take or choose.
+- **Draft texts are plain text**: show `label`, `assumptions`, `alternatives`, `clarifications` and candidate names with data detectors off (links and phone numbers not tappable). On a tombstone, `input_method`, `consumed_at`, `timezone`, `meal_type` and `language` are `null`: read them only on `ready`, `no_food` and `failed`.
+- Show the review as **an AI suggestion** (label it, as the coach's note is labelled): the items with their label, amount, `assumptions` and a mark on `low` confidences; the user removes an item, adds one by search, changes an amount or the food. `clarifications` are hints on the same screen, never a step that blocks the confirm. An item with `candidates: []` offers the search and a private food. **Never compute, add up or show a nutrient from anywhere but `proposed_portion` and the catalog's own previews**; the totals are the saved meal's.
+- `no_food`, `failed` and an unknown `state`: say that nothing could be recognised and offer another photo or logging by hand; for `failed` with `timeout` or `provider_error` also "try again" (**a new request**, with a new `client_request_id`; it counts against the quota). `expired`: say the suggestion has expired.
+- `429 recognition_quota`: say the photo log is used up for now and offer search; no automatic retry (wait at least `Retry-After`). `503`: not now; the one rule above (resend the same request after `Retry-After` while the resend starts within 45 s of the first send, else stop).
+- Confirm with the list as the user left it: one `POST …/confirm`, once; on a dropped connection send it again unchanged (a replay is `200`). After a `409 recognition_not_open` read the draft with `GET` and say what happened.
+- **Old builds** never call the routes and ignore `ai_consents`. A build that does not know the four new codes reads them as no `code` and falls back to the status (`403`: a built-in refusal, `409`: a conflict, `422`, `429`: wait `Retry-After`).
+
 ## Endpoints
 
 | Method | Path | Service | Returns |
@@ -1188,6 +1654,7 @@ and send the same pages again once that is resolved.
                      "quiet_hours": { "from": "22:30", "to": "07:00" } },
   "beta_access": true,
   "consent": { "policy_version": "2026-10-20", "granted_at": "2026-10-20T09:12:44Z" },
+  "ai_consent": null, "ai_consent_revision": null, "ai_consents": null,
   "birth_year": 1990, "max_hr_source": "estimated", "account_hint": null,
   "goal": null, "sex": null, "weight_kg": null, "weight_source": null, "weight_measured_at": null,
   "sources": [ { "name": "Tim's Apple Watch", "bundle_id": "com.apple.health.81E2…", "kinds": ["energy", "hr", "hrv", "resp", "sleep", "spo2", "workout"], "last_seen": "2026-10-20T06:58:00Z",
@@ -1217,7 +1684,8 @@ The user is created on the first authenticated request with `tz = Europe/Berlin`
 | `beta_access` | bool | The account redeemed an invite code (or existed before the gate). Without it, and with the gate on, other routes answer `403 invite_required`. |
 | `consent` | `Consent?` | The latest consent to health-data processing that was not withdrawn: `{policy_version, granted_at}`; `null` when there is none. Syncing needs `policy_version` to equal `GET /v1/config` → `privacy_policy_version`. |
 | `ai_consent` | `AIConsent?` | **The AI consent (D367; not served yet).** The account's current choice about the coach's model: `{choice, policy_version, decided_at}`. `null` = never asked (the default, and every account today). **Always present** from the implementing server on (`null` or an object); absent from a server before it: decode as optional, absent means `null`. `choice` is `granted` or `declined` (**open** in responses: show an unknown value like `declined`, the safe reading). Separate from `consent`: the health-data consent never grants this, and a withdrawal of it does not change it. See **The AI consent** below (`POST /v1/me/ai-consent`). |
-| `ai_consent_revision` | string? | **The AI choice's revision (D367, Codex r1 on #330; not served yet).** An opaque string (at most 64 characters; a random value, never derived from anything) that **exists before the first choice** and is replaced by every accepted choice, `granted` or `declined`. The AI consent screen sends it back with a `granted` (`AIConsentPost.revision`); never parse, compare or store it beyond the screen. **Always present** from the implementing server on; `null` from every server before the coach service (C2), and absent before this field: then no `granted` can be sent. |
+| `ai_consent_revision` | string? | **The AI choice's revision (D367, Codex r1 on #330; not served yet).** An opaque string (at most 64 characters; a random value, never derived from anything) that **exists before the first choice** and is replaced by every accepted choice, `granted` or `declined`. The AI consent screen sends it back with a `granted` (`AIConsentPost.revision`); never parse, compare or store it beyond the screen. **Always present** from the implementing server on; `null` from every server before the coach service (C2), and absent before this field: then no `granted` can be sent. **Both `ai_consent` and `ai_consent_revision` mean the `coach` purpose, exactly as before** (D372): they equal `ai_consents.coach`'s choice and revision. |
+| `ai_consents` | `{string: AIConsentPurposeState}?` | **The AI consent per purpose (D372; not served yet).** One entry per purpose the server knows (`coach` and `meal_photo` today; the **keys are open**: ignore one you do not know, and a purpose that is not a key was never offered): `{choice, policy_version, decided_at, revision}`. `choice` is `granted` or `declined` (**open**: show an unknown value like `declined`) and `null` while the purpose was **never asked**, with `policy_version` and `decided_at` `null` then; `revision` is **always a string**, exists before the first choice, and is replaced by every accepted choice **of that purpose** (a `declined` for one purpose never makes a pending `granted` for the other fail). **Always present** from the implementing server on (D2: an object with both keys); **`null` from every server before it, and so from every server today**, and absent before this field: decode as optional, read `null` and absent as "no per-purpose state" and **fall back to `ai_consent` and `ai_consent_revision` for the coach**; offer no `granted` for `meal_photo` without an `ai_consents.meal_photo.revision`. See **The AI consent** below. |
 | `birth_year` | int? | For the max-HR estimate; nothing finer is stored. `PATCH /v1/me` accepts 1920 to the current year − 16. |
 | `max_hr_source` | string | `default` (190, nothing known), `estimated` (208 − 0.7 · age, Tanaka, from `birth_year`), `manual` (set with `PATCH`). Closed enum. |
 | `sources` | `[UserSource]` | Apps and devices that sent data in the last 30 days, newest first: `name` (HealthKit source name), `bundle_id` (string?, when the app sent it), `kinds` (closed enum, sorted: `energy`, `hr`, `hrv`, `resp`, `sleep`, `spo2`, `steps`, `workout`; `hr` covers heart rate, resting heart rate and VO₂max; from D304 `energy` also covers `basal_energy` and `hr` also `heart_rate_recovery`, and `body_mass` adds no kind, so a source that sends only `body_mass` is not listed in `sources` at all; the `kinds` enum does not change), `last_seen` (the latest record's time), `samples_7d` (see below), `origin` (see below). `[]` when nothing arrived. |
@@ -2171,7 +2639,7 @@ A server without product IDs configured (local compose, or before the owner has 
 | `plus.features` | `{string: bool}` | **The feature map**: per feature, whether it needs Plus (`true`) or is free (`false`). Keys are **open** (a later version adds features); a feature that is not a key is one this server does not offer: hide it. The app asks this map, never a list of its own. Today `coach.note`, `coach.weekly_review`, `coach.proposals`, `coach.ask` and `nutrition.photo`, all `true`. The server's configuration, changeable without a release; the server gates by the same map (`403 plus_required`). |
 
 **Whether a feature is usable** is three things together: the feature's own flag (`coach.enabled` for the coach's
-features; the photo meal's flag, which its own contract names), the feature map, and the account: a feature whose map value is
+features; `nutrition.recognition` for the photo meal, D370), the feature map, and the account: a feature whose map value is
 `true` needs `GET /v1/me` → `plus.active`. The map says nothing about the free parts: the loop, the brief, the
 guardrails, the targets and the history are never in it (D362). Neither `product_ids` nor anything else in the config
 holds a price, a currency or a product name: StoreKit gives them, localised by Apple.
@@ -2194,6 +2662,7 @@ user and flag, so raising a rollout only adds users. The operator sets flags
 | `train.enabled`, `sleep.planner` | on (100 %) |
 | `today.redesign`, `push.enabled`, `physiology.card`, `train.import`, `analytics.enabled`, `connect.garmin` | off (enabled, 0 %: on only for allow-listed testers) |
 | `coach.enabled` | off (enabled, 0 %, an empty allow-list; seeded since migration 0014; D366–D368). Gates **every call to a language model**, `CoachBrief.plus`, `POST /v1/coach/note` and a `granted` AI choice (`POST /v1/me/ai-consent`); not the exports (`GET /v1/coach/notes`) and not a `declined`. It is one of eleven gates (`docs/COACH.md` → The gates) |
+| `nutrition.recognition` | off (enabled, 0 %, an empty allow-list: **alpha testers only**, no percentage rollout without a new decision; seeded by D2's migration, so a server before it omits the key; D370; not served yet). Gates meal recognition from a photo: `POST /v1/nutrition/recognition/image` (with the diary gate) and a `granted` AI choice for the purpose `meal_photo`; not `GET`, `confirm` or `DELETE` of a draft and not a `declined` |
 | `nutrition.enabled` | off (enabled at 0% with the existing protected pilot allow-list) |
 | `nutrition.diary_enabled` | off (disabled at 0% until the diary cohort is authorized) |
 | `recovery.checkin` | off (enabled, 0 %: on only for allow-listed testers, and only after a published privacy version names the check-in; no percentage rollout without a new decision; served from 2026-11-27, D295) |
@@ -2214,6 +2683,8 @@ on the allow-list when Plus is computed, never through the rollout percentage; r
 its sandbox Plus at the next read. A server without it omits the key: use the compiled default, off.
 
 `coach.enabled` (D366–D368; not served yet) is the kill switch of the coach's model features: the daily note first, the weekly review and Ask later. While it is off for the account, `GET /v1/coach/brief` serves `plus` `null`, `POST /v1/coach/note` and a `granted` choice of `POST /v1/me/ai-consent` answer `404` without a `code`, and the server calls no model for the account. **The note also needs `today.recommendation`** (the brief's flag): with that off, `POST /v1/coach/note` answers `404` too and no note is written, since the account cannot read the brief it belongs to. It does **not** gate the brief itself (that is `today.recommendation`), `GET /v1/coach/notes` (the export), a `declined` choice (a withdrawal never fails), `GET /v1/me` → `ai_consent` or the deletions a withdrawal triggers. Turning it off stops new work and deletes nothing; a note already stored is still exported. The flag on is not enough: a birth year that makes the user at least 19, the feature map (`coach.note` a key of `plus.features`, and RYFT Plus when its value is `true`: `403 plus_required`), the health-data consent, the AI consent and the budgets are separate gates, reported by `plus.unavailable_reason`. The app shows the note, its introduction and the first ask for the AI consent only while the flag is `true` in its last answer **and** `CoachBrief.plus` is not `null`; the flag is the app's first read, `plus` the server's. **Profile → Privacy shows the AI choice whenever `User.ai_consent` is not `null`, whatever this flag or Plus says** (Art. 7(3): a user who said yes can always say no, and the notes are deleted with it). A server without the key: use the compiled default, off.
+
+`nutrition.recognition` (D370; not served yet) is the switch of the photo meal. While it is off for the account, `POST /v1/nutrition/recognition/image` and a `granted` choice of `POST /v1/me/ai-consent` with the purpose `meal_photo` answer `404` without a `code` (nothing read, recorded or sent), and the app shows no photo log. It does **not** gate `GET /v1/nutrition/recognition/{id}`, `POST /v1/nutrition/recognition/{id}/confirm` (the user's own suggestion can still be saved after the flag is turned off; the diary gate and the health-data consent still apply), `DELETE /v1/nutrition/recognition/{id}` (erasing one's own data needs no flag), a `declined` choice of any purpose, `GET /v1/me` → `ai_consents` or the deletions a withdrawal triggers. Turning it off stops new photos and deletes nothing; an open draft lives out its 24 hours and can be confirmed or deleted. The flag on is not enough: the diary gate (`nutrition.diary_enabled` or `nutrition.enabled`), an age of at least 19, the feature map (`plus.features["nutrition.photo"]` a key, and RYFT Plus when its value is `true`: `403 plus_required`), the health-data consent, the AI consent for `meal_photo` and the quota are separate gates, in the order of **Nutrition → Meal recognition from a photo**. The app offers the photo log only while the flag is `true` in its last answer, the diary flag is, and `plus.features` has `nutrition.photo`; the server decides again at every request. **Profile → Privacy shows the photo meal's AI choice whenever `User.ai_consents.meal_photo.choice` is not `null`, whatever this flag or Plus says.** A server without the key: use the compiled default, off.
 
 `age.enabled` (D336; not served yet) gates RYFT Age ([`GET /v1/age`](#get-v1age--ryft-age-d333d336-served-behind-the-flag)): while it is off for the account the route answers `404` without a `code`, the server computes and stores nothing for it, and the app shows no RYFT Age entry. The endpoint checks it too, so the app offers RYFT Age only while it is `true` in the last answer. Turning it off keeps the account's weekly values stored (unread, unwritten); they are available on request. A server without it omits the key: use the compiled default, off. The flag does not depend on RYFT Plus, and on is not enough: the account also needs a consent to a privacy version that names RYFT Age (`403 consent_required`) and a birth year that makes it at least 19 in the calendar year of `window.to` (`unavailable`). **The flag does not gate the per-day values** `DailyScore.heart_zone_minutes` and `hr_minutes_awake`: they are a day measure of their own for consenting adults (`DailyScore` → rule below), served whatever the flag says.
 
@@ -2392,7 +2863,7 @@ one than the user's newest grant, becomes the current consent. `409 consent_chan
 withdrawal of the account was recorded after this request read it: nothing is recorded (Errors; D319). `DELETE` withdraws it (`204`, also when there was none): from then on
 `POST /v1/sync` answers `403 consent_required`, at once, and no day is scored any more
 (stored scores stay readable). Withdrawing deletes nothing, **with two exceptions (D336, not served yet): it erases the RYFT Age weekly values** (`GET /v1/age` → `history`, derived data that a withdrawal would otherwise leave stored and unreadable, since `GET /v1/age` answers `403` without a consent that names RYFT Age), **and it strips `heart_zone_minutes` and `hr_minutes_awake` from the account's stored day rows** (`DailyScore.heart_zone_minutes`, `hr_minutes_awake` and the same two keys in `details`; they are `null` / absent from the next read on, and the rest of the day is untouched). A grant to a version that does not name RYFT Age strips the two values too (the server's sweep), and the app sends `POST /v1/recompute` after a later grant to a version that names it; the
-app offers export and deletion next to it (`DELETE /v1/me`), and the export of those values first. **A withdrawal also deletes the coach's decision log** (D361: `GET /v1/coach/decisions` is `[]` from then on; the log exists only under a consent to a version that names it), so the app offers that export before a withdrawal too. **A withdrawal also deletes the coach's notes** (D367, not served yet: `GET /v1/coach/notes` is `[]` from then on, and the note work still pending is dropped); the AI choice (`User.ai_consent`) stays as it was, and no note is written again until a consent to the version in force is recorded. Every grant and withdrawal
+app offers export and deletion next to it (`DELETE /v1/me`), and the export of those values first. **A withdrawal also deletes the coach's decision log** (D361: `GET /v1/coach/decisions` is `[]` from then on; the log exists only under a consent to a version that names it), so the app offers that export before a withdrawal too. **A withdrawal also deletes the coach's notes** (D367, not served yet: `GET /v1/coach/notes` is `[]` from then on, and the note work still pending is dropped); the AI choice (`User.ai_consent`) stays as it was, and no note is written again until a consent to the version in force is recorded. **A withdrawal also deletes every meal recognition draft** (D372, D374, not served yet: `GET /v1/nutrition/recognition/{id}` is `404` from then on, and a photo log in progress ends); both AI choices (`User.ai_consents`) stay as they were, **but `ai_consents.meal_photo.revision` is replaced** (a photo request carries the revision it was taken under, so one from before the withdrawal answers `409 consent_changed` for good; **Nutrition → Meal recognition from a photo**). Every grant and withdrawal
 is kept with its time, policy version and app version.
 
 ### `POST /v1/me/ai-consent` — the AI consent (D367; not served yet)
@@ -2418,15 +2889,34 @@ A `declined` as the Swift mirror sends it without a revision, and one with a rev
 { "choice": "declined", "policy_version": "2027-01-15", "app_version": "1.3.0 (58)", "revision": 7 }
 ```
 
-**The revision (Codex r1 on #330).** The account's AI choice has one revision, `User.ai_consent_revision`. It exists before the first choice (an account that was never asked has one too), and **every accepted choice replaces it**: a `granted`, a `declined`, and a `declined` that repeats a `declined`. A `granted` is recorded only when its `revision` equals the current one, **compared at the write, in the statement that records the choice** (no read-then-write window): so a `granted` from a screen that was read before any later choice, from this device or another, delayed or replayed, never records anything and never undoes a `declined`.
+**The purpose (D372, not served yet).** The AI choice is **per purpose**: `coach` (the coach's model features) and `meal_photo` (meal recognition from a photo, **Nutrition → Meal recognition from a photo**), each **off by default**, each with its own policy version and its own revision, so a user may say yes to one and no to the other. `AIConsentPost` gains the optional **`purpose`**: a **closed** request enum, `coach` or `meal_photo`; **absent or `null` means `coach`**, so every build that exists keeps its meaning; any other value (an empty string, another case, a purpose a later server adds, and **a non-string**: a number, an object, an array or a boolean) is **`422`**, a `declined` too: **a `declined` with an unknown purpose is `422`, not `204`** (there is no such purpose to decline, and a `204` would pretend a withdrawal was recorded). The server reads the key as raw JSON, as it does `revision`, so a non-string is a `422` and never a `400`. The key may be absent: the Swift mirror omits it when `nil`. The `revision` a `granted` sends is that purpose's: `User.ai_consents[purpose].revision` (for `coach` also `ai_consent_revision`, the same value). `User.ai_consent` and `User.ai_consent_revision` keep meaning the `coach` purpose, unchanged. A `granted` for `meal_photo`, and the same for a `declined`:
+
+<!-- type: model.AIConsentPost -->
+```json
+{ "choice": "granted", "policy_version": "2027-01-15", "app_version": "1.3.0 (58)", "revision": "Kd82nQp4WxT7", "purpose": "meal_photo" }
+```
+
+<!-- type: model.AIConsentPost -->
+```json
+{ "choice": "declined", "policy_version": "2027-01-15", "app_version": "1.3.0 (58)", "purpose": "meal_photo" }
+```
+
+**The revision (Codex r1 on #330).** The account's AI choice has one revision **per purpose**; for `coach` it is `User.ai_consent_revision`. It exists before the first choice (an account that was never asked has one too), and **every accepted choice of that purpose replaces it** (a choice for the other purpose leaves it alone): a `granted`, a `declined`, and a `declined` that repeats a `declined`. A `granted` is recorded only when its `revision` equals the current one, **compared at the write, in the statement that records the choice** (no read-then-write window): so a `granted` from a screen that was read before any later choice, from this device or another, delayed or replayed, never records anything and never undoes a `declined`.
 
 **What the server accepts.**
 
 | `choice` | Answer |
 | --- | --- |
-| any | `401`, or `403 app_attest_required`, as on every route (Conventions); a body that is not JSON, or has an unknown field, is `400`; a `choice` other than `granted` or `declined` is `422` |
-| `declined` | **Always `204`**: whatever `flags["coach.enabled"]` says, outside the beta gate (never `invite_required`), without a policy check (any `policy_version` is recorded as sent) and **without a revision check** (a `revision` of any JSON type or length, or none, is accepted and not read; the revision is replaced). Repeating the current choice is `204` too. After a `granted` it is the withdrawal: **the server calls no model for the account from then on** (no request for the account's pending work is sent after this `204`, retries included, and a request already sent before it stores nothing; `docs/COACH.md` → The gates → Bound at dispatch), **and deletes the account's coach notes and the note work still pending** in one transaction (`GET /v1/coach/notes` is `[]`). |
+| any | `401`, or `403 app_attest_required`, as on every route (Conventions); a body that is not JSON, or has an unknown field, is `400`; a `choice` other than `granted` or `declined` is `422`, and so is a `purpose` other than `coach` or `meal_photo` (**a `declined` too**; D372) |
+| `declined` | **Always `204`** (for either purpose, and for no purpose, which is `coach`; an unknown purpose is `422`, as in the row above): whatever `flags["coach.enabled"]` (or, for `meal_photo`, `flags["nutrition.recognition"]`) says, outside the beta gate (never `invite_required`), without a policy check (any `policy_version` is recorded as sent) and **without a revision check** (a `revision` of any JSON type or length, or none, is accepted and not read; the revision is replaced). Repeating the current choice is `204` too. After a `granted` it is the withdrawal: **the server calls no model for the account from then on** (no request for the account's pending work is sent after this `204`, retries included, and a request already sent before it stores nothing; `docs/COACH.md` → The gates → Bound at dispatch), **and deletes the account's coach notes and the note work still pending** in one transaction (`GET /v1/coach/notes` is `[]`). |
 | `granted` | The beta gate first (`403 invite_required`). `404` without a `code` while `flags["coach.enabled"]` is off for the account (nothing recorded). `422` when the account's birth year does not make the user at least 19 in the account's local year (`local year − birth_year ≥ 19`; no birth year fails it too), **or** `policy_version` is not the privacy version in force (`GET /v1/config` → `privacy_policy_version`), **or** the version in force does not name the coach (`model.NamesCoachAI`, empty until the privacy version that names Vertex AI as the route, the data sent and the notes with their retention is published; D367). `409 consent_changed` when `revision` is not the account's current `ai_consent_revision` at the write (another choice was accepted after the screen read it; D319's rule, D367): nothing is recorded; read `GET /v1/me` and let the user answer again. The app still sends a `granted` only as the direct answer to the screen, once, never queued and never retried on its own (a retry would carry a spent revision and get `409`). Otherwise `204`, `User.ai_consent` is `{choice: "granted", …}` at once, and `ai_consent_revision` is a new one. |
+
+The two rows are the `coach` purpose's (the default). **The purpose `meal_photo` differs in exactly these ways (D372; not served yet):**
+
+- **`granted`:** the same order and rules, with the purpose's own values: `404` without a `code` while **`flags["nutrition.recognition"]`** is off for the account (nothing recorded); `422` when the version in force does not name meal photos (**`model.NamesMealPhotoAI`**, a policy list D2 adds next to `NamesCoachAI`, **empty until the privacy version that names meal photos is published** (Vertex AI as the route, the photo not kept, drafts kept 24 hours, after the lawyer has confirmed a consent per purpose as the basis), so **no `granted` for `meal_photo` is accepted by any server until then**); the age rule and the policy version in force as for `coach`; `409 consent_changed` when `revision` is not the account's current `ai_consents.meal_photo.revision` at the write. Otherwise `204`, `ai_consents.meal_photo` is `{choice: "granted", …}` at once with a new `revision`; the `coach` entry, `ai_consent` and `ai_consent_revision` do not change.
+- **`declined`:** a withdrawal after a `granted`. **The server makes no photo call for the account from then on** (the gateway checks the choice again at dispatch, D368's bound-at-dispatch rule) **and deletes every recognition draft of the account in the same transaction** (`GET /v1/nutrition/recognition/{id}` is then `404`). **A photo request already in flight stores nothing:** the draft is stored only under the account's lock and only while the request's admission row and both admitting grants (the `meal_photo` AI grant and the health-data grant) are still current; otherwise nothing is stored, the call still counts against the quota, and that request is answered `403 ai_consent_required` (`403 consent_required` for the health-data grant). **The photo request names the revision it was taken under** (`NutritionRecognitionImagePost.ai_consent_revision`, the `meal_photo` revision the app read): every choice for this purpose replaces it, so a request from before a withdrawal and a new grant answers `409 consent_changed` and sends nothing. The coach's notes and the coach choice are untouched, and a `declined` for `coach` leaves the photo choice and the drafts untouched.
+- **A withdrawal of the health-data consent** (`DELETE /v1/me/consent`) also deletes every recognition draft (and a request in flight stores nothing, as above), and leaves **both** AI choices as they were (as it leaves `ai_consent`, D367), **but replaces `ai_consents.meal_photo.revision`** (Codex r1 on #334, H2; the `choice` stays, `ai_consent_revision` and `ai_consents.coach` do not change; **a grant of the health-data consent replaces it too**): a photo request carries the revision it was taken under, so one from before the withdrawal can never be admitted again, and a `granted` screen for `meal_photo` that was read before it gets `409 consent_changed` and reads `GET /v1/me` again, as after any other choice.
+- **An account merge** (the operator's `POST /v1/admin/users/{id}/merge-into/{to}`; never the app) keeps the target account's choice per purpose and drops the source's choices and drafts: nothing the source granted carries over, and no draft moves.
 
 A `granted` counts **for a feature** only while its `policy_version` is one the server lists as naming that feature (`model.NamesCoachAI`, per feature: the daily note first; the weekly review, Ask and meal recognition each need a version that names them, D367): a later privacy version that changes the coach's processing takes the older versions out, the note's `plus.unavailable_reason` becomes `ai_consent_required` and the app asks again. The AI choice neither replaces the health-data consent nor RYFT Plus, and neither of them grants it: each is a gate of its own (`docs/COACH.md` → The gates).
 
@@ -2439,6 +2929,31 @@ A `granted` counts **for a feature** only while its `policy_version` is one the 
 
 **The date and the version above are examples**: the privacy version that names the coach is not published, so no `granted` is accepted by any server today.
 
+**`User.ai_consents` (D372).** One `AIConsentPurposeState` per purpose: `choice`, `policy_version`, `decided_at` (`null` while the purpose was never asked) and `revision` (always a string). A `granted` for `meal_photo` as `GET /v1/me` serves it afterwards (the revision is the one **after** the choice, and differs from the one the `granted` carried):
+
+<!-- type: model.AIConsentPurposeState -->
+```json
+{ "choice": "granted", "policy_version": "2027-01-15", "decided_at": "2027-01-18T07:30:02Z", "revision": "Rm5xH8cL1vB6" }
+```
+
+A purpose that was never asked, with the revision a first `granted` must carry:
+
+<!-- type: model.AIConsentPurposeState -->
+```json
+{ "choice": null, "policy_version": null, "decided_at": null, "revision": "Kd82nQp4WxT7" }
+```
+
+The map in `GET /v1/me`, from the implementing server on (a coach `granted` and a photo choice never asked; `ai_consent` and `ai_consent_revision` are the coach's, as they were):
+
+<!-- type: model.User shape -->
+```json
+{ …, "ai_consent": { "choice": "granted", "policy_version": "2027-01-15", "decided_at": "2027-01-18T07:12:30Z" }, "ai_consent_revision": "Yq3v9TzKmP2w",
+  "ai_consents": { "coach": { "choice": "granted", "policy_version": "2027-01-15", "decided_at": "2027-01-18T07:12:30Z", "revision": "Yq3v9TzKmP2w" },
+                   "meal_photo": { "choice": null, "policy_version": null, "decided_at": null, "revision": "Kd82nQp4WxT7" } }, … }
+```
+
+Every server before the implementing change serves `"ai_consents": null` (the key is there, the value is `null`; `GET /v1/me`'s first example), which the app reads as "no per-purpose state": it keeps using `ai_consent` and `ai_consent_revision` for the coach and offers no `meal_photo` choice.
+
 **What the app does.**
 
 - **Read `GET /v1/me` when the screen opens** (the ask and Profile → Privacy alike) and send its `ai_consent_revision` with a `granted`; never a revision kept from an earlier screen. On `409 consent_changed` read `GET /v1/me` again and show the choice as it now is. Without an `ai_consent_revision` (`null` or absent: a server before C2) offer no `granted`.
@@ -2446,6 +2961,9 @@ A `granted` counts **for a feature** only while its `policy_version` is one the 
 - Show **two buttons of the same style, size and order weight, none preselected**, with no default and no timer. The text says what is sent (the brief's numbers and the last weeks' codes, never anything the user typed), to whom (Anthropic's model Claude, called through Google Cloud's Vertex AI on its EU endpoint; the details are the privacy text's), what is stored (the notes, 90 days; D366, the owner's decision of 2026-12-04; word it as the published privacy text does) and that the answer can be changed at any time in Profile → Privacy. Nothing else in the app changes with the answer, and the brief is complete without the note.
 - A `declined` is recorded too (`POST` with `declined`), so no device asks again; the choice is changed in Profile → Privacy, where both buttons stay available. Offer the export of the notes (`GET /v1/coach/notes`) before a `declined` that follows a `granted`.
 - `404` without a `code` to a `granted`: the coach is off for the account; show nothing and drop the choice. `422`: the privacy version in force does not name the coach yet; show nothing, do not loop, and re-read `GET /v1/config`.
+- **The purpose `meal_photo` (D372).** Send `purpose` `meal_photo` only for the photo log's own screen, with `ai_consents.meal_photo.revision` as the screen read it (offer no `granted` without one). **Ask the first time the user opens the photo log** while it is otherwise available (the flag, the diary, the feature map, the age), **never at sign-up and never bundled with the coach's ask**: its own screen, **two buttons of equal weight, none preselected**, no default and no timer. The text says what is sent (the photo and the language), to whom (Anthropic's Claude through Google Cloud's Vertex AI, EU endpoint; the details are the privacy text's), that the photo is not kept and that the draft's text lives 24 hours. Ask only when `ai_consents.meal_photo.choice` is not a `declined` (the user who declined changes the answer in Profile → Privacy) and, after a `403 ai_consent_required`, only when the photo log is otherwise open. A `declined` is recorded too, so no device asks again. After a `granted` read `GET /v1/me` again: a photo is taken or chosen **after** that read, and its request carries that `ai_consents.meal_photo.revision` as `ai_consent_revision`.
+- **Profile → Privacy shows each purpose whose `choice` is not `null`**, whatever the flags or RYFT Plus say (a user who said yes can always say no): the coach from `ai_consent` or `ai_consents.coach`, the photo meal from `ai_consents.meal_photo`, each with both buttons. Offer the export of the notes before a `coach` withdrawal as above; a `meal_photo` withdrawal deletes the drafts (a suggestion of at most 24 hours, nothing to export).
+- `404` without a `code` to a `granted` for `meal_photo`: the photo log is off for the account; show nothing and drop the choice. `422`: the privacy version in force does not name meal photos yet (**until the privacy text is published, this is the answer of every server**); show nothing, do not loop.
 
 ### `POST /v1/me/invite` — redeem an invite code
 
@@ -6453,7 +6971,7 @@ Codable types for the iOS app, matching the shapes above with the app's decoder
 extend `Models.swift`: `DailyScore`, `DayDetail`, `DayStrain`, `Workout`, `User`,
 `UserPatch` and the sleep types replace the existing structs (new fields only), the rest
 are new. The sync request types are not mirrored here; on the app's `Sample` and `SleepSegment` add `id: UUID?`
-(the HealthKit object UUID) and on `SyncRequest` `deleted: [DeletedRecord]?` (below). The response types `IgnoredCounts` and `SyncResponse` gain the fields below. The sample type `hrv_rmssd` (Connections) needs no case on the app's `SampleType` unless it ever sends one (Apple Health has none); `samples_7d` keys stay strings. The sample types `basal_energy`, `heart_rate_recovery` and `body_mass` (D304, not served yet) are cases the app's `SampleType` gains with the build that ships the bundled privacy update (`POST /v1/sync`), never before. New with D304: `UserGoal` (open, a struct), `Sex`, `WeightSource`, `TrainingLoad`, `LoadPart`, `LoadState`, `DayEnergy`, `RestingSource`, `EnergyPart`, `EnergyConfidence`, `MuscleFreshness`, `FreshnessState`, and optional fields on `User`, `UserPatch`, `DailyScore` and `DayDetail`; the wire keys ending in `_7d` decode as `…7D` (capital D) under `.convertFromSnakeCase`, and `chronic_28d_weekly` as `chronic28DWeekly` (the same rule; the Fitness types are decoded against a stack only once the server serves them). New with RYFT Plus (D362–D365, not served yet): `Plus`, `PlusSource`, `PlusEnvironment`, `PlusConfig`, `PlusToken`, `PlusTransactionPost`, and the optional `User.plus` and `RemoteConfig.plus`; `APIErrorBody` decodes `code` leniently (an unknown code is `nil`, kept as `rawCode`). New with the coach's note and the AI consent (D366–D369, not served yet): `CoachPlus`, `CoachNote`, `CoachNoteSegment`, `AIConsent`, `AIConsentPost`, `CoachNotePost`, the closed request enum `AIConsentChoice` (`granted`, `declined`), the open sets as `CoachOpenCode` structs (`CoachNoteState`, `CoachNoteUnavailableReason`, `CoachNoteKind`, `CoachNoteGeneratedBy`, `CoachNoteUnit`, `CoachReasonSource`, and `AIConsentState` for the response's `choice`), and the optional `CoachBrief.plus`, `CoachReason.source`, `User.aiConsent`, `User.aiConsentRevision` and `AIConsentPost.revision` (Codex r1 on #330). A logged set is `SessionSet` in Swift (`Set` is taken). `scripts/check_swift.sh` compiles this block and decodes every
+(the HealthKit object UUID) and on `SyncRequest` `deleted: [DeletedRecord]?` (below). The response types `IgnoredCounts` and `SyncResponse` gain the fields below. The sample type `hrv_rmssd` (Connections) needs no case on the app's `SampleType` unless it ever sends one (Apple Health has none); `samples_7d` keys stay strings. The sample types `basal_energy`, `heart_rate_recovery` and `body_mass` (D304, not served yet) are cases the app's `SampleType` gains with the build that ships the bundled privacy update (`POST /v1/sync`), never before. New with D304: `UserGoal` (open, a struct), `Sex`, `WeightSource`, `TrainingLoad`, `LoadPart`, `LoadState`, `DayEnergy`, `RestingSource`, `EnergyPart`, `EnergyConfidence`, `MuscleFreshness`, `FreshnessState`, and optional fields on `User`, `UserPatch`, `DailyScore` and `DayDetail`; the wire keys ending in `_7d` decode as `…7D` (capital D) under `.convertFromSnakeCase`, and `chronic_28d_weekly` as `chronic28DWeekly` (the same rule; the Fitness types are decoded against a stack only once the server serves them). New with RYFT Plus (D362–D365, not served yet): `Plus`, `PlusSource`, `PlusEnvironment`, `PlusConfig`, `PlusToken`, `PlusTransactionPost`, and the optional `User.plus` and `RemoteConfig.plus`; `APIErrorBody` decodes `code` leniently (an unknown code is `nil`, kept as `rawCode`). New with the coach's note and the AI consent (D366–D369, not served yet): `CoachPlus`, `CoachNote`, `CoachNoteSegment`, `AIConsent`, `AIConsentPost`, `CoachNotePost`, the closed request enum `AIConsentChoice` (`granted`, `declined`), the open sets as `CoachOpenCode` structs (`CoachNoteState`, `CoachNoteUnavailableReason`, `CoachNoteKind`, `CoachNoteGeneratedBy`, `CoachNoteUnit`, `CoachReasonSource`, and `AIConsentState` for the response's `choice`), and the optional `CoachBrief.plus`, `CoachReason.source`, `User.aiConsent`, `User.aiConsentRevision` and `AIConsentPost.revision` (Codex r1 on #330). New with meal recognition from a photo (D370–D374, not served yet): `NutritionRecognitionDraft`, `NutritionRecognitionItem`, `NutritionRecognitionCandidate`, `NutritionRecognitionImagePost`, `NutritionRecognitionConfirm`, `NutritionRecognitionConfirmItem`, `FoodPortionSelection` (the catalog's selection; the app may use its own equivalent), the closed request enums `NutritionRecognitionInputMethod` and `AIConsentPurpose`, the open sets as `CoachOpenCode` structs (`NutritionRecognitionState`, `NutritionRecognitionFailureReason`, `NutritionRecognitionGeneratedBy`, `NutritionItemKind`, `NutritionRecognitionUnit`, `NutritionRecognitionConfidence`, `NutritionMatchBasis`), `AIConsentPurposeState` (the wire type `model.AIConsentPurposeState`; not `AIConsentState`, which is the mirror's open `choice`), and the optional `User.aiConsents` and `AIConsentPost.purpose` (omitted when `nil`, which means `coach`). A logged set is `SessionSet` in Swift (`Set` is taken). `scripts/check_swift.sh` compiles this block and decodes every
 endpoint of a running stack with it.
 
 ```swift
@@ -7157,11 +7675,14 @@ struct CoachNotePost: Encodable {    // POST /v1/coach/note: an empty body, {} o
 
 enum AIConsentChoice: String, Codable { case granted, declined }   // AIConsentPost.choice: CLOSED in requests (anything else is 422)
 
+enum AIConsentPurpose: String, Codable { case coach, mealPhoto = "meal_photo" }   // AIConsentPost.purpose: CLOSED in requests (anything else is 422, a declined too)
+
 struct AIConsentPost: Encodable {    // POST /v1/me/ai-consent → 204; both answers, same body, same weight
     let choice: AIConsentChoice
     let policyVersion: String        // GET /v1/config → privacy_policy_version
     let appVersion: String
-    var revision: String? = nil      // User.aiConsentRevision as the screen read it: required for granted (else 422; stale: 409 consent_changed), never read for declined; nil omits the key (the server allows that)
+    var revision: String? = nil      // the purpose's revision as the screen read it (coach: User.aiConsentRevision; meal_photo: User.aiConsents["meal_photo"].revision): required for granted (else 422; stale: 409 consent_changed), never read for declined; nil omits the key (the server allows that)
+    var purpose: AIConsentPurpose? = nil   // D372: nil omits the key, which means coach; send .mealPhoto only from the photo log's own ask
 }
 
 struct AIConsent: Codable {          // User.aiConsent: nil = never asked (the default)
@@ -7170,11 +7691,183 @@ struct AIConsent: Codable {          // User.aiConsent: nil = never asked (the d
     let decidedAt: Date
 }
 
-struct AIConsentState: CoachOpenCode {   // AIConsent.choice as a response
+struct AIConsentState: CoachOpenCode {   // AIConsent.choice and AIConsentPurposeState.choice as a response
     let rawValue: String
     init(rawValue: String) { self.rawValue = rawValue }
     static let granted = AIConsentState(rawValue: "granted")
     static let declined = AIConsentState(rawValue: "declined")
+}
+
+// model.AIConsentPurposeState: one purpose's AI choice. Not AIConsentState, which is the open choice above (C1).
+struct AIConsentPurposeState: Codable {   // User.aiConsents[purpose] (D372, not served yet)
+    let choice: AIConsentState?      // nil = this purpose was never asked (policyVersion and decidedAt are nil then); OPEN: show an unknown value like declined
+    let policyVersion: String?
+    let decidedAt: Date?
+    let revision: String             // always a string; replaced by every accepted choice OF THIS PURPOSE; a granted for it sends it back
+}
+
+// ---- Meal recognition from a photo (D370–D374; POST /v1/nutrition/recognition/image, GET and DELETE /v1/nutrition/recognition/{id},
+// POST /v1/nutrition/recognition/{id}/confirm; behind flags["nutrition.recognition"]; not served yet) ----
+// Every string enum of a response is OPEN, so each is a struct (CoachOpenCode, above): a value a later server adds still decodes. The two
+// closed ones are the image request's input method and the confirm's unit (a String here, the meal item rules: g, ml, portion, serving).
+// The confirmed meal is the app's existing NutritionMeal. The four new error codes (ai_consent_required 403, recognition_quota 429,
+// image_unsupported 422, recognition_not_open 409) join APIErrorCode with the implementing change (D2); until then they decode as code == nil
+// with rawCode kept (APIErrorBody below), and the app falls back to the status.
+
+enum NutritionRecognitionInputMethod: String, Codable { case photoCapture = "photo_capture", photoImport = "photo_import" }   // CLOSED in requests (422 otherwise)
+
+struct NutritionRecognitionState: CoachOpenCode {   // NutritionRecognitionDraft.state: for an unknown value show nothing of the draft and offer to log by hand
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let ready = NutritionRecognitionState(rawValue: "ready")           // items to review (1 to 50)
+    static let noFood = NutritionRecognitionState(rawValue: "no_food")        // the model saw no food; items is []
+    static let failed = NutritionRecognitionState(rawValue: "failed")         // failureReason says why; items is []; not an HTTP error
+    static let expired = NutritionRecognitionState(rawValue: "expired")       // tombstone: 24 hours passed
+    static let confirmed = NutritionRecognitionState(rawValue: "confirmed")   // tombstone: mealId is the saved meal
+    static let discarded = NutritionRecognitionState(rawValue: "discarded")   // tombstone: deleted by the user (DELETE)
+}
+
+struct NutritionRecognitionFailureReason: CoachOpenCode {   // NutritionRecognitionDraft.failureReason: non-nil exactly when state is failed; an unknown value reads like providerError
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let unclear = NutritionRecognitionFailureReason(rawValue: "unclear")               // the model could not tell: another photo or by hand
+    static let invalidAnswer = NutritionRecognitionFailureReason(rawValue: "invalid_answer")  // the answer broke the schema or a bound
+    static let timeout = NutritionRecognitionFailureReason(rawValue: "timeout")               // may offer "try again" (a NEW clientRequestId)
+    static let providerError = NutritionRecognitionFailureReason(rawValue: "provider_error")  // may offer "try again" (a NEW clientRequestId)
+}
+
+struct NutritionRecognitionGeneratedBy: CoachOpenCode {   // NutritionRecognitionDraft.generatedBy: ai whenever a model answer was received; nil for timeout, provider_error and a tombstone
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let ai = NutritionRecognitionGeneratedBy(rawValue: "ai")   // label the review as an AI suggestion
+}
+
+struct NutritionItemKind: CoachOpenCode {   // NutritionRecognitionItem.kind: an unknown value reads like food
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let food = NutritionItemKind(rawValue: "food")
+    static let drink = NutritionItemKind(rawValue: "drink")   // takes only ml, l, glass or cup
+}
+
+struct NutritionRecognitionUnit: CoachOpenCode {   // NutritionRecognitionItem.unit: OPEN on the wire; for an unknown unit show the label without an amount
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let g = NutritionRecognitionUnit(rawValue: "g")
+    static let ml = NutritionRecognitionUnit(rawValue: "ml")
+    static let l = NutritionRecognitionUnit(rawValue: "l")
+    static let glass = NutritionRecognitionUnit(rawValue: "glass")       // review screen only: proposedPortion converts to ml; the saved meal never has it
+    static let cup = NutritionRecognitionUnit(rawValue: "cup")           // as glass
+    static let piece = NutritionRecognitionUnit(rawValue: "piece")
+    static let slice = NutritionRecognitionUnit(rawValue: "slice")
+    static let tbsp = NutritionRecognitionUnit(rawValue: "tbsp")
+    static let tsp = NutritionRecognitionUnit(rawValue: "tsp")
+    static let bowl = NutritionRecognitionUnit(rawValue: "bowl")
+    static let plate = NutritionRecognitionUnit(rawValue: "plate")
+    static let portion = NutritionRecognitionUnit(rawValue: "portion")
+}
+
+struct NutritionRecognitionConfidence: CoachOpenCode {   // recognitionConfidence, portionConfidence and a candidate's matchConfidence: words, never combined, never a percentage; unknown reads like low
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let low = NutritionRecognitionConfidence(rawValue: "low")
+    static let medium = NutritionRecognitionConfidence(rawValue: "medium")
+    static let high = NutritionRecognitionConfidence(rawValue: "high")
+}
+
+struct NutritionMatchBasis: CoachOpenCode {   // NutritionRecognitionCandidate.matchBasis[]: what a match rests on (the search's ranking factors); ignore an unknown value
+    let rawValue: String
+    init(rawValue: String) { self.rawValue = rawValue }
+    static let name = NutritionMatchBasis(rawValue: "name")
+    static let alias = NutritionMatchBasis(rawValue: "alias")
+    static let language = NutritionMatchBasis(rawValue: "language")
+    static let market = NutritionMatchBasis(rawValue: "market")
+    static let favorite = NutritionMatchBasis(rawValue: "favorite")
+    static let recent = NutritionMatchBasis(rawValue: "recent")
+}
+
+struct FoodPortionSelection: Codable {   // model.FoodPortionSelection (Nutrition food selection): a quantity and the catalog's own preview; an absent macro is unknown, never 0. Use the app's equivalent if it has one.
+    var portionId: UUID? = nil
+    let quantity: Double
+    let unit: String                // g, ml, portion, serving
+    var label: String? = nil
+    var shortLabel: String? = nil
+    var gramWeight: Double? = nil
+    var volumeMl: Double? = nil     // wire key volume_ml
+    var kcal: Double? = nil
+    var proteinG: Double? = nil
+    var carbsG: Double? = nil
+    var fatG: Double? = nil
+}
+
+struct NutritionRecognitionCandidate: Codable {   // a catalog food from local matching, never an id the model made up
+    let foodId: UUID
+    let name: String
+    let brand: String                          // "" for a generic food
+    let matchConfidence: NutritionRecognitionConfidence
+    let matchBasis: [NutritionMatchBasis]
+    let proposedPortion: FoodPortionSelection? // the model's amount as the catalog computes it; nil when it cannot be mapped. The ONLY nutrient value in a draft
+}
+
+struct NutritionRecognitionItem: Codable, Identifiable {
+    let id: UUID                               // the confirm's draftItemId
+    let label: String                          // the model's words, at most 80 characters; shown as written
+    let kind: NutritionItemKind
+    let quantity: Double?                      // nil together with unit: the user sets the amount
+    let unit: NutritionRecognitionUnit?
+    let assumptions: [String]
+    let alternatives: [String]
+    let recognitionConfidence: NutritionRecognitionConfidence
+    let portionConfidence: NutritionRecognitionConfidence
+    let candidates: [NutritionRecognitionCandidate]   // best first, at most 5; [] = unmatched: offer the search or a private food
+}
+
+struct NutritionRecognitionDraft: Codable, Identifiable {   // a suggestion, not a record: nothing reaches a meal before the confirm
+    let id: UUID                               // also the saved meal's client_request_id
+    let state: NutritionRecognitionState
+    let failureReason: NutritionRecognitionFailureReason?   // non-nil exactly when state is failed
+    let inputMethod: String?                   // photo_capture or photo_import, as sent; nil on a tombstone (expired, confirmed, discarded), non-nil on ready, no_food, failed
+    let consumedAt: Date?                      // as sent; nil on a tombstone
+    let timezone: String?                      // as sent; nil on a tombstone
+    let mealType: String?                      // as sent; nil on a tombstone
+    let language: String?                      // as sent (normalised by the server); nil on a tombstone
+    let items: [NutritionRecognitionItem]      // [] unless state is ready; never nil. Show every text of it as plain text, data detectors off
+    let clarifications: [String]               // hints on the review screen, never a blocking step; plain text, data detectors off
+    let generatedBy: NutritionRecognitionGeneratedBy?
+    let model: String?                         // for an info sheet, never branch on it
+    let generatedAt: Date?                     // nil when no answer came and on a tombstone
+    let createdAt: Date
+    let expiresAt: Date                        // createdAt + 24 hours
+    let mealId: UUID?                          // non-nil exactly when state is confirmed
+}
+
+struct NutritionRecognitionImagePost: Encodable {   // POST /v1/nutrition/recognition/image → 201 (new) or 200 (replay of clientRequestId) NutritionRecognitionDraft
+    let clientRequestId: UUID                  // one per photo, never the zero UUID (422); a retry of a dropped connection reuses it, "try again" makes a new one
+    let inputMethod: NutritionRecognitionInputMethod
+    let consumedAt: Date                       // with an offset
+    let timezone: String
+    let mealType: String                       // breakfast, lunch, dinner, snack, other (closed in requests)
+    let language: String                       // required: a BCP 47 tag of a language the catalog serves (de, en today), no private-use subtag or extension (else 422)
+    var market: String? = nil                  // ISO 3166-1 alpha-2 from the server's list (else 422); nil omits the key
+    let aiConsentRevision: String              // required: User.aiConsents["meal_photo"]?.revision as read when the user took or chose the photo (1–64 chars, else 422); not the current one → 409 consent_changed, nothing sent: never resend that clientRequestId after a 403 or 409, except 403 app_attest_required (renew, then resend once while within 45 s of the first send)
+    let image: Data                            // ONE upright JPEG, metadata removed, long edge 1568 px; JSONEncoder writes Data as standard base64 text by itself (the server reads it as a string: bad base64 is 422 image_unsupported)
+}
+
+struct NutritionRecognitionConfirmItem: Encodable {   // the meal item rules of POST /v1/nutrition/meals
+    var draftItemId: UUID? = nil               // the draft item it came from; nil omits the key (= null on the wire): an item the user added
+    let foodId: UUID
+    let quantity: Double
+    let unit: String                           // g, ml, portion, serving only (closed): never glass, cup, piece …
+    var portionId: UUID? = nil                 // required for portion and serving
+    var language: String? = nil
+}
+
+struct NutritionRecognitionConfirm: Encodable {   // POST /v1/nutrition/recognition/{id}/confirm → 201 NutritionMeal (200 on a replay); 409 recognition_not_open
+    let items: [NutritionRecognitionConfirmItem]   // 1 to 50: the list as the user left it
+    var consumedAt: Date? = nil                // nil keeps the draft's
+    var timezone: String? = nil
+    var mealType: String? = nil
+    var name: String? = nil
+    var notes: String? = nil
 }
 
 // ---- Fitness training load (D304, D308) ----
@@ -7477,6 +8170,11 @@ struct User: Codable {
     // The AI choice's opaque revision (D367, Codex r1 on #330): exists before the first choice, replaced by every accepted
     // choice; send it back with a granted. nil from a server before C2: offer no granted then
     var aiConsentRevision: String? = nil
+    // The AI consent per purpose (D372, not served yet): keys "coach" and "meal_photo" today, OPEN (dictionary keys are not
+    // converted). nil from every server before the implementing change and so from every server today, and the key is present
+    // as null: read nil as "no per-purpose state" and keep using aiConsent / aiConsentRevision for the coach. aiConsent and
+    // aiConsentRevision keep meaning the coach purpose.
+    var aiConsents: [String: AIConsentPurposeState]? = nil
 }
 
 struct UserGoal: RawRepresentable, Codable, Hashable {   // User.goal: OPEN, so a struct, not an enum: a value a later server adds still decodes
@@ -8290,6 +8988,13 @@ enum APIErrorCode: String, Codable {
 // POST /v1/me/plus/transactions only). A build from before the fourth reads it as code == nil and branches on 409.
 // A code this build does not know decodes as code == nil with rawCode, error and requestId kept (below), never as a
 // decoding failure (Errors → RYFT Plus).
+// Meal recognition (D370; not served yet): the implementing change (D2) adds four values to APIErrorCode with their constants:
+// aiConsentRequired for "ai_consent_required" (403: POST /v1/nutrition/recognition/image; show the AI consent for meal_photo, never
+// anything else with it), recognitionQuota for "recognition_quota" (429: the day's photos are used up; Retry-After; offer search, no
+// automatic retry; also after 20 refused images in a day), imageUnsupported for "image_unsupported" (422: this photo cannot be used; ask for another) and recognitionNotOpen for
+// "recognition_not_open" (409: POST …/confirm on a draft that is not ready; GET the draft, offer logging by hand). Until then they decode
+// as code == nil with rawCode kept (Errors → Meal recognition); the cases are not listed above because the doc test pins the enum to the
+// Go constants.
 
 struct APIErrorBody: Codable {
     let error: String
@@ -8314,6 +9019,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-07 | **Meal recognition from a photo, the contract (D370–D374; not served yet). Additive.** Docs and wire types only (package D1; the implementing change is D2): nothing is served, stored or called, no v1 field is renamed, removed or retyped. Alpha only, dark, behind a flag that is not seeded yet. **New routes (not served yet):** [`POST /v1/nutrition/recognition/image`](#meal-recognition-from-a-photo-d370d374-not-served-yet) (`NutritionRecognitionImagePost` → `201` `NutritionRecognitionDraft`; `200` for a replay of the `client_request_id`; synchronous), `GET /v1/nutrition/recognition/{id}` (`200` the account's draft in any state, tombstones included, else `404`), `POST /v1/nutrition/recognition/{id}/confirm` (`NutritionRecognitionConfirm` → `201` `NutritionMeal`, `200` for a replay, `409 recognition_not_open`), `DELETE /v1/nutrition/recognition/{id}` (`204` for any well-formed id, outside the beta gate and every flag and consent). **New shapes:** `NutritionRecognitionImagePost` (`client_request_id`, `input_method` `photo_capture`/`photo_import`, `consumed_at`, `timezone`, `meal_type`, `language`, `market?`, **`ai_consent_revision`** (required, 1–64 characters: `ai_consents.meal_photo.revision` as read when the user took or chose the photo; missing or invalid is `422`), `image` as base64 text of a JPEG; the body is JSON, 5 MiB), `NutritionRecognitionDraft` (`id`, `state`, `failure_reason`, `input_method`, `consumed_at`, `timezone`, `meal_type`, `language`, `items`, `clarifications`, `generated_by`, `model`, `generated_at`, `created_at`, `expires_at`, `meal_id`), `NutritionRecognitionItem` (`id`, `label`, `kind`, `quantity?`, `unit?`, `assumptions`, `alternatives`, `recognition_confidence`, `portion_confidence`, `candidates`), `NutritionRecognitionCandidate` (`food_id`, `name`, `brand`, `match_confidence`, `match_basis`, `proposed_portion?`), `NutritionRecognitionConfirm` (`items`, `consumed_at?`, `timezone?`, `meal_type?`, `name?`, `notes?`) and `NutritionRecognitionConfirmItem` (`draft_item_id?`, `food_id`, `quantity`, `unit`, `portion_id?`, `language?`). **New fields:** `User.ai_consents` (`{string: AIConsentPurposeState}?`: per purpose `choice?`, `policy_version?`, `decided_at?`, `revision`; always present from D2 on, **`null` from every server before it, so from every server today**; the keys are open), `AIConsentPost.purpose` (optional, a closed request enum `coach`/`meal_photo`; absent or `null` is `coach`; anything else `422`, a non-string and a `declined` too: the server reads the key as raw JSON, so it is never a `400`; a `declined` with an unknown purpose is `422`, not `204`). `User.ai_consent` and `User.ai_consent_revision` keep meaning the coach, unchanged. **New open values:** the draft's `state` (`ready`, `no_food`, `failed`, `expired`, `confirmed`, `discarded`), `failure_reason` (`unclear`, `invalid_answer`, `timeout`, `provider_error`), `generated_by` (`ai`), an item's `kind` (`food`, `drink`), `unit` (`g`, `ml`, `l`, `glass`, `cup`, `piece`, `slice`, `tbsp`, `tsp`, `bowl`, `plate`, `portion`), `recognition_confidence` and `portion_confidence` and a candidate's `match_confidence` (`low`, `medium`, `high`), `match_basis` (`name`, `alias`, `language`, `market`, `favorite`, `recent`), and the keys and `choice` of `ai_consents`. **New codes (literal `APIError` bodies in Errors → Meal recognition; their table rows and `APIErrorCode` cases come with D2):** `403 ai_consent_required` (the AI consent for `meal_photo` is not a `granted` to a version that names it; **not** `consent_required`, which stays the health-data consent), `429 recognition_quota` (with `Retry-After`: 20 photos per account and local day, and the global ceiling; counted when a request leaves for the model, whatever the answer, a draft not stored because of a withdrawal meanwhile included; not a refused request, a replay or a `503`; **a daily cap of 20 on `422 image_unsupported` answers** ends in this `429` too), `422 image_unsupported`, `409 recognition_not_open`. **Not a new code, new on this route (Codex r1 on #334, H2):** `409 consent_changed` (D319's code, which every build knows) answers `POST …/image` when the request's `ai_consent_revision` is not the account's current `ai_consents.meal_photo.revision` (check 11a, after the replay check, again at the admission and at dispatch): nothing is sent or counted; every `meal_photo` choice and every grant or withdrawal of the health-data consent replace that revision (the choice stays), so a resend from before either can never be admitted again, after the 7-day clean-up too. **The app never sends a `client_request_id` again after any `403` or `409` from this route**, `403 app_attest_required` excepted (below): after a new grant it reads `GET /v1/me` and the user takes or chooses the photo again (a new `client_request_id`, the new revision). **The flag:** `nutrition.recognition` (D2's migration seeds it: enabled, 0 %, an empty allow-list; alpha cohort only) gates `POST …/image` (with the diary gate) and a `granted` for `meal_photo`; not `GET`, `confirm`, `DELETE` or a `declined`. Feature key `nutrition.photo` in `plus.features` (already listed, D362). **Behaviour:** the gates of `POST …/image` run in a fixed order and the **body is read only after the first seven** (gates 1–7: bearer and App Attest, beta gate, flag and diary gate, age 19+, Plus by the feature map, health-data consent, AI consent for `meal_photo`; then `413`, `400`, `422` for the fields, a replay `200`, a stale `ai_consent_revision` `409 consent_changed`, the quota `429`, the image `422`; the gate table in Nutrition), so a dark feature does not decode a photo for an account that may not send one (the owner's call to reverse, D370); **a gate refusal drains the body** (up to 5 MiB, unparsed) before it answers, so the app sees the status and not a reset connection. **Gate 6 is the health-data consent to the privacy version in force whatever `CONSENT_ENFORCE` says** (`off`, `warn` and `on`: COACH.md's G7 rule, not the meal writes' rule; Codex r1 on #334, H1). **A replay is recognised before the quota and the image** (`200`, nothing decoded, sent or counted), and **a request with a stale `ai_consent_revision` is `409 consent_changed` after the replay check** (new check 11a). **The admission:** D2 writes an admission row (unique on the account and `client_request_id`) with the quota count before the request leaves, **under the account's consent lock (the one every grant and withdrawal of either consent takes) and only while both grants are current; the gateway checks both again at dispatch, so a withdrawal that commits before the send sends nothing**. The row also holds `claimed_at` (the dispatch claim), the draft's `id`, the request's five echoes (cleared once the draft is stored, and 24 hours after the admission in any case) and the two grant revisions; **once the claim is committed no failure rolls anything back** (only the final check's own refusal, which knows nothing left) (every failure is a counted `failed` draft, never a `503`, so a resend never uploads twice), and gate 6 refuses when no privacy version is in force at all (a crash-recovered `failed` `timeout` draft is built from the row alone, with the first request's `id` and echoes, never a replay's fields). **One rule for every `503` on this route (Codex r1 on #334, M5):** after any `503` the app sends the same request again after `Retry-After`, as long as that resend starts within 45 s of the first send, then stops and says "not available right now"; the server sets `Retry-After: 5` for an in-flight replay, at most 10 for a busy decode slot or an unreachable coach (the route's budget is at most 35 s) and **at least 60** for a closed gateway switch, so the app stops at once there; a connection still open 45 s after the first send is abandoned and not resent. **Codex r2 on #334:** the dispatch takes a **durable, single-use claim** (`claimed_at`, committed before any byte of the photo leaves; the dispatch names its admission by the draft `id`, new for every admission; a dispatch that finds the row claimed stops there), then a final check under the account's lock writes the request before a send deadline (the route's budget minus the model timeout), the count is taken back only by the transaction that deletes the row, so an aborted transaction after the provider received the photo can never lead to a second upload; **the claim and the final check re-check `flags["nutrition.recognition"]` and the diary gate** (a gate closed after the admission is `404` without a `code`, nothing sent or counted); **the admission row has deadlines of its own** (echoes cleared 24 hours after the admission, a row without a draft deleted after 7 days, the operator export through the same filter, a replay after 24 hours an `expired` tombstone); **`403 app_attest_required` is the one `403` the app sends again**: once, after the token's renewal, with the same body, `client_request_id` and `ai_consent_revision`, while that resend starts within 45 s of the first send. **The draft is stored only while it is still allowed:** under the account's lock, and only while the admission row and both admitting grants (the `meal_photo` AI grant and the health-data grant) are still current; a withdrawal during the call stores nothing, the call still counts, and the answer is `403 ai_consent_required` (or `403 consent_required`). A missing or all-zero `client_request_id` is `422`. **The photo is never stored** (D371): JSON in, decoded in memory, scaled to a long edge of 1568 px, sent once to Claude Haiku 5.5 on Vertex AI's `eu` endpoint by the `coach` service, gone with the response; **the app sends upright pixels, metadata removed, 1568 px on the long edge**; limits: a JPEG of at most 3 MiB, each edge at least 256 px, the long edge at most 2048 px, at most 4,194,304 pixels (header read before the pixels; at most 2 decodes per instance at once, else `503` with `Retry-After`); `image` is plain text on the server until the image check, so bad base64 is `422 image_unsupported`, not `400`, and **`422 image_unsupported` has a daily cap of its own** (20 per account and local day, then `429 recognition_quota`). `language` is a BCP 47 tag of a language the catalog serves (`de`, `en` today) without private-use subtags or extensions, normalised by the server, and `market` an ISO 3166-1 alpha-2 code from the server's list; anything else is `422`. **Every model text is NFKC-normalised and a control, zero-width or direction-changing character makes the answer `failed` `invalid_answer`; the app shows every draft text as plain text with data detectors off.** **No nutrient in any model text (Codex r1 on #334, M6):** a `label`, assumption, alternative or clarification that holds an energy word, a nutrient word (`de`/`en`) next to a mass, or a `BE`/`KE` amount fails the whole answer as `failed` `invalid_answer` ("ein Glas, etwa 150 ml" is kept, "etwa 95 kcal" is refused). A timeout or a refused answer is a `failed` draft (`201`), never a silent retry; `503` with `Retry-After` only before anything left. A draft lives 24 hours; **a tombstone (`expired`, `confirmed`, `discarded`) lives 7 days and keeps only `id`, `state`, `created_at`, `expires_at` and `meal_id`: `items` and `clarifications` are `[]` and `input_method`, `consumed_at`, `timezone`, `meal_type`, `language`, `generated_by`, `model`, `generated_at` and `failure_reason` are `null`** (the first five are therefore nullable in the draft, always non-null on `ready`, `no_food` and `failed`). A confirm saves the meal with the draft's `input_method` and **the draft's `id` as the meal's `client_request_id`**, recomputed from the catalog, through the gates of `POST /v1/nutrition/meals` only, **in one transaction under the account's lock** (ownership, `ready`, `expires_at` later than now, the health-data consent, the meal insert, the `confirmed` tombstone; Codex r1 on #334, H3): a discard that committed first is `409 recognition_not_open`, a withdrawal that committed first is `404`, and after a confirm that committed first the meal stays (a later `DELETE` is `204` on the tombstone, a later withdrawal deletes the tombstone, not the meal). A withdrawal of the AI consent for `meal_photo` or of the health-data consent deletes every draft; an account merge keeps the target's choice per purpose and drops the source's choices and drafts. Drinks have an explicit `kind` and take only `ml`, `l`, `glass` or `cup`; recognition may miss peripheral items and the user adds them. No nutrient value appears in a draft outside `proposed_portion`. The route has a time budget of its own, longer than the 15 s of the others; the app waits up to 45 s. **Old builds** ignore `ai_consents` and never call the routes; an unknown `code` decodes as no code. **The app (to do, when the flag is on for the account):** decode `User.aiConsents` as optional and `null` as "no per-purpose state"; ask the AI consent for `meal_photo` the first time the photo log opens, on its own screen with two equal buttons, never bundled with the coach's; send one upright 1568 px JPEG per `client_request_id` with the `ai_consent_revision` read when the photo was taken or chosen; after any `403` or `409` never send that `client_request_id` again (read `GET /v1/me`, the user takes or chooses the photo again), except after `403 app_attest_required`: renew the token and send the same request once more while that resend starts within 45 s of the first send; after any `503` resend the same request after `Retry-After` only while the resend starts within 45 s of the first send, and abandon (not resend) a connection still open at 45 s; show the review as an AI suggestion with the three confidences as marks, clarifications as hints and the user's edits (remove, add by search, change amounts); confirm once with the list as the user left it; on `failed` offer "try again" as a **new** `client_request_id`; on `429 recognition_quota` offer search; show Profile → Privacy for each purpose whose choice is not `null`. **Privacy (not in this change):** a new processor and data flow for the photo (Vertex AI, the photo not kept, drafts 24 hours): **the privacy version that names it must be published, and added to `model.NamesMealPhotoAI`, before any `granted` for `meal_photo` is accepted**; the lawyer confirms a consent per purpose as the basis (brief section 7). **Open:** whether a fuel day built from unedited photo amounts is `measured` or `estimated` (the scoring-scientist; a wire marker on meals comes with that decision, `draft_item_id` gives the server what it needs). The app's export does not list drafts (D374); the operator's access export is captured when the operator runs it and lists what exists then, holding nothing back from expiry, withdrawal, discard or deletion (D374; Codex r1 on #334, M7). **Swift** (`NutritionRecognitionDraft.inputMethod`, `.consumedAt`, `.timezone`, `.mealType` and `.language` are optionals: `nil` on a tombstone): `NutritionRecognitionDraft`, `NutritionRecognitionItem`, `NutritionRecognitionCandidate`, `NutritionRecognitionImagePost` (with `aiConsentRevision: String`, required), `NutritionRecognitionConfirm`, `NutritionRecognitionConfirmItem`, `FoodPortionSelection`, `NutritionRecognitionInputMethod` and `AIConsentPurpose` (closed), the open sets `NutritionRecognitionState`, `NutritionRecognitionFailureReason`, `NutritionRecognitionGeneratedBy`, `NutritionItemKind`, `NutritionRecognitionUnit`, `NutritionRecognitionConfidence`, `NutritionMatchBasis`, `AIConsentPurposeState` (Go: `model.AIConsentPurposeState`), and the optional `User.aiConsents` and `AIConsentPost.purpose`. **Go:** the wire types `model.NutritionRecognitionImagePost`, `NutritionRecognitionDraft`, `NutritionRecognitionItem`, `NutritionRecognitionCandidate`, `NutritionRecognitionConfirm`, `NutritionRecognitionConfirmItem`, `AIConsentPurposeState`, the fields `User.AIConsents` and `AIConsentPost.Purpose` (`json.RawMessage`, `omitempty`, like `Revision`) and the helper `AIConsentPost.PurposeOrDefault` (`NutritionRecognitionImagePost.Image` is a `string`, `AIConsentRevision` a required `string`, and the draft's five echoes are pointers; types only, in `contractTypes`, with schema snapshots). |
 | 2026-12-07 | **Conditional goal-profile writes (D381, CB12).** Additive. `GoalProfile` gains `version` and `GET` and successful `PUT` with a profile send a matching `ETag`. Old builds may ignore `version` and keep writing without headers. Send `If-Match` with the last `version`, or `If-None-Match: *` to create after a `null` GET. Handle `412 precondition_failed` by reloading the editor from `current` when present and asking before resending. Conflicts omit `current` and `ETag` when the flag and consent after the write decision do not allow reading the profile or cannot be checked. Swift adds `APIErrorCode.preconditionFailed`. |
 | 2026-12-04 | **The coach notes are kept 90 days (the owner's decision of 2026-12-04; D366, D367; not served yet).** Additive, docs only; no field, route, code or Swift change. A `CoachNote` is kept **90 days, not 400**: `day` older than today − 89 is deleted, and one `GET /v1/coach/notes` with `from` = today − 89 and `to` = today returns everything stored. The route's general range limit stays 400 days (a longer range simply returns less); the decision log (`GET /v1/coach/decisions`) keeps its 400 days. The AI-consent screen names 90 days for the notes. Also decided as proposed: no note on a `paused` day (`stance_paused`), and a `declined` AI choice is stored so the app does not ask again. |
 | 2026-12-04 | **RYFT Plus, Codex r2 on #323 and the owner's decision of 2026-12-04 (D362, D365, D377, D378; not served yet).** Additive; no field, route or code changes. **Behaviour:** (1) `DELETE /v1/me` erases everything Plus holds for the account (its purchases, the unbound ones whose transactions carry its token, its token on other accounts' transactions, tokens, grants, links, renewal facts, notification rows) and keeps **nothing** in their place: no hash, no tombstone. A later account is treated as for any purchase (D365 rule 1): a transaction carrying its own token binds to it; one carrying only the deleted account's token answers `409 plus_unlinked`, and support links it (as before r1). A purchase write that committed before the deletion locked the account's token is erased with it; a later one stores a record without an account whose token names nobody, as does every notification Apple sends afterwards for a subscription not cancelled (purged 60 days after it became unbound). (2) Support's link (`POST /v1/admin/users/{id}/plus/link`) checks owners by the app's own rule relative to Apple's answer: the latest later purchased period carrying a live account's token names the owner even when a still later period carries none (`409 plus_other_account`, no write to Apple), and the finish applies the same rule again. (3) `POST /v1/me/plus/transactions`, step 4: only Apple's explicit transaction-not-found answers (`4040005`, `4040010`) give `409 plus_purchase_not_found`; any other `404` from Apple is `503`, nothing recorded. (4) The daily reconcile counts Apple's answer only for the period it covers or an older one: a stale answer leaves a newer ended period in the reconcile. **The app:** nothing new; `plus_unlinked` after a deleted account is the documented restore case. **Swift:** none. |

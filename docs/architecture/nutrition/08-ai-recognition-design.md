@@ -1,5 +1,10 @@
 # Food recognition design
 
+> **v1 narrows this design (D370–D374, 2026-12-07).** Photos only (`photo_capture`, `photo_import`), one image per
+> request, and **no photo asset**: the image is sent in the request, validated in memory and never stored (D371), so
+> the draft has no asset reference. The contract is `docs/API.md` → Nutrition → *Meal recognition from a photo*.
+> The asset path below stays the alternative if photos are ever kept with meals.
+
 A single review workflow accepts search, barcode, photo capture/import, text and labels. Every input can yield an owner-private draft containing its input method, consumption instant, timezone, meal type, asset reference, candidate items and review state. The App chooses catalog IDs and edits quantities. The existing meal API then performs deterministic calculations. If a product is unknown, a user can create a private custom record using values they have reviewed.
 
 ```mermaid

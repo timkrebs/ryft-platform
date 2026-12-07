@@ -3,7 +3,11 @@
 // `<!-- type: model.CoachBrief -->` (nine, in the order of the doc: build, ease, calibrating, paused, guardrail, no food
 // log, not set up, stale, no recovery) and the one annotated `<!-- type: []model.CoachDecision -->` into COACH_FIXTURES, and
 // the note's and the AI consent's blocks (D366–D369): four `model.CoachPlus` (ready, pending, unavailable, discarded), one
-// `model.CoachNote`, one `[]model.CoachNote`, one `[]model.CoachReason` and one `model.AIConsent`.
+// `model.CoachNote`, one `[]model.CoachNote`, one `[]model.CoachReason` and one `model.AIConsent`. Meal recognition and the
+// AI consent per purpose (D370–D374): five `model.NutritionRecognitionDraft` (ready, no_food, failed with timeout, expired,
+// confirmed), two `model.AIConsentPurposeState` (a meal_photo granted, a purpose never asked), the one request body each of
+// `model.NutritionRecognitionImagePost` and `model.NutritionRecognitionConfirm` (encoded from Swift values and compared with
+// the doc's JSON) and the one strict `model.User` block (GET /v1/me).
 import Foundation
 
 guard let dir = env["COACH_FIXTURES"] else { print("✗ COACH_FIXTURES is not set"); exit(1) }
@@ -211,3 +215,143 @@ let declineBody = String(data: try! postEncoder.encode(AIConsentPost(choice: .de
 expect(!declineBody.contains("revision") && declineBody.contains("\"choice\":\"declined\""), "ai consent: a declined without a revision omits the key")
 print("✓ CoachPlus, CoachNote, [CoachNote], the recovery reasons and AIConsent ← the examples")
 print("✓ every brief fixture of docs/API.md decodes with the mirror")
+
+// ---- D370–D374: meal recognition from a photo and the AI consent per purpose ----
+
+// GET /v1/me: the doc's example carries "ai_consents": null (every server today), which the mirror reads as nil; the same body with the map decodes.
+let userRaw = String(data: data("user.json"), encoding: .utf8)!
+let meToday = decodeFixture(User.self, "user.json")
+expect(userRaw.contains("\"ai_consents\": null") && meToday.aiConsents == nil, "user: ai_consents is null today and reads as nil")
+expect(meToday.aiConsent == nil && meToday.aiConsentRevision == nil, "user: ai_consent and its revision are null until C2")
+let mapJSON = "{\"coach\": {\"choice\": \"granted\", \"policy_version\": \"2027-01-15\", \"decided_at\": \"2027-01-18T07:12:30Z\", \"revision\": \"Yq3v9TzKmP2w\"}, \"meal_photo\": {\"choice\": null, \"policy_version\": null, \"decided_at\": null, \"revision\": \"Kd82nQp4WxT7\"}, \"a_later_purpose\": {\"choice\": \"later_choice\", \"policy_version\": \"2027-01-15\", \"decided_at\": \"2027-01-18T07:12:30Z\", \"revision\": \"x\"}}"
+let withMap = userRaw.replacingOccurrences(of: "\"ai_consents\": null", with: "\"ai_consents\": " + mapJSON)
+let meMap = decodeFixture(User.self, "user with ai_consents", from: Data(withMap.utf8))
+expect(meMap.aiConsents?.count == 3 && meMap.aiConsents?["coach"]?.choice == .granted && meMap.aiConsents?["coach"]?.revision == "Yq3v9TzKmP2w", "user: the coach entry (dictionary keys are not converted)")
+expect(meMap.aiConsents?["meal_photo"]?.choice == nil && meMap.aiConsents?["meal_photo"]?.policyVersion == nil && meMap.aiConsents?["meal_photo"]?.decidedAt == nil && meMap.aiConsents?["meal_photo"]?.revision == "Kd82nQp4WxT7", "user: meal_photo never asked: a null choice and a revision")
+expect(meMap.aiConsents?["a_later_purpose"]?.choice?.rawValue == "later_choice", "user: an unknown purpose and an unknown choice still decode")
+
+let photoGranted = decodeFixture(AIConsentPurposeState.self, "ai_state_1.json")
+expect(photoGranted.choice == .granted && photoGranted.policyVersion == "2027-01-15" && photoGranted.decidedAt != nil && photoGranted.revision == "Rm5xH8cL1vB6", "ai state: meal_photo granted, with the revision after the choice")
+let photoNever = decodeFixture(AIConsentPurposeState.self, "ai_state_2.json")
+expect(photoNever.choice == nil && photoNever.policyVersion == nil && photoNever.decidedAt == nil && photoNever.revision == "Kd82nQp4WxT7", "ai state: never asked is a null choice with a revision")
+
+// AIConsentPost.purpose: nil omits the key (the server reads that as coach); meal_photo goes out as "meal_photo".
+let photoGrantBody = String(data: try! postEncoder.encode(AIConsentPost(choice: .granted, policyVersion: "2027-01-15", appVersion: "1.3.0 (58)", revision: "Kd82nQp4WxT7", purpose: .mealPhoto)), encoding: .utf8)!
+expect(photoGrantBody.contains("\"purpose\":\"meal_photo\"") && photoGrantBody.contains("\"revision\":\"Kd82nQp4WxT7\""), "ai consent: a meal_photo granted names its purpose and carries that purpose's revision")
+let photoDeclineBody = String(data: try! postEncoder.encode(AIConsentPost(choice: .declined, policyVersion: "2027-01-15", appVersion: "1.3.0 (58)", purpose: .mealPhoto)), encoding: .utf8)!
+expect(photoDeclineBody.contains("\"purpose\":\"meal_photo\"") && !photoDeclineBody.contains("revision"), "ai consent: a meal_photo declined names its purpose and omits the revision")
+expect(!grantBody.contains("purpose") && !declineBody.contains("purpose"), "ai consent: a coach choice without a purpose omits the key (D372: absent means coach)")
+
+// The five drafts.
+let recNames = ["ready", "no food", "failed (timeout)", "expired", "confirmed"]
+var drafts: [NutritionRecognitionDraft] = []
+for (i, n) in recNames.enumerated() {
+    drafts.append(decodeFixture(NutritionRecognitionDraft.self, "recognition_\(i + 1).json"))
+    print("✓ NutritionRecognitionDraft ← \(n)")
+}
+let ready = drafts[0], noFoodDraft = drafts[1], failedDraft = drafts[2], expiredDraft = drafts[3], confirmedDraft = drafts[4]
+
+expect(ready.state == .ready && ready.failureReason == nil && ready.mealId == nil, "ready: no failure reason, no meal")
+expect(ready.generatedBy == .ai && ready.model == "claude-haiku-5-5" && ready.generatedAt != nil, "ready: written by AI, Haiku, with a time")
+expect(ready.inputMethod == "photo_capture" && ready.mealType == "dinner" && ready.language == "de-DE" && ready.timezone == "Europe/Berlin", "ready: the request's echoes")
+expect(ready.expiresAt.timeIntervalSince(ready.createdAt) == 24 * 3600, "ready: expires 24 hours after it was made")
+expect(ready.items.count == 3 && ready.clarifications.count == 1, "ready: three items and one clarification")
+let apple = ready.items[0], wine = ready.items[1], quark = ready.items[2]
+expect(apple.kind == .food && apple.unit == .piece && apple.quantity == 1 && apple.recognitionConfidence == .high && apple.portionConfidence == .medium, "apple: a food, 1 piece, three confidences in words")
+expect(apple.candidates.count == 2 && apple.candidates[0].matchConfidence == .high && apple.candidates[0].matchBasis == [.name, .language], "apple: two candidates, the first a high match by name and language")
+expect(apple.candidates[0].foodId == UUID(uuidString: "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01") && apple.candidates[0].proposedPortion?.gramWeight == 182 && apple.candidates[0].proposedPortion?.portionId == UUID(uuidString: "a7e40c6e-bfb4-47eb-ad64-aea61136db04"), "apple: the catalog's medium apple, 182 g")
+expect(apple.candidates[1].proposedPortion == nil && apple.candidates[1].matchConfidence == .low, "apple: a weaker candidate whose amount cannot be mapped has no proposed portion")
+expect(wine.kind == .drink && wine.unit == .glass && wine.candidates.count == 1, "wine: a drink in glasses, matched")
+expect(wine.candidates[0].proposedPortion?.unit == "ml" && wine.candidates[0].proposedPortion?.volumeMl == 150 && wine.candidates[0].proposedPortion?.portionId == nil, "wine: the glass is converted to 150 ml, no portion id")
+expect(quark.candidates.isEmpty && quark.unit == .tbsp, "quark: unmatched (candidates is []), 2 tbsp")
+
+expect(noFoodDraft.state == .noFood && noFoodDraft.items.isEmpty && noFoodDraft.generatedBy == .ai && noFoodDraft.failureReason == nil, "no food: a model answer was received, so generated_by is ai")
+expect(failedDraft.state == .failed && failedDraft.failureReason == .timeout && failedDraft.generatedBy == nil && failedDraft.model == nil && failedDraft.generatedAt == nil, "failed: a timeout has no answer, so no generated_by, model or time")
+expect(expiredDraft.state == .expired && expiredDraft.items.isEmpty && expiredDraft.clarifications.isEmpty && expiredDraft.mealId == nil, "expired: a tombstone without items")
+expect(confirmedDraft.state == .confirmed && confirmedDraft.mealId == UUID(uuidString: "d4f6a8b0-2c3e-4f50-9a1b-2c3d4e5f6a70") && confirmedDraft.items.isEmpty, "confirmed: a tombstone with the meal")
+// A tombstone keeps only id, state, created_at, expires_at and meal_id (D370, security review of D1): the five echoes are nil (optionals in the mirror).
+for (n, t) in [("expired", expiredDraft), ("confirmed", confirmedDraft)] {
+    expect(t.inputMethod == nil && t.consumedAt == nil && t.timezone == nil && t.mealType == nil && t.language == nil, "\(n): the five request echoes are nil on a tombstone")
+    expect(t.generatedBy == nil && t.model == nil && t.generatedAt == nil && t.failureReason == nil, "\(n): generated_by, model, generated_at and failure_reason are nil on a tombstone")
+}
+for (n, d) in [("ready", ready), ("no food", noFoodDraft), ("failed", failedDraft)] {
+    expect(d.inputMethod != nil && d.consumedAt != nil && d.timezone != nil && d.mealType != nil && d.language != nil, "\(n): the five request echoes are non-nil on a live draft")
+}
+expect(expiredDraft.id == ready.id && confirmedDraft.id == ready.id, "the tombstones are the ready draft's later states")
+
+// The rules the app may rely on, over every example.
+let drinkUnits: Set<String> = ["ml", "l", "glass", "cup"]
+let tombstones: Set<String> = ["expired", "confirmed", "discarded"]
+for (i, d) in drafts.enumerated() {
+    let n = recNames[i]
+    expect((d.failureReason != nil) == (d.state == .failed), "\(n): failure_reason is non-null exactly when the state is failed")
+    expect((d.mealId != nil) == (d.state == .confirmed), "\(n): meal_id is non-null exactly when the state is confirmed")
+    expect(d.state == .ready || (d.items.isEmpty && d.clarifications.isEmpty), "\(n): only a ready draft has items and clarifications")
+    expect(d.state != .ready || (1...50).contains(d.items.count), "\(n): a ready draft has 1 to 50 items")
+    expect(!tombstones.contains(d.state.rawValue) || (d.generatedBy == nil && d.model == nil && d.failureReason == nil && d.generatedAt == nil), "\(n): a tombstone has no generated_by, model, generated_at or failure reason")
+    let echoes = [d.inputMethod != nil, d.consumedAt != nil, d.timezone != nil, d.mealType != nil, d.language != nil]
+    expect(tombstones.contains(d.state.rawValue) ? echoes.allSatisfy { !$0 } : echoes.allSatisfy { $0 }, "\(n): the five request echoes are nil exactly on a tombstone")
+    expect(d.model == nil || d.generatedBy != nil, "\(n): a model only with generated_by")
+    expect(d.clarifications.count <= 5 && d.clarifications.allSatisfy { $0.count <= 120 }, "\(n): at most 5 clarifications of at most 120 characters")
+    for item in d.items {
+        expect(item.label.count <= 80 && !item.label.isEmpty, "\(n)/\(item.label): a label of 1 to 80 characters")
+        expect((item.quantity == nil) == (item.unit == nil), "\(n)/\(item.label): quantity and unit are null together")
+        if item.kind == .drink, let u = item.unit { expect(drinkUnits.contains(u.rawValue), "\(n)/\(item.label): a drink takes only ml, l, glass or cup") }
+        expect(item.assumptions.count <= 5 && item.alternatives.count <= 5 && (item.assumptions + item.alternatives).allSatisfy { $0.count <= 120 }, "\(n)/\(item.label): at most 5 assumptions and 5 alternatives of at most 120 characters")
+        expect(item.candidates.count <= 5, "\(n)/\(item.label): at most 5 candidates")
+        for c in item.candidates {
+            // glass and cup are the model's units for the review screen only: a proposed portion is a catalog selection.
+            if let p = c.proposedPortion { expect(["g", "ml", "portion", "serving"].contains(p.unit), "\(n)/\(item.label): a proposed portion is in catalog units") }
+        }
+    }
+}
+print("✓ the rules of the five drafts")
+
+// An open enum: a state, a failure reason, a kind, a unit, a confidence and a match basis a later server adds still decode.
+var laterDraft = String(data: data("recognition_1.json"), encoding: .utf8)!
+laterDraft = laterDraft.replacingOccurrences(of: "\"state\": \"ready\"", with: "\"state\": \"later_state\"")
+laterDraft = laterDraft.replacingOccurrences(of: "\"kind\": \"drink\"", with: "\"kind\": \"later_kind\"")
+laterDraft = laterDraft.replacingOccurrences(of: "\"unit\": \"glass\"", with: "\"unit\": \"later_unit\"")
+laterDraft = laterDraft.replacingOccurrences(of: "\"portion_confidence\": \"low\"", with: "\"portion_confidence\": \"later_confidence\"")
+laterDraft = laterDraft.replacingOccurrences(of: "\"match_basis\": [\"name\", \"language\", \"market\"]", with: "\"match_basis\": [\"name\", \"later_basis\"]")
+laterDraft = laterDraft.replacingOccurrences(of: "\"generated_by\": \"ai\"", with: "\"generated_by\": \"later_by\"")
+let laterD = decodeFixture(NutritionRecognitionDraft.self, "a later draft", from: Data(laterDraft.utf8))
+expect(laterD.state.rawValue == "later_state" && laterD.state != .ready && laterD.generatedBy?.rawValue == "later_by", "an unknown state and generated_by keep their raw values")
+expect(laterD.items[1].kind.rawValue == "later_kind" && laterD.items[1].unit?.rawValue == "later_unit" && laterD.items[1].portionConfidence.rawValue == "later_confidence", "an unknown kind, unit and confidence keep their raw values")
+expect(laterD.items[1].candidates[0].matchBasis.map(\.rawValue) == ["name", "later_basis"], "an unknown match basis keeps its raw value")
+let laterFailedJSON = String(data: data("recognition_3.json"), encoding: .utf8)!.replacingOccurrences(of: "\"failure_reason\": \"timeout\"", with: "\"failure_reason\": \"later_reason\"")
+let laterFailed = decodeFixture(NutritionRecognitionDraft.self, "a later failure reason", from: Data(laterFailedJSON.utf8))
+expect(laterFailed.failureReason?.rawValue == "later_reason" && laterFailed.failureReason != .timeout, "an unknown failure reason keeps its raw value")
+print("✓ an unknown state, reason, kind, unit, confidence and match basis still decode")
+
+// The two request bodies: the Swift values encode to the doc's JSON (UUIDs are compared in lower case, as the server writes them;
+// a nil optional omits its key, which the server reads as null; the instant is checked apart because its offset is the doc's).
+let recEncoder = JSONEncoder()
+recEncoder.keyEncodingStrategy = .convertToSnakeCase
+recEncoder.dateEncodingStrategy = .iso8601
+func canonical(_ any: Any) -> Any {
+    if let dict = any as? [String: Any] { return dict.compactMapValues { $0 is NSNull ? nil : canonical($0) } }
+    if let list = any as? [Any] { return list.map(canonical) }
+    // Only a UUID-shaped string is lower-cased (the server writes UUIDs in lower case, Swift in upper); any other string is compared as it is.
+    if let s = any as? String { return UUID(uuidString: s) != nil && s.count == 36 ? s.lowercased() : s }
+    return any
+}
+func object(_ raw: Data) -> [String: Any] { try! JSONSerialization.jsonObject(with: raw) as! [String: Any] }
+
+let post = NutritionRecognitionImagePost(clientRequestId: UUID(uuidString: "2f9c1b7e-6a43-4d58-9e0b-7c1a5d3e8f12")!, inputMethod: .photoCapture,
+    consumedAt: Date(timeIntervalSince1970: 1_796_668_200), timezone: "Europe/Berlin", mealType: "dinner", language: "de-DE", market: "DE", aiConsentRevision: "Rm5xH8cL1vB6", image: Data("not a real photo".utf8))
+var postSent = object(try! recEncoder.encode(post)), postDoc = object(data("recognition_post.json"))
+expect(postSent["consumed_at"] as? String == "2026-12-07T18:30:00Z" && postDoc["consumed_at"] as? String == "2026-12-07T19:30:00+01:00", "image post: the same instant, written with another offset")
+postSent["consumed_at"] = nil; postDoc["consumed_at"] = nil
+expect(NSDictionary(dictionary: canonical(postSent) as! [String: Any]).isEqual(to: canonical(postDoc) as! [String: Any]), "image post: the Swift body is the doc's body (image as standard base64, the closed input method)")
+let postNoMarket = object(try! recEncoder.encode(NutritionRecognitionImagePost(clientRequestId: post.clientRequestId, inputMethod: .photoImport, consumedAt: post.consumedAt, timezone: post.timezone, mealType: "lunch", language: "en", aiConsentRevision: "Rm5xH8cL1vB6", image: Data())))
+expect(postNoMarket["market"] == nil && postNoMarket["input_method"] as? String == "photo_import", "image post: a nil market omits the key")
+
+let confirm = NutritionRecognitionConfirm(items: [
+    NutritionRecognitionConfirmItem(draftItemId: UUID(uuidString: "b1c2d3e4-f5a6-4b7c-8d9e-0f1a2b3c4d51"), foodId: UUID(uuidString: "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01")!, quantity: 1, unit: "portion", portionId: UUID(uuidString: "5d0b8c1e-2f47-4a6b-8e13-91c2d4e5f602"), language: "de-DE"),
+    NutritionRecognitionConfirmItem(foodId: UUID(uuidString: "9d4e6f80-1b2c-4d3e-8f50-7a8b9c0d1e09")!, quantity: 30, unit: "g", language: "de-DE")], name: "Abendessen")
+let confirmSent = object(try! recEncoder.encode(confirm)), confirmDoc = object(data("recognition_confirm.json"))
+expect(NSDictionary(dictionary: canonical(confirmSent) as! [String: Any]).isEqual(to: canonical(confirmDoc) as! [String: Any]), "confirm: the Swift body is the doc's body (an added item has no draft_item_id; the doc's null equals the omitted key)")
+expect(((confirmSent["items"] as! [[String: Any]])[1])["draft_item_id"] == nil && confirmSent["consumed_at"] == nil, "confirm: nothing optional is sent that the user did not set")
+print("✓ NutritionRecognitionImagePost and NutritionRecognitionConfirm encode to the doc's bodies")
+print("✓ the AI consent per purpose and meal recognition ← the examples")

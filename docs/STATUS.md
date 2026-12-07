@@ -1,5 +1,31 @@
 # RYFT platform — status
 
+## D1 Meal recognition from a photo: the contract (2026-12-07, D370–D374)
+
+- **Done (contract only; nothing served, stored or called).** `docs/API.md` → Nutrition → *Meal recognition from a
+  photo*: `POST /v1/nutrition/recognition/image` (JSON, base64 JPEG, synchronous, idempotent by
+  `client_request_id`), `GET`/`DELETE /v1/nutrition/recognition/{id}`, `POST …/{id}/confirm` (the existing meal
+  path, the draft id as the meal's `client_request_id`). The draft carries `state`, items with a `kind`
+  (`food`/`drink`) marker, units by kind, three confidences in words, catalog candidates with `proposed_portion`,
+  clarifications as hints, `generated_by`, 24 h then a 7-day tombstone. The gates come before the body is read
+  (the owner can reverse this; D370). New codes `ai_consent_required`, `recognition_quota`, `image_unsupported` and
+  `recognition_not_open` are literal blocks; their Errors rows come with D2. The AI consent gets a purpose
+  (`coach`, `meal_photo`; `AIConsentPost.purpose`, `User.ai_consents`, served `null`; D372). The flag
+  `nutrition.recognition` is documented but not seeded. Go wire types `model.NutritionRecognition*` and
+  `AIConsentPurposeState`, their schema snapshots, the Swift mirror and its fixture check. Reviewed by code-reviewer
+  and security-privacy-reviewer, re-verified (`docs/work/2026-12-07-meal-photo-contract/review.md`). The
+  reviewer's export call is no (D374).
+- **On merge:** nothing deploys and no service rolls. `deploy.yml`'s migrate job has nothing to apply.
+- **Open.**
+  - D2 builds it: the intake, the coach route, the migration, the seeded flag, the constants and Errors rows, and
+    the 5.8 tests.
+  - The owner: the Vertex AI `eu` Claude quota (it blocks D2 going live), the gate order, the alpha allow-list,
+    Vertex data caching off for the project, and a check of Google's abuse logging.
+  - The lawyer: the eight items in D374, then the privacy version that fills `NamesMealPhotoAI`.
+  - The scoring-scientist: brief 5.7, `measured` or `estimated` for fuel days from unedited photo amounts (no wire
+    marker until then).
+  - D4: the offline photo test set.
+
 ## CB12 Conditional goal-profile writes (2026-12-07, D381, migration 0102)
 
 `GET` and `PUT` return a strong `ETag` when there is a goal profile. `PUT` and `DELETE` accept `If-Match`,

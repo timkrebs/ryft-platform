@@ -11226,6 +11226,438 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   serves; a separate `[]CoachReason` block shows C2's values, and C2 updates the nine when it serves them.
 - **Rollback.** Revert; the field is `null` everywhere.
 
+## D370 — Meal recognition from a photo, v1: the photo proposes, the user decides, the catalog calculates; four routes and a draft (D1, 2026-12-07)
+
+- **Context.** The owner's build brief of 2026-12-03, section 5 (the rule 5.1, the decisions 5.3, the contract 5.4),
+  and the D0 spike (PR #320, run 2026-12-07 on the owner's 13 photos). Alpha only, not in the public beta, ships dark,
+  lowest priority. D1 is the contract; D2 builds it. Nothing is served, stored or called by D1.
+- **The rule and its seven invariants** (5.1) are the contract's frame and each gets its pinned test in D2: a nutrient
+  in a model answer is refused by the schema and never stored; every candidate is a catalog ID from local matching
+  (none: the item is unmatched and the user searches or creates a private food); nothing reaches meals, the energy
+  balance or the fuel pillar before `confirm`; no model request without the gates below (one test per gate, each
+  asserting zero recorded outbound requests); the model request carries the image and a language and market hint
+  only; text in a photo is data, the call has no tools; no copy of the photo after the answer (D371).
+- **Four routes** (API.md → Nutrition → *Meal recognition from a photo*): `POST /v1/nutrition/recognition/image`,
+  `GET /v1/nutrition/recognition/{id}`, `POST /v1/nutrition/recognition/{id}/confirm`,
+  `DELETE /v1/nutrition/recognition/{id}`. **The request is JSON** (`NutritionRecognitionImagePost`:
+  `client_request_id`, `input_method` `photo_capture` or `photo_import`, `consumed_at`, `timezone`, `meal_type`,
+  `language`, `market`, `image` as a base64 string decoded only at the image check, so bad base64 is
+  `422 image_unsupported` and a replay decodes nothing), not multipart and not a raw body: the API's convention is JSON with
+  unknown fields refused, and Swift's encoder writes `Data` as base64 by itself. **Alternatives not taken:** a raw
+  `image/jpeg` body with the rest in the query (the meal's instant and zone in a URL, which proxies log);
+  `multipart/form-data` (a second body format for one route).
+- **Synchronous, idempotent by `client_request_id`.** The route answers with the draft once the model has answered
+  (`201`; the p95 of D0 was about 7.5 s). A replay of the same `client_request_id` answers `200` with that draft
+  (whatever state it is in now) and sends nothing and counts nothing, so a retry after a dropped connection never
+  costs a second call. A new photo is a new `client_request_id`. No silent retry anywhere: a timeout or a refused
+  answer is a draft in `failed` and the app offers "try again", which is a new request. Only a failure **before**
+  anything left for the model (the coach unreachable) is `503` with `Retry-After`, with nothing counted and no
+  draft. **The admission** (review of D1): D2 writes an admission row, unique on the account and the
+  `client_request_id`, in the same transaction as the quota count and before the request leaves; a replay while the
+  first request is still being answered gets `503` with `Retry-After: 5` (nothing sent or counted), and the app keeps
+  replaying until 45 s after its first send. The row holds the account, the key, a time, the quota day it counted against, `claimed_at` (the dispatch
+  claim, below; it was `sent_at` before Codex r2 on #334), the draft's
+  `id` (assigned at the admission), the request's five echoes and the revisions of the two grants that admitted it
+  (Codex r1 on #334, M4); it is
+  deleted with its draft (a withdrawal, the 7-day clean-up, a merge, the account's deletion), rolled back with the
+  count on a failure before the claim, and a row without a draft past the route's time budget (an instance that
+  died during the call) is answered from then on as a `failed` `timeout` draft built from the row alone (its stored
+  `id` and echoes, `created_at` the admission time, `expires_at` the admission time plus 24 hours, the usual erasure),
+  still counted (re-verification of
+  D1; Codex r1 M4: not from a replay's fields, which may differ). **The row has deadlines of its own** (Codex r2 on
+  #334, the third finding: a row whose draft never comes, because the instance died and the app never replayed,
+  was tied to no deadline): its echoes are cleared **24 hours after the admission** whether or not a draft exists
+  (by the clean-up, which runs at least hourly), and a row without a draft is deleted **7 days after the
+  admission**. A replay after the 24 hours gets an `expired` tombstone built from the row (no echoes). A
+  missing or all-zero `client_request_id` is `422`. **The draft is
+  stored only while it is still allowed** (security review of D1, D367's rule): under the account's lock, and only
+  while the admission row and both grants that admitted it (the `meal_photo` AI grant and the health-data grant,
+  compared by revision, so a withdrawal and a new grant during the call still store nothing) are still current. A withdrawal during the call means nothing is stored, the call still counts, and the answer is
+  `403 ai_consent_required` (or `403 consent_required`). **Alternative not taken:** an asynchronous draft with polling
+  (a second round trip and a pending state for a call that takes seconds).
+- **The draft** (`NutritionRecognitionDraft`): `id`, `state`, `failure_reason`, `input_method`, `consumed_at`,
+  `timezone`, `meal_type`, `language`, `items[]`, `clarifications[]`, `generated_by` (`ai`), `model`, `generated_at`,
+  `created_at`, `expires_at`, `meal_id`. **`state`** is open: `ready`, `no_food`, `failed`, `expired`, `confirmed`,
+  `discarded`. The model's third result, *unclear*, is `failed` with `failure_reason` `unclear` (open:
+  `unclear`, `invalid_answer`, `timeout`, `provider_error`): for the user both mean "try another photo or log by
+  hand". Each item: `id`, `label`, `kind` (D373), `quantity?`, `unit?`, `assumptions[]`, `alternatives[]`,
+  `recognition_confidence`, `portion_confidence`, `candidates[]`; each candidate: `food_id`, `name`, `brand`,
+  `match_confidence`, `match_basis[]` and `proposed_portion?` (the model's amount as a catalog selection, computed
+  by the catalog; `null` when it cannot be mapped). **Three confidences, in words, never one number** (5.4):
+  recognition and portion from the model's answer, match from the search. No nutrient value anywhere in the draft
+  except inside `proposed_portion`, which the catalog computes exactly as the food search does.
+- **Lifetime.** A draft not confirmed expires 24 hours after it was made (`expires_at`; configuration). An expired,
+  confirmed or discarded draft keeps only its `id`, `state`, `created_at`, `expires_at` and `meal_id` as a tombstone:
+  the items, every text and the request's echoes (`input_method`, `consumed_at`, `timezone`, `meal_type`,
+  `language`, `generated_*`, `model`) are `null` or empty at once (security review of D1: a discarded draft's meal
+  time and type are a diet fact the user threw away, Art. 5(1)(c); those fields are nullable on the wire for that), so a late confirm gets a clear answer instead of a `404`; tombstones are deleted 7 days after the
+  draft was made. A draft is a suggestion, not a record.
+- **Confirm.** The body (`NutritionRecognitionConfirm`) is the corrected list: per item `draft_item_id` (`null` for
+  an item the user added), `food_id`, `quantity`, `unit`, `portion_id`, `language`, with the meal's optional
+  `consumed_at`, `timezone`, `meal_type`, `name`, `notes`. It stores the meal with the existing meal persistence's
+  insert, **in one transaction with the draft's check and its tombstone** (Codex r1 H3, below), with the draft's `input_method` and **the draft's `id` as the meal's `client_request_id`**: the server
+  recomputes everything from the chosen catalog records (5.5), and a replay returns the saved meal (`200`; the first
+  confirm `201`). Confirm needs what `POST /v1/nutrition/meals` needs (the diary gate, the health-data consent), not
+  the recognition flag, Plus or the AI consent: no model is called, and the user's own suggestion can still be saved
+  after the flag is turned off. A draft that is not `ready` (or `confirmed`, for the replay) is `409`
+  `recognition_not_open`. `draft_item_id` lets D2 store per item whether the amount was confirmed unedited (D374, the
+  scoring-scientist's question).
+- **`GET`** is the owner's draft; another account's or an unknown ID is `404`. **`DELETE`** answers `204` for any
+  well-formed ID (another account's included, which it does not touch), with the flag off and without Plus or
+  either consent, and outside the beta gate: erasing one's own data needs none of them. It turns the draft into a
+  `discarded` tombstone at once.
+- **The gates of `POST …/image`, in order:** the beta gate (`403 invite_required`); the flag
+  `nutrition.recognition` **and** the diary gate (`nutrition.diary_enabled` or `nutrition.enabled`) (`404` without a
+  `code`); the age (`404` without a `code`: `local year − birth_year ≥ 19`, D367's rule, which proves 18 or older on
+  every day of the year; no birth year fails it); RYFT Plus by the feature map, key `nutrition.photo`
+  (`403 plus_required`); the health-data consent to the version in force (`403 consent_required`, **whatever
+  `CONSENT_ENFORCE` says**: COACH.md's G7 rule, not the meal writes', which serve under `off`; Codex r1 on #334, H1);
+  the AI consent for the purpose `meal_photo` (`403 ai_consent_required`, D372). A gate
+  refusal drains the body (up to 5 MiB, unparsed) before it answers, so the client sees the status and not a reset
+  connection it would resend (security review of D1; D2 tests it through the load balancer). **Only then is the body
+  read:** over 5 MiB `413`, not JSON or an unknown field
+  `400`, a bad field other than the image `422`; then **a replay** of the `client_request_id` answers `200` with its
+  draft (before the quota and the image, so a request resent after a lost connection gets its draft even after the
+  day's last photo; amended in review of the first draft, which put the quota first and so answered a replay `429`);
+  then the quota (`429 recognition_quota`); then the image (`422 image_unsupported`, D371). D2 adds the gateway's own
+  gates in front of the model call (D368's G1 `COACH_MODEL_CALLS`, G2 the route, G3 the global ceiling): a closed G1
+  or G2 is `503` with `Retry-After` of at least 60 s (nothing sent or counted; the app's one `503` rule below stops
+  at once), G3 is `429 recognition_quota`. The route has a time budget of its own (D2 sets it around D368's 20 s model
+  timeout); the app waits up to 45 s from the first send and then abandons the connection without resending (Codex r1 M5;
+  budget at most 35 s, so a crash-recovered draft is reachable inside that window). **Deviation from the brief, the owner's to reverse:** 5.4 lists size and type first. Reading and
+  decoding an image before knowing that the account may send one decodes untrusted images for every account (memory
+  and CPU per request, a decoder's attack surface open to accounts the feature is not for) and tells a dark
+  feature's existence to anyone with a token. The cheap `413` still comes before any decode.
+- **Quota.** 20 photos per account and local day (configuration), inside the global monthly ceiling (D368's G3).
+  Counted when a request leaves for the model, whatever the answer (`ready`, `no_food`, `failed`): the cost is spent.
+  Not counted: a refused request, a replay, a `503`. Over it: `429` with `code` `recognition_quota` and `Retry-After`
+  (whole seconds until the account's next local midnight; for the global ceiling, until the ceiling's next period).
+  The app says the photo log is used up and offers search; no automatic retry. Checked after a replay is ruled out
+  and before the image is decoded, and again atomically when the request is admitted (D2). `422 image_unsupported`
+  has a daily cap of its own (20 per account and local day, configuration; then `429 recognition_quota`), so
+  refused images cannot be sent without limit (security review of D1).
+- **The flag and the feature.** `nutrition.recognition`, seeded by D2's migration enabled at 0 % with an empty
+  allow-list (alpha cohort only; no percentage rollout without a new decision). Feature key `nutrition.photo` in
+  `GET /v1/config` → `plus.features` (already listed, D362). D1 seeds nothing; a server without the key omits it and
+  the app uses its compiled default, off.
+- **Four new codes**, with literal `APIError` blocks now and their rows in the Errors tables and `APIErrorCode` with
+  D2, whose constants make the tables' check pass (B2's precedent, D362): `ai_consent_required` (`403`),
+  `recognition_quota` (`429`), `image_unsupported` (`422`), `recognition_not_open` (`409`). **Lead call:** the brief's
+  `403 consent_required` for the AI consent is split off as `ai_consent_required`, because the app answers the two
+  with different screens and an old meaning must not change (`consent_required` is the health-data consent on every
+  route).
+- **No event.** The flow is one synchronous request; nothing goes through the outbox or Pub/Sub, and the topology is
+  unchanged. If D2 needs one, it follows D100/D101 and regenerates the topology.
+- **Codex r1 on #334: the acceptance cases D2 must pin** (binding for D2; each asserts the recorded outbound requests):
+  - **H1, the health-data grant before any disclosure.** Gate 6 checks the health-data grant to the version in force
+    in every `CONSENT_ENFORCE` mode. The admission (quota count, admission row, both grant revisions) is written
+    under the account's consent lock, the one every grant and withdrawal of either consent takes, and only while both
+    grants are current. The gateway checks again at dispatch with COACH.md's bound-at-dispatch rule in full: in one
+    transaction under the same lock, the admission row still exists, both grant revisions are still current and G1–G3
+    hold (since Codex r2 on #334 the flag and the diary gate too, and the dispatch is split into a committed claim and
+    a final check: the bullets below). Checking at the draft's store alone would come after the disclosure. **Pinned:** with
+    `CONSENT_ENFORCE` `off`, `warn` and `on`, an account with a valid `meal_photo` grant and a missing health grant,
+    one to an older version, or **no privacy version in force at all** (`PRIVACY_POLICY_VERSION` empty, which the
+    meal writes' `n2rConsent` lets through under `off`) gets `403 consent_required`, **zero outbound requests** and
+    nothing counted. A withdrawal committed between the admission and the dispatch also means zero outbound
+    requests (`409 consent_changed`; the count is taken back before the dispatch claim and kept after it, below).
+  - **The quota count and the dispatch claim** (security re-review, blocker; the claim since Codex r2 on #334). The
+    count is a per-account, per-day counter of its own, not the admission row; the row records the day it counted
+    against. **One owner for the take-back** (security review of r2): the count is taken back only by the
+    transaction that deletes the row, and only when that delete removed it. While the row is unclaimed, a failure
+    rolls back the row and the count (`503`), and a withdrawal deletes the row and takes the count back. Once the
+    claim is committed, **no failure rolls anything back**: a lost `coach`, a dropped answer or a dead instance ends
+    as a `failed` draft, counted, never a `503`. So no resend can upload the photo a second time. The one exception
+    is the final check's own refusal, which knows nothing left (below). `coach` does the take-back in the claim's or
+    the final check's refusing transaction. `api` never does it after `coach` was reached. It rolls back by itself
+    only when no connection to `coach` was ever made, and only while the row is unclaimed. **Any other outcome**, a
+    lost answer from `coach`, an error after the claim or a duplicate's "already claimed", counts as sent: it becomes
+    a counted `failed` draft, never a `503`. **Pinned:** `coach` sends to Vertex, then `api` loses it, then the resend gets
+    the `failed` draft and no second outbound request is made.
+  - **The dispatch claim** (Codex r2 on #334, high: `sent_at` was set in the transaction that wrote to Vertex, so a
+    commit that failed after the provider had the photo left the row unsent, and a second delivery of the internal
+    dispatch passed every check). The dispatch names its admission by the draft `id`, **which is new for every
+    admission** (a re-admission of the same `client_request_id` after a rollback gets a new one), so a late delivery
+    can never claim another admission's row. **Before any byte of the photo leaves**, `coach` takes a durable,
+    single-use claim: one transaction under the account's consent lock finds the row, finds it unclaimed and
+    without a draft, checks the send deadline (below), both grant revisions, the flag and the diary gate (below) and
+    G1–G3, sets `claimed_at` and **commits**. A dispatch that finds the row claimed, or finds no row with that `id`,
+    stops there and sends nothing: a second delivery of the internal call, a retry, a second instance, a late
+    delivery after a rollback. **The final check** stays under the shared lock: a second transaction re-checks that
+    the row is still there, claimed and without a draft, the send deadline, both grant revisions, the flag and the
+    diary gate and G1–G3, and writes the request on the already open connection before it releases the lock. When
+    it refuses, nothing left: it deletes the row, takes the count back (it is the transaction that removed the row)
+    and answers `409 consent_changed` (`404` for the flag or the diary gate, `503` with `Retry-After` ≥ 60 for G1 or
+    G2, `429 recognition_quota` for G3). Once the claim is committed, its abort after the write changes nothing. A
+    withdrawal that commits after the claim deletes the row and keeps the count; the final check then finds no row,
+    sends nothing and keeps the count too (one count too many, as after a crash). A crash between the claim and the
+    final check sends nothing and still counts (the recovered `failed` draft): a count too many, never a second
+    upload. **The send deadline** (security review of r2: a claimed row waiting on the lock past the route's time
+    budget would otherwise be sent after the app was answered with the recovered `timeout` draft, and after a "try
+    again" the same photo would leave twice): the claim and the final check refuse once the admission is older than
+    the route's time budget minus D368's model timeout, so an answer or its timeout lands inside the budget. That
+    refusal sends nothing, keeps the row (it is the recovered draft's source) and keeps the count. A draft that
+    would be stored after the budget is stored as the row's `failed` `timeout` draft instead, so every replay sees
+    the same answer. **Pinned:** the final transaction aborts after the provider received the request, the same
+    dispatch is delivered again (and once from a second instance): **one outbound request in total**, and the
+    request ends as a counted draft (`failed` when the answer was lost). A crash between the claim and the final
+    check means zero outbound requests and a counted `failed` draft. The lock is held past the send deadline before
+    the claim, and separately between the claim and the final check: zero outbound requests, the replay gets the
+    counted `failed` `timeout` draft, and the user's "try again" (a new request) makes one outbound request in total.
+    A late delivery of a dispatch whose admission was rolled back, after a re-admission of the same
+    `client_request_id`, sends nothing.
+  - **The flag and the diary gate at dispatch** (Codex r2 on #334, medium: the switch contract says nothing is sent
+    while the flag is off, and the dispatch re-check left out row 3). The claim and the final check read
+    `nutrition.recognition` (its allow-list included) and the diary gate for the account from the store, never from
+    a cached config. Rows 2, 4 and 5 (the beta gate, the age, Plus) are not re-checked there: the flag is the
+    operator's switch for this feature and the one whose contract says nothing is sent while it is off. The other
+    three decide who may use the app or the feature, and each is checked on every request.
+    **Pinned:** the account is taken off the allow-list (and separately the diary gate is turned off) after the
+    admission and before the claim, and again between the claim and the final check: `404` without a `code`, zero
+    outbound requests, nothing counted.
+  - **The admission row's echoes** are cleared as soon as the draft is stored. The draft holds them and its
+    tombstone drops them, so a discard does not leave them in the row for 7 days. **A row without a draft** (Codex r2
+    on #334, medium) has the deadlines above: echoes cleared 24 hours after the admission, the row deleted 7 days
+    after it, and the operator export (D374) lists admission rows through the same filter. **Pinned:** the instance
+    dies after the admission and the app never replays. One hour after the 24 hours (the clean-up's interval) the row
+    holds no echo, and an export run then lists it without echoes. A replay after the 24 hours gets an `expired`
+    tombstone without echoes, and 7 days after the admission the row is gone.
+  - **H2, no second upload without the user.** `NutritionRecognitionImagePost` gains the required
+    `ai_consent_revision`: the `ai_consents.meal_photo.revision` the app read when the user took or chose the photo.
+    After the replay check (a stored draft is still its `200`, which sends nothing), it must equal the account's
+    current revision, at that check, at the admission and at dispatch. Otherwise the answer is `409 consent_changed`
+    (D319's code, which every build knows) and nothing is sent or counted. Every `meal_photo` choice replaces that
+    revision (D372), and **every grant or withdrawal of the health-data consent replaces it too** (the choice stays), so a resend
+    from before either withdrawal can never match again, after the 7-day clean-up too. The app never resends a
+    `client_request_id` after a `403` or a `409`, **except `403 app_attest_required`** (Codex r2 on #334, the
+    fourth finding: App Attest's rule renews the token and sends the refused request once more, and row 1 refuses
+    before anything is read, admitted, sent or counted). After the renewal the app sends the same body, the same
+    `client_request_id` and the same `ai_consent_revision` once more, as long as that resend starts within 45 s of
+    the first send. Refused again, or past 45 s, it stops (App Attest's "refused again: stop"). Every other `403`
+    and every `409` stay without a resend. **Pinned:** a request refused at row 1 leaves no admission row and no
+    count, and the resend after renewal is admitted as a first request with one outbound request. A new photo needs the user's action, a new `client_request_id` and
+    the revision read after the new grant. A grant change between the admission and the send is caught at dispatch:
+    `409 consent_changed`, nothing sent, the count rolled back with the admission (kept after a withdrawal that commits
+    after the dispatch claim, below). After the send, a withdrawal is
+    still the `403` of the stored-only-while-allowed rule, and the call counts. **Pinned:** a request admitted and sent, then a withdrawal and a new
+    grant (of `meal_photo`, and separately of the health-data consent), then the same request again means
+    `409 consent_changed` and zero outbound requests. The same holds after the tombstones and admission rows were
+    cleaned up.
+  - **H3, confirm against discard and withdrawal.** The confirm is **one transaction under the account's lock**
+    (the lock `DELETE …/{id}` and both withdrawals take). It reads the draft, checks the account, `ready` and
+    `expires_at` > the transaction's time, checks the health-data consent (the meal writes' rule), inserts the meal
+    (the meal store's insert inside this transaction, not `CreateNutritionMeal`'s own) and replaces the draft with
+    its `confirmed` tombstone, then commits. **Pinned:** a discard committed first means `409 recognition_not_open`
+    and no meal. A withdrawal committed first means `404` and no meal. A confirm committed first means the meal
+    stays, a later discard is `204` on the tombstone, and a later withdrawal deletes the tombstone but not the meal
+    (a confirmed meal is a meal like any other). A crash before the commit leaves the draft `ready` and no meal, and
+    a crash after it leaves both written. A confirm 1 ms after `expires_at` is `409`. A replay on a `confirmed`
+    tombstone is `200` with the meal **before** the expiry check, also after `expires_at`.
+  - **M5, one `503` rule.** After any `503` on `POST …/image` the app resends the same request (same
+    `client_request_id`) after `Retry-After`, as long as the resend starts within 45 s of the first send. Past that
+    it stops and says "not available right now". The server sets `Retry-After: 5` for an in-flight replay, at most
+    10 for a busy decode slot or a coach not reached before the claim, and **at least 60** for a closed G1 or G2, so
+    the app stops at once there. The route's time budget is at most 35 s, so a crash-recovered draft can reach a
+    resend inside the app's 45 s. A connection still open 45 s after the first send is abandoned and **not** resent: the app
+    says "not available right now" and offers "try again" as a new request. A drop before that is resent under the
+    same rule. Simpler than a distinct code: the server steers through
+    `Retry-After`, and the app has one rule.
+- **What moves.** Docs and wire types only (`model.NutritionRecognition*`, the `User.ai_consents` field, served
+  `null`). **Rollback.** Revert.
+
+## D371 — The meal photo is never stored: JSON in, decoded in memory, re-encoded at 1568 px, sent once by `coach` to Vertex AI `eu` (D1, 2026-12-07)
+
+- **Context.** Brief 5.3 rows 1 and 3, 5.5 (intake), the owner's decisions (models, the route, photos not stored) and
+  D0's result (prompt v2 at a 1568 px long edge).
+- **Not stored (the owner's decision).** The request carries the JPEG; `api` validates it in memory and hands it to
+  `coach` over an authenticated internal call; it is gone with the response. No bucket, no upload intent, no
+  clean-up job. The draft stores text only. The asset design (a private bucket, signed reads, reconcile) stays the
+  alternative if the owner ever wants photos kept with meals; it would be a new decision and a new privacy text. No
+  write path, no log line, no queue message, no trace attribute, no error body carries image bytes, a label or any
+  free text from the answer (invariant 7); D2 pins "no copy after the response" with a test over every sink it has.
+  **On Google's side too** (security review of D1): prompt caching for the fixed system prompt only, never the
+  image; Vertex AI's data caching turned off for the project and Google's abuse-monitoring logging checked (owner and
+  D2 items, the privacy text words "not kept" accordingly); Cloud Armor's request logging stays `NORMAL` (verbose
+  logging would parse the JSON body that carries the image).
+- **Intake (`api`), the limits the contract states.** The route's body limit is 5 MiB, room for the base64 of the
+  largest allowed JPEG (3 MiB, 4 MiB as base64) and the other fields (the 64 KiB limit of every other nutrition
+  route stays). `image` is base64 of **one JPEG** of at most 3 MiB, recognised by its magic bytes (`FF D8 FF`), not
+  by a declared type. Its decoded size is checked from the header before the pixels are decoded: each edge at least
+  256 px, the long edge at most 2048 px, at most 4,194,304 pixels (security review of D1: the first draft's 4096 px
+  and 16.7 MP cost 25–50 MB per decode on an instance with 512 Mi and a concurrency of 40). At most 2 decodes run per
+  instance at once; a third request waits briefly and then gets `503` with `Retry-After`. Then the API decodes it,
+  drops every metadata segment, scales it so the long edge is at most **1568 px** (never up) and re-encodes it as a
+  baseline JPEG; only that image goes on. **The app sends upright pixels**: metadata (the EXIF orientation with it)
+  is removed, so a photo that relies on its orientation tag would reach the model on its side. The app also scales
+  to a 1568 px long edge itself (quality about 0.8, typically 150–500 KB), which keeps uploads small; the server's
+  scaling is the guarantee, not the app's.
+- **Why 1568 px.** D0: prompt v2 at 1568 px gave correct foods and amounts and stabler granularity than 768 px, all
+  answers schema-valid, p50 about 5 s, p95 about 7.5 s, about $0.0007 a photo. Anthropic's vision page (read through
+  search results on 2026-12-07; the fetch was refused in the session): images above a long edge of 1568 px (or 1568
+  visual tokens) are downscaled on the standard tier; models from Claude 4.7 on have a high-resolution tier (2576 px,
+  4784 tokens); images over 8000 × 8000 px are refused. D0's measured input tokens (about 3,100 per call at 1568 px,
+  close to the 1568 × 1176 / 750 formula plus the prompt) say Haiku 5.5 did not downscale them, so 1568 px is **our**
+  bound (cost and the measured quality), not the provider's. Google's page (read 2026-12-03 for D0) allows 5 MB per
+  image on Vertex AI; a 1568 px JPEG is far below it, and the 3 MiB input bound keeps the decode cheap. D2 checks
+  the limits against both pages again before the client is written.
+- **One egress point.** `coach` is the only service with the Vertex AI role and calls the model; `api` never does
+  (one budget, one kill switch, D368's gateway and its gates G1–G3 in front of every call). **Claude Haiku 5.5 on
+  Vertex AI's `eu` multi-region only** for any user's or tester's photo. **The direct Anthropic API only for the
+  owner's own photos and synthetic data** (the D0 spike and recording D4's test set), never for a user or tester. The
+  `eu` Claude quota is still 0 (Google auto-denies the request): that blocks D2 going live, not this contract.
+- **The hints are bounded** (security review of D1): `language` is a BCP 47 tag whose language the catalog serves
+  (`de`, `en` today), without private-use subtags or extensions, normalised by the server; `market` is an ISO 3166-1
+  alpha-2 code from the server's list. Anything else is `422`.
+- **The request to the model** carries the image, the language and the market hint, the fixed system prompt (D0's
+  v2, extended by D2 for D373's fields and the rule never to describe a person) and the output schema. No account ID,
+  no name, no other RYFT data, no `metadata.user_id`, no tools. A timeout (D2 sets it within D368's 20 s), no retry.
+- **Output validation (D2), as far as the app sees it:** an answer with a nutrient, an unknown unit, more than 50
+  items or a label over 80 characters is refused whole and the draft is `failed` (`invalid_answer`), never a partial
+  draft. Every text of the answer is NFKC-normalised, and a control, zero-width or direction-changing character
+  makes it `failed` (`invalid_answer`) too (D368's V9; security review of D1: text printed in a photo can be
+  injected); the app shows the texts as plain text with data detectors off. **"No nutrient" covers every model text**
+  (Codex r1 on #334, M6, made exact in its security re-review). D2 builds a pure function with pinned fixtures. It
+  runs after NFKC and case folding, on word tokens (letters or digits; hyphens, spaces and punctuation separate
+  them). A `label`, assumption, alternative or clarification is refused, and with it the whole answer
+  (`failed` `invalid_answer`), when it holds any of these:
+  - **(a)** an energy word anywhere, with or without a number: `kcal`, `kj`, `cal`, `kalorie(n)`, `kilokalorie(n)`,
+    `calorie(s)`, `kilocalorie(s)`, `joule`, `kilojoule`, `brennwert`. Whole tokens only, so "kalorienarm" is kept.
+  - **(b)** a nutrient word **next to a mass**: a number (digits with `,` or `.`, or a `de`/`en` number word) with
+    `g`, `mg`, `μg` (U+03BC, the form NFKC gives `µ`), `gramm` or `gram(s)` directly before it (optionally with "of"), or the same directly after it
+    (optionally after a `:`). The nutrient words are protein/proteine/eiweiß/eiweiss, fat/fett,
+    carb(s)/carbohydrate(s)/kohlenhydrat(e)/kh, sugar(s)/zucker, fibre/fiber/ballaststoffe, salt/salz and
+    sodium/natrium.
+  - **(c)** a number directly before `be` or `ke` (bread and carbohydrate exchange units).
+
+  **Pinned, refused:** "etwa 95 kcal", "fünfundneunzig Kalorien", "Kilokalorien", "Brennwert", "about 25 g carbs",
+  "20 g of protein", "ca. 3 g Eiweiß", "Eiweiß: 3 g", "25 g KH", "2 BE". **Pinned, kept:** "ein Glas, etwa 150 ml",
+  "about 200 g", "mittelgroß geschätzt", "2 Eiweiß" (egg whites), "1 TL Zucker", "eine Prise Salz",
+  "Milch 1,5 % Fett" (a product grade; a `%` is not a mass), "Protein-Riegel, 60 g", "kalorienarme Cola".
+  **Pinned on purpose:** "a 60 g protein bar" is **refused**. The rule errs toward refusal, the prompt asks for
+  "Proteinriegel"/"protein bar, 60 g", and one false refusal costs a "try again", not a wrong number. "about 30 %
+  carbs" is **kept, deliberately**. A share is not an amount the app could add up, and a `%` rule would refuse
+  "Milch 1,5 % Fett". D4's test set counts how often shares appear, and a later rule may refuse them.
+  Amounts may be named; nutrients may not. The prompt says the same, and the check is the guarantee. D2 may widen
+  the lists, never narrow them, and pins every fixture above. The contract states the bounds the app
+  may rely on: at most 50 items, labels at most 80 characters, at most
+  5 assumptions and 5 alternatives per item and 5 clarifications, each at most 120 characters, at most 5 candidates
+  per item.
+- **Rollback.** Revert; nothing is built.
+
+## D372 — The AI consent gets a purpose: `coach` and `meal_photo`, each off by default, each with its own version and revision (D1, 2026-12-07)
+
+- **Context.** Brief 5.3's consent row: a user may want one AI use without the other. D367 already said a grant counts
+  only for the features its privacy version names, and that meal recognition needs a version that names it. The
+  lawyer confirms the per-purpose basis (brief section 7); until then nothing can be granted for `meal_photo`.
+- **Additive, old clients unchanged.** `AIConsentPost` gains `purpose` (optional; a **closed** request enum `coach`
+  or `meal_photo`; absent or `null` means `coach`, so every existing client keeps its meaning; anything else, a
+  non-string included, `422`: raw JSON on the Go side, as `revision` since Codex r2 on #330, so no value fails the
+  decode). A `declined` with an unknown purpose is `422` (security review of D1: no grant can exist for a purpose
+  this server does not know, and a fake `204` would be worse; later, a `declined` may be recorded for any well-formed
+  purpose so that a server rollback cannot make a withdrawal fail).
+  `User.ai_consent` and `User.ai_consent_revision` keep meaning the `coach` purpose, exactly as D367 defined them.
+  `User` gains `ai_consents` (`{purpose: AIConsentPurposeState}`, keys **open**; always present from D2 on, `null` from every
+  server before it): per purpose `choice` (`granted`, `declined`, open; `null` = never asked), `policy_version`,
+  `decided_at` (both `null` while never asked) and `revision` (always a string). `ai_consents.coach` equals
+  `ai_consent` plus `ai_consent_revision`. **Alternatives not taken:** a second route per purpose (two routes for
+  one choice); one shared revision (a `declined` for photos would make a pending coach screen's `granted` fail);
+  changing `ai_consent` into a map (a retype, not allowed in v1).
+- **Per purpose, D367's rules unchanged:** a `granted` needs that purpose's revision (`409 consent_changed` when
+  stale), the age rule (`422`), and a privacy version in force that names the purpose (`422`): `model.NamesCoachAI`
+  for `coach`, a new `model.NamesMealPhotoAI` for `meal_photo`, empty until the privacy version naming meal photos
+  (Vertex AI as the route, no photo kept, drafts 24 hours) is published after the lawyer's answer. A `granted` for
+  `meal_photo` also needs `nutrition.recognition` on for the account (else `404` without a `code`), as a `coach`
+  grant needs `coach.enabled`. A `declined` is always `204`, for either purpose, whatever the flags, outside the beta
+  gate, without a policy or revision check.
+- **Withdrawal.** A `declined` for `meal_photo` after a `granted` stops photo calls at once (checked again by the
+  gateway at dispatch, as D368's bound-at-dispatch rule) and **deletes every recognition draft of the account** in
+  the same transaction (`GET` then `404`), and a call already in flight stores nothing (D370, the stored-only-while-
+  allowed rule); the coach's notes and the coach choice are untouched, and vice versa. A merge keeps the target's
+  choice per purpose and drops the source's choices and drafts. A
+  withdrawal of the health-data consent deletes the drafts too (as it deletes the notes, D367) and leaves both AI
+  choices as they were, but **replaces `ai_consents.meal_photo.revision`**, as every grant of it does (Codex r1 on
+  #334, H2 and its security re-review: a photo request
+  carries the revision it was taken under, so a resend from before the withdrawal can never be admitted again; a
+  pending `granted` screen for `meal_photo` then gets `409 consent_changed` and reads again, as after any other choice).
+- **In the app.** The ask for `meal_photo` comes the first time the user opens the photo log while it is otherwise
+  available, never at sign-up and never bundled with the coach's ask; the same equal-weight screen as D367's, saying
+  what is sent (the photo and the language), to whom (Anthropic's Claude through Google Cloud's Vertex AI, EU
+  endpoint), that the photo is not kept and the draft text lives 24 hours. Profile → Privacy shows each purpose
+  whose state is not "never asked", whatever the flags or Plus say.
+- **Lawyer item (brief section 7):** whether a separate consent per AI purpose (Art. 9(2)(a), explicit) is the right
+  basis for the photo, and the privacy text that names it. **Rollback.** Revert; nothing records a choice before D2.
+
+## D373 — The recognised item: an explicit drink marker, units by kind, three confidences in words; recognition may miss peripheral items (D1, 2026-12-07)
+
+- **Context.** D0's weak spot: drinks were sometimes dropped, or a shared table's bottles counted, and the unit check
+  could only guess a drink from its label. The owner's rule (2026-12-07): recognition may miss peripheral items (a
+  glass of wine at the table's edge); the user adds them. The review is an editable list (remove, add, change
+  amounts); **no extra clarification step just for drinks**. Each item needs an explicit drink marker; drinks in ml,
+  l or glass, never "piece" for wine.
+- **`kind`** on every item, open: `food` or `drink`, from the model's answer (D2 adds it to the output schema as a
+  required enum). **Units** (open on the wire, a closed list in the output schema): `g`, `ml`, `l`, `glass`, `cup`,
+  `piece`, `slice`, `tbsp`, `tsp`, `bowl`, `plate`, `portion`. A `drink` takes only `ml`, `l`, `glass` or `cup`.
+  A drink the model gave in another unit keeps its label and `kind` but gets `quantity` and `unit` `null`, so the user
+  sets the amount: an implausible amount is not a reason to fail the whole draft (only an unknown unit is, D371).
+  `glass` and `cup` are model units for the review screen only; `proposed_portion` converts them to `ml` (a glass
+  is not a catalog portion), and the confirmed meal stores catalog units only.
+- **Confidences** (5.4): `recognition_confidence` and `portion_confidence` per item, from the model, and
+  `match_confidence` per candidate, from the search; each `low`, `medium` or `high` (open), never a percentage, never
+  combined. `match_basis[]` (open) says what a match rests on: `name`, `alias`, `language`, `market`, `favorite`,
+  `recent` (the existing search's ranking factors, D284), never the model.
+- **`clarifications[]`** are shown as hints on the review screen, never as a step that blocks the confirm. Prompt
+  v2's question about a shared table stays one of them.
+- **Matching** is the existing catalog search with the draft's language and market, in `api`, the catalog sources
+  the diary serves the account (RFT-159 and RFT-105 decide the scope once, no list of its own). Up to 5 candidates,
+  best first; `[]` means unmatched (the app offers search or a private food).
+- **Rollback.** Revert.
+
+## D374 — The draft's data rights, cost and what D1 leaves open (D1, 2026-12-07)
+
+- **Data rights.** The draft table (D2) has a foreign key to `users` with `ON DELETE CASCADE` (the delete-coverage
+  test insists); `DELETE /v1/me` deletes the drafts. A withdrawal of `meal_photo` or of the health-data consent
+  deletes every draft (D372). A merge drops the source account's drafts. A confirmed meal is a meal like any other,
+  in the nutrition export with its `input_method`.
+- **The export (the security-privacy-reviewer's call, brief 5.5): no.** The app's export does not list recognition
+  drafts. A draft is a model's inference, not data the user provided, so Art. 20 does not reach it; it lives at most
+  24 hours, and the user's decision, the confirmed meal, is in the nutrition export with its `input_method`. **The
+  operator's access export (Art. 15)** (Codex r1 on #334, M7: the first text promised the drafts "that exist when an
+  access request arrives", which a 24-hour expiry can erase before anyone runs the export) **is captured when the
+  operator runs it**, on the day the request is verified (the OPERATIONS runbook D2 writes). It reads the drafts
+  through the view `GET /v1/nutrition/recognition/{id}` serves (a draft past `expires_at` as its tombstone, whether
+  or not the clean-up has run; the clean-up runs at least hourly, so a draft's text is erased within an hour of its
+  `expires_at`). It lists what exists at that run: open drafts with their texts, tombstones (`id`, `state`, `created_at`, `expires_at`, `meal_id`), the
+  admission rows **through the same filter** (a row older than 24 hours without its echoes, whether or not the
+  clean-up has run and whether or not it ever got a draft; Codex r2 on #334), the AI choice per purpose and the quota counters. It also states the categories and their
+  retention (24 hours for a draft's text, 7 days for a tombstone; Art. 15(1)(d)). **Nothing is held back for it:**
+  an access request suspends no expiry, withdrawal, discard or deletion. Holding a 24-hour suggestion longer so it
+  can be reported would keep more than the published retention, and the person's own erasure wins. **Pinned (D2's
+  runbook test):** a request received at `expires_at` − 1 min with the export run after `expires_at` lists the
+  draft as an `expired` tombstone without its texts. The same run after a withdrawal or a discard lists nothing or
+  the `discarded` tombstone. Whether that scope satisfies Art. 15 stays a lawyer item (below). The privacy text
+  names both retention periods.
+- **Lawyer items** (with the consent row of brief 5.3, section 7): explicit consent per purpose (Art. 9(2)(a)) as
+  the basis and the 18+ rule; third parties in photos (faces, documents) and whether an "only the plate" hint is
+  enough; whether Google's Cloud DPA covers Model Garden partner models, Anthropic as a listed sub-processor, any
+  access from outside the EU; the wording of "not kept" given Google's caching and abuse logging; whether a list of
+  recognised foods is Art. 9 data; the Art. 15 scope above; AI Act Art. 50 (drafts labelled as AI-generated:
+  `generated_by`); confirmed meals staying after the AI consent is withdrawn.
+- **Cost and telemetry.** Tokens and cost per call, and per account as counters stored in rows deleted with the
+  account, from the first call; never an account in a metric label. Aggregate telemetry only (calls, states,
+  latency, tokens, cost), without images or labels.
+- **Open for the scoring-scientist (brief 5.7).** Whether a fuel day whose energy comes mostly from photo amounts the
+  user did not edit is `measured` or `estimated`, and whether the fuel term (plan 4.3) still fires. The brief
+  recommends `estimated` and measured days for the fuel term (a wrong portion guess must not lower a training
+  target). The contract gives D2 what the rule needs (`draft_item_id` on confirm, so "unedited" is known per item);
+  **the wire marker on meals is not added** until the scoring-scientist decides.
+- **Open for D2.** The output schema with `kind` and the two model confidences; structured outputs on `eu` for
+  Haiku 5.5 (D0 ran them on the direct API); the internal `api` → `coach` call and its authentication; the
+  migration (drafts, tombstones, the per-purpose AI choices, the quota counters) and the seeded flag; the error
+  constants and their Errors rows; the pinned tests of 5.8; D4's offline test set.
+- **Open for the owner.** The `eu` quota (blocks D2 live); the gate order (D370); the alpha allow-list; the lead calls
+  marked in D370–D373 (JSON body, synchronous route, `ai_consent_required`, tombstones of 7 days, the intake limits).
+- **Rollback.** Revert.
+
 ## D375 — Coaching stays honest about consent and evidence (#314 Codex r1, RFT-187, RFT-204, 2026-12-03)
 
 - **Context.** Codex r1 on #314 found that a Strain-only policy would have switched on sex in coaching; that live

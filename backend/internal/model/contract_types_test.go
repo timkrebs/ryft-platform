@@ -238,5 +238,13 @@ var contractTypes = map[string]reflect.Type{
 	"AIConsent":        reflect.TypeOf(AIConsent{}),
 	"AIConsentPost":    reflect.TypeOf(AIConsentPost{}),
 
+	"AIConsentPurposeState":           reflect.TypeOf(AIConsentPurposeState{}),
+	"NutritionRecognitionImagePost":   reflect.TypeOf(NutritionRecognitionImagePost{}),
+	"NutritionRecognitionDraft":       reflect.TypeOf(NutritionRecognitionDraft{}),
+	"NutritionRecognitionItem":        reflect.TypeOf(NutritionRecognitionItem{}),
+	"NutritionRecognitionCandidate":   reflect.TypeOf(NutritionRecognitionCandidate{}),
+	"NutritionRecognitionConfirm":     reflect.TypeOf(NutritionRecognitionConfirm{}),
+	"NutritionRecognitionConfirmItem": reflect.TypeOf(NutritionRecognitionConfirmItem{}),
+
 	"GoalProfilePreconditionFailed": reflect.TypeOf(GoalProfilePreconditionFailed{}),
 }
