@@ -57,16 +57,18 @@ func recognitionDraftWithEchoes(d model.NutritionRecognitionDraft, a Recognition
 	return d
 }
 
-// The caller holds the admission row lock, which serializes recovery and normal accounting.
+// The caller holds the admission lock. A claimed attempt can have sent even
+// if its final transaction rolled back the write marker.
 func persistRecoveredRecognitionDraft(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, now time.Time,
 	estimate RecognitionUsage) (model.NutritionRecognitionDraft, error) {
-	if a.writeStarted && !a.usageRecorded {
-		estimate.At = a.AdmittedAt
-		month := estimate.billingMonth(a.writeStartedAt)
-		if err := recordRecognitionSpend(ctx, tx, a, month, estimate.CostMicroUSD); err != nil {
+	if a.ClaimedAt != nil {
+		if _, err := settleRecognitionSpend(ctx, tx, a.AttemptID, estimate.CostMicroUSD); err != nil {
 			return model.NutritionRecognitionDraft{}, err
 		}
-		if err := recordRecognitionAccountUsage(ctx, tx, a, month, estimate); err != nil {
+	}
+	if a.writeStarted && !a.usageRecorded {
+		estimate.At = a.AdmittedAt
+		if err := recordRecognitionAccountUsage(ctx, tx, a, estimate.billingMonth(a.writeStartedAt), estimate); err != nil {
 			return model.NutritionRecognitionDraft{}, err
 		}
 	}
@@ -214,50 +216,38 @@ func (s *Store) StoreRecognitionDraft(ctx context.Context, in RecognitionDraftIn
 	return d, nil
 }
 
-// RecordRecognitionAttemptUsage accounts for one call independently of the
-// apply lock and draft. It commits global spend before taking a users row lock
-// for per-account usage. A surviving admission guards against double counting.
-// The global bill still counts if the account or admission was erased.
+// RecordRecognitionAttemptUsage commits global spend before taking any
+// account locks for the separate per-account usage write. The global charge
+// survives erasure and is idempotent by attempt ID.
 func (s *Store) RecordRecognitionAttemptUsage(ctx context.Context, admission RecognitionAdmission, usage RecognitionUsage) error {
-	a := RecognitionAdmission{ID: admission.ID, UserID: admission.UserID}
-	var month string
+	var settled bool
 	if err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT spend_recorded,write_started_at FROM nutrition_recognition_admissions
-			WHERE user_id=$1 AND id=$2 FOR NO KEY UPDATE`, a.UserID, a.ID).Scan(&a.spendRecorded, &a.writeStartedAt)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		month = usage.billingMonth(a.writeStartedAt)
-		return recordRecognitionSpend(ctx, tx, a, month, usage.CostMicroUSD)
+		var err error
+		settled, err = settleRecognitionSpend(ctx, tx, admission.AttemptID, usage.CostMicroUSD)
+		return err
 	}); err != nil {
 		return err
 	}
+	a := RecognitionAdmission{ID: admission.ID, UserID: admission.UserID}
 	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		// Match deletion and merge's lock order. Inserting a user's usage row
 		// would take this key share lock through the foreign key anyway.
 		if _, err := tx.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR KEY SHARE`, a.UserID); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, `SELECT usage_recorded FROM nutrition_recognition_admissions WHERE user_id=$1 AND id=$2 FOR NO KEY UPDATE`,
-			a.UserID, a.ID).Scan(&a.usageRecorded)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		err := tx.QueryRow(ctx, `SELECT usage_recorded,write_started_at FROM nutrition_recognition_admissions
+			WHERE user_id=$1 AND id=$2 FOR NO KEY UPDATE`, a.UserID, a.ID).Scan(&a.usageRecorded, &a.writeStartedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// A withdrawal may erase the usage marker during the call. Only
+			// the caller that posted the charge can count it without that marker.
+			if !settled {
+				return nil
+			}
+		} else if err != nil {
 			return err
 		}
-		return recordRecognitionAccountUsage(ctx, tx, a, month, usage)
+		return recordRecognitionAccountUsage(ctx, tx, a, usage.billingMonth(a.writeStartedAt), usage)
 	})
-}
-
-func recordRecognitionSpend(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, month string, cost int64) error {
-	if a.spendRecorded {
-		return nil
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO model_spend_monthly (purpose,month,calls,cost_micro_usd) VALUES ($1,$2::date,1,$3)
-		ON CONFLICT (purpose,month) DO UPDATE SET calls=model_spend_monthly.calls+1,
-			cost_micro_usd=model_spend_monthly.cost_micro_usd+EXCLUDED.cost_micro_usd`, model.AIPurposeMealPhoto, month, cost); err != nil {
-		return err
-	}
-	_, err := tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET spend_recorded=true WHERE user_id=$1 AND id=$2`, a.UserID, a.ID)
-	return err
 }
 
 func recordRecognitionAccountUsage(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, month string, u RecognitionUsage) error {

@@ -214,7 +214,9 @@ jsonPayload.message="meal photo call"
 Read the global counter for the current UTC month with the database operator's read access.
 
 ```sql
-SELECT month, calls, cost_micro_usd, cost_micro_usd / 1000000.0 AS cost_usd
+SELECT month, calls, cost_micro_usd, reserved_micro_usd,
+       cost_micro_usd / 1000000.0 AS cost_usd,
+       (cost_micro_usd::numeric + reserved_micro_usd) / 1000000.0 AS committed_usd
 FROM public.model_spend_monthly
 WHERE purpose = 'meal_photo'
   AND month = date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date;
@@ -222,11 +224,19 @@ WHERE purpose = 'meal_photo'
 
 Compare the total with the workspace's billed usage in [Anthropic Console → Usage](https://platform.claude.com/spending/api-usage).
 
-The counter counts conservatively. A call that was written but got no usage back (a timeout, an error status, a lost
-connection) counts an estimate of 3,300 input tokens plus the full `max_tokens` (D384). So the counter should sit at
-or above the Console's figure. A counter below the Console's means a call was not counted: report it as a bug. The
-Console workspace's own spend limit is the backstop outside RYFT. Keep it at most the configured
-`MEAL_PHOTO_MONTHLY_CEILING_USD`.
+The ceiling applies to completed cost plus outstanding reservations. Admission reserves 3,300 input tokens
+and the full `max_tokens` at the configured prices. If that amount will not fit, the route returns
+`429 recognition_quota` with `Retry-After` until the next UTC month. Claim and the final dispatch check
+recheck the configured ceiling. Setting it to zero closes the budget after the config rolls out.
+
+A provider response with usage replaces the reservation with the actual cost in the UTC month of admission,
+even if the call crosses into a new month. An actual charge above the estimate can push spend over the
+ceiling by the difference. A send without reported usage settles at the estimate. On each API tick, the
+sweep bills abandoned armed attempts at their reserved amount and releases abandoned unclaimed attempts
+after 95 seconds. It prunes closed attempt records after seven days. The account-free ledger survives
+consent withdrawal, account deletion and merge. Compare totals after outstanding reservations have cleared
+and allow for calls that crossed midnight UTC. The provider workspace limit caps spending outside RYFT.
+Keep it at most `MEAL_PHOTO_MONTHLY_CEILING_USD`.
 
 
 ### 0. Old org: the data key into 1Password

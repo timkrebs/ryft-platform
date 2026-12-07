@@ -279,7 +279,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/scoring/workoutdup` | owns the two rules that make one activity one workout: the same-source fold and the cross-source duplicate mark. | model | 1 file |
 | `internal/sealed` | encrypts the few secrets the platform stores (Apple refresh tokens, direct connections' tokens and PKCE verifiers) with AES-256-GCM. | none | 1 file |
 | `internal/smoke` | owns the Go end-to-end smoke against a running stack. | model | 1 file |
-| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, storekit, train, wearables | 84 files (Postgres) |
+| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, storekit, train, wearables | 85 files (Postgres) |
 | `internal/storekit` | verifies Apple's signed purchase data against the pinned App Store root. | none | 2 files |
 | `internal/storekit/storekittest` | creates ephemeral chains for signed-data tests. | none | 1 file |
 | `internal/testsupport` | holds the helpers the Postgres-backed tests of several packages share. | none | via cmd/api, cmd/ingest, db, events/outbox, store |
@@ -310,7 +310,10 @@ whose tests import it. `make smoke` and the golden fixtures are not attributed t
   `nutrition_recognition_usage` holds the account's monthly tokens and cost. These tables cascade on account
   deletion and a merge drops the source's rows. The operator export applies the draft and admission expiry at
   the time of export. The app export includes confirmed meals through the diary. `model_spend_monthly` tracks
-  the operator's bill per purpose in UTC months. Only `ryft_api` has grants on these tables.
+  completed spend and reservations by purpose and UTC month. Admission reserves the estimated cost under the
+  account lock and a conditional update of that month's row. Claim arms the opaque `model_spend_attempts` record
+  before dispatch. The record carries no account column and survives erasure. The API tick reconciles abandoned
+  attempts, and the operator's account export omits the spend ledger. Only `ryft_api` has grants on these tables.
 - **Training import** (0028, D125-D133): `sessions.origin` (`app` | `import`, closed) and `import_source` (set exactly for imports); `session_sets.assist_kg` (0-200, stored, no score reads it yet); `users.import_lease_until` (one import per user at a time, an expiring lease on the database's clock). `ryft_api` also writes `score_queue` now (it queues an import's days), `ryft_notify` reads `sessions.origin`. Each import item is its own transaction (D131).
 - `admin_audit` — every authorized admin call: route, status, request id, key fingerprint, target user, details (D88). Append-only, no foreign key on the user.
 - `devices.last_sync_summary` (what the last sync carried) and `push_tokens.last_success_at` (the last delivered push) feed the admin user view (D89).

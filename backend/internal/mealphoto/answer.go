@@ -77,10 +77,7 @@ func ParseAnswer(raw []byte) (Answer, FailureReason) {
 			return Answer{}, FailureInvalidAnswer
 		}
 	}
-	if wire.Result == "unclear" {
-		return Answer{}, FailureUnclear
-	}
-	if (wire.Result == "food") != (len(items) > 0) || len(items) > 50 {
+	if len(items) > 50 || (wire.Result != "unclear" && (wire.Result == "food") != (len(items) > 0)) {
 		return Answer{}, FailureInvalidAnswer
 	}
 
@@ -95,6 +92,9 @@ func ParseAnswer(raw []byte) (Answer, FailureReason) {
 			return Answer{}, FailureInvalidAnswer
 		}
 		answer.Items = append(answer.Items, validated)
+	}
+	if wire.Result == "unclear" {
+		return Answer{}, FailureUnclear
 	}
 	return answer, ""
 }

@@ -31,12 +31,33 @@ func HasNutrient(text string) bool {
 			if i > 0 && isNumber(words[i-1]) {
 				return true
 			}
-		case "protein", "proteine", "eiweiss", "fat", "fett", "carb", "carbs", "carbohydrate", "carbohydrates",
-			"kohlenhydrat", "kohlenhydrate", "kh", "sugar", "sugars", "zucker", "fibre", "fiber",
-			"ballaststoffe", "salt", "salz", "sodium", "natrium":
-			if massBefore(words[:i]) || massAfter(words[i+1:]) {
+		default:
+			if isNutrientWord(word) && (massBefore(words[:i]) || massAfter(words[i+1:])) {
 				return true
 			}
+			if i > 0 && isNumber(words[i-1]) && isJoinedMassNutrient(word) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isNutrientWord(word string) bool {
+	switch word {
+	case "protein", "proteine", "eiweiss", "fat", "fett", "carb", "carbs", "carbohydrate", "carbohydrates",
+		"kohlenhydrat", "kohlenhydrate", "kh", "sugar", "sugars", "zucker", "fibre", "fiber",
+		"ballaststoffe", "salt", "salz", "sodium", "natrium":
+		return true
+	}
+	return false
+}
+
+// isJoinedMassNutrient recognizes the unit and nutrient in text like "20gprotein".
+func isJoinedMassNutrient(word string) bool {
+	for i := range word {
+		if isMass(word[:i]) && isNutrientWord(word[i:]) {
+			return true
 		}
 	}
 	return false
@@ -100,9 +121,14 @@ func nutrientTokens(text string) []string {
 	var words []string
 	start := 0
 	for i, r := range runes {
+		letter, digit := unicode.IsLetter(r), unicode.IsDigit(r)
 		decimal := (r == ',' || r == '.') && i > 0 && i+1 < len(runes) &&
 			unicode.IsDigit(runes[i-1]) && unicode.IsDigit(runes[i+1])
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || decimal {
+		if letter || digit || decimal {
+			if i > start && (letter && unicode.IsDigit(runes[i-1]) || digit && unicode.IsLetter(runes[i-1])) {
+				words = append(words, string(runes[start:i]))
+				start = i
+			}
 			continue
 		}
 		if start < i {

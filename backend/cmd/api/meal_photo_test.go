@@ -203,7 +203,7 @@ func (rig *mealPhotoRig) assertAccountUsage(wantInput, wantOutput, wantCost int6
 func (rig *mealPhotoRig) assertSpend(wantCalls, wantCost int64) {
 	rig.t.Helper()
 	var rows, calls, cost int64
-	err := rig.pool.QueryRow(rig.t.Context(), `SELECT count(*),coalesce(sum(calls),0),coalesce(sum(cost_micro_usd),0)
+	err := rig.pool.QueryRow(rig.t.Context(), `SELECT count(*) FILTER (WHERE calls>0),coalesce(sum(calls),0),coalesce(sum(cost_micro_usd),0)
 		FROM model_spend_monthly WHERE purpose='meal_photo'`).Scan(&rows, &calls, &cost)
 	if err != nil || rows != wantCalls || calls != wantCalls || cost != wantCost {
 		rig.t.Fatalf("global spend = %d calls, %d micro-USD: %v", calls, cost, err)
@@ -822,19 +822,27 @@ func TestMealPhotoD2_UsageFailureRecoversOnce(t *testing.T) {
 				"MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK": "0.25"})
 			rig.sql(`CREATE FUNCTION refuse_recognition_usage() RETURNS trigger LANGUAGE plpgsql AS $$
 				BEGIN RAISE EXCEPTION 'synthetic usage commit failure'; END; $$`)
+			// A reservation updates the monthly row too. Fail only the
+			// settlement so the test still exercises an already-sent request.
 			rig.sql(`CREATE CONSTRAINT TRIGGER refuse_recognition_usage AFTER INSERT OR UPDATE ON ` + tc.table + `
-				DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_recognition_usage()`)
+				DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.calls>0) EXECUTE FUNCTION refuse_recognition_usage()`)
 			res := rig.photo()
 			expectPhotoStatus(t, res, 503, "")
 			if res.Header().Get("Retry-After") != "5" || rig.recorder.Count() != 1 || rig.photos() != 1 {
 				t.Fatal("failed bookkeeping did not leave exactly one dispatched request for replay")
 			}
-			var started, spent, used, drafted bool
-			err := rig.pool.QueryRow(t.Context(), `SELECT write_started,spend_recorded,usage_recorded,drafted
-				FROM nutrition_recognition_admissions WHERE user_id=$1 AND client_request_id=$2`,
-				rig.user, rig.req.ClientRequestID).Scan(&started, &spent, &used, &drafted)
-			if err != nil || !started || spent != (tc.callsAfterFailure != 0) || used || drafted {
-				t.Fatalf("failed bookkeeping did not preserve the dispatched admission: %v", err)
+			var started, used, drafted bool
+			var state string
+			err := rig.pool.QueryRow(t.Context(), `SELECT a.write_started,s.state,a.usage_recorded,a.drafted
+				FROM nutrition_recognition_admissions a JOIN model_spend_attempts s ON a.attempt_id=s.id
+				WHERE a.user_id=$1 AND a.client_request_id=$2`,
+				rig.user, rig.req.ClientRequestID).Scan(&started, &state, &used, &drafted)
+			wantState := "armed"
+			if tc.callsAfterFailure != 0 {
+				wantState = "settled"
+			}
+			if err != nil || !started || state != wantState || used || drafted {
+				t.Fatalf("failed bookkeeping did not preserve the dispatched admission and its %s attempt: %v", wantState, err)
 			}
 			var rows int
 			err = rig.pool.QueryRow(t.Context(), `SELECT count(*) FROM nutrition_recognition_usage WHERE user_id=$1`, rig.user).Scan(&rows)
@@ -1041,4 +1049,36 @@ func TestMealPhotoD2_InvalidImageCap(t *testing.T) {
 		rejected != 1 || rig.photos() != 0 || rig.recorder.Count() != 0 || res.Header().Get("Retry-After") == "" {
 		t.Fatalf("unsupported request accounting mismatch: %v", err)
 	}
+}
+
+func TestMealPhotoD2_ConcurrentUploadsReserveSpend(t *testing.T) {
+	response, received, release := heldPhotoResponse(photoFixture(t, "no_food"))
+	rig := newMealPhotoRig(t, response, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+	reserve, err := rig.h.photoConfig.EstimateCostMicroUSD()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.h.photoConfig.MonthlyCeilingMicroUSD = reserve
+
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		defer close(first)
+		first <- rig.photo()
+	}()
+	// Keep the first exchange in flight until the other upload is refused.
+	defer func() {
+		release()
+		<-first
+	}()
+	awaitPhotoTestSignal(t, received, "provider did not receive the first upload")
+	second := rig.req
+	second.ClientRequestID = uuid.New()
+	refused := rig.do(rig.user, http.MethodPost, mealPhotoImagePath, second)
+	expectPhotoStatus(t, refused, 429, "recognition_quota")
+	if refused.Header().Get("Retry-After") == "" || rig.recorder.Count() != 1 {
+		t.Fatal("monthly refusal did not provide a backoff or sent another request")
+	}
+	release()
+	readPhotoDraft(t, <-first, 201, "no_food", "")
+	rig.assertSpend(1, 460)
 }

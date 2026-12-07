@@ -166,7 +166,12 @@ func (h *handler) recognitionImage(w http.ResponseWriter, r *http.Request) {
 		h.photoError(w, r, err)
 		return
 	}
-	in, jpeg, ok := h.intakePhoto(w, r, u.ID, ai.Revision)
+	estimate, err := h.estimatedPhotoUsage()
+	if err != nil {
+		h.photoError(w, r, err)
+		return
+	}
+	in, jpeg, ok := h.intakePhoto(w, r, u.ID, ai.Revision, estimate)
 	if !ok {
 		return
 	}
@@ -177,8 +182,8 @@ func (h *handler) recognitionImage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	policy := h.photoPolicy()
 	admission, err := h.st.AdmitRecognition(ctx, store.AdmitInput{UserID: u.ID, Request: in, Policy: policy,
-		PhotoLimit: h.photoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD})
-	if errors.Is(err, store.ErrRecognitionReplay) && h.recognitionReplay(w, r, u.ID, in.ClientRequestID) {
+		PhotoLimit: h.photoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD, ReserveMicroUSD: estimate.CostMicroUSD})
+	if errors.Is(err, store.ErrRecognitionReplay) && h.recognitionReplay(w, r, u.ID, in.ClientRequestID, estimate) {
 		return
 	}
 	if err != nil {
@@ -190,7 +195,7 @@ func (h *handler) recognitionImage(w http.ResponseWriter, r *http.Request) {
 
 // intakePhoto bounds the lifetime of the encoded image, including while replay
 // and quota checks run. Every early return releases the upload slot.
-func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.UUID, revision string) (model.NutritionRecognitionImagePost, []byte, bool) {
+func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.UUID, revision string, estimate store.RecognitionUsage) (model.NutritionRecognitionImagePost, []byte, bool) {
 	ctx := r.Context()
 	slots := h.photoUploadSlots
 	if slots == nil {
@@ -224,7 +229,7 @@ func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.
 		}
 		return in, nil, false
 	}
-	if h.recognitionReplay(w, r, user, in.ClientRequestID) {
+	if h.recognitionReplay(w, r, user, in.ClientRequestID, estimate) {
 		return in, nil, false
 	}
 	if in.AIConsentRevision != revision {
@@ -232,7 +237,7 @@ func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.
 		return in, nil, false
 	}
 	quota := store.RecognitionQuotaInput{UserID: user, PhotoLimit: h.photoLimit,
-		UnsupportedLimit: h.unsupportedPhotoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD}
+		UnsupportedLimit: h.unsupportedPhotoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD, ReserveMicroUSD: estimate.CostMicroUSD}
 	if err := h.st.CheckRecognitionQuota(ctx, quota); err != nil {
 		h.photoError(w, r, err)
 		return in, nil, false
@@ -253,12 +258,7 @@ func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.
 	return in, jpeg, true
 }
 
-func (h *handler) recognitionReplay(w http.ResponseWriter, r *http.Request, user, request uuid.UUID) bool {
-	estimate, err := h.estimatedPhotoUsage()
-	if err != nil {
-		h.photoError(w, r, err)
-		return true
-	}
+func (h *handler) recognitionReplay(w http.ResponseWriter, r *http.Request, user, request uuid.UUID, estimate store.RecognitionUsage) bool {
 	draft, inflight, found, err := h.st.RecognitionReplay(r.Context(), store.RecognitionReplayInput{
 		UserID: user, ClientRequestID: request, Now: time.Now(), EstimatedUsage: estimate,
 	})

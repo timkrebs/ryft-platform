@@ -282,7 +282,8 @@ func (m merger) run(res *MergeResult, namesStatus, namesLog func(string) bool) e
 		return err
 	}
 	// The source's AI choices, recognition work and counters go with its
-	// account. eraseUser cascades them after the merge has counted them.
+	// account after the merge has counted them. Account-free spend attempts
+	// survive; eraseUser releases only the source's unclaimed reservations.
 	for _, table := range []string{
 		"ai_consents", "ai_consent_history", "nutrition_recognition_admissions",
 		"nutrition_recognition_drafts", "nutrition_recognition_quota", "nutrition_recognition_usage",

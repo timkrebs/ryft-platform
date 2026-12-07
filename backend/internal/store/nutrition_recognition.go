@@ -94,6 +94,7 @@ type RecognitionEchoes struct {
 // deletes the database row in the meantime.
 type RecognitionAdmission struct {
 	ID              uuid.UUID  `json:"id"`
+	AttemptID       uuid.UUID  `json:"-"`
 	UserID          uuid.UUID  `json:"-"`
 	ClientRequestID uuid.UUID  `json:"client_request_id"`
 	AdmittedAt      time.Time  `json:"admitted_at"`
@@ -107,19 +108,18 @@ type RecognitionAdmission struct {
 	aiDecidedAt    time.Time
 	writeStarted   bool
 	writeStartedAt *time.Time
-	spendRecorded  bool
 	usageRecorded  bool
 }
 
-const recognitionAdmissionColumns = `id, user_id, client_request_id, admitted_at, quota_day::text, claimed_at,
+const recognitionAdmissionColumns = `id, attempt_id, user_id, client_request_id, admitted_at, quota_day::text, claimed_at,
 	input_method, consumed_at, timezone, meal_type, language, market, ai_revision, ai_decided_at, consent_rev,
-	drafted, write_started, write_started_at, spend_recorded, usage_recorded`
+	drafted, write_started, write_started_at, usage_recorded`
 
 func scanRecognitionAdmission(row pgx.Row) (RecognitionAdmission, error) {
 	var a RecognitionAdmission
-	err := row.Scan(&a.ID, &a.UserID, &a.ClientRequestID, &a.AdmittedAt, &a.QuotaDay, &a.ClaimedAt,
+	err := row.Scan(&a.ID, &a.AttemptID, &a.UserID, &a.ClientRequestID, &a.AdmittedAt, &a.QuotaDay, &a.ClaimedAt,
 		&a.InputMethod, &a.ConsumedAt, &a.Timezone, &a.MealType, &a.Language, &a.Market, &a.AIRevision, &a.aiDecidedAt, &a.ConsentRev,
-		&a.Drafted, &a.writeStarted, &a.writeStartedAt, &a.spendRecorded, &a.usageRecorded)
+		&a.Drafted, &a.writeStarted, &a.writeStartedAt, &a.usageRecorded)
 	return a, err
 }
 
@@ -130,6 +130,7 @@ type AdmitInput struct {
 	Policy          RecognitionPolicy
 	PhotoLimit      int
 	CeilingMicroUSD int64
+	ReserveMicroUSD int64
 }
 
 // AdmitRecognition checks both grants and budgets and records one charged
@@ -166,16 +167,17 @@ func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (Recognitio
 		if q.photos >= in.PhotoLimit {
 			return recognitionLimit(ErrQuota, q.now, q.resetsAt)
 		}
-		if err := checkRecognitionCeiling(ctx, tx, q.now, in.CeilingMicroUSD); err != nil {
+		attempt := uuid.New()
+		if err := reserveRecognitionSpend(ctx, tx, q.now, attempt, in.CeilingMicroUSD, in.ReserveMicroUSD); err != nil {
 			return err
 		}
 		a, err = scanRecognitionAdmission(tx.QueryRow(ctx, `INSERT INTO nutrition_recognition_admissions
 			(id, user_id, client_request_id, admitted_at, quota_day, input_method, consumed_at, timezone, meal_type, language,
-			 market, ai_revision, ai_decided_at, consent_rev)
-			VALUES ($1,$2,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			 market, ai_revision, ai_decided_at, consent_rev, attempt_id)
+			VALUES ($1,$2,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 			ON CONFLICT (user_id, client_request_id) DO NOTHING RETURNING `+recognitionAdmissionColumns,
 			uuid.New(), in.UserID, p.ClientRequestID, q.now, q.day, p.InputMethod, p.ConsumedAt, p.Timezone, p.MealType,
-			p.Language, p.Market, ai.Revision, ai.DecidedAt, q.consentRev))
+			p.Language, p.Market, ai.Revision, ai.DecidedAt, q.consentRev, attempt))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrRecognitionReplay
 		}
@@ -221,32 +223,12 @@ func readRecognitionQuota(ctx context.Context, tx pgx.Tx, user uuid.UUID) (recog
 	return q, err
 }
 
-func recognitionMonth(now time.Time) time.Time {
-	utc := now.UTC()
-	return time.Date(utc.Year(), utc.Month(), 1, 0, 0, 0, 0, time.UTC)
-}
-
-func checkRecognitionCeiling(ctx context.Context, tx pgx.Tx, now time.Time, ceiling int64) error {
-	month := recognitionMonth(now)
-	var spent int64
-	if ceiling > 0 {
-		err := tx.QueryRow(ctx, `SELECT cost_micro_usd FROM model_spend_monthly WHERE purpose=$1 AND month=$2::date`,
-			model.AIPurposeMealPhoto, month.Format(time.DateOnly)).Scan(&spent)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-	}
-	if spent >= ceiling {
-		return recognitionLimit(ErrCeiling, now, month.AddDate(0, 1, 0))
-	}
-	return nil
-}
-
 // RecognitionQuotaInput supplies the photo, refused-image and spend limits.
 type RecognitionQuotaInput struct {
 	UserID                       uuid.UUID
 	PhotoLimit, UnsupportedLimit int
 	CeilingMicroUSD              int64
+	ReserveMicroUSD              int64
 }
 
 // CheckRecognitionQuota is the advisory budget check before image decoding.
@@ -260,7 +242,7 @@ func (s *Store) CheckRecognitionQuota(ctx context.Context, in RecognitionQuotaIn
 		if q.photos >= in.PhotoLimit || q.unsupported >= in.UnsupportedLimit {
 			return recognitionLimit(ErrQuota, q.now, q.resetsAt)
 		}
-		return checkRecognitionCeiling(ctx, tx, q.now, in.CeilingMicroUSD)
+		return checkRecognitionCeiling(ctx, tx, q.now, recognitionMonth(q.now).Format(time.DateOnly), in.CeilingMicroUSD, in.ReserveMicroUSD)
 	})
 }
 
@@ -290,26 +272,44 @@ func (s *Store) RollbackAdmission(ctx context.Context, user, id uuid.UUID) error
 }
 
 func takeBackRecognition(ctx context.Context, tx pgx.Tx, user, id uuid.UUID, final bool) error {
-	_, err := tx.Exec(ctx, `WITH removed AS (
+	var attempt uuid.UUID
+	err := tx.QueryRow(ctx, `WITH removed AS (
 		DELETE FROM nutrition_recognition_admissions WHERE user_id=$1 AND id=$2 AND NOT drafted
-			AND NOT write_started AND (claimed_at IS NULL OR $3) RETURNING quota_day
+			AND NOT write_started AND (claimed_at IS NULL OR $3) RETURNING quota_day, attempt_id
+	), refund AS (
+		UPDATE nutrition_recognition_quota q SET photos=q.photos-1 FROM removed r
+		WHERE q.user_id=$1 AND q.day=r.quota_day
 	)
-	UPDATE nutrition_recognition_quota q SET photos=q.photos-1 FROM removed r
-	WHERE q.user_id=$1 AND q.day=r.quota_day`, user, id, final)
-	return err
+	SELECT attempt_id FROM removed`, user, id, final).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return releaseRecognitionSpend(ctx, tx, []uuid.UUID{attempt})
 }
 
 func eraseRecognition(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
-	// Deleting the admission cascades to its draft. Only this statement owns
-	// the refund, and every committed claim keeps its count.
-	_, err := tx.Exec(ctx, `WITH removed AS (
-		DELETE FROM nutrition_recognition_admissions WHERE user_id=$1 RETURNING quota_day, claimed_at
+	// Deleting the admission cascades to its draft. Only unclaimed
+	// admissions refund the quota and the reservation.
+	rows, err := tx.Query(ctx, `WITH removed AS (
+		DELETE FROM nutrition_recognition_admissions WHERE user_id=$1 RETURNING quota_day, claimed_at, attempt_id
 	), refunds AS (
 		SELECT quota_day, count(*)::int AS photos FROM removed WHERE claimed_at IS NULL GROUP BY quota_day
+	), quota AS (
+		UPDATE nutrition_recognition_quota q SET photos=q.photos-r.photos FROM refunds r
+		WHERE q.user_id=$1 AND q.day=r.quota_day
 	)
-	UPDATE nutrition_recognition_quota q SET photos=q.photos-r.photos FROM refunds r
-	WHERE q.user_id=$1 AND q.day=r.quota_day`, user)
-	return err
+	SELECT attempt_id FROM removed WHERE claimed_at IS NULL`, user)
+	if err != nil {
+		return err
+	}
+	attempts, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	return releaseRecognitionSpend(ctx, tx, attempts)
 }
 
 // ClaimInput supplies a claimed admission and the policy to recheck at dispatch.
@@ -352,7 +352,22 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 		if a.Drafted || a.writeStarted || (a.ClaimedAt != nil) != final {
 			return ErrClaimLost
 		}
-		if err := checkRecognitionDispatch(ctx, tx, a, in); err != nil {
+		// Hold the attempt lock through the final write so a sweep cannot
+		// reconcile it while a writer is starting.
+		state := "reserved"
+		if final {
+			state = "armed"
+		}
+		var month string
+		err = tx.QueryRow(ctx, `SELECT month::text FROM model_spend_attempts WHERE id=$1 AND state=$2 FOR UPDATE`,
+			a.AttemptID, state).Scan(&month)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrClaimLost
+		}
+		if err != nil {
+			return err
+		}
+		if err := checkRecognitionDispatch(ctx, tx, a, in, month); err != nil {
 			if !errors.Is(err, ErrConsentChanged) && !errors.Is(err, ErrGateClosed) && !errors.Is(err, ErrCeiling) {
 				return err
 			}
@@ -363,23 +378,39 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 		if outcome != nil {
 			return takeBackRecognition(ctx, tx, in.UserID, in.ID, final)
 		}
-		// Check the database clock as the last step before a write. If the
-		// window closed, returning an error also rolls back the write marker.
-		var clock pgx.Row
+		// Read the database clock after all gates. A deadline refusal
+		// preserves the counted admission without setting the write marker.
+		admittedSendBy := a.AdmittedAt.Add(in.SendWindow)
+		var requestSendBy *time.Time
+		if !in.SendBy.IsZero() {
+			requestSendBy = &in.SendBy
+		}
 		if final {
-			clock = tx.QueryRow(ctx, `UPDATE nutrition_recognition_admissions SET write_started=true, write_started_at=clock_timestamp()
-				WHERE user_id=$1 AND id=$2 RETURNING write_started_at`, in.UserID, in.ID)
+			tag, err := tx.Exec(ctx, `UPDATE nutrition_recognition_admissions
+				SET write_started=true, write_started_at=stamp.now
+				FROM (SELECT clock_timestamp() AS now) stamp
+				WHERE user_id=$1 AND id=$2 AND stamp.now<$3 AND ($4::timestamptz IS NULL OR stamp.now<=$4)`,
+				in.UserID, in.ID, admittedSendBy, requestSendBy)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				outcome = ErrSendDeadline
+				return releaseRecognitionSpend(ctx, tx, []uuid.UUID{a.AttemptID})
+			}
 		} else {
-			clock = tx.QueryRow(ctx, `SELECT clock_timestamp()`)
-		}
-		var now time.Time
-		if err := clock.Scan(&now); err != nil {
-			return err
-		}
-		if !now.Before(a.AdmittedAt.Add(in.SendWindow)) || (!in.SendBy.IsZero() && now.After(in.SendBy)) {
-			return ErrSendDeadline
-		}
-		if !final {
+			var now time.Time
+			if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+				return err
+			}
+			if !now.Before(admittedSendBy) || (requestSendBy != nil && now.After(*requestSendBy)) {
+				outcome = ErrSendDeadline
+				return releaseRecognitionSpend(ctx, tx, []uuid.UUID{a.AttemptID})
+			}
+			if _, err := tx.Exec(ctx, `UPDATE model_spend_attempts SET state='armed', armed_at=$2 WHERE id=$1`,
+				a.AttemptID, now); err != nil {
+				return err
+			}
 			_, err := tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET claimed_at=$3 WHERE user_id=$1 AND id=$2`,
 				in.UserID, in.ID, now)
 			return err
@@ -395,7 +426,7 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 	return outcome
 }
 
-func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, in ClaimInput) error {
+func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, in ClaimInput, month string) error {
 	if err := checkRecognitionGrants(ctx, tx, a, in.Policy); err != nil {
 		if errors.Is(err, ErrAIConsentRequired) || errors.Is(err, ErrConsentRequired) {
 			return ErrConsentChanged
@@ -419,7 +450,7 @@ func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmis
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return err
 	}
-	return checkRecognitionCeiling(ctx, tx, now, in.CeilingMicroUSD)
+	return checkRecognitionCeiling(ctx, tx, now, month, in.CeilingMicroUSD, 0)
 }
 
 func checkRecognitionGrants(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, policy RecognitionPolicy) error {

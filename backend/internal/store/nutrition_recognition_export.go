@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -10,15 +11,18 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// CleanUpResult counts recognition records erased or reduced to tombstones.
+// CleanUpResult counts recognition records reconciled, erased or reduced to tombstones.
 type CleanUpResult struct {
 	ExpiredDrafts, ClearedAdmissions, DeletedAdmissions, DeletedQuota int64
+	SettledAttempts, ReleasedAttempts, DeletedAttempts                int64
 }
 
-// CleanUpRecognition erases expired content and prunes the idempotency keys
-// and tombstones on their own deadline. Deleting a key also deletes its draft.
+// CleanUpRecognition reconciles abandoned spend and erases expired content.
+// Reconcile first in a separate transaction: a delay erasing personal records
+// should not hold the monthly ledger or prevent recovery of a charge.
 func (s *Store) CleanUpRecognition(ctx context.Context, now time.Time) (CleanUpResult, error) {
-	var out CleanUpResult
+	spend, spendErr := s.sweepRecognitionSpend(ctx, now)
+	out := spend
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		cutoff := now.Add(-recognitionRetention)
 		// Take the admission row before its draft, in the same order as replay
@@ -52,9 +56,9 @@ func (s *Store) CleanUpRecognition(ctx context.Context, now time.Time) (CleanUpR
 		return nil
 	})
 	if err != nil {
-		return CleanUpResult{}, err
+		return spend, errors.Join(spendErr, err)
 	}
-	return out, nil
+	return out, spendErr
 }
 
 // AIConsentChoiceExport is one recorded decision for one AI purpose.

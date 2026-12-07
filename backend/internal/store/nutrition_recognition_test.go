@@ -92,7 +92,7 @@ func (r recognitionFixture) input(t *testing.T) AdmitInput {
 	t.Helper()
 	market := "DE"
 	return AdmitInput{
-		UserID: r.user, Policy: r.policy, PhotoLimit: 20, CeilingMicroUSD: 1_000_000,
+		UserID: r.user, Policy: r.policy, PhotoLimit: 20, CeilingMicroUSD: 1_000_000, ReserveMicroUSD: testPhotoReserve,
 		Request: model.NutritionRecognitionImagePost{
 			ClientRequestID: uuid.New(), InputMethod: "photo_capture", ConsumedAt: time.Now().UTC(),
 			Timezone: "Europe/Berlin", MealType: "snack", Language: "de", Market: &market,
@@ -338,6 +338,9 @@ func TestRecognitionDispatchRefusals(t *testing.T) {
 				recognitionOK(t, r.st.GrantConsent(t.Context(), r.user, "later-policy", nil))
 			}, want: ErrConsentChanged},
 			{name: "ceiling", change: func(_ *testing.T, _ recognitionFixture, in *ClaimInput) { in.CeilingMicroUSD = 0 }, want: ErrCeiling},
+			{name: "ceiling lowered", change: func(_ *testing.T, _ recognitionFixture, in *ClaimInput) {
+				in.CeilingMicroUSD = testPhotoReserve - 1
+			}, want: ErrCeiling},
 			{name: "gateway", gate: func() error { return errRecognitionFakeGateway }, want: errRecognitionFakeGateway},
 			{name: "closed flag after send window", change: func(t *testing.T, r recognitionFixture, in *ClaimInput) {
 				r.flag(t, model.FlagNutritionRecognition, r.other)
@@ -349,7 +352,8 @@ func TestRecognitionDispatchRefusals(t *testing.T) {
 		} {
 			t.Run(stage+"/"+tc.name, func(t *testing.T) {
 				r := recognitionTest(t, true, true)
-				in := r.dispatch(r.admit(t, r.input(t)))
+				a := r.admit(t, r.input(t))
+				in := r.dispatch(a)
 				if final {
 					recognitionOK(t, r.st.ClaimRecognition(t.Context(), in, nil))
 				}
@@ -367,6 +371,15 @@ func TestRecognitionDispatchRefusals(t *testing.T) {
 				}
 				recognitionError(t, err, tc.want)
 				r.counts(t, tc.count, tc.count)
+				r.attemptState(t, a, "released")
+				r.spend(t, 0, 0, 0)
+				if errors.Is(tc.want, ErrSendDeadline) &&
+					count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND NOT write_started`, a.ID) != 1 {
+					t.Fatal("send deadline left a write marker")
+				}
+				_, err = r.st.CleanUpRecognition(t.Context(), time.Now().Add(RecognitionBudget+2*time.Minute))
+				recognitionOK(t, err)
+				r.spend(t, 0, 0, 0)
 			})
 		}
 	}
@@ -735,8 +748,8 @@ func TestRecognitionAccountMergeAndDeletion(t *testing.T) {
 		}
 	}
 	recognitionOK(t, r.st.RecordRecognitionAttemptUsage(t.Context(), a, RecognitionUsage{At: a.AdmittedAt, CostMicroUSD: 3}))
-	if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=3 AND cost_micro_usd=27`); got != 1 {
-		t.Fatal("account deletion changed historical global spend or blocked late billing")
+	if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=2 AND cost_micro_usd=24`); got != 1 {
+		t.Fatal("account deletion changed historical global spend or allowed duplicate billing")
 	}
 }
 
@@ -795,7 +808,7 @@ func TestRecognitionStoreAfterBudgetProducesTimeout(t *testing.T) {
 	}
 }
 
-func TestRecognitionReplayUsesDispatchMonth(t *testing.T) {
+func TestRecognitionReplayUsesReservationMonthForGlobalSpend(t *testing.T) {
 	r := recognitionTest(t, true, true)
 	in := r.input(t)
 	a := r.admit(t, in)
@@ -803,7 +816,8 @@ func TestRecognitionReplayUsesDispatchMonth(t *testing.T) {
 	recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
 	recognitionOK(t, r.st.FinalCheckRecognition(t.Context(), claim, nil, func(context.Context) error { return nil }))
 	// Admission precedes midnight and dispatch falls in the next UTC month.
-	sent := time.Date(2026, time.December, 1, 0, 0, 1, 0, time.UTC)
+	reservedMonth := recognitionMonth(a.AdmittedAt)
+	sent := reservedMonth.AddDate(0, 1, 0).Add(time.Second)
 	r.exec(t, `UPDATE nutrition_recognition_admissions SET admitted_at=$2, write_started_at=$3 WHERE id=$1`,
 		a.ID, sent.Add(-2*time.Second), sent)
 	d, inflight, found, err := r.replay(t, in.Request.ClientRequestID, sent.Add(time.Minute))
@@ -811,9 +825,11 @@ func TestRecognitionReplayUsesDispatchMonth(t *testing.T) {
 	if inflight || !found || d.State != "failed" {
 		t.Fatalf("recovered timeout missing: %+v", d)
 	}
-	if count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE month='2026-12-01' AND calls=1`) != 1 ||
-		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage WHERE month='2026-12-01' AND calls=1`) != 1 {
-		t.Fatal("replay did not bill the dispatch month")
+	if count(t, r.db, `SELECT count(*) FROM model_spend_monthly
+		WHERE month=$1::date AND calls=1 AND reserved_micro_usd=0`, reservedMonth.Format(time.DateOnly)) != 1 ||
+		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage
+			WHERE month=$1::date AND calls=1`, sent.Format(time.DateOnly)) != 1 {
+		t.Fatal("replay did not settle the reservation month and record account usage in the dispatch month")
 	}
 }
 
@@ -832,9 +848,10 @@ func TestRecognitionStoreAfterBudgetAccountsForUnrecordedSend(t *testing.T) {
 	if _, err := r.st.StoreRecognitionDraft(t.Context(), in); err == nil {
 		t.Fatal("draft commit unexpectedly succeeded")
 	}
-	if count(t, r.db, `SELECT count(*) FROM model_spend_monthly`) != 0 ||
-		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage`) != 0 ||
-		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND (drafted OR spend_recorded OR usage_recorded)`, a.ID) != 0 {
+	r.spend(t, 0, 0, testPhotoReserve)
+	r.attemptState(t, a, "armed")
+	if count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage`) != 0 ||
+		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND (drafted OR usage_recorded)`, a.ID) != 0 {
 		t.Fatal("failed draft commit left accounting behind")
 	}
 	r.exec(t, `DROP TRIGGER refuse_recognition_draft ON nutrition_recognition_drafts`)
@@ -846,9 +863,11 @@ func TestRecognitionStoreAfterBudgetAccountsForUnrecordedSend(t *testing.T) {
 		}
 		if count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage WHERE user_id=$1 AND calls=1`, r.user) != 1 ||
 			count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=1`) != 1 ||
-			count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND drafted AND spend_recorded AND usage_recorded`, a.ID) != 1 {
+			count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND drafted AND usage_recorded`, a.ID) != 1 {
 			t.Fatal("recovered timeout did not record exactly one call")
 		}
+		r.attemptState(t, a, "settled")
+		r.spend(t, 1, 12, 0)
 	}
 }
 
@@ -887,6 +906,10 @@ func TestRecognitionFinalCommitFailurePreservesClaim(t *testing.T) {
 	}
 	recognitionError(t, r.st.ClaimRecognition(t.Context(), in, nil), ErrClaimLost)
 	r.counts(t, 1, 1)
+	r.attemptState(t, a, "armed")
+	_, err = r.st.CleanUpRecognition(t.Context(), time.Now().Add(RecognitionBudget+2*time.Minute))
+	recognitionOK(t, err)
+	r.spend(t, 1, testPhotoReserve, 0)
 }
 
 func TestRecognitionConfirmedMealDeletionDoesNotAllowAnotherConfirm(t *testing.T) {

@@ -481,6 +481,12 @@ carry bounded operational metadata and numeric measurements. Keep account identi
 bytes, and free text from the request or answer out of both. The query and monthly spend check are in
 [OPERATIONS → GCP → Meal recognition from a photo](OPERATIONS.md#meal-recognition-from-a-photo-d370d374-d384).
 
+The API tick emits `msg="meal photo spend sweep"` when it reconciles or prunes attempts. The fields
+`settled_attempts`, `released_attempts` and `deleted_attempts` count abandoned sends charged at their
+reservation, unclaimed reservations refunded and terminal attempt records pruned. The log carries counts
+only. Sweep charges appear in the monthly database ledger. The per-call log and metrics reflect exchanges
+the API handler observed.
+
 **Lifecycle lines.** A service started through `internal/app` (scoring and notify; api and
 ingest follow) logs its start and stop with these lines and keys (the closed sets are
 pinned by `internal/app/logs_test.go`, D114, D117). OPERATIONS → GCP → A deploy: what the old

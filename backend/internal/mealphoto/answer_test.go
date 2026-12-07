@@ -155,6 +155,29 @@ func TestParseAnswerRejectsNutrientsInEveryText(t *testing.T) {
 	assertAnswerFailure(t, `{"result":"no_food","items":[],"clarifications":["2 BE?"]}`, FailureInvalidAnswer)
 }
 
+func TestParseAnswerRejectsCompactNutrientsInEveryText(t *testing.T) {
+	for _, tc := range []struct{ field, old, clean, nutrient string }{
+		{"label", `"label":"Apple"`, `"label":"Apple slice"`, `"label":"Apple slice, 95kcal"`},
+		{"assumptions", `"assumptions":[]`, `"assumptions":["small slice"]`, `"assumptions":["small slice, 25g carbs"]`},
+		{"alternatives", `"alternatives":[]`, `"alternatives":["Pear"]`, `"alternatives":["Pear, 95kcal"]`},
+		{"clarifications", `"clarifications":[]`, `"clarifications":["Was this sliced?"]`, `"clarifications":["Was this 25g carbs?"]`},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			clean := strings.Replace(foodAnswer, tc.old, tc.clean, 1)
+			if got, reason := ParseAnswer([]byte(clean)); reason != "" || got.Result != "food" || len(got.Items) != 1 {
+				t.Fatalf("clean answer = %#v, %q, want a valid food answer", got, reason)
+			}
+			assertAnswerFailure(t, strings.Replace(foodAnswer, tc.old, tc.nutrient, 1), FailureInvalidAnswer)
+		})
+	}
+}
+
+func TestParseAnswerUnclearChecksClarificationText(t *testing.T) {
+	const clean = `{"result":"unclear","items":[],"clarifications":["Was this sliced?"]}`
+	assertAnswerFailure(t, clean, FailureUnclear)
+	assertAnswerFailure(t, strings.Replace(clean, "Was this sliced?", "Was this 95kcal?", 1), FailureInvalidAnswer)
+}
+
 func assertAnswerFailure(t *testing.T, raw string, want FailureReason) {
 	t.Helper()
 	got, reason := ParseAnswer([]byte(raw))

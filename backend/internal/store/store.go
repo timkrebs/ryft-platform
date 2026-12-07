@@ -306,7 +306,6 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		`DELETE FROM plus_tokens WHERE user_id=$1`,
 		`DELETE FROM plus_grants WHERE user_id=$1`,
 		`DELETE FROM plus_links WHERE user_id=$1`,
-		`DELETE FROM users WHERE id=$1`,
 	} {
 		if _, err := tx.Exec(ctx, q, id); err != nil {
 			if q == deleteRyftAgeWeeks {
@@ -317,6 +316,12 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 			}
 			return fmt.Errorf("%s: %w", q, err)
 		}
+	}
+	if err := eraseRecognition(ctx, tx, id); err != nil {
+		return fmt.Errorf("erase meal recognition: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM users WHERE id=$1`, id); err != nil {
+		return fmt.Errorf("delete account: %w", err)
 	}
 	return nil
 }

@@ -25,6 +25,7 @@ CREATE INDEX ai_consent_history_user_at ON public.ai_consent_history(user_id, de
 
 CREATE TABLE public.nutrition_recognition_admissions (
     id uuid PRIMARY KEY,
+    attempt_id uuid NOT NULL UNIQUE,
     user_id uuid NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
     client_request_id uuid NOT NULL,
     admitted_at timestamptz NOT NULL,
@@ -42,7 +43,6 @@ CREATE TABLE public.nutrition_recognition_admissions (
     ai_decided_at timestamptz NOT NULL,
     consent_rev bigint NOT NULL,
     drafted boolean NOT NULL DEFAULT false,
-    spend_recorded boolean NOT NULL DEFAULT false,
     usage_recorded boolean NOT NULL DEFAULT false,
     UNIQUE (user_id, client_request_id)
 );
@@ -96,8 +96,25 @@ CREATE TABLE public.model_spend_monthly (
     month date NOT NULL CHECK (EXTRACT(DAY FROM month) = 1),
     calls bigint NOT NULL CHECK (calls >= 0),
     cost_micro_usd bigint NOT NULL CHECK (cost_micro_usd >= 0),
+    reserved_micro_usd bigint NOT NULL DEFAULT 0 CHECK (reserved_micro_usd >= 0),
     PRIMARY KEY (purpose, month)
 );
+
+-- An opaque attempt survives erasure of the admission. It carries no account ID.
+CREATE TABLE public.model_spend_attempts (
+    id uuid PRIMARY KEY,
+    purpose text NOT NULL CHECK (purpose IN ('coach', 'meal_photo')),
+    month date NOT NULL CHECK (EXTRACT(DAY FROM month) = 1),
+    reserved_micro_usd bigint NOT NULL CHECK (reserved_micro_usd >= 0),
+    state text NOT NULL CHECK (state IN ('reserved', 'armed', 'settled', 'released')),
+    created_at timestamptz NOT NULL,
+    armed_at timestamptz,
+    settled_at timestamptz,
+    cost_micro_usd bigint CHECK (cost_micro_usd >= 0)
+);
+CREATE INDEX model_spend_attempts_armed_at ON public.model_spend_attempts(armed_at) WHERE state = 'armed';
+CREATE INDEX model_spend_attempts_created_at ON public.model_spend_attempts(created_at) WHERE state = 'reserved';
+CREATE INDEX model_spend_attempts_settled_at ON public.model_spend_attempts(settled_at) WHERE state IN ('settled', 'released');
 
 ALTER TABLE public.ai_consents ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ai_consent_history ENABLE ROW LEVEL SECURITY;
@@ -106,17 +123,18 @@ ALTER TABLE public.nutrition_recognition_drafts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.nutrition_recognition_quota ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.nutrition_recognition_usage ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.model_spend_monthly ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.model_spend_attempts ENABLE ROW LEVEL SECURITY;
 
 REVOKE ALL ON public.ai_consents, public.ai_consent_history, public.nutrition_recognition_admissions,
     public.nutrition_recognition_drafts, public.nutrition_recognition_quota, public.nutrition_recognition_usage,
-    public.model_spend_monthly FROM PUBLIC;
+    public.model_spend_monthly, public.model_spend_attempts FROM PUBLIC;
 DO $$
 DECLARE role_name text;
 BEGIN
     FOR role_name IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role') LOOP
         EXECUTE format('REVOKE ALL ON public.ai_consents, public.ai_consent_history, public.nutrition_recognition_admissions,
             public.nutrition_recognition_drafts, public.nutrition_recognition_quota, public.nutrition_recognition_usage,
-            public.model_spend_monthly FROM %I', role_name);
+            public.model_spend_monthly, public.model_spend_attempts FROM %I', role_name);
     END LOOP;
 END $$;
 
@@ -127,6 +145,7 @@ CREATE POLICY nutrition_recognition_drafts_api ON public.nutrition_recognition_d
 CREATE POLICY nutrition_recognition_quota_api ON public.nutrition_recognition_quota TO ryft_api USING (true) WITH CHECK (true);
 CREATE POLICY nutrition_recognition_usage_api ON public.nutrition_recognition_usage TO ryft_api USING (true) WITH CHECK (true);
 CREATE POLICY model_spend_monthly_api ON public.model_spend_monthly TO ryft_api USING (true) WITH CHECK (true);
+CREATE POLICY model_spend_attempts_api ON public.model_spend_attempts TO ryft_api USING (true) WITH CHECK (true);
 
 GRANT SELECT, INSERT, UPDATE ON public.ai_consents TO ryft_api;
 GRANT SELECT, INSERT ON public.ai_consent_history TO ryft_api;
@@ -135,6 +154,7 @@ GRANT SELECT, INSERT, UPDATE ON public.nutrition_recognition_drafts TO ryft_api;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.nutrition_recognition_quota TO ryft_api;
 GRANT SELECT, INSERT, UPDATE ON public.nutrition_recognition_usage TO ryft_api;
 GRANT SELECT, INSERT, UPDATE ON public.model_spend_monthly TO ryft_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.model_spend_attempts TO ryft_api;
 
 ALTER TABLE nutrition.meal_items ADD COLUMN photo_amount_unedited boolean;
 

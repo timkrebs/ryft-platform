@@ -40,7 +40,7 @@ func TestMigrateNutritionRecognition(t *testing.T) {
 	}
 	for _, table := range []string{
 		"ai_consents", "ai_consent_history", "nutrition_recognition_admissions", "nutrition_recognition_drafts",
-		"nutrition_recognition_quota", "nutrition_recognition_usage", "model_spend_monthly",
+		"nutrition_recognition_quota", "nutrition_recognition_usage", "model_spend_monthly", "model_spend_attempts",
 	} {
 		table = "public." + table
 		if !scalar[bool](t, pool, `SELECT relrowsecurity FROM pg_class WHERE oid = $1::regclass`, table) {
