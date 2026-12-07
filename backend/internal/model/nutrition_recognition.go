@@ -6,8 +6,11 @@ import (
 	"github.com/google/uuid"
 )
 
-// Meal recognition from a photo (D370-D374; docs/API.md -> Nutrition -> Meal recognition from a photo, not served
-// yet). Wire types only: no handler, store or rule uses them yet. The rule is "the photo proposes, the user decides,
+// FlagNutritionRecognition enables the meal photo pilot for eligible accounts.
+const FlagNutritionRecognition = "nutrition.recognition"
+
+// Meal recognition from a photo (D370-D374; docs/API.md -> Nutrition -> Meal recognition from a photo).
+// The rule is "the photo proposes, the user decides,
 // the catalog calculates": a draft holds text and catalog IDs, never a nutrient value except inside a candidate's
 // proposed_portion, which the catalog computes. Every field of a response is always present (a nullable one is null,
 // a list is []), so no response tag has omitempty. Every string enum of a response is open: a value a later server

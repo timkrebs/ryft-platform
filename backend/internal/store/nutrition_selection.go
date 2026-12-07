@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -54,7 +55,7 @@ func addFoodSelections(food *model.FoodDetail, p foodPreference, language string
 
 // Search previews read only the returned page and load portion and nutrient
 // rows in batches. The full detail query can reuse the same calculator.
-func enrichFoodSearch(ctx context.Context, tx pgx.Tx, user uuid.UUID, page []model.FoodSummary, language string) error {
+func enrichFoodSearch(ctx context.Context, tx pgx.Tx, user uuid.UUID, page []model.FoodSummary, q model.FoodSearch, recognition *[]RecognitionFoodMatch) error {
 	if len(page) == 0 {
 		return nil
 	}
@@ -77,8 +78,8 @@ func enrichFoodSearch(ctx context.Context, tx pgx.Tx, user uuid.UUID, page []mod
 	batch := &pgx.Batch{}
 	batch.Queue(`SELECT p.food_id,`+foodPortionFields+`
 		FROM nutrition.portions p WHERE p.food_id=ANY($1::text[]::uuid[])
-			AND (p.is_default OR p.id=ANY($2::text[]::uuid[]))
-		ORDER BY p.food_id,p.sort_order,p.label,p.id`, ids, lastPortions).Query(func(rows pgx.Rows) error {
+			AND ($3 OR p.is_default OR p.id=ANY($2::text[]::uuid[]))
+		ORDER BY p.food_id,p.sort_order,p.label,p.id`, ids, lastPortions, recognition != nil).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var id uuid.UUID
 			var portion model.FoodPortion
@@ -108,8 +109,11 @@ func enrichFoodSearch(ctx context.Context, tx pgx.Tx, user uuid.UUID, page []mod
 	for i, row := range page {
 		f := food[row.ID]
 		f.Density = preferences[row.ID].density
-		addFoodSelections(f, preferences[row.ID], language)
+		addFoodSelections(f, preferences[row.ID], q.Language)
 		page[i] = f.FoodSummary
+	}
+	if recognition != nil {
+		return recognitionMatchEvidence(ctx, tx, q, page, food, preferences, recognition)
 	}
 	return nil
 }
@@ -139,4 +143,72 @@ func (s *Store) DeleteFoodFavorite(ctx context.Context, user, id uuid.UUID) erro
 		_, err := tx.Exec(ctx, `DELETE FROM nutrition.food_favorites WHERE user_id=$1 AND food_id=$2`, user, id)
 		return err
 	})
+}
+
+// RecognitionFoodMatch adds ranking evidence and the full portion profile to a
+// catalog search result. It is internal and adds no food-search wire fields.
+type RecognitionFoodMatch struct {
+	Food                  model.FoodDetail
+	Normalized, Alternate string
+	Basis                 []string
+}
+
+// SearchRecognitionFoods uses the same ranking, account scope and transaction
+// snapshot as SearchFoods and enriches only its returned candidates.
+func (s *Store) SearchRecognitionFoods(ctx context.Context, user uuid.UUID, q model.FoodSearch) ([]RecognitionFoodMatch, error) {
+	out := []RecognitionFoodMatch{}
+	_, err := s.searchFoods(ctx, user, q, &out)
+	return out, err
+}
+
+func recognitionMatchEvidence(ctx context.Context, tx pgx.Tx, q model.FoodSearch, page []model.FoodSummary,
+	foods map[uuid.UUID]*model.FoodDetail, preferences map[uuid.UUID]foodPreference, out *[]RecognitionFoodMatch) error {
+	ids := make([]string, len(page))
+	labels := make([]string, len(page))
+	for i, hit := range page {
+		ids[i], labels[i] = hit.ID.String(), hit.Name
+	}
+	base, _, _ := strings.Cut(q.Language, "-")
+	rows, err := tx.Query(ctx, `SELECT f.id,n.normalized,n.alias,n.language IN ($3,$4),$5=ANY(f.markets)
+		FROM unnest($1::text[],$2::text[]) WITH ORDINALITY AS hit(id,label,rank)
+		JOIN nutrition.foods f ON f.id=hit.id::uuid
+		JOIN LATERAL (
+			SELECT normalized,alias,language FROM nutrition.food_names
+			WHERE food_id=f.id AND label=hit.label
+			ORDER BY (language=$3) DESC,(language=$4) DESC,alias,language
+			LIMIT 1
+		) n ON true ORDER BY hit.rank`, ids, labels, q.Language, base, q.Market)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	query := nutrition.Normalize(q.Query)
+	alternate := nutrition.CatalogSearchAlias(query, q.Language, q.Market)
+	for rows.Next() {
+		var id uuid.UUID
+		var m RecognitionFoodMatch
+		var alias, language, market bool
+		if err := rows.Scan(&id, &m.Normalized, &alias, &language, &market); err != nil {
+			return err
+		}
+		m.Food, m.Alternate = *foods[id], alternate
+		m.Basis = []string{"name"}
+		if alias || alternate != "" && (m.Normalized == alternate || !strings.HasPrefix(m.Normalized, query) && strings.HasPrefix(m.Normalized, alternate)) {
+			m.Basis[0] = "alias"
+		}
+		if language {
+			m.Basis = append(m.Basis, "language")
+		}
+		if market {
+			m.Basis = append(m.Basis, "market")
+		}
+		if preferences[id].favorite {
+			m.Basis = append(m.Basis, "favorite")
+		}
+		if preferences[id].last.Quantity > 0 {
+			m.Basis = append(m.Basis, "recent")
+		}
+		*out = append(*out, m)
+	}
+	return rows.Err()
 }

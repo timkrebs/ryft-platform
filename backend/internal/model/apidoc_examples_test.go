@@ -45,6 +45,7 @@ const apiDocPath = "../../../docs/API.md"
 // missingType, when set, is the documented type the code lacks: the entry fails
 // as soon as contractTypes has it, so the block gets annotated instead.
 var docExampleAllowList = []struct{ firstLine, reason, missingType string }{
+	{`"captured_at": "2026-12-07T18:45:00Z"`, literalReason + "key-only operator recognition export uses store.RecognitionExport", ""},
 	{`"error": "human-readable message"`, "error body: written by httpx, no model type", ""},
 	{`"error": "strings must not contain the NUL character`, "error body: written by httpx, no model type", ""},
 	{`"status": "deleted", "auth_user_deleted"`, "DELETE /v1/me response: an inline map in the handler, no model type", ""},

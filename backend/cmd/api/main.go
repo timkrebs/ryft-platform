@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/timkrebs/ryft/internal/aigateway"
 	"github.com/timkrebs/ryft/internal/app"
 	"github.com/timkrebs/ryft/internal/appattest"
 	"github.com/timkrebs/ryft/internal/auth"
@@ -50,6 +51,7 @@ func spec() app.Spec {
 		attest     config.AppAttest
 		conn       config.Connect
 		plusConfig config.Plus
+		photo      mealPhotoSettings
 		key        adminKey // ADMIN_API_KEY as the edge limit compares it; set by Load
 	)
 	return app.Spec{
@@ -103,10 +105,13 @@ func spec() app.Spec {
 			if plusConfig, err = config.LoadPlus(); err != nil {
 				return app.ConfigError{Msg: "Plus config", Err: err}
 			}
+			if photo, err = loadMealPhoto(os.Getenv); err != nil {
+				return app.ConfigError{Msg: "meal photo config", Err: err}
+			}
 			return nil
 		},
 		Build: func(ctx context.Context, d app.Deps) (app.Parts, error) {
-			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig)
+			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig, photo)
 		},
 	}
 }
@@ -114,7 +119,8 @@ func spec() app.Spec {
 // build makes the api's mux on the opened pool and transport. ctx is Build's: the JWKS
 // refresher runs on it.
 func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Beta, adminCfg config.Admin,
-	analytics config.Analytics, attest config.AppAttest, conn config.Connect, plusConfig config.Plus) (app.Parts, error) {
+	analytics config.Analytics, attest config.AppAttest, conn config.Connect, plusConfig config.Plus,
+	photo mealPhotoSettings) (app.Parts, error) {
 	log := d.Log
 	// The import's comparisons are internal/train's pure rules (D131).
 	st := store.New(d.Pool).WithImportRules(importRules())
@@ -138,6 +144,13 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	h := &handler{partners: partners, st: st, bus: events.Publisher{Sender: ob}, outbox: ob, log: log, cache: newInsightCache(), accounts: acct,
 		engine: scoring.NewEngine(st, log), beta: beta,
 		emails: acct, webURL: adminCfg.PublicWebURL, analytics: analyticsConfig(analytics), attestMode: attest.Mode}
+	h.photoConfig, h.photoLimit, h.unsupportedPhotoLimit = photo.gateway, photo.dailyLimit, photo.unsupportedLimit
+	if photo.uploadSlots != defaultPhotoUploadSlots {
+		h.photoUploadSlots = make(chan struct{}, photo.uploadSlots)
+	}
+	if h.photoGateway, err = aigateway.New(h.photoConfig); err != nil {
+		return app.Parts{}, app.ConfigError{Msg: "meal photo gateway", Err: err}
+	}
 	if err = h.setupPlus(plusConfig); err != nil {
 		return app.Parts{}, app.ConfigError{Msg: "Plus config", Err: err}
 	}
@@ -196,6 +209,14 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		coaching:  h.refreshCoaching,
 		wearables: h.processWearables,
 		ageSweep:  st.SweepRyftAgeWeeks,
+		recognitionCleanup: func(ctx context.Context) error {
+			out, err := st.CleanUpRecognition(ctx, time.Now())
+			if out.SettledAttempts+out.ReleasedAttempts+out.DeletedAttempts+out.RepairedUsage > 0 {
+				log.Info("meal photo spend sweep", "settled_attempts", out.SettledAttempts,
+					"released_attempts", out.ReleasedAttempts, "deleted_attempts", out.DeletedAttempts, "repaired_usage", out.RepairedUsage)
+			}
+			return err
+		},
 
 		connect: h.conn.ticks(),
 		plus:    h.plusTicks(),
@@ -275,6 +296,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("POST /v1/me/apple-authorization", h.appleAuthorization)
 	api.HandleFunc("PATCH /v1/me/notifications", h.patchNotifications)
 	api.HandleFunc("POST /v1/me/consent", h.postConsent)
+	api.HandleFunc("POST /v1/me/ai-consent", h.postAIConsent)
 	api.HandleFunc("DELETE /v1/me/consent", h.deleteConsent)
 	api.HandleFunc("POST /v1/me/invite", h.redeemInvite)
 	api.HandleFunc("POST /v1/feedback", h.postFeedback)
@@ -320,6 +342,9 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("POST /v1/app-attest/token", h.attest.token)
 	// Nutrition inherits the authenticated v1 chain and has its own rollout flag (D265, D266).
 	h.nutritionRoutes(api)
+	api.HandleFunc("GET "+recognitionDraftPath, h.getRecognition)
+	api.HandleFunc("DELETE "+recognitionDraftPath, h.deleteRecognition)
+	api.HandleFunc("POST "+recognitionDraftPath+"/confirm", h.confirmRecognition)
 	h.coachingRoutes(api)
 	h.recoveryRoutes(api)
 	api.HandleFunc("/v1/", httpx.NotFound)
@@ -353,6 +378,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	mux.Handle("/v1/", auth.Middleware(authOpts, attest(betaGate(o.gate, httpx.Timeout(readTimeout, httpx.WithRoutes(api))))))
 	// The training import gets 50 s instead of readTimeout, like a sync (D129).
 	mux.Handle("POST /v1/train/import", importRoute(authOpts, o.gate, attest, h.trainImport))
+	mux.Handle("POST "+recognitionImagePath, recognitionImageRoute(authOpts, o.gate, attest, h.recognitionImage))
 	// The operator's routes: ADMIN_API_KEY, or an allow-listed operator's Supabase token (only with
 	// Supabase auth: a local apikey stack admits the key alone); absent without a key.
 	if adminCfg.Key != "" {
@@ -415,6 +441,13 @@ type publisher interface {
 }
 
 type handler struct {
+	photoConfig                       aigateway.Config
+	photoGateway                      *aigateway.Gateway
+	photoLimit, unsupportedPhotoLimit int
+	photoUploadSlots                  chan struct{}
+	namesMealPhoto                    func(version, route string) bool // nil uses model.NamesMealPhotoAI.
+	photoAdmitted, photoClaimed       func()                           // Tests arrange races before the next dispatch check.
+
 	plusConfig    config.Plus
 	plusVerifier  *storekit.Verifier
 	plusApple     plusApple
@@ -485,6 +518,16 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serveGuardrailPreference(&u.Notifications, served)
+	h.serveUser(w, r, u)
+}
+
+func (h *handler) serveUser(w http.ResponseWriter, r *http.Request, u model.User) {
+	choices, err := h.st.AIConsents(r.Context(), u.ID)
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	u.AIConsents = choices
 	httpx.WriteJSON(w, 200, u)
 }
 
@@ -614,7 +657,7 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serveGuardrailPreference(&u.Notifications, served)
-	httpx.WriteJSON(w, 200, u)
+	h.serveUser(w, r, u)
 }
 
 // recomputeEvery is the minimum gap between two recompute requests of a user.

@@ -131,3 +131,50 @@ func CatalogSelections(food model.FoodDetail, last model.NutritionMealItem, lang
 func sameSavedMeasure(saved, current *float64) bool {
 	return saved == nil || current != nil && *saved == *current
 }
+
+// RecognitionPortion turns a supported estimate into the same preview used by
+// search. Household units need a matching catalog portion, never a guessed mass.
+func RecognitionPortion(food model.FoodDetail, quantity float64, unit, language string) *model.FoodPortionSelection {
+	in := model.NutritionMealItemInput{FoodID: food.ID, Quantity: quantity, Unit: unit, Language: strings.ToLower(language)}
+	if unit == "g" || unit == "ml" {
+		return portionSelection(food, in)
+	}
+	if unit == "piece" {
+		for _, p := range food.Portions {
+			if p.IsDefault && !p.Estimated && p.Unit == "portion" &&
+				slices.Contains([]string{"small", "medium", "large"}, p.PortionKey) {
+				in.Unit, in.Portion = p.Unit, &p.ID
+				return portionSelection(food, in)
+			}
+		}
+	}
+	for _, p := range food.Portions {
+		if p.Estimated || (p.Unit != "portion" && p.Unit != "serving") {
+			continue
+		}
+		if unit == "portion" && !p.IsDefault || unit != "portion" && !recognitionPortionUnit(p, unit) {
+			continue
+		}
+		in.Unit, in.Portion = p.Unit, &p.ID
+		if selected := portionSelection(food, in); selected != nil {
+			return selected
+		}
+	}
+	return nil
+}
+
+func recognitionPortionUnit(p model.FoodPortion, unit string) bool {
+	labels := map[string][]string{
+		"piece": {"piece", "pieces", "stuck", "stucke", "whole"},
+		"slice": {"slice", "slices", "scheibe", "scheiben"},
+		"tbsp":  {"tbsp", "tablespoon", "tablespoons", "el", "essloffel"},
+		"tsp":   {"tsp", "teaspoon", "teaspoons", "tl", "teeloffel"},
+		"bowl":  {"bowl", "bowls", "schale", "schussel"},
+		"plate": {"plate", "plates", "teller"},
+	}
+	match := func(label string) bool {
+		words := strings.Fields(Normalize(label))
+		return len(words) > 0 && slices.Contains(labels[unit], words[len(words)-1])
+	}
+	return p.PortionKey == unit || match(p.Label) || match(p.Labels["en"]) || match(p.Labels["de"])
+}

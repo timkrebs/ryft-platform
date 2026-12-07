@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -90,56 +91,76 @@ func (s *Store) nutritionSnapshot(ctx context.Context, user uuid.UUID, mode pgx.
 
 // CreateNutritionMeal commits a meal once per account and client request key.
 func (s *Store) CreateNutritionMeal(ctx context.Context, user uuid.UUID, in model.NutritionMealInput) (model.NutritionMeal, bool, error) {
+	prepared, err := prepareNutritionMeal(in)
+	if err != nil {
+		return model.NutritionMeal{}, false, err
+	}
 	var out model.NutritionMeal
+	var created bool
+	err = s.nutritionSnapshot(ctx, user, pgx.ReadWrite, func(tx pgx.Tx) error {
+		out, created, err = createNutritionMealInTx(ctx, tx, user, prepared, nil)
+		return err
+	})
+	return out, created && err == nil, err
+}
+
+type preparedNutritionMeal struct {
+	input model.NutritionMealInput
+	day   string
+	hash  [sha256.Size]byte
+}
+
+func prepareNutritionMeal(in model.NutritionMealInput) (preparedNutritionMeal, error) {
 	if in.ClientRequestID == uuid.Nil || !validItemCount(in.Items) {
-		return out, false, nutrition.ErrInvalid
+		return preparedNutritionMeal{}, nutrition.ErrInvalid
 	}
 	in.ConsumedAt = in.ConsumedAt.UTC().Truncate(time.Microsecond)
 	day, err := nutrition.ValidateMeal(in)
 	if err != nil {
-		return out, false, err
+		return preparedNutritionMeal{}, err
 	}
 	hash, err := nutritionHash(in)
 	if err != nil {
-		return out, false, nutrition.ErrInvalid
+		return preparedNutritionMeal{}, nutrition.ErrInvalid
 	}
-	created := false
-	err = s.nutritionSnapshot(ctx, user, pgx.ReadWrite, func(tx pgx.Tx) error {
-		created = false
-		tag, err := tx.Exec(ctx, `INSERT INTO nutrition.meal_requests(user_id,request_id) VALUES ($1,$2)
-			ON CONFLICT DO NOTHING`, user, in.ClientRequestID)
+	return preparedNutritionMeal{input: in, day: day, hash: hash}, nil
+}
+
+// createNutritionMealInTx uses the caller's transaction and Nutrition RLS scope.
+func createNutritionMealInTx(ctx context.Context, tx pgx.Tx, user uuid.UUID, p preparedNutritionMeal, unedited map[int]bool) (model.NutritionMeal, bool, error) {
+	in := p.input
+	tag, err := tx.Exec(ctx, `INSERT INTO nutrition.meal_requests(user_id,request_id) VALUES ($1,$2)
+		ON CONFLICT DO NOTHING`, user, in.ClientRequestID)
+	if err != nil {
+		return model.NutritionMeal{}, false, err
+	}
+	if tag.RowsAffected() == 0 {
+		var old []byte
+		var id uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT id,request_hash FROM nutrition.meals WHERE user_id=$1 AND client_request_id=$2`,
+			user, in.ClientRequestID).Scan(&id, &old)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && !bytes.Equal(old, p.hash[:])) {
+			return model.NutritionMeal{}, false, ErrNutritionConflict
+		}
 		if err != nil {
-			return err
+			return model.NutritionMeal{}, false, err
 		}
-		if tag.RowsAffected() == 0 {
-			var old []byte
-			var id uuid.UUID
-			err := tx.QueryRow(ctx, `SELECT id,request_hash FROM nutrition.meals WHERE user_id=$1 AND client_request_id=$2`,
-				user, in.ClientRequestID).Scan(&id, &old)
-			if errors.Is(err, pgx.ErrNoRows) || (err == nil && !bytes.Equal(old, hash[:])) {
-				return ErrNutritionConflict
-			}
-			if err != nil {
-				return err
-			}
-			out, err = readNutritionMeal(ctx, tx, user, id, false)
-			return err
-		}
-		out, err = scanNutritionMeal(tx.QueryRow(ctx, `INSERT INTO nutrition.meals
-			(id,user_id,client_request_id,request_hash,consumed_at,timezone,local_date,meal_type,input_method,name,notes)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING `+mealFields,
-			uuid.New(), user, in.ClientRequestID, hash[:], in.ConsumedAt, in.Timezone, day, in.MealType, in.InputMethod, in.Name, in.Notes))
-		if err != nil {
-			return err
-		}
-		out.Items, err = makeNutritionItems(ctx, tx, user, in.Items, nil, out.CreatedAt)
-		if err != nil {
-			return err
-		}
-		created = true
-		return insertNutritionItems(ctx, tx, user, out.ID, out.Items, nil)
-	})
-	return out, created && err == nil, err
+		out, err := readNutritionMeal(ctx, tx, user, id, false)
+		return out, false, err
+	}
+	out, err := scanNutritionMeal(tx.QueryRow(ctx, `INSERT INTO nutrition.meals
+		(id,user_id,client_request_id,request_hash,consumed_at,timezone,local_date,meal_type,input_method,name,notes)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING `+mealFields,
+		uuid.New(), user, in.ClientRequestID, p.hash[:], in.ConsumedAt, in.Timezone, p.day, in.MealType, in.InputMethod, in.Name, in.Notes))
+	if err != nil {
+		return out, false, err
+	}
+	out.Items, err = makeNutritionItems(ctx, tx, user, in.Items, nil, out.CreatedAt)
+	if err != nil {
+		return out, false, err
+	}
+	err = insertNutritionItems(ctx, tx, user, out.ID, out.Items, nil, unedited)
+	return out, err == nil, err
 }
 
 func validItemCount(items []model.NutritionMealItemInput) bool {
@@ -191,7 +212,7 @@ func makeNutritionItems(ctx context.Context, tx pgx.Tx, user uuid.UUID, inputs [
 // (every column, the sources JSON unchanged) and only moves to its new position; the rest are written from the
 // typed snapshot. Columns and JSON fields this build does not know therefore survive a PATCH (D285).
 func insertNutritionItems(ctx context.Context, tx pgx.Tx, user, meal uuid.UUID, items []model.NutritionMealItem,
-	stored map[uuid.UUID]string) error {
+	stored map[uuid.UUID]string, unedited map[int]bool) error {
 	batch := &pgx.Batch{}
 	for pos, item := range items {
 		if raw, ok := stored[item.ID]; ok {
@@ -217,13 +238,17 @@ func insertNutritionItems(ctx context.Context, tx pgx.Tx, user, meal uuid.UUID, 
 			value := string(data)
 			qualityProfile = &value
 		}
+		var photoAmountUnedited *bool
+		if same, ok := unedited[pos]; ok {
+			photoAmountUnedited = &same
+		}
 		batch.Queue(`INSERT INTO nutrition.meal_items (id,meal_id,user_id,position,food_id,food_name,brand,quantity,unit,
 			portion_id,weight_g,volume_ml,nutrients,sources,calculation_version,created_at,quality_profile,
-			portion_label_snapshot,portion_short_label_snapshot)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17::jsonb,$18,$19)`,
+			portion_label_snapshot,portion_short_label_snapshot,photo_amount_unedited)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,$15,$16,$17::jsonb,$18,$19,$20)`,
 			item.ID, meal, user, pos, item.FoodID, item.FoodName, item.Brand, item.Quantity, item.Unit, item.Portion,
 			item.WeightG, item.VolumeML, string(nutrients), string(sources), item.CalculationVersion, item.CreatedAt, qualityProfile,
-			item.PortionLabel, item.PortionShortLabel)
+			item.PortionLabel, item.PortionShortLabel, photoAmountUnedited)
 	}
 	return tx.SendBatch(ctx, batch).Close()
 }
@@ -299,7 +324,7 @@ func (s *Store) PatchNutritionMeal(ctx context.Context, user, id uuid.UUID, patc
 			return err
 		}
 		out.Items = items
-		return insertNutritionItems(ctx, tx, user, id, items, stored)
+		return insertNutritionItems(ctx, tx, user, id, items, stored, nil)
 	})
 	return out, err
 }

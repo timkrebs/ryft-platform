@@ -17,6 +17,54 @@
   until another request or shutdown. An instance that terminates before the queue drains can
   lose those events.
 
+## D2 Meal recognition from a photo, built on the direct Anthropic API, dark (2026-12-07, D384–D385, migration 0103)
+
+- **Done (one PR, `feat/meal-recognition-d2`).**
+  - **The route:** the owner's change of 2026-12-07 sends the photo to Anthropic's API directly, not to Vertex AI
+    `eu`. Provider and model are configuration (D384).
+  - **The egress:** one package, `internal/aigateway`, inside `api`. The connection is opened outside the lock and
+    the request is written inside the final check.
+  - **The image and the answer:** `internal/mealphoto` (intake at 1568 px, prompt v3, schema, answer validation,
+    the no-nutrient rule).
+  - **Migration 0103:** the AI consent per purpose with its history, admission, draft, quota, usage and global
+    spend tables, `photo_amount_unedited`, and the flag `nutrition.recognition` enabled at 0 % with an empty
+    allow-list.
+  - **The routes:** the four photo routes, `POST /v1/me/ai-consent` for `meal_photo`, `GET /v1/me` → `ai_consents`,
+    the admin Art. 15 export, the clean-up tick, the metrics and the per-call log line.
+  - **Deploy:** `deploy/run/api.yaml` pins `anthropic-api-key` at version 1, with G1 `off` and the ceiling 0. Terraform
+    (`secrets.tf` and an import block) is prepared, not applied.
+  - **Docs:** the OPERATIONS runbooks (secret, testers, kill switch, rotation, Art. 15 export, Vertex later, cost).
+  - **Codex r1 fixes (D386):**
+    - the spend is reserved per opaque attempt before egress, settled from the provider's usage and swept on the tick;
+    - Plus and age are rechecked at the claim and the final check;
+    - `nutrition.recognition` is allow-list only, and the admin route refuses a `rollout_pct`;
+    - a privacy version names its provider route;
+    - compact nutrient amounts (`95kcal`) fail the answer.
+  - **Codex r2 fixes (D387, the last round):**
+    - a health withdrawal erases drafts and rotates the meal-photo revision in database triggers, so a pre-D2 API
+      revision does it too; the draft `GET` checks both consents;
+    - beta access is rechecked under the `users` row lock at the claim and the final check;
+    - the reservation is a verified upper bound (7,651 input + 2,048 output tokens at configured prices). Without
+      both prices or with an unlisted model, the route is closed (`503`, nothing reserved);
+    - the tick repairs missing account usage from the settled receipt before pruning;
+    - a nutrient-only label with grams fails the answer.
+- **Open.**
+  - Prices: `MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK` and `MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK` ship empty in
+    `deploy/run/config.env`. Set both to the model's prices in the config PR that opens G1, or the route stays closed.
+  - Known residual (D387, accepted): the first settlement is final. A provider report that arrives after the sweep or
+    the recovery path settled at the reservation leaves the reservation as the charge (over-counts only).
+  - Nothing can be sent yet. `model.mealPhotoAIPolicies` is empty until the owner's privacy PR
+    (`legal/privacy-meal-photo`; the draft paragraph is in `docs/work/2026-12-07-meal-recognition-d2/privacy-paragraph.md`)
+    adds its version with `MealPhotoRouteAnthropic`. G1 and the ceiling still need a config PR.
+  - Known residual (D386, accepted): a withdrawal between the claim and the final check leaves an armed attempt that
+    never sent. The sweep charges its estimate (one estimate too many, never too few).
+  - Lawyer items: D374 plus D384 (the transfer to the USA, Anthropic's retention).
+  - Not in D2: the scoring-scientist's `measured`/`estimated` call (D374), D3 (the app), D4 (the test set).
+- **Before the merge (owner):** the secret container and version 1, then `terraform import` of the container and the
+  `-target` plan and apply (OPERATIONS → Meal recognition from a photo → Before the merge). Without version 1 the new api revision does not start.
+- **On merge.** `deploy.yml` runs the migrate job (0103) and rolls `api`. Check it with
+  `gh run list --workflow deploy.yml --branch main --limit 1`.
+
 ## D1 Meal recognition from a photo: the contract (2026-12-07, D370–D374)
 
 - **Done (contract only; nothing served, stored or called).** `docs/API.md` → Nutrition → *Meal recognition from a

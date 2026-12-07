@@ -129,8 +129,9 @@ func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
-			WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID); err != nil {
+		revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
+			WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
+		if err != nil {
 			return err
 		}
 		// D336: the weekly RYFT Age rows and the two per-day heart-zone keys are derived data that a 403 would hide
@@ -149,8 +150,15 @@ func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 				return statusStoreError{err}
 			}
 		}
-		_, err := tx.Exec(ctx, bumpConsentRev, userID)
-		return err
+		if _, err := tx.Exec(ctx, bumpConsentRev, userID); err != nil {
+			return err
+		}
+		// With no grant to update, the withdrawal trigger cannot erase a
+		// legacy draft that survived an earlier withdrawal.
+		if revoked.RowsAffected() == 0 {
+			return eraseRecognition(ctx, tx, userID)
+		}
+		return nil
 	})
 }
 
