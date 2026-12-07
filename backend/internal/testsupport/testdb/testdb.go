@@ -15,9 +15,8 @@ import (
 	"github.com/timkrebs/ryft/internal/db"
 )
 
-// templateLock is the session-level advisory lock (in the database of the admin URL)
-// a process holds while it looks for or builds the template, so two packages never
-// build it at once. testsupport.RoleLockKey is 7419099.
+// templateLock is held in postgres by every template builder on the cluster,
+// regardless of its admin database. testsupport.RoleLockKey is 7419099.
 const templateLock = 7419100
 
 var (
@@ -81,29 +80,46 @@ func ensureTemplate(ctx context.Context, admin string) (string, error) {
 	if ready[admin] {
 		return tmpl, nil
 	}
+	// Every builder on the cluster takes the same lock, so a failed build is this process's
+	// own (a broken migration, a lost connection), not a race with another run; cached, so a
+	// broken migration fails each test at once instead of re-running the build per test.
 	if err := failed[admin]; err != nil {
 		return "", fmt.Errorf("an earlier build in this process failed: %w", err)
 	}
-	conn, err := pgx.Connect(ctx, admin)
-	if err != nil {
+	if err := ensureTemplateOnServer(ctx, admin, tmpl); err != nil {
+		failed[admin] = err
 		return "", err
-	}
-	defer func() { _ = conn.Close(context.Background()) }() // closing the session releases the lock
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, templateLock); err != nil {
-		return "", err
-	}
-	var exists bool
-	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, tmpl).Scan(&exists); err != nil {
-		return "", err
-	}
-	if !exists {
-		if err := build(ctx, conn, admin, tmpl); err != nil {
-			failed[admin] = err
-			return "", err
-		}
 	}
 	ready[admin] = true
 	return tmpl, nil
+}
+
+// ensureTemplateOnServer builds tmpl unless it exists, under templateLock taken in the
+// server's postgres database (advisory locks are per database; the template, the builds
+// and the sweep are cluster-wide), held through the check, the sweep, the build and the
+// rename. It does not touch the process's mutex or caches.
+func ensureTemplateOnServer(ctx context.Context, admin, tmpl string) error {
+	config, err := pgx.ParseConfig(admin)
+	if err != nil {
+		return err
+	}
+	config.Database = "postgres" // advisory locks are scoped to a database
+	conn, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close(context.Background()) }() // closing the session releases the lock
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, templateLock); err != nil {
+		return err
+	}
+	var exists bool
+	if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, tmpl).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	return build(ctx, conn, admin, tmpl)
 }
 
 func build(ctx context.Context, conn *pgx.Conn, admin, tmpl string) error {
@@ -115,10 +131,12 @@ func build(ctx context.Context, conn *pgx.Conn, admin, tmpl string) error {
 	if err != nil {
 		return err
 	}
-	// Without FORCE, errors ignored: the lock is per database, so a run whose admin URL
-	// names another database on this server may be building one right now (55006, in use).
+	// The lock excludes every builder on the cluster. A leftover backend can
+	// still be connected after its builder exited.
 	for _, o := range orphans {
-		_, _ = conn.Exec(ctx, "DROP DATABASE IF EXISTS "+o)
+		if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{o}.Sanitize()+" WITH (FORCE)"); err != nil {
+			return fmt.Errorf("drop orphan template build %q: %w", o, err)
+		}
 	}
 	root, err := db.Connect(ctx, admin, 2)
 	if err != nil {

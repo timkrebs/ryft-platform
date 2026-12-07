@@ -4,17 +4,20 @@ tests, and the output of every failed package and failed build (-json keeps it o
 
     go test -json ./... > test.json; python3 scripts/test_times.py test.json [top]
 
-A failed package's output is all of it, in order, so a timeout's "panic: test timed out ...
-running tests:" shows (the stuck test gets no fail event). Build failures come as
-build-output/build-fail events keyed by ImportPath (Go 1.24+). Writes the tables as Markdown
-to $GITHUB_STEP_SUMMARY when set. Exit 0 always: the go test step's status decides the job.
+Failure output includes a timeout's "panic: test timed out ... running tests:" when present.
+Build failures come as build-output/build-fail events keyed by ImportPath (Go 1.24+).
+Unfinished packages and tests include their last output in the log and in the Markdown
+written to $GITHUB_STEP_SUMMARY with the tables. Exit 0 always: the go test step's status
+decides the job.
 """
 import json
 import os
 import sys
 from collections import defaultdict
+from textwrap import indent
 
 TAIL = 30000  # characters of a failed package's output
+UNFINISHED_TAIL = 4000  # characters per unfinished package or test
 
 
 def main() -> int:
@@ -23,6 +26,7 @@ def main() -> int:
     packages = {}  # package -> (action, elapsed)
     tests = []  # (elapsed, package, test, action)
     output = defaultdict(list)  # (package, test or "") -> output lines, in order
+    unfinished = set()  # (package, test or "") -> started without a terminal event
     failed_tests = []  # (package, test)
     build_output = defaultdict(list)  # import path -> build output lines
     build_failed = []
@@ -50,9 +54,12 @@ def main() -> int:
                 build_failed.append(ev.get("ImportPath", ""))
                 continue
             pkg, test = ev.get("Package", ""), ev.get("Test", "")
-            if action == "output":
+            if action in ("start", "run"):
+                unfinished.add((pkg, test))
+            elif action == "output":
                 output[(pkg, test)].append(ev.get("Output", ""))
             elif action in ("pass", "fail", "skip"):
+                unfinished.discard((pkg, test))
                 if test:
                     tests.append((ev.get("Elapsed", 0.0), pkg, test, action))
                     if action == "fail":
@@ -83,6 +90,14 @@ def main() -> int:
         lines += ["", "### go test: failed", ""]
         lines += [f"- {short(p)}" for p in failed]
         lines += [f"- {short(p)} (build)" for p in build_failed]
+    if unfinished:
+        lines += ["", "### go test: unfinished"]
+        for p, t in sorted(unfinished):
+            name = f"{short(p)} {t}" if t else short(p)
+            lines += ["", f"#### {name}"]
+            tail = "".join(output.get((p, t), []))[-UNFINISHED_TAIL:].rstrip("\n")
+            if tail:
+                lines += ["", indent(tail, "    ")]
     text = "\n".join(lines) + "\n"
     print(text)
     for p in build_failed:

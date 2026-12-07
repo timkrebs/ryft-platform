@@ -1,0 +1,7 @@
+{"Action":"start","Package":"github.com/timkrebs/ryft/internal/example"}
+{"Action":"output","Package":"github.com/timkrebs/ryft/internal/example","Output":"package setup complete\n"}
+{"Action":"run","Package":"github.com/timkrebs/ryft/internal/example","Test":"TestFinished"}
+{"Action":"pass","Package":"github.com/timkrebs/ryft/internal/example","Test":"TestFinished","Elapsed":0.01}
+{"Action":"run","Package":"github.com/timkrebs/ryft/internal/example","Test":"TestStillRunning"}
+{"Action":"output","Package":"github.com/timkrebs/ryft/internal/example","Test":"TestStillRunning","Output":"waiting for the last result\n"}
+{"Action":"output","Package":"github.com/timkrebs/ryft/internal/example","Test":"TestStill
