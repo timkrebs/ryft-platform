@@ -10,11 +10,12 @@
 // "//" probes take it in production only (slashWant, frontEnd), and only to a path of this site.
 //
 //   node web/scripts/check-hosting.mjs --base <origin> [--www <origin>]
-//                                      [--policy-version YYYY-MM-DD] [--apple-cdn] [--emulator]
+//                                      [--policy-version YYYY-MM-DD] [--policy-only] [--apple-cdn] [--emulator]
 //
 //   --base            the site: http://localhost:8080, https://ryftlab.de
 //   --www             another host whose /privacy must redirect to <base>/privacy
 //   --policy-version  the privacy version /privacy must show (its "Version …" line)
+//   --policy-only     require the published, in-force policy with the Sentry disclosure (D388)
 //   --apple-cdn       Apple's CDN must hold the AASA <base> serves (a public https base only)
 //   --emulator        expect the Hosting emulator's answers, not production's (web D21)
 //
@@ -53,12 +54,20 @@ const HTML = /^text\/html(?:;\s*charset=utf-8)?$/i;
 const JSON_TYPE = /^application\/json(?:;\s*charset=utf-8)?$/i;
 const APPLE_CDN = 'https://app-site-association.cdn-apple.com';
 const USAGE =
-  'usage: node web/scripts/check-hosting.mjs --base <origin> [--www <origin>] [--policy-version YYYY-MM-DD] [--apple-cdn] [--emulator]\n' +
+  'usage: node web/scripts/check-hosting.mjs --base <origin> [--www <origin>] [--policy-version YYYY-MM-DD] [--policy-only] [--apple-cdn] [--emulator]\n' +
   "  production's expectations by default; --emulator: the Hosting emulator's (web D21)";
 
 /** The command line, or an Error. Origins lose one trailing slash. */
 export function parseArgs(argv) {
-  const opts = { base: '', www: '', policyVersion: '', appleCdn: false, emulator: false, help: false };
+  const opts = {
+    base: '',
+    www: '',
+    policyVersion: '',
+    policyOnly: false,
+    appleCdn: false,
+    emulator: false,
+    help: false,
+  };
   const names = { '--base': 'base', '--www': 'www', '--policy-version': 'policyVersion' };
   for (let i = 0; i < argv.length; i++) {
     const [flag, inline] = argv[i].split(/=(.*)/s);
@@ -66,6 +75,7 @@ export function parseArgs(argv) {
     if (flag === '--help' || flag === '-h') opts.help = true;
     else if (flag === '--apple-cdn' && value === undefined) opts.appleCdn = true;
     else if (flag === '--emulator' && value === undefined) opts.emulator = true;
+    else if (flag === '--policy-only' && value === undefined) opts.policyOnly = true;
     else if (Object.hasOwn(names, flag)) {
       if (value === undefined) value = argv[++i];
       if (value === undefined || value.startsWith('--')) throw new Error(`${flag} needs a value`);
@@ -83,6 +93,7 @@ export function parseArgs(argv) {
   if (opts.policyVersion && !/^\d{4}-\d{2}-\d{2}$/.test(opts.policyVersion)) {
     throw new Error(`--policy-version must be YYYY-MM-DD, not ${JSON.stringify(opts.policyVersion)}`);
   }
+  if (opts.policyOnly && !opts.policyVersion) throw new Error('--policy-only requires --policy-version');
   return opts;
 }
 
@@ -281,8 +292,8 @@ export function slashWant(path, { emulator = false } = {}) {
 
 /**
  * The privacy version a /privacy page shows: the "Version {version}" line (messages/en.json →
- * legal.version, rendered by src/views/Legal.tsx), the first one on the page: which version is in
- * force, not merely that the page is up (that is the ryft-site-privacy uptime check, platform D236).
+ * legal.version, rendered by src/views/Legal.tsx), the first one on the page. The site job checks
+ * the displayed revision. The Sentry gate also checks publication, the effective date and disclosure.
  * @param {string} html
  * @returns {string | null}
  */
@@ -293,14 +304,105 @@ export function shownVersion(html, template = versionTemplate()) {
   return m ? m[1] : null;
 }
 
-function versionTemplate() {
+function legalMessages() {
   try {
-    const t = JSON.parse(readFileSync(resolve(WEB, 'messages/en.json'), 'utf8')).legal.version;
-    if (typeof t === 'string' && t.includes('{version}')) return t;
+    return JSON.parse(readFileSync(resolve(WEB, 'messages/en.json'), 'utf8')).legal ?? {};
   } catch {
-    // Run outside the repository: the template as it is today.
+    // The deploy check can also run outside the repository.
+    return {};
   }
-  return 'Version {version}';
+}
+
+function versionTemplate(messages = legalMessages()) {
+  const t = messages.version;
+  return typeof t === 'string' && t.includes('{version}') ? t : 'Version {version}';
+}
+
+function renderedText(html) {
+  return html
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function checkSentryPolicy(html, version, now, report) {
+  const messages = legalMessages();
+  const versionLine = versionTemplate(messages);
+  const draftTitle = messages.draftTitle || 'Draft — not yet in force';
+  const notInForce = messages.notInForce || 'Not yet in force';
+  const inForce =
+    typeof messages.inForce === 'string' && messages.inForce.includes('{date}')
+      ? messages.inForce
+      : 'In force since {date}';
+
+  const markup = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(head|script|style|template)\b[^>]*>[\s\S]*?<\/\1>/gi, '');
+  const text = renderedText(markup);
+  const shown = shownVersion(text, versionLine);
+  if (shown !== version) {
+    return report(
+      false,
+      `/privacy shows version ${version}`,
+      shown ? `it shows ${shown}` : 'no version line found',
+    );
+  }
+  if (text.includes(draftTitle)) {
+    return report(false, '/privacy is published', 'draft banner found');
+  }
+
+  // Legal.tsx renders the version and effective date in adjacent spans in the metadata paragraph.
+  // Read that date only from the same paragraph as the first version line.
+  const meta = Array.from(markup.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)).find(([, paragraph]) =>
+    shownVersion(renderedText(paragraph), versionLine),
+  );
+  const lines = meta?.[1].match(/^\s*<span\b[^>]*>([\s\S]*?)<\/span>\s*<span\b[^>]*>([\s\S]*?)<\/span>/i);
+  const effective =
+    lines && shownVersion(renderedText(lines[1]), versionLine) === version ? renderedText(lines[2]) : '';
+  if (effective === notInForce) {
+    return report(false, `/privacy version ${version} is in force`, notInForce);
+  }
+  const [before, after] = inForce.split('{date}');
+  const date =
+    effective.startsWith(before) && effective.endsWith(after)
+      ? effective.slice(before.length, effective.length - after.length)
+      : '';
+  const day = new Date(`${date} UTC`);
+  // The English export uses en-GB. Accept either English long-date format and
+  // round trip the text to reject dates that Date would silently normalize.
+  const validDate =
+    date &&
+    !Number.isNaN(day.getTime()) &&
+    ['en', 'en-GB'].some(
+      (locale) =>
+        new Intl.DateTimeFormat(locale, { dateStyle: 'long', timeZone: 'UTC' }).format(day) === date,
+    );
+  if (!validDate || day > now) {
+    return report(
+      false,
+      `/privacy version ${version} is in force`,
+      effective || 'no effective date in its metadata',
+    );
+  }
+
+  let versionList;
+  try {
+    versionList = readFileSync(resolve(WEB, 'content/legal/privacy-versions.json'), 'utf8');
+  } catch {
+    // The live metadata still applies if the checkout's list is unavailable.
+  }
+  if (versionList !== undefined) {
+    let listed = false;
+    try {
+      const versions = JSON.parse(versionList);
+      listed = Array.isArray(versions) && versions.includes(version);
+    } catch {
+      // A readable but invalid list cannot confirm the revision.
+    }
+    if (!listed) return report(false, `/privacy version ${version} is in the privacy version list`);
+  }
+  report(/\bSentry\b/i.test(text), `/privacy version ${version} discloses Sentry`);
 }
 
 function oldestPrivacyVersion() {
@@ -337,7 +439,15 @@ function summary(res) {
 }
 
 /** Every check; returns the number that failed. */
-export async function run({ base, www, policyVersion, appleCdn, emulator = false }) {
+export async function run({
+  base,
+  www,
+  policyVersion,
+  policyOnly = false,
+  appleCdn,
+  emulator = false,
+  now = new Date(),
+}) {
   let total = 0;
   let failed = 0;
   const report = (ok, name, detail) => {
@@ -351,6 +461,20 @@ export async function run({ base, www, policyVersion, appleCdn, emulator = false
     report(problems.length === 0, name, problems.length ? problems.join('; ') : summary(res));
     return res;
   };
+  const checkPolicy = async () => {
+    const res = await get(base, '/privacy');
+    const shown = res.status === 200 ? shownVersion(res.body.toString('utf8')) : null;
+    const detail =
+      res.error ??
+      (res.status !== 200 ? `HTTP ${res.status}` : shown ? `it shows ${shown}` : 'no version line found');
+    report(shown === policyVersion, `/privacy shows version ${policyVersion}`, detail);
+  };
+  if (policyOnly) {
+    const res = await get(base, '/privacy');
+    if (res.status === 200) checkSentryPolicy(res.body.toString('utf8'), policyVersion, now, report);
+    else report(false, '/privacy is reachable', res.error ?? `HTTP ${res.status}`);
+    return failed;
+  }
   console.log(`check-hosting: ${base}, ${emulator ? "the emulator's" : "production's"} expectations`);
 
   // The pages the app and App Store Connect link to, and the operator's page.
@@ -490,12 +614,7 @@ export async function run({ base, www, policyVersion, appleCdn, emulator = false
     report(ok, `${www}/privacy → ${base}/privacy`, summary(res));
   }
 
-  if (policyVersion) {
-    const res = await get(base, '/privacy');
-    const shown = res.error ? null : shownVersion(res.body.toString('utf8'));
-    const detail = res.error ?? (shown ? `it shows ${shown}` : 'no version line found');
-    report(shown === policyVersion, `/privacy shows version ${policyVersion}`, detail);
-  }
+  if (policyVersion) await checkPolicy();
 
   if (appleCdn) {
     const res = await get(APPLE_CDN, `/a/v1/${new URL(base).hostname}`);

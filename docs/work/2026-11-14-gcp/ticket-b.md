@@ -55,6 +55,7 @@ Order: B1 ∥ B2 → B3 → B4 → fixes → PR → CI green.
 | `PUSH_AUDIENCE` | api, ingest, scoring, notify | the service's own `run.app` URL |
 | `PUSH_SA_EMAIL` | api, ingest, scoring, notify | `ryft-push@ryftlab-prod.iam.gserviceaccount.com` |
 | `PUSH_SA_ID` | api, ingest, scoring, notify | `ryft-push`'s unique ID (the `sub`), Terraform output `push_sa_unique_id` |
+| `SENTRY_DSN`, `SENTRY_ENVIRONMENT`, `SENTRY_TRACES_SAMPLE_RATE` (D388) | api, ingest, scoring, notify | From `config.env`. Empty DSN, `production`, `0.1` at first. |
 | `OTLP_ENDPOINT`, `OTLP_USER` | api, ingest, scoring, notify | Grafana Cloud's OTLP gateway and instance ID. **Empty means no push**, so the services start without them |
 | `LOG_LEVEL`, `AUTH_MODE=supabase` (api, ingest), `PRIVACY_POLICY_URL`, `ADMIN_WEB_ORIGINS` (api), `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_CLIENT_ID` (api), `APNS_TOPIC`, `APNS_KEY_ID`, `APNS_TEAM_ID` (notify) | as today | as today's `deploy/k8s/base/*/config.env` and Vault keys |
 

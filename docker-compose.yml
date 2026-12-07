@@ -122,6 +122,9 @@ services:
         BETA_GATE: ${BETA_GATE:-off}
         CONSENT_ENFORCE: ${CONSENT_ENFORCE:-on}
         PRIVACY_POLICY_VERSION: "2026-12-01"
+        SENTRY_DSN: ${SENTRY_DSN:-}
+        SENTRY_ENVIRONMENT: local
+        SENTRY_TRACES_SAMPLE_RATE: "1.0"
       DATABASE_URL: postgres://ryft_ingest:dev-ingest-db-password@postgres:5432/ryft?sslmode=disable
       CONNECT_FAKE: *connect-fake
       CONNECT_PROVIDERS: *connect-providers
@@ -167,6 +170,9 @@ services:
     environment:
       <<: *pubsub-env
       PRIVACY_POLICY_VERSION: "2026-12-01"
+      SENTRY_DSN: ${SENTRY_DSN:-}
+      SENTRY_ENVIRONMENT: local
+      SENTRY_TRACES_SAMPLE_RATE: "1.0"
       DATABASE_URL: postgres://ryft_notify:dev-notify-db-password@postgres:5432/ryft?sslmode=disable
     ports: ["9093:9090"]
     depends_on: *deps

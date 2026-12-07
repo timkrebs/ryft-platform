@@ -431,6 +431,7 @@ func (c *connectAPI) callback(w http.ResponseWriter, r *http.Request) {
 		status, reason = model.CallbackExpired, reasonStateExpired
 		return
 	}
+	httpx.MarkVerified(r)
 	if f := httpx.Info(ctx); f != nil {
 		f.UserID = flow.UserID.String()
 	}

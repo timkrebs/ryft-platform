@@ -140,6 +140,7 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-c.slots }()
 	default:
 		outcome = "busy"
+		httpx.MarkExpectedUnavailable(r)
 		w.Header().Set("Retry-After", hookRetryAfter)
 		httpx.WriteError(w, http.StatusServiceUnavailable, "busy, send the push again")
 		return
@@ -171,6 +172,7 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 	}
 	switch err := ps.VerifyPush(r.Header, body, c.now()); {
 	case err == nil:
+		httpx.MarkVerified(r)
 	case errors.Is(err, connect.ErrUnverified):
 		outcome = "rejected"
 		httpx.WriteError(w, http.StatusUnauthorized, "not verified")

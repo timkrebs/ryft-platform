@@ -472,6 +472,57 @@ func TestADarkProviderCanStillBeDisconnected(t *testing.T) {
 	}
 }
 
+type callbackStateStore struct {
+	connectStore
+	state store.FlowState
+	err   error
+}
+
+func (s callbackStateStore) ConsumeState(context.Context, [32]byte, string) (store.FlowState, error) {
+	return s.state, s.err
+}
+
+func TestCallbackMarksVerifiedStateOnly(t *testing.T) {
+	reg, err := connect.NewRegistry(fake.New("fixture"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	state := connect.NewState()
+	for _, tt := range []struct {
+		name, state, status string
+		expires             time.Time
+		err                 error
+		verified            bool
+	}{
+		{name: "missing", status: "expired"},
+		{name: "unknown", state: state, status: "expired", err: store.ErrNotFound},
+		{name: "expired", state: state, status: "expired", expires: now},
+		{name: "verified", state: state, status: "denied", expires: now.Add(time.Minute), verified: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := &connectAPI{
+				reg: reg,
+				log: slog.New(slog.DiscardHandler),
+				now: func() time.Time { return now },
+				st:  callbackStateStore{state: store.FlowState{Expires: tt.expires}, err: tt.err},
+			}
+			r := httptest.NewRequest(http.MethodGet, "/v1/connect/fake/callback?error=access_denied&state="+tt.state, nil)
+			r.SetPathValue("provider", "fake")
+			marked := false
+			r = r.WithContext(httpx.WithVerified(r.Context(), func() { marked = true }))
+			w := httptest.NewRecorder()
+			c.callback(w, r)
+			if want := "ryft://connect/fake?status=" + tt.status; w.Code != http.StatusFound || w.Header().Get("Location") != want {
+				t.Errorf("response %d %q, want 302 %q", w.Code, w.Header().Get("Location"), want)
+			}
+			if marked != tt.verified {
+				t.Errorf("verified = %t, want %t", marked, tt.verified)
+			}
+		})
+	}
+}
+
 // The callback never answers anything but 302 and never takes a bearer; its redirect holds no secret.
 func TestCallbackStatuses(t *testing.T) {
 	rg := newConnRig(t)

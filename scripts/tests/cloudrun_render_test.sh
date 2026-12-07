@@ -31,6 +31,8 @@ exempt="$(uid 1),$(uid 2)"
 providers=garmin
 gcap=250
 cutoff=2026-10-01  # the consent cutoff (D259), before $policy
+printf -v s '%32s' ''; sentry_key=${s// /a}
+sentry_dsn="https://$sentry_key@o123.ingest.de.sentry.io/456"
 meal_provider=anthropic
 meal_model=claude-haiku-5-5
 meal_calls=on
@@ -44,6 +46,7 @@ fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
     "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
+    "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
     "MEAL_PHOTO_MONTHLY_CEILING_USD=$meal_ceiling" "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK=" \
     "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=0.50" > "$cfg"
@@ -96,10 +99,14 @@ for s in api ingest scoring notify; do
   has "$s.yaml" "name: DATABASE_URL, value: \"postgresql://ryft_$s.$ref@$host:6543/postgres?sslmode=verify-full&sslrootcert=/etc/ryft/supabase-ca.crt&default_query_exec_mode=exec\" }"
   has "$s.yaml" "name: PUSH_AUDIENCE, value: \"https://$s-$pn.europe-west1.run.app\" }"
   has "$s.yaml" "name: PUSH_SA_ID, value: \"$said\" }"
+  if grep -q SENTRY_DSN "$out/$s.yaml"; then fail "$s.yaml has a DSN while Sentry is off"; fi
+  has "$s.yaml" 'name: SENTRY_ENVIRONMENT, value: "production" }'
+  has "$s.yaml" 'name: SENTRY_TRACES_SAMPLE_RATE, value: "0.1" }'
   if grep -q 'OTLP_' "$out/$s.yaml"; then fail "$s.yaml still has an OTLP_ variable (gone with Grafana Cloud, D236)"; fi
 done
 has migrate.yaml "name: DATABASE_URL, value: \"postgresql://postgres.$ref@$host:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ryft/supabase-ca.crt\" }"
 if grep -q 'PUSH_AUDIENCE' "$out/migrate.yaml"; then fail "migrate.yaml has a PUSH_AUDIENCE"; fi
+if grep -q 'SENTRY_' "$out/migrate.yaml"; then fail "migrate.yaml has Sentry settings"; fi
 for s in api ingest; do
   has "$s.yaml" "name: PRIVACY_POLICY_VERSION, value: \"$policy\" }"
   has "$s.yaml" "name: SUPABASE_PROJECT_REF, value: \"$ref\" }"
@@ -158,8 +165,63 @@ has notify.yaml "name: APNS_KEY_ID, value: \"$nkey\" }"
 
 # No environment variable reaches the output: the same render with the placeholders' names set.
 IMAGE=x DATABASE_URL=y PUSH_AUDIENCE=z LOG_LEVEL=debug PRIVACY_POLICY_VERSION=1999-01-01 BETA_GATE=off XFF_TRUSTED_HOPS=7 \
+  SENTRY_DSN="$sentry_dsn" SENTRY_ENABLED=on SENTRY_DSN_VERSION=9 SENTRY_ENVIRONMENT=local SENTRY_TRACES_SAMPLE_RATE=1 \
   APP_ATTEST=on APP_ATTEST_EXEMPT_USERS="$(uid 9)" CONNECT_PROVIDERS=fake CONNECT_GARMIN_USER_CAP=9 CONNECT_MIN_POLICY_VERSION=1999-01-01 CONNECT_FAKE=on SMOKE_USER_ID="$(uid 9)" SMOKE_SA_ID=999999999999 render "${R[@]}" --out "$tmp/again" "${D[@]}" >/dev/null 2>&1 || fail "the second render failed"
 diff -r "$out" "$tmp/again" >/dev/null || fail "the environment changed the output: $(diff -r "$out" "$tmp/again")"
+
+# D388: the enable flag requires the first privacy policy naming Sentry.
+fresh
+setcfg PRIVACY_POLICY_VERSION 2026-12-01
+render "${R[@]}" --out "$out" "${D[@]}" >/dev/null || fail "Sentry off with the earlier policy failed"
+if grep -q SENTRY_DSN "$out/api.yaml"; then fail "api.yaml has a DSN while Sentry is off"; fi
+has api.yaml 'name: PRIVACY_POLICY_VERSION, value: "2026-12-01" }'
+fresh
+setcfg PRIVACY_POLICY_VERSION 2026-12-01
+setcfg SENTRY_ENABLED on
+bad "Sentry on with the earlier privacy policy" "SENTRY_ENABLED=on requires PRIVACY_POLICY_VERSION=2026-12-08 or later" "${R[@]}" --out "$out" "${D[@]}"
+setcfg PRIVACY_POLICY_VERSION 2026-12-01
+setcfg SENTRY_ENABLED on
+bad "Sentry on with the earlier privacy policy, linted" "SENTRY_ENABLED=on requires PRIVACY_POLICY_VERSION=2026-12-08 or later" "${R[@]}" --lint
+
+# D388: every service pins the configured secret version; the sampling endpoints still render.
+for rate in 0 1 1.0; do
+  fresh
+  setcfg PRIVACY_POLICY_VERSION 2026-12-08
+  setcfg SENTRY_ENABLED on
+  setcfg SENTRY_DSN_VERSION 7
+  setcfg SENTRY_ENVIRONMENT staging-eu2
+  setcfg SENTRY_TRACES_SAMPLE_RATE "$rate"
+  render "${R[@]}" --out "$out" "${D[@]}" >/dev/null || fail "Sentry on with sample rate $rate failed"
+  for svc in api ingest scoring notify; do
+    has "$svc.yaml" 'name: SENTRY_DSN, valueFrom: { secretKeyRef: { name: sentry-dsn-server, key: "7" } } }'
+    has "$svc.yaml" 'name: SENTRY_ENVIRONMENT, value: "staging-eu2" }'
+    has "$svc.yaml" "name: SENTRY_TRACES_SAMPLE_RATE, value: \"$rate\" }"
+  done
+  if grep -q 'SENTRY_' "$out/migrate.yaml"; then fail "migrate.yaml has Sentry settings"; fi
+done
+fresh
+printf 'SENTRY_DSN=%s\n' "$sentry_dsn" >> "$cfg"
+bad "a plain DSN in config.env" "SENTRY_DSN is not a key" "${R[@]}" --out "$out" "${D[@]}"
+for mode in yes On ""; do
+  setcfg SENTRY_ENABLED "$mode"
+  bad "invalid Sentry activation mode" "SENTRY_ENABLED" "${R[@]}" --out "$out" "${D[@]}"
+done
+setcfg SENTRY_ENABLED -
+bad "missing Sentry activation flag" "SENTRY_ENABLED is missing" "${R[@]}" --lint
+for version in latest 0 -1 01 1.5 ""; do
+  setcfg SENTRY_DSN_VERSION "$version"
+  bad "invalid Sentry secret version" "SENTRY_DSN_VERSION" "${R[@]}" --out "$out" "${D[@]}"
+done
+setcfg SENTRY_DSN_VERSION -
+bad "missing Sentry secret version" "SENTRY_DSN_VERSION is missing" "${R[@]}" --lint
+for environment in Production 1local local_eu ""; do
+  setcfg SENTRY_ENVIRONMENT "$environment"
+  bad "invalid Sentry environment" "SENTRY_ENVIRONMENT" "${R[@]}" --out "$out" "${D[@]}"
+done
+for rate in -0.1 1.01 2 NaN 0.1e0 ""; do
+  setcfg SENTRY_TRACES_SAMPLE_RATE "$rate"
+  bad "invalid Sentry sample rate" "SENTRY_TRACES_SAMPLE_RATE" "${R[@]}" --out "$out" "${D[@]}"
+done
 
 # The OTLP pair went with Grafana Cloud (D236): its keys are unknown in config.env, its placeholders
 # outside the list.
