@@ -46,6 +46,9 @@ it lands.
 
 - **`origin/main` merged** (merge commit, after #337's squash `2d6e2f12`). Its tree equals #337's final head
   `30c553fa`, which this branch already held, so the merge took this branch's tree (`-s ours`) and changes no file.
+- **Drinks and NFC stickers (hydration, M11) named in §3** (pointers in §§2, 5, 13; EN and DE; the owner decided
+  2026-12-07 that it goes into this version so users agree once). The feature stays dark behind `hydration.enabled`
+  on `feat/hydration`.
 - **App crash reports opt-in; Sentry Developer, at most 30 days** (§§3, 5, 7a, 8, 13; EN and DE; the owner, 2026-12-07).
 - **Synced with #337's final head** (`30c553fa`, merge commit). Its fix round replaced the plain version list with
   `mealPhotoAIPolicies`, a map bound to the provider route: `"2026-12-08": MealPhotoRouteAnthropic` is its first
@@ -237,6 +240,16 @@ New in this round (Sentry):
 23. Sentry's retention as a plan setting, not a contract term, and whether "at most 30 days" (Developer) is enough.
 24. Whether the operator's internal note on a Plus grant falls under the access request (Art. 15), and how it's
     shown.
+
+New in this round (hydration, M11; the owner, 2026-12-07):
+
+25. **The drinks bullet in §3** (EN and DE, pointers in §§2, 5, 13). Check: drink logs, stickers and the Apple Health
+    entry IDs as Art. 9 data under the health-data consent, with no consent of their own; reading water other apps wrote
+    to Apple Health, and the Health entry IDs kept for undo; whether a sticker's URL with a random ID is personal data,
+    since Firebase Hosting still receives the visitor's IP when the `/h/` page loads ("records no identifier" speaks for
+    RYFT only); the daily goal as a "guide value, not medical advice" next to "RYFT is not a medical device" (§12 doesn't
+    name it); and "deleted and exported like the food diary", where the diary's export is on request (§9). Wording
+    unsure: "mode" of a sticker (EN) / "Modus", and "Flüssigkeitsmenge" for the computed hydration amount (DE).
 
 ## On merge (`deploy.yml`)
 
