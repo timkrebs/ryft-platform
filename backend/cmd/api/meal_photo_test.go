@@ -31,6 +31,7 @@ import (
 	"github.com/timkrebs/ryft/internal/mealphoto"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition"
+	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -386,8 +387,10 @@ func TestMealPhotoD2_EligibilityLostAfterClaim(t *testing.T) {
 			}
 		}, http.StatusForbidden, "plus_required"},
 		{"birth year corrected", func(rig *mealPhotoRig) {
-			birth := time.Now().Year() - 10
-			if _, err := rig.st.UpdateUser(rig.t.Context(), rig.user, model.UserPatch{BirthYear: &birth}, nil); err != nil {
+			year := time.Now().UTC().Year()
+			birth := year - 10
+			estimate := scoring.EstimatedMaxHR(birth, year)
+			if _, err := rig.st.UpdateUser(rig.t.Context(), rig.user, model.UserPatch{BirthYear: &birth}, &estimate); err != nil {
 				rig.t.Fatal(err)
 			}
 		}, http.StatusNotFound, ""},

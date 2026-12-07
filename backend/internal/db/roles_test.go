@@ -52,7 +52,7 @@ var (
 		"app_attest_keys", "app_attest_challenges", "smoke_account",
 		"connections", "connection_tokens", "connection_pending", "connection_states", "connection_deregistrations", "provider_inbox",
 		"recovery_checkins", "workout_ratings", "athlete_status_periods", "ryft_age_weeks",
-		"coach_decisions", "coach_decision_pending", "coach_decision_due", "coach_guardrail_periods", "model_spend_attempts"}
+		"coach_decisions", "coach_decision_pending", "coach_decision_due", "coach_guardrail_periods"}
 )
 
 // trainTables are migration 0011's.
@@ -90,8 +90,7 @@ var grants = map[string]map[string][]string{
 		"outbox":                  {"SELECT", "INSERT", "DELETE"}, // 0034: its quiet-hours waits; UPDATE of the relay's columns only (below)
 	},
 	"ryft_api": {
-		"model_spend_attempts": crud,
-		"users":                {"SELECT", "INSERT", "UPDATE", "DELETE"}, "devices": {"SELECT", "DELETE"},
+		"users": {"SELECT", "INSERT", "UPDATE", "DELETE"}, "devices": {"SELECT", "DELETE"},
 		"samples": {"SELECT", "DELETE"}, "sleep_segments": {"SELECT", "DELETE"}, "workouts": {"SELECT", "DELETE"},
 		"daily_scores": {"SELECT", "DELETE"}, "deleted_users": {"SELECT", "INSERT", "UPDATE"},
 		"schema_migrations": {"SELECT"}, "apple_tokens": {"SELECT", "INSERT", "UPDATE", "DELETE"},

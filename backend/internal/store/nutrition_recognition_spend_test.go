@@ -47,6 +47,7 @@ func TestRecognitionConcurrentSpendReservations(t *testing.T) {
 	third := uuid.New()
 	_, err := r.st.EnsureUser(t.Context(), Identity{ID: third})
 	recognitionOK(t, err)
+	r.exec(t, `UPDATE users SET birth_year=2000 WHERE id=$1`, third)
 	for _, user := range []uuid.UUID{r.other, third} {
 		recognitionOK(t, r.st.GrantConsent(t.Context(), user, recognitionTestPolicy, nil))
 		r.grant(t, user)
