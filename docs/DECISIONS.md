@@ -12355,3 +12355,91 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   never under-count. Repricing would need an idempotent adjustment to both ledgers.
 - **Rollback.** Revert the commits; 0103 is still unapplied. After 0103 has applied, an API rollback keeps the
   database triggers, which is the point of this decision.
+
+## D390 — Account-owned hydration tags, logs and change feed (M11 Hydration A, owner 2026-12-07)
+
+- **Context.** A sticker holds a reusable UUID. Devices can create, edit or erase hydration records while offline
+  and sync them much later. The same sticker can be configured independently by multiple accounts.
+- **Decision.** Migration `0104_hydration.sql` adds three tables in `public` with RLS and per-service-role grants.
+  `hydration_tags` uses `(user_id, tag_id)` as its key and stores the sticker preset and its revision.
+  `hydration_logs` uses `(user_id, client_log_id)` and stores the drink, its local date and original offset,
+  effective hydration and factor version, optional HealthKit sample UUID, create fingerprint and revision.
+  A log can reference a tag UUID without a foreign key. Its values survive deletion of the tag. A lookup shows
+  only the caller's live tag. Another account's tag, an unknown tag and a deleted tag give the same `404`.
+- **Access.** Use the diary's bearer, App Attest and beta gates, then `hydration.enabled`, then current health-data
+  consent on `POST`, `PUT` and `PATCH`. The migration seeds the flag enabled at 0 % with an empty allow-list and
+  `ON CONFLICT DO NOTHING`. Writes treat consent `warn` as `on`. Owner reads stay available after withdrawal
+  while the flag is on. The two erasure routes still work with the flag and consent off. The account export
+  works under the same gates as the diary export. Hydration is free and has no age gate. Keep health values
+  and names out of server logs.
+- **Sync and erasure.** Every write increments the account's `hydration_sync_state.last_seq` and stamps the row's
+  `change_seq` in the same transaction. The per-account row lock is held through commit, so a reader can advance
+  its cursor without missing a lower sequence that commits later. A timestamp cursor can miss those writes.
+  The cursor is opaque. Tombstones retain only the row's keys, revision, deletion time and change sequence.
+  They clear all other values, including the tag name, log date and create fingerprint. They stay until account
+  deletion, which erases the account's rows from all three tables.
+- **Consequences.** A `DELETE` of an unknown log ID creates a tombstone so a queued create cannot resurrect it.
+  A `DELETE` of an unknown tag ID creates no record. Setting up one's deleted tag with revision `0` revives it
+  and continues its revision. An account can keep up to 100 live tags. The change feed lets devices that were
+  offline for months converge without retaining the deleted values.
+- **Owner can reverse.** Change the rollout or the tag cap. Changing tombstone retention or the ordering rule
+  also requires a way for clients with old cursors to recover missed deletions.
+
+## D391 — A versioned daily hydration guide from body mass and sweat (M11 Hydration A, owner 2026-12-07)
+
+- **Context.** The app needs the components of the daily guide and the same base calculation offline. The source
+  for the formula is the owner's decision on 2026-12-07.
+- **Decision.** Version `1.0.0` uses `base_ml = round(body_mass_kg × 33)` and `goal_ml = base_ml + sweat_ml`.
+  Without weight, `base_ml` is 2,500 ml and `fallback` is true. Use today's `GET /v1/me` → `weight_kg` for every
+  requested date. It is the same manual or HealthKit weigh-in that `currentWeighIn` selects for the profile.
+  Round ties half away from zero (Go `math.Round`, Swift `.rounded()`). The result is a guide value, not a medical
+  recommendation.
+- **Consequences.** At 70 kg the base is 2,310 ml of drinks. As a plausibility check, EFSA's adult adequate
+  total water intake is 2.5 L/day for men and 2.0 L/day for women, with about 80 % typically coming from drinks.
+  The 2,500 ml fallback for drinks alone equals the men's total-water value and therefore errs high for most
+  people. [EFSA NDA Panel, “Scientific Opinion on Dietary Reference Values for water”, *EFSA Journal* 2010, 8(3), 1459](https://doi.org/10.2903/j.efsa.2010.1459).
+- **Owner can reverse.** Adjust the coefficient or fallback in a new formula version and update the app's offline
+  vectors to match.
+
+## D392 — One drink factor per current type (M11 Hydration A, owner 2026-12-07)
+
+- **Context.** The beverage hydration index (BHI) uses still water as the reference at 1.0. The trial found no
+  significant difference from still water for the tested coffee, tea and sports drink. The oral rehydration
+  solution and full-fat and skimmed milk scored higher (mean BHI at two hours 1.54, 1.50 and 1.58; the BHI is
+  corrected for each drink's water content). Those drinks are outside the current types. `electrolytes` covers generic electrolyte drinks. [Maughan RJ et al., “A randomized trial to assess the potential of different beverages to affect hydration status: development of a beverage hydration index”, *Am J Clin Nutr* 2016, 103(3), 717–723](https://doi.org/10.3945/ajcn.115.114769).
+- **Decision.** `water`, `electrolytes`, `coffee` and `tea` all use 1.0. Use 1.0 as the fallback factor for
+  an unknown future type. The factor table shares the goal's `formula_version`, starting at `1.0.0`.
+- **Consequences.** The server stores `effective_hydration_ml = round(volume_ml × factor[drink_type])` and
+  `factor_version`. All four current types count their logged volume in full. Totals can use the stored value.
+- **Owner can reverse.** Add a drink type or calibrate its factor in a new version of the table.
+
+## D393 — A universal link and a static bilingual sticker page (M11 Hydration A, owner 2026-12-07)
+
+- **Context.** A physical sticker needs one stable URL that can open the iPhone app and explain the sticker in
+  a browser.
+- **Decision.** The app generates `tag_id` as a UUID and writes one NDEF URI record with
+  `https://ryftlab.de/h/{tag_id}`. Add `/h/*` to the site's universal links. Firebase Hosting rewrites `/h/*` to
+  the dedicated static sticker page. English and German appear together on the same URL with the German block
+  marked `lang="de"`. This page is the bilingual exception to web D27, recorded in web D28.
+- **Consequences.** The fallback reads no tag or URL data, makes no API requests and runs no
+  analytics. It has `noindex`, `Referrer-Policy: no-referrer` and no caching. It links home and offers TestFlight
+  only while `BETA_OPEN` is on. Only the authenticated app looks up the sticker for the caller's account.
+- **Owner can reverse.** Change the fallback text or its links independently of the app. A URL change must account
+  for stickers already written with `/h/{tag_id}`.
+
+## D394 — Use N2R's sweat estimate for the daily guide (M11 Hydration A, owner 2026-12-07)
+
+- **Context.** N2R already estimates sweat volume for its sodium budget. Its post-workout card uses 1.5 L per kg
+  lost for rapid rehydration.
+- **Decision.** Extract the rate × workout time calculation into one shared pure function for N2R's sodium budget
+  and the Hydration guide. Use the profile's `sweat_rate_l_per_h` or N2R's 0.8 L/h default and N2R's
+  `workout_minutes` for that local date. The daily guide adds 1.0 × estimated loss in ml, rounded half away from
+  zero.
+- **Consequences.** N2R results and goldens stay unchanged. `sweat_source` is `n2r` only for an enrolled account
+  with access to the protected `nutrition.enabled` pilot and current health-data consent. Missing any of the
+  three yields `sweat_ml: 0` and `sweat_source: none`, including after withdrawal.
+- **Owner can reverse.** The requirement for N2R enrollment and pilot access is open for a later decision.
+
+## D395 — Hydration A's build calls (M11 Hydration A, owner 2026-12-07)
+
+- [ ] R2 records its implementation decisions here.
