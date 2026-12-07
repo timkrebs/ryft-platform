@@ -43,7 +43,7 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 		return
 	}
 	defer func() { _ = call.Close() }()
-	claim := store.ClaimInput{UserID: a.UserID, ID: a.ID, Policy: policy,
+	claim := store.ClaimInput{UserID: a.UserID, ID: a.ID, Policy: policy, Plus: h.photoPlusPolicy(a.UserID),
 		SendWindow: recognitionBudget - aigateway.ModelTimeout, SendBy: sendBy,
 		CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD}
 	err = h.st.ClaimRecognition(ctx, claim, h.photoConfig.Open)
@@ -140,6 +140,7 @@ func (h *handler) estimatedPhotoUsage() (store.RecognitionUsage, error) {
 func photoDispatchRefused(err error) bool {
 	return errors.Is(err, store.ErrClaimLost) || errors.Is(err, store.ErrConsentChanged) ||
 		errors.Is(err, store.ErrGateClosed) || errors.Is(err, store.ErrCeiling) ||
+		errors.Is(err, store.ErrRecognitionAge) || errors.Is(err, store.ErrRecognitionPlus) ||
 		errors.Is(err, aigateway.ErrCallsOff) || errors.Is(err, aigateway.ErrRouteClosed)
 }
 

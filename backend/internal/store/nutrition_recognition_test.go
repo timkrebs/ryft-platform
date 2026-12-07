@@ -30,6 +30,7 @@ func recognitionTest(t *testing.T, health, ai bool) recognitionFixture {
 	r := recognitionFixture{st: st, db: db, user: user, other: other, policy: RecognitionPolicy{
 		HealthVersion: recognitionTestPolicy, NamesMealPhotoAI: func(v string) bool { return v == recognitionTestPolicy },
 	}}
+	r.exec(t, `UPDATE users SET birth_year=2000 WHERE id IN ($1,$2)`, user, other)
 	if health {
 		recognitionOK(t, st.GrantConsent(t.Context(), user, recognitionTestPolicy, nil))
 	}
@@ -109,7 +110,8 @@ func (r recognitionFixture) admit(t *testing.T, in AdmitInput) RecognitionAdmiss
 }
 
 func (r recognitionFixture) dispatch(a RecognitionAdmission) ClaimInput {
-	return ClaimInput{UserID: a.UserID, ID: a.ID, Policy: r.policy, SendWindow: 15 * time.Second, CeilingMicroUSD: 1_000_000}
+	return ClaimInput{UserID: a.UserID, ID: a.ID, Policy: r.policy, SendWindow: 15 * time.Second, CeilingMicroUSD: 1_000_000,
+		Plus: RecognitionPlusPolicy{Features: map[string]bool{"nutrition.photo": false}}}
 }
 
 func (r recognitionFixture) store(t *testing.T, a RecognitionAdmission) model.NutritionRecognitionDraft {
@@ -203,6 +205,90 @@ func TestRecognitionReplay(t *testing.T) {
 	}
 	_, err := r.st.RecognitionDraft(t.Context(), r.other, a.ID, time.Now())
 	recognitionError(t, err, ErrNotFound)
+}
+
+func TestRecognitionDispatchEligibility(t *testing.T) {
+	for _, stage := range []string{"claim", "final"} {
+		for _, gate := range []string{"age", "Plus"} {
+			t.Run(stage+"/"+gate, func(t *testing.T) {
+				r := recognitionTest(t, true, true)
+				now := time.Now()
+				until := now.Add(time.Hour)
+				recognitionOK(t, r.st.WritePlusGrant(t.Context(), r.user, &until, "other", nil, PlusActor{Kind: "key", Key: "synthetic"}, now))
+				a := r.admit(t, r.input(t))
+				claim := r.dispatch(a)
+				claim.Plus.Features["nutrition.photo"] = true
+				claim.Plus.IsEntitled = func(_ []model.FeatureFlag, _ []model.PlusPurchase, grant *time.Time, now time.Time) bool {
+					return grant != nil && grant.After(now)
+				}
+				if stage == "final" {
+					recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
+				}
+				want := ErrRecognitionPlus
+				if gate == "age" {
+					want = ErrRecognitionAge
+					r.exec(t, `UPDATE users SET birth_year=$2 WHERE id=$1`, r.user, now.Year()-10)
+				} else {
+					r.exec(t, `UPDATE plus_grants SET until_at=clock_timestamp() WHERE user_id=$1`, r.user)
+				}
+				var err error
+				if stage == "claim" {
+					err = r.st.ClaimRecognition(t.Context(), claim, nil)
+				} else {
+					err = r.st.FinalCheckRecognition(t.Context(), claim, nil, func(context.Context) error {
+						t.Error("final check invoked the writer after eligibility was lost")
+						return nil
+					})
+				}
+				recognitionError(t, err, want)
+				r.counts(t, 0, 0)
+				r.attemptState(t, a, "released")
+				r.spend(t, 0, 0, 0)
+			})
+		}
+	}
+}
+
+func TestRecognitionFinalCheckBlocksTimezoneWrite(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	claim := r.dispatch(r.admit(t, r.input(t)))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	writer, err := r.db.Acquire(ctx)
+	recognitionOK(t, err)
+	defer writer.Release()
+	pid := writer.Conn().PgConn().PID()
+	done := make(chan struct{})
+	var writeErr error
+	var started bool
+	err = r.st.FinalCheckRecognition(ctx, claim, nil, func(writeCtx context.Context) error {
+		started = true
+		go func() {
+			defer close(done)
+			_, writeErr = writer.Exec(ctx, `UPDATE users SET tz='UTC' WHERE id=$1`, r.user)
+		}()
+		for {
+			select {
+			case <-done:
+				return errors.New("timezone update finished during dispatch")
+			default:
+			}
+			var blocked bool
+			if err := r.db.QueryRow(writeCtx, `SELECT cardinality(pg_blocking_pids($1)) > 0`, int32(pid)).Scan(&blocked); err != nil {
+				return err
+			}
+			if blocked {
+				return nil
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+	if started {
+		<-done // The writer uses the bounded test context and owns the connection until it returns.
+	}
+	recognitionOK(t, writeErr)
+	recognitionOK(t, err)
 }
 
 func TestRecognitionAdmissionRefusals(t *testing.T) {

@@ -2,6 +2,9 @@ package model
 
 import "time"
 
+// FlagPlusEnabled gates the purchase surface and names the sandbox allow-list.
+const FlagPlusEnabled = "plus.enabled"
+
 // Plus is the entitlement computed for one account.
 type Plus struct {
 	Active      bool       `json:"active"`

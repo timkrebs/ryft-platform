@@ -44,12 +44,10 @@ var (
 	photoUploadSlots   = make(chan struct{}, defaultPhotoUploadSlots)
 	errPhotoFlag       = errors.New("meal photo recognition disabled")
 	errPhotoDiary      = errors.New("meal photo diary disabled")
-	errPhotoAge        = errors.New("meal photo age gate closed")
 	errPhotoBusy       = errors.New("meal photo decode slots occupied")
 	errPhotoUploadBusy = errors.New("meal photo upload slots occupied")
 	errPhotoInFlight   = errors.New("meal photo request in flight")
 	errPhotoConnect    = errors.New("meal photo provider unavailable before claim")
-	errPhotoPlus       = errors.New("meal photo requires Plus")
 )
 
 type mealPhotoSettings struct {
@@ -107,9 +105,12 @@ func (h *handler) photoPolicy() store.RecognitionPolicy {
 	return store.RecognitionPolicy{HealthVersion: h.beta.PrivacyPolicyVersion, NamesMealPhotoAI: h.mealPhotoPolicyNames()}
 }
 
-func photoAdult(u model.User, now time.Time) bool {
-	loc, err := time.LoadLocation(u.TZ)
-	return err == nil && u.BirthYear != nil && model.RyftAgeAdult(now.In(loc).Year(), *u.BirthYear)
+func (h *handler) photoPlusPolicy(user uuid.UUID) store.RecognitionPlusPolicy {
+	return store.RecognitionPlusPolicy{Features: h.plusPublic().Features,
+		IsEntitled: func(all []model.FeatureFlag, purchases []model.PlusPurchase, grant *time.Time, now time.Time) bool {
+			return h.plusEvaluation(all, now)(user, purchases, grant)
+		},
+	}
 }
 
 func (h *handler) photoGates(r *http.Request, u model.User) (model.AIConsentPurposeState, error) {
@@ -123,20 +124,11 @@ func (h *handler) photoGates(r *http.Request, u model.User) (model.AIConsentPurp
 		return model.AIConsentPurposeState{}, errPhotoFlag
 	case !nutritionPilotEnabled(all, u.ID) && !flags.Enabled(all, model.FlagNutritionDiary, u.ID):
 		return model.AIConsentPurposeState{}, errPhotoDiary
-	case !photoAdult(u, time.Now()):
-		return model.AIConsentPurposeState{}, errPhotoAge
+	case !store.RecognitionAdult(u, time.Now()):
+		return model.AIConsentPurposeState{}, store.ErrRecognitionAge
 	}
-	features := h.plusPublic().Features
-	if required, offered := features["nutrition.photo"]; !offered {
-		return model.AIConsentPurposeState{}, errPhotoPlus
-	} else if required {
-		entitlement, err := h.plusEntitlementWithFlags(ctx, u.ID, h.plusNow(), all)
-		if err != nil {
-			return model.AIConsentPurposeState{}, err
-		}
-		if !entitlement.Active {
-			return model.AIConsentPurposeState{}, errPhotoPlus
-		}
+	if err := h.st.CheckRecognitionPlus(ctx, u.ID, h.photoPlusPolicy(u.ID), all, h.plusNow()); err != nil {
+		return model.AIConsentPurposeState{}, err
 	}
 	if h.beta.PrivacyPolicyVersion == "" || !gate.Consented(h.beta, u) {
 		return model.AIConsentPurposeState{}, store.ErrConsentRequired
@@ -407,13 +399,13 @@ func photoError(w http.ResponseWriter, r *http.Request, err error) {
 		photoNotFound(w, r, "flag")
 	case errors.Is(err, errPhotoDiary):
 		photoNotFound(w, r, "diary")
-	case errors.Is(err, errPhotoAge):
+	case errors.Is(err, store.ErrRecognitionAge):
 		photoNotFound(w, r, "age")
 	case errors.Is(err, store.ErrGateClosed):
 		photoNotFound(w, r, "dispatch_flag")
 	case errors.Is(err, store.ErrNotFound):
 		httpx.NotFound(w, r)
-	case errors.Is(err, errPhotoPlus):
+	case errors.Is(err, store.ErrRecognitionPlus):
 		metrics.MealPhotoRefusals.WithLabelValues("plus").Inc()
 		httpx.WriteCodedError(w, r, http.StatusForbidden, model.CodePlusRequired, "RYFT Plus is required")
 	case errors.Is(err, store.ErrAIConsentRequired):

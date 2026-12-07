@@ -31,6 +31,8 @@ var (
 	ErrClaimLost          = errors.New("recognition admission unavailable for dispatch")
 	ErrSendDeadline       = errors.New("recognition send deadline passed")
 	ErrGateClosed         = errors.New("recognition feature gate closed")
+	ErrRecognitionAge     = errors.New("meal photo age gate closed")
+	ErrRecognitionPlus    = errors.New("meal photo requires Plus")
 	ErrRecognitionNotOpen = errors.New("recognition draft is not open")
 )
 
@@ -312,10 +314,48 @@ func eraseRecognition(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
 	return releaseRecognitionSpend(ctx, tx, attempts)
 }
 
-// ClaimInput supplies a claimed admission and the policy to recheck at dispatch.
+// RecognitionAdult checks the minimum age in the year of the account's timezone.
+func RecognitionAdult(u model.User, now time.Time) bool {
+	loc, err := time.LoadLocation(u.TZ)
+	return err == nil && u.BirthYear != nil && model.RyftAgeAdult(now.In(loc).Year(), *u.BirthYear)
+}
+
+// RecognitionPlusPolicy carries the feature map and the account's entitlement evaluator.
+type RecognitionPlusPolicy struct {
+	Features   map[string]bool
+	IsEntitled func([]model.FeatureFlag, []model.PlusPurchase, *time.Time, time.Time) bool
+}
+
+// CheckRecognitionPlus applies the feature map and current Plus entitlement.
+// Dispatch uses the same policy with facts read in its write transaction.
+func (s *Store) CheckRecognitionPlus(ctx context.Context, user uuid.UUID, policy RecognitionPlusPolicy, all []model.FeatureFlag, now time.Time) error {
+	var purchases []model.PlusPurchase
+	var grant *time.Time
+	if policy.requiresPlus() {
+		var err error
+		purchases, grant, err = s.PlusFacts(ctx, user)
+		if err != nil {
+			return err
+		}
+	}
+	return policy.check(all, purchases, grant, now)
+}
+
+func (p RecognitionPlusPolicy) requiresPlus() bool { return p.Features["nutrition.photo"] }
+
+func (p RecognitionPlusPolicy) check(all []model.FeatureFlag, purchases []model.PlusPurchase, grant *time.Time, now time.Time) error {
+	required, offered := p.Features["nutrition.photo"]
+	if !offered || (required && (p.IsEntitled == nil || !p.IsEntitled(all, purchases, grant, now))) {
+		return ErrRecognitionPlus
+	}
+	return nil
+}
+
+// ClaimInput supplies an admission and the policies to recheck at dispatch.
 type ClaimInput struct {
 	UserID, ID      uuid.UUID
 	Policy          RecognitionPolicy
+	Plus            RecognitionPlusPolicy
 	SendWindow      time.Duration // Route budget minus the provider timeout.
 	SendBy          time.Time     // Latest write start that leaves time before the request deadline.
 	CeilingMicroUSD int64
@@ -368,10 +408,13 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 			return err
 		}
 		if err := checkRecognitionDispatch(ctx, tx, a, in, month); err != nil {
-			if !errors.Is(err, ErrConsentChanged) && !errors.Is(err, ErrGateClosed) && !errors.Is(err, ErrCeiling) {
+			switch {
+			case errors.Is(err, ErrConsentChanged), errors.Is(err, ErrGateClosed), errors.Is(err, ErrCeiling),
+				errors.Is(err, ErrRecognitionAge), errors.Is(err, ErrRecognitionPlus):
+				outcome = err
+			default:
 				return err
 			}
-			outcome = err
 		} else if gateOpen != nil {
 			outcome = gateOpen()
 		}
@@ -433,8 +476,29 @@ func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmis
 		}
 		return err
 	}
+	// Birth-year patches hold the apply lock. Timezone-only patches and
+	// admin grant writes serialize on the users row instead. SHARE allows
+	// the key-share locks taken by purchase binding foreign keys.
+	var profile model.User
+	if err := tx.QueryRow(ctx, `SELECT birth_year,tz FROM users WHERE id=$1 FOR SHARE`, a.UserID).
+		Scan(&profile.BirthYear, &profile.TZ); err != nil {
+		return err
+	}
+	var purchaseIDs []string
+	if in.Plus.requiresPlus() {
+		// Period and renewal writers lock the parent, including before an
+		// insert carrying a revocation. A rebind out of the account locks the
+		// same row. A new binding into the account can only add eligibility.
+		// Take these locks before flags: account erasure uses that order,
+		// including for purchases that carry a token of the erased account.
+		var err error
+		purchaseIDs, err = plusPurchaseIDs(ctx, tx, a.UserID, true)
+		if err != nil {
+			return err
+		}
+	}
 	rows, err := tx.Query(ctx, `SELECT `+flagColumns+` FROM feature_flags
-		WHERE key IN ($1,$2,$3) ORDER BY key FOR SHARE`, model.FlagNutritionRecognition, model.FlagNutritionDiary, model.FlagNutrition)
+		WHERE key IN ($1,$2,$3,$4) ORDER BY key FOR SHARE`, model.FlagNutritionRecognition, model.FlagNutritionDiary, model.FlagNutrition, model.FlagPlusEnabled)
 	if err != nil {
 		return err
 	}
@@ -446,8 +510,23 @@ func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmis
 	if !on[model.FlagNutritionRecognition] || (!on[model.FlagNutritionDiary] && !on[model.FlagNutrition]) {
 		return ErrGateClosed
 	}
+	var purchases []model.PlusPurchase
+	var grant *time.Time
+	if in.Plus.requiresPlus() {
+		purchases, grant, err = plusFactsForDispatch(ctx, tx, a.UserID, purchaseIDs)
+		if err != nil {
+			return err
+		}
+	}
+	// Sample the database clock after the eligibility locks have been acquired.
 	var now time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return err
+	}
+	if !RecognitionAdult(profile, now) {
+		return ErrRecognitionAge
+	}
+	if err := in.Plus.check(active, purchases, grant, now); err != nil {
 		return err
 	}
 	return checkRecognitionCeiling(ctx, tx, now, month, in.CeilingMicroUSD, 0)

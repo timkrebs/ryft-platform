@@ -65,7 +65,7 @@ func (h *handler) postAIConsent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		revision, ok := body.GrantRevision()
-		if !ok || !photoAdult(u, time.Now()) || body.PolicyVersion == "" || body.PolicyVersion != h.beta.PrivacyPolicyVersion ||
+		if !ok || !store.RecognitionAdult(u, time.Now()) || body.PolicyVersion == "" || body.PolicyVersion != h.beta.PrivacyPolicyVersion ||
 			body.PolicyVersion != clipAIConsentText(body.PolicyVersion, 32) ||
 			body.AppVersion != clipAIConsentText(body.AppVersion, 64) || !h.mealPhotoPolicyNames()(body.PolicyVersion) {
 			httpx.WriteError(w, 422, "invalid AI consent grant")

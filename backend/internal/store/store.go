@@ -299,7 +299,12 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		// The id leaves every flag's allow-list (operator configuration that names the account); the
 		// WHERE leaves a repeated deletion with nothing to update. 0038 cleans the lists of earlier deletions.
 		// Last but one: the rows are shared by every account, so their locks are held only briefly.
-		`UPDATE feature_flags SET allow_user_ids = array_remove(allow_user_ids, $1), updated_at = clock_timestamp() WHERE $1 = ANY(allow_user_ids)`,
+		// Lock by key, in the same order as the recognition dispatch read.
+		`WITH allowed AS MATERIALIZED (
+			SELECT key FROM feature_flags WHERE $1 = ANY(allow_user_ids) ORDER BY key FOR NO KEY UPDATE
+		)
+		UPDATE feature_flags f SET allow_user_ids = array_remove(f.allow_user_ids, $1), updated_at = clock_timestamp()
+		FROM allowed a WHERE f.key = a.key`,
 		`DELETE FROM outbox WHERE routing_key='plus.changed' AND payload->>'notification_id' IN (
           SELECT n.id::text FROM plus_notifications n JOIN plus_purchases p USING(original_id) WHERE p.user_id=$1)`,
 		`DELETE FROM plus_purchases WHERE user_id=$1`,

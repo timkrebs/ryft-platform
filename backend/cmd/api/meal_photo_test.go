@@ -370,6 +370,46 @@ func (rig *mealPhotoRig) withdrawHealth() {
 	expectPhotoStatus(rig.t, rig.do(rig.user, "DELETE", "/v1/me/consent", nil), 204, "")
 }
 
+func TestMealPhotoD2_EligibilityLostAfterClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*mealPhotoRig)
+		status int
+		code   string
+	}{
+		{"Plus revoked", func(rig *mealPhotoRig) {
+			if err := rig.st.WritePlusGrant(rig.t.Context(), rig.user, nil, "", nil,
+				store.PlusActor{Kind: "key", Key: "synthetic"}, time.Now()); err != nil {
+				rig.t.Fatal(err)
+			}
+		}, http.StatusForbidden, "plus_required"},
+		{"birth year corrected", func(rig *mealPhotoRig) {
+			birth := time.Now().Year() - 10
+			if _, err := rig.st.UpdateUser(rig.t.Context(), rig.user, model.UserPatch{BirthYear: &birth}, nil); err != nil {
+				rig.t.Fatal(err)
+			}
+		}, http.StatusNotFound, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+			rig.h.photoClaimed = func() { tc.change(rig) }
+			res := rig.photo()
+			if rig.recorder.Count() != 0 || rig.photos() != 0 {
+				t.Errorf("recorded %d requests and counted %d photos, want zero of each", rig.recorder.Count(), rig.photos())
+			}
+			var reserved int64
+			var state string
+			err := rig.pool.QueryRow(t.Context(), `SELECT m.reserved_micro_usd, a.state
+				FROM model_spend_attempts a JOIN model_spend_monthly m USING (purpose, month)
+				WHERE a.purpose=$1`, model.AIPurposeMealPhoto).Scan(&reserved, &state)
+			if err != nil || reserved != 0 || state != "released" {
+				t.Errorf("reservation = %d, attempt state = %q, want 0 and released: %v", reserved, state, err)
+			}
+			expectPhotoStatus(t, res, tc.status, tc.code)
+		})
+	}
+}
+
 func TestMealPhotoD2_WithdrawAfterClaimKeepsCount(t *testing.T) {
 	rig := newMealPhotoRig(t)
 	rig.h.photoClaimed = rig.withdrawHealth
