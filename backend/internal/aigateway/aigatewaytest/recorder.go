@@ -1,4 +1,4 @@
-package aigateway
+package aigatewaytest
 
 import (
 	"bytes"
@@ -13,10 +13,12 @@ import (
 
 // RecordedResponse scripts one fake provider response. A zero status means 200.
 type RecordedResponse struct {
-	Status int
-	Body   []byte
-	Delay  time.Duration
-	Drop   bool
+	Status   int
+	Body     []byte
+	Delay    time.Duration
+	Drop     bool
+	Received chan struct{}   // Closed once the recorder has read the complete request.
+	Hold     <-chan struct{} // If present, release the response by closing this channel.
 }
 
 // RecordedRequest holds a request received by the fake provider.
@@ -30,6 +32,8 @@ type RecordedRequest struct {
 type Recorder struct {
 	server    *httptest.Server
 	responses []RecordedResponse
+	closed    chan struct{}
+	closeOnce sync.Once
 
 	mu       sync.Mutex
 	requests []RecordedRequest
@@ -38,7 +42,7 @@ type Recorder struct {
 // NewRecorder starts a test TLS provider that consumes the scripted responses
 // in arrival order. Requests beyond the script receive HTTP 500.
 func NewRecorder(responses ...RecordedResponse) *Recorder {
-	r := &Recorder{responses: make([]RecordedResponse, len(responses))}
+	r := &Recorder{responses: make([]RecordedResponse, len(responses)), closed: make(chan struct{})}
 	for i, response := range responses {
 		response.Body = bytes.Clone(response.Body)
 		r.responses[i] = response
@@ -47,14 +51,11 @@ func NewRecorder(responses ...RecordedResponse) *Recorder {
 	return r
 }
 
-// Options points a test gateway at this recorder and trusts its certificate.
-func (r *Recorder) Options() []Option {
+// Endpoint returns the recorder's address and TLS trust configuration.
+func (r *Recorder) Endpoint() (string, *tls.Config) {
 	roots := x509.NewCertPool()
 	roots.AddCert(r.server.Certificate())
-	return []Option{
-		WithHost(r.server.Listener.Addr().String()),
-		WithTLSConfig(&tls.Config{RootCAs: roots}),
-	}
+	return r.server.Listener.Addr().String(), &tls.Config{RootCAs: roots}
 }
 
 // Count returns the number of complete requests received.
@@ -76,7 +77,12 @@ func (r *Recorder) Requests() []RecordedRequest {
 }
 
 // Close shuts down the fake provider.
-func (r *Recorder) Close() { r.server.Close() }
+func (r *Recorder) Close() {
+	r.closeOnce.Do(func() {
+		close(r.closed)
+		r.server.Close()
+	})
+}
 
 func (r *Recorder) serve(w http.ResponseWriter, req *http.Request) {
 	body, err := io.ReadAll(req.Body)
@@ -93,6 +99,18 @@ func (r *Recorder) serve(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	response := r.responses[index]
+	if response.Received != nil {
+		close(response.Received)
+	}
+	if response.Hold != nil {
+		select {
+		case <-response.Hold:
+		case <-req.Context().Done():
+			return
+		case <-r.closed:
+			return
+		}
+	}
 	if response.Delay > 0 {
 		timer := time.NewTimer(response.Delay)
 		defer timer.Stop()

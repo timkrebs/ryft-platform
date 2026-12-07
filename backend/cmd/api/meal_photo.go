@@ -34,24 +34,33 @@ const (
 	recognitionBodyLimit    = 5 << 20
 	recognitionBudget       = store.RecognitionBudget
 	recognitionDecodeWait   = 2 * time.Second
+	recognitionUploadWait   = 2 * time.Second
 	recognitionFinishBudget = 2 * time.Second
+	defaultPhotoUploadSlots = 4
 )
 
 var (
-	photoDecodeSlots = make(chan struct{}, 2)
-	errPhotoFlag     = errors.New("meal photo recognition disabled")
-	errPhotoDiary    = errors.New("meal photo diary disabled")
-	errPhotoAge      = errors.New("meal photo age gate closed")
-	errPhotoBusy     = errors.New("meal photo decode slots occupied")
-	errPhotoInFlight = errors.New("meal photo request in flight")
-	errPhotoConnect  = errors.New("meal photo provider unavailable before claim")
-	errPhotoPlus     = errors.New("meal photo requires Plus")
+	photoDecodeSlots   = make(chan struct{}, 2)
+	photoUploadSlots   = make(chan struct{}, defaultPhotoUploadSlots)
+	errPhotoFlag       = errors.New("meal photo recognition disabled")
+	errPhotoDiary      = errors.New("meal photo diary disabled")
+	errPhotoAge        = errors.New("meal photo age gate closed")
+	errPhotoBusy       = errors.New("meal photo decode slots occupied")
+	errPhotoUploadBusy = errors.New("meal photo upload slots occupied")
+	errPhotoInFlight   = errors.New("meal photo request in flight")
+	errPhotoConnect    = errors.New("meal photo provider unavailable before claim")
+	errPhotoPlus       = errors.New("meal photo requires Plus")
 )
 
-func loadMealPhoto(getenv func(string) string) (aigateway.Config, int, int, error) {
+type mealPhotoSettings struct {
+	gateway                                   aigateway.Config
+	dailyLimit, unsupportedLimit, uploadSlots int
+}
+
+func loadMealPhoto(getenv func(string) string) (mealPhotoSettings, error) {
 	cfg, err := aigateway.Load(getenv)
 	if err != nil && !errors.Is(err, aigateway.ErrRouteClosed) {
-		return cfg, 0, 0, err
+		return mealPhotoSettings{}, err
 	}
 	limit := func(key string) (int, error) {
 		value := getenv(key)
@@ -66,10 +75,21 @@ func loadMealPhoto(getenv func(string) string) (aigateway.Config, int, int, erro
 	}
 	photos, err := limit("MEAL_PHOTO_DAILY_LIMIT")
 	if err != nil {
-		return cfg, 0, 0, err
+		return mealPhotoSettings{}, err
 	}
 	unsupported, err := limit("MEAL_PHOTO_UNSUPPORTED_DAILY_LIMIT")
-	return cfg, photos, unsupported, err
+	if err != nil {
+		return mealPhotoSettings{}, err
+	}
+	slots := defaultPhotoUploadSlots
+	if value := getenv("MEAL_PHOTO_UPLOAD_SLOTS"); value != "" {
+		n, err := strconv.ParseInt(value, 10, 32)
+		if err != nil || n <= 0 {
+			return mealPhotoSettings{}, errors.New("invalid MEAL_PHOTO_UPLOAD_SLOTS")
+		}
+		slots = int(n)
+	}
+	return mealPhotoSettings{gateway: cfg, dailyLimit: photos, unsupportedLimit: unsupported, uploadSlots: slots}, nil
 }
 
 func recognitionImageRoute(o auth.Options, mode config.Mode, attest func(http.Handler) http.Handler, fn http.HandlerFunc) http.Handler {
@@ -146,47 +166,18 @@ func (h *handler) recognitionImage(w http.ResponseWriter, r *http.Request) {
 		h.photoError(w, r, err)
 		return
 	}
-	in, err := readRecognitionImage(w, r)
-	if err != nil {
-		if errors.Is(err, nutrition.ErrInvalid) {
-			h.photoError(w, r, err)
-		} else {
-			writePhotoDecodeError(w, r, err)
-		}
-		return
-	}
-	if h.recognitionReplay(w, r, u.ID, in.ClientRequestID) {
-		return
-	}
-	if in.AIConsentRevision != ai.Revision {
-		h.photoError(w, r, store.ErrConsentChanged)
-		return
-	}
-	ctx := r.Context()
-	quota := store.RecognitionQuotaInput{UserID: u.ID, PhotoLimit: h.photoLimit,
-		UnsupportedLimit: h.unsupportedPhotoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD}
-	if err := h.st.CheckRecognitionQuota(ctx, quota); err != nil {
-		h.photoError(w, r, err)
-		return
-	}
-	jpeg, err := decodePhoto(ctx, in.Image)
-	in.Image = ""
-	if errors.Is(err, mealphoto.ErrUnsupported) {
-		if countErr := h.st.RecordUnsupportedRecognition(ctx, quota); countErr != nil {
-			err = countErr
-		}
-	}
-	if err != nil {
-		h.photoError(w, r, err)
+	in, jpeg, ok := h.intakePhoto(w, r, u.ID, ai.Revision)
+	if !ok {
 		return
 	}
 	if err := h.photoConfig.Open(); err != nil {
 		h.photoError(w, r, err)
 		return
 	}
+	ctx := r.Context()
 	policy := h.photoPolicy()
 	admission, err := h.st.AdmitRecognition(ctx, store.AdmitInput{UserID: u.ID, Request: in, Policy: policy,
-		PhotoLimit: quota.PhotoLimit, CeilingMicroUSD: quota.CeilingMicroUSD})
+		PhotoLimit: h.photoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD})
 	if errors.Is(err, store.ErrRecognitionReplay) && h.recognitionReplay(w, r, u.ID, in.ClientRequestID) {
 		return
 	}
@@ -195,6 +186,71 @@ func (h *handler) recognitionImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.dispatchPhoto(w, r, admission, policy, jpeg)
+}
+
+// intakePhoto bounds the lifetime of the encoded image, including while replay
+// and quota checks run. Every early return releases the upload slot.
+func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.UUID, revision string) (model.NutritionRecognitionImagePost, []byte, bool) {
+	ctx := r.Context()
+	slots := h.photoUploadSlots
+	if slots == nil {
+		slots = photoUploadSlots
+	}
+	wait, cancel := context.WithTimeout(ctx, recognitionUploadWait)
+	defer cancel()
+	select {
+	case slots <- struct{}{}:
+		defer func() {
+			if slots != nil {
+				<-slots
+			}
+		}()
+		cancel()
+	case <-wait.Done():
+		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, recognitionBodyLimit))
+		h.photoError(w, r, errPhotoUploadBusy)
+		return model.NutritionRecognitionImagePost{}, nil, false
+	}
+	if err := ctx.Err(); err != nil {
+		h.photoError(w, r, err)
+		return model.NutritionRecognitionImagePost{}, nil, false
+	}
+	in, err := readRecognitionImage(w, r)
+	if err != nil {
+		if errors.Is(err, nutrition.ErrInvalid) {
+			h.photoError(w, r, err)
+		} else {
+			writePhotoDecodeError(w, r, err)
+		}
+		return in, nil, false
+	}
+	if h.recognitionReplay(w, r, user, in.ClientRequestID) {
+		return in, nil, false
+	}
+	if in.AIConsentRevision != revision {
+		h.photoError(w, r, store.ErrConsentChanged)
+		return in, nil, false
+	}
+	quota := store.RecognitionQuotaInput{UserID: user, PhotoLimit: h.photoLimit,
+		UnsupportedLimit: h.unsupportedPhotoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD}
+	if err := h.st.CheckRecognitionQuota(ctx, quota); err != nil {
+		h.photoError(w, r, err)
+		return in, nil, false
+	}
+	jpeg, err := decodePhoto(ctx, in.Image)
+	in.Image = ""
+	<-slots
+	slots = nil
+	if errors.Is(err, mealphoto.ErrUnsupported) {
+		if countErr := h.st.RecordUnsupportedRecognition(ctx, quota); countErr != nil {
+			err = countErr
+		}
+	}
+	if err != nil {
+		h.photoError(w, r, err)
+		return in, nil, false
+	}
+	return in, jpeg, true
 }
 
 func (h *handler) recognitionReplay(w http.ResponseWriter, r *http.Request, user, request uuid.UUID) bool {
@@ -237,13 +293,17 @@ func readPhotoJSON(w http.ResponseWriter, r *http.Request, limit int64, body any
 	if err != nil {
 		return err
 	}
-	// Unmarshal validates the complete JSON value before unknown-field checking.
-	if !json.Valid(raw) {
-		return errors.New("invalid JSON")
-	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	return dec.Decode(body)
+	err = dec.Decode(body)
+	var badType *json.UnmarshalTypeError
+	if err != nil && !errors.As(err, &badType) {
+		return err
+	}
+	if trailing := dec.Decode(new(struct{})); !errors.Is(trailing, io.EOF) {
+		return errors.New("expected a single JSON value")
+	}
+	return err
 }
 
 // JSON errors can contain client-supplied field names. Keep them out of the
@@ -264,17 +324,29 @@ func writePhotoDecodeError(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
+// photoImage decodes text directly. Other JSON types reach the image check as
+// empty text so they use the same quota and error as an unsupported JPEG.
+type photoImage string
+
+func (i *photoImage) UnmarshalJSON(raw []byte) error {
+	if len(raw) != 0 && raw[0] == '"' {
+		return json.Unmarshal(raw, (*string)(i))
+	}
+	*i = ""
+	return nil
+}
+
 func readRecognitionImage(w http.ResponseWriter, r *http.Request) (model.NutritionRecognitionImagePost, error) {
 	var raw struct {
-		ClientID    string          `json:"client_request_id"`
-		InputMethod string          `json:"input_method"`
-		ConsumedAt  string          `json:"consumed_at"`
-		Timezone    string          `json:"timezone"`
-		MealType    string          `json:"meal_type"`
-		Language    string          `json:"language"`
-		Market      *string         `json:"market"`
-		Revision    string          `json:"ai_consent_revision"`
-		Image       json.RawMessage `json:"image"`
+		ClientID    string     `json:"client_request_id"`
+		InputMethod string     `json:"input_method"`
+		ConsumedAt  string     `json:"consumed_at"`
+		Timezone    string     `json:"timezone"`
+		MealType    string     `json:"meal_type"`
+		Language    string     `json:"language"`
+		Market      *string    `json:"market"`
+		Revision    string     `json:"ai_consent_revision"`
+		Image       photoImage `json:"image"`
 	}
 	var out model.NutritionRecognitionImagePost
 	if err := readPhotoJSON(w, r, recognitionBodyLimit, &raw); err != nil {
@@ -306,11 +378,9 @@ func readRecognitionImage(w http.ResponseWriter, r *http.Request) (model.Nutriti
 	if _, ok := (model.AIConsentPost{Revision: revision}).GrantRevision(); !ok {
 		return out, nutrition.ErrInvalid
 	}
-	var image string
-	_ = json.Unmarshal(raw.Image, &image)
 	return model.NutritionRecognitionImagePost{ClientRequestID: id, InputMethod: raw.InputMethod, ConsumedAt: at,
 		Timezone: raw.Timezone, MealType: raw.MealType, Language: tag.String(), Market: raw.Market,
-		AIConsentRevision: raw.Revision, Image: image}, nil
+		AIConsentRevision: raw.Revision, Image: string(raw.Image)}, nil
 }
 
 func (h *handler) photoError(w http.ResponseWriter, r *http.Request, err error) {
@@ -364,6 +434,8 @@ func photoError(w http.ResponseWriter, r *http.Request, err error) {
 		photoUnavailable(w, "connection", "10", "meal photo recognition unavailable")
 	case errors.Is(err, errPhotoBusy):
 		photoUnavailable(w, "decode", "2", "meal photo recognition unavailable")
+	case errors.Is(err, errPhotoUploadBusy):
+		photoUnavailable(w, "upload", "2", "meal photo recognition unavailable")
 	case errors.Is(err, errPhotoInFlight), errors.Is(err, store.ErrRecognitionReplay):
 		photoUnavailable(w, "in_flight", "5", "meal photo recognition in progress")
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/timkrebs/ryft/internal/aigateway/aigatewaytest"
 	"github.com/timkrebs/ryft/internal/mealphoto"
 )
 
@@ -35,7 +36,7 @@ func TestProviderRequests(t *testing.T) {
 					"ANTHROPIC_API_KEY": key, "MEAL_PHOTO_VERTEX_PROJECT": "test-project",
 					"MEAL_PHOTO_MODEL": "claude-haiku-5-5",
 				},
-				opts: append(r.Options(), WithTokenSource(func(context.Context) (string, error) { return token, nil })),
+				opts: append(recorderOptions(r), WithTokenSource(func(context.Context) (string, error) { return token, nil })),
 			})
 			call := prepareTestCall(t, g, photo)
 			if r.Count() != 0 {
@@ -120,7 +121,7 @@ func TestPrepareGatesDoNotDial(t *testing.T) {
 				cfg.Calls = "on"
 			}
 			dials := 0
-			g, err := New(cfg, append(r.Options(), WithDialer(func(context.Context) (net.Conn, error) {
+			g, err := New(cfg, append(recorderOptions(r), WithDialer(func(context.Context) (net.Conn, error) {
 				dials++
 				return nil, errors.New("unexpected dial")
 			}))...)
@@ -166,8 +167,8 @@ func TestProviderErrorDoesNotExposePayload(t *testing.T) {
 	const payload = "private provider error payload"
 	for _, status := range []int{302, 500, 529} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
-			r := testRecorder(t, RecordedResponse{Status: status, Body: []byte(payload + syntheticKey())})
-			g := testGateway(t, testGatewayParams{opts: r.Options()})
+			r := testRecorder(t, aigatewaytest.RecordedResponse{Status: status, Body: []byte(payload + syntheticKey())})
+			g := testGateway(t, testGatewayParams{opts: recorderOptions(r)})
 			_, err := exchange(t, g)
 			if !errors.Is(err, ErrProvider) || !strings.Contains(err.Error(), strconv.Itoa(status)) ||
 				strings.Contains(err.Error(), payload) || strings.Contains(err.Error(), syntheticKey()) {
@@ -181,9 +182,9 @@ func TestProviderErrorDoesNotExposePayload(t *testing.T) {
 }
 
 func TestProviderDeadlineStartsAtWrite(t *testing.T) {
-	r := testRecorder(t, RecordedResponse{Status: 200, Delay: time.Second})
+	r := testRecorder(t, aigatewaytest.RecordedResponse{Status: 200, Delay: time.Second})
 	const timeout = 250 * time.Millisecond
-	g := testGateway(t, testGatewayParams{opts: append(r.Options(), WithTimeout(timeout))})
+	g := testGateway(t, testGatewayParams{opts: append(recorderOptions(r), WithTimeout(timeout))})
 	call := prepareTestCall(t, g, testJPEG(t))
 	if err := call.Write(t.Context()); err != nil {
 		t.Fatal(err)
@@ -200,8 +201,8 @@ func TestProviderDeadlineStartsAtWrite(t *testing.T) {
 }
 
 func TestProviderReadTimeout(t *testing.T) {
-	r := testRecorder(t, RecordedResponse{Status: 200, Delay: time.Second})
-	g := testGateway(t, testGatewayParams{opts: append(r.Options(), WithTimeout(250*time.Millisecond))})
+	r := testRecorder(t, aigatewaytest.RecordedResponse{Status: 200, Delay: time.Second})
+	g := testGateway(t, testGatewayParams{opts: append(recorderOptions(r), WithTimeout(250*time.Millisecond))})
 	start := time.Now()
 	_, err := exchange(t, g)
 	if !errors.Is(err, ErrTimeout) || time.Since(start) >= time.Second {
@@ -226,15 +227,15 @@ func TestProviderWriteTimeoutAndSingleAttempt(t *testing.T) {
 
 func TestProviderBoundsResponse(t *testing.T) {
 	r := testRecorder(t, textResponse(t, strings.Repeat(" ", 256<<10)+"{}", "end_turn"))
-	g := testGateway(t, testGatewayParams{opts: r.Options()})
+	g := testGateway(t, testGatewayParams{opts: recorderOptions(r)})
 	if _, err := exchange(t, g); !errors.Is(err, ErrProvider) {
 		t.Errorf("oversized response = %v, want ErrProvider", err)
 	}
 }
 
 func TestProviderDoesNotRetryDroppedConnection(t *testing.T) {
-	r := testRecorder(t, RecordedResponse{Drop: true}, textResponse(t, syntheticAnswer, "end_turn"))
-	g := testGateway(t, testGatewayParams{opts: r.Options()})
+	r := testRecorder(t, aigatewaytest.RecordedResponse{Drop: true}, textResponse(t, syntheticAnswer, "end_turn"))
+	g := testGateway(t, testGatewayParams{opts: recorderOptions(r)})
 	if _, err := exchange(t, g); !errors.Is(err, ErrProvider) {
 		t.Errorf("dropped connection = %v, want ErrProvider", err)
 	}
@@ -247,7 +248,7 @@ func TestProviderReturnsPartialAndRefusedAnswers(t *testing.T) {
 	for _, reason := range []string{"max_tokens", "refusal"} {
 		t.Run(reason, func(t *testing.T) {
 			r := testRecorder(t, textResponse(t, "{", reason))
-			g := testGateway(t, testGatewayParams{opts: r.Options()})
+			g := testGateway(t, testGatewayParams{opts: recorderOptions(r)})
 			got, err := exchange(t, g)
 			if err != nil || got.StopReason != reason || string(got.Answer) != "{" {
 				t.Errorf("partial response = %#v, %v", got, err)
@@ -278,9 +279,9 @@ func TestGatewayFailureReasons(t *testing.T) {
 	}
 }
 
-func testRecorder(t *testing.T, responses ...RecordedResponse) *Recorder {
+func testRecorder(t *testing.T, responses ...aigatewaytest.RecordedResponse) *aigatewaytest.Recorder {
 	t.Helper()
-	r := NewRecorder(responses...)
+	r := aigatewaytest.NewRecorder(responses...)
 	t.Cleanup(r.Close)
 	return r
 }
@@ -321,7 +322,7 @@ func exchange(t *testing.T, g *Gateway) (Result, error) {
 	return c.Await(t.Context())
 }
 
-func textResponse(t *testing.T, text, stop string) RecordedResponse {
+func textResponse(t *testing.T, text, stop string) aigatewaytest.RecordedResponse {
 	t.Helper()
 	raw, err := json.Marshal(map[string]any{
 		"content": []map[string]string{
@@ -335,7 +336,7 @@ func textResponse(t *testing.T, text, stop string) RecordedResponse {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return RecordedResponse{Status: http.StatusOK, Body: raw}
+	return aigatewaytest.RecordedResponse{Status: http.StatusOK, Body: raw}
 }
 
 func testJPEG(t *testing.T) []byte {
@@ -349,7 +350,7 @@ func testJPEG(t *testing.T) []byte {
 
 func TestSuccessfulHTTPWithoutTextKeepsUsageForValidation(t *testing.T) {
 	got, err := parseResponse([]byte(`{"content":[],"stop_reason":"end_turn","usage":{"input_tokens":3100,"output_tokens":300}}`))
-	if err != nil || len(got.Answer) != 0 || got.InputTokens != 3100 || got.OutputTokens != 300 {
+	if err != nil || len(got.Answer) != 0 || !got.HasUsage || got.InputTokens != 3100 || got.OutputTokens != 300 {
 		t.Fatalf("HTTP success without structured text lost usage or skipped validation: %v", err)
 	}
 }
@@ -358,4 +359,20 @@ func TestMalformedProviderEnvelopeIsAnInvalidAnswer(t *testing.T) {
 	if _, err := parseResponse([]byte(`{"content":`)); !errors.Is(err, ErrInvalidAnswer) || !errors.Is(err, ErrProvider) {
 		t.Fatalf("malformed response was not classified as an invalid provider answer: %v", err)
 	}
+}
+
+func TestProviderUsageDistinguishesZeroFromMissing(t *testing.T) {
+	got, err := parseResponse([]byte(`{"usage":{"input_tokens":0,"output_tokens":0}}`))
+	if err != nil || !got.HasUsage || got.InputTokens != 0 || got.OutputTokens != 0 {
+		t.Fatal("reported zero tokens were lost")
+	}
+	got, err = parseResponse([]byte(`{"usage":{"input_tokens":0}}`))
+	if !errors.Is(err, ErrInvalidAnswer) || got.HasUsage {
+		t.Fatal("incomplete usage was accepted")
+	}
+}
+
+func recorderOptions(r *aigatewaytest.Recorder) []Option {
+	host, tlsConfig := r.Endpoint()
+	return []Option{WithHost(host), WithTLSConfig(tlsConfig)}
 }

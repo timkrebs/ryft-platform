@@ -17,11 +17,6 @@ mock_provider "google" {
 }
 mock_provider "google-beta" {}
 
-# Simulate the existing Secret Manager container for the import in imports.tf (D384).
-override_resource {
-  target = google_secret_manager_secret.this["anthropic-api-key"]
-}
-
 override_data {
   target = data.google_project.this
   values = {

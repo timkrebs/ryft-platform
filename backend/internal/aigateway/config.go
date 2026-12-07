@@ -3,6 +3,7 @@ package aigateway
 import (
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/big"
 	"regexp"
@@ -14,6 +15,8 @@ const (
 	ModelTimeout = 20 * time.Second
 	// MaxTokens caps the model's answer.
 	MaxTokens = 2048
+	// EstimatedInputTokens covers the measured 3,100 input tokens plus margin.
+	EstimatedInputTokens = 3300
 	// AnthropicVersion is the Messages API version used on the direct API.
 	AnthropicVersion = "2026-10-21"
 	// VertexAnthropicVersion is the Messages API version sent in Vertex bodies.
@@ -44,13 +47,37 @@ var (
 	decimalPattern = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$`)
 )
 
+// fmt skips formatting methods on unexported fields and can dereference
+// pointers while rendering an invalid verb. It cannot inspect a closure's data.
+type secret struct{ reveal func() string }
+
+const redacted = "[redacted]"
+
+func newSecret(value string) secret {
+	return secret{reveal: func() string { return value }}
+}
+
+func (s secret) value() string {
+	if s.reveal == nil {
+		return ""
+	}
+	return s.reveal()
+}
+
+func (secret) String() string               { return redacted }
+func (secret) GoString() string             { return redacted }
+func (secret) LogValue() slog.Value         { return slog.StringValue(redacted) }
+func (secret) MarshalJSON() ([]byte, error) { return []byte(`"[redacted]"`), nil }
+func (secret) MarshalText() ([]byte, error) { return []byte(redacted), nil }
+func (secret) Format(w fmt.State, _ rune)   { _, _ = io.WriteString(w, redacted) }
+
 // Config holds the model route, budget and prices loaded from the environment.
 type Config struct {
 	Provider, Model, Calls        string
 	VertexProject, VertexLocation string
 	MonthlyCeilingMicroUSD        int64
 
-	apiKey                  string
+	apiKey                  secret
 	inputPrice, outputPrice *big.Rat // USD per million tokens, numerically micro-USD per token.
 }
 
@@ -63,7 +90,7 @@ func Load(getenv func(string) string) (Config, error) {
 		Calls:          envDefault(getenv, "MEAL_PHOTO_MODEL_CALLS", callsOff),
 		VertexProject:  getenv("MEAL_PHOTO_VERTEX_PROJECT"),
 		VertexLocation: envDefault(getenv, "MEAL_PHOTO_VERTEX_LOCATION", eu),
-		apiKey:         getenv(keyEnv),
+		apiKey:         newSecret(getenv(keyEnv)),
 	}
 	if cfg.Provider != anthropic && cfg.Provider != vertex {
 		return Config{}, errors.New("invalid MEAL_PHOTO_PROVIDER")
@@ -85,7 +112,7 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	var routeErr error
 	if cfg.Calls == callsOn {
-		if cfg.Provider == anthropic && !validCredential(cfg.apiKey) {
+		if cfg.Provider == anthropic && !validCredential(cfg.apiKey.value()) {
 			routeErr = fmt.Errorf("%w: %s is required for direct model calls", ErrRouteClosed, keyEnv)
 		}
 		if cfg.Provider == vertex && cfg.VertexProject == "" {
@@ -101,6 +128,9 @@ func Load(getenv func(string) string) (Config, error) {
 	cfg.outputPrice, err = decimalEnv(getenv, "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK", "0.50", false)
 	if err != nil {
 		return Config{}, err
+	}
+	if _, err := cfg.EstimateCostMicroUSD(); err != nil {
+		return Config{}, errors.New("meal photo token prices exceed the supported cost range")
 	}
 	ceiling, err := decimalEnv(getenv, "MEAL_PHOTO_MONTHLY_CEILING_USD", "0", true)
 	if err != nil {
@@ -157,7 +187,7 @@ func (c Config) Open() error {
 	case callsRecorded:
 		return nil
 	case callsOn:
-		if (c.Provider == anthropic && validCredential(c.apiKey)) ||
+		if (c.Provider == anthropic && validCredential(c.apiKey.value())) ||
 			(c.Provider == vertex && c.VertexProject != "" && c.VertexLocation == eu) {
 			return nil
 		}
@@ -172,6 +202,11 @@ func validCredential(s string) bool {
 		}
 	}
 	return s != ""
+}
+
+// EstimateCostMicroUSD prices an attempt for which the provider returned no usage.
+func (c Config) EstimateCostMicroUSD() (int64, error) {
+	return c.cost(EstimatedInputTokens, MaxTokens)
 }
 
 func (c Config) cost(input, output int) (int64, error) {

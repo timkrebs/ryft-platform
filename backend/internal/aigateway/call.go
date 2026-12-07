@@ -48,6 +48,7 @@ var (
 type Result struct {
 	Answer                    []byte
 	InputTokens, OutputTokens int
+	HasUsage                  bool
 	CostMicroUSD              int64
 	StopReason                string
 	HTTPStatus                int
@@ -207,7 +208,7 @@ func (c *Call) Await(ctx context.Context) (Result, error) {
 	if err := exchangeError(ctx, nil); err != nil {
 		return Result{}, err
 	}
-	result := Result{Answer: []byte(recordedAnswer), InputTokens: 3100, OutputTokens: 300, StopReason: "end_turn"}
+	result := Result{Answer: []byte(recordedAnswer), InputTokens: 3100, OutputTokens: 300, HasUsage: true, StopReason: "end_turn"}
 	var responseErr error
 	if c.conn != nil {
 		result, responseErr = c.readResponse(ctx)
@@ -215,11 +216,13 @@ func (c *Call) Await(ctx context.Context) (Result, error) {
 			return result, responseErr
 		}
 	}
-	cost, err := c.cost(result.InputTokens, result.OutputTokens)
-	if err != nil {
-		return Result{}, err
+	if result.HasUsage {
+		cost, err := c.cost(result.InputTokens, result.OutputTokens)
+		if err != nil {
+			return Result{}, err
+		}
+		result.CostMicroUSD = cost
 	}
-	result.CostMicroUSD = cost
 	result.Latency = c.now().Sub(start)
 	return result, responseErr
 }
@@ -384,7 +387,7 @@ func (g *Gateway) request(ctx context.Context, jpeg []byte, language, market str
 	if g.cfg.Provider == vertex {
 		req.Header.Set("Authorization", "Bearer "+token)
 	} else {
-		req.Header.Set("X-Api-Key", g.cfg.apiKey)
+		req.Header.Set("X-Api-Key", g.cfg.apiKey.value())
 		req.Header.Set("Anthropic-Version", AnthropicVersion)
 	}
 	return req, nil
@@ -408,6 +411,7 @@ func parseResponse(raw []byte) (Result, error) {
 	result := Result{StopReason: reply.StopReason}
 	if reply.Usage.Input != nil && reply.Usage.Output != nil && *reply.Usage.Input >= 0 && *reply.Usage.Output >= 0 {
 		result.InputTokens, result.OutputTokens = *reply.Usage.Input, *reply.Usage.Output
+		result.HasUsage = true
 	} else {
 		// Treat an invalid envelope as an invalid answer, without trusting any of its text.
 		return result, ErrInvalidAnswer

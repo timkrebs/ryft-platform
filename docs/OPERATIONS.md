@@ -93,10 +93,14 @@ printf %s "$KEY" | gcloud secrets versions add anthropic-api-key --project="$PRO
 unset KEY
 ```
 
-From the PR checkout, plan the container adoption and the binding that grants access to `ryft-api`. Stop if the
-plan shows any destroy.
+From the PR checkout, adopt the container into the state once. The repository keeps no `import {}` blocks
+(`tests/guards.tftest.hcl`), so this is a one-off command. Then plan the binding that grants access to `ryft-api`.
+The plan must show the container unchanged, or an in-place update of labels at most, and one binding to create.
+Stop if it shows any destroy or a replacement of the container.
 
 ```bash
+terraform -chdir=infra/gcp import 'google_secret_manager_secret.this["anthropic-api-key"]' \
+  projects/ryftlab-prod/secrets/anthropic-api-key
 terraform -chdir=infra/gcp plan \
   -target='google_secret_manager_secret.this["anthropic-api-key"]' \
   -target='google_secret_manager_secret_iam_binding.accessor["anthropic-api-key"]'
@@ -217,6 +221,12 @@ WHERE purpose = 'meal_photo'
 ```
 
 Compare the total with the workspace's billed usage in [Anthropic Console → Usage](https://platform.claude.com/spending/api-usage).
+
+The counter counts conservatively. A call that was written but got no usage back (a timeout, an error status, a lost
+connection) counts an estimate of 3,300 input tokens plus the full `max_tokens` (D384). So the counter should sit at
+or above the Console's figure. A counter below the Console's means a call was not counted: report it as a bug. The
+Console workspace's own spend limit is the backstop outside RYFT. Keep it at most the configured
+`MEAL_PHOTO_MONTHLY_CEILING_USD`.
 
 
 ### 0. Old org: the data key into 1Password

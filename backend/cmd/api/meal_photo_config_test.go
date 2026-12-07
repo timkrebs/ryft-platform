@@ -24,7 +24,7 @@ import (
 )
 
 func TestMealPhotoD2_ConfigWithoutKeyClosesRoute(t *testing.T) {
-	cfg, _, _, err := loadMealPhoto(func(key string) string {
+	cfg, err := loadMealPhoto(func(key string) string {
 		if key == "MEAL_PHOTO_MODEL_CALLS" {
 			return "on"
 		}
@@ -33,8 +33,27 @@ func TestMealPhotoD2_ConfigWithoutKeyClosesRoute(t *testing.T) {
 		}
 		return ""
 	})
-	if err != nil || !errors.Is(cfg.Open(), aigateway.ErrRouteClosed) || cfg.MonthlyCeilingMicroUSD != 1_000_000 {
-		t.Fatalf("missing key should close only the provider route: %v / %v", cfg.Open(), err)
+	if err != nil || !errors.Is(cfg.gateway.Open(), aigateway.ErrRouteClosed) || cfg.gateway.MonthlyCeilingMicroUSD != 1_000_000 {
+		t.Fatalf("missing key should close only the provider route: %v / %v", cfg.gateway.Open(), err)
+	}
+}
+
+func TestMealPhotoD2_UploadSlotConfig(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  int
+	}{{"", 4}, {"1", 1}, {"8", 8}, {"0", 0}, {"-1", 0}, {"many", 0}} {
+		t.Run(tc.value, func(t *testing.T) {
+			cfg, err := loadMealPhoto(func(key string) string {
+				if key == "MEAL_PHOTO_UPLOAD_SLOTS" {
+					return tc.value
+				}
+				return ""
+			})
+			if (err != nil) != (tc.want == 0) || cfg.uploadSlots != tc.want {
+				t.Fatalf("upload slots = %d, error = %v, want %d", cfg.uploadSlots, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -72,6 +91,17 @@ func TestMealPhotoD2_FieldsAndUnknownFieldPrivacy(t *testing.T) {
 	writePhotoDecodeError(w, r, err)
 	if w.Code != 400 || strings.Contains(w.Body.String(), private) {
 		t.Fatal("unknown field leaked in the response")
+	}
+	valid, err := json.Marshal(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = httptest.NewRecorder()
+	r = httptest.NewRequest(http.MethodPost, recognitionImagePath, bytes.NewReader(append(valid, " {}"...)))
+	_, err = readRecognitionImage(w, r)
+	writePhotoDecodeError(w, r, err)
+	if err == nil || errors.Is(err, nutrition.ErrInvalid) || w.Code != 400 {
+		t.Fatal("trailing JSON was accepted")
 	}
 }
 

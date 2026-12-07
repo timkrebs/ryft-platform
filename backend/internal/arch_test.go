@@ -667,6 +667,7 @@ func TestAIGatewayChecker(t *testing.T) {
 	gateway := "github.com/timkrebs/ryft/internal/aigateway"
 	quoted := strconv.Quote(gateway)
 	raw := "`" + gateway + "`"
+	recorder := strconv.Quote(gateway + "/aigatewaytest")
 	credentials := "package fixture\n// ANTHROPIC_API_KEY api.anthropic.com\n"
 	for _, tc := range []struct {
 		path, src string
@@ -682,6 +683,15 @@ func TestAIGatewayChecker(t *testing.T) {
 		{"cmd/api/main.go", credentials, 2},
 		{"internal/aigateway/egress.go", credentials, 0},
 		{"internal/coach/egress_test.go", credentials, 0},
+		{"cmd/api/main.go", "package main\nimport _ " + recorder, 1},
+		{"cmd/api/main_test.go", "package main\nimport _ " + recorder, 0},
+		{"internal/aigateway/egress.go", "package aigateway\nimport _ " + recorder, 1},
+		{"internal/aigateway/aigatewaytest/recorder.go", "package aigatewaytest\nimport " + quoted + "\nvar _ = aigateway.WithHost", 2},
+		{"cmd/api/main.go", "package main\nimport " + quoted + "\nvar _ = aigateway.WithHost(\"localhost\")", 1},
+		{"cmd/api/main.go", "package main\nimport gw " + quoted + "\nvar _ = gw.WithHost", 1},
+		{"cmd/api/main.go", "package main\nimport . " + quoted + "\nvar _ = WithHost(\"localhost\")", 1},
+		{"cmd/api/main_test.go", "package main\nimport " + quoted + "\nvar _ = aigateway.WithHost(\"localhost\")", 0},
+		{"cmd/api/main.go", "package main\nimport " + quoted + "\nvar _ = aigateway.New", 0},
 	} {
 		got, err := aigatewayProblems(tc.path, []byte(tc.src))
 		if err != nil || len(got) != tc.want {
@@ -731,21 +741,53 @@ func aigatewayProblems(path string, src []byte) ([]string, error) {
 			}
 		}
 	}
-	if dir == "cmd/api" || (dir == gateway && isTest) {
-		return problems, nil
+	checkOptions := !isTest && dir != gateway
+	mode := parser.ImportsOnly
+	if checkOptions {
+		mode = 0
 	}
-	f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.ImportsOnly)
+	f, err := parser.ParseFile(token.NewFileSet(), path, src, mode)
 	if err != nil {
 		return nil, err
 	}
+	aliases := make(map[string]bool)
 	for _, spec := range f.Imports {
 		name, err := strconv.Unquote(spec.Path.Value)
 		if err != nil {
 			return nil, err
 		}
-		if name == "github.com/timkrebs/ryft/"+gateway {
-			problems = append(problems, fmt.Sprintf("%s imports %s outside cmd/api", path, gateway))
+		switch name {
+		case "github.com/timkrebs/ryft/" + gateway + "/aigatewaytest":
+			if !isTest {
+				problems = append(problems, fmt.Sprintf("%s imports aigatewaytest outside tests", path))
+			}
+		case "github.com/timkrebs/ryft/" + gateway:
+			if dir != "cmd/api" && (dir != gateway || !isTest) {
+				problems = append(problems, fmt.Sprintf("%s imports %s outside cmd/api", path, gateway))
+			}
+			if checkOptions {
+				alias := "aigateway"
+				if spec.Name != nil {
+					alias = spec.Name.Name
+				}
+				if alias == "." {
+					problems = append(problems, fmt.Sprintf("%s dot-imports %s outside tests", path, gateway))
+				} else {
+					aliases[alias] = true
+				}
+			}
 		}
+	}
+	if len(aliases) > 0 {
+		ast.Inspect(f, func(n ast.Node) bool {
+			selector, ok := n.(*ast.SelectorExpr)
+			if ok && strings.HasPrefix(selector.Sel.Name, "With") {
+				if pkg, ok := selector.X.(*ast.Ident); ok && aliases[pkg.Name] && pkg.Obj == nil {
+					problems = append(problems, fmt.Sprintf("%s uses %s.%s outside tests", path, pkg.Name, selector.Sel.Name))
+				}
+			}
+			return true
+		})
 	}
 	return problems, nil
 }

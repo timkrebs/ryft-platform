@@ -22,8 +22,8 @@
     in `docs/work/2026-12-07-meal-recognition-d2/privacy-paragraph.md`), and G1 and the ceiling need a config PR.
   - Lawyer items: D374 plus D384 (the transfer to the USA, Anthropic's retention).
   - Not in D2: the scoring-scientist's `measured`/`estimated` call (D374), D3 (the app), D4 (the test set).
-- **Before the merge (owner):** the secret container and version 1, then the `-target` plan and apply (OPERATIONS →
-  Meal recognition from a photo → Before the merge). Without version 1 the new api revision does not start.
+- **Before the merge (owner):** the secret container and version 1, then `terraform import` of the container and the
+  `-target` plan and apply (OPERATIONS → Meal recognition from a photo → Before the merge). Without version 1 the new api revision does not start.
 - **On merge.** `deploy.yml` runs the migrate job (0103) and rolls `api`. Check it with
   `gh run list --workflow deploy.yml --branch main --limit 1`.
 

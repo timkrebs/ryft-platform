@@ -96,7 +96,7 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 			return err
 		}
 		if cur != nil && cur.PolicyVersion == policyVersion {
-			return rotateMealPhotoRevision(ctx, tx, userID)
+			return nil
 		}
 		if check {
 			var rev int64

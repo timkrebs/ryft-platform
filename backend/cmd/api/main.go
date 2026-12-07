@@ -44,16 +44,15 @@ func main() {
 // whole of it (Parts.Handler).
 func spec() app.Spec {
 	var (
-		authCfg                           config.Auth
-		beta                              config.Beta
-		adminCfg                          config.Admin
-		analytics                         config.Analytics
-		attest                            config.AppAttest
-		conn                              config.Connect
-		plusConfig                        config.Plus
-		photoConfig                       aigateway.Config
-		photoLimit, unsupportedPhotoLimit int
-		key                               adminKey // ADMIN_API_KEY as the edge limit compares it; set by Load
+		authCfg    config.Auth
+		beta       config.Beta
+		adminCfg   config.Admin
+		analytics  config.Analytics
+		attest     config.AppAttest
+		conn       config.Connect
+		plusConfig config.Plus
+		photo      mealPhotoSettings
+		key        adminKey // ADMIN_API_KEY as the edge limit compares it; set by Load
 	)
 	return app.Spec{
 		Name:       "api",
@@ -106,13 +105,13 @@ func spec() app.Spec {
 			if plusConfig, err = config.LoadPlus(); err != nil {
 				return app.ConfigError{Msg: "Plus config", Err: err}
 			}
-			if photoConfig, photoLimit, unsupportedPhotoLimit, err = loadMealPhoto(os.Getenv); err != nil {
+			if photo, err = loadMealPhoto(os.Getenv); err != nil {
 				return app.ConfigError{Msg: "meal photo config", Err: err}
 			}
 			return nil
 		},
 		Build: func(ctx context.Context, d app.Deps) (app.Parts, error) {
-			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig, photoConfig, photoLimit, unsupportedPhotoLimit)
+			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig, photo)
 		},
 	}
 }
@@ -121,7 +120,7 @@ func spec() app.Spec {
 // refresher runs on it.
 func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Beta, adminCfg config.Admin,
 	analytics config.Analytics, attest config.AppAttest, conn config.Connect, plusConfig config.Plus,
-	photoConfig aigateway.Config, photoLimit, unsupportedPhotoLimit int) (app.Parts, error) {
+	photo mealPhotoSettings) (app.Parts, error) {
 	log := d.Log
 	// The import's comparisons are internal/train's pure rules (D131).
 	st := store.New(d.Pool).WithImportRules(importRules())
@@ -145,7 +144,10 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	h := &handler{partners: partners, st: st, bus: events.Publisher{Sender: ob}, outbox: ob, log: log, cache: newInsightCache(), accounts: acct,
 		engine: scoring.NewEngine(st, log), beta: beta,
 		emails: acct, webURL: adminCfg.PublicWebURL, analytics: analyticsConfig(analytics), attestMode: attest.Mode}
-	h.photoConfig, h.photoLimit, h.unsupportedPhotoLimit = photoConfig, photoLimit, unsupportedPhotoLimit
+	h.photoConfig, h.photoLimit, h.unsupportedPhotoLimit = photo.gateway, photo.dailyLimit, photo.unsupportedLimit
+	if photo.uploadSlots != defaultPhotoUploadSlots {
+		h.photoUploadSlots = make(chan struct{}, photo.uploadSlots)
+	}
 	if h.photoGateway, err = aigateway.New(h.photoConfig); err != nil {
 		return app.Parts{}, app.ConfigError{Msg: "meal photo gateway", Err: err}
 	}
@@ -438,6 +440,7 @@ type handler struct {
 	photoConfig                       aigateway.Config
 	photoGateway                      *aigateway.Gateway
 	photoLimit, unsupportedPhotoLimit int
+	photoUploadSlots                  chan struct{}
 	namesMealPhoto                    func(string) bool // nil uses model.NamesMealPhotoAI.
 	photoAdmitted, photoClaimed       func()            // Tests arrange races before the next dispatch check.
 
@@ -511,10 +514,16 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serveGuardrailPreference(&u.Notifications, served)
-	if u.AIConsents, err = h.st.AIConsents(r.Context(), u.ID); err != nil {
+	h.serveUser(w, r, u)
+}
+
+func (h *handler) serveUser(w http.ResponseWriter, r *http.Request, u model.User) {
+	choices, err := h.st.AIConsents(r.Context(), u.ID)
+	if err != nil {
 		httpx.Fail(w, r, err)
 		return
 	}
+	u.AIConsents = choices
 	httpx.WriteJSON(w, 200, u)
 }
 
@@ -644,7 +653,7 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serveGuardrailPreference(&u.Notifications, served)
-	httpx.WriteJSON(w, 200, u)
+	h.serveUser(w, r, u)
 }
 
 // recomputeEvery is the minimum gap between two recompute requests of a user.

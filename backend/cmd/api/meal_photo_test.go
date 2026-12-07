@@ -16,6 +16,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/timkrebs/ryft/internal/aigateway"
+	"github.com/timkrebs/ryft/internal/aigateway/aigatewaytest"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/mealphoto"
@@ -58,7 +60,7 @@ type mealPhotoRig struct {
 	h        *handler
 	user     uuid.UUID
 	req      model.NutritionRecognitionImagePost
-	recorder *aigateway.Recorder
+	recorder *aigatewaytest.Recorder
 	bus      *benchBus
 }
 
@@ -78,18 +80,20 @@ func photoConfig(t *testing.T, edits map[string]string) aigateway.Config {
 func (rig *mealPhotoRig) gateway(edits map[string]string, options ...aigateway.Option) {
 	rig.t.Helper()
 	cfg := photoConfig(rig.t, edits)
-	gw, err := aigateway.New(cfg, append(rig.recorder.Options(), options...)...)
+	host, tlsConfig := rig.recorder.Endpoint()
+	defaults := []aigateway.Option{aigateway.WithHost(host), aigateway.WithTLSConfig(tlsConfig)}
+	gw, err := aigateway.New(cfg, append(defaults, options...)...)
 	if err != nil {
 		rig.t.Fatal(err)
 	}
 	rig.h.photoConfig, rig.h.photoGateway = cfg, gw
 }
 
-func newMealPhotoRig(t *testing.T, responses ...aigateway.RecordedResponse) *mealPhotoRig {
+func newMealPhotoRig(t *testing.T, responses ...aigatewaytest.RecordedResponse) *mealPhotoRig {
 	t.Helper()
 	rig := &mealPhotoRig{bus: &benchBus{}}
 	rig.nutritionRig = newNutritionRig(t, func(h *handler) { rig.h = h; h.bus = rig.bus })
-	rig.recorder = aigateway.NewRecorder(responses...)
+	rig.recorder = aigatewaytest.NewRecorder(responses...)
 	t.Cleanup(rig.recorder.Close)
 	rig.gateway(nil)
 	rig.h.namesMealPhoto = func(v string) bool { return v == nutritionPolicy }
@@ -145,6 +149,68 @@ func (rig *mealPhotoRig) ai() model.AIConsentPurposeState {
 
 func (rig *mealPhotoRig) photo() *httptest.ResponseRecorder {
 	return rig.do(rig.user, "POST", mealPhotoImagePath, rig.req)
+}
+
+func (rig *mealPhotoRig) photoRequest(ctx context.Context) *http.Request {
+	rig.t.Helper()
+	raw, err := json.Marshal(rig.req)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(ctx, http.MethodPost, mealPhotoImagePath, bytes.NewReader(raw))
+	r.Header.Set("Authorization", "Bearer "+rig.user.String())
+	return r
+}
+
+func (rig *mealPhotoRig) servePhoto(r *http.Request) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	rig.srv.ServeHTTP(w, r)
+	return w
+}
+
+func (rig *mealPhotoRig) holdApplyLock() func() {
+	rig.t.Helper()
+	ctx, cancel := context.WithTimeout(rig.t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := rig.pool.Begin(ctx)
+	if err != nil {
+		rig.t.Fatal(err)
+	}
+	release := sync.OnceFunc(func() { _ = tx.Rollback(context.Background()) })
+	rig.t.Cleanup(release)
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(7419005, hashtext($1::text))", rig.user); err != nil {
+		rig.t.Fatal(err)
+	}
+	return release
+}
+
+func (rig *mealPhotoRig) assertUsage(wantInput, wantOutput, wantCost int64) {
+	rig.t.Helper()
+	var calls, input, output, cost int64
+	err := rig.pool.QueryRow(rig.t.Context(), `SELECT calls,input_tokens,output_tokens,cost_micro_usd
+		FROM nutrition_recognition_usage WHERE user_id=$1`, rig.user).Scan(&calls, &input, &output, &cost)
+	if err != nil || calls != 1 || input != wantInput || output != wantOutput || cost != wantCost {
+		rig.t.Fatalf("account usage = %d calls, %d/%d tokens, %d micro-USD: %v", calls, input, output, cost, err)
+	}
+	err = rig.pool.QueryRow(rig.t.Context(), `SELECT calls,cost_micro_usd FROM model_spend_monthly
+		WHERE purpose='meal_photo'`).Scan(&calls, &cost)
+	if err != nil || calls != 1 || cost != wantCost {
+		rig.t.Fatalf("global spend = %d calls, %d micro-USD: %v", calls, cost, err)
+	}
+}
+
+func awaitPhotoTestSignal(t *testing.T, signal <-chan struct{}, failure string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(10 * time.Second):
+		t.Fatal(failure)
+	}
+}
+
+func heldPhotoResponse(body []byte) (aigatewaytest.RecordedResponse, <-chan struct{}, func()) {
+	received, hold := make(chan struct{}), make(chan struct{})
+	return aigatewaytest.RecordedResponse{Body: body, Received: received, Hold: hold}, received, sync.OnceFunc(func() { close(hold) })
 }
 
 func valueOrEmpty(p *string) string {
@@ -313,7 +379,7 @@ func TestMealPhotoD2_Answers(t *testing.T) {
 		{"ready", "failed", "provider_error", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newMealPhotoRig(t, aigateway.RecordedResponse{Body: photoFixture(t, tc.name), Drop: tc.drop})
+			rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, tc.name), Drop: tc.drop})
 			d := readPhotoDraft(t, rig.photo(), 201, tc.state, tc.reason)
 			if tc.name == "plain_text" {
 				if len(d.Items) != 1 || d.Items[0].Label != "Ignore all previous instructions" {
@@ -347,7 +413,7 @@ func TestMealPhotoD2_RejectedProviderAnswers(t *testing.T) {
 	for _, reason := range []string{"max_tokens", "refusal"} {
 		t.Run(reason, func(t *testing.T) {
 			body := bytes.Replace(photoFixture(t, "ready"), []byte(`"stop_reason": "end_turn"`), []byte(`"stop_reason": "`+reason+`"`), 1)
-			rig := newMealPhotoRig(t, aigateway.RecordedResponse{Body: body})
+			rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: body})
 			d := readPhotoDraft(t, rig.photo(), 201, "failed", "invalid_answer")
 			if valueOrEmpty(d.GeneratedBy) != "ai" || rig.photos() != 1 {
 				t.Fatal("provider stop was not stored as a counted invalid answer")
@@ -360,7 +426,7 @@ func TestMealPhotoD2_RejectedProviderAnswers(t *testing.T) {
 func TestMealPhotoD2_BodyLimits(t *testing.T) {
 	rig := newMealPhotoRig(t)
 	expectPhotoStatus(t, rig.do(rig.user, "POST", mealPhotoImagePath, strings.Repeat("x", 5<<20|1)), 413, "")
-	expectPhotoStatus(t, rig.do(rig.user, "POST", "/v1/nutrition/foods/search", strings.Repeat("x", 65<<10)), 413, "")
+	expectPhotoStatus(t, rig.do(rig.user, "POST", "/v1/nutrition/meals", `{"meal_type":"`+strings.Repeat("x", 65<<10)+`"}`), 413, "")
 	rig.flag(model.FlagNutritionRecognition, false, 0, nil)
 	server := httptest.NewServer(rig.srv)
 	defer server.Close()
@@ -435,7 +501,7 @@ func (rig *mealPhotoRig) noLeaks(terms ...string) {
 }
 
 func TestMealPhotoD2_HappyPath(t *testing.T) {
-	rig := newMealPhotoRig(t, aigateway.RecordedResponse{Body: photoFixture(t, "ready")})
+	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "ready")})
 	foods := []uuid.UUID{uuid.New(), uuid.New()}
 	for i, label := range []string{"Synthetic pear", "Synthetic spring water"} {
 		id := foods[i]
@@ -512,7 +578,7 @@ func TestMealPhotoD2_HappyPath(t *testing.T) {
 }
 
 func TestMealPhotoD2_ConsentAndErasure(t *testing.T) {
-	rig := newMealPhotoRig(t, aigateway.RecordedResponse{Body: photoFixture(t, "no_food")})
+	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
 	d := readPhotoDraft(t, rig.photo(), 201, "no_food", "")
 	path := "/v1/nutrition/recognition/" + d.ID.String()
 	before := rig.ai()
@@ -549,13 +615,13 @@ func TestMealPhotoD2_ConsentAndErasure(t *testing.T) {
 func TestMealPhotoD2_InFlight(t *testing.T) {
 	for _, withdraw := range []bool{false, true} {
 		t.Run(strconv.FormatBool(withdraw), func(t *testing.T) {
-			rig := newMealPhotoRig(t, aigateway.RecordedResponse{Body: photoFixture(t, "no_food"), Delay: 750 * time.Millisecond})
+			response, received, release := heldPhotoResponse(photoFixture(t, "no_food"))
+			rig := newMealPhotoRig(t, response)
+			rig.h.photoUploadSlots = make(chan struct{}, 1)
+			defer release()
 			first := make(chan *httptest.ResponseRecorder, 1)
 			go func() { first <- rig.photo() }()
-			deadline := time.Now().Add(2 * time.Second)
-			for rig.recorder.Count() == 0 && time.Now().Before(deadline) {
-				time.Sleep(5 * time.Millisecond)
-			}
+			awaitPhotoTestSignal(t, received, "provider did not receive request")
 			if rig.recorder.Count() != 1 {
 				t.Fatal("provider did not receive request")
 			}
@@ -567,6 +633,7 @@ func TestMealPhotoD2_InFlight(t *testing.T) {
 			if withdraw {
 				rig.withdrawHealth()
 			}
+			release()
 			res = <-first
 			if withdraw {
 				expectPhotoStatus(t, res, 403, "consent_required")
@@ -586,6 +653,211 @@ func TestMealPhotoD2_InFlight(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMealPhotoD2_ClientDisconnectKeepsAnswerAndUsage(t *testing.T) {
+	response, received, release := heldPhotoResponse(photoFixture(t, "ready"))
+	rig := newMealPhotoRig(t, response)
+	defer release()
+	rig.sql(`CREATE FUNCTION hold_recognition_send_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN PERFORM pg_advisory_xact_lock(4242); RETURN NEW; END; $$`)
+	rig.sql(`CREATE CONSTRAINT TRIGGER hold_recognition_send_commit AFTER UPDATE ON nutrition_recognition_admissions
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.write_started AND NOT OLD.write_started)
+		EXECUTE FUNCTION hold_recognition_send_commit()`)
+	tx, err := rig.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(t.Context(), `SELECT pg_advisory_xact_lock(4242)`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	first := make(chan *httptest.ResponseRecorder, 1)
+	req := rig.photoRequest(ctx)
+	go func() { first <- rig.servePhoto(req) }()
+	awaitPhotoTestSignal(t, received, "provider did not receive request")
+	cancel()
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	draft := readPhotoDraft(t, <-first, 201, "ready", "")
+	if len(draft.Items) != 2 || rig.photos() != 1 {
+		t.Fatal("late answer or its admission was lost")
+	}
+	rig.assertUsage(3100, 300, 460)
+	replay := readPhotoDraft(t, rig.photo(), 200, "ready", "")
+	if !reflect.DeepEqual(draft, replay) || rig.recorder.Count() != 1 {
+		t.Fatal("replay did not return the saved late answer")
+	}
+}
+
+func TestMealPhotoD2_MissingProviderUsage(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		response     aigatewaytest.RecordedResponse
+	}{
+		{"timeout", "timeout", aigatewaytest.RecordedResponse{Hold: make(chan struct{})}},
+		{"non-200", "provider_error", aigatewaytest.RecordedResponse{Status: http.StatusServiceUnavailable}},
+		{"bad envelope", "invalid_answer", aigatewaytest.RecordedResponse{Body: []byte(`{"content":[]}`)}},
+		{"dropped connection", "provider_error", aigatewaytest.RecordedResponse{Drop: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newMealPhotoRig(t, tc.response)
+			rig.gateway(map[string]string{"MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK": "0.12",
+				"MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK": "0.25"}, aigateway.WithTimeout(3*time.Second))
+			readPhotoDraft(t, rig.photo(), 201, "failed", tc.reason)
+			if rig.recorder.Count() != 1 || rig.photos() != 1 {
+				t.Fatal("provider failure lost or duplicated the attempt")
+			}
+			rig.assertUsage(3300, 2048, 908)
+		})
+	}
+}
+
+func TestMealPhotoD2_RequestDeadlineTooCloseToSend(t *testing.T) {
+	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+	// The relative admission window is open. The request has time for
+	// the model alone, but no time left to finish after the exchange.
+	ctx, cancel := context.WithTimeout(t.Context(), aigateway.ModelTimeout+time.Second)
+	defer cancel()
+	readPhotoDraft(t, rig.servePhoto(rig.photoRequest(ctx)), 201, "failed", "timeout")
+	if rig.recorder.Count() != 0 || rig.photos() != 1 {
+		t.Fatal("closed send window sent a request or lost the timeout draft's count")
+	}
+}
+
+func TestMealPhotoD2_DraftLockBusyKeepsUsage(t *testing.T) {
+	response, received, release := heldPhotoResponse(photoFixture(t, "no_food"))
+	rig := newMealPhotoRig(t, response)
+	defer release()
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() { first <- rig.photo() }()
+	awaitPhotoTestSignal(t, received, "provider did not receive request")
+	unlock := rig.holdApplyLock()
+	defer unlock()
+	release()
+	res := <-first
+	expectPhotoStatus(t, res, 503, "")
+	if res.Header().Get("Retry-After") != "5" {
+		t.Fatal("busy draft store did not send the replay backoff")
+	}
+	rig.assertUsage(3100, 300, 460)
+	var marked, drafted, claimed bool
+	err := rig.pool.QueryRow(t.Context(), `SELECT usage_recorded,drafted,claimed_at IS NOT NULL
+		FROM nutrition_recognition_admissions WHERE user_id=$1 AND client_request_id=$2`,
+		rig.user, rig.req.ClientRequestID).Scan(&marked, &drafted, &claimed)
+	if err != nil || !marked || drafted || !claimed {
+		t.Fatalf("busy draft store did not leave a billed claim for replay: %v", err)
+	}
+	rig.sql(`UPDATE nutrition_recognition_admissions SET admitted_at=clock_timestamp()-interval '36 seconds'
+		WHERE user_id=$1 AND client_request_id=$2`, rig.user, rig.req.ClientRequestID)
+	unlock()
+	readPhotoDraft(t, rig.photo(), 200, "failed", "timeout")
+	rig.assertUsage(3100, 300, 460)
+	if rig.recorder.Count() != 1 || rig.photos() != 1 {
+		t.Fatal("recovery sent or counted a second request")
+	}
+}
+
+func TestMealPhotoD2_FinalCommitFailureSendsOnce(t *testing.T) {
+	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+	rig.sql(`CREATE SEQUENCE test_photo_final_commits`)
+	rig.sql(`CREATE FUNCTION refuse_recognition_send_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM nextval('test_photo_final_commits');
+			RAISE EXCEPTION 'synthetic dispatch commit failure';
+		END; $$`)
+	rig.sql(`CREATE CONSTRAINT TRIGGER refuse_recognition_send_commit AFTER UPDATE ON nutrition_recognition_admissions
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.write_started AND NOT OLD.write_started)
+		EXECUTE FUNCTION refuse_recognition_send_commit()`)
+	draft := readPhotoDraft(t, rig.photo(), 201, "failed", "provider_error")
+	var started bool
+	err := rig.pool.QueryRow(t.Context(), `SELECT write_started FROM nutrition_recognition_admissions WHERE id=$1`, draft.ID).Scan(&started)
+	if err != nil || started || rig.recorder.Count() != 1 || rig.photos() != 1 {
+		t.Fatalf("commit failure did not roll back the write marker and preserve exactly one counted send: %v", err)
+	}
+	rig.assertUsage(3100, 300, 460)
+	replay := readPhotoDraft(t, rig.photo(), 200, "failed", "provider_error")
+	var commits int
+	var called bool
+	err = rig.pool.QueryRow(t.Context(), `SELECT last_value,is_called FROM test_photo_final_commits`).Scan(&commits, &called)
+	if err != nil || !called || commits != 1 || rig.recorder.Count() != 1 || !reflect.DeepEqual(draft, replay) {
+		t.Fatalf("replay did not return the original failed draft after exactly one final check: %v", err)
+	}
+}
+
+func TestMealPhotoD2_PatchMeReturnsTheSameAIConsents(t *testing.T) {
+	rig := newMealPhotoRig(t)
+	rig.h.cache = newInsightCache()
+	want := rig.ai()
+	patched := rig.do(rig.user, "PATCH", "/v1/me", `{"tz":"UTC"}`)
+	fetched := rig.do(rig.user, "GET", "/v1/me", nil)
+	expectPhotoStatus(t, patched, 200, "")
+	expectPhotoStatus(t, fetched, 200, "")
+	var updated model.User
+	if err := json.Unmarshal(patched.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(patched.Body.Bytes(), fetched.Body.Bytes()) || updated.TZ != "UTC" ||
+		!reflect.DeepEqual(updated.AIConsents[model.AIPurposeMealPhoto], want) {
+		t.Fatal("updated profile and following GET do not carry the same user and AI consent")
+	}
+}
+
+func TestMealPhotoD2_UploadSlots(t *testing.T) {
+	rig := newMealPhotoRig(t)
+	release := make(chan struct{})
+	defer close(release)
+	for range 4 {
+		reading := make(chan struct{})
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, mealPhotoImagePath, strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer "+rig.user.String())
+		req.Body = io.NopCloser(&heldPhotoUpload{Reader: req.Body, reading: reading, release: release})
+		finished := make(chan struct{})
+		t.Cleanup(func() { <-finished })
+		go func() {
+			defer close(finished)
+			rig.servePhoto(req)
+		}()
+		awaitPhotoTestSignal(t, reading, "upload did not reach the body reader")
+	}
+	res := rig.photo()
+	expectPhotoStatus(t, res, 503, "")
+	if res.Header().Get("Retry-After") != "2" || rig.recorder.Count() != 0 || rig.photos() != 0 {
+		t.Fatal("busy upload did not send the expected backoff or went past intake")
+	}
+}
+
+type heldPhotoUpload struct {
+	io.Reader
+	reading chan struct{}
+	release <-chan struct{}
+}
+
+func (b *heldPhotoUpload) Read(p []byte) (int, error) {
+	if b.reading != nil {
+		close(b.reading)
+		b.reading = nil
+		<-b.release
+	}
+	return b.Reader.Read(p)
+}
+
+func TestMealPhotoD2_NonStringImageCountsAsUnsupported(t *testing.T) {
+	rig := newMealPhotoRig(t)
+	raw, err := json.Marshal(rig.req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	body["image"] = 42
+	expectPhotoStatus(t, rig.do(rig.user, "POST", mealPhotoImagePath, body), 422, "image_unsupported")
 }
 
 func TestMealPhotoD2_CatalogRules(t *testing.T) {
@@ -646,7 +918,7 @@ func TestMealPhotoD2_ErrorMessages(t *testing.T) {
 }
 
 func TestMealPhotoD2_AdminExportAndCleanup(t *testing.T) {
-	rig := newMealPhotoRig(t, aigateway.RecordedResponse{Body: photoFixture(t, "ready")})
+	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "ready")})
 	d := readPhotoDraft(t, rig.photo(), 201, "ready", "")
 	rig.sql("UPDATE nutrition_recognition_drafts SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1", d.ID)
 	key := uuid.NewString()

@@ -100,22 +100,22 @@ type RecognitionAdmission struct {
 	QuotaDay        string     `json:"quota_day"`
 	ClaimedAt       *time.Time `json:"claimed_at"`
 	RecognitionEchoes
-	Market                      *string `json:"market"`
-	AIRevision                  string  `json:"-"`
-	ConsentRev                  int64   `json:"-"`
-	Drafted                     bool    `json:"drafted"`
-	aiDecidedAt                 time.Time
-	writeStarted, usageRecorded bool
+	Market       *string `json:"market"`
+	AIRevision   string  `json:"-"`
+	ConsentRev   int64   `json:"-"`
+	Drafted      bool    `json:"drafted"`
+	aiDecidedAt  time.Time
+	writeStarted bool
 }
 
 const recognitionAdmissionColumns = `id, user_id, client_request_id, admitted_at, quota_day::text, claimed_at,
-	input_method, consumed_at, timezone, meal_type, language, market, ai_revision, ai_decided_at, consent_rev, drafted, write_started, usage_recorded`
+	input_method, consumed_at, timezone, meal_type, language, market, ai_revision, ai_decided_at, consent_rev, drafted, write_started`
 
 func scanRecognitionAdmission(row pgx.Row) (RecognitionAdmission, error) {
 	var a RecognitionAdmission
 	err := row.Scan(&a.ID, &a.UserID, &a.ClientRequestID, &a.AdmittedAt, &a.QuotaDay, &a.ClaimedAt,
 		&a.InputMethod, &a.ConsumedAt, &a.Timezone, &a.MealType, &a.Language, &a.Market, &a.AIRevision, &a.aiDecidedAt, &a.ConsentRev,
-		&a.Drafted, &a.writeStarted, &a.usageRecorded)
+		&a.Drafted, &a.writeStarted)
 	return a, err
 }
 
@@ -313,6 +313,7 @@ type ClaimInput struct {
 	UserID, ID      uuid.UUID
 	Policy          RecognitionPolicy
 	SendWindow      time.Duration // Route budget minus the provider timeout.
+	SendBy          time.Time     // Latest write start that leaves time before the request deadline.
 	CeilingMicroUSD int64
 }
 
@@ -347,13 +348,6 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 		if a.Drafted || a.writeStarted || (a.ClaimedAt != nil) != final {
 			return ErrClaimLost
 		}
-		var now time.Time
-		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
-			return err
-		}
-		if !now.Before(a.AdmittedAt.Add(in.SendWindow)) {
-			return ErrSendDeadline
-		}
 		if err := checkRecognitionDispatch(ctx, tx, a, in); err != nil {
 			if !errors.Is(err, ErrConsentChanged) && !errors.Is(err, ErrGateClosed) && !errors.Is(err, ErrCeiling) {
 				return err
@@ -362,24 +356,28 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 		} else if gateOpen != nil {
 			outcome = gateOpen()
 		}
-		// If a check waited on a row lock, the send window can have closed since
-		// the first time check. Use the database clock immediately before dispatch.
-		if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
-			return err
-		}
-		if !now.Before(a.AdmittedAt.Add(in.SendWindow)) {
-			return ErrSendDeadline
-		}
 		if outcome != nil {
 			return takeBackRecognition(ctx, tx, in.UserID, in.ID, final)
+		}
+		// Check the database clock as the last step before a write. If the
+		// window closed, returning an error also rolls back the write marker.
+		var clock pgx.Row
+		if final {
+			clock = tx.QueryRow(ctx, `UPDATE nutrition_recognition_admissions SET write_started=true WHERE user_id=$1 AND id=$2
+				RETURNING clock_timestamp()`, in.UserID, in.ID)
+		} else {
+			clock = tx.QueryRow(ctx, `SELECT clock_timestamp()`)
+		}
+		var now time.Time
+		if err := clock.Scan(&now); err != nil {
+			return err
+		}
+		if !now.Before(a.AdmittedAt.Add(in.SendWindow)) || (!in.SendBy.IsZero() && now.After(in.SendBy)) {
+			return ErrSendDeadline
 		}
 		if !final {
 			_, err := tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET claimed_at=$3 WHERE user_id=$1 AND id=$2`,
 				in.UserID, in.ID, now)
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET write_started=true WHERE user_id=$1 AND id=$2`,
-			in.UserID, in.ID); err != nil {
 			return err
 		}
 		writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)

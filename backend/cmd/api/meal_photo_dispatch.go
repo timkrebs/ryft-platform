@@ -20,9 +20,13 @@ import (
 
 func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, policy store.RecognitionPolicy, jpeg []byte) {
 	ctx := r.Context()
+	finalDeadline := time.Now().Add(recognitionBudget - recognitionFinishBudget)
+	var sendBy time.Time
 	if deadline, ok := ctx.Deadline(); ok {
+		sendBy = deadline.Add(-aigateway.ModelTimeout - recognitionFinishBudget)
+		finalDeadline = deadline.Add(-recognitionFinishBudget)
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, deadline.Add(-recognitionFinishBudget))
+		ctx, cancel = context.WithDeadline(ctx, finalDeadline)
 		defer cancel()
 	}
 	if h.photoAdmitted != nil {
@@ -40,12 +44,13 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 	}
 	defer func() { _ = call.Close() }()
 	claim := store.ClaimInput{UserID: a.UserID, ID: a.ID, Policy: policy,
-		SendWindow: recognitionBudget - aigateway.ModelTimeout, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD}
+		SendWindow: recognitionBudget - aigateway.ModelTimeout, SendBy: sendBy,
+		CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD}
 	err = h.st.ClaimRecognition(ctx, claim, h.photoConfig.Open)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrSendDeadline):
-			h.finishPhoto(w, r, a, policy, failedPhoto(aigateway.FailureTimeout), nil)
+			h.finishPhoto(w, r, a, policy, failedPhoto(aigateway.FailureTimeout))
 		case photoDispatchRefused(err):
 			h.photoError(w, r, err)
 		default:
@@ -57,9 +62,20 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 	if h.photoClaimed != nil {
 		h.photoClaimed()
 	}
+	// Honor the request context until the one write starts. The final
+	// transaction must still be able to commit if the client drops out then.
+	detached := context.WithoutCancel(r.Context())
+	finalCtx, stopFinal := context.WithDeadline(detached, finalDeadline)
+	defer stopFinal()
+	stopAtDisconnect := context.AfterFunc(ctx, stopFinal)
+	defer stopAtDisconnect()
 	var started time.Time
 	var written bool
-	err = h.st.FinalCheckRecognition(ctx, claim, h.photoConfig.Open, func(writeCtx context.Context) error {
+	err = h.st.FinalCheckRecognition(finalCtx, claim, h.photoConfig.Open, func(writeCtx context.Context) error {
+		stopAtDisconnect()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		started = time.Now()
 		err := call.Write(writeCtx)
 		written = err == nil
@@ -70,22 +86,50 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 		return
 	}
 	if errors.Is(err, store.ErrSendDeadline) && started.IsZero() {
-		h.finishPhoto(w, r, a, policy, failedPhoto(aigateway.FailureTimeout), nil)
+		h.finishPhoto(w, r, a, policy, failedPhoto(aigateway.FailureTimeout))
 		return
 	}
+
+	// Once the write starts, the caller's connection no longer owns the
+	// provider read or accounting. Await enforces the deadline set by Write.
 	var result aigateway.Result
-	var exchangeErr error
 	if written {
-		result, exchangeErr = call.Await(ctx)
+		var exchangeErr error
+		result, exchangeErr = call.Await(detached)
+		if err == nil {
+			err = exchangeErr
+		}
 	}
-	draft, outcome := h.photoAnswer(ctx, a, result, errors.Join(err, exchangeErr))
-	var usage *store.RecognitionUsage
+	if !started.IsZero() {
+		if usageErr := h.recordPhotoUsage(detached, a, started, &result); usageErr != nil {
+			h.observePhotoCall(started, result, "usage_error")
+			h.log.Warn("meal photo usage write failed")
+			photoUnavailable(w, "usage", "5", "meal photo recognition unavailable")
+			return
+		}
+	}
+	answerCtx, cancel := context.WithTimeout(detached, recognitionFinishBudget)
+	draft, outcome := h.photoAnswer(answerCtx, a, result, err)
+	cancel()
 	if !started.IsZero() {
 		h.observePhotoCall(started, result, outcome)
-		usage = &store.RecognitionUsage{At: started, InputTokens: int64(result.InputTokens),
-			OutputTokens: int64(result.OutputTokens), CostMicroUSD: result.CostMicroUSD}
 	}
-	h.finishPhoto(w, r, a, policy, draft, usage)
+	h.finishPhoto(w, r, a, policy, draft)
+}
+
+func (h *handler) recordPhotoUsage(ctx context.Context, a store.RecognitionAdmission, started time.Time, result *aigateway.Result) error {
+	if !result.HasUsage {
+		// A failed write can be ambiguous, so account for every attempted send.
+		estimate, err := h.photoConfig.EstimateCostMicroUSD()
+		if err != nil {
+			return err
+		}
+		result.InputTokens, result.OutputTokens, result.CostMicroUSD = aigateway.EstimatedInputTokens, aigateway.MaxTokens, estimate
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return h.st.RecordRecognitionAttemptUsage(ctx, a, store.RecognitionUsage{At: started, InputTokens: int64(result.InputTokens),
+		OutputTokens: int64(result.OutputTokens), CostMicroUSD: result.CostMicroUSD})
 }
 
 func photoDispatchRefused(err error) bool {
@@ -169,21 +213,14 @@ func (h *handler) matchPhotoItems(ctx context.Context, a store.RecognitionAdmiss
 }
 
 func (h *handler) finishPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, policy store.RecognitionPolicy,
-	draft model.NutritionRecognitionDraft, usage *store.RecognitionUsage) {
-	// A disconnected client must not lose the charged attempt or its usage.
+	draft model.NutritionRecognitionDraft) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), recognitionFinishBudget)
 	defer cancel()
-	if errors.Is(r.Context().Err(), context.DeadlineExceeded) {
-		draft = failedPhoto(aigateway.FailureTimeout)
-	}
-	saved, err := h.st.StoreRecognitionDraft(ctx, store.RecognitionDraftInput{Admission: a, Policy: policy, Draft: draft, Usage: usage})
+	saved, err := h.st.StoreRecognitionDraft(ctx, store.RecognitionDraftInput{Admission: a, Policy: policy, Draft: draft})
 	if err != nil {
-		if usage != nil {
-			usageCtx, stop := context.WithTimeout(context.WithoutCancel(r.Context()), recognitionFinishBudget)
-			defer stop()
-			if usageErr := h.st.RecordRecognitionAttemptUsage(usageCtx, a, *usage); usageErr != nil {
-				h.log.Warn("meal photo usage write failed")
-			}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			h.photoError(w, r, errPhotoInFlight)
+			return
 		}
 		h.photoError(w, r, err)
 		return

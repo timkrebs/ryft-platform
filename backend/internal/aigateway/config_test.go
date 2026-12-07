@@ -2,6 +2,7 @@ package aigateway
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -81,6 +82,43 @@ func TestConfigRedactsKey(t *testing.T) {
 	}
 }
 
+func TestNestedConfigRedactsKey(t *testing.T) {
+	key := syntheticKey()
+	cfg := loadConfig(t, map[string]string{"MEAL_PHOTO_MODEL_CALLS": "on", "ANTHROPIC_API_KEY": key})
+	holder := struct {
+		Label  string
+		config Config
+	}{Label: "model settings", config: cfg}
+	format := "%v %+v %#v %s"
+	formatted := fmt.Sprintf(format, holder, holder, holder, holder)
+	var log bytes.Buffer
+	slog.New(slog.NewJSONHandler(&log, nil)).Info("test", "holder", holder)
+	wire, err := json.Marshal(holder)
+	if err != nil || !bytes.Contains(wire, []byte(holder.Label)) || !strings.Contains(log.String(), holder.Label) {
+		t.Fatal("holder did not appear in JSON and logs")
+	}
+	for _, output := range []string{formatted, log.String(), string(wire)} {
+		if strings.Contains(output, key) {
+			t.Error("nested configuration exposed the key")
+		}
+	}
+}
+
+func TestSecretRedactsEveryRepresentation(t *testing.T) {
+	value := newSecret(syntheticKey())
+	if got := fmt.Sprintf("%v %+v %#v %s %q %x %d", value, value, value, value, value, value, value); got != strings.TrimSpace(strings.Repeat("[redacted] ", 7)) {
+		t.Fatal("secret formatter did not redact")
+	}
+	jsonValue, jsonErr := json.Marshal(value)
+	textValue, textErr := value.MarshalText()
+	var log bytes.Buffer
+	slog.New(slog.NewJSONHandler(&log, nil)).Info("test", "secret", value)
+	if jsonErr != nil || textErr != nil || string(jsonValue) != `"[redacted]"` || string(textValue) != "[redacted]" ||
+		value.String() != "[redacted]" || value.GoString() != "[redacted]" || !strings.Contains(log.String(), `"secret":"[redacted]"`) {
+		t.Fatal("secret did not redact in its string, JSON, text or log representation")
+	}
+}
+
 func TestConfigPricesAndCeiling(t *testing.T) {
 	cfg := loadConfig(t, map[string]string{
 		"MEAL_PHOTO_MODEL":                     "claude-test@20261207",
@@ -90,6 +128,9 @@ func TestConfigPricesAndCeiling(t *testing.T) {
 	})
 	if cfg.MonthlyCeilingMicroUSD != 12_345_678 {
 		t.Errorf("monthly ceiling = %d, want 12,345,678 micro-USD", cfg.MonthlyCeilingMicroUSD)
+	}
+	if got, err := cfg.EstimateCostMicroUSD(); err != nil || got != 1354 {
+		t.Fatalf("estimated cost = %d, %v, want 1,354 micro-USD", got, err)
 	}
 	for _, tc := range []struct {
 		input, output int

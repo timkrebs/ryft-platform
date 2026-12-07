@@ -133,16 +133,15 @@ type RecognitionUsage struct {
 	InputTokens, OutputTokens, CostMicroUSD int64
 }
 
-// RecognitionDraftInput supplies the draft answer and usage for a recognition admission.
+// RecognitionDraftInput supplies the answer for a recognition admission.
 type RecognitionDraftInput struct {
 	Admission RecognitionAdmission
 	Policy    RecognitionPolicy
 	Draft     model.NutritionRecognitionDraft // Only the answer fields are used.
-	Usage     *RecognitionUsage               // Nil when there is no provider usage to record.
 }
 
 // StoreRecognitionDraft accepts an answer only while both admitting grants are
-// current. On failure, callers with a billed call use RecordRecognitionUsage.
+// current. RecordRecognitionAttemptUsage accounts for the call separately.
 func (s *Store) StoreRecognitionDraft(ctx context.Context, in RecognitionDraftInput) (model.NutritionRecognitionDraft, error) {
 	var d model.NutritionRecognitionDraft
 	err := s.withApplyLock(ctx, in.Admission.UserID, func(tx pgx.Tx) error {
@@ -176,14 +175,6 @@ func (s *Store) StoreRecognitionDraft(ctx context.Context, in RecognitionDraftIn
 		if err != nil {
 			return err
 		}
-		if in.Usage != nil && !a.usageRecorded {
-			if err := recordRecognitionUsage(ctx, tx, a.UserID, *in.Usage); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET usage_recorded=true WHERE user_id=$1 AND id=$2`, a.UserID, a.ID); err != nil {
-				return err
-			}
-		}
 		d = recognitionDraftView(d, now)
 		return nil
 	})
@@ -193,21 +184,18 @@ func (s *Store) StoreRecognitionDraft(ctx context.Context, in RecognitionDraftIn
 	return d, nil
 }
 
-// RecordRecognitionUsage records one call when the draft could not be stored.
-// Use it once per billed call that the draft transaction did not account for.
-// The global bill is still recorded if the account was deleted or merged.
-func (s *Store) RecordRecognitionUsage(ctx context.Context, user uuid.UUID, usage RecognitionUsage) error {
-	return s.withApplyLock(ctx, user, func(tx pgx.Tx) error {
-		return recordRecognitionUsage(ctx, tx, user, usage)
-	})
-}
-
-// RecordRecognitionAttemptUsage accounts for a call whose draft did not save.
-// A surviving admission also lets it deduplicate an ambiguous commit result.
+// RecordRecognitionAttemptUsage accounts for one call independently of the
+// apply lock and draft. A surviving admission guards against double counting.
+// The global bill still counts if the account or admission was erased.
 func (s *Store) RecordRecognitionAttemptUsage(ctx context.Context, a RecognitionAdmission, usage RecognitionUsage) error {
-	return s.withApplyLock(ctx, a.UserID, func(tx pgx.Tx) error {
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		// Match deletion and merge's lock order. Inserting a user's usage row
+		// would take this key share lock through the foreign key anyway.
+		if _, err := tx.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR KEY SHARE`, a.UserID); err != nil {
+			return err
+		}
 		var recorded bool
-		err := tx.QueryRow(ctx, `SELECT usage_recorded FROM nutrition_recognition_admissions WHERE user_id=$1 AND id=$2`,
+		err := tx.QueryRow(ctx, `SELECT usage_recorded FROM nutrition_recognition_admissions WHERE user_id=$1 AND id=$2 FOR UPDATE`,
 			a.UserID, a.ID).Scan(&recorded)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
@@ -215,11 +203,13 @@ func (s *Store) RecordRecognitionAttemptUsage(ctx context.Context, a Recognition
 		if recorded {
 			return nil
 		}
-		if err := recordRecognitionUsage(ctx, tx, a.UserID, usage); err != nil {
-			return err
+		if err == nil {
+			if _, err := tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET usage_recorded=true WHERE user_id=$1 AND id=$2`,
+				a.UserID, a.ID); err != nil {
+				return err
+			}
 		}
-		_, err = tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET usage_recorded=true WHERE user_id=$1 AND id=$2`, a.UserID, a.ID)
-		return err
+		return recordRecognitionUsage(ctx, tx, a.UserID, usage)
 	})
 }
 

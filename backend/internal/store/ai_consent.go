@@ -42,7 +42,9 @@ func scanAIConsent(row pgx.Row) (model.AIConsentPurposeState, error) {
 // AIConsents returns the meal photo choice, creating its revision on the first read.
 func (s *Store) AIConsents(ctx context.Context, user uuid.UUID) (map[string]model.AIConsentPurposeState, error) {
 	var state model.AIConsentPurposeState
-	err := s.withApplyLock(ctx, user, func(tx pgx.Tx) error {
+	// Read Committed gives the SELECT a fresh snapshot even when the INSERT
+	// had to wait for a concurrent consent writer to create the row.
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `INSERT INTO ai_consents (user_id, purpose, revision)
 			VALUES ($1, $2, $3) ON CONFLICT (user_id, purpose) DO NOTHING`,
 			user, model.AIPurposeMealPhoto, newAIConsentRevision()); err != nil {

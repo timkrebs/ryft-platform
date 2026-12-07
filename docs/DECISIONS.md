@@ -12137,17 +12137,34 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   3. Revoking the key in the Anthropic Console: calls then end as counted `failed` drafts with `provider_error`.
 - **Recipients and transfer.**
   - For the direct route, the `meal_photo` consent text and D372's "to whom" now name **Anthropic PBC (USA)**: "the
-    photo and the language are sent to Anthropic (USA) for recognition".
+    photo, the language and the market are sent to Anthropic (USA) for recognition".
   - D374's lawyer items gain these:
-    - the transfer outside the EU (Art. 44 ff.: Anthropic's DPA and its transfer mechanism; whether the explicit
-      consent covers the transfer);
-    - Anthropic's API retention (not kept by default; flagged content up to 2 years; the commercial article not read);
-    - Anthropic as a processor for health-related data (Art. 9);
+    - the transfer outside the EU (Art. 44 ff.: Anthropic's DPA, its transfer mechanism and a transfer impact
+      assessment; whether the explicit consent covers the transfer);
+    - Anthropic's API retention (not kept by default; flagged content up to 2 years; the commercial article not read),
+      and whether that 2-year retention makes Anthropic a controller for it rather than our processor;
+    - Anthropic as a processor for health-related data (Art. 9), the Art. 30 record and a DPIA (Art. 35: health-related,
+      AI, third country);
     - whether "not kept" may be said given the 2-year exception.
   - **Legal does not block the build.** The conservative default holds: `NamesMealPhotoAI` stays empty, so no
     `granted` can be recorded and nothing can be sent until the owner publishes a privacy version that names this
     route (D372). Only then, and only for allow-listed testers, can a photo leave. `inference_geo` is not set (`us`
     would not keep the data in the EU either).
+- **The secret in Terraform.**
+  - The owner creates the container `anthropic-api-key` and its version 1 by `gcloud` (user-managed replication in
+    `europe-west1`, `version_destroy_ttl` 30 days). `infra/gcp/secrets.tf` lists it among the secret accessors, with
+    `ryft-api` as the only accessor.
+  - **The brief asked for an `import {}` block. It is not used**, because `tests/guards.tftest.hcl` forbids import
+    blocks anywhere in the root (the `_Default` sink rule), and a guard is not weakened for one secret. The owner
+    adopts the container once with `terraform import` before the targeted plan (OPERATIONS). The result is the same:
+    the apply manages the existing container instead of creating one.
+  - `deploy/run/api.yaml` pins version `"1"`, so the merge waits for it. The security review suggested pinning only
+    in the PR that opens G1, so that no live key sits in a dark service. The brief wins: the key does nothing while G1
+    is `off`, and the owner keeps the Console workspace's spend limit small.
+- **The spend counters are conservative.** When the request was written but the provider reported no usage (a
+  timeout, an error status, a lost connection), the call counts an estimate: 3,300 input tokens and `max_tokens` of
+  output, at the configured prices. So the ceiling (G3) never undercounts. The Anthropic Console workspace's spend
+  limit is the backstop outside RYFT.
 - **Scope.** Alpha allow-list only (D370). No percentage rollout and no public beta without a new decision.
 - **Rollback.** Revert the PR. Switching to Vertex later is `MEAL_PHOTO_PROVIDER=vertex` plus its two settings and the
   IAM role, with no code change.
@@ -12190,6 +12207,22 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   scoring-scientist's `measured`/`estimated` decision.
 - **Two smaller routes.** The operator's Art. 15 export is `GET /v1/admin/users/{id}/nutrition-recognition` (key
   only). The clean-up runs on every api tick, which satisfies D370's "at least hourly".
+- **"One upload" rests on one caller per admission** (code review of #337).
+  - The store's final check writes the request inside its transaction. If that commit aborts after the write,
+    `write_started` rolls back while `claimed_at` stays, so the store alone could let a second final check write
+    again. Writing a marker outside the lock would break D368's bound-at-dispatch rule.
+  - The guarantee is in-process instead: each admission has one handler goroutine, which calls the final check
+    once. Its `aigateway.Call` refuses a second `Write`. A replay never reaches the final check, and a new admission
+    needs an unclaimed row.
+  - A handler test pins it: the commit fails after the write, then exactly one recorded request, a counted `failed`
+    draft, and a replay with no further request.
+  - If the call moves behind an internal hop (C2's `coach`), that hop needs D370's durable claim token again.
+- **Lock discipline.** `GET /v1/me` reads `ai_consents` without the account's lock (an atomic insert of a missing
+  row, then a read), because the lock is held for whole syncs. The spend and usage counters are written outside the
+  account's lock too, so a busy sync never loses a billed call's cost. Instead, the draft store answers `503` with
+  `Retry-After: 5`, and the replay recovers the counted draft.
+- **Memory.** At most 4 photo uploads per instance are read at once (`MEAL_PHOTO_UPLOAD_SLOTS`), before the 2 decode
+  slots, so parallel 5 MiB bodies cannot exhaust a 512 Mi instance.
 - **A missing key with G1 `on`** starts the api with G2 closed (`503`, `Retry-After` ≥ 60), so a forgotten secret
   version never takes the whole api down. Unknown provider, model, switch or location values still refuse the start.
 - **Rollback.** Revert the PR. Migration 0103 is additive and stays.
