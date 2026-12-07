@@ -696,7 +696,18 @@ func TestHydrationRetentionTickAndCursor(t *testing.T) {
 	}
 
 	step := tickSteps{hydrationCleanup: func(ctx context.Context) error { return rig.st.PruneHydration(ctx, now) }}
-	tick, err := localTransport(t).Tick(tickBudget, nil, step.ticks()...)
+	// Only the retention step: the struct leaves the other steps' functions unset.
+	steps := step.ticks()
+	retention := steps[:0]
+	for _, s := range steps {
+		if s.Name == "hydration retention" {
+			retention = append(retention, s)
+		}
+	}
+	if len(retention) != 1 {
+		t.Fatalf("tick has %d hydration retention steps", len(retention))
+	}
+	tick, err := localTransport(t).Tick(tickBudget, nil, retention...)
 	if err != nil {
 		t.Fatal(err)
 	}

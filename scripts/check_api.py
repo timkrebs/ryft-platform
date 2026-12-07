@@ -864,6 +864,15 @@ else:
 raw("DELETE", "/v1/me", key=KEY_R)
 
 # ---- hydration sticker, replay and erasure (D390) ------------------------------
+# The privacy versions that name hydration: keep equal to hydrationPolicyVersions in
+# backend/internal/model/hydration.go (D396).
+HYDRATION_POLICIES = {"2026-12-08"}
+
+
+class SkipHydration(Exception):
+    """The policy in force does not name hydration: only the refusal is checked."""
+
+
 if ADMIN and os.environ.get("AUTH_MODE", "apikey") == "apikey":
     tester = str(uuid.uuid4())
     key = f"{KEY}:{tester}"
@@ -875,9 +884,15 @@ if ADMIN and os.environ.get("AUTH_MODE", "apikey") == "apikey":
         check(status == 200, f"set hydration smoke flag: {status}")
         tag, log = str(uuid.uuid4()), str(uuid.uuid4())
         prefix = "/v1/hydration"
-        status, _, _ = raw("PUT", f"{prefix}/tags/{tag}",
-                           jbody({"revision": 0, "name": "Smoke bottle", "volume_ml": 500,
-                                  "drink_type": "water", "default_mode": "instant"}), key=key)
+        status, _, body = raw("PUT", f"{prefix}/tags/{tag}",
+                              jbody({"revision": 0, "name": "Smoke bottle", "volume_ml": 500,
+                                     "drink_type": "water", "default_mode": "instant"}), key=key)
+        if POLICY not in HYDRATION_POLICIES:
+            # D396: a grant to a version that does not name hydration admits no write.
+            check(status == 403 and isinstance(body, dict) and body.get("code") == "consent_required",
+                  f"hydration write under policy {POLICY}: {status}")
+            ok(f"hydration writes refused under policy {POLICY}, which does not name hydration (D396)")
+            raise SkipHydration
         check(status == 201, f"hydration tag create: {status}")
         now = datetime.now(timezone.utc)
         payload = jbody({"client_log_id": log, "tag_id": tag, "volume_ml": 500, "drink_type": "water",
@@ -893,6 +908,8 @@ if ADMIN and os.environ.get("AUTH_MODE", "apikey") == "apikey":
         check(len(changes["tags"]) == len(changes["logs"]) == 1 and changes["logs"][0]["client_log_id"] == log
               and changes["logs"][0]["deleted_at"] and changes["logs"][0]["volume_ml"] is None, "hydration change feed")
         ok("hydration sticker, log replay, daily total and erasure feed")
+    except SkipHydration:
+        pass
     finally:
         restore = {field: before[field] for field in ("enabled", "rollout_pct", "allow_user_ids")}
         restored, _, _ = raw("PUT", flag_path, jbody(restore), key=ADMIN)
