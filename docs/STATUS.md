@@ -1,5 +1,17 @@
 # RYFT platform — status
 
+## CB12 Conditional goal-profile writes (2026-12-07, D381, migration 0102)
+
+**Done (PR, not merged):** `GoalProfile.version` (a random UUID per applied `PUT`; none once removed) and a strong
+`ETag` on `GET`/`PUT`; `If-Match` on `PUT`/`DELETE /v1/users/goal-profile`, `If-None-Match: *` on `PUT`;
+`412 precondition_failed` with `current` (profile or `null`); no header = unchanged. The compare-and-set runs in
+the write transaction (row lock; `ON CONFLICT DO NOTHING` for the create). CB9 answered: `GET`/`PUT` need the
+Nutrition flag and N2R consent, `DELETE` needs neither; no `PATCH`. Plan: `docs/work/2026-12-07-goal-profile-preconditions/`.
+
+**On merge:** `deploy.yml`'s migrate job applies `0102` (an added `uuid` column with a default; rewrites the small
+`nutrition.user_goal_profiles`), then the api rolls. Old builds are unaffected. **Open:** the app adopts the
+headers (CB12 in the app's `API_REQUESTS.md`). Rollback: revert; the column can stay.
+
 ## RFT-169 Coach C1: the coach note, the AI consent, the model gateway (2026-12-03, D366–D369)
 
 - **PR `docs: the coach note, the AI consent and the model gateway (RFT-169)`:** contract and wire types only,

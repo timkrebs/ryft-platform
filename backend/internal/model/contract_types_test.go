@@ -237,4 +237,6 @@ var contractTypes = map[string]reflect.Type{
 	"CoachNotePost":    reflect.TypeOf(CoachNotePost{}),
 	"AIConsent":        reflect.TypeOf(AIConsent{}),
 	"AIConsentPost":    reflect.TypeOf(AIConsentPost{}),
+
+	"GoalProfilePreconditionFailed": reflect.TypeOf(GoalProfilePreconditionFailed{}),
 }

@@ -17,7 +17,7 @@ func frozenBriefReads(t *testing.T, r frozenBriefRig, day string, now time.Time,
 	t.Helper()
 	ctx := t.Context()
 	err := r.st.nutritionTx(ctx, r.athlete, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		goal, err := readCoachingProfile(ctx, tx, r.athlete, false)
+		goal, err := readCoachingState(ctx, tx, r.athlete, false)
 		if err != nil || goal == nil {
 			t.Fatalf("goal profile: %v, %v", goal, err)
 		}

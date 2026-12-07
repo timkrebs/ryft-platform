@@ -20,7 +20,8 @@ import (
 //
 //   - the `code` table (| `code` | Status | Do |): its first column is exactly the set of Code*
 //     constants of this package, each constant is used, and the status in the table is the one
-//     the code answers it with (read from the calls of httpx.WriteCodedError and gate.Apply);
+//     the code answers it with (read from the calls of httpx.WriteCodedError, typed httpx.WriteJSON errors
+//     and gate.Apply);
 //   - the status table (| Status | `code` | When | Do |): it has a row for every status the
 //     services write (from the calls and the http.Status* they use) and no row for one they
 //     never write, and its `code` column names the same (status, code) pairs;
@@ -322,6 +323,29 @@ func scanServed(t *testing.T, consts map[string]string) served {
 						} else {
 							t.Errorf("%s: Apply must be called with a model.Code* constant as its code", pos)
 						}
+					case name == "WriteJSON" && len(x.Args) == 3 && isServed:
+						st, ok := statusOf(x.Args[1])
+						body, typed := x.Args[2].(*ast.CompositeLit)
+						if !ok || st < 400 || !typed {
+							break
+						}
+						for _, elt := range body.Elts {
+							kv, ok := elt.(*ast.KeyValueExpr)
+							if !ok {
+								continue
+							}
+							key, ok := kv.Key.(*ast.Ident)
+							if !ok || key.Name != "Code" {
+								continue
+							}
+							c, direct := codeName(kv.Value)
+							v, known := consts[c]
+							if !direct || !known {
+								t.Errorf("%s: a typed WriteJSON error must use a model.Code* constant for Code", pos)
+								continue
+							}
+							out.uses = append(out.uses, codeUse{st, v, pos})
+						}
 					}
 				}
 				return true
@@ -412,7 +436,7 @@ func TestAPIDocErrorCodesMatchCode(t *testing.T) {
 		st, used := code[v]
 		switch {
 		case !used:
-			t.Errorf("model.%s = %q is never sent (no WriteCodedError or gate.Apply uses it): remove it, or send it", byValue[v], v)
+			t.Errorf("model.%s = %q is never sent by a coded error response: remove it, or send it", byValue[v], v)
 		case doc[v] != 0 && doc[v] != st:
 			t.Errorf("%s the `code` table gives %q status %d, the code answers it with %d", at(header), v, doc[v], st)
 		}

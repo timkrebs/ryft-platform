@@ -56,7 +56,7 @@ func TestCoachProducerAsNotifyRole(t *testing.T) {
 	if _, err := api.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 80}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := api.PutCoachingGoal(ctx, user, model.GoalProfile{Goal: periodization.Hypertrophy, HeightCM: 180}, now.AddDate(0, 0, -10)); err != nil {
+	if _, err := api.PutCoachingGoal(ctx, user, model.GoalProfile{Goal: periodization.Hypertrophy, HeightCM: 180}, now.AddDate(0, 0, -10), store.GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, flag := range []string{model.FlagNutrition, model.FlagTodayRecommendation, model.FlagRecoveryCheckin} {

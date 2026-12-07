@@ -8,6 +8,8 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -15,6 +17,9 @@ import (
 	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/nutrition"
+	"github.com/timkrebs/ryft/internal/periodization"
+	"github.com/timkrebs/ryft/internal/store"
 	"github.com/timkrebs/ryft/internal/wearables"
 )
 
@@ -28,15 +33,10 @@ func (h *handler) coachingNow() time.Time {
 func (h *handler) coachingRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /v1/users/goal-profile", h.nutritionGate(h.n2rConsent(func(w http.ResponseWriter, r *http.Request) {
 		out, err := h.st.CoachingGoal(r.Context(), userOf(r).ID)
-		nutritionAnswer(w, r, 200, out, err)
+		coachingGoalAnswer(w, r, http.StatusOK, out, err)
 	})))
-	api.HandleFunc("PUT /v1/users/goal-profile", h.nutritionGate(h.n2rConsent(nutritionBody(200,
-		func(ctx context.Context, user uuid.UUID, profile model.GoalProfile) (model.GoalProfile, error) {
-			return h.st.PutCoachingGoal(ctx, user, profile, h.coachingNow())
-		}))))
-	api.HandleFunc("DELETE /v1/users/goal-profile", func(w http.ResponseWriter, r *http.Request) {
-		nutritionAnswer(w, r, 204, nil, h.st.DeleteCoachingGoal(r.Context(), userOf(r).ID))
-	})
+	api.HandleFunc("PUT /v1/users/goal-profile", h.nutritionGate(h.n2rConsent(h.putCoachingGoal)))
+	api.HandleFunc("DELETE /v1/users/goal-profile", h.deleteCoachingGoal)
 	api.HandleFunc("PUT /v1/coaching/feedback/{date}", h.nutritionGate(h.n2rConsent(func(w http.ResponseWriter, r *http.Request) {
 		var in model.CoachingFeedback
 		if err := httpx.ReadSingleJSON(w, r, &in, httpx.MaxBodyDefault); err != nil {
@@ -68,6 +68,105 @@ func (h *handler) coachingRoutes(api *http.ServeMux) {
 		}
 		nutritionAnswer(w, r, 200, out, nil)
 	})))
+}
+
+// ignoredGoalProfileVersion accepts an echoed version without decoding its value.
+type ignoredGoalProfileVersion struct{}
+
+func (*ignoredGoalProfileVersion) UnmarshalJSON([]byte) error { return nil }
+
+func (h *handler) putCoachingGoal(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		model.GoalProfile
+		Version ignoredGoalProfileVersion `json:"version"`
+	}
+	if err := httpx.ReadSingleJSON(w, r, &in, httpx.MaxBodyDefault); err != nil {
+		httpx.WriteDecodeError(w, err)
+		return
+	}
+	if !periodization.ValidProfile(in.GoalProfile) {
+		nutritionAnswer(w, r, 0, nil, nutrition.ErrInvalid)
+		return
+	}
+	condition, err := goalProfilePrecondition(r)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out, err := h.st.PutCoachingGoal(r.Context(), userOf(r).ID, in.GoalProfile, h.coachingNow(), condition)
+	coachingGoalAnswer(w, r, http.StatusOK, out, err)
+}
+
+func (h *handler) deleteCoachingGoal(w http.ResponseWriter, r *http.Request) {
+	condition, err := goalProfilePrecondition(r)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out, err := h.st.DeleteCoachingGoal(r.Context(), userOf(r).ID, condition)
+	coachingGoalAnswer(w, r, http.StatusNoContent, out, err)
+}
+
+func goalProfilePrecondition(r *http.Request) (store.GoalProfilePrecondition, error) {
+	match, none := r.Header.Values("If-Match"), r.Header.Values("If-None-Match")
+	switch {
+	case len(match) > 0 && len(none) > 0:
+		return store.GoalProfilePrecondition{}, errors.New("send only one of If-Match and If-None-Match")
+	case len(none) > 0:
+		if r.Method == http.MethodDelete || len(none) != 1 || strings.TrimSpace(none[0]) != "*" {
+			return store.GoalProfilePrecondition{}, errors.New("If-None-Match is only supported as * on PUT")
+		}
+		return store.GoalProfilePrecondition{CreateOnly: true}, nil
+	case len(match) > 0:
+		value := strings.Join(match, ",")
+		if strings.TrimSpace(value) == "*" {
+			return store.GoalProfilePrecondition{MatchAny: true}, nil
+		}
+		return store.GoalProfilePrecondition{Versions: goalProfileMatchVersions(value)}, nil
+	default:
+		return store.GoalProfilePrecondition{}, nil
+	}
+}
+
+func goalProfileMatchVersions(value string) []string {
+	versions := []string{}
+	start, quoted := 0, false
+	for i, ch := range value + "," {
+		if ch == '"' {
+			quoted = !quoted
+		}
+		if ch != ',' || quoted {
+			continue
+		}
+		tag := strings.TrimSpace(value[start:i])
+		start = i + 1
+		if tag == "" || strings.HasPrefix(tag, "W/") {
+			continue
+		}
+		if len(tag) >= 2 && tag[0] == '"' && tag[len(tag)-1] == '"' {
+			tag = tag[1 : len(tag)-1]
+		}
+		versions = append(versions, tag)
+	}
+	return versions
+}
+
+func coachingGoalAnswer(w http.ResponseWriter, r *http.Request, status int, out *model.GoalProfile, err error) {
+	changed := errors.Is(err, store.ErrGoalProfileChanged)
+	if out != nil && (err == nil || changed) {
+		w.Header().Set("ETag", strconv.Quote(out.Version))
+	}
+	if changed {
+		httpx.SetCode(r, model.CodePreconditionFailed)
+		httpx.WriteJSON(w, http.StatusPreconditionFailed, model.GoalProfilePreconditionFailed{
+			Error:     store.ErrGoalProfileChanged.Error(),
+			Code:      model.CodePreconditionFailed,
+			RequestID: w.Header().Get(httpx.RequestIDHeader),
+			Current:   out,
+		})
+		return
+	}
+	nutritionAnswer(w, r, status, out, err)
 }
 
 // servedPlan is the plan of the daily briefing once the brief is served: the brief's variant of it, or the

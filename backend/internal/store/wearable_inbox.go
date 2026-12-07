@@ -65,7 +65,7 @@ func (s *Store) ApplyWearable(ctx context.Context, j WearableJob, data wearables
 		return errors.New("partner response does not match the leased delivery")
 	}
 	return s.nutritionTx(ctx, j.User, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		p, err := readCoachingProfile(ctx, tx, j.User, true)
+		p, err := readCoachingState(ctx, tx, j.User, true)
 		if err != nil || p == nil {
 			return err
 		}

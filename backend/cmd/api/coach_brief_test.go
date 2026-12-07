@@ -85,7 +85,7 @@ func TestCoachBriefRead(t *testing.T) {
 	if _, err := rig.st.PutN2RProfile(ctx, u, model.N2RProfile{BodyMassKG: 80}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.st.PutCoachingGoal(ctx, u, model.GoalProfile{Goal: periodization.Hypertrophy, HeightCM: 180}, rig.now.AddDate(0, 0, -7)); err != nil {
+	if _, err := rig.st.PutCoachingGoal(ctx, u, model.GoalProfile{Goal: periodization.Hypertrophy, HeightCM: 180}, rig.now.AddDate(0, 0, -7), store.GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	// calibrating defaults to true (0001): a wearable recovery without calibrating=false reads as short_history.

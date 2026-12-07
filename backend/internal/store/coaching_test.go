@@ -20,6 +20,122 @@ import (
 
 func coachingNumber(v float64) *float64 { return &v }
 
+func TestCoachingGoalProfileVersions(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := t.Context()
+	if _, err := root.Exec(ctx, `UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1`, user); err != nil {
+		t.Fatal(err)
+	}
+	now := utc("2026-12-07T12:00:00Z")
+	profile := model.GoalProfile{Goal: periodization.CyclingRace, HeightCM: 178, Version: "ignored"}
+	created, err := st.PutCoachingGoal(ctx, user, profile, now, GoalProfilePrecondition{CreateOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uuid.Parse(created.Version); err != nil {
+		t.Fatalf("create version: %q", created.Version)
+	}
+
+	got, err := st.PutCoachingGoal(ctx, user, profile, now, GoalProfilePrecondition{CreateOnly: true})
+	if !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != created.Version {
+		t.Fatalf("create over existing profile: %+v, %v", got, err)
+	}
+	match := GoalProfilePrecondition{Versions: []string{created.Version}}
+	updated, err := st.PutCoachingGoal(ctx, user, profile, now, match)
+	if err != nil || updated.Version == created.Version || updated.Version == "" {
+		t.Fatalf("identical replace: %+v, %v", updated, err)
+	}
+	got, err = st.PutCoachingGoal(ctx, user, profile, now, match)
+	if !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != updated.Version {
+		t.Fatalf("stale replace: %+v, %v", got, err)
+	}
+	got, err = st.DeleteCoachingGoal(ctx, user, match)
+	if !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != updated.Version {
+		t.Fatalf("stale delete: %+v, %v", got, err)
+	}
+	var versionInSettings bool
+	if err := root.QueryRow(ctx, `SELECT settings ? 'version' FROM nutrition.user_goal_profiles WHERE user_id=$1`, user).Scan(&versionInSettings); err != nil || versionInSettings {
+		t.Fatalf("version in settings: %v, %v", versionInSettings, err)
+	}
+
+	removed := GoalProfilePrecondition{Versions: []string{updated.Version}}
+	if _, err := st.DeleteCoachingGoal(ctx, user, removed); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := st.PutCoachingGoal(ctx, user, profile, now, removed); !errors.Is(err, ErrGoalProfileChanged) || got != nil {
+		t.Fatalf("replace after removal: %+v, %v", got, err)
+	}
+	recreated, err := st.PutCoachingGoal(ctx, user, profile, now, GoalProfilePrecondition{})
+	if err != nil || recreated.Version == "" || recreated.Version == updated.Version || recreated.Version == created.Version {
+		t.Fatalf("unconditional recreate: %+v, %v", recreated, err)
+	}
+	if got, err := st.PutCoachingGoal(ctx, user, profile, now, removed); !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != recreated.Version {
+		t.Fatalf("stale replace after recreate: %+v, %v", got, err)
+	}
+}
+
+func TestCoachingGoalProfileConcurrentCreate(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if _, err := root.Exec(ctx, `UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1`, user); err != nil {
+		t.Fatal(err)
+	}
+	// Let both locked reads see an absent profile, then release the competing inserts together.
+	blocker, err := root.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback(context.Background()) }()
+	if _, err := blocker.Exec(ctx, `LOCK TABLE nutrition.user_goal_profiles IN SHARE MODE`); err != nil {
+		t.Fatal(err)
+	}
+
+	type result struct {
+		profile *model.GoalProfile
+		err     error
+	}
+	results := make(chan result, 2)
+	now := utc("2026-12-07T12:00:00Z")
+	for _, height := range []float64{178, 179} {
+		go func() {
+			profile := model.GoalProfile{Goal: periodization.CyclingRace, HeightCM: height}
+			got, err := st.PutCoachingGoal(ctx, user, profile, now, GoalProfilePrecondition{CreateOnly: true})
+			results <- result{got, err}
+		}()
+	}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var waiting int
+		if err := root.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE NOT granted AND mode='RowExclusiveLock'
+			AND relation='nutrition.user_goal_profiles'::regclass
+			AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting == 2 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("both creates did not reach the insert")
+		case <-tick.C:
+		}
+	}
+	if err := blocker.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	winner, loser := <-results, <-results
+	if winner.err != nil {
+		winner, loser = loser, winner
+	}
+	if winner.err != nil || winner.profile == nil || winner.profile.Version == "" ||
+		!errors.Is(loser.err, ErrGoalProfileChanged) || loser.profile == nil ||
+		loser.profile.Version != winner.profile.Version || loser.profile.HeightCM != winner.profile.HeightCM {
+		t.Fatalf("concurrent creates: winner %+v (%v), loser %+v (%v)", winner.profile, winner.err, loser.profile, loser.err)
+	}
+}
+
 func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	st, root, athlete, other := nutritionTestStore(t)
 	ctx := context.Background()
@@ -45,15 +161,15 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	race := now.AddDate(0, 0, 2).Format(time.DateOnly)
 	goal := model.GoalProfile{Goal: periodization.CyclingRace, HeightCM: 172, BodyFatPct: coachingNumber(20), RaceDate: &race,
 		FTP: coachingNumber(245), HRMax: coachingNumber(190), HRRest: coachingNumber(52)}
-	if _, err := st.PutCoachingGoal(ctx, other, goal, start); !errors.Is(err, nutrition.ErrInvalid) {
+	if _, err := st.PutCoachingGoal(ctx, other, goal, start, GoalProfilePrecondition{}); !errors.Is(err, nutrition.ErrInvalid) {
 		t.Fatalf("account without adult birth year: %v", err)
 	}
 	original := goal
 	original.Goal = periodization.FatLoss
 	original.RaceDate = nil
-	_, err = st.PutCoachingGoal(ctx, athlete, original, start)
+	_, err = st.PutCoachingGoal(ctx, athlete, original, start, GoalProfilePrecondition{})
 	check(err)
-	_, err = st.PutCoachingGoal(ctx, athlete, goal, start.AddDate(0, 0, 1))
+	_, err = st.PutCoachingGoal(ctx, athlete, goal, start.AddDate(0, 0, 1), GoalProfilePrecondition{})
 	check(err)
 	got, err := st.CoachingGoal(ctx, athlete)
 	if err != nil || got == nil || got.Goal != goal.Goal {
@@ -159,7 +275,8 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	if cohorts, err := st.CoachingCohorts(ctx, start.Format(time.DateOnly)); err != nil || len(cohorts) != 0 {
 		t.Fatalf("cohort privacy threshold: %+v %v", cohorts, err)
 	}
-	check(st.DeleteCoachingGoal(ctx, athlete))
+	_, err = st.DeleteCoachingGoal(ctx, athlete, GoalProfilePrecondition{})
+	check(err)
 	if n := countRows(t, root, "SELECT count(*) FROM nutrition.model_evaluation_logs WHERE user_id=$1", athlete); n != 0 {
 		t.Fatalf("opt-out evaluation rows: %d", n)
 	}
@@ -200,6 +317,10 @@ func TestCoachingREC1DoesNotTuneCaffeineOrAlcohol(t *testing.T) {
 	ctx := context.Background()
 	day := utc("2026-11-20T00:00:00Z")
 	seedCoachingN2R(t, st, root, user, day.AddDate(0, 0, -22))
+	before, err := st.CoachingGoal(ctx, user)
+	if err != nil || before == nil || before.Version == "" {
+		t.Fatalf("profile before calibration: %+v, %v", before, err)
+	}
 	if _, err := root.Exec(ctx, `UPDATE nutrition.user_goal_profiles SET caffeine_half_h=5,alcohol_sensitivity=1 WHERE user_id=$1`, user); err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +332,7 @@ func TestCoachingREC1DoesNotTuneCaffeineOrAlcohol(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := st.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		p, err := readCoachingProfile(ctx, tx, user, true)
+		p, err := readCoachingState(ctx, tx, user, true)
 		if err != nil {
 			return err
 		}
@@ -227,6 +348,10 @@ func TestCoachingREC1DoesNotTuneCaffeineOrAlcohol(t *testing.T) {
 	}
 	if caffeine != 5 || alcohol != 1 || !calibrated {
 		t.Fatalf("evaluation changed a retired setting or did not run: %g, %g, %v", caffeine, alcohol, calibrated)
+	}
+	after, err := st.CoachingGoal(ctx, user)
+	if err != nil || after == nil || after.Version != before.Version {
+		t.Fatalf("profile version after calibration: %+v, %v", after, err)
 	}
 }
 
@@ -377,7 +502,7 @@ func TestCoachingProfileSexRequiresNamingConsent(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		profile, err := readCoachingProfile(ctx, tx, user, false)
+		profile, err := readCoachingState(ctx, tx, user, false)
 		if err != nil {
 			return err
 		}

@@ -1,0 +1,26 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "current": {
+      "$ref": "GoalProfile",
+      "nullable": true
+    },
+    "error": {
+      "type": "string"
+    },
+    "request_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "current",
+    "error",
+    "request_id"
+  ],
+  "title": "GoalProfilePreconditionFailed",
+  "type": "object"
+}

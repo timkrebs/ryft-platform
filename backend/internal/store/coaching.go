@@ -20,6 +20,39 @@ import (
 
 const coachingHistoryDays = 45
 
+// ErrGoalProfileChanged means a conditional goal-profile write did not apply.
+var ErrGoalProfileChanged = errors.New("the goal profile changed since it was read")
+
+// GoalProfilePrecondition is unconditional when zero. A non-nil Versions
+// slice requires one of those versions, even when the slice is empty.
+type GoalProfilePrecondition struct {
+	Versions   []string
+	MatchAny   bool
+	CreateOnly bool
+}
+
+func (c GoalProfilePrecondition) conditional() bool {
+	return c.Versions != nil || c.MatchAny || c.CreateOnly
+}
+
+func (c GoalProfilePrecondition) check(ctx context.Context, tx pgx.Tx, user uuid.UUID) (*model.GoalProfile, error) {
+	if !c.conditional() {
+		return nil, nil
+	}
+	current, err := readCoachingProfile(ctx, tx, user, true)
+	if err != nil {
+		return nil, err
+	}
+	matches := current != nil && (c.MatchAny || slices.Contains(c.Versions, current.Version))
+	if c.CreateOnly {
+		matches = current == nil
+	}
+	if matches {
+		return nil, nil
+	}
+	return current, ErrGoalProfileChanged
+}
+
 type coachingProfile struct {
 	model.GoalProfile
 	evaluation.Parameters
@@ -30,7 +63,8 @@ type coachingProfile struct {
 	maxHR      int
 }
 
-func readCoachingProfile(ctx context.Context, tx pgx.Tx, user uuid.UUID, lock bool) (*coachingProfile, error) {
+// readCoachingState serves the coaching calculations, including the notify role's column-scoped reads.
+func readCoachingState(ctx context.Context, tx pgx.Tx, user uuid.UUID, lock bool) (*coachingProfile, error) {
 	var p coachingProfile
 	var data []byte
 	sql := `SELECT p.settings,p.active_from,p.switched_on,p.gme,p.tissue_density,
@@ -53,29 +87,58 @@ func readCoachingProfile(ctx context.Context, tx pgx.Tx, user uuid.UUID, lock bo
 	return &p, nil
 }
 
+func readCoachingProfile(ctx context.Context, tx pgx.Tx, user uuid.UUID, lock bool) (*model.GoalProfile, error) {
+	var data []byte
+	var version string
+	sql := `SELECT settings,version::text FROM nutrition.user_goal_profiles WHERE user_id=$1`
+	if lock {
+		sql += " FOR UPDATE"
+	}
+	err := tx.QueryRow(ctx, sql, user).Scan(&data, &version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var p model.GoalProfile
+	if err := json.Unmarshal(data, &p); err != nil {
+		return nil, err
+	}
+	p.Version = version
+	return &p, nil
+}
+
 // CoachingGoal returns account-scoped coaching settings.
 func (s *Store) CoachingGoal(ctx context.Context, user uuid.UUID) (*model.GoalProfile, error) {
 	var out *model.GoalProfile
 	err := s.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		p, err := readCoachingProfile(ctx, tx, user, false)
-		if p != nil {
-			out = &p.GoalProfile
-		}
+		var err error
+		out, err = readCoachingProfile(ctx, tx, user, false)
 		return err
 	})
 	return out, err
 }
 
 // PutCoachingGoal enrolls an adult account or replaces its goal settings.
-func (s *Store) PutCoachingGoal(ctx context.Context, user uuid.UUID, p model.GoalProfile, at time.Time) (model.GoalProfile, error) {
+// On ErrGoalProfileChanged it returns the current profile, if any.
+func (s *Store) PutCoachingGoal(ctx context.Context, user uuid.UUID, p model.GoalProfile, at time.Time, condition GoalProfilePrecondition) (*model.GoalProfile, error) {
 	if !periodization.ValidProfile(p) {
-		return p, nutrition.ErrInvalid
+		return nil, nutrition.ErrInvalid
 	}
-	data, err := json.Marshal(p)
+	data, err := json.Marshal(struct {
+		model.GoalProfile
+		Version *string `json:"version,omitempty"`
+	}{GoalProfile: p})
 	if err != nil {
-		return p, err
+		return nil, err
 	}
+	var out *model.GoalProfile
 	err = s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if current, err := condition.check(ctx, tx, user); err != nil {
+			out = current
+			return err
+		}
 		var birth *int
 		var zone string
 		if err := tx.QueryRow(ctx, `SELECT birth_year,tz FROM users WHERE id=$1`, user).Scan(&birth, &zone); err != nil {
@@ -89,21 +152,45 @@ func (s *Store) PutCoachingGoal(ctx context.Context, user uuid.UUID, p model.Goa
 		if birth == nil || at.Year()-*birth < 19 {
 			return nutrition.ErrInvalid
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO nutrition.user_goal_profiles AS c(user_id,settings,goal,active_from)
-			VALUES($1,$2::jsonb,$3,$4::date) ON CONFLICT(user_id) DO UPDATE
-			SET settings=excluded.settings,goal=excluded.goal,
-			switched_on=CASE WHEN c.goal<>excluded.goal THEN excluded.active_from ELSE c.switched_on END`,
-			user, string(data), p.Goal, at.Format(time.DateOnly))
-		return err
+		sql := `INSERT INTO nutrition.user_goal_profiles AS c(user_id,settings,goal,active_from)
+			VALUES($1,$2::jsonb,$3,$4::date) ON CONFLICT(user_id) `
+		if condition.CreateOnly {
+			sql += "DO NOTHING"
+		} else {
+			sql += `DO UPDATE SET settings=excluded.settings,goal=excluded.goal,version=excluded.version,
+				switched_on=CASE WHEN c.goal<>excluded.goal THEN excluded.active_from ELSE c.switched_on END`
+		}
+		err = tx.QueryRow(ctx, sql+" RETURNING version::text", user, string(data), p.Goal, at.Format(time.DateOnly)).Scan(&p.Version)
+		if condition.CreateOnly && errors.Is(err, pgx.ErrNoRows) {
+			// A row can be inserted after the locked read found no profile.
+			out, err = readCoachingProfile(ctx, tx, user, true)
+			if err != nil {
+				return err
+			}
+			return ErrGoalProfileChanged
+		}
+		if err != nil {
+			return err
+		}
+		out = &p
+		return nil
 	})
-	return p, err
+	return out, err
 }
 
 // DeleteCoachingGoal removes the coaching enrollment and associated history.
-func (s *Store) DeleteCoachingGoal(ctx context.Context, user uuid.UUID) error {
-	return s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+// On ErrGoalProfileChanged it returns the current profile, if any.
+func (s *Store) DeleteCoachingGoal(ctx context.Context, user uuid.UUID, condition GoalProfilePrecondition) (*model.GoalProfile, error) {
+	var out *model.GoalProfile
+	err := s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		// Serialize opt-out with a delivery applying under this goal before removing its data.
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM nutrition.user_goal_profiles WHERE user_id=$1 FOR UPDATE`, user); err != nil {
+		if condition.conditional() {
+			current, err := condition.check(ctx, tx, user)
+			if err != nil {
+				out = current
+				return err
+			}
+		} else if _, err := tx.Exec(ctx, `SELECT 1 FROM nutrition.user_goal_profiles WHERE user_id=$1 FOR UPDATE`, user); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM nutrition.canonical_workouts WHERE user_id=$1`, user); err != nil {
@@ -112,6 +199,7 @@ func (s *Store) DeleteCoachingGoal(ctx context.Context, user uuid.UUID) error {
 		_, err := tx.Exec(ctx, `DELETE FROM nutrition.user_goal_profiles WHERE user_id=$1`, user)
 		return err
 	})
+	return out, err
 }
 
 // PutCoachingFeedback validates and replaces feedback for one local day.
@@ -124,7 +212,7 @@ func (s *Store) PutCoachingFeedback(ctx context.Context, user uuid.UUID, date st
 		return f, err
 	}
 	err = s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		p, err := readCoachingProfile(ctx, tx, user, true)
+		p, err := readCoachingState(ctx, tx, user, true)
 		if err != nil {
 			return err
 		}

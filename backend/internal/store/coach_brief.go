@@ -124,7 +124,7 @@ func (s *Store) ReadCoachBriefNutrition(ctx context.Context, user uuid.UUID, day
 		if !pilotOn || !out.HasGoal || !out.HasProfile {
 			return nil
 		}
-		goal, err := readCoachingProfile(ctx, tx, user, false)
+		goal, err := readCoachingState(ctx, tx, user, false)
 		if err != nil {
 			return err
 		}
