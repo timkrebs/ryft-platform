@@ -178,9 +178,54 @@ func TestGoalProfileConditionalRequests(t *testing.T) {
 	}
 }
 
+const (
+	goalProfileTestPath = "/v1/users/goal-profile"
+	goalProfileTestBody = `{"goal":"CYCLING_RACE","height_cm":178,"body_fat_pct":20,"hr_max":190}`
+)
+
+func goalProfileTestVersions(t *testing.T, rig *nutritionRig, user uuid.UUID) (stale, current string) {
+	t.Helper()
+	if _, err := rig.pool.Exec(t.Context(), `UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1`, user); err != nil {
+		t.Fatal(err)
+	}
+	put := func() string {
+		t.Helper()
+		resp := rig.do(user, http.MethodPut, goalProfileTestPath, goalProfileTestBody)
+		tag := resp.Header().Get("ETag")
+		if resp.Code != http.StatusOK || tag == "" {
+			t.Fatalf("PUT: status %d, ETag present %v", resp.Code, tag != "")
+		}
+		return tag
+	}
+	stale, current = put(), put()
+	if stale == current {
+		t.Fatal("identical PUT reused the version")
+	}
+	return stale, current
+}
+
+func checkGoalProfileConflictRedacted(t *testing.T, resp *httptest.ResponseRecorder) {
+	t.Helper()
+	var body struct {
+		Error     string          `json:"error"`
+		Code      string          `json:"code"`
+		RequestID string          `json:"request_id"`
+		Current   json.RawMessage `json:"current"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Code != http.StatusPreconditionFailed || body.Code != model.CodePreconditionFailed ||
+		body.Error != "the goal profile changed since it was read" || body.RequestID == "" ||
+		body.RequestID != resp.Header().Get(httpx.RequestIDHeader) {
+		t.Fatalf("expected a coded precondition failure, got %d with code %q", resp.Code, body.Code)
+	}
+	if body.Current != nil || len(resp.Header().Values("ETag")) != 0 || resp.Header().Get(httpx.GateHeader) != "" {
+		t.Error("conflict included current, an ETag, or a gate warning without read access")
+	}
+}
+
 func TestGoalProfileDeleteRedactsConflictWithoutReadAccess(t *testing.T) {
-	const path = "/v1/users/goal-profile"
-	const profile = `{"goal":"CYCLING_RACE","height_cm":178,"body_fat_pct":20,"hr_max":190}`
 	for _, tc := range []struct {
 		name            string
 		withdrawConsent bool
@@ -197,22 +242,7 @@ func TestGoalProfileDeleteRedactsConflictWithoutReadAccess(t *testing.T) {
 			if _, _, err := rig.st.PutFlag(ctx, flag); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := rig.pool.Exec(ctx, `UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1`, user); err != nil {
-				t.Fatal(err)
-			}
-			put := func() string {
-				t.Helper()
-				resp := rig.do(user, http.MethodPut, path, profile)
-				tag := resp.Header().Get("ETag")
-				if resp.Code != http.StatusOK || tag == "" {
-					t.Fatalf("PUT: status %d, ETag present %v", resp.Code, tag != "")
-				}
-				return tag
-			}
-			stale, current := put(), put()
-			if stale == current {
-				t.Fatal("identical PUT reused the version")
-			}
+			stale, current := goalProfileTestVersions(t, rig, user)
 			if tc.withdrawConsent {
 				if resp := rig.do(user, http.MethodDelete, "/v1/me/consent", nil); resp.Code != http.StatusNoContent {
 					t.Fatalf("withdraw consent: status %d", resp.Code)
@@ -223,39 +253,19 @@ func TestGoalProfileDeleteRedactsConflictWithoutReadAccess(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if resp := rig.do(user, http.MethodGet, path, nil); resp.Code != tc.getCode {
+			if resp := rig.do(user, http.MethodGet, goalProfileTestPath, nil); resp.Code != tc.getCode {
 				t.Fatalf("GET: status %d, want %d", resp.Code, tc.getCode)
 			}
 
 			deleteWith := func(tag string) *httptest.ResponseRecorder {
-				req := httptest.NewRequest(http.MethodDelete, path, nil)
+				req := httptest.NewRequest(http.MethodDelete, goalProfileTestPath, nil)
 				req.Header.Set("Authorization", "Bearer "+user.String())
 				req.Header.Set("If-Match", tag)
 				resp := httptest.NewRecorder()
 				rig.srv.ServeHTTP(resp, req)
 				return resp
 			}
-			checkRedacted := func(resp *httptest.ResponseRecorder) {
-				t.Helper()
-				var body struct {
-					Error     string          `json:"error"`
-					Code      string          `json:"code"`
-					RequestID string          `json:"request_id"`
-					Current   json.RawMessage `json:"current"`
-				}
-				if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
-					t.Fatal(err)
-				}
-				if resp.Code != http.StatusPreconditionFailed || body.Code != model.CodePreconditionFailed ||
-					body.Error != "the goal profile changed since it was read" || body.RequestID == "" ||
-					body.RequestID != resp.Header().Get(httpx.RequestIDHeader) {
-					t.Fatalf("expected a coded precondition failure, got %d with code %q", resp.Code, body.Code)
-				}
-				if body.Current != nil || len(resp.Header().Values("ETag")) != 0 || resp.Header().Get(httpx.GateHeader) != "" {
-					t.Error("conflict included current, an ETag, or a gate warning without read access")
-				}
-			}
-			checkRedacted(deleteWith(stale))
+			checkGoalProfileConflictRedacted(t, deleteWith(stale))
 			if got, err := rig.st.CoachingGoal(ctx, user); err != nil || got == nil || strconv.Quote(got.Version) != current {
 				t.Fatalf("stale DELETE did not preserve the profile: %v", err)
 			}
@@ -265,7 +275,96 @@ func TestGoalProfileDeleteRedactsConflictWithoutReadAccess(t *testing.T) {
 			if got, err := rig.st.CoachingGoal(ctx, user); err != nil || got != nil {
 				t.Fatalf("matching DELETE did not remove the profile: %v", err)
 			}
-			checkRedacted(deleteWith(stale))
+			checkGoalProfileConflictRedacted(t, deleteWith(stale))
+		})
+	}
+}
+
+func TestGoalProfileStaleDeleteRedactsAfterConcurrentConsentWithdrawal(t *testing.T) {
+	for _, tc := range []struct {
+		method string
+		body   string
+	}{
+		{http.MethodDelete, ""},
+		{http.MethodPut, goalProfileTestBody},
+	} {
+		t.Run(tc.method, func(t *testing.T) {
+			rig := newNutritionRig(t)
+			user := rig.account()
+			flag := model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{user}}
+			if _, _, err := rig.st.PutFlag(t.Context(), flag); err != nil {
+				t.Fatal(err)
+			}
+			stale, current := goalProfileTestVersions(t, rig, user)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			tx, err := rig.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			var blockerPID int32
+			if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()
+				FROM nutrition.user_goal_profiles WHERE user_id=$1 FOR UPDATE`, user).Scan(&blockerPID); err != nil {
+				t.Fatal(err)
+			}
+
+			req := httptest.NewRequestWithContext(ctx, tc.method, goalProfileTestPath, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+user.String())
+			req.Header.Set("If-Match", stale)
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				resp := httptest.NewRecorder()
+				rig.srv.ServeHTTP(resp, req)
+				done <- resp
+			}()
+
+			poll := time.NewTicker(10 * time.Millisecond)
+			defer poll.Stop()
+			for {
+				var waiting bool
+				if err := rig.pool.QueryRow(ctx, `SELECT EXISTS (
+					SELECT 1 FROM pg_stat_activity
+					WHERE datname = current_database() AND wait_event_type = 'Lock'
+						AND $1 = ANY(pg_blocking_pids(pid))
+						AND query LIKE '%FROM nutrition.user_goal_profiles%FOR UPDATE%'
+				)`, blockerPID).Scan(&waiting); err != nil {
+					t.Fatalf("check profile row lock wait: %v", err)
+				}
+				if waiting {
+					break
+				}
+				select {
+				case resp := <-done:
+					t.Fatalf("%s returned %d before waiting for the profile row", tc.method, resp.Code)
+				case <-ctx.Done():
+					t.Fatalf("%s did not wait for the profile row: %v", tc.method, ctx.Err())
+				case <-poll.C:
+				}
+			}
+
+			// A 204 confirms that withdrawal committed while the profile row was locked.
+			withdraw := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/me/consent", nil)
+			withdraw.Header.Set("Authorization", "Bearer "+user.String())
+			withdrawn := httptest.NewRecorder()
+			rig.srv.ServeHTTP(withdrawn, withdraw)
+			if withdrawn.Code != http.StatusNoContent {
+				t.Fatalf("withdraw consent: status %d", withdrawn.Code)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+
+			select {
+			case resp := <-done:
+				checkGoalProfileConflictRedacted(t, resp)
+			case <-ctx.Done():
+				t.Fatalf("%s response after releasing the profile row: %v", tc.method, ctx.Err())
+			}
+			if got, err := rig.st.CoachingGoal(ctx, user); err != nil || got == nil || strconv.Quote(got.Version) != current {
+				t.Fatalf("stale %s did not preserve the profile version: %v", tc.method, err)
+			}
 		})
 	}
 }
