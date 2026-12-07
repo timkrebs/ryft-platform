@@ -26,6 +26,7 @@ import (
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/testsupport"
+	"github.com/timkrebs/ryft/internal/testsupport/testdb"
 )
 
 var quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -47,23 +48,13 @@ func pool(t *testing.T) *pgxpool.Pool {
 	if err := db.EnsureServiceRoles(ctx, root); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("ryft_outboxtest_%d", rand.Uint32())
-	if _, err := root.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-		t.Fatal(err)
-	}
-	u, _ := url.Parse(admin)
-	u.Path = "/" + name
-	p, err := db.Connect(ctx, u.String(), 8)
+	// A copy of the migrated template (testdb), dropped after the test.
+	_, dsn := testdb.Fresh(t, admin, "ryft_outboxtest")
+	p, err := db.Connect(ctx, dsn, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		p.Close()
-		_, _ = root.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
-	})
-	if err := db.Migrate(ctx, p, quiet); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(p.Close)
 	return p
 }
 

@@ -76,6 +76,7 @@ jobs:
               # deploy/run/api.yaml): a template-only change must run them.
               - 'deploy/run/**'
               - 'scripts/coverage.sh'
+              - 'scripts/test_times.py'
               - 'scripts/etl/**'
               # internal/events/pubsub's tests compare the topology with the generated files and with
               # Terraform's constants (pubsub.tf).

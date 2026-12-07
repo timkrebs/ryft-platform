@@ -280,6 +280,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/storekit` | verifies Apple's signed purchase data against the pinned App Store root. | none | 2 files |
 | `internal/storekit/storekittest` | creates ephemeral chains for signed-data tests. | none | 1 file |
 | `internal/testsupport` | holds the helpers the Postgres-backed tests of several packages share. | none | via cmd/api, cmd/ingest, db, events/outbox, store |
+| `internal/testsupport/testdb` | gives a Postgres-backed test a fresh, fully migrated database of its own, copied from a template database that holds every migration. | db | 1 file (Postgres) |
 | `internal/train` | holds the pure rules of the Train feature that are not scoring. | model | 2 files |
 | `internal/wearables` | normalizes workout facts and resolves overlapping observations. | model | 4 files |
 

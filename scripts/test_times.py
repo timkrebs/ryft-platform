@@ -44,8 +44,16 @@ def main() -> int:
     short = lambda p: p.split("/ryft/", 1)[-1]
     pk = sorted(((e, p, a) for p, (a, e) in packages.items()), reverse=True)
     tests.sort(reverse=True)
-    lines = ["### go test: packages over 10 s", "", "| package | s | result |", "|---|---:|---|"]
-    lines += [f"| {short(p)} | {e:.1f} | {a} |" for e, p, a in pk if e >= 10]
+    # Top-level tests per package (subtests run inside their parent's time).
+    count, mean = defaultdict(int), defaultdict(float)
+    for e, p, t, _ in tests:
+        if "/" not in t:
+            count[p] += 1
+            mean[p] += e
+    lines = ["### go test: packages over 10 s", "",
+             "| package | s | result | tests | mean s per test |", "|---|---:|---|---:|---:|"]
+    lines += [f"| {short(p)} | {e:.1f} | {a} | {count[p]} | {mean[p] / max(count[p], 1):.2f} |"
+              for e, p, a in pk if e >= 10]
     lines += ["", f"### go test: the {top} slowest tests", "", "| test | package | s | result |", "|---|---|---:|---|"]
     lines += [f"| {t} | {short(p)} | {e:.2f} | {a} |" for e, p, t, a in tests[:top]]
     text = "\n".join(lines) + "\n"
