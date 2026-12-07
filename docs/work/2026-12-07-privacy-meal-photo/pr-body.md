@@ -1,8 +1,16 @@
-Merge after #337.
+Merge after #339.
 
 The owner's PR (2026-12-07, D389). Privacy 2026-12-08 names logging a meal from a photo (§4a), RYFT Plus (§4b) and
 crash and error reports with Sentry (§7a). The model calls open with it (`MEAL_PHOTO_MODEL_CALLS=on`,
-`MEAL_PHOTO_MONTHLY_CEILING_USD=10`, Haiku 5.5's prices). Draft: the owner reviews and merges, after #337.
+`MEAL_PHOTO_MONTHLY_CEILING_USD=10`, Haiku 5.5's prices). Draft: the owner reviews and merges. #337 is on `main`
+(`2d6e2f12`) and merged in here. #339 touches `config.env` and the renderer, so `main` gets merged in once more after
+it lands.
+
+> **PLACEHOLDER: Sentry retention not read from the page.** WebFetch was refused for
+> https://docs.sentry.io/security-legal-pii/security/data-retention-periods/ on 2026-12-07. Two web searches that
+> day returned that page's excerpts: on Developer, errors 30 days and spans 30 days (Team: errors 90). The published text
+> says "at most 30 days" on that basis. **Open the page, confirm the Developer row says 30 days for errors and
+> spans, and replace this box with the quoted row and the date read** before this PR leaves draft.
 
 ## What the version bump does to existing beta users
 
@@ -14,7 +22,8 @@ crash and error reports with Sentry (§7a). The model calls open with it (`MEAL_
   the meal writes get `403 consent_required` (`CONSENT_ENFORCE` is `on`). The app keeps them queued and sends them
   after the grant. Reads, deletions, the export and the scores already computed keep working. No new data means no
   new scores until then.
-- **The app sends nothing to Sentry before the user agrees to 2026-12-08** (the app's rule, #208).
+- **The app sends nothing to Sentry unless the user agrees to crash reports.** The question comes with the
+  agreement to 2026-12-08 and is off by default (the owner, 2026-12-07; the app's side is #208).
 - **Nothing else closes.** A consent to 2026-12-01 still names RYFT Age and the profile body data, and 2026-12-08
   names them too (`NamesRyftAge`, `NamesProfileBody`). §7 keeps naming the 2026-12-01 analytics events (the app's
   `namingPolicyVersions` lists 2026-12-08 for `sync_triggered`, `sync_completed` and `quick_log_action`).
@@ -35,6 +44,9 @@ crash and error reports with Sentry (§7a). The model calls open with it (`MEAL_
 
 ## What changes
 
+- **`origin/main` merged** (merge commit, after #337's squash `2d6e2f12`). Its tree equals #337's final head
+  `30c553fa`, which this branch already held, so the merge took this branch's tree (`-s ours`) and changes no file.
+- **App crash reports opt-in; Sentry Developer, at most 30 days** (§§3, 5, 7a, 8, 13; EN and DE; the owner, 2026-12-07).
 - **Synced with #337's final head** (`30c553fa`, merge commit). Its fix round replaced the plain version list with
   `mealPhotoAIPolicies`, a map bound to the provider route: `"2026-12-08": MealPhotoRouteAnthropic` is its first
   entry, and the old `mealPhotoAIPolicyVersions` line is gone. `TestNamesMealPhotoAIOnlyNamingVersions` pins 2026-12-08
@@ -91,9 +103,12 @@ The text follows the owner's brief and D388 (#339):
   before sending.
 - **Sentry's side:** the organisation has IP storage off and scrubbing on. The text says Sentry receives the app's IP
   address with the connection and does not store it, as §7 says of PostHog.
-- **Basis:** Art. 6(1)(f).
-- **In the app:** on by default, off in Profile → Privacy → Crash reports, and nothing is sent before consent to this
-  version.
+- **The app's reports are opt-in (the owner, 2026-12-07).** Sent only if the user agrees. The question comes with
+  the agreement to this version, is off by default and can be changed any time in Profile → Privacy → Crash reports.
+  Basis: consent, Art. 6(1)(a) GDPR, and § 25(1) TDDDG for storing and reading the reports on the device. Withdrawing
+  stops sending.
+- **The servers' own reports** stay on Art. 6(1)(f): no health data, no account id, no IP, nothing on the device.
+- **Retention:** "at most 30 days after it received them" (§7a, §8), for the Developer plan (the owner, 2026-12-07).
 
 **Not fetched.** The session's WebFetch was refused for sentry.io and docs.sentry.io, so these are known only from
 search excerpts of Sentry's own pages, on 2026-12-07:
@@ -102,11 +117,13 @@ search excerpts of Sentry's own pages, on 2026-12-07:
   Framework, with the SCCs (Module 2, Module 3) where the DPF is invalid or doesn't cover a transfer.
 - **The transfers note:** https://sentry.io/astro-assets/trust/International-Data-Transfers-With-Sentry-2025-12-26.pdf
   (2025-12-26). Functional Software has self-certified to the EU-U.S. DPF, the UK Extension and the Swiss-U.S. DPF.
-- **Retention:** https://docs.sentry.io/security-legal-pii/security/data-retention-periods/
-  - errors: 30 days on Developer, 90 days on Team and Business;
-  - spans and transactions: 30 days;
+- **Retention:** https://docs.sentry.io/security-legal-pii/security/data-retention-periods/, searched again on
+  2026-12-07 (still not fetchable; see the placeholder at the top):
+  - Developer: errors 30 days, spans and transactions 30 days;
+  - Team: errors 90 days, spans 30 days; Business and Enterprise: errors 90 days, spans 30 days plus 13 months of
+    sampled spans;
   - 90 days for transactions on transaction-based billing;
-  - Business and Enterprise also keep 13 months of downsampled span data.
+  - retention is fixed at ingestion by the plan then in force, so a plan change affects only new data.
 - **Storage location:** https://docs.sentry.io/organization/data-storage-location/. Events, transactions, spans and
   their backups are kept in the chosen region. Account, organisation and project metadata, DSN keys and usage data are
   kept in the USA.
@@ -115,9 +132,9 @@ search excerpts of Sentry's own pages, on 2026-12-07:
 
 1. "Sentry states that it is certified under the EU-U.S. Data Privacy Framework (Art. 45 GDPR), and its data
    processing addendum includes the EU Standard Contractual Clauses … where the framework does not apply" (§6, §7a).
-2. "at the latest 90 days after it received them" (§7a, §8). **This is true only on the Developer or Team plan.**
-   On Business, downsampled spans are kept for 13 months and the sentence would be wrong. Confirm the plan, or tell me
-   to change the sentence.
+2. "at most 30 days after it received them" (§7a, §8; DE "höchstens 30 Tage nach dem Empfang"). True on Developer
+   only. A move to Team or higher makes it wrong for new data (errors 90 days), so a plan upgrade needs a new
+   privacy version first.
 
 **Not stated:** a retention per data type, the plan's name, and anything about Sentry's sub-processors.
 
@@ -149,15 +166,10 @@ commitment.
 
 ## Your decisions
 
-- **Crash reports on by default under §25 TDDDG.** This is the security review's blocker, and it's yours to decide.
-  - sentry-cocoa stores a report on the phone and sends it at the next start, and it reads the device model and OS
-    version. §25 TDDDG applies to that whatever the GDPR basis is.
-  - An on-by-default switch isn't consent, so the only route left is §25(2) no. 2 ("strictly necessary"), which is
-    contested for crash reporting.
-  - Your brief sets on-by-default with Art. 6(1)(f), and the text follows it. It states the fact (the report waits on
-    the iPhone until it can be sent) and makes no §25 claim.
-  - **Choose one:** keep it and let the lawyer confirm §25(2) no. 2 (then a later version can add that sentence), or
-    make crash reports opt-in in the app (#208).
+- **Decided 2026-12-07: app crash reports are opt-in.** That settles the security review's §25 TDDDG blocker. The
+  app (#208) must match the text: the question comes with the 2026-12-08 agreement, is off by default, sends
+  nothing without a yes, and Profile → Privacy → Crash reports changes it. Check #208 does exactly that before
+  this merges.
 - **The sentry-cocoa defaults to check in #208.** The text doesn't name these, and your brief doesn't settle them:
   - an installation ID used as the user ID;
   - session tracking;
@@ -166,7 +178,8 @@ commitment.
   - how long a report waits on the phone.
 
   If any of them is on, the text needs a line, or the setting goes off.
-- **The Sentry plan** (above): Developer or Team keeps "at the latest 90 days" true.
+- **The Sentry plan is Developer** (decided 2026-12-07). The text says "at most 30 days". Stay on Developer until a
+  new version says otherwise.
 - **The Anthropic contracting entity.** The excerpts name Anthropic Ireland, Limited for EEA customers. The text
   says "Anthropic, a company based in the USA".
 - **The flag row in production.** Before you merge, check read-only in the Supabase SQL editor:
@@ -211,16 +224,17 @@ New in this round (RYFT Plus, from `docs/work/2026-12-03-plus-contract/privacy-l
 
 New in this round (Sentry):
 
-19. **§25 TDDDG for a crash reporter that is on by default.** The SDK writes reports to the device and sends them on
-    the next start. Is that "strictly necessary" (§25(2) no. 2), or does it need consent, which would make it opt-in?
-20. Art. 6(1)(f) with an opt-out switch (Art. 21) as the basis for crash reports from a health app (a crash in a
-    health screen can say which screen), the balancing test for the app and the servers, or whether consent is needed.
+19. ~~§25 TDDDG for a crash reporter that is on by default.~~ **Resolved by opt-in (the owner, 2026-12-07).** The
+    app now asks for consent under § 25(1) TDDDG and Art. 6(1)(a), off by default. Kept here so the lawyer can confirm
+    that consent asked with the policy agreement (a separate question, off by default) is valid consent for both.
+20. Art. 6(1)(f) as the basis for **the servers' own** error reports (no health data, account id or IP; nothing on
+    the device), and the balancing test for them. The app's reports are now on consent, not 6(1)(f).
 21. The US transfer for Sentry: access from the USA under the DPF (Sentry's own statement) with the SCCs as fallback,
     and the metadata Sentry keeps in the USA whatever the region (account, organisation, project, DSN keys, usage).
 22. Whether a crash report (device model, OS version, stack trace, a random installation identifier from the SDK) is
     personal data at all once IP storage is off, and so whether §7a needs the rights paragraph PostHog's §7 has
     (Art. 11).
-23. Sentry's retention as a plan setting, not a contract term, and whether "at the latest 90 days" is enough.
+23. Sentry's retention as a plan setting, not a contract term, and whether "at most 30 days" (Developer) is enough.
 24. Whether the operator's internal note on a Plus grant falls under the access request (Art. 15), and how it's
     shown.
 
@@ -234,16 +248,17 @@ New in this round (Sentry):
 
 ## What you run, in order
 
-1. Merge #337 first, with its steps: the `anthropic-api-key` secret version 1, `terraform import`, and the targeted
-   plan and apply (OPERATIONS → Meal recognition → Before the merge). Wait for its `deploy.yml` to go green.
-2. Read Anthropic's DPA and retention article and Sentry's DPA, DPF statement and retention page. Confirm the Sentry
-   plan. Confirm or correct the four flagged sentences, then mark this PR ready.
-3. **Right before this merge**, in the Supabase SQL editor as `postgres`: `scripts/sql/consent_smoke_account.sql`
+1. #337 is on `main`. Check its `deploy.yml` run went green and its steps were done (the `anthropic-api-key`
+   secret version 1, `terraform import`, the targeted plan and apply; OPERATIONS → Meal recognition → Before the merge).
+2. Merge #339 (Sentry server). Then `main` is merged into this branch once more (the head architect asks for it).
+3. Read Anthropic's DPA and retention article and Sentry's DPA, DPF statement and retention page. Replace the
+   retention placeholder at the top. Confirm or correct the flagged sentences, then mark this PR ready.
+4. **Right before this merge**, in the Supabase SQL editor as `postgres`: `scripts/sql/consent_smoke_account.sql`
    with `2026-12-08` (OPERATIONS → The smoke account's consent → Forward). Merge nothing else in between.
-4. Merge, and wait for `deploy.yml` to go green.
-5. Consent in the app (the sheet opens at the next start).
-6. Then the follow-ups:
-   - the `SENTRY_DSN` config PR (#339);
+5. Merge, and wait for `deploy.yml` to go green.
+6. Consent in the app (the sheet opens at the next start).
+7. Then the follow-ups:
+   - the `SENTRY_DSN` config PR (#339's renderer accepts it once 2026-12-08 is in force);
    - the App Store Server Notifications URL;
    - testers via OPERATIONS → Meal recognition → Enable for testers. Each tester needs the 2026-12-08 consent, a birth
      year 19+ calendar years back, Plus (`nutrition.photo`) and a place on the allow-list.
@@ -256,7 +271,9 @@ New in this round (Sentry):
 
 ## Checks run
 
-- `go vet ./...`, and `go test` for `model`, `aigateway`, `nutrition/...` and `cmd/api`;
+- this round (text only, after the main merge): `go vet ./...`, `go test` for `model` and `nutrition/...`;
+  `make lint`, `make cloudrun-check`, `make check-api-doc`, `make web-test web-build`;
+- earlier rounds: `go vet ./...`, and `go test` for `model`, `aigateway`, `nutrition/...` and `cmd/api`;
 - `make lint`, `make cloudrun-check` and `make check-api-doc`;
 - `make web-test` and `make web-build`;
 - `web-e2e` runs in CI.

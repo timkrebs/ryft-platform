@@ -12397,9 +12397,13 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
     Software, Inc., EU region (Frankfurt, de.sentry.io); crash and error reports and sampled traces from the app and the
     servers; no health data, account id, e-mail or IP address; request contents and free text removed before sending;
     the organisation has IP storage off and data scrubbing on. The text adds that Sentry receives the app's IP address as
-    part of the connection and does not store it, as §7 says of PostHog. Basis Art. 6(1)(f); in the app on by default,
-    off in Profile → Privacy → Crash reports, nothing sent before the consent to this version; the servers' reports carry
-    no personal data and have no per-account switch. **Sentry's terms, only as found** (WebFetch was refused for
+    part of the connection and does not store it, as §7 says of PostHog. **The app's reports are opt-in (the owner's
+    decision of 2026-12-07, which settles the security review's §25 TDDDG blocker):** sent only on consent, asked with
+    the agreement to this version, off by default, changeable any time in Profile → Privacy → Crash reports; basis
+    Art. 6(1)(a) GDPR and § 25(1) TDDDG for storing and reading the reports on the device; withdrawal stops sending.
+    **The servers' own reports stay on Art. 6(1)(f)**: no health data, account id or IP, nothing on the device, no
+    per-account switch. **The plan is Developer** (the owner, 2026-12-07), so §7a and §8 say "at most 30 days".
+    **Sentry's terms, only as found** (WebFetch was refused for
     sentry.io and docs.sentry.io on 2026-12-07; search excerpts of Sentry's own pages only): DPA 5.1.0 (29 May 2024,
     https://sentry.io/legal/dpa/) relies on the EU-U.S. DPF with the SCCs (Modules 2 and 3) as the fallback;
     "International Data Transfers With Sentry" (26 Dec 2025) says Functional Software has self-certified to the EU-U.S.
@@ -12408,9 +12412,10 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
     downsampled spans on Business and Enterprise only; https://docs.sentry.io/organization/data-storage-location/ keeps
     events, spans and backups in the chosen region and account, organisation and project metadata, DSN keys and usage
     data in the USA. **Said:** the EU region, "Sentry states that it is certified" under the DPF (Art. 45) with the SCCs
-    where it does not apply, and "at the latest 90 days", which holds on the Developer and Team plans only. **Not said:**
-    a per-type retention, the plan's name. The owner confirms the plan and both transfer statements against the pages
-    before the PR leaves draft.
+    where it does not apply, and "at most 30 days" (Developer: errors 30 days, spans 30 days). The retention page was
+    again not fetchable on 2026-12-07 (WebFetch refused; the figure is from search excerpts of that page). **Not said:**
+    a per-type retention, the plan's name. The owner confirms the 30 days and both transfer statements against the
+    pages before the PR leaves draft; a move to a paid plan needs a new version (Team keeps errors 90 days).
   - **The analytics events of 2026-12-01 stay named in §7** (the sync events and the Quick log action): the app's
     `namingPolicyVersions` lists 2026-12-08 for `sync_triggered`, `sync_completed` and `quick_log_action`.
   - **German.** `de/privacy/2026-12-01.mdx` (a never-published draft) moves to `2026-12-08` with the same section, still

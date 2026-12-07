@@ -11,8 +11,9 @@
   per MTok (read 2026-12-07). API.md: MR1 (the market rule) and MR2 (the consent text names Anthropic). OPERATIONS →
   Meal recognition, LEGAL_CHECKLIST.
 - **Open.** The owner verifies the statements taken from search excerpts: Anthropic's DPA and retention article
-  (two sentences in §4a) and Sentry's DPA, DPF status and retention (§7a; confirm the plan is Developer or Team, or
-  the 90-day bound is wrong). `SENTRY_DSN` gets its own config PR once 2026-12-08 is in force (#339's renderer
+  (two sentences in §4a) and Sentry's DPA, DPF status and retention (§7a; the plan is Developer, so "at most 30
+  days", taken from search excerpts: the page wasn't fetchable). App crash reports are opt-in (Art. 6(1)(a), § 25(1)
+  TDDDG, off by default; the owner, 2026-12-07); the servers' own stay on Art. 6(1)(f). Main merged after #337. `SENTRY_DSN` gets its own config PR once 2026-12-08 is in force (#339's renderer
   refuses it before). `sentry-cocoa 9.36.1` joins the site's licences in the PR that moves `web/.app-ref` past app
   #208 (not here: the check reads the app at the pin). Lawyer items in the PR body. Nothing is sent to Anthropic
   until an account is on `nutrition.recognition`'s allow-list.

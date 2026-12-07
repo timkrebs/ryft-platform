@@ -141,8 +141,9 @@ only the food; Anthropic's retention and the transfer as its terms state them); 
 a dated change line. **§4b RYFT Plus** (Apple as seller and its own controller; the purchase facts RYFT keeps, the
 purchase identifier, the checks with Apple, operator grants; Art. 6(1)(b), unlinked purchases on 6(1)(f); until
 deletion, Apple's message records 30 days, unlinked purchases 60 days) and **§7a Sentry** (EU region; what the app and
-the servers send and never send; Art. 6(1)(f); on by default with the app's switch; the transfer and retention as
-Sentry's pages state them), with pointers in §§2, 3, 5, 6, 8. §7 keeps the 2026-12-01 events. No new `TODO(user)`;
+the servers send and never send; the app's reports opt-in on consent, Art. 6(1)(a) and § 25(1) TDDDG, off by
+default, asked with this version and changeable in Profile → Privacy → Crash reports; the servers' own on Art. 6(1)(f);
+the transfer, and at most 30 days on the Developer plan, as Sentry's pages state them), with pointers in §§2, 3, 5, 6, 8. §7 keeps the 2026-12-01 events. No new `TODO(user)`;
 the lawyer's items are listed in the PR, not in the text. The version joins
 `mealPhotoAIPolicies` (its first, on the Anthropic route), `NamesProfileBody` and `NamesRyftAge`; `CONNECT_MIN_POLICY_VERSION` stays
 2026-12-01 (connections unchanged). The German draft moves to 2026-12-08. Before the merge, the smoke account's
