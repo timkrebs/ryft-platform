@@ -127,8 +127,9 @@ func (h *handler) recordPhotoUsage(ctx context.Context, a store.RecognitionAdmis
 		result.InputTokens, result.OutputTokens, result.CostMicroUSD = int(reserve.InputTokens), int(reserve.OutputTokens), reserve.CostMicroUSD
 	} else if result.InputTokens > aigateway.MaxInputTokens || result.OutputTokens > aigateway.MaxTokens {
 		// Usage beyond the verified bound is the only way settlement
-		// can exceed the reservation. It means the bound is wrong.
-		h.log.ErrorContext(ctx, "meal_photo_usage_above_bound", "model", h.photoConfig.Model,
+		// can exceed the reservation. It means the bound is wrong. No
+		// context: its fields would add the account ID (D384's log rule).
+		h.log.Error("meal_photo_usage_above_bound", "model", h.photoConfig.Model,
 			"input_tokens", result.InputTokens, "output_tokens", result.OutputTokens)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)

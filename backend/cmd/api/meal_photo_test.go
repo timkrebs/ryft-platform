@@ -468,7 +468,16 @@ func TestMealPhotoD2_DraftGetRequiresBothConsents(t *testing.T) {
 			missing := rig.do(rig.user, http.MethodGet, recognitionPathPrefix+uuid.NewString(), nil)
 			expectPhotoStatus(t, missing, http.StatusNotFound, "")
 			expectPhotoStatus(t, got, http.StatusNotFound, "")
-			if got.Body.String() != missing.Body.String() {
+			// Every error body carries its own request_id; compare the rest.
+			withoutRequestID := func(body []byte) map[string]any {
+				var m map[string]any
+				if err := json.Unmarshal(body, &m); err != nil {
+					t.Fatalf("404 body is not JSON: %v", err)
+				}
+				delete(m, "request_id")
+				return m
+			}
+			if !reflect.DeepEqual(withoutRequestID(got.Body.Bytes()), withoutRequestID(missing.Body.Bytes())) {
 				t.Fatal("draft GET distinguished a retained draft from a missing one")
 			}
 		})

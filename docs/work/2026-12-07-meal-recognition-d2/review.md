@@ -45,3 +45,19 @@ CI round 2 (run 47845004442): all green, including the Postgres, pooler and smok
 ## Disposition
 A Codex fix round for B1, S2–S6, N6, N7, SR-S1, SR-S2 hardening, and the recorder move. The lead fixes the privacy
 draft, OPERATIONS (Console limit), D385 (the single-caller guarantee). N8 and SR-S2's pin are kept.
+
+## Codex r2 (last round) on 4c47518d → fixed in 07b174e2 (D387)
+- [high] Withdrawal under a rolled-back API left drafts → 0103 triggers (`consents.revoked_at` erase, invoker;
+  `users.consent_rev` rotate, definer for ingest), one SQL erasure function; draft GET checks both consents.
+  Test: `TestRecognitionLegacyHealthConsentTransactions` (origin/main SQL verbatim, as ryft_api; ingest update).
+- [medium] Beta revoked before send → recheck under the users row lock. Tests: `TestRecognitionClaimRefusesRevokedBetaAccess`,
+  `TestMealPhotoD2_BetaRevokedAfterClaim` (zero provider requests).
+- [medium] Reservation below settlement → verified bound 7,651 in + 2,048 out at configured prices, no price
+  defaults, model allow-list; no bound → 503 before admission. Tests: `TestMealPhotoInputBound`,
+  `TestMealPhotoReservationCoversUsageAtEveryCorner`, `TestMealPhotoOpenNeedsVerifiedBound`.
+- [medium] Account usage lost on a crash → tick repairs from the settled receipt before pruning. Test:
+  `TestRecognitionTickRepairsAccountUsageBeforePruning`.
+- [medium] Split nutrient fields → label+unit validated together. Test: `TestParseAnswerNutrientItems`.
+- Residual (accepted, D387): the first settlement is final (a late report after a reservation-priced settle over-counts).
+- Local: vet, gofmt, go test (Postgres tests skipped: no local DB), lint, check-api-doc, cloudrun-check, pkgmap, gitleaks.
+  `make smoke` not runnable (no container runtime): CI.

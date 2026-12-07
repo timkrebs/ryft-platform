@@ -562,7 +562,7 @@ func TestRecognitionDoesNotStoreAfterWithdrawal(t *testing.T) {
 			_, err = r.st.AdmitRecognition(t.Context(), in)
 			recognitionError(t, err, ErrConsentChanged)
 			r.counts(t, 0, 1)
-			if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=1 AND cost_micro_usd=$1`, testPhotoReserve); got != 1 {
+			if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=1 AND cost_micro_usd=12`); got != 1 {
 				t.Fatal("recording a call without a draft lost the global spend")
 			}
 		})
