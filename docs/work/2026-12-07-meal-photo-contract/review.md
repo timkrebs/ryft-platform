@@ -127,3 +127,59 @@ a connection abandoned at 45 s offers "try again" as a new request. Three follow
 Checks: `go vet ./...`, `go test ./internal/model/ ./cmd/api/`, `gofmt -l`, `make check-api-doc` and
 `scripts/pkgmap.sh --check` are green. The offline fixture part of `make check-swift` is green (contract owner); its
 live part needs a stack.
+
+## Codex r2 (the last fix round, 2026-12-07)
+
+Four findings, none disputed and none needs a redesign. All are amended in place and pinned for D2:
+
+- **[high] The dispatch marker can roll back after Vertex has the photo.** True: `sent_at` was set in the same
+  transaction that wrote to Vertex, so an abort after the write left the row looking unsent, and a second delivery
+  of the internal dispatch passed every check. **Amended:** `sent_at` becomes a **dispatch claim** (`claimed_at`),
+  committed in its own transaction before any byte leaves. The dispatch names the admission by its draft `id`, and
+  any dispatch that finds the row already claimed stops there. The final check (both grant revisions, the flag and
+  the diary gate, G1–G3) stays under the lock while the request is written. Once the claim is committed nothing is
+  rolled back. Pinned: abort after the provider received the request, then the same dispatch again, gives one
+  outbound request in total.
+- **[medium] An alpha shutoff after admission can still send.** True: the dispatch re-check left out row 3.
+  **Amended:** the claim and the final check read `nutrition.recognition` and the diary gate for the account from
+  the store. A closed gate is `404` without a `code`, with nothing sent and the count taken back. Pinned at both points.
+- **[medium] An admission without a draft keeps meal metadata past expiry.** True: the scrub and the purge were tied
+  to the draft. **Amended:** the admission row has deadlines of its own. Its echoes are cleared 24 hours after the
+  admission whether or not a draft exists, and a row without a draft is deleted 7 days after the admission. A replay
+  after 24 hours gets an `expired` tombstone. The operator export lists admission rows through the same filter.
+  Pinned: a crash and no replay.
+- **[medium] The no-resend rule conflicts with App Attest renewal.** True: row 1 refuses before anything is read.
+  **Amended:** an explicit exception for `403 app_attest_required`: renew, then send once more with the same body,
+  `client_request_id` and `ai_consent_revision`, as long as the resend starts within 45 s of the first send. The
+  no-resend rule stays for every other `403` and every `409`. Pinned: a row-1 refusal leaves no admission and no
+  count, and the resend after renewal is admitted as a first request.
+
+### Security review of the r2 amendments (security-privacy-reviewer)
+
+All four findings are closed in intent. New points:
+
+- **[high] The final check has no deadline.** A claimed row could wait on the lock past the 35 s budget. By then
+  the recovered `timeout` draft has been answered, so a later send, together with the user's "try again", sends
+  the photo twice. **Fix:** the claim and the final check also require that no draft exists yet and that the time
+  is still within the admission time plus the budget. Pinned.
+- **[medium] Two owners for the take-back, and the wrong day.** **Fix:** one owner. The count is taken back only
+  by the transaction that deletes the row, and only when that delete removed it. The row records the day it counted
+  against. A withdrawal after the claim keeps the count, and so does a final check that finds no row.
+- **[low]** State that the draft `id` is new for each admission.
+- The beta gate is not re-checked at dispatch: the reason is now stated. The Swift comment at API.md:7821 still had
+  the old no-resend rule. "Nothing is rolled back once claimed" contradicted the final check's refusal. API.md
+  listed only `409` and `404` for the final check's refusals.
+
+### Narrow re-verification of the r2 follow-ups (security-privacy-reviewer) and close-out
+
+All three points are closed: the send deadline, one owner for the take-back, and a new draft `id` for each
+admission. No blocker is left. The reviewer found two leftover contradictions in gate row 14, and the lead fixed
+both:
+
+- A `409` at dispatch counts after a withdrawal that commits after the claim.
+- A `503` is also the final check's own refusal for G1 or G2.
+
+The only remaining mentions of `sent_at` are the two history notes in D370.
+
+Checks: `go vet ./...`, `go test ./...`, `make check-api-doc` and `git diff --check` are green. Docs only, so no
+smoke run was needed.

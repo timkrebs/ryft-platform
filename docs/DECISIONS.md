@@ -11255,14 +11255,20 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   draft. **The admission** (review of D1): D2 writes an admission row, unique on the account and the
   `client_request_id`, in the same transaction as the quota count and before the request leaves; a replay while the
   first request is still being answered gets `503` with `Retry-After: 5` (nothing sent or counted), and the app keeps
-  replaying until 45 s after its first send. The row holds the account, the key, a time, `sent_at`, the draft's
+  replaying until 45 s after its first send. The row holds the account, the key, a time, the quota day it counted against, `claimed_at` (the dispatch
+  claim, below; it was `sent_at` before Codex r2 on #334), the draft's
   `id` (assigned at the admission), the request's five echoes and the revisions of the two grants that admitted it
   (Codex r1 on #334, M4); it is
   deleted with its draft (a withdrawal, the 7-day clean-up, a merge, the account's deletion), rolled back with the
-  count on a failure before anything left, and a row without a draft past the route's time budget (an instance that
+  count on a failure before the claim, and a row without a draft past the route's time budget (an instance that
   died during the call) is answered from then on as a `failed` `timeout` draft built from the row alone (its stored
-  `id` and echoes, `created_at` the admission time, the usual expiry and erasure), still counted (re-verification of
-  D1; Codex r1 M4: not from a replay's fields, which may differ). A
+  `id` and echoes, `created_at` the admission time, `expires_at` the admission time plus 24 hours, the usual erasure),
+  still counted (re-verification of
+  D1; Codex r1 M4: not from a replay's fields, which may differ). **The row has deadlines of its own** (Codex r2 on
+  #334, the third finding: a row whose draft never comes, because the instance died and the app never replayed,
+  was tied to no deadline): its echoes are cleared **24 hours after the admission** whether or not a draft exists
+  (by the clean-up, which runs at least hourly), and a row without a draft is deleted **7 days after the
+  admission**. A replay after the 24 hours gets an `expired` tombstone built from the row (no echoes). A
   missing or all-zero `client_request_id` is `422`. **The draft is
   stored only while it is still allowed** (security review of D1, D367's rule): under the account's lock, and only
   while the admission row and both grants that admitted it (the `meal_photo` AI grant and the health-data grant,
@@ -11348,24 +11354,74 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
     under the account's consent lock, the one every grant and withdrawal of either consent takes, and only while both
     grants are current. The gateway checks again at dispatch with COACH.md's bound-at-dispatch rule in full: in one
     transaction under the same lock, the admission row still exists, both grant revisions are still current and G1–G3
-    hold. The row's `sent_at` is set and the request is written on the already open connection before the lock is
-    released. Checking at the draft's store alone would come after the disclosure. **Pinned:** with
+    hold (since Codex r2 on #334 the flag and the diary gate too, and the dispatch is split into a committed claim and
+    a final check: the bullets below). Checking at the draft's store alone would come after the disclosure. **Pinned:** with
     `CONSENT_ENFORCE` `off`, `warn` and `on`, an account with a valid `meal_photo` grant and a missing health grant,
     one to an older version, or **no privacy version in force at all** (`PRIVACY_POLICY_VERSION` empty, which the
     meal writes' `n2rConsent` lets through under `off`) gets `403 consent_required`, **zero outbound requests** and
     nothing counted. A withdrawal committed between the admission and the dispatch also means zero outbound
-    requests (`409 consent_changed`, the count taken back).
-  - **The quota count and `sent_at`** (security re-review, blocker). The count is a per-account, per-day counter of
-    its own, not the admission row. While `sent_at` is unset, a failure rolls back the row and the count (`503`), and
-    a withdrawal deletes the row and takes the count back. Once `sent_at` is set, nothing is rolled back: a lost
-    `coach`, a dropped answer or a dead instance ends as a `failed` draft, counted, never a `503`. So no resend can
-    upload the photo a second time. `api` rolls back only on `coach`'s definite "not written" (the dispatch
-    transaction refused or never reached the write). **Any dispatch outcome that is unknown after the write**, such
-    as a commit that failed after the request was written, or a lost answer from `coach`, counts as sent: it becomes a
-    counted `failed` draft, never a `503`. **Pinned:** `coach` sends to Vertex, then `api` loses it, then the resend gets
+    requests (`409 consent_changed`; the count is taken back before the dispatch claim and kept after it, below).
+  - **The quota count and the dispatch claim** (security re-review, blocker; the claim since Codex r2 on #334). The
+    count is a per-account, per-day counter of its own, not the admission row; the row records the day it counted
+    against. **One owner for the take-back** (security review of r2): the count is taken back only by the
+    transaction that deletes the row, and only when that delete removed it. While the row is unclaimed, a failure
+    rolls back the row and the count (`503`), and a withdrawal deletes the row and takes the count back. Once the
+    claim is committed, **no failure rolls anything back**: a lost `coach`, a dropped answer or a dead instance ends
+    as a `failed` draft, counted, never a `503`. So no resend can upload the photo a second time. The one exception
+    is the final check's own refusal, which knows nothing left (below). `coach` does the take-back in the claim's or
+    the final check's refusing transaction. `api` never does it after `coach` was reached. It rolls back by itself
+    only when no connection to `coach` was ever made, and only while the row is unclaimed. **Any other outcome**, a
+    lost answer from `coach`, an error after the claim or a duplicate's "already claimed", counts as sent: it becomes
+    a counted `failed` draft, never a `503`. **Pinned:** `coach` sends to Vertex, then `api` loses it, then the resend gets
     the `failed` draft and no second outbound request is made.
+  - **The dispatch claim** (Codex r2 on #334, high: `sent_at` was set in the transaction that wrote to Vertex, so a
+    commit that failed after the provider had the photo left the row unsent, and a second delivery of the internal
+    dispatch passed every check). The dispatch names its admission by the draft `id`, **which is new for every
+    admission** (a re-admission of the same `client_request_id` after a rollback gets a new one), so a late delivery
+    can never claim another admission's row. **Before any byte of the photo leaves**, `coach` takes a durable,
+    single-use claim: one transaction under the account's consent lock finds the row, finds it unclaimed and
+    without a draft, checks the send deadline (below), both grant revisions, the flag and the diary gate (below) and
+    G1–G3, sets `claimed_at` and **commits**. A dispatch that finds the row claimed, or finds no row with that `id`,
+    stops there and sends nothing: a second delivery of the internal call, a retry, a second instance, a late
+    delivery after a rollback. **The final check** stays under the shared lock: a second transaction re-checks that
+    the row is still there, claimed and without a draft, the send deadline, both grant revisions, the flag and the
+    diary gate and G1–G3, and writes the request on the already open connection before it releases the lock. When
+    it refuses, nothing left: it deletes the row, takes the count back (it is the transaction that removed the row)
+    and answers `409 consent_changed` (`404` for the flag or the diary gate, `503` with `Retry-After` ≥ 60 for G1 or
+    G2, `429 recognition_quota` for G3). Once the claim is committed, its abort after the write changes nothing. A
+    withdrawal that commits after the claim deletes the row and keeps the count; the final check then finds no row,
+    sends nothing and keeps the count too (one count too many, as after a crash). A crash between the claim and the
+    final check sends nothing and still counts (the recovered `failed` draft): a count too many, never a second
+    upload. **The send deadline** (security review of r2: a claimed row waiting on the lock past the route's time
+    budget would otherwise be sent after the app was answered with the recovered `timeout` draft, and after a "try
+    again" the same photo would leave twice): the claim and the final check refuse once the admission is older than
+    the route's time budget minus D368's model timeout, so an answer or its timeout lands inside the budget. That
+    refusal sends nothing, keeps the row (it is the recovered draft's source) and keeps the count. A draft that
+    would be stored after the budget is stored as the row's `failed` `timeout` draft instead, so every replay sees
+    the same answer. **Pinned:** the final transaction aborts after the provider received the request, the same
+    dispatch is delivered again (and once from a second instance): **one outbound request in total**, and the
+    request ends as a counted draft (`failed` when the answer was lost). A crash between the claim and the final
+    check means zero outbound requests and a counted `failed` draft. The lock is held past the send deadline before
+    the claim, and separately between the claim and the final check: zero outbound requests, the replay gets the
+    counted `failed` `timeout` draft, and the user's "try again" (a new request) makes one outbound request in total.
+    A late delivery of a dispatch whose admission was rolled back, after a re-admission of the same
+    `client_request_id`, sends nothing.
+  - **The flag and the diary gate at dispatch** (Codex r2 on #334, medium: the switch contract says nothing is sent
+    while the flag is off, and the dispatch re-check left out row 3). The claim and the final check read
+    `nutrition.recognition` (its allow-list included) and the diary gate for the account from the store, never from
+    a cached config. Rows 2, 4 and 5 (the beta gate, the age, Plus) are not re-checked there: the flag is the
+    operator's switch for this feature and the one whose contract says nothing is sent while it is off. The other
+    three decide who may use the app or the feature, and each is checked on every request.
+    **Pinned:** the account is taken off the allow-list (and separately the diary gate is turned off) after the
+    admission and before the claim, and again between the claim and the final check: `404` without a `code`, zero
+    outbound requests, nothing counted.
   - **The admission row's echoes** are cleared as soon as the draft is stored. The draft holds them and its
-    tombstone drops them, so a discard does not leave them in the row for 7 days.
+    tombstone drops them, so a discard does not leave them in the row for 7 days. **A row without a draft** (Codex r2
+    on #334, medium) has the deadlines above: echoes cleared 24 hours after the admission, the row deleted 7 days
+    after it, and the operator export (D374) lists admission rows through the same filter. **Pinned:** the instance
+    dies after the admission and the app never replays. One hour after the 24 hours (the clean-up's interval) the row
+    holds no echo, and an export run then lists it without echoes. A replay after the 24 hours gets an `expired`
+    tombstone without echoes, and 7 days after the admission the row is gone.
   - **H2, no second upload without the user.** `NutritionRecognitionImagePost` gains the required
     `ai_consent_revision`: the `ai_consents.meal_photo.revision` the app read when the user took or chose the photo.
     After the replay check (a stored draft is still its `200`, which sends nothing), it must equal the account's
@@ -11373,9 +11429,16 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
     (D319's code, which every build knows) and nothing is sent or counted. Every `meal_photo` choice replaces that
     revision (D372), and **every grant or withdrawal of the health-data consent replaces it too** (the choice stays), so a resend
     from before either withdrawal can never match again, after the 7-day clean-up too. The app never resends a
-    `client_request_id` after a `403` or a `409`. A new photo needs the user's action, a new `client_request_id` and
+    `client_request_id` after a `403` or a `409`, **except `403 app_attest_required`** (Codex r2 on #334, the
+    fourth finding: App Attest's rule renews the token and sends the refused request once more, and row 1 refuses
+    before anything is read, admitted, sent or counted). After the renewal the app sends the same body, the same
+    `client_request_id` and the same `ai_consent_revision` once more, as long as that resend starts within 45 s of
+    the first send. Refused again, or past 45 s, it stops (App Attest's "refused again: stop"). Every other `403`
+    and every `409` stay without a resend. **Pinned:** a request refused at row 1 leaves no admission row and no
+    count, and the resend after renewal is admitted as a first request with one outbound request. A new photo needs the user's action, a new `client_request_id` and
     the revision read after the new grant. A grant change between the admission and the send is caught at dispatch:
-    `409 consent_changed`, nothing sent, the count rolled back with the admission. After the send, a withdrawal is
+    `409 consent_changed`, nothing sent, the count rolled back with the admission (kept after a withdrawal that commits
+    after the dispatch claim, below). After the send, a withdrawal is
     still the `403` of the stored-only-while-allowed rule, and the call counts. **Pinned:** a request admitted and sent, then a withdrawal and a new
     grant (of `meal_photo`, and separately of the health-data consent), then the same request again means
     `409 consent_changed` and zero outbound requests. The same holds after the tombstones and admission rows were
@@ -11393,7 +11456,7 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   - **M5, one `503` rule.** After any `503` on `POST …/image` the app resends the same request (same
     `client_request_id`) after `Retry-After`, as long as the resend starts within 45 s of the first send. Past that
     it stops and says "not available right now". The server sets `Retry-After: 5` for an in-flight replay, at most
-    10 for a busy decode slot or a coach not reached before `sent_at`, and **at least 60** for a closed G1 or G2, so
+    10 for a busy decode slot or a coach not reached before the claim, and **at least 60** for a closed G1 or G2, so
     the app stops at once there. The route's time budget is at most 35 s, so a crash-recovered draft can reach a
     resend inside the app's 45 s. A connection still open 45 s after the first send is abandoned and **not** resent: the app
     says "not available right now" and offers "try again" as a new request. A drop before that is resent under the
@@ -11564,7 +11627,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   through the view `GET /v1/nutrition/recognition/{id}` serves (a draft past `expires_at` as its tombstone, whether
   or not the clean-up has run; the clean-up runs at least hourly, so a draft's text is erased within an hour of its
   `expires_at`). It lists what exists at that run: open drafts with their texts, tombstones (`id`, `state`, `created_at`, `expires_at`, `meal_id`), the
-  admission rows, the AI choice per purpose and the quota counters. It also states the categories and their
+  admission rows **through the same filter** (a row older than 24 hours without its echoes, whether or not the
+  clean-up has run and whether or not it ever got a draft; Codex r2 on #334), the AI choice per purpose and the quota counters. It also states the categories and their
   retention (24 hours for a draft's text, 7 days for a tombstone; Art. 15(1)(d)). **Nothing is held back for it:**
   an access request suspends no expiry, withdrawal, discard or deletion. Holding a 24-hour suggestion longer so it
   can be reported would keep more than the published retention, and the person's own erasure wins. **Pinned (D2's
