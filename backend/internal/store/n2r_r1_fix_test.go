@@ -58,7 +58,7 @@ func TestSkippedMidnightStoredNightHasItsCoachingPlan(t *testing.T) {
 	if _, err := root.Exec(ctx, "UPDATE users SET birth_year=1990 WHERE id=$1", user); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutCoachingGoal(ctx, user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, utc("2026-08-01T12:00:00Z")); err != nil {
+	if _, err := st.PutCoachingGoal(ctx, user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, utc("2026-08-01T12:00:00Z"), GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {

@@ -16,20 +16,29 @@ func Consented(b config.Beta, u model.User) bool {
 	return u.Consent != nil && u.Consent.PolicyVersion == b.PrivacyPolicyVersion
 }
 
+// ConsentAllows reports whether the consent gate would pass without running it.
+func ConsentAllows(b config.Beta, u model.User) bool {
+	return allows(b.Consent, !Consented(b, u))
+}
+
+func allows(mode config.Mode, failed bool) bool {
+	return !failed || mode == config.ModeOff || mode == config.ModeWarn
+}
+
 // Apply runs one gate in mode for a request it would refuse when failed: off, or not
 // failed, passes; warn passes with the code in X-RYFT-Gate; on answers 403 with the code
 // and stops. Every refusal and warning is counted for service (ryft_gate_refusals_total).
 func Apply(w http.ResponseWriter, r *http.Request, mode config.Mode, failed bool, code, msg, service string) bool {
-	if mode == config.ModeOff || !failed {
-		return true
+	allowed := allows(mode, failed)
+	if mode != config.ModeOff && failed {
+		metrics.GateRefusals.WithLabelValues(code, string(mode), service).Inc()
+		if allowed {
+			w.Header().Add(httpx.GateHeader, code)
+		} else {
+			httpx.WriteCodedError(w, r, http.StatusForbidden, code, msg)
+		}
 	}
-	metrics.GateRefusals.WithLabelValues(code, string(mode), service).Inc()
-	if mode == config.ModeWarn {
-		w.Header().Add(httpx.GateHeader, code)
-		return true
-	}
-	httpx.WriteCodedError(w, r, http.StatusForbidden, code, msg)
-	return false
+	return allowed
 }
 
 // Consent is the consent gate of a request that uploads health data (a sync, an import):

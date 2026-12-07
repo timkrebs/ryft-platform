@@ -4,6 +4,7 @@ import "time"
 
 // GoalProfile holds adult coaching settings. Dates describe the user's local calendar.
 type GoalProfile struct {
+	Version        string   `json:"version"`
 	Goal           string   `json:"goal"`
 	RaceDate       *string  `json:"race_date,omitempty"`
 	HeightCM       float64  `json:"height_cm"`
@@ -16,6 +17,15 @@ type GoalProfile struct {
 	SweatSodium    *float64 `json:"sweat_na_mg_per_l,omitempty"`
 	GoalAdjustment *float64 `json:"goal_adjustment,omitempty"`
 	TrainLow       bool     `json:"train_low"`
+}
+
+// GoalProfilePreconditionFailed reports a conditional write conflict.
+type GoalProfilePreconditionFailed struct {
+	Error     string `json:"error"`
+	Code      string `json:"code"`
+	RequestID string `json:"request_id"`
+	// An outer nil omits current. An inner nil encodes an absent profile as null.
+	Current **GoalProfile `json:"current,omitempty"`
 }
 
 // PlannedSession supplies today's intended work even before any device has synced.

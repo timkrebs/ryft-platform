@@ -15,6 +15,7 @@ import (
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 func TestCoachDecisionsRoute(t *testing.T) {
@@ -126,7 +127,7 @@ func newCoachVectorRig(t *testing.T, recovery int, heavy bool) coachVectorRig {
 		t.Fatal(err)
 	}
 	fat := 25.
-	if _, err := r.st.PutCoachingGoal(t.Context(), v.user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 180, BodyFatPct: &fat}, v.day.AddDate(0, 0, -30)); err != nil {
+	if _, err := r.st.PutCoachingGoal(t.Context(), v.user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 180, BodyFatPct: &fat}, v.day.AddDate(0, 0, -30), store.GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	for n := 0; n <= 29; n++ {

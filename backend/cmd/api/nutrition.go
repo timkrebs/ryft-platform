@@ -126,6 +126,10 @@ func (h *handler) nutritionGate(fn http.HandlerFunc) http.HandlerFunc {
 	return h.nutritionAccess(true, fn)
 }
 
+func nutritionPilotEnabled(all []model.FeatureFlag, user uuid.UUID) bool {
+	return flags.Enabled(all, model.FlagNutrition, user)
+}
+
 func (h *handler) nutritionAccess(advancedOnly bool, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if info := httpx.Info(r.Context()); info != nil && r.Pattern != "" {
@@ -137,7 +141,7 @@ func (h *handler) nutritionAccess(advancedOnly bool, fn http.HandlerFunc) http.H
 			nutritionAnswer(w, r, 0, nil, err)
 			return
 		}
-		pilot := flags.Enabled(all, model.FlagNutrition, user.ID)
+		pilot := nutritionPilotEnabled(all, user.ID)
 		if !pilot && (advancedOnly || !flags.Enabled(all, model.FlagNutritionDiary, user.ID)) {
 			httpx.NotFound(w, r)
 			return
@@ -339,18 +343,22 @@ func (h *handler) dailyNutrition(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) n2rConsent(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		consent := h.beta
-		if consent.PrivacyPolicyVersion != "" {
-			if store.NutritionPilotGrant(userOf(r).Consent, consent.PrivacyPolicyVersion) != nil {
-				next(w, r)
-				return
-			}
-			consent.Consent = config.ModeOn
-		}
-		if gate.Consent(w, r, consent, userOf(r), "api") {
+		user := userOf(r)
+		if gate.Consent(w, r, h.n2rConsentPolicy(user), user, "api") {
 			next(w, r)
 		}
 	}
+}
+
+func (h *handler) n2rConsentPolicy(user model.User) config.Beta {
+	consent := h.beta
+	if consent.PrivacyPolicyVersion != "" {
+		consent.Consent = config.ModeOn
+		if store.NutritionPilotGrant(user.Consent, consent.PrivacyPolicyVersion) != nil {
+			consent.Consent = config.ModeOff
+		}
+	}
+	return consent
 }
 
 func (h *handler) getN2RProfile(w http.ResponseWriter, r *http.Request) {

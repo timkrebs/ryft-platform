@@ -44,7 +44,7 @@ func TestFrozenPlanDoesNotOutliveTheKillSwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 		// No body fat: availability stays UNKNOWN, so only the readiness can move the plan.
-		if _, err := st.PutCoachingGoal(ctx, u, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, utc("2026-11-17T08:00:00Z")); err != nil {
+		if _, err := st.PutCoachingGoal(ctx, u, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, utc("2026-11-17T08:00:00Z"), GoalProfilePrecondition{}); err != nil {
 			t.Fatal(err)
 		}
 		exec(`INSERT INTO recovery_checkins(user_id,wake_date,bedtime,wake_time,tz_offset_sec,perceived_sleep_quality,perceived_freshness,

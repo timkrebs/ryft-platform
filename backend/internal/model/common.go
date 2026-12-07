@@ -7,6 +7,8 @@ const (
 	// CodeConsentChanged: 409 on POST /v1/me/consent when a grant or a withdrawal of the account committed after the
 	// request read it (D319): nothing was recorded. The app reads GET /v1/me again; the user agrees again if needed.
 	CodeConsentChanged = "consent_changed"
+	// CodePreconditionFailed: 412 on a conditional goal-profile replacement or opt-out (D381).
+	CodePreconditionFailed = "precondition_failed"
 	// CodeImportInProgress: POST /v1/train/import while another import of the account
 	// runs (429, Retry-After: 10; D129).
 	CodeImportInProgress = "import_in_progress"

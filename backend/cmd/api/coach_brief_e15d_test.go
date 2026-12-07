@@ -15,6 +15,7 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
 	"github.com/timkrebs/ryft/internal/scoring"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // E15d (docs/SCORING.md → the brief's vectors; docs/API.md → GET /v1/coach/brief): the fuel gate is open on two
@@ -62,7 +63,7 @@ func TestCoachBriefE15dGateOpenAvailabilityOnIncompleteLogs(t *testing.T) {
 	// 186 cm: resting energy 1,704.5 kcal, so the plan's reference lands near the vector's 2,300 (margin 345).
 	fatPercent := 25.0
 	if _, err := rig.st.PutCoachingGoal(ctx, u,
-		model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 186, BodyFatPct: &fatPercent}, rig.now.AddDate(0, 0, -14)); err != nil {
+		model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 186, BodyFatPct: &fatPercent}, rig.now.AddDate(0, 0, -14), store.GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 

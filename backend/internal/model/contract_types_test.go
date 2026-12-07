@@ -245,4 +245,6 @@ var contractTypes = map[string]reflect.Type{
 	"NutritionRecognitionCandidate":   reflect.TypeOf(NutritionRecognitionCandidate{}),
 	"NutritionRecognitionConfirm":     reflect.TypeOf(NutritionRecognitionConfirm{}),
 	"NutritionRecognitionConfirmItem": reflect.TypeOf(NutritionRecognitionConfirmItem{}),
+
+	"GoalProfilePreconditionFailed": reflect.TypeOf(GoalProfilePreconditionFailed{}),
 }

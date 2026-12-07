@@ -285,7 +285,7 @@ func newSickModeRig(t *testing.T) sickModeRig {
 	if _, err := st.PutN2RProfile(ctx, athlete, model.N2RProfile{Sex: "unspecified", BodyMassKG: 70, ExpectedBedtime: "23:15"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutCoachingGoal(ctx, athlete, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 178}, r.now.AddDate(0, 0, -3)); err != nil {
+	if _, err := st.PutCoachingGoal(ctx, athlete, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 178}, r.now.AddDate(0, 0, -3), GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	insertStatusFixtures(t, st, athlete, []periodFixture{{model.StatusSick, r.day, r.day}})

@@ -279,7 +279,7 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 		return h, err
 	}
 	h.Workouts = slices.DeleteFunc(h.Workouts, func(w model.Workout) bool { return w.End.After(asOf) })
-	coaching, err := readCoachingProfile(ctx, tx, user, false)
+	coaching, err := readCoachingState(ctx, tx, user, false)
 	if err != nil {
 		return h, err
 	}

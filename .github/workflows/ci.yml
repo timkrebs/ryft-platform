@@ -258,6 +258,17 @@ jobs:
       - run: |
           mkdir -p coverage
           go test -race -count=1 -coverprofile=coverage/coverage.out ./...
+      # The goal-profile precondition tests (D381) by name, so the log shows they ran against the
+      # Postgres above and passed; a skip (no RYFT_TEST_POSTGRES_URL) fails the step.
+      - name: Goal-profile precondition tests, named
+        shell: bash
+        run: |
+          go test -count=1 -v -run '^(TestGoalProfile|TestCoachingGoalProfile)' ./cmd/api/ ./internal/store/ \
+            | tee "$RUNNER_TEMP/goal-profile.log"
+          if grep -q -- '--- SKIP' "$RUNNER_TEMP/goal-profile.log"; then
+            echo "::error title=goal-profile tests::a goal-profile test skipped"
+            exit 1
+          fi
       - name: Nutrition ETL fixtures and PostgreSQL COPY
         working-directory: scripts/etl
         run: |
