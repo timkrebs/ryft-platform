@@ -1,0 +1,10 @@
+{"Action":"start","Package":"github.com/timkrebs/ryft/internal/example"}
+{"Action":"run","Package":"github.com/timkrebs/ryft/internal/example","Test":"TestFailure"}
+{"Action":"output","Package":"github.com/timkrebs/ryft/internal/example","Test":"TestFailure","Output":"test assertion failed\n"}
+{"Action":"fail","Package":"github.com/timkrebs/ryft/internal/example","Test":"TestFailure","Elapsed":0.02}
+{"Action":"fail","Package":"github.com/timkrebs/ryft/internal/example","Elapsed":12}
+{"Action":"start","Package":"github.com/timkrebs/ryft/internal/panic"}
+{"Action":"output","Package":"github.com/timkrebs/ryft/internal/panic","Output":"panic: test timed out\nrunning tests:\n"}
+{"Action":"fail","Package":"github.com/timkrebs/ryft/internal/panic","Elapsed":3}
+{"Action":"build-output","ImportPath":"github.com/timkrebs/ryft/internal/broken","Output":"undefined: example\n"}
+{"Action":"build-fail","ImportPath":"github.com/timkrebs/ryft/internal/broken"}

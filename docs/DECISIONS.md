@@ -12031,3 +12031,16 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   database with per-test schemas (the migrations name `public`); dropping `-race` (it finds real races).
 - **Rollback.** Revert the PR; the helpers go back to migrating per test. A local server keeps one
   `ryft_tmpl_*` database per migration set; dropping them is safe.
+
+## D383 — One template lock per Postgres cluster and an unfinished test report (CI, 2026-12-07)
+- **Template initialization (amends D382).** Every builder connects to the same maintenance database
+  (`postgres`) for its session advisory lock. The session holds the lock from the existence check through
+  the orphan sweep and publication by rename, even when callers use different admin databases. The sweep
+  force-drops abandoned build databases and reports any drop error. A process still caches its own failed
+  build (with one cluster-wide lock it is not a race with another run), so a broken migration fails every
+  test at once instead of re-running the build per test. `TestConcurrentTemplateAcrossAdminDatabases`
+  starts two initialisations from two admin databases on one server, both queued on the lock, and wants one
+  template and no leftover build (it uses a template name of its own, never the shared one).
+- **Test timings (amends D382).** The parser tracks package starts and test runs until their terminal events.
+  At end of input it lists unfinished packages and tests with up to 4,000 characters of output each in both
+  the step log and the job summary. Complete events before a truncated final line still count.
