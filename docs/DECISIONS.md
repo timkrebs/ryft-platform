@@ -12287,3 +12287,71 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   clarifications of an `unclear` answer. Product names (`7up`, `Snickers 50g`, `Vitamin B12`) stay clean, as the
   fixtures pin.
 - **Rollback.** Revert the commits. Migration 0103 is still unapplied at that point.
+
+## D387 — D2's withdrawal effects live in the database; the reservation is a verified upper bound; beta at dispatch; the tick repairs account usage (D2, Codex r2 on #337, 2026-12-07)
+
+- **Context.** Codex's second (and last) review of #337 found one high and four mediums. The high: draft erasure and
+  the meal-photo revision rotation ran only in the D2 Go handler, so after 0103 a rollback to the pre-D2 API could
+  withdraw health consent and leave drafts, and the draft `GET` didn't check consent. The mediums: beta access was
+  checked only at request entry; the reservation priced a 3,300-token estimate that settlement could exceed; a crash
+  between the global and the account usage commits lost the account entry; a nutrient split across label, quantity
+  and unit passed validation. 0103 is still unapplied, so it changes in place.
+- **Withdrawal in the database.**
+  - `public.erase_meal_photo_recognition(uuid)` is the one implementation of the erasure. It deletes the admissions
+    (cascading to drafts), refunds the quota of unclaimed ones and releases their attempts through
+    `public.release_meal_photo_recognition_spend(uuid[])` (attempts, then month rows, in id order). Go's
+    `eraseRecognition` calls it.
+  - A trigger `AFTER UPDATE OF revoked_at ON consents` (health, `NULL` → set) runs it in the withdrawal's own
+    transaction. It locks the `users` row first, the row the pre-D2 transaction bumps next. It is security invoker:
+    only `ryft_api` (and the migration owner) can update `consents.revoked_at`.
+  - A trigger `AFTER UPDATE OF consent_rev ON users` rotates the meal-photo revision on every health grant and
+    withdrawal, in every API revision (D319 bumps `consent_rev` in both). It is `SECURITY DEFINER` with an empty
+    `search_path`, because `ryft_ingest` has table-level `UPDATE` on `users` and no grant on `ai_consents`. `EXECUTE`
+    is revoked from `PUBLIC`, `anon`, `authenticated` and `service_role`.
+  - Go no longer rotates or erases in `GrantConsent`/`RevokeConsent`, except a withdrawal with no active grant, which
+    the `revoked_at` trigger can't see. It still erases.
+  - The draft `GET` reads the health consent, the meal-photo AI choice and the draft in one repeatable-read snapshot.
+    Without the current health consent or a `granted` choice, it gives the same `404` as a missing draft.
+  - A test runs origin/main's withdrawal and grant statements verbatim, as `ryft_api`, against 0103. Another shows
+    that `ryft_ingest`'s update of `users` still succeeds.
+- **Beta at dispatch.** With `BETA_GATE=on`, the claim and the final check read `beta_access_at` under the `users`
+  row lock (`FOR SHARE`). They now take that lock before the admission row, the same order as the withdrawal trigger.
+  A revocation is a definite refusal: `403 invite_required`, nothing sent, the quota refunded and the reservation
+  released.
+- **The reservation is a verified upper bound** (`aigateway.MaxInputTokens` = 7,651, plus `MaxTokens` = 2,048 of
+  output).
+  - **The image.** Intake caps the long edge at 1568 px, so the image is at most 1568 × 1568 px. At the provider's
+    documented (w × h) / 750 tokens, that is 3,279 tokens. The bound doesn't rely on the provider's own downscaling.
+  - **The text.** A token covers at least one byte, so the bound counts the UTF-8 bytes of the system prompt, the
+    longest user hint over every accepted language and market, and the schema: 3,348.
+  - **The framing.** A named allowance of 1,024 tokens covers message framing and the structured-output
+    instructions.
+  - **The test.** `TestMealPhotoInputBound` recomputes all three parts from the real values and fails when the prompt
+    outgrows the constant.
+  - **Refusal without a bound.** A bound exists only for an allow-listed model (`claude-haiku-5-5`; D0 measured
+    ~3,100 input tokens) with both prices configured. The prices have no defaults. Without a bound, `Open()` reports
+    the route closed and the request is refused with `503` before admission (no quota, no reservation). Production
+    ships with empty prices and calls off.
+  - **Settlement.** It charges the provider's reported cost; without a report, the reservation. Usage within the
+    bound can't exceed the reservation, and a test checks the corners. Reported usage above the bound would mean the
+    bound is wrong. It is still charged in full, so the ledger never understates, and the API logs
+    `meal_photo_usage_above_bound` at error level.
+  - **The reservation at a sample price.** At $1 input and $5 output per million tokens (a Haiku-class price; the
+    owner sets the real one), it is 7,651 + 10,240 = 17,891 micro-USD, about $0.018 per call.
+- **Account usage repair on the tick.**
+  - Settlement stores the charged token counts on the attempt. The attempt has no account column, so this is no
+    personal data.
+  - The tick runs after the sweep and before pruning. For every surviving admission whose attempt is `settled` and
+    whose account usage is missing, it records the usage from the receipt.
+  - `account_usage_recorded` on the attempt and `usage_recorded` on the admission make the repair idempotent against a
+    second tick and a client replay.
+  - An admission and its settled attempt aren't pruned while the account usage is pending.
+- **The nutrient filter** checks the label, quantity and unit together. A nutrient-only label (`carbohydrates`,
+  `total fat`, `Eiweiß`, `davon Zucker`, `kcal`, …) with grams makes the answer invalid. Food names that hold a
+  nutrient word stay valid: `protein bar`, `sugar snap peas`, `Eiweißbrot`, `Fettuccine`. Plain `sugar`/`Zucker` and
+  `salt`/`Salz` are foods.
+- **Accepted residual.** The first settlement is final. If a provider report arrives after the sweep or the recovery
+  path already settled an attempt at its reservation, the reservation stays the charge. That can only over-count,
+  never under-count. Repricing would need an idempotent adjustment to both ledgers.
+- **Rollback.** Revert the commits; 0103 is still unapplied. After 0103 has applied, an API rollback keeps the
+  database triggers, which is the point of this decision.

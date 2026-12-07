@@ -11,7 +11,12 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-const testPhotoReserve = 50
+// The configured sample prices are $0.10/$0.50 per million tokens.
+const (
+	testPhotoReserve     = 1790
+	testPhotoInputBound  = 7651
+	testPhotoOutputBound = 2048
+)
 
 func (r recognitionFixture) spend(t *testing.T, calls, cost, reserved int64) {
 	t.Helper()
@@ -108,7 +113,7 @@ func TestRecognitionReservationMustFitRemainingBalance(t *testing.T) {
 	in := r.input(t)
 	in.CeilingMicroUSD = testPhotoReserve + 11
 	recognitionCeiling(t, r.st.CheckRecognitionQuota(t.Context(), RecognitionQuotaInput{
-		UserID: r.user, PhotoLimit: 20, UnsupportedLimit: 20, CeilingMicroUSD: in.CeilingMicroUSD, ReserveMicroUSD: in.ReserveMicroUSD,
+		UserID: r.user, PhotoLimit: 20, UnsupportedLimit: 20, CeilingMicroUSD: in.CeilingMicroUSD, ReserveMicroUSD: in.Reservation.CostMicroUSD,
 	}))
 	_, err := r.st.AdmitRecognition(t.Context(), in)
 	recognitionCeiling(t, err)
@@ -223,7 +228,7 @@ func TestRecognitionUnclaimedRefusalsRefundSpend(t *testing.T) {
 	}
 }
 
-func TestRecognitionSettlementChargesActualCostAboveReservation(t *testing.T) {
+func TestRecognitionSettlementStaysWithinCeiling(t *testing.T) {
 	r := recognitionTest(t, true, true)
 	in := r.input(t)
 	in.CeilingMicroUSD = testPhotoReserve
@@ -235,10 +240,97 @@ func TestRecognitionSettlementChargesActualCostAboveReservation(t *testing.T) {
 	recognitionOK(t, r.st.FinalCheckRecognition(t.Context(), claim, nil, func(context.Context) error { return nil }))
 
 	usage := recognitionTestUsage(a.AdmittedAt)
-	usage.CostMicroUSD = testPhotoReserve + 1
+	usage.InputTokens = testPhotoInputBound
+	usage.OutputTokens = testPhotoOutputBound
+	usage.CostMicroUSD = testPhotoReserve
 	recognitionOK(t, r.st.RecordRecognitionAttemptUsage(t.Context(), a, usage))
 	r.spend(t, 1, usage.CostMicroUSD, 0)
+	if count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND cost_micro_usd<=$1`,
+		in.CeilingMicroUSD) != 1 {
+		t.Fatal("usage within the bounds exceeded the ceiling")
+	}
 	in.Request.ClientRequestID = uuid.New()
 	_, err := r.st.AdmitRecognition(t.Context(), in)
 	recognitionCeiling(t, err)
+}
+
+func TestRecognitionTickRepairsAccountUsageBeforePruning(t *testing.T) {
+	for _, scenario := range []string{"settled receipt", "settled receipt past retention", "swept armed attempt"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := recognitionTest(t, true, true)
+			in := r.input(t)
+			a := r.admit(t, in)
+			claim := r.dispatch(a)
+			recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
+			recognitionOK(t, r.st.FinalCheckRecognition(t.Context(), claim, nil, func(context.Context) error { return nil }))
+
+			want := recognitionTestUsage(a.AdmittedAt)
+			now := a.AdmittedAt.Add(RecognitionBudget + 2*time.Minute)
+			if scenario == "swept armed attempt" {
+				want = in.Reservation
+			} else {
+				// Stop after the global transaction, at the same boundary as a
+				// process crash, without calling the account usage recorder.
+				tx, err := r.db.Begin(t.Context())
+				recognitionOK(t, err)
+				defer func() { _ = tx.Rollback(t.Context()) }()
+				settled, err := settleRecognitionSpend(t.Context(), tx, a.AttemptID, &want)
+				recognitionOK(t, err)
+				if !settled {
+					t.Fatal("global charge did not settle")
+				}
+				recognitionOK(t, tx.Commit(t.Context()))
+			}
+			if scenario == "settled receipt past retention" {
+				now = a.AdmittedAt.Add(recognitionRetention + time.Hour)
+			}
+			assertUsage := func(calls int64) {
+				t.Helper()
+				export, err := r.st.RecognitionExport(t.Context(), r.user, now)
+				recognitionOK(t, err)
+				if calls == 0 && len(export.Usage) == 0 {
+					return
+				}
+				if len(export.Usage) != 1 || export.Usage[0].Calls != calls ||
+					export.Usage[0].CostMicroUSD != want.CostMicroUSD ||
+					export.Usage[0].InputTokens != want.InputTokens || export.Usage[0].OutputTokens != want.OutputTokens {
+					t.Fatalf("usage = %+v, want %d call(s) with %d input, %d output and %d micro-USD",
+						export.Usage, calls, want.InputTokens, want.OutputTokens, want.CostMicroUSD)
+				}
+			}
+			assertUsage(0)
+			out, err := r.st.CleanUpRecognition(t.Context(), now)
+			recognitionOK(t, err)
+			assertUsage(1)
+			if out.RepairedUsage != 1 {
+				t.Fatalf("tick repaired %d calls, want one", out.RepairedUsage)
+			}
+			r.spend(t, 1, want.CostMicroUSD, 0)
+			if scenario == "settled receipt past retention" {
+				if out.DeletedAdmissions != 1 || out.DeletedAttempts != 1 {
+					t.Fatalf("cleanup pruned admissions/attempts = %d/%d, want 1/1", out.DeletedAdmissions, out.DeletedAttempts)
+				}
+			} else {
+				again, err := r.st.CleanUpRecognition(t.Context(), now)
+				recognitionOK(t, err)
+				if again.RepairedUsage != 0 {
+					t.Fatalf("second tick repaired %d calls, want zero", again.RepairedUsage)
+				}
+				assertUsage(1)
+				_, inflight, found, err := r.replay(t, in.Request.ClientRequestID, now)
+				recognitionOK(t, err)
+				if inflight || !found {
+					t.Fatal("replay did not find the recovered request")
+				}
+				assertUsage(1)
+				now = now.Add(recognitionRetention + time.Hour)
+			}
+			_, err = r.st.CleanUpRecognition(t.Context(), now)
+			recognitionOK(t, err)
+			assertUsage(1)
+			if count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1`, a.ID) != 0 {
+				t.Fatal("past-retention admission was not pruned")
+			}
+		})
+	}
 }

@@ -114,7 +114,8 @@ CALLBACK_BASE = "https://api.ryftlab.de"
 CONNECT_API = {"CONNECT_GARMIN_USER_CAP": None, "CONNECT_CALLBACK_BASE": CALLBACK_BASE}
 # Only api serves meal-photo recognition (D384). Its plain settings come from config.env.
 MEAL_PHOTO_ENV = {"MEAL_PHOTO_PROVIDER": None, "MEAL_PHOTO_MODEL": None,
-                  "MEAL_PHOTO_MODEL_CALLS": None, "MEAL_PHOTO_MONTHLY_CEILING_USD": None}
+                  "MEAL_PHOTO_MODEL_CALLS": None, "MEAL_PHOTO_MONTHLY_CEILING_USD": None,
+                  "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK": None, "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK": None}
 PLAIN = {
     "api": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_API, **MEAL_PHOTO_ENV, "ADMIN_WEB_ORIGINS": "https://ryftlab.de",
             "APPLE_TEAM_ID": "M77SKHKG63", "APPLE_KEY_ID": None, "APPLE_CLIENT_ID": "dev.timkrebs.ryft",

@@ -14,23 +14,33 @@ import (
 // CleanUpResult counts recognition records reconciled, erased or reduced to tombstones.
 type CleanUpResult struct {
 	ExpiredDrafts, ClearedAdmissions, DeletedAdmissions, DeletedQuota int64
-	SettledAttempts, ReleasedAttempts, DeletedAttempts                int64
+	SettledAttempts, ReleasedAttempts, DeletedAttempts, RepairedUsage int64
 }
 
 // CleanUpRecognition reconciles abandoned spend and erases expired content.
 // Reconcile first in a separate transaction: a delay erasing personal records
 // should not hold the monthly ledger or prevent recovery of a charge.
 func (s *Store) CleanUpRecognition(ctx context.Context, now time.Time) (CleanUpResult, error) {
-	spend, spendErr := s.sweepRecognitionSpend(ctx, now)
-	out := spend
+	out, spendErr := s.sweepRecognitionSpend(ctx, now)
+	repaired, repairErr := s.repairRecognitionUsage(ctx)
+	out.RepairedUsage = repaired
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		cutoff := now.Add(-recognitionRetention)
-		// Take the admission row before its draft, in the same order as replay
-		// and store. A draft can have been created after the admission.
-		tag, err := tx.Exec(ctx, `DELETE FROM nutrition_recognition_admissions a WHERE a.id IN (
-			SELECT id FROM nutrition_recognition_drafts WHERE created_at<=$1
-			UNION ALL SELECT id FROM nutrition_recognition_admissions WHERE NOT drafted AND admitted_at<=$1
-		) AND (a.admitted_at<=$1 OR a.drafted)`, cutoff)
+		// Take the admission row before its draft, as replay and store do.
+		// Keep the receipt and admission together while accounting is pending,
+		// including when an earlier cleanup phase fails or skips a lock.
+		tag, err := tx.Exec(ctx, `WITH prunable AS MATERIALIZED (
+			SELECT a.id FROM nutrition_recognition_admissions a
+			WHERE a.id IN (
+				SELECT id FROM nutrition_recognition_drafts WHERE created_at<=$1
+				UNION ALL SELECT id FROM nutrition_recognition_admissions WHERE NOT drafted AND admitted_at<=$1
+			) AND (a.admitted_at<=$1 OR a.drafted)
+			AND (a.usage_recorded OR NOT EXISTS (
+				SELECT 1 FROM model_spend_attempts s WHERE s.id=a.attempt_id AND s.state IN ('reserved','armed','settled')
+			))
+			ORDER BY a.id FOR UPDATE OF a SKIP LOCKED
+		)
+		DELETE FROM nutrition_recognition_admissions a USING prunable p WHERE a.id=p.id`, cutoff)
 		if err != nil {
 			return err
 		}
@@ -53,12 +63,74 @@ func (s *Store) CleanUpRecognition(ctx context.Context, now time.Time) (CleanUpR
 			return err
 		}
 		out.DeletedQuota = tag.RowsAffected()
-		return nil
+		tag, err = tx.Exec(ctx, `WITH prunable AS MATERIALIZED (
+			SELECT s.id FROM model_spend_attempts s
+			WHERE s.purpose='meal_photo' AND s.state IN ('settled','released') AND s.settled_at<=$1
+			AND (s.state='released' OR NOT EXISTS (
+				SELECT 1 FROM nutrition_recognition_admissions a WHERE a.attempt_id=s.id AND NOT a.usage_recorded
+			))
+			ORDER BY s.id FOR UPDATE OF s SKIP LOCKED
+		)
+		DELETE FROM model_spend_attempts s USING prunable p WHERE s.id=p.id`, cutoff)
+		out.DeletedAttempts = tag.RowsAffected()
+		return err
 	})
+	return out, errors.Join(spendErr, repairErr, err)
+}
+
+// Sweep commits before repair takes account locks. A second tick can see the
+// same candidates, so read the pending admissions again under their row locks.
+func (s *Store) repairRecognitionUsage(ctx context.Context) (int64, error) {
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT a.user_id FROM nutrition_recognition_admissions a
+		JOIN model_spend_attempts s ON s.id=a.attempt_id
+		WHERE s.purpose='meal_photo' AND s.state='settled' AND NOT s.account_usage_recorded AND NOT a.usage_recorded
+		ORDER BY a.user_id`)
 	if err != nil {
-		return spend, errors.Join(spendErr, err)
+		return 0, err
 	}
-	return out, spendErr
+	users, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return 0, err
+	}
+	var repaired int64
+	var failures error
+	for _, user := range users {
+		var n int64
+		err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR KEY SHARE SKIP LOCKED`, user)
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			rows, err := tx.Query(ctx, `SELECT a.id,a.attempt_id,a.write_started_at FROM nutrition_recognition_admissions a
+				WHERE a.user_id=$1 AND NOT a.usage_recorded AND EXISTS (
+					SELECT 1 FROM model_spend_attempts s WHERE s.id=a.attempt_id AND s.purpose='meal_photo' AND s.state='settled'
+				) ORDER BY a.id FOR NO KEY UPDATE OF a SKIP LOCKED`, user)
+			if err != nil {
+				return err
+			}
+			pending, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (RecognitionAdmission, error) {
+				a := RecognitionAdmission{UserID: user}
+				err := row.Scan(&a.ID, &a.AttemptID, &a.writeStartedAt)
+				return a, err
+			})
+			if err != nil {
+				return err
+			}
+			for _, a := range pending {
+				if err := recordRecognitionAccountUsage(ctx, tx, a); err != nil {
+					return err
+				}
+			}
+			n = int64(len(pending))
+			return nil
+		})
+		if err != nil {
+			failures = errors.Join(failures, err)
+		} else {
+			repaired += n
+		}
+	}
+	return repaired, failures
 }
 
 // AIConsentChoiceExport is one recorded decision for one AI purpose.

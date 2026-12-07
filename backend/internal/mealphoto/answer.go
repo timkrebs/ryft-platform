@@ -112,6 +112,9 @@ func (item wireItem) validate() (Item, bool) {
 	if !validLabel || label == "" || item.Quantity <= 0 || math.IsNaN(item.Quantity) || math.IsInf(item.Quantity, 0) {
 		return Item{}, false
 	}
+	if (isMass(item.Unit) || isEnergyWord(item.Unit)) && isNutrientOnlyLabel(label) {
+		return Item{}, false
+	}
 	assumptions, validAssumptions := normalizeTexts(item.Assumptions)
 	alternatives, validAlternatives := normalizeTexts(item.Alternatives)
 	if !validAssumptions || !validAlternatives || !slices.Contains(allowedUnits[:], item.Unit) {

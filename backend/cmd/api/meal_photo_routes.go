@@ -113,7 +113,7 @@ func (h *handler) getRecognition(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	draft, err := h.st.RecognitionDraft(r.Context(), userOf(r).ID, id, time.Now())
+	draft, err := h.st.RecognitionDraft(r.Context(), userOf(r).ID, id, time.Now(), h.beta.PrivacyPolicyVersion)
 	if err != nil {
 		h.photoError(w, r, err)
 		return

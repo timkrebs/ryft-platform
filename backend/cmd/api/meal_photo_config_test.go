@@ -31,6 +31,9 @@ func TestMealPhotoD2_ConfigWithoutKeyClosesRoute(t *testing.T) {
 		if key == "MEAL_PHOTO_MONTHLY_CEILING_USD" {
 			return "1"
 		}
+		if key == "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK" || key == "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK" {
+			return "1"
+		}
 		return ""
 	})
 	if err != nil || !errors.Is(cfg.gateway.Open(), aigateway.ErrRouteClosed) || cfg.gateway.MonthlyCeilingMicroUSD != 1_000_000 {

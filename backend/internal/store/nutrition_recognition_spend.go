@@ -42,7 +42,7 @@ func checkRecognitionCeiling(ctx context.Context, tx pgx.Tx, now time.Time, mont
 
 // The caller holds the account advisory lock. The conditional update serializes
 // reservations across all accounts without holding the month lock during egress.
-func reserveRecognitionSpend(ctx context.Context, tx pgx.Tx, now time.Time, id uuid.UUID, ceiling, amount int64) error {
+func reserveRecognitionSpend(ctx context.Context, tx pgx.Tx, now time.Time, id uuid.UUID, ceiling int64, reservation RecognitionUsage) error {
 	if ceiling <= 0 {
 		return recognitionCeilingLimit(now)
 	}
@@ -55,15 +55,16 @@ func reserveRecognitionSpend(ctx context.Context, tx pgx.Tx, now time.Time, id u
 	var reserved int64
 	err := tx.QueryRow(ctx, `UPDATE model_spend_monthly SET reserved_micro_usd=reserved_micro_usd+$3::bigint
 		WHERE purpose=$1 AND month=$2::date AND cost_micro_usd::numeric + reserved_micro_usd + $3::bigint <= $4::bigint
-		RETURNING reserved_micro_usd`, model.AIPurposeMealPhoto, month, amount, ceiling).Scan(&reserved)
+		RETURNING reserved_micro_usd`, model.AIPurposeMealPhoto, month, reservation.CostMicroUSD, ceiling).Scan(&reserved)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return recognitionCeilingLimit(now)
 	}
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO model_spend_attempts (id,purpose,month,reserved_micro_usd,state,created_at)
-		VALUES ($1,$2,$3::date,$4,'reserved',$5)`, id, model.AIPurposeMealPhoto, month, amount, now)
+	_, err = tx.Exec(ctx, `INSERT INTO model_spend_attempts (id,purpose,month,reserved_micro_usd,state,created_at,input_tokens,output_tokens)
+		VALUES ($1,$2,$3::date,$4,'reserved',$5,$6,$7)`, id, model.AIPurposeMealPhoto, month,
+		reservation.CostMicroUSD, now, reservation.InputTokens, reservation.OutputTokens)
 	return err
 }
 
@@ -88,24 +89,30 @@ func releaseRecognitionSpend(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) er
 	if len(ids) == 0 {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `WITH changed AS (
-		UPDATE model_spend_attempts SET state='released', settled_at=clock_timestamp()
-		WHERE id=ANY($1::uuid[]) AND state IN ('reserved','armed')
-		RETURNING purpose, month, reserved_micro_usd, cost_micro_usd
-	)`+reconcileRecognitionSpend+` SELECT count(*) FROM changed`, ids)
+	_, err := tx.Exec(ctx, `SELECT public.release_meal_photo_recognition_spend($1::uuid[])`, ids)
 	return err
 }
 
-// A larger actual charge is recorded in full and can take spend over the
-// ceiling by the difference between the actual charge and the estimate.
-func settleRecognitionSpend(ctx context.Context, tx pgx.Tx, id uuid.UUID, cost int64) (bool, error) {
+// A reported charge can exceed the reservation only if provider usage
+// exceeds the verified bound. Record the full charge even in that case.
+// Without a report, use the cost and token bounds reserved at admission.
+func settleRecognitionSpend(ctx context.Context, tx pgx.Tx, id uuid.UUID, usage *RecognitionUsage) (bool, error) {
+	var cost, input, output *int64
+	var reportedMonth *string
+	if usage != nil {
+		cost, input, output = &usage.CostMicroUSD, &usage.InputTokens, &usage.OutputTokens
+		month := usage.billingMonth()
+		reportedMonth = &month
+	}
 	tag, err := tx.Exec(ctx, `WITH changed AS (
-		UPDATE model_spend_attempts SET state='settled', cost_micro_usd=$2, settled_at=clock_timestamp()
+		UPDATE model_spend_attempts SET state='settled', settled_at=clock_timestamp(),
+			cost_micro_usd=COALESCE($2::bigint,reserved_micro_usd), input_tokens=COALESCE($3::bigint,input_tokens),
+			output_tokens=COALESCE($4::bigint,output_tokens), reported_month=$5::date
 		WHERE id=$1 AND state IN ('reserved','armed') RETURNING purpose, month, reserved_micro_usd, cost_micro_usd
 	)
 	UPDATE model_spend_monthly m SET reserved_micro_usd=m.reserved_micro_usd-c.reserved_micro_usd,
 		cost_micro_usd=m.cost_micro_usd+c.cost_micro_usd, calls=m.calls+1
-	FROM changed c WHERE m.purpose=c.purpose AND m.month=c.month`, id, cost)
+	FROM changed c WHERE m.purpose=c.purpose AND m.month=c.month`, id, cost, input, output, reportedMonth)
 	return tag.RowsAffected() == 1, err
 }
 
@@ -115,7 +122,7 @@ func (s *Store) sweepRecognitionSpend(ctx context.Context, now time.Time) (Clean
 		cutoff := now.Add(-RecognitionBudget - time.Minute)
 		err := tx.QueryRow(ctx, `WITH stale AS (
 			SELECT id FROM model_spend_attempts
-			WHERE (state='armed' AND armed_at<=$1) OR (state='reserved' AND created_at<=$1)
+			WHERE purpose='meal_photo' AND ((state='armed' AND armed_at<=$1) OR (state='reserved' AND created_at<=$1))
 			FOR UPDATE SKIP LOCKED
 		), changed AS (
 			UPDATE model_spend_attempts a
@@ -126,12 +133,6 @@ func (s *Store) sweepRecognitionSpend(ctx context.Context, now time.Time) (Clean
 		)`+reconcileRecognitionSpend+`
 		SELECT count(*) FILTER (WHERE state='settled'), count(*) FILTER (WHERE state='released') FROM changed`,
 			cutoff, now).Scan(&out.SettledAttempts, &out.ReleasedAttempts)
-		if err != nil {
-			return err
-		}
-		tag, err := tx.Exec(ctx, `DELETE FROM model_spend_attempts
-			WHERE state IN ('settled','released') AND settled_at<=$1`, now.Add(-recognitionRetention))
-		out.DeletedAttempts = tag.RowsAffected()
 		return err
 	})
 	if err != nil {

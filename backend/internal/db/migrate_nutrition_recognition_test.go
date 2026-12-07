@@ -56,6 +56,37 @@ func TestMigrateNutritionRecognition(t *testing.T) {
 			}
 		}
 	}
+	for _, tc := range []struct {
+		role             string
+		health, revision bool
+	}{
+		{"ryft_api", true, true},
+		{"ryft_ingest", false, true},
+		{"ryft_scoring", false, false},
+		{"ryft_notify", false, false},
+		{"ryft_nutrition_etl", false, false},
+		{"anon", false, false},
+		{"authenticated", false, false},
+		{"service_role", false, false},
+	} {
+		if got := scalar[bool](t, pool, `SELECT has_column_privilege($1,'public.consents','revoked_at','UPDATE')`, tc.role); got != tc.health {
+			t.Errorf("%s health withdrawal update privilege = %t, want %t", tc.role, got, tc.health)
+		}
+		if got := scalar[bool](t, pool, `SELECT has_column_privilege($1,'public.users','consent_rev','UPDATE')`, tc.role); got != tc.revision {
+			t.Errorf("%s health revision update privilege = %t, want %t", tc.role, got, tc.revision)
+		}
+		for _, fn := range []string{
+			"public.erase_meal_photo_on_health_withdrawal()",
+			"public.rotate_meal_photo_on_health_revision()",
+			"public.erase_meal_photo_recognition(uuid)",
+			"public.release_meal_photo_recognition_spend(uuid[])",
+		} {
+			want := tc.role == "ryft_api" && !strings.HasSuffix(fn, "()")
+			if got := scalar[bool](t, pool, `SELECT has_function_privilege($1,$2,'EXECUTE')`, tc.role, fn); got != want {
+				t.Errorf("%s EXECUTE on %s = %t, want %t", tc.role, fn, got, want)
+			}
+		}
+	}
 	if !scalar[bool](t, pool, `SELECT is_nullable = 'YES' AND data_type = 'boolean' FROM information_schema.columns
 		WHERE table_schema = 'nutrition' AND table_name = 'meal_items' AND column_name = 'photo_amount_unedited'`) {
 		t.Error("meal item provenance must be a nullable boolean")

@@ -211,9 +211,9 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		ageSweep:  st.SweepRyftAgeWeeks,
 		recognitionCleanup: func(ctx context.Context) error {
 			out, err := st.CleanUpRecognition(ctx, time.Now())
-			if out.SettledAttempts+out.ReleasedAttempts+out.DeletedAttempts > 0 {
+			if out.SettledAttempts+out.ReleasedAttempts+out.DeletedAttempts+out.RepairedUsage > 0 {
 				log.Info("meal photo spend sweep", "settled_attempts", out.SettledAttempts,
-					"released_attempts", out.ReleasedAttempts, "deleted_attempts", out.DeletedAttempts)
+					"released_attempts", out.ReleasedAttempts, "deleted_attempts", out.DeletedAttempts, "repaired_usage", out.RepairedUsage)
 			}
 			return err
 		},

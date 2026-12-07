@@ -23,7 +23,19 @@
     - `nutrition.recognition` is allow-list only, and the admin route refuses a `rollout_pct`;
     - a privacy version names its provider route;
     - compact nutrient amounts (`95kcal`) fail the answer.
+  - **Codex r2 fixes (D387, the last round):**
+    - a health withdrawal erases drafts and rotates the meal-photo revision in database triggers, so a pre-D2 API
+      revision does it too; the draft `GET` checks both consents;
+    - beta access is rechecked under the `users` row lock at the claim and the final check;
+    - the reservation is a verified upper bound (7,651 input + 2,048 output tokens at configured prices). Without
+      both prices or with an unlisted model, the route is closed (`503`, nothing reserved);
+    - the tick repairs missing account usage from the settled receipt before pruning;
+    - a nutrient-only label with grams fails the answer.
 - **Open.**
+  - Prices: `MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK` and `MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK` ship empty in
+    `deploy/run/config.env`. Set both to the model's prices in the config PR that opens G1, or the route stays closed.
+  - Known residual (D387, accepted): the first settlement is final. A provider report that arrives after the sweep or
+    the recovery path settled at the reservation leaves the reservation as the charge (over-counts only).
   - Nothing can be sent yet. `model.mealPhotoAIPolicies` is empty until the owner's privacy PR
     (`legal/privacy-meal-photo`; the draft paragraph is in `docs/work/2026-12-07-meal-recognition-d2/privacy-paragraph.md`)
     adds its version with `MealPhotoRouteAnthropic`. G1 and the ceiling still need a config PR.

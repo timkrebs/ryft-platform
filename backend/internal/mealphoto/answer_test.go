@@ -155,6 +155,75 @@ func TestParseAnswerRejectsNutrientsInEveryText(t *testing.T) {
 	assertAnswerFailure(t, `{"result":"no_food","items":[],"clarifications":["2 BE?"]}`, FailureInvalidAnswer)
 }
 
+func TestParseAnswerNutrientItems(t *testing.T) {
+	for _, tc := range []struct {
+		label, kind, unit string
+		reject            bool
+	}{
+		{"carbohydrates", "food", "g", true},
+		{"carbohydrates 25 g", "food", "g", true},
+		{"Carbs", "food", "g", true},
+		{"net carbs", "food", "g", true},
+		{"total fat", "food", "g", true},
+		{"saturated fat", "food", "g", true},
+		{"Protein", "food", "g", true},
+		{"  PrÓtEINs  ", "food", "g", true},
+		{"dietary fiber", "food", "g", true},
+		{"fibre", "food", "g", true},
+		{"added sugars", "food", "g", true},
+		{"total sugars", "food", "g", true},
+		{"energy", "food", "g", true},
+		{"calories", "food", "g", true},
+		{"kcal", "food", "g", true},
+		{"kilojoules", "food", "g", true},
+		{"macros", "food", "g", true},
+		{"Kohlenhydrate", "food", "g", true},
+		{"Eiweiß", "food", "g", true},
+		{"Eiweiss", "food", "g", true},
+		{"Fett gesamt", "food", "g", true},
+		{"gesättigte Fettsäuren", "food", "g", true},
+		{"Ballaststoffe", "food", "g", true},
+		{"davon Zucker", "food", "g", true},
+		{"Brennwert", "food", "g", true},
+		{"Energie", "food", "g", true},
+		{"Kalorien", "food", "g", true},
+		{"protein bar", "food", "g", false},
+		{"sugar snap peas", "food", "g", false},
+		{"fat-free yogurt", "food", "g", false},
+		{"low-carb bread", "food", "g", false},
+		{"sugar", "food", "g", false},
+		{"Zucker", "food", "g", false},
+		{"salt", "food", "g", false},
+		{"Salz", "food", "g", false},
+		{"butter fat", "food", "g", false},
+		{"Eiweißbrot", "food", "g", false},
+		{"Vollkornbrot", "food", "g", false},
+		{"brown rice", "food", "g", false},
+		{"Fettuccine", "food", "g", false},
+		{"Proteinshake", "drink", "ml", false},
+		{"energy drink", "drink", "ml", false},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			raw := strings.NewReplacer(
+				"Apple", tc.label, `"quantity":100`, `"quantity":25`,
+				`"kind":"food"`, `"kind":"`+tc.kind+`"`, `"unit":"g"`, `"unit":"`+tc.unit+`"`,
+			).Replace(foodAnswer)
+			if tc.reject {
+				assertAnswerFailure(t, raw, FailureInvalidAnswer)
+				return
+			}
+			got, reason := ParseAnswer([]byte(raw))
+			if reason != "" || got.Result != "food" || len(got.Items) != 1 {
+				t.Fatalf("ParseAnswer = %#v, %q, want a valid food answer", got, reason)
+			}
+			item := got.Items[0]
+			if item.Label != tc.label || item.Kind != tc.kind || item.Quantity == nil || *item.Quantity != 25 || item.Unit == nil || *item.Unit != tc.unit {
+				t.Errorf("item = %#v, want %q (%s), 25 %s", item, tc.label, tc.kind, tc.unit)
+			}
+		})
+	}
+}
+
 func TestParseAnswerRejectsCompactNutrientsInEveryText(t *testing.T) {
 	for _, tc := range []struct{ field, old, clean, nutrient string }{
 		{"label", `"label":"Apple"`, `"label":"Apple slice"`, `"label":"Apple slice, 95kcal"`},

@@ -342,7 +342,7 @@ app rules', gone with D236 (**Cloud Monitoring → What D236 dropped, and what c
 | `ryft_train_import_seconds` | histogram | — | api | Duration of an import that took the lease: the items, the records and the queueing. The budget is 50 s (the items stop 10 s before it so the finish fits); p95 above ~20 s means the per-item reads (D131's note) need batching. |
 | `ryft_meal_photo_calls_total` | counter | `provider`, `outcome` | api | Meal-photo model calls by provider and outcome. |
 | `ryft_meal_photo_tokens_total` | counter | `provider`, `direction` | api | Input and output tokens reported by the provider. |
-| `ryft_meal_photo_cost_micro_usd_total` | counter | `provider` | api | Estimated cost of meal-photo calls in millionths of a US dollar. |
+| `ryft_meal_photo_cost_micro_usd_total` | counter | `provider` | api | Cost of observed meal-photo calls in millionths of a US dollar, using the reservation if provider usage is unavailable. |
 | `ryft_meal_photo_latency_seconds` | histogram | `provider` | api | Model call latency in seconds. |
 | `ryft_meal_photo_drafts_total` | counter | `state` | api | Meal-photo drafts by state. |
 | `ryft_meal_photo_refusals_total` | counter | `gate` | api | Meal-photo requests refused by a gate. |
@@ -481,11 +481,16 @@ carry bounded operational metadata and numeric measurements. Keep account identi
 bytes, and free text from the request or answer out of both. The query and monthly spend check are in
 [OPERATIONS → GCP → Meal recognition from a photo](OPERATIONS.md#meal-recognition-from-a-photo-d370d374-d384).
 
+An error with `jsonPayload.message="meal_photo_usage_above_bound"` means the provider reported
+`input_tokens` above 7,651 or `output_tokens` above 2,048. It includes the configured `model` and both
+counts. The ledger records the full reported cost, so this event can accompany a charge above the
+reservation. The refusal reason `dispatch_beta` counts requests stopped by the live beta check before sending.
+
 The API tick emits `msg="meal photo spend sweep"` when it reconciles or prunes attempts. The fields
-`settled_attempts`, `released_attempts` and `deleted_attempts` count abandoned sends charged at their
-reservation, unclaimed reservations refunded and terminal attempt records pruned. The log carries counts
-only. Sweep charges appear in the monthly database ledger. The per-call log and metrics reflect exchanges
-the API handler observed.
+`settled_attempts`, `released_attempts`, `repaired_usage` and `deleted_attempts` count abandoned sends
+charged at their reservation, unclaimed reservations refunded, missing charges added to the account
+usage export and terminal attempts pruned. The log carries counts only. Per-call metrics and logs cover
+exchanges observed by the request handler.
 
 **Lifecycle lines.** A service started through `internal/app` (scoring and notify; api and
 ingest follow) logs its start and stop with these lines and keys (the closed sets are

@@ -59,16 +59,15 @@ func recognitionDraftWithEchoes(d model.NutritionRecognitionDraft, a Recognition
 
 // The caller holds the admission lock. A claimed attempt can have sent even
 // if its final transaction rolled back the write marker.
-func persistRecoveredRecognitionDraft(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, now time.Time,
-	estimate RecognitionUsage) (model.NutritionRecognitionDraft, error) {
-	if a.ClaimedAt != nil {
-		if _, err := settleRecognitionSpend(ctx, tx, a.AttemptID, estimate.CostMicroUSD); err != nil {
+func persistRecoveredRecognitionDraft(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, now time.Time) (model.NutritionRecognitionDraft, error) {
+	if a.ClaimedAt != nil && !a.usageRecorded {
+		if err := lockRecognitionUsageAccount(ctx, tx, a.UserID); err != nil {
 			return model.NutritionRecognitionDraft{}, err
 		}
-	}
-	if a.writeStarted && !a.usageRecorded {
-		estimate.At = a.AdmittedAt
-		if err := recordRecognitionAccountUsage(ctx, tx, a, estimate.billingMonth(a.writeStartedAt), estimate); err != nil {
+		if _, err := settleRecognitionSpend(ctx, tx, a.AttemptID, nil); err != nil {
+			return model.NutritionRecognitionDraft{}, err
+		}
+		if err := recordRecognitionAccountUsage(ctx, tx, a); err != nil {
 			return model.NutritionRecognitionDraft{}, err
 		}
 	}
@@ -112,12 +111,10 @@ func readRecognitionDraft(ctx context.Context, tx pgx.Tx, user, id uuid.UUID, lo
 	return d, err
 }
 
-// RecognitionReplayInput supplies the request identity and the usage estimate
-// for a dispatch that has to be recovered after the budget expires.
+// RecognitionReplayInput identifies an existing request.
 type RecognitionReplayInput struct {
 	UserID, ClientRequestID uuid.UUID
 	Now                     time.Time
-	EstimatedUsage          RecognitionUsage
 }
 
 // RecognitionReplay resolves an existing request without considering the
@@ -142,24 +139,21 @@ func (s *Store) RecognitionReplay(ctx context.Context, in RecognitionReplayInput
 			inflight = true
 			return nil
 		}
-		draft, err = persistRecoveredRecognitionDraft(ctx, tx, a, in.Now, in.EstimatedUsage)
+		draft, err = persistRecoveredRecognitionDraft(ctx, tx, a, in.Now)
 		return err
 	})
 	return
 }
 
-// RecognitionUsage describes a single provider call. Without a persisted send
-// time, At selects the UTC billing month. A zero At uses the recording time.
+// RecognitionUsage describes the token counts and cost of one provider call.
+// At preserves the dispatch time if the final write marker failed to commit.
 type RecognitionUsage struct {
 	At                                      time.Time
 	InputTokens, OutputTokens, CostMicroUSD int64
 }
 
-func (u RecognitionUsage) billingMonth(writeStartedAt *time.Time) string {
+func (u RecognitionUsage) billingMonth() string {
 	at := u.At
-	if writeStartedAt != nil {
-		at = *writeStartedAt
-	}
 	if at.IsZero() {
 		at = time.Now()
 	}
@@ -168,10 +162,9 @@ func (u RecognitionUsage) billingMonth(writeStartedAt *time.Time) string {
 
 // RecognitionDraftInput supplies the answer for a recognition admission.
 type RecognitionDraftInput struct {
-	Admission      RecognitionAdmission
-	Policy         RecognitionPolicy
-	Draft          model.NutritionRecognitionDraft // Only the answer fields are used.
-	EstimatedUsage RecognitionUsage                // Used for recovery after the budget.
+	Admission RecognitionAdmission
+	Policy    RecognitionPolicy
+	Draft     model.NutritionRecognitionDraft // Only the answer fields are used.
 }
 
 // StoreRecognitionDraft accepts an answer only while both admitting grants are
@@ -200,7 +193,7 @@ func (s *Store) StoreRecognitionDraft(ctx context.Context, in RecognitionDraftIn
 		if a.Drafted {
 			d, err = readRecognitionDraft(ctx, tx, a.UserID, a.ID, false)
 		} else if !now.Before(a.AdmittedAt.Add(RecognitionBudget)) {
-			d, err = persistRecoveredRecognitionDraft(ctx, tx, a, now, in.EstimatedUsage)
+			d, err = persistRecoveredRecognitionDraft(ctx, tx, a, now)
 		} else {
 			d, err = persistRecognitionDraft(ctx, tx, a.UserID, recognitionDraftWithEchoes(in.Draft, a))
 		}
@@ -223,16 +216,14 @@ func (s *Store) RecordRecognitionAttemptUsage(ctx context.Context, admission Rec
 	var settled bool
 	if err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var err error
-		settled, err = settleRecognitionSpend(ctx, tx, admission.AttemptID, usage.CostMicroUSD)
+		settled, err = settleRecognitionSpend(ctx, tx, admission.AttemptID, &usage)
 		return err
 	}); err != nil {
 		return err
 	}
-	a := RecognitionAdmission{ID: admission.ID, UserID: admission.UserID}
+	a := RecognitionAdmission{ID: admission.ID, UserID: admission.UserID, AttemptID: admission.AttemptID}
 	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		// Match deletion and merge's lock order. Inserting a user's usage row
-		// would take this key share lock through the foreign key anyway.
-		if _, err := tx.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR KEY SHARE`, a.UserID); err != nil {
+		if err := lockRecognitionUsageAccount(ctx, tx, a.UserID); err != nil {
 			return err
 		}
 		err := tx.QueryRow(ctx, `SELECT usage_recorded,write_started_at FROM nutrition_recognition_admissions
@@ -246,13 +237,36 @@ func (s *Store) RecordRecognitionAttemptUsage(ctx context.Context, admission Rec
 		} else if err != nil {
 			return err
 		}
-		return recordRecognitionAccountUsage(ctx, tx, a, usage.billingMonth(a.writeStartedAt), usage)
+		return recordRecognitionAccountUsage(ctx, tx, a)
 	})
 }
 
-func recordRecognitionAccountUsage(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, month string, u RecognitionUsage) error {
+// Match deletion and merge's lock order. The usage row's foreign key
+// would take this key share lock anyway.
+func lockRecognitionUsageAccount(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT id FROM users WHERE id=$1 FOR KEY SHARE`, user)
+	return err
+}
+
+// Callers lock the account (the apply lock or users row) and the admission
+// before projecting the receipt. The receipt marker prevents double counting
+// if withdrawal removes the admission between the tick and the handler.
+func recordRecognitionAccountUsage(ctx context.Context, tx pgx.Tx, a RecognitionAdmission) error {
 	if a.usageRecorded {
 		return nil
+	}
+	var month string
+	var u RecognitionUsage
+	err := tx.QueryRow(ctx, `UPDATE model_spend_attempts SET account_usage_recorded=true
+		WHERE id=$1 AND state='settled' AND NOT account_usage_recorded
+		RETURNING COALESCE(date_trunc('month',$2::timestamptz AT TIME ZONE 'UTC')::date,reported_month,month)::text,
+			input_tokens,output_tokens,cost_micro_usd`, a.AttemptID, a.writeStartedAt).
+		Scan(&month, &u.InputTokens, &u.OutputTokens, &u.CostMicroUSD)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO nutrition_recognition_usage (user_id,month,calls,input_tokens,output_tokens,cost_micro_usd)
 		SELECT id,$2::date,1,$3::bigint,$4::bigint,$5::bigint FROM users WHERE id=$1
@@ -263,18 +277,32 @@ func recordRecognitionAccountUsage(ctx context.Context, tx pgx.Tx, a Recognition
 		u.OutputTokens, u.CostMicroUSD); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET usage_recorded=true WHERE user_id=$1 AND id=$2`, a.UserID, a.ID)
+	_, err = tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET usage_recorded=true WHERE user_id=$1 AND id=$2`, a.UserID, a.ID)
 	return err
 }
 
-// RecognitionDraft returns the user-facing view even before cleanup has run.
-func (s *Store) RecognitionDraft(ctx context.Context, user, id uuid.UUID, now time.Time) (model.NutritionRecognitionDraft, error) {
-	d, err := scanRecognitionDraft(s.pool.QueryRow(ctx, `SELECT `+recognitionDraftColumns+
-		` FROM nutrition_recognition_drafts WHERE user_id=$1 AND id=$2`, user, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = ErrNotFound
-	}
-	return recognitionDraftView(d, now), err
+// RecognitionDraft reads the consents and draft from one snapshot.
+// Consent withdrawal and draft erasure commit in the same transaction.
+func (s *Store) RecognitionDraft(ctx context.Context, user, id uuid.UUID, now time.Time, healthVersion string) (model.NutritionRecognitionDraft, error) {
+	var draft model.NutritionRecognitionDraft
+	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if err := RequireRecognitionHealth(ctx, tx, user, healthVersion); err != nil {
+			if errors.Is(err, ErrConsentRequired) {
+				return ErrNotFound
+			}
+			return err
+		}
+		ai, err := currentMealPhotoConsent(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		if ai.Choice == nil || *ai.Choice != "granted" {
+			return ErrNotFound
+		}
+		draft, err = readRecognitionDraft(ctx, tx, user, id, false)
+		return err
+	})
+	return recognitionDraftView(draft, now), err
 }
 
 const recognitionOpenStates = `('ready','no_food','failed')`

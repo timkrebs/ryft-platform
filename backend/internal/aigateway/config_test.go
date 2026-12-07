@@ -121,7 +121,6 @@ func TestSecretRedactsEveryRepresentation(t *testing.T) {
 
 func TestConfigPricesAndCeiling(t *testing.T) {
 	cfg := loadConfig(t, map[string]string{
-		"MEAL_PHOTO_MODEL":                     "claude-test@20261207",
 		"MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK":  "0.10",
 		"MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK": "0.50",
 		"MEAL_PHOTO_MONTHLY_CEILING_USD":       "12.3456789",
@@ -129,8 +128,8 @@ func TestConfigPricesAndCeiling(t *testing.T) {
 	if cfg.MonthlyCeilingMicroUSD != 12_345_678 {
 		t.Errorf("monthly ceiling = %d, want 12,345,678 micro-USD", cfg.MonthlyCeilingMicroUSD)
 	}
-	if got, err := cfg.EstimateCostMicroUSD(); err != nil || got != 1354 {
-		t.Fatalf("estimated cost = %d, %v, want 1,354 micro-USD", got, err)
+	if got, err := cfg.ReservationCostMicroUSD(); err != nil || got != 1790 {
+		t.Fatalf("reservation cost = %d, %v, want 1,790 micro-USD", got, err)
 	}
 	for _, tc := range []struct {
 		input, output int
@@ -147,7 +146,19 @@ func TestConfigPricesAndCeiling(t *testing.T) {
 
 func loadConfig(t *testing.T, env map[string]string) Config {
 	t.Helper()
-	cfg, err := Load(func(key string) string { return env[key] })
+	cfg, err := Load(func(key string) string {
+		if value, ok := env[key]; ok {
+			return value
+		}
+		switch key {
+		case "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK":
+			return "0.10"
+		case "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK":
+			return "0.50"
+		default:
+			return ""
+		}
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

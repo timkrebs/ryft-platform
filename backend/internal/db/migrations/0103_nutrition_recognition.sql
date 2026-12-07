@@ -110,10 +110,17 @@ CREATE TABLE public.model_spend_attempts (
     created_at timestamptz NOT NULL,
     armed_at timestamptz,
     settled_at timestamptz,
-    cost_micro_usd bigint CHECK (cost_micro_usd >= 0)
+    cost_micro_usd bigint CHECK (cost_micro_usd >= 0),
+    -- Bounds while reserved or armed, then the charged token counts.
+    input_tokens bigint NOT NULL CHECK (input_tokens >= 0),
+    output_tokens bigint NOT NULL CHECK (output_tokens >= 0),
+    reported_month date CHECK (EXTRACT(DAY FROM reported_month) = 1),
+    account_usage_recorded boolean NOT NULL DEFAULT false
 );
 CREATE INDEX model_spend_attempts_armed_at ON public.model_spend_attempts(armed_at) WHERE state = 'armed';
 CREATE INDEX model_spend_attempts_created_at ON public.model_spend_attempts(created_at) WHERE state = 'reserved';
+CREATE INDEX model_spend_attempts_missing_usage ON public.model_spend_attempts(id)
+    WHERE purpose = 'meal_photo' AND state = 'settled' AND NOT account_usage_recorded;
 CREATE INDEX model_spend_attempts_settled_at ON public.model_spend_attempts(settled_at) WHERE state IN ('settled', 'released');
 
 ALTER TABLE public.ai_consents ENABLE ROW LEVEL SECURITY;
@@ -160,3 +167,101 @@ ALTER TABLE nutrition.meal_items ADD COLUMN photo_amount_unedited boolean;
 
 INSERT INTO feature_flags (key, enabled, rollout_pct) VALUES ('nutrition.recognition', true, 0)
 ON CONFLICT (key) DO NOTHING;
+
+-- Match the spend sweep's lock order. Lock attempts first, then the affected
+-- monthly rows in order. Only definite refusals may release armed attempts.
+CREATE FUNCTION public.release_meal_photo_recognition_spend(attempt_ids uuid[])
+RETURNS void LANGUAGE sql SET search_path = '' AS $$
+    WITH locked_attempts AS MATERIALIZED (
+        SELECT id FROM public.model_spend_attempts
+        WHERE id = ANY(attempt_ids) AND purpose = 'meal_photo' AND state IN ('reserved', 'armed')
+        ORDER BY id FOR UPDATE
+    ), released AS (
+        UPDATE public.model_spend_attempts a SET state = 'released', settled_at = pg_catalog.clock_timestamp()
+        FROM locked_attempts l WHERE a.id = l.id
+        RETURNING a.purpose, a.month, a.reserved_micro_usd
+    ), totals AS (
+        SELECT purpose, month, sum(reserved_micro_usd)::bigint AS reserved
+        FROM released GROUP BY purpose, month
+    ), locked_months AS MATERIALIZED (
+        SELECT m.purpose, m.month FROM public.model_spend_monthly m JOIN totals t USING (purpose, month)
+        ORDER BY m.purpose, m.month FOR NO KEY UPDATE OF m
+    )
+    UPDATE public.model_spend_monthly m SET reserved_micro_usd = m.reserved_micro_usd - t.reserved
+    FROM locked_months l JOIN totals t USING (purpose, month)
+    WHERE m.purpose = l.purpose AND m.month = l.month;
+$$;
+
+-- An admission cascades to its draft. An armed attempt may have sent and
+-- survives erasure, so only unclaimed admissions get a quota and spend refund.
+CREATE FUNCTION public.erase_meal_photo_recognition(account_id uuid)
+RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$
+DECLARE unclaimed uuid[];
+BEGIN
+    WITH removed AS (
+        DELETE FROM public.nutrition_recognition_admissions WHERE user_id = account_id
+        RETURNING quota_day, claimed_at, attempt_id
+    ), refunds AS (
+        SELECT quota_day, count(*)::int AS photos FROM removed WHERE claimed_at IS NULL GROUP BY quota_day
+    ), quota AS (
+        UPDATE public.nutrition_recognition_quota q SET photos = q.photos - r.photos
+        FROM refunds r WHERE q.user_id = account_id AND q.day = r.quota_day
+    )
+    SELECT ARRAY(SELECT attempt_id FROM removed WHERE claimed_at IS NULL) INTO unclaimed;
+    IF pg_catalog.cardinality(unclaimed) > 0 THEN
+        PERFORM public.release_meal_photo_recognition_spend(unclaimed);
+    END IF;
+END;
+$$;
+
+-- Of the service roles, only ryft_api can update consents.revoked_at, and its
+-- existing recognition grants suffice. The migration owner can also withdraw.
+CREATE FUNCTION public.erase_meal_photo_on_health_withdrawal()
+RETURNS trigger LANGUAGE plpgsql SET search_path = '' AS $$
+BEGIN
+    -- The pre-D2 transaction bumps this row after revocation. Acquire
+    -- its lock before erasure reaches the attempts and the month rows.
+    PERFORM id FROM public.users WHERE id = NEW.user_id FOR NO KEY UPDATE;
+    PERFORM public.erase_meal_photo_recognition(NEW.user_id);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER erase_meal_photo_on_health_withdrawal
+AFTER UPDATE OF revoked_at ON public.consents
+FOR EACH ROW WHEN (NEW.kind = 'health_processing' AND OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL)
+EXECUTE FUNCTION public.erase_meal_photo_on_health_withdrawal();
+
+-- ryft_ingest also has table-level UPDATE on users but has no ai_consents
+-- grants. Use the migration owner's privileges for this trigger only.
+CREATE FUNCTION public.rotate_meal_photo_on_health_revision()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = '' AS $$
+BEGIN
+    INSERT INTO public.ai_consents AS ai (user_id, purpose, revision)
+    VALUES (NEW.id, 'meal_photo',
+        pg_catalog.translate(pg_catalog.rtrim(pg_catalog.encode(pg_catalog.uuid_send(pg_catalog.gen_random_uuid()), 'base64'), '='), '+/', '-_'))
+    ON CONFLICT (user_id, purpose) DO UPDATE SET revision = EXCLUDED.revision,
+        updated_at = GREATEST(pg_catalog.clock_timestamp(), ai.updated_at);
+    RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER rotate_meal_photo_on_health_revision
+AFTER UPDATE OF consent_rev ON public.users
+FOR EACH ROW WHEN (NEW.consent_rev IS DISTINCT FROM OLD.consent_rev)
+EXECUTE FUNCTION public.rotate_meal_photo_on_health_revision();
+
+REVOKE EXECUTE ON FUNCTION public.release_meal_photo_recognition_spend(uuid[]),
+    public.erase_meal_photo_recognition(uuid), public.erase_meal_photo_on_health_withdrawal(),
+    public.rotate_meal_photo_on_health_revision() FROM PUBLIC;
+DO $$
+DECLARE role_name text;
+BEGIN
+    FOR role_name IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role') LOOP
+        EXECUTE format('REVOKE EXECUTE ON FUNCTION public.release_meal_photo_recognition_spend(uuid[]),
+            public.erase_meal_photo_recognition(uuid), public.erase_meal_photo_on_health_withdrawal(),
+            public.rotate_meal_photo_on_health_revision() FROM %I', role_name);
+    END LOOP;
+END $$;
+GRANT EXECUTE ON FUNCTION public.release_meal_photo_recognition_spend(uuid[]),
+    public.erase_meal_photo_recognition(uuid) TO ryft_api;

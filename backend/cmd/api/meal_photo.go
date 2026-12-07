@@ -158,12 +158,7 @@ func (h *handler) recognitionImage(w http.ResponseWriter, r *http.Request) {
 		h.photoError(w, r, err)
 		return
 	}
-	estimate, err := h.estimatedPhotoUsage()
-	if err != nil {
-		h.photoError(w, r, err)
-		return
-	}
-	in, jpeg, ok := h.intakePhoto(w, r, u.ID, ai.Revision, estimate)
+	in, jpeg, reserve, ok := h.intakePhoto(w, r, u.ID, ai.Revision)
 	if !ok {
 		return
 	}
@@ -173,8 +168,10 @@ func (h *handler) recognitionImage(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	admission, err := h.st.AdmitRecognition(ctx, store.AdmitInput{UserID: u.ID, Request: in, Policy: h.photoPolicy(),
-		PhotoLimit: h.photoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD, ReserveMicroUSD: estimate.CostMicroUSD})
-	if errors.Is(err, store.ErrRecognitionReplay) && h.recognitionReplay(w, r, u.ID, in.ClientRequestID, estimate) {
+		PhotoLimit: h.photoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD, Reservation: store.RecognitionUsage{
+			InputTokens: aigateway.MaxInputTokens, OutputTokens: aigateway.MaxTokens, CostMicroUSD: reserve,
+		}})
+	if errors.Is(err, store.ErrRecognitionReplay) && h.recognitionReplay(w, r, u.ID, in.ClientRequestID) {
 		return
 	}
 	if err != nil {
@@ -186,7 +183,7 @@ func (h *handler) recognitionImage(w http.ResponseWriter, r *http.Request) {
 
 // intakePhoto bounds the lifetime of the encoded image, including while replay
 // and quota checks run. Every early return releases the upload slot.
-func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.UUID, revision string, estimate store.RecognitionUsage) (model.NutritionRecognitionImagePost, []byte, bool) {
+func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.UUID, revision string) (model.NutritionRecognitionImagePost, []byte, int64, bool) {
 	ctx := r.Context()
 	slots := h.photoUploadSlots
 	if slots == nil {
@@ -205,11 +202,11 @@ func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.
 	case <-wait.Done():
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, recognitionBodyLimit))
 		h.photoError(w, r, errPhotoUploadBusy)
-		return model.NutritionRecognitionImagePost{}, nil, false
+		return model.NutritionRecognitionImagePost{}, nil, 0, false
 	}
 	if err := ctx.Err(); err != nil {
 		h.photoError(w, r, err)
-		return model.NutritionRecognitionImagePost{}, nil, false
+		return model.NutritionRecognitionImagePost{}, nil, 0, false
 	}
 	in, err := readRecognitionImage(w, r)
 	if err != nil {
@@ -218,20 +215,25 @@ func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.
 		} else {
 			writePhotoDecodeError(w, r, err)
 		}
-		return in, nil, false
+		return in, nil, 0, false
 	}
-	if h.recognitionReplay(w, r, user, in.ClientRequestID, estimate) {
-		return in, nil, false
+	if h.recognitionReplay(w, r, user, in.ClientRequestID) {
+		return in, nil, 0, false
 	}
 	if in.AIConsentRevision != revision {
 		h.photoError(w, r, store.ErrConsentChanged)
-		return in, nil, false
+		return in, nil, 0, false
+	}
+	reserve, err := h.photoConfig.ReservationCostMicroUSD()
+	if err != nil {
+		h.photoError(w, r, err)
+		return in, nil, 0, false
 	}
 	quota := store.RecognitionQuotaInput{UserID: user, PhotoLimit: h.photoLimit,
-		UnsupportedLimit: h.unsupportedPhotoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD, ReserveMicroUSD: estimate.CostMicroUSD}
+		UnsupportedLimit: h.unsupportedPhotoLimit, CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD, ReserveMicroUSD: reserve}
 	if err := h.st.CheckRecognitionQuota(ctx, quota); err != nil {
 		h.photoError(w, r, err)
-		return in, nil, false
+		return in, nil, 0, false
 	}
 	jpeg, err := decodePhoto(ctx, in.Image)
 	in.Image = ""
@@ -244,14 +246,14 @@ func (h *handler) intakePhoto(w http.ResponseWriter, r *http.Request, user uuid.
 	}
 	if err != nil {
 		h.photoError(w, r, err)
-		return in, nil, false
+		return in, nil, 0, false
 	}
-	return in, jpeg, true
+	return in, jpeg, reserve, true
 }
 
-func (h *handler) recognitionReplay(w http.ResponseWriter, r *http.Request, user, request uuid.UUID, estimate store.RecognitionUsage) bool {
+func (h *handler) recognitionReplay(w http.ResponseWriter, r *http.Request, user, request uuid.UUID) bool {
 	draft, inflight, found, err := h.st.RecognitionReplay(r.Context(), store.RecognitionReplayInput{
-		UserID: user, ClientRequestID: request, Now: time.Now(), EstimatedUsage: estimate,
+		UserID: user, ClientRequestID: request, Now: time.Now(),
 	})
 	switch {
 	case err != nil:
@@ -382,6 +384,11 @@ func readRecognitionImage(w http.ResponseWriter, r *http.Request) (model.Nutriti
 }
 
 func (h *handler) photoError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, store.ErrRecognitionBeta) {
+		metrics.MealPhotoRefusals.WithLabelValues("dispatch_beta").Inc()
+		_ = gate.Invite(w, r, config.ModeOn, model.User{}, "api")
+		return
+	}
 	if errors.Is(err, store.ErrConsentRequired) {
 		metrics.MealPhotoRefusals.WithLabelValues("health_consent").Inc()
 		_ = gate.Apply(w, r, config.ModeOn, true, model.CodeConsentRequired,

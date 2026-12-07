@@ -74,7 +74,7 @@ func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 // GrantConsentSeen is POST /v1/me/consent's grant (D319). seenRev is the account's consent revision the request
 // read with the user row (model.User.ConsentRev; the row is read fresh for every request); policyVersion is the
 // version the serving revision requires, already checked by the handler. Under lockApply:
-//   - the current consent already is policyVersion: the health grant time stays and the meal-photo revision rotates;
+//   - the current consent already is policyVersion: nothing changes (its granted_at stays), nil;
 //   - the revision is still seenRev: a new row, which becomes current, and the revision moves on. This is also the
 //     grant of an older version than the newest after the services rolled back to the revision that requires it:
 //     the request read the account after the newer grant, so it lands;
@@ -115,10 +115,8 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 		if err := rebindCoachPending(ctx, tx, userID, grantID, s.CoachDecisionNames(policyVersion)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, bumpConsentRev, userID); err != nil {
-			return err
-		}
-		return rotateMealPhotoRevision(ctx, tx, userID)
+		_, err = tx.Exec(ctx, bumpConsentRev, userID)
+		return err
 	})
 }
 
@@ -131,8 +129,9 @@ func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
-			WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID); err != nil {
+		revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
+			WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
+		if err != nil {
 			return err
 		}
 		// D336: the weekly RYFT Age rows and the two per-day heart-zone keys are derived data that a 403 would hide
@@ -154,10 +153,12 @@ func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 		if _, err := tx.Exec(ctx, bumpConsentRev, userID); err != nil {
 			return err
 		}
-		if err := rotateMealPhotoRevision(ctx, tx, userID); err != nil {
-			return err
+		// With no grant to update, the withdrawal trigger cannot erase a
+		// legacy draft that survived an earlier withdrawal.
+		if revoked.RowsAffected() == 0 {
+			return eraseRecognition(ctx, tx, userID)
 		}
-		return eraseRecognition(ctx, tx, userID)
+		return nil
 	})
 }
 

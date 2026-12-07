@@ -109,17 +109,6 @@ func recordAIConsentChoice(ctx context.Context, tx pgx.Tx, user uuid.UUID, purpo
 	return err
 }
 
-// rotateMealPhotoRevision runs under lockApply with the health consent change.
-// A repeated withdrawal for a deleted account still has nothing to change.
-func rotateMealPhotoRevision(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
-	_, err := tx.Exec(ctx, `INSERT INTO ai_consents (user_id, purpose, revision)
-		SELECT id, $2, $3 FROM users WHERE id=$1
-		ON CONFLICT (user_id, purpose) DO UPDATE SET revision=EXCLUDED.revision,
-		    updated_at=GREATEST(clock_timestamp(), ai_consents.updated_at)`,
-		user, model.AIPurposeMealPhoto, newAIConsentRevision())
-	return err
-}
-
 func currentMealPhotoConsent(ctx context.Context, tx pgx.Tx, user uuid.UUID) (model.AIConsentPurposeState, error) {
 	state, err := scanAIConsent(tx.QueryRow(ctx, `SELECT `+aiConsentColumns+` FROM ai_consents WHERE user_id=$1 AND purpose=$2`,
 		user, model.AIPurposeMealPhoto))

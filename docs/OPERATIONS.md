@@ -135,7 +135,12 @@ Keep `rollout_pct` at 0. The admin route rejects every nonzero value with `422` 
 Evaluations use the flag's switch and explicit alpha allow-list, even if a direct database write sets a nonzero
 percentage (D384). Open G1 and G3 in a config PR by
 setting `MEAL_PHOTO_MODEL_CALLS=on` and `MEAL_PHOTO_MONTHLY_CEILING_USD=<n>` in `deploy/run/config.env`.
-Use an approved positive USD ceiling.
+Use an approved positive USD ceiling. Set both `MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK` and
+`MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK` to the configured model's positive prices in USD per million tokens.
+Production ships with both prices empty and calls off. A missing price or a model outside the verified list
+closes new requests with `503` and `Retry-After: 60`. The current list contains `claude-haiku-5-5`.
+Compose supplies sample prices for smoke and recorded mode. To open local recorded calls, set
+`MEAL_PHOTO_MODEL_CALLS=recorded` and a positive `MEAL_PHOTO_MONTHLY_CEILING_USD` in the Compose environment.
 
 #### Stop recognition
 
@@ -235,17 +240,20 @@ WHERE purpose = 'meal_photo'
 
 Compare the total with the workspace's billed usage in [Anthropic Console → Usage](https://platform.claude.com/spending/api-usage).
 
-The ceiling applies to completed cost plus outstanding reservations. Admission reserves 3,300 input tokens
-and the full `max_tokens` at the configured prices. If that amount will not fit, the route returns
+The ceiling applies to completed cost plus outstanding reservations. Admission reserves a bound of
+7,651 input tokens and 2,048 output tokens at the configured prices. If that amount will not fit, the route returns
 `429 recognition_quota` with `Retry-After` until the next UTC month. Claim and the final dispatch check
 recheck the configured ceiling. Setting it to zero closes the budget after the config rolls out.
 
 A provider response with usage replaces the reservation with the actual cost in the UTC month of admission,
-even if the call crosses into a new month. An actual charge above the estimate can push spend over the
-ceiling by the difference. A send without reported usage settles at the estimate. On each API tick, the
-sweep bills abandoned armed attempts at their reserved amount and releases abandoned unclaimed attempts
-after 95 seconds. It prunes closed attempt records after seven days. The account-free ledger survives
-consent withdrawal, account deletion and merge. Compare totals after outstanding reservations have cleared
+even if the call crosses into a new month. Usage within the bound fits the reservation. If the provider
+reports usage above the bound, the API charges the actual cost and emits `meal_photo_usage_above_bound`.
+A send with no reported usage settles at the original reservation. On each API tick, the sweep charges
+abandoned armed attempts at their reservation and releases abandoned unclaimed attempts after 95 seconds.
+The tick repairs missing account usage from settled receipts before pruning. With a recorded dispatch
+time, the account export uses the UTC month of dispatch. The global ledger survives consent withdrawal,
+account deletion and merge. Health withdrawal erases drafts and rotates the revision inside the database
+transaction, including when a pre-D2 API revision serves the withdrawal. Compare totals after outstanding reservations have cleared
 and allow for calls that crossed midnight UTC. The provider workspace limit caps spending outside RYFT.
 Keep it at most `MEAL_PHOTO_MONTHLY_CEILING_USD`.
 
