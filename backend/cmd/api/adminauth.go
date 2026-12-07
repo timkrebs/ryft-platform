@@ -291,6 +291,7 @@ func (a adminAuth) require(next http.Handler) http.Handler {
 			reason := "internal"
 			if ae != nil {
 				reason = ae.Reason
+				ae.MarkExpectedUnavailable(r)
 			}
 			a.unavailable(w, r, reason)
 			return
@@ -388,6 +389,7 @@ func (a adminAuth) signedIn(r *http.Request, p auth.Principal) {
 }
 
 func (a adminAuth) pass(w http.ResponseWriter, r *http.Request, next http.Handler, act adminActor) {
+	httpx.MarkVerified(r)
 	metrics.AdminAuthorized.WithLabelValues(act.kind()).Inc()
 	next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), adminActorKey{}, act)))
 }

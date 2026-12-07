@@ -906,6 +906,23 @@ func TestHookCapAnswers503WithoutReadingAndSyncKeepsItsSlots(t *testing.T) {
 	}
 }
 
+func TestHookCapMarksExpectedUnavailable(t *testing.T) {
+	rg := newRig(t)
+	for range cap(rg.hook.slots) {
+		rg.hook.slots <- struct{}{}
+	}
+	r := httptest.NewRequest(http.MethodPost, "/connect/fake/push", failReader{t})
+	r.SetPathValue("provider", "fake")
+	marked := false
+	r = r.WithContext(httpx.WithExpectedUnavailable(r.Context(), func() { marked = true }))
+	w := httptest.NewRecorder()
+	rg.hook.push(w, r)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "5" ||
+		w.Body.String() != "{\"error\":\"busy, send the push again\"}\n" || !marked {
+		t.Errorf("response %d %v %q, marked expected = %t", w.Code, w.Header(), w.Body, marked)
+	}
+}
+
 // The hook leaves ingest's other slots to /v1/sync: its cap is below containerConcurrency in the Cloud Run template.
 func TestHookCapLeavesRoomForSync(t *testing.T) {
 	raw, err := os.ReadFile("../../../deploy/run/ingest.yaml")

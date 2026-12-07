@@ -393,7 +393,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	}
 	mux.HandleFunc("/", httpx.NotFound)
 	// Outermost, so the mux's 301 to a cleaned path logs no date either (RFT-75, D305).
-	return redactPrivatePath(mux)
+	return redactPrivatePath(httpx.RecordRoutes(mux))
 }
 
 // readTimeout bounds the work of one API request (reads are a few queries).

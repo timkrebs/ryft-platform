@@ -209,6 +209,17 @@ long it keeps error events is not checked against the privacy text's 14 days in 
 11.5 turns its notifications on only where the API is already on; anything else is a PR (the keep
 list, the line's key) and a privacy check.
 
+### Sentry (D388)
+
+`api`, `ingest`, `scoring` and `notify` can report HTTP 5xx responses and panics to Sentry EU.
+HTTP traces use registered route patterns, with 10% sampling in production and 100% in Compose.
+Transactions require successful authentication or provider verification. Health probes, 4xx
+responses and expected 503s send no transactions. Events exclude request and user data, and
+diagnostic text is scrubbed before delivery. The services queue events asynchronously and flush
+at shutdown. Cloud Run ships with `SENTRY_ENABLED=off`. When enabled, each service pins a numbered
+version of the dedicated `sentry-dsn-server` secret. See [OPERATIONS → Sentry](OPERATIONS.md#sentry)
+for activation and rotation.
+
 ### Cost (a month)
 
 | Item | Price | RYFT |

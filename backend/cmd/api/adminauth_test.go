@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
@@ -384,6 +386,39 @@ func TestAdminOutagesAre503NotUnauthorized(t *testing.T) {
 		}
 	})
 }
+
+func TestAdminJWKS503Telemetry(t *testing.T) {
+	for _, tt := range []struct {
+		reason string
+		marked bool
+	}{
+		{"jwks_refresh_limited", true},
+		{"jwks_unavailable", false},
+	} {
+		a := adminAuth{log: slog.New(slog.DiscardHandler), verifier: adminUnavailableVerifier{reason: tt.reason}}
+		h := a.require(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			t.Error("unverified request reached the route")
+		}))
+		r := httptest.NewRequest(http.MethodGet, "/v1/admin/flags", nil)
+		r.Header.Set("Authorization", "Bearer fixture.token.value")
+		marked := false
+		r = r.WithContext(httpx.WithExpectedUnavailable(r.Context(), func() { marked = true }))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "5" ||
+			w.Body.String() != "{\"error\":\"authentication temporarily unavailable\"}\n" || marked != tt.marked {
+			t.Errorf("%s response %d %v %q, marked expected = %t, want %t", tt.reason, w.Code, w.Header(), w.Body, marked, tt.marked)
+		}
+	}
+}
+
+type adminUnavailableVerifier struct{ reason string }
+
+func (v adminUnavailableVerifier) Verify(context.Context, string) (auth.Principal, error) {
+	return auth.Principal{}, auth.Unavailable(v.reason, nil)
+}
+
+func (adminUnavailableVerifier) Ready(context.Context) error { return nil }
 
 // §3.1: an app user is not affected by the new claims, whatever they look like: the app path is auth.Middleware,
 // which this change does not touch, and the verifier is the shared one.
