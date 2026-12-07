@@ -19,12 +19,13 @@ type GoalProfile struct {
 	TrainLow       bool     `json:"train_low"`
 }
 
-// GoalProfilePreconditionFailed describes the profile when a conditional write fails.
+// GoalProfilePreconditionFailed reports a conditional write conflict.
 type GoalProfilePreconditionFailed struct {
-	Error     string       `json:"error"`
-	Code      string       `json:"code"`
-	RequestID string       `json:"request_id"`
-	Current   *GoalProfile `json:"current"`
+	Error     string `json:"error"`
+	Code      string `json:"code"`
+	RequestID string `json:"request_id"`
+	// An outer nil omits current. An inner nil encodes an absent profile as null.
+	Current **GoalProfile `json:"current,omitempty"`
 }
 
 // PlannedSession supplies today's intended work even before any device has synced.

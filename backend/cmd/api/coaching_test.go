@@ -178,6 +178,98 @@ func TestGoalProfileConditionalRequests(t *testing.T) {
 	}
 }
 
+func TestGoalProfileDeleteRedactsConflictWithoutReadAccess(t *testing.T) {
+	const path = "/v1/users/goal-profile"
+	const profile = `{"goal":"CYCLING_RACE","height_cm":178,"body_fat_pct":20,"hr_max":190}`
+	for _, tc := range []struct {
+		name            string
+		withdrawConsent bool
+		getCode         int
+	}{
+		{"nutrition_flag_removed", false, http.StatusNotFound},
+		{"n2r_consent_withdrawn", true, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newNutritionRig(t)
+			ctx := t.Context()
+			user := rig.account()
+			flag := model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{user}}
+			if _, _, err := rig.st.PutFlag(ctx, flag); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.pool.Exec(ctx, `UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1`, user); err != nil {
+				t.Fatal(err)
+			}
+			put := func() string {
+				t.Helper()
+				resp := rig.do(user, http.MethodPut, path, profile)
+				tag := resp.Header().Get("ETag")
+				if resp.Code != http.StatusOK || tag == "" {
+					t.Fatalf("PUT: status %d, ETag present %v", resp.Code, tag != "")
+				}
+				return tag
+			}
+			stale, current := put(), put()
+			if stale == current {
+				t.Fatal("identical PUT reused the version")
+			}
+			if tc.withdrawConsent {
+				if resp := rig.do(user, http.MethodDelete, "/v1/me/consent", nil); resp.Code != http.StatusNoContent {
+					t.Fatalf("withdraw consent: status %d", resp.Code)
+				}
+			} else {
+				flag.AllowUserIDs = nil
+				if _, _, err := rig.st.PutFlag(ctx, flag); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if resp := rig.do(user, http.MethodGet, path, nil); resp.Code != tc.getCode {
+				t.Fatalf("GET: status %d, want %d", resp.Code, tc.getCode)
+			}
+
+			deleteWith := func(tag string) *httptest.ResponseRecorder {
+				req := httptest.NewRequest(http.MethodDelete, path, nil)
+				req.Header.Set("Authorization", "Bearer "+user.String())
+				req.Header.Set("If-Match", tag)
+				resp := httptest.NewRecorder()
+				rig.srv.ServeHTTP(resp, req)
+				return resp
+			}
+			checkRedacted := func(resp *httptest.ResponseRecorder) {
+				t.Helper()
+				var body struct {
+					Error     string          `json:"error"`
+					Code      string          `json:"code"`
+					RequestID string          `json:"request_id"`
+					Current   json.RawMessage `json:"current"`
+				}
+				if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if resp.Code != http.StatusPreconditionFailed || body.Code != model.CodePreconditionFailed ||
+					body.Error != "the goal profile changed since it was read" || body.RequestID == "" ||
+					body.RequestID != resp.Header().Get(httpx.RequestIDHeader) {
+					t.Fatalf("expected a coded precondition failure, got %d with code %q", resp.Code, body.Code)
+				}
+				if body.Current != nil || len(resp.Header().Values("ETag")) != 0 || resp.Header().Get(httpx.GateHeader) != "" {
+					t.Error("conflict included current, an ETag, or a gate warning without read access")
+				}
+			}
+			checkRedacted(deleteWith(stale))
+			if got, err := rig.st.CoachingGoal(ctx, user); err != nil || got == nil || strconv.Quote(got.Version) != current {
+				t.Fatalf("stale DELETE did not preserve the profile: %v", err)
+			}
+			if resp := deleteWith(current); resp.Code != http.StatusNoContent {
+				t.Fatalf("matching DELETE: status %d", resp.Code)
+			}
+			if got, err := rig.st.CoachingGoal(ctx, user); err != nil || got != nil {
+				t.Fatalf("matching DELETE did not remove the profile: %v", err)
+			}
+			checkRedacted(deleteWith(stale))
+		})
+	}
+}
+
 func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 24, 15, 0, 0, 0, time.UTC)

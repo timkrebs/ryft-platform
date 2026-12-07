@@ -17,7 +17,6 @@
   },
   "required": [
     "code",
-    "current",
     "error",
     "request_id"
   ],

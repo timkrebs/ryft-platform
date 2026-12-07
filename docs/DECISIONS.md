@@ -11555,11 +11555,13 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   `If-Match` on `PUT` or `DELETE` requires a matching existing profile. `If-None-Match: *` on `PUT`
   creates only if absent. Requests without either header keep the unconditional behavior. On `412
   precondition_failed`, the response includes `current` and, when there is a profile, its `ETag` so the app
-  can show the change and ask before retrying.
+  can show the change and ask before retrying. A `DELETE` conflict omits both `current` and `ETag` whenever the
+  Nutrition pilot flag or N2R consent would block `GET`, regardless of whether a profile exists.
 - **Removal and storage.** Opt-out deletes the row and its version. A read after removal returns JSON `null`
   without an `ETag`. Migration 0102 uses random UUIDs because a counter could restart at a previously served
   value after delete and re-create (ABA). A stale conditional update can neither recreate a removed profile
-  nor replace a later enrollment. The version lives in its own column. An echoed body version has no effect.
+  nor replace a later enrollment. The version lives in its own column. A database trigger rotates it on every
+  settings update, including identical replacements. An echoed body version has no effect.
 - **Evaluation order.** Decode and validate the body first. After checking header syntax, the write transaction
   checks the precondition under a row lock before applying the existing age rule. A create uses `ON CONFLICT
   DO NOTHING` and reads the winning row in the same transaction if another create won. The API's table-level
@@ -11568,4 +11570,7 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   consent (`403 consent_required`). Erasure requires neither Nutrition access nor consent. Conditional full
   replacement protects the app's existing read-modify-write flow, so the API keeps a single write shape and
   omits the proposed field-level `PATCH`.
-- **Rollback.** Revert the API change. The additive column and its default can stay.
+- **Rollback.** Clients currently send neither `If-Match` nor `If-None-Match` for goal profiles. The app adopts
+  them with CB12. Keep the column, default and trigger on rollback so settings writes rotate versions under
+  any API revision. An API revision before #333 ignores `If-Match` on `DELETE`. Once the app relies on
+  conditional writes, use #333's merge or a later revision as the rollback target for the goal-profile API.

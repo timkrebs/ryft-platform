@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/flags"
+	"github.com/timkrebs/ryft/internal/gate"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition"
@@ -33,7 +34,7 @@ func (h *handler) coachingNow() time.Time {
 func (h *handler) coachingRoutes(api *http.ServeMux) {
 	api.HandleFunc("GET /v1/users/goal-profile", h.nutritionGate(h.n2rConsent(func(w http.ResponseWriter, r *http.Request) {
 		out, err := h.st.CoachingGoal(r.Context(), userOf(r).ID)
-		coachingGoalAnswer(w, r, http.StatusOK, out, err)
+		h.coachingGoalAnswer(w, r, http.StatusOK, out, err)
 	})))
 	api.HandleFunc("PUT /v1/users/goal-profile", h.nutritionGate(h.n2rConsent(h.putCoachingGoal)))
 	api.HandleFunc("DELETE /v1/users/goal-profile", h.deleteCoachingGoal)
@@ -94,7 +95,7 @@ func (h *handler) putCoachingGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.st.PutCoachingGoal(r.Context(), userOf(r).ID, in.GoalProfile, h.coachingNow(), condition)
-	coachingGoalAnswer(w, r, http.StatusOK, out, err)
+	h.coachingGoalAnswer(w, r, http.StatusOK, out, err)
 }
 
 func (h *handler) deleteCoachingGoal(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +105,7 @@ func (h *handler) deleteCoachingGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.st.DeleteCoachingGoal(r.Context(), userOf(r).ID, condition)
-	coachingGoalAnswer(w, r, http.StatusNoContent, out, err)
+	h.coachingGoalAnswer(w, r, http.StatusNoContent, out, err)
 }
 
 func goalProfilePrecondition(r *http.Request) (store.GoalProfilePrecondition, error) {
@@ -151,18 +152,28 @@ func goalProfileMatchVersions(value string) []string {
 	return versions
 }
 
-func coachingGoalAnswer(w http.ResponseWriter, r *http.Request, status int, out *model.GoalProfile, err error) {
+func (h *handler) canReadCoachingGoal(ctx context.Context, user model.User) bool {
+	all, err := h.st.Flags(ctx)
+	return err == nil && nutritionPilotEnabled(all, user.ID) && gate.ConsentAllows(h.n2rConsentPolicy(user), user)
+}
+
+func (h *handler) coachingGoalAnswer(w http.ResponseWriter, r *http.Request, status int, out *model.GoalProfile, err error) {
 	changed := errors.Is(err, store.ErrGoalProfileChanged)
-	if out != nil && (err == nil || changed) {
+	redacted := changed && r.Method == http.MethodDelete && !h.canReadCoachingGoal(r.Context(), userOf(r))
+	if out != nil && (err == nil || (changed && !redacted)) {
 		w.Header().Set("ETag", strconv.Quote(out.Version))
 	}
 	if changed {
 		httpx.SetCode(r, model.CodePreconditionFailed)
+		var current **model.GoalProfile
+		if !redacted {
+			current = &out
+		}
 		httpx.WriteJSON(w, http.StatusPreconditionFailed, model.GoalProfilePreconditionFailed{
 			Error:     store.ErrGoalProfileChanged.Error(),
 			Code:      model.CodePreconditionFailed,
 			RequestID: w.Header().Get(httpx.RequestIDHeader),
-			Current:   out,
+			Current:   current,
 		})
 		return
 	}

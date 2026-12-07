@@ -2894,6 +2894,11 @@ unlabelled api once the labels hold data.
 ships the old code through a normal deploy. Migrations are additive and stay either way: the older
 code runs on the newer schema (**Lockouts and rolling back across releases**, no down-migrations).
 
+For goal profiles (D381), clients currently send neither `If-Match` nor `If-None-Match`. The app adopts them
+with CB12. Keep the 0102 column, default and trigger on rollback so settings writes rotate versions under any
+API revision. Revisions before #333 ignore `If-Match` on `DELETE`. Once clients rely on conditional writes, use
+#333's merge or a later revision as the rollback target for the goal-profile API.
+
 By traffic:
 1. Set the hold first (below), and let a running deploy end. Every `deploy/run/<svc>.yaml` sends
    all traffic to the latest revision, so without the hold the next push to main (any merge) or

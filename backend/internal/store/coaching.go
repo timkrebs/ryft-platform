@@ -157,7 +157,7 @@ func (s *Store) PutCoachingGoal(ctx context.Context, user uuid.UUID, p model.Goa
 		if condition.CreateOnly {
 			sql += "DO NOTHING"
 		} else {
-			sql += `DO UPDATE SET settings=excluded.settings,goal=excluded.goal,version=excluded.version,
+			sql += `DO UPDATE SET settings=excluded.settings,goal=excluded.goal,
 				switched_on=CASE WHEN c.goal<>excluded.goal THEN excluded.active_from ELSE c.switched_on END`
 		}
 		err = tx.QueryRow(ctx, sql+" RETURNING version::text", user, string(data), p.Goal, at.Format(time.DateOnly)).Scan(&p.Version)

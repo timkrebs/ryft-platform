@@ -2,15 +2,15 @@
 
 ## CB12 Conditional goal-profile writes (2026-12-07, D381, migration 0102)
 
-**Done (PR, not merged):** `GoalProfile.version` (a random UUID per applied `PUT`; none once removed) and a strong
-`ETag` on `GET`/`PUT`; `If-Match` on `PUT`/`DELETE /v1/users/goal-profile`, `If-None-Match: *` on `PUT`;
-`412 precondition_failed` with `current` (profile or `null`); no header = unchanged. The compare-and-set runs in
-the write transaction (row lock; `ON CONFLICT DO NOTHING` for the create). CB9 answered: `GET`/`PUT` need the
-Nutrition flag and N2R consent, `DELETE` needs neither; no `PATCH`. Plan: `docs/work/2026-12-07-goal-profile-preconditions/`.
+`GET` and `PUT` return a strong `ETag` when there is a goal profile. `PUT` and `DELETE` accept `If-Match`,
+and `PUT` accepts `If-None-Match: *`. Requests without these headers remain unconditional. A failed
+precondition returns `412 precondition_failed`. The response includes `current` when the account has the
+Nutrition pilot flag and passes the N2R consent gate. Erasure remains available through `DELETE` with the
+standard v1 gates. The compare-and-set runs in the write transaction. See the [CB12 plan](work/2026-12-07-goal-profile-preconditions/plan.md).
 
-**On merge:** `deploy.yml`'s migrate job applies `0102` (an added `uuid` column with a default; rewrites the small
-`nutrition.user_goal_profiles`), then the api rolls. Old builds are unaffected. **Open:** the app adopts the
-headers (CB12 in the app's `API_REQUESTS.md`). Rollback: revert; the column can stay.
+On merge, `deploy.yml` applies `0102`, which adds a UUID column with a default and a settings-update trigger,
+then rolls the API. The app still needs to adopt the headers (CB12 in the app's `API_REQUESTS.md`). Once the app
+relies on conditional writes, the goal-profile API rollback target is #333's merge or later. Keep `0102` applied.
 
 ## RFT-169 Coach C1: the coach note, the AI consent, the model gateway (2026-12-03, D366–D369)
 

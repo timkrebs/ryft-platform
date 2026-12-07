@@ -74,6 +74,71 @@ func TestCoachingGoalProfileVersions(t *testing.T) {
 	}
 }
 
+func TestCoachingGoalProfileVersionsAcrossLegacyWrites(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := t.Context()
+	if _, err := root.Exec(ctx, `UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1`, user); err != nil {
+		t.Fatal(err)
+	}
+	now := utc("2026-12-07T12:00:00Z")
+	date := now.Format(time.DateOnly)
+	profile := model.GoalProfile{Goal: periodization.CyclingRace, HeightCM: 178}
+	created, err := st.PutCoachingGoal(ctx, user, profile, now, GoalProfilePrecondition{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const settings = `{"goal":"CYCLING_RACE","height_cm":178,"gut_trained":false,"recreational":false,"train_low":false}`
+	readVersion := func() string {
+		t.Helper()
+		got, err := st.CoachingGoal(ctx, user)
+		if err != nil || got == nil {
+			t.Fatalf("read goal profile: %v", err)
+		}
+		return got.Version
+	}
+	if n := countRows(t, root, `SELECT count(*) FROM nutrition.user_goal_profiles WHERE user_id=$1 AND settings=$2::jsonb`, user, settings); n != 1 {
+		t.Fatal("legacy upsert fixture must use the existing settings")
+	}
+	previous := created.Version
+	for range 2 {
+		if err := st.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO nutrition.user_goal_profiles AS c(user_id,settings,goal,active_from)
+			VALUES($1,$2::jsonb,$3,$4::date) ON CONFLICT(user_id) DO UPDATE
+			SET settings=excluded.settings,goal=excluded.goal,
+			switched_on=CASE WHEN c.goal<>excluded.goal THEN excluded.active_from ELSE c.switched_on END`,
+				user, settings, profile.Goal, date)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		version := readVersion()
+		if version == "" || version == previous {
+			t.Error("legacy upsert reused the version")
+		}
+		previous = version
+	}
+	if err := st.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		p, err := readCoachingState(ctx, tx, user, true)
+		if err != nil {
+			return err
+		}
+		return tuneCoaching(ctx, tx, user, date, now, *p, model.CoachingFeedback{})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if version := readVersion(); version != previous {
+		t.Error("calibration rotated the version")
+	}
+
+	stale := GoalProfilePrecondition{Versions: []string{created.Version}}
+	if got, err := st.DeleteCoachingGoal(ctx, user, stale); !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != previous {
+		t.Fatalf("stale DELETE after a legacy write: %v", err)
+	}
+	if got, err := st.PutCoachingGoal(ctx, user, profile, now, stale); !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != previous {
+		t.Fatalf("stale PUT after a legacy write: %v", err)
+	}
+}
+
 func TestCoachingGoalProfileConcurrentCreate(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
