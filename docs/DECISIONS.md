@@ -12044,3 +12044,43 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Test timings (amends D382).** The parser tracks package starts and test runs until their terminal events.
   At end of input it lists unfinished packages and tests with up to 4,000 characters of output each in both
   the step log and the job summary. Complete events before a truncated final line still count.
+
+## D388 — Sentry for the Go services, shipped off; what it may carry (2026-12-07)
+- **Decision.** `api`, `ingest`, `scoring` and `notify` can send errors and sampled HTTP traces to Sentry EU.
+  An empty `SENTRY_DSN` creates no client or transport. #338 names Sentry in privacy policy 2026-12-08 and
+  sets the DSN once that policy is in force. The DSN is a public client key in `deploy/run/config.env`.
+  Cloud Run sets `SENTRY_ENVIRONMENT=production` and `SENTRY_TRACES_SAMPLE_RATE=0.1`; Compose uses `local`
+  and `1.0`. Invalid DSNs and sample rates fail startup. Logs, default PII and profiling are off.
+- **Error path.** Sentry sits just inside `Recover`: `Instrument → Recover → Sentry → SecurityHeaders →
+  limit → gate` in `api` and `ingest`, and `Recover → Sentry → gate` in `scoring` and `notify`. Their chains
+  are otherwise unchanged (no access line, request id or route label is added). Sentry captures
+  panics and re-raises them so `Recover` still counts them and writes the JSON 500. The route reaches
+  Sentry through `httpx.WithRouteSink`, which `WithRoutes` and the outer mux's `RecordRoutes` feed, so it
+  needs no `RequestInfo`. `httpx.Fail` reports
+  500 and 503 with their cause. Other 5xx responses, including Pub/Sub retries, are reported from the
+  response status, except a 503 written directly (the start gate's `starting`, a push before Google's keys
+  arrived: start-up and load, retried by design) and anything on a health or readiness path (an outage
+  would turn every uptime check into an event). Acked and dropped deliveries produce no error event. 4xx responses produce no event.
+  The four health and readiness paths have zero trace sampling.
+- **Payload.** Sentry sees registered route patterns or `unmatched`, never the raw URL. The SDK starts a
+  local trace with no incoming headers. Events keep `service`, `route`, `method`, `status`, the SDK identity,
+  safe runtime and OS metadata, and the trace IDs, operation and status. They drop the entire request,
+  user, arbitrary metadata, span data and breadcrumb data. Exception types and source frame coordinates
+  remain. Free text keeps approved diagnostics and masks quotes, emails, UUIDs, IPs, query strings, tokens
+  and numbers, with a 512-byte cap. Integers and decimals can be health readings. Unknown text is masked
+  too because names and health descriptions can contain only words. So a message reads like
+  `[redacted] [number]`: Sentry is for where it broke (type, stack, route, release, count), the logs for
+  why. A looser text rule is the owner's call, with a privacy check.
+- **SDK collection off.** sentry-go v0.50.0 deprecates `SendDefaultPII` and ignores it once
+  `DataCollection` is set; that type's defaults collect bodies, query strings and headers through a
+  denylist. `SendDefaultPII` stays false (its zero value; setting a deprecated field fails lint), and a
+  `DataCollection` with every category off carries the owner's rule; we also give the SDK a
+  bare request (method only), and drop logs and metrics in `BeforeSendLog`/`BeforeSendMetric` (v0.50.0 has
+  no `EnableLogs`; logs leave only through a Sentry log handler, which no service installs).
+- **Release and rollback.** `SENTRY_RELEASE` overrides the build's `GIT_SHA` linker stamp; either must be a
+  commit SHA or a short label (`[A-Za-z0-9._-]{1,64}`), never free text, or the start fails. Shutdown flushes
+  beside the push, pool and metrics steps after HTTP drains, and waits for it at most `FlushTimeout` (2 s)
+  plus 250 ms from its start; it never calls the client's `Close` (with the SDK's transport that waits up to
+  5 s for its processor and 30 s for a send in flight). A flush not done in time drops the events, logs a
+  warning and keeps the exit code. Empty the DSN in a config PR to
+  switch off, or roll traffic back to revisions with an empty DSN.

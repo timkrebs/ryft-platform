@@ -31,6 +31,8 @@ exempt="$(uid 1),$(uid 2)"
 providers=garmin
 gcap=250
 cutoff=2026-10-01  # the consent cutoff (D259), before $policy
+printf -v s '%32s' ''; sentry_key=${s// /a}
+sentry_dsn="https://$sentry_key@o123.ingest.de.sentry.io/456"
 dg() { local s; printf -v s '%64s' ''; printf 'sha256:%s' "${s// /$1}"; }  # 64 times one hex digit
 D=(--digest "api=$(dg a)" --digest "ingest=$(dg b)" --digest "scoring=$(dg c)" --digest "notify=$(dg d)" --digest "migrate=$(dg e)")
 cfg=$tmp/config.env
@@ -39,7 +41,8 @@ out=$tmp/out
 fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
     "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
-    "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" > "$cfg"
+    "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
+    "SENTRY_DSN=" "SENTRY_ENVIRONMENT=production" "SENTRY_TRACES_SAMPLE_RATE=0.1" > "$cfg"
   rm -rf "$tpl" "$out"
   mkdir "$tpl"
   cp "$HERE"/deploy/run/{api,ingest,scoring,notify,migrate}.yaml "$tpl/"
@@ -89,10 +92,14 @@ for s in api ingest scoring notify; do
   has "$s.yaml" "name: DATABASE_URL, value: \"postgresql://ryft_$s.$ref@$host:6543/postgres?sslmode=verify-full&sslrootcert=/etc/ryft/supabase-ca.crt&default_query_exec_mode=exec\" }"
   has "$s.yaml" "name: PUSH_AUDIENCE, value: \"https://$s-$pn.europe-west1.run.app\" }"
   has "$s.yaml" "name: PUSH_SA_ID, value: \"$said\" }"
+  has "$s.yaml" 'name: SENTRY_DSN, value: "" }'
+  has "$s.yaml" 'name: SENTRY_ENVIRONMENT, value: "production" }'
+  has "$s.yaml" 'name: SENTRY_TRACES_SAMPLE_RATE, value: "0.1" }'
   if grep -q 'OTLP_' "$out/$s.yaml"; then fail "$s.yaml still has an OTLP_ variable (gone with Grafana Cloud, D236)"; fi
 done
 has migrate.yaml "name: DATABASE_URL, value: \"postgresql://postgres.$ref@$host:5432/postgres?sslmode=verify-full&sslrootcert=/etc/ryft/supabase-ca.crt\" }"
 if grep -q 'PUSH_AUDIENCE' "$out/migrate.yaml"; then fail "migrate.yaml has a PUSH_AUDIENCE"; fi
+if grep -q 'SENTRY_' "$out/migrate.yaml"; then fail "migrate.yaml has Sentry settings"; fi
 for s in api ingest; do
   has "$s.yaml" "name: PRIVACY_POLICY_VERSION, value: \"$policy\" }"
   has "$s.yaml" "name: SUPABASE_PROJECT_REF, value: \"$ref\" }"
@@ -142,8 +149,34 @@ has notify.yaml "name: APNS_KEY_ID, value: \"$nkey\" }"
 
 # No environment variable reaches the output: the same render with the placeholders' names set.
 IMAGE=x DATABASE_URL=y PUSH_AUDIENCE=z LOG_LEVEL=debug PRIVACY_POLICY_VERSION=1999-01-01 BETA_GATE=off XFF_TRUSTED_HOPS=7 \
+  SENTRY_DSN="$sentry_dsn" SENTRY_ENVIRONMENT=local SENTRY_TRACES_SAMPLE_RATE=1 \
   APP_ATTEST=on APP_ATTEST_EXEMPT_USERS="$(uid 9)" CONNECT_PROVIDERS=fake CONNECT_GARMIN_USER_CAP=9 CONNECT_MIN_POLICY_VERSION=1999-01-01 CONNECT_FAKE=on SMOKE_USER_ID="$(uid 9)" SMOKE_SA_ID=999999999999 render "${R[@]}" --out "$tmp/again" "${D[@]}" >/dev/null 2>&1 || fail "the second render failed"
 diff -r "$out" "$tmp/again" >/dev/null || fail "the environment changed the output: $(diff -r "$out" "$tmp/again")"
+
+# D388: a generated EU DSN renders, as do the sampling endpoints.
+for rate in 0 1 1.0; do
+  fresh
+  setcfg SENTRY_DSN "$sentry_dsn"
+  setcfg SENTRY_ENVIRONMENT staging-eu2
+  setcfg SENTRY_TRACES_SAMPLE_RATE "$rate"
+  render "${R[@]}" --out "$out" "${D[@]}" >/dev/null || fail "an EU DSN and sample rate $rate failed"
+  has api.yaml "name: SENTRY_DSN, value: \"$sentry_dsn\" }"
+  has api.yaml 'name: SENTRY_ENVIRONMENT, value: "staging-eu2" }'
+  has api.yaml "name: SENTRY_TRACES_SAMPLE_RATE, value: \"$rate\" }"
+done
+fresh
+for dsn in "${sentry_dsn/.de./.}" "${sentry_dsn/https:/http:}" "${sentry_dsn/$sentry_key/A$sentry_key}" "$sentry_dsn?x=y"; do
+  setcfg SENTRY_DSN "$dsn"
+  bad "invalid Sentry DSN shape" "SENTRY_DSN" "${R[@]}" --out "$out" "${D[@]}"
+done
+for environment in Production 1local local_eu ""; do
+  setcfg SENTRY_ENVIRONMENT "$environment"
+  bad "invalid Sentry environment" "SENTRY_ENVIRONMENT" "${R[@]}" --out "$out" "${D[@]}"
+done
+for rate in -0.1 1.01 2 NaN 0.1e0 ""; do
+  setcfg SENTRY_TRACES_SAMPLE_RATE "$rate"
+  bad "invalid Sentry sample rate" "SENTRY_TRACES_SAMPLE_RATE" "${R[@]}" --out "$out" "${D[@]}"
+done
 
 # The OTLP pair went with Grafana Cloud (D236): its keys are unknown in config.env, its placeholders
 # outside the list.

@@ -12,7 +12,8 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o /out/${SERVICE} ./cmd/${SERVICE}
+ARG GIT_SHA=
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X github.com/timkrebs/ryft/internal/observability/sentry.buildRelease=${GIT_SHA}" -o /out/${SERVICE} ./cmd/${SERVICE}
 # Supabase's root CA (public; certs/supabase-ca.crt, pinned by internal/db/ca_test.go): the sslrootcert
 # of DATABASE_URL on Cloud Run, which verifies the pooler (verify-full, D221). 0444 here, so the
 # nonroot user reads it whatever mode the checkout gave the file; COPY --from keeps the mode.

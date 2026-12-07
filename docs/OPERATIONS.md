@@ -5562,6 +5562,39 @@ Against the compose stack: `DEMO_TOKEN=dev-api-key-change-me:$(uuidgen) API_URL=
 INGEST_URL=http://localhost:8081 ADMIN_API_KEY=dev-admin-key-change-me-0123456789abcdef
 scripts/seed_demo.py`.
 
+## Sentry
+
+The four Go services share the Sentry settings in `deploy/run/config.env` (D388).
+
+| Key | Cloud Run |
+|---|---|
+| `SENTRY_DSN` | Empty at first. Accepts an EU project DSN from Client Keys. The DSN is plain config. |
+| `SENTRY_ENVIRONMENT` | `production` |
+| `SENTRY_TRACES_SAMPLE_RATE` | `0.1` |
+
+- **Enable.** Once the 2026-12-08 privacy policy naming Sentry is in force, merge the PR setting the
+  EU `SENTRY_DSN` in `deploy/run/config.env`. #338 owns that change. Run `make cloudrun-check` on the PR.
+- **Disable.** Merge a PR restoring `SENTRY_DSN=`. For an immediate rollback, route traffic to revisions
+  with an empty DSN under **GCP → Deploy, roll back, rotate**.
+- **Rotate.** Create a client key in the EU project's **Settings → Client Keys (DSN)**. PR the new DSN,
+  wait for the deployment to roll all four services, then disable the old key.
+- **Organization and project settings** (defence in depth, before the DSN is set). In the
+  organization's **Settings → Security & Privacy**: turn on **Prevent Storing of IP Addresses**, **Data
+  Scrubber** and **Use Default Scrubbers** there rather than per project, so a project admin cannot
+  turn them off, and turn off the AI features (Seer, generative AI), which would send stack traces to
+  further subprocessors the privacy policy doesn't name. On the client key (**Client Keys → Configure**),
+  set a rate limit: the DSN is public, so anyone who reads it can send events against the quota.
+- **What is sent.** The service removes request material, users and arbitrary metadata before sending.
+  Exception and breadcrumb text and span descriptions are reduced to approved diagnostics and
+  redaction markers, so a message reads like `[redacted] [number]`. An event's use is its exception type,
+  stack, `service`, `route`, `status`, release and count. For the cause, find the `request failed` or
+  `panic` line in Cloud Logging by service, route and time (Sentry has no request id). Sent: panics, and
+  5xx answers except on health paths and a 503 written directly (start gate, keys not loaded). Never 4xx.
+  See [D388](DECISIONS.md#d388--sentry-for-the-go-services-shipped-off-what-it-may-carry-2026-12-07).
+
+Compose uses `local` and `1.0` and reads the DSN from the shell. A local `SENTRY_RELEASE` override,
+when supplied to the service, takes precedence over the image's commit stamp.
+
 ## Data protection (logs)
 
 - **What is logged:** one access line per request (method, path, status, bytes,

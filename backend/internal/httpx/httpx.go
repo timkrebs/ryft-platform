@@ -94,7 +94,24 @@ func Fail(w http.ResponseWriter, r *http.Request, err error) {
 		return
 	}
 	slog.Default().ErrorContext(r.Context(), "request failed", "status", status, "err", err)
+	CaptureServerError(r, status, err)
 	WriteError(w, status, msg)
+}
+
+type serverErrorCaptureKey struct{}
+
+// WithServerErrorCapture supplies the request's server error reporter.
+func WithServerErrorCapture(ctx context.Context, capture func(status int, err error)) context.Context {
+	return context.WithValue(ctx, serverErrorCaptureKey{}, capture)
+}
+
+// CaptureServerError reports a 5xx to the request's reporter, when configured.
+func CaptureServerError(r *http.Request, status int, err error) {
+	if status >= 500 && status < 600 {
+		if capture, _ := r.Context().Value(serverErrorCaptureKey{}).(func(int, error)); capture != nil {
+			capture(status, err)
+		}
+	}
 }
 
 // ReadJSON decodes the request body into v, rejecting unknown fields, bodies
@@ -191,19 +208,50 @@ func Info(ctx context.Context) *RequestInfo { return logx.FieldsFrom(ctx) }
 // text Postgres can store (a NUL, %00, or bytes that are not UTF-8) is a 400
 // before any handler sees it; behind auth, so a missing token stays a 401.
 func WithRoutes(mux *http.ServeMux) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if ri := Info(r.Context()); ri != nil {
-			if _, pattern := mux.Handler(r); pattern != "" {
-				ri.Route = pattern
-			}
-		}
+	return withRoutePattern(mux, true, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !urlIsText(r.URL) {
 			countRefused(r, "url")
 			WriteError(w, http.StatusBadRequest, msgURLText)
 			return
 		}
 		mux.ServeHTTP(w, r)
+	}))
+}
+
+// RecordRoutes serves mux and hands its matched pattern to the route sink only
+// (WithRouteSink, D388): the service's outer mux, whose RequestInfo route, and so
+// its log and metric label, stays what it was.
+func RecordRoutes(mux *http.ServeMux) http.Handler {
+	return withRoutePattern(mux, false, mux)
+}
+
+func withRoutePattern(mux *http.ServeMux, info bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var ri *RequestInfo
+		if info {
+			ri = Info(r.Context())
+		}
+		sink, _ := r.Context().Value(routeSinkKey{}).(func(string))
+		if ri != nil || sink != nil {
+			if _, pattern := mux.Handler(r); pattern != "" {
+				if ri != nil {
+					ri.Route = pattern
+				}
+				if sink != nil {
+					sink(pattern)
+				}
+			}
+		}
+		next.ServeHTTP(w, r)
 	})
+}
+
+type routeSinkKey struct{}
+
+// WithRouteSink hands the matched ServeMux pattern to sink as WithRoutes and RecordRoutes
+// find it, for middleware outside Instrument (scoring and notify have no RequestInfo).
+func WithRouteSink(ctx context.Context, sink func(pattern string)) context.Context {
+	return context.WithValue(ctx, routeSinkKey{}, sink)
 }
 
 type statusWriter struct {

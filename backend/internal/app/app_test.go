@@ -22,6 +22,7 @@ import (
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/metrics"
+	sentryx "github.com/timkrebs/ryft/internal/observability/sentry"
 )
 
 // started is what the start records, in order: Load, the transport, HTTP (behind the
@@ -588,6 +589,10 @@ func TestShutdownStaysInBudget(t *testing.T) {
 	}
 	if b := defaultBounds(); b != (bounds{afterClose: time.Second, push: 2 * time.Second, poolClose: time.Second}) {
 		t.Errorf("bounds %+v: the table says afterClose 1 s, push 2 s, pool 1 s", b)
+	}
+	// The Sentry flush runs beside push, pool and metrics, so it adds nothing while it is shorter (D388).
+	if b := defaultBounds(); sentryx.FlushTimeout > b.push+b.poolClose+b.afterClose {
+		t.Errorf("the Sentry flush (%v) outlasts push, pool and metrics (%v): worstCase must count it", sentryx.FlushTimeout, b.push+b.poolClose+b.afterClose)
 	}
 }
 

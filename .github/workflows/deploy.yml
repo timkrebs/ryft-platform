@@ -230,7 +230,7 @@ jobs:
           : > "$RUNNER_TEMP/ids"
           images=(api ingest scoring notify migrate)
           for s in "${images[@]}"; do
-            docker build --platform linux/amd64 --provenance=false --sbom=false --build-arg "SERVICE=$s" -t "ryft-$s:$GITHUB_SHA" backend
+            docker build --platform linux/amd64 --provenance=false --sbom=false --build-arg "SERVICE=$s" --build-arg "GIT_SHA=$GITHUB_SHA" -t "ryft-$s:$GITHUB_SHA" backend
             echo "$s $(docker image inspect --format '{{.Id}}' "ryft-$s:$GITHUB_SHA")" >> "$RUNNER_TEMP/ids"
             docker save -o "$RUNNER_TEMP/images/$s.tar" "ryft-$s:$GITHUB_SHA"
           done

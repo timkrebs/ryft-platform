@@ -1,5 +1,12 @@
 # RYFT platform — status
 
+## Sentry for the Go services (2026-12-07, D388)
+
+- **Done.** `api`, `ingest`, `scoring` and `notify` share Sentry EU middleware, payload scrubbing and
+  a shutdown flush. The service images carry the deploy commit as the Sentry release.
+- **Open.** #338 sets `SENTRY_DSN` once the 2026-12-08 privacy policy naming Sentry is in force.
+  Deployment with the empty DSN keeps monitoring off. Validate configuration with `make cloudrun-check`.
+
 ## D1 Meal recognition from a photo: the contract (2026-12-07, D370–D374)
 
 - **Done (contract only; nothing served, stored or called).** `docs/API.md` → Nutrition → *Meal recognition from a

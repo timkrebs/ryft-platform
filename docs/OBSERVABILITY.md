@@ -209,6 +209,14 @@ long it keeps error events is not checked against the privacy text's 14 days in 
 11.5 turns its notifications on only where the API is already on; anything else is a PR (the keep
 list, the line's key) and a privacy check.
 
+### Sentry (D388)
+
+`api`, `ingest`, `scoring` and `notify` can report HTTP 5xx responses and panics to Sentry EU.
+HTTP traces use registered route patterns, with 10% sampling in production and 100% in Compose.
+The four health paths and 4xx responses produce no transactions. Events exclude request and user
+data, and diagnostic text is scrubbed before delivery. The DSN ships empty. See
+[OPERATIONS → Sentry](OPERATIONS.md#sentry) for activation and rotation.
+
 ### Cost (a month)
 
 | Item | Price | RYFT |

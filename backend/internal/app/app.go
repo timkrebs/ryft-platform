@@ -22,6 +22,7 @@ import (
 	"github.com/timkrebs/ryft/internal/events/outbox"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/metrics"
+	sentryx "github.com/timkrebs/ryft/internal/observability/sentry"
 )
 
 // The shutdown's budget. Every step is bounded by what is written here, the bounds
@@ -33,6 +34,7 @@ import (
 //	drain    Spec.DrainDelay                                        0                   0
 //	http     Shutdown (3 s; push, tick and health 2 s) + afterClose 4 s                 3 s
 //	push     the metrics push (OTLP), once                          2 s                 2 s
+//	sentry   flush (D388), in parallel with push, pool and metrics  0 (2 s ≤ their 4 s) 0
 //	pool     poolClose                                              1 s                 1 s
 //	metrics  afterClose (the :9090 listener, off Cloud Run only)    1 s                 1 s
 //	worst case                                                      8 s                 7 s
@@ -102,8 +104,8 @@ const (
 // Spec describes one service. The zero durations take the defaults.
 type Spec struct {
 	Name string // api | ingest | scoring | notify: logger, config.Load, transport, tick label, outbox publisher, metrics
-	// Edge is api and ingest: Instrument, Recover, SecurityHeaders and the per-address limit (iplimit.go)
-	// in front of the start gate; else Recover only and a 2 s HTTP shutdown.
+	// Edge is api and ingest: Instrument, Recover, Sentry (D388), SecurityHeaders and the per-address
+	// limit (iplimit.go) in front of the start gate; else Recover and Sentry only and a 2 s HTTP shutdown.
 	Edge   bool
 	Outbox OutboxKind // which outbox app builds (and, with Parts.Routes, sweeps)
 	// LimitExempt passes a request the edge limit would count, besides the health paths and the tick that
@@ -330,6 +332,9 @@ type service struct {
 	web     *http.Server
 	serving bool
 
+	sentry      *sentryx.Monitor
+	flushSentry func()
+
 	serve, scrape *tier // the listener; /metrics
 }
 
@@ -459,6 +464,10 @@ func (r *service) start(ctx context.Context) (err error) {
 	if r.push, err = r.e.newPush(r.s.Name, r.log); err != nil {
 		r.push = nil
 		r.logSetup(ctx, "otlp config", err)
+		return err
+	}
+	if r.sentry, r.flushSentry, err = sentryx.Init(r.s.Name); err != nil {
+		r.logSetup(ctx, "sentry config", err)
 		return err
 	}
 	// Opening the transport makes one network call, the first fetch of Google's JWKS
@@ -612,19 +621,14 @@ func (r *service) handler(parts Parts, ob *outbox.Outbox) (http.Handler, error) 
 		parts.Routes(mux)
 	}
 	mux.HandleFunc("/", httpx.NotFound)
-	return mux, nil
+	return httpx.RecordRoutes(mux), nil
 }
 
-// listen opens the HTTP port and serves the start gate on it: the edge middleware (or
-// Recover) around the gate, which hands the requests to the service's handler once the
-// start is done.
+// listen opens the HTTP port and serves the start gate behind the request middleware.
 func (r *service) listen(ctx context.Context) error {
 	r.gate = newGate(r.s.Name, r.log, r.bus.Verifier(), r.push, r.e.cloudRun(), r.e.startWait)
 	r.gate.every = orDefault(r.e.retryEvery, defaultLoginRetryEvery)
-	handler := httpx.Recover(r.gate)
-	if r.s.Edge {
-		handler = r.edge(r.gate)
-	}
+	handler := r.middleware(r.gate)
 	addr := ":" + r.cfg.Port
 	ln, err := r.e.listen(ctx, addr)
 	if err != nil {
@@ -647,19 +651,23 @@ func (r *service) listen(ctx context.Context) error {
 	return nil
 }
 
-// edge is api's and ingest's chain in front of next (the start gate): Instrument (the
-// request id, the access line, the sampled "client address" line), Recover,
-// SecurityHeaders, then the per-address limit. The limit is inside them, so its 429
-// carries the request id and the security headers and is logged with its code; it is
-// outside the gate, so a flood during the start is refused at once instead of waiting
-// for it.
-func (r *service) edge(next http.Handler) http.Handler {
+// middleware is the chain in front of next (the start gate). Every service: Recover, then
+// Sentry (D388; the identity while SENTRY_DSN is empty), which captures a panic and re-raises
+// it so Recover still answers the JSON 500 and counts it. api and ingest (Edge) add Instrument
+// outside (the request id, the access line, the sampled "client address" line) and
+// SecurityHeaders and the per-address limit inside. The limit is inside Instrument, so its 429
+// carries the request id and the security headers and is logged with its code; it is outside
+// the gate, so a flood during the start is refused at once instead of waiting for it.
+func (r *service) middleware(next http.Handler) http.Handler {
+	if !r.s.Edge {
+		return httpx.Recover(r.sentry.Middleware(next))
+	}
 	now := r.e.limitClock
 	if now == nil {
 		now = time.Now
 	}
 	limit := newIPLimit(r.clients, r.s.LimitExempt, now)
-	return httpx.Instrument(r.log, r.clients, httpx.Recover(httpx.SecurityHeaders(limit.wrap(next))))
+	return httpx.Instrument(r.log, r.clients, httpx.Recover(r.sentry.Middleware(httpx.SecurityHeaders(limit.wrap(next)))))
 }
 
 // server is httpx.Server with a write timeout no shorter than the tick's budget plus
@@ -734,6 +742,19 @@ func (r *service) shutdown() error {
 	if r.web != nil {
 		r.step("http", r.stopHTTP)
 	}
+	var sentryDone chan struct{}
+	var sentryBy time.Time
+	if r.sentry != nil {
+		// Flush once the HTTP step has drained, beside the remaining steps, so it adds
+		// nothing to the worst case while FlushTimeout is shorter than they are
+		// (TestShutdownStaysInBudget). The wait below is bounded on its own as well.
+		sentryDone = make(chan struct{})
+		sentryBy = time.Now().Add(sentryx.FlushTimeout + 250*time.Millisecond)
+		go func() {
+			defer close(sentryDone)
+			r.flushSentry()
+		}()
+	}
 	r.endLife()
 	if r.push != nil {
 		// After the http step, so the push carries its last requests' counts.
@@ -759,6 +780,18 @@ func (r *service) shutdown() error {
 			r.fail("metrics", err)
 			r.log.Warn("shutdown step", "step", "metrics", "dur_ms", time.Since(stopped).Milliseconds(), "err", err)
 		}
+	}
+	if sentryDone != nil {
+		// A slow or unreachable Sentry costs at most FlushTimeout from the flush's start
+		// and is no failed shutdown: events still queued are dropped, the exit stays 0.
+		r.current.Store("sentry")
+		wait := time.NewTimer(time.Until(sentryBy))
+		select {
+		case <-sentryDone:
+		case <-wait.C:
+			r.log.Warn("shutdown step", "step", "sentry", "err", "flush not done in time, events dropped")
+		}
+		wait.Stop()
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

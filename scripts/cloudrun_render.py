@@ -47,6 +47,9 @@ UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 KEYS = {
     "PRIVACY_POLICY_VERSION": (True, r"[0-9]{4}-[0-9]{2}-[0-9]{2}", "a YYYY-MM-DD date"),
     "LOG_LEVEL": (True, r"debug|info|warn|error", "debug, info, warn or error"),
+    "SENTRY_DSN": (False, r"https://[0-9a-f]{32}@o[0-9]+\.ingest\.de\.sentry\.io/[0-9]+", "a Sentry EU HTTPS DSN"),
+    "SENTRY_ENVIRONMENT": (True, r"[a-z][a-z0-9-]{0,31}", "a lowercase environment name (1 to 32 characters)"),
+    "SENTRY_TRACES_SAMPLE_RATE": (True, r"0(?:\.[0-9]+)?|1(?:\.0+)?", "a decimal in [0,1]"),
     # The beta gate (D87, D238), api and ingest only: lower case, as committed; unset is no option here,
     # so the mode in force is always the one in git, never the code's default.
     "BETA_GATE": (True, r"off|warn|on", "off, warn or on"),
@@ -104,7 +107,8 @@ CONNECT_ON_CLOUD_RUN = ("garmin",)
 VARS = ("IMAGE", "DATABASE_URL", "PUSH_AUDIENCE", "PRIVACY_POLICY_VERSION", "LOG_LEVEL", "SUPABASE_PROJECT_REF",
         "PUSH_SA_ID", "APPLE_KEY_ID", "APNS_KEY_ID", "BETA_GATE", "XFF_TRUSTED_HOPS", "APP_ATTEST",
         "APP_ATTEST_EXEMPT_USERS", "CONNECT_PROVIDERS", "CONNECT_GARMIN_USER_CAP", "CONNECT_MIN_POLICY_VERSION",
-        "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS")
+        "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS",
+        "SENTRY_DSN", "SENTRY_ENVIRONMENT", "SENTRY_TRACES_SAMPLE_RATE")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 LINE = re.compile(r"([A-Z][A-Z0-9_]*)=(.*)")
 PLACE = re.compile(r"\$\{([A-Za-z0-9_]*)\}")
@@ -159,7 +163,8 @@ def read_config(path, lint):
         if v == "":
             errs.append(f"{path}: {k} is empty: {what}")
         elif not re.fullmatch(rx, v):
-            errs.append(f"{path}: {k}={v!r} does not have the shape {what}")
+            label = k if k == "SENTRY_DSN" else f"{k}={v!r}"
+            errs.append(f"{path}: {label} does not have the shape {what}")
         elif k == "APP_ATTEST_EXEMPT_USERS" and len(set(v.split(","))) != v.count(",") + 1:
             errs.append(f"{path}: APP_ATTEST_EXEMPT_USERS names an account twice: each id once")
         elif k == "CONNECT_PROVIDERS" and "fake" in v.split(","):

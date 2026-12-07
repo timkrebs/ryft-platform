@@ -79,7 +79,8 @@ MIGRATE = dict(timeout=600, memory="512Mi")
 # Plain env per file: the fixed values; None means "the renderer's value" (compared below).
 SHARED = {"GCP_PROJECT": PROJECT, "PUBSUB_ENDPOINT": "https://europe-west1-pubsub.googleapis.com",
           "PUSH_AUDIENCE": None, "PUSH_SA_EMAIL": f"ryft-push@{PROJECT}.iam.gserviceaccount.com",
-          "PUSH_SA_ID": None, "LOG_LEVEL": None, "DATABASE_URL": None}
+          "PUSH_SA_ID": None, "LOG_LEVEL": None, "DATABASE_URL": None,
+          "SENTRY_DSN": None, "SENTRY_ENVIRONMENT": None, "SENTRY_TRACES_SAMPLE_RATE": None}
 # BETA_GATE (D238), XFF_TRUSTED_HOPS (D240) and App Attest's pair (D245, D247) are the rows ticket-b.md's
 # tables lack, all from config.env, all in the two public services only: the beta gate's mode (scoring
 # reads only the consent mode), the proxies the edge limit trusts (scoring and notify are internal and run
@@ -199,6 +200,8 @@ def fakes(committed):
     v = {"GCP_PROJECT_NUMBER": digits[:12], "PUSH_SA_ID": digits, "SUPABASE_PROJECT_REF": "q" * 20,
          "SUPABASE_POOLER_HOST": "aws-0-eu-central-1.pooler.supabase.com", "APPLE_KEY_ID": "A" * 10,
          "APNS_KEY_ID": "N" * 10, "LOG_LEVEL": "info",
+         "SENTRY_DSN": "https://" + "a" * 32 + "@o123.ingest.de.sentry.io/456",
+         "SENTRY_ENVIRONMENT": "test-eu", "SENTRY_TRACES_SAMPLE_RATE": "0.5",
          # The smoke identity (D286): fakes of the right shape, apart from every other id, so a swapped row differs.
          "SMOKE_USER_ID": "00000000-0000-4000-8000-0000000000a5", "SMOKE_SA_ID": digits[::-1]}
     m = re.search(r"^PRIVACY_POLICY_VERSION=(.*)$", committed, re.M)

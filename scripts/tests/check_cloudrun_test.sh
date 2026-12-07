@@ -154,11 +154,17 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
     CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
+  printf '%s\n' SENTRY_DSN= SENTRY_ENVIRONMENT=production SENTRY_TRACES_SAMPLE_RATE=0.1
   printf '%s\n' "SUPABASE_PROJECT_REF=$ref" SUPABASE_POOLER_HOST=aws-0-eu-central-1.pooler.supabase.com \
     "APPLE_KEY_ID=$akey" "APNS_KEY_ID=$nkey"
   printf 'SMOKE_USER_ID=%s\nSMOKE_SA_ID=2%020d\n' "$(printf '%08x-0000-4000-8000-%012x' 77 77)" 0
 } > "$d/config.env"
 ok "config.env filled in"
+
+drop scoring.yaml 'name: SENTRY_DSN,'
+bad "a service without its Sentry DSN row" "SENTRY_DSN is missing"
+add migrate.yaml 'name: LOG_LEVEL,' '- { name: SENTRY_DSN, value: "${SENTRY_DSN}" }'
+bad "Sentry in the migrate job" "SENTRY_DSN is not in"
 
 # design §3: limits, scaling, billing.
 edit api.yaml 'limits: {' 'memory: 512Mi' 'memory: 1Gi'

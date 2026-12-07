@@ -118,7 +118,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	if err := h.connect.register(mux, d.Bus); err != nil {
 		return app.Parts{}, err
 	}
-	return app.Parts{Handler: mux}, nil
+	return app.Parts{Handler: httpx.RecordRoutes(mux)}, nil
 }
 
 // tickBudget is ingest's POST /internal/tick, both steps together (D219).
