@@ -1,16 +1,20 @@
 # RYFT platform — status
 
-## M11 Hydration A (2026-12-07, D390–D395, migration 0104)
+## M11 Hydration A (2026-12-07, D390–D396, migration 0104)
 
 - **Done.** Account-owned stickers and drink logs, tombstone sync, daily and range totals, the versioned guide
   and the account export. The site has a bilingual fallback for hydration sticker URLs.
-- **Review fixes.** Writes recheck the admitting consent. Account merges refuse a hydration source.
-  Sticker restore and delete require revisions. The change feed can request a reset after a database restore,
-  and the backup runbook replays the hydration tombstones before traffic reopens.
-- **Known residual.** An account with any hydration rows (tombstones and sync state included) can't be merged
-  away until a transfer policy exists. The admin merge answers `409` for the dry run and the live run. A merge dry
-  run now holds the source's `users` row `FOR UPDATE` for its (rolled-back) transaction, so writers to that
-  account wait for it briefly.
+- **Review fixes.** Recovery uses a full snapshot to carry forward tag erasures and their replacement
+  presets and lift recovered revisions above queued writes. Writes require a current policy that names
+  hydration when consent is enforced and recheck the admitting grant in the transaction. Unknown-log erasure
+  records a tombstone only with current or recorded eligibility and caps those markers at 1,000 per account.
+- **Retention.** The API tick prunes tombstones and clears retained tag erasure metadata after 90 days.
+  Older change cursors reset and new records start above the revisions already pruned.
+- **Known residuals.** A restore loses live edits made after the backup (only erasures and replacement presets
+  are carried forward from the pre-restore snapshot). A queued create can use a pruned ID
+  or one whose unknown-delete marker was refused. An account with hydration rows or sync state can't be
+  merged away until a transfer policy exists. The admin merge answers `409` on dry and live runs. A merge
+  dry run holds the source's `users` row `FOR UPDATE` until its transaction rolls back.
 - **Dark.** Migration 0104 seeds `hydration.enabled` at 0 % with an empty allow-list. Publish the privacy text
   that names hydration logs in #338, then open the flag for testers through the admin flag route.
 - **On merge.** The deploy workflow applies migration 0104 and rolls the API. The site job ships the AASA and

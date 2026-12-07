@@ -92,7 +92,7 @@ func TestHydrationWritesAndChanges(t *testing.T) {
 		t.Fatalf("daily range: %+v, %v", days, err)
 	}
 	for range 2 {
-		if err := st.DeleteHydrationLog(ctx, user, in.ClientLogID); err != nil {
+		if err := st.DeleteHydrationLog(ctx, user, in.ClientLogID, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -125,7 +125,7 @@ func TestHydrationWritesAndChanges(t *testing.T) {
 		t.Fatalf("restored tag revision = %d, err = %v", got.Revision, err)
 	}
 	in.ClientLogID = uuid.New()
-	if err := st.DeleteHydrationLog(ctx, user, in.ClientLogID); err != nil {
+	if err := st.DeleteHydrationLog(ctx, user, in.ClientLogID, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := st.CreateHydrationLog(ctx, user, nil, in); !errors.Is(err, ErrHydrationConflict) {
@@ -157,7 +157,7 @@ func TestHydrationExportAndErasure(t *testing.T) {
 	if err != nil || page.Tags == nil || len(*page.Tags) != 100 || len(page.Logs) != 1 || page.Logs[0].ClientLogID != first.ClientLogID || page.NextAfter == nil {
 		t.Fatalf("first export page: %+v, %v", page, err)
 	}
-	if err := st.DeleteHydrationLog(ctx, user, first.ClientLogID); err != nil {
+	if err := st.DeleteHydrationLog(ctx, user, first.ClientLogID, false); err != nil {
 		t.Fatal(err)
 	}
 	page, err = st.ExportHydration(ctx, user, *page.NextAfter, 1)
@@ -286,7 +286,7 @@ func TestHydrationWriteRejectsWithdrawnGrant(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT last_seq FROM hydration_sync_state WHERE user_id=$1", user).Scan(&head); err != nil || head != 1 {
 		t.Errorf("head after refusal = %d, err = %v", head, err)
 	}
-	if err := st.DeleteHydrationLog(ctx, user, first.ClientLogID); err != nil {
+	if err := st.DeleteHydrationLog(ctx, user, first.ClientLogID, false); err != nil {
 		t.Fatal(err)
 	}
 	deleted, err := st.HydrationChanges(ctx, user, before.NextCursor, 10)
@@ -316,7 +316,7 @@ func TestHydrationChangesResetAfterRewind(t *testing.T) {
 	if _, err := pool.Exec(ctx, "UPDATE hydration_sync_state SET last_seq=1 WHERE user_id=$1", user); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeleteHydrationLog(ctx, user, logs[0].ClientLogID); err != nil {
+	if err := st.DeleteHydrationLog(ctx, user, logs[0].ClientLogID, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.HydrationChanges(ctx, user, before.NextCursor, 10); !errors.Is(err, ErrHydrationSyncReset) {
@@ -357,7 +357,7 @@ func TestHydrationRestoreTombstones(t *testing.T) {
 	if _, _, err := st.CreateHydrationLog(ctx, user, nil, log); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeleteHydrationLog(ctx, user, otherID); err != nil {
+	if err := st.DeleteHydrationLog(ctx, user, otherID, false); err != nil {
 		t.Fatal(err)
 	}
 	before, err := st.HydrationChanges(ctx, user, "", 10)
@@ -422,5 +422,81 @@ func TestHydrationRestoreTombstones(t *testing.T) {
 	reapply()
 	if err := pool.QueryRow(ctx, "SELECT last_seq FROM hydration_sync_state WHERE user_id=$1", user).Scan(&lastSeq); err != nil || lastSeq != 6 {
 		t.Fatalf("equal tombstone revisions reserve no more sequences: %d, %v", lastSeq, err)
+	}
+}
+
+// D396: exercise the same snapshot projection and repair used by the restore runbook.
+func repairHydration(t *testing.T, tx pgx.Tx, rewind func()) {
+	t.Helper()
+	ctx := t.Context()
+	export, err := os.ReadFile("../../../scripts/sql/hydration_restore_export.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, "CREATE TEMP TABLE hydration_restore_snapshot ON COMMIT DROP AS "+string(export)); err != nil {
+		t.Fatal(err)
+	}
+	rewind()
+	repair, err := os.ReadFile("../../../scripts/sql/hydration_restore_tombstones.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, string(repair)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHydrationRestorePreservesReplacementPreset(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	user, id, absent := applyUser(t, st), uuid.New(), uuid.New()
+	preset := model.HydrationTagInput{Revision: new(0), Name: "Original", VolumeML: 500, DrinkType: "water", DefaultMode: "instant"}
+	for _, tagID := range []uuid.UUID{id, absent} {
+		if _, _, err := st.PutHydrationTag(ctx, user, nil, tagID, preset); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.DeleteHydrationTag(ctx, user, tagID, 1); err != nil {
+			t.Fatal(err)
+		}
+		replacement := model.HydrationTagInput{Revision: new(2), Name: "Replacement", VolumeML: 750, DrinkType: "tea", DefaultMode: "ask_half", CaffeineMG: new(25.0)}
+		if _, err := st.RestoreHydrationTag(ctx, user, nil, tagID, replacement); err != nil {
+			t.Fatal(err)
+		}
+		replacement.Revision, replacement.Name = new(3), "Edited replacement"
+		if _, _, err := st.PutHydrationTag(ctx, user, nil, tagID, replacement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	repairHydration(t, tx, func() {
+		if _, err := tx.Exec(ctx, "DELETE FROM hydration_tags WHERE tag_id=$1", absent); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE hydration_tags SET revision=1,name='Original',volume_ml=500,
+			drink_type='water',default_mode='instant',caffeine_mg=NULL,erased_revision=NULL,erased_at=NULL WHERE tag_id=$1`, id); err != nil {
+			t.Fatal(err)
+		}
+	})
+	page, err := st.HydrationChanges(ctx, user, "", 10)
+	if err != nil || len(page.Tags) != 2 {
+		t.Fatalf("read restored presets: %v", err)
+	}
+	for _, tag := range page.Tags {
+		if tag.Revision != 5 || tag.DeletedAt != nil || tag.Name == nil || *tag.Name != "Edited replacement" ||
+			tag.VolumeML == nil || *tag.VolumeML != 750 || tag.DrinkType == nil || *tag.DrinkType != "tea" ||
+			tag.DefaultMode == nil || *tag.DefaultMode != "ask_half" || tag.CaffeineMG == nil || *tag.CaffeineMG != 25 {
+			t.Error("repair failed to preserve the replacement")
+		}
+		var erasedRevision int
+		if err := pool.QueryRow(ctx, "SELECT erased_revision FROM hydration_tags WHERE user_id=$1 AND tag_id=$2", user, tag.TagID).Scan(&erasedRevision); err != nil || erasedRevision != 2 {
+			t.Errorf("repair failed to preserve erasure metadata: %v", err)
+		}
 	}
 }

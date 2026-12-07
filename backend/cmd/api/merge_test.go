@@ -135,7 +135,7 @@ func TestAdminMergeRefusesHydrationSource(t *testing.T) {
 	if _, err := st.EnsureUser(t.Context(), store.Identity{ID: from}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeleteHydrationLog(t.Context(), from, uuid.New()); err != nil {
+	if err := st.DeleteHydrationLog(t.Context(), from, uuid.New(), true); err != nil {
 		t.Fatal(err)
 	}
 	key := "test-admin-key-0123456789abcdef0123456789"

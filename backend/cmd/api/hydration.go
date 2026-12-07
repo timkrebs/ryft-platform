@@ -38,7 +38,7 @@ func (h *handler) hydrationRoutes(mux *http.ServeMux) {
 	register("DELETE", "/tags/{id}", h.deleteHydrationTag)
 	register("POST", "/logs", h.createHydrationLog)
 	register("PATCH", "/logs/{id}", h.patchHydrationLog)
-	register("DELETE", "/logs/{id}", hydrationDelete(h.st.DeleteHydrationLog))
+	register("DELETE", "/logs/{id}", h.deleteHydrationLog)
 	register("GET", "/changes", h.hydrationChanges)
 	register("GET", "/daily", h.hydrationDays(false))
 	register("GET", "/summary", h.hydrationDays(true))
@@ -62,6 +62,10 @@ func (h *handler) hydrationAccess(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
+			// D396: a current grant must also name hydration when consent is enforced.
+			if !h.hydrationConsented(user) {
+				user.Consent = nil
+			}
 			if !gate.Consent(w, r, h.writeConsentBeta(), user, "api") {
 				return
 			}
@@ -156,13 +160,29 @@ func hydrationByID[O any](read func(context.Context, uuid.UUID, uuid.UUID) (O, e
 	}
 }
 
-func hydrationDelete(remove func(context.Context, uuid.UUID, uuid.UUID) error) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if id, ok := hydrationID(w, r); ok {
-			err := remove(r.Context(), userOf(r).ID, id)
-			hydrationAnswer(w, r, http.StatusNoContent, nil, err)
-		}
+func (h *handler) hydrationConsented(user model.User) bool {
+	names := h.hydrationPolicyNames
+	if names == nil {
+		names = model.NamesHydration
 	}
+	return gate.Consented(h.beta, user) && names(user.Consent.PolicyVersion)
+}
+
+func (h *handler) deleteHydrationLog(w http.ResponseWriter, r *http.Request) {
+	id, ok := hydrationID(w, r)
+	if !ok {
+		return
+	}
+	user, ctx := userOf(r), r.Context()
+	// D396: the flag and naming grant only admit unknown-ID markers. A failed
+	// flag read cannot block erasure of a saved log or erase recorded eligibility.
+	var eligible bool
+	if h.hydrationConsented(user) {
+		all, err := h.st.Flags(ctx)
+		eligible = err == nil && flags.Enabled(all, model.FlagHydration, user.ID)
+	}
+	err := h.st.DeleteHydrationLog(ctx, user.ID, id, eligible)
+	hydrationAnswer(w, r, http.StatusNoContent, nil, err)
 }
 
 func hydrationWriteStatus(created bool) int {

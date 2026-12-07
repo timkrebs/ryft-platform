@@ -272,7 +272,7 @@ func TestMergeRefusesHydrationSource(t *testing.T) {
 	ctx := t.Context()
 	from, to := applyUser(t, st), applyUser(t, st)
 	logID := uuid.New()
-	if err := st.DeleteHydrationLog(ctx, from, logID); err != nil {
+	if err := st.DeleteHydrationLog(ctx, from, logID, true); err != nil {
 		t.Fatal(err)
 	}
 	before, err := st.HydrationChanges(ctx, from, "", 10)

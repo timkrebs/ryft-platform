@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -22,8 +24,15 @@ import (
 	"github.com/timkrebs/ryft/internal/store"
 )
 
+func newHydrationRig(t *testing.T, configure ...func(*handler)) *nutritionRig {
+	t.Helper()
+	return newNutritionRig(t, append([]func(*handler){func(h *handler) {
+		h.hydrationPolicyNames = func(version string) bool { return version == nutritionPolicy }
+	}}, configure...)...)
+}
+
 func TestHydrationHTTP(t *testing.T) {
-	rig := newNutritionRig(t, func(h *handler) { h.beta.Consent = config.ModeWarn })
+	rig := newHydrationRig(t, func(h *handler) { h.beta.Consent = config.ModeWarn })
 	user, other := rig.account(), rig.account(true)
 	tagID, logID := uuid.New(), uuid.New()
 	tags, logs := "/v1/hydration/tags", "/v1/hydration/logs"
@@ -120,7 +129,7 @@ func TestHydrationHTTP(t *testing.T) {
 func TestHydrationBetaAndExport(t *testing.T) {
 	for _, mode := range []config.Mode{config.ModeOn, config.ModeWarn} {
 		t.Run(string(mode), func(t *testing.T) {
-			rig := newNutritionRig(t, func(h *handler) { h.beta.Gate = mode })
+			rig := newHydrationRig(t, func(h *handler) { h.beta.Gate = mode })
 			user := rig.account(true)
 			for _, route := range []struct{ method, path string }{
 				{"GET", "/v1/hydration/tags"},
@@ -219,7 +228,7 @@ func TestHydrationDateQuery(t *testing.T) {
 }
 
 func TestHydrationCurrentWeightAndSweat(t *testing.T) {
-	rig := newNutritionRig(t)
+	rig := newHydrationRig(t)
 	user := rig.account()
 	ctx := t.Context()
 	for _, key := range []string{model.FlagHydration, model.FlagNutrition} {
@@ -270,7 +279,7 @@ func TestHydrationConsentChangedMatchesGate(t *testing.T) {
 
 // Codex r1 finding 1
 func TestHydrationHTTPWithdrawalDuringBodyRead(t *testing.T) {
-	rig := newNutritionRig(t, func(h *handler) { h.beta.Consent = config.ModeWarn })
+	rig := newHydrationRig(t, func(h *handler) { h.beta.Consent = config.ModeWarn })
 	user, id := rig.account(), uuid.NewString()
 	if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagHydration, Enabled: true,
 		AllowUserIDs: []uuid.UUID{user}}); err != nil {
@@ -313,7 +322,7 @@ func (f hydrationReadFunc) Read(p []byte) (int, error) { return f(p) }
 
 // Codex r1 finding 3
 func TestHydrationTagDelayedSetupRestoreAndDelete(t *testing.T) {
-	rig := newNutritionRig(t)
+	rig := newHydrationRig(t)
 	user := rig.account()
 	if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagHydration, Enabled: true,
 		AllowUserIDs: []uuid.UUID{user}}); err != nil {
@@ -388,5 +397,361 @@ func TestHydrationChangesLegacyCursorHTTP(t *testing.T) {
 	httpx.Recover(http.HandlerFunc(h.hydrationChanges)).ServeHTTP(w, r)
 	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"hydration_sync_reset"`) {
 		t.Errorf("legacy cursor response = %d %s, want 409 hydration_sync_reset", w.Code, w.Body)
+	}
+}
+
+func TestHydrationRecoveryRejectsQueuedRevisions(t *testing.T) {
+	rig := newHydrationRig(t)
+	ctx := t.Context()
+	user, tagID, missingLogID := rig.account(), uuid.New(), uuid.New()
+	tagPath := "/v1/hydration/tags/" + tagID.String()
+	logs, logID := "/v1/hydration/logs", uuid.New()
+	logPath := logs + "/" + logID.String()
+	if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagHydration, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(method, path, body string, status int, match string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := rig.do(user, method, path, body)
+		if w.Code != status || match != "" && !strings.Contains(w.Body.String(), match) {
+			t.Fatalf("%s %s: got %d, want %d %s", method, path, w.Code, status, match)
+		}
+		return w
+	}
+	tag := func(revision, name string) string {
+		return `{"revision":` + revision + `,"name":"` + name + `","volume_ml":500,"drink_type":"water","default_mode":"instant"}`
+	}
+	log := func(id uuid.UUID) string {
+		return `{"client_log_id":"` + id.String() + `","volume_ml":500,"drink_type":"water","logged_at":"2026-12-07T10:00:00Z","timezone":"UTC","source":"manual"}`
+	}
+	check("PUT", tagPath, tag("0", "Before"), 201, "")
+	check("POST", logs, log(logID), 201, "")
+	check("PUT", tagPath, tag("1", "Lost edit"), 200, `"revision":2`)
+	check("PATCH", logPath, `{"revision":1,"volume_ml":300}`, 200, `"revision":2`)
+	check("POST", logs, log(missingLogID), 201, "")
+	var before model.HydrationChanges
+	if err := json.Unmarshal(check("GET", "/v1/hydration/changes", "", 200, "").Body.Bytes(), &before); err != nil {
+		t.Fatal(err)
+	}
+	export, err := os.ReadFile("../../../scripts/sql/hydration_restore_export.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repair, err := os.ReadFile("../../../scripts/sql/hydration_restore_tombstones.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := rig.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "CREATE TEMP TABLE hydration_restore_snapshot ON COMMIT DROP AS "+string(export)); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		"UPDATE hydration_tags SET revision=1,change_seq=1,name='Before' WHERE user_id=$1",
+		"DELETE FROM hydration_logs WHERE user_id=$1 AND change_seq=5",
+		"UPDATE hydration_logs SET revision=1,change_seq=2,volume_ml=500,effective_hydration_ml=500 WHERE user_id=$1",
+		"UPDATE hydration_sync_state SET last_seq=2 WHERE user_id=$1",
+	} {
+		if _, err := tx.Exec(ctx, stmt, user); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := tx.Exec(ctx, string(repair)); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	check("GET", "/v1/hydration/changes?since="+before.NextCursor, "", 409, "hydration_sync_reset")
+	check("PUT", tagPath, tag("3", "New preset"), 200, `"revision":4`)
+	check("PATCH", logPath, `{"revision":3,"volume_ml":250}`, 200, `"revision":4`)
+	check("DELETE", tagPath+"?revision=2", "", 409, "revision_conflict")
+	check("PATCH", logPath, `{"revision":2,"volume_ml":100}`, 409, "revision_conflict")
+	check("GET", tagPath, "", 200, `"name":"New preset"`)
+	check("POST", logs, log(logID), 200, `"volume_ml":250`)
+	check("POST", logs, log(missingLogID), 409, "hydration_conflict")
+}
+
+func TestHydrationConsentMustNameHydration(t *testing.T) {
+	for _, mode := range []config.Mode{config.ModeOn, config.ModeWarn, config.ModeOff} {
+		t.Run(string(mode), func(t *testing.T) {
+			const oldPolicy, namingPolicy = "2026-12-01", "2026-12-08"
+			var h *handler
+			rig := newNutritionRig(t, func(handler *handler) {
+				h = handler
+				h.beta.Consent, h.beta.PrivacyPolicyVersion = mode, oldPolicy
+			})
+			ctx, user := t.Context(), rig.account(true)
+			tagID, logID := uuid.New(), uuid.New()
+			tagPath := "/v1/hydration/tags/" + tagID.String()
+			logs := "/v1/hydration/logs"
+			logPath := logs + "/" + logID.String()
+			if err := rig.st.GrantConsent(ctx, user, oldPolicy, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagHydration, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+				t.Fatal(err)
+			}
+			tag := `{"revision":0,"name":"Bottle","volume_ml":500,"drink_type":"water","default_mode":"instant"}`
+			replacement := strings.Replace(tag, `"revision":0`, `"revision":2`, 1)
+			log := `{"client_log_id":"` + logID.String() + `","volume_ml":500,"drink_type":"water","logged_at":"2026-12-07T10:00:00Z","timezone":"UTC","source":"manual"}`
+			check := func(method, path, body string, status int) {
+				t.Helper()
+				w := rig.do(user, method, path, body)
+				if w.Code != status || status == 403 && !strings.Contains(w.Body.String(), `"code":"consent_required"`) {
+					t.Errorf("%s %s: got %d, want %d", method, path, w.Code, status)
+				}
+			}
+			if mode != config.ModeOff {
+				check("PUT", tagPath, tag, 403)
+				check("POST", tagPath+"/restore", replacement, 403)
+				check("POST", logs, log, 403)
+				check("PATCH", logPath, `{"revision":1}`, 403)
+				h.beta.PrivacyPolicyVersion = namingPolicy
+				if err := rig.st.GrantConsent(ctx, user, namingPolicy, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check("PUT", tagPath, tag, 201)
+			check("DELETE", tagPath+"?revision=1", "", 204)
+			check("POST", tagPath+"/restore", replacement, 200)
+			check("POST", logs, log, 201)
+			check("PATCH", logPath, `{"revision":1}`, 200)
+			h.beta.PrivacyPolicyVersion = oldPolicy
+			if err := rig.st.GrantConsent(ctx, user, oldPolicy, nil); err != nil {
+				t.Fatal(err)
+			}
+			check("GET", "/v1/me/hydration-export", "", 200)
+			check("DELETE", tagPath+"?revision=3", "", 204)
+			check("DELETE", logPath, "", 204)
+		})
+	}
+}
+
+func TestHydrationUnknownLogDeleteEligibilityAndCap(t *testing.T) {
+	const policy = "2026-12-08"
+	var h *handler
+	rig := newNutritionRig(t, func(handler *handler) {
+		h = handler
+		h.beta.PrivacyPolicyVersion = policy
+	})
+	ctx, user, never, target := t.Context(), rig.account(true), rig.account(true), rig.account(true)
+	for _, id := range []uuid.UUID{user, never} {
+		if err := rig.st.GrantConsent(ctx, id, policy, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remove := func(id, logID uuid.UUID) {
+		t.Helper()
+		if w := rig.do(id, "DELETE", "/v1/hydration/logs/"+logID.String(), nil); w.Code != 204 {
+			t.Fatalf("log delete returned %d", w.Code)
+		}
+	}
+	remove(never, uuid.New())
+	var hasRows bool
+	if err := rig.pool.QueryRow(ctx, `SELECT EXISTS (SELECT FROM hydration_logs WHERE user_id=$1)
+		OR EXISTS (SELECT FROM hydration_tags WHERE user_id=$1)
+		OR EXISTS (SELECT FROM hydration_sync_state WHERE user_id=$1)`, never).Scan(&hasRows); err != nil || hasRows {
+		t.Errorf("unknown delete on a dark account left hydration state: %v", err)
+	}
+	h.cache, h.bus = &insightCache{}, &fakeBus{}
+	key := "test-admin-key-0123456789abcdef0123456789"
+	admin := httpx.Instrument(h.log, nil, adminRoutes(h, adminOptions{Key: key, Timeout: 30 * time.Second}))
+	for _, query := range []string{"?dry_run=1", ""} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/admin/users/"+never.String()+"/merge-into/"+target.String()+query, nil)
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		admin.ServeHTTP(w, r)
+		if w.Code != 200 {
+			t.Errorf("merge %q after empty erasure got %d, want 200", query, w.Code)
+		}
+	}
+	if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagHydration, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	currentUnknown, saved := uuid.New(), uuid.New()
+	remove(user, currentUnknown)
+	body := `{"client_log_id":"` + saved.String() + `","volume_ml":500,"drink_type":"water","logged_at":"2026-12-07T10:00:00Z","timezone":"UTC","source":"manual"}`
+	if w := rig.do(user, "POST", "/v1/hydration/logs", body); w.Code != 201 {
+		t.Fatalf("log create returned %d", w.Code)
+	}
+	if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagHydration}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.st.RevokeConsent(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	priorUnknown := uuid.New()
+	remove(user, priorUnknown)
+	var marks int
+	if err := rig.pool.QueryRow(ctx, `SELECT count(*) FROM hydration_logs
+		WHERE user_id=$1 AND client_log_id IN ($2,$3) AND deleted_at IS NOT NULL AND unknown_delete`, user, currentUnknown, priorUnknown).Scan(&marks); err != nil || marks != 2 {
+		t.Fatalf("eligible unknown deletes left %d markers: %v", marks, err)
+	}
+	if _, err := rig.pool.Exec(ctx, `INSERT INTO hydration_logs
+		(user_id,client_log_id,revision,change_seq,deleted_at,unknown_delete)
+		SELECT $1,gen_random_uuid(),1,n,now(),true FROM generate_series(4,1001) n`, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(ctx, "UPDATE hydration_sync_state SET last_seq=1001 WHERE user_id=$1", user); err != nil {
+		t.Fatal(err)
+	}
+	blocked := uuid.New()
+	remove(user, blocked)
+	var head int
+	if err := rig.pool.QueryRow(ctx, `SELECT last_seq, EXISTS (SELECT FROM hydration_logs WHERE user_id=$1 AND client_log_id=$2)
+		FROM hydration_sync_state WHERE user_id=$1`, user, blocked).Scan(&head, &hasRows); err != nil || hasRows || head != 1001 {
+		t.Errorf("delete at cap left state or reserved a sequence: %v", err)
+	}
+	remove(user, saved)
+	var erased bool
+	if err := rig.pool.QueryRow(ctx, `SELECT deleted_at IS NOT NULL AND volume_ml IS NULL AND NOT unknown_delete
+		FROM hydration_logs WHERE user_id=$1 AND client_log_id=$2`, user, saved).Scan(&erased); err != nil || !erased {
+		t.Errorf("delete at cap failed to erase a saved log: %v", err)
+	}
+}
+
+func TestHydrationRetentionTickAndCursor(t *testing.T) {
+	t.Run("step budget and error", func(t *testing.T) {
+		steps := tickSteps{hydrationCleanup: func(ctx context.Context) error {
+			deadline, ok := ctx.Deadline()
+			if left := time.Until(deadline); !ok || left <= 0 || left > dbStepBudget {
+				t.Errorf("hydration retention step deadline = %v", left)
+			}
+			return errors.New("private database detail")
+		}}
+		for _, step := range steps.ticks() {
+			if step.Name == "hydration retention" {
+				if err := step.Run(t.Context()); err == nil || err.Error() != "prune hydration tombstones" {
+					t.Errorf("hydration retention step error = %v", err)
+				}
+				return
+			}
+		}
+		t.Fatal("hydration retention step is missing")
+	})
+	rig := newHydrationRig(t)
+	ctx := t.Context()
+	user := rig.account()
+	if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagHydration, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	writeTag := func(tagID uuid.UUID) {
+		t.Helper()
+		in := model.HydrationTagInput{Revision: new(0), Name: "Bottle", VolumeML: 500, DrinkType: "water", DefaultMode: "instant"}
+		if _, _, err := rig.st.PutHydrationTag(ctx, user, nil, tagID, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeTag(uuid.New())
+	before, err := rig.st.HydrationChanges(ctx, user, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTag(uuid.New())
+	oldTag, recentTag, restored := uuid.New(), uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{oldTag, recentTag, restored} {
+		writeTag(id)
+		if err := rig.st.DeleteHydrationTag(ctx, user, id, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := rig.st.RestoreHydrationTag(ctx, user, nil, restored, model.HydrationTagInput{
+		Revision: new(2), Name: "Replacement", VolumeML: 750, DrinkType: "tea", DefaultMode: "instant",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldLog, recentLog := uuid.New(), uuid.New()
+	for _, id := range []uuid.UUID{oldLog, recentLog} {
+		in := model.HydrationLogInput{ClientLogID: id, VolumeML: 500, DrinkType: "water", LoggedAt: time.Now(), Timezone: "UTC", Source: "manual"}
+		if _, _, err := rig.st.CreateHydrationLog(ctx, user, nil, in); err != nil {
+			t.Fatal(err)
+		}
+		if err := rig.st.DeleteHydrationLog(ctx, user, id, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var now time.Time
+	if err := rig.pool.QueryRow(ctx, "SELECT statement_timestamp()").Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(ctx, `UPDATE hydration_tags
+		SET erased_at=$4::timestamptz-interval '2160 hours' + CASE WHEN tag_id=$2 THEN interval '1 second' ELSE interval '-1 second' END,
+		    deleted_at=CASE WHEN deleted_at IS NOT NULL THEN
+		        $4::timestamptz-interval '2160 hours' + CASE WHEN tag_id=$2 THEN interval '1 second' ELSE interval '-1 second' END END
+		WHERE tag_id IN ($1,$2,$3)`, oldTag, recentTag, restored, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(ctx, `UPDATE hydration_logs
+		SET deleted_at=$3::timestamptz-interval '2160 hours' + CASE WHEN client_log_id=$2 THEN interval '1 second' ELSE interval '-1 second' END
+		WHERE client_log_id IN ($1,$2)`, oldLog, recentLog, now); err != nil {
+		t.Fatal(err)
+	}
+	boundary, err := rig.st.HydrationChanges(ctx, user, "", 6)
+	if err != nil || len(boundary.Logs) != 1 || boundary.Logs[0].ClientLogID != oldLog {
+		t.Fatalf("read cursor at the last pruned change: %v", err)
+	}
+
+	step := tickSteps{hydrationCleanup: func(ctx context.Context) error { return rig.st.PruneHydration(ctx, now) }}
+	tick, err := localTransport(t).Tick(tickBudget, nil, step.ticks()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		w := httptest.NewRecorder()
+		tick.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/internal/tick", strings.NewReader(tickEnvelope)))
+		if w.Code != 204 {
+			t.Fatalf("hydration retention tick returned %d", w.Code)
+		}
+	}
+	var tags, logs int
+	var cleared bool
+	if err := rig.pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM hydration_tags WHERE tag_id=$1 AND deleted_at IS NOT NULL AND erased_revision=2),
+		(SELECT count(*) FROM hydration_logs WHERE client_log_id=$2 AND deleted_at IS NOT NULL),
+		(SELECT erased_at IS NULL AND erased_revision IS NULL FROM hydration_tags WHERE tag_id=$3)`,
+		recentTag, recentLog, restored).Scan(&tags, &logs, &cleared); err != nil || tags != 1 || logs != 1 || !cleared {
+		t.Fatalf("retention lost recent tombstones or kept expired erasure metadata: %v", err)
+	}
+	if _, err := rig.st.HydrationTag(ctx, user, oldTag); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expired tag is still live: %v", err)
+	}
+	if w := rig.do(user, "GET", "/v1/hydration/changes?since="+before.NextCursor, nil); w.Code != 409 ||
+		!strings.Contains(w.Body.String(), "hydration_sync_reset") {
+		t.Fatalf("pre-prune cursor got %d", w.Code)
+	}
+	afterBoundary, err := rig.st.HydrationChanges(ctx, user, boundary.NextCursor, 1)
+	if err != nil || len(afterBoundary.Logs) != 1 || afterBoundary.Logs[0].ClientLogID != recentLog {
+		t.Fatalf("cursor at prune boundary: %v", err)
+	}
+	if _, err := rig.st.HydrationChanges(ctx, user, afterBoundary.NextCursor, 1); err != nil {
+		t.Fatalf("cursor after prune boundary: %v", err)
+	}
+	var seen int
+	cursor := ""
+	for range 5 {
+		page, err := rig.st.HydrationChanges(ctx, user, cursor, 1)
+		if err != nil {
+			t.Fatalf("page fresh snapshot across prune boundary: %v", err)
+		}
+		seen += len(page.Tags) + len(page.Logs)
+		cursor = page.NextCursor
+	}
+	if seen != 5 {
+		t.Errorf("fresh snapshot served %d retained rows, want 5", seen)
+	}
+	writeTag(oldTag)
+	newTag, err := rig.st.HydrationTag(ctx, user, oldTag)
+	if err != nil || newTag.Revision <= 2 {
+		t.Fatalf("re-created tag reused a pruned revision: %v", err)
+	}
+	newLog, _, err := rig.st.CreateHydrationLog(ctx, user, nil, model.HydrationLogInput{
+		ClientLogID: oldLog, VolumeML: 500, DrinkType: "water", LoggedAt: time.Now(), Timezone: "UTC", Source: "manual",
+	})
+	if err != nil || newLog.Revision <= 2 {
+		t.Fatalf("re-created log reused a pruned revision: %v", err)
 	}
 }

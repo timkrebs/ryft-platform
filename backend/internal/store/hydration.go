@@ -75,7 +75,7 @@ func scanHydrationLog(row pgx.Row) (hydrationLogRow, error) {
 // A replay or a refused write rolls the reservation back. The account row lock
 // orders this transaction with account erasure before any foreign key checks.
 // Read Committed sees any withdrawal that commits while we wait for the consent lock.
-func (s *Store) hydrationWrite(ctx context.Context, user uuid.UUID, grant *model.Consent, write func(pgx.Tx, int64) error) error {
+func (s *Store) hydrationWrite(ctx context.Context, user uuid.UUID, grant *model.Consent, gated bool, write func(pgx.Tx, int64) error) error {
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := lockGrant(ctx, tx, user, grant); err != nil {
 			return err
@@ -89,8 +89,11 @@ func (s *Store) hydrationWrite(ctx context.Context, user uuid.UUID, grant *model
 			return err
 		}
 		var seq int64
-		err = tx.QueryRow(ctx, `INSERT INTO hydration_sync_state AS state (user_id,last_seq) VALUES ($1,1)
-			ON CONFLICT (user_id) DO UPDATE SET last_seq=state.last_seq+1 RETURNING last_seq`, user).Scan(&seq)
+		// D396: record eligibility only when a gated write commits, even in consent mode off.
+		err = tx.QueryRow(ctx, `INSERT INTO hydration_sync_state AS state (user_id,last_seq,eligible_at)
+			VALUES ($1,1,CASE WHEN $2 THEN statement_timestamp() END)
+			ON CONFLICT (user_id) DO UPDATE SET last_seq=state.last_seq+1,
+				eligible_at=coalesce(excluded.eligible_at,state.eligible_at) RETURNING last_seq`, user, gated).Scan(&seq)
 		if err != nil {
 			return err
 		}
@@ -127,7 +130,7 @@ func (s *Store) saveHydrationTag(ctx context.Context, user uuid.UUID, grant *mod
 	}
 	var out hydrationTagRow
 	var created bool
-	err := s.hydrationWrite(ctx, user, grant, func(tx pgx.Tx, seq int64) error {
+	err := s.hydrationWrite(ctx, user, grant, true, func(tx pgx.Tx, seq int64) error {
 		var err error
 		out, err = scanHydrationTag(tx.QueryRow(ctx, `SELECT `+hydrationTagFields+`
 			FROM hydration_tags WHERE user_id=$1 AND tag_id=$2`, user, id))
@@ -173,7 +176,7 @@ func (s *Store) saveHydrationTag(ctx context.Context, user uuid.UUID, grant *mod
 		}
 		out, err = scanHydrationTag(tx.QueryRow(ctx, `INSERT INTO hydration_tags AS tag
 			(user_id,tag_id,name,volume_ml,drink_type,default_mode,caffeine_mg,revision,created_at,updated_at,change_seq)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,1,statement_timestamp(),statement_timestamp(),$8)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,(SELECT revision_floor+1 FROM hydration_sync_state WHERE user_id=$1),statement_timestamp(),statement_timestamp(),$8)
 			ON CONFLICT (user_id,tag_id) DO UPDATE SET name=excluded.name,volume_ml=excluded.volume_ml,
 				drink_type=excluded.drink_type,default_mode=excluded.default_mode,caffeine_mg=excluded.caffeine_mg,
 				revision=tag.revision+1,created_at=coalesce(tag.created_at,excluded.created_at),updated_at=excluded.updated_at,
@@ -229,7 +232,7 @@ func (s *Store) DeleteHydrationTag(ctx context.Context, user, id uuid.UUID, revi
 	if revision < 1 || revision > math.MaxInt32 {
 		return ErrHydrationInvalid
 	}
-	return s.hydrationWrite(ctx, user, nil, func(tx pgx.Tx, seq int64) error {
+	return s.hydrationWrite(ctx, user, nil, false, func(tx pgx.Tx, seq int64) error {
 		var liveRevision int
 		err := tx.QueryRow(ctx, `SELECT revision FROM hydration_tags
 			WHERE user_id=$1 AND tag_id=$2 AND deleted_at IS NULL`, user, id).Scan(&liveRevision)
@@ -243,7 +246,8 @@ func (s *Store) DeleteHydrationTag(ctx context.Context, user, id uuid.UUID, revi
 			return ErrHydrationRevision
 		}
 		_, err = tx.Exec(ctx, `UPDATE hydration_tags SET name=NULL,volume_ml=NULL,drink_type=NULL,default_mode=NULL,
-			caffeine_mg=NULL,created_at=NULL,updated_at=NULL,deleted_at=statement_timestamp(),revision=revision+1,change_seq=$3
+			caffeine_mg=NULL,created_at=NULL,updated_at=NULL,deleted_at=statement_timestamp(),
+			erased_at=statement_timestamp(),erased_revision=revision+1,revision=revision+1,change_seq=$3
 			WHERE user_id=$1 AND tag_id=$2`, user, id, seq)
 		return err
 	})
@@ -272,7 +276,7 @@ func (s *Store) CreateHydrationLog(ctx context.Context, user uuid.UUID, grant *m
 	fingerprint := sha256.Sum256(data)
 	var out hydrationLogRow
 	var created bool
-	err = s.hydrationWrite(ctx, user, grant, func(tx pgx.Tx, seq int64) error {
+	err = s.hydrationWrite(ctx, user, grant, true, func(tx pgx.Tx, seq int64) error {
 		var err error
 		out, err = readHydrationLog(ctx, tx, user, in.ClientLogID)
 		if err == nil {
@@ -288,7 +292,8 @@ func (s *Store) CreateHydrationLog(ctx context.Context, user uuid.UUID, grant *m
 		out, err = scanHydrationLog(tx.QueryRow(ctx, `INSERT INTO hydration_logs
 			(user_id,client_log_id,tag_id,volume_ml,drink_type,caffeine_mg,effective_hydration_ml,factor_version,
 			logged_at,logged_at_offset_minutes,timezone,local_date,source,create_fingerprint,revision,created_at,updated_at,change_seq)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text::date,$13,$14,1,statement_timestamp(),statement_timestamp(),$15)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text::date,$13,$14,
+				(SELECT revision_floor+1 FROM hydration_sync_state WHERE user_id=$1),statement_timestamp(),statement_timestamp(),$15)
 			RETURNING `+hydrationLogFields, user, in.ClientLogID, in.TagID, in.VolumeML, in.DrinkType, in.CaffeineMG,
 			hydration.EffectiveML(in.VolumeML, in.DrinkType), hydration.FormulaVersion, in.LoggedAt, offset/60,
 			in.Timezone, day, in.Source, fingerprint[:], seq))
@@ -309,7 +314,7 @@ func (s *Store) PatchHydrationLog(ctx context.Context, user uuid.UUID, grant *mo
 		return model.HydrationLog{}, ErrHydrationInvalid
 	}
 	var out hydrationLogRow
-	err := s.hydrationWrite(ctx, user, grant, func(tx pgx.Tx, seq int64) error {
+	err := s.hydrationWrite(ctx, user, grant, true, func(tx pgx.Tx, seq int64) error {
 		var err error
 		out, err = readHydrationLog(ctx, tx, user, id)
 		switch {
@@ -341,57 +346,94 @@ func (s *Store) PatchHydrationLog(ctx context.Context, user uuid.UUID, grant *mo
 	return out.HydrationLog, err
 }
 
-// DeleteHydrationLog records a tombstone even when the drink has never arrived.
-func (s *Store) DeleteHydrationLog(ctx context.Context, user, id uuid.UUID) error {
-	return s.hydrationWrite(ctx, user, nil, func(tx pgx.Tx, seq int64) error {
-		tag, err := tx.Exec(ctx, `INSERT INTO hydration_logs AS log (user_id,client_log_id,revision,deleted_at,change_seq)
-			VALUES ($1,$2,1,statement_timestamp(),$3)
-			ON CONFLICT (user_id,client_log_id) DO UPDATE SET tag_id=NULL,volume_ml=NULL,drink_type=NULL,
+// DeleteHydrationLog always erases saved drinks. Eligibility and the cap apply only to
+// tombstones for unknown IDs, checked under the account's sequence lock (D396).
+func (s *Store) DeleteHydrationLog(ctx context.Context, user, id uuid.UUID, eligible bool) error {
+	return s.hydrationWrite(ctx, user, nil, false, func(tx pgx.Tx, seq int64) error {
+		result, err := tx.Exec(ctx, `UPDATE hydration_logs SET tag_id=NULL,volume_ml=NULL,drink_type=NULL,
 			caffeine_mg=NULL,effective_hydration_ml=NULL,factor_version=NULL,logged_at=NULL,logged_at_offset_minutes=NULL,
 			timezone=NULL,local_date=NULL,source=NULL,healthkit_sample_uuid=NULL,create_fingerprint=NULL,
-			created_at=NULL,updated_at=NULL,deleted_at=excluded.deleted_at,revision=log.revision+1,change_seq=excluded.change_seq
-			WHERE log.deleted_at IS NULL`, user, id, seq)
-		if err == nil && tag.RowsAffected() == 0 {
+			created_at=NULL,updated_at=NULL,deleted_at=statement_timestamp(),revision=revision+1,change_seq=$3
+			WHERE user_id=$1 AND client_log_id=$2 AND deleted_at IS NULL`, user, id, seq)
+		if err != nil || result.RowsAffected() != 0 {
+			return err
+		}
+		result, err = tx.Exec(ctx, `INSERT INTO hydration_logs
+			(user_id,client_log_id,revision,deleted_at,change_seq,unknown_delete)
+			SELECT $1,$2,revision_floor+1,statement_timestamp(),$3,true
+			FROM hydration_sync_state WHERE user_id=$1 AND ($4 OR eligible_at IS NOT NULL)
+				AND (SELECT count(*) FROM hydration_logs WHERE user_id=$1 AND unknown_delete) < 1000
+			ON CONFLICT (user_id,client_log_id) DO NOTHING`, user, id, seq, eligible)
+		if err == nil && result.RowsAffected() == 0 {
 			return errHydrationUnchanged
 		}
 		return err
 	})
 }
 
+// PruneHydration runs one bounded, atomic retention batch (D396).
+func (s *Store) PruneHydration(ctx context.Context, now time.Time) error {
+	_, err := s.pool.Exec(ctx, `SELECT public.prune_hydration($1)`, now)
+	return err
+}
+
 const (
-	hydrationCursorVersion       byte = 1 // export and legacy changes
-	hydrationChangeCursorVersion byte = 2
+	hydrationCursorVersion         byte = 1 // export and legacy changes
+	hydrationChangeCursorVersion   byte = 2
+	hydrationSnapshotCursorVersion byte = 3
 )
 
 var hydrationCursorEncoding = base64.RawURLEncoding.Strict()
 
-func hydrationChangeCursor(generation uuid.UUID, seq int64) string {
-	data := [25]byte{hydrationChangeCursorVersion}
-	copy(data[1:17], generation[:])
-	binary.BigEndian.PutUint64(data[17:], uint64(seq))
+// D396: a full snapshot can page through retained rows older than the prune watermark.
+type hydrationCursor struct {
+	generation uuid.UUID
+	seq        int64
+	watermark  int64 // nonzero while paging a full snapshot below the watermark
+}
+
+func (c hydrationCursor) encode() string {
+	data := [33]byte{hydrationChangeCursorVersion}
+	copy(data[1:17], c.generation[:])
+	binary.BigEndian.PutUint64(data[17:25], uint64(c.seq))
+	if c.watermark == 0 {
+		return hydrationCursorEncoding.EncodeToString(data[:25])
+	}
+	data[0] = hydrationSnapshotCursorVersion
+	binary.BigEndian.PutUint64(data[25:], uint64(c.watermark))
 	return hydrationCursorEncoding.EncodeToString(data[:])
 }
 
-func parseHydrationChangeCursor(raw string) (uuid.UUID, int64, error) {
+func parseHydrationChangeCursor(raw string) (hydrationCursor, error) {
 	if len(raw) == hydrationCursorEncoding.EncodedLen(9) {
 		data, err := parseHydrationCursor(raw, 9)
 		if err == nil && binary.BigEndian.Uint64(data[1:]) <= math.MaxInt64 {
-			return uuid.Nil, 0, ErrHydrationSyncReset
+			return hydrationCursor{}, ErrHydrationSyncReset
 		}
-		return uuid.Nil, 0, ErrHydrationInvalid
 	}
-	if len(raw) != hydrationCursorEncoding.EncodedLen(25) {
-		return uuid.Nil, 0, ErrHydrationInvalid
+	if len(raw) != hydrationCursorEncoding.EncodedLen(25) && len(raw) != hydrationCursorEncoding.EncodedLen(33) {
+		return hydrationCursor{}, ErrHydrationInvalid
 	}
 	data, err := hydrationCursorEncoding.DecodeString(raw)
-	if err != nil || len(data) != 25 || data[0] != hydrationChangeCursorVersion {
-		return uuid.Nil, 0, ErrHydrationInvalid
+	if err != nil {
+		return hydrationCursor{}, ErrHydrationInvalid
 	}
-	seq := binary.BigEndian.Uint64(data[17:])
+	seq := binary.BigEndian.Uint64(data[17:25])
 	if seq > math.MaxInt64 {
-		return uuid.Nil, 0, ErrHydrationInvalid
+		return hydrationCursor{}, ErrHydrationInvalid
 	}
-	return uuid.UUID(data[1:17]), int64(seq), nil
+	c := hydrationCursor{generation: uuid.UUID(data[1:17]), seq: int64(seq)}
+	switch {
+	case len(data) == 25 && data[0] == hydrationChangeCursorVersion:
+		return c, nil
+	case len(data) == 33 && data[0] == hydrationSnapshotCursorVersion:
+		watermark := binary.BigEndian.Uint64(data[25:])
+		if seq > 0 && seq < watermark && watermark <= math.MaxInt64 {
+			c.watermark = int64(watermark)
+			return c, nil
+		}
+	}
+	return hydrationCursor{}, ErrHydrationInvalid
 }
 
 func parseHydrationCursor(raw string, size int) ([]byte, error) {
@@ -410,28 +452,30 @@ func (s *Store) HydrationChanges(ctx context.Context, user uuid.UUID, since stri
 	if limit < 1 || limit > 500 {
 		return model.HydrationChanges{}, ErrHydrationInvalid
 	}
-	var seq int64
-	var cursorGeneration uuid.UUID
+	var cursor hydrationCursor
 	if since != "" {
 		var err error
-		cursorGeneration, seq, err = parseHydrationChangeCursor(since)
+		cursor, err = parseHydrationChangeCursor(since)
 		if err != nil {
 			return model.HydrationChanges{}, err
 		}
 	}
 	out := model.HydrationChanges{Tags: []model.HydrationTag{}, Logs: []model.HydrationLog{}}
-	var generation uuid.UUID
-	// Read the generation, head and both kinds of rows in one snapshot.
+	// Read the generation, head, watermark and both kinds of rows in one snapshot.
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var head int64
-		if err := tx.QueryRow(ctx, `SELECT generation, coalesce(last_seq,0)
+		var generation uuid.UUID
+		var head, pruned int64
+		if err := tx.QueryRow(ctx, `SELECT generation, coalesce(last_seq,0), coalesce(pruned_seq,0)
 			FROM hydration_sync_generation LEFT JOIN hydration_sync_state ON user_id=$1
-			WHERE singleton`, user).Scan(&generation, &head); err != nil {
+			WHERE singleton`, user).Scan(&generation, &head, &pruned); err != nil {
 			return err
 		}
-		if since != "" && (cursorGeneration != generation || seq > head) {
+		if since != "" && (cursor.generation != generation || max(cursor.seq, cursor.watermark) > head ||
+			max(cursor.seq, cursor.watermark) < pruned) {
 			return ErrHydrationSyncReset
 		}
+		cursor.generation = generation
+		seq := cursor.seq
 		tagRows, err := tx.Query(ctx, `SELECT `+hydrationTagFields+`
 			FROM hydration_tags WHERE user_id=$1 AND change_seq>$2 ORDER BY change_seq LIMIT $3`, user, seq, limit+1)
 		if err != nil {
@@ -462,10 +506,14 @@ func (s *Store) HydrationChanges(ctx context.Context, user uuid.UUID, since stri
 				logs = logs[1:]
 			}
 		}
+		cursor.seq, cursor.watermark = max(seq, pruned), 0
+		if out.HasMore && seq < pruned {
+			cursor.seq, cursor.watermark = seq, pruned
+		}
 		return nil
 	})
 	if err == nil {
-		out.NextCursor = hydrationChangeCursor(generation, seq)
+		out.NextCursor = cursor.encode()
 	}
 	return out, err
 }

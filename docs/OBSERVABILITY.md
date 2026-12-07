@@ -50,6 +50,8 @@ the D257 messages, and the hook's seven outcomes, to the Go that writes them); t
   (`internal/events/pubsub/tick.go`: `result` `ok` or `error`, with `message_id` and `took`, which
   stay in the log). It is logged at `info`, so a `LOG_LEVEL` above `info` silences it and policy 3
   fires for every service.
+  The API's `hydration retention` step runs within its own database deadline. Failures report the fixed
+  operation name and count toward the tick's error result.
 - **`ryft_errors`**: every line at `severity>=ERROR`, panics included (the line `panic` with its
   `stack`). A panel, no policy (the cap).
 - **`ryft_notices`** (D244): api's lines the operator wants to hear of at once, by `kind`, the

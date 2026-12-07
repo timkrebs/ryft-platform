@@ -138,7 +138,7 @@ not on the message. Closed enum:
 | `hydration_conflict` | `409` | A log create reused an ID with different create fields, or a create or patch targeted a tombstone. Refresh `GET /v1/hydration/changes` before resolving the queued write. |
 | `revision_conflict` | `409` | A tag put, restore or delete, or a log patch, conflicts with the saved revision or fields. Refresh the change feed before retrying an edit, restore or delete. |
 | `hydration_tag_deleted` | `409` | A revision-zero tag setup targeted a tombstone. Refresh the change feed and use the explicit restore route if the user wants to set up the sticker again. |
-| `hydration_sync_reset` | `409` | The change-feed cursor is from an old format or generation, or its sequence is ahead of the account's head. Drop the server mirror, keep unsent writes and read the change feed without `since`. |
+| `hydration_sync_reset` | `409` | The change-feed cursor is from an old format or generation, its sequence is ahead of the account's head, or it is older than the oldest retained tombstone (below the last pruned change). Drop the server mirror, keep unsent writes and read the change feed without `since`. |
 
 `request_id` equals the `X-Request-ID` response header. It is present on every error the
 services produce; decode it as optional anyway (a proxy in front may answer on its own).
@@ -6509,12 +6509,13 @@ Hydration belongs to the signed-in account. The gates follow the diary's order. 
 | 1 | Standard bearer and App Attest checks | `401` or `403 app_attest_required` |
 | 2 | The diary's beta gate on every `/v1/hydration/*` route, including both `DELETE`s | `403 invite_required` with `BETA_GATE=on`. With `warn`, the request continues with `X-RYFT-Gate: invite_required`. |
 | 3 | `hydration.enabled` on the `/v1/hydration/*` reads and `POST`, `PUT` and `PATCH` | `404` without a `code` while off. |
-| 4 | Current health-data consent for `POST`, `PUT` and `PATCH` | `403 consent_required` with `CONSENT_ENFORCE=on` or `warn`. Hydration writes treat `warn` as `on`, like the diary. |
+| 4 | Current health-data consent for `POST`, `PUT` and `PATCH`. The grant's policy version must name hydration. `2026-12-08` is the first such version. | `403 consent_required` with `CONSENT_ENFORCE=on` or `warn`. Hydration writes treat `warn` as `on`, like the diary. |
 
 Both `DELETE`s work with the flag off and without consent. Owner reads continue after a withdrawal while the flag
 is on. Withdrawal leaves the saved data in place and the goal's sweat source becomes `none`. When consent is
 enforced, a write whose admitting grant was withdrawn or replaced before its transaction acquires the consent
-lock returns the gate's `403 consent_required` and stores nothing. The account export
+lock returns the gate's `403 consent_required` and stores nothing. With `CONSENT_ENFORCE=off`, writes follow
+the diary and bypass this consent gate. The account export
 has the standard bearer and App Attest checks and works outside the beta, flag and consent gates.
 
 Requests and responses with bodies use JSON. Write bodies are at most 64 KiB. Malformed JSON is `400`, invalid
@@ -6717,8 +6718,11 @@ to `volume_ml`, `caffeine_mg` or `healthkit_sample_uuid`. An omitted field keeps
 }
 ```
 
-`DELETE /v1/hydration/logs/{client_log_id}` returns `204` and is idempotent. An unknown ID writes a tombstone
-for the caller so a delayed create with that ID returns `409 hydration_conflict`.
+`DELETE /v1/hydration/logs/{client_log_id}` returns `204` and is idempotent. It always erases a saved log.
+For an unknown ID, it writes a tombstone only if the caller previously wrote hydration data or currently has
+the flag on and a current grant whose policy names hydration, and holds fewer than 1,000 tombstones made
+by deleting unknown log IDs. A delayed create for a retained tombstone returns `409 hydration_conflict`.
+Other unknown IDs return the same `204` without creating a row or advancing sync.
 
 #### Changes and tombstones
 
@@ -6726,10 +6730,13 @@ for the caller so a delayed create with that ID returns `409 hydration_conflict`
 from the beginning. Subsequent requests pass `next_cursor` unchanged as `since`. The cursor is an opaque string
 and a malformed cursor returns `422`. `limit` is 1–500 (default 200) and counts tags and logs together. The server
 pages over the two tables together in increasing account change sequence, then returns each kind in its own
-array in that order. `has_more` says whether there are more rows. For a valid `since`, `next_cursor` equals `since`
+array in that order. `has_more` says whether there are more rows. For a valid incremental `since`, `next_cursor` equals `since`
 when nothing changed. An empty `since=` is invalid. A cursor from a previous format or database generation, or a
-sequence ahead of the account's head, returns `409 hydration_sync_reset`. Drop the server mirror, retain unsent
-writes and read `/changes` without `since`. Export cursors are independent of the change feed.
+sequence ahead of the account's head, or a cursor older than the oldest retained tombstone (below the last
+pruned change), returns `409 hydration_sync_reset`. Drop the server mirror, retain unsent writes and read
+`/changes` without `since`. After a database recovery, the old cursor always triggers this reset and a tag or
+log revision can advance by more than 1 from the last revision the app saw. Export cursors are independent
+of the change feed.
 
 <!-- type: model.APIError -->
 ```json
@@ -6737,7 +6744,8 @@ writes and read `/changes` without `since`. Export cursors are independent of th
 ```
 
 Deleted records appear in the feed with `deleted_at` set and their other values `null` except for their IDs and
-`revision`. Apply the deletion locally when the feed sends a tombstone. The server retains tombstones until
+`revision`. Apply the deletion locally when the feed sends a tombstone. The server prunes tombstones after
+90 days. A new record's initial revision can be above 1 after the account's tombstones have been pruned.
 `DELETE /v1/me` erases the account's hydration data and sync state.
 
 <!-- type: model.HydrationChanges -->
@@ -9627,6 +9635,10 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 | 2026-12-07 | **[Hydration](#hydration) (D390, review amendments).** Adds `409 hydration_sync_reset` for pre-restore or ahead-of-head change cursors and `POST /v1/hydration/tags/{tag_id}/restore` against a tombstone revision. A setup retry on a tombstone returns `409 hydration_tag_deleted`. Tag `DELETE` now requires `?revision=N`, a pre-release change allowed because the section is still dark and has never been served. With enforcement on, a changed consent returns the existing `403 consent_required`. The admin merge refuses a hydration source in both dry runs and live runs. The error tables, JSON examples and Swift mirror cover the revised contract. |
 | 2026-12-07 | **[Hydration](#hydration) (D390–D395, implementation, not served yet). Additive.** Registers the documented hydration routes and export, seeds the rollout at 0 %, and serves `hydration_tag_limit`, `hydration_conflict` and `revision_conflict` for their documented conflicts. |
 | 2026-12-07 | **[Hydration](#hydration) (D390–D395, contract only, not served yet). Additive.** Adds account-owned sticker setup, drink logs with replay and revision checks, tombstone sync, daily and range totals, the versioned daily guide, and an account export. `GET /v1/config` gains `hydration.enabled`, seeded off by migration 0104. The contract covers the `/h/{tag_id}` universal link, the three planned `409` codes, the ten JSON shapes and their Swift mirrors. |
+| 2026-12-07 | **[Hydration recovery](#hydration) (D396). Additive.** Database recovery resets old change-feed cursors. Recovered tag and log revisions can advance by more than 1. |
+| 2026-12-07 | **[Hydration consent](#hydration) (D396). Additive.** With consent enforcement on or warn, hydration writes require a current grant to a policy that names hydration. The first is 2026-12-08. Refusals use the existing `403 consent_required`. |
+| 2026-12-07 | **[Hydration log erasure](#hydration) (D396). Additive.** A log DELETE always returns `204` for saved or unknown IDs. An unknown ID receives a tombstone only with current or recorded eligibility and fewer than 1,000 tombstones created by unknown-ID deletes. |
+| 2026-12-07 | **[Hydration retention](#hydration) (D396). Additive.** Tombstones are pruned after 90 days. A change cursor below the last pruned change returns the existing `409 hydration_sync_reset`. Initial revisions can be above 1 after pruning. |
 | 2026-12-07 | **Meal photo withdrawal, dispatch and usage (D2).** Draft GET uses the existing `404` when either required consent is missing. Revoked beta access yields the existing `403 invite_required` at dispatch and takes back the quota and reservation. A model without a verified bound or with missing token prices closes new requests with the existing `503` and `Retry-After: 60`. Admission reserves the verified bound against the monthly ceiling. The operator export includes account usage repaired from settled receipts by the API tick. Existing JSON shapes and Swift types apply. |
 | 2026-12-07 | **Meal photo alpha scope and provider consent (D2, D384).** `nutrition.recognition` requires explicit membership in the enabled flag's allow-list. Admin writes with a nonzero percentage return `422`. New AI grants require the current privacy version to name the configured provider route. After a provider switch, an old grant yields `403 ai_consent_required` at the photo gate or `409 consent_changed` at dispatch. The app uses the existing consent screen and error handling. Existing JSON shapes and Swift types apply. |
 | 2026-12-07 | **Meal photo eligibility at dispatch (D2).** The existing `404` without a `code` and `403 plus_required` can also occur after the upload, before the server sends the photo. The server refunds the daily photo count and releases the spend reservation. The JSON responses and Swift types are unchanged. |

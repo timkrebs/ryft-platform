@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -9,6 +10,19 @@ import (
 
 // FlagHydration controls the hydration rollout.
 const FlagHydration = "hydration.enabled"
+
+// Add every later naming policy version in the same PR as its privacy text. Retain all earlier versions (D396).
+const hydrationPolicyVersions = "2026-12-08"
+
+// NamesHydration reports whether the policy version covers hydration.
+func NamesHydration(version string) bool {
+	for named := range strings.FieldsSeq(hydrationPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
 
 // Hydration conflict codes (D390).
 const (

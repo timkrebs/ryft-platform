@@ -12524,3 +12524,41 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   page both send `no-store`.
 - **Local smoke.** Temporarily allow-list a throwaway account through the admin flag route and restore the
   previous setting during cleanup.
+
+## D396 — Hydration restore, consent, erasure limits and retention (owner 2026-12-07)
+
+- **Tag erasure and restore.** A tag keeps the revision and time of its last erasure through explicit restore
+  and subsequent edits. With traffic closed, export one snapshot of all tag and log keys and revisions,
+  deletion times, tag erasure metadata, and the account's eligibility and revision floor. Preset fields are
+  included only for live replacement tags. The repair preserves those replacements when the backup predates
+  the erasure or lacks the tag. Otherwise an erasure in the export replaces an older preset with a cleared
+  tombstone. Keep the CSV private and remove it once the restore is verified.
+- **Recovery revisions.** Rotate the change-feed generation. Advance each recovered record for an account in
+  the export to one more than the highest revision in the backup and the snapshot, with a new change sequence.
+  If only the snapshot has the record, write a tombstone at its exported revision plus one, except for a live
+  replacement tag. Keep the prior log erasure rules and exclude accounts in `deleted_users`. Preserve the
+  exported revision floor so earlier pruning cannot allow reuse. The tombstone-only input keeps its earlier
+  behavior for the existing restore fixture. The full snapshot is required for the new recovery guarantees.
+- **Consent.** With `CONSENT_ENFORCE=on` or `warn`, each of the four writes requires the current grant and
+  a policy version whose text names hydration. The first is 2026-12-08. Add each later naming policy version
+  with its text and retain the earlier versions. The write transaction rechecks the same immutable grant row
+  under the consent lock. `off` bypasses the gate as for diary writes. Both erasures and account export remain
+  available outside the gate.
+- **Unknown log erasure.** Successful gated writes record eligibility on the account's hydration state.
+  A delete can create a marker for an unknown log ID only with that record or with the flag and a current
+  naming grant. Cap those markers at 1,000 per account under the sequence lock. Always erase saved logs.
+  A denied marker creates no state and consumes no sequence. If checking the rollout fails, saved logs and
+  previously eligible accounts can still erase data.
+- **Retention.** The API tick prunes tombstones older than 90 days and clears equally old tag erasure metadata.
+  Backups are kept for seven days, so an older erased preset cannot be in a retained backup. The bounded
+  cleanup holds the same per-account lock as writers and advances the account's prune watermark and revision
+  floor in the deletion transaction. The database function owns the bounded deletes so the API role keeps
+  its existing table grants. A cursor below the watermark resets. A full read from zero can page through
+  older live rows using an opaque cursor that carries both the watermark and its paging position.
+  New records start above the floor, including re-created IDs.
+- **Guide.** Sweat stays zero without N2R enrollment or current consent. There is no ORS drink type. Every
+  date in a range uses today's weight, as does a single-day read.
+- **Consequences.** A queued create can use a pruned ID after 90 days or an ID for which an unknown deletion
+  was refused. The existing conditional edit and tag delete checks still reject stale revisions. The account
+  retains its sequence, eligibility and revision floor until account deletion, so the existing merge guard
+  continues to apply after pruning.
