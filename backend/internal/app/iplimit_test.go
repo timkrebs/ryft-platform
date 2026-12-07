@@ -44,12 +44,12 @@ func (c *fakeClock) add(d time.Duration) {
 	c.mu.Unlock()
 }
 
-// edgeOf is the Edge chain listen builds (service.edge) in front of next, with hops trusted
+// edgeOf is the Edge chain listen builds in front of next, with hops trusted
 // X-Forwarded-For entries, the service's exemption hook and the clock.
 func edgeOf(log *slog.Logger, hops int, exempt func(*http.Request) bool, clk *fakeClock, next http.Handler) http.Handler {
 	r := &service{s: Spec{Name: "svc", Edge: true, LimitExempt: exempt}, e: seams{limitClock: clk.now}, log: log,
 		clients: httpx.NewClientKeys(hops)}
-	return r.edge(next)
+	return r.middleware(next)
 }
 
 // served answers 204: what got past the limit.

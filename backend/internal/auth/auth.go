@@ -81,6 +81,27 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Err }
 
+// jwksWarmupError distinguishes a verifier without keys from a failed refresh.
+type jwksWarmupError string
+
+func (e jwksWarmupError) Error() string { return string(e) }
+
+// MarkExpectedUnavailable marks a verifier 503 due to warm-up or refresh throttling.
+func (e *Error) MarkExpectedUnavailable(r *http.Request) {
+	if e.Status != http.StatusServiceUnavailable {
+		return
+	}
+	switch strings.TrimPrefix(e.Reason, "smoke_") {
+	case "jwks_refresh_limited":
+		httpx.MarkExpectedUnavailable(r)
+	case "jwks_unavailable":
+		var warmup jwksWarmupError
+		if errors.As(e.Err, &warmup) {
+			httpx.MarkExpectedUnavailable(r)
+		}
+	}
+}
+
 // Unauthorized rejects the token (401): the client should refresh it.
 func Unauthorized(reason string, err error) *Error {
 	return &Error{Status: http.StatusUnauthorized, Reason: reason, Err: err}
@@ -163,6 +184,7 @@ func Middleware(o Options, next http.Handler) http.Handler {
 				return
 			}
 		}
+		httpx.MarkVerified(r)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -204,6 +226,7 @@ func fail(w http.ResponseWriter, r *http.Request, log *slog.Logger, err error) {
 		return
 	}
 	log.WarnContext(r.Context(), "auth unavailable", "reason", ae.Reason, "err", errString(ae.Err))
+	ae.MarkExpectedUnavailable(r)
 	w.Header().Set("Retry-After", "5")
 	httpx.WriteError(w, ae.Status, "authentication temporarily unavailable")
 }

@@ -104,6 +104,7 @@ func readyz(log *slog.Logger, checks []Check, draining *atomic.Bool, timeout tim
 		body.RequestID = w.Header().Get(httpx.RequestIDHeader)
 		code := http.StatusOK
 		if body.Status != "ready" {
+			httpx.MarkExpectedUnavailable(r)
 			code = http.StatusServiceUnavailable
 		}
 		httpx.WriteJSON(w, code, body)

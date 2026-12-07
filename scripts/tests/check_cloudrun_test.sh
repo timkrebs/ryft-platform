@@ -156,11 +156,46 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
   printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
     MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK= MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
+  printf '%s\n' SENTRY_ENABLED=off SENTRY_DSN_VERSION=1 SENTRY_ENVIRONMENT=production SENTRY_TRACES_SAMPLE_RATE=0.1
   printf '%s\n' "SUPABASE_PROJECT_REF=$ref" SUPABASE_POOLER_HOST=aws-0-eu-central-1.pooler.supabase.com \
     "APPLE_KEY_ID=$akey" "APNS_KEY_ID=$nkey"
   printf 'SMOKE_USER_ID=%s\nSMOKE_SA_ID=2%020d\n' "$(printf '%08x-0000-4000-8000-%012x' 77 77)" 0
 } > "$d/config.env"
 ok "config.env filled in"
+
+printf -v s '%32s' ''; sentry_dsn="https://${s// /a}@o123.ingest.de.sentry.io/456"
+sentry_slot='${SENTRY_SECRET_ENV}'
+sentry_pin='- { name: SENTRY_DSN, valueFrom: { secretKeyRef: { name: sentry-dsn-server, key: "7" } } }'
+sentry_on() {
+  baseline config.env '^PRIVACY_POLICY_VERSION=' 'PRIVACY_POLICY_VERSION=2026-12-08'
+  baseline config.env '^SENTRY_ENABLED=' 'SENTRY_ENABLED=on'
+  baseline config.env '^SENTRY_DSN_VERSION=' 'SENTRY_DSN_VERSION=7'
+}
+baseline config.env '^PRIVACY_POLICY_VERSION=' 'PRIVACY_POLICY_VERSION=2026-12-01'
+baseline config.env '^SENTRY_ENABLED=' 'SENTRY_ENABLED=off'
+ok "Sentry off with the earlier privacy policy"
+sentry_on
+baseline config.env '^PRIVACY_POLICY_VERSION=' 'PRIVACY_POLICY_VERSION=2026-12-01'
+bad "Sentry on with the earlier privacy policy" "SENTRY_ENABLED=on requires PRIVACY_POLICY_VERSION=2026-12-08 or later"
+sentry_on
+ok "Sentry on with the configured secret pin and the first qualifying privacy policy"
+baseline config.env '^SENTRY_ENABLED=' 'SENTRY_ENABLED=off'
+edit scoring.yaml "$sentry_slot" "$sentry_slot" "- { name: SENTRY_DSN, value: \"$sentry_dsn\" }"
+bad "a plain DSN hard-coded into a service" "SENTRY_DSN"
+baseline config.env '^SENTRY_ENABLED=' 'SENTRY_ENABLED=off'
+edit scoring.yaml "$sentry_slot" "$sentry_slot" "$sentry_pin"
+bad "a secret pin while Sentry is off" "SENTRY_DSN must be absent with SENTRY_ENABLED=off"
+sentry_on
+drop scoring.yaml "$sentry_slot"
+bad "a missing secret pin while Sentry is on" "SENTRY_DSN is missing with SENTRY_ENABLED=on"
+sentry_on
+edit scoring.yaml "$sentry_slot" "$sentry_slot" "${sentry_pin/sentry-dsn-server/db-password-scoring}"
+bad "a wrong Sentry secret" "SENTRY_DSN reads secret db-password-scoring, want sentry-dsn-server"
+sentry_on
+edit scoring.yaml "$sentry_slot" "$sentry_slot" "${sentry_pin/7/8}"
+bad "a wrong Sentry secret version" "SENTRY_DSN pins version '8', want SENTRY_DSN_VERSION='7'"
+add migrate.yaml 'name: LOG_LEVEL,' "$sentry_pin"
+bad "Sentry in the migrate job" "SENTRY_DSN from sentry-dsn-server is not in"
 
 # design §3: limits, scaling, billing.
 edit api.yaml 'limits: {' 'memory: 512Mi' 'memory: 1Gi'

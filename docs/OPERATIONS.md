@@ -5752,6 +5752,70 @@ Against the compose stack: `DEMO_TOKEN=dev-api-key-change-me:$(uuidgen) API_URL=
 INGEST_URL=http://localhost:8081 ADMIN_API_KEY=dev-admin-key-change-me-0123456789abcdef
 scripts/seed_demo.py`.
 
+## Sentry
+
+The four Go services share the Sentry settings in `deploy/run/config.env` (D388).
+
+| Key | Cloud Run |
+|---|---|
+| `SENTRY_ENABLED` | `off` until activation. `on` requires the live policy gate and injects the server DSN. |
+| `SENTRY_DSN_VERSION` | Numbered version of `sentry-dsn-server`, initially `1`. |
+| `SENTRY_ENVIRONMENT` | `production` |
+| `SENTRY_TRACES_SAMPLE_RATE` | `0.1` |
+
+### Enable Sentry
+
+1. The owner runs this targeted plan from a checkout of `main` after the merge (HCP workspace
+   `ryft-gcp`). Expect `2 to add, 0 to change, 0 to destroy`: the container and its accessor binding
+   for the four services. Apply the reviewed plan.
+
+   ```bash
+   terraform -chdir=infra/gcp plan -target='google_secret_manager_secret.this["sentry-dsn-server"]' -target='google_secret_manager_secret_iam_binding.accessor["sentry-dsn-server"]' -out=sentry-dsn-server.tfplan
+   terraform -chdir=infra/gcp apply sentry-dsn-server.tfplan
+   ```
+
+2. Create a dedicated server client key in the EU project's **Settings → Client Keys (DSN)**.
+   The client key has no rate limit; key rate limits need a paid Sentry plan.
+   The owner adds the DSN as a secret version using a hidden prompt in zsh.
+
+   ```zsh
+   read -rs '?Value for sentry-dsn-server: ' V; echo; printf '%s' "$V" | gcloud secrets versions add sentry-dsn-server --project=ryftlab-prod --data-file=-; unset V
+   ```
+
+3. #338 publishes the privacy policy naming Sentry. Set `SENTRY_ENABLED=on` in a PR and bump
+   `SENTRY_DSN_VERSION` if needed to pin the version from step 2. Run `make cloudrun-check` on the PR.
+   The renderer requires policy 2026-12-08 or later. Before any service rolls, deploy waits up to
+   15 minutes for `https://ryftlab.de/privacy` to serve the configured revision, published and in
+   force, with the Sentry disclosure. If the check times out, once that revision is live and in
+   force, dispatch `gh workflow run deploy.yml --ref main`.
+
+- **Rotate.** Create a new dedicated server client key and add its DSN as a new secret version
+  with the prompt above. Merge a PR bumping `SENTRY_DSN_VERSION`, wait for all four services to
+  roll to that version, then disable the old client key.
+- **Disable.** Merge a PR setting `SENTRY_ENABLED=off`. For an immediate rollback, route traffic
+  to revisions with Sentry off under **GCP → Deploy, roll back, rotate**.
+- **Organization and project settings.** In the organization's **Settings → Security & Privacy**, enable
+  **Data Scrubber**, **Use Default Scrubbers**, and **Prevent Storing of IP Addresses** so project admins
+  cannot override those settings. Keep Seer and the generative AI features off because enabling them
+  would send stack traces to subprocessors outside the policy's disclosure. The organization data
+  scrubber and default scrubbers are on, IP storage is off, and Seer is inactive.
+- **What is sent.** The service removes request material, users and arbitrary metadata before sending.
+  Exception and breadcrumb text and span descriptions are reduced to approved diagnostics and
+  redaction markers, so a message reads like `[redacted] [number]`. An event's use is its exception type,
+  stack, `service`, `route`, `status`, release and count. For the cause, find the `request failed` or
+  `panic` line in Cloud Logging by service, route and time (Sentry has no request id). Sentry reports
+  panics and 5xx answers, excluding probes and expected 503s from startup, signing-key warm-up,
+  key refresh throttling and load shedding. 4xx responses send no events. Traces require successful
+  authentication or provider verification. Expected 503s send no traces. The async transport queues
+  events during requests and flushes at shutdown.
+  See [D388](DECISIONS.md#d388--sentry-for-the-go-services-shipped-off-what-it-may-carry-2026-12-07).
+- **Location.** Sentry stored a city in `user.geo` for a local test event by deriving it from the
+  sending IP, although the payload contained no IP. In production the sender is Google Cloud, so this
+  is a data-centre location.
+
+Compose uses `local` and `1.0` and reads the DSN from the shell. A local `SENTRY_RELEASE` override,
+when supplied to the service, takes precedence over the image's commit stamp.
+
 ## Data protection (logs)
 
 - **What is logged:** one access line per request (method, path, status, bytes,

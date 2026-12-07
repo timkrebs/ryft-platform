@@ -14,6 +14,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/metrics"
 )
 
@@ -298,6 +299,7 @@ func readEnvelope(w http.ResponseWriter, r *http.Request) (envelope, int) {
 func verified(w http.ResponseWriter, r *http.Request, v auth.PushVerifier, log *slog.Logger, path string) bool {
 	err := v.VerifyPush(r)
 	if err == nil {
+		httpx.MarkVerified(r)
 		return true
 	}
 	var ae *auth.Error

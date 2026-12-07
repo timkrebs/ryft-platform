@@ -22,6 +22,7 @@ import (
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/metrics"
+	sentryx "github.com/timkrebs/ryft/internal/observability/sentry"
 )
 
 // started is what the start records, in order: Load, the transport, HTTP (behind the
@@ -78,6 +79,49 @@ func TestShutdownOrder(t *testing.T) {
 	}
 	if got := g.exitCodes(); len(got) != 0 {
 		t.Errorf("the watchdog fired on a clean shutdown: %v", got)
+	}
+}
+
+func TestSentryFlushFailureKeepsShutdownExitCode(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		cause    error
+		panicErr error
+		wantExit float64
+	}{
+		{name: "clean"},
+		{name: "failed", cause: errors.New("fixture failure"), wantExit: 1},
+		{name: "panic", panicErr: errors.New("fixture panic"), wantExit: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newRig()
+			s := g.spec()
+			flushed := make(chan struct{})
+			flush := func() bool {
+				close(flushed)
+				return false
+			}
+			r := &service{
+				s: s, e: g.e, log: g.e.logger(s.Name), endLife: func() {},
+				sentry: &sentryx.Monitor{}, flushSentry: flush,
+				cause: tt.cause, panicErr: tt.panicErr,
+			}
+			if err := r.shutdown(); err != nil {
+				t.Errorf("shutdown returned a step error: %v", err)
+			}
+			select {
+			case <-flushed:
+			default:
+				t.Error("shutdown returned without flushing")
+			}
+			if m := g.logs.find("shut down"); len(m) != 1 || m[0]["exit"] != tt.wantExit {
+				t.Errorf("shut down: %v, want exit %.0f", m, tt.wantExit)
+			}
+			if m := g.logs.find("shutdown step"); len(m) != 1 || m[0]["step"] != "sentry" ||
+				m[0]["level"] != "WARN" || m[0]["err"] == nil {
+				t.Errorf("shutdown steps: %v, want a Sentry flush warning", m)
+			}
+		})
 	}
 }
 
@@ -588,6 +632,10 @@ func TestShutdownStaysInBudget(t *testing.T) {
 	}
 	if b := defaultBounds(); b != (bounds{afterClose: time.Second, push: 2 * time.Second, poolClose: time.Second}) {
 		t.Errorf("bounds %+v: the table says afterClose 1 s, push 2 s, pool 1 s", b)
+	}
+	// The Sentry flush runs beside push, pool and metrics, so it adds nothing while it is shorter (D388).
+	if b := defaultBounds(); sentryx.FlushTimeout > b.push+b.poolClose+b.afterClose {
+		t.Errorf("the Sentry flush (%v) outlasts push, pool and metrics (%v): worstCase must count it", sentryx.FlushTimeout, b.push+b.poolClose+b.afterClose)
 	}
 }
 

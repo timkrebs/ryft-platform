@@ -15,6 +15,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/time/rate"
 
+	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/metrics"
 )
 
@@ -176,7 +177,10 @@ func (g *GoogleOIDC) VerifyPush(r *http.Request) error {
 			ae = Unauthorized("invalid", err)
 			err = ae
 		}
+		ae.MarkExpectedUnavailable(r)
 		metrics.AuthFailures.WithLabelValues(ae.Reason).Inc()
+	} else {
+		httpx.MarkVerified(r)
 	}
 	return err
 }
@@ -196,7 +200,7 @@ func (g *GoogleOIDC) verifyRequest(r *http.Request) error {
 // that failed, never a claim's value (a token's email can be anyone's).
 func (g *GoogleOIDC) Verify(ctx context.Context, token string) error {
 	if !g.loadKeys(ctx) {
-		return Unavailable("jwks_unavailable", errors.New("no Google signing keys loaded"))
+		return Unavailable("jwks_unavailable", jwksWarmupError("no Google signing keys loaded"))
 	}
 	var c googleClaims
 	// Detached from the caller's cancellation, as in Supabase.Verify: an unknown key id's
