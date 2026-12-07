@@ -22,7 +22,8 @@ def main() -> int:
     top = int(sys.argv[2]) if len(sys.argv) > 2 else 15
     packages = {}  # package -> (action, elapsed)
     tests = []  # (elapsed, package, test, action)
-    output = defaultdict(list)  # package -> every output line, in order
+    output = defaultdict(list)  # (package, test or "") -> output lines, in order
+    failed_tests = []  # (package, test)
     build_output = defaultdict(list)  # import path -> build output lines
     build_failed = []
     try:
@@ -50,10 +51,12 @@ def main() -> int:
                 continue
             pkg, test = ev.get("Package", ""), ev.get("Test", "")
             if action == "output":
-                output[pkg].append(ev.get("Output", ""))
+                output[(pkg, test)].append(ev.get("Output", ""))
             elif action in ("pass", "fail", "skip"):
                 if test:
                     tests.append((ev.get("Elapsed", 0.0), pkg, test, action))
+                    if action == "fail":
+                        failed_tests.append((pkg, test))
                 else:
                     packages[pkg] = (action, ev.get("Elapsed", 0.0))
 
@@ -85,9 +88,27 @@ def main() -> int:
     for p in build_failed:
         print(f"===== BUILD FAILED {short(p)}")
         print("".join(build_output[p])[-TAIL:])
+    for p, t in failed_tests:
+        print(f"===== FAIL {short(p)} {t}")
+        print("".join(output[(p, t)])[-TAIL:])
     for p in failed:
-        print(f"===== FAIL {short(p)} (the last {TAIL} characters of its output)")
-        print("".join(output[p])[-TAIL:])
+        # The package's own lines: a timeout's or a crash's "panic:" with "running tests:"
+        # (the stuck test gets no fail event) from its start; else the end (FAIL, exit status).
+        text_p = "".join(output[(p, "")])
+        at = text_p.find("panic:")
+        part = text_p[at:at + TAIL] if at >= 0 else text_p[-TAIL:]
+        print(f"===== FAIL {short(p)} (package output{', from the panic' if at >= 0 else ''})")
+        print(part)
+        if at < 0:
+            # test2json may file the panic under the test that was running and gave no fail event.
+            for (q, t), lines in output.items():
+                if q != p or not t or (q, t) in failed_tests:
+                    continue
+                text_t = "".join(lines)
+                at_t = text_t.find("panic:")
+                if at_t >= 0:
+                    print(f"===== PANIC {short(p)} {t}")
+                    print(text_t[at_t:at_t + TAIL])
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as s:

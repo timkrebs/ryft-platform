@@ -36,12 +36,14 @@ func TestMigrationsCopyWithTheTemplate(t *testing.T) {
 	if err != nil || len(files) == 0 {
 		t.Fatalf("migrations: %v %v", files, err)
 	}
-	notCopied := regexp.MustCompile(`(?i)\b(ALTER\s+DATABASE|ON\s+DATABASE|IN\s+DATABASE|current_database\s*\()`)
+	notCopied := regexp.MustCompile(`(?i)\b(ALTER\s+DATABASE|ON\s+DATABASE|IN\s+DATABASE|current_database|current_catalog)\b`)
+	lineComment := regexp.MustCompile(`--[^\n]*`) // prose in comments may say "in database"
 	for _, f := range files {
 		b, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}
+		b = lineComment.ReplaceAll(b, nil)
 		if m := notCopied.Find(b); m != nil {
 			t.Errorf("%s uses %q, which a template copy does not carry", filepath.Base(f), m)
 		}
