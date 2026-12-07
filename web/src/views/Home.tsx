@@ -21,7 +21,29 @@ export function HomePage({ locale }: { locale: 'en' }) {
   return (
     <PageShell locale={locale} path="/" landing>
       <section className={styles.hero} aria-labelledby="hero-title">
-        <div className={styles.paper} aria-hidden="true" data-landing-paper />
+        <div className={styles.paper} aria-hidden="true" data-landing-paper>
+          <svg width="0" height="0" focusable="false">
+            <defs>
+              <mask id="paper-grain" className={styles.paperMask} maskContentUnits="objectBoundingBox">
+                <image
+                  href="/art/paper-grain.webp"
+                  width="1"
+                  height="1"
+                  preserveAspectRatio="xMaxYMid slice"
+                />
+              </mask>
+              <mask id="paper-contours" className={styles.paperMask} maskContentUnits="objectBoundingBox">
+                <image
+                  href="/art/paper-contours.webp"
+                  width="1"
+                  height="1"
+                  preserveAspectRatio="xMaxYMid slice"
+                />
+              </mask>
+            </defs>
+          </svg>
+          <div className={styles.paperContours} data-paper-contours />
+        </div>
         <div className={styles.heroLayout}>
           <div className={styles.heroCopy}>
             <Label className={styles.label}>{c.heroLabel}</Label>

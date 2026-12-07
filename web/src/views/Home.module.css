@@ -17,83 +17,122 @@
 .paper,
 .paper::before,
 .paper::after,
+.paperContours,
 .hero::after {
   position: absolute;
-  inset: 0;
   pointer-events: none;
+}
+
+.paper,
+.hero::after {
+  inset: 0;
 }
 
 .paper {
   z-index: -2;
   background:
     radial-gradient(
-      ellipse at 105% 5%,
-      color-mix(in oklab, var(--recovery) 61%, var(--background)),
-      transparent 68%
+      ellipse at 82% 29%,
+      color-mix(in oklab, var(--recovery) 26%, var(--background)),
+      transparent 55%
     ),
     radial-gradient(
-      ellipse at 13% 36%,
-      color-mix(in oklab, var(--recovery) 32%, var(--background)),
-      transparent 64%
+      ellipse at 20% 91%,
+      color-mix(in oklab, var(--metric-strain) 18%, var(--background)),
+      transparent 55%
     ),
-    radial-gradient(
-      ellipse at 100% 80%,
-      color-mix(in oklab, var(--metric-strain) 28%, var(--background)),
-      transparent 61%
-    ),
-    var(--surface);
+    var(--background);
+}
+
+.paperMask {
+  mask-type: alpha;
+}
+
+/* SVG definitions keep the textures decorative. Only the light fields move. */
+.paper::before,
+.paper::after {
+  content: '';
+  mask: url('#paper-grain');
+}
+
+.paper::before {
+  inset: -24% -13% -16% -12%;
+  background: linear-gradient(
+    143deg,
+    var(--accent-secondary) 22%,
+    var(--recovery) 62%,
+    color-mix(in oklab, var(--metric-strain) 70%, var(--recovery)) 94%
+  );
+  opacity: 0.9;
+  transform-origin: 78% 32%;
+}
+
+.paper::after {
+  inset: -28% -24% -44% -36%;
+  rotate: 180deg;
+  background: radial-gradient(
+    ellipse 52% 47% at 73% 30%,
+    var(--recovery),
+    color-mix(in oklab, var(--recovery) 60%, var(--metric-strain)) 45%,
+    transparent
+  );
+  opacity: 0.36;
+}
+
+.paperContours {
+  z-index: 1;
+  inset: -4% -4% -7% -5%;
+  background: linear-gradient(
+    137deg,
+    var(--accent-secondary) 22%,
+    var(--recovery) 64%,
+    color-mix(in oklab, var(--text-primary) 42%, var(--recovery))
+  );
+  mask: url('#paper-contours');
+  opacity: 0.59;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .paper::before {
+    animation: paperRise calc(var(--motion-slow) * 24) ease-in-out infinite alternate;
+  }
+
+  .paper::after {
+    animation: paperReturn calc(var(--motion-slow) * 33) ease-in-out infinite alternate;
+  }
+
+  @keyframes paperRise {
+    from {
+      transform: translate(-4%, 4%) rotate(-7deg) scale(1.03);
+    }
+    to {
+      transform: translate(4%, -5%) rotate(9deg) scale(1.15);
+    }
+  }
+
+  @keyframes paperReturn {
+    from {
+      transform: translate(-4%, 3%) rotate(8deg) scale(1.02);
+    }
+    to {
+      transform: translate(5%, -7%) rotate(-9deg) scale(1.12);
+    }
+  }
 }
 
 @media (max-width: 740px) {
   .paper::before {
-    content: '';
-    background: radial-gradient(
-      ellipse at 95% 47%,
-      transparent 39%,
-      color-mix(in srgb, var(--text-primary) 10%, transparent) 42%,
-      transparent 47%
-    );
+    inset: -21% -35% -14% -41%;
   }
-}
 
-@media (prefers-reduced-motion: no-preference) {
   .paper::after {
-    content: '';
-    background: radial-gradient(ellipse at 92% 17%, var(--recovery), transparent 62%);
-    animation: paperDrift calc(var(--motion-slow) * 28) ease-in-out infinite alternate;
+    inset: -20% -35% -38% -50%;
+    opacity: 0.32;
   }
 
-  @keyframes paperDrift {
-    from {
-      opacity: 0;
-      transform: scale(1);
-    }
-    to {
-      opacity: 0.3;
-      transform: scale(1.055);
-    }
-  }
-}
-
-@media (min-width: 741px) {
-  .paper {
-    background: var(--surface) url('/art/hero-poster.webp') center / cover no-repeat;
-  }
-}
-
-@media (min-width: 741px) and (prefers-reduced-motion: no-preference) {
-  .paper::after {
-    background: url('/art/hero-drift.webp') center / cover no-repeat;
-  }
-  @keyframes paperDrift {
-    from {
-      opacity: 0;
-      transform: scale(1);
-    }
-    to {
-      opacity: 1;
-      transform: scale(1.055);
-    }
+  .paperContours {
+    inset: 1% -39% -4% -45%;
+    opacity: 0.47;
   }
 }
 

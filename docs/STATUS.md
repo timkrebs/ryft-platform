@@ -315,11 +315,10 @@ relies on conditional writes, the goal-profile API rollback target is #333's mer
 
 ## Nocturne homepage redesign (2026-12-02)
 
-- The homepage uses the approved Nocturne layout, green Paper background, and existing artwork. The hero uses local WebP
-  frames on desktop and a lightweight gradient on phones. Ambient animation stops under reduced motion. The score selector,
-  setup steps, menu and FAQ use native controls.
-  The marketing page keeps its script-free policy. The build reuses the site's existing science, beta, legal, support
-  and app-link routes.
+- The homepage uses the approved Nocturne layout, green Paper background, and existing artwork. SVG masks texture two
+  independently moving light fields and a separate layer of abstract contours at all screen sizes. Reduced motion
+  keeps the light fields still. The marketing page remains script-free. The score selector, setup steps, menu and FAQ
+  use native controls, and the build reuses the existing science, beta, legal, support and app-link routes.
 - **Release:** merge the web PR after its checks pass. The existing deploy workflow publishes the static export when
   `GCP_DEPLOY` and `SITE_DEPLOY` are on. Once the site job is green, verify the live routes with
   `node web/scripts/check-hosting.mjs --base https://ryftlab.de --www https://www.ryftlab.de --policy-version 2026-12-01 --apple-cdn`.
