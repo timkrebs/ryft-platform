@@ -59,7 +59,7 @@ func newNutritionRigOnPool(t *testing.T, pool *pgxpool.Pool, configure ...func(*
 		fn(h)
 	}
 	mux := newMux(h, muxOptions{log: log, verifier: nutritionVerifier{}, ready: func(context.Context) error { return nil },
-		tick: http.NotFoundHandler(), gate: beta.Gate, attest: attest, authMode: config.AuthAPIKey, clients: httpx.NewClientKeys(1)})
+		tick: http.NotFoundHandler(), gate: h.beta.Gate, attest: attest, authMode: config.AuthAPIKey, clients: httpx.NewClientKeys(1)})
 	rig.srv = httpx.Instrument(log, nil, httpx.Recover(httpx.SecurityHeaders(mux)))
 	return rig
 }

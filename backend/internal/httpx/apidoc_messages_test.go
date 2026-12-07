@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/timkrebs/ryft/internal/model"
 )
 
 // docs/API.md → Errors says "branch on the status code, not the text", so most messages are
@@ -164,6 +166,14 @@ func TestAPIDocQuotedMessagesMatchCode(t *testing.T) {
 		t.Fatalf("CloudReady(down) = %d, Retry-After %q; API.md says 503 without Retry-After", st, h.Get("Retry-After"))
 	}
 	got = append(got, msg{"not ready (CloudReady)", st, text})
+
+	// The API handlers also pin these complete response bodies in TestMealPhotoD2_ErrorMessages.
+	got = append(got,
+		msg{"meal photo AI consent", http.StatusForbidden, model.MessageAIConsentRequired},
+		msg{"meal photo quota", http.StatusTooManyRequests, model.MessageRecognitionQuota},
+		msg{"unsupported meal photo", http.StatusUnprocessableEntity, model.MessageImageUnsupported},
+		msg{"closed meal photo draft", http.StatusConflict, model.MessageRecognitionNotOpen},
+	)
 
 	// 1. each message is in API.md, character for character
 	for _, m := range got {

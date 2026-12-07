@@ -34,7 +34,13 @@ func nutritionTestStore(t *testing.T) (*Store, *pgxpool.Pool, uuid.UUID, uuid.UU
 	cfg := root.Config()
 	cfg.MaxConns = 2
 	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	registerTypes := cfg.AfterConnect
 	cfg.AfterConnect = func(ctx context.Context, c *pgx.Conn) error {
+		// Keep db.Connect's type mappings when adding the test-only role switch.
+		// In exec mode pgx encodes []uuid.UUID before Postgres sees any casts.
+		if err := registerTypes(ctx, c); err != nil {
+			return err
+		}
 		_, err := c.Exec(ctx, "SET ROLE ryft_api")
 		return err
 	}

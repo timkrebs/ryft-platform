@@ -23,18 +23,19 @@ const tickBudget = 45 * time.Second
 // timer goroutine of every pod before; all are idempotent, so one instance per tick is
 // enough.
 type tickSteps struct {
-	ping      func(context.Context) error // db.Ping: ryft_db_up, ryft_db_ping_failures_total
-	sweep     func(context.Context) error // the outbox's Sweep: what the inline flushes left, and the gauges
-	reconcile func(context.Context)       // accounts.reconcile: it logs its own errors
-	settings  func(context.Context)       // confirmGuard.Refresh: it logs and counts its own errors
-	purge     func(context.Context) error // purgeInviteEmails
-	attest    func(context.Context) error // purgeAppAttest
-	coaching  func(context.Context) error
-	wearables func(context.Context) error
-	ageSweep  func(context.Context) error // D336: erase weeks outside their grant or age gate
-	n2r       func(context.Context) error // bounded morning nutrition calibration (D268)
-	plus      []eventbus.Tick
-	connect   []eventbus.Tick // connectAPI.ticks (D257): purge, gauges (the daily notices), refresh, deregister; each under its own deadline (database steps 8 s, provider steps 25 s), the database ones first
+	ping               func(context.Context) error // db.Ping: ryft_db_up, ryft_db_ping_failures_total
+	sweep              func(context.Context) error // the outbox's Sweep: what the inline flushes left, and the gauges
+	reconcile          func(context.Context)       // accounts.reconcile: it logs its own errors
+	settings           func(context.Context)       // confirmGuard.Refresh: it logs and counts its own errors
+	purge              func(context.Context) error // purgeInviteEmails
+	attest             func(context.Context) error // purgeAppAttest
+	coaching           func(context.Context) error
+	wearables          func(context.Context) error
+	ageSweep           func(context.Context) error // D336: erase weeks outside their grant or age gate
+	recognitionCleanup func(context.Context) error
+	n2r                func(context.Context) error // bounded morning nutrition calibration (D268)
+	plus               []eventbus.Tick
+	connect            []eventbus.Tick // connectAPI.ticks (D257): purge, gauges (the daily notices), refresh, deregister; each under its own deadline (database steps 8 s, provider steps 25 s), the database ones first
 }
 
 // ticks are the steps in order, under the names the tick logs.
@@ -54,6 +55,16 @@ func (s tickSteps) ticks() []eventbus.Tick {
 		{Name: "invite settings", Run: func(ctx context.Context) error { s.settings(ctx); return nil }},
 		{Name: "invite email purge", Run: s.purge},
 		{Name: "app attest purge", Run: s.attest},
+	}
+	if s.recognitionCleanup != nil {
+		steps = append(steps, eventbus.Tick{Name: "meal recognition cleanup", Run: func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, dbStepBudget)
+			defer cancel()
+			if err := s.recognitionCleanup(ctx); err != nil {
+				return errors.New("clean up meal photo recognition")
+			}
+			return nil
+		}})
 	}
 	if s.ageSweep != nil {
 		// Its own deadline inside the tick's 45 s, like the connect database steps (dbStepBudget): a sweep that runs

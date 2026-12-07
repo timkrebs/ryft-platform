@@ -74,6 +74,189 @@ log, reverting the code leaves the additive tables in place. Once a version
 names it, remove that version from the naming list to stop writes while
 withdrawal and retention continue.
 
+### Meal recognition from a photo (D370–D374, D384)
+
+The `api` service calls the direct Anthropic API. The deploy starts with model calls off, a monthly USD ceiling
+of 0 and `nutrition.recognition` enabled at 0% with an empty allow-list.
+
+#### Before the merge
+
+Create a key in an Anthropic Console workspace with a spend limit. Create its Secret Manager container and add
+version 1 using a silent prompt. Keep the key out of files and shell history.
+
+```bash
+PROJECT=ryftlab-prod
+gcloud secrets create anthropic-api-key --project="$PROJECT" --replication-policy=user-managed \
+  --locations=europe-west1 --version-destroy-ttl=2592000s
+read -rs KEY
+printf %s "$KEY" | gcloud secrets versions add anthropic-api-key --project="$PROJECT" --data-file=-
+unset KEY
+```
+
+From the PR checkout, adopt the container into the state once. The repository keeps no `import {}` blocks
+(`tests/guards.tftest.hcl`), so this is a one-off command. Then plan the binding that grants access to `ryft-api`.
+The plan must show the container unchanged, or an in-place update of labels at most, and one binding to create.
+Stop if it shows any destroy or a replacement of the container.
+
+```bash
+terraform -chdir=infra/gcp import 'google_secret_manager_secret.this["anthropic-api-key"]' \
+  projects/ryftlab-prod/secrets/anthropic-api-key
+terraform -chdir=infra/gcp plan \
+  -target='google_secret_manager_secret.this["anthropic-api-key"]' \
+  -target='google_secret_manager_secret_iam_binding.accessor["anthropic-api-key"]'
+```
+
+After reviewing the plan, apply the same targets before merging. Cloud Run needs the enabled version 1 and its
+accessor when `deploy.yml` rolls `api`.
+
+```bash
+terraform -chdir=infra/gcp apply \
+  -target='google_secret_manager_secret.this["anthropic-api-key"]' \
+  -target='google_secret_manager_secret_iam_binding.accessor["anthropic-api-key"]'
+```
+
+#### Enable for testers
+
+Publish the privacy version that names the direct Anthropic route for meal photos and add it to
+`mealPhotoAIPolicies` in `backend/internal/model/account.go` with `MealPhotoRouteAnthropic` in the same PR.
+Until then every `granted` for `meal_photo` returns `422` and no photo can be sent.
+
+Use the admin flag route (API.md → Admin routes → Users, feedback, flags) with `adm` and `API` from
+**Feature flags** below. Read the current flag first. The `PUT` replaces the allow-list, so include every
+account that should keep access.
+
+```bash
+adm "$API/v1/admin/flags" | jq '.[] | select(.key == "nutrition.recognition")'
+adm -X PUT "$API/v1/admin/flags/nutrition.recognition" \
+  -d '{"enabled":true,"rollout_pct":0,"allow_user_ids":["<tester-account-uuid>"]}'
+```
+
+Keep `rollout_pct` at 0. The admin route rejects every nonzero value with `422` and leaves the flag unchanged.
+Evaluations use the flag's switch and explicit alpha allow-list, even if a direct database write sets a nonzero
+percentage (D384). Open G1 and G3 in a config PR by
+setting `MEAL_PHOTO_MODEL_CALLS=on` and `MEAL_PHOTO_MONTHLY_CEILING_USD=<n>` in `deploy/run/config.env`.
+Use an approved positive USD ceiling. Set both `MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK` and
+`MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK` to the configured model's positive prices in USD per million tokens.
+Production ships with both prices empty and calls off. A missing price or a model outside the verified list
+closes new requests with `503` and `Retry-After: 60`. The current list contains `claude-haiku-5-5`.
+Compose supplies sample prices for smoke and recorded mode. To open local recorded calls, set
+`MEAL_PHOTO_MODEL_CALLS=recorded` and a positive `MEAL_PHOTO_MONTHLY_CEILING_USD` in the Compose environment.
+
+#### Stop recognition
+
+1. Disable the flag immediately. To keep it enabled but remove all testers, send the same request with
+   `enabled: true` and an empty allow-list.
+
+   ```bash
+   adm -X PUT "$API/v1/admin/flags/nutrition.recognition" \
+     -d '{"enabled":false,"rollout_pct":0,"allow_user_ids":[]}'
+   ```
+
+   The next request sees the new flag. The claim and final dispatch check read it from the database, so a send
+   that has yet to pass that check is blocked. A new photo request returns `404` without a code, and the photo
+   option disappears when the app refreshes its flags.
+2. Set `MEAL_PHOTO_MODEL_CALLS=off` in a config PR. After the redeploy, an otherwise eligible new photo request
+   receives `503` with `Retry-After` of at least 60 seconds. The app says recognition is unavailable right now
+   and stops, since its resend window is 45 seconds. The request creates no draft and uses no quota.
+3. Disable or delete the key in the Anthropic Console. Each provider call fails with a counted `failed` draft
+   (`failure_reason: provider_error`), with no automatic retry. The app says it could not recognise the photo
+   and offers another photo, a manual retry or logging by hand.
+
+#### Rotate the key
+
+Create a replacement key in the same workspace and confirm that Secret Manager assigns it version 2.
+
+```bash
+read -rs KEY
+printf %s "$KEY" | gcloud secrets versions add anthropic-api-key --project="$PROJECT" --data-file=-
+unset KEY
+```
+
+Pin `key: "2"` for `ANTHROPIC_API_KEY` in `deploy/run/api.yaml` in a PR. Always pin a numbered version.
+After the merge, `deploy.yml` rolls `api`. Check a call from an allow-listed tester with both consents and
+the gates open. Then disable version 1 and revoke the old key in the Anthropic Console.
+
+```bash
+gcloud secrets versions disable 1 --secret=anthropic-api-key --project="$PROJECT"
+```
+
+#### Art. 15 access export (D374)
+
+On the day you verify the access request, take the snapshot with the admin key. Use `ADMIN_API_KEY` from
+the environment and set `ACCOUNT_ID` to the verified account's UUID. Pass the bearer header on stdin and
+save the result in the restricted case directory with the rest of the access response.
+
+```bash
+(
+  umask 077
+  printf 'Authorization: Bearer %s\n' "${ADMIN_API_KEY:?ADMIN_API_KEY must be set}" |
+    curl --disable --fail --silent --show-error --header @- --output nutrition-recognition.json \
+      "https://api.ryftlab.de/v1/admin/users/${ACCOUNT_ID:?ACCOUNT_ID must be set}/nutrition-recognition"
+)
+```
+
+The answer lists open drafts with their texts, tombstones, admission rows through the 24-hour filter, the
+AI choice and choice history by purpose, and the account's quota and usage counters. It includes retention
+periods by category. After 24 hours, an expired draft has no text and an admission row has no echoes, even
+before cleanup. Draft text lasts up to 24 hours and tombstones up to seven days. The export captures what
+exists when it runs. Expiry, withdrawal, discard and deletion proceed as usual during an access request.
+
+#### Switch to Vertex AI later
+
+Publish a privacy version that names meal photo processing through Google Cloud Vertex AI in `eu` and map it to
+`MealPhotoRouteVertex` in `mealPhotoAIPolicies`. Vertex stays closed until that version is published, mapped and
+in force and each tester makes a fresh grant. Direct-route grants cease to authorize recognition at the switch.
+With the earlier photo gates satisfied, the app receives `403 ai_consent_required` and shows the meal photo consent
+screen for the new route.
+
+Disable recognition with the flag before switching providers so the old revision refuses new dispatches during
+the rollout. Restore the tester allow-list after the new revision serves traffic.
+Grant `roles/aiplatform.user` to the `ryft-api` service account in a Terraform change. In the config PR, set
+`MEAL_PHOTO_PROVIDER=vertex`, add `MEAL_PHOTO_VERTEX_PROJECT` and `MEAL_PHOTO_VERTEX_LOCATION=eu` to the api
+template and its config, and set `MEAL_PHOTO_MODEL` to the Vertex model ID. Extend the renderer and checker to
+carry the two new settings in that PR.
+
+#### Check cost
+
+In Logs Explorer, select the `_AllLogs` view of the `ryft-logs` bucket in `ryftlab-prod`. Look up the
+api's per-call line `msg="meal photo call"`, stored on Cloud Run as `jsonPayload.message`.
+
+```text
+resource.type="cloud_run_revision"
+resource.labels.service_name="api"
+jsonPayload.message="meal photo call"
+```
+
+Read the global counter for the current UTC month with the database operator's read access.
+
+```sql
+SELECT month, calls, cost_micro_usd, reserved_micro_usd,
+       cost_micro_usd / 1000000.0 AS cost_usd,
+       (cost_micro_usd::numeric + reserved_micro_usd) / 1000000.0 AS committed_usd
+FROM public.model_spend_monthly
+WHERE purpose = 'meal_photo'
+  AND month = date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date;
+```
+
+Compare the total with the workspace's billed usage in [Anthropic Console → Usage](https://platform.claude.com/spending/api-usage).
+
+The ceiling applies to completed cost plus outstanding reservations. Admission reserves a bound of
+7,651 input tokens and 2,048 output tokens at the configured prices. If that amount will not fit, the route returns
+`429 recognition_quota` with `Retry-After` until the next UTC month. Claim and the final dispatch check
+recheck the configured ceiling. Setting it to zero closes the budget after the config rolls out.
+
+A provider response with usage replaces the reservation with the actual cost in the UTC month of admission,
+even if the call crosses into a new month. Usage within the bound fits the reservation. If the provider
+reports usage above the bound, the API charges the actual cost and emits `meal_photo_usage_above_bound`.
+A send with no reported usage settles at the original reservation. On each API tick, the sweep charges
+abandoned armed attempts at their reservation and releases abandoned unclaimed attempts after 95 seconds.
+The tick repairs missing account usage from settled receipts before pruning. With a recorded dispatch
+time, the account export uses the UTC month of dispatch. The global ledger survives consent withdrawal,
+account deletion and merge. Health withdrawal erases drafts and rotates the revision inside the database
+transaction, including when a pre-D2 API revision serves the withdrawal. Compare totals after outstanding reservations have cleared
+and allow for calls that crossed midnight UTC. The provider workspace limit caps spending outside RYFT.
+Keep it at most `MEAL_PHOTO_MONTHLY_CEILING_USD`.
+
 
 ### 0. Old org: the data key into 1Password
 

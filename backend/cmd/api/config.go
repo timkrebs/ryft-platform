@@ -105,6 +105,8 @@ func (a admin) putFlag(w http.ResponseWriter, r *http.Request) {
 		msg = "key must be dotted lowercase segments, e.g. train.enabled (at most 64 characters)"
 	case in.Enabled == nil || in.RolloutPct == nil:
 		msg = "enabled and rollout_pct are required"
+	case flags.AllowListOnly(key) && *in.RolloutPct != 0:
+		msg = "rollout_pct must be 0 for the " + key + " alpha allow-list (D384)"
 	case *in.RolloutPct < 0 || *in.RolloutPct > 100:
 		msg = "rollout_pct must be 0-100"
 	case len(in.AllowUserIDs) > maxAllowList:

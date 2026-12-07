@@ -19,6 +19,10 @@ locals {
     # The App Store Server API's in-app purchase key (RYFT Plus, D378), read as APPSTORE_KEY_P8.
     # Container only. The owner adds a version before the API template pins it.
     "appstore-key-p8" = ["ryft-api"]
+    # Meal-photo recognition (D384), read as ANTHROPIC_API_KEY by api.
+    # The owner creates the container and version 1 by gcloud, then adopts it once with
+    # `terraform import` (OPERATIONS → Meal recognition from a photo → Before the merge).
+    "anthropic-api-key" = ["ryft-api"]
     # PostHog's project API key, served to the app by GET /v1/config (D231). Its pin in deploy/run/api.yaml
     # comes after the first version: a revision that reads a missing version does not start.
     "posthog-project-key" = ["ryft-api"]

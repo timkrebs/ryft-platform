@@ -29,7 +29,7 @@ import (
 	"github.com/timkrebs/ryft/internal/storekit"
 )
 
-const plusFlag = "plus.enabled"
+const plusFlag = model.FlagPlusEnabled
 const plusBodyLimit = 64 << 10
 
 type plusApple interface {

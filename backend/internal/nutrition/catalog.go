@@ -51,7 +51,12 @@ func Normalize(s string) string {
 func Market(s string) bool { return s == "" || marketPattern.MatchString(s) }
 
 // Language accepts a bounded lowercase language tag.
-func Language(s string) bool { return len(s) <= 35 && languagePattern.MatchString(s) }
+func Language(s string) bool {
+	return len(s) <= MaxCatalogLanguageBytes && languagePattern.MatchString(s)
+}
+
+// MaxCatalogLanguageBytes is the byte limit for a normalised catalog language tag.
+const MaxCatalogLanguageBytes = 35
 
 // Text checks that text can be stored in PostgreSQL within a character limit.
 func Text(s string, limit int) bool {

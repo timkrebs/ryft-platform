@@ -242,6 +242,22 @@ type AIConsentPost struct {
 	Purpose       json.RawMessage `json:"purpose,omitempty"` // coach, meal_photo (closed in requests); absent or null = coach; read only by PurposeOrDefault
 }
 
+// The meal photo provider routes, equal to MEAL_PHOTO_PROVIDER's values.
+const (
+	MealPhotoRouteAnthropic = "anthropic" // Anthropic PBC, USA, direct API (D384).
+	MealPhotoRouteVertex    = "vertex"    // Google Cloud Vertex AI, eu (closed until a privacy version names it).
+)
+
+// mealPhotoAIPolicies lists every privacy policy version whose text names meal photo processing, with the one
+// provider route that text names. Add a version in the same PR as its privacy text (D372, D386).
+var mealPhotoAIPolicies = map[string]string{}
+
+// NamesMealPhotoAI reports whether the policy version covers meal photo processing on the given route.
+func NamesMealPhotoAI(version, route string) bool {
+	named, listed := mealPhotoAIPolicies[version]
+	return listed && route != "" && named == route
+}
+
 // The purposes of an AI consent (D372). The request enum is closed; the keys of User.ai_consents are open.
 const (
 	AIPurposeCoach     = "coach"

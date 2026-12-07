@@ -153,6 +153,8 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
   printf '%s\n' "PRIVACY_POLICY_VERSION=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' "$HERE/deploy/run/config.env")" LOG_LEVEL=info \
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
     CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
+  printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
+    MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK= MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
   printf '%s\n' "SUPABASE_PROJECT_REF=$ref" SUPABASE_POOLER_HOST=aws-0-eu-central-1.pooler.supabase.com \
     "APPLE_KEY_ID=$akey" "APNS_KEY_ID=$nkey"
@@ -762,6 +764,19 @@ add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_ISSUER_ID, value: "issuer
 add api.yaml 'name: PLUS_SANDBOX,' '- { name: APPSTORE_KEY_ID, value: "key" }'
 add api.yaml 'name: PLUS_SANDBOX,' "$ASTORE_ROW"
 ok "the optional App Store key pinned on api"
+
+# Meal-photo recognition (D384): only api reads the key, pinned by number, and the gates come from config.env.
+drop api.yaml 'name: ANTHROPIC_API_KEY,'
+bad "api without the Anthropic key" "ANTHROPIC_API_KEY (secret anthropic-api-key) is missing"
+pinkey api.yaml anthropic-api-key 'key: "latest"'
+bad "Anthropic key latest" "ANTHROPIC_API_KEY pins anthropic-api-key at 'latest': a version number, never latest"
+add ingest.yaml 'name: LOG_LEVEL,' '- { name: ANTHROPIC_API_KEY, valueFrom: { secretKeyRef: { name: anthropic-api-key, key: "1" } } }'
+bad "Anthropic key on ingest" "ingest reads anthropic-api-key, which only api can access"
+baseline config.env '^MEAL_PHOTO_MODEL_CALLS=' 'MEAL_PHOTO_MODEL_CALLS=on'
+edit api.yaml 'name: MEAL_PHOTO_MODEL_CALLS,' '${MEAL_PHOTO_MODEL_CALLS}' 'off'
+bad "meal-photo call switch set in the template" "MEAL_PHOTO_MODEL_CALLS='off', want 'on'"
+pinkey api.yaml anthropic-api-key 'key: "2"'
+ok "the rotated Anthropic key pinned on api"
 
 # What the renderer refuses fails the check too.
 edit config.env 'LOG_LEVEL=' 'info' 'verbose'

@@ -48,6 +48,14 @@ const (
 	CodeMergeHasConnections = "merge_has_connections"
 )
 
+// Meal recognition error codes (D370).
+const (
+	CodeAIConsentRequired  = "ai_consent_required"
+	CodeRecognitionQuota   = "recognition_quota"
+	CodeImageUnsupported   = "image_unsupported"
+	CodeRecognitionNotOpen = "recognition_not_open"
+)
+
 // RYFT Plus error codes (D362 and D365).
 const (
 	CodePlusRequired     = "plus_required"
@@ -55,4 +63,12 @@ const (
 	CodePlusUnlinked     = "plus_unlinked"
 	// CodePlusPurchaseNotFound: 409 on POST /v1/me/plus/transactions: Apple knows no such subscription (D365).
 	CodePlusPurchaseNotFound = "plus_purchase_not_found"
+)
+
+// Meal recognition messages are the literal bodies documented in the API.
+const (
+	MessageAIConsentRequired  = "AI consent for meal photos is required"
+	MessageRecognitionQuota   = "meal photo recognition quota reached"
+	MessageImageUnsupported   = "image must be a supported JPEG"
+	MessageRecognitionNotOpen = "recognition draft is not open"
 )

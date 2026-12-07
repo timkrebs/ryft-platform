@@ -112,8 +112,12 @@ CUTOFF_ENV = "CONNECT_MIN_POLICY_VERSION"
 CONNECT_INGEST = {CUTOFF_ENV: None}
 CALLBACK_BASE = "https://api.ryftlab.de"
 CONNECT_API = {"CONNECT_GARMIN_USER_CAP": None, "CONNECT_CALLBACK_BASE": CALLBACK_BASE}
+# Only api serves meal-photo recognition (D384). Its plain settings come from config.env.
+MEAL_PHOTO_ENV = {"MEAL_PHOTO_PROVIDER": None, "MEAL_PHOTO_MODEL": None,
+                  "MEAL_PHOTO_MODEL_CALLS": None, "MEAL_PHOTO_MONTHLY_CEILING_USD": None,
+                  "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK": None, "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK": None}
 PLAIN = {
-    "api": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_API, "ADMIN_WEB_ORIGINS": "https://ryftlab.de",
+    "api": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_API, **MEAL_PHOTO_ENV, "ADMIN_WEB_ORIGINS": "https://ryftlab.de",
             "APPLE_TEAM_ID": "M77SKHKG63", "APPLE_KEY_ID": None, "APPLE_CLIENT_ID": "dev.timkrebs.ryft",
             "PLUS_SANDBOX": "allowlist", "PLUS_PRODUCT_IDS": None, "PLUS_RETIRED_PRODUCT_IDS": None},
     "ingest": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_INGEST},
@@ -123,9 +127,11 @@ PLAIN = {
 }
 # Secret env per file: env name -> Secret Manager secret (ticket-b.md → Secrets). OTLP_TOKEN went with
 # Grafana Cloud (D236): no file pins otlp-token any more.
+ANTHROPIC_SECRET = "anthropic-api-key"
 SECRET_ENV = {
     "api": {"PGPASSWORD": "db-password-api", "SUPABASE_SERVICE_ROLE_KEY": "supabase-secret-key",
-            "ADMIN_API_KEY": "admin-api-key", "APPLE_KEY_P8": "apple-key-p8", "DATA_ENCRYPTION_KEY": "data-key"},
+            "ADMIN_API_KEY": "admin-api-key", "APPLE_KEY_P8": "apple-key-p8", "DATA_ENCRYPTION_KEY": "data-key",
+            "ANTHROPIC_API_KEY": ANTHROPIC_SECRET},
     "ingest": {"PGPASSWORD": "db-password-ingest"},
     "scoring": {"PGPASSWORD": "db-password-scoring"},
     "notify": {"PGPASSWORD": "db-password-notify", "APNS_KEY_P8": "apns-key-p8"},
@@ -158,7 +164,8 @@ FAKE_RE = re.compile(r"CONNECT_FAKE(?:_[A-Z0-9_]*)?")
 ACCESSORS = {**{f"db-password-{s}": {s, "migrate"} for s in SERVICES}, "db-password-owner": {"migrate"},
              "supabase-secret-key": {"api"}, "admin-api-key": {"api"}, "apple-key-p8": {"api"},
              "apns-key-p8": {"notify"}, "data-key": {"api"}, "otlp-token": set(SERVICES),
-             "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}, APPSTORE_SECRET: {"api"}}
+             "posthog-project-key": {"api"}, RING: set(RING_SERVICES), GARMIN_SECRET: {"api"}, APPSTORE_SECRET: {"api"},
+             ANTHROPIC_SECRET: {"api"}}
 P5 = ("ALLOW_INSECURE_APIKEY_AUTH", "API_KEY", "USER_ID", "ALLOW_INSECURE_PUSH", "PORT")
 P5_RE = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(P5) + r")(?![A-Za-z0-9_])")
 VERSION = re.compile(r"[1-9][0-9]*")
@@ -228,6 +235,8 @@ def fakes(committed):
         if name == "PLUS_SANDBOX" and matches != ["allowlist"]:
             fail("config.env", "PLUS_SANDBOX must be allowlist")
         v[name] = matches[0] if matches else ""
+    for name in MEAL_PHOTO_ENV:
+        v[name] = re.search(rf"^{name}=(.*)$", committed, re.M).group(1)
     return v
 
 

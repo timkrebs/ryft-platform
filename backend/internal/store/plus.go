@@ -341,14 +341,34 @@ func (s *Store) PlusFacts(ctx context.Context, user uuid.UUID) ([]model.PlusPurc
 }
 
 func plusFacts(ctx context.Context, db plusReader, user uuid.UUID) ([]model.PlusPurchase, *time.Time, error) {
-	rows, err := db.Query(ctx, `SELECT original_id FROM plus_purchases WHERE user_id=$1 ORDER BY original_id`, user)
+	ids, err := plusPurchaseIDs(ctx, db, user, false)
 	if err != nil {
 		return nil, nil, err
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, nil, err
+	return readPlusFacts(ctx, db, user, ids, false)
+}
+
+// plusFactsForDispatch reads facts for the purchases already locked by dispatch.
+func plusFactsForDispatch(ctx context.Context, tx pgx.Tx, user uuid.UUID, ids []string) ([]model.PlusPurchase, *time.Time, error) {
+	return readPlusFacts(ctx, tx, user, ids, true)
+}
+
+func plusPurchaseIDs(ctx context.Context, db plusReader, user uuid.UUID, lock bool) ([]string, error) {
+	query := `SELECT original_id FROM plus_purchases WHERE user_id=$1`
+	if lock {
+		// Match the byte order used for multiple purchases by support, erasure and purge.
+		query += ` ORDER BY original_id COLLATE "C" FOR SHARE`
+	} else {
+		query += ` ORDER BY original_id`
 	}
+	rows, err := db.Query(ctx, query, user)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func readPlusFacts(ctx context.Context, db plusReader, user uuid.UUID, ids []string, lockGrant bool) ([]model.PlusPurchase, *time.Time, error) {
 	purchases := make([]model.PlusPurchase, 0, len(ids))
 	for _, id := range ids {
 		p, err := readPlusPurchase(ctx, db, id)
@@ -358,6 +378,16 @@ func plusFacts(ctx context.Context, db plusReader, user uuid.UUID) ([]model.Plus
 		purchases = append(purchases, p)
 	}
 	var end *time.Time
-	err = db.QueryRow(ctx, `SELECT max(until_at) FROM plus_grants WHERE user_id=$1 AND ended_at IS NULL`, user).Scan(&end)
+	// The partial unique index allows one current grant. WritePlusGrant locks
+	// the users row before inserting or ending a grant. The row lock here
+	// also coordinates with the purge of an expired grant.
+	query := `SELECT until_at FROM plus_grants WHERE user_id=$1 AND ended_at IS NULL`
+	if lockGrant {
+		query += ` FOR SHARE`
+	}
+	err := db.QueryRow(ctx, query, user).Scan(&end)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
 	return purchases, end, err
 }

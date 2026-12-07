@@ -31,6 +31,10 @@ exempt="$(uid 1),$(uid 2)"
 providers=garmin
 gcap=250
 cutoff=2026-10-01  # the consent cutoff (D259), before $policy
+meal_provider=anthropic
+meal_model=claude-haiku-5-5
+meal_calls=on
+meal_ceiling=12.50
 dg() { local s; printf -v s '%64s' ''; printf 'sha256:%s' "${s// /$1}"; }  # 64 times one hex digit
 D=(--digest "api=$(dg a)" --digest "ingest=$(dg b)" --digest "scoring=$(dg c)" --digest "notify=$(dg d)" --digest "migrate=$(dg e)")
 cfg=$tmp/config.env
@@ -39,7 +43,10 @@ out=$tmp/out
 fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
     "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
-    "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" > "$cfg"
+    "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
+    "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
+    "MEAL_PHOTO_MONTHLY_CEILING_USD=$meal_ceiling" "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK=" \
+    "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=0.50" > "$cfg"
   rm -rf "$tpl" "$out"
   mkdir "$tpl"
   cp "$HERE"/deploy/run/{api,ingest,scoring,notify,migrate}.yaml "$tpl/"
@@ -112,6 +119,15 @@ for s in api ingest; do
 done
 has notify.yaml "name: PRIVACY_POLICY_VERSION, value: \"$policy\" }"
 has notify.yaml 'memory: 512Mi'
+has api.yaml "name: MEAL_PHOTO_PROVIDER, value: \"$meal_provider\" }"
+has api.yaml "name: MEAL_PHOTO_MODEL, value: \"$meal_model\" }"
+has api.yaml "name: MEAL_PHOTO_MODEL_CALLS, value: \"$meal_calls\" }"
+has api.yaml "name: MEAL_PHOTO_MONTHLY_CEILING_USD, value: \"$meal_ceiling\" }"
+has api.yaml 'name: MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK, value: "" }'
+has api.yaml 'name: MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK, value: "0.50" }'
+for f in ingest scoring notify migrate; do
+  if grep -q 'name: MEAL_PHOTO_' "$out/$f.yaml"; then fail "$f.yaml has api's meal-photo env"; fi
+done
 # The beta gate only where it is read (D238): scoring reads the consent mode alone, notify and migrate neither.
 for f in scoring notify migrate; do
   if grep -q 'BETA_GATE' "$out/$f.yaml"; then fail "$f.yaml has BETA_GATE: only api and ingest run the beta gate"; fi
@@ -358,6 +374,10 @@ setcfg CONNECT_MIN_POLICY_VERSION FILL_ME_IN
 bad "the cutoff left FILL_ME_IN" "CONNECT_MIN_POLICY_VERSION is FILL_ME_IN: leave it empty or set it" "${R[@]}" --lint
 setcfg CONNECT_MIN_POLICY_VERSION -
 bad "no cutoff line" "CONNECT_MIN_POLICY_VERSION is missing" "${R[@]}" --out "$out" "${D[@]}"
+setcfg MEAL_PHOTO_MODEL_CALLS recorded
+bad "recorded meal-photo calls on Cloud Run" "MEAL_PHOTO_MODEL_CALLS='recorded' does not have the shape" "${R[@]}" --out "$out" "${D[@]}"
+setcfg MEAL_PHOTO_MONTHLY_CEILING_USD -1
+bad "negative meal-photo ceiling" "MEAL_PHOTO_MONTHLY_CEILING_USD='-1' does not have the shape" "${R[@]}" --out "$out" "${D[@]}"
 printf 'CONNECT_FAKE=on\n' >> "$cfg"
 bad "the fake's switch in config.env" "CONNECT_FAKE is not a key of deploy/run/config.env" "${R[@]}" --out "$out" "${D[@]}"
 printf '# ${CONNECT_FAKE_USER_CAP}\n' >> "$tpl/api.yaml"

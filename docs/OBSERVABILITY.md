@@ -340,6 +340,12 @@ app rules', gone with D236 (**Cloud Monitoring → What D236 dropped, and what c
 | `ryft_train_imports_total` | counter | `result` | api | `POST /v1/train/import` requests past authentication (D124): `ok` (`200`, also when every item was rejected), `invalid` (`400`/`413`/`422` or `403 consent_required`: nothing processed), `disabled` (`403 import_not_enabled`: the flag `train.import` is off for the account; nothing read), `busy` (`429 import_in_progress`: another import of the account holds the lease, D132), `timeout` (`503 "request timed out"`: the items ran into the 50 s budget, or the client went away), `error` (`503`: the database failed). After `timeout` and `error` the stored items stay stored and are finished (queue and event, then records); the app resends and gets them back `unchanged`. A steady `busy` for one account means a lease left by a pod that died (it expires after 70 s). |
 | `ryft_train_import_items_total` | counter | `kind`, `status` | api | Items of the import: `kind` `plan` or `session`, `status` `created`, `unchanged` (identical, nothing written), `updated` (replaced whole), `rejected` (the `code` is in the response, not here). Mostly `unchanged` means the app resends files it already sent. |
 | `ryft_train_import_seconds` | histogram | — | api | Duration of an import that took the lease: the items, the records and the queueing. The budget is 50 s (the items stop 10 s before it so the finish fits); p95 above ~20 s means the per-item reads (D131's note) need batching. |
+| `ryft_meal_photo_calls_total` | counter | `provider`, `outcome` | api | Meal-photo model calls by provider and outcome. |
+| `ryft_meal_photo_tokens_total` | counter | `provider`, `direction` | api | Input and output tokens reported by the provider. |
+| `ryft_meal_photo_cost_micro_usd_total` | counter | `provider` | api | Cost of observed meal-photo calls in millionths of a US dollar, using the reservation if provider usage is unavailable. |
+| `ryft_meal_photo_latency_seconds` | histogram | `provider` | api | Model call latency in seconds. |
+| `ryft_meal_photo_drafts_total` | counter | `state` | api | Meal-photo drafts by state. |
+| `ryft_meal_photo_refusals_total` | counter | `gate` | api | Meal-photo requests refused by a gate. |
 | `ryft_connect_pushes_total` | counter | `provider`, `kind`, `outcome` | ingest | Requests to the hook `POST /connect/{provider}/push` of a served provider (D257, design §7.2): `accepted`, `rejected` (the provider's verification refused it, `401`, or could not run, `503`), `too_large` (`413`), `bad_body` (`400`), `error` (the database, `503`), `busy` (`503` with `Retry-After`: the instance's 2 hook slots taken, nothing read), `timeout` (`408`: no whole body within 10 s, nothing stored). On Cloud Run the log-based `ryft_connect_pushes` counts the same line (`connect push`). |
 | `ryft_connect_push_items_total` | counter | `provider`, `kind`, `outcome` | ingest | The hook's items (`kind` `sleep`, `hrv`, `deregistration`, `permissions`): `stored` (new inbox row), `updated` (changed payload, version not lower: back to pending), `duplicate` (same digest), `stale` (lower version), `unknown_user` (no live connection, a pending grant included), `no_consent` (consent withdrawn, or older than ingest's cutoff `CONNECT_MIN_POLICY_VERSION`, empty = the policy in force, D259; OPERATIONS → Direct connections → Moving the consent cutoff), `id_collision` (the record id is another account's row: nothing written, an adapter bug, also an ERROR line), `over_cap` (the account already has 500 pending rows), `bad_item`. Only `stored` and `updated` write a row. Every outcome answers `200`. |
 | `ryft_connect_inbox_processed_total` | counter | `provider`, `kind`, `outcome` | ingest | The consumer of `inbox.received` (`/push/inbox.received`): `processed` (applied), `no_consent` (as the hook's, D259), `no_connection`, `stale` (dropped, payload deleted), `failed` (a record that does not parse, or 20 attempts), `retry` (a transient error: `500`, Pub/Sub retries). One event can store its row and up to 24 more pending sleep and HRV rows of the account (25 records, 1,500 rows, one transaction, one `ingested` event for all their days): each row a batch took counts `processed` once, and its own later event changes nothing. |
@@ -354,6 +360,9 @@ app rules', gone with D236 (**Cloud Monitoring → What D236 dropped, and what c
 | `ryft_connect_token_refreshes_total` | counter | `provider`, `outcome` | api | The tick step `connect refresh`: `ok`, `needs_reauth` (the grant is gone: the app asks to reconnect), `error` (transient, backed off; also a refreshed grant that could not be saved within its own 5 s, detached from the step's deadline, with the ERROR line `connect refresh: the refreshed grant was not saved`). |
 | `ryft_connect_deregistrations_total` | counter | `provider`, `reason`, `outcome` | api | Deregistrations at the provider, inline and from the queue: `ok`, `gone` (the provider no longer knew the grant), `retry`, `given_up` (30 days; the step `connect deregister` gives up on those first, before it calls the provider), `skipped_live` (a live connection holds that provider account: nothing called, the tokens deleted, design §6.3). `reason` is the queue's (`disconnect`, `account_deleted`, `confirm_expired`, `cap`, `missing_permission`, `replaced`). |
 | `go_*`, `process_*` | | | all | Go runtime and process collectors; part of what a push would carry (about 50 series per instance). |
+
+Meal-photo metrics are served on `/metrics` in local Compose only (D224). For Cloud Run, use the api's
+per-call `meal photo call` line described under **Logs**.
 
 ## Alerts
 
@@ -465,6 +474,23 @@ log; every other key is as below, and the messages and keys in this section are 
 | `picked`, `xff_index`, `xff_entries` | api's and ingest's `client address`, at most one a minute per instance, for a request with `X-Forwarded-For` | Which entry `httpx.ClientKeys` keyed the per-address limits by (the edge's and `/v1/admin`'s, D240): `picked` `xff` (with `xff_index`, its position from the left, from 0) or `fallback` (no entry would do: the shared key), and how many entries the header had. No address, whole or in part, no request ID, user or route (D222; runbook step 9 reads it). |
 | `err` | errors and warnings | The internal error. Clients only ever see `"internal error"` and the request ID. |
 | `day`, `model_version`, `inputs_changed` | scoring's `scored day`, one per day scored | The day, the model that scored it, and whether its history inputs changed. The days after it are scored again when they did or when the event was a retry (`inputs_changed` is then often `false`: the first attempt wrote the change): `rescored days after a history change`. No score, input or state: those are in `daily_scores` and the admin view. |
+
+**Meal recognition from a photo (D384).** The api emits one `msg="meal photo call"` line per model call.
+On Cloud Run, filter on `jsonPayload.message="meal photo call"`. Metric labels and per-call log fields
+carry bounded operational metadata and numeric measurements. Keep account identifiers, food labels, image
+bytes, and free text from the request or answer out of both. The query and monthly spend check are in
+[OPERATIONS → GCP → Meal recognition from a photo](OPERATIONS.md#meal-recognition-from-a-photo-d370d374-d384).
+
+An error with `jsonPayload.message="meal_photo_usage_above_bound"` means the provider reported
+`input_tokens` above 7,651 or `output_tokens` above 2,048. It includes the configured `model` and both
+counts. The ledger records the full reported cost, so this event can accompany a charge above the
+reservation. The refusal reason `dispatch_beta` counts requests stopped by the live beta check before sending.
+
+The API tick emits `msg="meal photo spend sweep"` when it reconciles or prunes attempts. The fields
+`settled_attempts`, `released_attempts`, `repaired_usage` and `deleted_attempts` count abandoned sends
+charged at their reservation, unclaimed reservations refunded, missing charges added to the account
+usage export and terminal attempts pruned. The log carries counts only. Per-call metrics and logs cover
+exchanges observed by the request handler.
 
 **Lifecycle lines.** A service started through `internal/app` (scoring and notify; api and
 ingest follow) logs its start and stop with these lines and keys (the closed sets are
