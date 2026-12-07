@@ -77,10 +77,7 @@ func ParseAnswer(raw []byte) (Answer, FailureReason) {
 			return Answer{}, FailureInvalidAnswer
 		}
 	}
-	if wire.Result == "unclear" {
-		return Answer{}, FailureUnclear
-	}
-	if (wire.Result == "food") != (len(items) > 0) || len(items) > 50 {
+	if len(items) > 50 || (wire.Result != "unclear" && (wire.Result == "food") != (len(items) > 0)) {
 		return Answer{}, FailureInvalidAnswer
 	}
 
@@ -96,6 +93,9 @@ func ParseAnswer(raw []byte) (Answer, FailureReason) {
 		}
 		answer.Items = append(answer.Items, validated)
 	}
+	if wire.Result == "unclear" {
+		return Answer{}, FailureUnclear
+	}
 	return answer, ""
 }
 
@@ -110,6 +110,9 @@ func isConfidence(s string) bool { return s == "low" || s == "medium" || s == "h
 func (item wireItem) validate() (Item, bool) {
 	label, validLabel := normalizeText(item.Label, 80)
 	if !validLabel || label == "" || item.Quantity <= 0 || math.IsNaN(item.Quantity) || math.IsInf(item.Quantity, 0) {
+		return Item{}, false
+	}
+	if (isMass(item.Unit) || isEnergyWord(item.Unit)) && isNutrientOnlyLabel(label) {
 		return Item{}, false
 	}
 	assumptions, validAssumptions := normalizeTexts(item.Assumptions)

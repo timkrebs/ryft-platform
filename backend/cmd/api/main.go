@@ -210,7 +210,11 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		wearables: h.processWearables,
 		ageSweep:  st.SweepRyftAgeWeeks,
 		recognitionCleanup: func(ctx context.Context) error {
-			_, err := st.CleanUpRecognition(ctx, time.Now())
+			out, err := st.CleanUpRecognition(ctx, time.Now())
+			if out.SettledAttempts+out.ReleasedAttempts+out.DeletedAttempts+out.RepairedUsage > 0 {
+				log.Info("meal photo spend sweep", "settled_attempts", out.SettledAttempts,
+					"released_attempts", out.ReleasedAttempts, "deleted_attempts", out.DeletedAttempts, "repaired_usage", out.RepairedUsage)
+			}
 			return err
 		},
 
@@ -441,8 +445,8 @@ type handler struct {
 	photoGateway                      *aigateway.Gateway
 	photoLimit, unsupportedPhotoLimit int
 	photoUploadSlots                  chan struct{}
-	namesMealPhoto                    func(string) bool // nil uses model.NamesMealPhotoAI.
-	photoAdmitted, photoClaimed       func()            // Tests arrange races before the next dispatch check.
+	namesMealPhoto                    func(version, route string) bool // nil uses model.NamesMealPhotoAI.
+	photoAdmitted, photoClaimed       func()                           // Tests arrange races before the next dispatch check.
 
 	plusConfig    config.Plus
 	plusVerifier  *storekit.Verifier

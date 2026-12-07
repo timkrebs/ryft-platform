@@ -32,7 +32,7 @@ func erasePlus(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
 	rows, err := tx.Query(ctx, `SELECT original_id,user_id FROM plus_purchases
  WHERE user_id=$1 OR original_id IN (SELECT original_id FROM plus_transactions
    WHERE app_account_token IN (SELECT token FROM plus_tokens WHERE user_id=$1))
- ORDER BY original_id FOR UPDATE`, user)
+ ORDER BY original_id COLLATE "C" FOR UPDATE`, user)
 	if err != nil {
 		return err
 	}

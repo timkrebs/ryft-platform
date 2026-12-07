@@ -31,6 +31,7 @@ import (
 	"github.com/timkrebs/ryft/internal/mealphoto"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition"
+	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -66,7 +67,9 @@ type mealPhotoRig struct {
 
 func photoConfig(t *testing.T, edits map[string]string) aigateway.Config {
 	t.Helper()
-	env := map[string]string{"MEAL_PHOTO_MODEL_CALLS": "on", "ANTHROPIC_API_KEY": "sk-test-" + uuid.NewString(), "MEAL_PHOTO_MONTHLY_CEILING_USD": "1"}
+	env := map[string]string{"MEAL_PHOTO_MODEL_CALLS": "on", "ANTHROPIC_API_KEY": "sk-test-" + uuid.NewString(),
+		"MEAL_PHOTO_MONTHLY_CEILING_USD": "1", "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK": "0.10",
+		"MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK": "0.50"}
 	for k, v := range edits {
 		env[k] = v
 	}
@@ -91,15 +94,25 @@ func (rig *mealPhotoRig) gateway(edits map[string]string, options ...aigateway.O
 
 func newMealPhotoRig(t *testing.T, responses ...aigatewaytest.RecordedResponse) *mealPhotoRig {
 	t.Helper()
+	return newMealPhotoRigWithBeta(t, config.ModeOff, responses...)
+}
+
+func newMealPhotoRigWithBeta(t *testing.T, mode config.Mode, responses ...aigatewaytest.RecordedResponse) *mealPhotoRig {
+	t.Helper()
 	rig := &mealPhotoRig{bus: &benchBus{}}
-	rig.nutritionRig = newNutritionRig(t, func(h *handler) { rig.h = h; h.bus = rig.bus })
+	rig.nutritionRig = newNutritionRig(t, func(h *handler) { rig.h = h; h.bus = rig.bus; h.beta.Gate = mode })
 	rig.recorder = aigatewaytest.NewRecorder(responses...)
 	t.Cleanup(rig.recorder.Close)
 	rig.gateway(nil)
-	rig.h.namesMealPhoto = func(v string) bool { return v == nutritionPolicy }
+	rig.h.namesMealPhoto = func(version, route string) bool {
+		return version == nutritionPolicy && route == model.MealPhotoRouteAnthropic
+	}
 	rig.h.photoLimit, rig.h.unsupportedPhotoLimit = 20, 20
 	rig.user = rig.account()
 	rig.sql("UPDATE users SET birth_year=2000 WHERE id=$1", rig.user)
+	if mode == config.ModeOn {
+		rig.sql("UPDATE users SET beta_access_at=clock_timestamp() WHERE id=$1", rig.user)
+	}
 	rig.flag(model.FlagNutritionRecognition, true, 0, []uuid.UUID{rig.user})
 	rig.flag(model.FlagNutritionDiary, true, 100, nil)
 	rig.flag(plusFlag, true, 100, nil)
@@ -203,7 +216,7 @@ func (rig *mealPhotoRig) assertAccountUsage(wantInput, wantOutput, wantCost int6
 func (rig *mealPhotoRig) assertSpend(wantCalls, wantCost int64) {
 	rig.t.Helper()
 	var rows, calls, cost int64
-	err := rig.pool.QueryRow(rig.t.Context(), `SELECT count(*),coalesce(sum(calls),0),coalesce(sum(cost_micro_usd),0)
+	err := rig.pool.QueryRow(rig.t.Context(), `SELECT count(*) FILTER (WHERE calls>0),coalesce(sum(calls),0),coalesce(sum(cost_micro_usd),0)
 		FROM model_spend_monthly WHERE purpose='meal_photo'`).Scan(&rows, &calls, &cost)
 	if err != nil || rows != wantCalls || calls != wantCalls || cost != wantCost {
 		rig.t.Fatalf("global spend = %d calls, %d micro-USD: %v", calls, cost, err)
@@ -368,6 +381,162 @@ func TestMealPhotoD2_Gates(t *testing.T) {
 
 func (rig *mealPhotoRig) withdrawHealth() {
 	expectPhotoStatus(rig.t, rig.do(rig.user, "DELETE", "/v1/me/consent", nil), 204, "")
+}
+
+func TestMealPhotoD2_EligibilityLostAfterClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*mealPhotoRig)
+		status int
+		code   string
+	}{
+		{"Plus revoked", func(rig *mealPhotoRig) {
+			if err := rig.st.WritePlusGrant(rig.t.Context(), rig.user, nil, "", nil,
+				store.PlusActor{Kind: "key", Key: "synthetic"}, time.Now()); err != nil {
+				rig.t.Fatal(err)
+			}
+		}, http.StatusForbidden, "plus_required"},
+		{"birth year corrected", func(rig *mealPhotoRig) {
+			year := time.Now().UTC().Year()
+			birth := year - 10
+			estimate := scoring.EstimatedMaxHR(birth, year)
+			if _, err := rig.st.UpdateUser(rig.t.Context(), rig.user, model.UserPatch{BirthYear: &birth}, &estimate); err != nil {
+				rig.t.Fatal(err)
+			}
+		}, http.StatusNotFound, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+			rig.h.photoClaimed = func() { tc.change(rig) }
+			res := rig.photo()
+			if rig.recorder.Count() != 0 || rig.photos() != 0 {
+				t.Errorf("recorded %d requests and counted %d photos, want zero of each", rig.recorder.Count(), rig.photos())
+			}
+			var reserved int64
+			var state string
+			err := rig.pool.QueryRow(t.Context(), `SELECT m.reserved_micro_usd, a.state
+				FROM model_spend_attempts a JOIN model_spend_monthly m USING (purpose, month)
+				WHERE a.purpose=$1`, model.AIPurposeMealPhoto).Scan(&reserved, &state)
+			if err != nil || reserved != 0 || state != "released" {
+				t.Errorf("reservation = %d, attempt state = %q, want 0 and released: %v", reserved, state, err)
+			}
+			expectPhotoStatus(t, res, tc.status, tc.code)
+		})
+	}
+}
+
+func TestMealPhotoD2_BetaRevokedAfterClaim(t *testing.T) {
+	rig := newMealPhotoRigWithBeta(t, config.ModeOn, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+	rig.h.photoClaimed = func() {
+		rig.sql("UPDATE users SET beta_access_at=NULL WHERE id=$1", rig.user)
+	}
+	expectPhotoStatus(t, rig.photo(), http.StatusForbidden, model.CodeInviteRequired)
+	if rig.recorder.Count() != 0 || rig.photos() != 0 {
+		t.Fatalf("recorded %d requests and counted %d photos, want zero of each", rig.recorder.Count(), rig.photos())
+	}
+	var reserved int64
+	var state string
+	err := rig.pool.QueryRow(t.Context(), `SELECT m.reserved_micro_usd, a.state
+		FROM model_spend_attempts a JOIN model_spend_monthly m USING (purpose, month)
+		WHERE a.purpose=$1`, model.AIPurposeMealPhoto).Scan(&reserved, &state)
+	if err != nil || reserved != 0 || state != "released" {
+		t.Fatalf("reservation = %d, attempt state = %q, want 0 and released: %v", reserved, state, err)
+	}
+}
+
+func TestMealPhotoD2_DraftGetRequiresBothConsents(t *testing.T) {
+	for _, choice := range []string{"withdrawn health", "declined AI"} {
+		t.Run(choice, func(t *testing.T) {
+			rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+			draft := readPhotoDraft(t, rig.photo(), 201, "no_food", "")
+			switch choice {
+			case "withdrawn health":
+				// Simulate retained data from a path that predated the withdrawal trigger.
+				rig.sql(`ALTER TABLE public.consents DISABLE TRIGGER USER`)
+				rig.sql(`UPDATE public.consents SET revoked_at=clock_timestamp()
+					WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, rig.user)
+				rig.sql(`ALTER TABLE public.consents ENABLE TRIGGER USER`)
+			case "declined AI":
+				rig.sql(`UPDATE public.ai_consents SET choice='declined' WHERE user_id=$1 AND purpose='meal_photo'`, rig.user)
+			}
+			var rows int
+			err := rig.pool.QueryRow(t.Context(), `SELECT count(*) FROM nutrition_recognition_drafts WHERE id=$1`, draft.ID).Scan(&rows)
+			if err != nil || rows != 1 {
+				t.Fatalf("test needs a surviving draft, found %d: %v", rows, err)
+			}
+			got := rig.do(rig.user, http.MethodGet, recognitionPathPrefix+draft.ID.String(), nil)
+			missing := rig.do(rig.user, http.MethodGet, recognitionPathPrefix+uuid.NewString(), nil)
+			expectPhotoStatus(t, missing, http.StatusNotFound, "")
+			expectPhotoStatus(t, got, http.StatusNotFound, "")
+			// Every error body carries its own request_id; compare the rest.
+			withoutRequestID := func(body []byte) map[string]any {
+				var m map[string]any
+				if err := json.Unmarshal(body, &m); err != nil {
+					t.Fatalf("404 body is not JSON: %v", err)
+				}
+				delete(m, "request_id")
+				return m
+			}
+			if !reflect.DeepEqual(withoutRequestID(got.Body.Bytes()), withoutRequestID(missing.Body.Bytes())) {
+				t.Fatal("draft GET distinguished a retained draft from a missing one")
+			}
+		})
+	}
+}
+
+func TestMealPhotoD2_NoVerifiedBoundRefusesBeforeAdmission(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK", ""},
+		{"MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK", ""},
+		{"MEAL_PHOTO_MODEL", "claude-test"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			rig := newMealPhotoRig(t)
+			rig.gateway(map[string]string{tc.key: tc.value})
+			res := rig.photo()
+			expectPhotoStatus(t, res, http.StatusServiceUnavailable, "")
+			if res.Header().Get("Retry-After") != "60" || rig.recorder.Count() != 0 || rig.photos() != 0 {
+				t.Fatal("unverified route did not give the closed-route answer without sending or counting a photo")
+			}
+			var attempts int
+			if err := rig.pool.QueryRow(t.Context(), `SELECT count(*) FROM model_spend_attempts`).Scan(&attempts); err != nil || attempts != 0 {
+				t.Fatalf("unverified route created %d reservations: %v", attempts, err)
+			}
+		})
+	}
+}
+
+func TestMealPhotoD2_UsageAboveBoundChargedAndLogged(t *testing.T) {
+	body := bytes.Replace(photoFixture(t, "no_food"), []byte("3100"), []byte("25000"), 1)
+	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: body})
+	reserve, err := rig.h.photoConfig.ReservationCostMicroUSD()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.h.photoConfig.MonthlyCeilingMicroUSD = reserve
+	readPhotoDraft(t, rig.photo(), 201, "no_food", "")
+	rig.assertUsage(25000, 300, 2650)
+	var boundEvent struct {
+		Level  string `json:"level"`
+		Input  int    `json:"input_tokens"`
+		Output int    `json:"output_tokens"`
+		Model  string `json:"model"`
+	}
+	found := false
+	for _, line := range strings.Split(rig.logs.String(), "\n") {
+		if strings.Contains(line, "meal_photo_usage_above_bound") {
+			if err := json.Unmarshal([]byte(line), &boundEvent); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(line, rig.user.String()) {
+				t.Fatal("bound error logged the account ID")
+			}
+			found = true
+		}
+	}
+	if !found || boundEvent.Level != "ERROR" || boundEvent.Input != 25000 || boundEvent.Output != 300 || boundEvent.Model != rig.h.photoConfig.Model {
+		t.Fatalf("incorrect usage-bound error event: %+v", boundEvent)
+	}
 }
 
 func TestMealPhotoD2_WithdrawAfterClaimKeepsCount(t *testing.T) {
@@ -729,7 +898,7 @@ func TestMealPhotoD2_MissingProviderUsage(t *testing.T) {
 			if rig.recorder.Count() != 1 || rig.photos() != 1 {
 				t.Fatal("provider failure lost or duplicated the attempt")
 			}
-			rig.assertUsage(3300, 2048, 908)
+			rig.assertUsage(aigateway.MaxInputTokens, aigateway.MaxTokens, 1431)
 		})
 	}
 }
@@ -808,13 +977,17 @@ func TestMealPhotoD2_FinalCommitFailureSendsOnce(t *testing.T) {
 
 func TestMealPhotoD2_UsageFailureRecoversOnce(t *testing.T) {
 	for _, tc := range []struct {
-		name, table        string
-		callsAfterFailure  int64
-		spendAfterFailure  int64
-		spendAfterRecovery int64
+		name, table         string
+		callsAfterFailure   int64
+		spendAfterFailure   int64
+		spendAfterRecovery  int64
+		inputAfterRecovery  int64
+		outputAfterRecovery int64
 	}{
-		{name: "global spend", table: "model_spend_monthly", spendAfterRecovery: 908},
-		{name: "account usage", table: "nutrition_recognition_usage", callsAfterFailure: 1, spendAfterFailure: 447, spendAfterRecovery: 447},
+		{name: "global spend", table: "model_spend_monthly", spendAfterRecovery: 1431,
+			inputAfterRecovery: aigateway.MaxInputTokens, outputAfterRecovery: aigateway.MaxTokens},
+		{name: "account usage", table: "nutrition_recognition_usage", callsAfterFailure: 1, spendAfterFailure: 447,
+			spendAfterRecovery: 447, inputAfterRecovery: 3100, outputAfterRecovery: 300},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
@@ -822,19 +995,27 @@ func TestMealPhotoD2_UsageFailureRecoversOnce(t *testing.T) {
 				"MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK": "0.25"})
 			rig.sql(`CREATE FUNCTION refuse_recognition_usage() RETURNS trigger LANGUAGE plpgsql AS $$
 				BEGIN RAISE EXCEPTION 'synthetic usage commit failure'; END; $$`)
+			// A reservation updates the monthly row too. Fail only the
+			// settlement so the test still exercises an already-sent request.
 			rig.sql(`CREATE CONSTRAINT TRIGGER refuse_recognition_usage AFTER INSERT OR UPDATE ON ` + tc.table + `
-				DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_recognition_usage()`)
+				DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.calls>0) EXECUTE FUNCTION refuse_recognition_usage()`)
 			res := rig.photo()
 			expectPhotoStatus(t, res, 503, "")
 			if res.Header().Get("Retry-After") != "5" || rig.recorder.Count() != 1 || rig.photos() != 1 {
 				t.Fatal("failed bookkeeping did not leave exactly one dispatched request for replay")
 			}
-			var started, spent, used, drafted bool
-			err := rig.pool.QueryRow(t.Context(), `SELECT write_started,spend_recorded,usage_recorded,drafted
-				FROM nutrition_recognition_admissions WHERE user_id=$1 AND client_request_id=$2`,
-				rig.user, rig.req.ClientRequestID).Scan(&started, &spent, &used, &drafted)
-			if err != nil || !started || spent != (tc.callsAfterFailure != 0) || used || drafted {
-				t.Fatalf("failed bookkeeping did not preserve the dispatched admission: %v", err)
+			var started, used, drafted bool
+			var state string
+			err := rig.pool.QueryRow(t.Context(), `SELECT a.write_started,s.state,a.usage_recorded,a.drafted
+				FROM nutrition_recognition_admissions a JOIN model_spend_attempts s ON a.attempt_id=s.id
+				WHERE a.user_id=$1 AND a.client_request_id=$2`,
+				rig.user, rig.req.ClientRequestID).Scan(&started, &state, &used, &drafted)
+			wantState := "armed"
+			if tc.callsAfterFailure != 0 {
+				wantState = "settled"
+			}
+			if err != nil || !started || state != wantState || used || drafted {
+				t.Fatalf("failed bookkeeping did not preserve the dispatched admission and its %s attempt: %v", wantState, err)
 			}
 			var rows int
 			err = rig.pool.QueryRow(t.Context(), `SELECT count(*) FROM nutrition_recognition_usage WHERE user_id=$1`, rig.user).Scan(&rows)
@@ -847,13 +1028,13 @@ func TestMealPhotoD2_UsageFailureRecoversOnce(t *testing.T) {
 			rig.sql(`UPDATE nutrition_recognition_admissions SET admitted_at=clock_timestamp()-interval '36 seconds'
 				WHERE user_id=$1 AND client_request_id=$2`, rig.user, rig.req.ClientRequestID)
 			draft := readPhotoDraft(t, rig.photo(), 200, "failed", "timeout")
-			rig.assertAccountUsage(3300, 2048, 908)
+			rig.assertAccountUsage(tc.inputAfterRecovery, tc.outputAfterRecovery, tc.spendAfterRecovery)
 			rig.assertSpend(1, tc.spendAfterRecovery)
 			replay := readPhotoDraft(t, rig.photo(), 200, "failed", "timeout")
 			if !reflect.DeepEqual(draft, replay) || rig.recorder.Count() != 1 || rig.photos() != 1 {
 				t.Fatal("second replay changed the recovered draft or sent a second request")
 			}
-			rig.assertAccountUsage(3300, 2048, 908)
+			rig.assertAccountUsage(tc.inputAfterRecovery, tc.outputAfterRecovery, tc.spendAfterRecovery)
 			rig.assertSpend(1, tc.spendAfterRecovery)
 		})
 	}
@@ -1041,4 +1222,36 @@ func TestMealPhotoD2_InvalidImageCap(t *testing.T) {
 		rejected != 1 || rig.photos() != 0 || rig.recorder.Count() != 0 || res.Header().Get("Retry-After") == "" {
 		t.Fatalf("unsupported request accounting mismatch: %v", err)
 	}
+}
+
+func TestMealPhotoD2_ConcurrentUploadsReserveSpend(t *testing.T) {
+	response, received, release := heldPhotoResponse(photoFixture(t, "no_food"))
+	rig := newMealPhotoRig(t, response, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+	reserve, err := rig.h.photoConfig.ReservationCostMicroUSD()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.h.photoConfig.MonthlyCeilingMicroUSD = reserve
+
+	first := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		defer close(first)
+		first <- rig.photo()
+	}()
+	// Keep the first exchange in flight until the other upload is refused.
+	defer func() {
+		release()
+		<-first
+	}()
+	awaitPhotoTestSignal(t, received, "provider did not receive the first upload")
+	second := rig.req
+	second.ClientRequestID = uuid.New()
+	refused := rig.do(rig.user, http.MethodPost, mealPhotoImagePath, second)
+	expectPhotoStatus(t, refused, 429, "recognition_quota")
+	if refused.Header().Get("Retry-After") == "" || rig.recorder.Count() != 1 {
+		t.Fatal("monthly refusal did not provide a backoff or sent another request")
+	}
+	release()
+	readPhotoDraft(t, <-first, 201, "no_food", "")
+	rig.assertSpend(1, 460)
 }

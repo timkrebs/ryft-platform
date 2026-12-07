@@ -18,6 +18,16 @@ const TTL = 6 * 60 * 60
 // (the same CHECK as migration 0014).
 var keyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`)
 
+var allowListOnlyKeys = map[string]struct{}{
+	model.FlagNutritionRecognition: {}, // Alpha only (D384).
+}
+
+// AllowListOnly reports whether a flag has no percentage rollout.
+func AllowListOnly(key string) bool {
+	_, ok := allowListOnlyKeys[key]
+	return ok
+}
+
 // ValidKey says whether key may name a flag.
 func ValidKey(key string) bool { return len(key) <= 64 && keyPattern.MatchString(key) }
 
@@ -30,12 +40,12 @@ func Bucket(user uuid.UUID, key string) int {
 }
 
 // On says whether user gets flag f: it is enabled, and the user is on its
-// allow-list or in its first rollout_pct buckets.
+// allow-list or in its first rollout_pct buckets, where rollout is supported.
 func On(f model.FeatureFlag, user uuid.UUID) bool {
 	if !f.Enabled {
 		return false
 	}
-	return slices.Contains(f.AllowUserIDs, user) || Bucket(user, f.Key) < f.RolloutPct
+	return slices.Contains(f.AllowUserIDs, user) || (!AllowListOnly(f.Key) && Bucket(user, f.Key) < f.RolloutPct)
 }
 
 // Evaluate is every flag for one user.

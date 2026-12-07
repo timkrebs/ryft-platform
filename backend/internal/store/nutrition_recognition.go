@@ -31,6 +31,9 @@ var (
 	ErrClaimLost          = errors.New("recognition admission unavailable for dispatch")
 	ErrSendDeadline       = errors.New("recognition send deadline passed")
 	ErrGateClosed         = errors.New("recognition feature gate closed")
+	ErrRecognitionAge     = errors.New("meal photo age gate closed")
+	ErrRecognitionBeta    = errors.New("meal photo beta gate closed")
+	ErrRecognitionPlus    = errors.New("meal photo requires Plus")
 	ErrRecognitionNotOpen = errors.New("recognition draft is not open")
 )
 
@@ -48,20 +51,22 @@ func recognitionLimit(cause error, now, resetsAt time.Time) error {
 	return &RecognitionLimitError{Cause: cause, RetryAfter: max(1, int(math.Ceil(resetsAt.Sub(now).Seconds())))}
 }
 
-// RecognitionPolicy holds the health policy in force and the list of prior
-// AI policy versions that still cover this feature. Both gates fail closed.
+// RecognitionPolicy holds the health policy in force and the provider route
+// the AI consent must cover. Both gates fail closed.
 type RecognitionPolicy struct {
 	HealthVersion    string
-	NamesMealPhotoAI func(string) bool
+	ProviderRoute    string
+	NamesMealPhotoAI func(version, route string) bool
 }
 
-func (p RecognitionPolicy) aiGranted(state model.AIConsentPurposeState) bool {
+// AIGranted reports whether state is a grant that covers the configured route.
+func (p RecognitionPolicy) AIGranted(state model.AIConsentPurposeState) bool {
 	names := p.NamesMealPhotoAI
 	if names == nil {
 		names = model.NamesMealPhotoAI
 	}
 	return state.Choice != nil && *state.Choice == "granted" && state.PolicyVersion != nil && state.DecidedAt != nil &&
-		names(*state.PolicyVersion)
+		names(*state.PolicyVersion, p.ProviderRoute)
 }
 
 // RequireRecognitionHealth checks the current health grant inside the caller's
@@ -93,12 +98,14 @@ type RecognitionEchoes struct {
 // revisions. Hold on to it until storing the draft, even if a withdrawal
 // deletes the database row in the meantime.
 type RecognitionAdmission struct {
-	ID              uuid.UUID  `json:"id"`
-	UserID          uuid.UUID  `json:"-"`
-	ClientRequestID uuid.UUID  `json:"client_request_id"`
-	AdmittedAt      time.Time  `json:"admitted_at"`
-	QuotaDay        string     `json:"quota_day"`
-	ClaimedAt       *time.Time `json:"claimed_at"`
+	ID              uuid.UUID        `json:"id"`
+	AttemptID       uuid.UUID        `json:"-"`
+	ReservedUsage   RecognitionUsage `json:"-"`
+	UserID          uuid.UUID        `json:"-"`
+	ClientRequestID uuid.UUID        `json:"client_request_id"`
+	AdmittedAt      time.Time        `json:"admitted_at"`
+	QuotaDay        string           `json:"quota_day"`
+	ClaimedAt       *time.Time       `json:"claimed_at"`
 	RecognitionEchoes
 	Market         *string `json:"market"`
 	AIRevision     string  `json:"-"`
@@ -107,19 +114,18 @@ type RecognitionAdmission struct {
 	aiDecidedAt    time.Time
 	writeStarted   bool
 	writeStartedAt *time.Time
-	spendRecorded  bool
 	usageRecorded  bool
 }
 
-const recognitionAdmissionColumns = `id, user_id, client_request_id, admitted_at, quota_day::text, claimed_at,
+const recognitionAdmissionColumns = `id, attempt_id, user_id, client_request_id, admitted_at, quota_day::text, claimed_at,
 	input_method, consumed_at, timezone, meal_type, language, market, ai_revision, ai_decided_at, consent_rev,
-	drafted, write_started, write_started_at, spend_recorded, usage_recorded`
+	drafted, write_started, write_started_at, usage_recorded`
 
 func scanRecognitionAdmission(row pgx.Row) (RecognitionAdmission, error) {
 	var a RecognitionAdmission
-	err := row.Scan(&a.ID, &a.UserID, &a.ClientRequestID, &a.AdmittedAt, &a.QuotaDay, &a.ClaimedAt,
+	err := row.Scan(&a.ID, &a.AttemptID, &a.UserID, &a.ClientRequestID, &a.AdmittedAt, &a.QuotaDay, &a.ClaimedAt,
 		&a.InputMethod, &a.ConsumedAt, &a.Timezone, &a.MealType, &a.Language, &a.Market, &a.AIRevision, &a.aiDecidedAt, &a.ConsentRev,
-		&a.Drafted, &a.writeStarted, &a.writeStartedAt, &a.spendRecorded, &a.usageRecorded)
+		&a.Drafted, &a.writeStarted, &a.writeStartedAt, &a.usageRecorded)
 	return a, err
 }
 
@@ -130,6 +136,7 @@ type AdmitInput struct {
 	Policy          RecognitionPolicy
 	PhotoLimit      int
 	CeilingMicroUSD int64
+	Reservation     RecognitionUsage
 }
 
 // AdmitRecognition checks both grants and budgets and records one charged
@@ -153,7 +160,7 @@ func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (Recognitio
 		if ai.Revision != "" && ai.Revision != p.AIConsentRevision {
 			return ErrConsentChanged
 		}
-		if !in.Policy.aiGranted(ai) {
+		if !in.Policy.AIGranted(ai) {
 			return ErrAIConsentRequired
 		}
 		if err := RequireRecognitionHealth(ctx, tx, in.UserID, in.Policy.HealthVersion); err != nil {
@@ -166,16 +173,17 @@ func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (Recognitio
 		if q.photos >= in.PhotoLimit {
 			return recognitionLimit(ErrQuota, q.now, q.resetsAt)
 		}
-		if err := checkRecognitionCeiling(ctx, tx, q.now, in.CeilingMicroUSD); err != nil {
+		attempt := uuid.New()
+		if err := reserveRecognitionSpend(ctx, tx, q.now, attempt, in.CeilingMicroUSD, in.Reservation); err != nil {
 			return err
 		}
 		a, err = scanRecognitionAdmission(tx.QueryRow(ctx, `INSERT INTO nutrition_recognition_admissions
 			(id, user_id, client_request_id, admitted_at, quota_day, input_method, consumed_at, timezone, meal_type, language,
-			 market, ai_revision, ai_decided_at, consent_rev)
-			VALUES ($1,$2,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			 market, ai_revision, ai_decided_at, consent_rev, attempt_id)
+			VALUES ($1,$2,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 			ON CONFLICT (user_id, client_request_id) DO NOTHING RETURNING `+recognitionAdmissionColumns,
 			uuid.New(), in.UserID, p.ClientRequestID, q.now, q.day, p.InputMethod, p.ConsumedAt, p.Timezone, p.MealType,
-			p.Language, p.Market, ai.Revision, ai.DecidedAt, q.consentRev))
+			p.Language, p.Market, ai.Revision, ai.DecidedAt, q.consentRev, attempt))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrRecognitionReplay
 		}
@@ -189,6 +197,7 @@ func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (Recognitio
 	if err != nil {
 		return RecognitionAdmission{}, err
 	}
+	a.ReservedUsage = in.Reservation
 	return a, nil
 }
 
@@ -221,32 +230,12 @@ func readRecognitionQuota(ctx context.Context, tx pgx.Tx, user uuid.UUID) (recog
 	return q, err
 }
 
-func recognitionMonth(now time.Time) time.Time {
-	utc := now.UTC()
-	return time.Date(utc.Year(), utc.Month(), 1, 0, 0, 0, 0, time.UTC)
-}
-
-func checkRecognitionCeiling(ctx context.Context, tx pgx.Tx, now time.Time, ceiling int64) error {
-	month := recognitionMonth(now)
-	var spent int64
-	if ceiling > 0 {
-		err := tx.QueryRow(ctx, `SELECT cost_micro_usd FROM model_spend_monthly WHERE purpose=$1 AND month=$2::date`,
-			model.AIPurposeMealPhoto, month.Format(time.DateOnly)).Scan(&spent)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-	}
-	if spent >= ceiling {
-		return recognitionLimit(ErrCeiling, now, month.AddDate(0, 1, 0))
-	}
-	return nil
-}
-
 // RecognitionQuotaInput supplies the photo, refused-image and spend limits.
 type RecognitionQuotaInput struct {
 	UserID                       uuid.UUID
 	PhotoLimit, UnsupportedLimit int
 	CeilingMicroUSD              int64
+	ReserveMicroUSD              int64
 }
 
 // CheckRecognitionQuota is the advisory budget check before image decoding.
@@ -260,7 +249,7 @@ func (s *Store) CheckRecognitionQuota(ctx context.Context, in RecognitionQuotaIn
 		if q.photos >= in.PhotoLimit || q.unsupported >= in.UnsupportedLimit {
 			return recognitionLimit(ErrQuota, q.now, q.resetsAt)
 		}
-		return checkRecognitionCeiling(ctx, tx, q.now, in.CeilingMicroUSD)
+		return checkRecognitionCeiling(ctx, tx, q.now, recognitionMonth(q.now).Format(time.DateOnly), in.CeilingMicroUSD, in.ReserveMicroUSD)
 	})
 }
 
@@ -290,35 +279,75 @@ func (s *Store) RollbackAdmission(ctx context.Context, user, id uuid.UUID) error
 }
 
 func takeBackRecognition(ctx context.Context, tx pgx.Tx, user, id uuid.UUID, final bool) error {
-	_, err := tx.Exec(ctx, `WITH removed AS (
+	var attempt uuid.UUID
+	err := tx.QueryRow(ctx, `WITH removed AS (
 		DELETE FROM nutrition_recognition_admissions WHERE user_id=$1 AND id=$2 AND NOT drafted
-			AND NOT write_started AND (claimed_at IS NULL OR $3) RETURNING quota_day
+			AND NOT write_started AND (claimed_at IS NULL OR $3) RETURNING quota_day, attempt_id
+	), refund AS (
+		UPDATE nutrition_recognition_quota q SET photos=q.photos-1 FROM removed r
+		WHERE q.user_id=$1 AND q.day=r.quota_day
 	)
-	UPDATE nutrition_recognition_quota q SET photos=q.photos-1 FROM removed r
-	WHERE q.user_id=$1 AND q.day=r.quota_day`, user, id, final)
-	return err
+	SELECT attempt_id FROM removed`, user, id, final).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return releaseRecognitionSpend(ctx, tx, []uuid.UUID{attempt})
 }
 
 func eraseRecognition(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
-	// Deleting the admission cascades to its draft. Only this statement owns
-	// the refund, and every committed claim keeps its count.
-	_, err := tx.Exec(ctx, `WITH removed AS (
-		DELETE FROM nutrition_recognition_admissions WHERE user_id=$1 RETURNING quota_day, claimed_at
-	), refunds AS (
-		SELECT quota_day, count(*)::int AS photos FROM removed WHERE claimed_at IS NULL GROUP BY quota_day
-	)
-	UPDATE nutrition_recognition_quota q SET photos=q.photos-r.photos FROM refunds r
-	WHERE q.user_id=$1 AND q.day=r.quota_day`, user)
+	_, err := tx.Exec(ctx, `SELECT public.erase_meal_photo_recognition($1)`, user)
 	return err
 }
 
-// ClaimInput supplies a claimed admission and the policy to recheck at dispatch.
+// RecognitionAdult checks the minimum age in the year of the account's timezone.
+func RecognitionAdult(u model.User, now time.Time) bool {
+	loc, err := time.LoadLocation(u.TZ)
+	return err == nil && u.BirthYear != nil && model.RyftAgeAdult(now.In(loc).Year(), *u.BirthYear)
+}
+
+// RecognitionPlusPolicy carries the feature map and the account's entitlement evaluator.
+type RecognitionPlusPolicy struct {
+	Features   map[string]bool
+	IsEntitled func([]model.FeatureFlag, []model.PlusPurchase, *time.Time, time.Time) bool
+}
+
+// CheckRecognitionPlus applies the feature map and current Plus entitlement.
+// Dispatch uses the same policy with facts read in its write transaction.
+func (s *Store) CheckRecognitionPlus(ctx context.Context, user uuid.UUID, policy RecognitionPlusPolicy, all []model.FeatureFlag, now time.Time) error {
+	var purchases []model.PlusPurchase
+	var grant *time.Time
+	if policy.requiresPlus() {
+		var err error
+		purchases, grant, err = s.PlusFacts(ctx, user)
+		if err != nil {
+			return err
+		}
+	}
+	return policy.check(all, purchases, grant, now)
+}
+
+func (p RecognitionPlusPolicy) requiresPlus() bool { return p.Features["nutrition.photo"] }
+
+func (p RecognitionPlusPolicy) check(all []model.FeatureFlag, purchases []model.PlusPurchase, grant *time.Time, now time.Time) error {
+	required, offered := p.Features["nutrition.photo"]
+	if !offered || (required && (p.IsEntitled == nil || !p.IsEntitled(all, purchases, grant, now))) {
+		return ErrRecognitionPlus
+	}
+	return nil
+}
+
+// ClaimInput supplies an admission and the policies to recheck at dispatch.
 type ClaimInput struct {
-	UserID, ID      uuid.UUID
-	Policy          RecognitionPolicy
-	SendWindow      time.Duration // Route budget minus the provider timeout.
-	SendBy          time.Time     // Latest write start that leaves time before the request deadline.
-	CeilingMicroUSD int64
+	UserID, ID        uuid.UUID
+	Policy            RecognitionPolicy
+	Plus              RecognitionPlusPolicy
+	RequireBetaAccess bool
+	SendWindow        time.Duration // Route budget minus the provider timeout.
+	SendBy            time.Time     // Latest write start that leaves time before the request deadline.
+	CeilingMicroUSD   int64
 }
 
 // ClaimRecognition durably claims the one dispatch. Every attempt must obtain
@@ -341,6 +370,17 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 	final := write != nil
 	var outcome error
 	err := s.withApplyLock(ctx, in.UserID, func(tx pgx.Tx) error {
+		// Birth-year patches hold the apply lock. Timezone-only patches,
+		// beta changes and admin grants serialize on the users row. SHARE
+		// allows the key-share locks taken by purchase binding foreign keys.
+		var profile model.User
+		if err := tx.QueryRow(ctx, `SELECT birth_year,tz,beta_access_at IS NOT NULL FROM users WHERE id=$1 FOR SHARE`, in.UserID).
+			Scan(&profile.BirthYear, &profile.TZ, &profile.BetaAccess); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrClaimLost
+			}
+			return err
+		}
 		a, err := scanRecognitionAdmission(tx.QueryRow(ctx, `SELECT `+recognitionAdmissionColumns+
 			` FROM nutrition_recognition_admissions WHERE user_id=$1 AND id=$2 FOR UPDATE`, in.UserID, in.ID))
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -352,34 +392,68 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 		if a.Drafted || a.writeStarted || (a.ClaimedAt != nil) != final {
 			return ErrClaimLost
 		}
-		if err := checkRecognitionDispatch(ctx, tx, a, in); err != nil {
-			if !errors.Is(err, ErrConsentChanged) && !errors.Is(err, ErrGateClosed) && !errors.Is(err, ErrCeiling) {
+		// Hold the attempt lock through the final write so a sweep cannot
+		// reconcile it while a writer is starting.
+		state := "reserved"
+		if final {
+			state = "armed"
+		}
+		var month string
+		err = tx.QueryRow(ctx, `SELECT month::text FROM model_spend_attempts WHERE id=$1 AND state=$2 FOR UPDATE`,
+			a.AttemptID, state).Scan(&month)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrClaimLost
+		}
+		if err != nil {
+			return err
+		}
+		if err := checkRecognitionDispatch(ctx, tx, a, in, profile, month); err != nil {
+			switch {
+			case errors.Is(err, ErrConsentChanged), errors.Is(err, ErrGateClosed), errors.Is(err, ErrCeiling),
+				errors.Is(err, ErrRecognitionAge), errors.Is(err, ErrRecognitionPlus), errors.Is(err, ErrRecognitionBeta):
+				outcome = err
+			default:
 				return err
 			}
-			outcome = err
 		} else if gateOpen != nil {
 			outcome = gateOpen()
 		}
 		if outcome != nil {
 			return takeBackRecognition(ctx, tx, in.UserID, in.ID, final)
 		}
-		// Check the database clock as the last step before a write. If the
-		// window closed, returning an error also rolls back the write marker.
-		var clock pgx.Row
+		// Read the database clock after all gates. A deadline refusal
+		// preserves the counted admission without setting the write marker.
+		admittedSendBy := a.AdmittedAt.Add(in.SendWindow)
+		var requestSendBy *time.Time
+		if !in.SendBy.IsZero() {
+			requestSendBy = &in.SendBy
+		}
 		if final {
-			clock = tx.QueryRow(ctx, `UPDATE nutrition_recognition_admissions SET write_started=true, write_started_at=clock_timestamp()
-				WHERE user_id=$1 AND id=$2 RETURNING write_started_at`, in.UserID, in.ID)
+			tag, err := tx.Exec(ctx, `UPDATE nutrition_recognition_admissions
+				SET write_started=true, write_started_at=stamp.now
+				FROM (SELECT clock_timestamp() AS now) stamp
+				WHERE user_id=$1 AND id=$2 AND stamp.now<$3 AND ($4::timestamptz IS NULL OR stamp.now<=$4)`,
+				in.UserID, in.ID, admittedSendBy, requestSendBy)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() == 0 {
+				outcome = ErrSendDeadline
+				return releaseRecognitionSpend(ctx, tx, []uuid.UUID{a.AttemptID})
+			}
 		} else {
-			clock = tx.QueryRow(ctx, `SELECT clock_timestamp()`)
-		}
-		var now time.Time
-		if err := clock.Scan(&now); err != nil {
-			return err
-		}
-		if !now.Before(a.AdmittedAt.Add(in.SendWindow)) || (!in.SendBy.IsZero() && now.After(in.SendBy)) {
-			return ErrSendDeadline
-		}
-		if !final {
+			var now time.Time
+			if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+				return err
+			}
+			if !now.Before(admittedSendBy) || (requestSendBy != nil && now.After(*requestSendBy)) {
+				outcome = ErrSendDeadline
+				return releaseRecognitionSpend(ctx, tx, []uuid.UUID{a.AttemptID})
+			}
+			if _, err := tx.Exec(ctx, `UPDATE model_spend_attempts SET state='armed', armed_at=$2 WHERE id=$1`,
+				a.AttemptID, now); err != nil {
+				return err
+			}
 			_, err := tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET claimed_at=$3 WHERE user_id=$1 AND id=$2`,
 				in.UserID, in.ID, now)
 			return err
@@ -395,15 +469,31 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 	return outcome
 }
 
-func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, in ClaimInput) error {
+func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, in ClaimInput, profile model.User, month string) error {
 	if err := checkRecognitionGrants(ctx, tx, a, in.Policy); err != nil {
 		if errors.Is(err, ErrAIConsentRequired) || errors.Is(err, ErrConsentRequired) {
 			return ErrConsentChanged
 		}
 		return err
 	}
+	if in.RequireBetaAccess && !profile.BetaAccess {
+		return ErrRecognitionBeta
+	}
+	var purchaseIDs []string
+	if in.Plus.requiresPlus() {
+		// Period and renewal writers lock the parent, including before an
+		// insert carrying a revocation. A rebind out of the account locks the
+		// same row. A new binding into the account can only add eligibility.
+		// Take these locks before flags: account erasure uses that order,
+		// including for purchases that carry a token of the erased account.
+		var err error
+		purchaseIDs, err = plusPurchaseIDs(ctx, tx, a.UserID, true)
+		if err != nil {
+			return err
+		}
+	}
 	rows, err := tx.Query(ctx, `SELECT `+flagColumns+` FROM feature_flags
-		WHERE key IN ($1,$2,$3) ORDER BY key FOR SHARE`, model.FlagNutritionRecognition, model.FlagNutritionDiary, model.FlagNutrition)
+		WHERE key IN ($1,$2,$3,$4) ORDER BY key FOR SHARE`, model.FlagNutritionRecognition, model.FlagNutritionDiary, model.FlagNutrition, model.FlagPlusEnabled)
 	if err != nil {
 		return err
 	}
@@ -415,11 +505,26 @@ func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmis
 	if !on[model.FlagNutritionRecognition] || (!on[model.FlagNutritionDiary] && !on[model.FlagNutrition]) {
 		return ErrGateClosed
 	}
+	var purchases []model.PlusPurchase
+	var grant *time.Time
+	if in.Plus.requiresPlus() {
+		purchases, grant, err = plusFactsForDispatch(ctx, tx, a.UserID, purchaseIDs)
+		if err != nil {
+			return err
+		}
+	}
+	// Sample the database clock after the eligibility locks have been acquired.
 	var now time.Time
 	if err := tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return err
 	}
-	return checkRecognitionCeiling(ctx, tx, now, in.CeilingMicroUSD)
+	if !RecognitionAdult(profile, now) {
+		return ErrRecognitionAge
+	}
+	if err := in.Plus.check(active, purchases, grant, now); err != nil {
+		return err
+	}
+	return checkRecognitionCeiling(ctx, tx, now, month, in.CeilingMicroUSD, 0)
 }
 
 func checkRecognitionGrants(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, policy RecognitionPolicy) error {
@@ -427,7 +532,7 @@ func checkRecognitionGrants(ctx context.Context, tx pgx.Tx, a RecognitionAdmissi
 	if err != nil {
 		return err
 	}
-	if !policy.aiGranted(ai) || !ai.DecidedAt.Equal(a.aiDecidedAt) {
+	if !policy.AIGranted(ai) || !ai.DecidedAt.Equal(a.aiDecidedAt) {
 		return ErrAIConsentRequired
 	}
 	var rev int64

@@ -242,20 +242,24 @@ type AIConsentPost struct {
 	Purpose       json.RawMessage `json:"purpose,omitempty"` // coach, meal_photo (closed in requests); absent or null = coach; read only by PurposeOrDefault
 }
 
-// Space-separated policy versions whose text names meal photo processing (D372): the direct Anthropic API as the
-// route, the photo never stored, drafts 24 hours (D384). 2026-12-08 is the first (D386). Every later privacy policy PR
-// that keeps naming meal photos must add its version here, in the same PR as its text: a missing version makes every
-// meal_photo grant to it 422. Never remove a version: a grant counts only while its version is listed (gate 7).
-const mealPhotoAIPolicyVersions = "2026-12-08"
+// The meal photo provider routes, equal to MEAL_PHOTO_PROVIDER's values.
+const (
+	MealPhotoRouteAnthropic = "anthropic" // Anthropic PBC, USA, direct API (D384).
+	MealPhotoRouteVertex    = "vertex"    // Google Cloud Vertex AI, eu (closed until a privacy version names it).
+)
 
-// NamesMealPhotoAI reports whether the policy version covers meal photo processing.
-func NamesMealPhotoAI(version string) bool {
-	for named := range strings.FieldsSeq(mealPhotoAIPolicyVersions) {
-		if version == named {
-			return true
-		}
-	}
-	return false
+// mealPhotoAIPolicies lists every privacy policy version whose text names meal photo processing, with the one
+// provider route that text names. Add a version in the same PR as its privacy text (D372, D386). Never remove a
+// version: a grant counts only while its version is listed (gate 7). 2026-12-08 is the first: the direct Anthropic
+// API, the photo never stored, drafts 24 hours (D384, D389).
+var mealPhotoAIPolicies = map[string]string{
+	"2026-12-08": MealPhotoRouteAnthropic,
+}
+
+// NamesMealPhotoAI reports whether the policy version covers meal photo processing on the given route.
+func NamesMealPhotoAI(version, route string) bool {
+	named, listed := mealPhotoAIPolicies[version]
+	return listed && route != "" && named == route
 }
 
 // The purposes of an AI consent (D372). The request enum is closed; the keys of User.ai_consents are open.

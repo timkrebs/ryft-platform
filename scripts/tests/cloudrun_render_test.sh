@@ -45,7 +45,8 @@ fresh() {
     "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
-    "MEAL_PHOTO_MONTHLY_CEILING_USD=$meal_ceiling" > "$cfg"
+    "MEAL_PHOTO_MONTHLY_CEILING_USD=$meal_ceiling" "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK=" \
+    "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=0.50" > "$cfg"
   rm -rf "$tpl" "$out"
   mkdir "$tpl"
   cp "$HERE"/deploy/run/{api,ingest,scoring,notify,migrate}.yaml "$tpl/"
@@ -122,6 +123,8 @@ has api.yaml "name: MEAL_PHOTO_PROVIDER, value: \"$meal_provider\" }"
 has api.yaml "name: MEAL_PHOTO_MODEL, value: \"$meal_model\" }"
 has api.yaml "name: MEAL_PHOTO_MODEL_CALLS, value: \"$meal_calls\" }"
 has api.yaml "name: MEAL_PHOTO_MONTHLY_CEILING_USD, value: \"$meal_ceiling\" }"
+has api.yaml 'name: MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK, value: "" }'
+has api.yaml 'name: MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK, value: "0.50" }'
 for f in ingest scoring notify migrate; do
   if grep -q 'name: MEAL_PHOTO_' "$out/$f.yaml"; then fail "$f.yaml has api's meal-photo env"; fi
 done

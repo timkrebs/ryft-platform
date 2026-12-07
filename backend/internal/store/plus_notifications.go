@@ -130,8 +130,12 @@ func (s *Store) PurgePlus(ctx context.Context, now time.Time) error {
 		}
 		// A purchase with a pending support link waits for the link to end (done, or failed after 7 days by the
 		// reconcile), so the purge never cascades into a link whose outcome at Apple is still unknown (B2 review CR6).
-		if _, err := tx.Exec(ctx, `DELETE FROM plus_purchases p WHERE p.user_id IS NULL AND p.unbound_since <= $1
-  AND NOT EXISTS (SELECT 1 FROM plus_links l WHERE l.original_id=p.original_id AND l.state='pending')`, now.AddDate(0, 0, -60)); err != nil {
+		if _, err := tx.Exec(ctx, `WITH expired AS MATERIALIZED (
+  SELECT p.original_id FROM plus_purchases p WHERE p.user_id IS NULL AND p.unbound_since <= $1
+  AND NOT EXISTS (SELECT 1 FROM plus_links l WHERE l.original_id=p.original_id AND l.state='pending')
+  ORDER BY p.original_id COLLATE "C" FOR UPDATE OF p
+)
+DELETE FROM plus_purchases p USING expired e WHERE p.original_id=e.original_id`, now.AddDate(0, 0, -60)); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `UPDATE plus_grants SET ended_at=until_at,ended_reason='expired' WHERE ended_at IS NULL AND until_at <= $1`, now)

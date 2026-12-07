@@ -40,7 +40,7 @@ func TestMigrateNutritionRecognition(t *testing.T) {
 	}
 	for _, table := range []string{
 		"ai_consents", "ai_consent_history", "nutrition_recognition_admissions", "nutrition_recognition_drafts",
-		"nutrition_recognition_quota", "nutrition_recognition_usage", "model_spend_monthly",
+		"nutrition_recognition_quota", "nutrition_recognition_usage", "model_spend_monthly", "model_spend_attempts",
 	} {
 		table = "public." + table
 		if !scalar[bool](t, pool, `SELECT relrowsecurity FROM pg_class WHERE oid = $1::regclass`, table) {
@@ -53,6 +53,37 @@ func TestMigrateNutritionRecognition(t *testing.T) {
 		for _, role := range []string{"ryft_ingest", "ryft_scoring", "ryft_notify", "ryft_nutrition_etl", "anon", "authenticated", "service_role"} {
 			if scalar[bool](t, pool, `SELECT has_table_privilege($1, $2, 'SELECT,INSERT,UPDATE,DELETE')`, role, table) {
 				t.Errorf("%s has access to %s", role, table)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		role             string
+		health, revision bool
+	}{
+		{"ryft_api", true, true},
+		{"ryft_ingest", false, true},
+		{"ryft_scoring", false, false},
+		{"ryft_notify", false, false},
+		{"ryft_nutrition_etl", false, false},
+		{"anon", false, false},
+		{"authenticated", false, false},
+		{"service_role", false, false},
+	} {
+		if got := scalar[bool](t, pool, `SELECT has_column_privilege($1,'public.consents','revoked_at','UPDATE')`, tc.role); got != tc.health {
+			t.Errorf("%s health withdrawal update privilege = %t, want %t", tc.role, got, tc.health)
+		}
+		if got := scalar[bool](t, pool, `SELECT has_column_privilege($1,'public.users','consent_rev','UPDATE')`, tc.role); got != tc.revision {
+			t.Errorf("%s health revision update privilege = %t, want %t", tc.role, got, tc.revision)
+		}
+		for _, fn := range []string{
+			"public.erase_meal_photo_on_health_withdrawal()",
+			"public.rotate_meal_photo_on_health_revision()",
+			"public.erase_meal_photo_recognition(uuid)",
+			"public.release_meal_photo_recognition_spend(uuid[])",
+		} {
+			want := tc.role == "ryft_api" && !strings.HasSuffix(fn, "()")
+			if got := scalar[bool](t, pool, `SELECT has_function_privilege($1,$2,'EXECUTE')`, tc.role, fn); got != want {
+				t.Errorf("%s EXECUTE on %s = %t, want %t", tc.role, fn, got, want)
 			}
 		}
 	}

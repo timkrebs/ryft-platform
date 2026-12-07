@@ -8,6 +8,8 @@ import (
 	"math/big"
 	"regexp"
 	"time"
+
+	"github.com/timkrebs/ryft/internal/model"
 )
 
 const (
@@ -15,8 +17,12 @@ const (
 	ModelTimeout = 20 * time.Second
 	// MaxTokens caps the model's answer.
 	MaxTokens = 2048
-	// EstimatedInputTokens covers the measured 3,100 input tokens plus margin.
-	EstimatedInputTokens = 3300
+	// MaxInputTokens covers the verified model's 1568px-square image, the
+	// prompt, the schema, and the framing allowance. TestMealPhotoInputBound
+	// pins it to the request and intake limits (D387).
+	MaxInputTokens = 7651
+	// Allow for provider message framing and the extra structured-output prompt.
+	messageFramingTokens = 1024
 	// AnthropicVersion is the Messages API version used on the direct API.
 	AnthropicVersion = "2026-10-21"
 	// VertexAnthropicVersion is the Messages API version sent in Vertex bodies.
@@ -24,8 +30,8 @@ const (
 )
 
 const (
-	anthropic = "anthropic"
-	vertex    = "vertex"
+	anthropic = model.MealPhotoRouteAnthropic
+	vertex    = model.MealPhotoRouteVertex
 	eu        = "eu"
 
 	callsOff      = "off"
@@ -38,7 +44,7 @@ const (
 var (
 	// ErrCallsOff means model calls are disabled.
 	ErrCallsOff = errors.New("meal photo model calls are off")
-	// ErrRouteClosed means the configured provider lacks its credentials.
+	// ErrRouteClosed means the route lacks credentials or a priced usage bound.
 	ErrRouteClosed = errors.New("meal photo provider route is closed")
 )
 
@@ -121,16 +127,18 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 
 	var err error
-	cfg.inputPrice, err = decimalEnv(getenv, "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK", "0.10", false)
+	cfg.inputPrice, err = tokenPrice(getenv, "MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK")
 	if err != nil {
 		return Config{}, err
 	}
-	cfg.outputPrice, err = decimalEnv(getenv, "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK", "0.50", false)
+	cfg.outputPrice, err = tokenPrice(getenv, "MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK")
 	if err != nil {
 		return Config{}, err
 	}
-	if _, err := cfg.EstimateCostMicroUSD(); err != nil {
-		return Config{}, errors.New("meal photo token prices exceed the supported cost range")
+	if cfg.inputPrice != nil && cfg.outputPrice != nil {
+		if _, err := cfg.cost(MaxInputTokens, MaxTokens); err != nil {
+			return Config{}, errors.New("meal photo token prices exceed the supported cost range")
+		}
 	}
 	ceiling, err := decimalEnv(getenv, "MEAL_PHOTO_MONTHLY_CEILING_USD", "0", true)
 	if err != nil {
@@ -150,6 +158,13 @@ func envDefault(getenv func(string) string, name, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func tokenPrice(getenv func(string) string, name string) (*big.Rat, error) {
+	if getenv(name) == "" {
+		return nil, nil
+	}
+	return decimalEnv(getenv, name, "", false)
 }
 
 func decimalEnv(getenv func(string) string, name, fallback string, zeroOK bool) (*big.Rat, error) {
@@ -181,9 +196,13 @@ func (c Config) LogValue() slog.Value {
 
 // Open checks whether the model route is enabled and has its provider settings.
 func (c Config) Open() error {
-	switch c.Calls {
-	case "", callsOff:
+	if c.Calls == "" || c.Calls == callsOff {
 		return ErrCallsOff
+	}
+	if !c.hasUsageBound() {
+		return ErrRouteClosed
+	}
+	switch c.Calls {
 	case callsRecorded:
 		return nil
 	case callsOn:
@@ -204,21 +223,23 @@ func validCredential(s string) bool {
 	return s != ""
 }
 
-// EstimateCostMicroUSD prices an attempt for which the provider returned no usage.
-func (c Config) EstimateCostMicroUSD() (int64, error) {
-	return c.cost(EstimatedInputTokens, MaxTokens)
+// hasUsageBound is the allow-list for the image, text and structured-output
+// accounting of the configured model. D0 measured about 3,100 input tokens.
+func (c Config) hasUsageBound() bool {
+	return c.Model == "claude-haiku-5-5" && c.inputPrice != nil && c.outputPrice != nil
+}
+
+// ReservationCostMicroUSD prices the maximum billable usage of one request.
+func (c Config) ReservationCostMicroUSD() (int64, error) {
+	if !c.hasUsageBound() {
+		return 0, ErrRouteClosed
+	}
+	return c.cost(MaxInputTokens, MaxTokens)
 }
 
 func (c Config) cost(input, output int) (int64, error) {
-	inPrice, outPrice := c.inputPrice, c.outputPrice
-	if inPrice == nil {
-		inPrice = big.NewRat(1, 10)
-	}
-	if outPrice == nil {
-		outPrice = big.NewRat(1, 2)
-	}
-	in := new(big.Rat).Mul(inPrice, big.NewRat(int64(input), 1))
-	out := new(big.Rat).Mul(outPrice, big.NewRat(int64(output), 1))
+	in := new(big.Rat).Mul(c.inputPrice, big.NewRat(int64(input), 1))
+	out := new(big.Rat).Mul(c.outputPrice, big.NewRat(int64(output), 1))
 	total := in.Add(in, out)
 
 	var whole, fraction big.Int

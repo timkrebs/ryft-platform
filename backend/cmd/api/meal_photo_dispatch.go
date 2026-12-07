@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/aigateway"
+	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/mealphoto"
 	"github.com/timkrebs/ryft/internal/metrics"
@@ -18,7 +19,7 @@ import (
 	"github.com/timkrebs/ryft/internal/store"
 )
 
-func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, policy store.RecognitionPolicy, jpeg []byte) {
+func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, jpeg []byte) {
 	ctx := r.Context()
 	finalDeadline := time.Now().Add(recognitionBudget - recognitionFinishBudget)
 	var sendBy time.Time
@@ -43,14 +44,14 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 		return
 	}
 	defer func() { _ = call.Close() }()
-	claim := store.ClaimInput{UserID: a.UserID, ID: a.ID, Policy: policy,
-		SendWindow: recognitionBudget - aigateway.ModelTimeout, SendBy: sendBy,
+	claim := store.ClaimInput{UserID: a.UserID, ID: a.ID, Policy: h.photoPolicy(), Plus: h.photoPlusPolicy(a.UserID),
+		RequireBetaAccess: h.beta.Gate == config.ModeOn, SendWindow: recognitionBudget - aigateway.ModelTimeout, SendBy: sendBy,
 		CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD}
 	err = h.st.ClaimRecognition(ctx, claim, h.photoConfig.Open)
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrSendDeadline):
-			h.finishPhoto(w, r, a, policy, failedPhoto(aigateway.FailureTimeout))
+			h.finishPhoto(w, r, a, failedPhoto(aigateway.FailureTimeout))
 		case photoDispatchRefused(err):
 			h.photoError(w, r, err)
 		default:
@@ -62,6 +63,7 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 	if h.photoClaimed != nil {
 		h.photoClaimed()
 	}
+	claim.Policy = h.photoPolicy()
 	// Honor the request context until the one write starts. The final
 	// transaction must still be able to commit if the client drops out then.
 	detached := context.WithoutCancel(r.Context())
@@ -86,7 +88,7 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 		return
 	}
 	if errors.Is(err, store.ErrSendDeadline) && started.IsZero() {
-		h.finishPhoto(w, r, a, policy, failedPhoto(aigateway.FailureTimeout))
+		h.finishPhoto(w, r, a, failedPhoto(aigateway.FailureTimeout))
 		return
 	}
 
@@ -114,17 +116,21 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 	if !started.IsZero() {
 		h.observePhotoCall(started, result, outcome)
 	}
-	h.finishPhoto(w, r, a, policy, draft)
+	h.finishPhoto(w, r, a, draft)
 }
 
 func (h *handler) recordPhotoUsage(ctx context.Context, a store.RecognitionAdmission, started time.Time, result *aigateway.Result) error {
 	if !result.HasUsage {
-		// A failed write can be ambiguous, so account for every attempted send.
-		estimate, err := h.estimatedPhotoUsage()
-		if err != nil {
-			return err
-		}
-		result.InputTokens, result.OutputTokens, result.CostMicroUSD = int(estimate.InputTokens), int(estimate.OutputTokens), estimate.CostMicroUSD
+		// A failed write can be ambiguous. Charge the bound reserved by
+		// this admission when the provider did not return usage.
+		reserve := a.ReservedUsage
+		result.InputTokens, result.OutputTokens, result.CostMicroUSD = int(reserve.InputTokens), int(reserve.OutputTokens), reserve.CostMicroUSD
+	} else if result.InputTokens > aigateway.MaxInputTokens || result.OutputTokens > aigateway.MaxTokens {
+		// Usage beyond the verified bound is the only way settlement
+		// can exceed the reservation. It means the bound is wrong. No
+		// context: its fields would add the account ID (D384's log rule).
+		h.log.Error("meal_photo_usage_above_bound", "model", h.photoConfig.Model,
+			"input_tokens", result.InputTokens, "output_tokens", result.OutputTokens)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -132,14 +138,10 @@ func (h *handler) recordPhotoUsage(ctx context.Context, a store.RecognitionAdmis
 		OutputTokens: int64(result.OutputTokens), CostMicroUSD: result.CostMicroUSD})
 }
 
-func (h *handler) estimatedPhotoUsage() (store.RecognitionUsage, error) {
-	cost, err := h.photoConfig.EstimateCostMicroUSD()
-	return store.RecognitionUsage{InputTokens: aigateway.EstimatedInputTokens, OutputTokens: aigateway.MaxTokens, CostMicroUSD: cost}, err
-}
-
 func photoDispatchRefused(err error) bool {
 	return errors.Is(err, store.ErrClaimLost) || errors.Is(err, store.ErrConsentChanged) ||
 		errors.Is(err, store.ErrGateClosed) || errors.Is(err, store.ErrCeiling) ||
+		errors.Is(err, store.ErrRecognitionBeta) || errors.Is(err, store.ErrRecognitionAge) || errors.Is(err, store.ErrRecognitionPlus) ||
 		errors.Is(err, aigateway.ErrCallsOff) || errors.Is(err, aigateway.ErrRouteClosed)
 }
 
@@ -217,17 +219,11 @@ func (h *handler) matchPhotoItems(ctx context.Context, a store.RecognitionAdmiss
 	return out, nil
 }
 
-func (h *handler) finishPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, policy store.RecognitionPolicy,
-	draft model.NutritionRecognitionDraft) {
-	estimate, err := h.estimatedPhotoUsage()
-	if err != nil {
-		h.photoError(w, r, err)
-		return
-	}
+func (h *handler) finishPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, draft model.NutritionRecognitionDraft) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), recognitionFinishBudget)
 	defer cancel()
 	saved, err := h.st.StoreRecognitionDraft(ctx, store.RecognitionDraftInput{
-		Admission: a, Policy: policy, Draft: draft, EstimatedUsage: estimate,
+		Admission: a, Policy: h.photoPolicy(), Draft: draft,
 	})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {

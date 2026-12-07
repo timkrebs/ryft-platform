@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -47,7 +48,9 @@ func TestSensitivePolicyVersionsMatchPublishedPrivacy(t *testing.T) {
 		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", NamesRyftAge},
 		{"sex in Strain", sexInStrainPolicyVersions, "", NamesSexInStrain},
 		{"sex in coaching", sexInCoachingPolicyVersions, "", NamesSexInCoaching},
-		{"meal photo AI", mealPhotoAIPolicyVersions, "2026-12-08", NamesMealPhotoAI},
+		// Any route counts here: the route each version names is pinned in meal_photo_policy_test.go.
+		{"meal photo AI", strings.Join(slices.Collect(maps.Keys(mealPhotoAIPolicies)), " "), "2026-12-08",
+			func(v string) bool { _, listed := mealPhotoAIPolicies[v]; return listed }},
 	} {
 		t.Run(policy.category, func(t *testing.T) {
 			versions := strings.Fields(policy.versions)

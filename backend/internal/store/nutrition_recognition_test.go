@@ -28,8 +28,12 @@ func recognitionTest(t *testing.T, health, ai bool) recognitionFixture {
 	t.Helper()
 	st, db, user, other := nutritionTestStore(t)
 	r := recognitionFixture{st: st, db: db, user: user, other: other, policy: RecognitionPolicy{
-		HealthVersion: recognitionTestPolicy, NamesMealPhotoAI: func(v string) bool { return v == recognitionTestPolicy },
+		HealthVersion: recognitionTestPolicy, ProviderRoute: model.MealPhotoRouteAnthropic,
+		NamesMealPhotoAI: func(version, route string) bool {
+			return version == recognitionTestPolicy && route == model.MealPhotoRouteAnthropic
+		},
 	}}
+	r.exec(t, `UPDATE users SET birth_year=2000 WHERE id IN ($1,$2)`, user, other)
 	if health {
 		recognitionOK(t, st.GrantConsent(t.Context(), user, recognitionTestPolicy, nil))
 	}
@@ -93,6 +97,7 @@ func (r recognitionFixture) input(t *testing.T) AdmitInput {
 	market := "DE"
 	return AdmitInput{
 		UserID: r.user, Policy: r.policy, PhotoLimit: 20, CeilingMicroUSD: 1_000_000,
+		Reservation: RecognitionUsage{InputTokens: testPhotoInputBound, OutputTokens: testPhotoOutputBound, CostMicroUSD: testPhotoReserve},
 		Request: model.NutritionRecognitionImagePost{
 			ClientRequestID: uuid.New(), InputMethod: "photo_capture", ConsumedAt: time.Now().UTC(),
 			Timezone: "Europe/Berlin", MealType: "snack", Language: "de", Market: &market,
@@ -109,7 +114,8 @@ func (r recognitionFixture) admit(t *testing.T, in AdmitInput) RecognitionAdmiss
 }
 
 func (r recognitionFixture) dispatch(a RecognitionAdmission) ClaimInput {
-	return ClaimInput{UserID: a.UserID, ID: a.ID, Policy: r.policy, SendWindow: 15 * time.Second, CeilingMicroUSD: 1_000_000}
+	return ClaimInput{UserID: a.UserID, ID: a.ID, Policy: r.policy, SendWindow: 15 * time.Second, CeilingMicroUSD: 1_000_000,
+		Plus: RecognitionPlusPolicy{Features: map[string]bool{"nutrition.photo": false}}}
 }
 
 func (r recognitionFixture) store(t *testing.T, a RecognitionAdmission) model.NutritionRecognitionDraft {
@@ -121,7 +127,7 @@ func (r recognitionFixture) store(t *testing.T, a RecognitionAdmission) model.Nu
 }
 
 func (r recognitionFixture) draft(a RecognitionAdmission) RecognitionDraftInput {
-	return RecognitionDraftInput{Admission: a, Policy: r.policy, EstimatedUsage: recognitionTestUsage(time.Time{}),
+	return RecognitionDraftInput{Admission: a, Policy: r.policy,
 		Draft: model.NutritionRecognitionDraft{State: "ready", Items: []model.NutritionRecognitionItem{
 			{ID: uuid.New(), Label: "Test apple", Kind: "food"},
 		}, Clarifications: []string{"Test hint"}},
@@ -131,7 +137,7 @@ func (r recognitionFixture) draft(a RecognitionAdmission) RecognitionDraftInput 
 func (r recognitionFixture) replay(t *testing.T, request uuid.UUID, now time.Time) (model.NutritionRecognitionDraft, bool, bool, error) {
 	t.Helper()
 	return r.st.RecognitionReplay(t.Context(), RecognitionReplayInput{
-		UserID: r.user, ClientRequestID: request, Now: now, EstimatedUsage: recognitionTestUsage(time.Time{}),
+		UserID: r.user, ClientRequestID: request, Now: now,
 	})
 }
 
@@ -201,8 +207,105 @@ func TestRecognitionReplay(t *testing.T) {
 	if got, inflight := replay(time.Now()); inflight || !reflect.DeepEqual(stored, got) {
 		t.Fatalf("stored replay: %+v, want %+v", got, stored)
 	}
-	_, err := r.st.RecognitionDraft(t.Context(), r.other, a.ID, time.Now())
+	_, err := r.st.RecognitionDraft(t.Context(), r.other, a.ID, time.Now(), recognitionTestPolicy)
 	recognitionError(t, err, ErrNotFound)
+}
+
+func TestRecognitionDispatchEligibility(t *testing.T) {
+	for _, stage := range []string{"claim", "final"} {
+		for _, gate := range []string{"age", "Plus"} {
+			t.Run(stage+"/"+gate, func(t *testing.T) {
+				r := recognitionTest(t, true, true)
+				now := time.Now()
+				until := now.Add(time.Hour)
+				recognitionOK(t, r.st.WritePlusGrant(t.Context(), r.user, &until, "other", nil, PlusActor{Kind: "key", Key: "synthetic"}, now))
+				a := r.admit(t, r.input(t))
+				claim := r.dispatch(a)
+				claim.Plus.Features["nutrition.photo"] = true
+				claim.Plus.IsEntitled = func(_ []model.FeatureFlag, _ []model.PlusPurchase, grant *time.Time, now time.Time) bool {
+					return grant != nil && grant.After(now)
+				}
+				if stage == "final" {
+					recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
+				}
+				want := ErrRecognitionPlus
+				if gate == "age" {
+					want = ErrRecognitionAge
+					r.exec(t, `UPDATE users SET birth_year=$2 WHERE id=$1`, r.user, now.Year()-10)
+				} else {
+					r.exec(t, `UPDATE plus_grants SET until_at=clock_timestamp() WHERE user_id=$1`, r.user)
+				}
+				var err error
+				if stage == "claim" {
+					err = r.st.ClaimRecognition(t.Context(), claim, nil)
+				} else {
+					err = r.st.FinalCheckRecognition(t.Context(), claim, nil, func(context.Context) error {
+						t.Error("final check invoked the writer after eligibility was lost")
+						return nil
+					})
+				}
+				recognitionError(t, err, want)
+				r.counts(t, 0, 0)
+				r.attemptState(t, a, "released")
+				r.spend(t, 0, 0, 0)
+			})
+		}
+	}
+}
+
+func TestRecognitionClaimRefusesRevokedBetaAccess(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	r.exec(t, `UPDATE users SET beta_access_at=clock_timestamp() WHERE id=$1`, r.user)
+	a := r.admit(t, r.input(t))
+	claim := r.dispatch(a)
+	claim.RequireBetaAccess = true
+	r.exec(t, `UPDATE users SET beta_access_at=NULL WHERE id=$1`, r.user)
+	recognitionError(t, r.st.ClaimRecognition(t.Context(), claim, nil), ErrRecognitionBeta)
+	r.counts(t, 0, 0)
+	r.attemptState(t, a, "released")
+	r.spend(t, 0, 0, 0)
+}
+
+func TestRecognitionFinalCheckBlocksTimezoneWrite(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	claim := r.dispatch(r.admit(t, r.input(t)))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	writer, err := r.db.Acquire(ctx)
+	recognitionOK(t, err)
+	defer writer.Release()
+	pid := writer.Conn().PgConn().PID()
+	done := make(chan struct{})
+	var writeErr error
+	var started bool
+	err = r.st.FinalCheckRecognition(ctx, claim, nil, func(writeCtx context.Context) error {
+		started = true
+		go func() {
+			defer close(done)
+			_, writeErr = writer.Exec(ctx, `UPDATE users SET tz='UTC' WHERE id=$1`, r.user)
+		}()
+		for {
+			select {
+			case <-done:
+				return errors.New("timezone update finished during dispatch")
+			default:
+			}
+			var blocked bool
+			if err := r.db.QueryRow(writeCtx, `SELECT cardinality(pg_blocking_pids($1)) > 0`, int32(pid)).Scan(&blocked); err != nil {
+				return err
+			}
+			if blocked {
+				return nil
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+	if started {
+		<-done // The writer uses the bounded test context and owns the connection until it returns.
+	}
+	recognitionOK(t, writeErr)
+	recognitionOK(t, err)
 }
 
 func TestRecognitionAdmissionRefusals(t *testing.T) {
@@ -222,7 +325,7 @@ func TestRecognitionAdmissionRefusals(t *testing.T) {
 			in.Request.AIConsentRevision = r.state(t, r.user).Revision
 		}},
 		{name: "AI policy no longer names photos", health: true, ai: true, want: ErrAIConsentRequired, change: func(_ *testing.T, _ recognitionFixture, in *AdmitInput) {
-			in.Policy.NamesMealPhotoAI = func(string) bool { return false }
+			in.Policy.NamesMealPhotoAI = func(string, string) bool { return false }
 		}},
 		{name: "missing health grant", ai: true, want: ErrConsentRequired},
 		{name: "older health grant", health: true, ai: true, want: ErrConsentRequired, change: func(_ *testing.T, _ recognitionFixture, in *AdmitInput) { in.Policy.HealthVersion = "later-policy" }},
@@ -338,6 +441,9 @@ func TestRecognitionDispatchRefusals(t *testing.T) {
 				recognitionOK(t, r.st.GrantConsent(t.Context(), r.user, "later-policy", nil))
 			}, want: ErrConsentChanged},
 			{name: "ceiling", change: func(_ *testing.T, _ recognitionFixture, in *ClaimInput) { in.CeilingMicroUSD = 0 }, want: ErrCeiling},
+			{name: "ceiling lowered", change: func(_ *testing.T, _ recognitionFixture, in *ClaimInput) {
+				in.CeilingMicroUSD = testPhotoReserve - 1
+			}, want: ErrCeiling},
 			{name: "gateway", gate: func() error { return errRecognitionFakeGateway }, want: errRecognitionFakeGateway},
 			{name: "closed flag after send window", change: func(t *testing.T, r recognitionFixture, in *ClaimInput) {
 				r.flag(t, model.FlagNutritionRecognition, r.other)
@@ -349,7 +455,8 @@ func TestRecognitionDispatchRefusals(t *testing.T) {
 		} {
 			t.Run(stage+"/"+tc.name, func(t *testing.T) {
 				r := recognitionTest(t, true, true)
-				in := r.dispatch(r.admit(t, r.input(t)))
+				a := r.admit(t, r.input(t))
+				in := r.dispatch(a)
 				if final {
 					recognitionOK(t, r.st.ClaimRecognition(t.Context(), in, nil))
 				}
@@ -367,6 +474,15 @@ func TestRecognitionDispatchRefusals(t *testing.T) {
 				}
 				recognitionError(t, err, tc.want)
 				r.counts(t, tc.count, tc.count)
+				r.attemptState(t, a, "released")
+				r.spend(t, 0, 0, 0)
+				if errors.Is(tc.want, ErrSendDeadline) &&
+					count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND NOT write_started`, a.ID) != 1 {
+					t.Fatal("send deadline left a write marker")
+				}
+				_, err = r.st.CleanUpRecognition(t.Context(), time.Now().Add(RecognitionBudget+2*time.Minute))
+				recognitionOK(t, err)
+				r.spend(t, 0, 0, 0)
 			})
 		}
 	}
@@ -441,7 +557,7 @@ func TestRecognitionDoesNotStoreAfterWithdrawal(t *testing.T) {
 			recognitionOK(t, r.st.RecordRecognitionAttemptUsage(t.Context(), a, recognitionTestUsage(a.AdmittedAt)))
 			_, err := r.st.StoreRecognitionDraft(t.Context(), r.draft(a))
 			recognitionError(t, err, want)
-			_, err = r.st.RecognitionDraft(t.Context(), r.user, a.ID, time.Now())
+			_, err = r.st.RecognitionDraft(t.Context(), r.user, a.ID, time.Now(), recognitionTestPolicy)
 			recognitionError(t, err, ErrNotFound)
 			_, err = r.st.AdmitRecognition(t.Context(), in)
 			recognitionError(t, err, ErrConsentChanged)
@@ -476,7 +592,7 @@ func TestRecognitionConfirmTransactions(t *testing.T) {
 			switch name {
 			case "discard first":
 				recognitionOK(t, r.st.DiscardRecognitionDraft(t.Context(), r.other, d.ID))
-				kept, err := r.st.RecognitionDraft(t.Context(), r.user, d.ID, now)
+				kept, err := r.st.RecognitionDraft(t.Context(), r.user, d.ID, now, recognitionTestPolicy)
 				recognitionOK(t, err)
 				if kept.State != "ready" {
 					t.Fatal("discard by another account changed the draft")
@@ -505,7 +621,7 @@ func TestRecognitionConfirmTransactions(t *testing.T) {
 				if created || err == nil {
 					t.Fatalf("deferred commit failure: created=%t err=%v", created, err)
 				}
-				got, err := r.st.RecognitionDraft(t.Context(), r.user, d.ID, now)
+				got, err := r.st.RecognitionDraft(t.Context(), r.user, d.ID, now, recognitionTestPolicy)
 				recognitionOK(t, err)
 				if got.State != "ready" {
 					t.Fatal("aborted confirm altered the draft")
@@ -528,11 +644,11 @@ func TestRecognitionConfirmTransactions(t *testing.T) {
 				}
 				if name == "confirm first" {
 					recognitionOK(t, r.st.DiscardRecognitionDraft(t.Context(), r.user, d.ID))
-					tombstone, err := r.st.RecognitionDraft(t.Context(), r.user, d.ID, now)
+					tombstone, err := r.st.RecognitionDraft(t.Context(), r.user, d.ID, now, recognitionTestPolicy)
 					recognitionOK(t, err)
 					requireRecognitionTombstone(t, tombstone, "confirmed")
 					r.decline(t)
-					_, err = r.st.RecognitionDraft(t.Context(), r.user, d.ID, time.Now())
+					_, err = r.st.RecognitionDraft(t.Context(), r.user, d.ID, time.Now(), recognitionTestPolicy)
 					recognitionError(t, err, ErrNotFound)
 				} else {
 					now = d.ExpiresAt.Add(time.Hour)
@@ -677,7 +793,7 @@ func TestAIConsentRevisionAndHistory(t *testing.T) {
 		t.Fatalf("health withdrawal did not rotate the revision and preserve the AI choice: %+v", revoked)
 	}
 	r.counts(t, 0, 1)
-	_, err = r.st.RecognitionDraft(t.Context(), r.user, a.ID, time.Now())
+	_, err = r.st.RecognitionDraft(t.Context(), r.user, a.ID, time.Now(), recognitionTestPolicy)
 	recognitionError(t, err, ErrNotFound)
 	r.decline(t)
 	declined := r.state(t, r.user)
@@ -735,8 +851,8 @@ func TestRecognitionAccountMergeAndDeletion(t *testing.T) {
 		}
 	}
 	recognitionOK(t, r.st.RecordRecognitionAttemptUsage(t.Context(), a, RecognitionUsage{At: a.AdmittedAt, CostMicroUSD: 3}))
-	if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=3 AND cost_micro_usd=27`); got != 1 {
-		t.Fatal("account deletion changed historical global spend or blocked late billing")
+	if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=2 AND cost_micro_usd=24`); got != 1 {
+		t.Fatal("account deletion changed historical global spend or allowed duplicate billing")
 	}
 }
 
@@ -778,7 +894,7 @@ func TestRecognitionLateUsageAndRepeatedFinalCheck(t *testing.T) {
 			t.Fatalf("late model answer replaced the recovered timeout: %+v", saved)
 		}
 	}
-	if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=1 AND cost_micro_usd=12`); got != 1 {
+	if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=1 AND cost_micro_usd=$1`, testPhotoReserve); got != 1 {
 		t.Fatal("late usage was lost or counted twice")
 	}
 }
@@ -795,7 +911,7 @@ func TestRecognitionStoreAfterBudgetProducesTimeout(t *testing.T) {
 	}
 }
 
-func TestRecognitionReplayUsesDispatchMonth(t *testing.T) {
+func TestRecognitionReplayUsesReservationMonthForGlobalSpend(t *testing.T) {
 	r := recognitionTest(t, true, true)
 	in := r.input(t)
 	a := r.admit(t, in)
@@ -803,7 +919,8 @@ func TestRecognitionReplayUsesDispatchMonth(t *testing.T) {
 	recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
 	recognitionOK(t, r.st.FinalCheckRecognition(t.Context(), claim, nil, func(context.Context) error { return nil }))
 	// Admission precedes midnight and dispatch falls in the next UTC month.
-	sent := time.Date(2026, time.December, 1, 0, 0, 1, 0, time.UTC)
+	reservedMonth := recognitionMonth(a.AdmittedAt)
+	sent := reservedMonth.AddDate(0, 1, 0).Add(time.Second)
 	r.exec(t, `UPDATE nutrition_recognition_admissions SET admitted_at=$2, write_started_at=$3 WHERE id=$1`,
 		a.ID, sent.Add(-2*time.Second), sent)
 	d, inflight, found, err := r.replay(t, in.Request.ClientRequestID, sent.Add(time.Minute))
@@ -811,9 +928,11 @@ func TestRecognitionReplayUsesDispatchMonth(t *testing.T) {
 	if inflight || !found || d.State != "failed" {
 		t.Fatalf("recovered timeout missing: %+v", d)
 	}
-	if count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE month='2026-12-01' AND calls=1`) != 1 ||
-		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage WHERE month='2026-12-01' AND calls=1`) != 1 {
-		t.Fatal("replay did not bill the dispatch month")
+	if count(t, r.db, `SELECT count(*) FROM model_spend_monthly
+		WHERE month=$1::date AND calls=1 AND reserved_micro_usd=0`, reservedMonth.Format(time.DateOnly)) != 1 ||
+		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage
+			WHERE month=$1::date AND calls=1`, sent.Format(time.DateOnly)) != 1 {
+		t.Fatal("replay did not settle the reservation month and record account usage in the dispatch month")
 	}
 }
 
@@ -832,9 +951,10 @@ func TestRecognitionStoreAfterBudgetAccountsForUnrecordedSend(t *testing.T) {
 	if _, err := r.st.StoreRecognitionDraft(t.Context(), in); err == nil {
 		t.Fatal("draft commit unexpectedly succeeded")
 	}
-	if count(t, r.db, `SELECT count(*) FROM model_spend_monthly`) != 0 ||
-		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage`) != 0 ||
-		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND (drafted OR spend_recorded OR usage_recorded)`, a.ID) != 0 {
+	r.spend(t, 0, 0, testPhotoReserve)
+	r.attemptState(t, a, "armed")
+	if count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage`) != 0 ||
+		count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND (drafted OR usage_recorded)`, a.ID) != 0 {
 		t.Fatal("failed draft commit left accounting behind")
 	}
 	r.exec(t, `DROP TRIGGER refuse_recognition_draft ON nutrition_recognition_drafts`)
@@ -846,9 +966,11 @@ func TestRecognitionStoreAfterBudgetAccountsForUnrecordedSend(t *testing.T) {
 		}
 		if count(t, r.db, `SELECT count(*) FROM nutrition_recognition_usage WHERE user_id=$1 AND calls=1`, r.user) != 1 ||
 			count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=1`) != 1 ||
-			count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND drafted AND spend_recorded AND usage_recorded`, a.ID) != 1 {
+			count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND drafted AND usage_recorded`, a.ID) != 1 {
 			t.Fatal("recovered timeout did not record exactly one call")
 		}
+		r.attemptState(t, a, "settled")
+		r.spend(t, 1, testPhotoReserve, 0)
 	}
 }
 
@@ -887,6 +1009,10 @@ func TestRecognitionFinalCommitFailurePreservesClaim(t *testing.T) {
 	}
 	recognitionError(t, r.st.ClaimRecognition(t.Context(), in, nil), ErrClaimLost)
 	r.counts(t, 1, 1)
+	r.attemptState(t, a, "armed")
+	_, err = r.st.CleanUpRecognition(t.Context(), time.Now().Add(RecognitionBudget+2*time.Minute))
+	recognitionOK(t, err)
+	r.spend(t, 1, testPhotoReserve, 0)
 }
 
 func TestRecognitionConfirmedMealDeletionDoesNotAllowAnotherConfirm(t *testing.T) {
@@ -930,4 +1056,103 @@ func TestRecognitionUsageDoesNotDoubleCountStoredCall(t *testing.T) {
 	if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=1 AND cost_micro_usd=3`); got != 1 {
 		t.Fatal("global spend counted a stored call twice")
 	}
+}
+
+func TestRecognitionLegacyHealthConsentTransactions(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	unclaimed := r.admit(t, r.input(t))
+	claimed := r.admit(t, r.input(t))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(claimed), nil))
+	// The fixture only needs a draft on the armed admission. Leave its
+	// receipt armed so withdrawal must preserve its reservation.
+	_, err := r.st.StoreRecognitionDraft(t.Context(), r.draft(claimed))
+	recognitionOK(t, err)
+	r.spend(t, 0, 0, 2*testPhotoReserve)
+
+	// These are the SQL statements of the pre-D2 API on origin/main,
+	// including the apply lock, upstream erasures and consent revision bump.
+	const legacyLock = `SELECT pg_advisory_xact_lock(7419005, hashtext($1::text))`
+	const legacyEventAt = `SELECT GREATEST(clock_timestamp(),
+	(SELECT max(GREATEST(granted_at, COALESCE(revoked_at, granted_at))) FROM public.consents
+	  WHERE user_id=$1 AND kind='health_processing') + interval '1 microsecond')`
+	const legacyBump = `UPDATE public.users SET consent_rev = consent_rev + 1 WHERE id=$1`
+	legacyTx := func(run func(pgx.Tx) error) {
+		t.Helper()
+		recognitionOK(t, pgx.BeginFunc(t.Context(), r.db, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(t.Context(), "SET LOCAL ROLE ryft_api"); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(t.Context(), legacyLock, r.user); err != nil {
+				return err
+			}
+			return run(tx)
+		}))
+	}
+	before := r.state(t, r.user)
+	legacyTx(func(tx pgx.Tx) error {
+		for _, sql := range []string{
+			`UPDATE consents SET revoked_at = (` + legacyEventAt + `)
+			WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`,
+			`DELETE FROM ryft_age_weeks WHERE user_id=$1`,
+			`UPDATE daily_scores SET details = details - 'heart_zone_minutes' - 'hr_minutes_awake' WHERE user_id=$1 AND details ?| array['heart_zone_minutes','hr_minutes_awake']`,
+			`DELETE FROM coach_decisions WHERE user_id=$1`,
+			`DELETE FROM coach_decision_pending WHERE user_id=$1`,
+			`DELETE FROM notifications_sent WHERE user_id=$1 AND category='COACH_GUARDRAIL'`,
+			`DELETE FROM coach_guardrail_periods WHERE user_id=$1`,
+			legacyBump,
+		} {
+			if _, err := tx.Exec(t.Context(), sql, r.user); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	r.counts(t, 0, 1)
+	if count(t, r.db, `SELECT count(*) FROM nutrition_recognition_drafts WHERE user_id=$1`, r.user) != 0 {
+		t.Fatal("legacy withdrawal left a draft")
+	}
+	r.attemptState(t, unclaimed, "released")
+	r.attemptState(t, claimed, "armed")
+	r.spend(t, 0, 0, testPhotoReserve)
+
+	assertRotated := func(before, after model.AIConsentPurposeState) {
+		t.Helper()
+		revision, err := base64.RawURLEncoding.DecodeString(after.Revision)
+		if err != nil || len(revision) != 16 || before.Revision == after.Revision ||
+			!reflect.DeepEqual(before.Choice, after.Choice) || !reflect.DeepEqual(before.PolicyVersion, after.PolicyVersion) ||
+			!reflect.DeepEqual(before.DecidedAt, after.DecidedAt) {
+			t.Fatal("health event did not replace just the existing opaque revision")
+		}
+	}
+	withdrawn := r.state(t, r.user)
+	assertRotated(before, withdrawn)
+	legacyTx(func(tx pgx.Tx) error {
+		var grantID int64
+		if err := tx.QueryRow(t.Context(), `INSERT INTO consents (user_id, kind, policy_version, app_version, granted_at)
+			VALUES ($1, 'health_processing', $2, $3, (`+legacyEventAt+`)) RETURNING id`,
+			r.user, recognitionTestPolicy, nil).Scan(&grantID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(t.Context(), `DELETE FROM coach_decision_pending WHERE user_id=$1`, r.user); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), legacyBump, r.user)
+		return err
+	})
+	granted := r.state(t, r.user)
+	assertRotated(withdrawn, granted)
+
+	// Ingest can update every users column but cannot write ai_consents.
+	recognitionOK(t, pgx.BeginFunc(t.Context(), r.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), "SET LOCAL ROLE ryft_ingest"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), legacyBump, r.user)
+		return err
+	}))
+	ingest := r.state(t, r.user)
+	assertRotated(granted, ingest)
+	// The schema owner's consent smoke script uses the same revision bump.
+	r.exec(t, legacyBump, r.user)
+	assertRotated(ingest, r.state(t, r.user))
 }

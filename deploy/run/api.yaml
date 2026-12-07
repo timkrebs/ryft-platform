@@ -86,6 +86,8 @@ spec:
             - { name: MEAL_PHOTO_MODEL, value: "${MEAL_PHOTO_MODEL}" }
             - { name: MEAL_PHOTO_MODEL_CALLS, value: "${MEAL_PHOTO_MODEL_CALLS}" }
             - { name: MEAL_PHOTO_MONTHLY_CEILING_USD, value: "${MEAL_PHOTO_MONTHLY_CEILING_USD}" }
+            - { name: MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK, value: "${MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK}" }
+            - { name: MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK, value: "${MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK}" }
             - { name: ANTHROPIC_API_KEY, valueFrom: { secretKeyRef: { name: anthropic-api-key, key: "1" } } }
             - { name: CONNECT_PROVIDERS, value: "${CONNECT_PROVIDERS}" }
             - { name: CONNECT_GARMIN_USER_CAP, value: "${CONNECT_GARMIN_USER_CAP}" }

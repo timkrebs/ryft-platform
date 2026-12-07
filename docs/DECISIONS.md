@@ -12227,7 +12227,136 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   version never takes the whole api down. Unknown provider, model, switch or location values still refuse the start.
 - **Rollback.** Revert the PR. Migration 0103 is additive and stays.
 
-## D386 — Privacy 2026-12-08 names meal photos; the model calls open behind the empty allow-list (the owner's PR, 2026-12-07)
+## D386 — D2's spend is reserved per attempt before egress; the alpha is allow-list only; a privacy version names its provider route (D2, Codex r1 on #337, 2026-12-07)
+
+- **Context.** Codex's first review of #337 found two highs: the ceiling read completed spend only, so concurrent calls
+  could all pass against the same balance, and a billed call could vanish from the ledger (a crash after the write, a
+  rolled-back final check, an erased admission). It also found four mediums: the percentage rollout, Plus and age
+  going stale before the write, consent reused across provider routes, and compact nutrient amounts (`95kcal`).
+  Migration 0103 is unapplied (main ends at 0102), so it changes in place.
+- **The spend reservation.**
+  - **Admission reserves.** It reserves `aigateway.Config.EstimateCostMicroUSD()` (D0's ~3,100 input tokens rounded up
+    to 3,300, plus `max_tokens` of output, at the configured prices) for the UTC month. One conditional
+    `UPDATE model_spend_monthly … WHERE cost + reserved + amount <= ceiling` makes the check and the reservation
+    atomic, and the row lock serialises admissions across accounts. If the amount doesn't fit, the answer is
+    `429 recognition_quota`, `Retry-After` to the next UTC month.
+  - **The attempt is opaque.** The reservation is a row of `model_spend_attempts`, keyed by a random attempt ID. It has
+    no account column and no foreign key, so a withdrawal, a deletion, a merge or the clean-up can't erase it. The
+    admission holds only `attempt_id`.
+  - **States.** `reserved` at admission; `armed` in the claim's transaction, before any byte can leave (the final
+    check needs a committed claim); then `settled` or `released`. Every transition is a conditional `UPDATE … WHERE
+    state IN (…)`, so each one happens once.
+  - **Release, on definite refusals only.** An unclaimed rollback; any gate refusal at the claim or the final check
+    (consent, flag, diary, Plus, age, ceiling, G1/G2); a send-deadline refusal (committed now, still a counted
+    `timeout` draft); a withdrawal or deletion of an unclaimed admission. A claimed attempt is never released by
+    erasure: it may have been written.
+  - **Settle.** The provider's reported cost, or the conservative estimate when it reported none, goes into the
+    attempt's month: `reserved −= amount`, `cost += actual`, `calls += 1`. A call that costs more than its estimate
+    is charged in full, so the ceiling can be passed by that difference (the Console's spend limit is the backstop,
+    D384). Per-account usage is unchanged.
+  - **The sweep, on every api tick (no client).** It charges `armed` attempts older than the budget plus one minute
+    at their reserved amount, and releases `reserved` ones (never claimed, so never sent). It deletes terminal
+    attempts after 7 days. `FOR UPDATE SKIP LOCKED` keeps it off an attempt that a final check holds.
+  - **The ceiling at the claim and the final check** is rechecked against current configuration (`cost + reserved`,
+    the own reservation included), so lowering it to 0 still stops admitted requests.
+  - **Lock order:** the account's lock, then the attempt, then the month row. Admission takes only the month row and
+    inserts new attempts, so no cycle forms.
+  - **Accepted cost:** a withdrawal between claim and final check leaves an armed attempt that never sent, and the
+    sweep charges it. That is one estimate too many, never too few.
+- **Plus and age at dispatch.**
+  - The claim and the final check reread `birth_year`/`tz` and the Plus facts in their transaction, at the database
+    clock. They use the rule the pre-upload gates use (`store.RecognitionAdult`, `RecognitionPlusPolicy`).
+  - The reads are coordinated with every writer: birth-year patches hold the account's lock; the `users` row, the
+    account's purchases (in byte order) and the current grant are read `FOR SHARE`; and erasure, the Plus purge and
+    the flag allow-list clean-up lock in the same order.
+  - A refusal is `404` (age) or `403 plus_required`, refunded and released.
+- **The alpha is allow-list only.** `internal/flags` evaluates `nutrition.recognition` by `enabled` and explicit
+  allow-list membership only, wherever it is read: the gates, the consent grant, the store's dispatch check and
+  `GET /v1/config`. The admin flag route rejects a nonzero `rollout_pct` for it (`422`), and a row with one written
+  around the route is ignored. Opening it beyond the allow-list needs a new decision (D384's scope).
+- **A privacy version names its provider route.**
+  - `model.mealPhotoAIPolicies` maps each privacy version whose text names meal-photo processing to the one route
+    it names (`MealPhotoRouteAnthropic`, `MealPhotoRouteVertex`, equal to `MEAL_PHOTO_PROVIDER`'s values, pinned by
+    a test).
+  - A grant needs a version mapped to the configured route, and so do the gates, admission, claim, final check and
+    draft store. Switching the provider therefore voids every grant made for the other route: `403
+    ai_consent_required`, then the consent screen.
+  - Vertex stays closed until a published text maps a version to `vertex`.
+  - The map is empty in this PR. The privacy PR (`legal/privacy-meal-photo`) adds its version with the direct route.
+- **The model-text filter** splits digit and letter runs (`95kcal`, `25g carbs`, `2BE`), and it also checks the
+  clarifications of an `unclear` answer. Product names (`7up`, `Snickers 50g`, `Vitamin B12`) stay clean, as the
+  fixtures pin.
+- **Rollback.** Revert the commits. Migration 0103 is still unapplied at that point.
+
+## D387 — D2's withdrawal effects live in the database; the reservation is a verified upper bound; beta at dispatch; the tick repairs account usage (D2, Codex r2 on #337, 2026-12-07)
+
+- **Context.** Codex's second (and last) review of #337 found one high and four mediums. The high: draft erasure and
+  the meal-photo revision rotation ran only in the D2 Go handler, so after 0103 a rollback to the pre-D2 API could
+  withdraw health consent and leave drafts, and the draft `GET` didn't check consent. The mediums: beta access was
+  checked only at request entry; the reservation priced a 3,300-token estimate that settlement could exceed; a crash
+  between the global and the account usage commits lost the account entry; a nutrient split across label, quantity
+  and unit passed validation. 0103 is still unapplied, so it changes in place.
+- **Withdrawal in the database.**
+  - `public.erase_meal_photo_recognition(uuid)` is the one implementation of the erasure. It deletes the admissions
+    (cascading to drafts), refunds the quota of unclaimed ones and releases their attempts through
+    `public.release_meal_photo_recognition_spend(uuid[])` (attempts, then month rows, in id order). Go's
+    `eraseRecognition` calls it.
+  - A trigger `AFTER UPDATE OF revoked_at ON consents` (health, `NULL` → set) runs it in the withdrawal's own
+    transaction. It locks the `users` row first, the row the pre-D2 transaction bumps next. It is security invoker:
+    only `ryft_api` (and the migration owner) can update `consents.revoked_at`.
+  - A trigger `AFTER UPDATE OF consent_rev ON users` rotates the meal-photo revision on every health grant and
+    withdrawal, in every API revision (D319 bumps `consent_rev` in both). It is `SECURITY DEFINER` with an empty
+    `search_path`, because `ryft_ingest` has table-level `UPDATE` on `users` and no grant on `ai_consents`. `EXECUTE`
+    is revoked from `PUBLIC`, `anon`, `authenticated` and `service_role`.
+  - Go no longer rotates or erases in `GrantConsent`/`RevokeConsent`, except a withdrawal with no active grant, which
+    the `revoked_at` trigger can't see. It still erases.
+  - The draft `GET` reads the health consent, the meal-photo AI choice and the draft in one repeatable-read snapshot.
+    Without the current health consent or a `granted` choice, it gives the same `404` as a missing draft.
+  - A test runs origin/main's withdrawal and grant statements verbatim, as `ryft_api`, against 0103. Another shows
+    that `ryft_ingest`'s update of `users` still succeeds.
+- **Beta at dispatch.** With `BETA_GATE=on`, the claim and the final check read `beta_access_at` under the `users`
+  row lock (`FOR SHARE`). They now take that lock before the admission row, the same order as the withdrawal trigger.
+  A revocation is a definite refusal: `403 invite_required`, nothing sent, the quota refunded and the reservation
+  released.
+- **The reservation is a verified upper bound** (`aigateway.MaxInputTokens` = 7,651, plus `MaxTokens` = 2,048 of
+  output).
+  - **The image.** Intake caps the long edge at 1568 px, so the image is at most 1568 × 1568 px. At the provider's
+    documented (w × h) / 750 tokens, that is 3,279 tokens. The bound doesn't rely on the provider's own downscaling.
+  - **The text.** A token covers at least one byte, so the bound counts the UTF-8 bytes of the system prompt, the
+    longest user hint over every accepted language and market, and the schema: 3,348.
+  - **The framing.** A named allowance of 1,024 tokens covers message framing and the structured-output
+    instructions.
+  - **The test.** `TestMealPhotoInputBound` recomputes all three parts from the real values and fails when the prompt
+    outgrows the constant.
+  - **Refusal without a bound.** A bound exists only for an allow-listed model (`claude-haiku-5-5`; D0 measured
+    ~3,100 input tokens) with both prices configured. The prices have no defaults. Without a bound, `Open()` reports
+    the route closed and the request is refused with `503` before admission (no quota, no reservation). Production
+    ships with empty prices and calls off.
+  - **Settlement.** It charges the provider's reported cost; without a report, the reservation. Usage within the
+    bound can't exceed the reservation, and a test checks the corners. Reported usage above the bound would mean the
+    bound is wrong. It is still charged in full, so the ledger never understates, and the API logs
+    `meal_photo_usage_above_bound` at error level.
+  - **The reservation at a sample price.** At $1 input and $5 output per million tokens (a Haiku-class price; the
+    owner sets the real one), it is 7,651 + 10,240 = 17,891 micro-USD, about $0.018 per call.
+- **Account usage repair on the tick.**
+  - Settlement stores the charged token counts on the attempt. The attempt has no account column, so this is no
+    personal data.
+  - The tick runs after the sweep and before pruning. For every surviving admission whose attempt is `settled` and
+    whose account usage is missing, it records the usage from the receipt.
+  - `account_usage_recorded` on the attempt and `usage_recorded` on the admission make the repair idempotent against a
+    second tick and a client replay.
+  - An admission and its settled attempt aren't pruned while the account usage is pending.
+- **The nutrient filter** checks the label, quantity and unit together. A nutrient-only label (`carbohydrates`,
+  `total fat`, `Eiweiß`, `davon Zucker`, `kcal`, …) with grams makes the answer invalid. Food names that hold a
+  nutrient word stay valid: `protein bar`, `sugar snap peas`, `Eiweißbrot`, `Fettuccine`. Plain `sugar`/`Zucker` and
+  `salt`/`Salz` are foods.
+- **Accepted residual.** The first settlement is final. If a provider report arrives after the sweep or the recovery
+  path already settled an attempt at its reservation, the reservation stays the charge. That can only over-count,
+  never under-count. Repricing would need an idempotent adjustment to both ledgers.
+- **Rollback.** Revert the commits; 0103 is still unapplied. After 0103 has applied, an API rollback keeps the
+  database triggers, which is the point of this decision.
+
+## D389 — Privacy 2026-12-08 names meal photos, Sentry and RYFT Plus; the model calls open behind the empty allow-list (the owner's PR, 2026-12-07)
 
 - **Context.** The owner asked on 2026-12-07 for the privacy version that names D2's route (D384) and for the calls to
   open with it: `MEAL_PHOTO_MODEL_CALLS=on`, `MEAL_PHOTO_MONTHLY_CEILING_USD=10` (the owner's numbers). Stacked on #337;
