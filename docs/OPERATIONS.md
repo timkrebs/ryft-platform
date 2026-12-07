@@ -76,8 +76,9 @@ withdrawal and retention continue.
 
 ### Meal recognition from a photo (D370–D374, D384)
 
-The `api` service calls the direct Anthropic API. The deploy starts with model calls off, a monthly USD ceiling
-of 0 and `nutrition.recognition` enabled at 0% with an empty allow-list.
+The `api` service calls the direct Anthropic API. D2's deploy starts with model calls off, a monthly USD ceiling
+of 0 and `nutrition.recognition` enabled at 0% with an empty allow-list; privacy 2026-12-08 opens the calls and a
+ceiling of 10 USD, and the allow-list stays the only thing that lets a photo out (D386).
 
 #### Before the merge
 
@@ -117,8 +118,12 @@ terraform -chdir=infra/gcp apply \
 
 #### Enable for testers
 
-Publish the privacy version that names meal photos and list it in `model.NamesMealPhotoAI` before enabling
-recognition. Until then every `granted` for `meal_photo` returns `422` and no photo can be sent.
+Privacy 2026-12-08 is the first version that names meal photos (D386). The PR that puts it into force lists it in
+`model.NamesMealPhotoAI` and opens G1 and G3 (`MEAL_PHOTO_MODEL_CALLS=on`, `MEAL_PHOTO_MONTHLY_CEILING_USD=10`). After
+that merge nothing is sent yet: the flag below still has an empty allow-list, so the route and every `granted` for
+`meal_photo` answer `404`. Before it, every `granted` for `meal_photo` returns `422`. A tester needs, in this order:
+the consent to 2026-12-08 in the app, a birth year 19 or more calendar years back, Plus (`nutrition.photo`), the
+account on the allow-list, then the app's own `meal_photo` consent screen.
 
 Use the admin flag route (API.md → Admin routes → Users, feedback, flags) with `adm` and `API` from
 **Feature flags** below. Read the current flag first. The `PUT` replaces the allow-list, so include every
@@ -130,9 +135,10 @@ adm -X PUT "$API/v1/admin/flags/nutrition.recognition" \
   -d '{"enabled":true,"rollout_pct":0,"allow_user_ids":["<tester-account-uuid>"]}'
 ```
 
-Keep `rollout_pct` at 0. A percentage rollout needs a new decision (D370). Open G1 and G3 in a config PR by
-setting `MEAL_PHOTO_MODEL_CALLS=on` and `MEAL_PHOTO_MONTHLY_CEILING_USD=<n>` in `deploy/run/config.env`.
-Use an approved positive USD ceiling.
+Keep `rollout_pct` at 0. A percentage rollout needs a new decision (D370). G1 and G3 are open since 2026-12-08
+(D386); the ceiling is changed by a config PR of `MEAL_PHOTO_MONTHLY_CEILING_USD` in `deploy/run/config.env`. To stop
+every call: the flag's allow-list to `[]` first (takes effect at the next claim), then `MEAL_PHOTO_MODEL_CALLS=off` by a
+config PR.
 
 #### Stop recognition
 
@@ -4392,7 +4398,7 @@ the flag row and 0085's grant stay. An older API erases nothing at a withdrawal,
 database owner run once after the deploy, and daily until the roll-forward (its first tick
 takes over), the sweep's two statements with the naming versions written out: every version in
 `ryftAgePolicyVersions` (`backend/internal/model/account.go`) of the commit you roll back **from**, today
-`ARRAY['2026-12-01']::text[]` (an empty list would erase every account's weeks and keys). Each deletes or strips what the sweep would: everything of an account
+`ARRAY['2026-12-01','2026-12-08']::text[]` (an empty list would erase every account's weeks and keys). Each deletes or strips what the sweep would: everything of an account
 without a birth year or without a current consent that names RYFT Age, and for the others whatever lies before
 1 January of birth year + 19 (the rule `year − birth year ≥ 19`):
 
@@ -4403,7 +4409,7 @@ WITH cut AS (
                 OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
                                               WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
                                               ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
-                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01']::text[]))
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08']::text[]))
               THEN 'infinity'::date
               ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
   FROM users u)
@@ -4416,7 +4422,7 @@ WITH cut AS (
                 OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
                                               WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
                                               ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
-                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01']::text[]))
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08']::text[]))
               THEN 'infinity'::date
               ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
   FROM users u)

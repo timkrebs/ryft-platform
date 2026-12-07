@@ -134,6 +134,15 @@ after the birth year); §12 not a diagnosis; §13 a dated change line. No new `T
 `model.NamesRyftAge` and `model.NamesProfileBody`; `CONNECT_MIN_POLICY_VERSION` moves to 2026-12-01 (a new purpose).
 Before the merge, the smoke account's consent moves forward (OPERATIONS.md → `consent_smoke_account.sql`).
 
+**2026-12-08 (D386, the owner's PR after #337): meal photos.** Privacy only (terms stay 2026-11-26). Against
+2026-12-01: a new §4a, logging a meal from a photo (alpha, adults, a separate consent; what is sent to Anthropic, USA,
+and what is not; the photo never stored; drafts 24 h, markers and request records 7 days; AI labelling; photograph
+only the food; Anthropic's retention and the transfer as its terms state them); pointers in §§2, 5, 6, 8, 11, 12; §13
+a dated change line. No new `TODO(user)`; the lawyer's items are listed in the PR, not in the text. The version joins
+`model.NamesMealPhotoAI` (its first), `NamesProfileBody` and `NamesRyftAge`; `CONNECT_MIN_POLICY_VERSION` stays
+2026-12-01 (connections unchanged). The German draft moves to 2026-12-08. Before the merge, the smoke account's
+consent moves forward (OPERATIONS.md → `consent_smoke_account.sql`).
+
 ## 5. Before the merge, and after
 
 Since 2026-11-27 (the user's rule): the pages are published as they are, and the open points below do not block the

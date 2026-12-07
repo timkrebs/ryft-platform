@@ -14,6 +14,7 @@ func TestNamesProfileBody(t *testing.T) {
 	for version, want := range map[string]bool{
 		"2026-11-28":  true,
 		"2026-12-01":  true,
+		"2026-12-08":  true,
 		"2026-11-26":  false,
 		"2026-10-26":  false,
 		"":            false,
@@ -46,6 +47,7 @@ func TestSensitivePolicyVersionsMatchPublishedPrivacy(t *testing.T) {
 		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", NamesRyftAge},
 		{"sex in Strain", sexInStrainPolicyVersions, "", NamesSexInStrain},
 		{"sex in coaching", sexInCoachingPolicyVersions, "", NamesSexInCoaching},
+		{"meal photo AI", mealPhotoAIPolicyVersions, "2026-12-08", NamesMealPhotoAI},
 	} {
 		t.Run(policy.category, func(t *testing.T) {
 			versions := strings.Fields(policy.versions)
@@ -81,7 +83,7 @@ func TestSexInStrainPoliciesNameProfileBody(t *testing.T) {
 			t.Errorf("sex-in-Strain policy %s must also cover profile body", version)
 		}
 	}
-	for _, version := range []string{"2026-10-26", "2026-11-28", "2026-12-01", "", "x"} {
+	for _, version := range []string{"2026-10-26", "2026-11-28", "2026-12-01", "2026-12-08", "", "x"} {
 		if NamesSexInStrain(version) {
 			t.Errorf("NamesSexInStrain(%q) = true, but no published privacy text names it", version)
 		}
@@ -97,7 +99,7 @@ func TestSexInCoachingPoliciesNameProfileBody(t *testing.T) {
 			t.Errorf("sex-in-coaching policy %s must also cover profile body", version)
 		}
 	}
-	for _, version := range []string{"2026-10-26", "2026-11-28", "2026-12-01", "", "x"} {
+	for _, version := range []string{"2026-10-26", "2026-11-28", "2026-12-01", "2026-12-08", "", "x"} {
 		if NamesSexInCoaching(version) {
 			t.Errorf("NamesSexInCoaching(%q) = true, but no published privacy text names it", version)
 		}

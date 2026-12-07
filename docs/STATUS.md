@@ -1,5 +1,19 @@
 # RYFT platform — status
 
+## Privacy 2026-12-08 names meal photos; the calls open behind the empty allow-list (2026-12-07, D386)
+
+- **Done (the owner's PR, `legal/privacy-meal-photo`, stacked on #337, draft).** EN privacy 2026-12-08 (published)
+  with §4a "Logging a meal from a photo" and pointers in §§2, 5, 6, 8, 11, 12, 13; the German draft moves to
+  2026-12-08; `privacy-versions.json`; `PRIVACY_POLICY_VERSION=2026-12-08` (config.env, compose);
+  `model.NamesMealPhotoAI` = `2026-12-08` (and `NamesProfileBody`, `NamesRyftAge`); `MEAL_PHOTO_MODEL_CALLS=on`,
+  `MEAL_PHOTO_MONTHLY_CEILING_USD=10`. OPERATIONS → Meal recognition, API.md changelog, LEGAL_CHECKLIST.
+- **Open.** The owner verifies the two statements taken from search excerpts against Anthropic's DPA and the
+  retention article (the session could not fetch them; D386). Lawyer items (D374, D384, D386) in the PR body.
+  Nothing is sent until an account is on `nutrition.recognition`'s allow-list.
+- **Owner, in order:** merge #337 first (with its secret steps); right before this merge,
+  `scripts/sql/consent_smoke_account.sql` with `2026-12-08`; merge; consent in the app; then the allow-list
+  (OPERATIONS → Meal recognition → Enable for testers).
+
 ## D2 Meal recognition from a photo, built on the direct Anthropic API, dark (2026-12-07, D384–D385, migration 0103)
 
 - **Done (one PR, `feat/meal-recognition-d2`).**

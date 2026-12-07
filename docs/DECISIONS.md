@@ -12226,3 +12226,60 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **A missing key with G1 `on`** starts the api with G2 closed (`503`, `Retry-After` ≥ 60), so a forgotten secret
   version never takes the whole api down. Unknown provider, model, switch or location values still refuse the start.
 - **Rollback.** Revert the PR. Migration 0103 is additive and stays.
+
+## D386 — Privacy 2026-12-08 names meal photos; the model calls open behind the empty allow-list (the owner's PR, 2026-12-07)
+
+- **Context.** The owner asked on 2026-12-07 for the privacy version that names D2's route (D384) and for the calls to
+  open with it: `MEAL_PHOTO_MODEL_CALLS=on`, `MEAL_PHOTO_MONTHLY_CEILING_USD=10` (the owner's numbers). Stacked on #337;
+  it merges after it. Legal does not block it; the conservative wording holds, and the lawyer's items are in the PR.
+- **The text.** `web/content/legal/en/privacy/2026-12-08.mdx` (published) is 2026-12-01 plus **Section 4a**, "Logging a
+  meal from a photo", built from D370–D374, D384 and D385: what is sent (the photo re-encoded without metadata at a
+  1,568 px long edge, the language and the market), what is not (no account, device or request identifier), to whom
+  (Anthropic, USA, as processor, outside the EU), what RYFT keeps (never the photo; drafts 24 h, then a marker until 7
+  days after the photo was sent; the admission record's echoes about 24 h, the record 7 days; the daily counts 2 days
+  after their day; the monthly usage per account and the consent history until deletion; a confirmed meal with its
+  input method and the unedited marker of D385), the basis (separate explicit consent, Art. 6(1)(a) with 9(2)(a), voluntary,
+  withdrawable in Profile → Privacy, a withdrawal of it or of the health consent deletes the drafts, markers and
+  request records), the monthly usage counters on legitimate interests (Art. 6(1)(f); nothing but the export reads
+  them, and they outlive a withdrawal, so the consent cannot be their basis: security review), AI labelling, "photograph only the food", 18+
+  by D367's year rule, alpha only. Pointers in §§2, 5, 6, 8, 11, 12 and a dated line in §13.
+  - **"4a", not a renumbering:** every later section keeps its number, so the change lines of earlier versions (which
+    name the sections of their own version), the cross-references and the German §8 test anchor stay true.
+  - **Anthropic's terms, only as read** (WebFetch was refused in the session for the DPA, the Commercial Terms and the
+    privacy-centre article; the API retention page was read on 2026-12-07; the other three are known only from search
+    excerpts of Anthropic's own pages). Kept: "not retained by default" and "may keep where the law requires it" and
+    "flagged … up to 2 years" and "retained data is never used for model training without your express permission"
+    (the read page); "otherwise deleted within 30 days at the latest" and "the EU Standard Contractual Clauses (Art. 46(2)(c)) in
+    the data processing addendum" (search excerpts, the conservative bound; the owner verifies both against the PDFs
+    before the PR leaves draft). **Not said:** an EU–US Data Privacy Framework certification, the contracting entity
+    (the excerpts name Anthropic Ireland, Limited for EEA customers), "not kept" at Anthropic. "RYFT does not give that
+    permission" is an owner commitment.
+  - **RYFT Plus is not named** by this or any earlier version, though the route needs Plus (`nutrition.photo`) and the
+    operator grants it to testers (security review). Not worked around here: the owner decides between a Plus text and
+    `nutrition.photo` off in the Plus feature map for the alpha.
+  - **German.** `de/privacy/2026-12-01.mdx` (a never-published draft) moves to `2026-12-08` with the same section, still
+    a draft: a German page translates only the newest English version (`tests/legal.test.ts`).
+- **Code.** `model.NamesMealPhotoAI` gets its first version, `2026-12-08`; `NamesProfileBody` and `NamesRyftAge` keep
+  their gates open for it (the text keeps naming both; `TestSensitivePolicyVersionsMatchPublishedPrivacy` now covers
+  the meal-photo list too). `PRIVACY_POLICY_VERSION=2026-12-08` in `config.env` and compose.
+  `CONNECT_MIN_POLICY_VERSION` stays `2026-12-01`: the connections' processing does not change, and no provider is
+  served. The local stack keeps `MEAL_PHOTO_MODEL_CALLS` `off` (no key there).
+- **Why `on` alone opens nothing.** `nutrition.recognition` is seeded enabled at 0 % with an empty allow-list (0103,
+  `ON CONFLICT DO NOTHING`), and `flags.On` is false for every account then: `POST …/image` answers `404` at gate 3
+  before the body is read, and a `granted` for `meal_photo` answers `404`, so no account can even hold the consent.
+  The claim and the final check read the flag from the database again. Pinned by `TestMealPhotoD2_Gates` ("allow
+  list": G1 on, the flag at 0 % with no list, `404`, zero recorded outbound requests, nothing counted). A photo leaves
+  only after the owner puts an account on the list (OPERATIONS → Meal recognition → Enable for testers).
+- **What existing users see** (D78, D319, the app's `OnboardingCoordinator`). The bump asks every account to consent
+  again, as every version does: the app compares `GET /v1/config` → `privacy_policy_version` with `User.consent` on
+  every start and shows the consent step as a sheet over the tabs (never a reset; "Not now" defers it to the next
+  start). Until the user agrees, uploads are refused (`403 consent_required` on `POST /v1/sync`, Train and recovery
+  writes, imports, the meal writes under `CONSENT_ENFORCE=on`) and the app holds them; reads, deletions and stored
+  scores keep working. The consent to 2026-12-01 still names RYFT Age and the profile data, so nothing else closes.
+  No one is asked about meal photos: that consent appears only for allow-listed testers.
+- **Rollback: forward, never a revert** (OPERATIONS → Withdrawing a version; code review). A revert would drop
+  2026-12-08 from `ryftAgePolicyVersions`, so the api's sweep would delete the RYFT Age weeks and heart-zone keys of
+  every account that consented to it, close the profile-body gates for them, and take down a page people consented
+  to. **The calls alone:** the allow-list to `[]` (next claim), then `MEAL_PHOTO_MODEL_CALLS=off` by a config PR.
+  **The text:** a corrected new version, appended, with every list keeping 2026-12-08. **Before the merge**, closing
+  the PR changes nothing. The RYFT Age rollback SQL in OPERATIONS names 2026-12-08 next to 2026-12-01.

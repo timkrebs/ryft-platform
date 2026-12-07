@@ -90,7 +90,7 @@ const FlagSyncFitnessTypes = "sync.fitness_types"
 // sync.fitness_types in /v1/sync). 2026-11-28 is the first (D315).
 // Every later privacy policy PR must add its version here, in the same PR as its text:
 // a version missing from this list closes both gates for every account consenting to it.
-const profileBodyPolicyVersions = "2026-11-28 2026-12-01"
+const profileBodyPolicyVersions = "2026-11-28 2026-12-01 2026-12-08"
 
 // NamesProfileBody reports whether the policy version covers the profile body data.
 func NamesProfileBody(version string) bool {
@@ -136,7 +136,7 @@ func NamesCoachDecisions(version string) bool {
 
 // Space-separated policy versions whose text names RYFT Age (D336).
 // Add each naming version in the same PR as its privacy text. 2026-12-01 is the first (D337).
-const ryftAgePolicyVersions = "2026-12-01"
+const ryftAgePolicyVersions = "2026-12-01 2026-12-08"
 
 // RyftAgePolicyVersions returns the naming versions for the API's sweep.
 func RyftAgePolicyVersions() []string { return strings.Fields(ryftAgePolicyVersions) }
@@ -242,8 +242,11 @@ type AIConsentPost struct {
 	Purpose       json.RawMessage `json:"purpose,omitempty"` // coach, meal_photo (closed in requests); absent or null = coach; read only by PurposeOrDefault
 }
 
-// Add a version in the same PR as the privacy text naming meal photo processing (D372).
-const mealPhotoAIPolicyVersions = ""
+// Space-separated policy versions whose text names meal photo processing (D372): the direct Anthropic API as the
+// route, the photo never stored, drafts 24 hours (D384). 2026-12-08 is the first (D386). Every later privacy policy PR
+// that keeps naming meal photos must add its version here, in the same PR as its text: a missing version makes every
+// meal_photo grant to it 422. Never remove a version: a grant counts only while its version is listed (gate 7).
+const mealPhotoAIPolicyVersions = "2026-12-08"
 
 // NamesMealPhotoAI reports whether the policy version covers meal photo processing.
 func NamesMealPhotoAI(version string) bool {
