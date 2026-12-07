@@ -168,6 +168,7 @@ var onlyRules = []onlyRule{
 		Importers: []allowed{
 			{Pkg: "internal/db"}, {Pkg: "internal/store"}, {Pkg: "internal/events/outbox"},
 			{Pkg: "internal/testsupport", Reason: "test helper that opens the throwaway database"},
+			{Pkg: "internal/testsupport/testdb", Reason: "test helper that builds and copies the migrated template database"},
 			{Pkg: "cmd/api", Reason: "pgx.Tx for the outbox callback (D101)"},
 			{Pkg: "cmd/scoring", Reason: "pgx.Tx for the outbox callback (D379)"},
 			{Pkg: "internal/coach", Reason: "SQLSTATE classification for the producers (D376)"},

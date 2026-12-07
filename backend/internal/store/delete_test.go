@@ -4,10 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
-	"math/rand/v2"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -20,6 +16,7 @@ import (
 	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/db"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/testsupport/testdb"
 )
 
 // Integration tests, opt-in like internal/db's: RYFT_TEST_POSTGRES_URL is a
@@ -40,26 +37,13 @@ func testStore(t *testing.T) (*Store, *pgxpool.Pool) {
 	if err := db.EnsureServiceRoles(ctx, root); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("ryft_storetest_%d", rand.Uint32())
-	if _, err := root.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(admin)
+	// A copy of the migrated template (testdb), dropped after the test.
+	name, dsn := testdb.Fresh(t, admin, "ryft_storetest")
+	pool, err := db.Connect(ctx, dsn, 8)
 	if err != nil {
 		t.Fatal(err)
 	}
-	u.Path = "/" + name
-	pool, err := db.Connect(ctx, u.String(), 8)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		pool.Close()
-		_, _ = root.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
-	})
-	if err := db.Migrate(ctx, pool, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(pool.Close)
 	// CI's pooler job: the store's queries through PgBouncer in exec mode (pooler_test.go).
 	if pooled := pooledPool(t, name); pooled != nil {
 		return New(pooled), pool

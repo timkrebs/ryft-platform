@@ -4,14 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
-	"io"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -29,6 +25,7 @@ import (
 	"github.com/timkrebs/ryft/internal/logx/logcheck"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
+	"github.com/timkrebs/ryft/internal/testsupport/testdb"
 )
 
 // syncLogKeys is every line a sync logs with the keys it may carry besides
@@ -244,23 +241,13 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	if err := db.EnsureServiceRoles(ctx, root); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("ryft_ingesttest_%d", rand.Uint32())
-	if _, err := root.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-		t.Fatal(err)
-	}
-	u, _ := url.Parse(admin)
-	u.Path = "/" + name
-	pool, err := db.Connect(ctx, u.String(), 4)
+	// A copy of the migrated template (testdb), dropped after the test.
+	_, dsn := testdb.Fresh(t, admin, "ryft_ingesttest")
+	pool, err := db.Connect(ctx, dsn, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		pool.Close()
-		_, _ = root.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
-	})
-	if err := db.Migrate(ctx, pool, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(pool.Close)
 	return pool
 }
 

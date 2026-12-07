@@ -3,11 +3,8 @@ package scoring
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
-	"math/rand/v2"
-	"net/url"
 	"os"
 	"testing"
 	"time"
@@ -19,6 +16,7 @@ import (
 	"github.com/timkrebs/ryft/internal/db"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
+	"github.com/timkrebs/ryft/internal/testsupport/testdb"
 	"github.com/timkrebs/ryft/internal/train"
 )
 
@@ -58,24 +56,15 @@ func engineDB(t *testing.T, admin string) (*store.Store, *pgxpool.Pool, *Engine)
 	if err := db.EnsureServiceRoles(ctx, root); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("ryft_enginetest_%d", rand.Uint32())
-	if _, err := root.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-		t.Fatal(err)
-	}
-	u, _ := url.Parse(admin)
-	u.Path = "/" + name
-	pool, err := db.Connect(ctx, u.String(), 4)
+	// A copy of the migrated template (testdb), dropped after the test; seeded here, as
+	// Seed is Go code the template's key does not cover.
+	_, dsn := testdb.Fresh(t, admin, "ryft_enginetest")
+	pool, err := db.Connect(ctx, dsn, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		pool.Close()
-		_, _ = root.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
-	})
+	t.Cleanup(pool.Close)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := db.Migrate(ctx, pool, quiet); err != nil {
-		t.Fatal(err)
-	}
 	if err := db.Seed(ctx, pool, quiet); err != nil {
 		t.Fatal(err)
 	}

@@ -9,13 +9,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"io"
 	"log/slog"
-	mrand "math/rand/v2"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -32,6 +29,7 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/sealed"
 	"github.com/timkrebs/ryft/internal/store"
+	"github.com/timkrebs/ryft/internal/testsupport/testdb"
 )
 
 // Integration test, opt-in like internal/db's: RYFT_TEST_POSTGRES_URL is a
@@ -52,23 +50,13 @@ func testPool(t *testing.T) *pgxpool.Pool {
 	if err := db.EnsureServiceRoles(ctx, root); err != nil {
 		t.Fatal(err)
 	}
-	name := fmt.Sprintf("ryft_apitest_%d", mrand.Uint32())
-	if _, err := root.Exec(ctx, "CREATE DATABASE "+name); err != nil {
-		t.Fatal(err)
-	}
-	u, _ := url.Parse(admin)
-	u.Path = "/" + name
-	pool, err := db.Connect(ctx, u.String(), 4)
+	// A copy of the migrated template (testdb), dropped after the test.
+	_, dsn := testdb.Fresh(t, admin, "ryft_apitest")
+	pool, err := db.Connect(ctx, dsn, 4)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		pool.Close()
-		_, _ = root.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)")
-	})
-	if err := db.Migrate(ctx, pool, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(pool.Close)
 	return pool
 }
 
