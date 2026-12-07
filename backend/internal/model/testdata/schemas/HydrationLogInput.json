@@ -1,0 +1,44 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "caffeine_mg": {
+      "nullable": true,
+      "type": "number"
+    },
+    "client_log_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "drink_type": {
+      "type": "string"
+    },
+    "logged_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "source": {
+      "type": "string"
+    },
+    "tag_id": {
+      "format": "uuid",
+      "nullable": true,
+      "type": "string"
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "volume_ml": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "client_log_id",
+    "drink_type",
+    "logged_at",
+    "source",
+    "timezone",
+    "volume_ml"
+  ],
+  "title": "HydrationLogInput",
+  "type": "object"
+}

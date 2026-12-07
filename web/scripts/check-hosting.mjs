@@ -467,6 +467,22 @@ export async function run({ base, www, policyVersion, appleCdn, emulator = false
     });
   }
 
+  const sticker = await probe('/sticker is the hydration fallback', '/sticker', {
+    status: [200],
+    csp: 'marketing',
+    cache: CACHE.never,
+    type: HTML,
+  });
+  for (const path of ['/h', '/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33']) {
+    await probe(`${path} serves sticker.html, no-store`, path, {
+      status: [200],
+      csp: 'marketing',
+      cache: CACHE.never,
+      type: HTML,
+      body: sticker.body,
+    });
+  }
+
   if (www) {
     const res = await get(www, '/privacy');
     const location = values(res, 'location');

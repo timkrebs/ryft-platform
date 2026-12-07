@@ -32,6 +32,9 @@ type nutritionAdvancedKey struct{}
 func redactPrivatePath(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if logPath := privateLogPath(r.URL.Path); logPath != "" {
+			if logPath == hydrationPrefix && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+				w.Header().Set("Cache-Control", "no-store")
+			}
 			if info := httpx.Info(r.Context()); info != nil {
 				info.LogPath = logPath
 			}
@@ -72,6 +75,12 @@ func cleanLogPath(p string) string {
 	}
 	if p == nutritionPrefix || strings.HasPrefix(p, nutritionPrefix+"/") {
 		return nutritionPrefix
+	}
+	if p == hydrationPrefix || strings.HasPrefix(p, hydrationPrefix+"/") {
+		return hydrationPrefix
+	}
+	if p == hydrationExportPath {
+		return hydrationPrefix
 	}
 	for _, d := range datePaths {
 		if strings.HasPrefix(p, d.prefix) {

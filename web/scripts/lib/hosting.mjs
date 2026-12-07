@@ -162,7 +162,11 @@ export function firebaseJson({ hashes, adminHashes, config, served = germanServe
         { source: '/de', destination: '/', type: 301 },
         { regex: `^/de/(?P<p>${ENGLISH_ONLY})$`, destination: '/:p', type: 301 },
       ],
-      rewrites: [{ regex: `^/(${APP_LINKS.join('|')})(/.*)?$`, destination: '/open.html' }],
+      rewrites: [
+        { regex: `^/(${APP_LINKS.join('|')})(/.*)?$`, destination: '/open.html' },
+        // D393 / web D28: the bilingual hydration sticker fallback.
+        { regex: '^/h(/.*)?$', destination: '/sticker.html' },
+      ],
       headers: [
         { regex: `^/${ANY}*$`, headers: SHARED_HEADERS.map((h) => ({ ...h })) },
         {
@@ -176,6 +180,8 @@ export function firebaseJson({ hashes, adminHashes, config, served = germanServe
         // Exactly the paths redirects 2 and 3 answer.
         cache(`^/de(?:/${ENGLISH_ONLY})?$`, CACHE.german),
         cache(`^/(?:${APP_LINKS.join('|')})(?:/${ANY}*)?$`, CACHE.never),
+        cache('^/h(/.*)?$', CACHE.never),
+        cache('^/sticker(?:\\.html)?$', CACHE.never),
         cache('^/privacy$', CACHE.inForce),
         {
           regex: '^/\\.well-known/apple-app-site-association$',

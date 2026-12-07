@@ -1,0 +1,61 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "caffeine_mg": {
+      "nullable": true,
+      "type": "number"
+    },
+    "created_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "default_mode": {
+      "nullable": true,
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "drink_type": {
+      "nullable": true,
+      "type": "string"
+    },
+    "name": {
+      "nullable": true,
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer"
+    },
+    "tag_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "volume_ml": {
+      "nullable": true,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "caffeine_mg",
+    "created_at",
+    "default_mode",
+    "deleted_at",
+    "drink_type",
+    "name",
+    "revision",
+    "tag_id",
+    "updated_at",
+    "volume_ml"
+  ],
+  "title": "HydrationTag",
+  "type": "object"
+}

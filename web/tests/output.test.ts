@@ -156,7 +156,8 @@ describe.skipIf(!built)('built site', () => {
   it('keeps the app-link fallback, drafts, the styleguide and 404 out of search engines', () => {
     const noindex = (f: string) =>
       /<meta name="robots" content="noindex/.test(readFileSync(join(OUT, f), 'utf8'));
-    for (const f of ['open.html', '404.html', 'styleguide.html']) expect(noindex(f), f).toBe(true);
+    for (const f of ['open.html', 'sticker.html', '404.html', 'styleguide.html'])
+      expect(noindex(f), f).toBe(true);
     // A page is a draft by its front matter (the newest version for the aliases), not by its banner.
     for (const doc of ['privacy', 'terms', 'impressum', 'support']) {
       const dir = join('content/legal/en', doc);
@@ -175,7 +176,8 @@ describe.skipIf(!built)('built site', () => {
       if (frontOf(source).status !== 'published') expect(noindex(`${doc}.html`), doc).toBe(true);
     }
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
-    for (const p of ['/styleguide', '/open', '/404']) expect(sitemap).not.toContain(`ryftlab.de${p}<`);
+    for (const p of ['/styleguide', '/open', '/sticker', '/404'])
+      expect(sitemap).not.toContain(`ryftlab.de${p}<`);
     expect(sitemap).toContain('<loc>https://ryftlab.de/science</loc>');
   });
 
@@ -333,6 +335,22 @@ describe.skipIf(!built)('built site', () => {
     } else {
       expect(page).not.toContain('testflight.apple.com');
       expect(page).not.toContain(en.open.testflight);
+    }
+  });
+
+  it('renders the bilingual sticker fallback without scripts or referrers', () => {
+    const page = readFileSync(join(OUT, 'sticker.html'), 'utf8');
+    expect(page).toContain('This is a RYFT hydration sticker. Open it with the RYFT app on iPhone.');
+    expect(page).toContain('Das ist ein RYFT-Trink-Sticker. Öffne ihn mit der RYFT-App auf dem iPhone.');
+    expect(page).toContain('lang="de"');
+    expect(page).toContain('name="referrer" content="no-referrer"');
+    expect(page).toContain('href="/"');
+    expect(page).not.toContain('<script');
+    const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim();
+    if (isBetaOpen(process.env.NEXT_PUBLIC_BETA_OPEN, url)) {
+      expect(page).toContain(url!.replaceAll('&', '&amp;'));
+    } else {
+      expect(page).not.toContain('testflight.apple.com');
     }
   });
 

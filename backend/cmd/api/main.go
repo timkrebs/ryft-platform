@@ -342,6 +342,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("POST /v1/app-attest/token", h.attest.token)
 	// Nutrition inherits the authenticated v1 chain and has its own rollout flag (D265, D266).
 	h.nutritionRoutes(api)
+	h.hydrationRoutes(api)
 	api.HandleFunc("GET "+recognitionDraftPath, h.getRecognition)
 	api.HandleFunc("DELETE "+recognitionDraftPath, h.deleteRecognition)
 	api.HandleFunc("POST "+recognitionDraftPath+"/confirm", h.confirmRecognition)

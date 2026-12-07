@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "tags": {
+      "items": {
+        "$ref": "HydrationTag"
+      },
+      "nullable": true,
+      "type": "array"
+    }
+  },
+  "required": [
+    "tags"
+  ],
+  "title": "HydrationTagList",
+  "type": "object"
+}

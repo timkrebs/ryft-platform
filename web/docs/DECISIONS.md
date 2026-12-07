@@ -854,3 +854,12 @@ and terms §2/§4 (and support) still say the beta is by invitation and Sign in 
 offered, so their new texts (for privacy, the owner's decision on a new version) merge first and
 `BETA_OPEN` is set after (the owner's steps, platform `docs/STATUS.md`). No check ties the two
 together; the home page is unchanged.
+
+## D28 — A bilingual fallback for hydration stickers (2026-12-07, amends D27)
+
+A hydration sticker links to `/h/{tag_id}`. The AASA includes `/h/*`, and Hosting rewrites the path to the
+static `sticker.html` with `Cache-Control: no-store`. The page presents English and German together, with
+`lang="de"` on the German section. It links home and offers TestFlight while the beta is open.
+
+The fallback has `noindex` and `no-referrer`. It runs no script, reads no part of the link and uses no analytics.
+The signed-in app resolves the sticker for the caller's account.

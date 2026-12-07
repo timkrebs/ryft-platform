@@ -5569,6 +5569,16 @@ adm -X PUT "$API/v1/admin/flags/app.structure_v2" \
   -d '{"enabled": true, "rollout_pct": 0, "allow_user_ids": ["<uuid>"]}'
 ```
 
+**`hydration.enabled` (D390–D395).** Migration 0104 seeds it enabled at 0 % with an empty allow-list.
+After #338 publishes the privacy text that names hydration logs, use the flag route to allow-list testers.
+Reads and writes that depend on the flag return `404` while it is off. Erasure and the account export keep
+their own access rules.
+
+```bash
+adm -X PUT "$API/v1/admin/flags/hydration.enabled" \
+  -d '{"enabled": true, "rollout_pct": 0, "allow_user_ids": ["<uuid>"]}'
+```
+
 **`recovery.checkin`: the morning check-in and the session RPE (D291–D295, D298, D299).** The flag ships dark
 (migration 0066: enabled, 0 %, an empty allow-list) and stays so until a published privacy version names the
 check-in; no percentage rollout, neither for the beta at large nor for the Nutrition pilot, without a new decision.

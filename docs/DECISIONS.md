@@ -12442,4 +12442,21 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
 ## D395 — Hydration A's build calls (M11 Hydration A, owner 2026-12-07)
 
-- [ ] R2 records its implementation decisions here.
+- **Writes and erasure.** The API takes a shared key lock on the account row before the sequence bump so
+  account erasure cannot cross an in-flight write's foreign-key checks. A replay, conflict or no-op delete
+  rolls back the bump. The three foreign keys cascade on account deletion.
+- **Wire errors.** The three hydration conflicts are now in the served error tables and Swift mirror.
+  The request decoder distinguishes invalid fields from malformed JSON and preserves integer validation.
+- **Replay.** Compare tag fields after trimming the name. Hash the decoded log create fields with SHA-256,
+  including the timestamp's numeric device offset. Omitted and null optional create fields are equivalent.
+  Keep the original fingerprint through edits and clear it on erasure.
+- **Cursors.** Changes use a versioned, URL-safe encoding of the account sequence. Read both tables in one
+  repeatable-read snapshot and merge by sequence before applying the shared limit. The export cursor encodes
+  the saved timestamp and log UUID, so an erased page boundary does not break pagination.
+- **Guide.** Use the profile's current weigh-in and the daily diary's existing N2R budget evaluation. Skip
+  diary totals and guidance. Check the current consent in the budget transaction and use the N2R profile's
+  rate or its default. Hydration uses the diary's captured-IANA-zone date conversion for drinks.
+- **Hosting.** Reserve the AASA path before the app ships its parser. The dedicated static rewrite and direct
+  page both send `no-store`.
+- **Local smoke.** Temporarily allow-list a throwaway account through the admin flag route and restore the
+  previous setting during cleanup.

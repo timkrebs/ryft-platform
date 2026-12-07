@@ -57,6 +57,11 @@ func orDefault(p *float64, fallback float64) float64 {
 	return fallback
 }
 
+// SweatLossLiters estimates sweat volume using the N2R rate and workout minutes (D394).
+func SweatLossLiters(rateLPH *float64, workoutMinutes float64) float64 {
+	return orDefault(rateLPH, defaultSweatRate) * workoutMinutes / 60
+}
+
 func strength(w model.Workout) bool {
 	a := strings.ToLower(w.Activity)
 	return w.SessionID != nil || strings.Contains(a, "strength") || strings.Contains(a, "weight") || a == "functional_training"
@@ -222,7 +227,7 @@ func workoutBudget(p model.N2RProfile, base float64, workouts []model.Workout, s
 	if base > 0 && validAmount(base) {
 		b.EnergyTarget = base + b.WorkoutEnergy
 	}
-	b.SweatSodium = orDefault(p.SweatRateLPH, defaultSweatRate) * b.WorkoutMinutes / 60 * orDefault(p.SweatSodiumMgL, defaultSweatSodium)
+	b.SweatSodium = SweatLossLiters(p.SweatRateLPH, b.WorkoutMinutes) * orDefault(p.SweatSodiumMgL, defaultSweatSodium)
 	if b.SweatSodium >= meaningfulSodium {
 		b.SodiumExemption = b.SweatSodium
 	}

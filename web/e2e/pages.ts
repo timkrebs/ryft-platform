@@ -14,6 +14,8 @@ export const PAGES: { path: string }[] = [
   { path: '/licenses' },
   { path: '/styleguide' },
   { path: '/open' },
+  { path: '/sticker' },
+  { path: '/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33' },
   ...germanServed.map((path) => ({ path: `/de${path}` })),
 ];
 

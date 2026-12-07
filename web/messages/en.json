@@ -521,5 +521,9 @@
     "blsChanges": "RYFT converted a selection of nutrients to its units, added search terms and left out foods that duplicate a curated staple.",
     "blsLicence": "Licensed under CC BY 4.0:",
     "ccBy4Url": "https://creativecommons.org/licenses/by/4.0/"
+  },
+  "sticker": {
+    "title": "RYFT hydration sticker",
+    "body": "This is a RYFT hydration sticker. Open it with the RYFT app on iPhone."
   }
 }

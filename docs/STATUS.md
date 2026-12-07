@@ -1,5 +1,14 @@
 # RYFT platform — status
 
+## M11 Hydration A (2026-12-07, D390–D395, migration 0104)
+
+- **Done.** Account-owned stickers and drink logs, tombstone sync, daily and range totals, the versioned guide
+  and the account export. The site has a bilingual fallback for hydration sticker URLs.
+- **Dark.** Migration 0104 seeds `hydration.enabled` at 0 % with an empty allow-list. Publish the privacy text
+  that names hydration logs in #338, then open the flag for testers through the admin flag route.
+- **On merge.** The deploy workflow applies migration 0104 and rolls the API. The site job ships the AASA and
+  fallback when `SITE_DEPLOY` is on.
+
 ## D2 Meal recognition from a photo, built on the direct Anthropic API, dark (2026-12-07, D384–D385, migration 0103)
 
 - **Done (one PR, `feat/meal-recognition-d2`).**

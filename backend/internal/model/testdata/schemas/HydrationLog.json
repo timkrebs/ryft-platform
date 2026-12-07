@@ -1,0 +1,94 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "caffeine_mg": {
+      "nullable": true,
+      "type": "number"
+    },
+    "client_log_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "deleted_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "drink_type": {
+      "nullable": true,
+      "type": "string"
+    },
+    "effective_hydration_ml": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "factor_version": {
+      "nullable": true,
+      "type": "string"
+    },
+    "healthkit_sample_uuid": {
+      "format": "uuid",
+      "nullable": true,
+      "type": "string"
+    },
+    "local_date": {
+      "nullable": true,
+      "type": "string"
+    },
+    "logged_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer"
+    },
+    "source": {
+      "nullable": true,
+      "type": "string"
+    },
+    "tag_id": {
+      "format": "uuid",
+      "nullable": true,
+      "type": "string"
+    },
+    "timezone": {
+      "nullable": true,
+      "type": "string"
+    },
+    "updated_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "volume_ml": {
+      "nullable": true,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "caffeine_mg",
+    "client_log_id",
+    "created_at",
+    "deleted_at",
+    "drink_type",
+    "effective_hydration_ml",
+    "factor_version",
+    "healthkit_sample_uuid",
+    "local_date",
+    "logged_at",
+    "revision",
+    "source",
+    "tag_id",
+    "timezone",
+    "updated_at",
+    "volume_ml"
+  ],
+  "title": "HydrationLog",
+  "type": "object"
+}
