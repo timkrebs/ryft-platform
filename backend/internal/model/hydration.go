@@ -12,9 +12,11 @@ const FlagHydration = "hydration.enabled"
 
 // Hydration conflict codes (D390).
 const (
-	CodeHydrationTagLimit = "hydration_tag_limit"
-	CodeHydrationConflict = "hydration_conflict"
-	CodeRevisionConflict  = "revision_conflict"
+	CodeHydrationTagLimit   = "hydration_tag_limit"
+	CodeHydrationConflict   = "hydration_conflict"
+	CodeHydrationTagDeleted = "hydration_tag_deleted"
+	CodeHydrationSyncReset  = "hydration_sync_reset"
+	CodeRevisionConflict    = "revision_conflict"
 )
 
 // Hydration drink types, sticker modes, log sources and sweat sources.

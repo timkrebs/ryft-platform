@@ -4,6 +4,13 @@
 
 - **Done.** Account-owned stickers and drink logs, tombstone sync, daily and range totals, the versioned guide
   and the account export. The site has a bilingual fallback for hydration sticker URLs.
+- **Review fixes.** Writes recheck the admitting consent. Account merges refuse a hydration source.
+  Sticker restore and delete require revisions. The change feed can request a reset after a database restore,
+  and the backup runbook replays the hydration tombstones before traffic reopens.
+- **Known residual.** An account with any hydration rows (tombstones and sync state included) can't be merged
+  away until a transfer policy exists. The admin merge answers `409` for the dry run and the live run. A merge dry
+  run now holds the source's `users` row `FOR UPDATE` for its (rolled-back) transaction, so writers to that
+  account wait for it briefly.
 - **Dark.** Migration 0104 seeds `hydration.enabled` at 0 % with an empty allow-list. Publish the privacy text
   that names hydration logs in #338, then open the flag for testers through the admin flag route.
 - **On merge.** The deploy workflow applies migration 0104 and rolls the API. The site job ships the AASA and

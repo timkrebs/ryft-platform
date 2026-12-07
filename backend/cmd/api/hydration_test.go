@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -15,8 +16,10 @@ import (
 
 	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/gate"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 func TestHydrationHTTP(t *testing.T) {
@@ -43,7 +46,7 @@ func TestHydrationHTTP(t *testing.T) {
 	}
 	check(uuid.Nil, "GET", tags, nil, 401, "")
 	check(user, "PUT", tagPath, tagBody, 404, "")
-	check(other, "DELETE", tagPath, nil, 204, "")
+	check(other, "DELETE", tagPath+"?revision=1", nil, 204, "")
 	check(other, "DELETE", logPath, nil, 204, "")
 	check(other, "GET", "/v1/me/hydration-export", nil, 200, "")
 	var remote model.RemoteConfig
@@ -106,7 +109,7 @@ func TestHydrationHTTP(t *testing.T) {
 	check(user, "POST", logs, logBody, 403, "consent_required")
 	check(user, "GET", "/v1/me/hydration-export", nil, 200, "")
 	check(user, "DELETE", logPath, nil, 204, "")
-	check(user, "DELETE", tagPath, nil, 204, "")
+	check(user, "DELETE", tagPath+"?revision=2", nil, 204, "")
 	check(user, "GET", tags+"/A-Name-In-Path", nil, 400, "")
 	private := regexp.MustCompile(`Private-Bottle-Name|A-Name-In-Path|:(2731|4679|712\.75)[,}]`)
 	if private.MatchString(rig.logs.String()) {
@@ -121,7 +124,7 @@ func TestHydrationBetaAndExport(t *testing.T) {
 			user := rig.account(true)
 			for _, route := range []struct{ method, path string }{
 				{"GET", "/v1/hydration/tags"},
-				{"DELETE", "/v1/hydration/tags/" + uuid.NewString()},
+				{"DELETE", "/v1/hydration/tags/" + uuid.NewString() + "?revision=1"},
 				{"DELETE", "/v1/hydration/logs/" + uuid.NewString()},
 			} {
 				response := rig.do(user, route.method, route.path, nil)
@@ -250,4 +253,140 @@ func TestHydrationCurrentWeightAndSweat(t *testing.T) {
 		t.Fatal(err)
 	}
 	read(0, "none")
+}
+
+// Codex r1 finding 1
+func TestHydrationConsentChangedMatchesGate(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPut, "/v1/hydration/tags/"+uuid.NewString(), nil)
+	want := httptest.NewRecorder()
+	gate.Consent(want, r, config.Beta{Consent: config.ModeOn, PrivacyPolicyVersion: nutritionPolicy}, model.User{}, "api")
+	got := httptest.NewRecorder()
+	h := &handler{beta: config.Beta{Consent: config.ModeWarn, PrivacyPolicyVersion: nutritionPolicy}}
+	h.hydrationWriteAnswer(got, r, http.StatusOK, nil, store.ErrHealthKitConsentChanged)
+	if got.Code != want.Code || got.Body.String() != want.Body.String() {
+		t.Errorf("changed grant response = %d %s, want %d %s", got.Code, got.Body, want.Code, want.Body)
+	}
+}
+
+// Codex r1 finding 1
+func TestHydrationHTTPWithdrawalDuringBodyRead(t *testing.T) {
+	rig := newNutritionRig(t, func(h *handler) { h.beta.Consent = config.ModeWarn })
+	user, id := rig.account(), uuid.NewString()
+	if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagHydration, Enabled: true,
+		AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	path := "/v1/hydration/tags/" + id
+	r := httptest.NewRequest(http.MethodPut, path, nil)
+	payload := strings.NewReader(`{"revision":0,"name":"Bottle","volume_ml":500,"drink_type":"water","default_mode":"instant"}`)
+	r.ContentLength = int64(payload.Len())
+	var withdrew bool
+	r.Body = io.NopCloser(hydrationReadFunc(func(p []byte) (int, error) {
+		if !withdrew {
+			if err := rig.st.RevokeConsent(t.Context(), user); err != nil {
+				t.Fatal(err)
+			}
+			withdrew = true
+		}
+		return payload.Read(p)
+	}))
+	r.Header.Set("Authorization", "Bearer "+user.String())
+	got := httptest.NewRecorder()
+	rig.srv.ServeHTTP(got, r)
+	want := rig.do(user, http.MethodPut, path, "{}")
+	var a, b model.APIError
+	if err := json.Unmarshal(got.Body.Bytes(), &a); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(want.Body.Bytes(), &b); err != nil {
+		t.Fatal(err)
+	}
+	if got.Code != http.StatusForbidden || want.Code != got.Code || a.Error != b.Error ||
+		a.Code == nil || b.Code == nil || *a.Code != model.CodeConsentRequired || *a.Code != *b.Code {
+		t.Errorf("body read withdrawal response = %d, gate response = %d", got.Code, want.Code)
+	}
+}
+
+type hydrationReadFunc func([]byte) (int, error)
+
+func (f hydrationReadFunc) Read(p []byte) (int, error) { return f(p) }
+
+// Codex r1 finding 3
+func TestHydrationTagDelayedSetupRestoreAndDelete(t *testing.T) {
+	rig := newNutritionRig(t)
+	user := rig.account()
+	if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagHydration, Enabled: true,
+		AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	path := "/v1/hydration/tags/" + uuid.NewString()
+	setup := map[string]any{"revision": 0, "name": "Bottle", "volume_ml": 500, "drink_type": "water", "default_mode": "instant"}
+	check := func(method, path string, body any, status int, code string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := rig.do(user, method, path, body)
+		if w.Code != status || code != "" && !strings.Contains(w.Body.String(), `"code":"`+code+`"`) {
+			t.Fatalf("%s: got status %d, want %d %s", method, w.Code, status, code)
+		}
+		return w
+	}
+	feed := func() model.HydrationChanges {
+		t.Helper()
+		w := check("GET", "/v1/hydration/changes", nil, 200, "")
+		var out model.HydrationChanges
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil || len(out.Tags) != 1 {
+			t.Fatalf("read single tag change: %v", err)
+		}
+		return out
+	}
+	check("PUT", path, setup, 201, "")
+	check("DELETE", path+"?revision=1", nil, 204, "")
+	erased := feed()
+	check("DELETE", path+"?revision=1", nil, 204, "")
+	check("PUT", path, setup, 409, "hydration_tag_deleted")
+	if since := feed(); since.NextCursor != erased.NextCursor || since.Tags[0].DeletedAt == nil || since.Tags[0].Name != nil {
+		t.Fatal("delayed setup changed the tombstone")
+	}
+	setup["revision"] = 1
+	check("PUT", path, setup, 409, "revision_conflict")
+	check("POST", path+"/restore", setup, 409, "revision_conflict")
+	setup["revision"] = erased.Tags[0].Revision
+	check("POST", "/v1/hydration/tags/"+uuid.NewString()+"/restore", setup, 404, "")
+	check("POST", path+"/restore", setup, 200, "")
+	restored := feed()
+	if restored.Tags[0].Revision != erased.Tags[0].Revision+1 || restored.NextCursor == erased.NextCursor {
+		t.Fatal("restore did not advance the tag revision and feed")
+	}
+	check("POST", path+"/restore", setup, 200, "")
+	setup["name"] = "Different preset"
+	check("POST", path+"/restore", setup, 409, "revision_conflict")
+	check("DELETE", path+"?revision=1", nil, 409, "revision_conflict")
+	if final := feed(); final.NextCursor != restored.NextCursor || final.Tags[0].DeletedAt != nil ||
+		final.Tags[0].Revision != 3 || final.Tags[0].Name == nil {
+		t.Fatal("restored tag changed on replay or stale deletion")
+	}
+}
+
+// Codex r1 finding 3
+func TestHydrationTagDeleteRequiresRevision(t *testing.T) {
+	mux := http.NewServeMux()
+	(&handler{}).hydrationRoutes(mux)
+	for _, query := range []string{"", "?revision=", "?revision=-1", "?revision=word", "?revision=1&revision=2", "?revision=2147483648"} {
+		r := httptest.NewRequest(http.MethodDelete, "/v1/hydration/tags/"+uuid.NewString()+query, nil)
+		w := httptest.NewRecorder()
+		httpx.Recover(mux).ServeHTTP(w, r)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%q: got %d, want 422", query, w.Code)
+		}
+	}
+}
+
+// Codex r1 finding 4
+func TestHydrationChangesLegacyCursorHTTP(t *testing.T) {
+	h := &handler{}
+	r := httptest.NewRequest(http.MethodGet, "/v1/hydration/changes?since=AQAAAAAAAAAH", nil)
+	w := httptest.NewRecorder()
+	httpx.Recover(http.HandlerFunc(h.hydrationChanges)).ServeHTTP(w, r)
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"hydration_sync_reset"`) {
+		t.Errorf("legacy cursor response = %d %s, want 409 hydration_sync_reset", w.Code, w.Body)
+	}
 }

@@ -12434,6 +12434,21 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Owner can reverse.** Change the rollout or the tag cap. Changing tombstone retention or the ordering rule
   also requires a way for clients with old cursors to recover missed deletions.
 
+- **Amended (Codex r1).**
+  - Enforced writes check the admitting grant under the same advisory lock as withdrawal, before locking the
+    account row and reserving a sequence. A revoked or replaced grant gets the existing consent refusal.
+    Both erasure routes skip this grant check so users can erase data after withdrawal.
+  - Dry-run and live merges refuse a source with tags, logs or sync state. The transaction locks the
+    source before checking, so an in-flight write cannot slip past the guard. Hydration has no transfer policy
+    and erasing the source would otherwise discard its history.
+  - Revision zero is setup only. Restore requires the tombstone revision, and tag erasure requires the last
+    seen live revision. These checks keep delayed setup retries from reviving a tombstone and old delete retries
+    from erasing a restored tag.
+  - Migration 0104 seeds one database-wide sync generation. Version-two change cursors include it, and
+    a legacy, stale or ahead-of-head cursor requires a fresh snapshot. During a restore, rotate the generation
+    and reapply the archived hydration tombstones before reopening traffic. This prevents a rewound sequence
+    from hiding new writes and a restored copy from returning erased values.
+
 ## D391 — A versioned daily hydration guide from body mass and sweat (M11 Hydration A, owner 2026-12-07)
 
 - **Context.** The app needs the components of the daily guide and the same base calculation offline. The source

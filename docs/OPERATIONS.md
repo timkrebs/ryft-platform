@@ -4909,6 +4909,10 @@ workout under different ids; new syncs fold them on their own, but there is no C
 way the kept account uses; if both identities should open it, they link Apple to the
 email account in the app (Supabase **manual linking**, `SUPABASE.md`).
 
+Both the dry run and live merge return `409` when the source holds hydration tags, drink logs or sync state.
+This includes tombstones and applies with `--force`. The source account keeps its hydration history until a
+transfer policy is available.
+
 **Imported training history and a merge.** The app derives the training import's ids from the
 account's id (API.md → `POST /v1/train/import` → For the app). The merge moves imported
 sessions and plans with the ids they have; an import of the same file into the kept account
@@ -5977,6 +5981,42 @@ There is no dump job of RYFT's own. Before restoring a backup:
 
    A notice per account and provider, or none. api's next tick sends the events, and scoring rescores
    the days.
+
+**Hydration** (D390). Keep client traffic and application writes closed from the pre-restore exports through
+the database repairs. With step 1, use `psql` on the database being replaced to export all hydration tombstones
+to a private local CSV. The file contains record keys and deletion metadata. The combined export uses one
+snapshot and includes tombstones for drinks and stickers erased after the selected backup.
+
+```sql
+\copy (SELECT 'tag' AS kind, user_id, tag_id AS id, revision, deleted_at FROM public.hydration_tags WHERE deleted_at IS NOT NULL UNION ALL SELECT 'log', user_id, client_log_id, revision, deleted_at FROM public.hydration_logs WHERE deleted_at IS NOT NULL) TO 'hydration-tombstones.csv' WITH (FORMAT csv, HEADER true)
+```
+
+On the restored database, after reimporting `deleted_users` and applying migration 0104, run the following
+as the migration owner in one `psql` session from the repository root. Keep traffic closed through any service
+roll in step 4. If the source predates migration 0104, skip the two `\copy` commands and run the repair with the
+empty temporary table to rotate the generation.
+
+```sql
+\set ON_ERROR_STOP on
+BEGIN;
+CREATE TEMP TABLE hydration_restore_tombstones (
+    kind text NOT NULL CHECK (kind IN ('tag', 'log')),
+    user_id uuid NOT NULL,
+    id uuid NOT NULL,
+    revision int NOT NULL CHECK (revision > 0),
+    deleted_at timestamptz NOT NULL,
+    PRIMARY KEY (kind, user_id, id)
+) ON COMMIT DROP;
+\copy hydration_restore_tombstones (kind, user_id, id, revision, deleted_at) FROM 'hydration-tombstones.csv' WITH (FORMAT csv, HEADER true)
+\i scripts/sql/hydration_restore_tombstones.sql
+COMMIT;
+```
+
+The repair rotates the change-feed generation and applies the exported erasures for accounts present in the
+copy and absent from `deleted_users`. An absent row, a live row or a tombstone with an older revision becomes
+a cleared tombstone at `greatest(copy revision + 1, CSV revision)` with a fresh account change sequence. The
+first repair for an account creates its sync state if needed. Reopen traffic after the repair commits and the
+other restore steps are complete. Remove the local CSV once the restore is verified.
 
 **Restore drill, monthly** (Pro): **GCP → 14a.7** (D239). It replaces the drill that stood here:
 its copy is connected to nothing, so no service and no smoke runs against it.

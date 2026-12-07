@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/timkrebs/ryft/internal/model"
 )
@@ -27,23 +29,23 @@ func TestHydrationWritesAndChanges(t *testing.T) {
 	user, other := applyUser(t, st), applyUser(t, st)
 	id := uuid.New()
 	tag := model.HydrationTagInput{Revision: new(0), Name: "  Bottle  ", VolumeML: 500, DrinkType: "water", DefaultMode: "ask_half"}
-	got, created, err := st.PutHydrationTag(ctx, user, id, tag)
+	got, created, err := st.PutHydrationTag(ctx, user, nil, id, tag)
 	if err != nil || !created || *got.Name != "Bottle" || got.Revision != 1 {
 		t.Fatalf("create tag: %+v, %v, %v", got, created, err)
 	}
-	if _, created, err := st.PutHydrationTag(ctx, user, id, tag); err != nil || created {
+	if _, created, err := st.PutHydrationTag(ctx, user, nil, id, tag); err != nil || created {
 		t.Fatalf("tag replay: %v, %v", created, err)
 	}
 	if _, err := st.HydrationTag(ctx, other, id); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("foreign tag: %v", err)
 	}
 	tag.VolumeML++
-	if _, _, err := st.PutHydrationTag(ctx, user, id, tag); !errors.Is(err, ErrHydrationRevision) {
+	if _, _, err := st.PutHydrationTag(ctx, user, nil, id, tag); !errors.Is(err, ErrHydrationRevision) {
 		t.Fatalf("conflicting tag: %v", err)
 	}
 	in := hydrationTestLog(t)
 	in.TagID = &id
-	log, created, err := st.CreateHydrationLog(ctx, user, in)
+	log, created, err := st.CreateHydrationLog(ctx, user, nil, in)
 	if err != nil || !created || *log.LocalDate != "2026-12-08" ||
 		log.LoggedAt.Format(time.RFC3339) != in.LoggedAt.Format(time.RFC3339) {
 		t.Fatalf("create log: %+v, %v, %v", log, created, err)
@@ -51,38 +53,38 @@ func TestHydrationWritesAndChanges(t *testing.T) {
 	patch := model.HydrationLogPatch{Revision: new(1)}
 	patch.VolumeML.Set, patch.VolumeML.Value = true, new(250)
 	patch.CaffeineMG.Set = true
-	if _, err := st.PatchHydrationLog(ctx, other, in.ClientLogID, patch); !errors.Is(err, ErrNotFound) {
+	if _, err := st.PatchHydrationLog(ctx, other, nil, in.ClientLogID, patch); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("foreign log: %v", err)
 	}
-	log, err = st.PatchHydrationLog(ctx, user, in.ClientLogID, patch)
+	log, err = st.PatchHydrationLog(ctx, user, nil, in.ClientLogID, patch)
 	if err != nil || *log.VolumeML != 250 || log.CaffeineMG != nil || *log.EffectiveHydrationML != 250 {
 		t.Fatalf("patch: %+v, %v", log, err)
 	}
-	if _, err := st.PatchHydrationLog(ctx, user, in.ClientLogID, patch); !errors.Is(err, ErrHydrationRevision) {
+	if _, err := st.PatchHydrationLog(ctx, user, nil, in.ClientLogID, patch); !errors.Is(err, ErrHydrationRevision) {
 		t.Fatalf("stale revision: %v", err)
 	}
-	replay, created, err := st.CreateHydrationLog(ctx, user, in)
+	replay, created, err := st.CreateHydrationLog(ctx, user, nil, in)
 	if err != nil || created || replay.Revision != 2 || *replay.VolumeML != 250 {
 		t.Fatalf("replay after patch: %+v, %v, %v", replay, created, err)
 	}
 	conflict := in
 	conflict.VolumeML++
-	if _, _, err := st.CreateHydrationLog(ctx, user, conflict); !errors.Is(err, ErrHydrationConflict) {
+	if _, _, err := st.CreateHydrationLog(ctx, user, nil, conflict); !errors.Is(err, ErrHydrationConflict) {
 		t.Fatalf("conflicting replay: %v", err)
 	}
 	sampleID := uuid.New()
 	samplePatch := model.HydrationLogPatch{Revision: new(2)}
 	samplePatch.HealthKitSampleUUID.Set, samplePatch.HealthKitSampleUUID.Value = true, &sampleID
-	withSample, err := st.PatchHydrationLog(ctx, user, in.ClientLogID, samplePatch)
+	withSample, err := st.PatchHydrationLog(ctx, user, nil, in.ClientLogID, samplePatch)
 	if err != nil || withSample.HealthKitSampleUUID == nil || *withSample.HealthKitSampleUUID != sampleID {
 		t.Fatalf("set sample UUID: %v", err)
 	}
 	samplePatch.Revision, samplePatch.HealthKitSampleUUID.Value = new(3), nil
-	withoutSample, err := st.PatchHydrationLog(ctx, user, in.ClientLogID, samplePatch)
+	withoutSample, err := st.PatchHydrationLog(ctx, user, nil, in.ClientLogID, samplePatch)
 	if err != nil || withoutSample.HealthKitSampleUUID != nil || *withoutSample.VolumeML != 250 {
 		t.Fatalf("clear sample UUID while keeping volume: %v", err)
 	}
-	if err := st.DeleteHydrationTag(ctx, user, id); err != nil {
+	if err := st.DeleteHydrationTag(ctx, user, id, 1); err != nil {
 		t.Fatal(err)
 	}
 	days, err := st.HydrationDays(ctx, user, "2026-12-07", "2026-12-08")
@@ -94,10 +96,10 @@ func TestHydrationWritesAndChanges(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := st.CreateHydrationLog(ctx, user, in); !errors.Is(err, ErrHydrationConflict) {
+	if _, _, err := st.CreateHydrationLog(ctx, user, nil, in); !errors.Is(err, ErrHydrationConflict) {
 		t.Fatalf("tombstone create: %v", err)
 	}
-	if _, err := st.PatchHydrationLog(ctx, user, in.ClientLogID, patch); !errors.Is(err, ErrHydrationConflict) {
+	if _, err := st.PatchHydrationLog(ctx, user, nil, in.ClientLogID, patch); !errors.Is(err, ErrHydrationConflict) {
 		t.Fatalf("tombstone patch: %v", err)
 	}
 	page, err := st.HydrationChanges(ctx, user, "", 1)
@@ -114,14 +116,19 @@ func TestHydrationWritesAndChanges(t *testing.T) {
 	if err != nil || empty.NextCursor != page.NextCursor || empty.HasMore || len(empty.Logs)+len(empty.Tags) != 0 {
 		t.Fatalf("unchanged page: %+v, %v", empty, err)
 	}
-	if got, created, err := st.PutHydrationTag(ctx, user, id, tag); err != nil || !created || got.Revision != 3 {
-		t.Fatalf("revived tag: %+v, %v, %v", got, created, err)
+	if _, _, err := st.PutHydrationTag(ctx, user, nil, id, tag); !errors.Is(err, ErrHydrationTagDeleted) {
+		t.Fatalf("setup on deleted tag: %v", err)
+	}
+	restore := tag
+	restore.Revision = new(2)
+	if got, err := st.RestoreHydrationTag(ctx, user, nil, id, restore); err != nil || got.Revision != 3 {
+		t.Fatalf("restored tag revision = %d, err = %v", got.Revision, err)
 	}
 	in.ClientLogID = uuid.New()
 	if err := st.DeleteHydrationLog(ctx, user, in.ClientLogID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CreateHydrationLog(ctx, user, in); !errors.Is(err, ErrHydrationConflict) {
+	if _, _, err := st.CreateHydrationLog(ctx, user, nil, in); !errors.Is(err, ErrHydrationConflict) {
 		t.Fatalf("unknown log tombstone: %v", err)
 	}
 }
@@ -132,17 +139,17 @@ func TestHydrationExportAndErasure(t *testing.T) {
 	user := applyUser(t, st)
 	tag := model.HydrationTagInput{Revision: new(0), Name: "Bottle", VolumeML: 500, DrinkType: "water", DefaultMode: "instant"}
 	for range 100 {
-		if _, _, err := st.PutHydrationTag(ctx, user, uuid.New(), tag); err != nil {
+		if _, _, err := st.PutHydrationTag(ctx, user, nil, uuid.New(), tag); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := st.PutHydrationTag(ctx, user, uuid.New(), tag); !errors.Is(err, ErrHydrationTagLimit) {
+	if _, _, err := st.PutHydrationTag(ctx, user, nil, uuid.New(), tag); !errors.Is(err, ErrHydrationTagLimit) {
 		t.Fatalf("cap: %v", err)
 	}
 	first, second := hydrationTestLog(t), hydrationTestLog(t)
 	first.ClientLogID, second.ClientLogID = uuid.MustParse("00000000-0000-4000-8000-000000000001"), uuid.MustParse("00000000-0000-4000-8000-000000000002")
 	for _, in := range []model.HydrationLogInput{second, first} {
-		if _, _, err := st.CreateHydrationLog(ctx, user, in); err != nil {
+		if _, _, err := st.CreateHydrationLog(ctx, user, nil, in); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -157,6 +164,10 @@ func TestHydrationExportAndErasure(t *testing.T) {
 	if err != nil || page.Tags != nil || len(page.Logs) != 1 || page.Logs[0].ClientLogID != second.ClientLogID || page.NextAfter != nil {
 		t.Fatalf("second export page: %+v, %v", page, err)
 	}
+	var generation uuid.UUID
+	if err := pool.QueryRow(ctx, "SELECT generation FROM hydration_sync_generation").Scan(&generation); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.DeleteUser(ctx, user); err != nil {
 		t.Fatal(err)
 	}
@@ -165,6 +176,10 @@ func TestHydrationExportAndErasure(t *testing.T) {
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM "+table+" WHERE user_id=$1", user).Scan(&count); err != nil || count != 0 {
 			t.Fatalf("%s after account deletion: %d, %v", table, count, err)
 		}
+	}
+	var afterErase uuid.UUID
+	if err := pool.QueryRow(ctx, "SELECT generation FROM hydration_sync_generation").Scan(&afterErase); err != nil || afterErase != generation {
+		t.Fatalf("global sync generation changed on account deletion: %v", err)
 	}
 }
 
@@ -205,13 +220,13 @@ func TestHydrationChangesCannotSkipConcurrentWrites(t *testing.T) {
 	tagDone, logDone := make(chan error, 1), make(chan error, 1)
 	tagID, input := uuid.New(), hydrationTestLog(t)
 	go func() {
-		_, _, err := st.PutHydrationTag(ctx, user, tagID, model.HydrationTagInput{
+		_, _, err := st.PutHydrationTag(ctx, user, nil, tagID, model.HydrationTagInput{
 			Revision: new(0), Name: "Bottle", VolumeML: 500, DrinkType: "water", DefaultMode: "instant"})
 		tagDone <- err
 	}()
 	wait("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event='advisory' AND query LIKE 'INSERT INTO hydration_tags%')")
 	go func() {
-		_, _, err := st.CreateHydrationLog(ctx, user, input)
+		_, _, err := st.CreateHydrationLog(ctx, user, nil, input)
 		logDone <- err
 	}()
 	wait("SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'INSERT INTO hydration_sync_state%')")
@@ -234,5 +249,178 @@ func TestHydrationChangesCannotSkipConcurrentWrites(t *testing.T) {
 	page, err = st.HydrationChanges(ctx, user, page.NextCursor, 1)
 	if err != nil || page.HasMore || len(page.Logs) != 1 || page.Logs[0].ClientLogID != input.ClientLogID {
 		t.Fatalf("second committed page: %+v, %v", page, err)
+	}
+}
+
+// Codex r1 finding 1
+func TestHydrationWriteRejectsWithdrawnGrant(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	user := applyUser(t, st)
+	if err := st.GrantConsent(ctx, user, "test-policy", nil); err != nil {
+		t.Fatal(err)
+	}
+	admitted, _, err := st.GetUser(ctx, user)
+	if err != nil || admitted.Consent == nil {
+		t.Fatalf("read admitted grant: %v", err)
+	}
+	first, second := hydrationTestLog(t), hydrationTestLog(t)
+	if _, _, err := st.CreateHydrationLog(ctx, user, admitted.Consent, first); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.HydrationChanges(ctx, user, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RevokeConsent(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CreateHydrationLog(ctx, user, admitted.Consent, second); !errors.Is(err, ErrHealthKitConsentChanged) {
+		t.Errorf("create with withdrawn grant: %v", err)
+	}
+	var count int
+	if err := pool.QueryRow(ctx, "SELECT count(*) FROM hydration_logs WHERE user_id=$1 AND client_log_id=$2", user, second.ClientLogID).Scan(&count); err != nil || count != 0 {
+		t.Errorf("rejected row count = %d, err = %v", count, err)
+	}
+	var head int64
+	if err := pool.QueryRow(ctx, "SELECT last_seq FROM hydration_sync_state WHERE user_id=$1", user).Scan(&head); err != nil || head != 1 {
+		t.Errorf("head after refusal = %d, err = %v", head, err)
+	}
+	if err := st.DeleteHydrationLog(ctx, user, first.ClientLogID); err != nil {
+		t.Fatal(err)
+	}
+	deleted, err := st.HydrationChanges(ctx, user, before.NextCursor, 10)
+	if err != nil || len(deleted.Logs) != 1 || deleted.Logs[0].ClientLogID != first.ClientLogID || deleted.Logs[0].DeletedAt == nil {
+		t.Fatalf("change feed after erasure: %v", err)
+	}
+}
+
+// Codex r1 finding 4
+func TestHydrationChangesResetAfterRewind(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	user := applyUser(t, st)
+	logs := []model.HydrationLogInput{hydrationTestLog(t), hydrationTestLog(t), hydrationTestLog(t)}
+	for _, in := range logs {
+		if _, _, err := st.CreateHydrationLog(ctx, user, nil, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before, err := st.HydrationChanges(ctx, user, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM hydration_logs WHERE user_id=$1 AND change_seq>1", user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE hydration_sync_state SET last_seq=1 WHERE user_id=$1", user); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteHydrationLog(ctx, user, logs[0].ClientLogID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.HydrationChanges(ctx, user, before.NextCursor, 10); !errors.Is(err, ErrHydrationSyncReset) {
+		t.Errorf("ahead of head after rewind and new erasure: %v", err)
+	}
+	// Once the sequence catches up, only the generation can detect the rewind.
+	if _, err := pool.Exec(ctx, "UPDATE hydration_sync_generation SET generation=gen_random_uuid()"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.CreateHydrationLog(ctx, user, nil, hydrationTestLog(t)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.HydrationChanges(ctx, user, before.NextCursor, 10); !errors.Is(err, ErrHydrationSyncReset) {
+		t.Errorf("stale generation at the new head: %v", err)
+	}
+	restart, err := st.HydrationChanges(ctx, user, "", 10)
+	if err != nil || len(restart.Logs) != 2 || restart.Logs[0].DeletedAt == nil || restart.NextCursor == before.NextCursor {
+		t.Fatalf("restart includes the missed erasure: %v", err)
+	}
+}
+
+// Codex r1 finding 4
+func TestHydrationRestoreTombstones(t *testing.T) {
+	sql, err := os.ReadFile("../../../scripts/sql/hydration_restore_tombstones.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, pool := testStore(t)
+	ctx := t.Context()
+	user, absentUser := applyUser(t, st), applyUser(t, st)
+	tagID, absentID, otherID := uuid.New(), uuid.New(), uuid.New()
+	tag := model.HydrationTagInput{Revision: new(0), Name: "Bottle", VolumeML: 500, DrinkType: "water", DefaultMode: "instant"}
+	if _, _, err := st.PutHydrationTag(ctx, user, nil, tagID, tag); err != nil {
+		t.Fatal(err)
+	}
+	log := hydrationTestLog(t)
+	log.TagID = &tagID
+	if _, _, err := st.CreateHydrationLog(ctx, user, nil, log); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteHydrationLog(ctx, user, otherID); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.HydrationChanges(ctx, user, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE hydration_tags SET revision=4 WHERE user_id=$1 AND tag_id=$2", user, tagID); err != nil {
+		t.Fatal(err)
+	}
+	deleted := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	reapply := func() {
+		t.Helper()
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `CREATE TEMP TABLE hydration_restore_tombstones (
+				kind text NOT NULL CHECK (kind IN ('tag', 'log')),
+				user_id uuid NOT NULL, id uuid NOT NULL, revision int NOT NULL CHECK (revision > 0),
+				deleted_at timestamptz NOT NULL,
+				PRIMARY KEY (kind, user_id, id)) ON COMMIT DROP`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO hydration_restore_tombstones VALUES
+				('tag',$1,$4,3,$7), ('log',$1,$5,5,$7), ('log',$1,$6,2,$7),
+				('tag',$2,$8,2,$7), ('log',$3,$8,2,$7)`,
+				user, absentUser, uuid.New(), tagID, log.ClientLogID, otherID, deleted, absentID); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, string(sql))
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	reapply()
+	if _, err := st.HydrationChanges(ctx, user, before.NextCursor, 10); !errors.Is(err, ErrHydrationSyncReset) {
+		t.Errorf("restore must rotate the generation: %v", err)
+	}
+	feed, err := st.HydrationChanges(ctx, user, "", 10)
+	if err != nil || len(feed.Tags) != 1 || len(feed.Logs) != 2 {
+		t.Fatalf("restored feed counts: %v", err)
+	}
+	wantRevisions := map[uuid.UUID]int{otherID: 2, log.ClientLogID: 5}
+	for _, saved := range feed.Logs {
+		if saved.DeletedAt == nil || !saved.DeletedAt.Equal(deleted) || saved.TagID != nil || saved.LoggedAt != nil || saved.CaffeineMG != nil || saved.Revision != wantRevisions[saved.ClientLogID] {
+			t.Error("restored log must carry only tombstone data at the required revision")
+		}
+	}
+	if tag := feed.Tags[0]; tag.DeletedAt == nil || !tag.DeletedAt.Equal(deleted) || tag.Name != nil || tag.Revision != 5 {
+		t.Error("restored tag must carry only tombstone data at copy revision plus one")
+	}
+	absent, err := st.HydrationChanges(ctx, absentUser, "", 10)
+	if err != nil || len(absent.Tags) != 1 || absent.Tags[0].TagID != absentID || absent.Tags[0].DeletedAt == nil || absent.Tags[0].Revision != 2 {
+		t.Fatalf("an absent tag and sync state are recreated as a tombstone: %v", err)
+	}
+	var lastSeq, uniqueSeq int64
+	if err := pool.QueryRow(ctx, `SELECT last_seq, (SELECT count(DISTINCT seq) FROM (
+		SELECT change_seq AS seq FROM hydration_tags WHERE user_id=$1 AND change_seq>3
+		UNION ALL SELECT change_seq FROM hydration_logs WHERE user_id=$1 AND change_seq>3
+	) changes) FROM hydration_sync_state WHERE user_id=$1`, user).Scan(&lastSeq, &uniqueSeq); err != nil || lastSeq != 6 || uniqueSeq != 3 {
+		t.Fatalf("restored sequences = %d, %d, err = %v", lastSeq, uniqueSeq, err)
+	}
+	reapply()
+	if err := pool.QueryRow(ctx, "SELECT last_seq FROM hydration_sync_state WHERE user_id=$1", user).Scan(&lastSeq); err != nil || lastSeq != 6 {
+		t.Fatalf("equal tombstone revisions reserve no more sequences: %d, %v", lastSeq, err)
 	}
 }

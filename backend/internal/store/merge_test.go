@@ -265,3 +265,34 @@ func TestMergeUsers(t *testing.T) {
 		t.Fatalf("a second merge: %v", err)
 	}
 }
+
+// Codex r1 finding 2
+func TestMergeRefusesHydrationSource(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	from, to := applyUser(t, st), applyUser(t, st)
+	logID := uuid.New()
+	if err := st.DeleteHydrationLog(ctx, from, logID); err != nil {
+		t.Fatal(err)
+	}
+	before, err := st.HydrationChanges(ctx, from, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dryRun := range []bool{true, false} {
+		if _, err := st.MergeUsers(ctx, from, to, dryRun); !errors.Is(err, ErrMergeSourceHasHydration) {
+			t.Errorf("merge with dryRun=%v: %v", dryRun, err)
+		}
+		after, err := st.HydrationChanges(ctx, from, "", 10)
+		if err != nil || after.NextCursor != before.NextCursor || len(after.Logs) != 1 ||
+			after.Logs[0].ClientLogID != logID || after.Logs[0].DeletedAt == nil {
+			t.Fatalf("source tombstone changed with dryRun=%v: %v", dryRun, err)
+		}
+	}
+	if _, err := pool.Exec(ctx, "DELETE FROM hydration_logs WHERE user_id=$1", from); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.MergeUsers(ctx, from, to, false); !errors.Is(err, ErrMergeSourceHasHydration) {
+		t.Errorf("merge while only hydration sync state remains: %v", err)
+	}
+}

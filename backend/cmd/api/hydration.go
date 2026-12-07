@@ -14,7 +14,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/gate"
 	"github.com/timkrebs/ryft/internal/httpx"
@@ -33,9 +32,10 @@ func (h *handler) hydrationRoutes(mux *http.ServeMux) {
 		mux.HandleFunc(method+" "+hydrationPrefix+path, h.hydrationAccess(fn))
 	}
 	register("PUT", "/tags/{id}", h.putHydrationTag)
+	register("POST", "/tags/{id}/restore", h.restoreHydrationTag)
 	register("GET", "/tags/{id}", hydrationByID(h.st.HydrationTag))
 	register("GET", "/tags", h.listHydrationTags)
-	register("DELETE", "/tags/{id}", hydrationDelete(h.st.DeleteHydrationTag))
+	register("DELETE", "/tags/{id}", h.deleteHydrationTag)
 	register("POST", "/logs", h.createHydrationLog)
 	register("PATCH", "/logs/{id}", h.patchHydrationLog)
 	register("DELETE", "/logs/{id}", hydrationDelete(h.st.DeleteHydrationLog))
@@ -62,11 +62,7 @@ func (h *handler) hydrationAccess(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
-			consent := h.beta
-			if consent.Consent == config.ModeWarn {
-				consent.Consent = config.ModeOn
-			}
-			if !gate.Consent(w, r, consent, user, "api") {
+			if !gate.Consent(w, r, h.writeConsentBeta(), user, "api") {
 				return
 			}
 		}
@@ -90,11 +86,21 @@ func hydrationAnswer(w http.ResponseWriter, r *http.Request, status int, out any
 		httpx.WriteCodedError(w, r, http.StatusConflict, model.CodeHydrationConflict, "hydration log conflicts with a saved record")
 	case errors.Is(err, store.ErrHydrationTagLimit):
 		httpx.WriteCodedError(w, r, http.StatusConflict, model.CodeHydrationTagLimit, "hydration tag limit reached")
+	case errors.Is(err, store.ErrHydrationTagDeleted):
+		httpx.WriteCodedError(w, r, http.StatusConflict, model.CodeHydrationTagDeleted, "hydration tag was deleted")
+	case errors.Is(err, store.ErrHydrationSyncReset):
+		httpx.WriteCodedError(w, r, http.StatusConflict, model.CodeHydrationSyncReset, "hydration sync reset required")
 	case errors.Is(err, context.DeadlineExceeded):
 		httpx.Fail(w, r, context.DeadlineExceeded)
 	default:
 		// Constraint details and driver errors can quote submitted values.
 		httpx.Fail(w, r, errors.New("hydration store operation failed"))
+	}
+}
+
+func (h *handler) hydrationWriteAnswer(w http.ResponseWriter, r *http.Request, status int, out any, err error) {
+	if !h.recoveryConsentChanged(w, r, err) {
+		hydrationAnswer(w, r, status, out, err)
 	}
 }
 
@@ -170,9 +176,33 @@ func (h *handler) putHydrationTag(w http.ResponseWriter, r *http.Request) {
 	id, ok := hydrationID(w, r)
 	var in model.HydrationTagInput
 	if ok && readHydrationBody(w, r, &in) {
-		out, created, err := h.st.PutHydrationTag(r.Context(), userOf(r).ID, id, in)
-		hydrationAnswer(w, r, hydrationWriteStatus(created), out, err)
+		out, created, err := h.st.PutHydrationTag(r.Context(), userOf(r).ID, h.recoveryGrant(r), id, in)
+		h.hydrationWriteAnswer(w, r, hydrationWriteStatus(created), out, err)
 	}
+}
+
+func (h *handler) restoreHydrationTag(w http.ResponseWriter, r *http.Request) {
+	id, ok := hydrationID(w, r)
+	var in model.HydrationTagInput
+	if ok && readHydrationBody(w, r, &in) {
+		out, err := h.st.RestoreHydrationTag(r.Context(), userOf(r).ID, h.recoveryGrant(r), id, in)
+		h.hydrationWriteAnswer(w, r, http.StatusOK, out, err)
+	}
+}
+
+func (h *handler) deleteHydrationTag(w http.ResponseWriter, r *http.Request) {
+	id, ok := hydrationID(w, r)
+	if !ok {
+		return
+	}
+	q, queryErr := hydrationQuery(r.URL.RawQuery, "revision")
+	revision, err := strconv.ParseUint(q.Get("revision"), 10, 31)
+	if queryErr != nil || err != nil || revision == 0 {
+		hydrationAnswer(w, r, 0, nil, store.ErrHydrationInvalid)
+		return
+	}
+	err = h.st.DeleteHydrationTag(r.Context(), userOf(r).ID, id, int(revision))
+	hydrationAnswer(w, r, http.StatusNoContent, nil, err)
 }
 
 func (h *handler) listHydrationTags(w http.ResponseWriter, r *http.Request) {
@@ -183,8 +213,8 @@ func (h *handler) listHydrationTags(w http.ResponseWriter, r *http.Request) {
 func (h *handler) createHydrationLog(w http.ResponseWriter, r *http.Request) {
 	var in model.HydrationLogInput
 	if readHydrationBody(w, r, &in) {
-		out, created, err := h.st.CreateHydrationLog(r.Context(), userOf(r).ID, in)
-		hydrationAnswer(w, r, hydrationWriteStatus(created), out, err)
+		out, created, err := h.st.CreateHydrationLog(r.Context(), userOf(r).ID, h.recoveryGrant(r), in)
+		h.hydrationWriteAnswer(w, r, hydrationWriteStatus(created), out, err)
 	}
 }
 
@@ -192,8 +222,8 @@ func (h *handler) patchHydrationLog(w http.ResponseWriter, r *http.Request) {
 	id, ok := hydrationID(w, r)
 	var in model.HydrationLogPatch
 	if ok && readHydrationBody(w, r, &in) {
-		out, err := h.st.PatchHydrationLog(r.Context(), userOf(r).ID, id, in)
-		hydrationAnswer(w, r, http.StatusOK, out, err)
+		out, err := h.st.PatchHydrationLog(r.Context(), userOf(r).ID, h.recoveryGrant(r), id, in)
+		h.hydrationWriteAnswer(w, r, http.StatusOK, out, err)
 	}
 }
 

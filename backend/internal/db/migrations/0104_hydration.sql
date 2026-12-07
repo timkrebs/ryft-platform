@@ -1,4 +1,11 @@
 -- D390: account-owned hydration records and their commit-ordered change sequence.
+-- All accounts share the generation, including accounts with no writes yet.
+CREATE TABLE public.hydration_sync_generation (
+    singleton boolean PRIMARY KEY DEFAULT true CHECK (singleton),
+    generation uuid NOT NULL DEFAULT gen_random_uuid()
+);
+INSERT INTO public.hydration_sync_generation DEFAULT VALUES;
+
 CREATE TABLE public.hydration_sync_state (
     user_id uuid PRIMARY KEY REFERENCES public.users(id) ON DELETE CASCADE,
     last_seq bigint NOT NULL CHECK (last_seq > 0)
@@ -64,13 +71,14 @@ CREATE INDEX hydration_logs_export ON public.hydration_logs(user_id, logged_at, 
 ALTER TABLE public.hydration_tags ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.hydration_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.hydration_sync_state ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.hydration_sync_generation ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON public.hydration_tags, public.hydration_logs, public.hydration_sync_state FROM PUBLIC;
+REVOKE ALL ON public.hydration_tags, public.hydration_logs, public.hydration_sync_state, public.hydration_sync_generation FROM PUBLIC;
 DO $$
 DECLARE role_name text;
 BEGIN
     FOR role_name IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated', 'service_role') LOOP
-        EXECUTE format('REVOKE ALL ON public.hydration_tags, public.hydration_logs, public.hydration_sync_state FROM %I', role_name);
+        EXECUTE format('REVOKE ALL ON public.hydration_tags, public.hydration_logs, public.hydration_sync_state, public.hydration_sync_generation FROM %I', role_name);
     END LOOP;
 END $$;
 
@@ -78,7 +86,9 @@ CREATE POLICY hydration_tags_api ON public.hydration_tags TO ryft_api USING (tru
 CREATE POLICY hydration_logs_api ON public.hydration_logs TO ryft_api USING (true) WITH CHECK (true);
 CREATE POLICY hydration_sync_state_api ON public.hydration_sync_state TO ryft_api USING (true) WITH CHECK (true);
 GRANT SELECT, INSERT, UPDATE ON public.hydration_tags, public.hydration_logs, public.hydration_sync_state TO ryft_api;
--- The users foreign keys cascade on account deletion.
+CREATE POLICY hydration_sync_generation_api ON public.hydration_sync_generation FOR SELECT TO ryft_api USING (true);
+GRANT SELECT ON public.hydration_sync_generation TO ryft_api;
+-- The users foreign keys cascade on account deletion. The global generation has no account data.
 
 INSERT INTO feature_flags (key, enabled, rollout_pct) VALUES ('hydration.enabled', true, 0)
 ON CONFLICT (key) DO NOTHING;

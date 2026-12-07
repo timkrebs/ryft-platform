@@ -121,18 +121,8 @@ func (a admin) merge(w http.ResponseWriter, r *http.Request) {
 	work, cancel := httpx.Detach(ctx, deleteTimeout)
 	defer cancel()
 	res, err := a.h.st.MergeUsers(work, from, to, dryRun)
-	switch {
-	case errors.Is(err, store.ErrFromNotFound):
-		metrics.AdminRequests.WithLabelValues("invalid").Inc()
-		httpx.WriteError(w, http.StatusNotFound, "from not found")
-		return
-	case errors.Is(err, store.ErrToNotFound):
-		metrics.AdminRequests.WithLabelValues("invalid").Inc()
-		httpx.WriteError(w, http.StatusNotFound, "to not found")
-		return
-	case err != nil:
-		metrics.AdminRequests.WithLabelValues("error").Inc()
-		httpx.Fail(w, r, err)
+	if err != nil {
+		writeMergeError(w, r, err)
 		return
 	}
 	ans.Tables, ans.Consent, ans.BetaAccess = res.Tables, res.Consent, res.BetaAccess
@@ -179,6 +169,23 @@ func (a admin) merge(w http.ResponseWriter, r *http.Request) {
 	metrics.AdminRequests.WithLabelValues("ok").Inc()
 	a.info(r, "accounts merged", "from", ans.From.ShortID, "into", ans.To.ShortID, "moved", moved)
 	httpx.WriteJSON(w, 200, ans)
+}
+
+func writeMergeError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, store.ErrFromNotFound):
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteError(w, http.StatusNotFound, "from not found")
+	case errors.Is(err, store.ErrToNotFound):
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteError(w, http.StatusNotFound, "to not found")
+	case errors.Is(err, store.ErrMergeSourceHasHydration):
+		metrics.AdminRequests.WithLabelValues("invalid").Inc()
+		httpx.WriteError(w, http.StatusConflict, "merge is unavailable for the source account while it has hydration records")
+	default:
+		metrics.AdminRequests.WithLabelValues("error").Inc()
+		httpx.Fail(w, r, err)
+	}
 }
 
 // rescoreRange is to's local days from the first moved record to today, at

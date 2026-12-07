@@ -136,7 +136,9 @@ not on the message. Closed enum:
 | `precondition_failed` | `412` | A condition on `PUT` or `DELETE /v1/users/goal-profile` failed (D381). **Nothing was written.** `current` is present when the account can read the goal profile. See [Conditional writes](#training-to-nutrition-coaching) for retry guidance. |
 | `hydration_tag_limit` | `409` | The account already has 100 live tags. Offer to delete one before setting up another. |
 | `hydration_conflict` | `409` | A log create reused an ID with different create fields, or a create or patch targeted a tombstone. Refresh `GET /v1/hydration/changes` before resolving the queued write. |
-| `revision_conflict` | `409` | A tag put or log patch used a stale revision, or a tag setup conflicts with an existing live setup. Reload the server record before retrying an edit. |
+| `revision_conflict` | `409` | A tag put, restore or delete, or a log patch, conflicts with the saved revision or fields. Refresh the change feed before retrying an edit, restore or delete. |
+| `hydration_tag_deleted` | `409` | A revision-zero tag setup targeted a tombstone. Refresh the change feed and use the explicit restore route if the user wants to set up the sticker again. |
+| `hydration_sync_reset` | `409` | The change-feed cursor is from an old format or generation, or its sequence is ahead of the account's head. Drop the server mirror, keep unsent writes and read the change feed without `since`. |
 
 `request_id` equals the `X-Request-ID` response header. It is present on every error the
 services produce; decode it as optional anyway (a proxy in front may answer on its own).
@@ -268,14 +270,14 @@ A build that does not know them reads them as no `code`: `403` as a built-in ref
 | --- | --- | --- | --- |
 | `400` | — | Malformed JSON (a raw 0x00 byte in the body included), unknown body field (in `POST /v1/train/import` also `origin` and `import_source` on a session), malformed date / UUID in query or path, a path or query holding `%00` or bytes that are not UTF-8 | Fix the request: sent again unchanged it fails the same way. A client bug, not for the user to fix; log `request_id`. Do not retry. |
 | `401` | — | The token is missing, malformed, expired, not signed by the project, or not a signed-in user's token, or the account was deleted (checked before routing, so any `/v1/*` path). `/v1/admin/*` has its own rules (Admin routes → Who may call): there a `401` also means a valid token that is not an operator's. | Refresh the session and send the request again once; a second `401` means sign in again (Authentication). A `503` is never a reason to sign out. |
-| `403` | `ai_consent_required`, `plus_required`, `invite_required`, `consent_required`, `import_not_enabled`, `app_attest_required`, `mfa_required`, or none | Changing a built-in exercise, plan or behavior; and the `code`s of the table above: `invite_required` (no beta access), `consent_required` (sync, import, a connection's start or confirm, since D338 the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` (the Train `DELETE`s and reads are not refused for consent), a recovery check-in or a session RPE without consent to the current policy; since D306, a `PATCH /v1/me` that sets `sex` or `weight_kg` to a value without consent to a policy version that names them; a `null` is never refused, D316; D336, `GET /v1/age` without a consent to a version that names RYFT Age), `import_not_enabled` (the import is off for the account), `app_attest_required` (under `APP_ATTEST=on`, no valid app token); on `/v1/admin/*` only: `mfa_required` (no recent second factor), or no `code` for a route that needs the admin key | Without a `code` the target is a built-in: do not retry, drop the edit. With a `code`, act on it as in the `code` table: `invite_required` shows the invite screen, `consent_required` the consent screen and then sends again, `import_not_enabled` hides the import, `app_attest_required` gets a new app token and sends again once, keeping a refused write queued (never "drop the edit"). `mfa_required` is never sent to the app: the operator's page runs the TOTP challenge and sends again. Meal recognition may answer `ai_consent_required`. |
+| `403` | `ai_consent_required`, `plus_required`, `invite_required`, `consent_required`, `import_not_enabled`, `app_attest_required`, `mfa_required`, or none | Changing a built-in exercise, plan or behavior; and the `code`s of the table above: `invite_required` (no beta access), `consent_required` (sync, import, a connection's start or confirm, since D338 the six Train writes `POST /v1/exercises`, `PATCH /v1/exercises/{id}`, `PUT /v1/plans/{id}`, `POST /v1/plans/{id}/enroll`, `PUT /v1/sessions/{id}`, `POST /v1/sessions/{id}/complete` (the Train `DELETE`s and reads are not refused for consent), a recovery check-in or a session RPE without consent to the current policy; since D306, a `PATCH /v1/me` that sets `sex` or `weight_kg` to a value without consent to a policy version that names them; a `null` is never refused, D316; D336, `GET /v1/age` without a consent to a version that names RYFT Age), `import_not_enabled` (the import is off for the account), `app_attest_required` (under `APP_ATTEST=on`, no valid app token); on `/v1/admin/*` only: `mfa_required` (no recent second factor), or no `code` for a route that needs the admin key | Without a `code` the target is a built-in: do not retry, drop the edit. With a `code`, act on it as in the `code` table: `invite_required` shows the invite screen, `consent_required` the consent screen and then sends again, `import_not_enabled` hides the import, `app_attest_required` gets a new app token and sends again once, keeping a refused write queued (never "drop the edit"). `mfa_required` is never sent to the app: the operator's page runs the TOTP challenge and sends again. Meal recognition may answer `ai_consent_required`. Hydration writes also answer `consent_required` if the admitting grant changed while the request was in progress. |
 | `404` | `app_attest_key_unknown`, `unknown_provider`, or none | Resource does not exist or is not the user's (`/v1/workouts/{id}`, exercises, plans, sessions), or unknown route or method; `POST /v1/app-attest/token` only: `app_attest_key_unknown` (the `key_id` is not one of the account's keys); `POST /v1/me/connections/{provider}/start` and `/confirm` only: `unknown_provider` (the provider is not served or not enabled for the account) | Branch on the `code` first. `app_attest_key_unknown`: drop the `key_id`, attest a new key, then get a token. `unknown_provider`: hide that provider's Connect entry. Without a `code` the resource is gone or not the user's: do not retry, drop the local reference and refresh the list. An unknown route or method is a `404` too: the app is newer than the server (on `POST /v1/app-attest/challenge`: App Attest is not live, send no app token). **Exception, the recovery writes and status** (`PUT /v1/recovery/checkins/{date}`, `GET /v1/recovery/status`, `PUT /v1/workouts/{id}/rpe`; served from 2026-11-27 behind `recovery.checkin`): a `404` without a `code` there means the feature is off for the account or the server is older: hide it, and never drop the workout or other local data. **The same for `GET /v1/age`** (RYFT Age, D336, behind `age.enabled`): hide it. **The same for `GET /v1/coach/brief`** (the daily brief, D358, behind `today.recommendation`, not served yet): a `404` without a `code` hides the card and the Why sheet, and drops nothing local; on `GET /v1/coach/decisions` it only means a server older than the implementation: hide the history. **Hydration (D390, not served yet).** If the feature is unavailable, hide it and keep all local data and queued writes. A tag lookup during a scan with Hydration available offers setup on `404`. A resource `404` never erases a local copy. |
-| `409` | `hydration_tag_limit`, `hydration_conflict`, `revision_conflict`, `recognition_not_open`, `plus_other_account`, `plus_unlinked`, `plus_purchase_not_found`, `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection); `POST /v1/me/plus/transactions` only: `plus_other_account`, `plus_unlinked` and `plus_purchase_not_found` (Apple knows no such subscription; D365). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` is never sent to the app. The three Plus codes: as in the code table (Errors → RYFT Plus); `finish()` the transaction, don't resend it. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. Meal recognition may answer `recognition_not_open`. Hydration uses its three conflict codes from the code table. |
+| `409` | `hydration_tag_limit`, `hydration_conflict`, `revision_conflict`, `hydration_tag_deleted`, `hydration_sync_reset`, `recognition_not_open`, `plus_other_account`, `plus_unlinked`, `plus_purchase_not_found`, `connection_limit`, `connect_ticket_invalid`, `consent_changed`, `merge_has_connections`, or none | Connections only: `connection_limit` (the provider's user cap is full) and `connect_ticket_invalid` (a confirm's ticket is unknown or another account's); `POST /v1/me/consent` only: `consent_changed` (another grant or a withdrawal was recorded after the request read the account; nothing recorded, D319); `/v1/admin/*` only: `merge_has_connections` (the merge's source account holds a connection); `POST /v1/me/plus/transactions` only: `plus_other_account`, `plus_unlinked` and `plus_purchase_not_found` (Apple knows no such subscription; D365). Without a `code`: the id is taken by another user's or a built-in exercise, plan or behavior (`POST /v1/exercises`, `POST /v1/behaviors`, `PUT /v1/plans/{id}`; a `PUT /v1/plans/{id}` can also mean that a day's or a plan exercise's id is taken); completing a discarded session. **`PUT /v1/sessions/{id}`**: the server has newer sets — the body is then the server's `Session`, not the error shape. | Branch on the `code` first. `connection_limit`: say the provider is full, no automatic retry. `connect_ticket_invalid`: read `GET /v1/me/connections`, else start again. `consent_changed`: read `GET /v1/me`; if its `consent` still does not match the policy in force, the user agrees again (no automatic resend). `merge_has_connections` is never sent to the app. The three Plus codes: as in the code table (Errors → RYFT Plus); `finish()` the transaction, don't resend it. Without a `code`: do not resend unchanged. An id that is taken: create the item again under new UUIDs, for the document and for its children. `PUT /v1/sessions/{id}`: the body is the server's `Session`; merge it with the local copy by set id (the later `updated_at` wins per set) and `PUT` the result. Completing a discarded session: treat it as discarded. Meal recognition may answer `recognition_not_open`. For Hydration, follow the code table. The admin merge also refuses a source with hydration records with a plain `409`. |
 | `410` | `connect_expired` | `POST /v1/me/connections/{provider}/confirm` only (Connections): more than 10 minutes after the callback (a repeat of a confirm that worked included); the grant waiting for it is dropped. | Do not resend it. Read `GET /v1/me/connections`: connected, done; not connected, start again. |
 | `412` | `precondition_failed` | The condition on `PUT` or `DELETE /v1/users/goal-profile` failed. `current` is present when the account can read the goal profile. | If `current` is present, show what changed and ask before retrying. If absent, do not resend. Offer unconditional opt-out if the user still wants to erase the profile. |
 | `413` | — | Request body over the limit (32 MiB for `POST /v1/sync`, 1 MiB for `POST /v1/train/import`, 5 MiB for `POST /v1/nutrition/recognition/image`, 256 KiB for `PUT /v1/sessions/{id}` and `PUT /v1/plans/{id}`, 64 KiB otherwise). | Do not resend unchanged. `POST /v1/sync`: send smaller pages. Anywhere else the app broke a limit it knows: split or shorten the request. |
 | `415` | — | A coaching relay fixture sends a missing, repeated or unsupported `Content-Type`. | Send one `Content-Type` matching the body. Use JSON for Garmin or JSON or form encoding for Suunto. |
-| `422` | `image_unsupported`, `app_attest_challenge_invalid`, `app_attest_invalid`, or none | Well-formed but invalid: out-of-range value, unknown or missing enum parameter (`range`, `metric`; an enum parameter holding `%00` is `400`: the URL is refused before the parameter is read), `from > to` (`GET /v1/coach/decisions` too), recompute range over 400 days (`GET /v1/coach/decisions` too), `GET /v1/coach/brief`'s `day` outside today − 13 … today, unknown timezone, a string in the body containing NUL (`\u0000`); `POST /v1/train/import`: an unknown `source`, over 5 plans, 50 sessions or 2 500 sets, the same id twice in the request; `PUT /v1/recovery/checkins/{date}` and `PUT /v1/workouts/{id}/rpe`: a value out of range, a wake day that does not match, older than 14 days or in the future, a hidden duplicate rated; `POST /v1/app-attest/keys` and `/token` only: `app_attest_challenge_invalid` (the challenge is unknown, used up, expired or another account's), `app_attest_invalid` (the attestation or the assertion fails a check) | Without a `code`: do not resend unchanged: show the problem to the user (a field error) or correct the value. A string with `\u0000`: strip it and send again (Errors → NUL). Not transient. `app_attest_challenge_invalid`: a new challenge, then the same step again, once. `app_attest_invalid`: drop the `key_id` and attest a new key, once. Meal recognition may answer `image_unsupported`. |
+| `422` | `image_unsupported`, `app_attest_challenge_invalid`, `app_attest_invalid`, or none | Well-formed but invalid: out-of-range value, unknown or missing enum parameter (`range`, `metric`; an enum parameter holding `%00` is `400`: the URL is refused before the parameter is read), `from > to` (`GET /v1/coach/decisions` too), recompute range over 400 days (`GET /v1/coach/decisions` too), `GET /v1/coach/brief`'s `day` outside today − 13 … today, unknown timezone, a string in the body containing NUL (`\u0000`); `POST /v1/train/import`: an unknown `source`, over 5 plans, 50 sessions or 2 500 sets, the same id twice in the request; `PUT /v1/recovery/checkins/{date}` and `PUT /v1/workouts/{id}/rpe`: a value out of range, a wake day that does not match, older than 14 days or in the future, a hidden duplicate rated; `POST /v1/app-attest/keys` and `/token` only: `app_attest_challenge_invalid` (the challenge is unknown, used up, expired or another account's), `app_attest_invalid` (the attestation or the assertion fails a check) | Without a `code`: do not resend unchanged: show the problem to the user (a field error) or correct the value. A string with `\u0000`: strip it and send again (Errors → NUL). Not transient. `app_attest_challenge_invalid`: a new challenge, then the same step again, once. `app_attest_invalid`: drop the `key_id` and attest a new key, once. Meal recognition may answer `image_unsupported`. Deleting a hydration tag requires a valid `revision` query parameter. |
 | `429` | `recognition_quota`, `import_in_progress`, or none | The per-user rate limit (see **Conventions**), a second `POST /v1/recompute` within a minute, the limits of `POST /v1/feedback` (10 a day) and `POST /v1/me/invite` (5 an hour), or a second import while one runs (`code` `import_in_progress`); `/v1/admin/*` is limited per client address instead of per user (Admin routes). api and ingest also limit each client address (20/s, bursts of 50; counted per instance, an IPv6 address by its /64) before any token is checked, on every route but the health paths; that `429` has the plain-text body `Too Many Requests` (`text/plain; charset=utf-8`, no `request_id` in the body, `X-Request-ID` in the headers as always), so do not require JSON on a `429`. | Wait `Retry-After` seconds, then send the same request again. The per-address `429` sends `Retry-After` too (the delay rounded up, at least 1, usually 1) and `X-Retry-In` (the delay as a Go duration, e.g. `37.5ms`; informative only); a `429` without `Retry-After`: wait 1 s. If the wait is longer than the app will hold (`POST /v1/feedback` after 10 in a day: up to 24 h; `POST /v1/me/invite`: up to about 12 minutes), stop and tell the user. `import_in_progress`: wait `Retry-After` (10 s) and resend unchanged. Meal recognition may answer `recognition_quota`. |
 | `500` | — | Unexpected server error. The message is always `"internal error"`; the details are in the server log under `request_id`. A database call that fails in the middle of a request is a `500`, except where the `503` row says otherwise. | Not the user's fault, maybe transient: retry later with jittered backoff, a few times at most (the first retry may be immediate), and show `request_id` if it persists. |
 | `503` | — | The server cannot answer now, always with `Retry-After` except for `GET /readyz`: the token or the account could not be loaded at the start of the request (Supabase keys or the database unreachable — **not** a sign-in problem; `Retry-After: 5`); the request ran out of time (`"request timed out"`; 5); `POST /v1/sync` could not apply its page (the database, or a concurrent sync of the same account; 5) or `POST /v1/train/import` could not finish (5); the queue is down (`POST /v1/recompute`, or the completion or edit of a session, which is already stored; 30); Apple is unreachable (`POST /v1/me/apple-authorization`; 5); the account lookup for a code bound to an email is unavailable (`POST /v1/me/invite`; 5); on `/v1/admin/*` the signing keys or the database for an admin token (5); the service is still starting (a cold start on Cloud Run, `"temporarily unavailable, send the request again"`; 5). `GET /readyz` and `GET /health/ready` answer `503` without `Retry-After` when a dependency is down. | Wait `Retry-After` seconds and send the same request again (a sync and an import are idempotent; after a `POST /v1/recompute` `503` the retry can get `429` with `Retry-After: 60`, since the minute is already used); keep the session. The `503` of the ready paths is for probes, not the app. |
@@ -6510,7 +6512,9 @@ Hydration belongs to the signed-in account. The gates follow the diary's order. 
 | 4 | Current health-data consent for `POST`, `PUT` and `PATCH` | `403 consent_required` with `CONSENT_ENFORCE=on` or `warn`. Hydration writes treat `warn` as `on`, like the diary. |
 
 Both `DELETE`s work with the flag off and without consent. Owner reads continue after a withdrawal while the flag
-is on. Withdrawal leaves the saved data in place and the goal's sweat source becomes `none`. The account export
+is on. Withdrawal leaves the saved data in place and the goal's sweat source becomes `none`. When consent is
+enforced, a write whose admitting grant was withdrawn or replaced before its transaction acquires the consent
+lock returns the gate's `403 consent_required` and stores nothing. The account export
 has the standard bearer and App Attest checks and works outside the beta, flag and consent gates.
 
 Requests and responses with bodies use JSON. Write bodies are at most 64 KiB. Malformed JSON is `400`, invalid
@@ -6550,12 +6554,17 @@ Optional `caffeine_mg` is nullable, 0–1,000 mg per full serving.
 | Revision and existing record | Answer |
 | --- | --- |
 | `0`, no tag for this account | `201 HydrationTag` |
-| `0`, the account's tag is a tombstone | `201 HydrationTag` with the new setup and a revision that continues from the tombstone |
+| `0`, the account's tag is a tombstone | `409 hydration_tag_deleted` |
 | `0`, the account has a live tag with identical fields | `200 HydrationTag` replay |
 | The current revision of a live tag | `200 HydrationTag` with the revision incremented by 1 |
-| `0` with different fields on a live tag, or a stale revision | `409 revision_conflict` |
+| `0` with different fields on a live tag, a stale revision, or a nonzero revision on a tombstone | `409 revision_conflict` |
 
-The account can have at most 100 live tags. Creating or reviving one above that cap returns `409 hydration_tag_limit`.
+The account can have at most 100 live tags. Creating or restoring one above that cap returns `409 hydration_tag_limit`.
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "code": "hydration_tag_deleted", "request_id": "00000000-0000-7000-8000-000000000417" }
+```
 
 <!-- type: model.HydrationTag -->
 ```json
@@ -6582,8 +6591,65 @@ The account can have at most 100 live tags. Creating or reviving one above that 
 }
 ```
 
-`DELETE /v1/hydration/tags/{tag_id}` returns `204` and is idempotent. Deleting an unknown ID creates no row.
-Deleting a tag leaves its drink logs intact.
+`POST /v1/hydration/tags/{tag_id}/restore` takes `HydrationTagInput` with the tombstone's revision from the change
+feed and the full preset to save. The usual write gates and tag cap apply. The matching tombstone becomes live
+at revision + 1 with a new change sequence. The response is `200 HydrationTag`. A live tag at exactly one
+revision above the supplied revision with identical fields returns the same `200` without another change.
+An unknown tag returns `404` without a `code`. Any other revision or field conflict returns `409 revision_conflict`.
+
+<!-- type: model.HydrationTagInput -->
+```json
+{
+  "revision": 2,
+  "name": "Bottle",
+  "volume_ml": 500,
+  "drink_type": "water",
+  "default_mode": "ask_half",
+  "caffeine_mg": null
+}
+```
+
+<!-- type: model.HydrationTag -->
+```json
+{
+  "tag_id": "0b4a1f48-07a1-464f-a274-8ce9b4dcdc3a",
+  "name": "Bottle",
+  "volume_ml": 500,
+  "drink_type": "water",
+  "default_mode": "ask_half",
+  "caffeine_mg": null,
+  "revision": 3,
+  "created_at": "2026-12-07T12:45:00Z",
+  "updated_at": "2026-12-07T12:45:00Z",
+  "deleted_at": null
+}
+```
+
+`DELETE /v1/hydration/tags/{tag_id}?revision=3` takes the last seen live revision as a positive 32-bit integer.
+A matching live tag becomes a tombstone and the API returns `204` with an empty body. An existing tombstone or
+unknown ID returns the same empty `204` without changing anything. A live tag at another revision returns
+`409 revision_conflict` and stays live. A missing or invalid `revision` returns `422`. The request has no body
+and works with the flag and consent off. Deleting a tag leaves its drink logs intact.
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "code": "revision_conflict", "request_id": "00000000-0000-7000-8000-000000000418" }
+```
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "request_id": "00000000-0000-7000-8000-000000000419" }
+```
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "request_id": "00000000-0000-7000-8000-000000000420" }
+```
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "code": "hydration_tag_limit", "request_id": "00000000-0000-7000-8000-000000000421" }
+```
 
 #### Drink logs
 
@@ -6660,7 +6726,15 @@ for the caller so a delayed create with that ID returns `409 hydration_conflict`
 from the beginning. Subsequent requests pass `next_cursor` unchanged as `since`. The cursor is an opaque string
 and a malformed cursor returns `422`. `limit` is 1–500 (default 200) and counts tags and logs together. The server
 pages over the two tables together in increasing account change sequence, then returns each kind in its own
-array in that order. `has_more` says whether there are more rows. `next_cursor` equals `since` when nothing changed.
+array in that order. `has_more` says whether there are more rows. For a valid `since`, `next_cursor` equals `since`
+when nothing changed. An empty `since=` is invalid. A cursor from a previous format or database generation, or a
+sequence ahead of the account's head, returns `409 hydration_sync_reset`. Drop the server mirror, retain unsent
+writes and read `/changes` without `since`. Export cursors are independent of the change feed.
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "code": "hydration_sync_reset", "request_id": "00000000-0000-7000-8000-000000000422" }
+```
 
 Deleted records appear in the feed with `deleted_at` set and their other values `null` except for their IDs and
 `revision`. Apply the deletion locally when the feed sends a tombstone. The server retains tombstones until
@@ -6703,7 +6777,7 @@ Deleted records appear in the feed with `deleted_at` set and their other values 
       "deleted_at": "2026-12-07T12:31:00Z"
     }
   ],
-  "next_cursor": "AQAAAAAAAAAH",
+  "next_cursor": "AgAAAAAAAEAAgAAAAAAAAAEAAAAAAAAABw",
   "has_more": false
 }
 ```
@@ -7236,6 +7310,15 @@ The key-only routes (`GET /v1/admin/users/{id}`, merge, resync-hint, flag writes
 D257; from the platform PR `connect/foundation`): `POST /v1/admin/users/{id}/merge-into/{to}` refuses, also with
 `force=1`, with `409` and `code` `merge_has_connections` while the account `{id}` holds any connection; the dry run
 reports the count. Ask the user to disconnect first.
+
+Both the dry run and live merge also return a plain `409` when the source has any hydration records, including
+tombstones or only sync state. `force=1` has no effect on this guard. The message is
+`merge is unavailable for the source account while it has hydration records`.
+
+<!-- type: model.APIError -->
+```json
+{ "error": "human-readable message", "request_id": "00000000-0000-7000-8000-000000000423" }
+```
 
 `PUT /v1/admin/flags/{key}` returns `400` if `allow_user_ids` contains an id with a tombstone in
 `deleted_users` (D328). The `error` is `allow_user_ids holds a deleted account: ` followed by the first deleted id
@@ -9374,6 +9457,8 @@ struct WorkoutRPEPut: Codable {   // PUT /v1/workouts/{id}/rpe
 enum HydrationDefaultMode: String, Codable { case instant, askHalf = "ask_half" }
 enum HydrationLogSource: String, Codable { case nfc, quickAdd = "quick_add", manual }
 
+// PUT sends revision 0 for setup. POST /tags/{id}/restore sends the tombstone's revision.
+// DELETE /tags/{id} puts the observed live revision in ?revision= and has no body.
 struct HydrationTagInput: Codable {
     let revision: Int
     let name: String
@@ -9440,6 +9525,7 @@ struct HydrationLogPatch: Encodable {
     var healthkitSampleUuid: UUID?? = nil
 }
 
+// On hydrationSyncReset, clear the server mirror, keep unsent writes and omit since on the next read.
 struct HydrationChanges: Codable {
     let tags: [HydrationTag]
     let logs: [HydrationLog]
@@ -9474,6 +9560,8 @@ struct HydrationExportPage: Codable {
 
 enum APIErrorCode: String, Codable {
     case hydrationTagLimit = "hydration_tag_limit"
+    case hydrationTagDeleted = "hydration_tag_deleted"
+    case hydrationSyncReset = "hydration_sync_reset"
     case hydrationConflict = "hydration_conflict"
     case revisionConflict = "revision_conflict"
     case preconditionFailed = "precondition_failed"         // 412 on a conditional goal-profile write
@@ -9536,6 +9624,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-07 | **[Hydration](#hydration) (D390, review amendments).** Adds `409 hydration_sync_reset` for pre-restore or ahead-of-head change cursors and `POST /v1/hydration/tags/{tag_id}/restore` against a tombstone revision. A setup retry on a tombstone returns `409 hydration_tag_deleted`. Tag `DELETE` now requires `?revision=N`, a pre-release change allowed because the section is still dark and has never been served. With enforcement on, a changed consent returns the existing `403 consent_required`. The admin merge refuses a hydration source in both dry runs and live runs. The error tables, JSON examples and Swift mirror cover the revised contract. |
 | 2026-12-07 | **[Hydration](#hydration) (D390–D395, implementation, not served yet). Additive.** Registers the documented hydration routes and export, seeds the rollout at 0 %, and serves `hydration_tag_limit`, `hydration_conflict` and `revision_conflict` for their documented conflicts. |
 | 2026-12-07 | **[Hydration](#hydration) (D390–D395, contract only, not served yet). Additive.** Adds account-owned sticker setup, drink logs with replay and revision checks, tombstone sync, daily and range totals, the versioned daily guide, and an account export. `GET /v1/config` gains `hydration.enabled`, seeded off by migration 0104. The contract covers the `/h/{tag_id}` universal link, the three planned `409` codes, the ten JSON shapes and their Swift mirrors. |
 | 2026-12-07 | **Meal photo withdrawal, dispatch and usage (D2).** Draft GET uses the existing `404` when either required consent is missing. Revoked beta access yields the existing `403 invite_required` at dispatch and takes back the quota and reservation. A model without a verified bound or with missing token prices closes new requests with the existing `503` and `Retry-After: 60`. Admission reserves the verified bound against the monthly ceiling. The operator export includes account usage repaired from settled receipts by the API tick. Existing JSON shapes and Swift types apply. |

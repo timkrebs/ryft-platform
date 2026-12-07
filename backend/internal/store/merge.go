@@ -34,8 +34,9 @@ type MergeResult struct {
 // ErrFromNotFound and ErrToNotFound: one of the two accounts is not there (a
 // second merge finds from gone).
 var (
-	ErrFromNotFound = errors.New("from not found")
-	ErrToNotFound   = errors.New("to not found")
+	ErrFromNotFound            = errors.New("from not found")
+	ErrToNotFound              = errors.New("to not found")
+	ErrMergeSourceHasHydration = errors.New("source account has hydration records")
 )
 
 // ScoredDays counts an account's scored days (merging the smaller into the larger).
@@ -111,10 +112,23 @@ func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool,
 			return res, missing
 		}
 	}
+	// Wait for in-flight hydration writes, including those with consent enforcement off.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, from); err != nil {
+		return res, fmt.Errorf("lock users: %w", err)
+	}
 	if !dryRun {
 		if err := lockFromRows(ctx, tx, from); err != nil {
 			return res, err
 		}
+	}
+	var hasHydration bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM hydration_tags WHERE user_id=$1)
+		OR EXISTS (SELECT 1 FROM hydration_logs WHERE user_id=$1)
+		OR EXISTS (SELECT 1 FROM hydration_sync_state WHERE user_id=$1)`, from).Scan(&hasHydration); err != nil {
+		return res, fmt.Errorf("check source hydration: %w", err)
+	}
+	if hasHydration {
+		return res, ErrMergeSourceHasHydration
 	}
 	m := merger{ctx: ctx, tx: tx, from: from, to: to}
 	if err := m.run(&res, namesStatus, s.CoachDecisionNames); err != nil {
@@ -129,16 +143,10 @@ func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool,
 	return res, tx.Commit(ctx)
 }
 
-// lockFromRows takes from's users row and its rows in the tables the merge copies FOR UPDATE, before the
-// merge reads them. The users row waits for every insert in flight that references from (they hold it
-// key-share); the rows wait for a save in flight of an existing session or journal day, which updates rows
-// and checks no foreign key to users. Read Committed then lets the next statement see what such a save
-// committed. Each table has a user_id column. The lock is on rows only: a table's new rows are blocked
-// through the users row.
+// lockFromRows waits for saves of existing sessions or journal days, which can update rows
+// without checking a foreign key to users. The caller already holds the users row FOR UPDATE,
+// which blocks inserts referencing from. Read Committed lets the merge see both kinds of writes.
 func lockFromRows(ctx context.Context, tx pgx.Tx, from uuid.UUID) error {
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR UPDATE`, from); err != nil {
-		return fmt.Errorf("lock users: %w", err)
-	}
 	// Parents before children, as the saves take them.
 	for _, table := range []string{"sessions", "session_exercises", "session_sets", "journal_days", "journal_entries"} {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM `+table+` WHERE user_id = $1 FOR UPDATE`, from); err != nil {

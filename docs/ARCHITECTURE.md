@@ -300,8 +300,9 @@ whose tests import it. `make smoke` and the golden fixtures are not attributed t
 ## Data model (Postgres)
 
 **Hydration (D390–D395).** The API owns `hydration_tags`, `hydration_logs` and `hydration_sync_state`. The
-sync-state row serialises writes per account. Tags and logs keep tombstones with their keys, revision,
-deletion time and change sequence for offline reconciliation. Account deletion cascades to all three tables.
+change feed reads the global `hydration_sync_generation` in its snapshot. The account's sync-state row
+serialises writes. Tags and logs keep tombstones with their keys, revision, deletion time and change sequence
+for offline reconciliation. Account deletion cascades to the three account-owned tables.
 Only live hydration logs supply the server totals. `internal/hydration` holds the versioned factors and
 guide formula and uses N2R's shared sweat calculation.
 
