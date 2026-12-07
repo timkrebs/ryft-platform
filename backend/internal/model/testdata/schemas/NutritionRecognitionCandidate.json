@@ -1,0 +1,39 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "brand": {
+      "type": "string"
+    },
+    "food_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "match_basis": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "match_confidence": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "proposed_portion": {
+      "$ref": "FoodPortionSelection",
+      "nullable": true
+    }
+  },
+  "required": [
+    "brand",
+    "food_id",
+    "match_basis",
+    "match_confidence",
+    "name",
+    "proposed_portion"
+  ],
+  "title": "NutritionRecognitionCandidate",
+  "type": "object"
+}

@@ -19,7 +19,7 @@ before February 2027.
 | --- | --- | --- | --- | --- |
 | The daily note | `coach.note` | `COACH_MODEL_NOTE` = `claude-haiku-5-5` | once, on `COACH_MODEL_NOTE_RETRY` = `claude-sonnet-5-5` | C2 |
 | The weekly review | `coach.weekly_review` | `COACH_MODEL_REVIEW` = `claude-sonnet-5-5` | none planned (C5 decides) | C5 |
-| Meal recognition from a photo | `nutrition.photo` | Haiku 5.5 (its own track) | its own contract | later |
+| Meal recognition from a photo | `nutrition.photo` | Haiku 5.5 (its own track) | its own contract: D370–D374 and `docs/API.md` → Nutrition → Meal recognition from a photo (the photo is sent by this service to Vertex AI `eu`, never stored; the flag is `nutrition.recognition`, the AI consent purpose `meal_photo`) | D2 (later) |
 
 The owner's decision of 2026-12-03 replaces the plan's "Sonnet 5.5 for the note" (plan section 5): Haiku for the
 daily note, Sonnet for the review and for the one retry. **Model IDs are configuration, never constants in code**,

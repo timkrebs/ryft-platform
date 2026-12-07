@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "consumed_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "NutritionRecognitionConfirmItem"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "meal_type": {
+      "nullable": true,
+      "type": "string"
+    },
+    "name": {
+      "nullable": true,
+      "type": "string"
+    },
+    "notes": {
+      "nullable": true,
+      "type": "string"
+    },
+    "timezone": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "items"
+  ],
+  "title": "NutritionRecognitionConfirm",
+  "type": "object"
+}

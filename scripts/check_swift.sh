@@ -2,8 +2,9 @@
 # Contract check from the iOS side (macOS + Swift toolchain; not part of smoke/CI).
 # 0. Offline, no stack: compiles the "Swift mirror" block of docs/API.md and decodes the
 #    daily brief's examples in it (the json blocks annotated model.CoachBrief and
-#    []model.CoachDecision) with the app's decoder settings, asserting the facts each
-#    example is for (scripts/swift/CheckFixtures.swift).
+#    []model.CoachDecision), the coach note's and the AI consent's, and the meal recognition's
+#    (the drafts, the per-purpose AI states, the two request bodies, GET /v1/me) with the app's
+#    decoder settings, asserting the facts each example is for (scripts/swift/CheckFixtures.swift).
 # 1. Compiles the "Swift mirror" block of docs/API.md and decodes every endpoint of a
 #    running stack with the app's decoder settings.
 # 2. If the app checkout exists (APP_DIR, default ../app/Ryft), compiles the app's
@@ -56,6 +57,21 @@ open(os.path.join(out, "note.json"), "w").write(note[0])
 open(os.path.join(out, "notes.json"), "w").write(notes[0])
 open(os.path.join(out, "reasons.json"), "w").write(reasons[0])
 open(os.path.join(out, "ai_consent.json"), "w").write(ai[0])
+# Meal recognition from a photo and the AI consent per purpose (D370-D374): every block is written out, in the order of the doc.
+drafts = blocks("model.NutritionRecognitionDraft")      # ready, no_food, failed (timeout), expired, confirmed
+states = blocks("model.AIConsentPurposeState")          # meal_photo granted, meal_photo never asked
+image_post = blocks("model.NutritionRecognitionImagePost")
+confirm = blocks("model.NutritionRecognitionConfirm")
+user = blocks("model.User")                             # the full GET /v1/me example (the shape excerpts are not JSON)
+if len(drafts) != 5 or len(states) != 2 or len(image_post) != 1 or len(confirm) != 1 or len(user) != 1:
+    sys.exit("docs/API.md: want 5 NutritionRecognitionDraft, 2 AIConsentPurposeState, 1 NutritionRecognitionImagePost, 1 NutritionRecognitionConfirm and 1 User block, found %d, %d, %d, %d, %d" % (len(drafts), len(states), len(image_post), len(confirm), len(user)))
+for i, b in enumerate(drafts, 1):
+    open(os.path.join(out, "recognition_%d.json" % i), "w").write(b)
+for i, b in enumerate(states, 1):
+    open(os.path.join(out, "ai_state_%d.json" % i), "w").write(b)
+open(os.path.join(out, "recognition_post.json"), "w").write(image_post[0])
+open(os.path.join(out, "recognition_confirm.json"), "w").write(confirm[0])
+open(os.path.join(out, "user.json"), "w").write(user[0])
 PY
 echo "→ the daily brief's examples (offline)"
 mkdir "$WORK/fixtures"

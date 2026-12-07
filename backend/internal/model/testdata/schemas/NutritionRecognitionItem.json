@@ -1,0 +1,64 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "alternatives": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "candidates": {
+      "items": {
+        "$ref": "NutritionRecognitionCandidate"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "portion_confidence": {
+      "type": "string"
+    },
+    "quantity": {
+      "nullable": true,
+      "type": "number"
+    },
+    "recognition_confidence": {
+      "type": "string"
+    },
+    "unit": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "alternatives",
+    "assumptions",
+    "candidates",
+    "id",
+    "kind",
+    "label",
+    "portion_confidence",
+    "quantity",
+    "recognition_confidence",
+    "unit"
+  ],
+  "title": "NutritionRecognitionItem",
+  "type": "object"
+}

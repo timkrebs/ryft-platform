@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "draft_item_id": {
+      "format": "uuid",
+      "nullable": true,
+      "type": "string"
+    },
+    "food_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "language": {
+      "nullable": true,
+      "type": "string"
+    },
+    "portion_id": {
+      "format": "uuid",
+      "nullable": true,
+      "type": "string"
+    },
+    "quantity": {
+      "type": "number"
+    },
+    "unit": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "food_id",
+    "quantity",
+    "unit"
+  ],
+  "title": "NutritionRecognitionConfirmItem",
+  "type": "object"
+}

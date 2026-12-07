@@ -1,0 +1,97 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "clarifications": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "consumed_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "expires_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "failure_reason": {
+      "nullable": true,
+      "type": "string"
+    },
+    "generated_at": {
+      "format": "date-time",
+      "nullable": true,
+      "type": "string"
+    },
+    "generated_by": {
+      "nullable": true,
+      "type": "string"
+    },
+    "id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "input_method": {
+      "nullable": true,
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "NutritionRecognitionItem"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "language": {
+      "nullable": true,
+      "type": "string"
+    },
+    "meal_id": {
+      "format": "uuid",
+      "nullable": true,
+      "type": "string"
+    },
+    "meal_type": {
+      "nullable": true,
+      "type": "string"
+    },
+    "model": {
+      "nullable": true,
+      "type": "string"
+    },
+    "state": {
+      "type": "string"
+    },
+    "timezone": {
+      "nullable": true,
+      "type": "string"
+    }
+  },
+  "required": [
+    "clarifications",
+    "consumed_at",
+    "created_at",
+    "expires_at",
+    "failure_reason",
+    "generated_at",
+    "generated_by",
+    "id",
+    "input_method",
+    "items",
+    "language",
+    "meal_id",
+    "meal_type",
+    "model",
+    "state",
+    "timezone"
+  ],
+  "title": "NutritionRecognitionDraft",
+  "type": "object"
+}

@@ -10,6 +10,9 @@
     "policy_version": {
       "type": "string"
     },
+    "purpose": {
+      "description": "raw JSON"
+    },
     "revision": {
       "description": "raw JSON"
     }

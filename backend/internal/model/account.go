@@ -1,6 +1,7 @@
 package model
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -47,6 +48,11 @@ type User struct {
 	// choice, a granted must send it back (AIConsentPost.revision) and is compared with it atomically at the write,
 	// and every accepted choice replaces it. Served null until the coach service (C2). Always present.
 	AIConsentRevision *string `json:"ai_consent_revision"`
+	// AIConsents is the account's AI choice per purpose (D372; docs/API.md → The AI consent): the keys are open
+	// (coach, meal_photo today), each value is that purpose's state with its own revision. Always present from the
+	// implementing server on (D2); null from every server before it, and so from every server today. AIConsent and
+	// AIConsentRevision above keep meaning the coach purpose, unchanged.
+	AIConsents map[string]AIConsentPurposeState `json:"ai_consents"`
 	// ConsentRev is the account's consent revision as this request read it (users.consent_rev, D319): every grant
 	// that records and every withdrawal bumps it under the apply lock. Never served.
 	ConsentRev int64 `json:"-"`
@@ -222,11 +228,54 @@ type AIConsent struct {
 // consent_changed on a mismatch), never read for declined. It is optional raw JSON (Codex r2 on #330, finding 3), so
 // no value of it (absent, null, a number, an object, any length) can fail the decode before the handler has applied
 // the declined rule; only GrantRevision interprets it, for a granted.
+//
+// Purpose (D372) says which AI use the choice is about: a closed request enum, coach or meal_photo. Absent or null
+// means coach, so every existing client keeps its meaning; anything else (another string, a number, an object) is 422
+// (PurposeOrDefault). Like Revision it is raw JSON, so no value of it fails the decode (a 400) before the handler has
+// answered 422 itself. The revision a granted carries is the one of that purpose (User.ai_consents[purpose].revision;
+// for coach also ai_consent_revision).
 type AIConsentPost struct {
 	Choice        string          `json:"choice"` // granted, declined (closed in requests)
 	PolicyVersion string          `json:"policy_version"`
 	AppVersion    string          `json:"app_version"`
 	Revision      json.RawMessage `json:"revision,omitempty"`
+	Purpose       json.RawMessage `json:"purpose,omitempty"` // coach, meal_photo (closed in requests); absent or null = coach; read only by PurposeOrDefault
+}
+
+// The purposes of an AI consent (D372). The request enum is closed; the keys of User.ai_consents are open.
+const (
+	AIPurposeCoach     = "coach"
+	AIPurposeMealPhoto = "meal_photo"
+)
+
+// PurposeOrDefault is the purpose the choice is about: coach when Purpose is absent or null, else the JSON string when
+// it is "coach" or "meal_photo". ok is false for anything else (another string, an empty one, another case, a number,
+// an object), and the request is then 422, a declined too: there is no such purpose to decline.
+func (p AIConsentPost) PurposeOrDefault() (purpose string, ok bool) {
+	if len(p.Purpose) == 0 || bytes.Equal(bytes.TrimSpace(p.Purpose), []byte("null")) {
+		return AIPurposeCoach, true
+	}
+	if err := json.Unmarshal(p.Purpose, &purpose); err != nil {
+		return "", false
+	}
+	switch purpose {
+	case AIPurposeCoach, AIPurposeMealPhoto:
+		return purpose, true
+	}
+	return "", false
+}
+
+// AIConsentPurposeState is one purpose's AI choice, a value of User.ai_consents (D372); the Swift mirror uses the same
+// name (its AIConsentState is the open choice string, C1). Choice is null while the purpose was
+// never asked (then PolicyVersion and DecidedAt are null too); it is open in responses (granted, declined). Revision
+// is always a string: it exists before the first choice, is replaced by every accepted choice of this purpose, and a
+// granted for this purpose sends it back (AIConsentPost.revision). For coach the three fields equal User.ai_consent
+// and User.ai_consent_revision.
+type AIConsentPurposeState struct {
+	Choice        *string    `json:"choice"` // granted, declined (open); null = never asked
+	PolicyVersion *string    `json:"policy_version"`
+	DecidedAt     *time.Time `json:"decided_at"`
+	Revision      string     `json:"revision"`
 }
 
 // AIConsentRevisionMaxLen is the longest revision a granted may carry, in characters (User.ai_consent_revision).
