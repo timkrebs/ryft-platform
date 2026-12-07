@@ -281,6 +281,18 @@ func (m merger) run(res *MergeResult, namesStatus, namesLog func(string) bool) e
 	if err := m.mergePlus(res); err != nil {
 		return err
 	}
+	// The source's AI choices, recognition work and counters go with its
+	// account. eraseUser cascades them after the merge has counted them.
+	for _, table := range []string{
+		"ai_consents", "ai_consent_history", "nutrition_recognition_admissions",
+		"nutrition_recognition_drafts", "nutrition_recognition_quota", "nutrition_recognition_usage",
+	} {
+		n, err := m.count(`SELECT count(*) FROM `+table+` WHERE user_id=$1`, m.from)
+		if err != nil {
+			return err
+		}
+		res.Tables = append(res.Tables, MergeTable{Table: table, Dropped: n, Rule: "removed with source account"})
+	}
 	// Raw data: the same record from both accounts is one record.
 	if err := add(m.move("samples", `NOT EXISTS (SELECT 1 FROM samples t WHERE t.user_id = $2 AND t.type = s.type
 		AND t.start_at = s.start_at AND t.end_at = s.end_at AND t.source = s.source)

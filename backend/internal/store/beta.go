@@ -74,7 +74,7 @@ func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 // GrantConsentSeen is POST /v1/me/consent's grant (D319). seenRev is the account's consent revision the request
 // read with the user row (model.User.ConsentRev; the row is read fresh for every request); policyVersion is the
 // version the serving revision requires, already checked by the handler. Under lockApply:
-//   - the current consent already is policyVersion: nothing changes (its granted_at stays), nil;
+//   - the current consent already is policyVersion: the health grant time stays and the meal-photo revision rotates;
 //   - the revision is still seenRev: a new row, which becomes current, and the revision moves on. This is also the
 //     grant of an older version than the newest after the services rolled back to the revision that requires it:
 //     the request read the account after the newer grant, so it lands;
@@ -96,7 +96,7 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 			return err
 		}
 		if cur != nil && cur.PolicyVersion == policyVersion {
-			return nil
+			return rotateMealPhotoRevision(ctx, tx, userID)
 		}
 		if check {
 			var rev int64
@@ -115,8 +115,10 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 		if err := rebindCoachPending(ctx, tx, userID, grantID, s.CoachDecisionNames(policyVersion)); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, bumpConsentRev, userID)
-		return err
+		if _, err := tx.Exec(ctx, bumpConsentRev, userID); err != nil {
+			return err
+		}
+		return rotateMealPhotoRevision(ctx, tx, userID)
 	})
 }
 
@@ -149,8 +151,13 @@ func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 				return statusStoreError{err}
 			}
 		}
-		_, err := tx.Exec(ctx, bumpConsentRev, userID)
-		return err
+		if _, err := tx.Exec(ctx, bumpConsentRev, userID); err != nil {
+			return err
+		}
+		if err := rotateMealPhotoRevision(ctx, tx, userID); err != nil {
+			return err
+		}
+		return eraseRecognition(ctx, tx, userID)
 	})
 }
 

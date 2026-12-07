@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/timkrebs/ryft/internal/aigateway"
 	"github.com/timkrebs/ryft/internal/app"
 	"github.com/timkrebs/ryft/internal/appattest"
 	"github.com/timkrebs/ryft/internal/auth"
@@ -43,14 +44,16 @@ func main() {
 // whole of it (Parts.Handler).
 func spec() app.Spec {
 	var (
-		authCfg    config.Auth
-		beta       config.Beta
-		adminCfg   config.Admin
-		analytics  config.Analytics
-		attest     config.AppAttest
-		conn       config.Connect
-		plusConfig config.Plus
-		key        adminKey // ADMIN_API_KEY as the edge limit compares it; set by Load
+		authCfg                           config.Auth
+		beta                              config.Beta
+		adminCfg                          config.Admin
+		analytics                         config.Analytics
+		attest                            config.AppAttest
+		conn                              config.Connect
+		plusConfig                        config.Plus
+		photoConfig                       aigateway.Config
+		photoLimit, unsupportedPhotoLimit int
+		key                               adminKey // ADMIN_API_KEY as the edge limit compares it; set by Load
 	)
 	return app.Spec{
 		Name:       "api",
@@ -103,10 +106,13 @@ func spec() app.Spec {
 			if plusConfig, err = config.LoadPlus(); err != nil {
 				return app.ConfigError{Msg: "Plus config", Err: err}
 			}
+			if photoConfig, photoLimit, unsupportedPhotoLimit, err = loadMealPhoto(os.Getenv); err != nil {
+				return app.ConfigError{Msg: "meal photo config", Err: err}
+			}
 			return nil
 		},
 		Build: func(ctx context.Context, d app.Deps) (app.Parts, error) {
-			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig)
+			return build(ctx, d, authCfg, beta, adminCfg, analytics, attest, conn, plusConfig, photoConfig, photoLimit, unsupportedPhotoLimit)
 		},
 	}
 }
@@ -114,7 +120,8 @@ func spec() app.Spec {
 // build makes the api's mux on the opened pool and transport. ctx is Build's: the JWKS
 // refresher runs on it.
 func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Beta, adminCfg config.Admin,
-	analytics config.Analytics, attest config.AppAttest, conn config.Connect, plusConfig config.Plus) (app.Parts, error) {
+	analytics config.Analytics, attest config.AppAttest, conn config.Connect, plusConfig config.Plus,
+	photoConfig aigateway.Config, photoLimit, unsupportedPhotoLimit int) (app.Parts, error) {
 	log := d.Log
 	// The import's comparisons are internal/train's pure rules (D131).
 	st := store.New(d.Pool).WithImportRules(importRules())
@@ -138,6 +145,10 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	h := &handler{partners: partners, st: st, bus: events.Publisher{Sender: ob}, outbox: ob, log: log, cache: newInsightCache(), accounts: acct,
 		engine: scoring.NewEngine(st, log), beta: beta,
 		emails: acct, webURL: adminCfg.PublicWebURL, analytics: analyticsConfig(analytics), attestMode: attest.Mode}
+	h.photoConfig, h.photoLimit, h.unsupportedPhotoLimit = photoConfig, photoLimit, unsupportedPhotoLimit
+	if h.photoGateway, err = aigateway.New(h.photoConfig); err != nil {
+		return app.Parts{}, app.ConfigError{Msg: "meal photo gateway", Err: err}
+	}
 	if err = h.setupPlus(plusConfig); err != nil {
 		return app.Parts{}, app.ConfigError{Msg: "Plus config", Err: err}
 	}
@@ -196,6 +207,10 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		coaching:  h.refreshCoaching,
 		wearables: h.processWearables,
 		ageSweep:  st.SweepRyftAgeWeeks,
+		recognitionCleanup: func(ctx context.Context) error {
+			_, err := st.CleanUpRecognition(ctx, time.Now())
+			return err
+		},
 
 		connect: h.conn.ticks(),
 		plus:    h.plusTicks(),
@@ -275,6 +290,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("POST /v1/me/apple-authorization", h.appleAuthorization)
 	api.HandleFunc("PATCH /v1/me/notifications", h.patchNotifications)
 	api.HandleFunc("POST /v1/me/consent", h.postConsent)
+	api.HandleFunc("POST /v1/me/ai-consent", h.postAIConsent)
 	api.HandleFunc("DELETE /v1/me/consent", h.deleteConsent)
 	api.HandleFunc("POST /v1/me/invite", h.redeemInvite)
 	api.HandleFunc("POST /v1/feedback", h.postFeedback)
@@ -320,6 +336,9 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("POST /v1/app-attest/token", h.attest.token)
 	// Nutrition inherits the authenticated v1 chain and has its own rollout flag (D265, D266).
 	h.nutritionRoutes(api)
+	api.HandleFunc("GET "+recognitionDraftPath, h.getRecognition)
+	api.HandleFunc("DELETE "+recognitionDraftPath, h.deleteRecognition)
+	api.HandleFunc("POST "+recognitionDraftPath+"/confirm", h.confirmRecognition)
 	h.coachingRoutes(api)
 	h.recoveryRoutes(api)
 	api.HandleFunc("/v1/", httpx.NotFound)
@@ -353,6 +372,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	mux.Handle("/v1/", auth.Middleware(authOpts, attest(betaGate(o.gate, httpx.Timeout(readTimeout, httpx.WithRoutes(api))))))
 	// The training import gets 50 s instead of readTimeout, like a sync (D129).
 	mux.Handle("POST /v1/train/import", importRoute(authOpts, o.gate, attest, h.trainImport))
+	mux.Handle("POST "+recognitionImagePath, recognitionImageRoute(authOpts, o.gate, attest, h.recognitionImage))
 	// The operator's routes: ADMIN_API_KEY, or an allow-listed operator's Supabase token (only with
 	// Supabase auth: a local apikey stack admits the key alone); absent without a key.
 	if adminCfg.Key != "" {
@@ -415,6 +435,12 @@ type publisher interface {
 }
 
 type handler struct {
+	photoConfig                       aigateway.Config
+	photoGateway                      *aigateway.Gateway
+	photoLimit, unsupportedPhotoLimit int
+	namesMealPhoto                    func(string) bool // nil uses model.NamesMealPhotoAI.
+	photoAdmitted, photoClaimed       func()            // Tests arrange races before the next dispatch check.
+
 	plusConfig    config.Plus
 	plusVerifier  *storekit.Verifier
 	plusApple     plusApple
@@ -485,6 +511,10 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	serveGuardrailPreference(&u.Notifications, served)
+	if u.AIConsents, err = h.st.AIConsents(r.Context(), u.ID); err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
 	httpx.WriteJSON(w, 200, u)
 }
 

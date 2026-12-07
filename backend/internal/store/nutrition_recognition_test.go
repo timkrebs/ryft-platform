@@ -1,0 +1,825 @@
+package store
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/timkrebs/ryft/internal/model"
+)
+
+const recognitionTestPolicy = "test-policy"
+
+type recognitionFixture struct {
+	st          *Store
+	db          *pgxpool.Pool
+	user, other uuid.UUID
+	policy      RecognitionPolicy
+}
+
+func recognitionTest(t *testing.T, health, ai bool) recognitionFixture {
+	t.Helper()
+	st, db, user, other := nutritionTestStore(t)
+	r := recognitionFixture{st: st, db: db, user: user, other: other, policy: RecognitionPolicy{
+		HealthVersion: recognitionTestPolicy, NamesMealPhotoAI: func(v string) bool { return v == recognitionTestPolicy },
+	}}
+	if health {
+		recognitionOK(t, st.GrantConsent(t.Context(), user, recognitionTestPolicy, nil))
+	}
+	if ai {
+		r.grant(t, user)
+	}
+	r.flag(t, model.FlagNutritionRecognition, user, other)
+	r.flag(t, model.FlagNutritionDiary, user, other)
+	r.flag(t, model.FlagNutrition)
+	return r
+}
+
+func recognitionOK(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func recognitionError(t *testing.T, got, want error) {
+	t.Helper()
+	if !errors.Is(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
+
+func (r recognitionFixture) exec(t *testing.T, q string, args ...any) {
+	t.Helper()
+	_, err := r.db.Exec(t.Context(), q, args...)
+	recognitionOK(t, err)
+}
+
+func (r recognitionFixture) flag(t *testing.T, key string, allowed ...uuid.UUID) {
+	t.Helper()
+	_, _, err := New(r.db).PutFlag(t.Context(), model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: allowed})
+	recognitionOK(t, err)
+}
+
+func (r recognitionFixture) state(t *testing.T, user uuid.UUID) model.AIConsentPurposeState {
+	t.Helper()
+	m, err := r.st.AIConsents(t.Context(), user)
+	recognitionOK(t, err)
+	if len(m) != 1 || m[model.AIPurposeMealPhoto].Revision == "" {
+		t.Fatalf("unexpected AI consent state: %+v", m)
+	}
+	return m[model.AIPurposeMealPhoto]
+}
+
+func (r recognitionFixture) grant(t *testing.T, user uuid.UUID) {
+	t.Helper()
+	recognitionOK(t, r.st.GrantAIConsent(t.Context(), user, model.AIPurposeMealPhoto, recognitionTestPolicy, "test-app", r.state(t, user).Revision))
+}
+
+func (r recognitionFixture) decline(t *testing.T) {
+	t.Helper()
+	recognitionOK(t, r.st.DeclineAIConsent(t.Context(), r.user, model.AIPurposeMealPhoto, recognitionTestPolicy, "test-app"))
+}
+
+func (r recognitionFixture) input(t *testing.T) AdmitInput {
+	t.Helper()
+	market := "DE"
+	return AdmitInput{
+		UserID: r.user, Policy: r.policy, PhotoLimit: 20, CeilingMicroUSD: 1_000_000,
+		Request: model.NutritionRecognitionImagePost{
+			ClientRequestID: uuid.New(), InputMethod: "photo_capture", ConsumedAt: time.Now().UTC(),
+			Timezone: "Europe/Berlin", MealType: "snack", Language: "de", Market: &market,
+			AIConsentRevision: r.state(t, r.user).Revision,
+		},
+	}
+}
+
+func (r recognitionFixture) admit(t *testing.T, in AdmitInput) RecognitionAdmission {
+	t.Helper()
+	a, err := r.st.AdmitRecognition(t.Context(), in)
+	recognitionOK(t, err)
+	return a
+}
+
+func (r recognitionFixture) dispatch(a RecognitionAdmission) ClaimInput {
+	return ClaimInput{UserID: a.UserID, ID: a.ID, Policy: r.policy, SendWindow: 15 * time.Second, CeilingMicroUSD: 1_000_000}
+}
+
+func (r recognitionFixture) store(t *testing.T, a RecognitionAdmission) model.NutritionRecognitionDraft {
+	t.Helper()
+	out, err := r.st.StoreRecognitionDraft(t.Context(), r.draft(a))
+	recognitionOK(t, err)
+	return out
+}
+
+func (r recognitionFixture) draft(a RecognitionAdmission) RecognitionDraftInput {
+	return RecognitionDraftInput{Admission: a, Policy: r.policy,
+		Draft: model.NutritionRecognitionDraft{State: "ready", Items: []model.NutritionRecognitionItem{
+			{ID: uuid.New(), Label: "Test apple", Kind: "food"},
+		}, Clarifications: []string{"Test hint"}},
+		Usage: &RecognitionUsage{At: time.Now(), InputTokens: 50, OutputTokens: 25, CostMicroUSD: 12},
+	}
+}
+
+func (r recognitionFixture) counts(t *testing.T, n, photos int) {
+	t.Helper()
+	if got := count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE user_id=$1`, r.user); got != n {
+		t.Fatalf("admission count %d, want %d", got, n)
+	}
+	if got := count(t, r.db, `SELECT COALESCE(sum(photos),0) FROM nutrition_recognition_quota WHERE user_id=$1`, r.user); got != photos {
+		t.Fatalf("photo count %d, want %d", got, photos)
+	}
+}
+
+func requireRecognitionTombstone(t *testing.T, d model.NutritionRecognitionDraft, state string) {
+	t.Helper()
+	if d.State != state || d.ID == uuid.Nil || d.CreatedAt.IsZero() || d.ExpiresAt.IsZero() || d.InputMethod != nil ||
+		d.ConsumedAt != nil || d.Timezone != nil || d.MealType != nil || d.Language != nil || d.FailureReason != nil ||
+		d.GeneratedAt != nil || d.GeneratedBy != nil || d.Model != nil || d.Items == nil || len(d.Items) != 0 ||
+		d.Clarifications == nil || len(d.Clarifications) != 0 {
+		t.Fatalf("unexpected %s tombstone: %+v", state, d)
+	}
+}
+
+func TestRecognitionReplay(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	in := r.input(t)
+	a := r.admit(t, in)
+	replay := func(now time.Time) (model.NutritionRecognitionDraft, bool) {
+		t.Helper()
+		d, inflight, found, err := r.st.RecognitionReplay(t.Context(), r.user, in.Request.ClientRequestID, now)
+		recognitionOK(t, err)
+		if !found {
+			t.Fatal("replay did not find the admission")
+		}
+		return d, inflight
+	}
+	if _, inflight := replay(a.AdmittedAt.Add(time.Second)); !inflight {
+		t.Fatal("fresh admission must be in flight")
+	}
+	d, inflight := replay(a.AdmittedAt.Add(35 * time.Second))
+	if inflight || d.ID != a.ID || d.State != "failed" || d.FailureReason == nil || *d.FailureReason != "timeout" ||
+		d.Language == nil || *d.Language != "de" || !d.CreatedAt.Equal(a.AdmittedAt) ||
+		!d.ExpiresAt.Equal(a.AdmittedAt.Add(24*time.Hour)) {
+		t.Fatalf("unexpected recovered draft: %+v", d)
+	}
+	if again, _ := replay(a.AdmittedAt.Add(time.Minute)); !reflect.DeepEqual(d, again) {
+		t.Fatalf("recovered timeout did not stay stable: %+v", again)
+	}
+	if got := count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND language IS NULL AND market IS NULL`, a.ID); got != 1 {
+		t.Fatal("draft storage left admission echoes")
+	}
+	expired, _ := replay(a.AdmittedAt.Add(24 * time.Hour))
+	requireRecognitionTombstone(t, expired, "expired")
+	r.counts(t, 1, 1)
+
+	in = r.input(t)
+	a = r.admit(t, in)
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+	stored := r.store(t, a)
+	if !stored.CreatedAt.Equal(a.AdmittedAt) || !stored.ExpiresAt.Equal(a.AdmittedAt.Add(24*time.Hour)) {
+		t.Fatalf("stored draft did not use the admission's creation time: %+v", stored)
+	}
+	if got, inflight := replay(time.Now()); inflight || !reflect.DeepEqual(stored, got) {
+		t.Fatalf("stored replay: %+v, want %+v", got, stored)
+	}
+	_, err := r.st.RecognitionDraft(t.Context(), r.other, a.ID, time.Now())
+	recognitionError(t, err, ErrNotFound)
+}
+
+func TestRecognitionAdmissionRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		health, ai bool
+		want       error
+		change     func(*testing.T, recognitionFixture, *AdmitInput)
+	}{
+		{name: "stale AI revision", health: true, ai: true, want: ErrConsentChanged, change: func(_ *testing.T, _ recognitionFixture, in *AdmitInput) { in.Request.AIConsentRevision = "stale" }},
+		{name: "never asked", health: true, want: ErrAIConsentRequired},
+		{name: "missing AI row", health: true, want: ErrAIConsentRequired, change: func(t *testing.T, r recognitionFixture, _ *AdmitInput) {
+			r.exec(t, `DELETE FROM ai_consents WHERE user_id=$1`, r.user)
+		}},
+		{name: "declined", health: true, want: ErrAIConsentRequired, change: func(t *testing.T, r recognitionFixture, in *AdmitInput) {
+			r.decline(t)
+			in.Request.AIConsentRevision = r.state(t, r.user).Revision
+		}},
+		{name: "AI policy no longer names photos", health: true, ai: true, want: ErrAIConsentRequired, change: func(_ *testing.T, _ recognitionFixture, in *AdmitInput) {
+			in.Policy.NamesMealPhotoAI = func(string) bool { return false }
+		}},
+		{name: "missing health grant", ai: true, want: ErrConsentRequired},
+		{name: "older health grant", health: true, ai: true, want: ErrConsentRequired, change: func(_ *testing.T, _ recognitionFixture, in *AdmitInput) { in.Policy.HealthVersion = "later-policy" }},
+		{name: "no active privacy version", health: true, ai: true, want: ErrConsentRequired, change: func(_ *testing.T, _ recognitionFixture, in *AdmitInput) { in.Policy.HealthVersion = "" }},
+		{name: "ceiling closed", health: true, ai: true, want: ErrCeiling, change: func(_ *testing.T, _ recognitionFixture, in *AdmitInput) { in.CeilingMicroUSD = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := recognitionTest(t, tc.health, tc.ai)
+			in := r.input(t)
+			if tc.change != nil {
+				tc.change(t, r, &in)
+			}
+			_, err := r.st.AdmitRecognition(t.Context(), in)
+			recognitionError(t, err, tc.want)
+			r.counts(t, 0, 0)
+			if errors.Is(tc.want, ErrCeiling) {
+				var limit *RecognitionLimitError
+				if !errors.As(err, &limit) || limit.RetryAfter < 1 {
+					t.Fatalf("ceiling response lacks Retry-After: %v", err)
+				}
+			}
+		})
+	}
+	t.Run("21st photo", func(t *testing.T) {
+		r := recognitionTest(t, true, true)
+		for range 20 {
+			r.admit(t, r.input(t))
+		}
+		_, err := r.st.AdmitRecognition(t.Context(), r.input(t))
+		recognitionError(t, err, ErrQuota)
+		var limit *RecognitionLimitError
+		if !errors.As(err, &limit) || limit.RetryAfter < 1 || limit.RetryAfter > 25*60*60 {
+			t.Fatalf("quota response lacks a local-day Retry-After: %v", err)
+		}
+		r.counts(t, 20, 20)
+	})
+}
+
+func TestRecognitionUniqueAdmission(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	in := r.input(t)
+	start := make(chan struct{})
+	done := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			_, err := r.st.AdmitRecognition(t.Context(), in)
+			done <- err
+		}()
+	}
+	close(start)
+	a, b := <-done, <-done
+	if a != nil {
+		a, b = b, a
+	}
+	recognitionOK(t, a)
+	recognitionError(t, b, ErrRecognitionReplay)
+	r.counts(t, 1, 1)
+}
+
+func TestRecognitionRollbackAndClaim(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	in := r.input(t)
+	old := r.admit(t, in)
+	recognitionOK(t, r.st.RollbackAdmission(t.Context(), r.user, old.ID))
+	recognitionOK(t, r.st.RollbackAdmission(t.Context(), r.user, old.ID))
+	r.counts(t, 0, 0)
+	a := r.admit(t, in)
+	if old.ID == a.ID {
+		t.Fatal("re-admission reused a draft ID")
+	}
+	recognitionError(t, r.st.ClaimRecognition(t.Context(), r.dispatch(old), nil), ErrClaimLost)
+	r.counts(t, 1, 1)
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+	recognitionError(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil), ErrClaimLost)
+	recognitionOK(t, r.st.RollbackAdmission(t.Context(), r.user, a.ID))
+	r.counts(t, 1, 1)
+	unclaimed := r.admit(t, r.input(t))
+	r.decline(t)
+	r.counts(t, 0, 1)
+	recognitionOK(t, r.st.RollbackAdmission(t.Context(), r.user, unclaimed.ID))
+	recognitionError(t, r.st.FinalCheckRecognition(t.Context(), r.dispatch(a), nil, func(context.Context) error {
+		t.Error("write after withdrawal")
+		return nil
+	}), ErrClaimLost)
+	r.counts(t, 0, 1)
+}
+
+func TestRecognitionDispatchRefusals(t *testing.T) {
+	for _, final := range []bool{false, true} {
+		stage := "claim"
+		if final {
+			stage = "final"
+		}
+		for _, tc := range []struct {
+			name   string
+			change func(*testing.T, recognitionFixture, *ClaimInput)
+			gate   func() error
+			want   error
+			count  int
+		}{
+			{name: "allow-list", change: func(t *testing.T, r recognitionFixture, _ *ClaimInput) {
+				r.flag(t, model.FlagNutritionRecognition, r.other)
+			}, want: ErrGateClosed},
+			{name: "diary", change: func(t *testing.T, r recognitionFixture, _ *ClaimInput) { r.flag(t, model.FlagNutritionDiary) }, want: ErrGateClosed},
+			{name: "deadline", change: func(t *testing.T, r recognitionFixture, in *ClaimInput) {
+				r.exec(t, `UPDATE nutrition_recognition_admissions SET admitted_at=clock_timestamp()-interval '16 seconds' WHERE id=$1`, in.ID)
+			}, want: ErrSendDeadline, count: 1},
+			{name: "consents", change: func(t *testing.T, r recognitionFixture, _ *ClaimInput) {
+				recognitionOK(t, r.st.GrantConsent(t.Context(), r.user, "later-policy", nil))
+			}, want: ErrConsentChanged},
+			{name: "ceiling", change: func(_ *testing.T, _ recognitionFixture, in *ClaimInput) { in.CeilingMicroUSD = 0 }, want: ErrCeiling},
+			{name: "gateway", gate: func() error { return errRecognitionFakeGateway }, want: errRecognitionFakeGateway},
+		} {
+			t.Run(stage+"/"+tc.name, func(t *testing.T) {
+				r := recognitionTest(t, true, true)
+				in := r.dispatch(r.admit(t, r.input(t)))
+				if final {
+					recognitionOK(t, r.st.ClaimRecognition(t.Context(), in, nil))
+				}
+				if tc.change != nil {
+					tc.change(t, r, &in)
+				}
+				var err error
+				if final {
+					err = r.st.FinalCheckRecognition(t.Context(), in, tc.gate, func(context.Context) error {
+						t.Error("write ran despite dispatch refusal")
+						return nil
+					})
+				} else {
+					err = r.st.ClaimRecognition(t.Context(), in, tc.gate)
+				}
+				recognitionError(t, err, tc.want)
+				r.counts(t, tc.count, tc.count)
+			})
+		}
+	}
+}
+
+var errRecognitionFakeGateway = errors.New("test gateway closed")
+
+func TestRecognitionFinalCheckHoldsConsentLockDuringWrite(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	a := r.admit(t, r.input(t))
+	in := r.dispatch(a)
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), in, nil))
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	done, withdrawn := make(chan error, 1), make(chan error, 1)
+	writeErr := errors.New("test write error")
+	go func() {
+		done <- r.st.FinalCheckRecognition(t.Context(), in, nil, func(ctx context.Context) error {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > 2*time.Second {
+				t.Error("write context has no two-second bound")
+			}
+			select {
+			case entered <- struct{}{}:
+			default:
+				t.Error("write was invoked twice")
+			}
+			select {
+			case <-release:
+				return writeErr
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-done:
+		t.Fatalf("final check ended before write: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("final check did not reach write")
+	}
+	go func() {
+		withdrawn <- r.st.DeclineAIConsent(t.Context(), r.user, model.AIPurposeMealPhoto, recognitionTestPolicy, "test-app")
+	}()
+	waitForBlockedBackend(t, r.db, "AI withdrawal", withdrawn)
+	close(release)
+	recognitionError(t, <-done, writeErr)
+	recognitionOK(t, <-withdrawn)
+	r.counts(t, 0, 1)
+}
+
+func TestRecognitionDoesNotStoreAfterWithdrawal(t *testing.T) {
+	for _, name := range []string{"AI", "health", "both"} {
+		want := ErrAIConsentRequired
+		if name == "health" {
+			want = ErrConsentRequired
+		}
+		t.Run(name, func(t *testing.T) {
+			r := recognitionTest(t, true, true)
+			in := r.input(t)
+			a := r.admit(t, in)
+			recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+			recognitionOK(t, r.st.FinalCheckRecognition(t.Context(), r.dispatch(a), nil, func(context.Context) error { return nil }))
+			if name == "health" || name == "both" {
+				recognitionOK(t, r.st.RevokeConsent(t.Context(), r.user))
+				recognitionOK(t, r.st.GrantConsent(t.Context(), r.user, recognitionTestPolicy, nil))
+			}
+			if name == "AI" || name == "both" {
+				r.decline(t)
+				r.grant(t, r.user)
+			}
+			storeIn := r.draft(a)
+			_, err := r.st.StoreRecognitionDraft(t.Context(), storeIn)
+			recognitionError(t, err, want)
+			recognitionOK(t, r.st.RecordRecognitionUsage(t.Context(), r.user, *storeIn.Usage))
+			_, err = r.st.RecognitionDraft(t.Context(), r.user, a.ID, time.Now())
+			recognitionError(t, err, ErrNotFound)
+			_, err = r.st.AdmitRecognition(t.Context(), in)
+			recognitionError(t, err, ErrConsentChanged)
+			r.counts(t, 0, 1)
+			if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=1 AND cost_micro_usd=12`); got != 1 {
+				t.Fatal("recording a call without a draft lost the global spend")
+			}
+		})
+	}
+}
+
+func TestRecognitionConfirmTransactions(t *testing.T) {
+	for _, name := range []string{"discard first", "withdrawal first", "confirm first", "abort before commit", "expired", "expired in database", "replay after expiry"} {
+		t.Run(name, func(t *testing.T) {
+			r := recognitionTest(t, true, true)
+			a := r.admit(t, r.input(t))
+			recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+			d := r.store(t, a)
+			in := model.NutritionMealInput{Items: []model.NutritionMealItemInput{
+				{FoodID: fixtureApple, Quantity: 100, Unit: "g"},
+				{FoodID: fixtureApple, Quantity: 120, Unit: "g"},
+				{FoodID: fixtureApple, Quantity: 140, Unit: "g"},
+			}}
+			now := time.Now()
+			confirm := func(user uuid.UUID) (model.NutritionMeal, bool, error) {
+				return r.st.ConfirmRecognition(t.Context(), user, a.ID, in, map[int]bool{0: true, 1: false}, now,
+					func(tx pgx.Tx) error { return RequireRecognitionHealth(t.Context(), tx, user, recognitionTestPolicy) })
+			}
+			_, _, err := confirm(r.other)
+			recognitionError(t, err, ErrNotFound)
+			var want error
+			switch name {
+			case "discard first":
+				recognitionOK(t, r.st.DiscardRecognitionDraft(t.Context(), r.other, d.ID))
+				kept, err := r.st.RecognitionDraft(t.Context(), r.user, d.ID, now)
+				recognitionOK(t, err)
+				if kept.State != "ready" {
+					t.Fatal("discard by another account changed the draft")
+				}
+				recognitionOK(t, r.st.DiscardRecognitionDraft(t.Context(), r.user, d.ID))
+				want = ErrRecognitionNotOpen
+			case "withdrawal first":
+				r.decline(t)
+				want = ErrNotFound
+			case "abort before commit":
+				r.exec(t, `CREATE FUNCTION refuse_recognition_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+					BEGIN RAISE EXCEPTION 'synthetic commit failure'; END; $$;
+					CREATE CONSTRAINT TRIGGER refuse_recognition_commit AFTER UPDATE ON nutrition_recognition_drafts
+					DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse_recognition_commit()`)
+			case "expired":
+				now = d.ExpiresAt.Add(time.Millisecond)
+				want = ErrRecognitionNotOpen
+			case "expired in database":
+				r.exec(t, `UPDATE nutrition_recognition_drafts SET expires_at=clock_timestamp()-interval '1 millisecond'
+					WHERE id=$1`, d.ID)
+				now = d.CreatedAt
+				want = ErrRecognitionNotOpen
+			}
+			meal, created, err := confirm(r.user)
+			if name == "abort before commit" {
+				if created || err == nil {
+					t.Fatalf("deferred commit failure: created=%t err=%v", created, err)
+				}
+				got, err := r.st.RecognitionDraft(t.Context(), r.user, d.ID, now)
+				recognitionOK(t, err)
+				if got.State != "ready" {
+					t.Fatal("aborted confirm altered the draft")
+				}
+			} else if want != nil {
+				recognitionError(t, err, want)
+				if created {
+					t.Fatal("refusal created a meal")
+				}
+			} else {
+				recognitionOK(t, err)
+				if !created || meal.ClientRequestID != d.ID || meal.InputMethod != "photo_capture" || len(meal.Items) != 3 ||
+					meal.Items[0].WeightG == nil || *meal.Items[0].WeightG != 100 || len(meal.Items[0].Nutrients) == 0 {
+					t.Fatalf("confirm did not calculate a photo meal: %+v", meal)
+				}
+				if got := count(t, r.db, `SELECT count(*) FROM nutrition.meal_items WHERE meal_id=$1 AND
+					((position=0 AND photo_amount_unedited) OR (position=1 AND NOT photo_amount_unedited) OR
+					(position=2 AND photo_amount_unedited IS NULL))`, meal.ID); got != 3 {
+					t.Fatalf("unexpected item provenance count: %d", got)
+				}
+				if name == "confirm first" {
+					recognitionOK(t, r.st.DiscardRecognitionDraft(t.Context(), r.user, d.ID))
+					tombstone, err := r.st.RecognitionDraft(t.Context(), r.user, d.ID, now)
+					recognitionOK(t, err)
+					requireRecognitionTombstone(t, tombstone, "confirmed")
+					r.decline(t)
+					_, err = r.st.RecognitionDraft(t.Context(), r.user, d.ID, time.Now())
+					recognitionError(t, err, ErrNotFound)
+				} else {
+					now = d.ExpiresAt.Add(time.Hour)
+					replay, created, err := confirm(r.user)
+					recognitionOK(t, err)
+					if created || !reflect.DeepEqual(meal, replay) {
+						t.Fatalf("confirmed replay did not return the saved meal: %+v", replay)
+					}
+				}
+			}
+			expected := 0
+			if name == "confirm first" || name == "replay after expiry" {
+				expected = 1
+			}
+			if got := count(t, r.db, `SELECT count(*) FROM nutrition.meals WHERE user_id=$1`, r.user); got != expected {
+				t.Fatalf("meal count %d, want %d", got, expected)
+			}
+		})
+	}
+}
+
+func TestRecognitionRetentionAndExport(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	in := r.input(t)
+	orphan := r.admit(t, in)
+	a := r.admit(t, r.input(t))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+	d := r.store(t, a)
+	export := func(now time.Time) RecognitionExport {
+		t.Helper()
+		e, err := r.st.RecognitionExport(t.Context(), r.user, now)
+		recognitionOK(t, err)
+		return e
+	}
+	before := export(d.ExpiresAt.Add(-time.Minute))
+	if len(before.Drafts) != 1 || len(before.Drafts[0].Items) != 1 || len(before.Usage) != 1 ||
+		len(before.Quota) != 1 || len(before.AIConsents) != 1 || len(before.AIConsentHistory) != 1 || len(before.Retention) == 0 {
+		t.Fatalf("incomplete export: %+v", before)
+	}
+	now := d.ExpiresAt.Add(time.Hour)
+	after := export(now)
+	if len(after.Drafts) != 1 || len(after.Admissions) != 2 {
+		t.Fatalf("incomplete expiry export: %+v", after)
+	}
+	requireRecognitionTombstone(t, after.Drafts[0], "expired")
+	for _, row := range after.Admissions {
+		if row.InputMethod != nil || row.ConsumedAt != nil || row.Timezone != nil || row.MealType != nil || row.Language != nil || row.Market != nil {
+			t.Fatalf("export disclosed expired echoes: %+v", row)
+		}
+	}
+	res, err := r.st.CleanUpRecognition(t.Context(), now)
+	recognitionOK(t, err)
+	if res.ExpiredDrafts != 1 || res.ClearedAdmissions != 1 {
+		t.Fatalf("unexpected cleanup: %+v", res)
+	}
+	if got := count(t, r.db, `SELECT count(*) FROM nutrition_recognition_admissions WHERE id=$1 AND input_method IS NULL
+		AND consumed_at IS NULL AND timezone IS NULL AND meal_type IS NULL AND language IS NULL AND market IS NULL`, orphan.ID); got != 1 {
+		t.Fatal("cleanup failed to clear all admission echoes")
+	}
+	replay, inflight, found, err := r.st.RecognitionReplay(t.Context(), r.user, in.Request.ClientRequestID, now)
+	recognitionOK(t, err)
+	if !found || inflight {
+		t.Fatal("expired orphan was not replayed")
+	}
+	requireRecognitionTombstone(t, replay, "expired")
+	now = d.CreatedAt.Add(7 * 24 * time.Hour)
+	_, err = r.st.CleanUpRecognition(t.Context(), now)
+	recognitionOK(t, err)
+	res, err = r.st.CleanUpRecognition(t.Context(), now)
+	recognitionOK(t, err)
+	if res != (CleanUpResult{}) || len(export(now).Admissions) != 0 || len(export(now).Drafts) != 0 || len(export(now).Quota) != 0 {
+		t.Fatalf("cleanup did not finish idempotently: %+v", res)
+	}
+	a = r.admit(t, r.input(t))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+	d = r.store(t, a)
+	recognitionOK(t, r.st.DiscardRecognitionDraft(t.Context(), r.user, d.ID))
+	after = export(d.ExpiresAt.Add(time.Minute))
+	if len(after.Drafts) != 1 {
+		t.Fatalf("expected discarded tombstone: %+v", after)
+	}
+	requireRecognitionTombstone(t, after.Drafts[0], "discarded")
+	r.decline(t)
+	after = export(time.Now())
+	if len(after.Drafts) != 0 || len(after.Admissions) != 0 {
+		t.Fatalf("export disclosed withdrawn recognition data: %+v", after)
+	}
+}
+
+func TestAIConsentRevisionAndHistory(t *testing.T) {
+	r := recognitionTest(t, false, false)
+	first := r.state(t, r.user)
+	decoded, err := base64.RawURLEncoding.DecodeString(first.Revision)
+	if err != nil || len(decoded) != 16 || first.Choice != nil || first.DecidedAt != nil || first.PolicyVersion != nil ||
+		r.state(t, r.user).Revision != first.Revision {
+		t.Fatalf("unstable or invalid unasked state: %+v", first)
+	}
+	recognitionOK(t, r.st.GrantConsent(t.Context(), r.user, recognitionTestPolicy, nil))
+	healthGranted := r.state(t, r.user)
+	if healthGranted.Revision == first.Revision {
+		t.Fatal("health grant did not rotate the photo revision")
+	}
+	recognitionError(t, r.st.GrantAIConsent(t.Context(), r.user, model.AIPurposeMealPhoto, recognitionTestPolicy, "test-app", first.Revision), ErrConsentChanged)
+	r.grant(t, r.user)
+	recognitionError(t, r.st.GrantAIConsent(t.Context(), r.user, model.AIPurposeMealPhoto, recognitionTestPolicy, "test-app", healthGranted.Revision), ErrConsentChanged)
+	granted := r.state(t, r.user)
+	a := r.admit(t, r.input(t))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+	r.store(t, a)
+	r.admit(t, r.input(t))
+	recognitionOK(t, r.st.RevokeConsent(t.Context(), r.user))
+	revoked := r.state(t, r.user)
+	if revoked.Revision == granted.Revision || revoked.Choice == nil || *revoked.Choice != "granted" {
+		t.Fatalf("health withdrawal did not rotate the revision and preserve the AI choice: %+v", revoked)
+	}
+	r.counts(t, 0, 1)
+	_, err = r.st.RecognitionDraft(t.Context(), r.user, a.ID, time.Now())
+	recognitionError(t, err, ErrNotFound)
+	r.decline(t)
+	declined := r.state(t, r.user)
+	r.decline(t)
+	if r.state(t, r.user).Revision == declined.Revision {
+		t.Fatal("repeated decline did not replace the revision")
+	}
+	if got := count(t, r.db, `SELECT count(*) FROM ai_consent_history WHERE user_id=$1 AND app_version='test-app'`, r.user); got != 3 {
+		t.Fatalf("recorded %d choices, want 3", got)
+	}
+}
+
+func TestRecognitionAccountMergeAndDeletion(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	a := r.admit(t, r.input(t))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+	r.store(t, a)
+	recognitionOK(t, r.st.GrantConsent(t.Context(), r.other, recognitionTestPolicy, nil))
+	r.grant(t, r.other)
+	targetRevision := r.state(t, r.other).Revision
+	res, err := r.st.MergeUsers(t.Context(), r.user, r.other, false)
+	recognitionOK(t, err)
+	merged := make(map[string]MergeTable)
+	for _, table := range res.Tables {
+		merged[table.Table] = table
+	}
+	for _, table := range []string{"ai_consents", "ai_consent_history", "nutrition_recognition_admissions", "nutrition_recognition_drafts", "nutrition_recognition_quota", "nutrition_recognition_usage"} {
+		if got := merged[table]; got.Moved != 0 || got.Dropped != 1 {
+			t.Fatalf("merge report for %s: %+v", table, got)
+		}
+		if got := count(t, r.db, `SELECT count(*) FROM `+table+` WHERE user_id=$1`, r.user); got != 0 {
+			t.Fatalf("source rows survived in %s", table)
+		}
+	}
+	if r.state(t, r.other).Revision != targetRevision {
+		t.Fatal("merge replaced the target's choice")
+	}
+	target, err := r.st.RecognitionExport(t.Context(), r.other, time.Now())
+	recognitionOK(t, err)
+	if len(target.Drafts) != 0 || len(target.Admissions) != 0 || len(target.Quota) != 0 || len(target.Usage) != 0 ||
+		len(target.AIConsentHistory) != 1 {
+		t.Fatalf("merge transferred recognition account data: %+v", target)
+	}
+	r.user = r.other
+	a = r.admit(t, r.input(t))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+	r.store(t, a)
+	recognitionOK(t, r.st.DeleteUser(t.Context(), r.user))
+	for table := range merged {
+		switch table {
+		case "ai_consents", "ai_consent_history", "nutrition_recognition_admissions", "nutrition_recognition_drafts", "nutrition_recognition_quota", "nutrition_recognition_usage":
+			if got := count(t, r.db, `SELECT count(*) FROM `+table+` WHERE user_id=$1`, r.user); got != 0 {
+				t.Fatalf("%s survived account deletion", table)
+			}
+		}
+	}
+	recognitionOK(t, r.st.RecordRecognitionUsage(t.Context(), r.user, RecognitionUsage{At: time.Now(), CostMicroUSD: 3}))
+	if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=3 AND cost_micro_usd=27`); got != 1 {
+		t.Fatal("account deletion changed historical global spend or blocked late billing")
+	}
+}
+
+func TestRecognitionUnsupportedQuota(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	q := RecognitionQuotaInput{UserID: r.user, PhotoLimit: 20, UnsupportedLimit: 2, CeilingMicroUSD: 1_000_000}
+	for range 2 {
+		recognitionOK(t, r.st.CheckRecognitionQuota(t.Context(), q))
+		recognitionOK(t, r.st.RecordUnsupportedRecognition(t.Context(), q))
+	}
+	recognitionError(t, r.st.CheckRecognitionQuota(t.Context(), q), ErrQuota)
+	recognitionError(t, r.st.RecordUnsupportedRecognition(t.Context(), q), ErrQuota)
+	r.counts(t, 0, 0)
+	if got := count(t, r.db, `SELECT coalesce(sum(unsupported),0) FROM nutrition_recognition_quota WHERE user_id=$1`, r.user); got != 2 {
+		t.Fatalf("unsupported count %d, want 2", got)
+	}
+}
+
+func TestRecognitionLateUsageAndRepeatedFinalCheck(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	in := r.input(t)
+	a := r.admit(t, in)
+	claim := r.dispatch(a)
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
+	recognitionOK(t, r.st.FinalCheckRecognition(t.Context(), claim, nil, func(context.Context) error { return nil }))
+	recognitionError(t, r.st.FinalCheckRecognition(t.Context(), claim, nil, func(context.Context) error {
+		t.Error("repeated final check wrote to the connection")
+		return nil
+	}), ErrClaimLost)
+	r.exec(t, `UPDATE nutrition_recognition_admissions SET admitted_at=clock_timestamp()-interval '36 seconds' WHERE id=$1`, a.ID)
+	got, inflight, found, err := r.st.RecognitionReplay(t.Context(), r.user, in.Request.ClientRequestID, time.Now())
+	recognitionOK(t, err)
+	if inflight || !found || got.State != "failed" {
+		t.Fatalf("recovered timeout missing: %+v", got)
+	}
+	for range 2 {
+		saved := r.store(t, a)
+		if !reflect.DeepEqual(got, saved) {
+			t.Fatalf("late model answer replaced the recovered timeout: %+v", saved)
+		}
+	}
+	if got := count(t, r.db, `SELECT count(*) FROM model_spend_monthly WHERE purpose='meal_photo' AND calls=1 AND cost_micro_usd=12`); got != 1 {
+		t.Fatal("late usage was lost or counted twice")
+	}
+}
+
+func TestRecognitionStoreAfterBudgetProducesTimeout(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	a := r.admit(t, r.input(t))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+	r.exec(t, `UPDATE nutrition_recognition_admissions SET admitted_at=clock_timestamp()-interval '36 seconds' WHERE id=$1`, a.ID)
+	d := r.store(t, a)
+	if d.State != "failed" || d.FailureReason == nil || *d.FailureReason != "timeout" || len(d.Items) != 0 ||
+		d.ConsumedAt == nil || !d.ExpiresAt.Equal(d.CreatedAt.Add(24*time.Hour)) {
+		t.Fatalf("late draft did not use the admission's timeout: %+v", d)
+	}
+}
+
+func TestRecognitionWithdrawalRefundsUnclaimedRecovery(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	in := r.input(t)
+	a := r.admit(t, in)
+	d, inflight, found, err := r.st.RecognitionReplay(t.Context(), r.user, in.Request.ClientRequestID, a.AdmittedAt.Add(time.Minute))
+	recognitionOK(t, err)
+	if inflight || !found || d.State != "failed" {
+		t.Fatalf("unclaimed admission did not recover as a timeout: %+v", d)
+	}
+	recognitionOK(t, r.st.RollbackAdmission(t.Context(), r.user, a.ID))
+	r.counts(t, 1, 1)
+	r.decline(t)
+	r.counts(t, 0, 0)
+}
+
+func TestRecognitionFinalCommitFailurePreservesClaim(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	a := r.admit(t, r.input(t))
+	in := r.dispatch(a)
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), in, nil))
+	r.exec(t, `CREATE FUNCTION refuse_recognition_send_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'synthetic dispatch commit failure'; END; $$;
+		CREATE CONSTRAINT TRIGGER refuse_recognition_send_commit AFTER UPDATE ON nutrition_recognition_admissions
+		DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.write_started AND NOT OLD.write_started)
+		EXECUTE FUNCTION refuse_recognition_send_commit()`)
+	writes := 0
+	err := r.st.FinalCheckRecognition(t.Context(), in, nil, func(context.Context) error {
+		writes++
+		return nil
+	})
+	if err == nil || writes != 1 {
+		t.Fatalf("writes=%d after failed commit: %v", writes, err)
+	}
+	recognitionError(t, r.st.ClaimRecognition(t.Context(), in, nil), ErrClaimLost)
+	r.counts(t, 1, 1)
+}
+
+func TestRecognitionConfirmedMealDeletionDoesNotAllowAnotherConfirm(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	a := r.admit(t, r.input(t))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+	r.store(t, a)
+	in := model.NutritionMealInput{Items: []model.NutritionMealItemInput{
+		{FoodID: fixtureApple, Quantity: 100, Unit: "g"},
+	}}
+	confirm := func() (model.NutritionMeal, bool, error) {
+		return r.st.ConfirmRecognition(t.Context(), r.user, a.ID, in, nil, time.Now(), func(tx pgx.Tx) error {
+			return RequireRecognitionHealth(t.Context(), tx, r.user, recognitionTestPolicy)
+		})
+	}
+	meal, created, err := confirm()
+	recognitionOK(t, err)
+	if !created {
+		t.Fatal("initial confirm did not create a meal")
+	}
+	r.exec(t, `DELETE FROM nutrition.meals WHERE id=$1`, meal.ID)
+	_, created, err = confirm()
+	recognitionError(t, err, ErrNotFound)
+	if created || count(t, r.db, `SELECT count(*) FROM nutrition.meals WHERE user_id=$1`, r.user) != 0 {
+		t.Fatal("confirm replay re-created the deleted meal")
+	}
+}
+
+func TestRecognitionUsageFallbackDoesNotDoubleCountStoredCall(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	a := r.admit(t, r.input(t))
+	recognitionOK(t, r.st.ClaimRecognition(t.Context(), r.dispatch(a), nil))
+	in := r.draft(a)
+	in.Usage = &RecognitionUsage{At: a.AdmittedAt, InputTokens: 10, OutputTokens: 5, CostMicroUSD: 3}
+	_, err := r.st.StoreRecognitionDraft(t.Context(), in)
+	recognitionOK(t, err)
+	recognitionOK(t, r.st.RecordRecognitionAttemptUsage(t.Context(), a, *in.Usage))
+	if got := count(t, r.db, "SELECT calls FROM nutrition_recognition_usage WHERE user_id=$1", r.user); got != 1 {
+		t.Fatalf("fallback counted a stored call twice: %d", got)
+	}
+}

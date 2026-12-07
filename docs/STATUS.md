@@ -1,5 +1,32 @@
 # RYFT platform — status
 
+## D2 Meal recognition from a photo, built on the direct Anthropic API, dark (2026-12-07, D384–D385, migration 0103)
+
+- **Done (one PR, `feat/meal-recognition-d2`).**
+  - **The route:** the owner's change of 2026-12-07 sends the photo to Anthropic's API directly, not to Vertex AI
+    `eu`. Provider and model are configuration (D384).
+  - **The egress:** one package, `internal/aigateway`, inside `api`. The connection is opened outside the lock and
+    the request is written inside the final check.
+  - **The image and the answer:** `internal/mealphoto` (intake at 1568 px, prompt v3, schema, answer validation,
+    the no-nutrient rule).
+  - **Migration 0103:** the AI consent per purpose with its history, admission, draft, quota, usage and global
+    spend tables, `photo_amount_unedited`, and the flag `nutrition.recognition` enabled at 0 % with an empty
+    allow-list.
+  - **The routes:** the four photo routes, `POST /v1/me/ai-consent` for `meal_photo`, `GET /v1/me` → `ai_consents`,
+    the admin Art. 15 export, the clean-up tick, the metrics and the per-call log line.
+  - **Deploy:** `deploy/run/api.yaml` pins `anthropic-api-key` at version 1, with G1 `off` and the ceiling 0. Terraform
+    (`secrets.tf` and an import block) is prepared, not applied.
+  - **Docs:** the OPERATIONS runbooks (secret, testers, kill switch, rotation, Art. 15 export, Vertex later, cost).
+- **Open.**
+  - Nothing can be sent yet: `model.NamesMealPhotoAI` is empty until the owner's privacy PR (the draft paragraph is
+    in `docs/work/2026-12-07-meal-recognition-d2/privacy-paragraph.md`), and G1 and the ceiling need a config PR.
+  - Lawyer items: D374 plus D384 (the transfer to the USA, Anthropic's retention).
+  - Not in D2: the scoring-scientist's `measured`/`estimated` call (D374), D3 (the app), D4 (the test set).
+- **Before the merge (owner):** the secret container and version 1, then the `-target` plan and apply (OPERATIONS →
+  Meal recognition from a photo → Before the merge). Without version 1 the new api revision does not start.
+- **On merge.** `deploy.yml` runs the migrate job (0103) and rolls `api`. Check it with
+  `gh run list --workflow deploy.yml --branch main --limit 1`.
+
 ## D1 Meal recognition from a photo: the contract (2026-12-07, D370–D374)
 
 - **Done (contract only; nothing served, stored or called).** `docs/API.md` → Nutrition → *Meal recognition from a

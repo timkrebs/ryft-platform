@@ -242,6 +242,19 @@ type AIConsentPost struct {
 	Purpose       json.RawMessage `json:"purpose,omitempty"` // coach, meal_photo (closed in requests); absent or null = coach; read only by PurposeOrDefault
 }
 
+// Add a version in the same PR as the privacy text naming meal photo processing (D372).
+const mealPhotoAIPolicyVersions = ""
+
+// NamesMealPhotoAI reports whether the policy version covers meal photo processing.
+func NamesMealPhotoAI(version string) bool {
+	for named := range strings.FieldsSeq(mealPhotoAIPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
 // The purposes of an AI consent (D372). The request enum is closed; the keys of User.ai_consents are open.
 const (
 	AIPurposeCoach     = "coach"

@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -660,4 +661,91 @@ func TestPlusIsOnlyUsedByAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestAIGatewayChecker(t *testing.T) {
+	gateway := "github.com/timkrebs/ryft/internal/aigateway"
+	quoted := strconv.Quote(gateway)
+	raw := "`" + gateway + "`"
+	credentials := "package fixture\n// ANTHROPIC_API_KEY api.anthropic.com\n"
+	for _, tc := range []struct {
+		path, src string
+		want      int
+	}{
+		{"cmd/api/main.go", "package main\nimport _ " + quoted, 0},
+		{"cmd/api/main_test.go", "package main\nimport _ " + quoted, 0},
+		{"cmd/api/sub/main.go", "package main\nimport _ " + quoted, 1},
+		{"internal/coach/egress.go", "package coach\nimport _ " + quoted, 1},
+		{"internal/coach/egress.go", "package coach\nimport _ " + raw, 1},
+		{"internal/coach/egress_test.go", "package coach\nimport _ " + quoted, 1},
+		{"internal/aigateway/egress_test.go", "package aigateway_test\nimport _ " + raw, 0},
+		{"cmd/api/main.go", credentials, 2},
+		{"internal/aigateway/egress.go", credentials, 0},
+		{"internal/coach/egress_test.go", credentials, 0},
+	} {
+		got, err := aigatewayProblems(tc.path, []byte(tc.src))
+		if err != nil || len(got) != tc.want {
+			t.Errorf("%s: got %v, %v, want %d violations", tc.path, got, err, tc.want)
+		}
+	}
+}
+
+func TestAIGatewayEgress(t *testing.T) {
+	err := filepath.WalkDir("..", func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if path != ".." && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") {
+			return nil
+		}
+		src, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		problems, err := aigatewayProblems(strings.TrimPrefix(filepath.ToSlash(path), "../"), src)
+		for _, problem := range problems {
+			t.Error(problem)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func aigatewayProblems(path string, src []byte) ([]string, error) {
+	const gateway = "internal/aigateway"
+	dir := filepath.ToSlash(filepath.Dir(path))
+	isTest := strings.HasSuffix(path, "_test.go")
+	var problems []string
+	if !isTest && dir != gateway {
+		for _, forbidden := range []string{"ANTHROPIC_API_KEY", "api.anthropic.com"} {
+			if bytes.Contains(src, []byte(forbidden)) {
+				problems = append(problems, fmt.Sprintf("%s contains %s outside %s", path, forbidden, gateway))
+			}
+		}
+	}
+	if dir == "cmd/api" || (dir == gateway && isTest) {
+		return problems, nil
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), path, src, parser.ImportsOnly)
+	if err != nil {
+		return nil, err
+	}
+	for _, spec := range f.Imports {
+		name, err := strconv.Unquote(spec.Path.Value)
+		if err != nil {
+			return nil, err
+		}
+		if name == "github.com/timkrebs/ryft/"+gateway {
+			problems = append(problems, fmt.Sprintf("%s imports %s outside cmd/api", path, gateway))
+		}
+	}
+	return problems, nil
 }

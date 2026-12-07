@@ -74,6 +74,150 @@ log, reverting the code leaves the additive tables in place. Once a version
 names it, remove that version from the naming list to stop writes while
 withdrawal and retention continue.
 
+### Meal recognition from a photo (D370–D374, D384)
+
+The `api` service calls the direct Anthropic API. The deploy starts with model calls off, a monthly USD ceiling
+of 0 and `nutrition.recognition` enabled at 0% with an empty allow-list.
+
+#### Before the merge
+
+Create a key in an Anthropic Console workspace with a spend limit. Create its Secret Manager container and add
+version 1 using a silent prompt. Keep the key out of files and shell history.
+
+```bash
+PROJECT=ryftlab-prod
+gcloud secrets create anthropic-api-key --project="$PROJECT" --replication-policy=user-managed \
+  --locations=europe-west1 --version-destroy-ttl=2592000s
+read -rs KEY
+printf %s "$KEY" | gcloud secrets versions add anthropic-api-key --project="$PROJECT" --data-file=-
+unset KEY
+```
+
+From the PR checkout, plan the container adoption and the binding that grants access to `ryft-api`. Stop if the
+plan shows any destroy.
+
+```bash
+terraform -chdir=infra/gcp plan \
+  -target='google_secret_manager_secret.this["anthropic-api-key"]' \
+  -target='google_secret_manager_secret_iam_binding.accessor["anthropic-api-key"]'
+```
+
+After reviewing the plan, apply the same targets before merging. Cloud Run needs the enabled version 1 and its
+accessor when `deploy.yml` rolls `api`.
+
+```bash
+terraform -chdir=infra/gcp apply \
+  -target='google_secret_manager_secret.this["anthropic-api-key"]' \
+  -target='google_secret_manager_secret_iam_binding.accessor["anthropic-api-key"]'
+```
+
+#### Enable for testers
+
+Publish the privacy version that names meal photos and list it in `model.NamesMealPhotoAI` before enabling
+recognition. Until then every `granted` for `meal_photo` returns `422` and no photo can be sent.
+
+Use the admin flag route (API.md → Admin routes → Users, feedback, flags) with `adm` and `API` from
+**Feature flags** below. Read the current flag first. The `PUT` replaces the allow-list, so include every
+account that should keep access.
+
+```bash
+adm "$API/v1/admin/flags" | jq '.[] | select(.key == "nutrition.recognition")'
+adm -X PUT "$API/v1/admin/flags/nutrition.recognition" \
+  -d '{"enabled":true,"rollout_pct":0,"allow_user_ids":["<tester-account-uuid>"]}'
+```
+
+Keep `rollout_pct` at 0. A percentage rollout needs a new decision (D370). Open G1 and G3 in a config PR by
+setting `MEAL_PHOTO_MODEL_CALLS=on` and `MEAL_PHOTO_MONTHLY_CEILING_USD=<n>` in `deploy/run/config.env`.
+Use an approved positive USD ceiling.
+
+#### Stop recognition
+
+1. Disable the flag immediately. To keep it enabled but remove all testers, send the same request with
+   `enabled: true` and an empty allow-list.
+
+   ```bash
+   adm -X PUT "$API/v1/admin/flags/nutrition.recognition" \
+     -d '{"enabled":false,"rollout_pct":0,"allow_user_ids":[]}'
+   ```
+
+   The next request sees the new flag. The claim and final dispatch check read it from the database, so a send
+   that has yet to pass that check is blocked. A new photo request returns `404` without a code, and the photo
+   option disappears when the app refreshes its flags.
+2. Set `MEAL_PHOTO_MODEL_CALLS=off` in a config PR. After the redeploy, an otherwise eligible new photo request
+   receives `503` with `Retry-After` of at least 60 seconds. The app says recognition is unavailable right now
+   and stops, since its resend window is 45 seconds. The request creates no draft and uses no quota.
+3. Disable or delete the key in the Anthropic Console. Each provider call fails with a counted `failed` draft
+   (`failure_reason: provider_error`), with no automatic retry. The app says it could not recognise the photo
+   and offers another photo, a manual retry or logging by hand.
+
+#### Rotate the key
+
+Create a replacement key in the same workspace and confirm that Secret Manager assigns it version 2.
+
+```bash
+read -rs KEY
+printf %s "$KEY" | gcloud secrets versions add anthropic-api-key --project="$PROJECT" --data-file=-
+unset KEY
+```
+
+Pin `key: "2"` for `ANTHROPIC_API_KEY` in `deploy/run/api.yaml` in a PR. Always pin a numbered version.
+After the merge, `deploy.yml` rolls `api`. Check a call from an allow-listed tester with both consents and
+the gates open. Then disable version 1 and revoke the old key in the Anthropic Console.
+
+```bash
+gcloud secrets versions disable 1 --secret=anthropic-api-key --project="$PROJECT"
+```
+
+#### Art. 15 access export (D374)
+
+On the day you verify the access request, take the snapshot with the admin key. Use `ADMIN_API_KEY` from
+the environment and set `ACCOUNT_ID` to the verified account's UUID. Pass the bearer header on stdin and
+save the result in the restricted case directory with the rest of the access response.
+
+```bash
+(
+  umask 077
+  printf 'Authorization: Bearer %s\n' "${ADMIN_API_KEY:?ADMIN_API_KEY must be set}" |
+    curl --disable --fail --silent --show-error --header @- --output nutrition-recognition.json \
+      "https://api.ryftlab.de/v1/admin/users/${ACCOUNT_ID:?ACCOUNT_ID must be set}/nutrition-recognition"
+)
+```
+
+The answer lists open drafts with their texts, tombstones, admission rows through the 24-hour filter, the
+AI choice and choice history by purpose, and the account's quota and usage counters. It includes retention
+periods by category. After 24 hours, an expired draft has no text and an admission row has no echoes, even
+before cleanup. Draft text lasts up to 24 hours and tombstones up to seven days. The export captures what
+exists when it runs. Expiry, withdrawal, discard and deletion proceed as usual during an access request.
+
+#### Switch to Vertex AI later
+
+Grant `roles/aiplatform.user` to the `ryft-api` service account in a Terraform change. In the config PR, set
+`MEAL_PHOTO_PROVIDER=vertex`, add `MEAL_PHOTO_VERTEX_PROJECT` and `MEAL_PHOTO_VERTEX_LOCATION=eu` to the api
+template and its config, and set `MEAL_PHOTO_MODEL` to the Vertex model ID. Extend the renderer and checker to
+carry the two new settings in that PR. The api image already supports Vertex and the switch requires no rebuild.
+
+#### Check cost
+
+In Logs Explorer, select the `_AllLogs` view of the `ryft-logs` bucket in `ryftlab-prod`. Look up the
+api's per-call line `msg="meal photo call"`, stored on Cloud Run as `jsonPayload.message`.
+
+```text
+resource.type="cloud_run_revision"
+resource.labels.service_name="api"
+jsonPayload.message="meal photo call"
+```
+
+Read the global counter for the current UTC month with the database operator's read access.
+
+```sql
+SELECT month, calls, cost_micro_usd, cost_micro_usd / 1000000.0 AS cost_usd
+FROM public.model_spend_monthly
+WHERE purpose = 'meal_photo'
+  AND month = date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date;
+```
+
+Compare the total with the workspace's billed usage in [Anthropic Console → Usage](https://platform.claude.com/spending/api-usage).
+
 
 ### 0. Old org: the data key into 1Password
 

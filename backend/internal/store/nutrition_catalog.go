@@ -65,6 +65,10 @@ func (s *Store) HasNutritionData(ctx context.Context, user uuid.UUID) (bool, err
 
 // SearchFoods ranks visible catalog names for the authenticated account.
 func (s *Store) SearchFoods(ctx context.Context, user uuid.UUID, q model.FoodSearch) (model.FoodSearchPage, error) {
+	return s.searchFoods(ctx, user, q, nil)
+}
+
+func (s *Store) searchFoods(ctx context.Context, user uuid.UUID, q model.FoodSearch, recognition *[]RecognitionFoodMatch) (model.FoodSearchPage, error) {
 	page := model.FoodSearchPage{Foods: []model.FoodSummary{}}
 	query := nutrition.Normalize(q.Query)
 	q.Language, q.Market = strings.ToLower(q.Language), strings.ToUpper(q.Market)
@@ -93,7 +97,7 @@ func (s *Store) SearchFoods(ctx context.Context, user uuid.UUID, q model.FoodSea
 				page.NextOffset = &next
 			}
 		}
-		return enrichFoodSearch(ctx, tx, user, page.Foods, q.Language)
+		return enrichFoodSearch(ctx, tx, user, page.Foods, q, recognition)
 	})
 	return page, err
 }

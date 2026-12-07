@@ -12044,3 +12044,152 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Test timings (amends D382).** The parser tracks package starts and test runs until their terminal events.
   At end of input it lists unfinished packages and tests with up to 4,000 characters of output each in both
   the step log and the job summary. Complete events before a truncated final line still count.
+
+## D384 — The meal photo goes to the direct Anthropic API for now; provider and model are configuration; one egress package inside `api` (D2, owner 2026-12-07)
+
+- **Context.** The owner's decision of 2026-12-07, 14:05. Vertex AI `eu` stays blocked: its Claude quota is 0 and
+  requests for more are refused automatically. Opening a GCP support case needs more than 30 € of monthly GCP usage.
+  So meal-photo recognition runs on the **direct Anthropic API** for now. This **reverses part of D371** ("Vertex AI
+  `eu` only for any user's or tester's photo; the direct API only for the owner's photos and synthetic data") and
+  **D368's route for the photo**. D368's route for the coach's note is unchanged: Vertex AI `eu` only.
+- **The provider is configuration.** `MEAL_PHOTO_PROVIDER` is `anthropic` (now) or `vertex` (later, once the quota
+  exists), and `MEAL_PHOTO_MODEL` is `claude-haiku-5-5` (D0's model). Any other value refuses the api's start, and so
+  does a `MEAL_PHOTO_VERTEX_LOCATION` other than `eu`. Both clients are built and tested now, so switching back is a
+  config PR and a redeploy, never a rebuild. Vertex additionally needs `roles/aiplatform.user` for the api's account
+  (a Terraform change, OPERATIONS → Meal recognition).
+- **The direct route.**
+  - `POST https://api.anthropic.com/v1/messages` over REST on the standard library: no SDK, no tools, no batch, no
+    Files API, the image inline as base64.
+  - Headers: `x-api-key`, `anthropic-version: 2026-10-21` and `content-type`. The body: `model`, `max_tokens` 2048,
+    `system` (prompt v3, below), one user message (the image, then the language and market hint) and
+    `output_config.format` (`json_schema`). Nothing else: no `metadata`, no `temperature`, no `stream`.
+  - The api dials TLS to that host itself and writes one HTTP/1.1 request: no redirects, no `GetBody`, no retry.
+  - The key comes from Secret Manager `anthropic-api-key` as `ANTHROPIC_API_KEY`, pinned by version. It is held only
+    by `internal/aigateway`, never logged (the config's `LogValue`/`String` omit it, with a test) and never sent to
+    any host but the provider's.
+  - **Nothing identifies the account to Anthropic:** no `metadata.user_id`, and no account, device, draft or request
+    ID in a header or the body.
+- **What Anthropic's docs say (platform.claude.com, read 2026-12-07 through the session's fetch agent; quotes in the
+  PR).**
+  - *Vision* (`/docs/en/build-with-claude/vision`, `…/vision-coordinates`):
+    - JPEG, PNG, GIF and WebP are accepted.
+    - "The maximum size per image is: 10 MB (base64-encoded) on the Claude API", and at most 8000 × 8000 px.
+    - Images are resized to fit both limits: 1,568 px and 1,568 visual tokens on the standard tier, 2,576 px and
+      4,784 tokens on the high-resolution tier ("Claude 4.7 and later"). A token is `⌈w/28⌉ × ⌈h/28⌉`.
+    - Our bounds (a 3 MiB JPEG, a 2048 px long edge, re-encoded at 1568 px) stay well inside these, so D371's 1568 px
+      stays **our** bound (cost and D0's measured quality), not the provider's.
+  - *Structured outputs* (`/docs/en/build-with-claude/structured-outputs`):
+    - Requested with `output_config.format` and `type: "json_schema"`, with no beta header.
+    - `claude-haiku-5-5` is in the supported models.
+    - Every object needs `additionalProperties: false`. String length and numeric bounds are not supported, and
+      `minItems` only takes 0 or 1. So D371's bounds remain server-side checks.
+  - *Versioning and headers* (`/docs/en/api/versioning`, `/docs/en/api/overview`):
+    - `2026-10-21` is the current version. It removes `temperature`, `top_p` and `top_k`, which are never sent.
+    - `Authorization: Bearer` is the documented header. `x-api-key` is accepted as its "legacy fallback" and is
+      what D0 ran on the same day.
+    - Every response carries a `request-id` header.
+  - *`metadata.user_id`* (`/docs/en/api/messages/create`) is optional ("an external identifier … Anthropic may use
+    this id to help detect abuse"). We never send it.
+  - *Retention* (`/docs/en/manage-claude/api-and-data-retention`, `…/data-residency`):
+    - "Conversation content (your prompts and Claude's outputs) is not retained by default; the exception is Covered
+      Models, which require 30-day retention." Haiku 5.5 is not a Covered Model.
+    - Flagged content: "Anthropic may retain inputs and outputs for up to 2 years."
+    - "Retained data is never used for model training without your express permission."
+    - Zero data retention is per organisation, through sales.
+    - `inference_geo` offers only `global` and `us`, so there is no EU processing option.
+    - The commercial retention article on privacy.claude.com could not be fetched in the session: that one is a
+      lawyer item (below).
+  - *Price* (`/docs/en/about-claude/models/overview`): Haiku 5.5 "From $0.10 / input MTok, From $0.50 / output MTok".
+    Those are the default prices of the cost counters (configuration).
+- **The one egress point (D371's reason: one budget, one kill switch, the gates in front of every call).** The `coach`
+  service of D368/C2 does not exist on `main`. The egress is **one package, `backend/internal/aigateway`, inside
+  `api`**. It is the only code that reads the key or opens a connection to a model. `cmd/api` is its only importer,
+  and an architecture test checks that no other non-test code names the key or the host. It moves into `coach` when
+  C2 builds it.
+  - **Why not a separate service now:** the contract's claim and final check run under the account's consent lock,
+    which is in the same Postgres. An in-process call removes the internal hop, its authentication and its failure
+    mode ("coach unreachable"). It also keeps one deployable and one account with the key.
+  - **The cost:** `api` holds the key. The gates below keep it silent until the owner opens them.
+  - **What changes against D370:** "the coach unreachable" becomes "the connection to the provider could not be
+    opened". That happens before the claim, so the admission is rolled back (nothing sent or counted) and the answer
+    is `503` with `Retry-After: 10`.
+  - **D368's bound-at-dispatch rule is unchanged.** The connection is opened outside the lock. The request is
+    written on it inside the final check's transaction under the account's lock, and the answer is read outside it.
+- **The gates, before any outbound request:**
+  - the flag `nutrition.recognition` with its allow-list, and the diary gate, read from the database again at the
+    claim and at the final check;
+  - the age (19 in the local year);
+  - RYFT Plus by the feature map;
+  - the health-data consent to the version in force, whatever `CONSENT_ENFORCE` says;
+  - the `meal_photo` AI consent to a version `model.NamesMealPhotoAI` names (an empty list today);
+  - the per-account daily quota (20);
+  - the global monthly ceiling (G3, `MEAL_PHOTO_MONTHLY_CEILING_USD`, default `0` = closed);
+  - the switch (G1, `MEAL_PHOTO_MODEL_CALLS`, `off` by default; `recorded` answers a fixed synthetic answer and is
+    refused on Cloud Run);
+  - the route's credentials (G2).
+
+  One test per gate asserts zero recorded outbound requests. The PR ships G1 `off` and the ceiling at 0. **The ceiling
+  is in US dollars, not D368's euros:** Anthropic bills in USD, and a conversion rate would be one more number to
+  configure.
+- **The kill switch, fastest first:**
+  1. The flag. The admin route takes effect at the next claim, because the claim reads the database, not a cache.
+  2. G1 `off`, by a config PR.
+  3. Revoking the key in the Anthropic Console: calls then end as counted `failed` drafts with `provider_error`.
+- **Recipients and transfer.**
+  - For the direct route, the `meal_photo` consent text and D372's "to whom" now name **Anthropic PBC (USA)**: "the
+    photo and the language are sent to Anthropic (USA) for recognition".
+  - D374's lawyer items gain these:
+    - the transfer outside the EU (Art. 44 ff.: Anthropic's DPA and its transfer mechanism; whether the explicit
+      consent covers the transfer);
+    - Anthropic's API retention (not kept by default; flagged content up to 2 years; the commercial article not read);
+    - Anthropic as a processor for health-related data (Art. 9);
+    - whether "not kept" may be said given the 2-year exception.
+  - **Legal does not block the build.** The conservative default holds: `NamesMealPhotoAI` stays empty, so no
+    `granted` can be recorded and nothing can be sent until the owner publishes a privacy version that names this
+    route (D372). Only then, and only for allow-listed testers, can a photo leave. `inference_geo` is not set (`us`
+    would not keep the data in the EU either).
+- **Scope.** Alpha allow-list only (D370). No percentage rollout and no public beta without a new decision.
+- **Rollback.** Revert the PR. Switching to Vertex later is `MEAL_PHOTO_PROVIDER=vertex` plus its two settings and the
+  IAM role, with no code change.
+
+## D385 — D2's build calls: the consent route serves `meal_photo` only, prompt v3, match confidence from the search, the unedited marker (D2, 2026-12-07)
+
+- **The AI-consent route serves `meal_photo` only.**
+  - `POST /v1/me/ai-consent` with the purpose `coach` (absent or `null` included) answers `404` without a `code`,
+    after the body and the purpose are validated. The coach's consent, its notes and their deletion belong to C2.
+  - `GET /v1/me` → `ai_consents` carries the `meal_photo` key only (the keys are open). `ai_consent` and
+    `ai_consent_revision` stay `null`.
+  - **Alternative not taken:** recording `coach` choices now. That would serve a consent for a feature that does not
+    exist, and a `declined` would promise a deletion of notes that are not there.
+- **Storage.**
+  - `ai_consents` holds one current row per account and purpose, plus `ai_consent_history`, append-only (Art. 7(1),
+    as the health-data consent keeps its grants).
+  - The revision is a random 128-bit value created with the row on first read, so it exists before the first choice
+    and is never reused. It is replaced by every choice of the purpose and by every grant or withdrawal of the
+    health-data consent (H2).
+  - The admission, draft, quota, usage and global spend tables of migration 0103 are granted to `ryft_api` only. RLS
+    is on, with policies for that role, as in the earlier migrations.
+- **`model.NamesMealPhotoAI` is an empty list** until the owner publishes a privacy version that names this route.
+  Tests use a handler seam, never a production version.
+- **Prompt v3** (`mealphoto.SystemPrompt`, its SHA-256 pinned by a test) is D0's v2 with these additions:
+  - D373's `kind` and the two confidences;
+  - the rule never to describe a person;
+  - "protein bar, 60 g", never "60 g protein bar";
+  - drinks may also be given in `l`, `glass` or `cup`.
+
+  The schema is D0's, extended with D373's fields, every object closed. D371's bounds (50 items, 80 and 120
+  characters, 5 per list) and the no-nutrient rule are server-side checks, because structured outputs cannot express
+  them.
+- **Matching** is the catalog search with the draft's language and market, at most 5 candidates.
+  - `match_confidence` comes from the search, never the model: `high` for an exact match of the normalised label,
+    `medium` for a label prefix or an exact alias, `low` otherwise. `match_basis` lists the search's factors.
+  - `proposed_portion` converts the model's units for the catalog: `glass` = 200 ml, `cup` = 250 ml, `l` = 1000 ml
+    (pinned by a test).
+- **The unedited marker** (D374). `nutrition.meal_items.photo_amount_unedited` (nullable, never on the wire) is true
+  when a confirmed item is a candidate of its draft item with the proposed amount unchanged. It waits for the
+  scoring-scientist's `measured`/`estimated` decision.
+- **Two smaller routes.** The operator's Art. 15 export is `GET /v1/admin/users/{id}/nutrition-recognition` (key
+  only). The clean-up runs on every api tick, which satisfies D370's "at least hourly".
+- **A missing key with G1 `on`** starts the api with G2 closed (`503`, `Retry-After` ≥ 60), so a forgotten secret
+  version never takes the whole api down. Unknown provider, model, switch or location values still refuse the start.
+- **Rollback.** Revert the PR. Migration 0103 is additive and stays.

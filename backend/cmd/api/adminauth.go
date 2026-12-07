@@ -462,6 +462,7 @@ func (a admin) routes() []adminRoute {
 		{"POST /v1/admin/users/{id}/merge-into/{to}", false, a.merge},
 		{"POST /v1/admin/users/{id}/resync-hint", false, a.resyncHint},
 		{"GET /v1/admin/users/{id}/plus", false, a.plusRead},
+		{"GET /v1/admin/users/{id}/nutrition-recognition", false, a.recognitionExport},
 		{"POST /v1/admin/users/{id}/plus", true, a.plusGrant},
 		{"POST /v1/admin/users/{id}/plus/revoke", true, a.plusRevoke},
 		{"POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind", false, a.plusUnbind},

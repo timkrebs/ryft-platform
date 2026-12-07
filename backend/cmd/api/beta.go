@@ -25,7 +25,7 @@ import (
 // token (API.md → Errors). DELETE /v1/me has its own mux and is never gated.
 var gateOpen = map[string]bool{
 	"GET /v1/me": true, "GET /v1/me/sync": true, "GET /v1/config": true, "GET /v1/model": true, "POST /v1/me/invite": true,
-	"POST /v1/me/consent": true, "DELETE /v1/me/consent": true, "POST /v1/feedback": true,
+	"POST /v1/me/consent": true, "POST /v1/me/ai-consent": true, "DELETE /v1/me/consent": true, "POST /v1/feedback": true,
 	"GET " + nutritionDiaryExportPath: true,
 	"POST /v1/app-attest/challenge":   true, "POST /v1/app-attest/keys": true, "POST /v1/app-attest/token": true,
 	// Reading and erasing the status stay open like the diary export (D332); setting it is a feature.
@@ -43,7 +43,7 @@ func betaGate(mode config.Mode, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if gateOpen[r.Method+" "+r.URL.Path] || isDisconnect(r) || gate.Invite(w, r, mode, userOf(r), "api") {
+		if gateOpen[r.Method+" "+r.URL.Path] || isDisconnect(r) || isRecognitionDelete(r) || gate.Invite(w, r, mode, userOf(r), "api") {
 			next.ServeHTTP(w, r)
 		}
 	})

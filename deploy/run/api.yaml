@@ -81,6 +81,12 @@ spec:
             - { name: PLUS_SANDBOX, value: "${PLUS_SANDBOX}" }
             - { name: PLUS_PRODUCT_IDS, value: "${PLUS_PRODUCT_IDS}" }
             - { name: PLUS_RETIRED_PRODUCT_IDS, value: "${PLUS_RETIRED_PRODUCT_IDS}" }
+            # Meal-photo recognition (D384). Provision version 1 and api's access before the merge.
+            - { name: MEAL_PHOTO_PROVIDER, value: "${MEAL_PHOTO_PROVIDER}" }
+            - { name: MEAL_PHOTO_MODEL, value: "${MEAL_PHOTO_MODEL}" }
+            - { name: MEAL_PHOTO_MODEL_CALLS, value: "${MEAL_PHOTO_MODEL_CALLS}" }
+            - { name: MEAL_PHOTO_MONTHLY_CEILING_USD, value: "${MEAL_PHOTO_MONTHLY_CEILING_USD}" }
+            - { name: ANTHROPIC_API_KEY, valueFrom: { secretKeyRef: { name: anthropic-api-key, key: "1" } } }
             - { name: CONNECT_PROVIDERS, value: "${CONNECT_PROVIDERS}" }
             - { name: CONNECT_GARMIN_USER_CAP, value: "${CONNECT_GARMIN_USER_CAP}" }
             - { name: CONNECT_CALLBACK_BASE, value: "https://api.ryftlab.de" }

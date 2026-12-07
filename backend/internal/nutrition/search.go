@@ -1,6 +1,10 @@
 package nutrition
 
-import "strings"
+import (
+	"strings"
+
+	"golang.org/x/text/language"
+)
 
 const minimumCatalogAliasPrefix = 4 // D283
 
@@ -71,4 +75,13 @@ func exactCatalogAlias(query string) string {
 		}
 	}
 	return ""
+}
+
+// CatalogMarket accepts the ISO alpha-2 country keys used by catalog sources.
+func CatalogMarket(s string) bool {
+	if len(s) != 2 || s[0] < 'A' || s[0] > 'Z' || s[1] < 'A' || s[1] > 'Z' {
+		return false
+	}
+	region, err := language.ParseRegion(s)
+	return err == nil && region.IsCountry() && region.String() == s
 }

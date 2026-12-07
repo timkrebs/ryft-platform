@@ -80,6 +80,12 @@ func owned(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) int {
 		(SELECT count(*) FROM coach_decision_pending WHERE user_id=$1) +
 		(SELECT count(*) FROM coach_decision_due WHERE user_id=$1) +
 		(SELECT count(*) FROM coach_guardrail_periods WHERE user_id=$1) +
+		(SELECT count(*) FROM ai_consents WHERE user_id=$1) +
+		(SELECT count(*) FROM ai_consent_history WHERE user_id=$1) +
+		(SELECT count(*) FROM nutrition_recognition_admissions WHERE user_id=$1) +
+		(SELECT count(*) FROM nutrition_recognition_drafts WHERE user_id=$1) +
+		(SELECT count(*) FROM nutrition_recognition_quota WHERE user_id=$1) +
+		(SELECT count(*) FROM nutrition_recognition_usage WHERE user_id=$1) +
 		(SELECT count(*) FROM recovery_checkins WHERE user_id=$1) + (SELECT count(*) FROM workout_ratings WHERE user_id=$1)`, id).Scan(&n)
 	if err != nil {
 		t.Fatal(err)

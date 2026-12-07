@@ -74,6 +74,10 @@ KEYS = {
     "PLUS_SANDBOX": (True, r"allowlist", "allowlist"),
     "PLUS_PRODUCT_IDS": (False, r"[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*", "empty or a comma-separated list of product IDs"),
     "PLUS_RETIRED_PRODUCT_IDS": (False, r"[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*", "empty or a comma-separated list of product IDs"),
+    "MEAL_PHOTO_PROVIDER": (True, r"anthropic|vertex", "anthropic or vertex"),
+    "MEAL_PHOTO_MODEL": (True, r"[a-z0-9][a-z0-9.@_-]{1,63}", "a model ID of 2 to 64 lower-case letters, digits or . @ _ -"),
+    "MEAL_PHOTO_MODEL_CALLS": (True, r"off|on", "off or on"),
+    "MEAL_PHOTO_MONTHLY_CEILING_USD": (True, r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", "a non-negative amount in USD"),
     "GCP_PROJECT_NUMBER": (True, r"[1-9][0-9]{5,19}", "the project number, digits only"),
     "PUSH_SA_ID": (True, r"[1-9][0-9]{11,24}", "ryft-push's unique ID, digits only"),
     "SUPABASE_PROJECT_REF": (True, r"[a-z]{20}", "the Supabase project ref, 20 lower-case letters"),
@@ -104,7 +108,8 @@ CONNECT_ON_CLOUD_RUN = ("garmin",)
 VARS = ("IMAGE", "DATABASE_URL", "PUSH_AUDIENCE", "PRIVACY_POLICY_VERSION", "LOG_LEVEL", "SUPABASE_PROJECT_REF",
         "PUSH_SA_ID", "APPLE_KEY_ID", "APNS_KEY_ID", "BETA_GATE", "XFF_TRUSTED_HOPS", "APP_ATTEST",
         "APP_ATTEST_EXEMPT_USERS", "CONNECT_PROVIDERS", "CONNECT_GARMIN_USER_CAP", "CONNECT_MIN_POLICY_VERSION",
-        "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS")
+        "SMOKE_USER_ID", "SMOKE_SA_ID", "PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS",
+        "MEAL_PHOTO_PROVIDER", "MEAL_PHOTO_MODEL", "MEAL_PHOTO_MODEL_CALLS", "MEAL_PHOTO_MONTHLY_CEILING_USD")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 LINE = re.compile(r"([A-Z][A-Z0-9_]*)=(.*)")
 PLACE = re.compile(r"\$\{([A-Za-z0-9_]*)\}")
