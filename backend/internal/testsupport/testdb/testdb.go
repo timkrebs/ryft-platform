@@ -21,8 +21,9 @@ import (
 const templateLock = 7419100
 
 var (
-	mu    sync.Mutex
-	ready = map[string]bool{} // admin URL -> template exists (this process checked or built it)
+	mu     sync.Mutex
+	ready  = map[string]bool{}  // admin URL -> template exists (this process checked or built it)
+	failed = map[string]error{} // admin URL -> the build failed in this process; not retried per test
 )
 
 // TemplateName is the template database of the current migrations.
@@ -31,8 +32,9 @@ func TemplateName() string { return "ryft_tmpl_" + db.MigrationsKey()[:16] }
 // Fresh creates a database for t, named prefix_<random>, as a copy of the migrated
 // template on the server of admin (a superuser URL, RYFT_TEST_POSTGRES_URL), and drops
 // it when t ends (after the cleanups t registers later, such as closing a pool). It
-// returns the database's name and URL. The service roles exist on return
-// (db.EnsureServiceRoles), as the migrations need them.
+// returns the database's name and URL. A build ensures the service roles the migrations
+// grant to; a caller that needs them (a copy has the grants, the roles are cluster-wide)
+// still calls db.EnsureServiceRoles itself, as the package helpers do.
 func Fresh(t testing.TB, admin, prefix string) (name, dsn string) {
 	t.Helper()
 	ctx := context.Background()
@@ -40,7 +42,7 @@ func Fresh(t testing.TB, admin, prefix string) (name, dsn string) {
 	if err != nil {
 		t.Fatalf("testdb: template: %v", err)
 	}
-	name = fmt.Sprintf("%s_%d", prefix, rand.Uint32())
+	name = fmt.Sprintf("%s_%d", prefix, rand.Uint32()) //nolint:gosec // a unique database name, not a secret
 	if err := exec(ctx, admin, "CREATE DATABASE "+name+" TEMPLATE "+tmpl); err != nil {
 		t.Fatalf("testdb: %v", err)
 	}
@@ -79,6 +81,9 @@ func ensureTemplate(ctx context.Context, admin string) (string, error) {
 	if ready[admin] {
 		return tmpl, nil
 	}
+	if err := failed[admin]; err != nil {
+		return "", fmt.Errorf("an earlier build in this process failed: %w", err)
+	}
 	conn, err := pgx.Connect(ctx, admin)
 	if err != nil {
 		return "", err
@@ -93,6 +98,7 @@ func ensureTemplate(ctx context.Context, admin string) (string, error) {
 	}
 	if !exists {
 		if err := build(ctx, conn, admin, tmpl); err != nil {
+			failed[admin] = err
 			return "", err
 		}
 	}
@@ -109,10 +115,10 @@ func build(ctx context.Context, conn *pgx.Conn, admin, tmpl string) error {
 	if err != nil {
 		return err
 	}
+	// Without FORCE, errors ignored: the lock is per database, so a run whose admin URL
+	// names another database on this server may be building one right now (55006, in use).
 	for _, o := range orphans {
-		if _, err := conn.Exec(ctx, "DROP DATABASE IF EXISTS "+o+" WITH (FORCE)"); err != nil {
-			return err
-		}
+		_, _ = conn.Exec(ctx, "DROP DATABASE IF EXISTS "+o)
 	}
 	root, err := db.Connect(ctx, admin, 2)
 	if err != nil {
@@ -123,7 +129,7 @@ func build(ctx context.Context, conn *pgx.Conn, admin, tmpl string) error {
 	if err := db.EnsureServiceRoles(ctx, root); err != nil {
 		return err
 	}
-	tmp := fmt.Sprintf("ryft_tmplbuild_%d", rand.Uint32())
+	tmp := fmt.Sprintf("ryft_tmplbuild_%d", rand.Uint32()) //nolint:gosec // a unique database name, not a secret
 	if _, err := conn.Exec(ctx, "CREATE DATABASE "+tmp); err != nil {
 		return err
 	}
@@ -143,7 +149,12 @@ func build(ctx context.Context, conn *pgx.Conn, admin, tmpl string) error {
 		return err
 	}
 	// Nobody may be connected to a template while it is copied; RENAME and CREATE ...
-	// TEMPLATE wait up to 5 s for the closed pool's backends to exit.
+	// TEMPLATE wait up to 5 s for the closed pool's backends to exit. Connections are
+	// refused afterwards (a psql or IDE session would block every copy); a superuser still
+	// copies it, and a copy allows connections (CREATE DATABASE's default).
+	if _, err := conn.Exec(ctx, "ALTER DATABASE "+tmp+" WITH ALLOW_CONNECTIONS false"); err != nil {
+		return err
+	}
 	_, err = conn.Exec(ctx, "ALTER DATABASE "+tmp+" RENAME TO "+tmpl)
 	return err
 }

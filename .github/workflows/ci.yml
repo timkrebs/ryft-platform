@@ -256,21 +256,22 @@ jobs:
           echo "::error title=pubsub emulator::no answer on $RYFT_TEST_PUBSUB_EMULATOR_HOST after 2 minutes"
           exit 1
       # -race makes the cover mode atomic; one profile for all packages (scripts/coverage.sh).
-      # An explicit -timeout above go's 10 minutes per package, inside the job's budget (the step's
-      # timeout-minutes): a slow package fails here, loudly, with the table below. -json goes to a
-      # file; scripts/test_times.py prints the packages over 10 s, the 15 slowest tests and every
-      # failure's output, and writes the tables to the job summary.
-      - name: go test (race, coverage; times in the job summary)
-        timeout-minutes: 25
+      # An explicit -timeout (per test binary) above go's default 10 minutes, and the step's own limit
+      # well above it for the -race builds and the wait for a slot under -p (D382): a slow package
+      # fails loudly instead of the suite creeping past 10 minutes per package. -json goes to a file;
+      # the next step reads it, also after a failure or a timeout here.
+      - name: go test (race, coverage)
+        id: gotest
+        timeout-minutes: 30
         shell: bash
         run: |
           mkdir -p coverage
-          set +e
           go test -race -count=1 -timeout 20m -json -coverprofile=coverage/coverage.out ./... > "$RUNNER_TEMP/go-test.json"
-          rc=$?
-          set -e
-          python3 ../scripts/test_times.py "$RUNNER_TEMP/go-test.json" 15
-          exit "$rc"
+      # The packages over 10 s, the 15 slowest tests (job summary too), and every failed package's or
+      # build's output, which -json kept out of the log above.
+      - name: go test times and failures
+        if: ${{ !cancelled() && steps.gotest.outcome != 'skipped' }}
+        run: python3 ../scripts/test_times.py "$RUNNER_TEMP/go-test.json" 15
       # The goal-profile precondition tests (D381) by name, so the log shows they ran against the
       # Postgres above and passed; a skip (no RYFT_TEST_POSTGRES_URL) fails the step.
       - name: Goal-profile precondition tests, named

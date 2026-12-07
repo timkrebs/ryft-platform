@@ -11582,12 +11582,19 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   migrations into it (102 files at the time), with up to four packages doing so against one Postgres under
   `-race`. Every new migration made every such test slower.
 - **Decision.** `internal/testsupport/testdb` builds the migrated database once per migration set
-  (`ryft_tmpl_<db.MigrationsKey()>`, under an advisory lock, built under a temporary name and renamed when
-  complete) and gives each test `CREATE DATABASE … TEMPLATE` of it. A test still gets its own database, the
+  (`ryft_tmpl_` and the first 16 hex characters of `db.MigrationsKey()`, under an advisory lock, built under a
+  temporary name, renamed when complete, connections refused) and gives each test `CREATE DATABASE … TEMPLATE`
+  of it. `TestMigrationsCopyWithTheTemplate` fails on a migration that uses what a copy does not carry
+  (`ALTER DATABASE`, `ON DATABASE`, `IN DATABASE`, `current_database()`). A test still gets its own database, the
   same schema, rows and grants, and drops it afterwards; no assertion changed. `db.Seed` still runs per test
   where it ran before (it is Go code the key does not cover). `internal/db`'s own migration tests keep
-  migrating step by step. The `go test` step has an explicit `-timeout 20m` (job step 25 min) and writes
-  `-json`; `scripts/test_times.py` puts the packages over 10 s and the 15 slowest tests in the job summary.
+  migrating step by step. The `go test` step has an explicit `-timeout 20m` (the step 30 min) and writes
+  `-json`; the next step, also after a failure or timeout, runs `scripts/test_times.py`: the packages over
+  10 s with their test counts, the 15 slowest tests (job summary too), and every failed package's output.
+- **Measured** (PR #335, the same runner class, before → after, seconds): `cmd/api` 525 → 192, `internal/store`
+  512 → 133, `internal/scoring` 249 → 131, `cmd/ingest` 152 → 49, `internal/db` 145 → 120 (less contention),
+  `internal/events/outbox` 40 → 14, `cmd/scoring` 31 → 19; the `go test` step 14m11s → 6m22s, the job
+  16m04s → 8m13s.
 - **Rejected.** Raising only the timeout (the suite would keep growing with every migration); one shared
   database with per-test schemas (the migrations name `public`); dropping `-race` (it finds real races).
 - **Rollback.** Revert the PR; the helpers go back to migrating per test. A local server keeps one

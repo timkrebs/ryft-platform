@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"regexp"
 	"testing"
 
@@ -23,6 +24,27 @@ func TestMigrationsKey(t *testing.T) {
 	}
 	if TemplateName() != "ryft_tmpl_"+k[:16] {
 		t.Fatalf("template %q", TemplateName())
+	}
+}
+
+// A copy equals a per-test Migrate only while no migration sets what CREATE DATABASE ...
+// TEMPLATE does not copy: database-level settings and privileges, per-database role
+// settings, or anything keyed on the database's name. One that does fails here; give it
+// a per-test step in the helpers (or drop the template) before allowing it.
+func TestMigrationsCopyWithTheTemplate(t *testing.T) {
+	files, err := filepath.Glob("../../db/migrations/*.sql")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("migrations: %v %v", files, err)
+	}
+	notCopied := regexp.MustCompile(`(?i)\b(ALTER\s+DATABASE|ON\s+DATABASE|IN\s+DATABASE|current_database\s*\()`)
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := notCopied.Find(b); m != nil {
+			t.Errorf("%s uses %q, which a template copy does not carry", filepath.Base(f), m)
+		}
 	}
 }
 
