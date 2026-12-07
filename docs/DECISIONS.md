@@ -12383,16 +12383,62 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
     before the PR leaves draft). **Not said:** an EU–US Data Privacy Framework certification, the contracting entity
     (the excerpts name Anthropic Ireland, Limited for EEA customers), "not kept" at Anthropic. "RYFT does not give that
     permission" is an owner commitment.
-  - **RYFT Plus is not named** by this or any earlier version, though the route needs Plus (`nutrition.photo`) and the
-    operator grants it to testers (security review). Not worked around here: the owner decides between a Plus text and
-    `nutrition.photo` off in the Plus feature map for the alpha.
+  - **RYFT Plus, Section 4b (the owner's call of 2026-12-07, which settles the security review's open point).** Built
+    from D362, D363, D377, D378, migration 0098 and `docs/work/2026-12-03-plus-contract/privacy-lines.md`: Apple sells
+    and takes the payment as its own controller; RYFT gets no payment data, Apple ID, or Apple's name or e-mail. Kept:
+    Apple's transaction numbers, the plan, purchase, renewal, expiry, grace, revocation and refund facts, the
+    environment and the ownership type; the app account token (random, not the account id); per Apple message its kind,
+    times and outcome (30 days); a purchase no account holds (60 days, Art. 6(1)(f)); operator grants (end, reason,
+    who, note). Price, currency and storefront are dropped in memory, and the signed payloads are never stored (D362,
+    D363). The App Store Server API checks (about daily per bound purchase, D378) and the one-off order-ID lookup are
+    named with "may", because whether `appstore-key-p8` has a version in production is not in the repository. Basis
+    Art. 6(1)(b). Retention: until the account is deleted, which erases it all (D377). Pointers in §§2, 3, 5, 6, 8.
+  - **Sentry, Section 7a (the owner's brief of 2026-12-07; D388 for the servers, app PR #208 for the app).** Functional
+    Software, Inc., EU region (Frankfurt, de.sentry.io); crash and error reports and sampled traces from the app and the
+    servers; no health data, account id, e-mail or IP address; request contents and free text removed before sending;
+    the organisation has IP storage off and data scrubbing on. The text adds that Sentry receives the app's IP address as
+    part of the connection and does not store it, as §7 says of PostHog. Basis Art. 6(1)(f); in the app on by default,
+    off in Profile → Privacy → Crash reports, nothing sent before the consent to this version; the servers' reports carry
+    no personal data and have no per-account switch. **Sentry's terms, only as found** (WebFetch was refused for
+    sentry.io and docs.sentry.io on 2026-12-07; search excerpts of Sentry's own pages only): DPA 5.1.0 (29 May 2024,
+    https://sentry.io/legal/dpa/) relies on the EU-U.S. DPF with the SCCs (Modules 2 and 3) as the fallback;
+    "International Data Transfers With Sentry" (26 Dec 2025) says Functional Software has self-certified to the EU-U.S.
+    DPF; https://docs.sentry.io/security-legal-pii/security/data-retention-periods/ gives errors 30 days (Developer) or
+    90 days (Team, Business), spans 30 days, transactions 90 days on transaction-based billing, and 13 months of
+    downsampled spans on Business and Enterprise only; https://docs.sentry.io/organization/data-storage-location/ keeps
+    events, spans and backups in the chosen region and account, organisation and project metadata, DSN keys and usage
+    data in the USA. **Said:** the EU region, "Sentry states that it is certified" under the DPF (Art. 45) with the SCCs
+    where it does not apply, and "at the latest 90 days", which holds on the Developer and Team plans only. **Not said:**
+    a per-type retention, the plan's name. The owner confirms the plan and both transfer statements against the pages
+    before the PR leaves draft.
+  - **The analytics events of 2026-12-01 stay named in §7** (the sync events and the Quick log action): the app's
+    `namingPolicyVersions` lists 2026-12-08 for `sync_triggered`, `sync_completed` and `quick_log_action`.
   - **German.** `de/privacy/2026-12-01.mdx` (a never-published draft) moves to `2026-12-08` with the same section, still
     a draft: a German page translates only the newest English version (`tests/legal.test.ts`).
-- **Code.** `model.NamesMealPhotoAI` gets its first version, `2026-12-08`; `NamesProfileBody` and `NamesRyftAge` keep
-  their gates open for it (the text keeps naming both; `TestSensitivePolicyVersionsMatchPublishedPrivacy` now covers
-  the meal-photo list too). `PRIVACY_POLICY_VERSION=2026-12-08` in `config.env` and compose.
+- **Code.** `mealPhotoAIPolicies` (#337's map, D386) gets its first entry, `"2026-12-08": MealPhotoRouteAnthropic`;
+  `NamesProfileBody` and `NamesRyftAge` keep their gates open for it (the text keeps naming both;
+  `TestSensitivePolicyVersionsMatchPublishedPrivacy` now covers the meal-photo map's versions too, whatever the route,
+  and `TestNamesMealPhotoAIOnlyNamingVersions` pins 2026-12-08 to the Anthropic route only).
+  `PRIVACY_POLICY_VERSION=2026-12-08` in `config.env` and compose.
   `CONNECT_MIN_POLICY_VERSION` stays `2026-12-01`: the connections' processing does not change, and no provider is
   served. The local stack keeps `MEAL_PHOTO_MODEL_CALLS` `off` (no key there).
+- **Prices.** #337 refuses dispatch while the prices are empty. `MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK=0.10` and
+  `MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=0.50`: Claude Haiku 5.5's base prices for prompts up to 100,000 tokens, read on
+  https://platform.claude.com/docs/en/about-claude/pricing on 2026-12-07 (the page shows no date). A photo call is
+  about 3,300 input tokens, far below the 100,000-token tier ($0.50 / $2.50). The gateway sets no `inference_geo`, so
+  the 1.1× US-only multiplier does not apply.
+- **`sentry-cocoa` stays off the site's licence list in this PR** (the brief asked to add it). `licenses:check` compares
+  `web/config/app-packages.json` byte for byte with the app's `Package.resolved` **at `web/.app-ref`** (ci.yml, D234),
+  never at the app's `main`. #208 landing on the app's `main` changes nothing here; a `sentry-cocoa` pin now would turn
+  `web-checks` red until the pin moves. It belongs in the PR that moves `web/.app-ref` to an app commit with #208, as
+  #233 does for posthog-ios.
+- **The app's MR1 and MR2 (API.md, docs only).** MR1: the server has no fixed market list; `nutrition.CatalogMarket`
+  accepts two upper-case letters that CLDR names a country: every assigned ISO 3166-1 alpha-2 code plus `UK`, `XK`,
+  `AC`, `EA`, `IC`, `TA` (code review; not `EU`, `QO`, `XX`, `ZZ`, lower case, UN M.49 numbers). `TestCatalogMarket`
+  pins it. API.md now says so, with the markets the catalog prefers (BLS `DE`, Open Food Facts' 18), and tells the app
+  to leave `market` out when `Locale.current.region` is numeric (`en_150`), which would otherwise be `422` on every
+  photo. MR2: #337 had already moved the section to the direct route; "What the app does" still left the consent text's
+  recipient unnamed and listed "an unreachable coach" among the `503`s. Both are fixed, with a changelog row.
 - **Why `on` alone opens nothing.** `nutrition.recognition` is seeded enabled at 0 % with an empty allow-list (0103,
   `ON CONFLICT DO NOTHING`), and `flags.On` is false for every account then: `POST …/image` answers `404` at gate 3
   before the body is read, and a `granted` for `meal_photo` answers `404`, so no account can even hold the consent.

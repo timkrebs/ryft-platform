@@ -1,15 +1,21 @@
 # RYFT platform — status
 
-## Privacy 2026-12-08 names meal photos; the calls open behind the empty allow-list (2026-12-07, D386)
+## Privacy 2026-12-08 names meal photos, Sentry and RYFT Plus; the calls open behind the empty allow-list (2026-12-07, D389)
 
-- **Done (the owner's PR, `legal/privacy-meal-photo`, stacked on #337, draft).** EN privacy 2026-12-08 (published)
-  with §4a "Logging a meal from a photo" and pointers in §§2, 5, 6, 8, 11, 12, 13; the German draft moves to
-  2026-12-08; `privacy-versions.json`; `PRIVACY_POLICY_VERSION=2026-12-08` (config.env, compose);
-  `model.NamesMealPhotoAI` = `2026-12-08` (and `NamesProfileBody`, `NamesRyftAge`); `MEAL_PHOTO_MODEL_CALLS=on`,
-  `MEAL_PHOTO_MONTHLY_CEILING_USD=10`. OPERATIONS → Meal recognition, API.md changelog, LEGAL_CHECKLIST.
-- **Open.** The owner verifies the two statements taken from search excerpts against Anthropic's DPA and the
-  retention article (the session could not fetch them; D386). Lawyer items (D374, D384, D386) in the PR body.
-  Nothing is sent until an account is on `nutrition.recognition`'s allow-list.
+- **Done (the owner's PR #338, `legal/privacy-meal-photo`, stacked on #337, draft).** Synced with #337's final head
+  (30c553fa). EN privacy 2026-12-08 (published) with §4a "Logging a meal from a photo", §4b "RYFT Plus" and §7a
+  "Crash and error reports (Sentry)", pointers in §§2, 3, 5, 6, 8, 11, 12, 13; §7 keeps naming the 2026-12-01
+  analytics events. The German draft carries the same. `privacy-versions.json`; `PRIVACY_POLICY_VERSION=2026-12-08`
+  (config.env, compose); `mealPhotoAIPolicies` = `{"2026-12-08": anthropic}` (and `NamesProfileBody`,
+  `NamesRyftAge`); `MEAL_PHOTO_MODEL_CALLS=on`, `MEAL_PHOTO_MONTHLY_CEILING_USD=10`, Haiku 5.5's prices 0.10 / 0.50 USD
+  per MTok (read 2026-12-07). API.md: MR1 (the market rule) and MR2 (the consent text names Anthropic). OPERATIONS →
+  Meal recognition, LEGAL_CHECKLIST.
+- **Open.** The owner verifies the statements taken from search excerpts: Anthropic's DPA and retention article
+  (two sentences in §4a) and Sentry's DPA, DPF status and retention (§7a; confirm the plan is Developer or Team, or
+  the 90-day bound is wrong). `SENTRY_DSN` gets its own config PR once 2026-12-08 is in force (#339's renderer
+  refuses it before). `sentry-cocoa 9.36.1` joins the site's licences in the PR that moves `web/.app-ref` past app
+  #208 (not here: the check reads the app at the pin). Lawyer items in the PR body. Nothing is sent to Anthropic
+  until an account is on `nutrition.recognition`'s allow-list.
 - **Owner, in order:** merge #337 first (with its secret steps); right before this merge,
   `scripts/sql/consent_smoke_account.sql` with `2026-12-08`; merge; consent in the app; then the allow-list
   (OPERATIONS → Meal recognition → Enable for testers).

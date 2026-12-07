@@ -138,8 +138,13 @@ Before the merge, the smoke account's consent moves forward (OPERATIONS.md → `
 2026-12-01: a new §4a, logging a meal from a photo (alpha, adults, a separate consent; what is sent to Anthropic, USA,
 and what is not; the photo never stored; drafts 24 h, markers and request records 7 days; AI labelling; photograph
 only the food; Anthropic's retention and the transfer as its terms state them); pointers in §§2, 5, 6, 8, 11, 12; §13
-a dated change line. No new `TODO(user)`; the lawyer's items are listed in the PR, not in the text. The version joins
-`model.NamesMealPhotoAI` (its first), `NamesProfileBody` and `NamesRyftAge`; `CONNECT_MIN_POLICY_VERSION` stays
+a dated change line. **§4b RYFT Plus** (Apple as seller and its own controller; the purchase facts RYFT keeps, the
+purchase identifier, the checks with Apple, operator grants; Art. 6(1)(b), unlinked purchases on 6(1)(f); until
+deletion, Apple's message records 30 days, unlinked purchases 60 days) and **§7a Sentry** (EU region; what the app and
+the servers send and never send; Art. 6(1)(f); on by default with the app's switch; the transfer and retention as
+Sentry's pages state them), with pointers in §§2, 3, 5, 6, 8. §7 keeps the 2026-12-01 events. No new `TODO(user)`;
+the lawyer's items are listed in the PR, not in the text. The version joins
+`mealPhotoAIPolicies` (its first, on the Anthropic route), `NamesProfileBody` and `NamesRyftAge`; `CONNECT_MIN_POLICY_VERSION` stays
 2026-12-01 (connections unchanged). The German draft moves to 2026-12-08. Before the merge, the smoke account's
 consent moves forward (OPERATIONS.md → `consent_smoke_account.sql`).
 

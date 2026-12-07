@@ -58,3 +58,69 @@ Nits taken: the country in the request record and the failure reason in the draf
 they count"; the operator export's contents (consent history, counts); "whether you took or chose the photo" on the
 confirmed meal. Not taken: tying "20 per day" to the config (it is D370's number, and the text has to state a
 number); the `ai_consents` row that `GET /v1/me` creates (a random revision only).
+
+## Round 2 (2026-12-07): the sync with #337's final head, §4b RYFT Plus, §7a Sentry
+
+### security-privacy-reviewer
+
+**Blocker 1. TDDDG §25 for crash reports.** sentry-cocoa stores a report on the device and sends it at the next
+start, and it reads the device model and OS version. §25 applies whatever the GDPR basis. An on-by-default switch is
+not consent, so only §25(2) no. 2 ("strictly necessary") is left, and that's contested for crash reporting. The options
+are opt-in, or a §25(2) no. 2 sentence once the lawyer agrees. → **The owner's call** (the brief sets on by default and
+Art. 6(1)(f)). The text now states the fact: the app keeps a report on the iPhone until it can send it. It doesn't
+state a legal claim. Lawyer item 19 and "Your decisions" in the PR body.
+
+**Should-fix:**
+
+2. "or its account was deleted" contradicts `erasePlus`, which keeps nothing. Unlinked records come only from a
+   purchase bought without the identifier, a support unlink, or a message that arrives after the deletion. → fixed.
+3. `billing_retry` and `reconciled_at` aren't named. → fixed: "whether Apple is retrying a failed payment" and "when
+   RYFT last checked with Apple".
+4. The order-ID link also writes the purchase identifier at Apple (`SetToken`) and keeps the link's state until
+   deletion. → fixed.
+5. "contain no data about you" goes further than D388. → fixed: "no account identifier, IP address or request
+   contents".
+6. "at the latest 90 days" holds only on the Developer and Team plans. → kept. The owner confirms the plan (PR body,
+   flagged sentence 2).
+7. §10 doesn't name Plus in what the admin tools show. → fixed, and §10 is added to the §13 change line.
+
+**Nits, all taken:**
+
+- The check trigger is "when the app reports a purchase Apple has not yet confirmed".
+- The pending-link check runs about every 15 minutes for up to 7 days.
+- §6's Sentry entry gets the IP qualifier.
+- `previous_active` on the message record.
+- DE "eingewilligt", not "zugestimmt".
+
+**Verified sound:** price, currency and storefront are never decoded. The JWS is never stored or logged. 30 days and
+60 days hold. Deletion removes every Plus table. The daily check holds. §7 still names the 2026-12-01 events in both
+languages.
+
+**For the lawyer** (into the PR body's list):
+
+- §25 TDDDG.
+- Art. 6(1)(f) for crash reports from a health app.
+- The sentry-cocoa defaults the owner checks in #208: the installation ID used as user id, session tracking,
+  breadcrumbs, saving before consent, and how long a report waits on the phone.
+- Sentry's DPA, DPF statement and plan.
+- Whether the operator's grant note falls under the access request.
+
+### code-reviewer (no blockers)
+
+1. **API.md `market` row:** "Send `Locale.current.region` as it is" can send a UN M.49 number (`150`, `001`), which
+   is a `422` on every photo. → fixed: send it only when it is two upper-case letters, otherwise leave it out.
+2. **The market claim isn't pinned**, and x/text's `IsCountry` may accept CLDR codes that aren't assigned ISO codes
+   (`XK`, `AC`, `EA`, `IC`, `TA`). → probed and fixed: a table test pins the codes, and the row now describes what
+   the code does.
+3. STATUS and pr-body still said D386. → already rewritten in this round (the reviewer read the files before that).
+4. The DECISIONS **Code** bullet's last two lines (`CONNECT_MIN_POLICY_VERSION`, the compose switch) ended up under
+   MR1/MR2. → moved back.
+
+**Nits:**
+
+- `account_test.go` joins the map keys and splits them again. That's fine while versions have no spaces. Kept.
+- Two `503`s with `Retry-After: 5` (a usage write failure, a timeout) are in neither list. They come from #337, and
+  the "any `503`" rule covers them. Left for #337's follow-ups.
+
+**Checked sound:** the merge resolution, no one-argument callers, D-numbers, `config.env` against the render and
+check scripts, OPERATIONS, the Retry-After values, the 18 markets, `go test ./...` in full.
