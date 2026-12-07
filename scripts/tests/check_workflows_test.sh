@@ -49,6 +49,55 @@ JOB='    runs-on: x
 fresh; run
 expect_pass "the repository's own workflows"
 
+# D388: exercise the deploy job's policy check without the network or a real wait.
+policy_step='.jobs.deploy.steps[] | select(.id == "sentry-policy")'
+if ! yq -e "$policy_step | .run" "$HERE/.github/workflows/deploy.yml" >"$tmp/sentry-policy"; then
+  fail "deploy has no Sentry privacy policy gate"
+else
+  export POLICY_TEST_TIMEOUT
+  POLICY_TEST_TIMEOUT=$(command -v timeout)
+  policy_order=$(yq -r '.jobs.deploy.steps[] | .name' "$HERE/.github/workflows/deploy.yml")
+  gate_line=$(awk '/^Wait for the live Sentry privacy policy$/ { print NR }' <<<"$policy_order")
+  render_line=$(awk '/^Render deploy\/run with the digests$/ { print NR }' <<<"$policy_order")
+  if ! [[ -n $gate_line && -n $render_line && $gate_line -lt $render_line ]]; then
+    fail "the Sentry policy gate must run before rendering the service manifests"
+  fi
+  mkdir -p "$tmp/sentry-gate/"{bin,deploy/run}
+  cat >"$tmp/sentry-gate/bin/timeout" <<'SH'
+#!/usr/bin/env bash
+[[ $1 == 900 ]] || exit 3
+shift
+if [[ $POLICY_TEST == expired ]]; then exit 124; fi
+exec "$POLICY_TEST_TIMEOUT" 3 "$@"
+SH
+  cat >"$tmp/sentry-gate/bin/node" <<'SH'
+#!/usr/bin/env bash
+[[ $* == 'web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-08' ]] || exit 3
+if [[ ! -e request ]]; then touch request; exit 1; fi
+touch retried
+SH
+  cat >"$tmp/sentry-gate/bin/sleep" <<'SH'
+#!/usr/bin/env bash
+[[ $1 == 15 ]]
+SH
+  chmod +x "$tmp/sentry-gate/bin/"*
+  (
+    cd "$tmp/sentry-gate"
+    printf 'SENTRY_DSN=\nPRIVACY_POLICY_VERSION=2026-12-08\n' >deploy/run/config.env
+    PATH="$PWD/bin:$PATH" POLICY_TEST=expired bash -eo pipefail "$tmp/sentry-policy" && [[ ! -e request ]]
+  ) || fail "an empty DSN must skip the policy check"
+  (
+    cd "$tmp/sentry-gate"
+    printf 'SENTRY_DSN=synthetic\nPRIVACY_POLICY_VERSION=2026-12-08\n' >deploy/run/config.env
+    PATH="$PWD/bin:$PATH" POLICY_TEST=ready bash -eo pipefail "$tmp/sentry-policy" && [[ -e retried ]]
+  ) || fail "a populated DSN must retry until the matching policy is live"
+  rc=0
+  output=$(cd "$tmp/sentry-gate" && PATH="$PWD/bin:$PATH" POLICY_TEST=expired bash -eo pipefail "$tmp/sentry-policy") || rc=$?
+  if [[ $rc != 1 || $output != *'::error'* || $output != *'gh workflow run deploy.yml --ref main'* ]]; then
+    fail "a populated DSN must fail closed on timeout with the redispatch command"
+  fi
+fi
+
 # --- triggers: a key, a list entry, an inline list, a mapping, flow style, YAML escapes, a comment
 bad "pull_request_target as a key" 'pull_request_target' "name: x
 on:

@@ -91,7 +91,8 @@ type loginRetry struct {
 func newGate(service string, log *slog.Logger, verify auth.PushVerifier, push func(context.Context) error, cloud bool, wait time.Duration) *gate {
 	g := &gate{service: service, log: log, verify: verify, push: push, wait: wait, done: make(chan struct{}),
 		held: make(chan struct{}), retries: make(chan loginRetry), every: defaultLoginRetryEvery, now: time.Now}
-	g.ready = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	g.ready = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		httpx.MarkExpectedUnavailable(r)
 		httpx.WriteError(w, http.StatusServiceUnavailable, "starting")
 	})
 	if cloud {
@@ -167,13 +168,13 @@ func (g *gate) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	unavailable(w)
+	unavailable(w, r)
 }
 
 // after serves r once the start is over: the service's handler, or the 503 after abort.
 func (g *gate) after(w http.ResponseWriter, r *http.Request) {
 	if g.next == nil {
-		unavailable(w)
+		unavailable(w, r)
 		return
 	}
 	g.next.ServeHTTP(w, r)
@@ -190,7 +191,7 @@ func (g *gate) whileHeld(w http.ResponseWriter, r *http.Request) {
 	default:
 	}
 	if !isTick(r) {
-		unavailable(w)
+		unavailable(w, r)
 		return
 	}
 	if !g.tickToken(w, r) {
@@ -253,7 +254,8 @@ func isTick(r *http.Request) bool {
 }
 
 // unavailable is the API's 503 for a request the service cannot take yet.
-func unavailable(w http.ResponseWriter) {
+func unavailable(w http.ResponseWriter, r *http.Request) {
+	httpx.MarkExpectedUnavailable(r)
 	w.Header().Set("Retry-After", "5")
 	httpx.WriteError(w, http.StatusServiceUnavailable, "temporarily unavailable, send the request again")
 }
@@ -294,7 +296,7 @@ func (g *gate) reportDown(w http.ResponseWriter, r *http.Request) {
 		}
 		cancel()
 	}
-	unavailable(w)
+	unavailable(w, r)
 }
 
 func errText(err error) string {

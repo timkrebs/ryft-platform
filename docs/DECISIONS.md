@@ -12084,3 +12084,11 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   5 s for its processor and 30 s for a send in flight). A flush not done in time drops the events, logs a
   warning and keeps the exit code. Empty the DSN in a config PR to
   switch off, or roll traffic back to revisions with an empty DSN.
+- **Review round 1.** Rendering requires privacy policy 2026-12-08 or later for a populated DSN, and
+  deploy polls for the configured version to be live on `/privacy` before rolling any service.
+  Startup, readiness, signing-key warm-up, key refresh throttling and load shedding mark their expected
+  503s. Actual refresh failures with keys loaded and other unexpected 503s report a fixed diagnostic
+  or the cause supplied to `httpx.Fail`.
+  Captured errors get up to 500 ms to flush within the request, and a failed shutdown flush warns
+  without affecting the exit code. The middleware copies the mux pattern back for the outer access
+  log and metrics.

@@ -20,6 +20,11 @@ import (
 // FlushTimeout bounds the last delivery attempt during service shutdown.
 const FlushTimeout = 2 * time.Second
 
+// requestFlushTimeout keeps the request open briefly for error delivery on Cloud Run.
+const requestFlushTimeout = 500 * time.Millisecond
+
+const unexpectedUnavailableMessage = "unexpected 503 Service Unavailable"
+
 var buildRelease string // Set by the service image's linker flags.
 
 var euDSN = regexp.MustCompile(`^https://[0-9a-f]{32}@o[0-9]+\.ingest\.de\.sentry\.io/[0-9]+$`)
@@ -73,24 +78,23 @@ type Monitor struct {
 }
 
 // Init reads the environment and opens the service's client when a DSN is set.
-// The returned shutdown flushes pending events for at most FlushTimeout, or does
-// nothing when disabled. It never calls Close: with the SDK's own transport that
-// waits for its telemetry processor (5 s) and a send in flight (its client's 30 s),
-// past Cloud Run's budget, and the process exits right after anyway.
-func Init(service string) (*Monitor, func(), error) {
+// The returned shutdown reports whether pending events were flushed within
+// FlushTimeout and returns true when disabled. The SDK's Close can wait for its
+// telemetry processor (5 s) and an in-flight send (30 s), beyond Cloud Run's budget.
+func Init(service string) (*Monitor, func() bool, error) {
 	cfg, err := loadSettings()
 	if err != nil {
 		return nil, nil, err
 	}
 	if cfg.dsn == "" {
-		return nil, func() {}, nil
+		return nil, func() bool { return true }, nil
 	}
 	client, err := sentry.NewClient(clientOptions(service, cfg))
 	if err != nil {
 		// SDK errors may include the invalid value.
 		return nil, nil, errors.New("could not initialize Sentry")
 	}
-	return &Monitor{client: client}, func() { client.Flush(FlushTimeout) }, nil
+	return &Monitor{client: client}, func() bool { return client.Flush(FlushTimeout) }, nil
 }
 
 type requestKey struct{}
@@ -135,8 +139,15 @@ func clientOptions(service string, cfg settings) sentry.ClientOptions {
 		TraceIgnoreStatusCodes: [][]int{{400, 499}},
 		DisableClientReports:   true,
 		BeforeSend: func(event *sentry.Event, hint *sentry.EventHint) *sentry.Event {
-			if hint != nil && hint.RecoveredException == http.ErrAbortHandler { //nolint:errorlint // identity, as in net/http
-				return nil
+			if hint != nil {
+				if hint.RecoveredException == http.ErrAbortHandler { //nolint:errorlint // identity, as in net/http
+					return nil
+				}
+				if hint.Context != nil {
+					if state, _ := hint.Context.Value(requestKey{}).(*requestState); state != nil && state.probe {
+						return nil
+					}
+				}
 			}
 			return scrub(event, hint)
 		},
@@ -163,7 +174,8 @@ func (m *Monitor) Middleware(next http.Handler) http.Handler {
 	if m == nil {
 		return next
 	}
-	sdk := sentryhttp.New(sentryhttp.Options{Repanic: true, WaitForDelivery: false})
+	// The SDK waits only for a captured panic, before re-raising it for Recover.
+	sdk := sentryhttp.New(sentryhttp.Options{Repanic: true, WaitForDelivery: true, Timeout: requestFlushTimeout})
 	wrapped := sdk.Handle(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serve(next, w, r)
 	}))
@@ -193,8 +205,20 @@ func serve(next http.Handler, w http.ResponseWriter, sdkRequest *http.Request) {
 	// for http.ResponseController, including the upload read deadlines.
 	response, _ := w.(interface{ Status() int })
 	var failure *sentry.Event
+	expectedUnavailable := false
+	ctx = httpx.WithExpectedUnavailable(ctx, func() { expectedUnavailable = true })
+	ctx = httpx.WithServerErrorCapture(ctx, func(_ int, err error) {
+		if failure == nil {
+			// Take the stack at Fail and send only after seeing the response status.
+			failure = hub.Client().EventFromException(err, sentry.LevelError)
+		}
+	})
+	r := state.original.WithContext(ctx)
 	completed := false
 	defer func() {
+		// ServeMux sets Pattern on the copy it routed. Give Instrument its
+		// fallback label for direct routes, including when Recover handles a panic.
+		state.original.Pattern = r.Pattern
 		status := http.StatusOK
 		if response != nil {
 			status = response.Status()
@@ -208,26 +232,26 @@ func serve(next http.Handler, w http.ResponseWriter, sdkRequest *http.Request) {
 		span.Name, span.Source = route, sentry.SourceRoute
 		span.SetTag("route", route)
 		span.SetTag("status", strconv.Itoa(status))
-		// Health probes never report (an outage would turn every uptime check into an
-		// event), and neither does a 503 written directly: the start gate's "starting",
-		// a push before Google's keys arrived, a readiness check. Those are load and
-		// start-up, retried by design. httpx.Fail's 503 (a timeout) carries its cause
-		// in failure and still reports.
-		if completed && serverError(status) && !state.probe && (failure != nil || status != http.StatusServiceUnavailable) {
-			if failure == nil {
-				// Push retries and other direct 5xx responses log their own cause.
-				failure = hub.Client().EventFromException(errors.New(http.StatusText(status)), sentry.LevelError)
+		if !completed || !serverError(status) || state.probe {
+			return
+		}
+		if failure == nil {
+			message := http.StatusText(status)
+			if status == http.StatusServiceUnavailable {
+				if expectedUnavailable {
+					return
+				}
+				// Direct 503s from ingest webhook storage and training imports
+				// log their own cause. Send only the fixed diagnostic.
+				message = unexpectedUnavailableMessage
 			}
-			hub.CaptureEvent(failure)
+			failure = hub.Client().EventFromException(errors.New(message), sentry.LevelError)
+		}
+		if hub.CaptureEvent(failure) != nil {
+			hub.Flush(requestFlushTimeout)
 		}
 	}()
-	ctx = httpx.WithServerErrorCapture(ctx, func(_ int, err error) {
-		if failure == nil {
-			// Take the stack at Fail and send only after seeing the response status.
-			failure = hub.Client().EventFromException(err, sentry.LevelError)
-		}
-	})
-	next.ServeHTTP(w, state.original.WithContext(ctx))
+	next.ServeHTTP(w, r)
 	completed = true
 }
 

@@ -321,6 +321,22 @@ jobs:
           done < "$RUNNER_TEMP/ids"
           [ "$(wc -l < "$RUNNER_TEMP/digests")" -eq 5 ] || { echo "::error title=deploy::five digests expected"; cat "$RUNNER_TEMP/digests"; exit 1; }
           { echo "### Images ($tag)"; echo '```'; sed 's/^--digest=//' "$RUNNER_TEMP/digests"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      # The site job runs in parallel. With a DSN, wait for the checked-out policy version to be
+      # in force before rendering the service manifests (D388). The policy check uses Node built-ins
+      # from the runner and files already in the checkout.
+      - name: Wait for the live Sentry privacy policy
+        id: sentry-policy
+        if: ${{ !inputs.migrate_only }}
+        run: |
+          dsn=$(sed -n 's/^SENTRY_DSN=//p' deploy/run/config.env | tr -d '\r')
+          [[ -n $dsn ]] || exit 0
+          pv=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env | tr -d '\r')
+          # shellcheck disable=SC2016
+          if timeout 900 bash -e -c 'until node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version "$1"; do sleep 15; done' _ "$pv"; then
+            exit 0
+          fi
+          echo "::error title=deploy::No services were rolled. The site at https://ryftlab.de/privacy must show privacy policy $pv before enabling Sentry. Once it is live, run gh workflow run deploy.yml --ref main"
+          exit 1
       - name: Render deploy/run with the digests
         run: |
           mapfile -t args < "$RUNNER_TEMP/digests"

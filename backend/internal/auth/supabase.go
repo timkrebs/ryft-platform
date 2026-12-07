@@ -170,7 +170,7 @@ type supabaseClaims struct {
 // cannot be fetched, is a 503 (Unavailable), so an outage never signs a user out (D29).
 func (s *Supabase) Verify(ctx context.Context, token string) (Principal, error) {
 	if !s.loadKeys(ctx) {
-		return Principal{}, Unavailable("jwks_unavailable", errors.New("no signing keys loaded"))
+		return Principal{}, Unavailable("jwks_unavailable", jwksWarmupError("no signing keys loaded"))
 	}
 	var c supabaseClaims
 	// The key lookup may fetch the JWKS (an unknown key id). That fetch must not end with the client: a

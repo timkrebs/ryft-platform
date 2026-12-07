@@ -42,6 +42,8 @@ REGISTRY = f"{REGION}-docker.pkg.dev/{PROJECT}/ryft"
 CA = "/etc/ryft/supabase-ca.crt"
 PLACEHOLDER = "FILL_ME_IN"
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+# The first privacy policy that names Sentry (D388).
+SENTRY_MIN_POLICY_VERSION = "2026-12-08"
 
 # config.env: key -> (required, full-match regex, what it is). Order is the file's.
 KEYS = {
@@ -187,6 +189,9 @@ def read_config(path, lint):
     if date.fullmatch(cut) and date.fullmatch(pol) and cut > pol:
         errs.append(f"{path}: CONNECT_MIN_POLICY_VERSION={cut} is after PRIVACY_POLICY_VERSION={pol}: the cutoff is "
                     "the oldest consent version still accepted, never a later one (D259)")
+    if vals.get("SENTRY_DSN") and date.fullmatch(pol) and pol < SENTRY_MIN_POLICY_VERSION:
+        errs.append(f"{path}: SENTRY_DSN requires PRIVACY_POLICY_VERSION={SENTRY_MIN_POLICY_VERSION} or later "
+                    f"(got {pol}, D388)")
     if errs:
         raise Finding("\n".join(errs))
     return vals, left

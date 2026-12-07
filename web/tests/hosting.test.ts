@@ -1,10 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { EventEmitter } from 'node:events';
+import http from 'node:http';
+import { Socket } from 'node:net';
+import { describe, expect, it, vi } from 'vitest';
 import config from '../config/admin.json';
 import {
   cspKind,
   parseArgs,
   redirectWant,
   responseProblems,
+  run,
   shownVersion,
   sitePath,
   slashWant,
@@ -488,6 +492,7 @@ describe('check-hosting.mjs', () => {
       base: 'https://ryftlab.de',
       www: '',
       policyVersion: '',
+      policyOnly: false,
       appleCdn: false,
       emulator: false,
       help: false,
@@ -504,6 +509,7 @@ describe('check-hosting.mjs', () => {
       base: 'http://localhost:8080',
       www: 'https://www.ryftlab.de',
       policyVersion: '2026-10-26',
+      policyOnly: false,
       appleCdn: true,
       emulator: false,
       help: false,
@@ -526,6 +532,41 @@ describe('check-hosting.mjs', () => {
     expect(parseArgs(['--base', 'http://localhost:8080', '--emulator']).emulator).toBe(true);
     expect(parseArgs(['--emulator', '--base=http://localhost:8080']).emulator).toBe(true);
     expect(() => parseArgs(['--base', 'http://localhost:8080', '--emulator=no'])).toThrow();
+  });
+
+  it('checks only the live privacy policy with --policy-only', async () => {
+    const paths: string[] = [];
+    let responseVersion = '2026-12-01';
+    let status = 200;
+    const request = vi.spyOn(http, 'request').mockImplementation(((
+      opts: http.RequestOptions,
+      reply: (res: http.IncomingMessage) => void,
+    ) => {
+      paths.push(opts.path ?? '');
+      return Object.assign(new EventEmitter(), {
+        end() {
+          const res = new http.IncomingMessage(new Socket());
+          res.statusCode = status;
+          res.rawHeaders = ['Content-Type', 'text/html'];
+          reply(res);
+          res.push(Buffer.from(`<span>Version ${responseVersion}</span>`));
+          res.push(null);
+        },
+      });
+    }) as typeof http.request);
+    try {
+      const args = ['--base', 'http://example.test', '--policy-only'];
+      expect(() => parseArgs(args)).toThrow('--policy-only requires --policy-version');
+      const opts = parseArgs([...args, '--policy-version', '2026-12-08']);
+      expect(await run(opts)).toBe(1);
+      responseVersion = '2026-12-08';
+      expect(await run(opts)).toBe(0);
+      status = 503;
+      expect(await run(opts)).toBe(1);
+      expect(paths).toEqual(['/privacy', '/privacy', '/privacy']);
+    } finally {
+      request.mockRestore();
+    }
   });
 
   it('accepts a Location on this site only', () => {

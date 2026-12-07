@@ -27,7 +27,8 @@ var textPatterns = regexp.MustCompile(
 
 func maskText(value string) string {
 	switch value {
-	case "", "context deadline exceeded", "Internal Server Error", "Service Unavailable", "Bad Gateway", "Gateway Timeout":
+	case "", "context deadline exceeded", "Internal Server Error", "Service Unavailable", "Bad Gateway", "Gateway Timeout",
+		unexpectedUnavailableMessage:
 		return value
 	}
 	// Bound the scan and emit only fixed markers. No part of an unrecognized

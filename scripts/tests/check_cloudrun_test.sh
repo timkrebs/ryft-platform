@@ -161,6 +161,21 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
 } > "$d/config.env"
 ok "config.env filled in"
 
+printf -v s '%32s' ''; sentry_dsn="https://${s// /a}@o123.ingest.de.sentry.io/456"
+baseline config.env '^PRIVACY_POLICY_VERSION=' 'PRIVACY_POLICY_VERSION=2026-12-01'
+baseline config.env '^SENTRY_DSN=' 'SENTRY_DSN='
+ok "an empty DSN with the earlier privacy policy"
+baseline config.env '^PRIVACY_POLICY_VERSION=' 'PRIVACY_POLICY_VERSION=2026-12-01'
+baseline config.env '^SENTRY_DSN=' "SENTRY_DSN=$sentry_dsn"
+bad "an EU DSN with the earlier privacy policy" "SENTRY_DSN requires PRIVACY_POLICY_VERSION=2026-12-08 or later"
+baseline config.env '^PRIVACY_POLICY_VERSION=' 'PRIVACY_POLICY_VERSION=2026-12-08'
+baseline config.env '^SENTRY_DSN=' "SENTRY_DSN=$sentry_dsn"
+ok "an EU DSN with the first privacy policy naming Sentry"
+baseline config.env '^PRIVACY_POLICY_VERSION=' 'PRIVACY_POLICY_VERSION=2026-12-01'
+baseline config.env '^SENTRY_DSN=' 'SENTRY_DSN='
+edit scoring.yaml 'name: SENTRY_DSN,' '${SENTRY_DSN}' "$sentry_dsn"
+bad "a DSN hard-coded into a service with the earlier privacy policy" "SENTRY_DSN"
+
 drop scoring.yaml 'name: SENTRY_DSN,'
 bad "a service without its Sentry DSN row" "SENTRY_DSN is missing"
 add migrate.yaml 'name: LOG_LEVEL,' '- { name: SENTRY_DSN, value: "${SENTRY_DSN}" }'

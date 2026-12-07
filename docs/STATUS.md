@@ -3,8 +3,11 @@
 ## Sentry for the Go services (2026-12-07, D388)
 
 - **Done.** `api`, `ingest`, `scoring` and `notify` share Sentry EU middleware, payload scrubbing and
-  a shutdown flush. The service images carry the deploy commit as the Sentry release.
-- **Open.** #338 sets `SENTRY_DSN` once the 2026-12-08 privacy policy naming Sentry is in force.
+  a shutdown flush. Round 1 gates activation on the live privacy policy, reports unexpected 503s,
+  gives captured errors 500 ms to flush during the request, and preserves direct route labels.
+  User, operator, smoke and push authentication mark signing-key warm-up and refresh throttling as expected.
+  The service images carry the deploy commit as the Sentry release.
+- **Open.** #338 publishes the 2026-12-08 privacy policy naming Sentry and configures `SENTRY_DSN`.
   Deployment with the empty DSN keeps monitoring off. Validate configuration with `make cloudrun-check`.
 
 ## D1 Meal recognition from a photo: the contract (2026-12-07, D370–D374)

@@ -25,6 +25,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"golang.org/x/time/rate"
 
+	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/metrics"
 )
 
@@ -312,6 +313,27 @@ func TestGoogleOIDCWithoutKeys(t *testing.T) {
 	if err := newGoogleVerifier(t, srv2, id).Ready(context.Background()); err != nil {
 		t.Fatalf("keys loaded at construction: %v", err)
 	}
+}
+
+func TestGooglePushWithoutKeysMarksExpectedUnavailable(t *testing.T) {
+	id := newPushIdentity()
+	g := newGoogleVerifierWith(t, GoogleOIDCOptions{
+		Audience: id.audience, Email: id.email, Subject: id.subject, JWKSURL: "https://example.test/keys",
+		Client: &http.Client{Transport: unavailableJWKS{}},
+	})
+	r := pushRequest("x", "Bearer fixture")
+	marked := false
+	r = r.WithContext(httpx.WithExpectedUnavailable(r.Context(), func() { marked = true }))
+	status, reason := reasonOf(t, g.VerifyPush(r))
+	if status != 503 || reason != "jwks_unavailable" || !marked {
+		t.Errorf("status %d, reason %q, marked expected = %t", status, reason, marked)
+	}
+}
+
+type unavailableJWKS struct{}
+
+func (unavailableJWKS) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
 }
 
 // A cold instance whose first fetch failed must not wait for the hourly refresh: while

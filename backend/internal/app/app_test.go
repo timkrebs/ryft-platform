@@ -82,6 +82,49 @@ func TestShutdownOrder(t *testing.T) {
 	}
 }
 
+func TestSentryFlushFailureKeepsShutdownExitCode(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		cause    error
+		panicErr error
+		wantExit float64
+	}{
+		{name: "clean"},
+		{name: "failed", cause: errors.New("fixture failure"), wantExit: 1},
+		{name: "panic", panicErr: errors.New("fixture panic"), wantExit: 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newRig()
+			s := g.spec()
+			flushed := make(chan struct{})
+			flush := func() bool {
+				close(flushed)
+				return false
+			}
+			r := &service{
+				s: s, e: g.e, log: g.e.logger(s.Name), endLife: func() {},
+				sentry: &sentryx.Monitor{}, flushSentry: flush,
+				cause: tt.cause, panicErr: tt.panicErr,
+			}
+			if err := r.shutdown(); err != nil {
+				t.Errorf("shutdown returned a step error: %v", err)
+			}
+			select {
+			case <-flushed:
+			default:
+				t.Error("shutdown returned without flushing")
+			}
+			if m := g.logs.find("shut down"); len(m) != 1 || m[0]["exit"] != tt.wantExit {
+				t.Errorf("shut down: %v, want exit %.0f", m, tt.wantExit)
+			}
+			if m := g.logs.find("shutdown step"); len(m) != 1 || m[0]["step"] != "sentry" ||
+				m[0]["level"] != "WARN" || m[0]["err"] == nil {
+				t.Errorf("shutdown steps: %v, want a Sentry flush warning", m)
+			}
+		})
+	}
+}
+
 // The signal ends Run's wait, not Build's context: what Build started (the transport's
 // key refresher) lives through the drain delay and the http step, and ends before the
 // pool closes.

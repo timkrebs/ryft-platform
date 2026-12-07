@@ -140,6 +140,7 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 		defer func() { <-c.slots }()
 	default:
 		outcome = "busy"
+		httpx.MarkExpectedUnavailable(r)
 		w.Header().Set("Retry-After", hookRetryAfter)
 		httpx.WriteError(w, http.StatusServiceUnavailable, "busy, send the push again")
 		return

@@ -57,7 +57,7 @@ func (s *smokeVerifier) Verify(ctx context.Context, token string) (Principal, er
 	}
 	g := s.google.Load()
 	if g == nil {
-		return Principal{}, Unavailable("smoke_jwks_unavailable", errors.New("the Google verifier is not built yet"))
+		return Principal{}, Unavailable("smoke_jwks_unavailable", jwksWarmupError("the Google verifier is not built yet"))
 	}
 	if err := g.Verify(ctx, token); err != nil {
 		var ae *Error

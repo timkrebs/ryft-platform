@@ -447,6 +447,34 @@ func TestAnInFlightRequestGivesItsConnectionBack(t *testing.T) {
 }
 
 // The gate's own answers, without a service around it.
+func TestStartGateMarksExpectedUnavailable(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	for _, tt := range []struct {
+		name, path, body, retry string
+		abort                   bool
+	}{
+		{name: "waiting", path: "/v1/ping", body: unavailableBody, retry: "5"},
+		{name: "aborted", path: "/v1/ping", body: unavailableBody, retry: "5", abort: true},
+		{name: "readiness", path: httpx.PathReady, body: `{"error":"starting"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := newGate("svc", log, auth.InsecurePush(log), nil, false, time.Millisecond)
+			if tt.abort {
+				g.abort()
+			}
+			marked := false
+			r := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			r = r.WithContext(httpx.WithExpectedUnavailable(r.Context(), func() { marked = true }))
+			w := httptest.NewRecorder()
+			g.ServeHTTP(w, r)
+			if w.Code != http.StatusServiceUnavailable || w.Body.String() != tt.body+"\n" ||
+				w.Header().Get("Retry-After") != tt.retry || !marked {
+				t.Errorf("response %d %v %q, marked expected = %t", w.Code, w.Header(), w.Body, marked)
+			}
+		})
+	}
+}
+
 func TestGateAnswers(t *testing.T) {
 	quiet := slog.New(slog.DiscardHandler)
 	t.Run("an aborted start answers the waiting requests at once", func(t *testing.T) {

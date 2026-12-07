@@ -153,9 +153,24 @@ IMAGE=x DATABASE_URL=y PUSH_AUDIENCE=z LOG_LEVEL=debug PRIVACY_POLICY_VERSION=19
   APP_ATTEST=on APP_ATTEST_EXEMPT_USERS="$(uid 9)" CONNECT_PROVIDERS=fake CONNECT_GARMIN_USER_CAP=9 CONNECT_MIN_POLICY_VERSION=1999-01-01 CONNECT_FAKE=on SMOKE_USER_ID="$(uid 9)" SMOKE_SA_ID=999999999999 render "${R[@]}" --out "$tmp/again" "${D[@]}" >/dev/null 2>&1 || fail "the second render failed"
 diff -r "$out" "$tmp/again" >/dev/null || fail "the environment changed the output: $(diff -r "$out" "$tmp/again")"
 
-# D388: a generated EU DSN renders, as do the sampling endpoints.
+# D388: the first privacy policy naming Sentry is required only with a DSN.
+fresh
+setcfg PRIVACY_POLICY_VERSION 2026-12-01
+render "${R[@]}" --out "$out" "${D[@]}" >/dev/null || fail "an empty DSN with the earlier policy failed"
+has api.yaml 'name: SENTRY_DSN, value: "" }'
+has api.yaml 'name: PRIVACY_POLICY_VERSION, value: "2026-12-01" }'
+fresh
+setcfg PRIVACY_POLICY_VERSION 2026-12-01
+setcfg SENTRY_DSN "$sentry_dsn"
+bad "an EU DSN with the earlier privacy policy" "SENTRY_DSN requires PRIVACY_POLICY_VERSION=2026-12-08 or later" "${R[@]}" --out "$out" "${D[@]}"
+setcfg PRIVACY_POLICY_VERSION 2026-12-01
+setcfg SENTRY_DSN "$sentry_dsn"
+bad "an EU DSN with the earlier privacy policy, linted" "SENTRY_DSN requires PRIVACY_POLICY_VERSION=2026-12-08 or later" "${R[@]}" --lint
+
+# D388: a generated EU DSN renders at the first qualifying policy, as do the sampling endpoints.
 for rate in 0 1 1.0; do
   fresh
+  setcfg PRIVACY_POLICY_VERSION 2026-12-08
   setcfg SENTRY_DSN "$sentry_dsn"
   setcfg SENTRY_ENVIRONMENT staging-eu2
   setcfg SENTRY_TRACES_SAMPLE_RATE "$rate"
@@ -166,8 +181,9 @@ for rate in 0 1 1.0; do
 done
 fresh
 for dsn in "${sentry_dsn/.de./.}" "${sentry_dsn/https:/http:}" "${sentry_dsn/$sentry_key/A$sentry_key}" "$sentry_dsn?x=y"; do
+  setcfg PRIVACY_POLICY_VERSION 2026-12-08
   setcfg SENTRY_DSN "$dsn"
-  bad "invalid Sentry DSN shape" "SENTRY_DSN" "${R[@]}" --out "$out" "${D[@]}"
+  bad "invalid Sentry DSN shape" "SENTRY_DSN does not have the shape" "${R[@]}" --out "$out" "${D[@]}"
 done
 for environment in Production 1local local_eu ""; do
   setcfg SENTRY_ENVIRONMENT "$environment"

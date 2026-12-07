@@ -10,11 +10,12 @@
 // "//" probes take it in production only (slashWant, frontEnd), and only to a path of this site.
 //
 //   node web/scripts/check-hosting.mjs --base <origin> [--www <origin>]
-//                                      [--policy-version YYYY-MM-DD] [--apple-cdn] [--emulator]
+//                                      [--policy-version YYYY-MM-DD] [--policy-only] [--apple-cdn] [--emulator]
 //
 //   --base            the site: http://localhost:8080, https://ryftlab.de
 //   --www             another host whose /privacy must redirect to <base>/privacy
 //   --policy-version  the privacy version /privacy must show (its "Version …" line)
+//   --policy-only     check only the privacy version (the Cloud Run deploy gate, D388)
 //   --apple-cdn       Apple's CDN must hold the AASA <base> serves (a public https base only)
 //   --emulator        expect the Hosting emulator's answers, not production's (web D21)
 //
@@ -53,12 +54,20 @@ const HTML = /^text\/html(?:;\s*charset=utf-8)?$/i;
 const JSON_TYPE = /^application\/json(?:;\s*charset=utf-8)?$/i;
 const APPLE_CDN = 'https://app-site-association.cdn-apple.com';
 const USAGE =
-  'usage: node web/scripts/check-hosting.mjs --base <origin> [--www <origin>] [--policy-version YYYY-MM-DD] [--apple-cdn] [--emulator]\n' +
+  'usage: node web/scripts/check-hosting.mjs --base <origin> [--www <origin>] [--policy-version YYYY-MM-DD] [--policy-only] [--apple-cdn] [--emulator]\n' +
   "  production's expectations by default; --emulator: the Hosting emulator's (web D21)";
 
 /** The command line, or an Error. Origins lose one trailing slash. */
 export function parseArgs(argv) {
-  const opts = { base: '', www: '', policyVersion: '', appleCdn: false, emulator: false, help: false };
+  const opts = {
+    base: '',
+    www: '',
+    policyVersion: '',
+    policyOnly: false,
+    appleCdn: false,
+    emulator: false,
+    help: false,
+  };
   const names = { '--base': 'base', '--www': 'www', '--policy-version': 'policyVersion' };
   for (let i = 0; i < argv.length; i++) {
     const [flag, inline] = argv[i].split(/=(.*)/s);
@@ -66,6 +75,7 @@ export function parseArgs(argv) {
     if (flag === '--help' || flag === '-h') opts.help = true;
     else if (flag === '--apple-cdn' && value === undefined) opts.appleCdn = true;
     else if (flag === '--emulator' && value === undefined) opts.emulator = true;
+    else if (flag === '--policy-only' && value === undefined) opts.policyOnly = true;
     else if (Object.hasOwn(names, flag)) {
       if (value === undefined) value = argv[++i];
       if (value === undefined || value.startsWith('--')) throw new Error(`${flag} needs a value`);
@@ -83,6 +93,7 @@ export function parseArgs(argv) {
   if (opts.policyVersion && !/^\d{4}-\d{2}-\d{2}$/.test(opts.policyVersion)) {
     throw new Error(`--policy-version must be YYYY-MM-DD, not ${JSON.stringify(opts.policyVersion)}`);
   }
+  if (opts.policyOnly && !opts.policyVersion) throw new Error('--policy-only requires --policy-version');
   return opts;
 }
 
@@ -337,7 +348,7 @@ function summary(res) {
 }
 
 /** Every check; returns the number that failed. */
-export async function run({ base, www, policyVersion, appleCdn, emulator = false }) {
+export async function run({ base, www, policyVersion, policyOnly = false, appleCdn, emulator = false }) {
   let total = 0;
   let failed = 0;
   const report = (ok, name, detail) => {
@@ -351,6 +362,18 @@ export async function run({ base, www, policyVersion, appleCdn, emulator = false
     report(problems.length === 0, name, problems.length ? problems.join('; ') : summary(res));
     return res;
   };
+  const checkPolicy = async () => {
+    const res = await get(base, '/privacy');
+    const shown = res.status === 200 ? shownVersion(res.body.toString('utf8')) : null;
+    const detail =
+      res.error ??
+      (res.status !== 200 ? `HTTP ${res.status}` : shown ? `it shows ${shown}` : 'no version line found');
+    report(shown === policyVersion, `/privacy shows version ${policyVersion}`, detail);
+  };
+  if (policyOnly) {
+    await checkPolicy();
+    return failed;
+  }
   console.log(`check-hosting: ${base}, ${emulator ? "the emulator's" : "production's"} expectations`);
 
   // The pages the app and App Store Connect link to, and the operator's page.
@@ -474,12 +497,7 @@ export async function run({ base, www, policyVersion, appleCdn, emulator = false
     report(ok, `${www}/privacy → ${base}/privacy`, summary(res));
   }
 
-  if (policyVersion) {
-    const res = await get(base, '/privacy');
-    const shown = res.error ? null : shownVersion(res.body.toString('utf8'));
-    const detail = res.error ?? (shown ? `it shows ${shown}` : 'no version line found');
-    report(shown === policyVersion, `/privacy shows version ${policyVersion}`, detail);
-  }
+  if (policyVersion) await checkPolicy();
 
   if (appleCdn) {
     const res = await get(APPLE_CDN, `/a/v1/${new URL(base).hostname}`);

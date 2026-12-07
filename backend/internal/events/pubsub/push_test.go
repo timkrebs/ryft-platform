@@ -3,6 +3,8 @@ package pubsub
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -15,15 +17,18 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/timkrebs/ryft/internal/auth"
 	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 )
@@ -39,6 +44,69 @@ func rise(c prometheus.Collector) func() float64 {
 type fakeVerifier struct{ err error }
 
 func (f fakeVerifier) VerifyPush(*http.Request) error { return f.err }
+
+func TestGooglePushJWKS503Telemetry(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := base64.RawURLEncoding
+	jwks := &pushJWKSFixture{keys: `{"keys":[{"kty":"RSA","alg":"RS256","kid":"known","n":"` +
+		enc.EncodeToString(key.N.Bytes()) + `","e":"AQAB"}]}`}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	v, err := auth.NewGoogleOIDC(ctx, auth.GoogleOIDCOptions{
+		Audience: "fixture-audience", Email: "push@example.test", Subject: "fixture-subject",
+		JWKSURL: "https://example.test/keys", UnknownKIDEvery: time.Hour,
+		Client: &http.Client{Transport: jwks},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.Ready(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		kid    string
+		marked bool
+	}{
+		{"unknown-first", false},
+		{"unknown-second", true},
+	} {
+		token := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
+			"iss": "https://accounts.google.com", "aud": "fixture-audience", "exp": time.Now().Add(time.Hour).Unix(),
+		})
+		token.Header["kid"] = tt.kid
+		bearer, err := token.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodPost, "/push/ingested", nil)
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		marked := false
+		r = r.WithContext(httpx.WithExpectedUnavailable(r.Context(), func() { marked = true }))
+		w := httptest.NewRecorder()
+		if verified(w, r, v, quiet, "/push/ingested") || w.Code != http.StatusServiceUnavailable ||
+			w.Header().Get("Retry-After") != "5" || w.Body.Len() != 0 || marked != tt.marked {
+			t.Errorf("%s response %d %v %q, marked expected = %t, want %t", tt.kid, w.Code, w.Header(), w.Body, marked, tt.marked)
+		}
+	}
+	if got := jwks.hits.Load(); got != 2 {
+		t.Errorf("JWKS requests = %d, want initial load and one failed refresh", got)
+	}
+}
+
+type pushJWKSFixture struct {
+	hits atomic.Int32
+	keys string
+}
+
+func (j *pushJWKSFixture) RoundTrip(*http.Request) (*http.Response, error) {
+	if j.hits.Add(1) == 1 {
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(j.keys))}, nil
+	}
+	return &http.Response{StatusCode: http.StatusBadGateway, Body: http.NoBody}, nil
+}
 
 type letter struct {
 	topic string

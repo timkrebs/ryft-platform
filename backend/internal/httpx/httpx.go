@@ -114,6 +114,21 @@ func CaptureServerError(r *http.Request, status int, err error) {
 	}
 }
 
+type expectedUnavailableKey struct{}
+
+// WithExpectedUnavailable supplies a callback for expected 503 responses.
+func WithExpectedUnavailable(ctx context.Context, mark func()) context.Context {
+	return context.WithValue(ctx, expectedUnavailableKey{}, mark)
+}
+
+// MarkExpectedUnavailable identifies a 503 that callers are expected to retry,
+// such as a service still starting or a full concurrency limit.
+func MarkExpectedUnavailable(r *http.Request) {
+	if mark, _ := r.Context().Value(expectedUnavailableKey{}).(func()); mark != nil {
+		mark()
+	}
+}
+
 // ReadJSON decodes the request body into v, rejecting unknown fields, bodies
 // over limit and, once the JSON decoded, a "\u0000" in any of its strings
 // (ErrNUL: Postgres cannot store it); json.RawMessage fields come out

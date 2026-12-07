@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/pubsub"
 	"github.com/timkrebs/ryft/internal/httpx"
+	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 )
 
@@ -153,8 +155,10 @@ func TestHTTPFailures(t *testing.T) {
 			httpx.WriteError(w, http.StatusBadRequest, "bad request")
 		}, http.StatusBadRequest, 0},
 		{"refused text", func(w http.ResponseWriter, r *http.Request) { httpx.Fail(w, r, refusedFixture{}) }, http.StatusUnprocessableEntity, 0},
-		// The start gate's "starting" and a push before the keys: written directly, retried by design.
-		{"direct 503", func(w http.ResponseWriter, _ *http.Request) {
+		// The start gate's "starting" and a push before the keys are retried by design.
+		{"expected 503", func(w http.ResponseWriter, r *http.Request) {
+			httpx.MarkExpectedUnavailable(r)
+			w.Header().Set("Retry-After", "5")
 			httpx.WriteError(w, http.StatusServiceUnavailable, "starting")
 		}, http.StatusServiceUnavailable, 0},
 		{"direct 500", func(w http.ResponseWriter, _ *http.Request) {
@@ -187,6 +191,12 @@ func TestHTTPFailures(t *testing.T) {
 			if w.Code != tt.status || w.Header().Get("Content-Type") != "application/json" {
 				t.Fatalf("response: %d %v %s", w.Code, w.Header(), w.Body)
 			}
+			if tt.name == "expected 503" {
+				wantBody := `{"error":"starting","request_id":"` + w.Header().Get(httpx.RequestIDHeader) + "\"}\n"
+				if w.Header().Get("Retry-After") != "5" || w.Body.String() != wantBody {
+					t.Errorf("expected 503: %v %q", w.Header(), w.Body)
+				}
+			}
 			var events []*sentry.Event
 			for _, event := range transport.events {
 				if event.Type != "transaction" {
@@ -200,6 +210,9 @@ func TestHTTPFailures(t *testing.T) {
 				return
 			}
 			event := events[0]
+			if tt.name == "timeout" && (len(event.Exception) != 1 || event.Exception[0].Value != context.DeadlineExceeded.Error()) {
+				t.Errorf("timeout lost its cause: %+v", event.Exception)
+			}
 			assertAbsent(t, event, "private-day", "query-value", "synthetic-auth-value", "sensitive fixture", `"request":`)
 			if event.Tags["route"] != route || event.ServerName != "api" || (len(event.Exception) == 0 && len(event.Threads) == 0) {
 				t.Fatalf("event lacks route, service or stack: %+v", event)
@@ -209,6 +222,104 @@ func TestHTTPFailures(t *testing.T) {
 					!strings.Contains(event.Message, "[quoted]") || testutil.ToFloat64(panics)-before != 1 {
 					t.Fatalf("panic response or redaction: %s, %+v", w.Body, event.Exception)
 				}
+			}
+		})
+	}
+}
+
+func TestUnexpectedUnavailableIsCaptured(t *testing.T) {
+	monitor, _, transport := testMonitor(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /fixture", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "30")
+		httpx.WriteError(w, http.StatusServiceUnavailable, "temporary storage failure")
+	})
+	w := httptest.NewRecorder()
+	testChain(monitor, httpx.WithRoutes(mux)).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/fixture", nil))
+	wantBody := `{"error":"temporary storage failure","request_id":"` + w.Header().Get(httpx.RequestIDHeader) + "\"}\n"
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "30" || w.Body.String() != wantBody {
+		t.Errorf("response: %d %v %q", w.Code, w.Header(), w.Body)
+	}
+	var events []*sentry.Event
+	for _, event := range transport.events {
+		if event.Type != "transaction" {
+			events = append(events, event)
+		}
+	}
+	if len(events) != 1 || len(events[0].Exception) != 1 ||
+		events[0].Exception[0].Value != "unexpected 503 Service Unavailable" {
+		t.Fatalf("want one error event with the fixed 503 diagnostic, got %v", events)
+	}
+}
+
+func TestHTTPErrorDelivery(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		status      int
+		handler     http.HandlerFunc
+		wantEvents  int
+		wantFlushes int
+	}{
+		{"ok", http.StatusOK, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }, 1, 0},
+		{"bad request", http.StatusBadRequest, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, 0, 0},
+		{"error response", http.StatusInternalServerError, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) }, 2, 1},
+		{"panic", http.StatusInternalServerError, func(http.ResponseWriter, *http.Request) { panic("fixture") }, 2, 1},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			monitor, _, transport := testMonitor(t)
+			w := httptest.NewRecorder()
+			transport.onFlush = func() {
+				if len(transport.events) != 1 || transport.events[0].Type == "transaction" {
+					t.Errorf("flush must follow error capture and precede the transaction, got %v", transport.events)
+				}
+				if tt.name == "panic" && w.Body.Len() != 0 {
+					t.Error("Recover wrote its response before the panic event was flushed")
+				}
+			}
+			testChain(monitor, tt.handler).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/fixture", nil))
+			if w.Code != tt.status || len(transport.events) != tt.wantEvents {
+				t.Errorf("response %d, events %d, want %d and %d events", w.Code, len(transport.events), tt.status, tt.wantEvents)
+			}
+			if len(transport.flushes) != tt.wantFlushes {
+				t.Fatalf("flushes before return = %v, want %d", transport.flushes, tt.wantFlushes)
+			}
+			for _, timeout := range transport.flushes {
+				if timeout <= 0 || timeout > 500*time.Millisecond {
+					t.Errorf("flush budget = %s, want a positive duration up to 500 ms", timeout)
+				}
+			}
+		})
+	}
+}
+
+func TestDirectMuxRouteLabels(t *testing.T) {
+	const route = "POST /fixture/{id}/webhook"
+	for _, enabled := range []bool{false, true} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			var monitor *Monitor
+			if enabled {
+				monitor, _, _ = testMonitor(t)
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc(route, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+			var logs bytes.Buffer
+			log := logx.NewWriter(&logs, "api", slog.LevelInfo)
+			count := metrics.HTTPRequests.WithLabelValues(route, "204")
+			before := testutil.ToFloat64(count)
+			r := httptest.NewRequest(http.MethodPost, "/fixture/example/webhook", nil)
+			w := httptest.NewRecorder()
+			httpx.Instrument(log, nil, httpx.Recover(monitor.Middleware(mux))).ServeHTTP(w, r)
+			var entry struct {
+				Route string `json:"route"`
+			}
+			if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.Route != route {
+				t.Errorf("access-log route = %q, want %q", entry.Route, route)
+			}
+			if got := testutil.ToFloat64(count) - before; got != 1 {
+				t.Errorf("requests with metric route %q increased by %v, want 1", route, got)
 			}
 		})
 	}
@@ -227,6 +338,17 @@ func TestFailingProbesSendNothing(t *testing.T) {
 				t.Errorf("%s %d: answered %d, sent %d events", path, status, w.Code, len(transport.events))
 			}
 		}
+	}
+}
+
+func TestPanickingProbeSendsNothing(t *testing.T) {
+	monitor, _, transport := testMonitor(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+httpx.PathReady, func(http.ResponseWriter, *http.Request) { panic("fixture") })
+	w := httptest.NewRecorder()
+	testChain(monitor, mux).ServeHTTP(w, httptest.NewRequest(http.MethodGet, httpx.PathReady, nil))
+	if w.Code != http.StatusInternalServerError || len(transport.events) != 0 || len(transport.flushes) != 0 {
+		t.Errorf("probe answered %d, sent %d events, flushed %d times", w.Code, len(transport.events), len(transport.flushes))
 	}
 }
 
@@ -361,13 +483,26 @@ func testMonitor(t *testing.T) (*Monitor, *sentry.Hub, *recordingTransport) {
 	return &Monitor{client: client}, sentry.NewHub(client, sentry.NewScope()), tr
 }
 
-type recordingTransport struct{ events []*sentry.Event }
+type recordingTransport struct {
+	events  []*sentry.Event
+	flushes []time.Duration
+	onFlush func()
+}
 
-func (t *recordingTransport) SendEvent(e *sentry.Event)           { t.events = append(t.events, e) }
-func (*recordingTransport) Configure(sentry.ClientOptions)        {}
-func (*recordingTransport) Flush(time.Duration) bool              { return true }
-func (*recordingTransport) FlushWithContext(context.Context) bool { return true }
-func (*recordingTransport) Close()                                {}
+func (t *recordingTransport) SendEvent(e *sentry.Event)    { t.events = append(t.events, e) }
+func (*recordingTransport) Configure(sentry.ClientOptions) {}
+func (t *recordingTransport) Flush(timeout time.Duration) bool {
+	t.flushes = append(t.flushes, timeout)
+	if t.onFlush != nil {
+		t.onFlush()
+	}
+	return true
+}
+func (t *recordingTransport) FlushWithContext(ctx context.Context) bool {
+	deadline, _ := ctx.Deadline()
+	return t.Flush(time.Until(deadline))
+}
+func (*recordingTransport) Close() {}
 
 func TestMaskText(t *testing.T) {
 	for _, tt := range []struct{ text, marker string }{

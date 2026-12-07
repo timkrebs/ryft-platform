@@ -291,6 +291,7 @@ func (a adminAuth) require(next http.Handler) http.Handler {
 			reason := "internal"
 			if ae != nil {
 				reason = ae.Reason
+				ae.MarkExpectedUnavailable(r)
 			}
 			a.unavailable(w, r, reason)
 			return

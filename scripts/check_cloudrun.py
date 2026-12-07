@@ -200,12 +200,15 @@ def fakes(committed):
     v = {"GCP_PROJECT_NUMBER": digits[:12], "PUSH_SA_ID": digits, "SUPABASE_PROJECT_REF": "q" * 20,
          "SUPABASE_POOLER_HOST": "aws-0-eu-central-1.pooler.supabase.com", "APPLE_KEY_ID": "A" * 10,
          "APNS_KEY_ID": "N" * 10, "LOG_LEVEL": "info",
-         "SENTRY_DSN": "https://" + "a" * 32 + "@o123.ingest.de.sentry.io/456",
          "SENTRY_ENVIRONMENT": "test-eu", "SENTRY_TRACES_SAMPLE_RATE": "0.5",
          # The smoke identity (D286): fakes of the right shape, apart from every other id, so a swapped row differs.
          "SMOKE_USER_ID": "00000000-0000-4000-8000-0000000000a5", "SMOKE_SA_ID": digits[::-1]}
     m = re.search(r"^PRIVACY_POLICY_VERSION=(.*)$", committed, re.M)
     v["PRIVACY_POLICY_VERSION"] = m.group(1) if m else "2026-01-01"
+    # The renderer's lint already checked the policy floor (D388). Preserve the DSN's activation
+    # state when checking the rendered env below, with a fake key only when config enables it.
+    v["SENTRY_DSN"] = ("https://" + "a" * 32 + "@o123.ingest.de.sentry.io/456"
+                      if re.search(r"^SENTRY_DSN=.+$", committed, re.M) else "")
     # The committed gate mode (the lint before this has checked its shape), so the render is what deploys.
     m = re.search(r"^BETA_GATE=(.*)$", committed, re.M)
     v["BETA_GATE"] = m.group(1) if m else "off"
@@ -525,7 +528,8 @@ def check_env(name, env, want_plain, cfg):
             # The provider list compares as config reads it (provider_ids, P2-9); every other value exactly.
             same = provider_ids(plain[n]) == provider_ids(exp) if n == "CONNECT_PROVIDERS" else plain[n] == exp
             if not same:
-                fail(where, f"{n}={plain[n]!r}, want {exp!r}")
+                fail(where, "SENTRY_DSN must come from config.env (D388)" if n == "SENTRY_DSN"
+                     else f"{n}={plain[n]!r}, want {exp!r}")
     want_sec, may_sec = SECRET_ENV[name], OPTIONAL_SECRET_ENV.get(name, {})
     known = {**may_sec, **want_sec}
     for n in sorted(set(secrets) - set(known)):

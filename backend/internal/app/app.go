@@ -333,7 +333,7 @@ type service struct {
 	serving bool
 
 	sentry      *sentryx.Monitor
-	flushSentry func()
+	flushSentry func() bool
 
 	serve, scrape *tier // the listener; /metrics
 }
@@ -742,17 +742,16 @@ func (r *service) shutdown() error {
 	if r.web != nil {
 		r.step("http", r.stopHTTP)
 	}
-	var sentryDone chan struct{}
+	var sentryDone chan bool
 	var sentryBy time.Time
 	if r.sentry != nil {
 		// Flush once the HTTP step has drained, beside the remaining steps, so it adds
 		// nothing to the worst case while FlushTimeout is shorter than they are
 		// (TestShutdownStaysInBudget). The wait below is bounded on its own as well.
-		sentryDone = make(chan struct{})
+		sentryDone = make(chan bool, 1)
 		sentryBy = time.Now().Add(sentryx.FlushTimeout + 250*time.Millisecond)
 		go func() {
-			defer close(sentryDone)
-			r.flushSentry()
+			sentryDone <- r.flushSentry()
 		}()
 	}
 	r.endLife()
@@ -782,16 +781,24 @@ func (r *service) shutdown() error {
 		}
 	}
 	if sentryDone != nil {
-		// A slow or unreachable Sentry costs at most FlushTimeout from the flush's start
-		// and is no failed shutdown: events still queued are dropped, the exit stays 0.
+		// A slow or unreachable Sentry can leave events queued. Warn without
+		// changing the exit code set by the other shutdown steps.
 		r.current.Store("sentry")
 		wait := time.NewTimer(time.Until(sentryBy))
+		var flushed bool
 		select {
-		case <-sentryDone:
+		case flushed = <-sentryDone:
 		case <-wait.C:
-			r.log.Warn("shutdown step", "step", "sentry", "err", "flush not done in time, events dropped")
+			// The flush may have finished while the other shutdown steps ran.
+			select {
+			case flushed = <-sentryDone:
+			default:
+			}
 		}
 		wait.Stop()
+		if !flushed {
+			r.log.Warn("shutdown step", "step", "sentry", "err", "flush not done in time, events dropped")
+		}
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

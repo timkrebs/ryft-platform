@@ -67,6 +67,7 @@ func Health(mux *http.ServeMux, ready func(context.Context) error) {
 		ctx, cancel := context.WithTimeout(r.Context(), ReadyTimeout)
 		defer cancel()
 		if err := ready(ctx); err != nil {
+			MarkExpectedUnavailable(r)
 			WriteError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
@@ -90,6 +91,7 @@ func CloudReady(log *slog.Logger, timeout time.Duration, check func(context.Cont
 	c := &readyCache{log: log, timeout: timeout, check: check, now: time.Now}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := c.result(r.Context()); err != nil {
+			MarkExpectedUnavailable(r)
 			WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": NotReady})
 			return
 		}
