@@ -85,6 +85,9 @@ fresh
 setcfg PLUS_SANDBOX beta
 setcfg PLUS_SANDBOX_CUTOVER 2026-12-20
 bad "Plus sandbox beta after cutover" "PLUS_SANDBOX_CUTOVER requires PLUS_SANDBOX=allowlist" "${R[@]}" --out "$out" "${D[@]}"
+sed 's/PLUS_SANDBOX_SCHEMA, value: "testers"/PLUS_SANDBOX_SCHEMA, value: "purchase_flag"/' "$tpl/api.yaml" > "$tmp/api.yaml"
+mv "$tmp/api.yaml" "$tpl/api.yaml"
+bad "Plus sandbox uses the tester table" "literal PLUS_SANDBOX_SCHEMA=testers" "${R[@]}" --out "$out" "${D[@]}"
 
 # A clean render: the derived values, by digest, every placeholder filled, nothing else changed.
 fresh

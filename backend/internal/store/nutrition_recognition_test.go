@@ -1164,8 +1164,13 @@ func TestRecognitionLegacyHealthConsentTransactions(t *testing.T) {
 }
 
 func TestRecognitionAdmissionReadsLiveRollout(t *testing.T) {
-	r := recognitionTest(t, true, true)
+	r := recognitionTest(t, true, false)
 	ctx := t.Context()
+	const policy = "2026-12-17"
+	r.policy.NamesMealPhotoAI = func(version, route string) bool {
+		return version == policy && route == model.MealPhotoRouteAnthropic
+	}
+	recognitionOK(t, r.st.GrantAIConsent(ctx, r.user, model.AIPurposeMealPhoto, policy, "test-app", r.state(t, r.user).Revision))
 	set := func(enabled bool, pct int, allowed ...uuid.UUID) {
 		t.Helper()
 		_, _, err := New(r.db).PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutritionRecognition,

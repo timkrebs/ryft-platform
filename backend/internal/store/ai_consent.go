@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -62,22 +63,47 @@ func (s *Store) AIConsents(ctx context.Context, user uuid.UUID) (map[string]mode
 }
 
 // GrantAIConsent records a choice with the screen's revision in the UPDATE predicate.
-// The caller validates the purpose, policy version, age and flag for the route.
+// The caller validates the purpose, policy version, age and flag for its use.
 func (s *Store) GrantAIConsent(ctx context.Context, user uuid.UUID, purpose, policyVersion, appVersion, revision string) error {
 	return s.withApplyLock(ctx, user, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `UPDATE ai_consents
-			SET choice='granted', policy_version=$3, app_version=$4, decided_at=GREATEST(clock_timestamp(), decided_at + interval '1 microsecond'),
-			    revision=$6, updated_at=GREATEST(clock_timestamp(), updated_at)
-			WHERE user_id=$1 AND purpose=$2 AND revision=$5`,
-			user, purpose, policyVersion, appVersion, revision, newAIConsentRevision())
+		return grantAIConsent(ctx, tx, user, purpose, policyVersion, appVersion, revision)
+	})
+}
+
+// GrantMealPhotoAIConsent rechecks the recognition audience under a flag row lock before writing the grant.
+func (s *Store) GrantMealPhotoAIConsent(ctx context.Context, user uuid.UUID, policyVersion, appVersion, revision string) error {
+	return s.withApplyLock(ctx, user, func(tx pgx.Tx) error {
+		flag, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1 FOR SHARE`,
+			model.FlagNutritionRecognition))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrGateClosed
+		}
 		if err != nil {
 			return err
 		}
-		if tag.RowsAffected() == 0 {
-			return ErrConsentChanged
+		if !flags.On(flag, user) {
+			return ErrGateClosed
 		}
-		return recordAIConsentChoice(ctx, tx, user, purpose)
+		if !flags.OnAllowList(flag, user) && !model.NamesMealPhotoPublic(policyVersion) {
+			return ErrAIConsentRequired
+		}
+		return grantAIConsent(ctx, tx, user, model.AIPurposeMealPhoto, policyVersion, appVersion, revision)
 	})
+}
+
+func grantAIConsent(ctx context.Context, tx pgx.Tx, user uuid.UUID, purpose, policyVersion, appVersion, revision string) error {
+	tag, err := tx.Exec(ctx, `UPDATE ai_consents
+		SET choice='granted', policy_version=$3, app_version=$4, decided_at=GREATEST(clock_timestamp(), decided_at + interval '1 microsecond'),
+		    revision=$6, updated_at=GREATEST(clock_timestamp(), updated_at)
+		WHERE user_id=$1 AND purpose=$2 AND revision=$5`,
+		user, purpose, policyVersion, appVersion, revision, newAIConsentRevision())
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrConsentChanged
+	}
+	return recordAIConsentChoice(ctx, tx, user, purpose)
 }
 
 // DeclineAIConsent records the choice unconditionally. Meal-photo withdrawal erases

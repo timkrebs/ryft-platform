@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
-"""Check an API rollback target using the Cloud Run revision JSON on stdin (D414)."""
+"""Check an API rollback target using the Cloud Run revision JSON on stdin (D414, D418)."""
 
 import json
 import sys
 
 
+def literal(env, name):
+    entries = [item for item in env if item.get("name") == name]
+    if len(entries) == 1 and "valueFrom" not in entries[0]:
+        return entries[0].get("value")
+    return None
+
+
 def check_revision(revision):
     env = revision["spec"]["containers"][0].get("env", [])
-    entries = [item for item in env if item.get("name") == "PLUS_SANDBOX"]
-    if len(entries) == 1 and "valueFrom" not in entries[0]:
-        mode = entries[0].get("value")
-        if isinstance(mode, str):
-            if mode.strip() == "allowlist":
-                return
-            if mode.strip() == "beta":
-                raise ValueError("the revision runs PLUS_SANDBOX=beta")
-    raise ValueError("cannot verify a literal PLUS_SANDBOX=allowlist")
+    mode = literal(env, "PLUS_SANDBOX")
+    if isinstance(mode, str) and mode.strip() == "beta":
+        raise ValueError("the revision runs PLUS_SANDBOX=beta")
+    if mode != "allowlist":
+        raise ValueError("cannot verify a literal PLUS_SANDBOX=allowlist")
+    if literal(env, "PLUS_SANDBOX_SCHEMA") != "testers":
+        raise ValueError("cannot verify a literal PLUS_SANDBOX_SCHEMA=testers")
 
 
 def main(cutover):

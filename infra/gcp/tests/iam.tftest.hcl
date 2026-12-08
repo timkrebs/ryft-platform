@@ -75,16 +75,19 @@ run "secret_accessors_exactly" {
       "db-password-api", "db-password-ingest", "db-password-scoring", "db-password-notify", "db-password-owner",
       "supabase-secret-key", "admin-api-key", "apple-key-p8", "apns-key-p8", "data-key",
       "posthog-project-key", "app-attest-token-key", "connect-garmin-client-secret", "appstore-key-p8",
-      "anthropic-api-key", "sentry-dsn-server",
+      "anthropic-api-key", "sentry-dsn-server", "plus-sandbox-cutover",
     ])
-    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257), appstore-key-p8 (D378), anthropic-api-key (D384) and sentry-dsn-server (D388); otlp-token is retired (step 11.6)"
+    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257), appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388) and plus-sandbox-cutover (D417); otlp-token is retired (step 11.6)"
   }
 
   assert {
-    condition = alltrue([
-      for k, b in google_secret_manager_secret_iam_binding.accessor :
-      b.role == "roles/secretmanager.secretAccessor" && b.secret_id == k
-    ])
+    condition = (
+      toset(keys(google_secret_manager_secret_iam_binding.accessor)) == toset(keys(google_secret_manager_secret.this)) &&
+      alltrue([
+        for k, b in google_secret_manager_secret_iam_binding.accessor :
+        b.role == "roles/secretmanager.secretAccessor" && b.secret_id == k
+      ])
+    )
     error_message = "one accessor binding per secret, on that secret"
   }
 
@@ -191,6 +194,19 @@ run "secret_accessors_exactly" {
     condition     = alltrue([for b in google_project_iam_member.deployer_run_developer : b.role != "roles/secretmanager.secretAccessor"])
     error_message = "no project-level secretAccessor"
   }
+
+  assert {
+    condition = (
+      toset([
+        for b in concat(values(google_secret_manager_secret_iam_binding.accessor), values(google_secret_manager_secret_iam_binding.retired), google_secret_manager_secret_iam_binding.nutrition_etl_db, [google_secret_manager_secret_iam_binding.plus_cutover_viewer]) :
+        "${b.secret_id} ${b.role}" if contains(b.members, "serviceAccount:ryft-deployer@ryftlab-prod.iam.gserviceaccount.com")
+      ]) == toset(["plus-sandbox-cutover roles/secretmanager.secretAccessor", "plus-sandbox-cutover roles/secretmanager.viewer"]) &&
+      google_secret_manager_secret_iam_binding.accessor["plus-sandbox-cutover"].members == toset(["serviceAccount:ryft-deployer@ryftlab-prod.iam.gserviceaccount.com"]) &&
+      google_secret_manager_secret_iam_binding.plus_cutover_viewer.members == toset(["serviceAccount:ryft-deployer@ryftlab-prod.iam.gserviceaccount.com"]) &&
+      length(regexall("(?m)^[^#\n]*secretmanager\\.viewer", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 1
+    )
+    error_message = "the deployer alone has the two bindings for plus-sandbox-cutover and has no other Secret Manager bindings"
+  }
 }
 
 # Every secret read and every token mint is logged: Secret Manager, the token exchange (STS) and the
@@ -243,8 +259,9 @@ run "deployer_before_apply_2" {
       [for b in google_cloud_run_v2_job_iam_member.deployer_run_developer : b.role],
       [for b in google_service_account_iam_member.deployer_act_as : b.role],
       [google_artifact_registry_repository_iam_member.deployer_writer.role],
-    )) == toset(["roles/run.developer", "roles/iam.serviceAccountUser", "roles/artifactregistry.writer"])
-    error_message = "the deployer holds exactly run.developer, serviceAccountUser (runtime accounts) and artifactregistry.writer"
+      [google_secret_manager_secret_iam_binding.accessor["plus-sandbox-cutover"].role, google_secret_manager_secret_iam_binding.plus_cutover_viewer.role],
+    )) == toset(["roles/run.developer", "roles/iam.serviceAccountUser", "roles/artifactregistry.writer", "roles/secretmanager.secretAccessor", "roles/secretmanager.viewer"])
+    error_message = "the deployer holds exactly run.developer, serviceAccountUser (runtime accounts), artifactregistry.writer and the two roles on plus-sandbox-cutover"
   }
 }
 
@@ -299,16 +316,16 @@ run "deployer_holds_no_iam_admin_role" {
       [for b in google_cloud_run_v2_job_iam_member.deployer_run_developer : b.role],
       [for b in google_service_account_iam_member.deployer_act_as : b.role],
       [google_artifact_registry_repository_iam_member.deployer_writer.role],
-    )) == toset(["roles/run.developer", "roles/iam.serviceAccountUser", "roles/artifactregistry.writer"])
-    error_message = "the deployer holds exactly run.developer, serviceAccountUser (runtime accounts) and artifactregistry.writer"
+      [google_secret_manager_secret_iam_binding.accessor["plus-sandbox-cutover"].role, google_secret_manager_secret_iam_binding.plus_cutover_viewer.role],
+    )) == toset(["roles/run.developer", "roles/iam.serviceAccountUser", "roles/artifactregistry.writer", "roles/secretmanager.secretAccessor", "roles/secretmanager.viewer"])
+    error_message = "the deployer holds exactly run.developer, serviceAccountUser (runtime accounts), artifactregistry.writer and the two roles on plus-sandbox-cutover"
   }
 
-  # No binding elsewhere names the deployer: exactly the six above reference its member (code lines;
-  # a # comment may name it). The sixth is D286's openid-token-creator on ryft-smoke, pinned in
-  # tests/smoke.tftest.hcl: it grants no right on a runtime account, a service or the project.
+  # Seven direct member references, including the ID token role on ryft-smoke (D286)
+  # and the cutover viewer (D417). The cutover accessor uses the secret_accessors map.
   assert {
-    condition     = length(regexall("(?m)^[^#\\n]*member\\[\"ryft-deployer\"\\]", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 6
-    error_message = "the deployer's member appears in exactly six bindings (run.developer project-wide, on the services, on the job; actAs; the repository; ID tokens of ryft-smoke)"
+    condition     = length(regexall("(?m)^[^#\\n]*member\\[\"ryft-deployer\"\\]", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 7
+    error_message = "the deployer's member appears directly in exactly seven bindings (run.developer project-wide, on the services, on the job; actAs; the repository; ID tokens of ryft-smoke; cutover viewer)"
   }
 
   assert {
@@ -319,6 +336,7 @@ run "deployer_holds_no_iam_admin_role" {
         [for b in google_cloud_run_v2_job_iam_member.deployer_run_developer : b.role],
         [for b in google_service_account_iam_member.deployer_act_as : b.role],
         [google_artifact_registry_repository_iam_member.deployer_writer.role],
+        [google_secret_manager_secret_iam_binding.accessor["plus-sandbox-cutover"].role, google_secret_manager_secret_iam_binding.plus_cutover_viewer.role],
       ) : can(regex("(?i)admin|owner|editor|iam\\.securityReviewer|tokenCreator|workloadIdentityUser|run\\.invoker", r))
     ])
     error_message = "no admin, owner, editor, token or invoker role for the deployer"

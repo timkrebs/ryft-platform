@@ -37,3 +37,27 @@ See the fix commit on the branch.
   the app's prompt for everyone. The server now stops sends only on `enabled: false` (for everyone); rollout and
   allow-list keep gating the app's prompt. That migration is removed; the test pins that an enabled row at 0 %
   still sends.
+
+## Round 2 (Codex r2, on 0296e9ae; last round)
+
+1. [high] A config revert (`PLUS_SANDBOX=beta`, marker empty) passes render and skips both revision checks after a
+   marked release. Direction: persist the cutover in production state, read by deploy and both rollback paths,
+   fail closed when set and the commit asks for beta or clears the marker, and when unreadable.
+2. [medium] The rollback guard accepts any literal `PLUS_SANDBOX=allowlist`; pre-PR revisions advertise that but
+   read the flag allow-list instead of `plus_sandbox_testers`. Direction: a config marker
+   `PLUS_SANDBOX_SCHEMA=testers`, required by preflight and both rollback paths, with a test rejecting a pre-PR
+   allowlist revision.
+3. [medium] The public photo rollout runs under privacy 2026-12-08, whose §4a limits the feature to invited testers.
+   Direction: an account admitted only by the rollout percentage needs a `meal_photo` grant under 2026-12-17
+   (a naming list), checked at consent and at dispatch; allow-listed testers keep 2026-12-08; runbook and API.md
+   name 2026-12-17 in force as the prerequisite for a rollout above 0.
+
+Lead note on 1: `ryft-deployer` holds no Secret Manager or Cloud Storage role (iam.tf, tests/iam.tftest.hcl), so
+no existing store qualifies. This round adds one secret container, `plus-sandbox-cutover`, readable by the
+deployer alone. The owner applies it before the merge and writes the one version at cutover.
+
+## Round 2 resolution
+
+1. D417 persists the cutover in Secret Manager, fails closed before migration, and applies the effective date to rollback.
+2. D418 requires literal allowlist and tester-table markers in preflight, automatic rollback, and manual restore.
+3. D419 requires a public-beta meal-photo grant for percentage-only access at consent, admission, claim, and the final dispatch check.

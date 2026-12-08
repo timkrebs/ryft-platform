@@ -12764,3 +12764,31 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   already holds it, so the lead took the next free number). Migration discovery checks all embedded files
   for duplicate numeric versions before applying any SQL. The CI job checks the merge result on pull
   requests and also runs on main.
+
+## D417 — Preserve the Plus cutover date outside the deployed config (2026-12-08)
+
+- The owner creates `plus-sandbox-cutover` and its two secret-scoped deployer bindings before PR #346 merges.
+  At cutover, after the marked deployment succeeds, the owner writes the one enabled version as a calendar
+  date. The version stays enabled and is kept permanently. An empty container means the date has yet to be
+  persisted.
+- Deploy reads the secret before migrate. When a date is persisted, committed config must request allowlist
+  mode and carry a date. The persisted date takes precedence. An unreadable secret or an invalid date stops
+  the deploy. The revision preflight and automatic rollback use the effective date, and printed and runbook
+  traffic restores read the secret when run. This keeps the release cutover in force across config reverts.
+
+## D418 — Require the tester-table revision marker for Plus rollbacks (2026-12-08)
+
+- API revisions with the tester-table logic carry literal `PLUS_SANDBOX_SCHEMA=testers`. The renderer and
+  manifest check pin it. After cutover, preflight and both rollback paths require exactly one literal
+  `PLUS_SANDBOX=allowlist` and one literal `PLUS_SANDBOX_SCHEMA=testers`. Older allowlist revisions use
+  the purchase flag for sandbox eligibility, so they cannot serve as post-cutover rollback targets.
+
+## D419 — Public meal-photo rollout requires public-beta consent (2026-12-08)
+
+- An account eligible only by the percentage rollout needs a grant whose policy names public-beta access
+  and the configured provider route. Privacy 2026-12-17 is the first public naming version, with the
+  privacy text and its provider mapping in PR #345. Allow-listed accounts retain the provider-route rule
+  and can use existing 2026-12-08 grants.
+- Consent checks the recognition flag at the write. Admission, claim and final check apply the public
+  requirement under the existing flag locks. An ineligible grant receives the existing consent error for
+  that step. Keep rollout at 0 % until privacy 2026-12-17 is in force and its version is deployed.

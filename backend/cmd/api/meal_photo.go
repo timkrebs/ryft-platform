@@ -139,7 +139,7 @@ func (h *handler) photoGates(r *http.Request, u model.User) (model.AIConsentPurp
 		return model.AIConsentPurposeState{}, err
 	}
 	ai := choices[model.AIPurposeMealPhoto]
-	if !h.photoPolicy().AIGranted(ai) {
+	if !h.photoPolicy().AIGranted(ai, flags.AllowListed(all, model.FlagNutritionRecognition, u.ID)) {
 		return model.AIConsentPurposeState{}, store.ErrAIConsentRequired
 	}
 	return ai, nil

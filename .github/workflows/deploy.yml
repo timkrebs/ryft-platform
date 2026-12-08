@@ -341,8 +341,11 @@ jobs:
         run: |
           mapfile -t args < "$RUNNER_TEMP/digests"
           python3 -I scripts/cloudrun_render.py --out "$RUNNER_TEMP/run" "${args[@]}"
-          # The validated release marker applies to both the record step and any rollback (D414).
-          cutover=$(sed -n 's/^PLUS_SANDBOX_CUTOVER=//p' deploy/run/config.env | tr -d '\r')
+          # The effective release marker applies to the preflight and any rollback (D417).
+          persisted=$(python3 -I scripts/plus_cutover_state.py --read-persisted)
+          mode=$(sed -n 's/^PLUS_SANDBOX=//p' deploy/run/config.env | tr -d '\r')
+          committed=$(sed -n 's/^PLUS_SANDBOX_CUTOVER=//p' deploy/run/config.env | tr -d '\r')
+          cutover=$(python3 -I scripts/plus_cutover_state.py "$persisted" "$mode" "$committed")
           printf 'PLUS_SANDBOX_CUTOVER=%s\n' "$cutover" >> "$GITHUB_ENV"
       # Right before migrate: is main still at this commit? A newer commit's run deploys main (it waits
       # for its own ci-ok, then for this job's concurrency group), and this older one must not roll the
@@ -393,7 +396,7 @@ jobs:
       #    commit may not write those labels. `git grep` finds the files of backend/ (tests and the two
       #    migrations that add the columns aside) that name them; a git grep that fails counts as a writer
       #    (fail closed). The run stops before migrate.
-      #  - After the Plus release cutover (D414), the serving api must already run allowlist.
+      #  - After the Plus release cutover, the serving api must already run allowlist with the tester table.
       #    Its rollout and smoke must finish with the marker empty before recording the cutover.
       #  - migrate_only: a notice, and the steps after this one skip the smoke authentication and the rollout.
       #  - d286=no on a push: the bootstrap is pending, the run stops before migrate (nothing changes).
@@ -431,7 +434,7 @@ jobs:
             { echo "::error title=deploy::cannot describe the serving api revision $api_rev: nothing is migrated or rolled"; exit 1; }
           if [[ -n ${PLUS_SANDBOX_CUTOVER:-} ]] &&
              ! python3 -I scripts/plus_rollback_guard.py "$PLUS_SANDBOX_CUTOVER" <<< "$rjson"; then
-            echo "::error title=Plus cutover::The serving api revision $api_rev is unsafe for rollback. Deploy PLUS_SANDBOX=allowlist with the cutover marker empty and pass the smoke and account checks before setting PLUS_SANDBOX_CUTOVER (OPERATIONS.md → RYFT Plus). Nothing was migrated or rolled."
+            echo "::error title=Plus cutover::The serving api revision $api_rev is unsafe for rollback. Verify a ready revision with PLUS_SANDBOX=allowlist and PLUS_SANDBOX_SCHEMA=testers (OPERATIONS.md → RYFT Plus). Nothing was migrated or rolled."
             exit 1
           fi
           facts=$(printf '%s' "$rjson" | python3 -I -c '
@@ -610,6 +613,11 @@ jobs:
               return 1
             python3 -I scripts/plus_rollback_guard.py "$PLUS_SANDBOX_CUTOVER" <<< "$revision"
           }
+          manual_api_check() {
+            # Read the live cutover when the printed command is run, including commands printed before cutover.
+            # shellcheck disable=SC2016
+            printf 'cutover=$(python3 -I scripts/plus_cutover_state.py --read-persisted) && revision=$(gcloud run revisions describe %s --region=%s --project=%s --format=json) && python3 -I scripts/plus_rollback_guard.py "${cutover:-%s}" <<< "$revision" && ' "$1" "$REGION" "$PROJECT" "$PLUS_SANDBOX_CUTOVER"
+          }
           rollback() {
             local want=" $* " s prev failed='' cmd
             summary "### Rolled back"
@@ -617,10 +625,14 @@ jobs:
               [[ $want == *" $s "* ]] || continue
               prev=$(sed -n "s/^$s //p" "$RUNNER_TEMP/previous" | head -n 1)
               if [[ $s == api ]] && ! safe_api_rollback "$prev"; then
-                echo "::error title=deploy rollback::The rollback target '$prev' is not verified for the Plus cutover. Current API traffic stays in place. Set SAFE_API_REV to a known ready allowlist revision and verify it before running the command below (OPERATIONS.md → RYFT Plus)."
-                cmd=$(printf 'gcloud run services update-traffic api --to-revisions="%s=100" --region=%s --project=%s' "\$SAFE_API_REV" "$REGION" "$PROJECT")
+                echo "::error title=deploy rollback::The rollback target '$prev' is not verified for the Plus cutover. Current API traffic stays in place. Set SAFE_API_REV to a ready revision with PLUS_SANDBOX=allowlist and PLUS_SANDBOX_SCHEMA=testers (OPERATIONS.md → RYFT Plus)."
+                cmd=$(manual_api_check "\"\$SAFE_API_REV\"")
+                cmd+=$(printf 'gcloud run services update-traffic api --to-revisions="%s=100" --region=%s --project=%s' "\$SAFE_API_REV" "$REGION" "$PROJECT")
                 printf '%s\n' "$cmd"
-                summary "- API traffic left in place. After verifying SAFE_API_REV runs allowlist, run \`$cmd\`."
+                summary "- API traffic left in place. Set SAFE_API_REV and run the printed command to verify and restore it."
+                summary '```bash'
+                summary "$cmd"
+                summary '```'
                 failed="$failed $s"
                 continue
               fi
@@ -666,8 +678,8 @@ jobs:
             local s prev
             for s in api ingest notify scoring; do
               prev=$(sed -n "s/^$s //p" "$RUNNER_TEMP/previous" | head -n 1)
-              if [[ $s == api && -n ${PLUS_SANDBOX_CUTOVER:-} ]]; then
-                printf 'gcloud run revisions describe %s --region=%s --project=%s --format=json | python3 -I scripts/plus_rollback_guard.py %s && ' "$prev" "$REGION" "$PROJECT" "$PLUS_SANDBOX_CUTOVER"
+              if [[ $s == api ]]; then
+                manual_api_check "$prev"
               fi
               printf 'gcloud run services update-traffic %s --to-revisions=%s=100 --region=%s --project=%s\n' "$s" "$prev" "$REGION" "$PROJECT"
             done

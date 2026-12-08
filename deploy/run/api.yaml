@@ -79,6 +79,7 @@ spec:
             # The fake provider (CONNECT_FAKE*) is compose only: check_cloudrun.py refuses it in any template.
             # RYFT Plus (D378). Add both App Store IDs and the API-only key pin when the owner provisions them.
             - { name: PLUS_SANDBOX, value: "${PLUS_SANDBOX}" }
+            - { name: PLUS_SANDBOX_SCHEMA, value: "testers" }
             - { name: PLUS_PRODUCT_IDS, value: "${PLUS_PRODUCT_IDS}" }
             - { name: PLUS_RETIRED_PRODUCT_IDS, value: "${PLUS_RETIRED_PRODUCT_IDS}" }
             # Meal-photo recognition (D384). Provision version 1 and api's access before the merge.

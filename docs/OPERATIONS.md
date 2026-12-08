@@ -124,7 +124,10 @@ and a grant for `meal_photo`. The app requests the meal-photo choice separately.
 
 Use the admin flag route with `adm` and `API` from **Feature flags** below. Read the current flag first.
 A `PUT` replaces its allow-list. At 0 %, only listed accounts pass. At 100 %, every account passes the flag
-when enabled. Use [Going live for the beta](#going-live-for-the-beta) for the public rollout.
+when enabled. Keep `rollout_pct: 0` and use the allow-list until privacy 2026-12-17 is in force and
+`PRIVACY_POLICY_VERSION=2026-12-17` is deployed. Accounts eligible only by percentage need a
+meal-photo grant under a policy that covers public-beta access, starting with 2026-12-17.
+Use [Going live for the beta](#going-live-for-the-beta) for the public rollout.
 
 ```bash
 adm "$API/v1/admin/flags" | jq '.[] | select(.key == "nutrition.recognition")'
@@ -3102,9 +3105,10 @@ By traffic:
      --format='yaml(status.conditions,spec.containers[0].env)'   # Ready True; the secret versions it reads
    ```
 
-3. After the Plus release cutover, verify an API target has `PLUS_SANDBOX=allowlist` before moving traffic.
-   If the target runs `beta` or its mode cannot be verified, keep the current API traffic in place and pick
-   a ready allowlist revision. The check and release order are in [App Store release cutover](#app-store-release-cutover).
+3. Before moving API traffic, read the persisted Plus cutover and run the guard in
+   [App Store release cutover](#app-store-release-cutover). After cutover, the target requires literal
+   `PLUS_SANDBOX=allowlist` and `PLUS_SANDBOX_SCHEMA=testers`. If the guard fails, keep the current
+   API traffic in place.
    Move the traffic, and check it:
 
    ```bash
@@ -6196,28 +6200,41 @@ table. App Review buys in the sandbox against production. `accept` is for local 
    In Anthropic Console, check the workspace spend limit is at most $150.
 
 5. **Add the demo tester and open the flags.** Use `adm` and `API` from **Feature flags**. Set `REVIEW_USER_ID`
-   to the demo account UUID reported by its `GET /v1/me`. The PUT and DELETE each answer `204`.
+   to the demo account UUID reported by its `GET /v1/me`. The tester PUT and DELETE each answer `204`.
+   For the photo command, set up `as_smoke` with a fresh token as in
+   [the beta gate's step 3](#the-beta-gate-warn-then-on-d238).
 
    ```bash
    adm -X PUT "$API/v1/admin/plus/sandbox-testers/${REVIEW_USER_ID}" \
      -d '{"reason":"App Review demo account"}'
    adm "$API/v1/admin/plus/sandbox-testers" | jq --arg id "$REVIEW_USER_ID" '.[] | select(.user_id == $id)'
    adm -X PUT "$API/v1/admin/flags/plus.enabled" -d '{"enabled":true,"rollout_pct":100}'
-   adm -X PUT "$API/v1/admin/flags/nutrition.recognition" -d '{"enabled":true,"rollout_pct":100}'
+   if node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-17 &&
+      as_smoke "$API/v1/config" | jq -e '.privacy_policy_version == "2026-12-17"' >/dev/null &&
+      photo_flag=$(adm "$API/v1/admin/flags" | jq -ec '
+        .[] | select(.key == "nutrition.recognition")
+        | {enabled: true, rollout_pct: 100, allow_user_ids: (.allow_user_ids // [])}
+      '); then
+     adm -X PUT "$API/v1/admin/flags/nutrition.recognition" -d "$photo_flag"
+   fi
    adm "$API/v1/admin/flags" | jq '.[] | select(.key | IN("plus.enabled","nutrition.recognition","nutrition.diary_enabled"))'
    ```
 
    To remove a tester, run `adm -X DELETE "$API/v1/admin/plus/sandbox-testers/${TESTER_USER_ID}"` with that
    account's UUID and check it disappears from the list. Keep the demo account listed for App Review.
 
-   A flag PUT without `allow_user_ids` empties that flag's allow-list. At 100 % nobody needs it; to keep a list
-   (for example when closing to `rollout_pct: 0` with selected accounts), send it in the same PUT.
-   Check both new rollouts show `enabled: true` and `rollout_pct: 100`. The diary also has to be open for the
-   beta account. If `nutrition.diary_enabled` is still closed or partial, open it at 100 % for the public beta
+   Until privacy 2026-12-17 is in force and `PRIVACY_POLICY_VERSION=2026-12-17` is deployed, keep photo
+   recognition at `rollout_pct: 0` and use the [tester allow-list](#enable-for-testers-or-roll-out-to-the-beta).
+   A flag PUT without `allow_user_ids` empties that flag's allow-list. The photo command preserves the current
+   list so testers can continue using their 2026-12-08 grants.
+   Check the purchase rollout and, once opened, the photo rollout show `enabled: true` and `rollout_pct: 100`.
+   The diary also has to be open for the beta account. If `nutrition.diary_enabled` is still closed or partial,
+   open it at 100 % for the public beta
    and rerun the flag read.
 
    ```bash
    adm -X PUT "$API/v1/admin/flags/nutrition.diary_enabled" -d '{"enabled":true,"rollout_pct":100}'
+   unset TOKEN
    ```
 
    To close purchases, photo dispatch or push delivery, run the corresponding command and
@@ -6225,7 +6242,7 @@ table. App Review buys in the sandbox against production. `accept` is for local 
 
    ```bash
    adm -X PUT "$API/v1/admin/flags/plus.enabled" -d '{"enabled":false,"rollout_pct":100}'
-   adm -X PUT "$API/v1/admin/flags/nutrition.recognition" -d '{"enabled":false,"rollout_pct":100}'
+   adm -X PUT "$API/v1/admin/flags/nutrition.recognition" -d '{"enabled":false,"rollout_pct":0}'
    adm -X PUT "$API/v1/admin/flags/push.enabled" -d '{"enabled":false,"rollout_pct":100}'
    ```
 
@@ -6237,9 +6254,25 @@ table. App Review buys in the sandbox against production. `accept` is for local 
 6. **Check a real TestFlight run.** With a tester account outside the sandbox tester table, restart the app
    to refresh config and buy one Plus product. Check `GET /v1/me` shows `plus.environment: "sandbox"` and
    `plus.active: true`. Complete the current health-data and meal-photo consents on the same age-eligible account.
+   If the photo rollout is still at 0 %, put this account on the photo flag's allow-list for the check.
    Log a meal from a photo and check it returns a draft in the app, then confirm it and check the meal in the diary.
 
 ### App Store release cutover
+
+**Before the merge of PR #346**, the owner creates the empty secret and grants the deployer access in
+Terraform. Deploys fail closed until the secret can be read. In the owner's session, review the targeted
+plan and apply it:
+
+```bash
+terraform -chdir=infra/gcp plan \
+  -target='google_secret_manager_secret.this["plus-sandbox-cutover"]' \
+  -target='google_secret_manager_secret_iam_binding.accessor["plus-sandbox-cutover"]' \
+  -target=google_secret_manager_secret_iam_binding.plus_cutover_viewer
+terraform -chdir=infra/gcp apply \
+  -target='google_secret_manager_secret.this["plus-sandbox-cutover"]' \
+  -target='google_secret_manager_secret_iam_binding.accessor["plus-sandbox-cutover"]' \
+  -target=google_secret_manager_secret_iam_binding.plus_cutover_viewer
+```
 
 1. In a config PR, set `PLUS_SANDBOX=allowlist` in `deploy/run/config.env` and leave
    `PLUS_SANDBOX_CUTOVER=` empty. Merge and let `deploy.yml` roll out the API.
@@ -6249,21 +6282,32 @@ table. App Review buys in the sandbox against production. `accept` is for local 
    and check `plus.active: true` and `plus.environment: "production"`.
 3. In a second commit, set `PLUS_SANDBOX_CUTOVER=<date>` with the date in `YYYY-MM-DD` format.
    Merge and wait for `deploy.yml` to finish successfully.
-4. Release the app on the App Store.
+4. The owner sets `CUTOVER_DATE` to that committed date, writes it once, and checks the value read back.
+   The secret has one enabled version from then on. Never disable or destroy that version.
 
-After cutover, never route API traffic to a `beta` revision. Before running `gcloud run services update-traffic`
-by hand, set `REV` to the ready API revision and `CUTOVER_DATE` to the committed, nonempty cutover date.
-Check the revision's actual Cloud Run setting:
+   ```bash
+   printf '%s' "$CUTOVER_DATE" | gcloud secrets versions add plus-sandbox-cutover --data-file=- --project=ryftlab-prod
+   readback=$(python3 -I scripts/plus_cutover_state.py --read-persisted) && test "$readback" = "$CUTOVER_DATE"
+   ```
+
+5. Release the app on the App Store after the read-back check succeeds.
+
+From then on, deploys and config reverts require `PLUS_SANDBOX=allowlist` and a nonempty committed marker.
+Deploys and direct traffic rollbacks use the persisted date. During the interval between steps 3 and 4,
+the date from the deployed config provides the rollback guard. Before a manual API rollback, set
+`REV` to the ready target and `COMMITTED_CUTOVER` to the marker from the current deploy's config
+(empty before step 3). Run the following in Bash with credentials allowed to read the cutover secret:
 
 ```bash
-gcloud run revisions describe "$REV" --region=europe-west1 --project=ryftlab-prod \
-  --format=json | python3 -I scripts/plus_rollback_guard.py "${CUTOVER_DATE:?set the cutover date}"
+persisted=$(python3 -I scripts/plus_cutover_state.py --read-persisted) &&
+  revision=$(gcloud run revisions describe "$REV" --region=europe-west1 --project=ryftlab-prod --format=json) &&
+  python3 -I scripts/plus_rollback_guard.py "${persisted:-${COMMITTED_CUTOVER?set the current deploy marker}}" <<< "$revision"
 ```
 
 After the command succeeds, move traffic to that revision using the
-[rollback instructions](#deploy-roll-back-rotate). If it fails, leave traffic in place and choose a ready
-revision with literal `PLUS_SANDBOX=allowlist`. Keep the marker and allowlist policy when rolling back
-code through a revert.
+[rollback instructions](#deploy-roll-back-rotate). If it fails, leave traffic in place. Resolve the secret
+read failure or choose a ready revision with literal `PLUS_SANDBOX=allowlist` and
+`PLUS_SANDBOX_SCHEMA=testers`. Both values must be present exactly once after cutover.
 
 ### Notifications
 

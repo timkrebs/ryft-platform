@@ -33,6 +33,14 @@ func mealPhotoPolicyRig(t *testing.T) *mealPhotoRig {
 
 func TestMealPhotoRollout(t *testing.T) {
 	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+	const policy = "2026-12-17"
+	rig.h.beta.PrivacyPolicyVersion = policy
+	rig.h.namesMealPhoto = func(version, route string) bool {
+		return version == policy && route == model.MealPhotoRouteAnthropic
+	}
+	if err := rig.st.GrantConsent(t.Context(), rig.user, policy, nil); err != nil {
+		t.Fatal(err)
+	}
 	bucket := flags.Bucket(rig.user, model.FlagNutritionRecognition)
 	for _, tc := range []struct {
 		name    string
@@ -48,7 +56,7 @@ func TestMealPhotoRollout(t *testing.T) {
 			rig.flag(model.FlagNutritionRecognition, tc.enabled, tc.rollout, nil)
 			rev := rig.ai().Revision
 			grant := rig.do(rig.user, http.MethodPost, mealPhotoConsentPath, map[string]string{
-				"purpose": model.AIPurposeMealPhoto, "choice": "granted", "policy_version": nutritionPolicy, "revision": rev,
+				"purpose": model.AIPurposeMealPhoto, "choice": "granted", "policy_version": policy, "revision": rev,
 			})
 			grantStatus, photoStatus := http.StatusNotFound, http.StatusNotFound
 			if tc.allowed {

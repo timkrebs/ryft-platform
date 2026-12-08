@@ -242,6 +242,10 @@ def template(templates, name):
         raise Finding(f"{path}: migrate is no push target, it has no PUSH_AUDIENCE")
     if "SENTRY_SECRET_ENV" in used and name == "migrate":
         raise Finding(f"{path}: migrate does not use Sentry (D388)")
+    if name == "api":
+        schema_rows = re.findall(r"(?m)^[^#\n]*\bname:\s*[\"']?PLUS_SANDBOX_SCHEMA\b[^\n]*", text)
+        if [row.strip() for row in schema_rows] != ['- { name: PLUS_SANDBOX_SCHEMA, value: "testers" }']:
+            raise Finding(f"{path}: require exactly one literal PLUS_SANDBOX_SCHEMA=testers (D418)")
     rest = PLACE.sub("", text)
     if "$" in rest:
         raise Finding(f"{path}: a '$' that is not a ${{NAME}} placeholder (line {rest[:rest.index('$')].count(chr(10)) + 1})")
