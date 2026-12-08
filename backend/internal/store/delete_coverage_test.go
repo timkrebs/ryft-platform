@@ -247,11 +247,19 @@ func TestRecognitionMemoryDeleteCoverage(t *testing.T) {
 	const rows = "SELECT count(*) FROM nutrition_recognition_memory WHERE user_id=$1"
 	const contributions = "SELECT count(*) FROM nutrition_recognition_correction_contributors WHERE user_id=$1"
 	const rates = "SELECT COALESCE(sum(count),0) FROM nutrition_recognition_correction_rates"
-	_, err := pool.Exec(ctx, "DELETE FROM users WHERE id=$1", source)
+	// A bare account, so no other table's foreign key fires before the contributors'.
+	bare := uuid.New()
+	_, err := st.EnsureUser(ctx, Identity{ID: bare, Email: "bare@example.com"})
+	recognitionOK(t, err)
+	recognitionOK(t, st.withApplyLock(ctx, bare, func(tx pgx.Tx) error {
+		return recordRecognitionRateCells(ctx, tx, bare, week, "en", []string{""}, []string{"removed"})
+	}))
+	_, err = pool.Exec(ctx, "DELETE FROM users WHERE id=$1", bare)
 	var fk *pgconn.PgError
 	if !errors.As(err, &fk) || fk.Code != "23503" || fk.TableName != "nutrition_recognition_correction_contributors" {
-		t.Fatal("direct account deletion must fail while open-week contributions exist")
+		t.Fatalf("direct account deletion must fail while open-week contributions exist, got %v", err)
 	}
+	recognitionOK(t, st.DeleteUser(ctx, bare))
 	merged, err := st.MergeUsers(ctx, source, target, false)
 	recognitionOK(t, err)
 	reported, contributionsReported := false, false

@@ -558,8 +558,10 @@ func TestRecognitionMemoryDraftRechecksRollout(t *testing.T) {
 
 			a := admitMemoryPhoto(t, rig)
 			draft, ordinary, outcome := rig.h.photoAnswer(t.Context(), a, memoryProviderAnswer(t), nil)
-			if outcome != "ready" || len(draft.Items) != 1 || len(draft.Items[0].Candidates) == 0 {
-				t.Fatal("matching did not produce the expected draft")
+			// The fixture holds the pear and a water item.
+			if outcome != "ready" || len(draft.Items) != 2 || draft.Items[0].Label != "Synthetic pear" ||
+				len(draft.Items[0].Candidates) == 0 {
+				t.Fatalf("matching did not produce the expected draft: %s, %+v", outcome, draft.Items)
 			}
 			matched := draft.Items[0].Candidates[0]
 			if matched.FoodID != pear || !slices.Contains(matched.MatchBasis, "personal") || len(matched.MatchBasis) < 2 ||
