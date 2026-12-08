@@ -26,6 +26,11 @@ func asNotify(t *testing.T, pool *pgxpool.Pool) *Store {
 
 func asPushRole(t *testing.T, pool *pgxpool.Pool, role string) *Store {
 	t.Helper()
+	return asPushRoleWithPoolSize(t, pool, role, 4)
+}
+
+func asPushRoleWithPoolSize(t *testing.T, pool *pgxpool.Pool, role string, maxConns int) *Store {
+	t.Helper()
 	ctx := context.Background()
 	pw := testsupport.RolePassword(role)
 	if err := testsupport.WithRoleLock(ctx, func() error { return db.SetRolePassword(ctx, pool, role, pw) }); err != nil {
@@ -36,7 +41,7 @@ func asPushRole(t *testing.T, pool *pgxpool.Pool, role string) *Store {
 		t.Fatal(err)
 	}
 	u.User = url.UserPassword(role, pw)
-	p, err := db.Connect(ctx, u.String(), 4)
+	p, err := db.Connect(ctx, u.String(), maxConns)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -411,6 +416,82 @@ func TestHoldPushBindingIsShared(t *testing.T) {
 	defer first()
 	second := holdPushBinding(t, ctx, ns, a, loaded)
 	defer second()
+}
+
+func TestPushBindingSlotCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		maxConns int32
+		want     int
+	}{{1, 1}, {2, 1}, {4, 3}} {
+		if got := pushBindingSlotCapacity(tc.maxConns); got != tc.want {
+			t.Errorf("pool size %d: slot capacity = %d, want %d", tc.maxConns, got, tc.want)
+		}
+	}
+}
+
+func TestPushBindingSlotKeepsAConnectionForNotify(t *testing.T) {
+	st, pool, user, _ := pushAccounts(t)
+	ns := asPushRoleWithPoolSize(t, pool, "ryft_notify", 2)
+	other := New(ns.pool)
+	ctx := t.Context()
+	phone := uuid.New()
+	if err := st.RegisterPushToken(ctx, user, phone, model.PushRegistration{Token: hexToken(phone), Env: "sandbox", Locale: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded := onlyBinding(t, ns, user)
+	releaseSlot, err := ns.PushBindingSlot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseSlot()
+	releaseBinding := holdPushBinding(t, ctx, ns, user, loaded)
+	defer releaseBinding()
+
+	type slotResult struct {
+		release func()
+		err     error
+		waited  time.Duration
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	results := make(chan slotResult, 2)
+	for _, waiter := range []*Store{ns, other} {
+		go func() {
+			start := time.Now()
+			release, err := waiter.PushBindingSlot(waitCtx)
+			results <- slotResult{release, err, time.Since(start)}
+		}()
+	}
+	queryCtx, cancelQuery := context.WithTimeout(ctx, 750*time.Millisecond)
+	defer cancelQuery()
+	if _, err := ns.Recipient(queryCtx, user); err != nil {
+		t.Errorf("recipient query during binding hold: %v", err)
+	}
+	for range 2 {
+		select {
+		case result := <-results:
+			if result.release != nil {
+				result.release()
+			}
+			if result.release != nil || !errors.Is(result.err, ErrPushBindingDeferred) ||
+				result.waited < 1500*time.Millisecond || result.waited >= 4*time.Second {
+				t.Errorf("slot wait = %v, err = %v, want deferral after about 2 seconds", result.waited, result.err)
+			}
+		case <-waitCtx.Done():
+			t.Fatal("slot wait exceeded 4 seconds")
+		}
+	}
+
+	releaseBinding()
+	releaseSlot()
+	releaseSlot() // Idempotent even before another delivery takes the slot.
+	reacquireCtx, cancelReacquire := context.WithTimeout(ctx, time.Second)
+	defer cancelReacquire()
+	reacquired, err := other.PushBindingSlot(reacquireCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reacquired()
 }
 
 // D327: a registration sent before its account signed out of an install can

@@ -22,3 +22,10 @@
   At the 3 s lock timeout, notify skips the device and counts `binding_busy`. The hold is released between
   attempts, and the resend checks the binding under a fresh hold. After a switch, the app uses
   `ryft.account` to guard notifications from the previous account.
+
+  At most the pool size minus one binding transactions run at once, with a minimum of one.
+  The deployed two-connection pool allows one, leaving a connection for ordinary notify queries.
+  A delivery takes a slot before its first device and keeps it through every device's binding hold.
+  After a 2 s wait for a slot, notify defers the whole delivery, releases any claim, and counts
+  `binding_deferred`. The wait box retries it after a minute. A standalone refresh also retries
+  when a transient error leaves it with no delivery.

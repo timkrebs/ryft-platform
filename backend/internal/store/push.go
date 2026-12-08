@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
@@ -265,12 +266,53 @@ func (s *Store) DropPushToken(ctx context.Context, userID uuid.UUID, token model
 // PushBindingLockWait bounds both starting the transaction and waiting on a binding lock.
 const PushBindingLockWait = 3 * time.Second
 
+// PushBindingSlotWait bounds how long a delivery waits for a slot before trying later.
+const PushBindingSlotWait = 2 * time.Second
+
 var (
 	// ErrPushBindingChanged means the loaded binding no longer matches the stored row.
 	ErrPushBindingChanged = errors.New("push binding changed")
 	// ErrPushBindingBusy means the transaction or binding lock could not be obtained in time.
 	ErrPushBindingBusy = errors.New("push binding busy")
+	// ErrPushBindingDeferred means no binding slot opened before PushBindingSlotWait.
+	ErrPushBindingDeferred = errors.New("push binding deferred")
 )
+
+var pushBindingSlots = struct {
+	sync.Mutex
+	byPool map[*pgxpool.Pool]chan struct{}
+}{byPool: make(map[*pgxpool.Pool]chan struct{})}
+
+func pushBindingSlotCapacity(maxConns int32) int {
+	return max(1, int(maxConns)-1)
+}
+
+// PushBindingSlot reserves capacity for one delivery's sequential binding holds.
+// Stores on the same pool share slots so ordinary queries can use the remaining connection.
+func (s *Store) PushBindingSlot(ctx context.Context) (release func(), err error) {
+	pushBindingSlots.Lock()
+	slot := pushBindingSlots.byPool[s.pool]
+	if slot == nil {
+		slot = make(chan struct{}, pushBindingSlotCapacity(s.pool.Config().MaxConns))
+		pushBindingSlots.byPool[s.pool] = slot
+	}
+	pushBindingSlots.Unlock()
+
+	waitCtx, cancel := context.WithTimeout(ctx, PushBindingSlotWait)
+	defer cancel()
+	select {
+	case slot <- struct{}{}:
+		if waitCtx.Err() == nil {
+			return sync.OnceFunc(func() { <-slot }), nil
+		}
+		<-slot
+	case <-waitCtx.Done():
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, ErrPushBindingDeferred
+}
 
 // HoldPushBinding checks the exact row notify loaded for userID and takes a
 // shared lock on it. Re-registration waits for release, closing the window

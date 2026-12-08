@@ -153,11 +153,15 @@ func TestExpiredProviderTokenResendTakesAFreshHold(t *testing.T) {
 		want    []string
 	}{
 		{"binding still current", false, []string{
+			"slot",
 			"hold aaaa", "send aaaa", "release aaaa",
 			"hold aaaa", "send aaaa", "release aaaa", "delivered aaaa",
+			"slot release",
 		}},
 		{"handoff between attempts", true, []string{
+			"slot",
 			"hold aaaa", "send aaaa", "release aaaa", "binding failed aaaa",
+			"slot release",
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,7 +176,7 @@ func TestExpiredProviderTokenResendTakesAFreshHold(t *testing.T) {
 			ap.onSend = func(n apns.Notification) { f.trace = append(f.trace, "send "+n.Token) }
 			r := st.recipient
 			r.Tokens = tokens[:1]
-			_, err, _ := s.sendAll(t.Context(), &r, model.NotifyMorningScore, apns.PushAlert, nil, func(string) ([]byte, string, time.Time) {
+			_, err, _ := s.sendAll(t.Context(), &r, model.NotifyMorningScore, apns.PushAlert, false, nil, func(string) ([]byte, string, time.Time) {
 				m := Morning(day, 82, nil, "balanced", berlin, "en", false)
 				return m.Payload(), "", m.Expiration()
 			})
