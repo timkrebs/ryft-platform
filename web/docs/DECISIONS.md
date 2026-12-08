@@ -863,3 +863,16 @@ static `sticker.html` with `Cache-Control: no-store`. The page presents English 
 
 The fallback has `noindex` and `no-referrer`. It runs no script, reads no part of the link and uses no analytics.
 The signed-in app resolves the sticker for the caller's account.
+
+## D29 — A newer English privacy draft has a permalink (2026-12-08, amends D27)
+
+The English `/privacy` alias and canonical URL follow the newest `status: published` page. The policy
+check requires that version, the last entry in `privacy-versions.json` and `PRIVACY_POLICY_VERSION` to
+agree. Any newer English privacy page must be a draft. The 2026-12-17 beta draft has no effective date.
+Its English and German permalinks show the draft banner, use their own canonical URLs and carry `noindex`.
+Version lists, language links and the sitemap omit the draft permalinks. The English draft links to the
+policy in force, as does the language switch on its German translation.
+
+The German alias still follows the newest German file and Hosting redirects it to English while that
+file is a draft. Both German privacy permalinks remain available. The live Hosting check continues to
+check the version supplied by deployment, and the platform's publish guard still guards a version bump.

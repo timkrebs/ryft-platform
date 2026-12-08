@@ -90,7 +90,7 @@ const FlagSyncFitnessTypes = "sync.fitness_types"
 // sync.fitness_types in /v1/sync). 2026-11-28 is the first (D315).
 // Every later privacy policy PR must add its version here, in the same PR as its text:
 // a version missing from this list closes both gates for every account consenting to it.
-const profileBodyPolicyVersions = "2026-11-28 2026-12-01 2026-12-08"
+const profileBodyPolicyVersions = "2026-11-28 2026-12-01 2026-12-08 2026-12-17"
 
 // NamesProfileBody reports whether the policy version covers the profile body data.
 func NamesProfileBody(version string) bool {
@@ -103,10 +103,10 @@ func NamesProfileBody(version string) bool {
 }
 
 // Space-separated policy versions whose text names athlete status (D332).
-// A later privacy PR adds the first version in the same PR as its text (2026-12-01 does not name it, D337).
+// The 2026-12-17 draft is the first naming version (D407).
 // Every later privacy policy PR must add its version here too: a missing version
 // closes the status gate for every account consenting to it.
-const athleteStatusPolicyVersions = ""
+const athleteStatusPolicyVersions = "2026-12-17"
 
 // NamesAthleteStatus reports whether the policy version covers athlete status.
 func NamesAthleteStatus(version string) bool {
@@ -118,8 +118,8 @@ func NamesAthleteStatus(version string) bool {
 	return false
 }
 
-// Add a version in the same PR as the text naming the decision log (D361).
-const coachDecisionPolicyVersions = ""
+// The 2026-12-17 draft first names the decision log (D361, D407). Add later versions with their texts.
+const coachDecisionPolicyVersions = "2026-12-17"
 
 // CoachDecisionPolicyVersions lists the policies that name the decision log.
 func CoachDecisionPolicyVersions() []string { return strings.Fields(coachDecisionPolicyVersions) }
@@ -136,7 +136,7 @@ func NamesCoachDecisions(version string) bool {
 
 // Space-separated policy versions whose text names RYFT Age (D336).
 // Add each naming version in the same PR as its privacy text. 2026-12-01 is the first (D337).
-const ryftAgePolicyVersions = "2026-12-01 2026-12-08"
+const ryftAgePolicyVersions = "2026-12-01 2026-12-08 2026-12-17"
 
 // RyftAgePolicyVersions returns the naming versions for the API's sweep.
 func RyftAgePolicyVersions() []string { return strings.Fields(ryftAgePolicyVersions) }
@@ -152,11 +152,10 @@ func NamesRyftAge(version string) bool {
 }
 
 // Space-separated policy versions whose text names sex among the inputs to Strain (the heart-rate weighting and the
-// rated-workout load), a purpose of its own under Art. 9(2)(a): 2026-11-28 and 2026-12-01 list sex's uses as resting
-// energy and RYFT Age only. No published version names it yet. The policy PR that adds the section 3 sentence adds its
-// version here, in the same PR as its text, and every later privacy policy PR adds its version too: a missing version
+// rated-workout load), a purpose of its own under Art. 9(2)(a). The 2026-12-17 draft is the first naming version.
+// Add each later naming version with its text: a missing version
 // scores Strain at the midpoint for every account consenting to it (D310).
-const sexInStrainPolicyVersions = ""
+const sexInStrainPolicyVersions = "2026-12-17"
 
 // NamesSexInStrain reports whether the policy version covers the profile sex as a Strain input.
 func NamesSexInStrain(version string) bool {
@@ -170,9 +169,8 @@ func NamesSexInStrain(version string) bool {
 
 // Space-separated policy versions whose text names sex among coaching's inputs (resting energy, workout physiology
 // and energy availability in the coaching plan), a use of its own: naming sex for Strain does not cover it (D357,
-// D375). No published version names it; until one does, coaching is sex-neutral. The policy PR that names this use
-// adds its version here, in the same PR as its text, and every later privacy policy PR adds its version too.
-const sexInCoachingPolicyVersions = ""
+// D375). The 2026-12-17 draft is the first naming version. Add each later naming version with its text.
+const sexInCoachingPolicyVersions = "2026-12-17"
 
 // NamesSexInCoaching reports whether the policy version covers the profile sex as a coaching input.
 func NamesSexInCoaching(version string) bool {
@@ -254,6 +252,7 @@ const (
 // API, the photo never stored, drafts 24 hours (D384, D389).
 var mealPhotoAIPolicies = map[string]string{
 	"2026-12-08": MealPhotoRouteAnthropic,
+	"2026-12-17": MealPhotoRouteAnthropic,
 }
 
 // NamesMealPhotoAI reports whether the policy version covers meal photo processing on the given route.

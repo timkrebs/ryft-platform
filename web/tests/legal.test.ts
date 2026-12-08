@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import matter from 'gray-matter';
 import { describe, expect, it } from 'vitest';
+import { loadLegal } from '../src/lib/legal';
 
 // Legal content is ported from the platform's drafts, not written here. While a file
 // still names its source (`portedFrom`), its text must equal the draft's, word for word;
@@ -85,6 +86,19 @@ describe('legal content', () => {
     );
   });
 
+  it('keeps the English privacy alias on 2026-12-08 while 2026-12-17 is a draft', async () => {
+    expect((await loadLegal('en', 'privacy')).data).toMatchObject({
+      version: '2026-12-08',
+      status: 'published',
+    });
+    expect((await loadLegal('en', 'privacy', '2026-12-17')).data).toMatchObject({
+      version: '2026-12-17',
+      status: 'draft',
+      effective: null,
+    });
+    expect((await loadLegal('de', 'privacy')).data).toMatchObject({ version: '2026-12-17', status: 'draft' });
+  });
+
   // A German page is the same version as its English page in a second language (web D27):
   // no new policy version and no new consent, and it never outlives the English version.
   describe('German translations', () => {
@@ -95,14 +109,28 @@ describe('legal content', () => {
       });
     }
 
-    it('translate only the newest English version of privacy and terms', () => {
+    it('translates the newest English terms', () => {
+      const newest = files('en')
+        .filter((f) => f.startsWith('terms/'))
+        .sort()
+        .at(-1);
+      expect(files('de').filter((f) => f.startsWith('terms/'))).toEqual([newest]);
+    });
+
+    // Terms: only the newest English version. Privacy: the version in force (the newest published
+    // English page) and any newer English draft (web D29), never an older one.
+    it('translate only the current English version of privacy and terms, or a newer privacy draft', () => {
+      const published = (f: string) =>
+        matter(readFileSync(join(LEGAL, 'en', f), 'utf8')).data.status === 'published';
       for (const doc of ['privacy', 'terms']) {
-        const de = files('de').filter((f) => f.startsWith(`${doc}/`));
-        const newestEn = files('en')
-          .filter((f) => f.startsWith(`${doc}/`))
-          .sort()
-          .at(-1);
-        for (const f of de) expect(f, `de/${f} is not the newest English version`).toBe(newestEn);
+        const versions = files('en').filter((f) => f.startsWith(`${doc}/`));
+        versions.sort();
+        const current = doc === 'privacy' ? versions.filter(published).at(-1) : versions.at(-1);
+        for (const f of files('de').filter((g) => g.startsWith(`${doc}/`))) {
+          expect(versions, `de/${f} has no English page`).toContain(f);
+          expect(f >= `${current}`, `de/${f} is older than ${current}`).toBe(true);
+          if (f !== current) expect(published(f), `de/${f} is newer: English must be a draft`).toBe(false);
+        }
       }
     });
 

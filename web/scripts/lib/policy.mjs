@@ -7,6 +7,7 @@
 // Node built-ins only: CI runs the check without `npm ci`.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { frontOf } from './german-paths.mjs';
 
 export const LOCALES = ['en'];
 /** The published version's file, from the repository root. */
@@ -15,12 +16,12 @@ export const RUN_CONFIG = 'deploy/run/config.env';
 export const COMPOSE = 'docker-compose.yml';
 const PAGE = /^\d{4}-\d{2}-\d{2}\.mdx$/;
 
-/** Newest version in content/legal/<locale>/privacy, or null when there is none. */
+/** Newest published English privacy version, or newest file for other locales. */
 export function sitePolicyVersion(root, locale = 'en') {
   const dir = join(root, 'content/legal', locale, 'privacy');
   if (!existsSync(dir)) return null;
   const versions = readdirSync(dir)
-    .filter((f) => PAGE.test(f))
+    .filter((f) => PAGE.test(f) && (locale !== 'en' || pageStatus(join(dir, f)) === 'published'))
     .map((f) => f.slice(0, -4))
     .sort();
   return versions.at(-1) ?? null;
@@ -96,8 +97,11 @@ export function consentedVersions(siteRoot) {
 
 /** The `status:` of a legal page's front matter. */
 function pageStatus(file) {
-  const front = readFileSync(file, 'utf8').match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? '';
-  return front.match(/^status:\s*['"]?(\w+)/m)?.[1] ?? null;
+  try {
+    return frontOf(file).status;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -144,14 +148,17 @@ export function checkPolicy({ siteRoot, repoRoot }) {
     const newest = sitePolicyVersion(siteRoot, locale);
     if (newest && newest !== version) {
       problems.push(
-        `the newest ${locale} privacy policy is ${newest}, PRIVACY_POLICY_VERSION is ${version}: change both in the same PR.`,
+        `the newest published ${locale} privacy policy is ${newest}, PRIVACY_POLICY_VERSION is ${version}: change both in the same PR.`,
       );
     }
     const page = join(dir, `${version}.mdx`);
-    if (existsSync(page) && pageStatus(page) === 'draft') {
-      warnings.push(
-        `the ${locale} privacy policy ${version} is still a draft: users are asked to consent to it.`,
-      );
+    if (existsSync(page) && pageStatus(page) !== 'published') {
+      problems.push(`the ${locale} privacy policy ${version} needs status: published to be in force.`);
+    }
+    for (const name of names) {
+      if (PAGE.test(name) && name.slice(0, -4) > version && pageStatus(join(dir, name)) === null) {
+        problems.push(`content/legal/${locale}/privacy/${name}: a newer page needs status: draft.`);
+      }
     }
   }
 

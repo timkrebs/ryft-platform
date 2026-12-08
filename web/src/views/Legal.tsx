@@ -11,7 +11,15 @@ import {
   publishedGermanPaths,
   type Locale,
 } from '@/lib/i18n';
-import { isDraft, isVersioned, loadLegal, versionsOf, type LegalDoc } from '@/lib/legal';
+import {
+  currentVersionOf,
+  isDraft,
+  isVersioned,
+  loadLegal,
+  publishedVersionsOf,
+  versionsOf,
+  type LegalDoc,
+} from '@/lib/legal';
 import { pageMetadata } from '@/lib/metadata';
 import { SUPPORT_EMAIL } from '@/lib/site';
 import styles from './Legal.module.css';
@@ -26,7 +34,7 @@ const pairPath = (doc: LegalDoc, version?: string) => docPath(doc, isVersioned(d
 
 export async function legalMetadata(locale: Locale, doc: LegalDoc, version?: string) {
   const { data } = await loadLegal(locale, doc, version);
-  const latest = isVersioned(doc) ? (await versionsOf(locale, doc))[0] : data.version;
+  const latest = isVersioned(doc) ? await currentVersionOf(locale, doc) : data.version;
   const path = docPath(doc, version);
   // The alias is the newest version's canonical once it is served: always in English, in German
   // when published. A draft's permalink is its own canonical (its alias 301s to English).
@@ -39,7 +47,7 @@ export async function legalMetadata(locale: Locale, doc: LegalDoc, version?: str
   if (!noindex && other) {
     const otherVersion = isVersioned(doc) ? version : undefined;
     if (!isDraft((await loadLegal(other, doc, otherVersion)).data)) {
-      const otherLatest = isVersioned(doc) ? (await versionsOf(other, doc))[0] : undefined;
+      const otherLatest = isVersioned(doc) ? await currentVersionOf(other, doc) : undefined;
       const ownUrl = ownPath(locale, canonical);
       const otherUrl = ownPath(other, version !== undefined && version === otherLatest ? docPath(doc) : own);
       translations = locale === 'en' ? { en: ownUrl, de: otherUrl } : { de: ownUrl, en: otherUrl };
@@ -59,20 +67,28 @@ export async function LegalPage({
 }) {
   const t = messages(locale);
   const { data, Content } = await loadLegal(locale, doc, version);
-  const versions = isVersioned(doc) ? await versionsOf(locale, doc) : [];
-  const current = versions[0];
-  const shown = version ?? current;
+  const current = isVersioned(doc) ? await currentVersionOf(locale, doc) : data.version;
   const date = (iso: string) =>
     new Intl.DateTimeFormat(intlLocale(locale), { dateStyle: 'long', timeZone: 'UTC' }).format(
       new Date(`${iso}T00:00:00Z`),
     );
   const draft = isDraft(data);
-  // Every version exists in English (the root locale); a translation lists them all, and
-  // localePath() sends a version without a translation to its English permalink.
-  const allVersions = isVersioned(doc) ? await versionsOf('en', doc) : [];
-  const older = allVersions.filter((v) => v !== shown);
+  // List published privacy versions in both languages. localePath() falls back to the
+  // English permalink when a published version has no published translation.
+  const allVersions =
+    doc === 'privacy'
+      ? await publishedVersionsOf('en', doc)
+      : isVersioned(doc)
+        ? await versionsOf('en', doc)
+        : [];
+  const older = allVersions.filter((v) => v !== data.version);
+  const draftPrivacy = doc === 'privacy' && draft;
+  const pagePath =
+    locale === 'de' && doc === 'privacy' && version && !allVersions.includes(version)
+      ? docPath(doc)
+      : pairPath(doc, version);
   return (
-    <PageShell locale={locale} path={pairPath(doc, version)}>
+    <PageShell locale={locale} path={pagePath}>
       <Container narrow className={styles.page}>
         {draft && (
           <aside className={styles.draft} aria-labelledby="draft-title">
@@ -80,6 +96,11 @@ export async function LegalPage({
               {t.legal.draftTitle}
             </p>
             {data.draftNote && <p>{data.draftNote}</p>}
+            {draftPrivacy && locale === 'en' && (
+              <p>
+                <a href="/privacy">{messages(locale).legal.toCurrent}</a>
+              </p>
+            )}
           </aside>
         )}
         <header className={styles.header}>
@@ -112,7 +133,7 @@ export async function LegalPage({
               </span>
             </p>
           )}
-          {locale === 'en' && version && version !== current && (
+          {locale === 'en' && version && version !== current && !draftPrivacy && (
             <p className={styles.archived}>
               {messages(locale).legal.archived}{' '}
               <a href={localePath(locale, docPath(doc))}>{messages(locale).legal.toCurrent}</a>

@@ -1,8 +1,9 @@
 // Legal documents in content/legal/<locale>/: privacy and terms are versioned
-// (<doc>/<version>.mdx, every version stays published at /<doc>/<version>), the legal
+// (<doc>/<version>.mdx, every version is served at /<doc>/<version>), the legal
 // notice and support are single files (<doc>.mdx).
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { frontOf } from '../../scripts/lib/german-paths.mjs';
 import { CONTENT_DIR, listMdx, loadMdx } from './content';
 import type { Locale } from './i18n';
 
@@ -13,7 +14,7 @@ export type LegalDoc = VersionedDoc | (typeof SINGLE)[number];
 
 export type LegalFrontMatter = {
   title: string;
-  /** For privacy: equals the platform's PRIVACY_POLICY_VERSION (consent is recorded against it). */
+  /** The current published privacy version equals the platform's PRIVACY_POLICY_VERSION. */
   version: string;
   /** ISO date the version took effect; null while it's a draft. */
   effective: string | null;
@@ -41,6 +42,24 @@ export async function versionsOf(locale: Locale, doc: VersionedDoc): Promise<str
   return listMdx(`legal/${locale}/${doc}`);
 }
 
+export async function publishedVersionsOf(locale: Locale, doc: VersionedDoc): Promise<string[]> {
+  const versions = await versionsOf(locale, doc);
+  return versions.filter(
+    (version) =>
+      frontOf(path.join(CONTENT_DIR, 'legal', locale, doc, `${version}.mdx`)).status === 'published',
+  );
+}
+
+export async function currentVersionOf(locale: Locale, doc: VersionedDoc): Promise<string> {
+  const versions =
+    locale === 'en' && doc === 'privacy'
+      ? await publishedVersionsOf(locale, doc)
+      : await versionsOf(locale, doc);
+  const current = versions[0];
+  if (!current) throw new Error(`legal/${locale}/${doc} has no version for its alias`);
+  return current;
+}
+
 export async function loadLegal(locale: Locale, doc: LegalDoc, version?: string) {
   if (!isVersioned(doc)) {
     const loaded = await loadMdx<LegalFrontMatter>(`legal/${locale}/${doc}.mdx`);
@@ -50,7 +69,7 @@ export async function loadLegal(locale: Locale, doc: LegalDoc, version?: string)
     }
     return loaded;
   }
-  const v = version ?? (await versionsOf(locale, doc))[0];
+  const v = version ?? (await currentVersionOf(locale, doc));
   const rel = `legal/${locale}/${doc}/${v}.mdx`;
   if (!existsSync(path.join(CONTENT_DIR, rel))) throw new Error(`${rel} does not exist`);
   return loadMdx<LegalFrontMatter>(rel);

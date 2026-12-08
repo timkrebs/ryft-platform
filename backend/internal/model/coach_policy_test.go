@@ -2,9 +2,9 @@ package model
 
 import "testing"
 
-func TestNamesCoachDecisionsEmpty(t *testing.T) {
-	if len(CoachDecisionPolicyVersions()) != 0 || NamesCoachDecisions("") || NamesCoachDecisions("2026-12-03") {
-		t.Fatal("the current privacy texts do not name the decision log")
+func TestNamesCoachDecisions(t *testing.T) {
+	if !NamesCoachDecisions("2026-12-17") || NamesCoachDecisions("2026-12-08") || NamesCoachDecisions("") {
+		t.Fatal("the beta draft is the first policy to name the decision log")
 	}
 }
 
