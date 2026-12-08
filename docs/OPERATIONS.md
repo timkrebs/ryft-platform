@@ -1826,7 +1826,7 @@ shows the cost.
    rule above fails. Keep the copy only as long as finding the cause takes, then step 5.
 5. **Tear it down.** In the copy: Project Settings → General → **Delete project**, then type its name. The
    organisation's project list shows production only. The next day, Billing → Usage shows the copy's
-   hours (cents). Note in STATUS.md the date, the backup's time, how long the restore took, and pass or
+   hours (cents). Note in a status fragment (`docs/status/`) the date, the backup's time, how long the restore took, and pass or
    stop. Don't note the counts: they are the beta's size.
 
    **Stop if** the delete fails, or the copy is still listed an hour later. Contact Supabase support the
@@ -1964,9 +1964,9 @@ token; it refreshes once). The key's own use and `admin second factor required` 
    only the policy **RYFT · Notices: feedback, admin access, connections** and the kind. Monitoring →
    Alerting → Incidents lists three, one per kind. Each closes by itself about 5 minutes after its
    line and only the opening is notified. If the subject shows `${metric.label.kind}` as written or
-   is empty, use the incident page to identify the kind and record the result in STATUS.md.
+   is empty, use the incident page to identify the kind and record the result in a status fragment (`docs/status/`).
 5. **Clean up:** in the admin tab, Feedback → the test report ("runbook 14a.9: …") → **Resolve**, then
-   **Sign out**. Note in STATUS.md the date and, per kind, the minutes from the line to the email.
+   **Sign out**. Note in a status fragment (`docs/status/`) the date and, per kind, the minutes from the line to the email.
 
 **Stop if** a kind's email hasn't come 15 minutes after its line. Look in this order:
 - **Its line** (3's `gcloud logging read`). No `admin signed in`: the serving api lacks it (the merge's
@@ -4593,7 +4593,7 @@ code = 'RYFT…'`).
 1. **Supabase → Authentication → Sign In / Providers → Email: *Confirm email* ON and *Secure email change* ON**
    (SUPABASE.md → checklist 3). With *Confirm email* off, Supabase marks a sign-up's address confirmed at once, and
    anyone who has a leaked link could sign up with the tester's address and redeem the code. Record the state you saw
-   and the date in STATUS.md.
+   and the date in a status fragment (`docs/status/`).
 2. **The api agrees:** the newest `invite binding` line says `state: ok` (read-only):
 
    ```bash
@@ -4759,7 +4759,7 @@ sixth condition notices each session begun, and not every use.
      # curl -s -X DELETE "$AUTH/factors/<id>" -H "apikey: $KEY" -H "Authorization: Bearer $TOKEN"
      unset TOKEN
      ```
-   Record the answer (status and `error_code`), the factor limit it ran under and the date in STATUS.md.
+   Record the answer (status and `error_code`), the factor limit it ran under and the date in a status fragment (`docs/status/`).
 4. **Grant the role and the row** with the two SQL statements above (as owner, by id).
 5. **Sign in again** on the page (the role is only in tokens issued after the update): password, then the code;
    the Invites list loads.
@@ -5918,7 +5918,7 @@ when supplied to the service, takes precedence over the image's commit stamp.
   retry lines), and a `bad event` line the number it could not decode, which the dead
   letter's `Ryft-Error` header kept as well. The logs and the dead-letter queues of that time
   kept 14 days, so all of it is gone 14 days after the deploy of this change
-  (`docs/STATUS.md` has the date).
+  (`make status` has the date).
 - **Recovery without a watch (0064, 0065; D291–D295, D298, D299), the two tables:** `recovery_checkins` (a morning check-in:
   bed and wake time, the two 1–10 ratings, soreness, and what was computed from them) and `workout_ratings` (a
   workout's session RPE) hold health data a user typed in. Retention: **account-bound, no age limit**: kept until

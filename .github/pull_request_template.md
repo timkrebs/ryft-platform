@@ -2,7 +2,8 @@
 
 ## Checks
 - [ ] Title reads `area: what changed` (any area: `web`, `deploy`, `infra/gcp`, `events` …)
-- [ ] Tests for the change, `make cloudrun-check` for `deploy/run`, `docs/` updated; a judgement call has a `D<n>` in `docs/DECISIONS.md`
+- [ ] Tests for the change, `make cloudrun-check` for `deploy/run`, `docs/` updated; a judgement call has a file `docs/decisions/D<n>-<slug>.md` (number from the head architect)
+- [ ] A status fragment `docs/status/<yyyy-mm-dd>-<slug>.md` (done / open / deploy commands); `docs/STATUS.md` and `docs/DECISIONS.md` are not appended to (`docs-guard`)
 - [ ] `docs/API.md` changed? Additive only, with a JSON example and a changelog entry
 
 - [ ] Changes to `.github/`, `scripts/`, `.gitleaks.toml`, `web/config/` or `web/scripts/check-*` read line by line (a PR runs its own CI)

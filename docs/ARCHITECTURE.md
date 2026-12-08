@@ -4,7 +4,7 @@ RYFT: a watch or ring (during development, a Garmin) feeds Apple Health, an iOS
 app ships that data to Go microservices on Google Cloud Run, and the services turn it into
 daily **Readiness**, **Recovery**, **Strain** and **Sleep** scores the app renders. The
 HTTP contract with the app is [`API.md`](API.md). What runs where: [Where it runs](#where-it-runs)
-(GCP since D216; a `D<n>` is an entry in [`DECISIONS.md`](DECISIONS.md)).
+(GCP since D216; a `D<n>` is an entry in [`DECISIONS.md`](DECISIONS.md) or a file in [`decisions/`](decisions/)).
 
 ```mermaid
 flowchart LR

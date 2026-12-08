@@ -1,7 +1,8 @@
 # AGENTS.md: RYFT platform
 
-`CLAUDE.md` is binding for every coding agent in this repository, not only Claude Code. Read it, `docs/STATUS.md`
-and the tail of `docs/DECISIONS.md` before you change anything; `web/CLAUDE.md` before you touch `web/`. Where this
+`CLAUDE.md` is binding for every coding agent in this repository, not only Claude Code. Read it, the status view
+(`make status`), `docs/decisions/` and the tail of `docs/DECISIONS.md` before you change anything;
+`web/CLAUDE.md` before you touch `web/`. Where this
 file and `CLAUDE.md` disagree, `CLAUDE.md` wins. The condensed working set is
 `.claude/skills/ryft-platform-conventions/SKILL.md`.
 
@@ -13,8 +14,10 @@ file and `CLAUDE.md` disagree, `CLAUDE.md` wins. The condensed working set is
 3. **Migrations:** a new file `backend/internal/db/migrations/NNNN_name.sql`, the next free number at the time you
    write it (check `origin/main` and open PRs; parallel sessions get their number assigned in the brief). Never edit
    or renumber a migration that is on `main`. Additive; grants per service role; RLS stays on.
-4. **Decisions:** every judgement call gets a `D<n>` entry appended to `docs/DECISIONS.md`. Use only the number your
-   brief assigns; never reuse or renumber an existing entry.
+4. **Decisions and status:** every judgement call gets a file `docs/decisions/D<n>-<slug>.md`. Use only the number
+   from the head architect and never reuse or renumber an existing entry. `docs/DECISIONS.md` keeps D1–D420 and is not
+   appended to. End each session with a status fragment `docs/status/<yyyy-mm-dd>-<slug>.md` (date, PR, done / open /
+   exact deploy commands; `make status` prints the view; `docs/STATUS.md` is not edited).
 5. **No secrets.** Nothing from `.env`, `terraform.tfvars`, `secrets.yaml`, tokens or keys in commits, logs, tests or
    PR text. No health values, emails, tokens or IPs in logs (GDPR Art. 9).
 6. **`docs/API.md` is additive only.** Never rename or remove a v1 field. Every change: a JSON example per shape, a

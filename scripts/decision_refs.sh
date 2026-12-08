@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Decisions whose code never says so (D165): lists the D-numbers defined in docs/DECISIONS.md that no tracked source or
-# config file mentions, so a reader of the code can find the reason for a branch, a constant or a manifest.
+# Decisions whose code never says so (D165): lists the D-numbers defined in docs/DECISIONS.md or docs/decisions/ that
+# no tracked source or config file mentions, so a reader can find the reason for a branch, a constant or a manifest.
 #   scripts/decision_refs.sh            warn about each unreferenced D<n>; exit 0 (`make lint`, CI `bytes`)
 #   scripts/decision_refs.sh --strict   the same, exit 1 when there is a warning (for a later promotion to a failure)
 # Mentions come from `git ls-files` (so worktrees, node_modules and build output are out), minus markdown, docs/,
@@ -10,8 +10,8 @@
 # scripts/decision_refs.skip holds the decisions without a code consequence, one `D<n> reason` per line; a reason is
 # required, a skipped decision that gets mentioned is reported as stale, and `#` lines and blank lines are ignored.
 # Exit 0: only warnings (or none). 1: --strict and there is a warning. 2: it cannot work: no DECISIONS.md, not a git
-# checkout, bad usage, a skip line without a reason or for a decision with no entry. A broken check must not read as
-# "all linked".
+# checkout, bad usage, no decision heading in either place, or a skip line without a reason or for a decision with
+# no entry. A broken check must not read as "all linked".
 # Under GITHUB_ACTIONS one ::warning annotation carries the count; the per-decision lines stay in the log.
 set -euo pipefail
 
@@ -37,8 +37,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # <n> <heading> per defined decision, in number order.
-sed -n 's/^## D\([0-9][0-9]*\) *[—–-]* *\(.*\)$/\1 \2/p' "$decisions" | sort -n -k1,1 > "$tmp/defined"
-[ -s "$tmp/defined" ] || die "no '## D<n>' heading in $decisions"
+shopt -s nullglob
+sed -n 's/^## D\([0-9][0-9]*\) *[—–-]* *\(.*\)$/\1 \2/p' "$decisions" docs/decisions/D*.md |
+  sort -n -k1,1 > "$tmp/defined"
+[ -s "$tmp/defined" ] || die "no '## D<n>' heading in docs/DECISIONS.md or docs/decisions/"
 
 # <n> <reason> per skipped decision.
 : > "$tmp/skipped"
@@ -51,7 +53,7 @@ if [ -f "$skipfile" ]; then
       die "$skipfile:$lineno: expected 'D<n> <reason>': $line"
     fi
     n=${BASH_REMATCH[1]}
-    awk -v n="$n" '$1 == n { found = 1 } END { exit !found }' "$tmp/defined" || die "$skipfile:$lineno: D$n has no entry in docs/DECISIONS.md"
+    awk -v n="$n" '$1 == n { found = 1 } END { exit !found }' "$tmp/defined" || die "$skipfile:$lineno: D$n has no entry in docs/DECISIONS.md or docs/decisions/"
     printf '%s %s\n' "$n" "${BASH_REMATCH[2]}" >> "$tmp/skipped"
   done < "$skipfile"
 fi

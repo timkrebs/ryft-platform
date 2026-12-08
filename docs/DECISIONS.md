@@ -1,3 +1,5 @@
+> New decisions are files in [decisions/](decisions/) (`D<n>-<slug>.md`, RFT-213). This file keeps D1–D420 as they were.
+
 # Decisions and discrepancies
 
 Where the engagement prompt (`CLAUDE_PROMPT.md`) and the code disagreed, the prompt
