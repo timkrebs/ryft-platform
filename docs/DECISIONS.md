@@ -2901,7 +2901,7 @@ sent, and whether a second account shares its phone.
 
 ## D146 — The same-source fold lives in ingest, not scoring
 
-- **Rule:** two workouts of one user with the same `source` (the name; `workouts` stores no bundle id, so the
+- **Original rule (deletion narrowed by D427):** two workouts of one user with the same `source` (the name; `workouts` stores no bundle id, so the
   brief's bundle-id key is not available), the same `activity`, `|Δstart| ≤ 120 s` and `|Δend| ≤ 120 s`, **and an
   overlap of at least 50 % of the shorter one** are one workout (connected components, so a chain of copies is
   one). The overlap clause is the code review's: without it, six 45-second interval workouts a minute apart, which
@@ -2926,7 +2926,7 @@ sent, and whether a second account shares its phone.
   `ryft_workouts_folded_total{reason="same_source"}`.
 - **Cost caps:** at most `MaxWorkouts` workouts per request (`422`), the fold is skipped above a row count in scope
   (`ryft_workouts_fold_skipped_total`), and the clustering checks its context.
-- **Accepted risk, ties:** copies that arrive new in one request share a `created_at` (one transaction), so the
+- **Accepted risk, ties (re-upload behavior superseded by D425):** copies that arrive new in one request share a `created_at` (one transaction), so the
   higher id is kept. If Health later deletes exactly that object while still holding the other, the next sync's
   deletion removes the last row and the other copy returns with the next upload of it. This needs both copies
   alive in Health at the same anchor, which a rewriting source does not do.
@@ -12919,3 +12919,56 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - Consent checks the recognition flag at the write. Admission, claim and final check apply the public
   requirement under the existing flag locks. An ineligible grant receives the existing consent error for
   that step. Keep rollout at 0 % until privacy 2026-12-17 is in force and its version is deployed.
+
+## D425 — Remember folded and explicitly deleted workout ids (2026-12-08)
+
+- **Context.** A stale page could reinsert a removed workout id with a fresh `created_at`, making it win a later
+  fold over the current recording. An explicit deletion can also reach the server before the original upload.
+- **Rule.** Migration 0108 keys both `workout_folds` and `workout_deletions` by account and removed id. Both fold
+  paths record the kept id with the delete. Sync records each distinct named workout deletion, including an
+  absent id, and excludes live `ryft-session` workouts. Under the apply lock, sync skips folded and explicitly
+  deleted ids before looking up moved days or upserting workouts, and reports them in `ignored.workouts.duplicate`.
+  The same grant-checked transaction upserts workouts, applies and records deletions, folds confirmed copies, and
+  commits the affected days and outbox. A page may upload and then delete the same id.
+- **Why two tables.** A fold records a successor for rescore to find the Train session's rating, including across
+  successive folds. Scoring follows at most 64 links and stops at a repeated id or the first live workout.
+  An explicit deletion has no successor. Separate records keep those meanings and the service
+  grants distinct. A fold keeps the newest upload among confirmed copies. Its mapping survives later folds and
+  deletions, superseding D146's replay fallback.
+- **Lifecycle.** Both tables are account-owned and cascade on account erasure. The eraser also explicitly clears
+  deletion records. Merge transfers the records and gives precedence to the destination on conflicts. The
+  records are personal data under Art. 15. The self-service export omits them, and an on-request answer includes
+  them. Rollback re-pins the previous images and leaves 0108 in place. If an older image reinserted a folded id
+  during rollback, sync can update the live workout while it exists. An explicitly deleted id is excluded
+  from uploads and fold candidates even if an older image reinserted its row.
+
+## D426 — Run the workout fold as a counts-only Cloud Run job (2026-12-08)
+
+- **Rule.** After 0108 deploys, the owner runs the counts-only diagnostic and the dry run using the live ingest
+  image before running the correction. Enumeration excludes restored accounts with a deletion tombstone. Every
+  run, including a scoped or read-only run, checks the tombstone again under the account apply lock before
+  reading workouts and checks consent when required. Real folds commit deletions, records, queue and outbox
+  together. The job reports a failed account by position, continues with other accounts and exits 1 on failure.
+- **Workout writes.** Sync, the fold, standalone upserts, and scoring's duplicate and session passes take
+  the account apply lock before any workout row locks. Batch upserts and locking reads order rows by start
+  and id. Scoring locks the workouts before it repoints ratings. When a workout is hidden, an unrated visible
+  primary takes its rating, even without a Train session. If several hidden recordings are rated, the lowest
+  workout id supplies the rating. Other ratings stay where they are. Rating saves use the same account lock.
+- **Output.** The summary counts copies, confirmed groups, account-local start days, affected and total accounts,
+  ambiguous groups left intact, consent skips, deleted-account skips and failures. Cloud Run output is counts
+  only. A local `-user` run can print the date and count of each confirmed group. Failures use a fixed reason
+  or a SQLSTATE. Output omits identifiers.
+
+## D427 — Require the observed rewrite fingerprint for a destructive fold (2026-12-08)
+
+- **Rule.** D146's same-source, same-activity, 120-second start and end window and 50% overlap identify candidate
+  components. Sync and the correction may delete an older workout only when every pair in the component
+  matches the observed rewrite fingerprint. The source and activity must agree, the start and end may each differ
+  by at most one second, and the distance may differ by at most one metre. Both distances may be missing.
+  A supplied distance and a missing distance fail the fingerprint. `ryft-session` rows remain excluded.
+- **Why.** The three tight tolerances allow the timestamp and distance rounding of a recorded rewrite. A real
+  workout can share its start with another and still cover a different duration or distance. A recording
+  that overlaps two adjacent workouts cannot join them into one deletion group. Any pair that fails the
+  fingerprint leaves the entire component intact, with no fold records. Sync counts ambiguous components in
+  its fold metric and the job counts them in its summary. Sync reads a 120-second margin to detect ambiguous
+  groups at the edge of its scope and folds only groups wholly in scope. The scoring model version stays the same.

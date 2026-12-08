@@ -1559,7 +1559,7 @@ Uploads are idempotent: samples are unique on `(type, start, end, source)`, slee
 segments on `(start, end, stage, source)`, workouts on `id`; a sample or sleep segment
 that carries an `id` is also unique on `(user, id)`. Re-sending a page is harmless.
 
-When consent enforcement is on, both the raw record transaction and the later apply transaction require the active grant that admitted the request. The server returns `403 consent_required` if that grant is withdrawn between phases. The server keeps records that already committed with active consent and stops the later deletions, cursor update and scoring queue. Send a fresh request after consent is granted again.
+When consent enforcement is on, both the raw record transaction and the later apply transaction require the active grant that admitted the request. The server returns `403 consent_required` if that grant is withdrawn between phases. The server keeps samples and sleep already committed with active consent. Workout uploads, deletions, the cursor update and the scoring queue require the later apply to succeed. Send a fresh request after consent is granted again.
 
 Optional `body_mass` samples require the protected pilot's `nutrition.enabled` flag. Outside that cohort, sync reports them as `ignored.samples.unknown_type` and skips an explicit body-mass cursor. Other streams use the normal HealthKit consent rules. **From D304 (not served yet), `body_mass` is also stored for an account outside the pilot, under the policy-version gate below; the pilot's own path is unchanged.**
 
@@ -1626,7 +1626,7 @@ Response `200 SyncResponse`:
   "accepted": { "samples": 1380, "sleep": 14, "workouts": 1 },
   "ignored": { "samples":  { "duplicate": 58, "outside_window": 0, "unknown_type": 2, "unknown_id": 1, "invalid": 0 },
                "sleep":    { "duplicate": 0,  "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 0 },
-               "workouts": { "duplicate": 0,  "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 1 } },
+               "workouts": { "duplicate": 1,  "outside_window": 0, "unknown_type": 0, "unknown_id": 0, "invalid": 1 } },
   "deleted": { "samples": 3, "sleep": 0, "workouts": 6 },
   "scoring": { "queued_days": ["2026-10-17", "2026-10-18"], "expected_within_sec": 20 } }
 ```
@@ -1636,7 +1636,7 @@ record that is not counted there is in `ignored`, per reason:
 
 | Reason | The record |
 | --- | --- |
-| `duplicate` | is identical to one already stored (a page sent twice, a re-sync). Harmless. |
+| `duplicate` | is identical to one already stored (a page sent twice, a re-sync), or is a workout whose id was folded into another copy or explicitly deleted. Harmless. |
 | `outside_window` | starts more than 24 h in the future (a wrong clock) or ended more than 400 days ago (no score reaches back that far). |
 | `unknown_type` | has a sample `type` or sleep `stage` the server does not know, or (from the platform PR `connect/foundation`) a reserved `source` starting with `ryft-direct-` (above; for workouts from RFT-74's fix on, also the source `ryft-session`), or (D304, D312; not served yet) a `basal_energy` value outside 0–5 000 kcal or in a `unit` other than `kcal`, or a `heart_rate_recovery` value outside 0–120 bpm. Ignored instead of failing the whole sync, so an app that reads a new HealthKit type keeps syncing. |
 | `unknown_id` | is an entry of `deleted` (counted under its `kind`: `sample` → `ignored.samples`, `sleep` → `ignored.sleep`, `workout` → `ignored.workouts`) that names nothing the server can delete for this user. Not a record of `samples`/`sleep`/`workouts`. See **Deletions**. |
@@ -1692,8 +1692,9 @@ kind in the request (a repeated pair is counted once).
   23-hour clock-change day included) and the date 24 hours after its start, and a workout sent again
   under its `id` with other times (moved) also queues the dates it left.
 - **Failure.** If the server cannot apply a request's deletions, the whole request answers
-  `503` with `Retry-After: 5` and the records of the same request are stored (they are idempotent). The same
-  `503` covers a conflict between two concurrent syncs of one user (a deadlock or serialization failure); nothing is half-applied and a re-send is harmless. Send the same
+  `503` with `Retry-After: 5`. Samples and sleep from that page may already be stored. Workout uploads,
+  deletions, folding and scoring queue changes roll back together. The same `503` covers a conflict between
+  concurrent syncs of one account. Send the same
   request again; deletions that already happened come back as `unknown_id`. Keep a deletion until
   a `200` carried it.
 - **Logs** hold counts, never ids.
@@ -4071,11 +4072,17 @@ were folded are deleted, not hidden, and are not returned.
 
 **Duplicate workouts.** One activity must appear once. Two rules, both server-side:
 
-- *Same source.* Copies of one `source` with the same `activity` whose `start`s and whose `end`s each lie within
-  120 seconds of each other are one workout (Garmin Connect re-writes a workout in Apple Health under a new UUID and deletes the old one).
-  When a sync stores such a copy, the server **removes the older copies** and keeps the most recently uploaded id (the one Apple Health still has); a
-  one-off run does the same for copies stored earlier. The removed ids answer `404` on `GET /v1/workouts/{id}`, a Train session that was attached to one stays and is
-  re-attached to the kept workout when the day is rescored (`session_id`, `muscular_load`). These removals are not counted in `SyncResponse.deleted`, which counts the requested deletions only; their days are queued. If a request is too large for the fold on sync, the fold is skipped for that request: it still succeeds (`200`) and the one-off run folds the copies later.
+- *Same source.* Sync and the one-off correction remove older copies only when every pair in the candidate
+  group has the same `source` and `activity`, starts and ends within one second, and distances within one metre.
+  Two missing distances match. A missing distance and a supplied distance leave the group intact, as does any
+  pair outside the tolerances. The most recently uploaded id stays. A removed id answers `404` on
+  `GET /v1/workouts/{id}`. The server queues affected days for rescoring and reattaches any Train session
+  and its rating to the selected workout. `SyncResponse.deleted` counts requested deletions only. A scope above
+  the sync fold limit still succeeds (`200`) and can be processed by the one-off correction.
+  Re-uploads of folded or explicitly deleted HealthKit workout ids count in `ignored.workouts.duplicate`
+  and contribute no queued days. Sync remembers an explicit deletion even when its id has not been uploaded.
+  A deletion of an absent id continues to count in `ignored.workouts.unknown_id`. When a page uploads and deletes
+  the same id, the deletion applies after the upload, before folding, and later replays skip that upload.
 - *Different sources.* Workouts of **different** `source`s with the same `activity` (either one `other` counts as the same) that overlap by at least **80 %** of the shorter one's duration are one workout. Nothing is deleted. The server picks a **primary** (a workout with a specific `activity` ranks before one whose activity is `other`; then the one with at least 2 heart-rate samples from its own source inside its window; then the longer one; then the lower `id`). So an `other` workout still matches as a duplicate but can only be hidden behind a specific one: a Watch `strength` workout stays visible against a longer Garmin `other`, which is listed in its `also_recorded_by`, lists only the primary in `GET /v1/days/{day}` → `workouts` and `GET /v1/workouts`, and puts the other sources in the primary's `also_recorded_by`. The primary's heart-rate window, zones and strain are the day's de-duplicated heart rate, so the day's strain does not change. `DayDetail.workouts` and `details.workouts` count the visible workouts.
 - A workout with `source` `ryft-session` is never hidden.
 - Hiding is decided **when the day is scored** (not at upload), so a copy can show until `scoring_state` leaves `pending`. If a primary is deleted, its duplicate is visible again **at once**, before the re-score, which later picks a new primary.
@@ -9899,6 +9906,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-08 | **Workout copies and deletion replay (RFT-216, D425–D427).** Sync and backfill fold only groups whose members all match the same-source rewrite fingerprint. `POST /v1/sync` counts re-uploads of folded or explicitly deleted workout ids in `ignored.workouts.duplicate` and queues no days for those records. The kept id stays stable on replay. Swift uses the existing `IgnoredCounts.duplicate`. |
 | 2026-12-08 | **Privacy for the meal-photo percentage rollout (D420).** Accounts eligible only through `nutrition.recognition`'s percentage need a public-beta meal-photo grant, starting with privacy 2026-12-17 in force. The existing responses are `422` on an invalid grant, `403 ai_consent_required` at admission, and `409 consent_changed` at claim or final check. Allow-listed accounts can use grants under 2026-12-08 that name the configured route. Swift clients submit the grant in `AIConsentPost` and the photo in `NutritionRecognitionImagePost`. |
 | 2026-12-08 | **Server push kill switch (D416).** While the operator has `push.enabled` disabled (`"enabled": false`), the server sends no push at all (alerts, the coach guardrail, the silent refresh), to any account. The key's value in `GET /v1/config` → `flags` keeps its meaning and its rollout (the app's push prompt); an enabled row at any rollout leaves server delivery as it was. No shape change; Swift: none. |
 | 2026-12-08 | **Plus and meal photos in the beta (D412–D414).** `GET /v1/config` evaluates `nutrition.recognition` by rollout and allow-list. The admin flag route accepts 0–100 %, and the photo admission, claim and final check use the live flag. The beta server accepts verified sandbox purchases for every account under the existing purchase rules. An active TestFlight purchase reports `plus.active: true` and `plus.environment: "sandbox"`. The offered monthly and yearly product IDs are in `plus.product_ids`. Sandbox testers for `allowlist` mode are managed through the new admin list, PUT and DELETE routes. App shapes and their Swift mirror are unchanged. `nutrition.recognition_memory` stays allow-list-only. |

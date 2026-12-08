@@ -576,3 +576,31 @@ func TestLoadNeedsADatabase(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestLoadIngestFoldWorkoutsJob(t *testing.T) {
+	setPubSubEnv(t, map[string]string{"CLOUD_RUN_JOB": "fold-workouts"})
+	// Cloud Run adds CLOUD_RUN_JOB. The runbook supplies these three settings.
+	const dsn = "postgres://ryft_ingest@db.example.test:6543/postgres?sslmode=require&default_query_exec_mode=exec"
+	t.Setenv("DATABASE_URL", dsn)
+	t.Setenv("PGPASSWORD", strings.Join([]string{"synthetic", "job", "password"}, "-"))
+	t.Setenv("LOG_LEVEL", "info")
+	for _, k := range []string{"CONSENT_ENFORCE", "BETA_GATE", "PRIVACY_POLICY_VERSION", "PRIVACY_POLICY_URL", "DB_MAX_CONNS", "XFF_TRUSTED_HOPS"} {
+		t.Setenv(k, "")
+	}
+	cfg, err := Load("ingest")
+	if err != nil || cfg.DatabaseURL != dsn || cfg.PubSub.Project != "" || cfg.Push != (Push{}) {
+		t.Fatalf("ingest fold job did not load the runbook environment: %v", err)
+	}
+	if beta, err := LoadBeta(); err != nil || beta.Consent != ModeOn {
+		t.Fatalf("ingest fold job must default to consent enforced: %v", err)
+	}
+	t.Setenv("CLOUD_RUN_JOB", "")
+	t.Setenv("K_SERVICE", "ingest")
+	if _, err := Load("ingest"); err == nil || !strings.Contains(err.Error(), "GCP_PROJECT") {
+		t.Fatalf("ingest service with no project should refuse: %v", err)
+	}
+	t.Setenv("GCP_PROJECT", "ryft-test")
+	if _, err := Load("ingest"); err == nil || !strings.Contains(err.Error(), "PUSH_AUDIENCE") {
+		t.Fatalf("ingest service with no push identity should refuse: %v", err)
+	}
+}

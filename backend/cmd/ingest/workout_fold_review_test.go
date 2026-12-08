@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"regexp"
@@ -99,8 +100,19 @@ func TestFoldWorkoutsAllIsRequiredForTheDestructiveRun(t *testing.T) {
 	if got := f.count(`SELECT count(*) FROM workouts`); got != before {
 		t.Fatalf("the refused run folded: %d rows, was %d", got, before)
 	}
-	if out, code := f.fold("", "-dry-run"); code != 0 || !strings.Contains(out, o.a3.String()) {
+	out, code := f.fold("", "-dry-run")
+	if code != 0 {
 		t.Fatalf("dry-run over every account needs no -all: exit %d:\n%s", code, out)
+	}
+	for _, id := range []uuid.UUID{f.user.ID, o.u1.ID, o.u2.ID, o.a1, o.a2, o.a3, o.b1, o.b2,
+		o.lone, o.garmin, o.sess1, o.sess2, o.ride, o.x, o.y} {
+		if strings.Contains(out, id.String()) {
+			t.Fatal("dry-run output includes a fixture account or workout id")
+		}
+	}
+	const want = "would fold 4 workouts in 3 groups on 3 days of 2 of 3 accounts, 0 ambiguous groups left intact, 1 skipped without consent, 0 skipped deleted, 0 failed\n"
+	if out != want {
+		t.Errorf("dry-run output = %q, want %q", out, want)
 	}
 	if got := f.count(`SELECT count(*) FROM workouts`); got != before {
 		t.Fatalf("dry run folded: %d rows, was %d", got, before)
@@ -337,7 +349,7 @@ func TestFoldNeedsAnOverlap(t *testing.T) {
 	}
 	c1, c2 := uuid.New(), uuid.New()
 	f.legacy(u, c1, "running", "Garmin Connect", at.Add(5*time.Hour), at.Add(6*time.Hour), time.Now().Add(-2*time.Hour))
-	f.legacy(u, c2, "running", "Garmin Connect", at.Add(5*time.Hour+20*time.Second), at.Add(6*time.Hour), time.Now().Add(-time.Hour))
+	f.legacy(u, c2, "running", "Garmin Connect", at.Add(5*time.Hour), at.Add(6*time.Hour), time.Now().Add(-time.Hour))
 	if out, code := f.fold("", "-user", u.ID.String()); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
@@ -345,6 +357,92 @@ func TestFoldNeedsAnOverlap(t *testing.T) {
 }
 
 // ---- 7. lock order ----------------------------------------------------------------
+
+func TestSyncWorkoutUpdateAndRescoreShareApplyLock(t *testing.T) {
+	f := newFoldEnv(t)
+	u, h := f.fresh()
+	sp, _ := foldRolePool(t, f.pool, "ryft_scoring")
+	at := base()
+	a, b := uuid.New(), uuid.New()
+	f.legacy(u, a, "running", "synthetic-a", at, at.Add(time.Hour), at)
+	f.legacy(u, b, "running", "synthetic-b", at.Add(time.Minute), at.Add(time.Hour), at)
+	f.exec(`UPDATE workouts SET duplicate_of=$3 WHERE user_id=$1 AND id=$2`, u.ID, a, b)
+
+	// Pause sync after ON CONFLICT has locked and updated B. The source change brings
+	// A into the fold's scope, and the one-minute start difference keeps both rows.
+	f.exec(`CREATE FUNCTION hold_sync_update() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			PERFORM pg_advisory_xact_lock(7419216, hashtext(NEW.user_id::text));
+			RETURN NEW;
+		END $$`)
+	f.exec(`CREATE TRIGGER hold_sync_update AFTER UPDATE OF distance_m ON workouts
+		FOR EACH ROW EXECUTE FUNCTION hold_sync_update()`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	block, err := f.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var workers sync.WaitGroup
+	defer func() {
+		cancel()
+		_ = block.Rollback(context.Background())
+		workers.Wait()
+	}()
+	if _, err := block.Exec(ctx, `SELECT pg_advisory_xact_lock(7419216, hashtext($1::text))`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	update := wk(b, "running", "synthetic-a", at.Add(time.Minute), at.Add(time.Hour))
+	update["distance_m"] = 1200
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/sync",
+		strings.NewReader(part{workouts: []map[string]any{update}}.body()))
+	synced := make(chan int, 1)
+	workers.Go(func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		synced <- rec.Code
+	})
+	f.waitForFoldTestLock(ctx, 7419216, u.ID)
+
+	// The scorer's decision was read before the source changed. Its write must clear
+	// the stale mark on A and set the mark on B. In the old code its ordered SELECT
+	// FOR UPDATE locked A (which still had a mark), then waited on B (in the map).
+	scored := make(chan error, 1)
+	workers.Go(func() {
+		scored <- store.New(sp).SetWorkoutDuplicates(ctx, u.ID, day(at), map[uuid.UUID]uuid.UUID{b: a})
+	})
+	var waitEvent string
+	for waitEvent == "" {
+		err := f.pool.QueryRow(ctx, `SELECT COALESCE((
+			SELECT s.wait_event FROM pg_stat_activity s JOIN pg_stat_activity i
+			  ON i.pid = ANY(pg_blocking_pids(s.pid))
+			WHERE s.datname=current_database() AND s.usename='ryft_scoring' AND i.usename='ryft_ingest'
+			LIMIT 1), '')`).Scan(&waitEvent)
+		if err != nil {
+			t.Fatalf("waiting for scoring to block on sync: %v", err)
+		}
+	}
+	// With the old row-lock wait, releasing sync completes the cycle: the fold
+	// tries to lock A while scoring holds A and waits for B.
+	if err := block.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if code := <-synced; code != http.StatusOK {
+		t.Errorf("sync status %d, want 200", code)
+	}
+	if err := <-scored; err != nil {
+		t.Errorf("set workout duplicates: %v", err)
+	}
+	if waitEvent != "advisory" {
+		t.Errorf("scoring waited on %q, want the account advisory lock", waitEvent)
+	}
+	if f.count(`SELECT count(*) FROM workouts WHERE user_id=$1 AND id=$2 AND duplicate_of IS NULL`, u.ID, a) != 1 ||
+		f.count(`SELECT count(*) FROM workouts WHERE user_id=$1 AND id=$2
+			AND source='synthetic-a' AND distance_m=1200 AND duplicate_of=$3`, u.ID, b, a) != 1 {
+		t.Fatal("wanted the sync update and both duplicate mark changes to commit")
+	}
+}
 
 // SetWorkoutDuplicates (by a re-score, as ryft_scoring) at the same time as a sync whose
 // fold removes a copy and a sync that only upserts, of one user, over several rounds: no
@@ -369,7 +467,7 @@ func TestFoldRescoreAndUpsertLockOrder(t *testing.T) {
 			SELECT $1, 'heart_rate', t, t, 140, 'bpm', 'Apple Watch' FROM generate_series($2::timestamptz, $2 + interval '59 minutes', interval '1 minute') t`, u.ID, d)
 		f.exec(`INSERT INTO workouts (id, user_id, activity, start_at, end_at, source, created_at) VALUES ($1,$2,'running',$3,$4,'Garmin Connect', now() - interval '1 hour')`,
 			old, u.ID, d.Add(2*time.Minute), d.Add(57*time.Minute))
-		bodyFold := part{workouts: []map[string]any{wk(copyID, "running", "Garmin Connect", d.Add(2*time.Minute+30*time.Second), d.Add(57*time.Minute))}}.body()
+		bodyFold := part{workouts: []map[string]any{wk(copyID, "running", "Garmin Connect", d.Add(2*time.Minute), d.Add(57*time.Minute))}}.body()
 		bodyLone := part{workouts: []map[string]any{wk(lone, "cycling", "Polar", d.Add(5*time.Hour), d.Add(6*time.Hour))}}.body()
 
 		var wg sync.WaitGroup
