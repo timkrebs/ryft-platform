@@ -911,9 +911,8 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: ./scripts/golden_guard.sh "$BASE_SHA"
 
-  # Reject edits to the legacy status log and additions of decisions to the legacy decision log.
-  # A merge base without the script predates RFT-213 and gets warnings. A fold touches only
-  # the logs and deletes fragments, and every added decision heading matches a deleted decision file.
+  # Protect the legacy logs and keep fragment entries, allowing an exact transfer in a fold.
+  # Warnings apply only to PRs on the RFT-213 list whose merge base predates the script.
   docs-guard:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -929,7 +928,8 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: ./scripts/docs_fragments.sh guard "$BASE_SHA" "$HEAD_SHA"
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: ./scripts/docs_fragments.sh guard "$BASE_SHA" "$HEAD_SHA" "$PR_NUMBER"
 
   # The required check on main (with pr-title), and what deploy.yml waits for on a push to main.
   # Skipped checks are fine, failed or cancelled ones are not; if `changes` itself fails,

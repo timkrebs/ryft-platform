@@ -11,7 +11,7 @@ fail() { echo "✗ decision_refs_test: $*" >&2; exit 1; }
 
 repo="$tmp/repo"
 mkdir -p "$repo/scripts" "$repo/docs/decisions" "$repo/backend/internal/x/testdata" "$repo/deploy"
-cp "$HERE/scripts/decision_refs.sh" "$repo/scripts/"
+cp "$HERE/scripts/decision_refs.sh" "$HERE/scripts/docs_fragments.sh" "$repo/scripts/"
 cd "$repo"
 git init -q -b main; git config user.email t@example.com; git config user.name test
 {
@@ -82,6 +82,10 @@ git add -A -- . ':!deploy/untracked.txt'; git commit -qm second
 run --strict; [ "$rc" = 0 ] || fail "all linked: --strict exits 0 (rc=$rc): $(cat "$tmp/out")"
 has '0 of 20 decisions' "all linked"
 hasnt 'warning' "all linked: no warning"
+printf '\n##  D21 — Noncanonical heading\n' >> docs/DECISIONS.md
+run; [ "$rc" = 0 ] || fail "a noncanonical heading still defines a decision (rc=$rc)"
+has 'warning: D21 (Noncanonical heading) has no reference' "a noncanonical heading is listed as defined"
+git checkout -q -- docs/DECISIONS.md
 
 # The script cannot work: exit 2, never "all linked".
 printf 'D2\n' > scripts/decision_refs.skip; run; [ "$rc" = 2 ] || fail "a skip line without a reason must exit 2 (rc=$rc)"

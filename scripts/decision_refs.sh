@@ -38,8 +38,8 @@ trap 'rm -rf "$tmp"' EXIT
 
 # <n> <heading> per defined decision, in number order.
 shopt -s nullglob
-sed -n 's/^## D\([0-9][0-9]*\) *[—–-]* *\(.*\)$/\1 \2/p' "$decisions" docs/decisions/D*.md |
-  sort -n -k1,1 > "$tmp/defined"
+./scripts/docs_fragments.sh headings "$decisions" docs/decisions/D*.md |
+  awk -F '\t' '{ print $3, $5 }' | sort -n -k1,1 > "$tmp/defined" || die 'cannot read decision headings'
 [ -s "$tmp/defined" ] || die "no '## D<n>' heading in docs/DECISIONS.md or docs/decisions/"
 
 # <n> <reason> per skipped decision.

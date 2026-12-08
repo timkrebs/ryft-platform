@@ -10,7 +10,7 @@ changes where new entries go. It changes no service, no migration, no deploy.
 | --- | --- |
 | A new decision | `docs/decisions/D<n>-<slug>.md`, heading `## D<n> — <title> (<date>)` as today; the number from the head architect |
 | A session's status | `docs/status/<yyyy-mm-dd>-<slug>.md`: a `## ` heading with the date, then `- **PR.**`, `- **Done.**`, `- **Open.**`, `- **Deploy.**` |
-| The script | `scripts/docs_fragments.sh check \| guard <base> <head> \| status`, test `scripts/tests/docs_fragments_test.sh` |
+| The script | `scripts/docs_fragments.sh check [<commit>] \| headings [<file>...] \| guard <base> <head> [<pr-number>] \| status`, test `scripts/tests/docs_fragments_test.sh` |
 | Targets | `make status` (the current view: fragments newest first, then `docs/STATUS.md`), `make docs-check`; `make lint` runs the check |
 | CI | `bytes` job: `docs_fragments.sh check` on every run (unique numbers, well-formed files). New job `docs-guard` on pull requests, in `ci-ok` |
 
@@ -21,23 +21,21 @@ changes where new entries go. It changes no service, no migration, no deploy.
 | 1 | Decision files, `decision_refs.sh` reads both places | Codex, lead verifies | A decision in a file counts as defined; `decision_refs.sh` reports the same total of 397 on today's tree; its test pins a decision that is only in a file |
 | 2 | A number is used once | Codex | `check` fails on a duplicate number in two files, in a file and `DECISIONS.md`, or inside `DECISIONS.md`, naming both places. It runs in `bytes`, so it checks the merge result on a PR and runs on main as well |
 | 3 | Status fragments and `make status` | Codex | Fragments print newest first, then `STATUS.md` without its pointer line |
-| 4 | `docs-guard` | Codex | Fails when a PR adds a `## D<n>` heading to `DECISIONS.md` or appends to it, or edits `STATUS.md`. Each failure says what to do instead. A fold passes. The script is covered by tests in `make test-scripts` |
-| 5 | Open PRs spared | Codex | A branch whose merge base predates the script gets warnings, not failures (the cut-off) |
+| 4 | `docs-guard` | Codex | Preserves legacy decision numbers and fragment entries, rejects new decisions or appends in `DECISIONS.md` and edits to `STATUS.md`, and allows an exact fold. The script is covered by tests in `make test-scripts` |
+| 5 | Open PRs spared | Codex | PRs on the RFT-213 list get warnings while their merge base predates the script |
 | 6 | Rules | Codex (tracked), owner (untracked `.claude/`) | `CLAUDE.md`, `AGENTS.md`, `AGENT_FLEET.md`, the PR template, the runbook lines that said "note in STATUS.md" |
 
 ## Calls made in this PR (no D-number taken; the head architect can give one)
 
-- **Sparing the open PRs is a cut-off, and the cut-off is the merge base.** A PR whose merge base does not yet
-  contain `scripts/docs_fragments.sh` was cut before RFT-213 merged: the guard prints its findings as warnings and
-  passes. Once that PR merges `main` (which it must do anyway to resolve a conflict), its merge base contains the
-  script and the guard fails it until its entries are moved. There is no list of PR numbers to maintain and no SHA
-  to hard-code. This PR is spared the same way (its two pointer lines).
-- **A fold is recognised by its diff, not by a label or title:** only the two files and the two directories change;
-  the directories only lose files; and every `## D<n>` heading added to `DECISIONS.md` belongs to a decision file
-  deleted in the same PR. A fold is optional. The files never conflict, so they can stay where they are.
-- **An in-place amendment of an old entry in `DECISIONS.md` still passes.** Such an edit is rare and does not touch
-  the end of the file. New headings and appended lines fail. `STATUS.md` is frozen without exception (only a fold
-  may change it).
+- **The cut-off uses the PR number and merge base.** The guard warns only for PRs #228, #231, #232, #233, #234,
+  #235, #243, #310, #345, #347 and #348 while their merge base predates `scripts/docs_fragments.sh`. The list
+  limits the exemption to PRs already open on 2026-12-08, including this PR with its two pointer lines. Once
+  a listed PR merges main with RFT-213, it has to move its entries before the guard passes.
+- **A fold transfers whole fragments.** Each deleted file's text must appear unchanged in a contiguous run of
+  added lines in the corresponding legacy log. The diff is limited to those transfers and fragment deletions.
+  Blank lines may change. A fold is optional.
+- **An in-place amendment of an old entry in `DECISIONS.md` still passes.** Rewording the heading keeps its
+  decision number. Rewording the last line also passes, and adding lines at the end requires a fold.
 
 ## Open PRs that edit either file (2026-12-08)
 
@@ -60,15 +58,11 @@ All are spared (warnings) until they next merge `main`. Then each one moves its 
 
 - An old branch that merges `main` fails `docs-guard` until it moves its entries. That is intended. The message
   says what to do.
-- Two PRs can still take the same number if the head architect hands it out twice. `check` on the merge result
-  catches it on the second PR. If both merge, the run on main turns `ci-ok` red, as with migrations.
-- Review (code-reviewer, 2026-12-08). Two guard bugs were fixed and tested: rewording an old heading ("amended by
-  D<n>") counted as a new decision, and rewording the last line counted as an append. `make lint` also no longer
-  trips on hidden files such as `.DS_Store`. Accepted as is:
-  - Two decision files with the same number no longer conflict in git. A PR's checks do not rerun when main moves,
-    so the second PR can merge green, and main's `check` then turns `ci-ok` red. Migrations have the same exposure.
-    "Require branches to be up to date" or a merge queue would close it; that is the owner's call.
-  - A fold PR may rewrite `STATUS.md` freely. Folds are rare and reviewed by hand.
+- Two PRs can still take the same number if the head architect hands it out twice. A green PR check goes
+  stale when main moves. RFT-215 covers that gap with a pre-merge check in a separate PR queued next. It checks
+  the current merge tree of each open PR immediately before a merge. Branch protection stays as configured.
+- The guard tests cover rewording an old heading or the last line, removal of old decision numbers, and
+  exact fold transfers. The format check ignores hidden files such as `.DS_Store`.
 - Rollback: revert the PR. The decision and status files stay readable as Markdown.
 
 ## Needs the owner

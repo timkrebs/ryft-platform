@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # RFT-213 puts each new decision and each session's status in its own file.
-#   scripts/docs_fragments.sh check               check the working tree's formats and decision numbers
-#   scripts/docs_fragments.sh guard <base> <head> check a PR's changes against its merge base
-#   scripts/docs_fragments.sh status              print the status fragments, then the legacy log
-# The guard warns on branches cut before RFT-213 and allows a docs-only fold of deleted fragments.
+#   scripts/docs_fragments.sh check [<commit>]              check formats and numbers in the working tree or a tree
+#   scripts/docs_fragments.sh headings [<file>...]          print decision headings as TSV; - or no file reads stdin
+#   scripts/docs_fragments.sh guard <base> <head> [<pr-number>]  check a PR against its merge base
+#   scripts/docs_fragments.sh status                        print status fragments, then the legacy log
 # Exit 0: ok. Exit 1: a finding. Exit 2: cannot check. Paths in findings are filtered for Actions.
 set -euo pipefail
-cd "$(dirname "$0")/.."
 export LC_ALL=C
 # No dotglob: a hidden file (Finder's .DS_Store, an editor's swap file) is not a fragment.
 shopt -s nullglob
@@ -19,20 +18,117 @@ prefix() {
   fi
 }
 die() { printf '%s%s\n' "$(prefix error)" "$*" >&2; exit 2; }
-usage() { die 'usage: scripts/docs_fragments.sh check | guard <base> <head> | status'; }
+usage() { die 'usage: scripts/docs_fragments.sh check [<commit>] | headings [<file>...] | guard <base> <head> [<pr-number>] | status'; }
 
-check() {
+# Both callers use the same Markdown scan. A setext heading is reported at its first text line.
+heading_parser='
+  function number(n) {
+    sub(/^0+/, "", n)
+    return n == "" ? "0" : n
+  }
+  function heading(text, raw, row,    digits, rest) {
+    if (!match(text, /^D[0-9]+/)) return 0
+    digits = substr(text, 2, RLENGTH - 1)
+    rest = substr(text, RLENGTH + 1)
+    if (rest ~ /^[A-Za-z0-9_]/) return 0
+    sub(/^[ \t]*(—|–|-|:)?[ \t]*/, "", rest)
+    sub(/[ \t]+$/, "", rest)
+    heading_number = number(digits)
+    heading_title = rest
+    heading_line = row
+    heading_canonical = (rest != "" && raw == "## D" heading_number " — " rest)
+    return 1
+  }
+  function reset_headings() {
+    fence_length = 0
+    paragraph_line = 0
+  }
+  function parse_heading(raw, row,    text, marker, width, tail, has_heading) {
+    text = raw
+    sub(/\r$/, "", text)
+    sub(/^ ? ? ?/, "", text)
+    if (match(text, /^(```+|~~~+)/)) {
+      marker = substr(text, 1, 1)
+      width = RLENGTH
+      tail = substr(text, width + 1)
+      if (fence_length) {
+        if (marker == fence_marker && width >= fence_length && tail ~ /^[ \t]*$/)
+          fence_length = 0
+        return 0
+      }
+      if (marker == "~" || tail !~ /`/) {
+        fence_marker = marker
+        fence_length = width
+        paragraph_line = 0
+        return 0
+      }
+    }
+    if (fence_length) return 0
+    if (match(text, /^#+/)) {
+      width = RLENGTH
+      tail = substr(text, width + 1)
+      if (width <= 6 && tail ~ /^([ \t]|$)/) {
+        paragraph_line = 0
+        sub(/^[ \t]+/, "", tail)
+        sub(/[ \t]+#+[ \t]*$/, "", tail)
+        return heading(tail, raw, row)
+      }
+    }
+    if (paragraph_line && text ~ /^(=+|-+)[ \t]*$/) {
+      has_heading = heading(paragraph, "", paragraph_line)
+      paragraph_line = 0
+      return has_heading
+    }
+    if (text ~ /^[ \t]*$/ || text ~ /^(>|[-+*]([ \t]|$)|[0-9]+[.)]([ \t]|$))/ ||
+        text ~ /^(-[ \t]*-[ \t]*[- \t]*-|_[ \t]*_[ \t]*[_ \t]*_|\*[ \t]*\*[ \t]*[* \t]*\*)[ \t]*$/) {
+      paragraph_line = 0
+      return 0
+    }
+    if (!paragraph_line && text !~ /^[ \t]/) {
+      paragraph = text
+      paragraph_line = row
+    } else if (paragraph_line && paragraph ~ /^D[0-9]+([^A-Za-z0-9_]|$)/) {
+      sub(/^[ \t]+/, "", text)
+      paragraph = paragraph " " text
+    }
+    return 0
+  }
+'
+
+read_headings() {
+  awk "$heading_parser"'
+    BEGIN { path = ENVIRON["HEADING_PATH"]; gsub(/[\t\r\n]/, " ", path) }
+    parse_heading($0, NR) {
+      gsub(/\t/, " ", heading_title)
+      printf "%s\t%d\t%s\t%d\t%s\n", path, heading_line, heading_number, heading_canonical, heading_title
+    }
+  '
+}
+
+headings() {
+  local path
+  if [ "$#" = 0 ]; then set -- -; fi
+  for path; do
+    if [ "$path" = - ]; then
+      HEADING_PATH=- read_headings || die 'cannot read headings from stdin'
+    elif [ ! -f "$path" ] || ! { HEADING_PATH=$path read_headings < "$path"; } 2>/dev/null; then
+      die "cannot read headings from ${path//[^a-zA-Z0-9._\/#() -]/}"
+    fi
+  done
+}
+
+check_fragments() {
   local bad_paths=$1
   shift
-  awk -v error="$(prefix error)" -v bad="$bad_paths" '
+  local rc=0
+  awk -v error="$(prefix error)" -v bad="$bad_paths" "$heading_parser"'
     function finding(message) { print error message; bad = 1 }
     function safe_path(path) {
       gsub(/[^a-zA-Z0-9._\/#() -]/, "", path)
       return path
     }
-    function number_key(n) { sub(/^0+/, "", n); return "D" n }
     function unique(n, place,    key) {
-      key = number_key(n)
+      key = "D" n
       if (key in seen)
         finding("D" n " at " place " and " seen[key] ": a decision number is used once; ask the head architect for a new number")
       else
@@ -47,8 +143,9 @@ check() {
       else days = (m == 4 || m == 6 || m == 9 || m == 11) ? 30 : 31
       return d <= days
     }
-    function decisions(path, name, legacy,    shown, expected, first, line, rc, row, count, n) {
+    function decisions(path, name, legacy,    shown, expected, first_ok, line, rc, row, count, n, place) {
       shown = safe_path(path)
+      reset_headings()
       if (!legacy) {
         files++
         if (name ~ /^D[0-9]+-[a-z0-9]+(-[a-z0-9]+)*\.md$/) {
@@ -57,10 +154,16 @@ check() {
         } else finding(shown ": expected D<n>-<slug>.md")
       }
       while ((rc = (getline line < path)) > 0) {
-        if (++row == 1) first = line
-        if (match(line, /^## D[0-9]+/)) {
-          n = substr(line, 5, RLENGTH - 4)
-          unique(n, shown " line " row)
+        if (parse_heading(line, ++row)) {
+          place = shown " line " heading_line
+          if (!heading_canonical)
+            finding(place ": not a canonical decision heading: write ## D<n> — <title> (<yyyy-mm-dd>)")
+          # No {n} intervals: older mawk (some ubuntu runners) does not read them.
+          if (heading_line == 1 && heading_canonical &&
+              heading_title ~ /^[^[:space:]].*\(.*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].*\)$/)
+            first_ok = 1
+          n = heading_number
+          unique(n, place)
           count++
         }
       }
@@ -69,10 +172,9 @@ check() {
       if (legacy) { legacy_count = count + 0; return }
       if (!count) finding(shown ": no decision heading")
       else if (count > 1) finding(shown ": more than one decision heading")
-      # No {n} intervals: older mawk (some ubuntu runners) does not read them.
-      if (count && first !~ /^## D[0-9]+ — [^[:space:]].*\(.*[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].*\)$/)
+      if (count && !first_ok)
         finding(shown ": first line must be ## D<n> — <title> (<yyyy-mm-dd>)")
-      if (count == 1 && expected != "" && number_key(n) != number_key(expected))
+      if (count == 1 && expected != "" && "D" n != "D" number(expected))
         finding(shown ": heading number D" n " does not match file name D" expected)
     }
     function status(path, name,    shown, date, line, rc, row, i, required, found) {
@@ -110,56 +212,128 @@ check() {
       printf "docs_fragments: %d decisions (%d in DECISIONS.md, %d files), %d status fragments, ok\n",
         legacy_count + files, legacy_count, files, fragments
     }
+  ' "$@" || rc=$?
+  if [ "$rc" -gt 1 ]; then die 'cannot check fragment files'; fi
+  return "$rc"
+}
+
+make_scratch() {
+  scratch=$(mktemp -d) || die 'cannot create a temporary directory'
+  trap 'rm -rf "$scratch"' EXIT
+}
+
+archive_diff() {
+  git diff --no-renames --no-ext-diff --no-textconv --no-color --text -U0 "$1" "$2" -- "$3" ||
+    die "cannot read changes to $3"
+}
+
+# The added non-blank lines must partition into whole fragments. Number the head archive's non-blank
+# lines so a transfer can cross a blank line, but cannot include an unchanged line of archive text.
+fold_archive() {
+  awk '
+    function covers(start, remaining,    i, file, size, offset) {
+      if (!remaining) return 1
+      for (i = 3; i < ARGC; i++) {
+        file = ARGV[i]
+        if (used[file]) continue
+        size = lengths[file]
+        for (offset = 0; offset < size; offset++) {
+          if (added[start + offset] != fragment[file, offset + 1] ||
+              positions[start + offset] != positions[start] + offset) break
+        }
+        if (offset != size) continue
+        used[file] = 1
+        if (covers(start + size, remaining - 1)) return 1
+        used[file] = 0
+      }
+      return 0
+    }
+    FILENAME == ARGV[1] {
+      if ($0 !~ /^[[:space:]]*$/) archive_line[FNR] = ++nonblank
+      next
+    }
+    FILENAME == ARGV[2] {
+      if (/^(old mode|new mode|deleted file mode|new file mode) /) changed = 1
+      if (/^@@ /) {
+        row = substr($3, 2) + 0
+        in_hunk = 1
+      } else if (in_hunk && /^-/ && !/^-[[:space:]]*$/) {
+        changed = 1
+      } else if (in_hunk && /^\+/) {
+        if (row in archive_line) {
+          positions[++count] = archive_line[row]
+          added[count] = $0
+        }
+        row++
+      } else if (in_hunk && /^ /) {
+        row++
+      }
+      next
+    }
+    $0 !~ /^[[:space:]]*$/ { fragment[FILENAME, ++lengths[FILENAME]] = "+" $0 }
+    END {
+      for (i = 3; i < ARGC; i++) {
+        if (!lengths[ARGV[i]]) changed = 1
+        total += lengths[ARGV[i]]
+      }
+      print (!changed && total == count && covers(1, ARGC - 3)) ? 1 : 0
+    }
   ' "$@"
 }
 
-# Read the full path list for a fold. The output contains only flags and decision numbers.
-changed_paths() {
-  local change path status_changed=0 fold=1 deleted=0 numbers=''
-  local decision='^docs/decisions/D([0-9]+)-[a-z0-9]+(-[a-z0-9]+)*\.md$'
-  while IFS= read -r -d '' change && IFS= read -r -d '' path; do
-    case "$path" in
-      docs/STATUS.md) status_changed=1 ;;
-      docs/DECISIONS.md) ;;
-      docs/decisions/*|docs/status/*)
-        if [ "$change" = D ]; then
-          deleted=1
-          if [[ $path =~ $decision ]]; then numbers="$numbers ${BASH_REMATCH[1]}"; fi
-        else
-          fold=0
-        fi ;;
-      *) fold=0 ;;
-    esac
-  done
-  printf '%s %s%s\n' "$status_changed" "$((fold && deleted))" "$numbers"
+guard_finding() {
+  printf '%s%s%s\n' "$(prefix "$level")" "$1" "$suffix"
+  bad=1
 }
 
 guard() {
-  local base head mb lines paths changes status_changed fold deleted appended heading unmatched
-  local level=error suffix='' bad=0
+  local base head mb pr=${3-} rollout change path status_changed=0 fold=1 appended increases n
+  local level=error suffix='' bad=0 decision_fold status_fold defined
+  local decision_path='^docs/decisions/D([0-9]+)-[a-z0-9]+(-[a-z0-9]+)*\.md$'
+  local status_path='^docs/status/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-[a-z0-9]+(-[a-z0-9]+)*\.md$'
+  local deleted=('') decisions_deleted=0
+  if [ "$#" = 3 ] && [[ ! $pr =~ ^[0-9]+$ ]]; then die 'PR number must contain only digits'; fi
   base=$(git rev-parse --verify --quiet --end-of-options "$1^{commit}") || die 'the base is not a commit in this checkout (fetch-depth: 0)'
   head=$(git rev-parse --verify --quiet --end-of-options "$2^{commit}") || die 'the head is not a commit in this checkout (fetch-depth: 0)'
   mb=$(git merge-base "$base" "$head") || die 'no merge base (fetch-depth: 0)'
-  if ! git cat-file -e "$mb:scripts/docs_fragments.sh" 2>/dev/null; then
-    level=warning
-    suffix='; this branch predates RFT-213: move the entries before you next merge main, or this check fails then'
-  fi
+  case "$pr" in
+    228|231|232|233|234|235|243|310|345|347|348)
+      # A later revert of the script cannot restore the exemption.
+      rollout=$(git log -1 --full-history --format=%H "$mb" -- scripts/docs_fragments.sh) ||
+        die 'cannot check the RFT-213 rollout'
+      if [ -z "$rollout" ]; then
+        level=warning
+        suffix='; this PR is on the RFT-213 list of PRs open on 2026-12-08: move the entries before you next merge main, or this check fails then'
+      fi ;;
+  esac
 
-  paths=$(git diff --no-renames --name-status -z "$mb" "$head" -- | changed_paths) || die 'cannot read changed paths'
-  read -r status_changed fold deleted <<< "$paths"
-  lines=$(git show "$mb:docs/DECISIONS.md" 2>/dev/null | awk 'END { print NR }') ||
+  make_scratch
+  git diff --no-renames --name-status -z "$mb" "$head" -- > "$scratch/paths" || die 'cannot read changed paths'
+  while IFS= read -r -d '' change && IFS= read -r -d '' path; do
+    if [ "$path" = docs/STATUS.md ]; then
+      status_changed=1
+    elif [ "$path" = docs/DECISIONS.md ]; then
+      continue
+    elif [ "$change" = D ] && [[ $path =~ $decision_path || $path =~ $status_path ]]; then
+      deleted+=("$path")
+      if [[ $path =~ $decision_path ]]; then decisions_deleted=1; fi
+    else
+      fold=0
+    fi
+  done < "$scratch/paths"
+  if [ "${#deleted[@]}" = 1 ]; then fold=0; fi
+
+  git show "$mb:docs/DECISIONS.md" 2>/dev/null > "$scratch/base-decisions" ||
     die 'cannot read docs/DECISIONS.md at the merge base'
+  git show "$head:docs/DECISIONS.md" 2>/dev/null > "$scratch/head-decisions" ||
+    die 'cannot read docs/DECISIONS.md at the head'
+  headings "$scratch/base-decisions" > "$scratch/base-headings"
+  headings "$scratch/head-decisions" > "$scratch/head-headings"
+  archive_diff "$mb" "$head" docs/DECISIONS.md > "$scratch/decision-diff"
 
-  # For a zero-length old range Git gives the line before the insertion. An append is a hunk at the end that
-  # adds more lines than it removes (rewording the last line is an amendment). A heading that is removed and
-  # added with the same number is a reworded old heading ("amended by D<n>"), not a new decision.
-  changes=$(git diff --no-renames --no-ext-diff --no-textconv --no-color --text -U0 "$mb" "$head" -- docs/DECISIONS.md |
-    awk -v lines="$lines" -v deleted="$deleted" '
-      function key(n) { sub(/^0+/, "", n); return "D" n }
-      BEGIN {
-        count = split(deleted, numbers)
-        for (i = 1; i <= count; i++) folded[key(numbers[i])] = 1
-      }
+  # For a zero-length old range Git gives the line before the insertion.
+  appended=$(awk '
+      FILENAME == ARGV[1] { lines = FNR; next }
       /^@@ / {
         old_n = split(substr($2, 2), old, ",")
         new_n = split(substr($3, 2), added_range, ",")
@@ -168,35 +342,95 @@ guard() {
         old_end = old[1] + 0
         if (old_count > 0) old_end += old_count - 1
         if (old_end >= lines && new_count > old_count) appended = 1
-        in_hunk = 1
-        next
       }
-      in_hunk && /^-## D[0-9]/ { match($0, /^-## D[0-9]+/); removed[key(substr($0, 6, RLENGTH - 5))] = 1; next }
-      in_hunk && /^\+## D[0-9]/ { match($0, /^\+## D[0-9]+/); added[key(substr($0, 6, RLENGTH - 5))] = 1 }
-      END {
-        for (k in added) {
-          if (k in removed) continue
-          heading = 1
-          if (!(k in folded)) unmatched = 1
-        }
-        print appended + 0, heading + 0, unmatched + 0
+      END { print appended + 0 }
+    ' "$scratch/base-decisions" "$scratch/decision-diff") || die 'cannot check for an append to docs/DECISIONS.md'
+  awk -F '\t' '
+    FILENAME == ARGV[1] {
+      n = "D" $3
+      if (!before[n]++) order[++count] = n
+      next
+    }
+    { after["D" $3]++ }
+    END {
+      for (n in after) if (after[n] > before[n]) increases = 1
+      print increases + 0
+      for (i = 1; i <= count; i++) {
+        n = order[i]
+        if (before[n] > after[n]) print n
       }
-    ') || die 'cannot read changes to docs/DECISIONS.md'
-  read -r appended heading unmatched <<< "$changes"
+    }
+  ' "$scratch/base-headings" "$scratch/head-headings" > "$scratch/legacy-changes" ||
+    die 'cannot compare legacy decision headings'
+  {
+    read -r increases
+    while IFS= read -r n; do
+      guard_finding "$n was removed from docs/DECISIONS.md; a decision number stays (amend the entry in place)"
+    done
+  } < "$scratch/legacy-changes"
 
-  if [ "$fold" = 1 ] && [ "$unmatched" = 0 ]; then
+  if [ "$fold" = 1 ]; then
+    local decision_transfers=("$scratch/head-decisions" "$scratch/decision-diff")
+    local status_transfers=("$scratch/head-status" "$scratch/status-diff")
+    local i
+    git show "$head:docs/STATUS.md" 2>/dev/null > "$scratch/head-status" ||
+      die 'cannot read docs/STATUS.md at the head'
+    archive_diff "$mb" "$head" docs/STATUS.md > "$scratch/status-diff"
+    for ((i = 1; i < ${#deleted[@]}; i++)); do
+      path=${deleted[i]}
+      git show "$mb:$path" 2>/dev/null > "$scratch/transfer-$i" ||
+        die "cannot read $path at the merge base"
+      case "$path" in
+        docs/decisions/*) decision_transfers+=("$scratch/transfer-$i") ;;
+        docs/status/*) status_transfers+=("$scratch/transfer-$i") ;;
+      esac
+    done
+    decision_fold=$(fold_archive "${decision_transfers[@]}") || die 'cannot verify transfers to docs/DECISIONS.md'
+    status_fold=$(fold_archive "${status_transfers[@]}") || die 'cannot verify transfers to docs/STATUS.md'
+    fold=$((decision_fold && status_fold))
+  fi
+
+  if [ "$fold" = 1 ]; then
     printf 'docs_fragments: notice: fold of deleted fragments into the legacy logs\n'
   else
     if [ "$status_changed" = 1 ]; then
       # shellcheck disable=SC2016  # Markdown command shown literally.
-      printf '%s%s%s\n' "$(prefix "$level")" 'docs/STATUS.md is not edited any more (RFT-213): write docs/status/<yyyy-mm-dd>-<slug>.md instead (form in docs/status/README.md); `make status` prints the view' "$suffix"
-      bad=1
+      guard_finding 'docs/STATUS.md is not edited any more (RFT-213): write docs/status/<yyyy-mm-dd>-<slug>.md instead (form in docs/status/README.md); `make status` prints the view'
     fi
-    if [ "$heading" = 1 ] || [ "$appended" = 1 ]; then
-      printf '%s%s%s\n' "$(prefix "$level")" 'new decisions are files: docs/decisions/D<n>-<slug>.md with the number from the head architect (docs/decisions/README.md); an in-place amendment of an old entry is fine' "$suffix"
-      bad=1
+    if [ "$increases" = 1 ] || [ "$appended" = 1 ]; then
+      guard_finding 'new decisions are files: docs/decisions/D<n>-<slug>.md with the number from the head architect (docs/decisions/README.md); an in-place amendment of an old entry is fine'
     fi
   fi
+  : > "$scratch/remaining-headings"
+  if [ "$decisions_deleted" = 1 ]; then
+    if [ "$fold" = 1 ]; then
+      awk '{ print }' "$scratch/head-headings" > "$scratch/remaining-headings"
+    fi
+    git ls-tree -rz "$head" -- docs/decisions/ > "$scratch/head-files" || die 'cannot list decision files at the head'
+    local entry
+    while IFS= read -r -d '' entry; do
+      path=${entry#*$'\t'}
+      if [[ $entry == 100644\ blob\ * || $entry == 100755\ blob\ * ]] && [[ $path =~ $decision_path ]]; then
+        git show "$head:$path" 2>/dev/null | headings - >> "$scratch/remaining-headings" ||
+          die "cannot read $path at the head"
+      fi
+    done < "$scratch/head-files"
+  fi
+  for path in "${deleted[@]:1}"; do
+    if [[ $path =~ $decision_path ]]; then
+      n=${BASH_REMATCH[1]}
+      defined=$(awk -F '\t' -v n="$n" '
+        BEGIN { sub(/^0+/, "", n); if (n == "") n = "0" }
+        "D" $3 == "D" n { seen = 1 }
+        END { print seen + 0 }
+      ' "$scratch/remaining-headings") || die 'cannot check remaining decision numbers'
+      if [ "$defined" = 0 ]; then
+        guard_finding "$path was deleted; keep D$n in a decision file or transfer it to docs/DECISIONS.md in a fold"
+      fi
+    elif [ "$fold" = 0 ]; then
+      guard_finding "$path was deleted; keep the status fragment or transfer it to docs/STATUS.md in a fold"
+    fi
+  done
   printf 'docs_fragments: guard checked docs/STATUS.md and docs/DECISIONS.md against the merge base\n'
   if [ "$level" = error ]; then return "$bad"; fi
 }
@@ -223,30 +457,68 @@ status() {
   ' docs/STATUS.md
 }
 
-case "${1:-}" in
-  check|status) [ "$#" = 1 ] || usage ;;
-  guard) [ "$#" = 3 ] || usage ;;
-  *) usage ;;
-esac
-[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || die 'not a git checkout'
-[ -f docs/DECISIONS.md ] || die 'docs/DECISIONS.md is missing'
+check() {
+  local tree paths path bad=0
+  # Keep one argument for Bash 3.2 and nounset, even when both directories are empty.
+  local fragments=(docs/DECISIONS.md)
+  if [ "$#" = 1 ]; then
+    tree=$(git rev-parse --verify --quiet --end-of-options "$1^{tree}") ||
+      die 'the argument is not a commit or tree in this checkout'
+    paths=$(git ls-tree --name-only "$tree" -- docs/DECISIONS.md docs/decisions docs/status) ||
+      die 'cannot list the documentation tree'
+    [ -n "$paths" ] || die 'docs/DECISIONS.md is missing'
+    local archive_paths=()
+    while IFS= read -r path; do archive_paths+=("$path"); done <<< "$paths"
+    make_scratch
+    git archive --format=tar "$tree" -- "${archive_paths[@]}" 2>/dev/null | tar -xf - -C "$scratch" 2>/dev/null ||
+      die 'cannot extract the documentation tree with git archive'
+    git ls-tree -rtz --name-only "$tree" -- "${archive_paths[@]}" > "$scratch/paths" ||
+      die 'cannot list the documentation tree'
+    cd "$scratch" || die 'cannot enter the documentation tree'
+    # git archive can omit paths marked export-ignore. An incomplete snapshot cannot pass.
+    while IFS= read -r -d '' path; do
+      if [ ! -e "$path" ] && [ ! -L "$path" ]; then die 'git archive omitted part of the documentation tree'; fi
+    done < "$scratch/paths"
+  fi
 
-case "$1" in
-  check)
-    # Keep one argument for bash 3.2 and nounset, even when both directories are empty.
-    fragments=(docs/DECISIONS.md)
-    bad=0
-    for path in docs/decisions/* docs/status/*; do
-      case "$path" in docs/decisions/README.md|docs/status/README.md) continue ;; esac
-      if [ -f "$path" ] && [ ! -L "$path" ]; then
-        fragments+=("$path")
+  if [ -L docs/DECISIONS.md ]; then
+    printf '%sdocs/DECISIONS.md: expected a regular decision log\n' "$(prefix error)"
+    return 1
+  fi
+  [ -f docs/DECISIONS.md ] || die 'docs/DECISIONS.md is missing'
+  for path in docs/decisions docs/status; do
+    if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then
+      printf '%s%s: expected a fragment directory\n' "$(prefix error)" "$path"
+      bad=1
+      continue
+    fi
+    local file
+    for file in "$path"/*; do
+      if [ -f "$file" ] && [ ! -L "$file" ]; then
+        if [ "${file##*/}" != README.md ]; then fragments+=("$file"); fi
       else
-        printf '%s%s: expected a regular fragment file\n' "$(prefix error)" "${path//[^a-zA-Z0-9._\/#() -]/}"
+        printf '%s%s: expected a regular fragment file\n' "$(prefix error)" "${file//[^a-zA-Z0-9._\/#() -]/}"
         bad=1
       fi
     done
-    check "$bad" "${fragments[@]:1}"
-    ;;
-  guard) guard "$2" "$3" ;;
+  done
+  check_fragments "$bad" "${fragments[@]:1}"
+}
+
+case "${1:-}" in
+  headings) shift; headings "$@"; exit ;;
+  check) [ "$#" -le 2 ] || usage ;;
+  guard) [ "$#" = 3 ] || [ "$#" = 4 ] || usage ;;
+  status) [ "$#" = 1 ] || usage ;;
+  *) usage ;;
+esac
+cd "$(dirname "$0")/.." || die 'cannot enter the checkout'
+[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] || die 'not a git checkout'
+
+action=$1
+shift
+case "$action" in
+  check) check "$@" ;;
+  guard) guard "$@" ;;
   status) status ;;
 esac

@@ -2665,6 +2665,20 @@ terraform -chdir=infra/gcp plan                      # No changes
 The way back is the PR reverted (0/1/0). The rules no longer evaluate the two paths, so their preview
 matches there stop being logged. Any other spelling of the path is inspected as before.
 
+### Decision numbers before a merge (RFT-213, RFT-215)
+
+`scripts/docs_fragments.sh check` checks decision heading and fragment formats and requires unique
+decision numbers across the legacy log and decision files. The PR's `docs-guard` compares its head
+with its merge base to preserve existing decision numbers and fragments, keep new entries in
+fragment files, and allow unchanged fragment text to move into the legacy logs in a fold.
+
+A PR's green check goes stale when main moves. RFT-215 runs `scripts/docs_fragments.sh check <tree>`
+on the merge of each open PR with main right before a merge. To check one PR by hand:
+
+```bash
+tree=$(git merge-tree --write-tree origin/main origin/<branch>) && scripts/docs_fragments.sh check "$tree"
+```
+
 ### Deploy, roll back, rotate
 
 `deploy.yml` owns the revisions. It runs on every push to main and by hand (`workflow_dispatch`,

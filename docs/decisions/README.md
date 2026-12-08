@@ -11,5 +11,6 @@ Start the file with exactly one decision heading, for example:
 
 Follow the heading with the decision and its reasoning.
 [`docs/DECISIONS.md`](../DECISIONS.md) keeps D1–D420 unchanged. Amend an old entry in place when needed.
-A later fold PR can add decision headings to the legacy log and delete the corresponding decision files.
-The fold may also move status fragments into the legacy status log. Keep the PR limited to the logs and the fragment deletions.
+A fold PR moves each deleted decision file's text unchanged into the legacy decision log. It can also
+move deleted status fragments unchanged into the legacy status log. Keep the PR limited to those transfers
+and fragment deletions. Leave all other log content as it is. Blank lines may change.
