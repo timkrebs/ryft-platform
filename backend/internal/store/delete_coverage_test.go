@@ -122,7 +122,7 @@ func TestDeleteUserCoversEveryUserKeyedColumn(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"plus_tokens", "plus_purchases", "plus_grants", "plus_links", "plus_sandbox_testers", "workout_folds"} {
+	for _, name := range []string{"plus_tokens", "plus_purchases", "plus_grants", "plus_links", "plus_sandbox_testers", "workout_folds", "workout_deletions"} {
 		if col, ok := columns["public."+name+".user_id"]; !ok || !col.anchored {
 			t.Errorf("%s is missing account deletion coverage", name)
 		}
@@ -190,6 +190,9 @@ func TestDeleteUserLeavesNoUserKeyedRow(t *testing.T) {
 		if _, err := pool.Exec(ctx, `INSERT INTO workout_folds (user_id,id,kept_id) VALUES ($1,$2,$3)`, user, uuid.New(), uuid.New()); err != nil {
 			t.Fatalf("seed workout fold: %v", err)
 		}
+		if _, err := pool.Exec(ctx, `INSERT INTO workout_deletions (user_id,id) VALUES ($1,$2)`, user, uuid.New()); err != nil {
+			t.Fatalf("seed workout deletion: %v", err)
+		}
 
 		// A status period (D332, migration 0082), inserted directly: no privacy version names the status yet.
 		if _, err := pool.Exec(ctx, `INSERT INTO athlete_status_periods (user_id, status, from_date, until_date)
@@ -210,7 +213,7 @@ func TestDeleteUserLeavesNoUserKeyedRow(t *testing.T) {
 			before[column] = count(t, pool, column.countQuery(), b)
 		}
 	}
-	if err := st.DeleteUser(ctx, a); err != nil {
+	if err := New(dupRolePool(t, pool, "ryft_api")).DeleteUser(ctx, a); err != nil {
 		t.Fatalf("delete account: %v", err)
 	}
 	remaining := 0

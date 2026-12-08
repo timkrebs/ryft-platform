@@ -314,3 +314,38 @@ func TestMergeRefusesHydrationSource(t *testing.T) {
 		t.Errorf("merge while only hydration sync state remains: %v", err)
 	}
 }
+
+func TestMergeWorkoutDeletionsAsAPIRole(t *testing.T) {
+	owner, pool := testStore(t)
+	ctx := t.Context()
+	from, to := dupUser(t, owner), dupUser(t, owner)
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	live := dupWorkout(t, pool, to, "fixture", at)
+	tombedInDestination := dupWorkout(t, pool, from, "fixture", at)
+	unique, shared := uuid.New(), uuid.New()
+	if _, err := pool.Exec(ctx, `INSERT INTO workout_deletions (user_id,id,deleted_at) VALUES
+		($1,$3,$7), ($1,$4,$7), ($1,$5,$7), ($2,$4,$8), ($2,$6,$8)`,
+		from, to, unique, shared, live, tombedInDestination, at, at.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	api := New(dupRolePool(t, pool, "ryft_api"))
+	if _, err := api.MergeUsers(ctx, from, to, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := count(t, pool, `SELECT count(*) FROM workout_deletions WHERE user_id=$1`, from); got != 0 {
+		t.Errorf("source markers after erasure = %d, want 0", got)
+	}
+	if got := count(t, pool, `SELECT count(*) FROM workout_deletions WHERE user_id=$1`, to); got != 3 {
+		t.Errorf("destination markers = %d, want 3", got)
+	}
+	for id, want := range map[uuid.UUID]time.Time{unique: at, shared: at.Add(time.Hour), tombedInDestination: at.Add(time.Hour)} {
+		var got time.Time
+		if err := pool.QueryRow(ctx, `SELECT deleted_at FROM workout_deletions WHERE user_id=$1 AND id=$2`, to, id).Scan(&got); err != nil || !got.Equal(want) {
+			t.Errorf("deletion marker has timestamp %v, want %v (%v)", got, want, err)
+		}
+	}
+	if count(t, pool, `SELECT count(*) FROM workouts WHERE user_id=$1 AND id=$2`, to, live) != 1 ||
+		count(t, pool, `SELECT count(*) FROM workouts WHERE user_id=$1 AND id=$2`, to, tombedInDestination) != 0 {
+		t.Fatal("merge changed the destination's live or deleted workout identity")
+	}
+}

@@ -4194,13 +4194,15 @@ Undo: revert that PR, which sets both back together.
 ## Workout copies (RFT-216)
 
 1. Run [workout_copies_counts.sql](../scripts/sql/workout_copies_counts.sql) in the Supabase SQL editor.
-   It returns counts of affected accounts, account-local days and extra visible copies by shape.
-   The `extra_copies` count is approximate for chains and exact when every copy matches every other copy. The
-   same-source fold rule splits at 2026-11-05 00:00 UTC using the newer upload's creation time. The
-   maximum is the largest group linked by the D146 or D147 rules on one account's local day.
-2. After `deploy.yml` succeeds and migration 0108 is live, create a one-off job from the live ingest
+   It returns aggregate counts of accounts, account-local days and extra visible recordings by pair shape.
+   The fingerprint matches split at 2026-11-05 00:00 UTC using the newer upload's creation time. The
+   ambiguous shape counts D146 candidate pairs outside the fingerprint. The maximum is the largest group
+   linked by D146 or D147 on one account's local day. The dry run evaluates every pair in each candidate
+   component and reports the groups that can actually be folded.
+2. Keep the production correction disabled until the reviewed matcher and sync ordering have deployed.
+   After `deploy.yml` succeeds and migration 0108 is live, create a one-off job from the live ingest
    service image. Cloud Run sets `CLOUD_RUN_JOB`. The job uses ingest's database role and defaults to
-   enforcing consent. Start with the dry run and review the counts before authorizing the real run.
+   enforcing consent.
 
 ```bash
 P=ryftlab-prod R=europe-west1
@@ -4218,8 +4220,10 @@ gcloud run jobs execute fold-workouts --region=$R --project=$P --wait
 
 3. In Logs Explorer, filter on `resource.type="cloud_run_job" AND resource.labels.job_name="fold-workouts"`.
    Read the last application line, `would fold <n> workouts in <g> groups on <d> days of <a> of <N> accounts,
-   <s> skipped without consent, <f> failed`. Days count distinct local start dates of the kept workouts per
-   account. With the dry-run counts reviewed and zero failures, run the correction.
+   <m> ambiguous groups left intact, <s> skipped without consent, <t> skipped deleted, <f> failed`.
+   Days count distinct local start dates of the kept workouts per account. Review the dry-run counts,
+   including ambiguous groups and deleted-account skips, before running the correction with `-all`.
+   Proceed when there are zero failures.
 
 ```bash
 gcloud run jobs update fold-workouts --region=$R --project=$P --args=fold-workouts,-all

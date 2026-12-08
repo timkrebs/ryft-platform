@@ -122,7 +122,7 @@ func TestFoldClustersKeepsBackToBackIntervals(t *testing.T) {
 		in = append(in, Copy{ID: id(k + 1), Source: watch, Activity: "running", Start: s, End: s.Add(45 * time.Second),
 			CreatedAt: t0.Add(time.Hour)})
 	}
-	if abs(in[0].Start.Sub(in[1].Start)) > FoldTolerance || abs(in[0].End.Sub(in[1].End)) > FoldTolerance {
+	if !timesWithin(in[0].Start, in[1].Start, FoldTolerance) || !timesWithin(in[0].End, in[1].End, FoldTolerance) {
 		t.Fatal("precondition: neighbours are within 120 s at both ends")
 	}
 	if got := FoldClusters(in); len(got) != 0 {
@@ -156,7 +156,7 @@ func TestFoldClustersCtx(t *testing.T) {
 	// Many starts within 120 s (the quadratic case): cancelled midway.
 	many := make([]Copy, 5000)
 	for k := range many {
-		many[k] = Copy{ID: uuid.New(), Source: garmin, Activity: "running", Start: t0.Add(time.Duration(k) * 10 * time.Millisecond),
+		many[k] = Copy{ID: uuid.New(), Source: garmin, Activity: "running", Start: t0,
 			End: t0.Add(time.Hour), CreatedAt: t0}
 	}
 	if got, err := FoldClustersCtx(context.Background(), many); err != nil || len(got) != 1 || len(got[0].Drop) != 4999 {
@@ -188,7 +188,7 @@ func (c *countCtx) Err() error {
 func TestFoldClustersCtxCancelledInsideThePairingLoop(t *testing.T) {
 	many := make([]Copy, 5000)
 	for k := range many {
-		many[k] = Copy{ID: uuid.New(), Source: garmin, Activity: "running", Start: t0.Add(time.Duration(k) * 10 * time.Millisecond),
+		many[k] = Copy{ID: uuid.New(), Source: garmin, Activity: "running", Start: t0,
 			End: t0.Add(time.Hour), CreatedAt: t0}
 	}
 	ctx := &countCtx{Context: context.Background()}
@@ -263,16 +263,26 @@ func TestFoldClustersReportersDay(t *testing.T) {
 
 func TestFoldClustersRules(t *testing.T) {
 	up := t0.Add(time.Hour)
-	t.Run("connected components: A~B and B~C fold A and C, 200 s apart", func(t *testing.T) {
+	t.Run("D146 connected components are candidates only", func(t *testing.T) {
 		a, b, c := copyOf(1, 0, 0, up), copyOf(2, 100*time.Second, 100*time.Second, up), copyOf(3, 200*time.Second, 200*time.Second, up)
 		if SameWorkout(a, c) {
 			t.Fatal("precondition: A and C are not directly one")
 		}
 		got := FoldClusters([]Copy{c, a, b})
-		if len(got) != 1 || got[0].Keep.ID != id(3) || !slices.Equal(ids(got[0].Drop), []uuid.UUID{id(1), id(2)}) {
+		if len(got) != 0 {
 			t.Fatalf("got %+v", got)
 		}
 	})
+	t.Run("a repeated id at different starts is counted once", func(t *testing.T) {
+		a := copyOf(1, 0, 0, up)
+		b := copyOf(2, 0, 0, up)
+		repeated := copyOf(1, time.Second, time.Second, up)
+		got := FoldClusters([]Copy{a, b, repeated})
+		if len(got) != 1 || got[0].Keep.ID != b.ID || !slices.Equal(ids(got[0].Drop), []uuid.UUID{a.ID}) {
+			t.Fatalf("got %+v, want one fold removing id 1 once", got)
+		}
+	})
+
 	t.Run("same upload time: the higher id stays", func(t *testing.T) {
 		got := FoldClusters([]Copy{copyOf(7, 0, 0, up), copyOf(5, 0, 0, up), copyOf(6, 0, 0, up)})
 		if len(got) != 1 || got[0].Keep.ID != id(7) || !slices.Equal(ids(got[0].Drop), []uuid.UUID{id(5), id(6)}) {
@@ -529,5 +539,85 @@ func TestOwnSourceHR(t *testing.T) {
 	}
 	if got := OwnSourceHR(wk(2, garmin, "running", 0, 45), hr); got != 1 {
 		t.Fatalf("Garmin's own = %d, want 1", got)
+	}
+}
+
+func TestFoldFingerprintBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		start, end time.Duration
+		distance   *float64
+		want       bool
+	}{
+		{"at start boundary", time.Second, 0, new(1000.0), true},
+		{"beyond start boundary", time.Second + time.Nanosecond, 0, new(1000.0), false},
+		{"at end boundary", 0, -time.Second, new(1000.0), true},
+		{"beyond end boundary", 0, -time.Second - time.Nanosecond, new(1000.0), false},
+		{"at distance boundary", 0, 0, new(999.0), true},
+		{"beyond distance boundary", 0, 0, new(998.999999), false},
+		{"one missing distance", 0, 0, nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, b := copyOf(1, 0, 0, t0), copyOf(2, tc.start, tc.end, t0)
+			a.DistanceM, b.DistanceM = new(1000.0), tc.distance
+			if got := len(FoldClusters([]Copy{a, b})) == 1; got != tc.want {
+				t.Fatalf("fold = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestFoldSevenExactRewrites(t *testing.T) {
+	for _, distance := range []*float64{new(10000.0), nil} {
+		copies := make([]Copy, 7)
+		for i := range copies {
+			copies[i] = copyOf(i+1, 0, 0, t0)
+			copies[i].DistanceM = distance
+		}
+		plan, err := PlanFolds(t.Context(), copies)
+		if err != nil || plan.Ambiguous != 0 || len(plan.Folds) != 1 ||
+			plan.Folds[0].Keep.ID != id(7) || len(plan.Folds[0].Drop) != 6 {
+			t.Fatalf("plan %+v, error %v, want one fold removing six copies", plan, err)
+		}
+	}
+}
+
+func TestFoldRejectsEndDifferencesThatSaturateDuration(t *testing.T) {
+	short, long := copyOf(1, 0, 0, t0), copyOf(2, 0, 0, t0)
+	long.End = short.End.AddDate(400, 0, 0)
+	if SameWorkout(short, long) || SameWorkout(long, short) || len(FoldClusters([]Copy{short, long})) != 0 {
+		t.Fatal("an end time centuries later must never be treated as close")
+	}
+}
+
+func TestFoldAmbiguousComponents(t *testing.T) {
+	run := func(n int, start, end time.Duration, distance *float64) Copy {
+		c := copyOf(n, start, end-45*time.Minute, t0)
+		c.DistanceM = distance
+		return c
+	}
+	for _, tc := range []struct {
+		name string
+		in   []Copy
+	}{
+		{"different distances", []Copy{run(1, 0, 8*time.Minute, new(1000.0)), run(2, 0, 8*time.Minute, new(1100.0))}},
+		{"ends two seconds apart", []Copy{run(1, 0, 8*time.Minute, new(1000.0)), run(2, 0, 8*time.Minute+2*time.Second, new(1000.0))}},
+		{"eight and ten minutes", []Copy{run(1, 0, 8*time.Minute, nil), run(2, 0, 10*time.Minute, nil)}},
+		{"one recording bridges adjacent workouts", []Copy{
+			run(1, 0, time.Minute, nil), run(2, time.Minute, 2*time.Minute, nil), run(3, 30*time.Second, 90*time.Second, nil),
+		}},
+		{"a fingerprint match inside an ambiguous group", []Copy{
+			run(1, 0, time.Minute, nil), run(2, 0, time.Minute, nil), run(3, 0, time.Minute+2*time.Second, nil),
+		}},
+		{"matching neighbours but different endpoints", []Copy{
+			run(1, 0, time.Minute, nil), run(2, time.Second, time.Minute, nil), run(3, 2*time.Second, time.Minute, nil),
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := PlanFolds(t.Context(), tc.in)
+			if err != nil || len(plan.Folds) != 0 || plan.Ambiguous != 1 {
+				t.Fatalf("plan %+v, error %v, want one ambiguous group and no folds", plan, err)
+			}
+		})
 	}
 }

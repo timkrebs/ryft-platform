@@ -30,3 +30,21 @@ Nothing blocks.
 ## Re-verify
 
 After the fixes: narrow read-only re-review of the changed lines.
+
+## Codex r1 (head b8b70c58), fix round 1
+
+Direction from the head architect: all five fixed as Codex recommends; nothing may delete a workout unless it is
+certainly a copy.
+
+1. **[high] The fold can delete distinct workouts** (`store/fold.go`): 120 s, no distance, connected components
+   bridge back-to-back workouts. → **fix**: destructive folds only on the rewrite fingerprint, every pair; ambiguous
+   components stay and are counted (D427).
+2. **[high] A stale upload can suppress the current id** (`store/healthkit_sync.go`): replacement page deletes A,
+   a replay of A wins the next fold. → **fix**: explicit workout deletions persisted under the lock and consulted
+   before an upsert.
+3. **[high] The job can fold between sync's write and apply** (`cmd/ingest/main.go`). → **fix**: workout upserts,
+   deletions and the fold in one locked transaction, deletions before the fold.
+4. **[medium] RPE stranded on a hidden workout after a rescore** (`store/fold.go`, `store/train.go`). → **fix**:
+   the previous session carrier resolves through the fold mapping.
+5. **[medium] The job reads tombstoned accounts** (`cmd/ingest/fold.go`). → **fix**: excluded at enumeration and
+   rechecked under the lock, dry and scoped runs too.

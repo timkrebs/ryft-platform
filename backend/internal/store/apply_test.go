@@ -399,7 +399,7 @@ func TestApplySyncFoldsSameSourceCopies(t *testing.T) {
 	u := applyUser(t, st)
 	at := utc("2026-01-12T10:00:00Z")
 	old := seedWorkout(t, pool, u, seedW{source: "Garmin", start: at, created: at.Add(-time.Hour), session: true})
-	kept := seedWorkout(t, pool, u, seedW{source: "Garmin", start: at.Add(30 * time.Second), created: at})
+	kept := seedWorkout(t, pool, u, seedW{source: "Garmin", start: at.Add(time.Second), created: at})
 	otherSrc := seedWorkout(t, pool, u, seedW{source: "Watch", start: at, created: at})
 	farAway := seedWorkout(t, pool, u, seedW{source: "Garmin", start: at.AddDate(0, 0, 10), created: at})
 	farAway2 := seedWorkout(t, pool, u, seedW{source: "Garmin", start: at.AddDate(0, 0, 10).Add(time.Second), created: at})
@@ -757,5 +757,53 @@ func TestApplySyncConcurrentAppliesOfOneUserDoNotOverlap(t *testing.T) {
 	}
 	if e.calls.Load() != 6 || peak.Load() != 1 {
 		t.Fatalf("emit calls = %d, peak concurrent apply transactions = %d, want 6 and 1", e.calls.Load(), peak.Load())
+	}
+}
+
+func TestApplyFoldChecksCandidatesAcrossScopeEdge(t *testing.T) {
+	st, pool := testStore(t)
+	user := applyUser(t, st)
+	at := utc("2026-01-12T10:00:00Z")
+	seedWorkout(t, pool, user, seedW{source: "fixture", start: at})
+	seedWorkout(t, pool, user, seedW{source: "fixture", start: at})
+	// This row is a D146 candidate just outside the scope. It must prevent a
+	// destructive fold of the exact pair inside the scope.
+	seedWorkout(t, pool, user, seedW{source: "fixture", start: at.Add(-2 * time.Second)})
+	ingest := New(dupRolePool(t, pool, "ryft_ingest"))
+	out, err := ingest.ApplySync(t.Context(), user, Apply{
+		Loc: time.UTC, Fold: &FoldScope{Sources: []string{"fixture"}, From: at, To: at.Add(time.Hour)},
+	})
+	if err != nil || out.Folded != 0 || out.FoldAmbiguous != 1 {
+		t.Fatalf("scope-edge apply: folded %d, ambiguous %d, error %v", out.Folded, out.FoldAmbiguous, err)
+	}
+	if countRows(t, pool, `SELECT count(*) FROM workouts WHERE user_id=$1`, user) != 3 ||
+		countRows(t, pool, `SELECT count(*) FROM workout_folds WHERE user_id=$1`, user) != 0 {
+		t.Fatal("the ambiguous candidate group must stay intact")
+	}
+}
+
+func TestBackfillCannotKeepExplicitlyDeletedWorkoutFromRollback(t *testing.T) {
+	st, pool := testStore(t)
+	user := applyUser(t, st)
+	at := utc("2026-01-12T10:00:00Z")
+	current := seedWorkout(t, pool, user, seedW{source: "fixture", start: at, created: at})
+	stale := seedWorkout(t, pool, user, seedW{source: "fixture", start: at, created: at.Add(time.Hour)})
+	// An older image running during rollback recreated the deleted id.
+	if _, err := pool.Exec(t.Context(), `INSERT INTO workout_deletions (user_id,id) VALUES ($1,$2)`, user, stale); err != nil {
+		t.Fatal(err)
+	}
+	ingest := New(dupRolePool(t, pool, "ryft_ingest"))
+	for _, dry := range []bool{true, false} {
+		result, err := ingest.FoldWorkouts(t.Context(), user, false, dry, nil)
+		if err != nil || len(result.Groups) != 0 {
+			t.Fatalf("backfill dry=%v: %d groups, error %v", dry, len(result.Groups), err)
+		}
+	}
+	out, err := ingest.ApplyHealthKit(t.Context(), user, nil, uuid.Nil, nil, Apply{
+		Loc: time.UTC, Deleted: []model.DeletedRecord{del(model.DeletedWorkout, stale)},
+	})
+	if err != nil || out.Deleted.Workouts != 1 ||
+		countRows(t, pool, `SELECT count(*) FROM workouts WHERE user_id=$1 AND id=$2`, user, current) != 1 {
+		t.Fatal("replaying the deletion must leave the current workout live")
 	}
 }

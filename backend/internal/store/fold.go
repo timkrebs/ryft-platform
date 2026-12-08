@@ -14,10 +14,6 @@ import (
 	"github.com/timkrebs/ryft/internal/scoring/workoutdup"
 )
 
-// Same-source workout fold (design D-c). The rule and the choice of the copy to keep are
-// the pure workoutdup.FoldClusters (a package of its own: scoring imports the store).
-// The store owns the rest: which rows, the lock, the delete and the days.
-
 // FoldScope is the part of a user's workouts a fold reads: Sources, and starts in
 // [From, To]. The zero scope is the user's whole history, every source.
 type FoldScope struct {
@@ -32,22 +28,38 @@ type FoldGroup struct {
 	Folded []uuid.UUID // the removed copies, by start then id
 }
 
+// FoldResult reports confirmed folds and candidate groups left intact.
+type FoldResult struct {
+	Groups    []FoldGroup
+	Ambiguous int
+}
+
+type foldPlan struct {
+	FoldResult
+	days    []string
+	drop    []uuid.UUID
+	skipped bool
+}
+
 type foldRow struct {
 	workoutdup.Copy
 	hasSession bool
 }
 
-// foldRows reads the scope's workouts, ryft-session ones never (they are the training
-// log's own rows). lock takes the rows FOR UPDATE.
+// foldRows reads workouts in scope. It excludes Train's own rows and ids an older
+// image might have reinserted after an explicit deletion. lock takes rows FOR UPDATE.
 //
 // limit > 0 reads at most limit+1 rows, so the caller can tell "too many" without reading them all.
 func foldRows(ctx context.Context, tx pgx.Tx, userID uuid.UUID, sc FoldScope, lock bool, limit int) ([]foldRow, error) {
-	q := `SELECT id, activity, start_at, end_at, source, created_at, session_id IS NOT NULL
-		FROM workouts WHERE user_id=$1 AND source <> $2`
+	q := `SELECT id, activity, start_at, end_at, source, distance_m, created_at, session_id IS NOT NULL
+		FROM workouts w WHERE user_id=$1 AND source <> $2
+		AND NOT EXISTS (SELECT 1 FROM workout_deletions d WHERE d.user_id=w.user_id AND d.id=w.id)`
 	args := []any{userID, model.SessionSource}
 	if sc.Sources != nil {
 		q += ` AND source = ANY($3) AND start_at >= $4 AND start_at <= $5`
-		args = append(args, sc.Sources, sc.From, sc.To)
+		// Read a margin to detect ambiguous components connected to a row
+		// just inside the scope. Only groups fully in scope can be folded.
+		args = append(args, sc.Sources, sc.From.Add(-workoutdup.FoldTolerance), sc.To.Add(workoutdup.FoldTolerance))
 	}
 	q += ` ORDER BY start_at, id`
 	if limit > 0 {
@@ -62,7 +74,7 @@ func foldRows(ctx context.Context, tx pgx.Tx, userID uuid.UUID, sc FoldScope, lo
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (foldRow, error) {
 		var x foldRow
-		err := r.Scan(&x.ID, &x.Activity, &x.Start, &x.End, &x.Source, &x.CreatedAt, &x.hasSession)
+		err := r.Scan(&x.ID, &x.Activity, &x.Start, &x.End, &x.Source, &x.DistanceM, &x.CreatedAt, &x.hasSession)
 		return x, err
 	})
 }
@@ -71,7 +83,7 @@ func foldRows(ctx context.Context, tx pgx.Tx, userID uuid.UUID, sc FoldScope, lo
 // change, by the rules of a deletion (deleteWorkouts): every date a removed copy overlaps
 // (model.LocalDatesOverlapping), the day after its start (tomorrow's sleep need uses today's
 // strain) and, for a removed copy a session sits on, the day before.
-func planFold(ctx context.Context, rows []foldRow, loc *time.Location) (groups []FoldGroup, days []string, drop []uuid.UUID, err error) {
+func planFold(ctx context.Context, rows []foldRow, sc FoldScope, loc *time.Location) (foldPlan, error) {
 	cs := make([]workoutdup.Copy, len(rows))
 	session := map[uuid.UUID]bool{}
 	for i, r := range rows {
@@ -80,16 +92,24 @@ func planFold(ctx context.Context, rows []foldRow, loc *time.Location) (groups [
 	}
 	seen := map[string]struct{}{}
 	add := func(t time.Time) { seen[t.In(loc).Format("2006-01-02")] = struct{}{} }
-	folds, err := workoutdup.FoldClustersCtx(ctx, cs)
+	candidates, err := workoutdup.PlanFolds(ctx, cs)
 	if err != nil {
-		return nil, nil, nil, err
+		return foldPlan{}, err
 	}
-	for _, f := range folds {
+	var plan foldPlan
+	plan.Ambiguous = candidates.Ambiguous
+	outside := func(c workoutdup.Copy) bool {
+		return c.Start.Before(sc.From) || c.Start.After(sc.To)
+	}
+	for _, f := range candidates.Folds {
+		if sc.Sources != nil && (outside(f.Keep) || slices.ContainsFunc(f.Drop, outside)) {
+			continue
+		}
 		g := FoldGroup{Day: f.Keep.Start.In(loc).Format("2006-01-02"), Keep: f.Keep.ID}
 		add(f.Keep.Start)
 		for _, d := range f.Drop {
 			g.Folded = append(g.Folded, d.ID)
-			drop = append(drop, d.ID)
+			plan.drop = append(plan.drop, d.ID)
 			// Active time counts the copy on every local date it overlaps (D311): its start, its end and the
 			// dates between, by calendar date, so a clock-change day inside it is not skipped.
 			for _, day := range model.LocalDatesOverlapping(d.Start, d.End, loc) {
@@ -102,16 +122,16 @@ func planFold(ctx context.Context, rows []foldRow, loc *time.Location) (groups [
 				add(d.Start.Add(-24 * time.Hour))
 			}
 		}
-		groups = append(groups, g)
+		plan.Groups = append(plan.Groups, g)
 	}
-	days = slices.Sorted(func(yield func(string) bool) {
+	plan.days = slices.Sorted(func(yield func(string) bool) {
 		for d := range seen {
 			if !yield(d) {
 				return
 			}
 		}
 	})
-	return groups, days, drop, nil
+	return plan, nil
 }
 
 // FoldMaxRows bounds the rows one sync's fold reads, locks and clusters. A scope with more
@@ -119,44 +139,43 @@ func planFold(ctx context.Context, rows []foldRow, loc *time.Location) (groups [
 // one-off per user, has no bound.
 const FoldMaxRows = 5000
 
-// foldTx folds the scope inside tx, which holds the user's apply lock. It returns the
-// groups and the days to queue; limit > 0 skips the fold (skipped true) above that many rows.
-func foldTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, sc FoldScope, loc *time.Location, limit int) (groups []FoldGroup, days []string, skipped bool, err error) {
+// The caller holds the account apply lock. A positive limit bounds the sync's read.
+func foldTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, sc FoldScope, loc *time.Location, limit int) (foldPlan, error) {
 	rows, err := foldRows(ctx, tx, userID, sc, true, limit)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("fold read: %w", err)
+		return foldPlan{}, fmt.Errorf("fold read: %w", err)
 	}
 	if limit > 0 && len(rows) > limit {
-		return nil, nil, true, nil
+		return foldPlan{skipped: true}, nil
 	}
-	groups, days, drop, err := planFold(ctx, rows, loc)
+	plan, err := planFold(ctx, rows, sc, loc)
 	if err != nil {
-		return nil, nil, false, fmt.Errorf("fold: %w", err)
+		return foldPlan{}, fmt.Errorf("fold: %w", err)
 	}
-	if len(drop) == 0 {
-		return nil, nil, false, nil
+	if len(plan.drop) == 0 {
+		return plan, nil
 	}
 	// A rating belongs to the workout the user sees: it moves to the copy that stays before the others go (the
 	// delete cascades to a rating, D293).
-	kept := make([]uuid.UUID, 0, len(drop))
-	for _, g := range groups {
+	kept := make([]uuid.UUID, 0, len(plan.drop))
+	for _, g := range plan.Groups {
 		for range g.Folded {
 			kept = append(kept, g.Keep)
 		}
 	}
-	if _, err := tx.Exec(ctx, moveFoldedRatingsSQL, userID, drop, kept); err != nil {
-		return nil, nil, false, fmt.Errorf("fold ratings: %w", err)
+	if _, err := tx.Exec(ctx, moveFoldedRatingsSQL, userID, plan.drop, kept); err != nil {
+		return foldPlan{}, fmt.Errorf("fold ratings: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO workout_folds (user_id, id, kept_id)
 		SELECT $1, d, k FROM unnest($2::uuid[], $3::uuid[]) AS pairs(d, k)
-		ON CONFLICT (user_id, id) DO NOTHING`, userID, drop, kept); err != nil {
-		return nil, nil, false, fmt.Errorf("remember folded workouts: %w", err)
+		ON CONFLICT (user_id, id) DO NOTHING`, userID, plan.drop, kept); err != nil {
+		return foldPlan{}, fmt.Errorf("remember folded workouts: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM workouts WHERE user_id=$1 AND id = ANY($2) AND source <> $3`,
-		userID, drop, model.SessionSource); err != nil {
-		return nil, nil, false, fmt.Errorf("fold delete: %w", err)
+		userID, plan.drop, model.SessionSource); err != nil {
+		return foldPlan{}, fmt.Errorf("fold delete: %w", err)
 	}
-	return groups, days, false, nil
+	return plan, nil
 }
 
 func foldedCount(groups []FoldGroup) int {
@@ -167,53 +186,96 @@ func foldedCount(groups []FoldGroup) int {
 	return n
 }
 
-// FoldWorkouts folds one user's whole history (ingest fold-workouts). With dryRun it
-// only reads, takes no lock and writes nothing. Otherwise the fold, the queued days and
-// emit (the outbox insert, with the days) run in one transaction under the user's apply
-// lock, so a second run finds nothing. When provided, grant is rechecked under that lock.
-// Nothing is queued or emitted when nothing folds.
-func (s *Store) FoldWorkouts(ctx context.Context, userID uuid.UUID, grant *model.Consent, dryRun bool,
-	emit func(pgx.Tx, []string) error) ([]FoldGroup, error) {
-	loc, err := s.userLocation(ctx, userID)
-	if err != nil {
-		return nil, err
-	}
+// FoldAccounts lists live accounts and counts restored accounts awaiting erasure.
+func (s *Store) FoldAccounts(ctx context.Context) ([]uuid.UUID, int, error) {
+	var ids []uuid.UUID
+	var deleted int
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(array_agg(u.id ORDER BY u.id) FILTER (WHERE d.id IS NULL), '{}'), count(d.id)
+		FROM users u LEFT JOIN deleted_users d ON d.id=u.id`).Scan(&ids, &deleted)
+	return ids, deleted, err
+}
+
+// FoldWorkouts plans or folds one account's history under the apply lock. The
+// dry run takes the same lock in a read-only transaction. Both paths check the
+// account tombstone and required consent before reading any workouts.
+func (s *Store) FoldWorkouts(ctx context.Context, userID uuid.UUID, consentRequired, dryRun bool,
+	emit func(pgx.Tx, []string) error) (FoldResult, error) {
+	opts := pgx.TxOptions{IsoLevel: pgx.ReadCommitted}
 	if dryRun {
-		var groups []FoldGroup
-		err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		opts.AccessMode = pgx.ReadOnly
+	}
+	var plan foldPlan
+	err := pgx.BeginTxFunc(ctx, s.pool, opts, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
+			return err
+		}
+		var deleted bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM deleted_users WHERE id=$1)`, userID).Scan(&deleted); err != nil {
+			return err
+		}
+		if deleted {
+			return ErrDeleted
+		}
+		var tz string
+		if err := tx.QueryRow(ctx, `SELECT tz FROM users WHERE id=$1`, userID).Scan(&tz); err != nil {
+			return err
+		}
+		if consentRequired {
+			grant, err := currentConsent(ctx, tx, userID)
+			if err != nil {
+				return err
+			}
+			if grant == nil {
+				return ErrHealthKitConsentChanged
+			}
+		}
+		loc, err := time.LoadLocation(tz)
+		if err != nil {
+			return err
+		}
+		if dryRun {
 			rows, err := foldRows(ctx, tx, userID, FoldScope{}, false, 0)
 			if err != nil {
 				return err
 			}
-			groups, _, _, err = planFold(ctx, rows, loc)
-			return err
-		})
-		return groups, err
-	}
-	var groups []FoldGroup
-	err = s.healthKitTx(ctx, userID, grant, func(tx pgx.Tx) error {
-		g, days, _, err := foldTx(ctx, tx, userID, FoldScope{}, loc, 0)
-		if err != nil || len(g) == 0 {
+			plan, err = planFold(ctx, rows, FoldScope{}, loc)
 			return err
 		}
-		groups = g
-		return queueAndEmit(ctx, tx, userID, days, emit)
+		plan, err = foldTx(ctx, tx, userID, FoldScope{}, loc, 0)
+		if err != nil {
+			return err
+		}
+		return queueAndEmit(ctx, tx, userID, plan.days, emit)
 	})
 	if err != nil {
-		return nil, err
+		return FoldResult{}, err
 	}
-	metrics.WorkoutsFolded.WithLabelValues("same_source").Add(float64(foldedCount(groups)))
-	return groups, nil
+	if !dryRun {
+		metrics.WorkoutsFolded.WithLabelValues("same_source").Add(float64(foldedCount(plan.Groups)))
+	}
+	return plan.FoldResult, nil
 }
 
-func (s *Store) userLocation(ctx context.Context, userID uuid.UUID) (*time.Location, error) {
-	var tz string
-	if err := s.pool.QueryRow(ctx, `SELECT tz FROM users WHERE id=$1`, userID).Scan(&tz); err != nil {
-		return nil, fmt.Errorf("user tz: %w", err)
+// foldRequest is the fold of one sync (D146): the request's workout sources, starts from
+// one day before its first workout to one day after its last. nil without workouts.
+func foldRequest(ws []model.Workout) *FoldScope {
+	if len(ws) == 0 {
+		return nil
 	}
-	loc, err := time.LoadLocation(tz)
-	if err != nil {
-		return nil, fmt.Errorf("user tz %q: %w", tz, err)
+	seen := map[string]bool{}
+	sc := FoldScope{Sources: []string{}, From: ws[0].Start, To: ws[0].Start}
+	for _, w := range ws {
+		if !seen[w.Source] {
+			seen[w.Source] = true
+			sc.Sources = append(sc.Sources, w.Source)
+		}
+		if w.Start.Before(sc.From) {
+			sc.From = w.Start
+		}
+		if w.Start.After(sc.To) {
+			sc.To = w.Start
+		}
 	}
-	return loc, nil
+	sc.From, sc.To = sc.From.Add(-24*time.Hour), sc.To.Add(24*time.Hour)
+	return &sc
 }

@@ -109,7 +109,7 @@ func TestFoldWorkoutsAllIsRequiredForTheDestructiveRun(t *testing.T) {
 			t.Fatal("dry-run output includes a fixture account or workout id")
 		}
 	}
-	const want = "would fold 4 workouts in 3 groups on 3 days of 2 of 3 accounts, 1 skipped without consent, 0 failed\n"
+	const want = "would fold 4 workouts in 3 groups on 3 days of 2 of 3 accounts, 0 ambiguous groups left intact, 1 skipped without consent, 0 skipped deleted, 0 failed\n"
 	if out != want {
 		t.Errorf("dry-run output = %q, want %q", out, want)
 	}
@@ -348,7 +348,7 @@ func TestFoldNeedsAnOverlap(t *testing.T) {
 	}
 	c1, c2 := uuid.New(), uuid.New()
 	f.legacy(u, c1, "running", "Garmin Connect", at.Add(5*time.Hour), at.Add(6*time.Hour), time.Now().Add(-2*time.Hour))
-	f.legacy(u, c2, "running", "Garmin Connect", at.Add(5*time.Hour+20*time.Second), at.Add(6*time.Hour), time.Now().Add(-time.Hour))
+	f.legacy(u, c2, "running", "Garmin Connect", at.Add(5*time.Hour), at.Add(6*time.Hour), time.Now().Add(-time.Hour))
 	if out, code := f.fold("", "-user", u.ID.String()); code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
@@ -380,7 +380,7 @@ func TestFoldRescoreAndUpsertLockOrder(t *testing.T) {
 			SELECT $1, 'heart_rate', t, t, 140, 'bpm', 'Apple Watch' FROM generate_series($2::timestamptz, $2 + interval '59 minutes', interval '1 minute') t`, u.ID, d)
 		f.exec(`INSERT INTO workouts (id, user_id, activity, start_at, end_at, source, created_at) VALUES ($1,$2,'running',$3,$4,'Garmin Connect', now() - interval '1 hour')`,
 			old, u.ID, d.Add(2*time.Minute), d.Add(57*time.Minute))
-		bodyFold := part{workouts: []map[string]any{wk(copyID, "running", "Garmin Connect", d.Add(2*time.Minute+30*time.Second), d.Add(57*time.Minute))}}.body()
+		bodyFold := part{workouts: []map[string]any{wk(copyID, "running", "Garmin Connect", d.Add(2*time.Minute), d.Add(57*time.Minute))}}.body()
 		bodyLone := part{workouts: []map[string]any{wk(lone, "cycling", "Polar", d.Add(5*time.Hour), d.Add(6*time.Hour))}}.body()
 
 		var wg sync.WaitGroup

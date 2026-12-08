@@ -1,9 +1,10 @@
 # RYFT platform — status
 
-## RFT-216 Workout copies (2026-12-08, D425–D426, migration 0108)
+## RFT-216 Workout copies (2026-12-08, D425–D427, migration 0108)
 
 - **Done.** Sync remembers folded workout ids and ignores stale re-uploads. The diagnostic SQL reports
   counts by copy shape. The one-off Cloud Run job folds older copies and queues affected days for rescoring.
+- **Round 1.** Both fold paths require the rewrite fingerprint. Sync applies workout writes and deletions atomically, rescore follows folded ratings, and backfill skips deleted accounts.
 - **Owner.** Run the read-only counts in the Supabase SQL editor. After the green deploy applies 0108,
   follow [Workout copies](OPERATIONS.md#workout-copies-rft-216) to dry-run, execute and delete the job.
 

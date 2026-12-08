@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"time"
 
@@ -12,23 +13,14 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// FoldTolerance is how far apart two copies of one source may start and end
-// and still be one workout. A source that re-writes a workout (Garmin Connect
-// on every sync) keeps its times to the second; 120 s is the brief's figure and
-// leaves room for a re-write that rounds or trims a pause, while two real
-// workouts of one activity are never this close at both ends.
+// FoldTolerance bounds D146 candidates. The fingerprint below controls deletion.
 const FoldTolerance = 120 * time.Second
 
-// FoldOverlapNum and FoldOverlapDen are the fraction (1/2) of the shorter copy
-// that two copies must also overlap by. A re-write overlaps its original by
-// ~100 %; without this, short workouts of one source and activity that follow each other within
-// 120 s (intervals logged as six 45-s workouts 60 s apart) would chain into one
-// component and five would be deleted, which cannot be undone. 50 % rather
-// than the cross-source 80 %: within one source a copy is already pinned by
-// both ends, the overlap only has to rule out "one after the other".
+// D427: the observed rewrite fingerprint allows second and metre rounding.
 const (
-	FoldOverlapNum = 1
-	FoldOverlapDen = 2
+	FoldStartTolerance     = time.Second
+	FoldEndTolerance       = time.Second
+	FoldDistanceToleranceM = 1.0
 )
 
 // Copy is what the same-source fold reads of a stored workout. CreatedAt is
@@ -41,23 +33,24 @@ type Copy struct {
 	Start     time.Time
 	End       time.Time
 	CreatedAt time.Time
+	DistanceM *float64
 }
 
-// SameWorkout says whether a and b are copies of one recording: the same
+// SameWorkout says whether a and b are D146 candidates: the same
 // source, the same activity, |Δstart| ≤ FoldTolerance and |Δend| ≤
 // FoldTolerance (inclusive), and an overlap of at least half the shorter one
-// (FoldOverlapNum/FoldOverlapDen, inclusive; integers, so 50 % exactly holds).
+// (inclusive; integers, so 50 % exactly holds).
 // Two copies without duration at the same instant are one. The user is the
 // caller's scope. A workout scoring created for a session
 // (model.SessionSource) is never a copy of anything.
 func SameWorkout(a, b Copy) bool {
 	if a.ID == b.ID || a.Source != b.Source || a.Activity != b.Activity || a.Source == model.SessionSource ||
-		abs(a.Start.Sub(b.Start)) > FoldTolerance || abs(a.End.Sub(b.End)) > FoldTolerance {
+		!timesWithin(a.Start, b.Start, FoldTolerance) || !timesWithin(a.End, b.End, FoldTolerance) {
 		return false
 	}
 	shorter := min(a.End.Sub(a.Start), b.End.Sub(b.Start))
 	overlap := minTime(a.End, b.End).Sub(maxTime(a.Start, b.Start))
-	return FoldOverlapDen*int64(overlap) >= FoldOverlapNum*int64(shorter)
+	return shorter >= 0 && overlap >= shorter/2+shorter%2
 }
 
 // Fold is one set of copies: Keep stays, Drop goes. Drop is never empty and is
@@ -67,27 +60,30 @@ type Fold struct {
 	Drop []Copy
 }
 
-// FoldClusters groups the copies by SameWorkout into connected components (A
-// and C are one workout when A~B and B~C, even if A and C are 200 s apart) and
-// keeps, per component, the highest CreatedAt, ties to the higher id. Only
-// components of two or more are returned, ordered by their earliest start,
-// then by the kept id. Duplicate ids in the input count once.
-func FoldClusters(ws []Copy) []Fold {
-	out, _ := FoldClustersCtx(context.Background(), ws)
-	return out
+// FoldPlan separates confirmed folds from the number of ambiguous components.
+type FoldPlan struct {
+	Folds     []Fold
+	Ambiguous int
 }
 
-// ctxEvery: FoldClustersCtx looks at ctx once per this many rows of the
-// pairing loop (the only part that is not O(n log n)).
-const ctxEvery = 256
+// FoldClusters returns only the confirmed folds. Duplicate ids count once.
+func FoldClusters(ws []Copy) []Fold {
+	folds, _ := FoldClustersCtx(context.Background(), ws)
+	return folds
+}
 
-// FoldClustersCtx is FoldClusters that stops when ctx is done and returns
-// ctx.Err() with no folds: the whole-account fold (ingest fold-workouts) can
-// meet thousands of rows, and many starts within 120 s of each other make the
-// pairing quadratic.
+// FoldClustersCtx returns confirmed folds and stops when the context is canceled.
 func FoldClustersCtx(ctx context.Context, ws []Copy) ([]Fold, error) {
+	plan, err := PlanFolds(ctx, ws)
+	return plan.Folds, err
+}
+
+// PlanFolds finds D146 connected components and checks the D427 fingerprint
+// for every pair. A single mismatch leaves the entire component intact.
+// Confirmed folds are ordered by the earliest member's start and id.
+func PlanFolds(ctx context.Context, ws []Copy) (FoldPlan, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return FoldPlan{}, err
 	}
 	xs := slices.Clone(ws)
 	slices.SortFunc(xs, func(a, b Copy) int {
@@ -96,7 +92,12 @@ func FoldClustersCtx(ctx context.Context, ws []Copy) ([]Fold, error) {
 		}
 		return bytes.Compare(a.ID[:], b.ID[:])
 	})
-	xs = slices.CompactFunc(xs, func(a, b Copy) bool { return a.ID == b.ID })
+	seen := make(map[uuid.UUID]bool, len(xs))
+	xs = slices.DeleteFunc(xs, func(c Copy) bool {
+		alreadySeen := seen[c.ID]
+		seen[c.ID] = true
+		return alreadySeen
+	})
 
 	parent := make([]int, len(xs))
 	for i := range parent {
@@ -110,9 +111,9 @@ func FoldClustersCtx(ctx context.Context, ws []Copy) ([]Fold, error) {
 		return parent[i]
 	}
 	for i := range xs {
-		if i%ctxEvery == ctxEvery-1 {
+		if i%256 == 255 {
 			if err := ctx.Err(); err != nil {
-				return nil, err
+				return FoldPlan{}, err
 			}
 		}
 		// Sorted by start: nothing after j can be within FoldTolerance of i's
@@ -135,10 +136,18 @@ func FoldClustersCtx(ctx context.Context, ws []Copy) ([]Fold, error) {
 		}
 		members[r] = append(members[r], xs[i])
 	}
-	var out []Fold
+	var plan FoldPlan
 	for _, r := range roots {
 		m := members[r]
 		if len(m) < 2 {
+			continue
+		}
+		match, err := allMatchFingerprint(ctx, m)
+		if err != nil {
+			return FoldPlan{}, err
+		}
+		if !match {
+			plan.Ambiguous++
 			continue
 		}
 		keep := 0
@@ -153,9 +162,36 @@ func FoldClustersCtx(ctx context.Context, ws []Copy) ([]Fold, error) {
 				f.Drop = append(f.Drop, c)
 			}
 		}
-		out = append(out, f)
+		plan.Folds = append(plan.Folds, f)
 	}
-	return out, nil
+	if err := ctx.Err(); err != nil {
+		return FoldPlan{}, err
+	}
+	return plan, nil
+}
+
+// D146 components already share source and activity. The numeric tolerances
+// still require a pairwise check.
+func allMatchFingerprint(ctx context.Context, members []Copy) (bool, error) {
+	for i, a := range members {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		for _, b := range members[i+1:] {
+			if !timesWithin(a.Start, b.Start, FoldStartTolerance) || !timesWithin(a.End, b.End, FoldEndTolerance) ||
+				!sameDistance(a.DistanceM, b.DistanceM) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
+}
+
+func sameDistance(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return math.Abs(*a-*b) <= FoldDistanceToleranceM
 }
 
 // newer: the higher CreatedAt, ties to the higher id.
@@ -292,11 +328,9 @@ func CrossSourceDuplicates(ws []model.Workout, ownHR map[uuid.UUID]int) map[uuid
 	return out
 }
 
-func abs(d time.Duration) time.Duration {
-	if d < 0 {
-		return -d
-	}
-	return d
+func timesWithin(a, b time.Time, tolerance time.Duration) bool {
+	difference := a.Sub(b)
+	return difference >= -tolerance && difference <= tolerance
 }
 
 func minTime(a, b time.Time) time.Time {

@@ -298,6 +298,9 @@ func TestWorkoutCopiesDiagnosticCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	put(a, 7, 0, time.Hour, "synthetic-a", "running", cutoff)
+	put(a, 7, 0, time.Hour+2*time.Second, "synthetic-a", "running", cutoff.Add(time.Second))
+
 	sql, err := os.ReadFile("../../../scripts/sql/workout_copies_counts.sql")
 	if err != nil {
 		t.Fatal(err)
@@ -314,13 +317,14 @@ func TestWorkoutCopiesDiagnosticCounts(t *testing.T) {
 	defer rows.Close()
 	type counts struct{ accounts, days, extra, max int }
 	want := map[string]counts{
-		"same_source_fold_rule/before": {2, 2, 3, 0},
-		"same_source_fold_rule/after":  {1, 1, 1, 0},
-		"same_source_outside_120s/":    {1, 1, 1, 0},
-		"same_source_other_activity/":  {1, 1, 1, 0},
-		"cross_source_not_hidden/":     {1, 2, 2, 0},
-		"back_to_back_parts/":          {1, 1, 1, 0},
-		"largest_visible_copy_group/":  {0, 0, 0, 3},
+		"same_source_fingerprint/before": {2, 2, 3, 0},
+		"same_source_fingerprint/after":  {1, 1, 1, 0},
+		"same_source_ambiguous/":         {1, 1, 1, 0},
+		"same_source_outside_120s/":      {1, 1, 1, 0},
+		"same_source_other_activity/":    {1, 1, 1, 0},
+		"cross_source_not_hidden/":       {1, 2, 2, 0},
+		"back_to_back_parts/":            {1, 1, 1, 0},
+		"largest_visible_copy_group/":    {0, 0, 0, 3},
 	}
 	for rows.Next() {
 		var shape, period string

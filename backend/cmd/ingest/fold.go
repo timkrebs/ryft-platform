@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -24,30 +23,6 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 )
-
-// foldRequest is the fold of one sync (D146): the request's workout sources, starts from
-// one day before its first workout to one day after its last. nil without workouts.
-func foldRequest(ws []model.Workout) *store.FoldScope {
-	if len(ws) == 0 {
-		return nil
-	}
-	seen := map[string]bool{}
-	sc := store.FoldScope{Sources: []string{}, From: ws[0].Start, To: ws[0].Start}
-	for _, w := range ws {
-		if !seen[w.Source] {
-			seen[w.Source] = true
-			sc.Sources = append(sc.Sources, w.Source)
-		}
-		if w.Start.Before(sc.From) {
-			sc.From = w.Start
-		}
-		if w.Start.After(sc.To) {
-			sc.To = w.Start
-		}
-	}
-	sc.From, sc.To = sc.From.Add(-24*time.Hour), sc.To.Add(24*time.Hour)
-	return &sc
-}
 
 // foldWorkouts is the one-off for copies already stored (D146, D426). It exits
 // non-zero when any account fails.
@@ -107,6 +82,7 @@ func runFold(ctx context.Context, st *store.Store, consent config.Mode, showScop
 		return 2
 	}
 	var users []uuid.UUID
+	var deleted int
 	if *user != "" {
 		id, err := uuid.Parse(*user)
 		if err != nil {
@@ -116,34 +92,27 @@ func runFold(ctx context.Context, st *store.Store, consent config.Mode, showScop
 		users = []uuid.UUID{id}
 	} else {
 		var err error
-		if users, err = st.UserIDs(ctx); err != nil {
+		if users, deleted, err = st.FoldAccounts(ctx); err != nil {
 			log.Error("fold job could not list accounts")
 			return 1
 		}
 	}
-	var folded, groups, days, affected, failed, skipped int
+	total := len(users) + deleted
+	var folded, groups, days, affected, failed, skipped, ambiguous int
 	for i, id := range users {
 		if ctx.Err() != nil {
 			break
 		}
-		u, _, err := st.GetUser(ctx, id)
-		var grant *model.Consent
-		if err == nil && consent == config.ModeOn {
-			grant = u.Consent
-			if grant == nil {
-				skipped++
-				continue
+		result, err := st.FoldWorkouts(ctx, id, consent == config.ModeOn, *dry, func(tx pgx.Tx, days []string) error {
+			m, err := events.Ingested(model.IngestedEvent{UserID: id, Days: days, Reason: model.ReasonSync, RequestID: "fold-workouts"}, "")
+			if err != nil {
+				return err
 			}
-		}
-		var gs []store.FoldGroup
-		if err == nil {
-			gs, err = st.FoldWorkouts(ctx, id, grant, *dry, func(tx pgx.Tx, days []string) error {
-				m, err := events.Ingested(model.IngestedEvent{UserID: id, Days: days, Reason: model.ReasonSync, RequestID: "fold-workouts"}, "")
-				if err != nil {
-					return err
-				}
-				return outbox.Insert(ctx, tx, "ingest", m)
-			})
+			return outbox.Insert(ctx, tx, "ingest", m)
+		})
+		if errors.Is(err, store.ErrDeleted) {
+			deleted++
+			continue
 		}
 		if errors.Is(err, store.ErrHealthKitConsentChanged) {
 			skipped++
@@ -154,11 +123,12 @@ func runFold(ctx context.Context, st *store.Store, consent config.Mode, showScop
 			failed++
 			continue
 		}
-		if len(gs) > 0 {
+		ambiguous += result.Ambiguous
+		if len(result.Groups) > 0 {
 			affected++
 		}
 		accountDays := make(map[string]bool)
-		for _, g := range gs {
+		for _, g := range result.Groups {
 			groups++
 			folded += len(g.Folded)
 			accountDays[g.Day] = true
@@ -175,7 +145,8 @@ func runFold(ctx context.Context, st *store.Store, consent config.Mode, showScop
 	if ctx.Err() != nil {
 		log.Error("fold job interrupted")
 	}
-	fmt.Fprintf(out, "%s %d workouts in %d groups on %d days of %d of %d accounts, %d skipped without consent, %d failed\n", mode, folded, groups, days, affected, len(users), skipped, failed)
+	fmt.Fprintf(out, "%s %d workouts in %d groups on %d days of %d of %d accounts, %d ambiguous groups left intact, %d skipped without consent, %d skipped deleted, %d failed\n",
+		mode, folded, groups, days, affected, total, ambiguous, skipped, deleted, failed)
 	if ctx.Err() != nil || failed > 0 {
 		return 1
 	}

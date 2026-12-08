@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -1122,6 +1123,23 @@ func moveRatings(ctx context.Context, q execQueryer, userID uuid.UUID, chosen, p
 	if len(cands) == 0 {
 		return nil
 	}
+	sources := make([]uuid.UUID, 0, len(cands))
+	for _, c := range cands {
+		sources = append(sources, c.from)
+	}
+	resolved, err := liveRatingSources(ctx, q, userID, sources)
+	if err != nil {
+		return err
+	}
+	for i := range cands {
+		cands[i].from = resolved[cands[i].from]
+	}
+	cands = slices.DeleteFunc(cands, func(c ratingMove) bool {
+		return c.from == uuid.Nil || c.from == c.to
+	})
+	if len(cands) == 0 {
+		return nil
+	}
 	sort.Slice(cands, func(i, j int) bool {
 		a, b := cands[i], cands[j]
 		switch {
@@ -1189,6 +1207,30 @@ func moveRatings(ctx context.Context, q execQueryer, userID uuid.UUID, chosen, p
 		moves = pending
 	}
 	return nil
+}
+
+// Follow a removed carrier through the account's fold chain, stopping at the
+// first live workout. The visited path and depth bound keep corrupt cycles finite.
+func liveRatingSources(ctx context.Context, q execQueryer, user uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]uuid.UUID, error) {
+	rows, err := q.Query(ctx, `WITH RECURSIVE chain(original, id, path) AS (
+		SELECT DISTINCT src.id, src.id, ARRAY[src.id] FROM unnest($2::uuid[]) AS src(id)
+		UNION ALL
+		SELECT c.original, f.kept_id, c.path || f.kept_id
+		FROM chain c JOIN workout_folds f ON f.user_id=$1 AND f.id=c.id
+		WHERE cardinality(c.path) <= 64 AND NOT (f.kept_id = ANY(c.path))
+		  AND NOT EXISTS (SELECT 1 FROM workouts w WHERE w.user_id=$1 AND w.id=c.id)
+	)
+	SELECT c.original, c.id FROM chain c JOIN workouts w ON w.user_id=$1 AND w.id=c.id`, user, ids)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[uuid.UUID]uuid.UUID)
+	var original, live uuid.UUID
+	_, err = pgx.ForEachRow(rows, []any{&original, &live}, func() error {
+		out[original] = live
+		return nil
+	})
+	return out, err
 }
 
 func idSet(ctx context.Context, q execQueryer, sql string, userID uuid.UUID, ids []uuid.UUID) (map[uuid.UUID]bool, error) {

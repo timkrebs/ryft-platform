@@ -21,7 +21,7 @@ scoring never sums or mixes sources that overlap; it picks one.
 | `heart_rate`, `steps`, `active_energy`, `basal_energy` | each sample type, each clock hour | the source with the most samples in that hour; tie: the name that sorts first | `DedupSources` |
 | sleep segments | one night (the night window of a day) | the source with the most asleep minutes (deep + core + REM + asleep), then the most minutes overall, then the name. A source with time in bed and no asleep minutes ranks by the union of its in-bed intervals | `DedupSleepSources` |
 | `hrv_sdnn`, `respiratory_rate`, `spo2` | each signal, in the overnight window | the sleep source when it has usable samples of that signal; otherwise the most usable samples, ties to the name that sorts first. A reading ≤ 0 is unusable: it neither ranks a source nor enters the mean, and a night with none usable has no value | `overnightMean` (D342) |
-| workouts, **same source** | copies of one recording: same `source`, same `activity`, \|Δstart\| ≤ 120 s **and** \|Δend\| ≤ 120 s **and** an overlap ≥ 50 % of the shorter one, connected components | the copy uploaded last (`created_at`), tie: the higher `id`; ingest **deletes** the others | `workoutdup.SameWorkout`, `FoldClusters` |
+| workouts, **same source** | D146 finds candidate components by same source and activity, starts and ends within 120 s, overlap ≥ 50 % of the shorter. D427 requires every pair to match within 1 s at each end and 1 m distance, or both distances absent. | the copy uploaded last (`created_at`), tie by higher `id`. Ingest deletes confirmed older copies and keeps ambiguous components intact. | `workoutdup.PlanFolds` |
 | workouts, **different sources** | recordings of one activity: different `source`, same `activity` (or either is `other`), overlap ≥ 80 % of the shorter one | a specific activity before `other`, then ≥ 2 heart-rate samples **from its own source** inside its window, then the longer one, then the lower `id`; scoring **hides** the others (`duplicate_of`) | `workoutdup.CrossSourceDuplicates` |
 
 Why hours and not days: the watch charges for an hour, and the phone's samples are all
@@ -46,40 +46,18 @@ Two ways one activity reaches the server twice, two rules (D146, D147; the user'
 functions in `internal/scoring/workoutdup`, a package of its own so that ingest and the store can use them
 without importing the scoring engine (which imports the store).
 
-**Same source (fold, D146).** A source that re-writes a workout in Apple Health (Garmin Connect, on every sync)
-writes it under a new HealthKit UUID and deletes the old one; an app that did not send deletions left both. Two
-workouts of one user are copies when they have the same `source`, the same `activity`, **both** |Δstart| ≤
-120 s and |Δend| ≤ 120 s (inclusive; 121 s at either end is two workouts), **and** they overlap by at least
-**50 % of the shorter one** (inclusive, integer arithmetic: 100 of 200 s is one, 98 of 200 s is two; two
-zero-length copies at one instant are one). Copies form connected components (A~B and B~C fold A, B and C even if
-A and C are 200 s apart), and the one uploaded last stays: the highest
-`created_at` (the upsert never updates it), ties to the higher `id`. Ties only happen within one batch, which only
-holds copies Health still has, so either is right. Scoring's own `ryft-session` workouts are never copies.
-- *Why 120 s:* a re-write keeps the times to the second; 120 s leaves room for a source that rounds or trims a
-  pause.
-- *Why the overlap (D146 amendment):* the ends alone do not separate copies from short workouts that follow each
-  other. Intervals logged as six 45-s workouts 60 s apart are within 120 s of their neighbours at both ends, so
-  without it they chained into one component and five were **deleted**, which cannot be undone. They never overlap;
-  a re-write overlaps its original by ~100 %. 50 %, not the cross-source 80 %: both ends already pin a copy, the
-  overlap only has to rule out "one after the other".
-- *Cost:* sorted by start, each row is paired only with the rows starting within 120 s after it.
-  `FoldClustersCtx(ctx, ws) ([]Fold, error)` checks the context every 256 rows and returns `ctx.Err()` (the
-  whole-account `ingest fold-workouts`); `FoldClusters` is the same without a context.
-- *Where:* ingest, in the sync's apply transaction under the per-user lock, and `ingest fold-workouts` for the
-  rows stored earlier (OPERATIONS.md). The copies are **deleted**. Ingest, not scoring, because scoring's role
-  may not delete phone workouts (0011) and ingest is the one writer of raw rows. A session attached to a folded
-  copy is re-attached when the queued day is scored (`session_id` is not moved by ingest).
-- *Replay (D425):* ingest remembers each folded id in the same transaction that deletes it. A stale
-  upload of that id counts as a duplicate and contributes no new scoring days.
-- *Scores:* the day's strain uses de-duplicated heart rate and counts each session's muscular load once.
-  Before folding, copies can inflate `details.workouts`, listed distance and the training load's average-HR
-  fallback when heart-rate samples are absent (D321). The fold removes those extra entries and fallback
-  contributions. It uses the existing scoring constants and model version.
-- *Tests:* `TestSameWorkoutBoundary` (120 vs 121 s, start and end, both directions, 1 µs past),
-  `TestSameWorkoutOverlap` (50 vs 49 %, back to back, zero length), `TestFoldClustersKeepsBackToBackIntervals`
-  (the six 45-s intervals: nothing folded; each re-written once: six folds of one),
-  `TestFoldClustersReportersDay` (the reporter's 2026-10-20: 9 Garmin rows, 3 workouts, **6 folds**, a second
-  run folds nothing), `TestFoldClustersRules`, `TestFoldClustersCtx` (5,000 copies of one, a cancelled run).
+**Same source (fold, D146 and D427).** A source can rewrite a recording in Apple Health under a new
+HealthKit id. D146 finds candidate components using the same source and activity, starts and ends within
+120 seconds, and at least 50% overlap of the shorter workout. D427 permits a deletion only if every pair
+matches the rewrite fingerprint. Starts and ends can differ by at most one second and distances by at
+most one metre. Two missing distances match. A single missing distance or any pair outside the tolerances
+leaves the entire component intact. `ryft-session` workouts are excluded.
+
+The newest upload stays by `created_at`, with ties going to the higher id. Sync and the one-off correction
+apply the same rule under the account lock. Sync remembers folded ids and explicit HealthKit deletions
+(D425), so stale uploads do not add workouts or scoring days. A rescore follows the fold records when
+moving a Train session's rating to its selected workout. The fold can correct inflated workout counts,
+distance and training load's average-HR fallback (D321). The scoring model version is unchanged.
 
 **Different sources (hide, D147).** A watch and a second tracker (Apple Watch and Garmin, a watch and a phone
 app) that both recorded one run are one workout. Nothing is deleted; scoring sets `workouts.duplicate_of` to the

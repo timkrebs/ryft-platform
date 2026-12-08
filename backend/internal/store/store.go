@@ -293,6 +293,7 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		`DELETE FROM exercises WHERE user_id=$1`,
 		`DELETE FROM samples WHERE user_id=$1`,
 		`DELETE FROM sleep_segments WHERE user_id=$1`,
+		`DELETE FROM workout_deletions WHERE user_id=$1`,
 		`DELETE FROM workouts WHERE user_id=$1`,
 		`DELETE FROM daily_scores WHERE user_id=$1`,
 		`DELETE FROM devices WHERE user_id=$1`,

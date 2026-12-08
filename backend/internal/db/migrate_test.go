@@ -313,7 +313,7 @@ func TestMigrateSupabaseShape(t *testing.T) {
 	if err := Migrate(context.Background(), pool, quiet); err != nil {
 		t.Fatal(err)
 	}
-	tables := append([]string{"users", "devices", "samples", "sleep_segments", "workouts", "daily_scores",
+	tables := append([]string{"users", "devices", "samples", "sleep_segments", "workouts", "workout_folds", "workout_deletions", "daily_scores",
 		"deleted_users", "schema_migrations", "apple_tokens", "feature_flags", "push_tokens", "notifications_sent"},
 		append(append(trainTables, journalTables...), betaTables...)...)
 	for _, tbl := range tables {

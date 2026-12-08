@@ -316,19 +316,24 @@ func (m merger) run(res *MergeResult, namesStatus, namesLog func(string) bool) e
 		"same start, end, stage and source, or the same HealthKit id: to's kept")); err != nil {
 		return err
 	}
-	// The destination's workout identity wins whether it is live or already folded.
-	if err := add(m.move("workout_folds", `NOT EXISTS (SELECT 1 FROM workout_folds t WHERE t.user_id = $2 AND t.id = s.id)
-		AND NOT EXISTS (SELECT 1 FROM workouts t WHERE t.user_id = $2 AND t.id = s.id)`,
-		"same workout id: to's live workout or fold kept")); err != nil {
-		return err
+	// Merge the workout identities before moving live rows. An existing
+	// destination row or marker of the same kind wins. An id can be folded
+	// first and explicitly deleted later, so preserve both marker kinds.
+	for _, table := range []string{"workout_folds", "workout_deletions"} {
+		if err := add(m.move(table, `NOT EXISTS (SELECT 1 FROM `+table+` t WHERE t.user_id = $2 AND t.id = s.id)
+			AND NOT EXISTS (SELECT 1 FROM workouts t WHERE t.user_id = $2 AND t.id = s.id)`,
+			"same workout id: destination workout or matching marker kept")); err != nil {
+			return err
+		}
 	}
 	ratings, err := m.count(`SELECT count(*) FROM workout_ratings WHERE user_id = $1`, m.from)
 	if err != nil {
 		return fmt.Errorf("workout_ratings: %w", err)
 	}
 	if err := add(m.move("workouts", `NOT EXISTS (SELECT 1 FROM workouts t WHERE t.user_id = $2 AND t.id = s.id)
-		AND NOT EXISTS (SELECT 1 FROM workout_folds t WHERE t.user_id = $2 AND t.id = s.id)`,
-		"same workout id: to's live workout or fold kept")); err != nil {
+		AND NOT EXISTS (SELECT 1 FROM workout_folds t WHERE t.user_id = $2 AND t.id = s.id)
+		AND NOT EXISTS (SELECT 1 FROM workout_deletions t WHERE t.user_id = $2 AND t.id = s.id AND s.source <> 'ryft-session')`,
+		"same workout id: destination identity kept")); err != nil {
 		return err
 	}
 	// A rating follows its workout: the foreign key (user_id, workout_id) cascades the move above (ON UPDATE CASCADE,
