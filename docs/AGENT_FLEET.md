@@ -45,7 +45,7 @@ flowchart TB
 | Agent | Real-team role | Writes | Model | Typical trigger |
 | --- | --- | --- | --- | --- |
 | `platform-lead` | Tech lead | glue | session's | any brief spanning > 1 specialist |
-| `platform-architect` | Staff engineer | `docs/work`, `DECISIONS.md` | opus | new service/event/table family, repo layout, failure modes |
+| `platform-architect` | Staff engineer | `docs/work`, `docs/decisions/` | opus | new service/event/table family, repo layout, failure modes |
 | `api-contract-owner` | API owner | `docs/API.md` | sonnet | app request, shape/code/header change |
 | `backend-engineer` | Go engineer | `backend/` (not scoring, not migrations) | session's | handlers, store, events, notify, admin |
 | `scoring-scientist` | Data scientist | `internal/scoring`, `insights`, `behavior`, `SCORING.md` | opus | anything that moves a number |

@@ -1,12 +1,17 @@
+> New entries are files in [status/](status/) (`<yyyy-mm-dd>-<slug>.md`, RFT-213); `make status` prints them newest first, then this file.
+
 # RYFT platform — status
 
-## RFT-215 Pre-merge checks (2026-12-08, D428)
+## RFT-216 Workout copies (2026-12-08, D425–D427, migration 0108)
 
-- **Done.** The pre-merge check reads declared prerequisites and verifies production smoke consent,
-  new Secret Manager pins and containers, and migration and decision numbers. The PR template, deploy
-  preflight and [operator runbook](OPERATIONS.md#deploy-roll-back-rotate) point to the check.
-- **Owner.** Wire the documented launcher into the merge runner after this lands. Check and merge one PR
-  at a time, stop on a non-zero exit and use `gh pr merge <pr> --match-head-commit <sha>` with the checked SHA.
+- **Done.** Sync remembers folded workout ids and ignores stale re-uploads. The diagnostic SQL reports
+  counts by copy shape. The one-off Cloud Run job folds older copies and queues affected days for rescoring.
+- **Round 1.** Both fold paths require the rewrite fingerprint. Sync applies workout writes and deletions atomically, rescore follows folded ratings, and backfill skips deleted accounts.
+- **Round 4.** Sync and scoring serialize multi-workout writes with the account apply lock. A rating follows a
+  hidden recording to an unrated visible primary, including workouts without a Train session. Postgres regression
+  tests and the local stack smoke remain to be run.
+- **Owner.** Run the read-only counts in the Supabase SQL editor. After the green deploy applies 0108,
+  follow [Workout copies](OPERATIONS.md#workout-copies-rft-216) to dry-run, execute and delete the job.
 
 ## Plus and meal photos in the public beta (2026-12-08, D412–D420, migration 0107)
 
@@ -1212,9 +1217,9 @@ Nothing is applied, and no Terraform changes.
    and two `.terraform/`. Delete them by hand once you no longer need them:
    `rm -rf infra/aws`, from the repository root, after a look.
 
-**Open, no GCP successor yet (D246):**
-- a bulk rescore on Cloud Run (until then, `POST /v1/recompute` per account);
-- `learn-baselines` and `fold-workouts` as jobs;
+**Cloud Run follow-ups (D246):** [Rescoring](OPERATIONS.md#rescoring) and
+[Workout copies](OPERATIONS.md#workout-copies-rft-216) have one-off jobs. Open:
+- `learn-baselines` as a job;
 - an alert on a service that exits or panics;
 - runbooks for Cloud Run scaling and for adding a service.
 

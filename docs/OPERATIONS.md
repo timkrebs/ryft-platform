@@ -1826,7 +1826,7 @@ shows the cost.
    rule above fails. Keep the copy only as long as finding the cause takes, then step 5.
 5. **Tear it down.** In the copy: Project Settings → General → **Delete project**, then type its name. The
    organisation's project list shows production only. The next day, Billing → Usage shows the copy's
-   hours (cents). Note in STATUS.md the date, the backup's time, how long the restore took, and pass or
+   hours (cents). Note in a status fragment (`docs/status/`) the date, the backup's time, how long the restore took, and pass or
    stop. Don't note the counts: they are the beta's size.
 
    **Stop if** the delete fails, or the copy is still listed an hour later. Contact Supabase support the
@@ -1964,9 +1964,9 @@ token; it refreshes once). The key's own use and `admin second factor required` 
    only the policy **RYFT · Notices: feedback, admin access, connections** and the kind. Monitoring →
    Alerting → Incidents lists three, one per kind. Each closes by itself about 5 minutes after its
    line and only the opening is notified. If the subject shows `${metric.label.kind}` as written or
-   is empty, use the incident page to identify the kind and record the result in STATUS.md.
+   is empty, use the incident page to identify the kind and record the result in a status fragment (`docs/status/`).
 5. **Clean up:** in the admin tab, Feedback → the test report ("runbook 14a.9: …") → **Resolve**, then
-   **Sign out**. Note in STATUS.md the date and, per kind, the minutes from the line to the email.
+   **Sign out**. Note in a status fragment (`docs/status/`) the date and, per kind, the minutes from the line to the email.
 
 **Stop if** a kind's email hasn't come 15 minutes after its line. Look in this order:
 - **Its line** (3's `gcloud logging read`). No `admin signed in`: the serving api lacks it (the merge's
@@ -2664,6 +2664,20 @@ terraform -chdir=infra/gcp plan                      # No changes
 
 The way back is the PR reverted (0/1/0). The rules no longer evaluate the two paths, so their preview
 matches there stop being logged. Any other spelling of the path is inspected as before.
+
+### Decision numbers before a merge (RFT-213, RFT-215)
+
+`scripts/docs_fragments.sh check` checks decision heading and fragment formats and requires unique
+decision numbers across the legacy log and decision files. The PR's `docs-guard` compares its head
+with its merge base to preserve existing decision numbers and fragments, keep new entries in
+fragment files, and allow unchanged fragment text to move into the legacy logs in a fold.
+
+A PR's green check goes stale when main moves. RFT-215 runs `scripts/docs_fragments.sh check <tree>`
+on the merge of each open PR with main right before a merge. To check one PR by hand:
+
+```bash
+tree=$(git merge-tree --write-tree origin/main origin/<branch>) && scripts/docs_fragments.sh check "$tree"
+```
 
 ### Deploy, roll back, rotate
 
@@ -4269,6 +4283,55 @@ and `make cloudrun-check` refuses that combination. After its deploy:
 
 Undo: revert that PR, which sets both back together.
 
+## Workout copies (RFT-216)
+
+1. Run [workout_copies_counts.sql](../scripts/sql/workout_copies_counts.sql) in the Supabase SQL editor.
+   It returns aggregate counts of accounts, account-local days and extra visible recordings by pair shape.
+   The fingerprint matches split at 2026-11-05 00:00 UTC using the newer upload's creation time. The
+   ambiguous shape counts D146 candidate pairs outside the fingerprint. The maximum is the largest group
+   linked by D146 or D147 on one account's local day. The dry run evaluates every pair in each candidate
+   component and reports the groups that can actually be folded.
+2. Keep the production correction disabled until the reviewed matcher and sync ordering have deployed.
+   After `deploy.yml` succeeds and migration 0108 is live, create a one-off job from the live ingest
+   service image. Cloud Run sets `CLOUD_RUN_JOB`. The job uses ingest's database role and defaults to
+   enforcing consent.
+
+```bash
+P=ryftlab-prod R=europe-west1
+IMG=$(gcloud run services describe ingest --region=$R --project=$P --format='value(spec.template.spec.containers[0].image)')
+DBURL=$(gcloud run services describe ingest --region=$R --project=$P --format=json \
+  | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="DATABASE_URL") | .value')
+PWV=$(sed -n 's/.*name: db-password-ingest, key: "\([0-9]*\)".*/\1/p' deploy/run/ingest.yaml)
+gcloud run jobs create fold-workouts --region=$R --project=$P --image="$IMG" \
+  --service-account=ryft-ingest@ryftlab-prod.iam.gserviceaccount.com \
+  --set-env-vars="^|^DATABASE_URL=$DBURL|LOG_LEVEL=info" \
+  --set-secrets="PGPASSWORD=db-password-ingest:$PWV" \
+  --args=fold-workouts,-dry-run --max-retries=0 --task-timeout=3600s --cpu=1 --memory=512Mi
+gcloud run jobs execute fold-workouts --region=$R --project=$P --wait
+```
+
+3. In Logs Explorer, filter on `resource.type="cloud_run_job" AND resource.labels.job_name="fold-workouts"`.
+   Read the last application line, `would fold <n> workouts in <g> groups on <d> days of <a> of <N> accounts,
+   <m> ambiguous groups left intact, <s> skipped without consent, <t> skipped deleted, <f> failed`.
+   Days count distinct local start dates of the kept workouts per account. Review the dry-run counts,
+   including ambiguous groups and deleted-account skips, before running the correction with `-all`.
+   Proceed when there are zero failures.
+
+```bash
+gcloud run jobs update fold-workouts --region=$R --project=$P --args=fold-workouts,-all
+gcloud run jobs execute fold-workouts --region=$R --project=$P --wait
+```
+
+4. Read the corresponding `folded` summary. A failed account rolls back its changes and the job continues
+   with the other accounts. An execution with failures exits 1. Rerun the same execution command after
+   resolving the failure. Ingest's outbox sweep sends the queued work for rescoring. Delete the job when done.
+
+```bash
+gcloud run jobs delete fold-workouts --region=$R --project=$P --quiet
+```
+
+Use `-user` only for a local run. A local scoped run can print the date and count of each group.
+
 ## Rescoring
 
 **After a scoring rule or constant changed** (`SCORING.md`), history is rescored per account:
@@ -4671,7 +4734,7 @@ code = 'RYFT…'`).
 1. **Supabase → Authentication → Sign In / Providers → Email: *Confirm email* ON and *Secure email change* ON**
    (SUPABASE.md → checklist 3). With *Confirm email* off, Supabase marks a sign-up's address confirmed at once, and
    anyone who has a leaked link could sign up with the tester's address and redeem the code. Record the state you saw
-   and the date in STATUS.md.
+   and the date in a status fragment (`docs/status/`).
 2. **The api agrees:** the newest `invite binding` line says `state: ok` (read-only):
 
    ```bash
@@ -4837,7 +4900,7 @@ sixth condition notices each session begun, and not every use.
      # curl -s -X DELETE "$AUTH/factors/<id>" -H "apikey: $KEY" -H "Authorization: Bearer $TOKEN"
      unset TOKEN
      ```
-   Record the answer (status and `error_code`), the factor limit it ran under and the date in STATUS.md.
+   Record the answer (status and `error_code`), the factor limit it ran under and the date in a status fragment (`docs/status/`).
 4. **Grant the role and the row** with the two SQL statements above (as owner, by id).
 5. **Sign in again** on the page (the role is only in tokens issued after the update): password, then the code;
    the Invites list loads.
@@ -4992,8 +5055,8 @@ the user grants again in the app. A kept account's active grant stays (`consent:
 `revoked_at` later than `to`'s grant), do not merge until the user grants again under `to`.
 Merging the account with more scored days into the smaller one is refused (`409`) unless
 `--force`. A second run answers `404` (from is gone). Both accounts may have held copies of one
-workout under different ids; new syncs fold them on their own, but there is no Cloud Run runner for
-`ingest fold-workouts`, the one-off for what is already stored (D246). Afterwards, the person signs in the
+workout under different ids. A new sync folds copies in its scope. The [Workout copies job](#workout-copies-rft-216)
+can fold copies already stored. Afterwards, the person signs in the
 way the kept account uses; if both identities should open it, they link Apple to the
 email account in the app (Supabase **manual linking**, `SUPABASE.md`).
 
@@ -5996,7 +6059,7 @@ when supplied to the service, takes precedence over the image's commit stamp.
   retry lines), and a `bad event` line the number it could not decode, which the dead
   letter's `Ryft-Error` header kept as well. The logs and the dead-letter queues of that time
   kept 14 days, so all of it is gone 14 days after the deploy of this change
-  (`docs/STATUS.md` has the date).
+  (`make status` has the date).
 - **Recovery without a watch (0064, 0065; D291–D295, D298, D299), the two tables:** `recovery_checkins` (a morning check-in:
   bed and wake time, the two 1–10 ratings, soreness, and what was computed from them) and `workout_ratings` (a
   workout's session RPE) hold health data a user typed in. Retention: **account-bound, no age limit**: kept until

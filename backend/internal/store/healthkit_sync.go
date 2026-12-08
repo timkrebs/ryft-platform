@@ -84,21 +84,9 @@ func requireGrant(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model.C
 	return nil
 }
 
-// Moved is how WriteHealthKitRecords hands on the dates a moved workout left (D311): a workout re-sent under its
-// id with other times no longer counts where it was, so its old dates need scoring like a deletion's.
-type Moved struct {
-	Loc  *time.Location               // the user's tz; nil: moves are not looked for
-	Emit func(pgx.Tx, []string) error // runs in the write's transaction with the old dates (the outbox insert)
-}
-
-// WriteHealthKitRecords stores the request's device and records under the same
-// lock as consent withdrawal. A nil grant is reserved for explicit unenforced modes.
-// The local dates a moved workout left (its old start and end, the day after the
-// start, and the day before when a session sits on it: deleteWorkouts' days) are
-// queued and announced through moved.Emit in the same transaction, so they are
-// rescored even when the apply that follows fails and the re-sent request moves
-// nothing; they are returned for the response's days.
-func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant *model.Consent, req model.SyncRequest, moved Moved) (counts model.SyncCounts, movedDays []string, sourceErr, err error) {
+// WriteHealthKitRecords stores the device, samples and sleep under the consent lock.
+// ApplyHealthKit writes workouts with the deletions and fold in a second transaction.
+func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant *model.Consent, req model.SyncRequest) (counts model.SyncCounts, sourceErr, err error) {
 	err = s.healthKitTx(ctx, user, grant, func(tx pgx.Tx) error {
 		if err := touchDevice(ctx, tx, user, req.DeviceID, req.DeviceName, req.AppVersion, req.OSVersion); err != nil {
 			return fmt.Errorf("device: %w", err)
@@ -111,27 +99,57 @@ func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant
 		if counts.Sleep, err = upsertSleep(ctx, user, req.Sleep, run); err != nil {
 			return fmt.Errorf("sleep: %w", err)
 		}
-		if moved.Loc != nil {
-			if movedDays, err = movedWorkoutDays(ctx, tx, user, req.Workouts, moved.Loc); err != nil {
-				return fmt.Errorf("moved workouts: %w", err)
-			}
-		}
-		if counts.Workouts, err = upsertWorkouts(ctx, user, req.Workouts, run); err != nil {
-			return fmt.Errorf("workouts: %w", err)
-		}
-		if err := queueAndEmit(ctx, tx, user, movedDays, moved.Emit); err != nil {
-			return fmt.Errorf("moved workouts: %w", err)
-		}
-		// Device source metadata remains best effort. A savepoint keeps a failure
-		// from aborting storage of the health records.
-		if sources := SourcesOf(req.Samples, req.Sleep, req.Workouts); len(sources) > 0 {
-			sourceErr = pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
-				return upsertSources(ctx, savepoint, user, sources)
-			})
-		}
+		sourceErr = writeSyncSources(ctx, tx, user, SourcesOf(req.Samples, req.Sleep, nil))
 		return nil
 	})
 	return
+}
+
+// Source metadata remains best effort. A savepoint keeps its failure from aborting the sync.
+func writeSyncSources(ctx context.Context, tx pgx.Tx, user uuid.UUID, sources []SourceSeen) error {
+	if len(sources) == 0 {
+		return nil
+	}
+	return pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
+		return upsertSources(ctx, savepoint, user, sources)
+	})
+}
+
+// skipRemovedWorkouts keeps folded or explicitly deleted ids out of the replay’s
+// writes, touched days and fold scope. The input stays intact for response counts.
+func skipRemovedWorkouts(ctx context.Context, tx pgx.Tx, user uuid.UUID, in []model.Workout) ([]model.Workout, error) {
+	if len(in) == 0 {
+		return in, nil
+	}
+	ids := make([]uuid.UUID, 0, len(in))
+	for _, w := range in {
+		ids = append(ids, w.ID)
+	}
+	// An older image running during rollback may have reinserted a live workout.
+	rows, err := tx.Query(ctx, `SELECT id FROM workout_folds WHERE user_id=$1 AND id=ANY($2)
+		AND NOT EXISTS (SELECT 1 FROM workouts w WHERE w.user_id=workout_folds.user_id AND w.id=workout_folds.id)
+		UNION SELECT id FROM workout_deletions WHERE user_id=$1 AND id=ANY($2)`, user, ids)
+	if err != nil {
+		return nil, err
+	}
+	removed := make(map[uuid.UUID]bool)
+	var id uuid.UUID
+	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+		removed[id] = true
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(removed) == 0 {
+		return in, nil
+	}
+	eligible := make([]model.Workout, 0, len(in))
+	for _, w := range in {
+		if !removed[w.ID] {
+			eligible = append(eligible, w)
+		}
+	}
+	return eligible, nil
 }
 
 // movedWorkoutDays reads, in tx before the upsert, the stored times of the request's workouts and returns the
@@ -178,14 +196,14 @@ func movedWorkoutDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, in []model
 	return days.sorted(), nil
 }
 
-// ApplyHealthKit commits deletions, queue updates and the device cursor together.
-// Raw upserts already committed while the grant was active can be retried safely.
+// ApplyHealthKit commits workout upserts, explicit deletions, folding, queue and
+// outbox writes, and the device cursor together under the same grant and apply lock.
 func (s *Store) ApplyHealthKit(ctx context.Context, user uuid.UUID, grant *model.Consent, device uuid.UUID, cursor *model.HealthKitCursor, a Apply) (Applied, error) {
 	var out Applied
 	del := dedupeDeletions(a.Deleted)
 	err := s.healthKitTx(ctx, user, grant, func(tx pgx.Tx) error {
 		var err error
-		if len(a.Days) > 0 || len(a.Deleted) > 0 {
+		if len(a.Workouts) > 0 || len(a.Days) > 0 || len(a.Deleted) > 0 || a.DaysOf != nil || a.Fold != nil {
 			if out, err = applyLocked(ctx, tx, user, a, del); err != nil {
 				return err
 			}

@@ -24,7 +24,7 @@ either.
      turn on *Confirm email* and *Secure email change* (**security-critical** for invites bound to an email:
      with *Confirm email* off Supabase marks a sign-up's address confirmed at once, so anyone with a leaked invite link
      could register the tester's address and redeem the code; the api also reads `mailer_autoconfirm` from the public
-     auth settings and refuses bound invites while it is on, D159; record the state in STATUS.md before the first
+     auth settings and refuses bound invites while it is on, D159; record the state in a status fragment (`docs/status/`) before the first
      bound code). Under *Password*, set the
      minimum length to 10 and require letters and digits. Turn on *Leaked password
      protection* where the plan offers it.
@@ -72,7 +72,7 @@ either.
    **Security-critical for the admin page and for invites bound to an email** (D159, D162): *Confirm
    email* ON and *Secure email change* ON (Email accounts above), *Maximum enrolled factors* 1 and the
    V-MFA-1 check (Multi-factor above), and the Data API off (step 4). Record each state and the date in
-   STATUS.md before the role is granted or the first bound code is made. The api checks none of them for
+   a status fragment (`docs/status/`) before the role is granted or the first bound code is made. The api checks none of them for
    sign-in; its only reaction is that it refuses to create or redeem a bound invite while the project's
    `mailer_autoconfirm` is true or unknown (D159). Every one of them is yours to check.
 4. **Turn off the Data API** (Project Settings → Data API), or at least remove `public`

@@ -10,13 +10,14 @@ unset GITHUB_ACTIONS  # CI sets it; only the annotation case below turns it on
 fail() { echo "✗ decision_refs_test: $*" >&2; exit 1; }
 
 repo="$tmp/repo"
-mkdir -p "$repo/scripts" "$repo/docs" "$repo/backend/internal/x/testdata" "$repo/deploy"
-cp "$HERE/scripts/decision_refs.sh" "$repo/scripts/"
+mkdir -p "$repo/scripts" "$repo/docs/decisions" "$repo/backend/internal/x/testdata" "$repo/deploy"
+cp "$HERE/scripts/decision_refs.sh" "$HERE/scripts/docs_fragments.sh" "$repo/scripts/"
 cd "$repo"
 git init -q -b main; git config user.email t@example.com; git config user.name test
 {
   for n in $(seq 1 19); do printf '## D%s — Decision %s\n\nBody mentioning D%s.\n\n' "$n" "$n" "$n"; done
 } > docs/DECISIONS.md
+printf '## D20 — Fragment decision (2026-12-08)\n\nBody mentioning D20.\n' > docs/decisions/D20-x.md
 printf '// D1: linked.\n// D3–D5 and D6-D7 are ranges (en dash, hyphen); D8 stands alone.\npackage x\n' > backend/internal/x/x.go
 printf '// D17-18 has no second D.\npackage x\n' > backend/internal/x/z.go
 printf 'a: 1 # D10 is skipped but mentioned (stale)\nb: HD12 D120 ID13 #D1D1D1\n' > deploy/a.yaml
@@ -57,7 +58,8 @@ has 'warning: D16 (Decision 16) has no reference' "untracked files do not count"
 has 'warning: D10 is in scripts/decision_refs.skip .* but is mentioned in deploy/a.yaml' "a stale skip"
 for n in 1 3 4 5 6 7 8 17 18; do hasnt "warning: D$n " "D$n is mentioned (plain or in a range)"; done
 hasnt 'warning: D9 ' "D9 is skipped and unmentioned: quiet"
-has 'decision_refs: 7 of 19 decisions have no reference in code or config (2 skipped)' "summary"
+has 'warning: D20 (Fragment decision (2026-12-08)) has no reference' "a fragment is defined but is not its own reference"
+has 'decision_refs: 8 of 20 decisions have no reference in code or config (2 skipped)' "summary"
 hasnt '::warning' "no annotation outside GitHub Actions"
 
 # Same output on a second run; the order is by number.
@@ -71,22 +73,34 @@ has '^::warning title=decision references::' "annotation shape"
 
 # Everything linked or skipped: quiet, exit 0, also with --strict.
 { for n in 2 9 11 12 13 14 15 16; do echo "// D$n"; done; } > backend/internal/x/y.go
+printf 'D20 fragment decision without a code consequence\n' > scripts/decision_refs.skip
+run; [ "$rc" = 0 ] || fail "a skip for a fragment is accepted (rc=$rc): $(cat "$tmp/err")"
+hasnt 'warning: D20 ' "a skipped decision fragment needs no reference"
+printf '// D20\n' >> backend/internal/x/y.go
 printf '# nothing skipped\n' > scripts/decision_refs.skip
 git add -A -- . ':!deploy/untracked.txt'; git commit -qm second
 run --strict; [ "$rc" = 0 ] || fail "all linked: --strict exits 0 (rc=$rc): $(cat "$tmp/out")"
-has '0 of 19 decisions' "all linked"
+has '0 of 20 decisions' "all linked"
 hasnt 'warning' "all linked: no warning"
+printf '\n##  D21 — Noncanonical heading\n' >> docs/DECISIONS.md
+run; [ "$rc" = 0 ] || fail "a noncanonical heading still defines a decision (rc=$rc)"
+has 'warning: D21 (Noncanonical heading) has no reference' "a noncanonical heading is listed as defined"
+git checkout -q -- docs/DECISIONS.md
 
 # The script cannot work: exit 2, never "all linked".
 printf 'D2\n' > scripts/decision_refs.skip; run; [ "$rc" = 2 ] || fail "a skip line without a reason must exit 2 (rc=$rc)"
 grep -q "expected 'D<n> <reason>'" "$tmp/err" || fail "reasonless message: $(cat "$tmp/err")"
 printf 'D99 no such decision\n' > scripts/decision_refs.skip; run; [ "$rc" = 2 ] || fail "a skip for an unknown D must exit 2 (rc=$rc)"
-grep -q 'D99 has no entry' "$tmp/err" || fail "unknown D message: $(cat "$tmp/err")"
+grep -q 'D99 has no entry in docs/DECISIONS.md or docs/decisions/' "$tmp/err" || fail "unknown D message: $(cat "$tmp/err")"
 printf 'oops\n' > scripts/decision_refs.skip; run; [ "$rc" = 2 ] || fail "a malformed skip line must exit 2"
 printf '# empty\n' > scripts/decision_refs.skip
 run --bogus; [ "$rc" = 2 ] || fail "bad usage must exit 2"
 mv docs/DECISIONS.md docs/DECISIONS.md.off; run; [ "$rc" = 2 ] || fail "no DECISIONS.md must exit 2"; mv docs/DECISIONS.md.off docs/DECISIONS.md
-printf '# nothing here\n' > docs/DECISIONS.md; run; [ "$rc" = 2 ] || fail "no decision heading must exit 2"
+printf '# nothing here\n' > docs/DECISIONS.md; run
+[ "$rc" = 0 ] || fail "a fragment alone defines a decision (rc=$rc)"
+has '0 of 1 decisions' "only the fragment is defined"
+rm docs/decisions/D20-x.md
+run; [ "$rc" = 2 ] || fail "no decision heading must exit 2"
 git checkout -q -- docs/DECISIONS.md
 mkdir -p "$tmp/plain/scripts" "$tmp/plain/docs"; cp scripts/decision_refs.sh "$tmp/plain/scripts/"; cp docs/DECISIONS.md "$tmp/plain/docs/"
 rc=0; GIT_CEILING_DIRECTORIES="$tmp" "$tmp/plain/scripts/decision_refs.sh" >/dev/null 2>"$tmp/err" || rc=$?

@@ -239,21 +239,32 @@ func (g *goldenGen) workout(dev goldenDevice, activity string, w window, avgHR *
 	return x
 }
 
-// copyOf is the source writing w again under a new id (its k-th copy), the
-// end 30 s later per copy: a same-source copy the sync's fold removes (D146).
-// The copy's id is chosen above the original's, so "the most recently
-// uploaded copy" is the same one whether the fold decides by created_at or,
-// on a tie, by id.
-func (g *goldenGen) copyOf(w model.Workout, k int) model.Workout {
-	c := w
-	for n := 0; ; n++ {
-		c.ID = g.id("workout", w.Source, w.Start.UTC().Format(time.RFC3339), "resent", strconv.Itoa(k), strconv.Itoa(n))
-		if bytes.Compare(c.ID[:], w.ID[:]) > 0 {
-			break
+// rewriteLastWorkout creates exact rewrites of the last workout. Keep the end
+// of the previously selected copy so the scorer receives the same survivor
+// after D427 tightened the fold. All copies in the replay share a created_at.
+func (g *goldenGen) rewriteLastWorkout(count int) []model.Workout {
+	original := &g.workouts[len(g.workouts)-1]
+	replays := make([]model.Workout, count)
+	for k := range replays {
+		replays[k] = *original
+		for n := 0; ; n++ {
+			replays[k].ID = g.id("workout", original.Source, original.Start.UTC().Format(time.RFC3339), "resent", strconv.Itoa(k), strconv.Itoa(n))
+			if bytes.Compare(replays[k].ID[:], original.ID[:]) > 0 {
+				break
+			}
 		}
 	}
-	c.End = w.End.Add(time.Duration(k+1) * 30 * time.Second)
-	return c
+	winner := 0
+	for k := 1; k < len(replays); k++ {
+		if bytes.Compare(replays[k].ID[:], replays[winner].ID[:]) > 0 {
+			winner = k
+		}
+	}
+	original.End = original.End.Add(time.Duration(winner+1) * 30 * time.Second)
+	for k := range replays {
+		replays[k].End = original.End
+	}
+	return replays
 }
 
 // night is the usual night ending on day k's morning: to bed 22:45-23:40,
@@ -374,9 +385,9 @@ func goldenGarminUser(g *goldenGen) {
 			from := maxTime(g.at(k, 6, 45), wake.Add(10*time.Minute))
 			w := window{from, from.Add(goldenMin(g.between(45, 70)))}
 			avg := float64(g.between(128, 150))
-			ride := g.workout(garmin, "cycling", w, &avg)
+			g.workout(garmin, "cycling", w, &avg)
 			if k == 16 { // re-sent twice in one later sync: one fold removes two copies
-				g.resends = append(g.resends, g.copyOf(ride, 0), g.copyOf(ride, 1))
+				g.resends = append(g.resends, g.rewriteLastWorkout(2)...)
 			}
 			if wd == 0 { // Mondays: the ride's heart rate never reached Health, only its average
 				g.heart(garmin, wake, w.from, 2*time.Minute, 60, 86)
@@ -602,12 +613,12 @@ func goldenStrengthUser(g *goldenGen) {
 				if k == 23 {
 					g.late = append(g.late, g.record(watch, "strength", w, nil))
 				} else {
-					x := g.workout(watch, "strength", w, nil)
+					g.workout(watch, "strength", w, nil)
 					if k == 25 {
 						// Friday's workout is re-sent under a new id after the month was
 						// scored: the fold removes the copy that carries the session (and
 						// queues the day before), and the session moves to the new copy.
-						g.late = append(g.late, g.copyOf(x, 0))
+						g.late = append(g.late, g.rewriteLastWorkout(1)...)
 					}
 				}
 				if wd == 0 {

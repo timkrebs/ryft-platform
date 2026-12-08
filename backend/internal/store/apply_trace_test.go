@@ -18,8 +18,8 @@ import (
 
 // The statement trace of ApplySync (D145): the SQL a call sends, in order, per scenario,
 // recorded through a pgx query tracer and compared with testdata/applysync_trace.golden.
-// "Same SQL, same order, same transaction boundaries and the lock first" is the promise of
-// restructuring ApplySync into steps; this is where it is checked, not read off a diff.
+// The trace includes workout upserts and their explicit deletions in the same
+// transaction. Statements are recorded without values.
 // The text is the statement with its whitespace collapsed and the number of arguments;
 // values are not recorded (ids are random). BEGIN and COMMIT/ROLLBACK are part of it.
 //
@@ -43,6 +43,16 @@ func (s *sqlTrace) TraceQueryStart(ctx context.Context, _ *pgx.Conn, d pgx.Trace
 }
 
 func (*sqlTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*sqlTrace) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (s *sqlTrace) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, d pgx.TraceBatchQueryData) {
+	s.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: d.SQL, Args: d.Args})
+}
+
+func (*sqlTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 type traceScenario struct {
 	name  string
@@ -115,6 +125,14 @@ func traceScenarios() []traceScenario {
 			seedWorkout(t, pool, u, seedW{source: "Garmin", start: at})
 			return Apply{Days: []string{"2026-01-12"}, Fold: foldScope("Garmin", at)}
 		}, true},
+		{"upsert and delete the same workout before folding", func(t *testing.T, pool *pgxpool.Pool, u uuid.UUID) Apply {
+			seedWorkout(t, pool, u, seedW{source: "fixture", start: at})
+			b := uuid.New()
+			return Apply{
+				Workouts: []model.Workout{{ID: b, Activity: "running", Source: "fixture", Start: at, End: at.Add(time.Hour)}},
+				Deleted:  []model.DeletedRecord{del(model.DeletedWorkout, b)},
+			}
+		}, true},
 		{"deletions and fold together", func(t *testing.T, pool *pgxpool.Pool, u uuid.UUID) Apply {
 			copies(t, pool, u)
 			return Apply{Days: []string{"2026-01-09"}, Deleted: allKinds(t, pool, u), Fold: foldScope("Garmin", at)}
@@ -169,7 +187,10 @@ func TestApplySyncStatementTrace(t *testing.T) {
 			tr.mu.Lock()
 			tr.stmts = nil
 			tr.mu.Unlock()
-			_, _ = tst.ApplySync(ctx, u, a) // the failing scenarios fail on purpose
+			_, err := tst.ApplySync(ctx, u, a)
+			if wantError := strings.HasSuffix(sc.name, "(rollback)"); (err != nil) != wantError {
+				t.Fatalf("apply error = %v, want failure = %v", err, wantError)
+			}
 			tr.mu.Lock()
 			// Lock first, asserted here and not only by the golden (which RYFT_UPDATE_TRACE
 			// regenerates): the transaction begins, then the user's apply lock, then anything.

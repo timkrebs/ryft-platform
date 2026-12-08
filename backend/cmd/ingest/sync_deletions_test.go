@@ -969,10 +969,8 @@ func TestWorkoutMoveQueuesTheOldDates(t *testing.T) {
 		t.Errorf("re-send: days_touched %v, want %v", out.Days, want[2:])
 	}
 
-	// The write commits and the apply then fails (verify pass on #271, C1): the old dates were queued and announced
-	// by the write's own transaction, so they stay queued, and the identical re-send, which moves nothing, cannot
-	// lose them. The old workout runs 23:00 on D to 00:30 on D+2, so its end date is not the start + 24 h date and
-	// only the end-date rule queues it.
+	// The old workout runs 23:00 on D to 00:30 on D+2. A failed apply
+	// preserves the old row and queues nothing. The retry queues all its old dates.
 	t.Run("the apply fails, then the identical re-send", func(t *testing.T) {
 		f := newDelEnv(t)
 		oldStart := time.Date(d.Year(), d.Month(), d.Day(), 23, 0, 0, 0, time.UTC)
@@ -995,21 +993,11 @@ func TestWorkoutMoveQueuesTheOldDates(t *testing.T) {
 		if rec, _ := send(f.srv, request.body()); rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("%d %s, want 503 from the failing apply", rec.Code, rec.Body)
 		}
-		if f.count(`SELECT count(*) FROM workouts WHERE user_id = $1 AND id = $2 AND start_at = $3`, f.user.ID, w, newStart) != 1 {
-			t.Fatal("the write must have committed the moved workout")
+		if f.count(`SELECT count(*) FROM workouts WHERE user_id = $1 AND id = $2 AND start_at = $3`, f.user.ID, w, oldStart) != 1 {
+			t.Fatal("the failed apply must leave the workout at its original time")
 		}
-		if got := f.pendingDays(); strings.Join(got, ",") != strings.Join(old, ",") {
-			t.Errorf("after the failed apply: score_queue %v, want the old dates %v pending", got, old)
-		}
-		var payloads string
-		if err := f.pool.QueryRow(context.Background(), `SELECT coalesce(string_agg(payload::text, ' '), '') FROM outbox
-			WHERE user_id = $1 AND publisher = 'ingest' AND routing_key = 'ingested'`, f.user.ID).Scan(&payloads); err != nil {
-			t.Fatal(err)
-		}
-		for _, x := range old {
-			if !strings.Contains(payloads, x) {
-				t.Errorf("no ingested event names the old date %s: %s", x, payloads)
-			}
+		if len(f.pendingDays()) != 0 || f.count(`SELECT count(*) FROM outbox WHERE user_id=$1`, f.user.ID) != 0 {
+			t.Fatal("the failed apply must leave no queued days or events")
 		}
 
 		f.exec(`DROP TRIGGER test_apply_fails ON samples`)

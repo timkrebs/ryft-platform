@@ -1,3 +1,5 @@
+> New decisions are files in [decisions/](decisions/) (`D<n>-<slug>.md`, RFT-213). This file keeps D1–D420 as they were.
+
 # Decisions and discrepancies
 
 Where the engagement prompt (`CLAUDE_PROMPT.md`) and the code disagreed, the prompt
@@ -2899,7 +2901,7 @@ sent, and whether a second account shares its phone.
 
 ## D146 — The same-source fold lives in ingest, not scoring
 
-- **Rule:** two workouts of one user with the same `source` (the name; `workouts` stores no bundle id, so the
+- **Original rule (deletion narrowed by D427):** two workouts of one user with the same `source` (the name; `workouts` stores no bundle id, so the
   brief's bundle-id key is not available), the same `activity`, `|Δstart| ≤ 120 s` and `|Δend| ≤ 120 s`, **and an
   overlap of at least 50 % of the shorter one** are one workout (connected components, so a chain of copies is
   one). The overlap clause is the code review's: without it, six 45-second interval workouts a minute apart, which
@@ -2924,7 +2926,7 @@ sent, and whether a second account shares its phone.
   `ryft_workouts_folded_total{reason="same_source"}`.
 - **Cost caps:** at most `MaxWorkouts` workouts per request (`422`), the fold is skipped above a row count in scope
   (`ryft_workouts_fold_skipped_total`), and the clustering checks its context.
-- **Accepted risk, ties:** copies that arrive new in one request share a `created_at` (one transaction), so the
+- **Accepted risk, ties (re-upload behavior superseded by D425):** copies that arrive new in one request share a `created_at` (one transaction), so the
   higher id is kept. If Health later deletes exactly that object while still holding the other, the next sync's
   deletion removes the last row and the other copy returns with the next upload of it. This needs both copies
   alive in Health at the same anchor, which a rewriting source does not do.
@@ -12918,44 +12920,55 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   requirement under the existing flag locks. An ineligible grant receives the existing consent error for
   that step. Keep rollout at 0 % until privacy 2026-12-17 is in force and its version is deployed.
 
-## D428 — Steps before a merge are declared in the PR body and checked by a read-only script (2026-12-08)
+## D425 — Remember folded and explicitly deleted workout ids (2026-12-08)
 
-- **Context.** The privacy merge reached deploy before the smoke account had consented to the new version.
-  The Plus cutover also needed a Secret Manager container before its merge.
-- **Rule.** The PR body declares `none` or steps of kind `smoke-consent`, `secret-version`, `secret`,
-  `repo-variable`, `merged` or `confirm` in one `premerge` block. The check runs fixed read-only probes
-  and displays the accompanying owner commands when steps fail. The commands in the PR body are text.
-- **Derived checks.** Compare the PR tree with its merge base for new secret version pins, including the
-  rendered Sentry pin, and new secret containers. Compare added migration and decision numbers with main and
-  the other open PRs, and check for duplicates in the PR. Every merge deploys and every deploy runs the
-  preflight, so the check always requires consent to the exact version the merge will deploy. The deploy
-  preflight still checks consent before migration and rollout.
-- **`confirm` is the owner's tick.** Nothing can tell the owner's edit of a PR body from an agent's (both use the
-  owner's GitHub account), so a ticked `confirm` is an assertion, not a proof. Only the owner ticks it; an agent
-  writes `- [ ] confirm …` and never ticks it. Prefer a kind with a probe whenever one fits.
-- **Read-only, as the preflight is.** The consent read mints a Google ID token of `ryft-smoke` (an IAM audit
-  entry) and calls `GET /v1/me`, which, like every authenticated request, updates the smoke account's
-  `users.last_seen_at` at most once per 5 minutes. That is the deploy preflight's own path; nothing else is
-  written. Secret reads are metadata (`describe`), never `versions access`.
-- **Its own configuration.** Only `PREMERGE_*` names are read (`PREMERGE_REPO`, `PREMERGE_GCP_PROJECT`,
-  `PREMERGE_GCP_PROJECT_NUMBER`, `PREMERGE_API_URL`, `PREMERGE_INGEST_URL`, `PREMERGE_SMOKE_TOKEN`).
-  Drop `API_URL`, `INGEST_URL`, `SMOKE_*` and `GCP_PROJECT` left in the shell by a smoke against another
-  stack. The report header names the API host and the project the checker used.
-- **Secret Manager identity.** Keep `CLOUDSDK_CONFIG` and `CLOUDSDK_ACTIVE_CONFIG_NAME` for the login and
-  replace other inherited `CLOUDSDK_*` settings. Pin the Secret Manager endpoint to
-  `https://secretmanager.googleapis.com/`, the universe to `googleapis.com` and the project to the configured
-  project. Each describe reply must carry the exact resource name under the expected project number.
-  Versions must also be `ENABLED`. Read the number from `origin/main:deploy/run/config.env` unless
-  `PREMERGE_GCP_PROJECT_NUMBER` is set. A missing or invalid number blocks the secret probes.
-- **Launcher and head pin.** Fetch `origin main` and verify the checker exists before extracting it into
-  a temporary file. Run it only if the extraction succeeds and the file is non-empty. Pass its exit status
-  back to the caller. Stop if the subject PR's ref cannot be fetched or verified, or if its head or base
-  disagrees with the PR view. The runner checks and merges one PR at a time. It stops on a non-zero check
-  and uses `gh pr merge <pr> --match-head-commit <sha>` with the same pinned SHA.
-- **Main snapshot.** Fetch `main` again before reporting success. If it moved, refresh the open PR list
-  and rerun every check, declared and derived, once against the new SHA. Discard all results from the
-  earlier SHA, including the consent read. If `main` moves again, stop and ask the operator to rerun.
-- **Trust and failure.** Run the check and its smoke helper from `origin/main` and treat PR content as data.
-  The PR body's own command is printed under its own label, never as one of the check's `run:` lines.
-  Redact account UUIDs and long numeric IDs and strip control characters from the log. An unreadable head
-  for another open PR blocks a PR that adds a migration or decision number.
+- **Context.** A stale page could reinsert a removed workout id with a fresh `created_at`, making it win a later
+  fold over the current recording. An explicit deletion can also reach the server before the original upload.
+- **Rule.** Migration 0108 keys both `workout_folds` and `workout_deletions` by account and removed id. Both fold
+  paths record the kept id with the delete. Sync records each distinct named workout deletion, including an
+  absent id, and excludes live `ryft-session` workouts. Under the apply lock, sync skips folded and explicitly
+  deleted ids before looking up moved days or upserting workouts, and reports them in `ignored.workouts.duplicate`.
+  The same grant-checked transaction upserts workouts, applies and records deletions, folds confirmed copies, and
+  commits the affected days and outbox. A page may upload and then delete the same id.
+- **Why two tables.** A fold records a successor for rescore to find the Train session's rating, including across
+  successive folds. Scoring follows at most 64 links and stops at a repeated id or the first live workout.
+  An explicit deletion has no successor. Separate records keep those meanings and the service
+  grants distinct. A fold keeps the newest upload among confirmed copies. Its mapping survives later folds and
+  deletions, superseding D146's replay fallback.
+- **Lifecycle.** Both tables are account-owned and cascade on account erasure. The eraser also explicitly clears
+  deletion records. Merge transfers the records and gives precedence to the destination on conflicts. The
+  records are personal data under Art. 15. The self-service export omits them, and an on-request answer includes
+  them. Rollback re-pins the previous images and leaves 0108 in place. If an older image reinserted a folded id
+  during rollback, sync can update the live workout while it exists. An explicitly deleted id is excluded
+  from uploads and fold candidates even if an older image reinserted its row.
+
+## D426 — Run the workout fold as a counts-only Cloud Run job (2026-12-08)
+
+- **Rule.** After 0108 deploys, the owner runs the counts-only diagnostic and the dry run using the live ingest
+  image before running the correction. Enumeration excludes restored accounts with a deletion tombstone. Every
+  run, including a scoped or read-only run, checks the tombstone again under the account apply lock before
+  reading workouts and checks consent when required. Real folds commit deletions, records, queue and outbox
+  together. The job reports a failed account by position, continues with other accounts and exits 1 on failure.
+- **Workout writes.** Sync, the fold, standalone upserts, and scoring's duplicate and session passes take
+  the account apply lock before any workout row locks. Batch upserts and locking reads order rows by start
+  and id. Scoring locks the workouts before it repoints ratings. When a workout is hidden, an unrated visible
+  primary takes its rating, even without a Train session. If several hidden recordings are rated, the lowest
+  workout id supplies the rating. Other ratings stay where they are. Rating saves use the same account lock.
+- **Output.** The summary counts copies, confirmed groups, account-local start days, affected and total accounts,
+  ambiguous groups left intact, consent skips, deleted-account skips and failures. Cloud Run output is counts
+  only. A local `-user` run can print the date and count of each confirmed group. Failures use a fixed reason
+  or a SQLSTATE. Output omits identifiers.
+
+## D427 — Require the observed rewrite fingerprint for a destructive fold (2026-12-08)
+
+- **Rule.** D146's same-source, same-activity, 120-second start and end window and 50% overlap identify candidate
+  components. Sync and the correction may delete an older workout only when every pair in the component
+  matches the observed rewrite fingerprint. The source and activity must agree, the start and end may each differ
+  by at most one second, and the distance may differ by at most one metre. Both distances may be missing.
+  A supplied distance and a missing distance fail the fingerprint. `ryft-session` rows remain excluded.
+- **Why.** The three tight tolerances allow the timestamp and distance rounding of a recorded rewrite. A real
+  workout can share its start with another and still cover a different duration or distance. A recording
+  that overlaps two adjacent workouts cannot join them into one deletion group. Any pair that fails the
+  fingerprint leaves the entire component intact, with no fold records. Sync counts ambiguous components in
+  its fold metric and the job counts them in its summary. Sync reads a 120-second margin to detect ambiguous
+  groups at the edge of its scope and folds only groups wholly in scope. The scoring model version stays the same.

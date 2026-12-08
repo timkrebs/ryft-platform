@@ -23,25 +23,25 @@ func TestPlanFoldQueuesEveryDateTheRemovedCopyOverlaps(t *testing.T) {
 	older, newer := uuid.New(), uuid.New()
 	rows := []foldRow{
 		{Copy: workoutdup.Copy{ID: older, Source: "W", Activity: "hiking", Start: start, End: end, CreatedAt: start}},
-		{Copy: workoutdup.Copy{ID: newer, Source: "W", Activity: "hiking", Start: start.Add(30 * time.Second), End: end, CreatedAt: start.Add(time.Hour)}},
+		{Copy: workoutdup.Copy{ID: newer, Source: "W", Activity: "hiking", Start: start.Add(time.Second), End: end, CreatedAt: start.Add(time.Hour)}},
 	}
-	groups, days, drop, err := planFold(context.Background(), rows, berlin)
+	plan, err := planFold(context.Background(), rows, FoldScope{}, berlin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(groups) != 1 || !slices.Equal(drop, []uuid.UUID{older}) {
-		t.Fatalf("groups %v drop %v, want one group dropping the older upload", groups, drop)
+	if len(plan.Groups) != 1 || !slices.Equal(plan.drop, []uuid.UUID{older}) {
+		t.Fatalf("groups %v drop %v, want one group dropping the older upload", plan.Groups, plan.drop)
 	}
-	if want := []string{"2026-03-28", "2026-03-29", "2026-03-30"}; !slices.Equal(days, want) {
-		t.Errorf("days = %v, want %v", days, want)
+	if want := []string{"2026-03-28", "2026-03-29", "2026-03-30"}; !slices.Equal(plan.days, want) {
+		t.Errorf("days = %v, want %v", plan.days, want)
 	}
 
 	// With a session on the removed copy the day before joins them.
 	rows[0].hasSession = true
-	if _, days, _, err = planFold(context.Background(), rows, berlin); err != nil {
+	if plan, err = planFold(context.Background(), rows, FoldScope{}, berlin); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"2026-03-27", "2026-03-28", "2026-03-29", "2026-03-30"}; !slices.Equal(days, want) {
-		t.Errorf("with a session: days = %v, want %v", days, want)
+	if want := []string{"2026-03-27", "2026-03-28", "2026-03-29", "2026-03-30"}; !slices.Equal(plan.days, want) {
+		t.Errorf("with a session: days = %v, want %v", plan.days, want)
 	}
 }

@@ -547,14 +547,19 @@ jobs:
           persist-credentials: false
       - name: Files have no hidden line breaks, controls, invisible characters, symlinks, BOM or banned names
         run: ./scripts/check_bytes.sh
-      # D-numbers in docs/DECISIONS.md that no source or config file mentions and scripts/decision_refs.skip does not
+      # D-numbers in docs/DECISIONS.md and docs/decisions/ that no source or config file mentions and the skip list does not
       # excuse: one ::warning annotation, the list in the log. Here, not in `lint`: this job has no path filter, so a
-      # PR that only edits docs/DECISIONS.md (or the skip list) runs it, and a renumbered D shows up on the PR that
+      # PR that only edits decisions (or the skip list) runs it, and a renumbered D shows up on the PR that
       # did it instead of on someone else's Go PR. It needs only git and awk. Exit 0 on warnings, so it never fails
       # the job; it fails only when the script cannot work (which would also turn ci-ok red on main, and so stop
       # deploy.yml; the PR's own run catches it first). `--strict` is the later promotion to a failure.
       - name: Decisions are referenced from code, or skipped with a reason (warnings only)
         run: ./scripts/decision_refs.sh
+      # A docs-only PR runs this too. Its checkout is the merge result, so a number taken on
+      # main meanwhile shows up here. On main a clash turns ci-ok red and stops deploy.yml,
+      # as a duplicate migration version does.
+      - name: Decision numbers are unique; decision files and status fragments are well formed
+        run: ./scripts/docs_fragments.sh check
 
   manifests:
     needs: [changes]
@@ -906,6 +911,26 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: ./scripts/golden_guard.sh "$BASE_SHA"
 
+  # Protect the legacy logs and keep fragment entries, allowing an exact transfer in a fold.
+  # Warnings apply only to PRs on the RFT-213 list whose merge base predates the script.
+  docs-guard:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: New decisions and status entries go in fragment files
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: ./scripts/docs_fragments.sh guard "$BASE_SHA" "$HEAD_SHA" "$PR_NUMBER"
+
   # The required check on main (with pr-title), and what deploy.yml waits for on a push to main.
   # Skipped checks are fine, failed or cancelled ones are not; if `changes` itself fails,
   # everything behind it is skipped and this is red. A new check job is one more entry in `needs`.
@@ -913,7 +938,7 @@ jobs:
     # always(), not !cancelled(): a cancelled run must still report (red), because a skipped
     # required check counts as passing for branch protection.
     if: always()
-    needs: [changes, bytes, test, pooler, lint, vulns, topology, migrations, smoke, manifests, terraform, web-checks, web-e2e, secrets, golden-guard]
+    needs: [changes, bytes, test, pooler, lint, vulns, topology, migrations, smoke, manifests, terraform, web-checks, web-e2e, secrets, golden-guard, docs-guard]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
