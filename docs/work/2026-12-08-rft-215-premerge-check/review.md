@@ -66,3 +66,13 @@ signed-in email — fixed, emails redacted, test; (3) `this`/`retired` in secret
   main's SHA before success; if moved, rerun once against the new main; fail if it moves again.
 - [medium] Secret Manager probes inherit gcloud endpoint overrides. Direction: pin the production endpoint and
   verify the returned resource name is under `projects/<prod number>/secrets/…`; regression for an override.
+
+## Codex r2 (fix-only review of 78618175..45ed22d5, 2026-12-08)
+- [medium] The main rerun can pass on stale prerequisites: declared results were kept from the old SHA (a declared
+  secret stays green after `main` loses `GCP_PROJECT_NUMBER`), and consent was cached by policy version alone (a
+  smoke identity rotated at the same version passes on the old account's consent). Direction (head architect): no
+  per-blob invalidation; the rerun starts from scratch, every declared and derived check against the new SHA, no
+  result kept (consent included). Fixed: `evaluate(main)` re-lists PRs, clears the consent results, runs declared
+  and derived probes. Tests: the harmless advance now reads consent twice; same-policy smoke identity change
+  (second account withdrawn → ✗); declared `secret` whose project number disappears on main (→ ✗). The old logic
+  fails the suite.

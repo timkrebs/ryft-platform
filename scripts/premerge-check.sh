@@ -262,7 +262,7 @@ def policy(ref):
     return value
 
 
-consent_results = {}  # version -> None (done) or the reason: one mint per version per run
+consent_results = {}  # version -> None (done) or the reason: one read per version per evaluation
 
 
 @lru_cache(maxsize=None)
@@ -636,24 +636,31 @@ def run(argv):
     if len(argv) == 2 and head != argv[1]:
         stop(1, f"premerge #{pr_number}: current head {head} does not match the pinned head")
 
-    others, issues = open_prs(pr)
+    declared_error = None
     try:
         declared = declared_steps(pr["body"])
+    except Unreadable as error:
+        declared = []
+        declared_error = str(error)
+
+    def evaluate(main):
+        consent_results.clear()
+        others, issues = open_prs(pr)
         # The PR body's own command is text from the PR: printed under its own label, never as "run:", so
         # nothing reading the log mistakes it for one of this script's instructions.
         declared_reports = [step(f"{kind} {label}", lambda: probe(kind, args, box, main), BODY + hint)
                             for kind, label, args, box, hint in declared]
-    except Unreadable as error:
-        declared_reports = [("declared steps", str(error), [declared_hint])]
-    reports = declared_reports + derived(main, head, others, issues)
+        if declared_error is not None:
+            declared_reports.append(("declared steps", declared_error, [declared_hint]))
+        return declared_reports + derived(main, head, others, issues)
 
+    reports = evaluate(main)
     if not any(reason for _, reason, _ in reports):
         try:
             latest = fetch_main()
             if latest != main:
-                output(f"premerge #{pr_number}: main moved during the check; rerunning derived checks against origin/main")
-                others, issues = open_prs(pr)
-                reports = declared_reports + derived(latest, head, others, issues)
+                output(f"premerge #{pr_number}: main moved during the check; rerunning every check against origin/main")
+                reports = evaluate(latest)
                 if fetch_main() != latest:
                     stop(1, f"premerge #{pr_number}: main moved again during the check; rerun the check")
         except Unreadable as error:

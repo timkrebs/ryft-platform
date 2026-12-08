@@ -12953,8 +12953,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   disagrees with the PR view. The runner checks and merges one PR at a time. It stops on a non-zero check
   and uses `gh pr merge <pr> --match-head-commit <sha>` with the same pinned SHA.
 - **Main snapshot.** Fetch `main` again before reporting success. If it moved, refresh the open PR list
-  and rerun the derived checks once against the new snapshot. Reuse the smoke consent result for a policy
-  version already checked during the run. If `main` moves again, stop and ask the operator to rerun.
+  and rerun every check, declared and derived, once against the new SHA. Discard all results from the
+  earlier SHA, including the consent read. If `main` moves again, stop and ask the operator to rerun.
 - **Trust and failure.** Run the check and its smoke helper from `origin/main` and treat PR content as data.
   The PR body's own command is printed under its own label, never as one of the check's `run:` lines.
   Redact account UUIDs and long numeric IDs and strip control characters from the log. An unreadable head

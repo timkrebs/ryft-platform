@@ -2768,7 +2768,8 @@ pr='<pr>' sha='<sha>'
 
 The check stops if it cannot verify the PR's fetched head or if the open PR list disagrees with its head
 or base. Before reporting success, it fetches `main` again. If `main` moved, it refreshes the open PR list
-and reruns the derived checks once. If `main` moves again, rerun the check. The runner stops on any
+and reruns every check, declared and derived, once against the new SHA. It discards all results from the
+earlier SHA, including the consent read. If `main` moves again, rerun the check. The runner stops on any
 non-zero exit and uses `gh pr merge <pr> --match-head-commit <sha>` with the same pinned SHA.
 
 The PR body carries exactly one block (the template has it), `none` or one step per line, each with the

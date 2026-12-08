@@ -81,10 +81,17 @@ class API(BaseHTTPRequestHandler):
         if self.path != "/v1/me" or self.headers.get("Authorization") != "Bearer fixture-smoke-bearer":
             self.send_error(401)
             return
-        version = (root / "consent").read_text().strip()
+        queue = root / "consent-queue"
+        entries = queue.read_text().splitlines(keepends=True) if queue.exists() else []
+        if entries:
+            subject, version = entries[0].split()
+            queue.write_text("".join(entries[1:]))
+        else:
+            subject = "68e9d178-1731-4a05-aa3d-2efe7ef66b5a"
+            version = (root / "consent").read_text().strip()
         with (root / "consent-reads").open("a") as calls:
             calls.write("read\n")
-        body = {"id": "68e9d178-1731-4a05-aa3d-2efe7ef66b5a",
+        body = {"id": subject,
                 "consent": None if version == "withdrawn" else {"policy_version": version},
                 "tz": "UTC", "beta_access": True}
         if version == "error":
@@ -480,7 +487,16 @@ git commit -qm 'fixture competing PR merged'
 just_merged=$(git rev-parse HEAD)
 git commit -qm 'fixture harmless advance' --allow-empty
 advance_once=$(git rev-parse HEAD)
-git commit -qm 'fixture first repeat advance' --allow-empty
+rotated_smoke_id=00000000-0000-4000-8000-000000000001
+printf 'SMOKE_USER_ID=%s\n' "$rotated_smoke_id" >> deploy/run/config.env
+git commit -qam 'fixture smoke identity change'
+changed_identity=$(git rev-parse HEAD)
+sed '/^GCP_PROJECT_NUMBER=/d' deploy/run/config.env > "$tmp/config"
+mv "$tmp/config" deploy/run/config.env
+git commit -qam 'fixture project number removed'
+removed_project_number=$(git rev-parse HEAD)
+git checkout -q "$advance_once" -- deploy/run/config.env
+git commit -qm 'fixture first repeat advance'
 advance_first=$(git rev-parse HEAD)
 git commit -qm 'fixture second repeat advance' --allow-empty
 advance_second=$(git rev-parse HEAD)
@@ -492,19 +508,45 @@ head=$(publish 8)
 printf '%s\n' "$just_merged" > "$tmp/main-advances"
 expect 1 '0108 is already on origin/main' 8
 check_line 'D108 is already on origin/main'
-check_line 'rerunning derived checks against origin/main'
+check_line 'main moved during the check; rerunning every check against origin/main'
 
 start_pr
 head=$(publish 8)
 printf '%s\n' "$advance_once" > "$tmp/main-advances"
 : > "$tmp/consent-reads"
 expect 0 'premerge #8: all 5 steps done' 8
-check_line 'rerunning derived checks against origin/main'
-[ "$(cat "$tmp/consent-reads")" = read ] || fail 'the rerun read the same consent version twice'
+check_line 'main moved during the check; rerunning every check against origin/main'
+[ "$(grep -cx read "$tmp/consent-reads")" = 2 ] || fail 'expected two consent reads after a harmless advance'
 
+# Main rotates the smoke identity at the same policy version. The declared and derived checks share each read.
+declared '- smoke-consent 2026-12-08' '  run: record consent'
+printf '%s\n' "$changed_identity" > "$tmp/main-advances"
+printf '%s %s\n' 68e9d178-1731-4a05-aa3d-2efe7ef66b5a 2026-12-08 \
+  "$rotated_smoke_id" withdrawn > "$tmp/consent-queue"
+: > "$tmp/consent-reads"
+expect 1 '✗ smoke consent 2026-12-08' 8
+check_line 'main moved during the check; rerunning every check against origin/main'
+check_line '✗ smoke-consent 2026-12-08'
+check_line 'the smoke account has no consent for 2026-12-08'
+[ "$(grep -cx read "$tmp/consent-reads")" = 2 ] || fail 'expected one shared consent read per main snapshot'
+echo 2026-12-08 > "$tmp/consent"
+: > "$tmp/consent-queue"
+
+# Main loses the project number used to verify a declared secret container.
+declared '- secret new-secret' '  run: create the container'
+unset PREMERGE_GCP_PROJECT_NUMBER
+echo projects/111111111111/secrets/new-secret > "$tmp/container"
+printf '%s\n' "$removed_project_number" > "$tmp/main-advances"
+expect 1 '✗ secret new-secret' 8
+check_line 'main moved during the check; rerunning every check against origin/main'
+check_line 'GCP_PROJECT_NUMBER is missing or invalid in deploy/run/config.env'
+echo 2026-12-08 > "$tmp/consent"
+: > "$tmp/consent-queue"
+
+declared none
 printf '%s\n' "$advance_first" "$advance_second" > "$tmp/main-advances"
 expect 1 'main moved again during the check; rerun the check' 8
-check_line 'rerunning derived checks against origin/main'
+check_line 'main moved during the check; rerunning every check against origin/main'
 
 # Make every real pin new relative to the fixture base and compare the describe requests
 # to the pins in the real renderer's output (including the generated Sentry pin).
