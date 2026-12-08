@@ -26,17 +26,98 @@ heading_parser='
     sub(/^0+/, "", n)
     return n == "" ? "0" : n
   }
-  function heading(text, raw, row,    digits, rest) {
-    if (!match(text, /^D[0-9]+/)) return 0
-    digits = substr(text, 2, RLENGTH - 1)
-    rest = substr(text, RLENGTH + 1)
-    if (rest ~ /^[A-Za-z0-9_]/) return 0
+  function run_width(text, start, marker,    width) {
+    width = 1
+    while (substr(text, start + width, 1) == marker) width++
+    return width
+  }
+  function closing_backticks(text, start, width,    tail) {
+    tail = substr(text, start)
+    while (match(tail, /`+/)) {
+      if (RLENGTH == width) return start + RSTART - 1
+      start += RSTART + RLENGTH - 1
+      tail = substr(text, start)
+    }
+    return 0
+  }
+  function closing_delimiter(text, start, open, close_char,    depth, i, c, width, end) {
+    depth = 1
+    for (i = start + 1; i <= length(text); i++) {
+      c = substr(text, i, 1)
+      if (c == "\\") i++
+      else if (c == "`" && open == "[") {
+        width = run_width(text, i, c)
+        end = closing_backticks(text, i + width, width)
+        i = (end ? end : i) + width - 1
+      } else if (c == open) depth++
+      else if (c == close_char && --depth == 0) return i
+    }
+    return 0
+  }
+  function inline_text(text,    out, i, c, width, end, angle, label, label_end, dest) {
+    for (i = 1; i <= length(text); i++) {
+      c = substr(text, i, 1)
+      if (c == "\\" && i < length(text)) {
+        out = out substr(text, ++i, 1)
+      } else if (c == "`") {
+        width = run_width(text, i, c)
+        end = closing_backticks(text, i + width, width)
+        if (end) out = out substr(text, i + width, end - i - width)
+        else out = out substr(text, i, width)
+        i = (end ? end : i) + width - 1
+      } else if (c == "*" || c == "_") {
+        width = run_width(text, i, c)
+        if (c == "_" && i > 1 && substr(text, i - 1, 1) ~ /[A-Za-z0-9]/ &&
+            substr(text, i + width, 1) ~ /[A-Za-z0-9]/)
+          out = out substr(text, i, width)
+        i += width - 1
+      } else if (c == "<" && (end = index(substr(text, i + 1), ">"))) {
+        angle = substr(text, i + 1, end - 1)
+        if (angle ~ /[:@]/ && angle !~ /[[:space:]]/) {
+          out = out angle
+          i += end
+        } else if (angle ~ /^[A-Za-z\/!?]/) i += end
+        else out = out c
+      } else if (c == "[" || (c == "!" && substr(text, i + 1, 1) == "[")) {
+        label = i + (c == "!")
+        label_end = closing_delimiter(text, label, "[", "]")
+        dest = label_end ? substr(text, label_end + 1, 1) : ""
+        if (dest == "(") end = closing_delimiter(text, label_end + 1, "(", ")")
+        else if (dest == "[") end = closing_delimiter(text, label_end + 1, "[", "]")
+        else end = 0
+        if (end) {
+          out = out inline_text(substr(text, label + 1, label_end - label - 1))
+          i = end
+        } else out = out c
+      } else out = out c
+    }
+    return out
+  }
+  function visible_text(text) {
+    text = inline_text(text)
+    sub(/^[[:space:]]+/, "", text)
+    sub(/[[:space:]]+$/, "", text)
+    return text
+  }
+  function decision_digits(text) {
+    if (!match(text, /^D[0-9]+/) || substr(text, RLENGTH + 1, 1) ~ /[A-Za-z0-9_]/) return ""
+    return substr(text, 2, RLENGTH - 1)
+  }
+  function heading(text, raw, row,    visible, digits, rest, source_prefix, source_title) {
+    visible = visible_text(text)
+    digits = decision_digits(visible)
+    if (digits == "") return 0
+    rest = substr(visible, length(digits) + 2)
     sub(/^[ \t]*(—|–|-|:)?[ \t]*/, "", rest)
     sub(/[ \t]+$/, "", rest)
     heading_number = number(digits)
     heading_title = rest
     heading_line = row
-    heading_canonical = (rest != "" && raw == "## D" heading_number " — " rest)
+    source_prefix = "D" heading_number " — "
+    source_title = substr(text, length(source_prefix) + 1)
+    heading_canonical = (source_title ~ /^[^[:space:]]/ && source_title ~ /[^[:space:]]$/ &&
+                         raw == "## " source_prefix source_title)
+    if (heading_canonical) heading_title = source_title
     return 1
   }
   function reset_headings() {
@@ -87,7 +168,7 @@ heading_parser='
     if (!paragraph_line && text !~ /^[ \t]/) {
       paragraph = text
       paragraph_line = row
-    } else if (paragraph_line && paragraph ~ /^D[0-9]+([^A-Za-z0-9_]|$)/) {
+    } else if (paragraph_line && decision_digits(visible_text(paragraph)) != "") {
       sub(/^[ \t]+/, "", text)
       paragraph = paragraph " " text
     }
@@ -227,56 +308,48 @@ archive_diff() {
     die "cannot read changes to $3"
 }
 
-# The added non-blank lines must partition into whole fragments. Number the head archive's non-blank
-# lines so a transfer can cross a blank line, but cannot include an unchanged line of archive text.
+# Match the head archive in order, either transferring a whole fragment or keeping the next base line.
+# Try each placement because identical text can belong to the base archive or to a fragment.
 fold_archive() {
   awk '
-    function covers(start, remaining,    i, file, size, offset) {
-      if (!remaining) return 1
-      for (i = 3; i < ARGC; i++) {
-        file = ARGV[i]
-        if (used[file]) continue
-        size = lengths[file]
-        for (offset = 0; offset < size; offset++) {
-          if (added[start + offset] != fragment[file, offset + 1] ||
-              positions[start + offset] != positions[start] + offset) break
+    function recovers_base(head_pos, base_pos, remaining,    i, file, size, offset) {
+      for (; head_pos <= head_count; head_pos++) {
+        for (i = 4; remaining && i < ARGC; i++) {
+          file = ARGV[i]
+          size = lengths[file]
+          if (used[file] || head_pos + size - 1 > head_count) continue
+          for (offset = 0; offset < size; offset++)
+            if (head_lines[head_pos + offset] != fragment[file, offset + 1]) break
+          if (offset != size) continue
+          used[file] = 1
+          if (recovers_base(head_pos + size, base_pos, remaining - 1)) return 1
+          used[file] = 0
         }
-        if (offset != size) continue
-        used[file] = 1
-        if (covers(start + size, remaining - 1)) return 1
-        used[file] = 0
+        if (base_pos > base_count || head_lines[head_pos] != base_lines[base_pos]) return 0
+        base_pos++
       }
-      return 0
+      return base_pos > base_count && !remaining
     }
-    FILENAME == ARGV[1] {
-      if ($0 !~ /^[[:space:]]*$/) archive_line[FNR] = ++nonblank
-      next
-    }
-    FILENAME == ARGV[2] {
+    FILENAME == ARGV[3] {
       if (/^(old mode|new mode|deleted file mode|new file mode) /) changed = 1
-      if (/^@@ /) {
-        row = substr($3, 2) + 0
-        in_hunk = 1
-      } else if (in_hunk && /^-/ && !/^-[[:space:]]*$/) {
-        changed = 1
-      } else if (in_hunk && /^\+/) {
-        if (row in archive_line) {
-          positions[++count] = archive_line[row]
-          added[count] = $0
-        }
-        row++
-      } else if (in_hunk && /^ /) {
-        row++
-      }
       next
     }
-    $0 !~ /^[[:space:]]*$/ { fragment[FILENAME, ++lengths[FILENAME]] = "+" $0 }
+    {
+      sub(/\r$/, "")
+      if ($0 ~ /^[[:space:]]*$/) next
+      # Force string comparisons, including for lines such as 01 and 1.
+      line = " " $0
+      if (FILENAME == ARGV[1]) base_lines[++base_count] = line
+      else if (FILENAME == ARGV[2]) head_lines[++head_count] = line
+      else fragment[FILENAME, ++lengths[FILENAME]] = line
+    }
     END {
-      for (i = 3; i < ARGC; i++) {
+      for (i = 4; i < ARGC; i++) {
         if (!lengths[ARGV[i]]) changed = 1
         total += lengths[ARGV[i]]
       }
-      print (!changed && total == count && covers(1, ARGC - 3)) ? 1 : 0
+      print (!changed && head_count - total == base_count + 0 &&
+             recovers_base(1, 1, ARGC - 4)) ? 1 : 0
     }
   ' "$@"
 }
@@ -370,9 +443,11 @@ guard() {
   } < "$scratch/legacy-changes"
 
   if [ "$fold" = 1 ]; then
-    local decision_transfers=("$scratch/head-decisions" "$scratch/decision-diff")
-    local status_transfers=("$scratch/head-status" "$scratch/status-diff")
+    local decision_transfers=("$scratch/base-decisions" "$scratch/head-decisions" "$scratch/decision-diff")
+    local status_transfers=("$scratch/base-status" "$scratch/head-status" "$scratch/status-diff")
     local i
+    git show "$mb:docs/STATUS.md" 2>/dev/null > "$scratch/base-status" ||
+      die 'cannot read docs/STATUS.md at the merge base'
     git show "$head:docs/STATUS.md" 2>/dev/null > "$scratch/head-status" ||
       die 'cannot read docs/STATUS.md at the head'
     archive_diff "$mb" "$head" docs/STATUS.md > "$scratch/status-diff"

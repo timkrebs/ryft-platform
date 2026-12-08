@@ -69,7 +69,10 @@ insert_heading() {
   INSERT_HEADING=$1 awk 'NR == 4 { print ""; print ENVIRON["INSERT_HEADING"]; print "" } { print }' docs/DECISIONS.md > "$tmp/amended"
   mv "$tmp/amended" docs/DECISIONS.md
 }
-for heading in '##  D2 — Extra space' $'##\tD2 — Tab' ' ## D2 — Indent' '### D2 — Level three' $'D2 — Setext\n---'; do
+# shellcheck disable=SC2016  # Markdown spans shown literally.
+for heading in '##  D2 — Extra space' $'##\tD2 — Tab' ' ## D2 — Indent' '### D2 — Level three' $'D2 — Setext\n---' \
+  '## **D2** — Bold duplicate (2026-12-08)' '## *D2* — Italic' '## `D2` — Code span' '## [D2](#d2) — Link' \
+  '## <b>D2</b> — HTML bold' '## <span id="x">D2</span> — HTML span'; do
   insert_heading "$heading"
   run check; expect 1 'not a canonical decision heading: write ## D<n> — <title> (<yyyy-mm-dd>)'
   has 'docs/DECISIONS.md line 5'
@@ -86,6 +89,32 @@ has "$tmp/headings"$'\t3\t2\t0\tAlso a heading'
 [ "$(awk 'END { print NR }' "$tmp/out")" = 2 ] || fail 'expected exactly two heading records'
 run headings - < "$tmp/headings"; expect 0 $'-\t1\t2\t1\tCanonical'
 run headings < "$tmp/headings"; expect 0 $'-\t3\t2\t0\tAlso a heading'
+# shellcheck disable=SC2016  # Markdown spans shown literally.
+printf '%s\n' \
+  '## **D420** — Bold (2026-12-08)' \
+  '## D2 — Canonical with `code` and [link](#link) (2026-12-08)' \
+  '## ![D2](path(foo)) — Image' \
+  '## [D2][ref] — Reference' \
+  '## [D2][] — Collapsed reference' \
+  '## <D2> — Angle brackets' \
+  '## __D2__ — Underscores and \*literal\*' \
+  '## ``D2`` — Double backticks' \
+  '' '**\D2** — Setext' 'with continuation and [link](#link)' '---' \
+  '## <b>D420</b> — HTML (2026-12-08)' \
+  '## <https://x.de> D2' \
+  '## <!-- hidden -->D2 — <https://x.de> <a@example.invalid> < 3 >' > "$tmp/headings"
+run headings "$tmp/headings"; expect 0 "$tmp/headings"$'\t1\t420\t0\tBold (2026-12-08)'
+has "$tmp/headings"$'\t2\t2\t1\tCanonical with `code` and [link](#link) (2026-12-08)'
+has "$tmp/headings"$'\t3\t2\t0\tImage'
+has "$tmp/headings"$'\t4\t2\t0\tReference'
+has "$tmp/headings"$'\t5\t2\t0\tCollapsed reference'
+hasnt "$tmp/headings"$'\t6\t'
+has "$tmp/headings"$'\t7\t2\t0\tUnderscores and *literal*'
+has "$tmp/headings"$'\t8\t2\t0\tDouble backticks'
+has "$tmp/headings"$'\t10\t2\t0\tSetext with continuation and link'
+has "$tmp/headings"$'\t13\t420\t0\tHTML (2026-12-08)'
+hasnt "$tmp/headings"$'\t14\t'
+has "$tmp/headings"$'\t15\t2\t0\thttps://x.de a@example.invalid < 3 >'
 
 decision 2 >> docs/DECISIONS.md
 commit "duplicate in a snapshot"
@@ -106,14 +135,23 @@ run check "$symlink"; expect 1 'docs/decisions/D6-link.md: expected a regular fr
 
 mkdir "$tmp/shims"
 real_git=$(command -v git)
+real_awk=$(command -v awk)
 cat > "$tmp/shims/git" <<'EOF'
 #!/usr/bin/env bash
 if [ "$1" = archive ] && [ "${FAIL_ARCHIVE:-}" = yes ]; then exit 70; fi
 if [ "$1" = show ] && [ "$2" = "${FAIL_SHOW:-}" ]; then exit 70; fi
 exec "$REAL_GIT" "$@"
 EOF
-chmod +x "$tmp/shims/git"
-PATH="$tmp/shims:$PATH" REAL_GIT=$real_git FAIL_ARCHIVE=yes run check "$base"
+cat > "$tmp/shims/awk" <<'EOF'
+#!/usr/bin/env bash
+if [ "${FAIL_FOLD:-}" = yes ] && [[ ${2-} == */base-status && ${3-} == */head-status ]]; then
+  printf '1\n'
+  exit 70
+fi
+exec "$REAL_AWK" "$@"
+EOF
+chmod +x "$tmp/shims/git" "$tmp/shims/awk"
+PATH="$tmp/shims:$PATH" REAL_GIT=$real_git REAL_AWK=$real_awk FAIL_ARCHIVE=yes run check "$base"
 expect 2 'cannot extract the documentation tree with git archive'
 
 bad_name=$'docs/decisions/Bad::name\n::error::extra.md'
@@ -205,6 +243,12 @@ reset_pr
 insert_heading '##  D2 — Duplicate with extra space'
 commit "insert a duplicate in the middle"; guard; expect 1 'new decisions are files'
 reset_pr
+insert_heading '## **D2** — Bold duplicate (2026-12-08)'
+commit "insert a bolded duplicate in the middle"; guard; expect 1 'new decisions are files'
+reset_pr
+insert_heading '## <b>D2</b> — HTML bold'
+commit "insert an HTML-formatted duplicate in the middle"; guard; expect 1 'new decisions are files'
+reset_pr
 printf 'New status.\n' >> docs/STATUS.md
 commit "edit status"; guard; expect 1 'docs/STATUS.md is not edited any more'
 run guard main HEAD 345; expect 1 'docs/STATUS.md is not edited any more'
@@ -242,11 +286,18 @@ fold() {
 }
 reset_pr; fold
 commit "fold fragments"; guard; expect 0 'notice: fold'
-PATH="$tmp/shims:$PATH" REAL_GIT=$real_git FAIL_SHOW="$base:docs/decisions/D5-x.md" guard
+PATH="$tmp/shims:$PATH" REAL_GIT=$real_git REAL_AWK=$real_awk FAIL_SHOW="$base:docs/decisions/D5-x.md" guard
 expect 2 'cannot read docs/decisions/D5-x.md at the merge base'
 hasnt 'notice: fold'
-PATH="$tmp/shims:$PATH" REAL_GIT=$real_git FAIL_SHOW="$base:docs/DECISIONS.md" guard
+PATH="$tmp/shims:$PATH" REAL_GIT=$real_git REAL_AWK=$real_awk FAIL_SHOW="$base:docs/DECISIONS.md" guard
 expect 2 'cannot read docs/DECISIONS.md at the merge base'
+hasnt 'notice: fold'
+PATH="$tmp/shims:$PATH" REAL_GIT=$real_git REAL_AWK=$real_awk FAIL_SHOW="$base:docs/STATUS.md" guard
+expect 2 'cannot read docs/STATUS.md at the merge base'
+hasnt 'notice: fold'
+PATH="$tmp/shims:$PATH" REAL_GIT=$real_git REAL_AWK=$real_awk FAIL_FOLD=yes guard
+expect 2 'cannot verify transfers to docs/STATUS.md'
+hasnt 'notice: fold'
 reset_pr
 git show HEAD:docs/decisions/D5-x.md | sed '/^$/d' >> docs/DECISIONS.md
 printf '%s' "$(git show HEAD:docs/status/2026-12-07-x.md)" >> docs/STATUS.md
@@ -268,6 +319,66 @@ reset_pr; fold
 sed '/^Old entry\.$/d' docs/STATUS.md > "$tmp/amended"
 mv "$tmp/amended" docs/STATUS.md
 commit "fold and remove existing status text"; guard; expect 1 'docs/STATUS.md is not edited any more'
+hasnt 'notice: fold'
+reset_pr; fold
+git add -A
+git update-index --chmod=+x docs/STATUS.md
+git restore --worktree docs/STATUS.md
+git commit -qm "fold and change the archive mode"
+guard; expect 1 'docs/STATUS.md is not edited any more'
+hasnt 'notice: fold'
+
+git checkout -q -B shared-heading-base "$base"
+fragment Same 2026-12-07 > docs/status/2026-12-07-x.md
+{
+  git show "$base:docs/STATUS.md" | sed -n '1,2p'
+  fragment Same 2026-12-07 | sed 's/Done\.$/Archived./'
+  printf '\n'
+  fragment Another 2026-12-06
+} > docs/STATUS.md
+commit "archive begins with a heading shared by a status fragment"
+for placement in prepend middle; do
+  git checkout -q -B shared-heading-fold shared-heading-base
+  awk -v placement="$placement" '
+    (placement == "prepend" && NR == 3) || (placement == "middle" && /^## Another /) {
+      while (getline line < "docs/status/2026-12-07-x.md") print line
+      print ""
+    }
+    { print }
+  ' docs/STATUS.md > "$tmp/amended"
+  mv "$tmp/amended" docs/STATUS.md
+  rm docs/status/2026-12-07-x.md
+  commit "fold a fragment with a shared heading ($placement)"
+  run guard shared-heading-base HEAD; expect 0 'notice: fold'
+done
+
+git checkout -q -B repeated-fragment-base "$base"
+{
+  git show "$base:docs/STATUS.md" | sed -n '1,2p'
+  git show "$base:docs/status/2026-12-07-x.md"
+  printf '\n## Another entry\n\n1\n'
+} > docs/STATUS.md
+fragment Latest 2026-12-08 > docs/status/2026-12-08-y.md
+commit "archive already contains a copy of the fragment"
+git checkout -q -b repeated-fragment-fold
+git show HEAD:docs/status/2026-12-08-y.md >> docs/STATUS.md
+git show HEAD:docs/status/2026-12-07-x.md | awk '{ printf "%s\r\n", $0 }' >> docs/STATUS.md
+rm docs/status/2026-12-07-x.md docs/status/2026-12-08-y.md
+commit "fold two fragments, including a second occurrence with CRLF"
+run guard repeated-fragment-base HEAD; expect 0 'notice: fold'
+sed 's/^1$/01/' docs/STATUS.md > "$tmp/amended"
+mv "$tmp/amended" docs/STATUS.md
+commit "fold and change a numeric archive line"
+run guard repeated-fragment-base HEAD; expect 1 'docs/STATUS.md is not edited any more'
+hasnt 'notice: fold'
+
+git checkout -q -B empty-fragment-base "$base"
+printf ' \t\r\n' > docs/status/2026-12-07-x.md
+commit "base with a blank status fragment"
+empty_base=$(git rev-parse HEAD)
+rm docs/status/2026-12-07-x.md
+commit "delete a blank status fragment"
+run guard "$empty_base" HEAD; expect 1 'docs/status/2026-12-07-x.md was deleted'
 hasnt 'notice: fold'
 
 git checkout -q -B old-pr "$before"
