@@ -99,8 +99,19 @@ func TestFoldWorkoutsAllIsRequiredForTheDestructiveRun(t *testing.T) {
 	if got := f.count(`SELECT count(*) FROM workouts`); got != before {
 		t.Fatalf("the refused run folded: %d rows, was %d", got, before)
 	}
-	if out, code := f.fold("", "-dry-run"); code != 0 || !strings.Contains(out, o.a3.String()) {
+	out, code := f.fold("", "-dry-run")
+	if code != 0 {
 		t.Fatalf("dry-run over every account needs no -all: exit %d:\n%s", code, out)
+	}
+	for _, id := range []uuid.UUID{f.user.ID, o.u1.ID, o.u2.ID, o.a1, o.a2, o.a3, o.b1, o.b2,
+		o.lone, o.garmin, o.sess1, o.sess2, o.ride, o.x, o.y} {
+		if strings.Contains(out, id.String()) {
+			t.Fatal("dry-run output includes a fixture account or workout id")
+		}
+	}
+	const want = "would fold 4 workouts in 3 groups on 3 days of 2 of 3 accounts, 1 skipped without consent, 0 failed\n"
+	if out != want {
+		t.Errorf("dry-run output = %q, want %q", out, want)
 	}
 	if got := f.count(`SELECT count(*) FROM workouts`); got != before {
 		t.Fatalf("dry run folded: %d rows, was %d", got, before)
