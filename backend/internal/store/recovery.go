@@ -354,7 +354,7 @@ func (s *Store) PutCheckin(ctx context.Context, user uuid.UUID, grant *model.Con
 		if err != nil {
 			return err
 		}
-		if _, err := rescoreRange(ctx, tx, user, ru, date, addDays(date, checkinHistoryDays), now, score, pilot); err != nil {
+		if _, err := s.rescoreRange(ctx, tx, user, ru, date, addDays(date, checkinHistoryDays), now, score, pilot); err != nil {
 			return err
 		}
 		list, err := readCheckins(ctx, tx, user, ru.loc, date, date, pilot)
@@ -392,7 +392,7 @@ func (s *Store) DeleteCheckin(ctx context.Context, user uuid.UUID, date string, 
 		if err != nil {
 			return err
 		}
-		_, err = rescoreRange(ctx, tx, user, ru, date, addDays(date, checkinHistoryDays), now, score, pilot)
+		_, err = s.rescoreRange(ctx, tx, user, ru, date, addDays(date, checkinHistoryDays), now, score, pilot)
 		return err
 	})
 }
@@ -421,7 +421,7 @@ func (s *Store) RescoreStaleCheckins(ctx context.Context, user uuid.UUID, versio
 		if err != nil {
 			return err
 		}
-		n, err = rescoreRange(ctx, tx, user, ru, *from, *to, now, score, pilot)
+		n, err = s.rescoreRange(ctx, tx, user, ru, *from, *to, now, score, pilot)
 		return err
 	})
 	return n, err
@@ -442,7 +442,7 @@ type storedCheckin struct {
 // rescoreRange computes the check-ins with wake days in [from, through] from their reports and what is around them,
 // and writes the derived columns that changed (never updated_at: that is the report's). Each reads the check-ins of
 // the 14 days before it, so it runs oldest first. It returns how many rows it wrote.
-func rescoreRange(ctx context.Context, tx pgx.Tx, user uuid.UUID, ru recoveryUser, from, through string, now time.Time, score CheckinScorer, pilot bool) (int, error) {
+func (s *Store) rescoreRange(ctx context.Context, tx pgx.Tx, user uuid.UUID, ru recoveryUser, from, through string, now time.Time, score CheckinScorer, pilot bool) (int, error) {
 	rows, err := tx.Query(ctx, `SELECT c.wake_date::text, c.bedtime, c.wake_time, c.tz_offset_sec, c.perceived_sleep_quality,
 		c.perceived_freshness, c.soreness, c.sleep_duration_min, c.recovery_score, c.components, c.acute_drop,
 		coalesce(c.drop_reason, ''), c.confounders, c.model_version
@@ -478,7 +478,7 @@ func rescoreRange(ctx context.Context, tx pgx.Tx, user uuid.UUID, ru recoveryUse
 	}
 	var n2r map[string]checkinN2RDay
 	if pilot {
-		n2r, err = checkinN2R(ctx, tx, user, addDays(from, -1), addDays(through, -1), now)
+		n2r, err = s.checkinN2R(ctx, tx, user, addDays(from, -1), addDays(through, -1), now)
 		if err != nil {
 			return 0, err
 		}
@@ -488,21 +488,8 @@ func rescoreRange(ctx context.Context, tx pgx.Tx, user uuid.UUID, ru recoveryUse
 		if c.date < from {
 			continue
 		}
-		f := CheckinFacts{Date: c.date, Report: c.rep, SleepBaseMin: ru.sleepBaseMin, SleepBaseSource: ru.sleepBaseSource,
-			Journal: journal[addDays(c.date, -1)]}
-		for k := 1; k <= checkinHistoryDays; k++ {
-			if p, ok := byDate[addDays(c.date, -k)]; ok {
-				f.Prior = append(f.Prior, [2]int{p.rep.Quality, p.rep.Freshness})
-			}
-		}
-		for k := 1; k <= checkinPriorNights; k++ {
-			day := addDays(c.date, -k)
-			if night, ok := nights[day]; ok {
-				f.PriorNights = append(f.PriorNights, night)
-			} else if p, ok := byDate[day]; ok {
-				f.PriorNights = append(f.PriorNights, PriorNight{Bedtime: p.rep.Bedtime, Wake: p.rep.WakeTime, TZOffsetSec: p.rep.TZOffsetSec})
-			}
-		}
+		f := checkinFactsFor(c, ru, byDate, nights)
+		f.Journal = journal[addDays(c.date, -1)]
 		if yesterday, ok := n2r[addDays(c.date, -1)]; ok {
 			f.N2R, f.N2RTags = yesterday.score, yesterday.tags
 		}
@@ -533,6 +520,24 @@ func rescoreRange(ctx context.Context, tx pgx.Tx, user uuid.UUID, ru recoveryUse
 		wrote++
 	}
 	return wrote, nil
+}
+
+func checkinFactsFor(c storedCheckin, ru recoveryUser, byDate map[string]storedCheckin, nights map[string]PriorNight) CheckinFacts {
+	f := CheckinFacts{Date: c.date, Report: c.rep, SleepBaseMin: ru.sleepBaseMin, SleepBaseSource: ru.sleepBaseSource}
+	for k := 1; k <= checkinHistoryDays; k++ {
+		if p, ok := byDate[addDays(c.date, -k)]; ok {
+			f.Prior = append(f.Prior, [2]int{p.rep.Quality, p.rep.Freshness})
+		}
+	}
+	for k := 1; k <= checkinPriorNights; k++ {
+		day := addDays(c.date, -k)
+		if night, ok := nights[day]; ok {
+			f.PriorNights = append(f.PriorNights, night)
+		} else if p, ok := byDate[day]; ok {
+			f.PriorNights = append(f.PriorNights, PriorNight{Bedtime: p.rep.Bedtime, Wake: p.rep.WakeTime, TZOffsetSec: p.rep.TZOffsetSec})
+		}
+	}
+	return f
 }
 
 func jsonEqual(a, b []byte) bool {
@@ -630,14 +635,14 @@ type checkinN2RDay struct {
 
 // checkinN2R is the live N2R of the days in [from, to] with the stored check-ins' bedtimes applied (D293),
 // by day, rounded as the check-in's n2r part reads it. Empty for an account without an N2R profile.
-func checkinN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string, now time.Time) (map[string]checkinN2RDay, error) {
+func (s *Store) checkinN2R(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string, now time.Time) (map[string]checkinN2RDay, error) {
 	p, err := readN2RProfile(ctx, tx, user, false)
 	if err != nil || p == nil {
 		return nil, err
 	}
 	// The check-ins are the point here, whatever the flag says: a save cannot happen while it is off, and a delete
 	// rescoring the later ones uses what is stored.
-	h, err := readN2RHistoryWith(ctx, tx, user, *p, from, to, now, true)
+	h, err := readN2RHistoryWith(ctx, tx, user, *p, from, to, now, true, s.PrivacyPolicyVersion)
 	if err != nil {
 		return nil, err
 	}

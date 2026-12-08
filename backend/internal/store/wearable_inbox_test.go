@@ -36,9 +36,9 @@ func newLeaseFixture(t *testing.T) leaseFixture {
 	for _, account := range []uuid.UUID{owner, other} {
 		f.exec(t, "UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1", account)
 		f.check(t, st.GrantConsent(ctx, account, relayPolicyFixture, nil))
-		_, err := st.PutN2RProfile(ctx, account, model.N2RProfile{Sex: "male", BodyMassKG: 70, ExpectedBedtime: "23:00"})
+		_, err := st.PutN2RProfile(ctx, account, nil, model.N2RProfile{Sex: "male", BodyMassKG: 70, ExpectedBedtime: "23:00"})
 		f.check(t, err)
-		_, err = st.PutCoachingGoal(ctx, account, f.goal, now, GoalProfilePrecondition{})
+		_, err = st.PutCoachingGoal(ctx, account, nil, f.goal, now, GoalProfilePrecondition{})
 		f.check(t, err)
 	}
 	f.link(t, owner)
@@ -140,7 +140,7 @@ func TestWearableLeaseControls(t *testing.T) {
 		old := f.claim(t, f.now)
 		_, err := f.st.DeleteCoachingGoal(f.ctx, f.owner, GoalProfilePrecondition{})
 		f.check(t, err)
-		_, err = f.st.PutCoachingGoal(f.ctx, f.owner, f.goal, f.now, GoalProfilePrecondition{})
+		_, err = f.st.PutCoachingGoal(f.ctx, f.owner, nil, f.goal, f.now, GoalProfilePrecondition{})
 		f.check(t, err)
 		f.link(t, f.owner)
 		f.enqueue(t)

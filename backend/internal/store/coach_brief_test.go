@@ -15,7 +15,7 @@ func TestReadCoachBriefNutritionServesTheSamePlan(t *testing.T) {
 	r.flag(t, true)
 	ctx := t.Context()
 	st, user := r.st, r.athlete
-	if _, err := st.PutCoachingFeedback(ctx, user, r.day, model.CoachingFeedback{IntakeComplete: true, Fasting: true}, r.now); err != nil {
+	if _, err := st.PutCoachingFeedback(ctx, user, nil, r.day, model.CoachingFeedback{IntakeComplete: true, Fasting: true}, r.now); err != nil {
 		t.Fatal(err)
 	}
 	frozen := r.capture(t)

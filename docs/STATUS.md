@@ -1,6 +1,6 @@
 # RYFT platform — status
 
-## Privacy 2026-12-17 beta draft (2026-12-08, D407–D408, web D29)
+## Privacy 2026-12-17 beta draft (2026-12-08, D407–D409, web D29)
 
 - The EN and DE beta drafts have their own permalinks and draft banners. The published English alias and the
   configured consent version are 2026-12-08. The draft's naming entries take effect only after publication
@@ -8,6 +8,14 @@
 - Review round 1 binds Nutrition pilot processing to the current naming grant. The daily brief requires current
   health-data consent, and guardrail delivery checks the admitting grant for each attempt. The drafts describe
   guardrail retention, the operator's meal-photo access export, feature availability and saved crash-report choices.
+- Review round 2 locks pilot writes against withdrawal and holds the guardrail grant through each
+  APNs request write. The published policy still enables meal-only scoring. Brief and day recommendations
+  derive recovery without retained N2R when the pilot is closed. The API and scoring worker use the
+  configured serving policy for draft-only processing, including offline rescores.
+- Verification for PR #345 round 2: `go vet` and `go test ./...` pass locally, including the HTTP/2
+  guardrail tests over an in-memory connection. The database-backed regressions and the notification-role
+  migration test run in CI (no local Postgres in the review session). Migration 0106 skips 0105, which the
+  open PRs #344 and #346 both claim. Whichever of them merges second needs a renumber.
 - Open before publication: match the GPS, Bluetooth, C2, Garmin and M12 disclosures to the beta build, review
   the legal checklist, and add 2026-12-17 to the app's naming lists. The publish steps are in D407 and the
   [legal checklist](../web/docs/LEGAL_CHECKLIST.md). D407, not D397: the recognition-memory branch holds D397–D406.

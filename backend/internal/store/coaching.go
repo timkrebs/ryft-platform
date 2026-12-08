@@ -122,7 +122,7 @@ func (s *Store) CoachingGoal(ctx context.Context, user uuid.UUID) (*model.GoalPr
 
 // PutCoachingGoal enrolls an adult account or replaces its goal settings.
 // On ErrGoalProfileChanged it returns the current profile, if any.
-func (s *Store) PutCoachingGoal(ctx context.Context, user uuid.UUID, p model.GoalProfile, at time.Time, condition GoalProfilePrecondition) (*model.GoalProfile, error) {
+func (s *Store) PutCoachingGoal(ctx context.Context, user uuid.UUID, grant *model.Consent, p model.GoalProfile, at time.Time, condition GoalProfilePrecondition) (*model.GoalProfile, error) {
 	if !periodization.ValidProfile(p) {
 		return nil, nutrition.ErrInvalid
 	}
@@ -135,6 +135,9 @@ func (s *Store) PutCoachingGoal(ctx context.Context, user uuid.UUID, p model.Goa
 	}
 	var out *model.GoalProfile
 	err = s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
 		if current, err := condition.check(ctx, tx, user); err != nil {
 			out = current
 			return err
@@ -203,7 +206,7 @@ func (s *Store) DeleteCoachingGoal(ctx context.Context, user uuid.UUID, conditio
 }
 
 // PutCoachingFeedback validates and replaces feedback for one local day.
-func (s *Store) PutCoachingFeedback(ctx context.Context, user uuid.UUID, date string, f model.CoachingFeedback, at time.Time) (model.CoachingFeedback, error) {
+func (s *Store) PutCoachingFeedback(ctx context.Context, user uuid.UUID, grant *model.Consent, date string, f model.CoachingFeedback, at time.Time) (model.CoachingFeedback, error) {
 	if !periodization.ValidFeedback(f) {
 		return f, nutrition.ErrInvalid
 	}
@@ -212,6 +215,9 @@ func (s *Store) PutCoachingFeedback(ctx context.Context, user uuid.UUID, date st
 		return f, err
 	}
 	err = s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
 		p, err := readCoachingState(ctx, tx, user, true)
 		if err != nil {
 			return err

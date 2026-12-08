@@ -16,6 +16,7 @@ import (
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // quietClockStore is the coach rig's store, with two additions: the first brief read moves the
@@ -28,10 +29,10 @@ type quietClockStore struct {
 	claimCall int
 }
 
-func (f *quietClockStore) CoachBriefMorning(ctx context.Context, user uuid.UUID, from, day string, flag bool) ([]model.DailyScore, map[string]int, error) {
+func (f *quietClockStore) CoachBriefMorning(ctx context.Context, user uuid.UUID, from, day string, flag bool, withoutN2R func(store.CheckinFacts) int) ([]model.DailyScore, map[string]int, error) {
 	f.reads++
 	*f.now = f.advanceTo
-	return f.coachPushData.CoachBriefMorning(ctx, user, from, day, flag)
+	return f.coachPushData.CoachBriefMorning(ctx, user, from, day, flag, withoutN2R)
 }
 
 func (f *quietClockStore) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since string, open bool, grant *model.Consent) (bool, error) {

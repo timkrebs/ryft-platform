@@ -18,6 +18,7 @@ import (
 func TestCoachProducerAsNotifyRole(t *testing.T) {
 	root := freshDB(t, false)
 	ctx := t.Context()
+	const policy = "2026-12-17"
 	if err := Migrate(ctx, root, quiet); err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +39,7 @@ func TestCoachProducerAsNotifyRole(t *testing.T) {
 		}
 		t.Cleanup(pool.Close)
 		st := store.New(pool)
-		st.CoachLogNames = func(version string) bool { return version == "test-policy" }
+		st.PrivacyPolicyVersion = policy
 		return st, pool
 	}
 	api, _ := roleStore("ryft_api")
@@ -50,13 +51,13 @@ func TestCoachProducerAsNotifyRole(t *testing.T) {
 	if _, err := root.Exec(ctx, `INSERT INTO users (id,tz,birth_year) VALUES ($1,'UTC',1990)`, user); err != nil {
 		t.Fatal(err)
 	}
-	if err := api.GrantConsent(ctx, user, "test-policy", nil); err != nil {
+	if err := api.GrantConsent(ctx, user, policy, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := api.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 80}); err != nil {
+	if _, err := api.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 80}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := api.PutCoachingGoal(ctx, user, model.GoalProfile{Goal: periodization.Hypertrophy, HeightCM: 180}, now.AddDate(0, 0, -10), store.GoalProfilePrecondition{}); err != nil {
+	if _, err := api.PutCoachingGoal(ctx, user, nil, model.GoalProfile{Goal: periodization.Hypertrophy, HeightCM: 180}, now.AddDate(0, 0, -10), store.GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, flag := range []string{model.FlagNutrition, model.FlagTodayRecommendation, model.FlagRecoveryCheckin} {
@@ -76,11 +77,16 @@ func TestCoachProducerAsNotifyRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	producer := coach.Coach{St: notify, Now: func() time.Time { return now },
-		Policy: coach.Policy{Version: "test-policy", NamesStatus: notify.CoachDecisionNames, NamesLog: notify.CoachDecisionNames}}
+		Policy: coach.Policy{Version: policy, NamesStatus: notify.CoachDecisionNames, NamesLog: notify.CoachDecisionNames}}
 	subject, err := notify.CoachSubject(ctx, user)
 	if err != nil {
 		t.Fatal(err)
 	}
+	release, err := notify.LockHealthGrant(ctx, user, subject.Consent)
+	if err != nil {
+		t.Fatalf("notify role must lock the admitting grant: %v", err)
+	}
+	release()
 	all, err := notify.Flags(ctx)
 	if err != nil {
 		t.Fatal(err)

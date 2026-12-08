@@ -18,7 +18,7 @@ import (
 // once a wearable night exists for its day, so the two reads must see the same commits: with two snapshots a
 // wearable score that lands between them leaves its day with neither input and the brief falls back a day. The
 // caller checks the flag before using the check-ins; without it none are read.
-func (s *Store) CoachBriefMorning(ctx context.Context, user uuid.UUID, from, to string, checkins bool) ([]model.DailyScore, map[string]int, error) {
+func (s *Store) CoachBriefMorning(ctx context.Context, user uuid.UUID, from, to string, checkins bool, withoutN2R func(CheckinFacts) int) ([]model.DailyScore, map[string]int, error) {
 	var scores []model.DailyScore
 	var recoveries map[string]int
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -27,7 +27,7 @@ func (s *Store) CoachBriefMorning(ctx context.Context, user uuid.UUID, from, to 
 			return err
 		}
 		if checkins {
-			recoveries, err = currentCheckinRecoveries(ctx, tx, user, from, to)
+			recoveries, err = s.currentCheckinRecoveries(ctx, tx, user, from, to, withoutN2R)
 		}
 		return err
 	})
@@ -136,7 +136,7 @@ func (s *Store) ReadCoachBriefNutrition(ctx context.Context, user uuid.UUID, day
 			return err
 		}
 		if !frozen {
-			if plans, err = liveCoachBriefPlans(ctx, tx, user, day, now, loc, goal, current, checkinsOn, namesStatus); err != nil {
+			if plans, err = liveCoachBriefPlans(ctx, tx, user, day, now, loc, goal, current, checkinsOn, namesStatus, s.PrivacyPolicyVersion); err != nil {
 				return err
 			}
 		}
@@ -150,14 +150,15 @@ func (s *Store) ReadCoachBriefNutrition(ctx context.Context, user uuid.UUID, day
 // liveCoachBriefPlans walks the coaching days as the live briefing does and reads the plans of D and D-1 and the
 // gate's days off the result.
 func liveCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, now time.Time, loc *time.Location,
-	goal *coachingProfile, current *model.Consent, checkinsOn bool, namesStatus func(string) bool) (CoachBriefNutrition, error) {
+	goal *coachingProfile, current *model.Consent, checkinsOn bool, namesStatus func(string) bool, policy string) (CoachBriefNutrition, error) {
 	var out CoachBriefNutrition
 	p := n2rProfile{Location: loc}
 	if err := tx.QueryRow(ctx, `SELECT body_mass_kg,sweat_rate_l_per_h,sweat_na_mg_per_l
 		FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&p.BodyMassKG, &p.SweatRateLPH, &p.SweatSodiumMgL); err != nil {
 		return out, err
 	}
-	if model.NamesSexInCoaching(current.PolicyVersion) {
+	namesSex := namedUse(policy, model.NamesSexInCoaching)
+	if namesSex != nil && namesSex(current.PolicyVersion) {
 		if err := tx.QueryRow(ctx, `SELECT sex FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&p.Sex); err != nil {
 			return out, err
 		}
@@ -167,7 +168,7 @@ func liveCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day str
 	// Match the starting history of readN2RHistoryFor for the briefing.
 	// The longer history can still carry the last usable weight into D.
 	historyStart := addCivilDays(yesterday, -n2rLookback)
-	data, err := loadCoaching(ctx, tx, user, p, historyStart, day, now, goal, checkinsOn, namesStatus, calendar, model.NamesSexInCoaching, true)
+	data, err := loadCoaching(ctx, tx, user, p, historyStart, day, now, goal, checkinsOn, namesStatus, calendar, namesSex, true)
 	if err != nil {
 		return out, err
 	}

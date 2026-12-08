@@ -42,7 +42,7 @@ type withdrawnBriefStore struct {
 	read bool
 }
 
-func (s *withdrawnBriefStore) CoachBriefMorning(context.Context, uuid.UUID, string, string, bool) ([]model.DailyScore, map[string]int, error) {
+func (s *withdrawnBriefStore) CoachBriefMorning(context.Context, uuid.UUID, string, string, bool, func(store.CheckinFacts) int) ([]model.DailyScore, map[string]int, error) {
 	s.read = true
 	return nil, nil, errors.New("brief inputs read after withdrawal")
 }
@@ -107,10 +107,10 @@ func testCoachBriefReadRoute(t *testing.T) {
 	enable(model.FlagRecoveryCheckin)
 
 	exec(`UPDATE users SET birth_year=1990 WHERE id=$1`, u)
-	if _, err := rig.st.PutN2RProfile(ctx, u, model.N2RProfile{BodyMassKG: 80}); err != nil {
+	if _, err := rig.st.PutN2RProfile(ctx, u, nil, model.N2RProfile{BodyMassKG: 80}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rig.st.PutCoachingGoal(ctx, u, model.GoalProfile{Goal: periodization.Hypertrophy, HeightCM: 180}, rig.now.AddDate(0, 0, -7), store.GoalProfilePrecondition{}); err != nil {
+	if _, err := rig.st.PutCoachingGoal(ctx, u, nil, model.GoalProfile{Goal: periodization.Hypertrophy, HeightCM: 180}, rig.now.AddDate(0, 0, -7), store.GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	// calibrating defaults to true (0001): a wearable recovery without calibrating=false reads as short_history.

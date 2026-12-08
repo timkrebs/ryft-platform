@@ -57,12 +57,12 @@ func TestCoachBriefE15dGateOpenAvailabilityOnIncompleteLogs(t *testing.T) {
 		}
 	}
 	exec(`UPDATE users SET birth_year=1990 WHERE id=$1`, u)
-	if _, err := rig.st.PutN2RProfile(ctx, u, model.N2RProfile{BodyMassKG: 80}); err != nil {
+	if _, err := rig.st.PutN2RProfile(ctx, u, nil, model.N2RProfile{BodyMassKG: 80}); err != nil {
 		t.Fatal(err)
 	}
 	// 186 cm: resting energy 1,704.5 kcal, so the plan's reference lands near the vector's 2,300 (margin 345).
 	fatPercent := 25.0
-	if _, err := rig.st.PutCoachingGoal(ctx, u,
+	if _, err := rig.st.PutCoachingGoal(ctx, u, nil,
 		model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 186, BodyFatPct: &fatPercent}, rig.now.AddDate(0, 0, -14), store.GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestCoachBriefE15dGateOpenAvailabilityOnIncompleteLogs(t *testing.T) {
 		exec(`UPDATE nutrition.meal_items SET nutrients=$2::jsonb WHERE meal_id=$1`, meal.ID,
 			fmt.Sprintf(`{"energy_kcal":{"amount":%d},"carbohydrates":{"amount":%d},"protein":{"amount":130},"fat":{"amount":70}}`, kcal, carbs))
 		if complete {
-			if _, err := rig.st.PutCoachingFeedback(ctx, u, back(n), model.CoachingFeedback{IntakeComplete: true}, rig.now); err != nil {
+			if _, err := rig.st.PutCoachingFeedback(ctx, u, nil, back(n), model.CoachingFeedback{IntakeComplete: true}, rig.now); err != nil {
 				t.Fatal(err)
 			}
 		}

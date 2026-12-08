@@ -30,7 +30,7 @@ type Store struct {
 	pool                 *pgxpool.Pool
 	rules                ImportRules       // the import's comparisons (WithImportRules)
 	CoachLogNames        func(string) bool // nil uses model.NamesCoachDecisions
-	PrivacyPolicyVersion string            // policy in force for optional inputs to recovery
+	PrivacyPolicyVersion string            // policy in force for optional health-data uses
 }
 
 // ErrNotFound is returned by single-row reads when the row does not exist.

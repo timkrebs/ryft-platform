@@ -240,7 +240,7 @@ func refreshN2RNightTx(ctx context.Context, tx pgx.Tx, night dueNight, now time.
 	// The stored night (its score, breakdown and the caffeine tuning from it) is computed without a check-in's
 	// bedtime or a rating, whatever the flag says: it must not outlive the kill switch (D293). Wearable nights
 	// have a measured bedtime anyway.
-	h, err := readN2RHistoryWith(ctx, tx, user, *p, intake, intake, now, false)
+	h, err := readN2RHistoryWith(ctx, tx, user, *p, intake, intake, now, false, policy)
 	if err != nil {
 		return false, err
 	}

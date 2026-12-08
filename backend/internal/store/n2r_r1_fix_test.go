@@ -58,7 +58,7 @@ func TestSkippedMidnightStoredNightHasItsCoachingPlan(t *testing.T) {
 	if _, err := root.Exec(ctx, "UPDATE users SET birth_year=1990 WHERE id=$1", user); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutCoachingGoal(ctx, user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, utc("2026-08-01T12:00:00Z"), GoalProfilePrecondition{}); err != nil {
+	if _, err := st.PutCoachingGoal(ctx, user, nil, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, utc("2026-08-01T12:00:00Z"), GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -66,7 +66,7 @@ func TestSkippedMidnightStoredNightHasItsCoachingPlan(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		h, err := readN2RHistoryWith(ctx, tx, user, *p, "2026-09-06", "2026-09-06", utc("2026-09-07T12:00:00Z"), false)
+		h, err := readN2RHistoryWith(ctx, tx, user, *p, "2026-09-06", "2026-09-06", utc("2026-09-07T12:00:00Z"), false, "")
 		if err != nil {
 			return err
 		}
@@ -167,7 +167,7 @@ func TestCaffeineWindowIgnoresLoggedDate(t *testing.T) {
 func TestN2RCalibrationIsReadOnlyWhenVerified(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
-	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70}); err != nil {
 		t.Fatal(err)
 	}
 	v110, v120 := "1.1.0", "1.2.0"

@@ -58,7 +58,7 @@ func r1Account(t *testing.T, tz, expectedBedtime string) (*Store, *pgxpool.Pool,
 	if _, err := root.Exec(ctx, "UPDATE users SET tz=$2 WHERE id=$1", user, tz); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: expectedBedtime}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: expectedBedtime}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {

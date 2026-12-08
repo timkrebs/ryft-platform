@@ -151,7 +151,7 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 	if err != nil {
 		return fmt.Errorf("read training load rating flag: %w", err)
 	}
-	inputs, firstDay, firstSessionDay, err := coach.TrainingLoadInputs(ctx, h.st, user.ID, loc, rows[0].Day, rows[len(rows)-1].Day, todayOn, ratingsOn, scoring.StrainSex(user))
+	inputs, firstDay, firstSessionDay, err := coach.TrainingLoadInputs(ctx, h.st, user.ID, loc, rows[0].Day, rows[len(rows)-1].Day, todayOn, ratingsOn, scoring.StrainSex(user, h.beta.PrivacyPolicyVersion))
 	if err != nil {
 		return err
 	}

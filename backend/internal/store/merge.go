@@ -72,9 +72,10 @@ func (s *Store) ScoredDays(ctx context.Context, id uuid.UUID) (int, error) {
 // then its token mappings, a purchase write locks its token's mapping and then the purchase (lockPlusToken), so
 // one of the two can be aborted as a deadlock and the retry covers it (RFT-144 Codex r2 CR24).
 func (s *Store) MergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool) (MergeResult, error) {
-	res, err := s.mergeUsers(ctx, from, to, dryRun, namesAthleteStatus)
+	namesStatus := namedUse(s.PrivacyPolicyVersion, namesAthleteStatus)
+	res, err := s.mergeUsers(ctx, from, to, dryRun, namesStatus)
 	if isDeadlock(err) {
-		res, err = s.mergeUsers(ctx, from, to, dryRun, namesAthleteStatus)
+		res, err = s.mergeUsers(ctx, from, to, dryRun, namesStatus)
 	}
 	return res, err
 }
@@ -210,7 +211,7 @@ func (m merger) moveStatusPeriods(namesStatus func(string) bool) (MergeTable, er
 		return MergeTable{}, err
 	}
 	const table = "athlete_status_periods"
-	if consent == nil || !namesStatus(consent.PolicyVersion) {
+	if namesStatus == nil || consent == nil || !namesStatus(consent.PolicyVersion) {
 		n, err := m.count(`SELECT count(*) FROM athlete_status_periods WHERE user_id=$1`, m.from)
 		return MergeTable{Table: table, Dropped: n, Rule: "destination consent required"}, err
 	}

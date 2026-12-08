@@ -386,20 +386,25 @@ func (s *Store) NutritionMeals(ctx context.Context, user uuid.UUID, from, to str
 
 // NutritionDaily sums known values and measures coverage among logged items.
 func (s *Store) NutritionDaily(ctx context.Context, user uuid.UUID, from, to string, chrononutrition bool) ([]model.NutritionDaily, error) {
-	return s.nutritionDaily(ctx, user, from, to, chrononutrition, nil, "", true)
+	return s.nutritionDaily(ctx, user, from, to, chrononutrition, nil, "", true, true)
 }
 
 // NutritionDailyWithN2R adds freshly computed scores only with consent to policy.
 func (s *Store) NutritionDailyWithN2R(ctx context.Context, user uuid.UUID, from, to string, chrononutrition bool, now time.Time, policy string) ([]model.NutritionDaily, error) {
-	return s.nutritionDaily(ctx, user, from, to, chrononutrition, &now, policy, true)
+	return s.nutritionDaily(ctx, user, from, to, chrononutrition, &now, policy, true, true)
 }
 
-// NutritionDiaryTotals reads owner diary entries and skips all score inputs.
-func (s *Store) NutritionDiaryTotals(ctx context.Context, user uuid.UUID, from, to string) ([]model.NutritionDaily, error) {
-	return s.nutritionDaily(ctx, user, from, to, false, nil, "", false)
+// NutritionDailyForPolicy scores meals under a current health grant. Pilot
+// inputs require flag admission and a policy in force that names them.
+func (s *Store) NutritionDailyForPolicy(ctx context.Context, user uuid.UUID, from, to string, chrononutrition bool,
+	now time.Time, policy string, pilot bool) ([]model.NutritionDaily, error) {
+	if pilot && model.NamesNutritionPilot(policy) {
+		return s.NutritionDailyWithN2R(ctx, user, from, to, chrononutrition, now, policy)
+	}
+	return s.nutritionDaily(ctx, user, from, to, false, nil, policy, policy != "", false)
 }
 
-func (s *Store) nutritionDaily(ctx context.Context, user uuid.UUID, from, to string, chrononutrition bool, n2rNow *time.Time, policy string, scoreAllowed bool) ([]model.NutritionDaily, error) {
+func (s *Store) nutritionDaily(ctx context.Context, user uuid.UUID, from, to string, chrononutrition bool, n2rNow *time.Time, policy string, scoreAllowed, glucose bool) ([]model.NutritionDaily, error) {
 	first, last, err := nutritionDateRange(from, to)
 	if err != nil {
 		return nil, err
@@ -469,11 +474,11 @@ func (s *Store) nutritionDaily(ctx context.Context, user uuid.UUID, from, to str
 		if !consented {
 			return nil
 		}
-		if err := scoreNutritionDays(ctx, tx, user, days, index, chrononutrition); err != nil {
+		if err := scoreNutritionDays(ctx, tx, user, days, index, chrononutrition, glucose); err != nil {
 			return err
 		}
 		if n2rNow != nil {
-			return addN2RDays(ctx, tx, user, days, *n2rNow)
+			return addN2RDays(ctx, tx, user, days, *n2rNow, policy)
 		}
 		return nil
 	})

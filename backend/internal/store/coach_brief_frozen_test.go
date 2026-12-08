@@ -28,7 +28,7 @@ func frozenBriefReads(t *testing.T, r frozenBriefRig, day string, now time.Time,
 		if frozen, served, err = frozenCoachBriefPlans(ctx, tx, r.athlete, day, now, time.UTC, goal, checkins, namingStatusPolicy); err != nil {
 			return err
 		}
-		live, err = liveCoachBriefPlans(ctx, tx, r.athlete, day, now, time.UTC, goal, current, checkins, namingStatusPolicy)
+		live, err = liveCoachBriefPlans(ctx, tx, r.athlete, day, now, time.UTC, goal, current, checkins, namingStatusPolicy, statusTestVersion)
 		return err
 	})
 	if err != nil {

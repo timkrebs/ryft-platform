@@ -136,7 +136,7 @@ func rescoreChunks(today time.Time, days int) []dayRange {
 // engine has no OnScored), so one loader refuses the same mistakes for both (locally
 // compose's PUBSUB_EMULATOR_HOST and ALLOW_INSECURE_PUSH). As a Cloud Run job
 // (CLOUD_RUN_JOB) it needs no push identity and no GCP_PROJECT: DATABASE_URL, its
-// password and the consent mode are all it reads.
+// password and the beta policy settings are all it reads.
 func offline(log *slog.Logger) (context.Context, *store.Store, *scoring.Engine, func(), error) {
 	cfg, err := config.Load("scoring")
 	if err != nil {
@@ -150,8 +150,6 @@ func offline(log *slog.Logger) (context.Context, *store.Store, *scoring.Engine, 
 		log.Error("db", "err", err)
 		return nil, nil, nil, nil, err
 	}
-	st := store.New(pool)
-	engine := scoring.NewEngine(st, log)
 	beta, err := config.LoadBeta()
 	if err != nil {
 		pool.Close()
@@ -159,8 +157,17 @@ func offline(log *slog.Logger) (context.Context, *store.Store, *scoring.Engine, 
 		log.Error("beta config", "err", err)
 		return nil, nil, nil, nil, err
 	}
-	engine.SetConsentMode(beta.Consent)
+	st := store.New(pool)
+	engine := scoringEngine(st, log, beta)
 	return ctx, st, engine, func() { pool.Close(); stop() }, nil
+}
+
+// scoringEngine applies the same serving policy to the worker and offline rescores.
+func scoringEngine(st *store.Store, log *slog.Logger, beta config.Beta) *scoring.Engine {
+	st.PrivacyPolicyVersion = beta.PrivacyPolicyVersion
+	engine := scoring.NewEngine(st, log)
+	engine.SetConsentMode(beta.Consent)
+	return engine
 }
 
 // learnBaselines runs the weekly sleep-baseline estimate for every user now,

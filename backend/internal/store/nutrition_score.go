@@ -54,7 +54,7 @@ func (s *Store) DeleteNutritionGlucose(ctx context.Context, user uuid.UUID) erro
 }
 
 func scoreNutritionDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []model.NutritionDaily,
-	index map[string]int, chrononutrition bool) error {
+	index map[string]int, chrononutrition, withGlucose bool) error {
 	from, to := days[0].LocalDate, days[len(days)-1].LocalDate
 	rows, err := tx.Query(ctx, `SELECT `+mealFields+` FROM nutrition.meals
 		WHERE user_id=$1 AND local_date BETWEEN $2::date AND $3::date ORDER BY consumed_at,id`, user, from, to)
@@ -76,11 +76,14 @@ func scoreNutritionDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []m
 	if err := nutritionMealItems(ctx, tx, user, meals); err != nil {
 		return err
 	}
-	neighbors, samples, err := nutritionGlucoseInputs(ctx, tx, user, meals[0].ConsumedAt, meals[len(meals)-1].ConsumedAt)
-	if err != nil {
-		return err
+	var glucose map[uuid.UUID]model.NutritionMealGlucoseScore
+	if withGlucose {
+		neighbors, samples, err := nutritionGlucoseInputs(ctx, tx, user, meals[0].ConsumedAt, meals[len(meals)-1].ConsumedAt)
+		if err != nil {
+			return err
+		}
+		glucose = score.GlucoseByMeal(meals, neighbors, samples)
 	}
-	glucose := score.GlucoseByMeal(meals, neighbors, samples)
 	var bedtimes map[string]*time.Time
 	var localTimes map[uuid.UUID]time.Time
 	if chrononutrition {

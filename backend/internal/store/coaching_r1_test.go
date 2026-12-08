@@ -113,7 +113,7 @@ func coachingBaseSeededBy(t *testing.T, version string, gap int) float64 {
 		if err != nil {
 			return err
 		}
-		h, err := readN2RHistoryWith(ctx, tx, user, *p, day, day, now, false)
+		h, err := readN2RHistoryWith(ctx, tx, user, *p, day, day, now, false, "")
 		if err != nil {
 			return err
 		}

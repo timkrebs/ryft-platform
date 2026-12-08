@@ -29,7 +29,7 @@ func (h *handler) withTodayRecommendation(r *http.Request, rows []model.DailySco
 	}
 	var checkins map[string]int
 	if checkinsOn {
-		checkins, err = h.st.CurrentCheckinRecoveries(ctx, user, from, to)
+		checkins, err = h.st.CurrentCheckinRecoveries(ctx, user, from, to, scoring.CheckinRecoveryWithoutN2R)
 		if err != nil {
 			return err
 		}

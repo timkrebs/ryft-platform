@@ -43,8 +43,8 @@ func (h *handler) coachingRoutes(api *http.ServeMux) {
 			httpx.WriteDecodeError(w, err)
 			return
 		}
-		out, err := h.st.PutCoachingFeedback(r.Context(), userOf(r).ID, r.PathValue("date"), in, h.coachingNow())
-		nutritionAnswer(w, r, 200, out, err)
+		out, err := h.st.PutCoachingFeedback(r.Context(), userOf(r).ID, admittedPilotGrant(r), r.PathValue("date"), in, h.coachingNow())
+		h.pilotWriteAnswer(w, r, http.StatusOK, out, err)
 	}))
 	api.HandleFunc("GET /v1/coaching/daily-briefing", h.nutritionGate(func(w http.ResponseWriter, r *http.Request) {
 		ctx, user := r.Context(), userOf(r)
@@ -93,7 +93,7 @@ func (h *handler) putCoachingGoal(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	out, err := h.st.PutCoachingGoal(r.Context(), userOf(r).ID, in.GoalProfile, h.coachingNow(), condition)
+	out, err := h.st.PutCoachingGoal(r.Context(), userOf(r).ID, admittedPilotGrant(r), in.GoalProfile, h.coachingNow(), condition)
 	h.coachingGoalAnswer(w, r, http.StatusOK, out, err)
 }
 
@@ -161,6 +161,10 @@ func (h *handler) canReadCoachingGoal(ctx context.Context, userID uuid.UUID) boo
 }
 
 func (h *handler) coachingGoalAnswer(w http.ResponseWriter, r *http.Request, status int, out *model.GoalProfile, err error) {
+	if errors.Is(err, store.ErrHealthKitConsentChanged) {
+		h.healthConsentRequired(w, r)
+		return
+	}
 	changed := errors.Is(err, store.ErrGoalProfileChanged)
 	redacted := changed && !h.canReadCoachingGoal(r.Context(), userOf(r).ID)
 	if out != nil && (err == nil || (changed && !redacted)) {

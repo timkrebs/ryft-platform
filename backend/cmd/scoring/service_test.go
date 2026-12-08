@@ -417,3 +417,21 @@ func TestCoachDueSweepKeepsGoingAndWaitsForAPolicy(t *testing.T) {
 		t.Fatalf("with no naming policy: err %v, enqueued %v, pruned %d (the markers are still pruned)", err, seen, fake.pruned)
 	}
 }
+
+func TestScoringRuntimeGatesDecisionLogByServingPolicy(t *testing.T) {
+	const draft = "2026-12-17"
+	for _, tc := range []struct {
+		version string
+		want    bool
+	}{
+		{"2026-12-08", false},
+		{"", false},
+		{draft, true},
+	} {
+		st := store.New(nil)
+		scoringEngine(st, slog.Default(), config.Beta{PrivacyPolicyVersion: tc.version})
+		if got := st.CoachDecisionNames(draft); got != tc.want {
+			t.Errorf("serving %q: retained draft grant names the log = %v, want %v", tc.version, got, tc.want)
+		}
+	}
+}

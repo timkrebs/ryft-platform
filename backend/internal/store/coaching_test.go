@@ -28,7 +28,7 @@ func TestCoachingGoalProfileVersions(t *testing.T) {
 	}
 	now := utc("2026-12-07T12:00:00Z")
 	profile := model.GoalProfile{Goal: periodization.CyclingRace, HeightCM: 178, Version: "ignored"}
-	created, err := st.PutCoachingGoal(ctx, user, profile, now, GoalProfilePrecondition{CreateOnly: true})
+	created, err := st.PutCoachingGoal(ctx, user, nil, profile, now, GoalProfilePrecondition{CreateOnly: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,16 +36,16 @@ func TestCoachingGoalProfileVersions(t *testing.T) {
 		t.Fatalf("create version: %q", created.Version)
 	}
 
-	got, err := st.PutCoachingGoal(ctx, user, profile, now, GoalProfilePrecondition{CreateOnly: true})
+	got, err := st.PutCoachingGoal(ctx, user, nil, profile, now, GoalProfilePrecondition{CreateOnly: true})
 	if !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != created.Version {
 		t.Fatalf("create over existing profile: %+v, %v", got, err)
 	}
 	match := GoalProfilePrecondition{Versions: []string{created.Version}}
-	updated, err := st.PutCoachingGoal(ctx, user, profile, now, match)
+	updated, err := st.PutCoachingGoal(ctx, user, nil, profile, now, match)
 	if err != nil || updated.Version == created.Version || updated.Version == "" {
 		t.Fatalf("identical replace: %+v, %v", updated, err)
 	}
-	got, err = st.PutCoachingGoal(ctx, user, profile, now, match)
+	got, err = st.PutCoachingGoal(ctx, user, nil, profile, now, match)
 	if !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != updated.Version {
 		t.Fatalf("stale replace: %+v, %v", got, err)
 	}
@@ -62,14 +62,14 @@ func TestCoachingGoalProfileVersions(t *testing.T) {
 	if _, err := st.DeleteCoachingGoal(ctx, user, removed); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := st.PutCoachingGoal(ctx, user, profile, now, removed); !errors.Is(err, ErrGoalProfileChanged) || got != nil {
+	if got, err := st.PutCoachingGoal(ctx, user, nil, profile, now, removed); !errors.Is(err, ErrGoalProfileChanged) || got != nil {
 		t.Fatalf("replace after removal: %+v, %v", got, err)
 	}
-	recreated, err := st.PutCoachingGoal(ctx, user, profile, now, GoalProfilePrecondition{})
+	recreated, err := st.PutCoachingGoal(ctx, user, nil, profile, now, GoalProfilePrecondition{})
 	if err != nil || recreated.Version == "" || recreated.Version == updated.Version || recreated.Version == created.Version {
 		t.Fatalf("unconditional recreate: %+v, %v", recreated, err)
 	}
-	if got, err := st.PutCoachingGoal(ctx, user, profile, now, removed); !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != recreated.Version {
+	if got, err := st.PutCoachingGoal(ctx, user, nil, profile, now, removed); !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != recreated.Version {
 		t.Fatalf("stale replace after recreate: %+v, %v", got, err)
 	}
 }
@@ -83,7 +83,7 @@ func TestCoachingGoalProfileVersionsAcrossLegacyWrites(t *testing.T) {
 	now := utc("2026-12-07T12:00:00Z")
 	date := now.Format(time.DateOnly)
 	profile := model.GoalProfile{Goal: periodization.CyclingRace, HeightCM: 178}
-	created, err := st.PutCoachingGoal(ctx, user, profile, now, GoalProfilePrecondition{})
+	created, err := st.PutCoachingGoal(ctx, user, nil, profile, now, GoalProfilePrecondition{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestCoachingGoalProfileVersionsAcrossLegacyWrites(t *testing.T) {
 	if got, err := st.DeleteCoachingGoal(ctx, user, stale); !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != previous {
 		t.Fatalf("stale DELETE after a legacy write: %v", err)
 	}
-	if got, err := st.PutCoachingGoal(ctx, user, profile, now, stale); !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != previous {
+	if got, err := st.PutCoachingGoal(ctx, user, nil, profile, now, stale); !errors.Is(err, ErrGoalProfileChanged) || got == nil || got.Version != previous {
 		t.Fatalf("stale PUT after a legacy write: %v", err)
 	}
 }
@@ -165,7 +165,7 @@ func TestCoachingGoalProfileConcurrentCreate(t *testing.T) {
 	for _, height := range []float64{178, 179} {
 		go func() {
 			profile := model.GoalProfile{Goal: periodization.CyclingRace, HeightCM: height}
-			got, err := st.PutCoachingGoal(ctx, user, profile, now, GoalProfilePrecondition{CreateOnly: true})
+			got, err := st.PutCoachingGoal(ctx, user, nil, profile, now, GoalProfilePrecondition{CreateOnly: true})
 			results <- result{got, err}
 		}()
 	}
@@ -221,20 +221,20 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	}
 	check(st.GrantConsent(ctx, athlete, policy, nil))
 	exec("UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1", athlete)
-	_, err := st.PutN2RProfile(ctx, athlete, model.N2RProfile{Sex: "female", BodyMassKG: 70, ExpectedBedtime: "23:00"})
+	_, err := st.PutN2RProfile(ctx, athlete, nil, model.N2RProfile{Sex: "female", BodyMassKG: 70, ExpectedBedtime: "23:00"})
 	check(err)
 	race := now.AddDate(0, 0, 2).Format(time.DateOnly)
 	goal := model.GoalProfile{Goal: periodization.CyclingRace, HeightCM: 172, BodyFatPct: coachingNumber(20), RaceDate: &race,
 		FTP: coachingNumber(245), HRMax: coachingNumber(190), HRRest: coachingNumber(52)}
-	if _, err := st.PutCoachingGoal(ctx, other, goal, start, GoalProfilePrecondition{}); !errors.Is(err, nutrition.ErrInvalid) {
+	if _, err := st.PutCoachingGoal(ctx, other, nil, goal, start, GoalProfilePrecondition{}); !errors.Is(err, nutrition.ErrInvalid) {
 		t.Fatalf("account without adult birth year: %v", err)
 	}
 	original := goal
 	original.Goal = periodization.FatLoss
 	original.RaceDate = nil
-	_, err = st.PutCoachingGoal(ctx, athlete, original, start, GoalProfilePrecondition{})
+	_, err = st.PutCoachingGoal(ctx, athlete, nil, original, start, GoalProfilePrecondition{})
 	check(err)
-	_, err = st.PutCoachingGoal(ctx, athlete, goal, start.AddDate(0, 0, 1), GoalProfilePrecondition{})
+	_, err = st.PutCoachingGoal(ctx, athlete, nil, goal, start.AddDate(0, 0, 1), GoalProfilePrecondition{})
 	check(err)
 	got, err := st.CoachingGoal(ctx, athlete)
 	if err != nil || got == nil || got.Goal != goal.Goal {
@@ -304,13 +304,13 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 			feedback.RPE, feedback.GIDistress, feedback.IntraCarbs = coachingNumber(7), coachingNumber(2), coachingNumber(50)
 			feedback.MeasuredRMR = coachingNumber(1500)
 		}
-		_, err = st.PutCoachingFeedback(ctx, athlete, at.Format(time.DateOnly), feedback, now)
+		_, err = st.PutCoachingFeedback(ctx, athlete, nil, at.Format(time.DateOnly), feedback, now)
 		check(err)
 	}
-	if _, err := st.PutCoachingFeedback(ctx, other, now.Format(time.DateOnly), model.CoachingFeedback{}, now); !errors.Is(err, ErrNotFound) {
+	if _, err := st.PutCoachingFeedback(ctx, other, nil, now.Format(time.DateOnly), model.CoachingFeedback{}, now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("feedback without enrollment: %v", err)
 	}
-	if _, err := st.PutCoachingFeedback(ctx, athlete, "invalid", model.CoachingFeedback{}, now); !errors.Is(err, nutrition.ErrInvalid) {
+	if _, err := st.PutCoachingFeedback(ctx, athlete, nil, "invalid", model.CoachingFeedback{}, now); !errors.Is(err, nutrition.ErrInvalid) {
 		t.Fatalf("invalid feedback date: %v", err)
 	}
 	briefing, err := st.CoachingBriefing(ctx, athlete, now)
@@ -324,7 +324,7 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	enabled := func(id uuid.UUID) bool { return id == athlete }
 	check(st.RefreshCoaching(ctx, now, policy, enabled))
 	tomorrow := now.AddDate(0, 0, 1)
-	_, err = st.PutCoachingFeedback(ctx, athlete, tomorrow.Format(time.DateOnly), model.CoachingFeedback{
+	_, err = st.PutCoachingFeedback(ctx, athlete, nil, tomorrow.Format(time.DateOnly), model.CoachingFeedback{
 		Session: &model.PlannedSession{Start: tomorrow.Add(2 * time.Hour), Sport: "cycling", Minutes: 100, Class: periodization.Moderate},
 	}, now)
 	check(err)
@@ -473,7 +473,7 @@ func TestCoachingKeepsMeasuredZeroStrain(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		h, err := readN2RHistoryWith(ctx, tx, user, *p, day, day, now, false)
+		h, err := readN2RHistoryWith(ctx, tx, user, *p, day, day, now, false, "")
 		if err != nil {
 			return err
 		}
@@ -525,7 +525,7 @@ func baseSurvivesForecastGap(t *testing.T, gap int) {
 		if err != nil {
 			return err
 		}
-		h, err := readN2RHistoryWith(ctx, tx, user, *p, day, day, now, false)
+		h, err := readN2RHistoryWith(ctx, tx, user, *p, day, day, now, false, "")
 		if err != nil {
 			return err
 		}
@@ -549,7 +549,7 @@ func TestCoachingProfileSexRequiresNamingConsent(t *testing.T) {
 	}
 	plan := func(sex string) model.CoachingPlan {
 		t.Helper()
-		if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, Sex: sex}); err != nil {
+		if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, Sex: sex}); err != nil {
 			t.Fatal(err)
 		}
 		b, err := st.CoachingBriefing(ctx, user, now)

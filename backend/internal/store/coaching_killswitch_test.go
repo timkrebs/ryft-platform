@@ -40,11 +40,11 @@ func TestFrozenPlanDoesNotOutliveTheKillSwitch(t *testing.T) {
 		if err := st.GrantConsent(ctx, u, policy, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.PutN2RProfile(ctx, u, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+		if _, err := st.PutN2RProfile(ctx, u, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
 			t.Fatal(err)
 		}
 		// No body fat: availability stays UNKNOWN, so only the readiness can move the plan.
-		if _, err := st.PutCoachingGoal(ctx, u, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, utc("2026-11-17T08:00:00Z"), GoalProfilePrecondition{}); err != nil {
+		if _, err := st.PutCoachingGoal(ctx, u, nil, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, utc("2026-11-17T08:00:00Z"), GoalProfilePrecondition{}); err != nil {
 			t.Fatal(err)
 		}
 		exec(`INSERT INTO recovery_checkins(user_id,wake_date,bedtime,wake_time,tz_offset_sec,perceived_sleep_quality,perceived_freshness,
@@ -78,7 +78,7 @@ func TestFrozenPlanDoesNotOutliveTheKillSwitch(t *testing.T) {
 			if err != nil || p == nil {
 				t.Fatalf("n2r profile: %v %v", p, err)
 			}
-			h, err := readN2RHistoryWith(ctx, tx, u, *p, dDay, dDay, asOf, recovery)
+			h, err := readN2RHistoryWith(ctx, tx, u, *p, dDay, dDay, asOf, recovery, "")
 			if err != nil {
 				return err
 			}
@@ -220,7 +220,7 @@ func TestVariantsLeaveN2RAndAdherence(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			history, err := readN2RHistoryWith(t.Context(), tx, r.athlete, *profile, evaluated, day, r.read, false)
+			history, err := readN2RHistoryWith(t.Context(), tx, r.athlete, *profile, evaluated, day, r.read, false, statusTestVersion)
 			if err != nil {
 				return err
 			}

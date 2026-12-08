@@ -20,7 +20,7 @@ type Store interface {
 	Flags(context.Context) ([]model.FeatureFlag, error)
 	CoachSubject(context.Context, uuid.UUID) (model.User, error)
 	HealthGrantCurrent(context.Context, uuid.UUID, *model.Consent) (bool, error)
-	CoachBriefMorning(context.Context, uuid.UUID, string, string, bool) ([]model.DailyScore, map[string]int, error)
+	CoachBriefMorning(context.Context, uuid.UUID, string, string, bool, func(store.CheckinFacts) int) ([]model.DailyScore, map[string]int, error)
 	TrainingLoadStore
 	StatusStore
 	StoredNights(context.Context, uuid.UUID, string, string) ([]store.StoredNight, error)
@@ -120,7 +120,7 @@ func (c Coach) Day(ctx context.Context, u model.User, all []model.FeatureFlag, d
 	}
 	from := start.Format(dayLayout)
 	// One snapshot: a check-in is hidden by a wearable night of its day, so scores and check-ins must agree.
-	rows, checkins, err := c.St.CoachBriefMorning(ctx, u.ID, from, day, checkinsOn)
+	rows, checkins, err := c.St.CoachBriefMorning(ctx, u.ID, from, day, checkinsOn, scoring.CheckinRecoveryWithoutN2R)
 	if err != nil {
 		return Result{}, err
 	}

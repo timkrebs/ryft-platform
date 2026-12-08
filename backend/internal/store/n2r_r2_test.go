@@ -130,7 +130,7 @@ func TestR2N2ROnlyMeasuredZeroWalkIsLow(t *testing.T) {
 		if err != nil || p == nil {
 			t.Fatalf("profile %+v, %v", p, err)
 		}
-		h, err := readN2RHistory(ctx, tx, user, *p, "2026-11-20", "2026-11-20", utc("2026-11-21T12:00:00Z"), namesAthleteStatus)
+		h, err := readN2RHistory(ctx, tx, user, *p, "2026-11-20", "2026-11-20", utc("2026-11-21T12:00:00Z"), "", namesAthleteStatus)
 		budget = h.n2r("2026-11-20", true).Budget
 		return err
 	}); err != nil {

@@ -22,7 +22,7 @@ func (s *Store) CoachDecisionNames(version string) bool {
 	if s.CoachLogNames != nil {
 		return s.CoachLogNames(version)
 	}
-	return model.NamesCoachDecisions(version)
+	return model.NamesCoachDecisions(s.PrivacyPolicyVersion) && model.NamesCoachDecisions(version)
 }
 
 // CoachSubject reads the brief’s account settings and current consent in one snapshot.

@@ -254,7 +254,7 @@ func TestHydrationCurrentWeightAndSweat(t *testing.T) {
 		}
 	}
 	read(0, "none")
-	if _, err := rig.st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 80}); err != nil {
+	if _, err := rig.st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 80}); err != nil {
 		t.Fatal(err)
 	}
 	read(640, "n2r")

@@ -18,6 +18,7 @@ import (
 // CoachStore contains the notification producer's decision writes and period claim.
 type CoachStore interface {
 	coach.DecisionStore
+	LockHealthGrant(context.Context, uuid.UUID, *model.Consent) (func(), error)
 	ClaimGuardrail(context.Context, uuid.UUID, string, string, bool, *model.Consent) (bool, error)
 	ObserveGuardrailPeriod(context.Context, uuid.UUID, store.GuardrailObservation, *model.Consent) error
 }
@@ -153,20 +154,20 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		}
 		return nil
 	}
-	// Recheck the admitting grant after the binding read for every attempt.
-	gate := func(ctx context.Context) error {
-		current, err := s.Coach.St.HealthGrantCurrent(ctx, r.ID, result.NutritionGrant)
+	// The transport holds this permit across the request write on each attempt.
+	gate := func(ctx context.Context) (func(), error) {
+		release, err := s.CoachStore.LockHealthGrant(ctx, r.ID, result.NutritionGrant)
 		if err != nil {
-			return err
-		}
-		if !current {
-			count(category, "stale")
-			return store.ErrConsentRequired
+			if errors.Is(err, store.ErrConsentRequired) {
+				count(category, "stale")
+			}
+			return nil, err
 		}
 		if !s.guardrailMayGo(&r, ev.Day) {
-			return errGated
+			release()
+			return nil, errGated
 		}
-		return nil
+		return release, nil
 	}
 	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
 		m := Guardrail(ev.Day)

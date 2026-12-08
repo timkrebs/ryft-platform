@@ -76,13 +76,24 @@ func (f *coachPushData) HealthGrantCurrent(_ context.Context, _ uuid.UUID, grant
 	return grant != nil && f.user.Consent != nil && grant.ID == f.user.Consent.ID, nil
 }
 
+func (f *coachPushData) LockHealthGrant(ctx context.Context, user uuid.UUID, grant *model.Consent) (func(), error) {
+	current, err := f.HealthGrantCurrent(ctx, user, grant)
+	if err != nil {
+		return nil, err
+	}
+	if !current {
+		return nil, store.ErrConsentRequired
+	}
+	return func() {}, nil
+}
+
 func (f *coachPushData) CoachSubject(context.Context, uuid.UUID) (model.User, error) {
 	return f.user, nil
 }
 func (f *coachPushData) CoachPending(context.Context, uuid.UUID, string) ([]store.CoachPending, error) {
 	return nil, nil
 }
-func (f *coachPushData) CoachBriefMorning(_ context.Context, _ uuid.UUID, _, day string, _ bool) ([]model.DailyScore, map[string]int, error) {
+func (f *coachPushData) CoachBriefMorning(_ context.Context, _ uuid.UUID, _, day string, _ bool, _ func(store.CheckinFacts) int) ([]model.DailyScore, map[string]int, error) {
 	if f.failBrief {
 		return nil, nil, errors.New("private day recover 6.0–10.0")
 	}
@@ -179,7 +190,7 @@ func TestMorningScoreImpliesBriefMorningInput(t *testing.T) {
 	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
 	s, f, ap := coachPushRig(&now)
 	day := now.Format(time.DateOnly)
-	rows, _, err := f.CoachBriefMorning(t.Context(), f.user.ID, day, day, false)
+	rows, _, err := f.CoachBriefMorning(t.Context(), f.user.ID, day, day, false, nil)
 	if err != nil || len(rows) != 1 || !coach.MorningInput(day, map[string]model.DailyScore{day: rows[0]}, nil) {
 		t.Fatal("a wearable recovery qualifies as a morning brief input")
 	}

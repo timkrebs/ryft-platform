@@ -12723,3 +12723,27 @@ D407, not D397: the meal-photo memory branch (`nutrition/recognition-memory`, M1
 - Each guardrail send and resend checks the same immutable grant used to claim the alert, after checking the
   push-token binding. A withdrawal or replacement stops the attempt. A later grant of the same version
   cannot authorize the old alert. Withdrawal clears the period and its claims in the same transaction.
+
+## D409 — Recheck pilot writes at commit and named uses at serving time
+
+- N2R profile, coaching goal and coaching feedback writes take the same consent lock as glucose
+  upload before reading or changing pilot state. A withdrawal or replacement that wins the lock
+  produces the existing `403 consent_required`. Erasure and account-data access retain their
+  existing routes.
+- Guardrail dispatch prepares the APNs provider token and connection before taking the consent
+  lock. Each attempt checks its admitting grant and quiet hours under that lock and releases it
+  when the request write ends. A failed or interrupted write closes its isolated connection
+  before releasing the lock. The initial send and the expired-token resend use the same path.
+  Trade-off: a guarded attempt opens its own HTTP/2 connection and closes it after the answer,
+  instead of reusing the shared pool. Guardrail alerts are rare (one per period), so the extra
+  TLS handshakes are acceptable; other pushes keep the pooled connection.
+- Current health-data consent enables diary quality scoring from meal data and saved goals.
+  The pilot gate controls CGM, N2R and timing inputs. With the pilot closed, brief and day
+  recommendations recompute N2R-derived check-in recovery from the report and its sleep and
+  check-in history. Migration 0106 grants the notification producer the additional read columns
+  (0106, not 0105: the open PRs #344 and #346 each add a 0105).
+  Retained check-ins keep their stored values for owner access.
+- The API and workers require a serving policy that names sex in Strain, sex in coaching,
+  athlete status, the coach decision log and the Nutrition pilot, alongside the naming grant.
+  The scoring worker and offline rescore use the same policy configuration. General scoring
+  retains its existing consent rule. The configured and published policy remains 2026-12-08.

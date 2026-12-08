@@ -123,11 +123,11 @@ func newCoachVectorRig(t *testing.T, recovery int, heavy bool) coachVectorRig {
 	v.exec(`UPDATE users SET birth_year=1990 WHERE id=$1`, v.user)
 	v.flag(model.FlagNutrition, true)
 	v.flag(model.FlagTodayRecommendation, true)
-	if _, err := r.st.PutN2RProfile(t.Context(), v.user, model.N2RProfile{BodyMassKG: 80}); err != nil {
+	if _, err := r.st.PutN2RProfile(t.Context(), v.user, nil, model.N2RProfile{BodyMassKG: 80}); err != nil {
 		t.Fatal(err)
 	}
 	fat := 25.
-	if _, err := r.st.PutCoachingGoal(t.Context(), v.user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 180, BodyFatPct: &fat}, v.day.AddDate(0, 0, -30), store.GoalProfilePrecondition{}); err != nil {
+	if _, err := r.st.PutCoachingGoal(t.Context(), v.user, nil, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 180, BodyFatPct: &fat}, v.day.AddDate(0, 0, -30), store.GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	for n := 0; n <= 29; n++ {
@@ -190,7 +190,7 @@ func (v coachVectorRig) food(back, amount, carbs int) {
 	}
 	v.exec(`UPDATE nutrition.meal_items SET nutrients=$2::jsonb WHERE meal_id=$1`, m.ID,
 		fmt.Sprintf(`{"energy_kcal":{"amount":%d},"carbohydrates":{"amount":%d},"protein":{"amount":130},"fat":{"amount":70}}`, amount, carbs))
-	if _, err := v.st.PutCoachingFeedback(ctx, v.user, v.key(back), model.CoachingFeedback{IntakeComplete: true}, v.now); err != nil {
+	if _, err := v.st.PutCoachingFeedback(ctx, v.user, nil, v.key(back), model.CoachingFeedback{IntakeComplete: true}, v.now); err != nil {
 		v.t.Fatal(err)
 	}
 }

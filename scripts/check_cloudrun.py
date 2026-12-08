@@ -82,8 +82,7 @@ SHARED = {"GCP_PROJECT": PROJECT, "PUBSUB_ENDPOINT": "https://europe-west1-pubsu
           "PUSH_SA_ID": None, "LOG_LEVEL": None, "DATABASE_URL": None,
           "SENTRY_ENVIRONMENT": None, "SENTRY_TRACES_SAMPLE_RATE": None}
 # BETA_GATE (D238), XFF_TRUSTED_HOPS (D240) and App Attest's pair (D245, D247) are the rows ticket-b.md's
-# tables lack, all from config.env, all in the two public services only: the beta gate's mode (scoring
-# reads only the consent mode), the proxies the edge limit trusts (scoring and notify are internal and run
+# tables lack, all from config.env, all in the two public services only: the beta gate's mode, the proxies the edge limit trusts (scoring and notify are internal and run
 # no edge limit), and App Attest's mode and exempt accounts (only the app's requests carry a token).
 PUBLIC = {"AUTH_MODE": "supabase", "SUPABASE_PROJECT_REF": None, "PRIVACY_POLICY_VERSION": None,
           "PRIVACY_POLICY_URL": "https://ryftlab.de/privacy", "BETA_GATE": None, "XFF_TRUSTED_HOPS": None,
@@ -122,7 +121,7 @@ PLAIN = {
             "APPLE_TEAM_ID": "M77SKHKG63", "APPLE_KEY_ID": None, "APPLE_CLIENT_ID": "dev.timkrebs.ryft",
             "PLUS_SANDBOX": "allowlist", "PLUS_PRODUCT_IDS": None, "PLUS_RETIRED_PRODUCT_IDS": None},
     "ingest": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_INGEST},
-    "scoring": dict(SHARED),
+    "scoring": {**SHARED, "PRIVACY_POLICY_VERSION": None},
     "notify": {**SHARED, "PRIVACY_POLICY_VERSION": None, "APNS_TOPIC": "dev.timkrebs.ryft", "APNS_KEY_ID": None, "APNS_TEAM_ID": "M77SKHKG63"},
     "migrate": {"DATABASE_URL": None, "LOG_LEVEL": None},
 }

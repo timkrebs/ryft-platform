@@ -741,7 +741,7 @@ func TestStoredN2RNightIgnoresACheckinBedtime(t *testing.T) {
 	if _, err := root.Exec(ctx, `ALTER TABLE daily_scores ADD COLUMN IF NOT EXISTS hrv_metric text`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, a, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, a, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.GrantConsent(ctx, a, policy, nil); err != nil {

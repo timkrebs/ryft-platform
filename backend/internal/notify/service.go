@@ -284,10 +284,10 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 	return s.deliverClaimed(ctx, r, category, day, pushType, nil, build)
 }
 
-// deliverClaimed sends for a claim made by the caller. The optional gate runs
-// after each binding read. A hold due to the time or date releases an undelivered
+// deliverClaimed sends for a claim made by the caller. The optional gate
+// acquires a write permit in the transport. A time hold releases an undelivered
 // claim. A changed grant leaves the claim alone.
-func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, category, day, pushType string, gate func(context.Context) error,
+func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, category, day, pushType string, gate func(context.Context) (func(), error),
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) error {
 	accepted, lastErr, held := s.sendAll(ctx, r, category, pushType, gate, build)
 	if errors.Is(lastErr, store.ErrConsentRequired) {
@@ -334,12 +334,12 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 // once more before it resends after an expired provider token. A binding it
 // cannot read is not sent to.
 //
-// gate, when set, checks the guardrail's grant, quiet hours and local day after those binding reads.
+// gate, when set, checks the guardrail's grant, quiet hours and local day after preparing each connection.
 // A changed grant stops delivery without recording or releasing a claim. A hold for time keeps the token
 // and counts as no failure. Once the time gate holds a send it is not asked again. held reports
 // that it stopped a device and no device accepted the push, so the caller gives its claim back: a device APNs
 // only answered (410 for a stale token, a final refusal) is no delivery, and nobody was alerted.
-func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pushType string, gate func(context.Context) error,
+func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pushType string, gate func(context.Context) (func(), error),
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) (accepted int, lastErr error, held bool) {
 	gated := 0
 	stopped := false
@@ -355,11 +355,6 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			}
 			if stopped {
 				return errGated
-			}
-			if gate != nil {
-				err := gate(ctx)
-				stopped = errors.Is(err, errGated)
-				return err
 			}
 			return nil
 		}
@@ -381,7 +376,7 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 		}
 		payload, collapse, expires := build(Language(t.Locale))
 		res, err := s.APNs.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
-			Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check})
+			Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check, BeforeWrite: gate})
 		if err != nil {
 			label := "error"
 			if res.Status != 0 {
@@ -391,7 +386,8 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			if errors.Is(err, store.ErrConsentRequired) {
 				return accepted, err, false
 			}
-			if errors.Is(err, errGated) { // the resend was stopped: the device is neither delivered nor failed
+			if errors.Is(err, errGated) {
+				stopped = true
 				gated++
 				kept = append(kept, t)
 				continue

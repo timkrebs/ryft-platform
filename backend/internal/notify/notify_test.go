@@ -267,7 +267,14 @@ type fakeAPNs struct {
 	onSend func(apns.Notification) // runs after APNs took n (a handoff in between sends)
 }
 
-func (f *fakeAPNs) Send(_ context.Context, n apns.Notification) (apns.Result, error) {
+func (f *fakeAPNs) Send(ctx context.Context, n apns.Notification) (apns.Result, error) {
+	if n.BeforeWrite != nil {
+		release, err := n.BeforeWrite(ctx)
+		if err != nil {
+			return apns.Result{}, err
+		}
+		release()
+	}
 	f.mu.Lock()
 	if f.down {
 		f.mu.Unlock()

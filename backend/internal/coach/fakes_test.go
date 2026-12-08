@@ -80,7 +80,7 @@ func (f *fakeStore) CoachSubject(context.Context, uuid.UUID) (model.User, error)
 	return f.subject, nil
 }
 
-func (f *fakeStore) CoachBriefMorning(_ context.Context, _ uuid.UUID, from, to string, checkinsOn bool) ([]model.DailyScore, map[string]int, error) {
+func (f *fakeStore) CoachBriefMorning(_ context.Context, _ uuid.UUID, from, to string, checkinsOn bool, _ func(store.CheckinFacts) int) ([]model.DailyScore, map[string]int, error) {
 	f.morning = append(f.morning, morningCall{from, to, checkinsOn})
 	if err := f.enter("CoachBriefMorning"); err != nil {
 		return nil, nil, err

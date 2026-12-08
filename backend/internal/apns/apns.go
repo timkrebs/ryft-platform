@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -119,6 +121,10 @@ type Notification struct {
 	// ExpiredProviderToken. Its error stops the resend; Send returns it with
 	// APNs' 403 (notify re-reads the device's binding here, D327).
 	BeforeResend func(context.Context) error
+	// BeforeWrite acquires a permit after token and connection preparation, for
+	// each attempt. Its release runs when the request write ends. An error
+	// closes the connection before any notification headers or body are sent.
+	BeforeWrite func(context.Context) (release func(), err error)
 }
 
 // Result is APNs' answer.
@@ -159,7 +165,11 @@ func (c *Client) Send(ctx context.Context, n Notification) (Result, error) {
 				return res, err
 			}
 		}
-		res, err = c.send(ctx, base, n, true)
+		retried, retryErr := c.send(ctx, base, n, true)
+		if retryErr != nil && retried.Status == 0 && n.BeforeWrite != nil {
+			return res, retryErr
+		}
+		return retried, retryErr
 	}
 	return res, err
 }
@@ -188,7 +198,7 @@ func (c *Client) send(ctx context.Context, base string, n Notification, refresh 
 	if !n.Expiration.IsZero() {
 		req.Header.Set("apns-expiration", strconv.FormatInt(n.Expiration.Unix(), 10))
 	}
-	resp, err := c.http.Do(req)
+	resp, err := c.post(req, n.BeforeWrite)
 	if err != nil {
 		// net/http's error quotes the URL, and the URL holds the device token:
 		// keep only the cause, which notify logs and the broker's retry carries.
@@ -218,6 +228,96 @@ func (c *Client) send(ctx context.Context, base string, n Notification, refresh 
 		}
 	}
 	return res, nil
+}
+
+// post isolates a guarded attempt's connection, so canceling a refused or
+// interrupted write can close the socket without affecting other requests.
+func (c *Client) post(req *http.Request, beforeWrite func(context.Context) (func(), error)) (*http.Response, error) {
+	if beforeWrite == nil {
+		return c.http.Do(req)
+	}
+	base, ok := c.http.Transport.(*http.Transport)
+	if !ok {
+		return nil, errors.New("APNs guarded writes require an HTTP transport")
+	}
+	transport := base.Clone()
+	transport.DisableKeepAlives = true
+	transport.TLSNextProto = nil // use this transport's own HTTP/2 connection pool
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP2(true)
+	defer transport.CloseIdleConnections()
+	client := *c.http
+	client.Transport = transport
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+	timeout := c.http.Timeout
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), timeout)
+
+	var mu sync.Mutex
+	var conn net.Conn
+	var release func()
+	var refused error
+	// Close any interrupted connection before releasing the permit. Successful
+	// writes release in WroteRequest, before net/http waits for the response.
+	interrupt := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if release != nil {
+			_ = conn.Close()
+			release()
+			release = nil
+		}
+	}
+	trace := &httptrace.ClientTrace{
+		GetConn: func(string) { interrupt() }, // also handles a transport retry
+		GotConn: func(info httptrace.GotConnInfo) {
+			mu.Lock()
+			defer mu.Unlock()
+			conn = info.Conn
+			release, refused = beforeWrite(ctx)
+			if refused != nil {
+				cancel()
+				_ = conn.Close()
+			}
+		},
+		WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err != nil {
+				interrupt()
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if release != nil {
+				release()
+				release = nil
+			}
+		},
+	}
+	resp, err := client.Do(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
+	interrupt()
+	if refused != nil {
+		cancel()
+		return nil, refused
+	}
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	resp.Body = &guardedResponseBody{ReadCloser: resp.Body, cancel: cancel}
+	return resp, nil
+}
+
+type guardedResponseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *guardedResponseBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 var reasonPattern = regexp.MustCompile(`^[A-Za-z]{1,64}$`)

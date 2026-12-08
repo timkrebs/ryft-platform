@@ -4,6 +4,8 @@ import (
 	"math"
 	"testing"
 	"time"
+
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // Calibration of the check-in estimate (D292; docs/SCORING.md → Check-in
@@ -252,5 +254,19 @@ func TestCheckinTotalOnBadInput(t *testing.T) {
 	}
 	if CheckinModelVersion != ModelVersion {
 		t.Error("check-ins carry the scoring model's version")
+	}
+}
+
+func TestCheckinRecoveryWithoutN2RUsesOriginalWeights(t *testing.T) {
+	in := night(300, 3, 3)
+	facts := store.CheckinFacts{Report: store.CheckinReport{
+		Bedtime: in.Bedtime, WakeTime: in.WakeTime, TZOffsetSec: in.TZOffsetSec,
+		Quality: in.Quality, Freshness: in.Freshness,
+	}, N2R: ptrTo(100)}
+	if got := ScoreCheckinFacts(facts).RecoveryScore; got != 37 {
+		t.Fatalf("with N2R: got %d, want 37", got)
+	}
+	if got := CheckinRecoveryWithoutN2R(facts); got != 29 {
+		t.Fatalf("without N2R: got %d, want 29", got)
 	}
 }
