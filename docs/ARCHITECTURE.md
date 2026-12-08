@@ -162,7 +162,7 @@ claims `(user, day, category)` in `notifications_sent` and sends one APNs reques
 device (`internal/apns`, token-based, HTTP/2), with localisation keys the app resolves.
 A 15-minute timer sends the no-data reminder. Without an APNs key it counts instead of
 sending. The shared send path reads `push.enabled` from Postgres before each APNs
-request and resend; `enabled: false` stops every send (D415). Rules: D70–D73, payloads: `API.md` → Push notifications.
+request and resend; `enabled: false` stops every send (D416). Rules: D70–D73, payloads: `API.md` → Push notifications.
 
 **Request path.** `internal/httpx` holds the chain; the services differ in how much of it they
 use. api and ingest wrap their mux outermost first in **Instrument** (a server-generated
@@ -229,7 +229,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 
 | Package | Owns | Depends on | Tested by |
 | --- | --- | --- | --- |
-| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, db, eventbus, events, events/outbox, flags, gate, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, wearables | 88 files (Postgres) |
+| `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, db, eventbus, events, events/outbox, flags, gate, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, wearables | 89 files (Postgres) |
 | `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 17 files (Postgres) |
 | `cmd/migrate` | migrate applies the migrations as the schema owner, loads the built-in exercises and plans, and sets the service roles' passwords where they changed. | db, httpx, smoke | none |
 | `cmd/notify` | notify wires internal/notify to its push routes and the 15-minute tick. | app, coach, config, eventbus, events, logx, model, notify, store | 1 file |
@@ -282,7 +282,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/scoring/workoutdup` | owns the two rules that make one activity one workout: the same-source fold and the cross-source duplicate mark. | model | 1 file |
 | `internal/sealed` | encrypts the few secrets the platform stores (Apple refresh tokens, direct connections' tokens and PKCE verifiers) with AES-256-GCM. | none | 1 file |
 | `internal/smoke` | owns the Go end-to-end smoke against a running stack. | model | 1 file |
-| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, hydration, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, storekit, train, wearables | 87 files (Postgres) |
+| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, hydration, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, storekit, train, wearables | 88 files (Postgres) |
 | `internal/storekit` | verifies Apple's signed purchase data against the pinned App Store root. | none | 2 files |
 | `internal/storekit/storekittest` | creates ephemeral chains for signed-data tests. | none | 1 file |
 | `internal/testsupport` | holds the helpers the Postgres-backed tests of several packages share. | none | via cmd/api, cmd/ingest, db, events/outbox, store |

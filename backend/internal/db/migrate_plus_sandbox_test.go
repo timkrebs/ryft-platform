@@ -28,7 +28,7 @@ func TestMigratePlusSandboxTesters(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !scalar[bool](t, pool, `SELECT count(*)=1 AND bool_and(user_id=$1 AND
-		reason='moved from the plus.enabled allow-list (D413)' AND added_by='migration' AND added_at IS NOT NULL)
+		reason='moved from the plus.enabled allow-list (D414)' AND added_by='migration' AND added_at IS NOT NULL)
 		FROM plus_sandbox_testers`, listed) {
 		t.Fatal("migration did not copy only the existing listed account")
 	}

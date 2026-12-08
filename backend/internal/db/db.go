@@ -246,7 +246,7 @@ type migrationFile struct {
 	version int
 }
 
-// migrationFiles validates the versions before any migration can write (D416).
+// migrationFiles validates the versions before any migration can write (D417).
 func migrationFiles(fsys fs.FS) ([]migrationFile, error) {
 	entries, err := fs.ReadDir(fsys, "migrations")
 	if err != nil {

@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "label": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "outcome": {
+      "type": "string"
+    },
+    "week_start": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "language",
+    "outcome",
+    "week_start"
+  ],
+  "title": "RecognitionCorrectionContribution",
+  "type": "object"
+}

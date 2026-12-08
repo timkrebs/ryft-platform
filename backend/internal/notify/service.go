@@ -334,7 +334,7 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 	return nil
 }
 
-// sendAll checks the live push flag for each request and resend (D415), sends
+// sendAll checks the live push flag for each request and resend (D416), sends
 // to every device of r, built per device language, and drops the
 // tokens APNs reports as gone: how many devices took it, and the last error of
 // one APNs or the store could not be reached for. Right before each send it
@@ -440,7 +440,7 @@ var (
 	errPushFlagRead = errors.New("push flag unavailable")
 )
 
-// checkPushFlag is the server's push kill switch (D415): only a stored push.enabled row with enabled false
+// checkPushFlag is the server's push kill switch (D416): only a stored push.enabled row with enabled false
 // stops delivery, for every account. Its rollout and allow-list gate the app's push prompt, not the server's
 // sends, so an operator's tester-only row never silences the accounts that already registered a device.
 func (s *Service) checkPushFlag(ctx context.Context, category string) error {

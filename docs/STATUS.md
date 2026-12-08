@@ -1,6 +1,6 @@
 # RYFT platform — status
 
-## Plus and meal photos in the public beta (2026-12-08, D411–D419, migration 0107)
+## Plus and meal photos in the public beta (2026-12-08, D412–D420, migration 0107)
 
 - **Done.** Meal recognition uses the standard percentage rollout and reads live flags at admission and both
   dispatch checks. The API tracks settled and reserved spend against the $150 UTC monthly ceiling. The local
@@ -16,7 +16,7 @@
   `PLUS_SANDBOX=beta` and both TestFlight product IDs. The purchase and photo rollouts are controlled by their
   existing flag rows. PR #344 keeps 0105. Notify reads `push.enabled` before every APNs send and resend:
   only `enabled: false` stops server delivery (for everyone); its rollout and allow-list still gate only the
-  app's prompt, so nothing changes for production pushes on merge (D415).
+  app's prompt, so nothing changes for production pushes on merge (D416).
 - **Owner.** Set up App Store Connect and the review tester, merge the numbered App Store key pin and group
   config, check both notification endpoints, and review and apply the spend-notice plan. Keep meal-photo
   rollout at 0 % with the allow-list until privacy 2026-12-17 (PR #345) is in force and
@@ -28,6 +28,26 @@
   once. Verify the read-back and release using [App Store release cutover](OPERATIONS.md#app-store-release-cutover).
 - **Verification.** The Postgres-backed photo tests and `terraform test` run in CI (`ci-ok`); locally only the
   unit tests, the script tests, `make cloudrun-check` and actionlint ran.
+
+## M12 Meal photo recognition memory (2026-12-08, PR #344, D397–D411, migration 0105)
+
+- **Done.** Meal photo corrections can rank an account's remembered catalog selection first. The account
+  can switch learning off, erase memory and see it in the nutrition export. The operator export includes
+  memory. The admin-key correction report uses finalized ISO weeks.
+- **Round 1.** The profile test uses the same insight-cache initialization as production. Erasure and
+  opt-out redact open drafts and invalidate older drafts for learning. The consent eraser covers both
+  withdrawals under the previous API. Confirms recheck rollout and consents, rates use catalog UUIDs or
+  `other`, and the optional lookup has a 300 ms deadline.
+- **Round 2.** Both exports include open-week contributions. Erasure removes those rows and adjusts the
+  rates, including when a source account is merged away. Disclosure requires 20 distinct contributing
+  accounts in a week and 5 accounts on each side of a cell's count. The restore repair carries forward
+  choices and erasures. An empty snapshot clears restored memory, open-week contributions and personal
+  candidates in ready drafts (D411).
+  Draft persistence rechecks rollout and uses the ordinary catalog list when access is lost or the
+  admission revision is stale. All four findings are addressed.
+- **Dark.** The merge applies 0105 with `nutrition.recognition_memory` disabled. Counsel must confirm
+  whether Art. 9 GDPR permits learning to default on for accounts with the meal-photo consent or requires
+  a separate opt-in. The owner must approve and publish the privacy disclosure before enabling the flag.
 
 ## M11 Hydration A (2026-12-07, D390–D396, migration 0104)
 

@@ -1,0 +1,14 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "enabled": {
+      "nullable": true,
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "enabled"
+  ],
+  "title": "RecognitionMemoryPatch",
+  "type": "object"
+}

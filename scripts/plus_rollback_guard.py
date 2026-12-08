@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an API rollback target using the Cloud Run revision JSON on stdin (D414, D418)."""
+"""Check an API rollback target using the Cloud Run revision JSON on stdin (D415, D419)."""
 
 import json
 import sys

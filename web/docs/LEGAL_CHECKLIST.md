@@ -149,6 +149,43 @@ the lawyer's items are listed in the PR, not in the text. The version joins
 2026-12-01 (connections unchanged). The German draft moves to 2026-12-08. Before the merge, the smoke account's
 consent moves forward (OPERATIONS.md → `consent_smoke_account.sql`).
 
+### Recognition memory and correction rates (D397–D406)
+
+**Lawyer item.** Does Art. 9 GDPR permit “Learn from my corrections” to default on for accounts with a
+current, separate meal-photo AI consent and health-data consent, or must the account expressly opt in to
+recognition memory? Review the disclosure for correction counts, including the risk that a rare label
+could identify a person to someone who already knows their eating habits. Keep
+`nutrition.recognition_memory` off until counsel answers and the owner approves the disclosure for publication.
+
+**English draft**
+
+When “Learn from my corrections” is on and you have given the applicable consents, RYFT can remember the
+catalog food and amount you chose for a label in a meal-photo suggestion. This helps RYFT rank suggestions
+for your account. We delete a remembered selection 12 months after you last corrected it or used it again
+by confirming a personal suggestion. You can erase your recognition memory in the app. Turning off
+learning, withdrawing either consent or deleting your account also erases it. The memory is available in
+your nutrition export and stays within RYFT's catalog matching.
+We separately count how often suggestions are kept, changed, removed or added, by day, food label and
+language, without account identifiers. We collect these counts independently of your learning setting to
+assess meal-photo suggestions. Only authorised operators can see totals for a date range. Counts below five
+are suppressed and daily counters are deleted after 400 days.
+
+**Deutscher Entwurf**
+
+Wenn „Aus meinen Korrekturen lernen“ aktiviert ist und du die erforderlichen Einwilligungen erteilt
+hast, kann sich RYFT merken, welches Lebensmittel aus dem Katalog und welche Menge du zu einer
+Bezeichnung in einem Mahlzeitenfoto-Vorschlag ausgewählt hast. Damit kann RYFT die Vorschläge für
+dein Konto besser sortieren. Wir löschen eine gespeicherte Auswahl zwölf Monate nach deiner letzten
+Korrektur oder Bestätigung des persönlichen Vorschlags. Du kannst diese Daten in der App löschen. Wenn
+du das Lernen ausschaltest, eine der beiden Einwilligungen widerrufst oder dein Konto löschst, werden die
+Daten ebenfalls gelöscht. Du findest sie in deinem Ernährungsexport. RYFT verwendet den Erkennungsspeicher
+ausschließlich für die Suche im Katalog.
+Wir zählen getrennt davon pro Tag, Lebensmittelbezeichnung und Sprache, wie oft Vorschläge übernommen,
+geändert, entfernt oder ergänzt werden. Dabei speichern wir keine Kontokennungen. Wir erheben diese
+Zahlen unabhängig von deiner Lerneinstellung, um die Mahlzeitenfoto-Vorschläge zu bewerten. Nur
+autorisierte Mitarbeitende können Summen für einen Zeitraum abrufen. Werte unter fünf werden
+ausgeblendet. Die täglichen Zähler werden nach 400 Tagen gelöscht.
+
 ## 5. Before the merge, and after
 
 Since 2026-11-27 (the user's rule): the pages are published as they are, and the open points below do not block the

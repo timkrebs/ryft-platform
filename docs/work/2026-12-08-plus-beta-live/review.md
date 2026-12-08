@@ -11,7 +11,7 @@ code-reviewer, 2026-12-08, read-only, no Postgres (DB-backed tests unrun locally
 ## Nits
 2. OPERATIONS step 5: flag PUTs without `allow_user_ids` empty the allow-list. Say so.
 3. `backend/internal/model/plus.go:5` comment still says the flag names the sandbox allow-list.
-4. Migration 0106 leaves the copied UUIDs in `plus.enabled.allow_user_ids` (harmless; note in D413).
+4. Migration 0106 leaves the copied UUIDs in `plus.enabled.allow_user_ids` (harmless; note in D414).
 
 ## Checked and sound
 No remaining allow-list-only path; rollout and flag-off at admission, claim, final check; lock order (no cycle);
@@ -23,7 +23,7 @@ See the fix commit on the branch.
 
 ## Round 1
 
-- PR #344 keeps 0105 (and D397–D410). This branch uses `0107_plus_sandbox_testers.sql` and D411–D416. CI
+- PR #344 keeps 0105 (and D397–D410). This branch uses `0107_plus_sandbox_testers.sql` and D412–D417. CI
   checks the merge result for duplicate migration versions, and the migrator rejects them before applying SQL.
   This allocation supersedes the initial plan. Lead correction: Codex used 0106 as briefed, but PR #345 holds
   `0106_coach_checkin_recovery.sql`, so the lead moved it to 0107.
@@ -58,6 +58,6 @@ deployer alone. The owner applies it before the merge and writes the one version
 
 ## Round 2 resolution
 
-1. D417 persists the cutover in Secret Manager, fails closed before migration, and applies the effective date to rollback.
-2. D418 requires literal allowlist and tester-table markers in preflight, automatic rollback, and manual restore.
-3. D419 requires a public-beta meal-photo grant for percentage-only access at consent, admission, claim, and the final dispatch check.
+1. D418 persists the cutover in Secret Manager, fails closed before migration, and applies the effective date to rollback.
+2. D419 requires literal allowlist and tester-table markers in preflight, automatic rollback, and manual restore.
+3. D420 requires a public-beta meal-photo grant for percentage-only access at consent, admission, claim, and the final dispatch check.

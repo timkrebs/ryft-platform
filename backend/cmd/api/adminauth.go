@@ -468,6 +468,7 @@ func (a admin) routes() []adminRoute {
 		{"DELETE /v1/admin/plus/sandbox-testers/{user_id}", false, a.deletePlusSandboxTester},
 		{"GET /v1/admin/users/{id}/plus", false, a.plusRead},
 		{"GET /v1/admin/users/{id}/nutrition-recognition", false, a.recognitionExport},
+		{"GET /v1/admin/nutrition/recognition/corrections", false, a.recognitionCorrections},
 		{"POST /v1/admin/users/{id}/plus", true, a.plusGrant},
 		{"POST /v1/admin/users/{id}/plus/revoke", true, a.plusRevoke},
 		{"POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind", false, a.plusUnbind},

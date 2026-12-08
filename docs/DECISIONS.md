@@ -12679,8 +12679,129 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   retains its sequence, eligibility and revision floor until account deletion, so the existing merge guard
   continues to apply after pruning.
 
+## D397 — Meal photo recognition memory and correction rates (owner, 2026-12-08)
 
-## D411 — Meal-photo recognition uses percentage rollout (2026-12-08)
+- **Decision.** Remember each account's meal-photo corrections and count weekly outcomes across accounts (D405).
+  Synonyms, portion defaults, prompt changes, evaluation sets and photo donations are outside this scope.
+
+## D398 — Learn from my corrections (owner, 2026-12-08)
+
+- **Decision.** Give recognition memory its own switch, enabled by default for accounts with a current
+  `meal_photo` AI grant. Use and write memory only with current health-data consent as well.
+- **Open.** Counsel must decide whether Art. 9 GDPR permits the default or requires opt-in. The
+  `nutrition.recognition_memory` flag stays off pending that answer and an approved privacy disclosure.
+
+## D399 — Recognition memory and correction rate retention (owner, 2026-12-08)
+
+- **Decision.** Delete memory rows 12 months after their last use and discard whole rate buckets when their
+  Monday boundary is older than 400 days. Run both retention deletes in the existing recognition cleanup.
+
+## D400 — Store the recognition memory switch on the account (2026-12-08)
+
+- **Decision.** `users.recognition_memory_enabled` is nullable. NULL follows the server default so a later
+  change to that default preserves explicit account choices without a data migration.
+
+## D401 — Measure corrections against the first proposed selection (2026-12-08)
+
+- **Decision.** Join confirmed selections to draft items by `draft_item_id` and compare against candidate zero.
+  Matching food, quantity, unit and portion is `kept`. Another food, including a selection for an unmatched
+  draft item, is `food_changed`. The same food with a different or previously missing amount is
+  `amount_changed`. An unreferenced draft item is `removed`. A new item is `added`. Use the draft language
+  for each outcome. The rates follow D405 for the reporting key. Normalize the draft label only for personal memory.
+- **Consequences.** A confirm records in its transaction. A replay returns the meal without counting again.
+  The same account can contribute at most one count per weekly cell.
+
+## D402 — Save and refresh corrected catalog selections (2026-12-08)
+
+- **Decision.** Upsert changed foods and amounts by account, normalised label and language with the confirmed
+  catalog selection. Keep the row's creation time and advance its choice count and last-use time. Labels that
+  normalise to an empty key have no personal match. A retained personal match refreshes an existing row for that
+  food, including when a retired portion used the model amount. A replay or a retained stale draft cannot
+  recreate an erased row. The revision is captured at admission, checked at persistence and confirm, and
+  advanced under the account's apply lock by erasure and opt-out (D407).
+
+## D403 — Rank the remembered food before catalog search matches (2026-12-08)
+
+- **Decision.** Load the draft's memory keys together. Put an eligible remembered food first with `personal`
+  and any existing search evidence, high confidence and a catalog preview of the saved selection. Keep up to
+  five unique candidates. Use the model amount when the saved amount no longer converts. Prune memory for
+  missing, retired or inaccessible foods when encountered. Optional rollout and memory reads have a shared
+  300 ms child deadline. Catalog search uses the remaining parent deadline (D410).
+
+## D404 — Keep erasure and account access available outside rollout (2026-12-08)
+
+- **Decision.** The owner erase route returns `204` even with the rollout, beta admission or either consent off.
+  The shared SQL eraser deletes memory, advances the revision, redacts ready drafts and removes the account's
+  open-week contributions with their count adjustments. The erase route, opt-out, either consent withdrawal,
+  account deletion and merge source all use it. The contributor foreign key restricts account deletion until
+  erasure has adjusted the rates. The merge target keeps its own memory and contributions.
+- **Access.** Include memory and open-week contributions in the operator's recognition export and on the first page of the account's
+  nutrition export. That page already provides owner access to saved diary data and favourites under the
+  account rights flow. Use the same snapshot and access rules. Drafts remain in the operator export.
+
+## D405 — Publish correction rates in finalized ISO weeks (2026-12-08)
+
+- **Decision.** The key-only admin route serves fixed Monday through Sunday UTC buckets after finalization.
+  Use the chosen public catalog food's UUID or the fixed `other` bucket for unmatched, removed, added and
+  account-created items. Keep the draft language and outcome. Count distinct accounts, once per cell.
+- **Disclosure.** Require at least 20 distinct accounts that contributed while eligible to learn in the
+  week. A cell is null when its count is under 5, when the complement within the week's contributors is
+  under 5, or when the cell is missing. Omit groups and weeks with no disclosed cells. The API exposes
+  neither the weekly population nor totals by outcome.
+
+## D406 — Ship the memory flag off (2026-12-08)
+
+- **Decision.** Migration 0105 seeds the flag disabled with an empty allow-list, using the meal-photo alpha
+  allow-list rollout convention. With the account's flag off, omit the profile setting, reject edits to it
+  with `422`, keep ordinary catalog ranking and write neither memory nor correction rates. The erasure and
+  access exports stay available. Draft persistence and confirm take the shared flag row lock under the
+  account's apply lock. Draft persistence rechecks access before saving personal candidates. Loss of
+  access uses the ordinary catalog candidates. Both grants and the enabled learning switch are required
+  to write memory or rates.
+
+
+## D407 — Capture the memory revision when the photo is admitted (2026-12-08)
+
+- **Decision.** Store the account revision on the admission and carry it into the draft. A missing revision
+  from an admission or draft created by an older API is stale. Persist the ordinary catalog candidates if the
+  draft's revision differs. A stale draft saves the meal without writing memory or rates.
+- **Erasure.** SQL redaction removes the saved selection and amount from already stored ready drafts. It
+  also handles in-flight answers without an ordinary candidate list. The shared consent eraser calls the
+  memory eraser before clearing admissions.
+
+## D408 — Key rate cells by public food UUID (2026-12-08)
+
+- **Decision.** Use the public food ID already in the diary contract for eligible selected foods. Derive
+  it from the validated catalog row and constrain the reporting key to a UUID or `other`. An unmatched item
+  uses `other` even if the user later selects a public catalog food.
+
+## D409 — Finalize correction weeks in the cleanup tick (2026-12-08)
+
+- **Decision.** Keep one account ID per cell in open weeks. A confirm holds the week row in shared mode.
+  Erasure and cleanup take conflicting week locks in ascending order. Cleanup records the distinct account
+  population, timestamps finalization and deletes the contributor set in one transaction. Finalized weeks
+  accept no further contributions.
+- **Compatibility.** Add `weeks` to the admin response. The top-level bounds and labels mirror the latest
+  disclosed week. Serve the previous calendar week's bounds with empty arrays when there is no disclosure.
+  Keep the existing `totals` keys with null values and refuse query parameters.
+
+## D410 — Reserve the catalog deadline on photo answers (2026-12-08)
+
+- **Decision.** Give the optional rollout and memory lookup 300 ms together within the photo answer budget.
+  Failure or expiry of that budget leaves ordinary catalog matching and draft persistence available.
+
+## D411 — Carry recognition erasures through a database restore (2026-12-08)
+
+- **Decision.** Export account learning settings and memory revisions with writes closed before restore.
+  After reimporting `deleted_users`, replay the eraser for every restored account whose live revision was
+  newer or whose setting changed. Carry the live setting forward and advance the revision above both
+  copies. Account-deletion reconciliation handles tombstoned accounts. Rows present on only one side
+  need no snapshot reconciliation.
+- **Fallback.** An empty snapshot erases memory and open-week contributions, adjusts their counts, redacts
+  ready drafts and advances every restored account's memory revision. Reopen traffic after the repair
+  commits and the other restore steps finish.
+
+## D412 — Meal-photo recognition uses percentage rollout (2026-12-08)
 
 - **Context.** The public TestFlight beta has no invite codes (D241). The meal photo was limited to the explicit
   alpha list (D384, D386).
@@ -12688,12 +12809,13 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   the consent grant and the photo gate use the same Go evaluator as admission, claim and final check. The
   three transaction checks read and lock the current flag rows. A committed switch-off stops the next check.
   The photo still needs the diary gate, Plus, the age rule and both consents. `MEAL_PHOTO_MODEL_CALLS=off`
-  is the hard stop.
+  is the hard stop. `nutrition.recognition_memory` (D406, merged with #344) stays allow-list-only: the admin
+  route refuses a nonzero rollout for it and the evaluator ignores one.
 - **Why.** Eligible Plus accounts can use the meal photo without enrolling each account in an alpha list.
 - **Rollback.** Set the flag off to close admissions and dispatch, or set the rollout to 0 and keep selected
   accounts on the allow-list.
 
-## D412 — The beta meal-photo ceiling and spend notice (2026-12-08)
+## D413 — The beta meal-photo ceiling and spend notice (2026-12-08)
 
 - **Context.** Every eligible Plus tester can send a photo in the public beta. The owner set the shared budget
   at $150 per UTC month and kept the limit of 20 photos per account and local day.
@@ -12708,7 +12830,7 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   check spend, raise the ceiling by a config PR or turn off recognition.
 - **Rollback.** Change the ceiling in a config PR. The owner can remove the notice from Terraform's filter.
 
-## D413 — Sandbox testers are separate from the Plus purchase switch (2026-12-08)
+## D414 — Sandbox testers are separate from the Plus purchase switch (2026-12-08)
 
 - **Context.** TestFlight purchases use Apple's sandbox. The public beta has no invite codes (D241), so the
   operator cannot know every tester in advance.
@@ -12723,13 +12845,13 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   The migration leaves the copied accounts on `plus.enabled`'s allow-list, where they now only keep the
   purchase surface; nothing reads that list for the sandbox, and removing a tester leaves it.
 - **Why.** The purchase flag can roll out to everyone without making its audience the sandbox policy.
-  Before App Store release follow D414 and list the demo account. App Review purchases in
+  Before App Store release follow D415 and list the demo account. App Review purchases in
   the sandbox against production and needs its purchase to unlock. Use `refuse` only if no sandbox purchase
   may ever count. `accept` stays local and CI only.
 - **Rollback.** Switch Cloud Run back to `allowlist` in a config PR. Keep the tester table for release and use
   the purchase flag to close new purchases while the config rolls out.
 
-## D414 — Verify the allowlist revision before recording the Plus release cutover (2026-12-08)
+## D415 — Verify the allowlist revision before recording the Plus release cutover (2026-12-08)
 
 - Deploy `PLUS_SANDBOX=allowlist` with `PLUS_SANDBOX_CUTOVER` empty. The serving revision must pass the
   rollout's production smoke and manual entitlement checks for an unlisted sandbox purchaser and a paid
@@ -12740,7 +12862,7 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   or cannot be verified, keep current API traffic in place and restore the other touched services. Manual
   rollbacks verify an allowlist target before moving traffic.
 
-## D415 — The live push flag gates every server APNs request (2026-12-08)
+## D416 — The live push flag gates every server APNs request (2026-12-08)
 
 - The server reads only `enabled`. A missing `push.enabled` row or an enabled row permits delivery, at any
   rollout. A disabled row stops every account, including allow-listed accounts. The rollout and allow-list
@@ -12758,14 +12880,14 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   without account or error details. Use the existing transient-failure behavior for each sender: retry eligible
   broker events and leave reminders to the next tick. A standalone silent refresh remains best effort.
 
-## D416 — Duplicate migration versions fail CI and migration startup (2026-12-08)
+## D417 — Duplicate migration versions fail CI and migration startup (2026-12-08)
 
 - PR #344 owns 0105 and PR #345 owns 0106. The Plus sandbox tester table uses 0107 (the brief said 0106; #345
   already holds it, so the lead took the next free number). Migration discovery checks all embedded files
   for duplicate numeric versions before applying any SQL. The CI job checks the merge result on pull
   requests and also runs on main.
 
-## D417 — Preserve the Plus cutover date outside the deployed config (2026-12-08)
+## D418 — Preserve the Plus cutover date outside the deployed config (2026-12-08)
 
 - The owner creates `plus-sandbox-cutover` and its two secret-scoped deployer bindings before PR #346 merges.
   At cutover, after the marked deployment succeeds, the owner writes the one enabled version as a calendar
@@ -12775,15 +12897,18 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   mode and carry a date. The persisted date takes precedence. An unreadable secret or an invalid date stops
   the deploy. The revision preflight and automatic rollback use the effective date, and printed and runbook
   traffic restores read the secret when run. This keeps the release cutover in force across config reverts.
+- `ryft-deployer` held no Secret Manager or Cloud Storage role, so no existing store qualified (the direction
+  named one the deployer could already read). The new access is read-only and scoped to this one secret; only
+  the owner can add a version, so neither a commit nor the workflow can clear the cutover.
 
-## D418 — Require the tester-table revision marker for Plus rollbacks (2026-12-08)
+## D419 — Require the tester-table revision marker for Plus rollbacks (2026-12-08)
 
 - API revisions with the tester-table logic carry literal `PLUS_SANDBOX_SCHEMA=testers`. The renderer and
   manifest check pin it. After cutover, preflight and both rollback paths require exactly one literal
   `PLUS_SANDBOX=allowlist` and one literal `PLUS_SANDBOX_SCHEMA=testers`. Older allowlist revisions use
   the purchase flag for sandbox eligibility, so they cannot serve as post-cutover rollback targets.
 
-## D419 — Public meal-photo rollout requires public-beta consent (2026-12-08)
+## D420 — Public meal-photo rollout requires public-beta consent (2026-12-08)
 
 - An account eligible only by the percentage rollout needs a grant whose policy names public-beta access
   and the configured provider route. Privacy 2026-12-17 is the first public naming version, with the

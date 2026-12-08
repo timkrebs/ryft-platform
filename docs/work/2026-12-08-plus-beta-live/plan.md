@@ -4,7 +4,7 @@ Owner's decisions, 2026-12-08: the public TestFlight beta (1 Jan 2027) ships eve
 log stays Plus-only, so Plus must be purchasable; kill switches stay for meal-photo model calls, Plus purchases and push.
 
 Branch `plus/beta-live`, one PR. Codex writes the code; the platform lead corrects, tests, commits and opens the PR.
-Decisions start at D411 (#344 holds D397–D410; #345 holds D407 as planned at the start). Migrations: #344 holds
+Decisions start at D412 (#344 holds D397–D410; #345 holds D407 as planned at the start). Migrations: #344 holds
 0105, #345 holds 0106, this PR 0107 (round 1).
 
 ## Tickets

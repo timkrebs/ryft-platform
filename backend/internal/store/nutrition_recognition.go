@@ -111,6 +111,7 @@ type RecognitionAdmission struct {
 	AIRevision     string  `json:"-"`
 	ConsentRev     int64   `json:"-"`
 	Drafted        bool    `json:"drafted"`
+	memoryRevision *int64
 	aiDecidedAt    time.Time
 	writeStarted   bool
 	writeStartedAt *time.Time
@@ -119,13 +120,13 @@ type RecognitionAdmission struct {
 
 const recognitionAdmissionColumns = `id, attempt_id, user_id, client_request_id, admitted_at, quota_day::text, claimed_at,
 	input_method, consumed_at, timezone, meal_type, language, market, ai_revision, ai_decided_at, consent_rev,
-	drafted, write_started, write_started_at, usage_recorded`
+	drafted, write_started, write_started_at, usage_recorded, recognition_memory_revision`
 
 func scanRecognitionAdmission(row pgx.Row) (RecognitionAdmission, error) {
 	var a RecognitionAdmission
 	err := row.Scan(&a.ID, &a.AttemptID, &a.UserID, &a.ClientRequestID, &a.AdmittedAt, &a.QuotaDay, &a.ClaimedAt,
 		&a.InputMethod, &a.ConsumedAt, &a.Timezone, &a.MealType, &a.Language, &a.Market, &a.AIRevision, &a.aiDecidedAt, &a.ConsentRev,
-		&a.Drafted, &a.writeStarted, &a.writeStartedAt, &a.usageRecorded)
+		&a.Drafted, &a.writeStarted, &a.writeStartedAt, &a.usageRecorded, &a.memoryRevision)
 	return a, err
 }
 
@@ -140,7 +141,8 @@ type AdmitInput struct {
 }
 
 // AdmitRecognition checks both grants and budgets and records one charged
-// admission. ErrRecognitionReplay tells the caller to rerun RecognitionReplay.
+// admission with the current memory revision (D407). ErrRecognitionReplay
+// tells the caller to rerun RecognitionReplay.
 func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (RecognitionAdmission, error) {
 	var a RecognitionAdmission
 	err := s.withApplyLock(ctx, in.UserID, func(tx pgx.Tx) error {
@@ -183,8 +185,9 @@ func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (Recognitio
 		}
 		a, err = scanRecognitionAdmission(tx.QueryRow(ctx, `INSERT INTO nutrition_recognition_admissions
 			(id, user_id, client_request_id, admitted_at, quota_day, input_method, consumed_at, timezone, meal_type, language,
-			 market, ai_revision, ai_decided_at, consent_rev, attempt_id)
-			VALUES ($1,$2,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+			 market, ai_revision, ai_decided_at, consent_rev, attempt_id, recognition_memory_revision)
+			VALUES ($1,$2,$3,$4,$5::date,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,
+			  (SELECT recognition_memory_revision FROM users WHERE id=$2))
 			ON CONFLICT (user_id, client_request_id) DO NOTHING RETURNING `+recognitionAdmissionColumns,
 			uuid.New(), in.UserID, p.ClientRequestID, q.now, q.day, p.InputMethod, p.ConsumedAt, p.Timezone, p.MealType,
 			p.Language, p.Market, ai.Revision, ai.DecidedAt, q.consentRev, attempt))

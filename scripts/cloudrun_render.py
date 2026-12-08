@@ -193,7 +193,7 @@ def read_config(path, lint):
             except ValueError:
                 errs.append(f"{path}: {k}={v} is not a calendar date")
     if vals.get("PLUS_SANDBOX_CUTOVER") and vals.get("PLUS_SANDBOX") != "allowlist":
-        errs.append(f"{path}: PLUS_SANDBOX_CUTOVER requires PLUS_SANDBOX=allowlist (D414)")
+        errs.append(f"{path}: PLUS_SANDBOX_CUTOVER requires PLUS_SANDBOX=allowlist (D415)")
     # D259: the cutoff never after the policy in force (ISO dates compare as strings); only when both are dates.
     cut, pol = vals.get("CONNECT_MIN_POLICY_VERSION", ""), vals.get("PRIVACY_POLICY_VERSION", "")
     date = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -245,7 +245,7 @@ def template(templates, name):
     if name == "api":
         schema_rows = re.findall(r"(?m)^[^#\n]*\bname:\s*[\"']?PLUS_SANDBOX_SCHEMA\b[^\n]*", text)
         if [row.strip() for row in schema_rows] != ['- { name: PLUS_SANDBOX_SCHEMA, value: "testers" }']:
-            raise Finding(f"{path}: require exactly one literal PLUS_SANDBOX_SCHEMA=testers (D418)")
+            raise Finding(f"{path}: require exactly one literal PLUS_SANDBOX_SCHEMA=testers (D419)")
     rest = PLACE.sub("", text)
     if "$" in rest:
         raise Finding(f"{path}: a '$' that is not a ${{NAME}} placeholder (line {rest[:rest.index('$')].count(chr(10)) + 1})")

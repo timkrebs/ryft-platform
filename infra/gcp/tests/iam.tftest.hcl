@@ -77,7 +77,7 @@ run "secret_accessors_exactly" {
       "posthog-project-key", "app-attest-token-key", "connect-garmin-client-secret", "appstore-key-p8",
       "anthropic-api-key", "sentry-dsn-server", "plus-sandbox-cutover",
     ])
-    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257), appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388) and plus-sandbox-cutover (D417); otlp-token is retired (step 11.6)"
+    error_message = "the 10 secret containers of ticket B still in use, posthog-project-key (D231), app-attest-token-key (D247), connect-garmin-client-secret (D257), appstore-key-p8 (D378), anthropic-api-key (D384), sentry-dsn-server (D388) and plus-sandbox-cutover (D418); otlp-token is retired (step 11.6)"
   }
 
   assert {
@@ -322,7 +322,7 @@ run "deployer_holds_no_iam_admin_role" {
   }
 
   # Seven direct member references, including the ID token role on ryft-smoke (D286)
-  # and the cutover viewer (D417). The cutover accessor uses the secret_accessors map.
+  # and the cutover viewer (D418). The cutover accessor uses the secret_accessors map.
   assert {
     condition     = length(regexall("(?m)^[^#\\n]*member\\[\"ryft-deployer\"\\]", join("\n", [for f in fileset(path.module, "*.tf") : file("${path.module}/${f}")]))) == 7
     error_message = "the deployer's member appears directly in exactly seven bindings (run.developer project-wide, on the services, on the job; actAs; the repository; ID tokens of ryft-smoke; cutover viewer)"

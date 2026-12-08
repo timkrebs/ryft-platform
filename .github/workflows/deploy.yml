@@ -341,7 +341,7 @@ jobs:
         run: |
           mapfile -t args < "$RUNNER_TEMP/digests"
           python3 -I scripts/cloudrun_render.py --out "$RUNNER_TEMP/run" "${args[@]}"
-          # The effective release marker applies to the preflight and any rollback (D417).
+          # The effective release marker applies to the preflight and any rollback (D418).
           persisted=$(python3 -I scripts/plus_cutover_state.py --read-persisted)
           mode=$(sed -n 's/^PLUS_SANDBOX=//p' deploy/run/config.env | tr -d '\r')
           committed=$(sed -n 's/^PLUS_SANDBOX_CUTOVER=//p' deploy/run/config.env | tr -d '\r')
@@ -592,7 +592,7 @@ jobs:
       # restores need theirs when the job is cut off. Every forward call (replace, describe, the smoke) runs
       # under `bounded`: a cap, and never past forward_end, which keeps 4 restores of RESTORE_S each and 180 s.
       # Each restore has its own fixed budget (RESTORE_S), whatever forward_end is. The extra time includes
-      # the API rollback's read-only sandbox check (D414). The commands to restore
+      # the API rollback's read-only sandbox check (D415). The commands to restore
       # by hand are printed first: a job killed by its timeout cannot run its own handler.
       - name: The services, then make smoke-prod, and roll back when either fails
         if: steps.tip.outputs.current == 'true' && !inputs.migrate_only

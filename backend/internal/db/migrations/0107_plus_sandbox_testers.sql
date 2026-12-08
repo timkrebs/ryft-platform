@@ -1,4 +1,4 @@
--- D413: sandbox eligibility is independent of the purchase rollout.
+-- D414: sandbox eligibility is independent of the purchase rollout.
 SET LOCAL lock_timeout = '5s';
 
 CREATE TABLE public.plus_sandbox_testers (
@@ -21,6 +21,6 @@ BEGIN
 END $$;
 
 INSERT INTO public.plus_sandbox_testers (user_id, reason, added_by)
-SELECT u.id, 'moved from the plus.enabled allow-list (D413)', 'migration'
+SELECT u.id, 'moved from the plus.enabled allow-list (D414)', 'migration'
 FROM public.feature_flags f JOIN public.users u ON u.id = ANY(f.allow_user_ids)
 WHERE f.key = 'plus.enabled';

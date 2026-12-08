@@ -6,7 +6,7 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// Settings supplies the sandbox policy and the account’s sandbox tester membership (D364, amended by D413).
+// Settings supplies the sandbox policy and the account’s sandbox tester membership (D364, amended by D414).
 type Settings struct {
 	Sandbox string
 	Listed  bool

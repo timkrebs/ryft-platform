@@ -141,7 +141,7 @@ var denyRules = []denyRule{
 
 var onlyRules = []onlyRule{
 	{
-		ID: "R15", Why: "all APNs delivery passes through notify's push flag guard (D415)",
+		ID: "R15", Why: "all APNs delivery passes through notify's push flag guard (D416)",
 		Target:    []string{"internal/apns"},
 		Importers: []allowed{{Pkg: "internal/notify"}},
 	},

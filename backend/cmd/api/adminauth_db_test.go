@@ -172,6 +172,7 @@ func (d *adminDB) calls() []adminRouteCall {
 		{"POST", "/v1/admin/users/" + u8 + "/plus/revoke", `{"reason":"support"}`, false},
 		{"POST", "/v1/admin/users/" + u8 + "/plus/purchases/1/unbind", "", true},
 		{"POST", "/v1/admin/users/" + u8 + "/plus/link", `{"order_id":"MQ00000001"}`, true},
+		{"GET", "/v1/admin/nutrition/recognition/corrections", "", true},
 		{"GET", "/v1/admin/audit", "", false},
 	}
 }
@@ -193,6 +194,7 @@ func TestAdminRoutesAreClassified(t *testing.T) {
 		"GET /v1/admin/audit":                                                       false,
 		"GET /v1/admin/users/{id}/plus":                                             true,
 		"GET /v1/admin/users/{id}/nutrition-recognition":                            true,
+		"GET /v1/admin/nutrition/recognition/corrections":                           true,
 		"POST /v1/admin/users/{id}/plus":                                            false,
 		"POST /v1/admin/users/{id}/plus/revoke":                                     false,
 		"POST /v1/admin/users/{id}/plus/purchases/{original_transaction_id}/unbind": true,

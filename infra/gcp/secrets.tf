@@ -37,7 +37,7 @@ locals {
     # The dedicated Sentry EU server client key (D388), read as SENTRY_DSN by the four Go services.
     # Container only. The owner adds a version before enabling the Cloud Run pin.
     "sentry-dsn-server" = ["ryft-api", "ryft-ingest", "ryft-scoring", "ryft-notify"]
-    # Production release marker (D417). The owner adds its only version at cutover.
+    # Production release marker (D418). The owner adds its only version at cutover.
     "plus-sandbox-cutover" = ["ryft-deployer"]
   }
 

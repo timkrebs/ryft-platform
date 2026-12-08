@@ -167,7 +167,8 @@ func (h *handler) confirmRecognition(w http.ResponseWriter, r *http.Request) {
 			return store.RequireRecognitionHealth(ctx, tx, u.ID, h.beta.PrivacyPolicyVersion)
 		}
 	}
-	meal, created, err := h.st.ConfirmRecognitionItems(ctx, u.ID, id, body, time.Now(), health)
+	policy := h.photoPolicy()
+	meal, created, err := h.st.ConfirmRecognitionItems(ctx, u.ID, id, body, time.Now(), health, &policy)
 	if err != nil {
 		h.photoError(w, r, err)
 		return
@@ -221,4 +222,28 @@ func (a admin) recognitionExport(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteJSON(w, http.StatusOK, export)
+}
+
+const recognitionMemoryPath = "/v1/nutrition/recognition/memory"
+
+func (h *handler) deleteRecognitionMemory(w http.ResponseWriter, r *http.Request) {
+	if err := h.st.EraseRecognitionMemory(r.Context(), userOf(r).ID); err != nil {
+		h.photoError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a admin) recognitionCorrections(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "correction rates take no query parameters")
+		return
+	}
+	out, err := a.h.st.RecognitionCorrections(r.Context(), time.Now())
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, out)
 }
