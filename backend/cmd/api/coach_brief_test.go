@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/auth"
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
@@ -25,6 +26,28 @@ import (
 )
 
 func TestCoachBriefRead(t *testing.T) {
+	t.Run("builder after withdrawal", func(t *testing.T) {
+		st := &withdrawnBriefStore{}
+		builder := coach.Coach{St: st, Policy: coach.Policy{Version: nutritionPolicy}, Now: time.Now}
+		_, err := builder.Day(t.Context(), model.User{ID: uuid.New(), TZ: "UTC"}, nil, "2026-11-26", true)
+		if st.read || !errors.Is(err, store.ErrConsentRequired) {
+			t.Fatalf("after withdrawal: read morning inputs = %v, error = %v", st.read, err)
+		}
+	})
+	t.Run("route", testCoachBriefReadRoute)
+}
+
+type withdrawnBriefStore struct {
+	coach.Store
+	read bool
+}
+
+func (s *withdrawnBriefStore) CoachBriefMorning(context.Context, uuid.UUID, string, string, bool) ([]model.DailyScore, map[string]int, error) {
+	s.read = true
+	return nil, nil, errors.New("brief inputs read after withdrawal")
+}
+
+func testCoachBriefReadRoute(t *testing.T) {
 	trace := &ageQueryTrace{}
 	pool := testPool(t)
 	cfg := pool.Config()
@@ -35,7 +58,9 @@ func TestCoachBriefRead(t *testing.T) {
 	}
 	t.Cleanup(traced.Close)
 	rig := &recoveryRig{now: time.Date(2026, 11, 26, 10, 0, 0, 0, time.UTC)}
-	rig.nutritionRig = newNutritionRigOnPool(t, pool, func(h *handler) {
+	var handlerUnderTest *handler
+	rig.nutritionRig = newNutritionRigOnPool(t, pool, useNutritionPilotPolicy, func(h *handler) {
+		handlerUnderTest = h
 		h.st = store.New(traced)
 		h.coachingClock = func() time.Time { return rig.now }
 		h.beta.Consent = config.ModeOff
@@ -110,6 +135,12 @@ func TestCoachBriefRead(t *testing.T) {
 		t.Fatalf("no food log: %+v", current)
 	}
 
+	// The base brief under the earlier policy stays sex-neutral.
+	const earlierPolicy = "2026-12-08"
+	handlerUnderTest.beta.PrivacyPolicyVersion = earlierPolicy
+	if err := rig.st.GrantConsent(ctx, u, earlierPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
 	trace.queries = nil
 	plain := rig.do(u, http.MethodGet, path+"?day="+day, nil)
 	exec(`UPDATE users SET sex='female' WHERE id=$1`, u)
@@ -119,7 +150,7 @@ func TestCoachBriefRead(t *testing.T) {
 		t.Fatalf("sex changed the brief: %d %s / %d %s", plain.Code, plain.Body, withSex.Code, withSex.Body)
 	}
 	// The shared account loader (every /v1 route, the user row with consent_rev) loads the
-	// users row; the brief's own reads must never name sex while NamesSexInCoaching is empty.
+	// users row; the brief's own reads must never name sex when the grant covers neither use of sex.
 	sexColumn := regexp.MustCompile(`\bsex\b`)
 	for _, sql := range trace.queries {
 		if strings.Contains(sql, "consent_rev") || strings.Contains(sql, "INSERT INTO users") {
@@ -134,19 +165,18 @@ func TestCoachBriefRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	trace.queries = nil
-	rig.call(u, http.MethodGet, path+"?day="+day, nil, 200, &current)
-	if current.Fuel != nil || current.Confidence.Fuel != "missing" || !slices.Contains(current.Setup.Missing, "consent") {
-		t.Fatalf("E17: %+v", current)
+	refused := rig.do(u, http.MethodGet, path+"?day="+day, nil)
+	if refused.Code != http.StatusForbidden || errorCode(t, refused.Body.Bytes()) != model.CodeConsentRequired {
+		t.Fatalf("after withdrawal: %d %s", refused.Code, refused.Body)
 	}
-	for _, table := range []string{"nutrition.meals", "nutrition.meal_items", "nutrition.coaching_feedback", "nutrition.daily_energy_states"} {
+	for _, table := range []string{"daily_scores", "workouts", "sleep_episodes", "nutrition.meals",
+		"nutrition.meal_items", "nutrition.coaching_feedback", "nutrition.daily_energy_states"} {
 		if trace.touches(table) {
-			t.Errorf("E17: read %s", table)
+			t.Errorf("after withdrawal: read %s", table)
 		}
 	}
-	prev := current.Yesterday
-	if prev == nil || prev.StrainTarget == nil || *prev.StrainTarget != (model.CoachRange{Min: 9.8, Max: 13.8}) ||
-		prev.Stance != nil || prev.EnergyKcal != nil || prev.EnergyTargetKcal != nil || prev.Effect == nil || len(prev.Effect) != 0 {
-		t.Fatalf("E17b: %+v", prev)
+	if err := rig.st.GrantConsent(ctx, u, earlierPolicy, nil); err != nil {
+		t.Fatal(err)
 	}
 	exec(`ALTER TABLE daily_scores RENAME TO unavailable_scores`)
 	resp := rig.do(u, http.MethodGet, path+"?day="+day, nil)

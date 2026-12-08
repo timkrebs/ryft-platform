@@ -51,7 +51,7 @@ func TestGuardrailQuietHoursBeginDuringBriefRead(t *testing.T) {
 	}
 	base.avail[13].State = periodization.AvailabilityRed
 	f := &quietClockStore{coachPushData: base, now: &now, advanceTo: time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC)}
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: "test"}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
 	s.CoachStore = f
 
 	err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}})
@@ -91,7 +91,7 @@ func TestGuardrailQuietHoursBeginBetweenClaimAndSend(t *testing.T) {
 	}
 	base.avail[13].State = periodization.AvailabilityRed
 	f := &quietAfterClaimStore{coachPushData: base, now: &now, advanceTo: time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC)}
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: "test"}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
 	s.CoachStore = f
 	handle := func(day string) {
 		t.Helper()
@@ -165,6 +165,57 @@ func quietNightRig(now *time.Time) (*Service, *coachPushData, *fakeAPNs) {
 	}
 	base.avail[13].State = periodization.AvailabilityRed
 	return s, base, ap
+}
+
+type afterGuardrailClaimStore struct {
+	*coachPushData
+	afterClaim func()
+	claimed    bool
+}
+
+func (s *afterGuardrailClaimStore) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since string, open bool, grant *model.Consent) (bool, error) {
+	claimed, err := s.coachPushData.ClaimGuardrail(ctx, user, day, since, open, grant)
+	s.claimed = claimed
+	if claimed && s.afterClaim != nil {
+		s.afterClaim()
+	}
+	return claimed, err
+}
+
+func TestGuardrailDispatchRequiresAdmittingGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		beforeRetry bool
+		wantPushes  int
+	}{
+		{"withdrawal after claim", false, 0},
+		{"withdrawal and regrant before resend", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+			s, base, ap := quietNightRig(&now)
+			st := &afterGuardrailClaimStore{coachPushData: base}
+			s.CoachStore = st
+			if tc.beforeRetry {
+				s.APNs = &expiringSender{fakeAPNs: ap, during: func() {
+					replacement := *base.user.Consent
+					replacement.ID++
+					base.user.Consent = &replacement
+				}}
+			} else {
+				st.afterClaim = func() { base.user.Consent = nil }
+			}
+			if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}}); err != nil {
+				t.Fatal(err)
+			}
+			if !st.claimed {
+				t.Fatal("the guardrail never reached the claim")
+			}
+			if got := len(guardrailAlerts(ap)); got != tc.wantPushes {
+				t.Fatalf("guardrail requests to APNs: got %d, want %d", got, tc.wantPushes)
+			}
+		})
+	}
 }
 
 // X4 (Codex r2): the binding read is the last blocking call before APNs. Quiet hours (or midnight) that
@@ -295,7 +346,7 @@ func TestGuardrailFailedReleaseDoesNotFailTheEvent(t *testing.T) {
 	}
 	base.avail[13].State = periodization.AvailabilityRed
 	f := &quietAfterClaimStore{coachPushData: base, now: &now, advanceTo: time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC)}
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: "test"}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
 	s.CoachStore = f
 	s.St = failingRelease{base.claims}
 

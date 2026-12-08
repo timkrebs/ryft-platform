@@ -323,9 +323,10 @@ func TestDrainPassesTheGrantAndTheLogPolicyToEveryWrite(t *testing.T) {
 func TestDrainOutcomeWithoutEvidenceIsEmpty(t *testing.T) {
 	t.Parallel()
 	c, st := drainFixture()
-	// No consent: no energy, no status; and no score for the 17th: no strain. The outcome is still written so
-	// the pending row is consumed.
-	st.subject.Consent = nil
+	// The current grant names the log, but there is no nutrition, status or score evidence for the 17th.
+	c.Policy.Version = "2026-12-08"
+	st.subject.Consent.PolicyVersion = c.Policy.Version
+	c.Policy.NamesLog = versionIs(c.Policy.Version)
 	st.scores = []model.DailyScore{{Day: testToday, Recovery: ptr(72), WearableNight: true}}
 	dec := &fakeDecisions{pending: []store.CoachPending{work(testYesterday, "outcome")}}
 	if err := c.Drain(context.Background(), dec, testUser, testToday, st.flags); err != nil {
@@ -337,8 +338,8 @@ func TestDrainOutcomeWithoutEvidenceIsEmpty(t *testing.T) {
 	if o := dec.outcomes[0]; o.Strain != nil || o.EnergyKcal != nil || o.EnergyTargetKcal != nil || o.AthleteStatus != nil {
 		t.Fatalf("outcome = %+v, want all empty", o)
 	}
-	if dec.consents[0] != nil {
-		t.Fatalf("grant = %v, want none", dec.consents[0])
+	if dec.consents[0] != st.subject.Consent {
+		t.Fatalf("grant = %v, want the current grant", dec.consents[0])
 	}
 }
 

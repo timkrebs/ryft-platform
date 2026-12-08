@@ -15,7 +15,10 @@ import (
 const maxGlucoseBatch = 500
 
 // PutNutritionGlucose stores a batch atomically, keyed by account and normalized timestamp.
-func (s *Store) PutNutritionGlucose(ctx context.Context, user uuid.UUID, samples []model.NutritionGlucoseSample) error {
+func (s *Store) PutNutritionGlucose(ctx context.Context, user uuid.UUID, grant *model.Consent, samples []model.NutritionGlucoseSample) error {
+	if grant == nil || !model.NamesNutritionPilot(grant.PolicyVersion) {
+		return ErrConsentRequired
+	}
 	if len(samples) == 0 || len(samples) > maxGlucoseBatch {
 		return nutrition.ErrInvalid
 	}
@@ -32,6 +35,9 @@ func (s *Store) PutNutritionGlucose(ctx context.Context, user uuid.UUID, samples
 		values = append(values, p.GlucoseMgDL)
 	}
 	return s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `INSERT INTO nutrition.glucose_samples(user_id,measured_at,glucose_mg_dl)
 			SELECT $1, t.at::timestamptz, t.value FROM unnest($2::text[],$3::float8[]) t(at,value) ORDER BY t.at::timestamptz
 			ON CONFLICT(user_id,measured_at) DO UPDATE SET glucose_mg_dl=excluded.glucose_mg_dl`, user, times, values)

@@ -77,12 +77,18 @@ func (s *Service) guardrail(ctx context.Context, ev model.ScoredEvent, all []mod
 // token, the category preference or the APNs client, which are checked afterwards.
 func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, all []model.FeatureFlag) error {
 	const category = model.NotifyCoachGuardrail
+	if !flags.Enabled(all, model.FlagNutrition, ev.UserID) {
+		return nil
+	}
 	subject, err := s.Coach.St.CoachSubject(ctx, ev.UserID)
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	if store.NutritionPilotGrant(subject.Consent, s.Coach.Policy.Version) == nil {
+		return nil
 	}
 	loc, err := coach.Location(subject.TZ)
 	if err != nil {
@@ -92,8 +98,14 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		return nil
 	}
 	result, err := s.Coach.Day(ctx, subject, all, ev.Day, true)
+	if errors.Is(err, store.ErrConsentRequired) {
+		return nil
+	}
 	if err != nil {
 		return err
+	}
+	if result.NutritionGrant == nil {
+		return nil
 	}
 	observed := store.GuardrailObservation{Day: ev.Day, Availability: result.Availability, LastGreen: result.LastGreen}
 	if len(result.Brief.Guardrails) != 0 {
@@ -141,9 +153,21 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		}
 		return nil
 	}
-	// The last blocking calls before APNs are each device's binding read and a resend after an expired provider
-	// token: quiet hours and the day are read again after them (sendAll's gate), and win over the send.
-	gate := func() bool { return s.guardrailMayGo(&r, ev.Day) }
+	// Recheck the admitting grant after the binding read for every attempt.
+	gate := func(ctx context.Context) error {
+		current, err := s.Coach.St.HealthGrantCurrent(ctx, r.ID, result.NutritionGrant)
+		if err != nil {
+			return err
+		}
+		if !current {
+			count(category, "stale")
+			return store.ErrConsentRequired
+		}
+		if !s.guardrailMayGo(&r, ev.Day) {
+			return errGated
+		}
+		return nil
+	}
 	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
 		m := Guardrail(ev.Day)
 		return m.Payload(), m.Category + "-" + ev.Day, m.Expiration()
@@ -153,7 +177,7 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 // guardrailMayGo reads a fresh clock: the guardrail goes out only while the user's local day still is
 // day and no quiet hours cover it (D380: quiet hours win). The handler's first reading is stale by
 // the brief read, a slow one can cross 22:00 or midnight; so this runs right before the claim, again
-// after it, and (as sendAll's gate) after each device's binding read and before each resend.
+// after it, and after the late binding and grant checks for each send or resend.
 func (s *Service) guardrailMayGo(r *store.Recipient, day string) bool {
 	now := s.Now().In(r.Loc)
 	if now.Format(dayLayout) != day {

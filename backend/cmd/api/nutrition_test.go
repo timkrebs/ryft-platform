@@ -3,18 +3,80 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
+func TestNutritionPilotRequiresNamingPolicy(t *testing.T) {
+	const publishedPolicy = "2026-12-08"
+	user := uuid.New()
+	all := []model.FeatureFlag{{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{user}}}
+	if !nutritionPilotEnabled(all, user) {
+		t.Fatal("pilot rollout must be enabled for the account")
+	}
+	grant := &model.Consent{ID: 1, PolicyVersion: publishedPolicy}
+	if store.NutritionPilotGrant(grant, publishedPolicy) != nil {
+		t.Error("the current grant admits the pilot even though the policy excludes it")
+	}
+	draftGrant := &model.Consent{ID: 2, PolicyVersion: nutritionPilotPolicy}
+	if store.NutritionPilotGrant(draftGrant, publishedPolicy) != nil {
+		t.Error("the draft grant admits the pilot while another policy is in force")
+	}
+	if store.NutritionPilotGrant(draftGrant, nutritionPilotPolicy) != draftGrant {
+		t.Error("the matching naming grant should admit the pilot")
+	}
+	t.Run("glucose route", func(t *testing.T) {
+		for _, withdraw := range []bool{false, true} {
+			rig := newNutritionRig(t, func(h *handler) {
+				h.beta.Consent = config.ModeOff
+				h.beta.PrivacyPolicyVersion = publishedPolicy
+				if withdraw {
+					useNutritionPilotPolicy(h)
+				}
+			})
+			u := rig.account()
+			if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{u}}); err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPut, nutritionPrefix+"/glucose", nil)
+			req.Header.Set("Authorization", "Bearer "+u.String())
+			payload := strings.NewReader(`{"samples":[{"timestamp":"2026-12-08T10:00:00Z","glucose_mg_dl":100}]}`)
+			req.ContentLength = int64(payload.Len())
+			read := false
+			req.Body = io.NopCloser(hydrationReadFunc(func(p []byte) (int, error) {
+				if withdraw && !read {
+					if err := rig.st.RevokeConsent(t.Context(), u); err != nil {
+						t.Fatal(err)
+					}
+				}
+				read = true
+				return payload.Read(p)
+			}))
+			res := httptest.NewRecorder()
+			rig.srv.ServeHTTP(res, req)
+			if res.Code != http.StatusForbidden || errorCode(t, res.Body.Bytes()) != model.CodeConsentRequired || read != withdraw {
+				t.Fatalf("pilot write: withdrawal during read = %t, body read = %t, response = %d %s", withdraw, read, res.Code, res.Body)
+			}
+			var rows int
+			if err := rig.pool.QueryRow(t.Context(), "SELECT count(*) FROM nutrition.glucose_samples WHERE user_id=$1", u).Scan(&rows); err != nil || rows != 0 {
+				t.Fatalf("glucose rows = %d, want 0, error = %v", rows, err)
+			}
+		}
+	})
+}
+
 func TestNutritionDiaryCohortAndIndependentErasure(t *testing.T) {
-	rg := newNutritionRig(t)
+	rg := newNutritionRig(t, useNutritionPilotPolicy)
 	ctx := context.Background()
 	pilot, diary, outsider := rg.account(), rg.account(), rg.account()
 	put := func(f model.FeatureFlag) {

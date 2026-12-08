@@ -126,9 +126,9 @@ func (h *handler) nutritionRoutes(mux *http.ServeMux) {
 	register("GET", "/goals", h.nutritionGoals)
 	register("PUT", "/goals", nutritionBody(http.StatusOK, h.st.PutNutritionGoals))
 	advanced("GET", "/n2r/profile", h.getN2RProfile)
-	advanced("PUT", "/n2r/profile", h.n2rConsent(nutritionBody(http.StatusOK, h.st.PutN2RProfile)))
+	advanced("PUT", "/n2r/profile", nutritionBody(http.StatusOK, h.st.PutN2RProfile))
 	erasure("/n2r/profile", h.deleteN2RProfile)
-	advanced("GET", "/guidance/current", h.n2rConsent(h.currentN2RGuidance))
+	advanced("GET", "/guidance/current", h.currentN2RGuidance)
 }
 
 func (h *handler) nutritionGate(fn http.HandlerFunc) http.HandlerFunc {
@@ -155,6 +155,15 @@ func (h *handler) nutritionAccess(advancedOnly bool, fn http.HandlerFunc) http.H
 			httpx.NotFound(w, r)
 			return
 		}
+		grant := store.NutritionPilotGrant(user.Consent, h.beta.PrivacyPolicyVersion)
+		if advancedOnly {
+			if grant == nil {
+				h.healthConsentRequired(w, r)
+				return
+			}
+			fn(w, r)
+			return
+		}
 		switch r.Method {
 		case http.MethodPost, http.MethodPut, http.MethodPatch:
 			switch r.URL.Path {
@@ -169,9 +178,7 @@ func (h *handler) nutritionAccess(advancedOnly bool, fn http.HandlerFunc) http.H
 				}
 			}
 		}
-		if !advancedOnly {
-			r = r.WithContext(context.WithValue(r.Context(), nutritionAdvancedKey{}, pilot))
-		}
+		r = r.WithContext(context.WithValue(r.Context(), nutritionAdvancedKey{}, pilot && grant != nil))
 		fn(w, r)
 	}
 }
@@ -350,24 +357,10 @@ func (h *handler) dailyNutrition(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *handler) n2rConsent(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		user := userOf(r)
-		if gate.Consent(w, r, h.n2rConsentPolicy(user), user, "api") {
-			next(w, r)
-		}
-	}
-}
-
-func (h *handler) n2rConsentPolicy(user model.User) config.Beta {
+func (h *handler) healthConsentRequired(w http.ResponseWriter, r *http.Request) {
 	consent := h.beta
-	if consent.PrivacyPolicyVersion != "" {
-		consent.Consent = config.ModeOn
-		if store.NutritionPilotGrant(user.Consent, consent.PrivacyPolicyVersion) != nil {
-			consent.Consent = config.ModeOff
-		}
-	}
-	return consent
+	consent.Consent = config.ModeOn
+	gate.Consent(w, r, consent, model.User{}, "api")
 }
 
 func (h *handler) getN2RProfile(w http.ResponseWriter, r *http.Request) {
@@ -386,6 +379,9 @@ func (h *handler) currentN2RGuidance(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) refreshN2R(ctx context.Context) error {
+	if !model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	all, err := h.st.Flags(ctx)
@@ -422,7 +418,13 @@ func (h *handler) putNutritionGlucose(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteDecodeError(w, err)
 		return
 	}
-	err := h.st.PutNutritionGlucose(r.Context(), userOf(r).ID, in.Samples)
+	user := userOf(r)
+	grant := store.NutritionPilotGrant(user.Consent, h.beta.PrivacyPolicyVersion)
+	err := h.st.PutNutritionGlucose(r.Context(), user.ID, grant, in.Samples)
+	if errors.Is(err, store.ErrHealthKitConsentChanged) || errors.Is(err, store.ErrConsentRequired) {
+		h.healthConsentRequired(w, r)
+		return
+	}
 	nutritionAnswer(w, r, http.StatusNoContent, nil, err)
 }
 

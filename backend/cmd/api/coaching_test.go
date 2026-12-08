@@ -34,7 +34,7 @@ func TestGoalProfileConditionalRequests(t *testing.T) {
 	const profile = `{"goal":"CYCLING_RACE","height_cm":178}`
 	const versionEcho = `{"goal":"CYCLING_RACE","height_cm":178,"version":"ignored"}`
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	rig := newNutritionRig(t, func(h *handler) {
+	rig := newNutritionRig(t, useNutritionPilotPolicy, func(h *handler) {
 		h.coachingClock = func() time.Time { return now }
 	})
 	user, noConsent := rig.account(), rig.account(true)
@@ -235,7 +235,7 @@ func TestGoalProfileDeleteRedactsConflictWithoutReadAccess(t *testing.T) {
 		{"n2r_consent_withdrawn", true, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newNutritionRig(t)
+			rig := newNutritionRig(t, useNutritionPilotPolicy)
 			ctx := t.Context()
 			user := rig.account()
 			flag := model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{user}}
@@ -289,7 +289,7 @@ func TestGoalProfileStaleDeleteRedactsAfterConcurrentConsentWithdrawal(t *testin
 		{http.MethodPut, goalProfileTestBody},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
-			rig := newNutritionRig(t)
+			rig := newNutritionRig(t, useNutritionPilotPolicy)
 			user := rig.account()
 			flag := model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{user}}
 			if _, _, err := rig.st.PutFlag(t.Context(), flag); err != nil {
@@ -374,7 +374,7 @@ func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 	now := time.Date(2026, 11, 24, 15, 0, 0, 0, time.UTC)
 	const secret = "fixture-only-garmin-signing-key-at-least-32"
 	var h *handler
-	rig := newNutritionRig(t, func(handler *handler) {
+	rig := newNutritionRig(t, useNutritionPilotPolicy, func(handler *handler) {
 		h = handler
 		h.partners.secrets = map[string]string{"garmin": secret, "suunto": secret}
 		h.coachingClock = func() time.Time { return now }
@@ -498,11 +498,11 @@ func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 		t.Fatalf("briefing: %+v plan: %+v expected exercise: %v", out, out.Plan, expected)
 	}
 	enabled := func(id uuid.UUID) bool { return id == a }
-	if err := rig.st.RefreshCoaching(ctx, now, nutritionPolicy, enabled); err != nil {
+	if err := rig.st.RefreshCoaching(ctx, now, nutritionPilotPolicy, enabled); err != nil {
 		t.Fatal(err)
 	}
 	now = now.AddDate(0, 0, 1)
-	if err := rig.st.RefreshCoaching(ctx, now, nutritionPolicy, enabled); err != nil {
+	if err := rig.st.RefreshCoaching(ctx, now, nutritionPilotPolicy, enabled); err != nil {
 		t.Fatal(err)
 	}
 	if err := rig.pool.QueryRow(ctx, `SELECT count(*) FROM nutrition.model_evaluation_logs WHERE user_id=$1 AND workout_source='SUUNTO_FIT'`, a).Scan(&n); err != nil || n != 1 {

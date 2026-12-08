@@ -72,6 +72,9 @@ func n2rRecompute(args []string) int {
 		log.Error("n2r recompute beta config", "err", err)
 		return 1
 	}
+	if !model.NamesNutritionPilot(beta.PrivacyPolicyVersion) {
+		return 0
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

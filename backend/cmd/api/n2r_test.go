@@ -13,7 +13,7 @@ import (
 )
 
 func TestN2RProfileGuidanceAndDailyContract(t *testing.T) {
-	rig := newNutritionRig(t)
+	rig := newNutritionRig(t, useNutritionPilotPolicy)
 	ctx := context.Background()
 	a, b, withoutConsent := rig.account(), rig.account(), rig.account(true)
 	if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{a, b, withoutConsent}}); err != nil {

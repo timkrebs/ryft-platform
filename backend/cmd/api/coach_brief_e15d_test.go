@@ -35,7 +35,7 @@ import (
 // 1,350 g / (7 × 80 kg) = 2.41 g/kg and the bounds of the energy figure instead).
 func TestCoachBriefE15dGateOpenAvailabilityOnIncompleteLogs(t *testing.T) {
 	rig := &recoveryRig{now: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)}
-	rig.nutritionRig = newNutritionRigOnPool(t, testPool(t), func(h *handler) {
+	rig.nutritionRig = newNutritionRigOnPool(t, testPool(t), useNutritionPilotPolicy, func(h *handler) {
 		h.coachingClock = func() time.Time { return rig.now }
 		h.beta.Consent = config.ModeOff
 	})
@@ -117,7 +117,7 @@ func TestCoachBriefE15dGateOpenAvailabilityOnIncompleteLogs(t *testing.T) {
 	// The frozen plans of D-2 and D-1: the capture as the platform runs it, at the hour of each day.
 	enabled := func(id uuid.UUID) bool { return id == u }
 	for _, n := range []int{2, 1} {
-		if err := rig.st.RefreshCoaching(ctx, rig.now.AddDate(0, 0, -n), nutritionPolicy, enabled); err != nil {
+		if err := rig.st.RefreshCoaching(ctx, rig.now.AddDate(0, 0, -n), nutritionPilotPolicy, enabled); err != nil {
 			t.Fatal(err)
 		}
 	}

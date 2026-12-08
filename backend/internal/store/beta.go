@@ -43,10 +43,10 @@ const consentEventAtSQL = `SELECT GREATEST(clock_timestamp(),
 // bumpConsentRev advances the account's consent revision; the caller holds lockApply (D319).
 const bumpConsentRev = `UPDATE public.users SET consent_rev = consent_rev + 1 WHERE id=$1`
 
-// currentConsent reads the user's current consent in tx; nil when there is none.
-func currentConsent(ctx context.Context, tx pgx.Tx, user uuid.UUID) (*model.Consent, error) {
+// currentConsent reads the user's current consent; nil when there is none.
+func currentConsent(ctx context.Context, q querier, user uuid.UUID) (*model.Consent, error) {
 	var c model.Consent
-	err := tx.QueryRow(ctx, currentConsentSQL, user).Scan(&c.ID, &c.PolicyVersion, &c.GrantedAt)
+	err := q.QueryRow(ctx, currentConsentSQL, user).Scan(&c.ID, &c.PolicyVersion, &c.GrantedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -54,6 +54,15 @@ func currentConsent(ctx context.Context, tx pgx.Tx, user uuid.UUID) (*model.Cons
 		return nil, err
 	}
 	return &c, nil
+}
+
+// HealthGrantCurrent checks that the grant that admitted the work is still active.
+func (s *Store) HealthGrantCurrent(ctx context.Context, user uuid.UUID, grant *model.Consent) (bool, error) {
+	if grant == nil {
+		return false, nil
+	}
+	current, err := currentConsent(ctx, s.pool, user)
+	return sameGrant(current, grant), err
 }
 
 // sameGrant says whether two reads of the current consent found the same grant row: by its immutable id, so a

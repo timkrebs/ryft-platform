@@ -13,7 +13,7 @@ import (
 )
 
 func TestNutritionScoreAPIWithAccountScopedCGM(t *testing.T) {
-	rig := newNutritionRig(t)
+	rig := newNutritionRig(t, useNutritionPilotPolicy)
 	ctx := context.Background()
 	a, b, noConsent := rig.account(), rig.account(), rig.account(true)
 	if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true,
@@ -154,7 +154,7 @@ func TestNutritionScoreAPIWithAccountScopedCGM(t *testing.T) {
 		t.Fatal("withdrawal hid the caller's meal")
 	}
 	check(a, http.MethodPut, "/glucose", upload, http.StatusForbidden, nil)
-	response = rig.do(a, http.MethodPost, "/v1/me/consent", map[string]string{"policy_version": nutritionPolicy})
+	response = rig.do(a, http.MethodPost, "/v1/me/consent", map[string]string{"policy_version": nutritionPilotPolicy})
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("restore consent: %d", response.Code)
 	}

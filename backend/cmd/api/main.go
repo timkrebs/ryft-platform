@@ -124,6 +124,7 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 	log := d.Log
 	// The import's comparisons are internal/train's pure rules (D131).
 	st := store.New(d.Pool).WithImportRules(importRules())
+	st.PrivacyPolicyVersion = beta.PrivacyPolicyVersion
 	verifier, err := auth.FromConfig(ctx, authCfg)
 	if err != nil {
 		return app.Parts{}, app.ConfigError{Msg: "auth", Err: err}

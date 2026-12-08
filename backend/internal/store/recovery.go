@@ -68,6 +68,22 @@ func (s *Store) RecoveryEnabled(ctx context.Context, user uuid.UUID) (bool, erro
 	return recoveryOn(ctx, s.pool, user)
 }
 
+// recoveryNutritionAllowed gates optional N2R inputs without gating the check-in itself.
+func (s *Store) recoveryNutritionAllowed(ctx context.Context, tx pgx.Tx, user uuid.UUID) (bool, error) {
+	if !model.NamesNutritionPilot(s.PrivacyPolicyVersion) {
+		return false, nil
+	}
+	grant, err := currentConsent(ctx, tx, user)
+	if err != nil || NutritionPilotGrant(grant, s.PrivacyPolicyVersion) == nil {
+		return false, err
+	}
+	f, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1`, model.FlagNutrition))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && flags.On(f, user), err
+}
+
 // ---- the wearable night (D291) --------------------------------------------------------------
 
 // wearableNightSQL is the one rule, on a daily_scores row aliased d (the tiers, needs_checkin, superseded, the
@@ -152,17 +168,19 @@ const checkinColumns = `c.wake_date::text, c.bedtime, c.wake_time, c.tz_offset_s
 
 // readCheckins lists the check-ins with wake days in [from, to], oldest first, with what is derived on read:
 // confidence (the day before's wearable heart rate in 8 distinct hours), superseded (the day has a wearable
-// night) and n2r_bedtime_applied (yesterday's N2R uses this bedtime). It does not look at the flag: stored
-// check-ins stay readable while it is off.
-func readCheckins(ctx context.Context, tx pgx.Tx, user uuid.UUID, loc *time.Location, from, to string) ([]model.RecoveryCheckin, error) {
-	on, err := recoveryOn(ctx, tx, user)
-	if err != nil {
-		return nil, err
-	}
+// night). n2r_bedtime_applied is evaluated only when the pilot and check-in gates
+// pass. The stored check-ins stay readable independently.
+func readCheckins(ctx context.Context, tx pgx.Tx, user uuid.UUID, loc *time.Location, from, to string, pilot bool) ([]model.RecoveryCheckin, error) {
 	enrolled := false
-	if on {
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM nutrition.n2r_profiles WHERE user_id=$1)`, user).Scan(&enrolled); err != nil {
+	if pilot {
+		on, err := recoveryOn(ctx, tx, user)
+		if err != nil {
 			return nil, err
+		}
+		if on {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM nutrition.n2r_profiles WHERE user_id=$1)`, user).Scan(&enrolled); err != nil {
+				return nil, err
+			}
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT `+checkinColumns+`,
@@ -174,7 +192,7 @@ func readCheckins(ctx context.Context, tx pgx.Tx, user uuid.UUID, loc *time.Loca
 		$5::bool AND NOT EXISTS (SELECT 1 FROM daily_scores d WHERE d.user_id = c.user_id AND d.day = c.wake_date
 			AND d.sleep_start IS NOT NULL AND d.sleep_actual_min > 0)
 		FROM recovery_checkins c WHERE c.user_id=$1 AND c.wake_date BETWEEN $2::date AND $3::date
-		ORDER BY c.wake_date`, user, from, to, loc.String(), on && enrolled)
+		ORDER BY c.wake_date`, user, from, to, loc.String(), enrolled)
 	if err != nil {
 		return nil, err
 	}
@@ -208,8 +226,11 @@ func readCheckins(ctx context.Context, tx pgx.Tx, user uuid.UUID, loc *time.Loca
 func (s *Store) Checkins(ctx context.Context, user uuid.UUID, loc *time.Location, from, to string) ([]model.RecoveryCheckin, error) {
 	var out []model.RecoveryCheckin
 	err := s.nutritionTx(ctx, user, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		var err error
-		out, err = readCheckins(ctx, tx, user, loc, from, to)
+		pilot, err := s.recoveryNutritionAllowed(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		out, err = readCheckins(ctx, tx, user, loc, from, to, pilot)
 		return err
 	})
 	if out == nil {
@@ -329,10 +350,14 @@ func (s *Store) PutCheckin(ctx context.Context, user uuid.UUID, grant *model.Con
 			first.SleepDurationMin, first.RecoveryScore, string(comps), first.AcuteDrop, reason, first.Confounders, first.ModelVersion); err != nil {
 			return err
 		}
-		if _, err := rescoreRange(ctx, tx, user, ru, date, addDays(date, checkinHistoryDays), now, score); err != nil {
+		pilot, err := s.recoveryNutritionAllowed(ctx, tx, user)
+		if err != nil {
 			return err
 		}
-		list, err := readCheckins(ctx, tx, user, ru.loc, date, date)
+		if _, err := rescoreRange(ctx, tx, user, ru, date, addDays(date, checkinHistoryDays), now, score, pilot); err != nil {
+			return err
+		}
+		list, err := readCheckins(ctx, tx, user, ru.loc, date, date, pilot)
 		if err != nil || len(list) != 1 {
 			return errors.Join(err, errors.New("saved check-in not found"))
 		}
@@ -363,7 +388,11 @@ func (s *Store) DeleteCheckin(ctx context.Context, user uuid.UUID, date string, 
 		if err != nil {
 			return err
 		}
-		_, err = rescoreRange(ctx, tx, user, ru, date, addDays(date, checkinHistoryDays), now, score)
+		pilot, err := s.recoveryNutritionAllowed(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		_, err = rescoreRange(ctx, tx, user, ru, date, addDays(date, checkinHistoryDays), now, score, pilot)
 		return err
 	})
 }
@@ -388,7 +417,11 @@ func (s *Store) RescoreStaleCheckins(ctx context.Context, user uuid.UUID, versio
 		if err != nil {
 			return err
 		}
-		n, err = rescoreRange(ctx, tx, user, ru, *from, *to, now, score)
+		pilot, err := s.recoveryNutritionAllowed(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		n, err = rescoreRange(ctx, tx, user, ru, *from, *to, now, score, pilot)
 		return err
 	})
 	return n, err
@@ -409,7 +442,7 @@ type storedCheckin struct {
 // rescoreRange computes the check-ins with wake days in [from, through] from their reports and what is around them,
 // and writes the derived columns that changed (never updated_at: that is the report's). Each reads the check-ins of
 // the 14 days before it, so it runs oldest first. It returns how many rows it wrote.
-func rescoreRange(ctx context.Context, tx pgx.Tx, user uuid.UUID, ru recoveryUser, from, through string, now time.Time, score CheckinScorer) (int, error) {
+func rescoreRange(ctx context.Context, tx pgx.Tx, user uuid.UUID, ru recoveryUser, from, through string, now time.Time, score CheckinScorer, pilot bool) (int, error) {
 	rows, err := tx.Query(ctx, `SELECT c.wake_date::text, c.bedtime, c.wake_time, c.tz_offset_sec, c.perceived_sleep_quality,
 		c.perceived_freshness, c.soreness, c.sleep_duration_min, c.recovery_score, c.components, c.acute_drop,
 		coalesce(c.drop_reason, ''), c.confounders, c.model_version
@@ -443,9 +476,12 @@ func rescoreRange(ctx context.Context, tx pgx.Tx, user uuid.UUID, ru recoveryUse
 	if err != nil {
 		return 0, err
 	}
-	n2r, err := checkinN2R(ctx, tx, user, addDays(from, -1), addDays(through, -1), now)
-	if err != nil {
-		return 0, err
+	var n2r map[string]checkinN2RDay
+	if pilot {
+		n2r, err = checkinN2R(ctx, tx, user, addDays(from, -1), addDays(through, -1), now)
+		if err != nil {
+			return 0, err
+		}
 	}
 	wrote := 0
 	for _, c := range stored {
@@ -653,9 +689,16 @@ func (s *Store) RecoveryStatus(ctx context.Context, user uuid.UUID, now time.Tim
 		if err != nil {
 			return err
 		}
-		p, err := readN2RProfile(ctx, tx, user, false)
+		pilot, err := s.recoveryNutritionAllowed(ctx, tx, user)
 		if err != nil {
 			return err
+		}
+		var p *n2rProfile
+		if pilot {
+			p, err = readN2RProfile(ctx, tx, user, false)
+			if err != nil {
+				return err
+			}
 		}
 		out, err = recoveryStatusTx(ctx, tx, user, ru.loc, p, now)
 		return err
@@ -667,7 +710,7 @@ func recoveryStatusTx(ctx context.Context, tx pgx.Tx, user uuid.UUID, loc *time.
 	local := now.In(loc)
 	today := local.Format(time.DateOnly)
 	st := model.RecoveryStatus{Date: today, Source: model.RecoverySourceNone}
-	list, err := readCheckins(ctx, tx, user, loc, today, today)
+	list, err := readCheckins(ctx, tx, user, loc, today, today, p != nil)
 	if err != nil {
 		return st, err
 	}

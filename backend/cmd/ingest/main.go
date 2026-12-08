@@ -293,7 +293,8 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 			names = model.NamesProfileBody
 		}
 		fitness = on && user.Consent != nil && names(user.Consent.PolicyVersion)
-		if hasSampleStream(req, func(typ string) bool { return typ == model.SampleBodyMass }) {
+		if store.NutritionPilotGrant(user.Consent, h.beta.PrivacyPolicyVersion) != nil &&
+			hasSampleStream(req, func(typ string) bool { return typ == model.SampleBodyMass }) {
 			pilot, err = h.st.HealthKitBodyMassAllowed(ctx, userID)
 			if err != nil {
 				h.unavailable(w, r, fmt.Errorf("optional HealthKit stream: %w", err))
@@ -312,11 +313,9 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 		// D326: counts per kind and cleared field only; never a value, a value-derived reason, an id, a time or a source.
 		h.log.LogAttrs(ctx, slog.LevelWarn, "sync records invalid", attrs...)
 	}
-	// A stream admitted by the Fitness gate needs its grant rechecked in both transactions,
-	// whatever CONSENT_ENFORCE says (D307).
-	forceGrant := fitness && hasSampleStream(req, func(typ string) bool {
-		return !keepGated(typ, pilot, false)
-	})
+	// A stream admitted by either optional gate needs its grant rechecked in both
+	// transactions, whatever CONSENT_ENFORCE says.
+	forceGrant := (fitness || pilot) && hasSampleStream(req, gatedType)
 	sent := model.SyncCounts{Samples: len(req.Samples), Sleep: len(req.Sleep), Workouts: len(req.Workouts)}
 	loc, err := time.LoadLocation(user.TZ)
 	if err != nil {
@@ -325,7 +324,7 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	}
 	var grant *model.Consent
 	if h.beta.Consent == config.ModeOn || forceGrant {
-		grant = user.Consent // the gate above (or the Fitness gate) already validated its policy version
+		grant = user.Consent
 	}
 	consentChanged := func(err error) bool {
 		if !errors.Is(err, store.ErrHealthKitConsentChanged) {

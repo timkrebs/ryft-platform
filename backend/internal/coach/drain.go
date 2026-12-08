@@ -55,6 +55,9 @@ func (c Coach) Drain(ctx context.Context, st DecisionStore, user uuid.UUID, thro
 		out, ok := cache[day]
 		if !ok {
 			out, err = c.Day(ctx, subject, all, day, true)
+			if errors.Is(err, store.ErrConsentRequired) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}

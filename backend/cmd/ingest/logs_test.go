@@ -65,7 +65,7 @@ func syncServerAt(t *testing.T, st *store.Store, pool *pgxpool.Pool, user model.
 	slog.SetDefault(log) // httpx.Fail logs through the default logger, as in main
 	t.Cleanup(func() { slog.SetDefault(prev) })
 	h := &handler{st: st, outbox: outbox.New(pool, "ingest", nil, log), log: log,
-		beta: config.Beta{Gate: config.ModeOff, Consent: config.ModeOff}, now: now}
+		beta: config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: nutritionPilotPolicy}, now: now}
 	return httpx.Instrument(log, nil, httpx.Recover(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if f := httpx.Info(r.Context()); f != nil {
 			f.UserID, f.Route = user.ID.String(), "POST /v1/sync"

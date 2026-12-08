@@ -79,31 +79,31 @@ type CoachFuelEvidence struct {
 	Tagged       bool
 }
 
-// NutritionPilotGrant admits only a current grant to the policy in force.
+// NutritionPilotGrant admits a current grant to the policy in force when it names the pilot.
 func NutritionPilotGrant(consent *model.Consent, version string) *model.Consent {
-	if version != "" && consent != nil && consent.PolicyVersion == version {
+	if model.NamesNutritionPilot(version) && consent != nil && consent.PolicyVersion == version {
 		return consent
 	}
 	return nil
 }
 
-// ReadCoachBriefNutrition reads profile presence for setup. It reads coaching
-// inputs in one read-only snapshot, only under the grant that admitted the read.
+// ReadCoachBriefNutrition reads setup and coaching inputs in one read-only
+// snapshot, under the naming grant that admitted the read.
 // Two frozen plans can be read without the live walk when both fuel gates are closed.
 func (s *Store) ReadCoachBriefNutrition(ctx context.Context, user uuid.UUID, day string, now time.Time, loc *time.Location,
 	grant *model.Consent, pilotOn, diaryOn, checkinsOn bool, namesStatus func(string) bool) (CoachBriefNutrition, error) {
 	var out CoachBriefNutrition
+	if grant == nil {
+		return out, nil
+	}
 	err := s.nutritionTx(ctx, user, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		current, err := currentConsent(ctx, tx, user)
+		if err != nil || !sameGrant(current, grant) {
+			return err
+		}
 		if err := tx.QueryRow(ctx, `SELECT
 			EXISTS (SELECT FROM nutrition.user_goal_profiles WHERE user_id=$1),
 			EXISTS (SELECT FROM nutrition.n2r_profiles WHERE user_id=$1)`, user).Scan(&out.HasGoal, &out.HasProfile); err != nil {
-			return err
-		}
-		if grant == nil {
-			return nil
-		}
-		current, err := currentConsent(ctx, tx, user)
-		if err != nil || !sameGrant(current, grant) {
 			return err
 		}
 		out.Consented = true

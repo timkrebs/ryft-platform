@@ -228,7 +228,7 @@ func TestHydrationDateQuery(t *testing.T) {
 }
 
 func TestHydrationCurrentWeightAndSweat(t *testing.T) {
-	rig := newHydrationRig(t)
+	rig := newNutritionRig(t, useNutritionPilotPolicy)
 	user := rig.account()
 	ctx := t.Context()
 	for _, key := range []string{model.FlagHydration, model.FlagNutrition} {

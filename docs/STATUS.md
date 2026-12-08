@@ -1,10 +1,13 @@
 # RYFT platform — status
 
-## Privacy 2026-12-17 beta draft (2026-12-08, D407, web D29)
+## Privacy 2026-12-17 beta draft (2026-12-08, D407–D408, web D29)
 
 - The EN and DE beta drafts have their own permalinks and draft banners. The published English alias and the
   configured consent version are 2026-12-08. The draft's naming entries take effect only after publication
   and a current grant.
+- Review round 1 binds Nutrition pilot processing to the current naming grant. The daily brief requires current
+  health-data consent, and guardrail delivery checks the admitting grant for each attempt. The drafts describe
+  guardrail retention, the operator's meal-photo access export, feature availability and saved crash-report choices.
 - Open before publication: match the GPS, Bluetooth, C2, Garmin and M12 disclosures to the beta build, review
   the legal checklist, and add 2026-12-17 to the app's naming lists. The publish steps are in D407 and the
   [legal checklist](../web/docs/LEGAL_CHECKLIST.md). D407, not D397: the recognition-memory branch holds D397–D406.

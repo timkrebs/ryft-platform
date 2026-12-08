@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -47,15 +48,27 @@ func (h *handler) coachBrief(w http.ResponseWriter, r *http.Request) {
 		httpx.NotFound(w, r)
 		return
 	}
+	if !coach.BriefGrantValid(u.Consent, h.beta.PrivacyPolicyVersion) {
+		h.healthConsentRequired(w, r)
+		return
+	}
 	if !explicit {
 		day = todayKey
 	}
 	result, err := h.coach().Day(r.Context(), u, all, day, explicit)
 	if err != nil {
-		coachBriefUnavailable(w, r, err)
+		h.coachBriefError(w, r, err)
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, result.Brief)
+}
+
+func (h *handler) coachBriefError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, store.ErrConsentRequired) {
+		h.healthConsentRequired(w, r)
+		return
+	}
+	coachBriefUnavailable(w, r, err)
 }
 
 // Keep a malformed day visible to validation even when the query decoder would

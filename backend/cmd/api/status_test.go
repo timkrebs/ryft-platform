@@ -163,7 +163,9 @@ func TestStatusRequestDoesNotLogOrEchoPrivateValues(t *testing.T) {
 }
 
 func TestStatusSickInLiveCoachingBriefing(t *testing.T) {
-	rr := newRecoveryRig(t, func(h *handler) { h.statusPolicyNames = apiStatusPolicy })
+	rr := newRecoveryRig(t, useNutritionPilotPolicy, func(h *handler) {
+		h.statusPolicyNames = func(version string) bool { return version == nutritionPilotPolicy }
+	})
 	u := rr.user()
 	rr.flags([]uuid.UUID{u}, nil)
 	rr.pilot(u, "unspecified", periodization.FatLoss)

@@ -349,7 +349,7 @@ func (h *handler) hydrationTotals(ctx context.Context, user model.User, from, to
 		mass = &current.KG
 	}
 	var sweat []int
-	if gate.Consented(h.beta, user) {
+	if store.NutritionPilotGrant(user.Consent, h.beta.PrivacyPolicyVersion) != nil {
 		all, err := h.st.Flags(ctx)
 		if err != nil {
 			return nil, err

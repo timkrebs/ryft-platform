@@ -288,6 +288,14 @@ func TestRecoveryStatusSuggestsTimes(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := context.Background()
 	u := recoveryUserUTC(t, st, pool)
+	const policy = "2026-12-17"
+	st.PrivacyPolicyVersion = policy
+	if err := st.GrantConsent(ctx, u, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{u}}); err != nil {
+		t.Fatal(err)
+	}
 	now := utc("2026-11-26T10:00:00Z")
 	status := func() model.RecoveryStatus {
 		t.Helper()

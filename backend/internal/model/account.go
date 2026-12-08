@@ -134,6 +134,19 @@ func NamesCoachDecisions(version string) bool {
 	return false
 }
 
+// Add later versions with their texts. The beta draft first names the pilot (D408).
+const nutritionPilotPolicyVersions = "2026-12-17"
+
+// NamesNutritionPilot reports whether the policy covers N2R, CGM and training-to-nutrition coaching.
+func NamesNutritionPilot(version string) bool {
+	for named := range strings.FieldsSeq(nutritionPilotPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
 // Space-separated policy versions whose text names RYFT Age (D336).
 // Add each naming version in the same PR as its privacy text. 2026-12-01 is the first (D337).
 const ryftAgePolicyVersions = "2026-12-01 2026-12-08 2026-12-17"

@@ -21,7 +21,12 @@ import (
 	"github.com/timkrebs/ryft/internal/store"
 )
 
-const nutritionPolicy = "2026-10-26"
+const (
+	nutritionPolicy      = "2026-10-26"
+	nutritionPilotPolicy = "2026-12-17"
+)
+
+func useNutritionPilotPolicy(h *handler) { h.beta.PrivacyPolicyVersion = nutritionPilotPolicy }
 
 type nutritionVerifier struct{}
 
@@ -36,11 +41,12 @@ func (nutritionVerifier) Verify(_ context.Context, token string) (auth.Principal
 func (nutritionVerifier) Ready(context.Context) error { return nil }
 
 type nutritionRig struct {
-	t    *testing.T
-	pool *pgxpool.Pool
-	st   *store.Store
-	srv  http.Handler
-	logs *lockedBuffer
+	t      *testing.T
+	pool   *pgxpool.Pool
+	st     *store.Store
+	srv    http.Handler
+	logs   *lockedBuffer
+	policy string
 }
 
 func newNutritionRig(t *testing.T, configure ...func(*handler)) *nutritionRig {
@@ -58,6 +64,8 @@ func newNutritionRigOnPool(t *testing.T, pool *pgxpool.Pool, configure ...func(*
 	for _, fn := range configure {
 		fn(h)
 	}
+	rig.policy = h.beta.PrivacyPolicyVersion
+	h.st.PrivacyPolicyVersion = rig.policy
 	mux := newMux(h, muxOptions{log: log, verifier: nutritionVerifier{}, ready: func(context.Context) error { return nil },
 		tick: http.NotFoundHandler(), gate: h.beta.Gate, attest: attest, authMode: config.AuthAPIKey, clients: httpx.NewClientKeys(1)})
 	rig.srv = httpx.Instrument(log, nil, httpx.Recover(httpx.SecurityHeaders(mux)))
@@ -72,7 +80,7 @@ func (rig *nutritionRig) account(noConsent ...bool) uuid.UUID {
 		rig.t.Fatal(err)
 	}
 	if len(noConsent) == 0 {
-		if err := rig.st.GrantConsent(ctx, id, nutritionPolicy, nil); err != nil {
+		if err := rig.st.GrantConsent(ctx, id, rig.policy, nil); err != nil {
 			rig.t.Fatal(err)
 		}
 	}

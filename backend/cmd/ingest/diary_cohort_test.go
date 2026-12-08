@@ -11,9 +11,23 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
+const nutritionPilotPolicy = "2026-12-17"
+
+func grantNutritionPilot(t *testing.T, e *delEnv, user model.User) model.User {
+	t.Helper()
+	if err := e.st.GrantConsent(t.Context(), user.ID, nutritionPilotPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := e.st.GetUser(t.Context(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
 func TestHealthKitBodyMassRestrictedToProtectedPilot(t *testing.T) {
 	e := newDelEnv(t)
-	pilot, diary := e.user, e.newUser()
+	pilot, diary := grantNutritionPilot(t, e, e.user), e.newUser()
 	ctx := context.Background()
 	for _, f := range []model.FeatureFlag{
 		{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{pilot.ID}},
