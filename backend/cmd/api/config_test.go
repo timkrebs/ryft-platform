@@ -38,7 +38,7 @@ func TestRemoteConfig(t *testing.T) {
 	}
 	c := get(ua)
 	want := map[string]bool{"train.enabled": true, "sleep.planner": true, "today.redesign": false,
-		"coach.enabled": false, "push.enabled": true, "physiology.card": false, "train.import": false,
+		"coach.enabled": false, "push.enabled": false, "physiology.card": false, "train.import": false,
 		"analytics.enabled": false, model.FlagNutrition: false, model.FlagNutritionDiary: false, "connect.garmin": false,
 		model.FlagRecoveryCheckin: false, model.FlagSyncFitnessTypes: false, "app.structure_v2": false,
 		model.FlagTodayRecommendation: false, model.FlagRyftAge: false, plusFlag: false, model.FlagNutritionRecognition: false,

@@ -12,7 +12,7 @@ import (
 	"github.com/timkrebs/ryft/internal/storekit"
 )
 
-var plusTables = []string{"plus_tokens", "plus_purchases", "plus_transactions", "plus_renewals", "plus_grants", "plus_notifications", "plus_links"}
+var plusTables = []string{"plus_tokens", "plus_purchases", "plus_transactions", "plus_renewals", "plus_grants", "plus_notifications", "plus_links", "plus_sandbox_testers"}
 
 func plusRowCount(t *testing.T, pool *pgxpool.Pool, query string, args ...any) int {
 	t.Helper()
@@ -85,10 +85,17 @@ func TestPlusDeletionErasesEverythingAndALaterAccountBindsAgain(t *testing.T) {
 	if owner, err := st.BindPlus(ctx, first); err != nil || owner != a {
 		t.Fatalf("setup: bind: %v, %v", owner, err)
 	}
+	// plus_sandbox_testers (0107) is a known table only because erasure removes the account's row (D414).
+	if err = st.PutPlusSandboxTester(ctx, a, "App Review demo account", "test"); err != nil {
+		t.Fatal(err)
+	}
 	if err = st.DeleteUser(ctx, a); err != nil {
 		t.Fatal(err)
 	}
 	plusLeftovers(t, pool, original, first.ID, ta.String())
+	if n := plusRowCount(t, pool, `SELECT count(*) FROM plus_sandbox_testers WHERE user_id=$1`, a); n != 0 {
+		t.Errorf("the erased account still has %d sandbox tester row(s)", n)
+	}
 	if n := plusRowCount(t, pool, `SELECT count(*) FROM pg_class WHERE relname::text LIKE 'plus\_%' AND relkind='r' AND relname::text <> ALL($1::text[])`, plusTables); n != 0 {
 		t.Errorf("%d Plus table(s) besides the known ones: nothing may stand in for an erased purchase", n)
 	}
