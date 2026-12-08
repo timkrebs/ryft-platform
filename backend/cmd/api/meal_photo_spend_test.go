@@ -15,8 +15,16 @@ import (
 )
 
 func TestMealPhotoSpendTick(t *testing.T) {
-	// In the local timezone it is January, but the UTC ledger is still December.
-	now := time.Date(2027, 1, 1, 0, 30, 0, 0, time.FixedZone("test", 3600))
+	// The notice slot (06:00–06:14 UTC). In the local timezone it is still December, the UTC ledger is January.
+	slot := time.Date(2026, 12, 31, 23, 5, 0, 0, time.FixedZone("test", -7*3600))
+	// Outside the slot the gauge moves and no notice is written (policy 6 mails once a day, D409).
+	for _, now := range []time.Time{slot, slot.Add(15 * time.Minute)} {
+		inSlot := now.Equal(slot)
+		testMealPhotoSpendTick(t, now, inSlot)
+	}
+}
+
+func testMealPhotoSpendTick(t *testing.T, now time.Time, inSlot bool) {
 	for _, tc := range []struct {
 		name    string
 		spend   uint64
@@ -29,7 +37,8 @@ func TestMealPhotoSpendTick(t *testing.T) {
 		{"above threshold", 1000, 1000, 1, true},
 		{"closed ceiling", 1000, 0, 0, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		tc.warn = tc.warn && inSlot
+		t.Run(now.UTC().Format("15:04 ")+tc.name, func(t *testing.T) {
 			var logs bytes.Buffer
 			log := slog.New(slog.NewJSONHandler(&logs, nil))
 			reads := 0
@@ -63,7 +72,7 @@ func TestMealPhotoSpendTick(t *testing.T) {
 			}
 			if entry["level"] != "WARN" || entry["msg"] != "meal photo spend high" ||
 				entry["ratio"] != tc.ratio || entry["spend_micro_usd"] != float64(tc.spend) ||
-				entry["ceiling_micro_usd"] != float64(tc.ceiling) || entry["month"] != "2026-12" || len(entry) != 7 {
+				entry["ceiling_micro_usd"] != float64(tc.ceiling) || entry["month"] != "2027-01" || len(entry) != 7 {
 				t.Errorf("unexpected notice: %s", line)
 			}
 		})

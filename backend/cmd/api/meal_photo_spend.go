@@ -19,7 +19,8 @@ func checkMealPhotoSpend(ctx context.Context, read func(context.Context, time.Ti
 	}
 	ratio, high := aigateway.SpendRatio(spend, ceiling)
 	metrics.MealPhotoSpendRatio.Set(ratio)
-	if high {
+	// D409: the notice only in the day's notice slot, as the connect notices, so policy 6 mails once a day.
+	if high && noticeSlot(now) {
 		log.WarnContext(ctx, "meal photo spend high", "ratio", ratio, "spend_micro_usd", spend,
 			"ceiling_micro_usd", ceiling, "month", now.UTC().Format("2006-01"))
 	}

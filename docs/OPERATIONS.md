@@ -235,7 +235,8 @@ WHERE purpose = 'meal_photo'
   AND month = date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date;
 ```
 
-At 80 % of the ceiling or more, each API tick emits `meal photo spend high` at WARN. Look for its
+At 80 % of the ceiling or more, the API's daily notice tick (06:00–06:14 UTC) emits `meal photo spend high`
+at WARN, so the notices alert mails once a day; the gauge moves every tick. Look for its
 `ratio`, `spend_micro_usd`, `ceiling_micro_usd` and UTC `month` in Logs Explorer. It feeds the notices
 alert. Raise `MEAL_PHOTO_MONTHLY_CEILING_USD` by a config PR or turn off `nutrition.recognition` to stop spend.
 
@@ -6196,6 +6197,8 @@ the sandbox against production. Use `refuse` only when no sandbox purchase may c
    To remove a tester, run `adm -X DELETE "$API/v1/admin/plus/sandbox-testers/${TESTER_USER_ID}"` with that
    account's UUID and check it disappears from the list. Keep the demo account listed for App Review.
 
+   A flag PUT without `allow_user_ids` empties that flag's allow-list. At 100 % nobody needs it; to keep a list
+   (for example when closing to `rollout_pct: 0` with selected accounts), send it in the same PUT.
    Check both new rollouts show `enabled: true` and `rollout_pct: 100`. The diary also has to be open for the
    beta account. If `nutrition.diary_enabled` is still closed or partial, open it at 100 % for the public beta
    and rerun the flag read.

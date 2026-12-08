@@ -2,7 +2,7 @@ package model
 
 import "time"
 
-// FlagPlusEnabled gates the purchase surface and names the sandbox allow-list.
+// FlagPlusEnabled gates the purchase surface; sandbox testers live in plus_sandbox_testers (D410).
 const FlagPlusEnabled = "plus.enabled"
 
 // Plus is the entitlement computed for one account.

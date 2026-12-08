@@ -12698,9 +12698,12 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Context.** Every eligible Plus tester can send a photo in the public beta. The owner set the shared budget
   at $150 per UTC month and kept the limit of 20 photos per account and local day.
 - **Rule.** Cloud Run config sets the ceiling to $150. The API tick divides settled cost plus reservations by
-  the ceiling, publishes the local gauge and logs one WARN `meal photo spend high` when the ratio is at least
-  0.8. A zero ceiling produces a zero gauge and no notice. Cloud Monitoring uses the existing notices policy. Terraform keeps the live label descriptor under D269
-  and uses the updated label description for new metrics.
+  the ceiling and publishes the local gauge on every tick. When the ratio is at least 0.8, only the day's
+  notice tick (06:00–06:14 UTC, as the connect notices) logs one WARN `meal photo spend high`, so policy 6
+  mails once a day, not every 15 minutes (code review of this PR). The notice can trail the crossing by up to
+  a day; the ceiling itself still refuses spend at 100 % (`429 recognition_quota`). A zero ceiling produces a
+  zero gauge and no notice. Cloud Monitoring uses the existing notices policy. Terraform keeps the live label
+  descriptor under D269 and uses the updated label description for new metrics.
 - **Why.** Reservations show budget pressure while calls are in flight. The notice gives the owner time to
   check spend, raise the ceiling by a config PR or turn off recognition.
 - **Rollback.** Change the ceiling in a config PR. The owner can remove the notice from Terraform's filter.
@@ -12717,6 +12720,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   records the original actor and time. A merge keeps tester eligibility if either account had it, with
   the destination's entry taking precedence when both were listed. Account erasure deletes its row.
   `plus.enabled` controls the purchase surface and purchase routes independently of sandbox eligibility.
+  The migration leaves the copied accounts on `plus.enabled`'s allow-list, where they now only keep the
+  purchase surface; nothing reads that list for the sandbox, and removing a tester leaves it.
 - **Why.** The purchase flag can roll out to everyone without making its audience the sandbox policy.
   At App Store release set `PLUS_SANDBOX=allowlist` and list the demo account. App Review purchases in
   the sandbox against production and needs its purchase to unlock. Use `refuse` only if no sandbox purchase

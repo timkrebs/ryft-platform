@@ -77,8 +77,8 @@ the D257 messages, and the hook's seven outcomes, to the Go that writes them); t
   policy 6 notifies once a day per kind and never every 15 minutes. They must be at `info` or above.
   The line's other fields (counts, providers) stay in the log. No panel (it would change the
   overview; a free follow-up).
-  **D409** adds `meal photo spend high` (api) to `ryft_notices`. It is one WARN per API tick at or above
-  80 % of the UTC monthly ceiling, with `ratio`, `spend_micro_usd`, `ceiling_micro_usd` and `month`.
+  **D409** adds `meal photo spend high` (api) to `ryft_notices`. Like the connect notices it is written only
+  by the tick that starts 06:00–06:14 UTC: one WARN a day while spend is at or above 80 % of the UTC monthly ceiling, with `ratio`, `spend_micro_usd`, `ceiling_micro_usd` and `month`.
   Spend includes settled cost and outstanding reservations. A zero ceiling emits no notice.
 - **`ryft_connect_pushes`** (D257): ingest's line `connect push`, one per request to the hook
   `POST /connect/{provider}/push` of a served provider (an unserved one is a `404` before the line), by

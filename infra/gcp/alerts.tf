@@ -257,7 +257,7 @@ resource "google_monitoring_alert_policy" "notices" {
       - **connect no data** (api, once a day): a connected account has stored nothing from its provider for 36 h. First the dashboard RYFT · Connections (rejected pushes: the provider's secret or verification), then docs/OPERATIONS.md -> Direct connections -> Connected but no data.
       - **connect deregistration stuck** (api, once a day): a provider deregistration has waited over 24 h. docs/OPERATIONS.md -> Direct connections -> The deregistration queue.
       - **App Store notification rejected** (api): inspect the fixed verification step. docs/OPERATIONS.md -> RYFT Plus -> Notifications.
-      - **meal photo spend high** (api, each tick while at or above 80 %): check the UTC month's settled and reserved spend. Raise `MEAL_PHOTO_MONTHLY_CEILING_USD` by a config PR or turn off `nutrition.recognition`. docs/OPERATIONS.md -> Meal recognition from a photo -> Check cost.
+      - **meal photo spend high** (api, once a day while at or above 80 %): check the UTC month's settled and reserved spend. Raise `MEAL_PHOTO_MONTHLY_CEILING_USD` by a config PR or turn off `nutrition.recognition`. docs/OPERATIONS.md -> Meal recognition from a photo -> Check cost.
       - **connect inbox failed** (ingest, once a day): inbox rows ingest could not process. docs/OPERATIONS.md -> Direct connections -> Failed inbox rows.
 
       ${local.alert_look}.
