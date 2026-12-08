@@ -12747,3 +12747,11 @@ D407, not D397: the meal-photo memory branch (`nutrition/recognition-memory`, M1
   athlete status, the coach decision log and the Nutrition pilot, alongside the naming grant.
   The scoring worker and offline rescore use the same policy configuration. General scoring
   retains its existing consent rule. The configured and published policy remains 2026-12-08.
+- Two tests follow the new order rather than lose their point. A withdrawal can no longer commit while
+  a stale goal-profile PUT waits for its row (the PUT holds the grant lock), so the PUT case asserts
+  that the withdrawal waits for it, and that a withdrawal committed after admission refuses the PUT
+  with no current profile and no ETag (the DELETE case is unchanged). The coaching briefing test
+  serves and grants 2026-12-17, which names sex as a coaching input, so it expects the profile's sex.
+- web: the two e2e specs that predated web D29 now follow it: `/privacy` shows the newest published
+  version (each draft permalink still shows the banner), and the German draft's language switch
+  goes to `/privacy`.

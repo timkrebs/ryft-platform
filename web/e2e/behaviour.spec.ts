@@ -54,28 +54,41 @@ test('the site makes no third-party requests', async ({ page }) => {
 });
 
 // Which legal pages are drafts comes from their front matter (`status`), as the site's
-// Legal view decides it; a versioned document's root URL shows its newest version.
+// Legal view decides it. A versioned document's root URL shows its newest published version, or its
+// newest version while none is published (web D29); every version keeps its permalink.
 const LEGAL_DIR = join(process.cwd(), 'content', 'legal'); // Playwright runs from web/
 const LEGAL_DOCS = ['privacy', 'terms', 'impressum', 'support'];
 
-function legalStatus(doc: string): 'draft' | 'published' {
-  let file = join(LEGAL_DIR, 'en', `${doc}.mdx`);
-  if (!existsSync(file)) {
-    const versions = readdirSync(join(LEGAL_DIR, 'en', doc)).filter((f) => f.endsWith('.mdx'));
-    file = join(LEGAL_DIR, 'en', doc, versions.sort().reverse()[0]!);
-  }
+type Status = 'draft' | 'published';
+
+function statusOf(file: string): Status {
   const status = matter(readFileSync(file, 'utf8')).data.status;
   if (status !== 'draft' && status !== 'published') throw new Error(`${file}: bad status`);
   return status;
 }
 
+/** Each URL of a legal document with its status: the root URL, then every version permalink. */
+function legalPages(doc: string): [string, Status][] {
+  const single = join(LEGAL_DIR, 'en', `${doc}.mdx`);
+  if (existsSync(single)) return [[`/${doc}`, statusOf(single)]];
+  const files = readdirSync(join(LEGAL_DIR, 'en', doc)).filter((f) => f.endsWith('.mdx'));
+  const versions = files.sort().reverse();
+  const pages = versions.map((f): [string, Status] => {
+    const path = `/${doc}/${f.replace(/\.mdx$/, '')}`;
+    return [path, statusOf(join(LEGAL_DIR, 'en', doc, f))];
+  });
+  const published = pages.some(([, status]) => status === 'published');
+  return [[`/${doc}`, published ? 'published' : pages[0]![1]], ...pages];
+}
+
 test('the draft banner shows on every legal draft and on no published page', async ({ page }) => {
   for (const doc of LEGAL_DOCS) {
-    const status = legalStatus(doc);
-    await page.goto(`/${doc}`);
-    const text = page.getByText('Draft — not yet in force');
-    if (status === 'draft') await expect(text, `${doc} is a draft`).toBeVisible();
-    else await expect(text, `${doc} is published`).toHaveCount(0);
+    for (const [path, status] of legalPages(doc)) {
+      await page.goto(path);
+      const text = page.getByText('Draft — not yet in force');
+      if (status === 'draft') await expect(text, `${path} is a draft`).toBeVisible();
+      else await expect(text, `${path} is published`).toHaveCount(0);
+    }
   }
   // Whether the site has a draft left does not matter here: the draft rule itself is pinned
   // by fixtures in tests/draft.test.ts.

@@ -1,4 +1,7 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
+import matter from 'gray-matter';
 import { sitePath } from '../scripts/check-hosting.mjs';
 import { germanDraftAliases, germanPublished, germanServed } from '../scripts/lib/hosting.mjs';
 
@@ -17,7 +20,18 @@ test.describe('routes the app depends on', () => {
 
   // Served: /beta, every permalink, the aliases of published texts (web D27, #312 r1). The English
   // page of a German path: the same path, but the alias for a single document's permalink.
-  const english = (path: string) => (/^\/(?:privacy|terms)\//.test(path) ? path : `/${path.split('/')[1]}`);
+  // A privacy version whose English text is still a draft is linked from nowhere: its German
+  // translation's language switch goes to the policy in force, /privacy (web D29).
+  const englishPrivacyDraft = (path: string) => {
+    const match = /^\/privacy\/(\d{4}-\d{2}-\d{2})$/.exec(path);
+    if (!match) return false;
+    const file = join(process.cwd(), 'content', 'legal', 'en', 'privacy', `${match[1]}.mdx`);
+    return !existsSync(file) || matter(readFileSync(file, 'utf8')).data.status !== 'published';
+  };
+  const english = (path: string) => {
+    if (englishPrivacyDraft(path)) return '/privacy';
+    return /^\/(?:privacy|terms)\//.test(path) ? path : `/${path.split('/')[1]}`;
+  };
   for (const path of germanServed) {
     test(`/de${path} is a German page with a language link`, async ({ page }) => {
       const res = await page.goto(`/de${path}`);
