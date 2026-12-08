@@ -9,14 +9,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/storekit"
 )
 
 // StorePlusNotification commits the deduplication marker, verified facts and
 // the outbox insert together. Raw signed objects have no persistence path.
 func (s *Store) StorePlusNotification(ctx context.Context, n storekit.Notification, p storekit.Transaction, r *storekit.Renewal, outcome string, now time.Time,
-	previous func(uuid.UUID, []model.PlusPurchase, *time.Time) bool, emit func(pgx.Tx, uuid.UUID) error) (string, error) {
+	previous func(PlusAccountFacts) bool, emit func(pgx.Tx, uuid.UUID) error) (string, error) {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		id := uuid.New()
 		appleID, err := uuid.Parse(n.ID)
@@ -48,11 +47,11 @@ func (s *Store) StorePlusNotification(ctx context.Context, n storekit.Notificati
 			}
 			active := false
 			if state.Candidate != uuid.Nil {
-				facts, end, err := plusFacts(ctx, tx, state.Candidate)
+				facts, err := plusFacts(ctx, tx, state.Candidate)
 				if err != nil {
 					return err
 				}
-				active = previous(state.Candidate, facts, end)
+				active = previous(facts)
 			}
 			if _, err = s.recordPlus(ctx, tx, p, r, PlusEvidence{Notification: true, At: time.UnixMilli(n.SignedDate), RefundReversed: n.Type == "REFUND_REVERSED"}, now); err != nil {
 				return err
@@ -82,7 +81,7 @@ func (s *Store) StorePlusNotification(ctx context.Context, n storekit.Notificati
 
 // ProcessPlusNotification evaluates a notification once and records that it was processed.
 func (s *Store) ProcessPlusNotification(ctx context.Context, id uuid.UUID, now time.Time,
-	evaluate func(uuid.UUID, []model.PlusPurchase, *time.Time) bool) (string, error) {
+	evaluate func(PlusAccountFacts) bool) (string, error) {
 	transition := ""
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var user *uuid.UUID
@@ -98,11 +97,11 @@ func (s *Store) ProcessPlusNotification(ctx context.Context, id uuid.UUID, now t
 			return err
 		}
 		if user != nil && outcome == "applied" {
-			facts, end, err := plusFacts(ctx, tx, *user)
+			facts, err := plusFacts(ctx, tx, *user)
 			if err != nil {
 				return err
 			}
-			active := evaluate(*user, facts, end)
+			active := evaluate(facts)
 			switch {
 			case active && !previous:
 				transition = "activated"

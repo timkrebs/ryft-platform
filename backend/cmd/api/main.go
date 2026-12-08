@@ -210,6 +210,9 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		coaching:  h.refreshCoaching,
 		wearables: h.processWearables,
 		ageSweep:  st.SweepRyftAgeWeeks,
+		recognitionSpend: func(ctx context.Context) error {
+			return checkMealPhotoSpend(ctx, st.RecognitionMonthlySpend, log, h.photoConfig.MonthlyCeilingMicroUSD, time.Now())
+		},
 		recognitionCleanup: func(ctx context.Context) error {
 			out, err := st.CleanUpRecognition(ctx, time.Now())
 			if out.SettledAttempts+out.ReleasedAttempts+out.DeletedAttempts+out.RepairedUsage > 0 {
@@ -546,7 +549,8 @@ func (h *handler) serveUser(w http.ResponseWriter, r *http.Request, u model.User
 			return
 		}
 		u.RecognitionMemory = &model.RecognitionMemorySetting{
-			Enabled: enabled, Applies: h.photoPolicy().AIGranted(choices[model.AIPurposeMealPhoto]),
+			Enabled: enabled, Applies: h.photoPolicy().AIGranted(choices[model.AIPurposeMealPhoto],
+				flags.AllowListed(all, model.FlagNutritionRecognition, u.ID)),
 		}
 	}
 	httpx.WriteJSON(w, 200, u)

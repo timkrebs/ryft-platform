@@ -82,7 +82,7 @@ func TestExpiredProviderTokenResendRechecksTheBinding(t *testing.T) {
 			st.move("aaaa")
 		}
 	})
-	s.APNs = c
+	s.apns = c
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +107,7 @@ func TestExpiredProviderTokenResendSkipsAnUnreadableBinding(t *testing.T) {
 		st.checkErr = errors.New("db down")
 		st.mu.Unlock()
 	})
-	s.APNs = c
+	s.apns = c
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err == nil {
 		t.Fatal("an unreadable binding before the resend fails the event for a retry")
 	}
@@ -116,5 +116,21 @@ func TestExpiredProviderTokenResendSkipsAnUnreadableBinding(t *testing.T) {
 	}
 	if _, ok := st.claims[key("2026-10-19", model.NotifyMorningScore)]; ok {
 		t.Fatalf("the claim is released: %v", st.claims)
+	}
+}
+
+func TestExpiredProviderTokenResendHonorsPushKillSwitch(t *testing.T) {
+	s, st, ap := service(time.Date(2026, 10, 19, 7, 30, 0, 0, berlin), model.NotificationPrefs{})
+	s.apns = &expiringSender{fakeAPNs: ap, during: func() {
+		st.flags = []model.FeatureFlag{{Key: model.FlagPushEnabled, Enabled: false}}
+	}}
+	if err := s.Handle(t.Context(), morningEvent("2026-10-19")); err != nil {
+		t.Fatal(err)
+	}
+	if ap.count(apns.PushAlert) != 1 {
+		t.Fatal("APNs received a resend or a second device request after the switch was turned off")
+	}
+	if _, ok := st.claims[key("2026-10-19", model.NotifyMorningScore)]; ok {
+		t.Fatalf("the suppressed alert kept a claim: %v", st.claims)
 	}
 }

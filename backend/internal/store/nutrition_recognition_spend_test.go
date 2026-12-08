@@ -57,6 +57,8 @@ func TestRecognitionConcurrentSpendReservations(t *testing.T) {
 		recognitionOK(t, r.st.GrantConsent(t.Context(), user, recognitionTestPolicy, nil))
 		r.grant(t, user)
 	}
+	r.flag(t, model.FlagNutritionRecognition, r.user, r.other, third)
+	r.flag(t, model.FlagNutritionDiary, r.user, r.other, third)
 	const fits = 3
 	type result struct {
 		a   RecognitionAdmission
@@ -90,8 +92,6 @@ func TestRecognitionConcurrentSpendReservations(t *testing.T) {
 	}
 	r.spend(t, 0, 0, fits*testPhotoReserve)
 
-	r.flag(t, model.FlagNutritionRecognition, r.user, r.other, third)
-	r.flag(t, model.FlagNutritionDiary, r.user, r.other, third)
 	for _, a := range admitted {
 		claim := r.dispatch(a)
 		claim.CeilingMicroUSD = fits * testPhotoReserve
@@ -332,5 +332,24 @@ func TestRecognitionTickRepairsAccountUsageBeforePruning(t *testing.T) {
 				t.Fatal("past-retention admission was not pruned")
 			}
 		})
+	}
+}
+
+func TestRecognitionMonthlySpendReadsUTCAndPurpose(t *testing.T) {
+	st, db := testStore(t)
+	ctx := t.Context()
+	if _, err := db.Exec(ctx, `INSERT INTO model_spend_monthly (purpose,month,calls,cost_micro_usd,reserved_micro_usd)
+		VALUES ('meal_photo','2026-12-01',1,700,100), ('meal_photo','2027-01-01',1,900,0),
+		       ('coach','2026-12-01',1,1000,0)`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2027, 1, 1, 0, 30, 0, 0, time.FixedZone("test", 3600))
+	got, err := st.RecognitionMonthlySpend(ctx, now)
+	if err != nil || got != 800 {
+		t.Errorf("December spend = %d, want 800: %v", got, err)
+	}
+	got, err = st.RecognitionMonthlySpend(ctx, now.AddDate(0, 2, 0))
+	if err != nil || got != 0 {
+		t.Errorf("empty month spend = %d, want 0: %v", got, err)
 	}
 }

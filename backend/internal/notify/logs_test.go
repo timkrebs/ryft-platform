@@ -119,7 +119,7 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 		s, st, ap := service(now, model.NotificationPrefs{})
 		st.recipient.Tokens = toks
 		ls, la := &logStore{fakeStore: st}, &logAPNs{fakeAPNs: ap, refuse: map[string]bool{refused: true}}
-		s.St, s.APNs, s.Log = ls, la, log
+		s.St, s.apns, s.Log = ls, la, log
 		return s, ls, la
 	}
 	// An event's context as cmd/notify builds it: the request and the user. The

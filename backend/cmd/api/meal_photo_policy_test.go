@@ -14,7 +14,10 @@ import (
 
 	"github.com/timkrebs/ryft/internal/aigateway"
 	"github.com/timkrebs/ryft/internal/aigateway/aigatewaytest"
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/store"
+	"github.com/timkrebs/ryft/internal/storekit"
 )
 
 func mealPhotoPolicyRig(t *testing.T) *mealPhotoRig {
@@ -28,37 +31,62 @@ func mealPhotoPolicyRig(t *testing.T) *mealPhotoRig {
 	return rig
 }
 
-func TestMealPhotoAlphaScope(t *testing.T) {
-	rig := mealPhotoPolicyRig(t)
-	rig.flag(model.FlagNutritionRecognition, true, 100, nil)
+func TestMealPhotoRollout(t *testing.T) {
+	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+	const policy = "2026-12-17"
+	rig.h.beta.PrivacyPolicyVersion = policy
+	rig.h.namesMealPhoto = func(version, route string) bool {
+		return version == policy && route == model.MealPhotoRouteAnthropic
+	}
+	if err := rig.st.GrantConsent(t.Context(), rig.user, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	bucket := flags.Bucket(rig.user, model.FlagNutritionRecognition)
+	for _, tc := range []struct {
+		name    string
+		enabled bool
+		rollout int
+		allowed bool
+	}{
+		{"outside", true, bucket, false},
+		{"inside", true, bucket + 1, true},
+		{"off", false, 100, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig.flag(model.FlagNutritionRecognition, tc.enabled, tc.rollout, nil)
+			rev := rig.ai().Revision
+			grant := rig.do(rig.user, http.MethodPost, mealPhotoConsentPath, map[string]string{
+				"purpose": model.AIPurposeMealPhoto, "choice": "granted", "policy_version": policy, "revision": rev,
+			})
+			grantStatus, photoStatus := http.StatusNotFound, http.StatusNotFound
+			if tc.allowed {
+				grantStatus, photoStatus = http.StatusNoContent, http.StatusCreated
+			}
+			expectPhotoStatus(t, grant, grantStatus, "")
+			if changed := rig.ai().Revision != rev; changed != tc.allowed {
+				t.Errorf("grant revision changed = %t, want %t", changed, tc.allowed)
+			}
+			rig.req.AIConsentRevision = rig.ai().Revision
+			rig.req.ClientRequestID = uuid.New()
+			expectPhotoStatus(t, rig.photo(), photoStatus, "")
 
-	t.Run("photo", func(t *testing.T) {
-		expectPhotoStatus(t, rig.photo(), http.StatusNotFound, "")
-	})
-	t.Run("grant", func(t *testing.T) {
-		rev := rig.ai().Revision
-		res := rig.do(rig.user, http.MethodPost, mealPhotoConsentPath, map[string]string{
-			"purpose": model.AIPurposeMealPhoto, "choice": "granted", "policy_version": nutritionPolicy, "revision": rev,
+			res := rig.do(rig.user, http.MethodGet, "/v1/config", nil)
+			expectPhotoStatus(t, res, http.StatusOK, "")
+			var config model.RemoteConfig
+			if err := json.Unmarshal(res.Body.Bytes(), &config); err != nil {
+				t.Fatal(err)
+			}
+			if on, present := config.Flags[model.FlagNutritionRecognition]; on != tc.allowed || !present {
+				t.Errorf("recognition flag = %t (present: %t), want %t", on, present, tc.allowed)
+			}
 		})
-		if rig.ai().Revision != rev {
-			t.Error("unlisted account's grant was recorded")
-		}
-		expectPhotoStatus(t, res, http.StatusNotFound, "")
-	})
-	t.Run("remote config", func(t *testing.T) {
-		res := rig.do(rig.user, http.MethodGet, "/v1/config", nil)
-		expectPhotoStatus(t, res, http.StatusOK, "")
-		var config model.RemoteConfig
-		if err := json.Unmarshal(res.Body.Bytes(), &config); err != nil {
-			t.Fatal(err)
-		}
-		if on, present := config.Flags[model.FlagNutritionRecognition]; on || !present {
-			t.Fatalf("nutrition.recognition = %t (present: %t), want false and present", on, present)
-		}
-	})
+	}
+	if got := rig.recorder.Count(); got != 1 {
+		t.Errorf("provider calls = %d, want 1", got)
+	}
 }
 
-func TestAdminMealPhotoFlagRejectsRollout(t *testing.T) {
+func TestAdminMealPhotoFlagRolloutBounds(t *testing.T) {
 	rig := mealPhotoPolicyRig(t)
 	key := uuid.NewString()
 	admin := adminRoutes(rig.h, adminOptions{Key: key, Timeout: 5 * time.Second})
@@ -71,21 +99,21 @@ func TestAdminMealPhotoFlagRejectsRollout(t *testing.T) {
 	}
 	const flagsPath = "/v1/admin/flags"
 	mealFlagPath := flagsPath + "/" + model.FlagNutritionRecognition
+	for _, pct := range []int{0, 1, 50, 100} {
+		res := request(http.MethodPut, mealFlagPath, fmt.Sprintf(`{"enabled":true,"rollout_pct":%d}`, pct))
+		expectPhotoStatus(t, res, http.StatusOK, "")
+	}
 	before := request(http.MethodGet, flagsPath, "")
 	expectPhotoStatus(t, before, http.StatusOK, "")
-	bad := request(http.MethodPut, mealFlagPath, `{"enabled":false,"rollout_pct":1}`)
-	if bad.Code != http.StatusUnprocessableEntity || !strings.Contains(bad.Body.String(), "alpha allow-list") {
-		t.Errorf("positive rollout returned %d %s, want 422 naming the alpha allow-list", bad.Code, bad.Body)
+	for _, pct := range []int{-1, 101} {
+		res := request(http.MethodPut, mealFlagPath, fmt.Sprintf(`{"enabled":false,"rollout_pct":%d}`, pct))
+		expectPhotoStatus(t, res, http.StatusUnprocessableEntity, "")
 	}
 	after := request(http.MethodGet, flagsPath, "")
 	expectPhotoStatus(t, after, http.StatusOK, "")
 	if before.Body.String() != after.Body.String() {
 		t.Error("rejected update changed the flags")
 	}
-	expectPhotoStatus(t, request(http.MethodPut, mealFlagPath,
-		fmt.Sprintf(`{"enabled":true,"rollout_pct":0,"allow_user_ids":[%q]}`, rig.user.String())), http.StatusOK, "")
-	expectPhotoStatus(t, request(http.MethodPut, flagsPath+"/today.redesign",
-		`{"enabled":true,"rollout_pct":50}`), http.StatusOK, "")
 }
 
 func switchMealPhotoToVertex(rig *mealPhotoRig) {
@@ -106,8 +134,11 @@ func TestMealPhotoDispatchTakesBackAfterPolicyChange(t *testing.T) {
 		status int
 		code   string
 	}{
-		{"allow-list removed before final check", func(rig *mealPhotoRig) {
-			rig.h.photoClaimed = func() { rig.flag(model.FlagNutritionRecognition, true, 100, nil) }
+		{"flag disabled before claim", func(rig *mealPhotoRig) {
+			rig.h.photoAdmitted = func() { rig.flag(model.FlagNutritionRecognition, false, 100, []uuid.UUID{rig.user}) }
+		}, http.StatusNotFound, ""},
+		{"flag disabled before final check", func(rig *mealPhotoRig) {
+			rig.h.photoClaimed = func() { rig.flag(model.FlagNutritionRecognition, false, 100, []uuid.UUID{rig.user}) }
 		}, http.StatusNotFound, ""},
 		{"provider switched before claim", func(rig *mealPhotoRig) {
 			rig.h.photoAdmitted = func() { switchMealPhotoToVertex(rig) }
@@ -163,6 +194,50 @@ func TestMealPhotoGrantRequiresConfiguredProvider(t *testing.T) {
 			expectPhotoStatus(t, res, http.StatusUnprocessableEntity, "")
 			if !strings.Contains(res.Body.String(), "invalid AI consent grant") {
 				t.Fatalf("unexpected grant refusal: %s", res.Body)
+			}
+		})
+	}
+}
+
+func TestMealPhotoDispatchRechecksSandboxTester(t *testing.T) {
+	for _, stage := range []string{"claim", "final check"} {
+		t.Run(stage, func(t *testing.T) {
+			rig := mealPhotoPolicyRig(t)
+			ctx := t.Context()
+			rig.h.plusConfig.Sandbox = "allowlist"
+			rig.flag(plusFlag, false, 100, []uuid.UUID{rig.user})
+			rig.sql("DELETE FROM plus_grants WHERE user_id=$1", rig.user)
+			token, err := rig.st.PlusToken(ctx, rig.user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			purchase := storekit.Transaction{OriginalID: "1", ID: "2", Product: "plus.monthly",
+				Ownership: "PURCHASED", Environment: "Sandbox", Token: token.String(),
+				PurchaseDate: now.Add(-time.Hour).UnixMilli(), SignedDate: now.UnixMilli(),
+				ExpiresDate: now.Add(time.Hour).UnixMilli()}
+			if _, err := rig.st.RecordPlus(ctx, purchase, nil, store.PlusEvidence{}, now); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rig.st.BindPlus(ctx, purchase); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.st.PutPlusSandboxTester(ctx, rig.user, "review fixture", "test"); err != nil {
+				t.Fatal(err)
+			}
+			remove := func() {
+				if err := rig.st.DeletePlusSandboxTester(ctx, rig.user); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if stage == "claim" {
+				rig.h.photoAdmitted = remove
+			} else {
+				rig.h.photoClaimed = remove
+			}
+			expectPhotoStatus(t, rig.photo(), http.StatusForbidden, "plus_required")
+			if got := rig.photos(); got != 0 {
+				t.Errorf("counted %d photos, want zero", got)
 			}
 		})
 	}

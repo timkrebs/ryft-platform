@@ -54,7 +54,22 @@ func recognitionMemoryAllowed(ctx context.Context, tx pgx.Tx, user uuid.UUID, po
 		return false, err
 	}
 	ai, err := currentMealPhotoConsent(ctx, tx, user)
-	return err == nil && policy.AIGranted(ai), err
+	if err != nil {
+		return false, err
+	}
+	// The grant counts as it does for the photo itself (D420): a 2026-12-08 grant only for listed testers.
+	listed, err := recognitionAllowListed(ctx, tx, user)
+	return err == nil && policy.AIGranted(ai, listed), err
+}
+
+// recognitionAllowListed reports whether nutrition.recognition explicitly lists the account; a missing row lists nobody.
+func recognitionAllowListed(ctx context.Context, tx pgx.Tx, user uuid.UUID) (bool, error) {
+	flag, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1`,
+		model.FlagNutritionRecognition))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && flags.OnAllowList(flag, user), err
 }
 
 // lockRecognitionMemoryRollout orders draft and confirm writes with flag changes (D406).

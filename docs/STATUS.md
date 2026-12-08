@@ -1,5 +1,34 @@
 # RYFT platform — status
 
+## Plus and meal photos in the public beta (2026-12-08, D412–D420, migration 0107)
+
+- **Done.** Meal recognition uses the standard percentage rollout and reads live flags at admission and both
+  dispatch checks. The API tracks settled and reserved spend against the $150 UTC monthly ceiling. The local
+  gauge and the 80 % notice are ready. Each account still has 20 photos a day. CI and the migrator reject
+  duplicate migration versions. The deployment checks API rollback targets after the Plus release cutover.
+- **Review fixes.** The deployer reads the persistent `plus-sandbox-cutover` date before migrate. After cutover
+  deploys require allowlist config and a committed date, and API traffic restores require literal
+  `PLUS_SANDBOX=allowlist` and `PLUS_SANDBOX_SCHEMA=testers`. Consent, photo admission, claim and final dispatch
+  require a public-beta meal-photo grant for accounts eligible only by percentage.
+- **Owner before merge.** Run the [targeted Terraform plan and apply](OPERATIONS.md#app-store-release-cutover)
+  for the secret container and its two bindings. Deploys fail closed until the secret can be read.
+- **On merge.** `deploy.yml` applies migration 0107, copies existing pilot testers and rolls the API with
+  `PLUS_SANDBOX=beta` and both TestFlight product IDs. The purchase and photo rollouts are controlled by their
+  existing flag rows. PR #344 keeps 0105. Notify reads `push.enabled` before every APNs send and resend:
+  only `enabled: false` stops server delivery (for everyone); its rollout and allow-list still gate only the
+  app's prompt, so nothing changes for production pushes on merge (D416).
+- **Owner.** Set up App Store Connect and the review tester, merge the numbered App Store key pin and group
+  config, check both notification endpoints, and review and apply the spend-notice plan. Keep meal-photo
+  rollout at 0 % with the allow-list until privacy 2026-12-17 (PR #345) is in force and
+  `PRIVACY_POLICY_VERSION=2026-12-17` is deployed. Open the rollouts and check a TestFlight purchase and photo
+  using [Going live for the beta](OPERATIONS.md#going-live-for-the-beta).
+- **Owner at App Store cutover.** Deploy allowlist, pass `make smoke-prod` and the two account checks, then
+  deploy the committed date. After the marked deploy succeeds, run
+  `printf '%s' "$CUTOVER_DATE" | gcloud secrets versions add plus-sandbox-cutover --data-file=- --project=ryftlab-prod`
+  once. Verify the read-back and release using [App Store release cutover](OPERATIONS.md#app-store-release-cutover).
+- **Verification.** The Postgres-backed photo tests and `terraform test` run in CI (`ci-ok`); locally only the
+  unit tests, the script tests, `make cloudrun-check` and actionlint ran.
+
 ## M12 Meal photo recognition memory (2026-12-08, PR #344, D397–D411, migration 0105)
 
 - **Done.** Meal photo corrections can rank an account's remembered catalog selection first. The account
@@ -48,7 +77,7 @@
   "Crash and error reports (Sentry)", pointers in §§2, 3, 5, 6, 8, 11, 12, 13; §7 keeps naming the 2026-12-01
   analytics events. The German draft carries the same. `privacy-versions.json`; `PRIVACY_POLICY_VERSION=2026-12-08`
   (config.env, compose); `mealPhotoAIPolicies` = `{"2026-12-08": anthropic}` (and `NamesProfileBody`,
-  `NamesRyftAge`); `MEAL_PHOTO_MODEL_CALLS=on`, `MEAL_PHOTO_MONTHLY_CEILING_USD=10`, Haiku 5.5's prices 0.10 / 0.50 USD
+  `NamesRyftAge`); `MEAL_PHOTO_MODEL_CALLS=on`, `MEAL_PHOTO_MONTHLY_CEILING_USD` (now $150, D412), Haiku 5.5's prices 0.10 / 0.50 USD
   per MTok (read 2026-12-07). API.md: MR1 (the market rule) and MR2 (the consent text names Anthropic). OPERATIONS →
   Meal recognition, LEGAL_CHECKLIST.
 - **Open.** The owner verifies the statements taken from search excerpts: Anthropic's DPA and retention article
@@ -57,11 +86,11 @@
   TDDDG, off by default; the owner, 2026-12-07); the servers' own stay on Art. 6(1)(f). `SENTRY_ENABLED=on` with the pinned
   `sentry-dsn-server` version gets its own config PR once 2026-12-08 is in force (#339's deploy gate refuses it
   before). `sentry-cocoa 9.36.1` joins the site's licences in the PR that moves `web/.app-ref` past app
-  #208 (not here: the check reads the app at the pin). Lawyer items in the PR body. Nothing is sent to Anthropic
-  until an account is on `nutrition.recognition`'s allow-list.
+  #208 (not here: the check reads the app at the pin). Lawyer items in the PR body. The alpha used an allow-list. The beta
+  uses the recognition rollout (D411).
 - **Owner, in order:** #337's secret steps if not done; right before this merge,
   `scripts/sql/consent_smoke_account.sql` with `2026-12-08`; merge; consent in the app; then the allow-list
-  (OPERATIONS → Meal recognition → Enable for testers).
+  (OPERATIONS → Meal recognition → Enable for testers or roll out to the beta).
 
 ## Sentry for the Go services (2026-12-07, D388)
 

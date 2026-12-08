@@ -263,6 +263,19 @@ func NamesMealPhotoAI(version, route string) bool {
 	return listed && route != "" && named == route
 }
 
+// Add each later version that names public meal-photo access with its privacy text (D420). Never remove one.
+const mealPhotoPublicPolicyVersions = "2026-12-17"
+
+// NamesMealPhotoPublic reports whether the policy version covers public meal-photo access.
+func NamesMealPhotoPublic(version string) bool {
+	for named := range strings.FieldsSeq(mealPhotoPublicPolicyVersions) {
+		if named == version {
+			return true
+		}
+	}
+	return false
+}
+
 // The purposes of an AI consent (D372). The request enum is closed; the keys of User.ai_consents are open.
 const (
 	AIPurposeCoach     = "coach"

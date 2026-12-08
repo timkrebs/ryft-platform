@@ -183,6 +183,10 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger) error {
 
 // migrateTo applies migrations up to and including version upTo (0 = all).
 func migrateTo(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, upTo int) error {
+	files, err := migrationFiles(migrations)
+	if err != nil {
+		return err
+	}
 	if err := locked(ctx, pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 			version int PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`)
@@ -191,21 +195,12 @@ func migrateTo(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, upTo i
 		return err
 	}
 
-	entries, err := fs.ReadDir(migrations, "migrations")
-	if err != nil {
-		return err
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-
-	for _, e := range entries {
-		version, err := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0])
-		if err != nil {
-			return fmt.Errorf("migration %q: bad version prefix", e.Name())
-		}
+	for _, file := range files {
+		version := file.version
 		if upTo > 0 && version > upTo {
 			break
 		}
-		sqlBytes, err := migrations.ReadFile("migrations/" + e.Name())
+		sqlBytes, err := migrations.ReadFile("migrations/" + file.name)
 		if err != nil {
 			return err
 		}
@@ -226,9 +221,9 @@ func migrateTo(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, upTo i
 						where = " [" + pgErr.Where + "]"
 					}
 					return fmt.Errorf("apply %s: hit the lock timeout%s (this migration rolled back, earlier ones of this run stay applied; "+
-						"find the blocker in pg_stat_activity and pg_locks, then rerun): %w", e.Name(), where, err)
+						"find the blocker in pg_stat_activity and pg_locks, then rerun): %w", file.name, where, err)
 				}
-				return fmt.Errorf("apply %s: %w", e.Name(), err)
+				return fmt.Errorf("apply %s: %w", file.name, err)
 			}
 			if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(version) VALUES ($1)`, version); err != nil {
 				return err
@@ -240,10 +235,40 @@ func migrateTo(ctx context.Context, pool *pgxpool.Pool, log *slog.Logger, upTo i
 			return err
 		}
 		if applied {
-			log.InfoContext(ctx, "migration applied", "file", e.Name())
+			log.InfoContext(ctx, "migration applied", "file", file.name)
 		}
 	}
 	return nil
+}
+
+type migrationFile struct {
+	name    string
+	version int
+}
+
+// migrationFiles validates the versions before any migration can write (D417).
+func migrationFiles(fsys fs.FS) ([]migrationFile, error) {
+	entries, err := fs.ReadDir(fsys, "migrations")
+	if err != nil {
+		return nil, err
+	}
+	files := make([]migrationFile, 0, len(entries))
+	seen := make(map[int]string, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		prefix, _, _ := strings.Cut(name, "_")
+		version, err := strconv.Atoi(prefix)
+		if err != nil {
+			return nil, fmt.Errorf("migration %q: bad version prefix", name)
+		}
+		if other, ok := seen[version]; ok {
+			return nil, fmt.Errorf("duplicate migration version %s: %s and %s", prefix, other, name)
+		}
+		seen[version] = name
+		files = append(files, migrationFile{name: name, version: version})
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].version < files[j].version })
+	return files, nil
 }
 
 // locked runs fn in a transaction holding the migration lock. lock_timeout is set

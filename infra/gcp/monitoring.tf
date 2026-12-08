@@ -111,20 +111,22 @@ resource "google_logging_metric" "errors" {
 #   connect no data      the same step: a connection connected over 36 h ago has stored nothing for 36 h
 #   connect deregistration stuck
 #                        the same step: a row of the deregistration queue is older than 24 h
+#   meal photo spend high
+#                        each api tick at or above 80 % of the UTC month's spend ceiling (D413)
 #   ingest's
 #   connect inbox failed the tick step inbox: at least one provider_inbox row in state failed
 # The four connection notices are written at most once a day, by the tick that starts 06:00-06:14 UTC,
 # while their condition holds, so condition 6 notifies once a day per kind, not every 15 minutes.
 # Each message is matched on the service that writes it. In Logging's query language OR binds tighter
 # than AND, so every group has its parentheses. The label kind is the line's message, a closed set of
-# eight by the filter; the lines' ids (feedback_id, user_id, request_id, admin_actor), counts and
+# nine by the filter; the lines' ids (feedback_id, user_id, request_id, admin_actor), counts and
 # providers stay in the log and never become a label.
 locals {
   notices_api = join(" OR ", concat(
     [for m in ["feedback received", "admin signed in"] : "jsonPayload.message=\"${m}\""],
     ["(jsonPayload.message=\"admin auth rejected\" AND NOT jsonPayload.reason=\"missing\" AND NOT jsonPayload.reason=\"expired\")"],
     ["jsonPayload.kind=\"plus_notification_rejected\""],
-    [for m in ["connect capacity", "connect no data", "connect deregistration stuck"] : "jsonPayload.message=\"${m}\""],
+    [for m in ["connect capacity", "connect no data", "connect deregistration stuck", "meal photo spend high"] : "jsonPayload.message=\"${m}\""],
   ))
   notices_ingest = "jsonPayload.message=\"connect inbox failed\""
 }
@@ -133,7 +135,7 @@ resource "google_logging_metric" "notices" {
   project         = var.project_id
   name            = "ryft_notices"
   deletion_policy = "PREVENT"
-  description     = "api's feedback received, admin signed in, admin auth rejected (not for reason missing or expired), connection notices and rejected App Store notifications, ingest's connect inbox failed, by kind (infra/gcp, D244, D257)"
+  description     = "api's feedback received, admin signed in, admin auth rejected (not for reason missing or expired), connection notices, rejected App Store notifications and high meal photo spend, ingest's connect inbox failed, by kind (D244, D257, D413)"
   filter = join("\n", [
     "resource.type=\"cloud_run_revision\"",
     local.log_stdout,
@@ -147,10 +149,9 @@ resource "google_logging_metric" "notices" {
     display_name = "RYFT notices"
 
     labels {
-      key        = "kind"
-      value_type = "STRING"
-      # D269: keep the live descriptor so future filter edits update in place.
-      description = "The line's message: feedback received, admin signed in or admin auth rejected"
+      key         = "kind"
+      value_type  = "STRING"
+      description = "The notice message for feedback, admin access, connections, App Store verification or meal photo spend"
     }
   }
 
@@ -159,6 +160,8 @@ resource "google_logging_metric" "notices" {
   }
   lifecycle {
     prevent_destroy = true
+    # D269: provider 8.11 can replace a live metric when a label set changes.
+    ignore_changes = [metric_descriptor[0].labels]
   }
 }
 

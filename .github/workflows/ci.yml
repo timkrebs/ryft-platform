@@ -517,6 +517,22 @@ jobs:
           cache-dependency-path: backend/go.sum
       - run: make topology-check
 
+  # On a pull request checkout uses the merge commit, so this catches version collisions in the merge result.
+  migrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
+      - run: make migrations-check
+
   # The bytes of every tracked file (scripts/check_bytes.sh), on every run: no path filter, no
   # `changes` dependency, so no diff can slip under a filter that forgot its directory (a
   # symlink, an image, a hidden line break in a file no filter names). About a second. `ci-ok`
@@ -897,7 +913,7 @@ jobs:
     # always(), not !cancelled(): a cancelled run must still report (red), because a skipped
     # required check counts as passing for branch protection.
     if: always()
-    needs: [changes, bytes, test, pooler, lint, vulns, topology, smoke, manifests, terraform, web-checks, web-e2e, secrets, golden-guard]
+    needs: [changes, bytes, test, pooler, lint, vulns, topology, migrations, smoke, manifests, terraform, web-checks, web-e2e, secrets, golden-guard]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

@@ -86,7 +86,7 @@ func TestPushEnvironmentsReachTheirHosts(t *testing.T) {
 			{DeviceID: uuid.New(), Token: "bbbb02", Env: apns.Production, Locale: "de"},
 			{DeviceID: uuid.New(), Token: "dead03", Env: apns.Production, Locale: "de"},
 		}}}
-	s := &Service{St: st, APNs: client, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	s := &Service{St: st, apns: client, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now: func() time.Time { return time.Date(2026, 10, 19, 8, 0, 0, 0, berlin) }}
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil {
 		t.Fatal(err)

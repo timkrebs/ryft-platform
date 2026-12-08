@@ -10735,6 +10735,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
 ## D364 — RYFT Plus: the sandbox rule (RFT-144, 2026-12-03)
 
+*Amended by D413.*
+
 - **The sandbox counts per account, read at evaluation** (amended by Codex r1 on #317 and the architect's ruling:
   the purchase is visible only to accounts in the Plus pilot, and the same cohort decides whether a sandbox purchase
   unlocks, never globally). `PLUS_SANDBOX` (env-only config) takes `refuse` (no sandbox purchase counts), `allowlist`
@@ -12047,6 +12049,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
 ## D384 — The meal photo goes to the direct Anthropic API for now; provider and model are configuration; one egress package inside `api` (D2, owner 2026-12-07)
 
+*Amended by D411.*
+
 - **Context.** The owner's decision of 2026-12-07, 14:05. Vertex AI `eu` stays blocked: its Claude quota is 0 and
   requests for more are refused automatically. Opening a GCP support case needs more than 30 € of monthly GCP usage.
   So meal-photo recognition runs on the **direct Anthropic API** for now. This **reverses part of D371** ("Vertex AI
@@ -12228,6 +12232,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Rollback.** Revert the PR. Migration 0103 is additive and stays.
 
 ## D386 — D2's spend is reserved per attempt before egress; the alpha is allow-list only; a privacy version names its provider route (D2, Codex r1 on #337, 2026-12-07)
+
+*Amended by D411.*
 
 - **Context.** Codex's first review of #337 found two highs: the ceiling read completed spend only, so concurrent calls
   could all pass against the same balance, and a billed call could vanish from the ledger (a crash after the write, a
@@ -12794,3 +12800,120 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Fallback.** An empty snapshot erases memory and open-week contributions, adjusts their counts, redacts
   ready drafts and advances every restored account's memory revision. Reopen traffic after the repair
   commits and the other restore steps finish.
+
+## D412 — Meal-photo recognition uses percentage rollout (2026-12-08)
+
+- **Context.** The public TestFlight beta has no invite codes (D241). The meal photo was limited to the explicit
+  alpha list (D384, D386).
+- **Rule.** `nutrition.recognition` uses the enabled switch, allow-list and standard 0–100 rollout. Config,
+  the consent grant and the photo gate use the same Go evaluator as admission, claim and final check. The
+  three transaction checks read and lock the current flag rows. A committed switch-off stops the next check.
+  The photo still needs the diary gate, Plus, the age rule and both consents. `MEAL_PHOTO_MODEL_CALLS=off`
+  is the hard stop. `nutrition.recognition_memory` (D406, merged with #344) stays allow-list-only: the admin
+  route refuses a nonzero rollout for it and the evaluator ignores one.
+- **Why.** Eligible Plus accounts can use the meal photo without enrolling each account in an alpha list.
+- **Rollback.** Set the flag off to close admissions and dispatch, or set the rollout to 0 and keep selected
+  accounts on the allow-list.
+
+## D413 — The beta meal-photo ceiling and spend notice (2026-12-08)
+
+- **Context.** Every eligible Plus tester can send a photo in the public beta. The owner set the shared budget
+  at $150 per UTC month and kept the limit of 20 photos per account and local day.
+- **Rule.** Cloud Run config sets the ceiling to $150. The API tick divides settled cost plus reservations by
+  the ceiling and publishes the local gauge on every tick. When the ratio is at least 0.8, only the day's
+  notice tick (06:00–06:14 UTC, as the connect notices) logs one WARN `meal photo spend high`, so policy 6
+  mails once a day, not every 15 minutes (code review of this PR). The notice can trail the crossing by up to
+  a day; the ceiling itself still refuses spend at 100 % (`429 recognition_quota`). A zero ceiling produces a
+  zero gauge and no notice. Cloud Monitoring uses the existing notices policy. Terraform keeps the live label
+  descriptor under D269 and uses the updated label description for new metrics.
+- **Why.** Reservations show budget pressure while calls are in flight. The notice gives the owner time to
+  check spend, raise the ceiling by a config PR or turn off recognition.
+- **Rollback.** Change the ceiling in a config PR. The owner can remove the notice from Terraform's filter.
+
+## D414 — Sandbox testers are separate from the Plus purchase switch (2026-12-08)
+
+- **Context.** TestFlight purchases use Apple's sandbox. The public beta has no invite codes (D241), so the
+  operator cannot know every tester in advance.
+- **Rule.** `PLUS_SANDBOX=beta` counts verified sandbox purchases for every account under the normal Plus
+  rules. Every TestFlight tester can get Plus at no charge in the beta, with meal photos bounded by 20 per
+  account per day, the $150 UTC monthly ceiling and the Anthropic Console's spend limit. Cloud Run accepts
+  `beta` and `allowlist`. In `allowlist`, only accounts in `plus_sandbox_testers` count. Migration 0107 copies
+  existing accounts from the old list. The Admin API manages the tester reason (1–200 characters) and
+  records the original actor and time. A merge keeps tester eligibility if either account had it, with
+  the destination's entry taking precedence when both were listed. Account erasure deletes its row.
+  `plus.enabled` controls the purchase surface and purchase routes independently of sandbox eligibility.
+  The migration leaves the copied accounts on `plus.enabled`'s allow-list, where they now only keep the
+  purchase surface; nothing reads that list for the sandbox, and removing a tester leaves it.
+- **Why.** The purchase flag can roll out to everyone without making its audience the sandbox policy.
+  Before App Store release follow D415 and list the demo account. App Review purchases in
+  the sandbox against production and needs its purchase to unlock. Use `refuse` only if no sandbox purchase
+  may ever count. `accept` stays local and CI only.
+- **Rollback.** Switch Cloud Run back to `allowlist` in a config PR. Keep the tester table for release and use
+  the purchase flag to close new purchases while the config rolls out.
+
+## D415 — Verify the allowlist revision before recording the Plus release cutover (2026-12-08)
+
+- Deploy `PLUS_SANDBOX=allowlist` with `PLUS_SANDBOX_CUTOVER` empty. The serving revision must pass the
+  rollout's production smoke and manual entitlement checks for an unlisted sandbox purchaser and a paid
+  production purchaser. Record the date in a second commit. Release on the App Store after that deploy succeeds.
+- Keep the recorded date and `allowlist` after release. Rendering rejects a recorded date with `beta`.
+  Before migrating or rolling out, deploy verifies that its recorded API rollback target runs literal
+  `allowlist`. Automatic rollback rechecks the target with a bounded revision lookup. If it is unsafe
+  or cannot be verified, keep current API traffic in place and restore the other touched services. Manual
+  rollbacks verify an allowlist target before moving traffic.
+
+## D416 — The live push flag gates every server APNs request (2026-12-08)
+
+- The server reads only `enabled`. A missing `push.enabled` row or an enabled row permits delivery, at any
+  rollout. A disabled row stops every account, including allow-listed accounts. The rollout and allow-list
+  keep their meaning for the app (its push prompt) and do not gate server sends.
+- **Why not per account.** Production's row may be an operator's tester-only setting (STATUS: "turn
+  `push.enabled` on for yourself"), while the server today sends to every registered device. Evaluating the
+  rollout would silence all other testers on merge, and a migration lifting the 0014 seed would change what
+  the app shows. A kill switch needs one off state, not a second rollout. No migration, no app-visible change.
+- Notify owns the APNs client and reads the flag from Postgres before every initial request and provider-token
+  resend. The next check sees a committed edit. Requests already past the check can finish. Category preferences,
+  quiet hours and device binding checks still apply.
+- A denied push is counted as `disabled` and dropped for that attempt. Release an undelivered daily or guardrail
+  claim so a later eligible event or reminder tick can send. If any device already accepted the push, keep the
+  claim to avoid a duplicate (D100). On a flag read failure, send nothing further, count `flag_error` and warn
+  without account or error details. Use the existing transient-failure behavior for each sender: retry eligible
+  broker events and leave reminders to the next tick. A standalone silent refresh remains best effort.
+
+## D417 — Duplicate migration versions fail CI and migration startup (2026-12-08)
+
+- PR #344 owns 0105 and PR #345 owns 0106. The Plus sandbox tester table uses 0107 (the brief said 0106; #345
+  already holds it, so the lead took the next free number). Migration discovery checks all embedded files
+  for duplicate numeric versions before applying any SQL. The CI job checks the merge result on pull
+  requests and also runs on main.
+
+## D418 — Preserve the Plus cutover date outside the deployed config (2026-12-08)
+
+- The owner creates `plus-sandbox-cutover` and its two secret-scoped deployer bindings before PR #346 merges.
+  At cutover, after the marked deployment succeeds, the owner writes the one enabled version as a calendar
+  date. The version stays enabled and is kept permanently. An empty container means the date has yet to be
+  persisted.
+- Deploy reads the secret before migrate. When a date is persisted, committed config must request allowlist
+  mode and carry a date. The persisted date takes precedence. An unreadable secret or an invalid date stops
+  the deploy. The revision preflight and automatic rollback use the effective date, and printed and runbook
+  traffic restores read the secret when run. This keeps the release cutover in force across config reverts.
+- `ryft-deployer` held no Secret Manager or Cloud Storage role, so no existing store qualified (the direction
+  named one the deployer could already read). The new access is read-only and scoped to this one secret; only
+  the owner can add a version, so neither a commit nor the workflow can clear the cutover.
+
+## D419 — Require the tester-table revision marker for Plus rollbacks (2026-12-08)
+
+- API revisions with the tester-table logic carry literal `PLUS_SANDBOX_SCHEMA=testers`. The renderer and
+  manifest check pin it. After cutover, preflight and both rollback paths require exactly one literal
+  `PLUS_SANDBOX=allowlist` and one literal `PLUS_SANDBOX_SCHEMA=testers`. Older allowlist revisions use
+  the purchase flag for sandbox eligibility, so they cannot serve as post-cutover rollback targets.
+
+## D420 — Public meal-photo rollout requires public-beta consent (2026-12-08)
+
+- An account eligible only by the percentage rollout needs a grant whose policy names public-beta access
+  and the configured provider route. Privacy 2026-12-17 is the first public naming version, with the
+  privacy text and its provider mapping in PR #345. Allow-listed accounts retain the provider-route rule
+  and can use existing 2026-12-08 grants.
+- Consent checks the recognition flag at the write. Admission, claim and final check apply the public
+  requirement under the existing flag locks. An ineligible grant receives the existing consent error for
+  that step. Keep rollout at 0 % until privacy 2026-12-17 is in force and its version is deployed.

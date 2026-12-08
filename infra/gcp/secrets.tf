@@ -37,6 +37,8 @@ locals {
     # The dedicated Sentry EU server client key (D388), read as SENTRY_DSN by the four Go services.
     # Container only. The owner adds a version before enabling the Cloud Run pin.
     "sentry-dsn-server" = ["ryft-api", "ryft-ingest", "ryft-scoring", "ryft-notify"]
+    # Production release marker (D418). The owner adds its only version at cutover.
+    "plus-sandbox-cutover" = ["ryft-deployer"]
   }
 
   # Retired secrets, on their way out (docs/OPERATIONS.md -> GCP, step 11.6). prevent_destroy on
@@ -79,6 +81,13 @@ resource "google_secret_manager_secret_iam_binding" "accessor" {
   secret_id = google_secret_manager_secret.this[each.key].secret_id
   role      = "roles/secretmanager.secretAccessor"
   members   = [for a in each.value : local.member[a]]
+}
+
+resource "google_secret_manager_secret_iam_binding" "plus_cutover_viewer" {
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.this["plus-sandbox-cutover"].secret_id
+  role      = "roles/secretmanager.viewer"
+  members   = [local.member["ryft-deployer"]]
 }
 
 # The retired secrets: the same arguments as above, so the move changes nothing; no prevent_destroy.

@@ -59,14 +59,14 @@ type RecognitionPolicy struct {
 	NamesMealPhotoAI func(version, route string) bool
 }
 
-// AIGranted reports whether state is a grant that covers the configured route.
-func (p RecognitionPolicy) AIGranted(state model.AIConsentPurposeState) bool {
+// AIGranted reports whether state is a grant that covers the route and the account's access.
+func (p RecognitionPolicy) AIGranted(state model.AIConsentPurposeState, allowListed bool) bool {
 	names := p.NamesMealPhotoAI
 	if names == nil {
 		names = model.NamesMealPhotoAI
 	}
 	return state.Choice != nil && *state.Choice == "granted" && state.PolicyVersion != nil && state.DecidedAt != nil &&
-		names(*state.PolicyVersion, p.ProviderRoute)
+		names(*state.PolicyVersion, p.ProviderRoute) && (allowListed || model.NamesMealPhotoPublic(*state.PolicyVersion))
 }
 
 // RequireRecognitionHealth checks the current health grant inside the caller's
@@ -155,6 +155,10 @@ func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (Recognitio
 		if exists {
 			return ErrRecognitionReplay
 		}
+		allowListed, err := checkRecognitionFlags(ctx, tx, in.UserID)
+		if err != nil {
+			return err
+		}
 		ai, err := currentMealPhotoConsent(ctx, tx, in.UserID)
 		if err != nil {
 			return err
@@ -162,7 +166,7 @@ func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (Recognitio
 		if ai.Revision != "" && ai.Revision != p.AIConsentRevision {
 			return ErrConsentChanged
 		}
-		if !in.Policy.AIGranted(ai) {
+		if !in.Policy.AIGranted(ai, allowListed) {
 			return ErrAIConsentRequired
 		}
 		if err := RequireRecognitionHealth(ctx, tx, in.UserID, in.Policy.HealthVersion); err != nil {
@@ -314,29 +318,28 @@ func RecognitionAdult(u model.User, now time.Time) bool {
 // RecognitionPlusPolicy carries the feature map and the account's entitlement evaluator.
 type RecognitionPlusPolicy struct {
 	Features   map[string]bool
-	IsEntitled func([]model.FeatureFlag, []model.PlusPurchase, *time.Time, time.Time) bool
+	IsEntitled func(PlusAccountFacts, time.Time) bool
 }
 
 // CheckRecognitionPlus applies the feature map and current Plus entitlement.
 // Dispatch uses the same policy with facts read in its write transaction.
-func (s *Store) CheckRecognitionPlus(ctx context.Context, user uuid.UUID, policy RecognitionPlusPolicy, all []model.FeatureFlag, now time.Time) error {
-	var purchases []model.PlusPurchase
-	var grant *time.Time
+func (s *Store) CheckRecognitionPlus(ctx context.Context, user uuid.UUID, policy RecognitionPlusPolicy, now time.Time) error {
+	var facts PlusAccountFacts
 	if policy.requiresPlus() {
 		var err error
-		purchases, grant, err = s.PlusFacts(ctx, user)
+		facts, err = s.PlusFacts(ctx, user)
 		if err != nil {
 			return err
 		}
 	}
-	return policy.check(all, purchases, grant, now)
+	return policy.check(facts, now)
 }
 
 func (p RecognitionPlusPolicy) requiresPlus() bool { return p.Features["nutrition.photo"] }
 
-func (p RecognitionPlusPolicy) check(all []model.FeatureFlag, purchases []model.PlusPurchase, grant *time.Time, now time.Time) error {
+func (p RecognitionPlusPolicy) check(facts PlusAccountFacts, now time.Time) error {
 	required, offered := p.Features["nutrition.photo"]
-	if !offered || (required && (p.IsEntitled == nil || !p.IsEntitled(all, purchases, grant, now))) {
+	if !offered || (required && (p.IsEntitled == nil || !p.IsEntitled(facts, now))) {
 		return ErrRecognitionPlus
 	}
 	return nil
@@ -473,7 +476,8 @@ func (s *Store) dispatchRecognition(ctx context.Context, in ClaimInput, gateOpen
 }
 
 func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, in ClaimInput, profile model.User, month string) error {
-	if err := checkRecognitionGrants(ctx, tx, a, in.Policy); err != nil {
+	policyVersion, err := checkRecognitionGrants(ctx, tx, a, in.Policy)
+	if err != nil {
 		if errors.Is(err, ErrAIConsentRequired) || errors.Is(err, ErrConsentRequired) {
 			return ErrConsentChanged
 		}
@@ -495,23 +499,17 @@ func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmis
 			return err
 		}
 	}
-	rows, err := tx.Query(ctx, `SELECT `+flagColumns+` FROM feature_flags
-		WHERE key IN ($1,$2,$3,$4) ORDER BY key FOR SHARE`, model.FlagNutritionRecognition, model.FlagNutritionDiary, model.FlagNutrition, model.FlagPlusEnabled)
+	allowListed, err := checkRecognitionFlags(ctx, tx, a.UserID)
 	if err != nil {
 		return err
 	}
-	active, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.FeatureFlag, error) { return scanFlag(row) })
-	if err != nil {
-		return err
+	if !allowListed && !model.NamesMealPhotoPublic(policyVersion) {
+		return ErrConsentChanged
 	}
-	on := flags.Evaluate(active, a.UserID)
-	if !on[model.FlagNutritionRecognition] || (!on[model.FlagNutritionDiary] && !on[model.FlagNutrition]) {
-		return ErrGateClosed
-	}
-	var purchases []model.PlusPurchase
-	var grant *time.Time
+	var facts PlusAccountFacts
 	if in.Plus.requiresPlus() {
-		purchases, grant, err = plusFactsForDispatch(ctx, tx, a.UserID, purchaseIDs)
+		var err error
+		facts, err = readPlusFacts(ctx, tx, a.UserID, purchaseIDs, true)
 		if err != nil {
 			return err
 		}
@@ -524,32 +522,51 @@ func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmis
 	if !RecognitionAdult(profile, now) {
 		return ErrRecognitionAge
 	}
-	if err := in.Plus.check(active, purchases, grant, now); err != nil {
+	if err := in.Plus.check(facts, now); err != nil {
 		return err
 	}
 	return checkRecognitionCeiling(ctx, tx, now, month, in.CeilingMicroUSD, 0)
 }
 
-func checkRecognitionGrants(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, policy RecognitionPolicy) error {
+// Read the current rows in the write transaction and report explicit tester access.
+func checkRecognitionFlags(ctx context.Context, tx pgx.Tx, user uuid.UUID) (allowListed bool, err error) {
+	rows, err := tx.Query(ctx, `SELECT `+flagColumns+` FROM feature_flags
+		WHERE key IN ($1,$2,$3) ORDER BY key FOR SHARE`, model.FlagNutritionRecognition, model.FlagNutritionDiary, model.FlagNutrition)
+	if err != nil {
+		return false, err
+	}
+	active, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.FeatureFlag, error) { return scanFlag(row) })
+	if err != nil {
+		return false, err
+	}
+	on := flags.Evaluate(active, user)
+	if !on[model.FlagNutritionRecognition] || (!on[model.FlagNutritionDiary] && !on[model.FlagNutrition]) {
+		return false, ErrGateClosed
+	}
+	return flags.AllowListed(active, model.FlagNutritionRecognition, user), nil
+}
+
+func checkRecognitionGrants(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, policy RecognitionPolicy) (string, error) {
 	ai, err := currentMealPhotoConsent(ctx, tx, a.UserID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if !policy.AIGranted(ai) || !ai.DecidedAt.Equal(a.aiDecidedAt) {
-		return ErrAIConsentRequired
+	// The dispatch check applies the current rollout policy once it has locked the flags.
+	if !policy.AIGranted(ai, true) || !ai.DecidedAt.Equal(a.aiDecidedAt) {
+		return "", ErrAIConsentRequired
 	}
 	var rev int64
 	err = tx.QueryRow(ctx, `SELECT consent_rev FROM users WHERE id=$1`, a.UserID).Scan(&rev)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// Health consent events rotate both revisions. When the AI choice is
 	// still the admitting choice, a changed health revision identifies its withdrawal.
 	if rev != a.ConsentRev {
-		return ErrConsentRequired
+		return "", ErrConsentRequired
 	}
 	if ai.Revision != a.AIRevision {
-		return ErrAIConsentRequired
+		return "", ErrAIConsentRequired
 	}
-	return RequireRecognitionHealth(ctx, tx, a.UserID, policy.HealthVersion)
+	return *ai.PolicyVersion, RequireRecognitionHealth(ctx, tx, a.UserID, policy.HealthVersion)
 }

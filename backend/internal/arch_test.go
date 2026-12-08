@@ -141,6 +141,11 @@ var denyRules = []denyRule{
 
 var onlyRules = []onlyRule{
 	{
+		ID: "R15", Why: "all APNs delivery passes through notify's push flag guard (D416)",
+		Target:    []string{"internal/apns"},
+		Importers: []allowed{{Pkg: "internal/notify"}},
+	},
+	{
 		ID: "R5", Why: "services see events.Bus, events.Handler and what eventbus builds; the transport stays swappable (D218)",
 		Target: []string{"internal/events/pubsub"},
 		Importers: []allowed{

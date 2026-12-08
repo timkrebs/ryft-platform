@@ -116,20 +116,18 @@ terraform -chdir=infra/gcp apply \
   -target='google_secret_manager_secret_iam_binding.accessor["anthropic-api-key"]'
 ```
 
-#### Enable for testers
+#### Enable for testers or roll out to the beta
 
-Privacy 2026-12-08 is the first version that names meal photos, on the direct Anthropic route (D389). The PR that
-puts it into force lists it in `mealPhotoAIPolicies` (`backend/internal/model/account.go`) with
-`MealPhotoRouteAnthropic`, sets both token prices and opens G1 and G3 (`MEAL_PHOTO_MODEL_CALLS=on`,
-`MEAL_PHOTO_MONTHLY_CEILING_USD=10`). After that merge nothing is sent yet: the flag below still has an empty
-allow-list, so the route and every `granted` for `meal_photo` answer `404`. Before it, every `granted` for
-`meal_photo` returns `422`. A tester needs, in this order: the consent to 2026-12-08 in the app, a birth year 19 or
-more calendar years back, Plus (`nutrition.photo`), the account on the allow-list, then the app's own `meal_photo`
-consent screen.
+Privacy 2026-12-08 is the first version that names meal photos on the direct Anthropic route (D389).
+A tester needs the diary gate, a birth year at least 19 calendar years back, Plus, current health-data consent
+and a grant for `meal_photo`. The app requests the meal-photo choice separately.
 
-Use the admin flag route (API.md → Admin routes → Users, feedback, flags) with `adm` and `API` from
-**Feature flags** below. Read the current flag first. The `PUT` replaces the allow-list, so include every
-account that should keep access.
+Use the admin flag route with `adm` and `API` from **Feature flags** below. Read the current flag first.
+A `PUT` replaces its allow-list. At 0 %, only listed accounts pass. At 100 %, every account passes the flag
+when enabled. Keep `rollout_pct: 0` and use the allow-list until privacy 2026-12-17 is in force and
+`PRIVACY_POLICY_VERSION=2026-12-17` is deployed. Accounts eligible only by percentage need a
+meal-photo grant under a policy that covers public-beta access, starting with 2026-12-17.
+Use [Going live for the beta](#going-live-for-the-beta) for the public rollout.
 
 ```bash
 adm "$API/v1/admin/flags" | jq '.[] | select(.key == "nutrition.recognition")'
@@ -137,30 +135,25 @@ adm -X PUT "$API/v1/admin/flags/nutrition.recognition" \
   -d '{"enabled":true,"rollout_pct":0,"allow_user_ids":["<tester-account-uuid>"]}'
 ```
 
-Keep `rollout_pct` at 0. The admin route rejects every nonzero value with `422` and leaves the flag unchanged.
-Evaluations use the flag's switch and explicit alpha allow-list, even if a direct database write sets a nonzero
-percentage (D384). G1 and G3 are open since 2026-12-08 (D389); the ceiling is changed by a config PR of
-`MEAL_PHOTO_MONTHLY_CEILING_USD` in `deploy/run/config.env`. Both `MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK` and
-`MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK` must hold the configured model's positive prices in USD per million tokens,
-read from Anthropic's pricing page (the PR that changes them cites the URL and the date). A missing price or a model
-outside the verified list closes new requests with `503` and `Retry-After: 60`. The current list contains
-`claude-haiku-5-5`. When Anthropic changes the price, change both values by a config PR. To stop every call: the
-flag's allow-list to `[]` first (takes effect at the next claim), then `MEAL_PHOTO_MODEL_CALLS=off` by a config PR.
-Compose supplies sample prices for smoke and recorded mode. To open local recorded calls, set
-`MEAL_PHOTO_MODEL_CALLS=recorded` and a positive `MEAL_PHOTO_MONTHLY_CEILING_USD` in the Compose environment.
+Cloud Run has `MEAL_PHOTO_MODEL_CALLS=on` and a $150 UTC monthly ceiling. Both
+`MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK` and `MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK` must hold the configured
+model's positive prices in USD per million tokens. A missing price or a model outside the verified list
+closes new requests with `503` and `Retry-After: 60`. The current list contains `claude-haiku-5-5`.
+When Anthropic changes the price, update both values in a config PR and cite its pricing page and the date.
+
+To open local recorded calls, set `MEAL_PHOTO_MODEL_CALLS=recorded` and a positive
+`MEAL_PHOTO_MONTHLY_CEILING_USD` in the Compose environment. Compose supplies sample prices.
 
 #### Stop recognition
 
-1. Disable the flag immediately. To keep it enabled but remove all testers, send the same request with
-   `enabled: true` and an empty allow-list.
+1. Disable the flag immediately.
 
    ```bash
    adm -X PUT "$API/v1/admin/flags/nutrition.recognition" \
      -d '{"enabled":false,"rollout_pct":0,"allow_user_ids":[]}'
    ```
 
-   The next request sees the new flag. The claim and final dispatch check read it from the database, so a send
-   that has yet to pass that check is blocked. A new photo request returns `404` without a code, and the photo
+   Admission, claim and the final dispatch check see the new flag on their next database read. A new photo request returns `404` without a code, and the photo
    option disappears when the app refreshes its flags.
 2. Set `MEAL_PHOTO_MODEL_CALLS=off` in a config PR. After the redeploy, an otherwise eligible new photo request
    receives `503` with `Retry-After` of at least 60 seconds. The app says recognition is unavailable right now
@@ -217,7 +210,7 @@ With the earlier photo gates satisfied, the app receives `403 ai_consent_require
 screen for the new route.
 
 Disable recognition with the flag before switching providers so the old revision refuses new dispatches during
-the rollout. Restore the tester allow-list after the new revision serves traffic.
+the rollout. Restore the rollout and allow-list after the new revision serves traffic.
 Grant `roles/aiplatform.user` to the `ryft-api` service account in a Terraform change. In the config PR, set
 `MEAL_PHOTO_PROVIDER=vertex`, add `MEAL_PHOTO_VERTEX_PROJECT` and `MEAL_PHOTO_VERTEX_LOCATION=eu` to the api
 template and its config, and set `MEAL_PHOTO_MODEL` to the Vertex model ID. Extend the renderer and checker to
@@ -244,6 +237,11 @@ FROM public.model_spend_monthly
 WHERE purpose = 'meal_photo'
   AND month = date_trunc('month', CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date;
 ```
+
+At 80 % of the ceiling or more, the API's daily notice tick (06:00–06:14 UTC) emits `meal photo spend high`
+at WARN, so the notices alert mails once a day; the gauge moves every tick. Look for its
+`ratio`, `spend_micro_usd`, `ceiling_micro_usd` and UTC `month` in Logs Explorer. It feeds the notices
+alert. Raise `MEAL_PHOTO_MONTHLY_CEILING_USD` by a config PR or turn off `nutrition.recognition` to stop spend.
 
 Compare the total with the workspace's billed usage in [Anthropic Console → Usage](https://platform.claude.com/spending/api-usage).
 
@@ -3107,7 +3105,11 @@ By traffic:
      --format='yaml(status.conditions,spec.containers[0].env)'   # Ready True; the secret versions it reads
    ```
 
-3. Move the traffic, and check it:
+3. Before moving API traffic, read the persisted Plus cutover and run the guard in
+   [App Store release cutover](#app-store-release-cutover). After cutover, the target requires literal
+   `PLUS_SANDBOX=allowlist` and `PLUS_SANDBOX_SCHEMA=testers`. If the guard fails, keep the current
+   API traffic in place.
+   Move the traffic, and check it:
 
    ```bash
    gcloud run services update-traffic "$S" --to-revisions="$REV=100" --region=europe-west1 --project=ryftlab-prod
@@ -5555,6 +5557,7 @@ adm -X PUT "$API/v1/admin/flags/today.redesign" -d '{"enabled": true, "rollout_p
 adm -X PUT "$API/v1/admin/flags/today.redesign" -d '{"enabled": true, "rollout_pct": 100}'
 # Kill switch (off for everyone, testers included):
 adm -X PUT "$API/v1/admin/flags/today.redesign" -d '{"enabled": false, "rollout_pct": 100}'
+adm -X PUT "$API/v1/admin/flags/push.enabled" -d '{"enabled": false, "rollout_pct": 100}'
 adm -X DELETE "$API/v1/admin/flags/some.old_flag"      # 204
 ```
 
@@ -5563,6 +5566,14 @@ allow-list is empty) and answers `201` for a new key, `200` otherwise; the api l
 every change (`msg="feature flag set"`). The app caches its answer for up to six hours,
 so a change reaches everyone within that. Rotate the key: **GCP → Deploy, roll back, rotate →
 Another secret's pin** (its example is `admin-api-key`).
+
+`push.enabled` (D416) is also the server's push kill switch: `"enabled": false` stops every server APNs
+send (the morning, session, PR and stale pushes, the coach guardrail, the silent refresh) for every
+account, testers included. Once a flag edit commits, the next server send check uses it immediately,
+including before an APNs resend. Requests that have already passed the check can finish. The rollout and
+allow-list do **not** gate server sends (they gate the app's push prompt), so an enabled row at any
+rollout keeps delivery on. To resume, PUT the row back with `"enabled": true` and its previous rollout and
+allow-list (read it first with `GET /v1/admin/flags`). Deleting the row also permits server delivery.
 
 `analytics.enabled` (D231) ships dark as `train.import` did: the app sends product analytics only while
 it is on, `GET /v1/config` → `analytics` is set (GCP → **PostHog's project key**) and the user opted
@@ -5647,8 +5658,9 @@ registered it again after the `410`'s timestamp (D327). Before each send notify 
 again: `push binding changed` (info) is an install another account signed in on since the event
 was read, skipped; `check push binding` (warning) is a read that failed, that device is not sent to
 and an alert no device took is retried. The api logs `push registration superseded` (info) for a
-registration a signed-out account sent before the next account signed in on that install. Raise
-`push.enabled` (above) once sending works, so the app starts asking for permission.
+registration a signed-out account sent before the next account signed in on that install. If you held
+`push.enabled` off (`"enabled": false`) during setup, no server push is sent; enable it once sending works
+(D416).
 
 ## Apex site and apple-app-site-association
 
@@ -6105,9 +6117,10 @@ curl -fsS -X POST https://<host>/v1/recompute -H "Authorization: Bearer $ACCESS_
 
 ## RYFT Plus
 
-The API serves the entitlement on `GET /v1/me`. The `plus.enabled` flag controls the app's purchase surface
-and purchase routes. Under the production sandbox policy, the flag's allow-list also determines which accounts get
-Plus from test purchases. The rollout percentage is independent of sandbox eligibility.
+The API serves the entitlement on `GET /v1/me`. `plus.enabled` controls the app's purchase surface and purchase
+routes. `PLUS_SANDBOX=beta` lets every TestFlight tester get Plus without a charge. Before App Store release,
+follow the [cutover](#app-store-release-cutover) and make sure the review account is in the sandbox tester
+table. App Review buys in the sandbox against production. `accept` is for local and CI.
 
 - **Grant or revoke.** Send `POST /v1/admin/users/{id}/plus` with an RFC 3339 `until` up to 730 days ahead, a
   `reason` of `founder`, `tester`, `support`, `press` or `other`, and an optional `note` up to 200 characters.
@@ -6135,17 +6148,9 @@ Plus from test purchases. The rollout percentage is independent of sandbox eligi
   or app, not the purchase) is a failed call.
   Links still pending after seven days fail and are audited. Purging runs without the key. It clears notification
   rows after 30 days and unbound purchases 60 days after they became unbound, except one with a pending link.
-- **Provisioning, in this order.** (1) The privacy version that names purchase data is in force. (2) The product IDs
-  are deployed (`PLUS_PRODUCT_IDS`, `PLUS_RETIRED_PRODUCT_IDS`, `PLUS_SUBSCRIPTION_GROUP_ID` through `config.env`):
-  **before** the notification URL, because a notification for a product the server does not know is stored as
-  `invalid`, answered `200`, and Apple's retries are then dropped as duplicates, so it is lost. (3) App Store Server
-  Notifications V2 at `https://api.ryftlab.de/v1/webhooks/app-store`, for production and the sandbox. (4) A version
-  of the API-only `appstore-key-p8` secret, pinned as `APPSTORE_KEY_P8` with `APPSTORE_ISSUER_ID` and
-  `APPSTORE_KEY_ID`, before the rollout percentage rises above 0 (D365). Leave `PLUS_SANDBOX=allowlist` on Cloud Run.
-  The bundle ID is the api's default (`dev.timkrebs.ryft`); Cloud Run cannot override it.
 - **A deleted account's purchase.** `DELETE /v1/me` erases everything Plus holds for the account and keeps nothing
-  (D362): its purchases, the unbound purchases whose periods carry its token, and its token on other accounts'
-  periods. A later account on the same Apple ID is treated as for any purchase: a period carrying its own token binds
+  (D362): its purchases, the unbound purchases whose periods carry its token, its token on other accounts'
+  periods and its sandbox tester entry. A later account on the same Apple ID is treated as for any purchase: a period carrying its own token binds
   to it by the app's normal submission; a restore that carries only the deleted account's token answers
   `409 plus_unlinked`, and support resolves it with **Link** above (the order ID from Apple's receipt e-mail), on the
   account the buyer names. If the user did not cancel the subscription, Apple keeps notifying: each notification
@@ -6154,6 +6159,192 @@ Plus from test purchases. The rollout percentage is independent of sandbox eligi
 - **Audit.** `admin_audit` carries no transaction, original transaction or order ID for Plus: the link records the
   outcome and the number of purchases, the unbind its outcome. Find the purchase in `GET /v1/admin/users/{id}/plus`
   while the account exists.
+
+### Going live for the beta
+
+1. **Set up the products in App Store Connect.** Open **Business → Agreements, Tax, and Banking**. The Account
+   Holder accepts the Paid Apps agreement. Submit tax forms and add the bank account, then check that the agreement
+   is **Active** and the tax and bank sections are complete. In **Apps → RYFT → Monetization → Subscriptions**,
+   create the RYFT Plus group and copy its subscription group ID. Add `dev.timkrebs.ryft.plus.monthly` (1 month)
+   and `dev.timkrebs.ryft.plus.yearly` (1 year). Set prices, availability and localisations. Upload the review
+   screenshot for each product and check both show **Ready to Submit** with IDs identical to `PLUS_PRODUCT_IDS`.
+   Confirm the published privacy version names RYFT Plus purchases and meal photos before opening the flags.
+   In **App Privacy → Data Types → Edit**, select **Purchases → Purchase History**, mark it linked to the user
+   and used for **App Functionality**, then publish and check the label. On the app version page, select the build
+   and add both subscriptions under **In-App Purchases and Subscriptions**. Submit the first subscriptions with the
+   app version and check that all items are in the same submission. Under **App Review Information**, provide a
+   working demo account and instructions for opening Plus. Add that account as a sandbox tester with the PUT in
+   step 5 as soon as the route is deployed. Check it appears in the list so App Review can buy in `allowlist` mode.
+   [Apple's App Store Connect workflow](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-workflow),
+   [subscription fields](https://developer.apple.com/help/app-store-connect/reference/in-app-purchases-and-subscriptions/auto-renewable-subscription-information/),
+   [App Privacy](https://developer.apple.com/help/app-store-connect/manage-app-information/manage-app-privacy),
+   [first purchase submission](https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-in-app-purchase).
+
+2. **Provision the App Store Server API key.** In **Users and Access → Integrations → Keys → In-App Purchase**,
+   click **Generate In-App Purchase Key** (or **+** if a key exists). Name it, generate it and download the
+   `.p8` once. Copy the Issuer ID and Key ID. Add the file as a new version of the API-only secret using the
+   production project. Set `APPSTORE_KEY_FILE` to the downloaded file and `APPSTORE_SECRET_VERSION` to the
+   version number returned by the first command. Check that the version is enabled.
+   [Generate keys for In-App Purchases](https://developer.apple.com/help/app-store-connect/configure-in-app-purchase-settings/generate-keys-for-in-app-purchases).
+
+   ```bash
+   gcloud secrets versions add appstore-key-p8 --data-file="$APPSTORE_KEY_FILE" --project ryftlab-prod
+   gcloud secrets versions describe "$APPSTORE_SECRET_VERSION" --secret=appstore-key-p8 --project ryftlab-prod
+   ```
+
+   Open a config PR. Add the following rows to the API's `env` in `deploy/run/api.yaml`, beside its `PLUS_*`
+   rows. Replace the placeholders with the actual IDs and the numeric secret version. Keep the key file out of Git.
+   The API serves the group as `plus.subscription_group_id`. Run `make cloudrun-check` before merging the PR.
+   After rollout, check `GET /v1/config` for the expected group and product IDs. Check the new revision's
+   startup log for `sandbox purchases count for every account`, and its tick for Plus reconcile errors.
+
+   ```yaml
+   - { name: PLUS_SUBSCRIPTION_GROUP_ID, value: "<subscription-group-id>" }
+   - { name: APPSTORE_ISSUER_ID, value: "<issuer-id>" }
+   - { name: APPSTORE_KEY_ID, value: "<key-id>" }
+   - { name: APPSTORE_KEY_P8, valueFrom: { secretKeyRef: { name: appstore-key-p8, key: "<version>" } } }
+   ```
+
+3. **Set up App Store Server Notifications V2.** After the product IDs and key PR are live, go to
+   **Apps → RYFT → General → App Information → App Store Server Notifications**. Set both **Production Server URL**
+   and **Sandbox Server URL** to `https://api.ryftlab.de/v1/webhooks/app-store`, choose **Version 2** for each
+   and save. With an App Store Server API bearer signed by the key from step 2, call **Request a Test Notification**
+   (`POST /inApps/v1/notifications/test`) on `https://api.storekit-sandbox.apple.com` and
+   `https://api.storekit.apple.com`. For each returned `testNotificationToken`, call
+   `GET /inApps/v1/notifications/test/{testNotificationToken}` on the same host and check for `SUCCESS`.
+   Run these commands in a shell with `APPSTORE_SERVER_JWT` set to the short-lived bearer. Rerun the GET if
+   Apple's delivery is still pending. [Create the bearer JWT](https://developer.apple.com/documentation/appstoreserverapi/generating-json-web-tokens-for-api-requests).
+
+   ```bash
+   for host in https://api.storekit-sandbox.apple.com https://api.storekit.apple.com; do
+     token=$(printf 'Authorization: Bearer %s\n' "$APPSTORE_SERVER_JWT" |
+       curl -fsS -H @- -X POST "$host/inApps/v1/notifications/test" | jq -er .testNotificationToken)
+     printf 'Authorization: Bearer %s\n' "$APPSTORE_SERVER_JWT" |
+       curl -fsS -H @- "$host/inApps/v1/notifications/test/$token" | jq '.sendAttempts[0].sendAttemptResult'
+   done
+   ```
+
+   In Logs Explorer, confirm the matching API access line `jsonPayload.message="http"` with
+   `jsonPayload.method="POST"`, `jsonPayload.path="/v1/webhooks/app-store"` and `jsonPayload.status=200`.
+   [Configure the notification URLs](https://developer.apple.com/help/app-store-connect/configure-in-app-purchase-settings/enter-server-urls-for-app-store-server-notifications/),
+   [request and verify a test notification](https://developer.apple.com/documentation/appstoreservernotifications/enabling-app-store-server-notifications).
+
+4. **Apply the spend notice.** In the owner's Terraform session, run `terraform -chdir=infra/gcp plan` and
+   check that the log metric `ryft_notices` and policy 6 update in place. Apply the reviewed plan with
+   `terraform -chdir=infra/gcp apply`. In Google Cloud Console, open **Logging → Logs-based Metrics** and inspect
+   the `ryft_notices` filter for `meal photo spend high`. The current metric keeps its live label descriptor
+   under D269. Check the first-look entry under **Monitoring → Alerting**.
+   In Anthropic Console, check the workspace spend limit is at most $150.
+
+5. **Add the demo tester and open the flags.** Use `adm` and `API` from **Feature flags**. Set `REVIEW_USER_ID`
+   to the demo account UUID reported by its `GET /v1/me`. The tester PUT and DELETE each answer `204`.
+   For the photo command, set up `as_smoke` with a fresh token as in
+   [the beta gate's step 3](#the-beta-gate-warn-then-on-d238).
+
+   ```bash
+   adm -X PUT "$API/v1/admin/plus/sandbox-testers/${REVIEW_USER_ID}" \
+     -d '{"reason":"App Review demo account"}'
+   adm "$API/v1/admin/plus/sandbox-testers" | jq --arg id "$REVIEW_USER_ID" '.[] | select(.user_id == $id)'
+   adm -X PUT "$API/v1/admin/flags/plus.enabled" -d '{"enabled":true,"rollout_pct":100}'
+   if node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-17 &&
+      as_smoke "$API/v1/config" | jq -e '.privacy_policy_version == "2026-12-17"' >/dev/null &&
+      photo_flag=$(adm "$API/v1/admin/flags" | jq -ec '
+        .[] | select(.key == "nutrition.recognition")
+        | {enabled: true, rollout_pct: 100, allow_user_ids: (.allow_user_ids // [])}
+      '); then
+     adm -X PUT "$API/v1/admin/flags/nutrition.recognition" -d "$photo_flag"
+   fi
+   adm "$API/v1/admin/flags" | jq '.[] | select(.key | IN("plus.enabled","nutrition.recognition","nutrition.diary_enabled"))'
+   ```
+
+   To remove a tester, run `adm -X DELETE "$API/v1/admin/plus/sandbox-testers/${TESTER_USER_ID}"` with that
+   account's UUID and check it disappears from the list. Keep the demo account listed for App Review.
+
+   Until privacy 2026-12-17 is in force and `PRIVACY_POLICY_VERSION=2026-12-17` is deployed, keep photo
+   recognition at `rollout_pct: 0` and use the [tester allow-list](#enable-for-testers-or-roll-out-to-the-beta).
+   A flag PUT without `allow_user_ids` empties that flag's allow-list. The photo command preserves the current
+   list so testers can continue using their 2026-12-08 grants.
+   Check the purchase rollout and, once opened, the photo rollout show `enabled: true` and `rollout_pct: 100`.
+   The diary also has to be open for the beta account. If `nutrition.diary_enabled` is still closed or partial,
+   open it at 100 % for the public beta
+   and rerun the flag read.
+
+   ```bash
+   adm -X PUT "$API/v1/admin/flags/nutrition.diary_enabled" -d '{"enabled":true,"rollout_pct":100}'
+   unset TOKEN
+   ```
+
+   To close purchases, photo dispatch or push delivery, run the corresponding command and
+   verify that flag reads `enabled: false`.
+
+   ```bash
+   adm -X PUT "$API/v1/admin/flags/plus.enabled" -d '{"enabled":false,"rollout_pct":100}'
+   adm -X PUT "$API/v1/admin/flags/nutrition.recognition" -d '{"enabled":false,"rollout_pct":0}'
+   adm -X PUT "$API/v1/admin/flags/push.enabled" -d '{"enabled":false,"rollout_pct":100}'
+   ```
+
+   A committed photo flag change takes effect on the next admission, claim or final check. As a hard stop, set
+   `MEAL_PHOTO_MODEL_CALLS=off` in `deploy/run/config.env` and merge the config PR, then check an eligible new
+   photo returns `503`. Turning `push.enabled` off stops the next server send check for already registered
+   devices too.
+
+6. **Check a real TestFlight run.** With a tester account outside the sandbox tester table, restart the app
+   to refresh config and buy one Plus product. Check `GET /v1/me` shows `plus.environment: "sandbox"` and
+   `plus.active: true`. Complete the current health-data and meal-photo consents on the same age-eligible account.
+   If the photo rollout is still at 0 %, put this account on the photo flag's allow-list for the check.
+   Log a meal from a photo and check it returns a draft in the app, then confirm it and check the meal in the diary.
+
+### App Store release cutover
+
+**Before the merge of PR #346**, the owner creates the empty secret and grants the deployer access in
+Terraform. Deploys fail closed until the secret can be read. In the owner's session, review the targeted
+plan and apply it:
+
+```bash
+terraform -chdir=infra/gcp plan \
+  -target='google_secret_manager_secret.this["plus-sandbox-cutover"]' \
+  -target='google_secret_manager_secret_iam_binding.accessor["plus-sandbox-cutover"]' \
+  -target=google_secret_manager_secret_iam_binding.plus_cutover_viewer
+terraform -chdir=infra/gcp apply \
+  -target='google_secret_manager_secret.this["plus-sandbox-cutover"]' \
+  -target='google_secret_manager_secret_iam_binding.accessor["plus-sandbox-cutover"]' \
+  -target=google_secret_manager_secret_iam_binding.plus_cutover_viewer
+```
+
+1. In a config PR, set `PLUS_SANDBOX=allowlist` in `deploy/run/config.env` and leave
+   `PLUS_SANDBOX_CUTOVER=` empty. Merge and let `deploy.yml` roll out the API.
+2. The allowlist revision must pass `make smoke-prod` in the deploy's rollout step. On that same serving
+   revision, read `GET /v1/me` as an account outside the sandbox tester table with a still-valid bound sandbox
+   purchase and check `plus.active: false`. Read it as an account with an active paid production purchase
+   and check `plus.active: true` and `plus.environment: "production"`.
+3. In a second commit, set `PLUS_SANDBOX_CUTOVER=<date>` with the date in `YYYY-MM-DD` format.
+   Merge and wait for `deploy.yml` to finish successfully.
+4. The owner sets `CUTOVER_DATE` to that committed date, writes it once, and checks the value read back.
+   The secret has one enabled version from then on. Never disable or destroy that version.
+
+   ```bash
+   printf '%s' "$CUTOVER_DATE" | gcloud secrets versions add plus-sandbox-cutover --data-file=- --project=ryftlab-prod
+   readback=$(python3 -I scripts/plus_cutover_state.py --read-persisted) && test "$readback" = "$CUTOVER_DATE"
+   ```
+
+5. Release the app on the App Store after the read-back check succeeds.
+
+From then on, deploys and config reverts require `PLUS_SANDBOX=allowlist` and a nonempty committed marker.
+Deploys and direct traffic rollbacks use the persisted date. During the interval between steps 3 and 4,
+the date from the deployed config provides the rollback guard. Before a manual API rollback, set
+`REV` to the ready target and `COMMITTED_CUTOVER` to the marker from the current deploy's config
+(empty before step 3). Run the following in Bash with credentials allowed to read the cutover secret:
+
+```bash
+persisted=$(python3 -I scripts/plus_cutover_state.py --read-persisted) &&
+  revision=$(gcloud run revisions describe "$REV" --region=europe-west1 --project=ryftlab-prod --format=json) &&
+  python3 -I scripts/plus_rollback_guard.py "${persisted:-${COMMITTED_CUTOVER?set the current deploy marker}}" <<< "$revision"
+```
+
+After the command succeeds, move traffic to that revision using the
+[rollback instructions](#deploy-roll-back-rotate). If it fails, leave traffic in place. Resolve the secret
+read failure or choose a ready revision with literal `PLUS_SANDBOX=allowlist` and
+`PLUS_SANDBOX_SCHEMA=testers`. Both values must be present exactly once after cutover.
 
 ### Notifications
 
@@ -6168,8 +6359,8 @@ internal notification row ID.
 ### Export on request
 
 Run this statement for the account after verifying the requester's identity. It exports the purchase facts,
-tokens, grants, links and retained notification history. A grant is exported without the operator who made or
-ended it (their account or key fingerprint is not the requester's data).
+tokens, grants, links, sandbox tester reason and date, and retained notification history. The operator's
+identity or key fingerprint is excluded from grants and the tester record.
 
 ```sql
 -- plus account export
@@ -6184,6 +6375,8 @@ SELECT jsonb_build_object(
                    'created_at', g.created_at, 'ended_at', g.ended_at, 'ended_reason', g.ended_reason)), '[]'::jsonb)
                FROM plus_grants g JOIN account a USING (user_id)),
     'links', (SELECT coalesce(jsonb_agg(l), '[]'::jsonb) FROM plus_links l JOIN account a USING (user_id)),
+    'sandbox_testers', (SELECT coalesce(jsonb_agg(jsonb_build_object('reason', t.reason, 'added_at', t.added_at)), '[]'::jsonb)
+                        FROM plus_sandbox_testers t JOIN account a USING (user_id)),
     'notifications', (SELECT coalesce(jsonb_agg(n), '[]'::jsonb) FROM plus_notifications n JOIN purchases p USING (original_id))
 );
 ```

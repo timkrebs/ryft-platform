@@ -9,10 +9,8 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -210,19 +208,14 @@ func scramVerifier(password string, salt []byte, iterations int) (string, error)
 
 // embeddedVersions lists the migration versions compiled into this binary.
 func embeddedVersions() ([]int, error) {
-	entries, err := fs.ReadDir(migrations, "migrations")
+	files, err := migrationFiles(migrations)
 	if err != nil {
 		return nil, err
 	}
-	var out []int
-	for _, e := range entries {
-		v, err := strconv.Atoi(strings.SplitN(e.Name(), "_", 2)[0])
-		if err != nil {
-			return nil, fmt.Errorf("migration %q: bad version prefix", e.Name())
-		}
-		out = append(out, v)
+	out := make([]int, 0, len(files))
+	for _, file := range files {
+		out = append(out, file.version)
 	}
-	slices.Sort(out)
 	return out, nil
 }
 

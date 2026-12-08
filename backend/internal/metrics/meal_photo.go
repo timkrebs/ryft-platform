@@ -6,6 +6,10 @@ import (
 )
 
 var (
+	// MealPhotoSpendRatio is this UTC month's settled and reserved cost over the ceiling.
+	MealPhotoSpendRatio = promauto.NewGauge(prometheus.GaugeOpts{
+		Name: "ryft_meal_photo_spend_ratio", Help: "Meal photo spend plus reservations divided by the current UTC month's ceiling.",
+	})
 	// MealPhotoCalls counts written provider attempts by outcome.
 	MealPhotoCalls = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_meal_photo_calls_total", Help: "Meal photo provider calls by outcome.",

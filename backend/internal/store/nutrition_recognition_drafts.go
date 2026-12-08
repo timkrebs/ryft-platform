@@ -209,7 +209,7 @@ func (s *Store) StoreRecognitionDraft(ctx context.Context, in RecognitionDraftIn
 		a, err := scanRecognitionAdmission(tx.QueryRow(ctx, `SELECT `+recognitionAdmissionColumns+
 			` FROM nutrition_recognition_admissions WHERE user_id=$1 AND id=$2 FOR UPDATE`, in.Admission.UserID, in.Admission.ID))
 		if errors.Is(err, pgx.ErrNoRows) {
-			if err := checkRecognitionGrants(ctx, tx, in.Admission, in.Policy); err != nil {
+			if _, err := checkRecognitionGrants(ctx, tx, in.Admission, in.Policy); err != nil {
 				return err
 			}
 			return ErrClaimLost
@@ -217,7 +217,7 @@ func (s *Store) StoreRecognitionDraft(ctx context.Context, in RecognitionDraftIn
 		if err != nil {
 			return err
 		}
-		if err := checkRecognitionGrants(ctx, tx, a, in.Policy); err != nil {
+		if _, err := checkRecognitionGrants(ctx, tx, a, in.Policy); err != nil {
 			return err
 		}
 		var now time.Time
