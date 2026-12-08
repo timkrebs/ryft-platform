@@ -90,7 +90,7 @@ const FlagSyncFitnessTypes = "sync.fitness_types"
 // sync.fitness_types in /v1/sync). 2026-11-28 is the first (D315).
 // Every later privacy policy PR must add its version here, in the same PR as its text:
 // a version missing from this list closes both gates for every account consenting to it.
-const profileBodyPolicyVersions = "2026-11-28 2026-12-01"
+const profileBodyPolicyVersions = "2026-11-28 2026-12-01 2026-12-08"
 
 // NamesProfileBody reports whether the policy version covers the profile body data.
 func NamesProfileBody(version string) bool {
@@ -136,7 +136,7 @@ func NamesCoachDecisions(version string) bool {
 
 // Space-separated policy versions whose text names RYFT Age (D336).
 // Add each naming version in the same PR as its privacy text. 2026-12-01 is the first (D337).
-const ryftAgePolicyVersions = "2026-12-01"
+const ryftAgePolicyVersions = "2026-12-01 2026-12-08"
 
 // RyftAgePolicyVersions returns the naming versions for the API's sweep.
 func RyftAgePolicyVersions() []string { return strings.Fields(ryftAgePolicyVersions) }
@@ -249,8 +249,12 @@ const (
 )
 
 // mealPhotoAIPolicies lists every privacy policy version whose text names meal photo processing, with the one
-// provider route that text names. Add a version in the same PR as its privacy text (D372, D386).
-var mealPhotoAIPolicies = map[string]string{}
+// provider route that text names. Add a version in the same PR as its privacy text (D372, D386). Never remove a
+// version: a grant counts only while its version is listed (gate 7). 2026-12-08 is the first: the direct Anthropic
+// API, the photo never stored, drafts 24 hours (D384, D389).
+var mealPhotoAIPolicies = map[string]string{
+	"2026-12-08": MealPhotoRouteAnthropic,
+}
 
 // NamesMealPhotoAI reports whether the policy version covers meal photo processing on the given route.
 func NamesMealPhotoAI(version, route string) bool {
