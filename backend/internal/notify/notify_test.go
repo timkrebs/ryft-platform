@@ -1,12 +1,14 @@
 package notify
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -571,14 +573,25 @@ func TestSessionNotifications(t *testing.T) {
 
 	s, st, ap := service(now, model.NotificationPrefs{})
 	st.session = notice
+	ev.SessionScored.UserID = st.recipient.ID
 	if err := s.Handle(context.Background(), ev); err != nil || len(ap.sent) != 2 || !strings.Contains(string(ap.sent[0].Payload), "SESSION_SCORED_BODY_PR") {
 		t.Fatalf("session scored: %v %+v", err, ap.sent)
 	}
+	want := map[string]string{"category": model.NotifySessionScored, "day": ev.SessionScored.Day,
+		"url": site + "/train/session/" + ev.SessionScored.SessionID.String()}
+	for _, n := range ap.sent {
+		assertPushAccount(t, n.Payload, st.recipient.ID, want)
+	}
 	s, st, ap = service(now, model.NotificationPrefs{Categories: map[string]bool{model.NotifySessionScored: false}})
 	st.session = notice
+	ev.SessionScored.UserID = st.recipient.ID
 	_ = s.Handle(context.Background(), ev)
 	if len(ap.sent) != 2 || !strings.Contains(string(ap.sent[1].Payload), "Bankdrücken") || st.claims[key("2026-10-19", model.NotifyPR)] != 2 {
 		t.Fatalf("records only: %+v", ap.sent)
+	}
+	want["category"] = model.NotifyPR
+	for _, n := range ap.sent {
+		assertPushAccount(t, n.Payload, st.recipient.ID, want)
 	}
 	s, st, ap = service(now, model.NotificationPrefs{})
 	old := now.Add(-13 * time.Hour)
@@ -685,6 +698,9 @@ func TestCheckStale(t *testing.T) {
 	if len(ap.sent) != 2 || !strings.Contains(string(ap.sent[0].Payload), `"loc-args":["21"]`) {
 		t.Fatalf("only the stale user, both devices: %+v", ap.sent)
 	}
+	for _, n := range ap.sent {
+		assertPushAccount(t, n.Payload, stale.ID, map[string]string{"category": model.NotifySyncStale, "day": "2026-10-19"})
+	}
 	_ = s.CheckStale(context.Background())
 	if len(ap.sent) != 2 {
 		t.Fatal("once per day")
@@ -730,10 +746,11 @@ func TestRefreshAfterSync(t *testing.T) {
 	if ap.count(apns.PushBackground) != len(tokens) || len(st.claims) != 0 {
 		t.Fatalf("one silent push per device, no daily claim: %d sent, claims %v", ap.count(apns.PushBackground), st.claims)
 	}
-	var payload map[string]any
-	_ = json.Unmarshal(ap.sent[0].Payload, &payload)
-	if r, _ := payload["ryft"].(map[string]any); r["kind"] != "refresh" || r["day"] != "2026-10-21" || ap.sent[0].CollapseID != "refresh-2026-10-21" {
-		t.Fatalf("payload %s, collapse %s", ap.sent[0].Payload, ap.sent[0].CollapseID)
+	for _, n := range ap.sent {
+		assertPushAccount(t, n.Payload, st.recipient.ID, map[string]string{"kind": "refresh", "day": ev.Refresh.Day})
+		if n.CollapseID != "refresh-2026-10-21" {
+			t.Errorf("collapse id = %s", n.CollapseID)
+		}
 	}
 	clock = now.Add(4 * time.Minute)
 	_ = s.Handle(context.Background(), ev)
@@ -850,5 +867,220 @@ func TestQuietUntilSkippedMidnight(t *testing.T) {
 	want := time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC)
 	if got, quiet := QuietUntil(prefs, now); !quiet || !got.Equal(want) {
 		t.Fatalf("quiet until %s (%t), want %s", got, quiet, want)
+	}
+}
+
+const examplePushAccount = "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01"
+
+func TestWithAccount(t *testing.T) {
+	account := uuid.MustParse("0F3C9A52-6A1E-4D0B-9C61-6D3F0A1B2C01")
+	const aps = `"aps":{"sound":"default","content-available":1}`
+	for _, tc := range []struct {
+		name     string
+		payload  string
+		wantRYFT string
+	}{
+		{
+			name:     "preserves existing keys",
+			payload:  `{` + aps + `,"extra":9007199254740993,"ryft":{"category":"PR","day":"2026-10-19","url":"https://ryftlab.de","kind":"refresh","extra":[true,null]}}`,
+			wantRYFT: `{"account":"` + examplePushAccount + `","category":"PR","day":"2026-10-19","extra":[true,null],"kind":"refresh","url":"https://ryftlab.de"}`,
+		},
+		{
+			name:     "creates ryft",
+			payload:  `{` + aps + `}`,
+			wantRYFT: `{"account":"` + examplePushAccount + `"}`,
+		},
+		{
+			name:     "replaces foreign account",
+			payload:  `{` + aps + `,"ryft":{"account":"5f0e8c1a-6c1b-4a4e-9d55-1f1d2f6a3b7c","kind":"refresh"}}`,
+			wantRYFT: `{"account":"` + examplePushAccount + `","kind":"refresh"}`,
+		},
+		{name: "invalid JSON", payload: `{"ryft":`},
+		{name: "trailing JSON", payload: `{} {}`},
+		{name: "null payload", payload: `null`},
+		{name: "array payload", payload: `[]`},
+		{name: "null ryft", payload: `{"ryft":null}`},
+		{name: "array ryft", payload: `{"ryft":[]}`},
+		{name: "string ryft", payload: `{"ryft":"refresh"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := WithAccount([]byte(tc.payload), account)
+			if tc.wantRYFT == "" {
+				if err == nil || got != nil {
+					t.Error("invalid payload must return an error and no bytes")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before, after map[string]json.RawMessage
+			if json.Unmarshal([]byte(tc.payload), &before) != nil || json.Unmarshal(got, &after) != nil {
+				t.Fatal("could not decode the input or stamped payload")
+			}
+			if string(after["ryft"]) != tc.wantRYFT {
+				t.Error("stamped ryft differs from the expected object")
+			}
+			delete(before, "ryft")
+			delete(after, "ryft")
+			if !maps.EqualFunc(before, after, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+				t.Error("aps or another top-level value changed")
+			}
+		})
+	}
+}
+
+func assertPushAccount(t *testing.T, payload []byte, account uuid.UUID, otherKeys map[string]string) {
+	t.Helper()
+	var body struct {
+		RYFT map[string]string `json:"ryft"`
+	}
+	if err := json.Unmarshal(payload, &body); err != nil {
+		t.Fatal("sent payload is not valid")
+	}
+	if body.RYFT["account"] != account.String() {
+		t.Error("payload does not carry the recipient account")
+	}
+	delete(body.RYFT, "account")
+	if !maps.Equal(body.RYFT, otherKeys) {
+		t.Error("other ryft keys changed")
+	}
+}
+
+func TestSentMorningPayloadGolden(t *testing.T) {
+	const day = "2026-10-19"
+	s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	st.recipient.ID = uuid.MustParse(examplePushAccount)
+	st.recipient.Tokens = tokens[:1]
+	ev := events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}}
+	if err := s.Handle(t.Context(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.sent) != 2 {
+		t.Fatalf("APNs received %d pushes, want 2", len(ap.sent))
+	}
+	const silent = `{"aps":{"content-available":1},"ryft":{"account":"` + examplePushAccount + `","day":"2026-10-19","kind":"refresh"}}`
+	const alert = `{"aps":{"alert":{"loc-args":["78"],"loc-key":"MORNING_SCORE_BODY_BALANCED","title-loc-args":["82%"],"title-loc-key":"MORNING_SCORE_TITLE"},"category":"MORNING_SCORE","mutable-content":1,"sound":"default","thread-id":"MORNING_SCORE"},"ryft":{"account":"` + examplePushAccount + `","category":"MORNING_SCORE","day":"2026-10-19","url":"https://ryftlab.de/day/2026-10-19"}}`
+	if ap.sent[0].PushType != apns.PushBackground || string(ap.sent[0].Payload) != silent {
+		t.Error("sent silent refresh differs from its golden payload")
+	}
+	if ap.sent[1].PushType != apns.PushAlert || string(ap.sent[1].Payload) != alert {
+		t.Error("sent morning alert differs from its golden payload")
+	}
+}
+
+type accountPushStore struct {
+	*fakeStore
+	recipients map[uuid.UUID]store.Recipient
+	owners     map[string]uuid.UUID
+}
+
+func (f *accountPushStore) Recipient(_ context.Context, user uuid.UUID) (store.Recipient, error) {
+	r, ok := f.recipients[user]
+	if !ok {
+		return r, store.ErrNotFound
+	}
+	return r, nil
+}
+
+func (f *accountPushStore) PushBindingCurrent(_ context.Context, user uuid.UUID, token model.PushToken) (bool, error) {
+	return f.owners[token.Token] == user, nil
+}
+
+func TestPushPayloadAccountsAcrossBindings(t *testing.T) {
+	const day = "2026-10-19"
+	for _, rebind := range []bool{false, true} {
+		name := "separate devices"
+		if rebind {
+			name = "shared device re-registered"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+			a, b := st.recipient, st.recipient
+			a.Tokens, b.Tokens = tokens[:1], tokens[1:]
+			b.ID = uuid.New()
+			owners := map[string]uuid.UUID{a.Tokens[0].Token: a.ID, b.Tokens[0].Token: b.ID}
+			if rebind {
+				b.Tokens = a.Tokens
+				owners[b.Tokens[0].Token] = b.ID // A's loaded recipient still has the old binding.
+			}
+			s.St = &accountPushStore{fakeStore: st, recipients: map[uuid.UUID]store.Recipient{a.ID: a, b.ID: b}, owners: owners}
+			for _, r := range []store.Recipient{b, a} {
+				before := len(ap.sent)
+				ev := events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: r.ID, Day: day}}
+				if err := s.Handle(t.Context(), ev); err != nil {
+					t.Fatal(err)
+				}
+				if rebind && r.ID == a.ID {
+					if len(ap.sent) != before {
+						t.Error("the previous account reached the re-registered device")
+					}
+					continue
+				}
+				if len(ap.sent) != before+1 || ap.sent[before].Token != r.Tokens[0].Token {
+					t.Fatal("the current account did not reach its own device exactly once")
+				}
+				assertPushAccount(t, ap.sent[before].Payload, r.ID, map[string]string{"day": day, "kind": "refresh"})
+			}
+		})
+	}
+}
+
+func TestAccountStampFailureClaims(t *testing.T) {
+	const day = "2026-10-19"
+	for _, tc := range []struct {
+		name     string
+		accepted int
+	}{
+		{name: "all devices fail"},
+		{name: "one device accepts", accepted: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+			r := st.recipient
+			var logs strings.Builder
+			s.Log = logx.NewWriter(&logs, "notify", slog.LevelDebug)
+			build := func(lang string) ([]byte, string, time.Time) {
+				if tc.accepted > 0 && lang == "en" {
+					return SilentPayload(day), "", time.Time{}
+				}
+				return []byte(`{"ryft":"private fixture"}`), "", time.Time{}
+			}
+			err := s.deliver(t.Context(), &r, Refresh, day, apns.PushBackground, build)
+			if tc.accepted == 0 {
+				if err == nil || err.Error() != "push ryft must be a JSON object" {
+					t.Error("stamping failure must return a fixed error for retry")
+				}
+			} else if err != nil {
+				t.Error("partial delivery must keep the claim and finish")
+			}
+			if len(ap.sent) != tc.accepted || len(st.delivered) != tc.accepted {
+				t.Fatal("a device with an invalid payload was sent to or recorded as delivered")
+			}
+			if len(st.dropped) != 0 || !slices.Equal(r.Tokens, st.recipient.Tokens) {
+				t.Fatal("a stamping failure changed a device binding")
+			}
+			devices, claimed := st.claims[key(day, Refresh)]
+			if claimed != (tc.accepted > 0) || devices != tc.accepted {
+				t.Fatalf("claim present = %t with %d devices after %d deliveries", claimed, devices, tc.accepted)
+			}
+			if err := s.deliver(t.Context(), &r, Refresh, day, apns.PushBackground, func(string) ([]byte, string, time.Time) {
+				return SilentPayload(day), "", time.Time{}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			want := len(r.Tokens)
+			if claimed {
+				want = tc.accepted
+			}
+			if len(ap.sent) != want || st.claims[key(day, Refresh)] != want {
+				t.Fatal("retry must send after a full failure and skip a recorded delivery")
+			}
+			for _, detail := range []string{r.ID.String(), "private fixture", "content-available"} {
+				if strings.Contains(logs.String(), detail) {
+					t.Error("a log line included the stamped account or payload")
+				}
+			}
+		})
 	}
 }

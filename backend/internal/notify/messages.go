@@ -2,11 +2,14 @@ package notify
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/localday"
@@ -66,6 +69,31 @@ func SilentPayload(day string) []byte {
 	b, _ := json.Marshal(map[string]any{"aps": map[string]any{"content-available": 1},
 		"ryft": map[string]string{"kind": "refresh", "day": day}})
 	return b
+}
+
+// WithAccount binds an APNs payload to its recipient (D429).
+func WithAccount(payload []byte, account uuid.UUID) ([]byte, error) {
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &object); err != nil || object == nil {
+		return nil, errors.New("push payload must be a JSON object")
+	}
+	ryft := make(map[string]json.RawMessage)
+	if raw, ok := object["ryft"]; ok {
+		if err := json.Unmarshal(raw, &ryft); err != nil || ryft == nil {
+			return nil, errors.New("push ryft must be a JSON object")
+		}
+	}
+	ryft["account"] = json.RawMessage(strconv.Quote(account.String()))
+	encoded, err := json.Marshal(ryft)
+	if err != nil {
+		return nil, errors.New("encode push ryft object")
+	}
+	object["ryft"] = encoded
+	stamped, err := json.Marshal(object)
+	if err != nil {
+		return nil, errors.New("encode push payload")
+	}
+	return stamped, nil
 }
 
 func nonNil(s []string) []string {

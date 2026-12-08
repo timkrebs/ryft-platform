@@ -302,9 +302,8 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, category, day, pushType string, gate func() bool,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) error {
 	accepted, lastErr, held := s.sendAll(ctx, r, category, pushType, gate, build)
-	// Release only when nothing was delivered and the failure can pass: a refusal is final for every
-	// category, the guardrail's included (D361). sendAll sets lastErr for the guardrail only on a
-	// transport error, 429 or 5xx.
+	// Release on a send error, including a failed payload stamp, when nothing was delivered.
+	// A final APNs refusal alone keeps the claim, including for guardrails (D361).
 	if accepted == 0 && lastErr != nil {
 		if err := s.St.ReleaseNotification(ctx, r.ID, day, category); err != nil {
 			s.pushError(ctx, category, "release claim", err)
@@ -336,8 +335,8 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 
 // sendAll checks the live push flag for each request and resend (D416), sends
 // to every device of r, built per device language, and drops the
-// tokens APNs reports as gone: how many devices took it, and the last error of
-// one APNs or the store could not be reached for. Right before each send it
+// tokens APNs reports as gone. It reports how many devices took the push and
+// the last error, including stamping failures. Before each send it
 // reads the binding again and skips one that changed since r was loaded:
 // another account signed in on the install (D327). The APNs client reads it
 // once more before it resends after an expired provider token. A binding it
@@ -382,13 +381,16 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 		err := check(ctx)
 		if err == nil {
 			payload, collapse, expires := build(Language(t.Locale))
-			res, err = s.apns.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
-				Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check})
-			label := "error"
-			if res.Status != 0 {
-				label = strconv.Itoa(res.Status)
+			payload, err = WithAccount(payload, r.ID)
+			if err == nil {
+				res, err = s.apns.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
+					Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check})
+				label := "error"
+				if res.Status != 0 {
+					label = strconv.Itoa(res.Status)
+				}
+				metrics.APNsResponses.WithLabelValues(pushType, label).Inc()
 			}
-			metrics.APNsResponses.WithLabelValues(pushType, label).Inc()
 		}
 		if err != nil {
 			if errors.Is(err, errGated) || errors.Is(err, errPushDisabled) {
