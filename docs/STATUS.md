@@ -1,3 +1,5 @@
+> New entries are files in [status/](status/) (`<yyyy-mm-dd>-<slug>.md`, RFT-213); `make status` prints them newest first, then this file.
+
 # RYFT platform — status
 
 ## Plus and meal photos in the public beta (2026-12-08, D412–D420, migration 0107)
