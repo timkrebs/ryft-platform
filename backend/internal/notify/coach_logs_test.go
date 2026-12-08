@@ -14,6 +14,7 @@ import (
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // guardrailClaims are the COACH_GUARDRAIL claims the store holds.
@@ -80,6 +81,8 @@ func TestNoCoachValueInLogs(t *testing.T) {
 			wantErr: true, wantLine: "apns refused", wantSends: 1},
 		{name: "binding changed", setup: func(_ *coachPushData, st *fakeStore, _ *fakeAPNs) { st.move("aaaa") }},
 		{name: "binding unreadable", setup: func(_ *coachPushData, st *fakeStore, _ *fakeAPNs) { st.checkErr = errors.New("db down") },
+			wantErr: true, wantLine: "check push binding"},
+		{name: "binding busy", setup: func(_ *coachPushData, st *fakeStore, _ *fakeAPNs) { st.checkErr = store.ErrPushBindingBusy },
 			wantErr: true, wantLine: "check push binding"},
 		{name: "brief read failed", setup: func(f *coachPushData, _ *fakeStore, _ *fakeAPNs) { f.failBrief = true }, wantErr: true},
 	} {

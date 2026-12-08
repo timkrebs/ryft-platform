@@ -259,9 +259,9 @@ func TestDropPushTokenKeepsABindingRegisteredAfterTheInvalidation(t *testing.T) 
 	}
 }
 
-// D327: notify reads the binding again right before each send; only the exact
-// row it loaded (account, install, token and registration time) is current.
-func TestPushBindingCurrentIsTheLoadedRow(t *testing.T) {
+// D327: notify can hold only the exact row it loaded (account, install, token
+// and registration time).
+func TestHoldPushBindingIsTheLoadedRow(t *testing.T) {
 	st, pool, a, b := pushAccounts(t)
 	ns := asNotify(t, pool)
 	ctx := context.Background()
@@ -269,8 +269,15 @@ func TestPushBindingCurrentIsTheLoadedRow(t *testing.T) {
 	reg := model.PushRegistration{Token: hexToken(phone), Env: "sandbox", Locale: "en"}
 	check := func(user uuid.UUID, tok model.PushToken, want bool) {
 		t.Helper()
-		if current, err := ns.PushBindingCurrent(ctx, user, tok); err != nil || current != want {
-			t.Fatalf("PushBindingCurrent = %t, %v, want %t", current, err, want)
+		release, err := ns.HoldPushBinding(ctx, user, tok)
+		if release != nil {
+			release()
+		}
+		if want && (err != nil || release == nil) {
+			t.Fatalf("HoldPushBinding: want a hold, got %v", err)
+		}
+		if !want && (!errors.Is(err, ErrPushBindingChanged) || release != nil) {
+			t.Fatalf("HoldPushBinding: want ErrPushBindingChanged and no hold, got %v", err)
 		}
 	}
 	if err := st.RegisterPushToken(ctx, a, phone, reg); err != nil {
@@ -290,6 +297,120 @@ func TestPushBindingCurrentIsTheLoadedRow(t *testing.T) {
 	}
 	check(a, second, false)
 	check(b, onlyBinding(t, ns, b), true)
+}
+
+func holdPushBinding(t *testing.T, ctx context.Context, ns *Store, user uuid.UUID, token model.PushToken) func() {
+	t.Helper()
+	release, err := ns.HoldPushBinding(ctx, user, token)
+	if err != nil || release == nil {
+		t.Fatalf("HoldPushBinding: want a hold, got %v", err)
+	}
+	return release
+}
+
+func TestPushBindingHoldBlocksHandoff(t *testing.T) {
+	for _, name := range []string{"same token", "same install"} {
+		t.Run(name, func(t *testing.T) {
+			_, pool, a, b := pushAccounts(t)
+			api, ns := asPushRole(t, pool, "ryft_api"), asNotify(t, pool)
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			phone := uuid.New()
+			reg := model.PushRegistration{Token: hexToken(phone), Env: "sandbox", Locale: "en"}
+			if err := api.RegisterPushToken(ctx, a, phone, reg); err != nil {
+				t.Fatal(err)
+			}
+			loaded := onlyBinding(t, ns, a)
+			release := holdPushBinding(t, ctx, ns, a, loaded)
+			defer release()
+
+			otherPhone, otherReg := uuid.New(), reg
+			if name == "same install" {
+				otherPhone, otherReg.Token = phone, hexToken(uuid.New())
+			}
+			submitted, done := make(chan struct{}), make(chan error, 1)
+			go func() {
+				err := api.RegisterPushToken(ctx, b, otherPhone, otherReg)
+				select {
+				case <-submitted:
+					done <- err
+				default:
+					done <- errors.Join(errors.New("registration returned before submission"), err)
+				}
+			}()
+			waitForBlockedBackend(t, pool, "push token handoff", done)
+			mustWait(t, "push token handoff", done)
+			close(submitted)
+			release()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("handoff did not finish after release")
+			}
+
+			if release, err := ns.HoldPushBinding(ctx, a, loaded); release != nil || !errors.Is(err, ErrPushBindingChanged) {
+				if release != nil {
+					release()
+				}
+				t.Fatalf("previous account: want ErrPushBindingChanged and no hold, got %v", err)
+			}
+			releaseNew := holdPushBinding(t, ctx, ns, b, onlyBinding(t, ns, b))
+			releaseNew()
+		})
+	}
+}
+
+func TestHoldPushBindingBusy(t *testing.T) {
+	st, pool, a, _ := pushAccounts(t)
+	ns := asNotify(t, pool)
+	ctx, cancel := context.WithTimeout(t.Context(), PushBindingLockWait+5*time.Second)
+	defer cancel()
+	phone := uuid.New()
+	if err := st.RegisterPushToken(ctx, a, phone, model.PushRegistration{Token: hexToken(phone), Env: "sandbox", Locale: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded := onlyBinding(t, ns, a)
+	tx := begin(t, pool)
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM push_tokens WHERE device_id=$1 FOR UPDATE`, phone); err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now()
+	release, err := ns.HoldPushBinding(ctx, a, loaded)
+	elapsed := time.Since(start)
+	if release != nil {
+		release()
+	}
+	if release != nil || !errors.Is(err, ErrPushBindingBusy) {
+		t.Fatalf("want ErrPushBindingBusy and no hold, got %v", err)
+	}
+	if elapsed < PushBindingLockWait-500*time.Millisecond || elapsed > PushBindingLockWait+2*time.Second {
+		t.Errorf("busy after %v, want close to %v", elapsed, PushBindingLockWait)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	release = holdPushBinding(t, ctx, ns, a, loaded)
+	release()
+}
+
+func TestHoldPushBindingIsShared(t *testing.T) {
+	st, pool, a, _ := pushAccounts(t)
+	ns := asNotify(t, pool)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	phone := uuid.New()
+	if err := st.RegisterPushToken(ctx, a, phone, model.PushRegistration{Token: hexToken(phone), Env: "sandbox", Locale: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded := onlyBinding(t, ns, a)
+	first := holdPushBinding(t, ctx, ns, a, loaded)
+	defer first()
+	second := holdPushBinding(t, ctx, ns, a, loaded)
+	defer second()
 }
 
 // D327: a registration sent before its account signed out of an install can

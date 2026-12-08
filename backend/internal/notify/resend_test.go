@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -142,5 +143,45 @@ func TestExpiredProviderTokenResendHonorsPushKillSwitch(t *testing.T) {
 	}
 	if _, ok := st.claims[key("2026-10-19", model.NotifyMorningScore)]; ok {
 		t.Fatalf("the suppressed alert kept a claim: %v", st.claims)
+	}
+}
+
+func TestExpiredProviderTokenResendTakesAFreshHold(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handoff bool
+		want    []string
+	}{
+		{"binding still current", false, []string{
+			"hold aaaa", "send aaaa", "release aaaa",
+			"hold aaaa", "send aaaa", "release aaaa", "delivered aaaa",
+		}},
+		{"handoff between attempts", true, []string{
+			"hold aaaa", "send aaaa", "release aaaa", "binding failed aaaa",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const day = "2026-10-19"
+			s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+			f := &recordingBindingStore{fakeStore: st}
+			if tc.handoff {
+				f.onBindingRelease = st.move
+			}
+			s.St = f
+			s.apns = &expiringSender{fakeAPNs: ap}
+			ap.onSend = func(n apns.Notification) { f.trace = append(f.trace, "send "+n.Token) }
+			r := st.recipient
+			r.Tokens = tokens[:1]
+			_, err, _ := s.sendAll(t.Context(), &r, model.NotifyMorningScore, apns.PushAlert, nil, func(string) ([]byte, string, time.Time) {
+				m := Morning(day, 82, nil, "balanced", berlin, "en", false)
+				return m.Payload(), "", m.Expiration()
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(f.trace, tc.want) {
+				t.Fatalf("resend trace = %v, want %v", f.trace, tc.want)
+			}
+		})
 	}
 }

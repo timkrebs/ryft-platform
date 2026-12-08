@@ -179,8 +179,8 @@ type fakeStore struct {
 	dropMiss  bool
 	delivered []string
 	moved     map[string]bool // tokens whose binding changed since Recipient read it
-	checkErr  error           // PushBindingCurrent fails
-	checked   []string        // tokens PushBindingCurrent was asked about, in order
+	checkErr  error           // HoldPushBinding fails
+	checked   []string        // tokens HoldPushBinding was asked about, in order
 	onRelease func(day, category string)
 	flags     []model.FeatureFlag
 	flagsErr  error
@@ -258,14 +258,49 @@ func (f *fakeStore) DropPushToken(_ context.Context, userID uuid.UUID, token mod
 	f.dropSince = append(f.dropSince, invalidSince)
 	return !f.dropMiss, nil
 }
-func (f *fakeStore) PushBindingCurrent(_ context.Context, _ uuid.UUID, token model.PushToken) (bool, error) {
+func (f *fakeStore) HoldPushBinding(_ context.Context, _ uuid.UUID, token model.PushToken) (func(), error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.checked = append(f.checked, token.Token)
 	if f.checkErr != nil {
-		return false, f.checkErr
+		return nil, f.checkErr
 	}
-	return !f.moved[token.Token], nil
+	if f.moved[token.Token] {
+		return nil, store.ErrPushBindingChanged
+	}
+	return func() {}, nil
+}
+
+type recordingBindingStore struct {
+	*fakeStore
+	trace            []string
+	onBindingRelease func(string)
+}
+
+func (f *recordingBindingStore) HoldPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
+	release, err := f.fakeStore.HoldPushBinding(ctx, user, token)
+	if err != nil {
+		f.trace = append(f.trace, "binding failed "+token.Token)
+		return nil, err
+	}
+	f.trace = append(f.trace, "hold "+token.Token)
+	return sync.OnceFunc(func() {
+		release()
+		f.trace = append(f.trace, "release "+token.Token)
+		if f.onBindingRelease != nil {
+			f.onBindingRelease(token.Token)
+		}
+	}), nil
+}
+
+func (f *recordingBindingStore) PushDelivered(ctx context.Context, token string) error {
+	f.trace = append(f.trace, "delivered "+token)
+	return f.fakeStore.PushDelivered(ctx, token)
+}
+
+func (f *recordingBindingStore) DropPushToken(ctx context.Context, user uuid.UUID, token model.PushToken, invalidSince time.Time) (bool, error) {
+	f.trace = append(f.trace, "drop "+token.Token)
+	return f.fakeStore.DropPushToken(ctx, user, token, invalidSince)
 }
 
 type fakeAPNs struct {
@@ -479,12 +514,17 @@ func TestDeliveryPrunesAndRetries(t *testing.T) {
 	}
 
 	s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	f := &recordingBindingStore{fakeStore: st}
+	s.St = f
 	ap.down = true
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err == nil {
 		t.Fatal("APNs unreachable: the event is retried")
 	}
 	if len(st.claims) != 0 {
 		t.Fatalf("and the claims are released for the retry: %v", st.claims)
+	}
+	if want := []string{"hold aaaa", "release aaaa", "hold bbbb", "release bbbb"}; !slices.Equal(f.trace, want) {
+		t.Fatalf("binding holds after transport failures = %v, want %v", f.trace, want)
 	}
 	ap.down = false
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil || ap.count(apns.PushAlert) != 2 {
@@ -494,6 +534,65 @@ func TestDeliveryPrunesAndRetries(t *testing.T) {
 	st.claims = map[string]int{}
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil || len(st.claims) != 0 {
 		t.Fatal("without APNs nothing is claimed")
+	}
+}
+
+func TestSendAllHoldsBindingThroughEachSubmission(t *testing.T) {
+	const day = "2026-10-19"
+	s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	f := &recordingBindingStore{fakeStore: st}
+	s.St = f
+	r := st.recipient
+	r.Tokens = []model.PushToken{tokens[0], {Token: "dead2", Env: apns.Sandbox}, tokens[1]}
+	ap.onSend = func(n apns.Notification) {
+		f.trace = append(f.trace, "send "+n.Token)
+		if claim, ok := st.claims[key(day, Refresh)]; !ok || claim != -1 {
+			t.Error("APNs received a request before the delivery had a claim")
+		}
+	}
+	if err := s.deliver(t.Context(), &r, Refresh, day, apns.PushBackground, func(string) ([]byte, string, time.Time) {
+		return SilentPayload(day), "", time.Time{}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"hold aaaa", "send aaaa", "release aaaa", "delivered aaaa",
+		"hold dead2", "send dead2", "release dead2", "drop dead2",
+		"hold bbbb", "send bbbb", "release bbbb", "delivered bbbb",
+	}
+	if !slices.Equal(f.trace, want) {
+		t.Fatalf("submission trace = %v, want %v", f.trace, want)
+	}
+}
+
+func TestBusyPushBindingReleasesClaimForRetry(t *testing.T) {
+	const day = "2026-10-19"
+	now := time.Date(2026, 10, 19, 8, 0, 0, 0, berlin)
+	s, st, ap := service(now, model.NotificationPrefs{})
+	st.recipient.Tokens = tokens[:1]
+	st.session = store.SessionNotice{Status: model.SessionCompleted, EndedAt: &now}
+	st.checkErr = store.ErrPushBindingBusy
+	metric := metrics.PushNotifications.WithLabelValues(model.NotifySessionScored, "binding_busy")
+	before := testutil.ToFloat64(metric)
+	ev := events.NotifyMessage{SessionScored: &model.SessionScoredEvent{
+		UserID: st.recipient.ID, SessionID: uuid.New(), Day: day,
+	}}
+	if err := s.Handle(t.Context(), ev); !errors.Is(err, store.ErrPushBindingBusy) {
+		t.Fatalf("busy binding must return a retryable error, got %v", err)
+	}
+	if len(ap.sent) != 0 || len(st.claims) != 0 {
+		t.Fatal("a busy binding must receive no push and leave no claim")
+	}
+	if got := testutil.ToFloat64(metric) - before; got != 1 {
+		t.Errorf("binding_busy increased by %v, want 1", got)
+	}
+
+	st.checkErr = nil
+	if err := s.Handle(t.Context(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if got := ap.count(apns.PushAlert); got != 1 || st.claims[key(day, model.NotifySessionScored)] != 1 {
+		t.Fatalf("retried alert requests = %d, claims = %v, want one delivery", got, st.claims)
 	}
 }
 
@@ -983,8 +1082,11 @@ func (f *accountPushStore) Recipient(_ context.Context, user uuid.UUID) (store.R
 	return r, nil
 }
 
-func (f *accountPushStore) PushBindingCurrent(_ context.Context, user uuid.UUID, token model.PushToken) (bool, error) {
-	return f.owners[token.Token] == user, nil
+func (f *accountPushStore) HoldPushBinding(_ context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
+	if f.owners[token.Token] != user {
+		return nil, store.ErrPushBindingChanged
+	}
+	return func() {}, nil
 }
 
 func TestPushPayloadAccountsAcrossBindings(t *testing.T) {
@@ -1005,7 +1107,7 @@ func TestPushPayloadAccountsAcrossBindings(t *testing.T) {
 				owners[b.Tokens[0].Token] = b.ID // A's loaded recipient still has the old binding.
 			}
 			s.St = &accountPushStore{fakeStore: st, recipients: map[uuid.UUID]store.Recipient{a.ID: a, b.ID: b}, owners: owners}
-			for _, r := range []store.Recipient{b, a} {
+			for _, r := range []store.Recipient{a, b} {
 				before := len(ap.sent)
 				ev := events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: r.ID, Day: day}}
 				if err := s.Handle(t.Context(), ev); err != nil {
@@ -1037,6 +1139,8 @@ func TestAccountStampFailureClaims(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+			f := &recordingBindingStore{fakeStore: st}
+			s.St = f
 			r := st.recipient
 			var logs strings.Builder
 			s.Log = logx.NewWriter(&logs, "notify", slog.LevelDebug)
@@ -1059,6 +1163,9 @@ func TestAccountStampFailureClaims(t *testing.T) {
 			}
 			if len(st.dropped) != 0 || !slices.Equal(r.Tokens, st.recipient.Tokens) {
 				t.Fatal("a stamping failure changed a device binding")
+			}
+			if len(f.trace) == 0 || f.trace[len(f.trace)-1] != "release bbbb" {
+				t.Fatalf("the invalid payload left a binding hold open: %v", f.trace)
 			}
 			devices, claimed := st.claims[key(day, Refresh)]
 			if claimed != (tc.accepted > 0) || devices != tc.accepted {

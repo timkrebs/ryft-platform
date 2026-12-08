@@ -32,7 +32,7 @@ type Store interface {
 	ReleaseNotification(ctx context.Context, userID uuid.UUID, day, category string) error
 	NotificationSent(ctx context.Context, userID uuid.UUID, day, category string, devices int) error
 	DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken, invalidSince time.Time) (bool, error)
-	PushBindingCurrent(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error)
+	HoldPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (release func(), err error)
 	PushDelivered(ctx context.Context, token string) error
 }
 
@@ -333,14 +333,13 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 	return nil
 }
 
-// sendAll checks the live push flag for each request and resend (D416), sends
-// to every device of r, built per device language, and drops the
-// tokens APNs reports as gone. It reports how many devices took the push and
-// the last error, including stamping failures. Before each send it
-// reads the binding again and skips one that changed since r was loaded:
-// another account signed in on the install (D327). The APNs client reads it
-// once more before it resends after an expired provider token. A binding it
-// cannot read is not sent to.
+// sendAll checks the live push flag for each request and resend (D416), builds
+// the push per device language, and drops tokens APNs reports as gone. It
+// reports how many devices took the push and the last error, including stamping
+// failures. Each submission holds a shared lock on the loaded binding until APNs
+// answers or the transport fails (D429). The hold is released before the next
+// check on a resend and before recording delivery or pruning a token. Changed
+// bindings are skipped. Busy and unreadable bindings are skipped and may be retried.
 //
 // gate, when set, runs after each of those binding reads, so after the last blocking call before APNs: the
 // guardrail's quiet hours and local day (guardrailMayGo) are read there. A device it stops is no failure: not
@@ -354,7 +353,15 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 	var pushErr error
 	kept := r.Tokens[:0:0]
 	for _, t := range r.Tokens {
+		var release func()
+		releaseBinding := func() {
+			if release != nil {
+				release()
+				release = nil
+			}
+		}
 		check := func(ctx context.Context) error {
+			releaseBinding() // On a resend, give back the connection before reading the flag.
 			if stopped {
 				return errGated
 			}
@@ -364,15 +371,17 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			if pushErr != nil {
 				return pushErr
 			}
-			current, err := s.St.PushBindingCurrent(ctx, r.ID, t)
+			hold, err := s.St.HoldPushBinding(ctx, r.ID, t)
+			if errors.Is(err, store.ErrPushBindingChanged) {
+				return errBindingChanged
+			}
 			if err != nil {
 				return bindingReadError{err}
 			}
-			if !current {
-				return errBindingChanged
-			}
+			release = hold
 			if gate != nil && !gate() {
 				stopped = true
+				releaseBinding()
 				return errGated
 			}
 			return nil
@@ -382,9 +391,12 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 		if err == nil {
 			payload, collapse, expires := build(Language(t.Locale))
 			payload, err = WithAccount(payload, r.ID)
-			if err == nil {
+			if err != nil {
+				releaseBinding()
+			} else {
 				res, err = s.apns.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
 					Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check})
+				releaseBinding()
 				label := "error"
 				if res.Status != 0 {
 					label = strconv.Itoa(res.Status)
@@ -469,7 +481,7 @@ var errGated = errors.New("send gated")
 
 // bindingSkipped logs err from a binding check and reports whether it says the
 // binding changed, so the device is skipped rather than retried. Any other
-// error is a store that could not be read.
+// binding error is retryable. A busy binding gets its own count.
 func (s *Service) bindingSkipped(ctx context.Context, category string, t model.PushToken, err error) bool {
 	if errors.Is(err, errBindingChanged) {
 		if category != model.NotifyCoachGuardrail { // the guardrail leaves no line next to a user (D361)
@@ -479,6 +491,9 @@ func (s *Service) bindingSkipped(ctx context.Context, category string, t model.P
 	}
 	var read bindingReadError
 	if errors.As(err, &read) {
+		if errors.Is(read.err, store.ErrPushBindingBusy) {
+			count(category, "binding_busy")
+		}
 		s.pushError(ctx, category, "check push binding", read.err)
 	}
 	return false

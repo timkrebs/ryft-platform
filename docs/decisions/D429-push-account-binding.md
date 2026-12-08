@@ -16,5 +16,9 @@
   Keep the stamped id out of logs.
   [APNs requests](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns),
   [Apple Platform Security](https://support.apple.com/en-ca/guide/security/sec70e68c949/web).
-- **Account switches.** D327's binding check before every send and resend remains the server-side guard.
-  The app uses `ryft.account` to guard notifications delivered before a switch.
+- **Account switches.** Every APNs submission, including a resend, holds a shared lock (`FOR SHARE`) on
+  the binding row from the D327 binding check until APNs answers or the transport fails. Re-registration
+  takes the exclusive row lock and can commit only after the in-flight submission releases its hold.
+  At the 3 s lock timeout, notify skips the device and counts `binding_busy`. The hold is released between
+  attempts, and the resend checks the binding under a fresh hold. After a switch, the app uses
+  `ryft.account` to guard notifications from the previous account.

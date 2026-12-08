@@ -50,11 +50,11 @@ type logStore struct {
 	failCheck                                      string // the token whose binding check fails
 }
 
-func (s *logStore) PushBindingCurrent(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error) {
+func (s *logStore) HoldPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (func(), error) {
 	if token.Token == s.failCheck {
-		return false, errDB
+		return nil, errDB
 	}
-	return s.fakeStore.PushBindingCurrent(ctx, userID, token)
+	return s.fakeStore.HoldPushBinding(ctx, userID, token)
 }
 
 var errDB = errors.New("db down")
