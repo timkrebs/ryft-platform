@@ -6,7 +6,7 @@ export const locales = ['en', 'de'] as const;
 export type Locale = (typeof locales)[number];
 
 export type Messages = typeof en;
-type GermanMessages = Pick<Messages, 'beta'> & {
+type GermanMessages = Pick<Messages, 'beta' | 'sticker'> & {
   site: Pick<Messages['site'], 'tagline' | 'description'>;
   a11y: Pick<Messages['a11y'], 'skip' | 'home' | 'mainNav' | 'footerNav'>;
   nav: Pick<Messages['nav'], 'how' | 'science' | 'beta'>;

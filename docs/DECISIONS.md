@@ -12514,3 +12514,161 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   disclosure. Transactions require authentication or provider verification and exclude expected
   503s. Errors and traces use the async transport, with a bounded flush at shutdown. Request-based
   CPU allocation can delay delivery after the response.
+
+## D390 — Account-owned hydration tags, logs and change feed (M11 Hydration A, owner 2026-12-07)
+
+- **Context.** A sticker holds a reusable UUID. Devices can create, edit or erase hydration records while offline
+  and sync them much later. The same sticker can be configured independently by multiple accounts.
+- **Decision.** Migration `0104_hydration.sql` adds three tables in `public` with RLS and per-service-role grants.
+  `hydration_tags` uses `(user_id, tag_id)` as its key and stores the sticker preset and its revision.
+  `hydration_logs` uses `(user_id, client_log_id)` and stores the drink, its local date and original offset,
+  effective hydration and factor version, optional HealthKit sample UUID, create fingerprint and revision.
+  A log can reference a tag UUID without a foreign key. Its values survive deletion of the tag. A lookup shows
+  only the caller's live tag. Another account's tag, an unknown tag and a deleted tag give the same `404`.
+- **Access.** Use the diary's bearer, App Attest and beta gates, then `hydration.enabled`, then current health-data
+  consent on `POST`, `PUT` and `PATCH`. The migration seeds the flag enabled at 0 % with an empty allow-list and
+  `ON CONFLICT DO NOTHING`. Writes treat consent `warn` as `on`. Owner reads stay available after withdrawal
+  while the flag is on. The two erasure routes still work with the flag and consent off. The account export
+  works under the same gates as the diary export. Hydration is free and has no age gate. Keep health values
+  and names out of server logs.
+- **Sync and erasure.** Every write increments the account's `hydration_sync_state.last_seq` and stamps the row's
+  `change_seq` in the same transaction. The per-account row lock is held through commit, so a reader can advance
+  its cursor without missing a lower sequence that commits later. A timestamp cursor can miss those writes.
+  The cursor is opaque. Tombstones retain only the row's keys, revision, deletion time and change sequence.
+  They clear all other values, including the tag name, log date and create fingerprint. They stay until account
+  deletion, which erases the account's rows from all three tables.
+- **Consequences.** A `DELETE` of an unknown log ID creates a tombstone so a queued create cannot resurrect it.
+  A `DELETE` of an unknown tag ID creates no record. Setting up one's deleted tag with revision `0` revives it
+  and continues its revision. An account can keep up to 100 live tags. The change feed lets devices that were
+  offline for months converge without retaining the deleted values.
+- **Owner can reverse.** Change the rollout or the tag cap. Changing tombstone retention or the ordering rule
+  also requires a way for clients with old cursors to recover missed deletions.
+
+- **Amended (Codex r1).**
+  - Enforced writes check the admitting grant under the same advisory lock as withdrawal, before locking the
+    account row and reserving a sequence. A revoked or replaced grant gets the existing consent refusal.
+    Both erasure routes skip this grant check so users can erase data after withdrawal.
+  - Dry-run and live merges refuse a source with tags, logs or sync state. The transaction locks the
+    source before checking, so an in-flight write cannot slip past the guard. Hydration has no transfer policy
+    and erasing the source would otherwise discard its history.
+  - Revision zero is setup only. Restore requires the tombstone revision, and tag erasure requires the last
+    seen live revision. These checks keep delayed setup retries from reviving a tombstone and old delete retries
+    from erasing a restored tag.
+  - Migration 0104 seeds one database-wide sync generation. Version-two change cursors include it, and
+    a legacy, stale or ahead-of-head cursor requires a fresh snapshot. During a restore, rotate the generation
+    and reapply the archived hydration tombstones before reopening traffic. This prevents a rewound sequence
+    from hiding new writes and a restored copy from returning erased values.
+
+## D391 — A versioned daily hydration guide from body mass and sweat (M11 Hydration A, owner 2026-12-07)
+
+- **Context.** The app needs the components of the daily guide and the same base calculation offline. The source
+  for the formula is the owner's decision on 2026-12-07.
+- **Decision.** Version `1.0.0` uses `base_ml = round(body_mass_kg × 33)` and `goal_ml = base_ml + sweat_ml`.
+  Without weight, `base_ml` is 2,500 ml and `fallback` is true. Use today's `GET /v1/me` → `weight_kg` for every
+  requested date. It is the same manual or HealthKit weigh-in that `currentWeighIn` selects for the profile.
+  Round ties half away from zero (Go `math.Round`, Swift `.rounded()`). The result is a guide value, not a medical
+  recommendation.
+- **Consequences.** At 70 kg the base is 2,310 ml of drinks. As a plausibility check, EFSA's adult adequate
+  total water intake is 2.5 L/day for men and 2.0 L/day for women, with about 80 % typically coming from drinks.
+  The 2,500 ml fallback for drinks alone equals the men's total-water value and therefore errs high for most
+  people. [EFSA NDA Panel, “Scientific Opinion on Dietary Reference Values for water”, *EFSA Journal* 2010, 8(3), 1459](https://doi.org/10.2903/j.efsa.2010.1459).
+- **Owner can reverse.** Adjust the coefficient or fallback in a new formula version and update the app's offline
+  vectors to match.
+
+## D392 — One drink factor per current type (M11 Hydration A, owner 2026-12-07)
+
+- **Context.** The beverage hydration index (BHI) uses still water as the reference at 1.0. The trial found no
+  significant difference from still water for the tested coffee, tea and sports drink. The oral rehydration
+  solution and full-fat and skimmed milk scored higher (mean BHI at two hours 1.54, 1.50 and 1.58; the BHI is
+  corrected for each drink's water content). Those drinks are outside the current types. `electrolytes` covers generic electrolyte drinks. [Maughan RJ et al., “A randomized trial to assess the potential of different beverages to affect hydration status: development of a beverage hydration index”, *Am J Clin Nutr* 2016, 103(3), 717–723](https://doi.org/10.3945/ajcn.115.114769).
+- **Decision.** `water`, `electrolytes`, `coffee` and `tea` all use 1.0. Use 1.0 as the fallback factor for
+  an unknown future type. The factor table shares the goal's `formula_version`, starting at `1.0.0`.
+- **Consequences.** The server stores `effective_hydration_ml = round(volume_ml × factor[drink_type])` and
+  `factor_version`. All four current types count their logged volume in full. Totals can use the stored value.
+- **Owner can reverse.** Add a drink type or calibrate its factor in a new version of the table.
+
+## D393 — A universal link and a static bilingual sticker page (M11 Hydration A, owner 2026-12-07)
+
+- **Context.** A physical sticker needs one stable URL that can open the iPhone app and explain the sticker in
+  a browser.
+- **Decision.** The app generates `tag_id` as a UUID and writes one NDEF URI record with
+  `https://ryftlab.de/h/{tag_id}`. Add `/h/*` to the site's universal links. Firebase Hosting rewrites `/h/*` to
+  the dedicated static sticker page. English and German appear together on the same URL with the German block
+  marked `lang="de"`. This page is the bilingual exception to web D27, recorded in web D28.
+- **Consequences.** The fallback reads no tag or URL data, makes no API requests and runs no
+  analytics. It has `noindex`, `Referrer-Policy: no-referrer` and no caching. It links home and offers TestFlight
+  only while `BETA_OPEN` is on. Only the authenticated app looks up the sticker for the caller's account.
+- **Owner can reverse.** Change the fallback text or its links independently of the app. A URL change must account
+  for stickers already written with `/h/{tag_id}`.
+
+## D394 — Use N2R's sweat estimate for the daily guide (M11 Hydration A, owner 2026-12-07)
+
+- **Context.** N2R already estimates sweat volume for its sodium budget. Its post-workout card uses 1.5 L per kg
+  lost for rapid rehydration.
+- **Decision.** Extract the rate × workout time calculation into one shared pure function for N2R's sodium budget
+  and the Hydration guide. Use the profile's `sweat_rate_l_per_h` or N2R's 0.8 L/h default and N2R's
+  `workout_minutes` for that local date. The daily guide adds 1.0 × estimated loss in ml, rounded half away from
+  zero.
+- **Consequences.** N2R results and goldens stay unchanged. `sweat_source` is `n2r` only for an enrolled account
+  with access to the protected `nutrition.enabled` pilot and current health-data consent. Missing any of the
+  three yields `sweat_ml: 0` and `sweat_source: none`, including after withdrawal.
+- **Owner can reverse.** The requirement for N2R enrollment and pilot access is open for a later decision.
+
+## D395 — Hydration A's build calls (M11 Hydration A, owner 2026-12-07)
+
+- **Writes and erasure.** The API takes a shared key lock on the account row before the sequence bump so
+  account erasure cannot cross an in-flight write's foreign-key checks. A replay, conflict or no-op delete
+  rolls back the bump. The three foreign keys cascade on account deletion.
+- **Wire errors.** The three hydration conflicts are now in the served error tables and Swift mirror.
+  The request decoder distinguishes invalid fields from malformed JSON and preserves integer validation.
+- **Replay.** Compare tag fields after trimming the name. Hash the decoded log create fields with SHA-256,
+  including the timestamp's numeric device offset. Omitted and null optional create fields are equivalent.
+  Keep the original fingerprint through edits and clear it on erasure.
+- **Cursors.** Changes use a versioned, URL-safe encoding of the account sequence. Read both tables in one
+  repeatable-read snapshot and merge by sequence before applying the shared limit. The export cursor encodes
+  the saved timestamp and log UUID, so an erased page boundary does not break pagination.
+- **Guide.** Use the profile's current weigh-in and the daily diary's existing N2R budget evaluation. Skip
+  diary totals and guidance. Check the current consent in the budget transaction and use the N2R profile's
+  rate or its default. Hydration uses the diary's captured-IANA-zone date conversion for drinks.
+- **Hosting.** Reserve the AASA path before the app ships its parser. The dedicated static rewrite and direct
+  page both send `no-store`.
+- **Local smoke.** Temporarily allow-list a throwaway account through the admin flag route and restore the
+  previous setting during cleanup.
+
+## D396 — Hydration restore, consent, erasure limits and retention (owner 2026-12-07)
+
+- **Tag erasure and restore.** A tag keeps the revision and time of its last erasure through explicit restore
+  and subsequent edits. With traffic closed, export one snapshot of all tag and log keys and revisions,
+  deletion times, tag erasure metadata, and the account's eligibility and revision floor. Preset fields are
+  included only for live replacement tags. The repair preserves those replacements when the backup predates
+  the erasure or lacks the tag. Otherwise an erasure in the export replaces an older preset with a cleared
+  tombstone. Keep the CSV private and remove it once the restore is verified.
+- **Recovery revisions.** Rotate the change-feed generation. Advance each recovered record for an account in
+  the export to one more than the highest revision in the backup and the snapshot, with a new change sequence.
+  If only the snapshot has the record, write a tombstone at its exported revision plus one, except for a live
+  replacement tag. Keep the prior log erasure rules and exclude accounts in `deleted_users`. Preserve the
+  exported revision floor so earlier pruning cannot allow reuse. The tombstone-only input keeps its earlier
+  behavior for the existing restore fixture. The full snapshot is required for the new recovery guarantees.
+- **Consent.** With `CONSENT_ENFORCE=on` or `warn`, each of the four writes requires the current grant and
+  a policy version whose text names hydration. The first is 2026-12-08. Add each later naming policy version
+  with its text and retain the earlier versions. The write transaction rechecks the same immutable grant row
+  under the consent lock. `off` bypasses the gate as for diary writes. Both erasures and account export remain
+  available outside the gate.
+- **Unknown log erasure.** Successful gated writes record eligibility on the account's hydration state.
+  A delete can create a marker for an unknown log ID only with that record or with the flag and a current
+  naming grant. Cap those markers at 1,000 per account under the sequence lock. Always erase saved logs.
+  A denied marker creates no state and consumes no sequence. If checking the rollout fails, saved logs and
+  previously eligible accounts can still erase data.
+- **Retention.** The API tick prunes tombstones older than 90 days and clears equally old tag erasure metadata.
+  Backups are kept for seven days, so an older erased preset cannot be in a retained backup. The bounded
+  cleanup holds the same per-account lock as writers and advances the account's prune watermark and revision
+  floor in the deletion transaction. The database function owns the bounded deletes so the API role keeps
+  its existing table grants. A cursor below the watermark resets. A full read from zero can page through
+  older live rows using an opaque cursor that carries both the watermark and its paging position.
+  New records start above the floor, including re-created IDs.
+- **Guide.** Sweat stays zero without N2R enrollment or current consent. There is no ORS drink type. Every
+  date in a range uses today's weight, as does a single-day read.
+- **Consequences.** A queued create can use a pruned ID after 90 days or an ID for which an unknown deletion
+  was refused. The existing conditional edit and tag delete checks still reject stale revisions. The account
+  retains its sequence, eligibility and revision floor until account deletion, so the existing merge guard
+  continues to apply after pruning.

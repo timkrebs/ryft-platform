@@ -28,9 +28,12 @@ const types = {
 createServer((req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname));
   const appLink = /^\/(day|sleep|insights|train|auth|invite)(\/|$)/.test(path);
-  const candidates = appLink
-    ? ['/open.html']
-    : [path, `${path}.html`, join(path, 'index.html'), path === '/' ? '/index.html' : ''];
+  const stickerLink = /^\/h(?:\/|$)/.test(path);
+  const candidates = stickerLink
+    ? ['/sticker.html']
+    : appLink
+      ? ['/open.html']
+      : [path, `${path}.html`, join(path, 'index.html'), path === '/' ? '/index.html' : ''];
   for (const c of candidates.filter(Boolean)) {
     const file = join(OUT, c);
     if (file.startsWith(OUT) && existsSync(file) && statSync(file).isFile()) {

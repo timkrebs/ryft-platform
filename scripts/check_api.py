@@ -863,6 +863,61 @@ else:
     ok("recovery without a watch: the dark 404s and the open reads (the round trip needs ADMIN_API_KEY, apikey mode)")
 raw("DELETE", "/v1/me", key=KEY_R)
 
+# ---- hydration sticker, replay and erasure (D390) ------------------------------
+# The privacy versions that name hydration: keep equal to hydrationPolicyVersions in
+# backend/internal/model/hydration.go (D396).
+HYDRATION_POLICIES = {"2026-12-08"}
+
+
+class SkipHydration(Exception):
+    """The policy in force does not name hydration: only the refusal is checked."""
+
+
+if ADMIN and os.environ.get("AUTH_MODE", "apikey") == "apikey":
+    tester = str(uuid.uuid4())
+    key = f"{KEY}:{tester}"
+    flag_path = "/v1/admin/flags/hydration.enabled"
+    before = next(f for f in get("/v1/admin/flags", key=ADMIN) if f["key"] == "hydration.enabled")
+    try:
+        consent(key)
+        status, _, _ = raw("PUT", flag_path, jbody({"enabled": True, "rollout_pct": 0, "allow_user_ids": [tester]}), key=ADMIN)
+        check(status == 200, f"set hydration smoke flag: {status}")
+        tag, log = str(uuid.uuid4()), str(uuid.uuid4())
+        prefix = "/v1/hydration"
+        status, _, body = raw("PUT", f"{prefix}/tags/{tag}",
+                              jbody({"revision": 0, "name": "Smoke bottle", "volume_ml": 500,
+                                     "drink_type": "water", "default_mode": "instant"}), key=key)
+        if POLICY not in HYDRATION_POLICIES:
+            # D396: a grant to a version that does not name hydration admits no write.
+            check(status == 403 and isinstance(body, dict) and body.get("code") == "consent_required",
+                  f"hydration write under policy {POLICY}: {status}")
+            ok(f"hydration writes refused under policy {POLICY}, which does not name hydration (D396)")
+            raise SkipHydration
+        check(status == 201, f"hydration tag create: {status}")
+        now = datetime.now(timezone.utc)
+        payload = jbody({"client_log_id": log, "tag_id": tag, "volume_ml": 500, "drink_type": "water",
+                         "logged_at": now.isoformat(), "timezone": "UTC", "source": "nfc"})
+        status, _, created = raw("POST", f"{prefix}/logs", payload, key=key)
+        check(status == 201, f"hydration log create: {status}")
+        status, _, replay = raw("POST", f"{prefix}/logs", payload, key=key)
+        check(status == 200 and replay == created, f"hydration log replay: {status}")
+        daily = get(f"{prefix}/daily?date={now.date().isoformat()}", key=key)
+        check(daily["total_ml"] == 500 and daily["log_count"] == 1, "hydration daily total")
+        check(raw("DELETE", f"{prefix}/logs/{log}", key=key)[0] == 204, "hydration log erasure")
+        changes = get(f"{prefix}/changes", key=key)
+        check(len(changes["tags"]) == len(changes["logs"]) == 1 and changes["logs"][0]["client_log_id"] == log
+              and changes["logs"][0]["deleted_at"] and changes["logs"][0]["volume_ml"] is None, "hydration change feed")
+        ok("hydration sticker, log replay, daily total and erasure feed")
+    except SkipHydration:
+        pass
+    finally:
+        restore = {field: before[field] for field in ("enabled", "rollout_pct", "allow_user_ids")}
+        restored, _, _ = raw("PUT", flag_path, jbody(restore), key=ADMIN)
+        removed, _, _ = raw("DELETE", "/v1/me", key=key)
+        check(restored == 200 and removed == 200, f"hydration smoke cleanup: {restored}, {removed}")
+else:
+    ok("hydration round trip needs ADMIN_API_KEY and apikey mode")
+
 # ---- workouts across midnight -------------------------------------------------
 # An 80-minute run from 23:20 to 00:40 local, 40 days back (outside every window
 # checked above). Its load must cover all 80 minutes, not just those before midnight.

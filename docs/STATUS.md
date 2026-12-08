@@ -1,5 +1,26 @@
 # RYFT platform — status
 
+## M11 Hydration A (2026-12-07, D390–D396, migration 0104)
+
+- **Done.** Account-owned stickers and drink logs, tombstone sync, daily and range totals, the versioned guide
+  and the account export. The site has a bilingual fallback for hydration sticker URLs.
+- **Review fixes.** Recovery uses a full snapshot to carry forward tag erasures and their replacement
+  presets and lift recovered revisions above queued writes. Writes require a current policy that names
+  hydration when consent is enforced and recheck the admitting grant in the transaction. Unknown-log erasure
+  records a tombstone only with current or recorded eligibility and caps those markers at 1,000 per account.
+- **Retention.** The API tick prunes tombstones and clears retained tag erasure metadata after 90 days.
+  Older change cursors reset and new records start above the revisions already pruned.
+- **Known residuals.** A restore loses live edits made after the backup (only erasures and replacement presets
+  are carried forward from the pre-restore snapshot). A queued create can use a pruned ID
+  or one whose unknown-delete marker was refused. An account with hydration rows or sync state can't be
+  merged away until a transfer policy exists. The admin merge answers `409` on dry and live runs. A merge
+  dry run holds the source's `users` row `FOR UPDATE` until its transaction rolls back.
+- **Dark.** Migration 0104 seeds `hydration.enabled` at 0 % with an empty allow-list. Privacy 2026-12-08 (#338,
+  on `main` since 2026-12-08) names hydration logs and is the first entry of `NamesHydration`; open the flag for
+  testers through the admin flag route once they have consented to it.
+- **On merge.** The deploy workflow applies migration 0104 and rolls the API. The site job ships the AASA and
+  fallback when `SITE_DEPLOY` is on.
+
 ## Privacy 2026-12-08 names meal photos, Sentry and RYFT Plus; the calls open behind the empty allow-list (2026-12-07, D389)
 
 - **Done (the owner's PR #338, `legal/privacy-meal-photo`, draft).** `main` merged after #337 (D2) and #339 (Sentry

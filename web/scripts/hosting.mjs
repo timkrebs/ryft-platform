@@ -24,7 +24,12 @@ import { join, relative, resolve } from 'node:path';
 const ROOT = resolve(import.meta.dirname, '..');
 const BASE = 'http://localhost:8080';
 const PROJECT = 'demo-ryft';
-const NEEDS = ['out/index.html', 'out/.well-known/apple-app-site-association', 'firebase.json'];
+const NEEDS = [
+  'out/index.html',
+  'out/sticker.html',
+  'out/.well-known/apple-app-site-association',
+  'firebase.json',
+];
 
 const cmd = process.argv[2];
 if (cmd === 'version') {

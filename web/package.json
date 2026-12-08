@@ -35,7 +35,7 @@
     "e2e:hosting": "node scripts/hosting.mjs exec",
     "check:hosting": "node scripts/check-hosting.mjs",
     "e2e": "playwright test",
-    "links": "linkinator http://localhost:8080/ --config linkinator.config.json",
+    "links": "linkinator http://localhost:8080/ http://localhost:8080/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33 --config linkinator.config.json",
     "lighthouse": "lhci autorun",
     "brand:report": "node scripts/brand-report.mjs"
   },

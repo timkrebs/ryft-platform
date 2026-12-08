@@ -49,6 +49,10 @@
           {
             "/": "/auth/*",
             "comment": "email confirmation and password reset"
+          },
+          {
+            "/": "/h/*",
+            "comment": "a hydration sticker (NFC): logs a drink"
           }
         ]
       }

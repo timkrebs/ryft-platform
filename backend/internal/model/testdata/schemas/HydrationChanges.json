@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "has_more": {
+      "type": "boolean"
+    },
+    "logs": {
+      "items": {
+        "$ref": "HydrationLog"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "next_cursor": {
+      "type": "string"
+    },
+    "tags": {
+      "items": {
+        "$ref": "HydrationTag"
+      },
+      "nullable": true,
+      "type": "array"
+    }
+  },
+  "required": [
+    "has_more",
+    "logs",
+    "next_cursor",
+    "tags"
+  ],
+  "title": "HydrationChanges",
+  "type": "object"
+}

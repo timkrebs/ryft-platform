@@ -218,8 +218,9 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 			return err
 		},
 
-		connect: h.conn.ticks(),
-		plus:    h.plusTicks(),
+		hydrationCleanup: func(ctx context.Context) error { return st.PruneHydration(ctx, time.Now()) },
+		connect:          h.conn.ticks(),
+		plus:             h.plusTicks(),
 	}.ticks()...)
 	if err != nil {
 		return app.Parts{}, err
@@ -342,6 +343,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	api.HandleFunc("POST /v1/app-attest/token", h.attest.token)
 	// Nutrition inherits the authenticated v1 chain and has its own rollout flag (D265, D266).
 	h.nutritionRoutes(api)
+	h.hydrationRoutes(api)
 	api.HandleFunc("GET "+recognitionDraftPath, h.getRecognition)
 	api.HandleFunc("DELETE "+recognitionDraftPath, h.deleteRecognition)
 	api.HandleFunc("POST "+recognitionDraftPath+"/confirm", h.confirmRecognition)
@@ -469,6 +471,8 @@ type handler struct {
 	agePolicyNames     func(string) bool // nil uses model.NamesRyftAge
 	ageSaveBudget      time.Duration     // 0 uses the const ageSaveBudget; tests force a timeout with it
 	statusPolicyNames  func(string) bool // nil uses model.NamesAthleteStatus
+
+	hydrationPolicyNames func(string) bool // nil uses model.NamesHydration
 	// emails answers the confirmed email of an account, for a code bound to an email; nil: no code binds.
 	emails inviteEmails
 	// binding says whether email-bound invites work now (the Supabase project confirms emails); nil: they do not.

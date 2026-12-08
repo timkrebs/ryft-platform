@@ -15,7 +15,7 @@ describe('UI strings', () => {
   const enKeys = new Map(leaves(en));
 
   it('matches the English keys and placeholders used by the German pages', () => {
-    const shared = ['a11y', 'site', 'nav', 'footer', 'legal', 'beta'];
+    const shared = ['a11y', 'site', 'nav', 'footer', 'legal', 'beta', 'sticker'];
     const englishOnly = new Set([
       'a11y.sampleData',
       'site.name',

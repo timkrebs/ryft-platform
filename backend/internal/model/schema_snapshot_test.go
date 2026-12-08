@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // update rewrites testdata/schemas from the Go types:
@@ -49,6 +51,12 @@ func schemaOf(t reflect.Type) map[string]any {
 		return map[string]any{"type": "string", "nullable": true, "description": "absent keeps, null clears"}
 	case reflect.TypeOf(optionalProfileValue[float64]{}):
 		return map[string]any{"type": "number", "nullable": true, "description": "absent keeps, null clears"}
+	case reflect.TypeFor[hydrationField[int]]():
+		return map[string]any{"type": "integer", "description": "absent keeps"}
+	case reflect.TypeFor[hydrationField[float64]]():
+		return map[string]any{"type": "number", "nullable": true, "description": "absent keeps, null clears"}
+	case reflect.TypeFor[hydrationField[uuid.UUID]]():
+		return map[string]any{"type": "string", "format": "uuid", "nullable": true, "description": "absent keeps, null clears"}
 	}
 	switch t.Kind() {
 	case reflect.Pointer:

@@ -1,0 +1,33 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "caffeine_mg": {
+      "type": "number"
+    },
+    "goal": {
+      "$ref": "HydrationGoal"
+    },
+    "local_date": {
+      "type": "string"
+    },
+    "log_count": {
+      "type": "integer"
+    },
+    "total_ml": {
+      "type": "integer"
+    },
+    "volume_ml": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "caffeine_mg",
+    "goal",
+    "local_date",
+    "log_count",
+    "total_ml",
+    "volume_ml"
+  ],
+  "title": "HydrationDay",
+  "type": "object"
+}

@@ -426,12 +426,16 @@ func addN2RDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []model.Nut
 	if err != nil || p == nil {
 		return err
 	}
+	return addN2RDaysForProfile(ctx, tx, user, *p, days, now)
+}
+
+func addN2RDaysForProfile(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, days []model.NutritionDaily, now time.Time) error {
 	today := now.In(p.Location).Format(time.DateOnly)
 	// The Nutrition sick mode (D332): a sick date's plan, which feeds n2r.budget, is
 	// protective exactly as the briefing's is, today's live one and a past day's
 	// frozen one alike, while the status gate allows that date. Inert until a
 	// privacy version names the status.
-	h, err := readN2RHistory(ctx, tx, user, *p, days[0].LocalDate, days[len(days)-1].LocalDate, now, namesAthleteStatus)
+	h, err := readN2RHistory(ctx, tx, user, p, days[0].LocalDate, days[len(days)-1].LocalDate, now, namesAthleteStatus)
 	if err != nil {
 		return err
 	}

@@ -129,5 +129,9 @@
     "privacy": "In der Datenschutzerklärung steht, wie wir die Daten aus der Beta verarbeiten.",
     "privacyLink": "Datenschutzerklärung",
     "wellness": "RYFT ist eine Wellness-App, kein Medizinprodukt."
+  },
+  "sticker": {
+    "title": "RYFT-Trink-Sticker",
+    "body": "Das ist ein RYFT-Trink-Sticker. Öffne ihn mit der RYFT-App auf dem iPhone."
   }
 }

@@ -1098,6 +1098,20 @@ row) gives four hours of refuelling after the first workout at 1.2 g/kg/h, whate
 thresholds and load tiers are RYFT rules; the reference rate makes them conservative against Thomas, Erdman and
 Burke 2016 (a 90-minute ride at 50% heart-rate reserve weighs 0.55, so about 50 load minutes, `moderate`). See D345.
 
+## Hydration guide value (1.0.0)
+
+The daily guide uses `goal_ml = base_ml + sweat_ml`. `base_ml` is `round(body_mass_kg × 33)` using today's
+`GET /v1/me` → `weight_kg` for every requested date, or 2,500 ml when weight is unavailable. Round ties half away
+from zero (Go `math.Round`, Swift `.rounded()`). The result is a guide value, not a medical recommendation (D391).
+
+The sweat addition is 1.0 × N2R's estimated loss for the requested local date, rounded to the nearest ml.
+It uses the profile's sweat rate (default 0.8 L/h) and N2R's workout minutes. Without N2R enrollment, pilot
+access or current health-data consent, use 0 ml and `sweat_source: none` (D394).
+
+The factor table shares version `1.0.0`. `water`, `electrolytes`, `coffee`, `tea` and unknown future types all
+use a factor of 1.0 (D392). The calibration vectors are in `backend/internal/hydration/testdata/goal_vectors.json`
+and the [Hydration API contract](API.md#hydration).
+
 ## Training-to-Nutrition plan
 
 The coaching plan fits protein, carbohydrate and fat to the day's energy target. Calculations use kcal and grams.

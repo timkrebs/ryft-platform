@@ -33,6 +33,9 @@ const shown = (list: string[]) => list.join(' | ') || 'none';
 // The path classes of firebase.json: path → its Cache-Control.
 const CLASSES: [string, string][] = [
   ['/', PAGES],
+  ['/h', NO_STORE],
+  ['/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33', NO_STORE],
+  ['/sticker', NO_STORE],
   ['/privacy', 'no-cache'],
   ['/privacy/2026-10-26', PAGES],
   ['/admin', NO_STORE],

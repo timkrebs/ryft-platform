@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_ml": {
+      "type": "integer"
+    },
+    "body_mass_kg": {
+      "nullable": true,
+      "type": "number"
+    },
+    "fallback": {
+      "type": "boolean"
+    },
+    "formula_version": {
+      "type": "string"
+    },
+    "goal_ml": {
+      "type": "integer"
+    },
+    "sweat_ml": {
+      "type": "integer"
+    },
+    "sweat_source": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "base_ml",
+    "body_mass_kg",
+    "fallback",
+    "formula_version",
+    "goal_ml",
+    "sweat_ml",
+    "sweat_source"
+  ],
+  "title": "HydrationGoal",
+  "type": "object"
+}

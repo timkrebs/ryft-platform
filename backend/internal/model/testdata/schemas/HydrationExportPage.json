@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "logs": {
+      "items": {
+        "$ref": "HydrationLog"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "next_after": {
+      "nullable": true,
+      "type": "string"
+    },
+    "tags": {
+      "items": {
+        "$ref": "HydrationTag"
+      },
+      "nullable": true,
+      "type": "array"
+    }
+  },
+  "required": [
+    "logs",
+    "next_after"
+  ],
+  "title": "HydrationExportPage",
+  "type": "object"
+}

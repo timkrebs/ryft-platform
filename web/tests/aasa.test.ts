@@ -70,6 +70,7 @@ describe('apple-app-site-association', () => {
       '/train/history',
       '/invite/RYFT7Q2K',
       '/auth/callback',
+      '/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33',
     ]) {
       expect(covered(p), p).toBe(true);
     }
@@ -97,6 +98,9 @@ describe('apple-app-site-association', () => {
       ...[...swift.matchAll(/parts\[0\] == "(\w+)"/g)].map((m) => m[1]),
       ...[...swift.matchAll(/parts\.first == "(\w+)"/g)].map((m) => m[1]),
     ]);
-    for (const c of components) expect(handled, c['/']).toContain(c['/'].split('/')[1]);
+    // The hydration sticker path is reserved by D393 before the app implements it.
+    for (const c of components.filter((c) => c['/'] !== '/h/*')) {
+      expect(handled, c['/']).toContain(c['/'].split('/')[1]);
+    }
   });
 });

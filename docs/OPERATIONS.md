@@ -3502,10 +3502,11 @@ for `ryft-api-ready` and `ryft-ingest-ready` until the apply below removes both 
 still drain what Pub/Sub holds. The tick stops, and with it everything that only a tick runs:
 each service's outbox sweep (rows an inline flush missed wait, and published rows are no longer
 deleted after 7 days), scoring's pass, notify's stale check and its deferred pushes, and api's
-two retention jobs. Those are the purge of a code's bound email 30 days after the code stopped
-being redeemable (D161), and the retries of account deletions whose Apple revoke or Supabase
-deletion failed. That Supabase user, email included, stays until a retry succeeds. So while the
-tick is paused you run it by hand (**While the tick is paused**, below).
+retention jobs. These include purging a code's bound email 30 days after the code stopped
+being redeemable (D161), pruning hydration tombstones and tag erasure metadata after 90 days (D396),
+and retrying account deletions whose Apple revoke or Supabase deletion failed. That Supabase user, email
+included, stays until a retry succeeds. Run the tick by hand while it is paused (**While the tick is paused**,
+below).
 
 Then open a PR that sets `public_invokers = false` in `infra/gcp/gates.auto.tfvars`. Otherwise
 the next apply would add `allUsers` back: the invoker bindings are authoritative. Set the hold
@@ -4916,6 +4917,10 @@ workout under different ids; new syncs fold them on their own, but there is no C
 way the kept account uses; if both identities should open it, they link Apple to the
 email account in the app (Supabase **manual linking**, `SUPABASE.md`).
 
+Both the dry run and live merge return `409` when the source holds hydration tags, drink logs or sync state.
+This includes tombstones and applies with `--force`. The source account keeps its hydration history until a
+transfer policy is available.
+
 **Imported training history and a merge.** The app derives the training import's ids from the
 account's id (API.md → `POST /v1/train/import` → For the app). The merge moves imported
 sessions and plans with the ids they have; an import of the same file into the kept account
@@ -5576,6 +5581,16 @@ adm -X PUT "$API/v1/admin/flags/app.structure_v2" \
   -d '{"enabled": true, "rollout_pct": 0, "allow_user_ids": ["<uuid>"]}'
 ```
 
+**`hydration.enabled` (D390–D395).** Migration 0104 seeds it enabled at 0 % with an empty allow-list.
+After #338 publishes the privacy text that names hydration logs, use the flag route to allow-list testers.
+Reads and writes that depend on the flag return `404` while it is off. Erasure and the account export keep
+their own access rules.
+
+```bash
+adm -X PUT "$API/v1/admin/flags/hydration.enabled" \
+  -d '{"enabled": true, "rollout_pct": 0, "allow_user_ids": ["<uuid>"]}'
+```
+
 **`recovery.checkin`: the morning check-in and the session RPE (D291–D295, D298, D299).** The flag ships dark
 (migration 0066: enabled, 0 %, an empty allow-list) and stays so until a published privacy version names the
 check-in; no percentage rollout, neither for the beta at large nor for the Nutrition pilot, without a new decision.
@@ -5905,6 +5920,12 @@ when supplied to the service, takes precedence over the image's commit stamp.
   `updated_at`, scoring the key columns only; scoring also updates `start_at`/`end_at` of a session's own workout,
   so an edit of the session keeps its rating). Logs: the routes log their pattern (`/v1/recovery/checkins/{date}`),
   never the date, a rating, a time or a score. Turning `recovery.checkin` off deletes nothing (Feature flags).
+- **Hydration (0104, D390, D396).** Live sticker presets and drink logs stay until the user erases them
+  or deletes the account. Erasure clears the preset or drink values. The API tick prunes tombstones and
+  clears retained tag erasure metadata after 90 days, in batches of up to 500 tag tombstones, 500 log
+  tombstones and 500 live tags with expired erasure metadata. The step has its own database deadline and
+  runs while the rollout flag is off. Sync state keeps the last pruned change and the revision floor until
+  account deletion. See **Backups → Hydration** for the pre-restore snapshot and repair.
 - **Where and how long:** Cloud Logging's bucket `ryft-logs` in `europe-west1`, **14 days**
   (`infra/gcp/logging.tf`); `_Default` is off, so what no sink takes is stored nowhere. From
   `edge = "built"` on the sink excludes most of Google's request logs (OBSERVABILITY → Logs →
@@ -5974,6 +5995,58 @@ There is no dump job of RYFT's own. Before restoring a backup:
 
    A notice per account and provider, or none. api's next tick sends the events, and scoring rescores
    the days.
+
+**Hydration** (D390, D396). Keep client traffic and application writes closed from the pre-restore exports
+through the database repairs. With step 1, export one snapshot of every hydration tag and log and the
+accounts' hydration eligibility and revision floors. Use a private local directory. Along with record keys
+and erasure metadata, the CSV holds the preset fields of live tags that have erasure metadata, including
+the replacement name, volume, drink type, mode and any caffeine value. Keep the CSV private and remove it
+after verifying the restore.
+
+```bash
+umask 077
+snapshot_dir=$(mktemp -d)
+psql "$SOURCE_DATABASE_URL" -X -v ON_ERROR_STOP=1 --csv \
+  -f scripts/sql/hydration_restore_export.sql -o "$snapshot_dir/hydration-restore.csv"
+```
+
+On the restored database, after reimporting `deleted_users` and applying migration 0104, run the following
+as the migration owner in one `psql` session from the repository root. Replace the CSV path with the
+absolute path from the export. If the source predates migration 0104, skip the export and the `\copy` and
+run the repair with the empty temporary table to rotate the generation.
+
+```sql
+\set ON_ERROR_STOP on
+BEGIN;
+CREATE TEMP TABLE hydration_restore_snapshot (
+    kind text NOT NULL CHECK (kind IN ('tag', 'log', 'state')),
+    user_id uuid NOT NULL,
+    id uuid NOT NULL,
+    revision int CHECK (revision > 0),
+    deleted_at timestamptz,
+    erased_revision int,
+    erased_at timestamptz,
+    name text,
+    volume_ml int,
+    drink_type text,
+    default_mode text,
+    caffeine_mg numeric,
+    unknown_delete boolean,
+    eligible_at timestamptz,
+    revision_floor int,
+    PRIMARY KEY (kind, user_id, id)
+) ON COMMIT DROP;
+\copy hydration_restore_snapshot FROM '/absolute/private/path/hydration-restore.csv' WITH (FORMAT csv, HEADER true)
+\i scripts/sql/hydration_restore_tombstones.sql
+COMMIT;
+```
+
+The repair rotates the change-feed generation and skips accounts in `deleted_users`. Each repaired tag or
+log advances above both its backed-up and exported revisions with a fresh change sequence. An exported row
+missing from the backup becomes a cleared tombstone unless it is a live replacement tag. If the backed-up
+tag predates the exported erasure, the repair uses the latest exported replacement when present or clears
+the preset. Existing drink erasures are replayed. Reopen traffic after the repair commits, any service roll
+in step 4 finishes and the other restore steps are complete.
 
 **Restore drill, monthly** (Pro): **GCP → 14a.7** (D239). It replaces the drill that stood here:
 its copy is connected to nothing, so no service and no smoke runs against it.

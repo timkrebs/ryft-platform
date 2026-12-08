@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "caffeine_mg": {
+      "nullable": true,
+      "type": "number"
+    },
+    "default_mode": {
+      "type": "string"
+    },
+    "drink_type": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "revision": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "volume_ml": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "default_mode",
+    "drink_type",
+    "name",
+    "revision",
+    "volume_ml"
+  ],
+  "title": "HydrationTagInput",
+  "type": "object"
+}

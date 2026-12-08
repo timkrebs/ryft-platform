@@ -26,8 +26,8 @@ import (
 var gateOpen = map[string]bool{
 	"GET /v1/me": true, "GET /v1/me/sync": true, "GET /v1/config": true, "GET /v1/model": true, "POST /v1/me/invite": true,
 	"POST /v1/me/consent": true, "POST /v1/me/ai-consent": true, "DELETE /v1/me/consent": true, "POST /v1/feedback": true,
-	"GET " + nutritionDiaryExportPath: true,
-	"POST /v1/app-attest/challenge":   true, "POST /v1/app-attest/keys": true, "POST /v1/app-attest/token": true,
+	"GET " + nutritionDiaryExportPath: true, "GET " + hydrationExportPath: true,
+	"POST /v1/app-attest/challenge": true, "POST /v1/app-attest/keys": true, "POST /v1/app-attest/token": true,
 	// Reading and erasing the status stay open like the diary export (D332); setting it is a feature.
 	"GET /v1/coach/decisions": true,
 	"GET /v1/me/status":       true, "DELETE /v1/me/status": true,

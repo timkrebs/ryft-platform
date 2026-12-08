@@ -134,20 +134,21 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
     expect(fb.emulators).toEqual({ hosting: { host: 'localhost', port: 8080 }, ui: { enabled: false } });
   });
 
-  it('redirects #156, /de and /de/<path>, and rewrites the app links to open.html', () => {
+  it('redirects #156, /de and /de/<path>, and rewrites the app links to their fallback pages', () => {
     expect(hosting.redirects.slice(0, 2)).toEqual([
       { regex: '^/(?P<p>[A-Za-z0-9][A-Za-z0-9/._-]*)/$', destination: '/:p', type: 301 },
       { source: '/de', destination: '/', type: 301 },
     ]);
     expect(hosting.rewrites).toEqual([
       { regex: '^/(day|sleep|insights|journal|train|auth|invite)(/.*)?$', destination: '/open.html' },
+      { regex: '^/h(/.*)?$', destination: '/sticker.html' },
     ]);
   });
 
   it('writes every pattern as an anchored regex in the RE2 subset, and headers by regex only', () => {
     const all = [...hosting.redirects, ...hosting.rewrites, ...hosting.headers];
     const patterns = all.flatMap((r) => (r.regex === undefined ? [] : [r.regex]));
-    expect(patterns).toHaveLength(2 + 1 + hosting.headers.length);
+    expect(patterns).toHaveLength(2 + hosting.rewrites.length + hosting.headers.length);
     for (const p of patterns) {
       for (const [bad, what] of NOT_RE2) expect.soft(bad.test(p), `${p}: ${what}`).toBe(false);
       expect.soft(p, `${p}: anchored`).toMatch(/^\^.*\$$/);
@@ -221,6 +222,9 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
       [AASA, CACHE.aasa],
       ['/invite/abc', CACHE.never],
       ['/auth/callback', CACHE.never],
+      ['/h', CACHE.never],
+      ['/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33', CACHE.never],
+      ['/sticker', CACHE.never],
       ['/day', CACHE.never],
       ['/day/x.png', CACHE.never],
       ['/dayx', CACHE.pages],

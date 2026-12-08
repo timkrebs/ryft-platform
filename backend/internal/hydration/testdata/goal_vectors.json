@@ -1,0 +1,10 @@
+[
+  {"body_mass_kg":null,"sweat_ml":0,"base_ml":2500,"goal_ml":2500,"fallback":true},
+  {"body_mass_kg":null,"sweat_ml":400,"base_ml":2500,"goal_ml":2900,"fallback":true},
+  {"body_mass_kg":70,"sweat_ml":0,"base_ml":2310,"goal_ml":2310,"fallback":false},
+  {"body_mass_kg":70,"sweat_ml":640,"base_ml":2310,"goal_ml":2950,"fallback":false},
+  {"body_mass_kg":68.5,"sweat_ml":0,"base_ml":2261,"goal_ml":2261,"fallback":false},
+  {"body_mass_kg":80.2,"sweat_ml":133,"base_ml":2647,"goal_ml":2780,"fallback":false},
+  {"body_mass_kg":25,"sweat_ml":0,"base_ml":825,"goal_ml":825,"fallback":false},
+  {"body_mass_kg":350,"sweat_ml":0,"base_ml":11550,"goal_ml":11550,"fallback":false}
+]

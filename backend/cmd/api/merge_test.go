@@ -127,3 +127,40 @@ func TestAdminMerge(t *testing.T) {
 		t.Fatalf("the merge is audited: %+v", audit)
 	}
 }
+
+// Codex r1 finding 2
+func TestAdminMergeRefusesHydrationSource(t *testing.T) {
+	h, to, st := journalHandler(t)
+	from := uuid.New()
+	if _, err := st.EnsureUser(t.Context(), store.Identity{ID: from}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteHydrationLog(t.Context(), from, uuid.New(), true); err != nil {
+		t.Fatal(err)
+	}
+	key := "test-admin-key-0123456789abcdef0123456789"
+	srv := httpx.Instrument(h.log, nil, adminRoutes(h, adminOptions{Key: key, Timeout: 30 * time.Second}))
+	for _, query := range []string{"?dry_run=1", "?force=1"} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/admin/users/"+from.String()+"/merge-into/"+to.ID.String()+query, nil)
+		r.Header.Set("Authorization", "Bearer "+key)
+		w := httptest.NewRecorder()
+		srv.ServeHTTP(w, r)
+		var body model.APIError
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusConflict ||
+			body.Error != "merge is unavailable for the source account while it has hydration records" || body.Code != nil {
+			t.Errorf("merge %s: status=%d, error=%q, has code=%t", query, w.Code, body.Error, body.Code != nil)
+		}
+	}
+}
+
+// Codex r1 finding 2
+func TestAdminMergeHydrationErrorResponse(t *testing.T) {
+	r := httptest.NewRequest(http.MethodPost, "/v1/admin/users/from/merge-into/to?dry_run=1", nil)
+	w := httptest.NewRecorder()
+	writeMergeError(w, r, store.ErrMergeSourceHasHydration)
+	var body model.APIError
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusConflict ||
+		body.Error != "merge is unavailable for the source account while it has hydration records" || body.Code != nil {
+		t.Errorf("merge refusal: status=%d, error=%q, has code=%t", w.Code, body.Error, body.Code != nil)
+	}
+}

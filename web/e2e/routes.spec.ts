@@ -134,6 +134,18 @@ test.describe('routes the app depends on', () => {
     });
   }
 
+  test('a hydration link serves the bilingual sticker fallback', async ({ page }) => {
+    const id = '3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33';
+    const res = await page.goto(`/h/${id}`);
+    expect(res?.status()).toBe(200);
+    expect(res?.headers()['cache-control']).toBe('no-store');
+    expect(res?.headers()['referrer-policy']).toBe('no-referrer');
+    await expect(page.getByText('This is a RYFT hydration sticker.', { exact: false })).toBeVisible();
+    await expect(page.locator('[lang="de"]')).toContainText('Das ist ein RYFT-Trink-Sticker.');
+    expect(await page.locator('script').count()).toBe(0);
+    expect(await page.content()).not.toContain(id);
+  });
+
   test('an auth callback with tokens runs no script that reads them', async ({ page }) => {
     await page.goto('/auth/callback?code=abc#access_token=secret&refresh_token=secret');
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Open this in RYFT');

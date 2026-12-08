@@ -33,6 +33,7 @@ type tickSteps struct {
 	wearables          func(context.Context) error
 	ageSweep           func(context.Context) error // D336: erase weeks outside their grant or age gate
 	recognitionCleanup func(context.Context) error
+	hydrationCleanup   func(context.Context) error
 	n2r                func(context.Context) error // bounded morning nutrition calibration (D268)
 	plus               []eventbus.Tick
 	connect            []eventbus.Tick // connectAPI.ticks (D257): purge, gauges (the daily notices), refresh, deregister; each under its own deadline (database steps 8 s, provider steps 25 s), the database ones first
@@ -62,6 +63,17 @@ func (s tickSteps) ticks() []eventbus.Tick {
 			defer cancel()
 			if err := s.recognitionCleanup(ctx); err != nil {
 				return errors.New("clean up meal photo recognition")
+			}
+			return nil
+		}})
+	}
+	// D396: retention runs independently of the rollout, in its own database budget.
+	if s.hydrationCleanup != nil {
+		steps = append(steps, eventbus.Tick{Name: "hydration retention", Run: func(ctx context.Context) error {
+			ctx, cancel := context.WithTimeout(ctx, dbStepBudget)
+			defer cancel()
+			if err := s.hydrationCleanup(ctx); err != nil {
+				return errors.New("prune hydration tombstones")
 			}
 			return nil
 		}})
