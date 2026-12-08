@@ -12673,9 +12673,9 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   retains its sequence, eligibility and revision floor until account deletion, so the existing merge guard
   continues to apply after pruning.
 
-## D407 — Privacy 2026-12-17 is the beta draft (owner 2026-12-08)
+## D418 — Privacy 2026-12-17 is the beta draft (owner 2026-12-08)
 
-D407, not D397: the meal-photo memory branch (`nutrition/recognition-memory`, M12) holds D397–D406.
+D418, not D397: M12's recognition memory (#344) holds D397–D411 and #346 holds D412–D417.
 
 - **Scope.** The public TestFlight beta planned for 2027-01-01 includes the flagged features, the Nutrition
   pilot (N2R, CGM and coaching), GPS activity recording, live Bluetooth heart rate, the C2 coach note and the
@@ -12699,7 +12699,7 @@ D407, not D397: the meal-photo memory branch (`nutrition/recognition-memory`, M1
   Adding the draft to the lists is inert until the version is put in force and an account consents to it.
   The publish change also moves the connection consent cutoff and keeps the existing version pages.
 - **Sources.** The text follows the C2 contract (`docs/COACH.md`, D366–D372), the Garmin contract (D257–D260, open
-  #234/#235), the M12 branch (its D397–D406: on by default, 12 months, rates 400 days), and for GPS and the chest strap
+  #234/#235), the M12 branch (#344, D397–D411: on by default, 12 months, rates 400 days), and for GPS and the chest strap
   the app's design (ADR 0005, API_REQUESTS R19: the route, trimmed by privacy zones on the iPhone, goes up with the
   activity, `route` and `hr_samples`). The platform has no route or strap endpoint yet, so the text says routes and
   samples are stored on the servers once the activity is saved to the account. If the beta ships them on the
@@ -12710,7 +12710,7 @@ D407, not D397: the meal-photo memory branch (`nutrition/recognition-memory`, M1
   for accounts that consent to 2026-12-17. Dropping the version from `sexInStrainPolicyVersions` before the publish
   PR keeps Strain sex-neutral.
 
-## D408 — Bind the Nutrition pilot, brief and guardrail delivery to consent
+## D419 — Bind the Nutrition pilot, brief and guardrail delivery to consent
 
 - The Nutrition pilot requires the rollout flag and a current grant to the policy in force that names N2R,
   glucose imports and training-to-nutrition coaching. `nutritionPilotPolicyVersions` starts with
@@ -12724,7 +12724,7 @@ D407, not D397: the meal-photo memory branch (`nutrition/recognition-memory`, M1
   push-token binding. A withdrawal or replacement stops the attempt. A later grant of the same version
   cannot authorize the old alert. Withdrawal clears the period and its claims in the same transaction.
 
-## D409 — Recheck pilot writes at commit and named uses at serving time
+## D420 — Recheck pilot writes at commit and named uses at serving time
 
 - N2R profile, coaching goal and coaching feedback writes take the same consent lock as glucose
   upload before reading or changing pilot state. A withdrawal or replacement that wins the lock

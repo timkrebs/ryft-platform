@@ -103,7 +103,7 @@ func NamesProfileBody(version string) bool {
 }
 
 // Space-separated policy versions whose text names athlete status (D332).
-// The 2026-12-17 draft is the first naming version (D407).
+// The 2026-12-17 draft is the first naming version (D418).
 // Every later privacy policy PR must add its version here too: a missing version
 // closes the status gate for every account consenting to it.
 const athleteStatusPolicyVersions = "2026-12-17"
@@ -118,7 +118,7 @@ func NamesAthleteStatus(version string) bool {
 	return false
 }
 
-// The 2026-12-17 draft first names the decision log (D361, D407). Add later versions with their texts.
+// The 2026-12-17 draft first names the decision log (D361, D418). Add later versions with their texts.
 const coachDecisionPolicyVersions = "2026-12-17"
 
 // CoachDecisionPolicyVersions lists the policies that name the decision log.
@@ -134,7 +134,7 @@ func NamesCoachDecisions(version string) bool {
 	return false
 }
 
-// Add later versions with their texts. The beta draft first names the pilot (D408).
+// Add later versions with their texts. The beta draft first names the pilot (D419).
 const nutritionPilotPolicyVersions = "2026-12-17"
 
 // NamesNutritionPilot reports whether the policy covers N2R, CGM and training-to-nutrition coaching.

@@ -4,7 +4,7 @@
 
 The owner decided on 2026-12-08 that the public TestFlight beta on 2027-01-01 ships every flagged feature on for good, plus GPS recording, live Bluetooth heart rate, the AI coach note (C2) and Garmin direct connection. "We don't let the lawyer hold us up": the text is written accurately now, counsel reviews it afterwards.
 
-Privacy **2026-12-17** (EN and DE) is a **draft, not in force** (D407, web D29). `/privacy` keeps serving 2026-12-08. `PRIVACY_POLICY_VERSION`, `privacy-versions.json`, `config.env` and compose don't move. No feature code and no flags change.
+Privacy **2026-12-17** (EN and DE) is a **draft, not in force** (D418, web D29). `/privacy` keeps serving 2026-12-08. `PRIVACY_POLICY_VERSION`, `privacy-versions.json`, `config.env` and compose don't move. No feature code and no flags change.
 
 ## Sections added (against 2026-12-08)
 
@@ -32,10 +32,10 @@ Privacy **2026-12-17** (EN and DE) is a **draft, not in force** (D407, web D29).
 - **GPS:** from the app's ADR 0005 and API_REQUESTS R19. The platform has no route endpoint yet. The text says the route is used only while recording, is trimmed by privacy zones on the iPhone (the zones never leave it), and is stored with the activity on the iPhone and, once the activity is saved to the account, on RYFT's servers. It's deleted with the activity or the account. If the beta keeps routes on the phone only, the publish PR narrows the sentence.
 - **BLE chest strap:** processed on the iPhone; samples stored with the activity like HealthKit heart rate (same consent and deletion), and uploaded with the activity (`hr_samples`, R19). The text doesn't say whether the app writes them to Apple Health: no source either way.
 - **Garmin:** from D257–D260 and the code on #234/#235: sleep stages and overnight HRV (RMSSD) only; tokens encrypted, api only; inbox 7 + 7 days, digests 30 days; revocation retried for 30 days; a revoked connection is listed for 90 days. **Role:** 2026-12-08's wording (on the user's instruction, not RYFT's processor). D257 leaves the role to phase 2, so U8 stays open.
-- **M12 (meal-photo memory):** from `origin/nutrition/recognition-memory` (its D397–D406, no PR yet): on by default, switchable, entries 12 months after last use, correction rates without an account ID kept 400 days, small counts hidden. Whether the default may be on under Art. 9 is counsel's question (that branch's D397).
+- **M12 (meal-photo memory):** from #344 (D397–D411, merged dark): on by default, switchable, entries 12 months after last use, correction rates without an account ID kept 400 days, small counts hidden. Whether the default may be on under Art. 9 is counsel's question (that branch's D397).
 - **Sex as a Strain input:** 2026-12-17 is its first naming version, so Strain starts using the profile sex for accounts that consent. This is reversible by the owner: drop it from `sexInStrainPolicyVersions` before the publish PR.
 - **Partner relays:** off (D275, fixtures only), so none is named as live.
-- **D number:** D407, because the M12 branch holds D397–D406.
+- **D numbers:** D418–D420, because M12 (#344) holds D397–D411 and #346 holds D412–D417. Migration 0106, because #344 and #346 each add a 0105.
 
 ## The app (ios-lead, separate PR)
 

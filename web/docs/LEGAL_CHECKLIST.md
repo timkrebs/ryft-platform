@@ -149,14 +149,14 @@ the lawyer's items are listed in the PR, not in the text. The version joins
 2026-12-01 (connections unchanged). The German draft moves to 2026-12-08. Before the merge, the smoke account's
 consent moves forward (OPERATIONS.md → `consent_smoke_account.sql`).
 
-**2026-12-17 (D407, web D29): public beta draft, prepared 2026-12-08.** EN and DE have draft permalinks with
+**2026-12-17 (D418, web D29): public beta draft, prepared 2026-12-08.** EN and DE have draft permalinks with
 no effective date. `/privacy` and the running consent version stay 2026-12-08. §3 completes F16 (check-in
 bedtime for N2R and check-in readiness for coaching), names GPS, live Bluetooth heart rate, tracker setup,
 training import exercises, hydration and sex for Strain. §4 names the Garmin connection. §§4a–4e cover the
 correction memory, Plus purchase history, the Nutrition pilot and sex as a coaching input, the daily brief,
 athlete status, decision history, guardrail notification and separate AI coach note. §§5, 6, 8, 9 and 13 carry
 the corresponding bases, recipients, retention, rights and change line. §7 keeps the Quick log event.
-The naming lists and the draft are in D407. An answer by disclosure below records what the notice says.
+The naming lists and the draft are in D418. An answer by disclosure below records what the notice says.
 Contract checks, implementation checks and counsel's legal judgments stay open where listed.
 
 | Item | Answer by disclosure or open |
