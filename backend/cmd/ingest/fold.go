@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/db"
@@ -61,9 +62,10 @@ func foldWorkouts(args []string) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// Startup retries log raw database errors, which can include identifiers.
 	pool, err := db.Open(ctx, cfg.DatabaseURL, 2, slog.New(slog.DiscardHandler))
 	if err != nil {
-		log.Error("fold job could not open the migrated database")
+		log.Error("fold job could not open the migrated database", "reason", foldErrorReason(err))
 		return 1
 	}
 	defer pool.Close()
@@ -72,11 +74,12 @@ func foldWorkouts(args []string) int {
 		log.Error("invalid fold job consent configuration")
 		return 1
 	}
-	return runFold(ctx, store.New(pool), beta.Consent, args, os.Stdout, log)
+	_, cloudRunJob := os.LookupEnv("CLOUD_RUN_JOB")
+	return runFold(ctx, store.New(pool), beta.Consent, !cloudRunJob, args, os.Stdout, log)
 }
 
 // runFold is foldWorkouts after the connection, so tests can hand in a store.
-func runFold(ctx context.Context, st *store.Store, consent config.Mode, args []string, out io.Writer, log *slog.Logger) int {
+func runFold(ctx context.Context, st *store.Store, consent config.Mode, showScopedDays bool, args []string, out io.Writer, log *slog.Logger) int {
 	fs := flag.NewFlagSet("fold-workouts", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	user := fs.String("user", "", "fold only this user (uuid); default every user")
@@ -147,7 +150,7 @@ func runFold(ctx context.Context, st *store.Store, consent config.Mode, args []s
 			continue
 		}
 		if err != nil {
-			log.Error("fold account failed", "n", i+1, "of", len(users))
+			log.Error("fold account failed", "n", i+1, "of", len(users), "reason", foldErrorReason(err))
 			failed++
 			continue
 		}
@@ -159,7 +162,7 @@ func runFold(ctx context.Context, st *store.Store, consent config.Mode, args []s
 			groups++
 			folded += len(g.Folded)
 			accountDays[g.Day] = true
-			if *user != "" {
+			if showScopedDays && *user != "" {
 				fmt.Fprintf(out, "day=%s folded=%d\n", g.Day, len(g.Folded))
 			}
 		}
@@ -177,4 +180,23 @@ func runFold(ctx context.Context, st *store.Store, consent config.Mode, args []s
 		return 1
 	}
 	return 0
+}
+
+// foldErrorReason exposes only a fixed class or SQLSTATE for an error.
+func foldErrorReason(err error) string {
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.Is(err, store.ErrHealthKitConsentChanged):
+		return "consent"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded), pgconn.Timeout(err):
+		return "timeout"
+	case db.LoginRefused(err):
+		return "login_refused"
+	case errors.As(err, &pgErr):
+		return pgErr.Code
+	default:
+		return "other"
+	}
 }

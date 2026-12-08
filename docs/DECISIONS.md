@@ -2924,7 +2924,7 @@ sent, and whether a second account shares its phone.
   `ryft_workouts_folded_total{reason="same_source"}`.
 - **Cost caps:** at most `MaxWorkouts` workouts per request (`422`), the fold is skipped above a row count in scope
   (`ryft_workouts_fold_skipped_total`), and the clustering checks its context.
-- **Accepted risk, ties:** copies that arrive new in one request share a `created_at` (one transaction), so the
+- **Accepted risk, ties (re-upload behavior superseded by D425):** copies that arrive new in one request share a `created_at` (one transaction), so the
   higher id is kept. If Health later deletes exactly that object while still holding the other, the next sync's
   deletion removes the last row and the other copy returns with the next upload of it. This needs both copies
   alive in Health at the same anchor, which a rewriting source does not do.
@@ -12926,12 +12926,15 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   chosen id in the same transaction as the delete. Sync checks these records under the apply lock
   and counts recognized ids in `ignored.workouts.duplicate`. The fold still chooses the newest
   upload among stored copies. Its record of that choice survives subsequent folds and workout deletions.
-  This supersedes D146’s fallback in which the old copy could return after the kept id was deleted.
+  A folded id never returns, even if the kept workout is later deleted, because a stale replay could bring back
+  an old copy. This supersedes D146’s fallback.
 - **Why.** Once a row has been deleted, its original `created_at` is gone. A separate table preserves
   its identity across replays while the scoring, date scope and copy rules continue to use D146.
-- **Lifecycle.** Account erasure cascades to fold records. Merge carries them to the destination
-  account and keeps the destination's identity on conflicts. The records are internal replay guards
-  for removed ids and are omitted from export. Rollback re-pins the previous images and leaves 0108 in place.
+- **Lifecycle.** Fold records live as long as the account. Account erasure removes them. Merge carries them to the
+  destination account and keeps the destination's identity on conflicts. Fold records are personal data under
+  Art. 15. The self-service export omits them, and an on-request answer includes them. Rollback re-pins the
+  previous images and leaves 0108 in place. If an older image reinserted a folded id during rollback, sync can
+  update the live workout while it exists.
 
 ## D426 — Run the workout fold as a counts-only Cloud Run job (2026-12-08)
 
@@ -12941,4 +12944,5 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   account by position, continues with other accounts and exits 1 on failure. A rerun handles any
   remaining copies.
 - **Output.** The summary counts copies, groups, account-local days, accounts, consent skips and failures.
-  A scoped `-user` run can also print the date and count of each group. All output and errors omit identifiers.
+  Use `-user` only for local runs, which can also print the date and count of each group. Cloud Run job output
+  omits per-group lines. Failure logs carry a fixed reason or a SQLSTATE. All output and errors omit identifiers.

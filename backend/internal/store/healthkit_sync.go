@@ -156,7 +156,9 @@ func skipFoldedWorkouts(ctx context.Context, tx pgx.Tx, user uuid.UUID, in []mod
 	for _, w := range in {
 		ids = append(ids, w.ID)
 	}
-	rows, err := tx.Query(ctx, `SELECT id FROM workout_folds WHERE user_id=$1 AND id=ANY($2)`, user, ids)
+	// An older image running during rollback may have reinserted a live workout.
+	rows, err := tx.Query(ctx, `SELECT id FROM workout_folds WHERE user_id=$1 AND id=ANY($2)
+		AND NOT EXISTS (SELECT 1 FROM workouts w WHERE w.user_id=workout_folds.user_id AND w.id=workout_folds.id)`, user, ids)
 	if err != nil {
 		return nil, err
 	}

@@ -94,3 +94,38 @@ func TestHealthKitWithdrawalHonoredByBothSyncStages(t *testing.T) {
 	count(`SELECT count(*) FROM score_queue WHERE user_id=$1`, 1)
 	count(`SELECT count(*) FROM nutrition.wearable_sync_cursors WHERE user_id=$1`, 1)
 }
+
+func TestHealthKitAcceptsLiveWorkoutWithFoldRecord(t *testing.T) {
+	owner, pool := testStore(t)
+	ingest := New(dupRolePool(t, pool, "ryft_ingest"))
+	ctx := t.Context()
+	user := dupUser(t, owner)
+	live, folded, kept := uuid.New(), uuid.New(), uuid.New()
+	start := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+
+	// A previous image reinserted live during rollback. Neither folded nor kept
+	// is stored, but folded must still be rejected.
+	if _, err := pool.Exec(ctx, `INSERT INTO workout_folds (user_id,id,kept_id)
+		VALUES ($1,$2,$4), ($1,$3,$4)`, user, live, folded, kept); err != nil {
+		t.Fatal(err)
+	}
+	liveWorkout := model.Workout{ID: live, Activity: "running", Start: start, End: start.Add(time.Hour), Source: "synthetic"}
+	if _, err := owner.UpsertWorkouts(ctx, user, []model.Workout{liveWorkout}); err != nil {
+		t.Fatal(err)
+	}
+	liveWorkout.Activity = "walking"
+	foldedWorkout := liveWorkout
+	foldedWorkout.ID = folded
+	req := model.SyncRequest{DeviceID: uuid.New(), Workouts: []model.Workout{liveWorkout, foldedWorkout}}
+	counts, written, sourceErr, err := ingest.WriteHealthKitRecords(ctx, user, nil, req, Moved{})
+	if err != nil || sourceErr != nil {
+		t.Fatalf("write workouts: %v, source metadata: %v", err, sourceErr)
+	}
+	if counts.Workouts != 1 || len(written.Workouts) != 1 || written.Workouts[0].ID != live {
+		t.Fatal("only the live workout should be eligible and updated")
+	}
+	got, err := owner.WorkoutsBetween(ctx, user, start, start.Add(time.Hour))
+	if err != nil || len(got) != 1 || got[0].ID != live || got[0].Activity != "walking" {
+		t.Fatalf("live workout was not updated or the folded workout was reinserted: %v", err)
+	}
+}

@@ -4194,7 +4194,8 @@ Undo: revert that PR, which sets both back together.
 ## Workout copies (RFT-216)
 
 1. Run [workout_copies_counts.sql](../scripts/sql/workout_copies_counts.sql) in the Supabase SQL editor.
-   It returns counts of affected accounts, account-local days and extra visible copies by shape. The
+   It returns counts of affected accounts, account-local days and extra visible copies by shape.
+   The `extra_copies` count is approximate for chains and exact when every copy matches every other copy. The
    same-source fold rule splits at 2026-11-05 00:00 UTC using the newer upload's creation time. The
    maximum is the largest group linked by the D146 or D147 rules on one account's local day.
 2. After `deploy.yml` succeeds and migration 0108 is live, create a one-off job from the live ingest
@@ -4232,6 +4233,8 @@ gcloud run jobs execute fold-workouts --region=$R --project=$P --wait
 ```bash
 gcloud run jobs delete fold-workouts --region=$R --project=$P --quiet
 ```
+
+Use `-user` only for a local run. A local scoped run can print the date and count of each group.
 
 ## Rescoring
 

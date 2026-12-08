@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/coach"
@@ -222,8 +223,8 @@ func TestFoldSameSourceTable(t *testing.T) {
 }
 
 // "Most recently uploaded" is created_at, not start time: of three copies uploaded in
-// the order X, Y, Z (starts not in that order) Z stays. A copy Health kept and the
-// phone sends again later is the newest then and the other goes (convergence).
+// the order X, Y, Z (starts not in that order) Z stays. Replaying a folded id
+// counts as a duplicate and leaves Z in place.
 func TestFoldKeepsTheMostRecentlyUploaded(t *testing.T) {
 	f := newFoldEnv(t)
 	u, h := f.fresh()
@@ -234,8 +235,11 @@ func TestFoldKeepsTheMostRecentlyUploaded(t *testing.T) {
 	f.put(h, wk(z, "running", "Garmin Connect", at, at.Add(time.Hour+30*time.Second)))
 	f.wantStored(u, "the last upload stays, though it starts first", z)
 
-	f.put(h, wk(x, "running", "Garmin Connect", at.Add(30*time.Second), at.Add(time.Hour)))
-	f.wantStored(u, "a copy sent again is the newest upload", x)
+	out := f.put(h, wk(x, "running", "Garmin Connect", at.Add(30*time.Second), at.Add(time.Hour)))
+	if out.Ignored.Workouts.Duplicate != 1 {
+		t.Errorf("folded replay counted %d duplicates, want 1", out.Ignored.Workouts.Duplicate)
+	}
+	f.wantStored(u, "the folded id cannot replace the last upload", z)
 }
 
 // Copies of one request share one created_at; the higher id stays, whatever their order
@@ -605,7 +609,7 @@ func (o oneOff) u1Kept() []uuid.UUID {
 // A dry run reports counts and leaves workouts, queue and outbox alone.
 func TestFoldWorkoutsDryRunListsAndChangesNothing(t *testing.T) {
 	f := newFoldEnv(t)
-	o := f.seedOneOff()
+	f.seedOneOff()
 	f.exec(`DELETE FROM score_queue`)
 	f.exec(`DELETE FROM outbox`)
 	before := f.count(`SELECT count(*) FROM workouts`)
@@ -623,14 +627,28 @@ func TestFoldWorkoutsDryRunListsAndChangesNothing(t *testing.T) {
 	if n := f.count(`SELECT count(*) FROM score_queue`) + f.count(`SELECT count(*) FROM outbox`); n != 0 {
 		t.Errorf("a dry run queues no day and writes no event: %d rows", n)
 	}
+}
 
-	out, code = f.fold("", "-dry-run", "-user", o.u2.ID.String())
-	if code != 0 {
-		t.Fatalf("-user: exit %d:\n%s", code, out)
-	}
-	want := "day=" + day(o.d1) + " folded=1\nwould fold 1 workouts in 1 groups on 1 days of 1 of 1 accounts, 0 skipped without consent, 0 failed"
-	if strings.TrimSpace(out) != want {
-		t.Errorf("-user output = %q, want %q", out, want)
+func TestFoldWorkoutsScopedOutputInCloudRun(t *testing.T) {
+	f := newFoldEnv(t)
+	o := f.seedOneOff()
+	summary := "would fold 1 workouts in 1 groups on 1 days of 1 of 1 accounts, 0 skipped without consent, 0 failed\n"
+	for _, c := range []struct {
+		name     string
+		showDays bool
+		want     string
+	}{
+		{"local", true, "day=" + day(o.d1) + " folded=1\n" + summary},
+		{"Cloud Run job", false, summary},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var out bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&out, nil))
+			code := runFold(t.Context(), store.New(f.ingest), config.ModeOn, c.showDays, []string{"-dry-run", "-user", o.u2.ID.String()}, &out, log)
+			if code != 0 || out.String() != c.want {
+				t.Errorf("scoped fold exited %d or returned unexpected output", code)
+			}
+		})
 	}
 }
 
@@ -834,7 +852,7 @@ func TestLegacyWorkoutCopiesStayVisibleUntilOneOff(t *testing.T) {
 	}
 	before := fallback()
 	var output bytes.Buffer
-	if code := runFold(t.Context(), store.New(f.ingest), config.ModeOn, []string{"-all"}, &output, slog.New(slog.DiscardHandler)); code != 0 {
+	if code := runFold(t.Context(), store.New(f.ingest), config.ModeOn, false, []string{"-all"}, &output, slog.New(slog.DiscardHandler)); code != 0 {
 		t.Fatalf("one-off exit %d: %s", code, &output)
 	}
 	if f.ratedOn(withHR, at, 1)[0].ID != newest {
@@ -1005,13 +1023,14 @@ func TestOneOffRollsBackFailedAccountAndContinues(t *testing.T) {
 	f.exec(fmt.Sprintf("CREATE TRIGGER fail_fold_event AFTER INSERT ON outbox FOR EACH ROW EXECUTE FUNCTION fail_fold_event('%s')", u1.ID))
 	var out bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&out, nil))
-	code := runFold(t.Context(), store.New(f.ingest), config.ModeOn, []string{"-all"}, &out, log)
+	code := runFold(t.Context(), store.New(f.ingest), config.ModeOn, false, []string{"-all"}, &out, log)
 	// The unused account can sort ahead of the failing one.
 	position := 1
 	if higher(u1.ID, f.user.ID) == u1.ID {
 		position = 2
 	}
 	if code != 1 || !strings.Contains(out.String(), fmt.Sprintf("n=%d of=3", position)) ||
+		!strings.Contains(out.String(), "reason=P0001") ||
 		!strings.HasSuffix(out.String(), "folded 1 workouts in 1 groups on 1 days of 1 of 3 accounts, 1 skipped without consent, 1 failed\n") {
 		t.Errorf("failed account was not reported by position and counts (exit %d)", code)
 	}
@@ -1029,6 +1048,24 @@ func TestOneOffRollsBackFailedAccountAndContinues(t *testing.T) {
 			f.count(`SELECT count(*) FROM outbox WHERE user_id=$1`, c.u.ID) != c.removed ||
 			len(f.pendingDays(c.u)) != 2*c.removed {
 			t.Errorf("fold and its side effects did not commit or roll back together (expected %d removed)", c.removed)
+		}
+	}
+}
+
+func TestFoldErrorReason(t *testing.T) {
+	message := "failed for " + uuid.NewString()
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{store.ErrHealthKitConsentChanged, "consent"},
+		{context.Canceled, "canceled"},
+		{context.DeadlineExceeded, "timeout"},
+		{&pgconn.PgError{Code: "P0001", Message: message}, "P0001"},
+		{errors.New(message), "other"},
+	} {
+		if got := foldErrorReason(fmt.Errorf("fold: %w", c.err)); got != c.want {
+			t.Errorf("fold reason classified incorrectly, want %s", c.want)
 		}
 	}
 }

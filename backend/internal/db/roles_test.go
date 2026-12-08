@@ -64,9 +64,10 @@ var grants = map[string]map[string][]string{
 		"users": {"SELECT", "INSERT", "UPDATE"}, "devices": {"SELECT", "INSERT", "UPDATE"},
 		"samples": {"SELECT", "INSERT", "UPDATE", "DELETE"}, "sleep_segments": {"SELECT", "INSERT", "UPDATE", "DELETE"}, // DELETE: 0029, the app's deletions
 		"workouts": {"SELECT", "INSERT", "UPDATE", "DELETE"}, "schema_migrations": {"SELECT"}, "consents": {"SELECT"},
-		"user_sources": {"SELECT", "INSERT", "UPDATE", "DELETE"}, // DELETE: 0042, a deregistration notice's direct source (S2)
-		"score_queue":  {"SELECT", "INSERT", "UPDATE"},
-		"outbox":       {"SELECT", "INSERT", "DELETE"}, // and UPDATE of the relay's columns only (below)
+		"workout_folds": {"SELECT", "INSERT"},                     // 0108
+		"user_sources":  {"SELECT", "INSERT", "UPDATE", "DELETE"}, // DELETE: 0042, a deregistration notice's direct source (S2)
+		"score_queue":   {"SELECT", "INSERT", "UPDATE"},
+		"outbox":        {"SELECT", "INSERT", "DELETE"}, // and UPDATE of the relay's columns only (below)
 		// deleted_users: only the id column (below), never the stored Apple token
 		// 0042: the inbox is ingest's; connections only by column (below), never a token, pending grant or state.
 		"provider_inbox": crud,
@@ -92,7 +93,8 @@ var grants = map[string]map[string][]string{
 	"ryft_api": {
 		"users": {"SELECT", "INSERT", "UPDATE", "DELETE"}, "devices": {"SELECT", "DELETE"},
 		"samples": {"SELECT", "DELETE"}, "sleep_segments": {"SELECT", "DELETE"}, "workouts": {"SELECT", "DELETE"},
-		"daily_scores": {"SELECT", "DELETE"}, "deleted_users": {"SELECT", "INSERT", "UPDATE"},
+		"workout_folds": {"SELECT"}, // and UPDATE (user_id) for merges (0108)
+		"daily_scores":  {"SELECT", "DELETE"}, "deleted_users": {"SELECT", "INSERT", "UPDATE"},
 		"schema_migrations": {"SELECT"}, "apple_tokens": {"SELECT", "INSERT", "UPDATE", "DELETE"},
 		"feature_flags": crud, "push_tokens": crud, "notifications_sent": {"SELECT", "DELETE"},
 		"behaviors": crud, "user_behaviors": crud, "journal_days": crud, "journal_entries": crud,
@@ -123,7 +125,7 @@ func TestServiceRoleGrants(t *testing.T) {
 	if err := Migrate(ctx, pool, quiet); err != nil {
 		t.Fatal(err)
 	}
-	tables := append([]string{"users", "devices", "samples", "sleep_segments", "workouts", "daily_scores",
+	tables := append([]string{"users", "devices", "samples", "sleep_segments", "workouts", "workout_folds", "daily_scores",
 		"deleted_users", "schema_migrations", "apple_tokens", "feature_flags", "push_tokens", "notifications_sent"},
 		append(append(trainTables, journalTables...), betaTables...)...)
 	for role, allowed := range grants {
@@ -145,6 +147,18 @@ func TestServiceRoleGrants(t *testing.T) {
 		var create bool
 		if err := pool.QueryRow(ctx, `SELECT has_schema_privilege($1, 'public', 'CREATE')`, role).Scan(&create); err != nil || create {
 			t.Errorf("%s must not create objects in public (err %v)", role, err)
+		}
+	}
+	// Only the API can move fold records during an account merge (0108, D425).
+	for role := range grants {
+		for _, col := range []string{"user_id", "id", "kept_id", "folded_at"} {
+			var has bool
+			if err := pool.QueryRow(ctx, `SELECT has_column_privilege($1, 'public.workout_folds', $2, 'UPDATE')`, role, col).Scan(&has); err != nil {
+				t.Fatal(err)
+			}
+			if want := role == "ryft_api" && col == "user_id"; has != want {
+				t.Errorf("%s UPDATE workout_folds.%s: %v, want %v", role, col, has, want)
+			}
 		}
 	}
 	// ingest sees whether an ID is tombstoned, not what the tombstone holds.
