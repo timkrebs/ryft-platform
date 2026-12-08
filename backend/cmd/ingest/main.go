@@ -353,7 +353,7 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 		return err
 	}
 	// A workout moved under its id: the dates it left are queued and announced with the write (D311).
-	counts, movedDays, sourceErr, err := h.st.WriteHealthKitRecords(ctx, userID, grant, req, store.Moved{Loc: loc, Emit: emit})
+	counts, workoutWrite, sourceErr, err := h.st.WriteHealthKitRecords(ctx, userID, grant, req, store.Moved{Loc: loc, Emit: emit})
 	if consentChanged(err) {
 		return
 	}
@@ -376,10 +376,13 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	// deletion that already happened comes back as unknown_id.
 	// The moved workouts' old dates are queued and announced by the write already: they stay out
 	// of the apply (no second queue update and event for them) and join its days in the response.
-	reqDays := touchedDays(&req, loc)
+	applyReq := req
+	applyReq.Workouts = workoutWrite.Workouts
+	reqDays := touchedDays(&applyReq, loc)
+	movedDays := workoutWrite.MovedDays
 	var applied store.Applied
 	if len(reqDays) > 0 || len(req.Deleted) > 0 || req.Cursor != nil {
-		applied, err = h.st.ApplyHealthKit(ctx, userID, grant, req.DeviceID, req.Cursor, store.Apply{Days: reqDays, Deleted: req.Deleted, Loc: loc, Fold: foldRequest(req.Workouts),
+		applied, err = h.st.ApplyHealthKit(ctx, userID, grant, req.DeviceID, req.Cursor, store.Apply{Days: reqDays, Deleted: req.Deleted, Loc: loc, Fold: foldRequest(applyReq.Workouts),
 			Emit: emit})
 		if consentChanged(err) {
 			return

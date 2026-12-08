@@ -42,11 +42,22 @@ func TestMergeUsers(t *testing.T) {
 		t.Fatal(err)
 	}
 	wkShared, wkOwn := uuid.New(), uuid.New()
+	toLive, fromLive := uuid.New(), uuid.New()
 	for _, w := range []struct {
 		user, id uuid.UUID
-	}{{from, wkShared}, {to, wkShared}, {from, wkOwn}} {
+	}{{from, wkShared}, {to, wkShared}, {from, wkOwn}, {to, toLive}, {from, fromLive}} {
 		if _, err := st.UpsertWorkouts(ctx, w.user, []model.Workout{{ID: w.id, Activity: "running", Start: now.Add(-5 * time.Hour),
 			End: now.Add(-4 * time.Hour), Source: "Watch"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	foldShared, foldOwn := uuid.New(), uuid.New()
+	toFoldKeep := uuid.New()
+	for _, f := range []struct {
+		user, id, kept uuid.UUID
+	}{{from, foldShared, wkOwn}, {from, foldOwn, wkOwn}, {to, foldShared, toFoldKeep},
+		{from, toLive, wkOwn}, {to, fromLive, toFoldKeep}} {
+		if _, err := pool.Exec(ctx, `INSERT INTO workout_folds (user_id,id,kept_id) VALUES ($1,$2,$3)`, f.user, f.id, f.kept); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -146,7 +157,7 @@ func TestMergeUsers(t *testing.T) {
 		}
 		return m
 	}
-	want := map[string][2]int64{"samples": {1, 1}, "sleep_segments": {1, 0}, "workouts": {1, 1}, "devices": {1, 1},
+	want := map[string][2]int64{"samples": {1, 1}, "sleep_segments": {1, 0}, "workouts": {1, 2}, "workout_folds": {1, 2}, "devices": {1, 1},
 		"push_tokens": {1, 0}, "exercises": {1, 1}, "sessions": {1, 1}, "behaviors": {0, 1}, "journal_days": {1, 1},
 		"feedback": {1, 0}, "user_sources": {1, 0}, "app_attest_keys": {0, 2}, "app_attest_challenges": {0, 1},
 		"workout_ratings": {1, 1}, "recovery_checkins": {1, 1}}
@@ -200,7 +211,14 @@ func TestMergeUsers(t *testing.T) {
 		want int
 	}{
 		{`SELECT count(*) FROM samples WHERE user_id = $1`, []any{to}, 2},
-		{`SELECT count(*) FROM workouts WHERE user_id = $1`, []any{to}, 2},
+		{`SELECT count(*) FROM workouts WHERE user_id = $1`, []any{to}, 3},
+		{`SELECT count(*) FROM workout_folds WHERE user_id = $1 AND id = $2 AND kept_id = $3`, []any{to, foldOwn, wkOwn}, 1},
+		{`SELECT count(*) FROM workout_folds WHERE user_id = $1 AND id = $2 AND kept_id = $3`, []any{to, foldShared, toFoldKeep}, 1},
+		{`SELECT count(*) FROM workout_folds WHERE user_id = $1`, []any{from}, 0},
+		{`SELECT count(*) FROM workout_folds WHERE user_id = $1 AND id = $2`, []any{to, toLive}, 0},
+		{`SELECT count(*) FROM workouts WHERE user_id = $1 AND id = $2`, []any{to, toLive}, 1},
+		{`SELECT count(*) FROM workout_folds WHERE user_id = $1 AND id = $2`, []any{to, fromLive}, 1},
+		{`SELECT count(*) FROM workouts WHERE user_id = $1 AND id = $2`, []any{to, fromLive}, 0},
 		// the rating of the workout that moved follows it; the shared one's stays with from (to's row won)
 		{`SELECT count(*) FROM workout_ratings WHERE user_id = $1 AND workout_id = $2`, []any{to, wkOwn}, 1},
 		{`SELECT count(*) FROM workout_ratings WHERE user_id = $1`, []any{to}, 1},

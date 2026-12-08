@@ -12917,3 +12917,28 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - Consent checks the recognition flag at the write. Admission, claim and final check apply the public
   requirement under the existing flag locks. An ineligible grant receives the existing consent error for
   that step. Keep rollout at 0 % until privacy 2026-12-17 is in force and its version is deployed.
+
+## D425 — Remember the identities removed by a workout fold (2026-12-08)
+
+- **Context.** Older copies can sit outside later uploads' source and date scope. A stale page could
+  reinsert a previously folded id with a fresh `created_at`, making it win the next fold.
+- **Rule.** Migration 0108 keys `workout_folds` by account and removed id. Both fold paths record the
+  chosen id in the same transaction as the delete. Sync checks these records under the apply lock
+  and counts recognized ids in `ignored.workouts.duplicate`. The fold still chooses the newest
+  upload among stored copies. Its record of that choice survives subsequent folds and workout deletions.
+  This supersedes D146’s fallback in which the old copy could return after the kept id was deleted.
+- **Why.** Once a row has been deleted, its original `created_at` is gone. A separate table preserves
+  its identity across replays while the scoring, date scope and copy rules continue to use D146.
+- **Lifecycle.** Account erasure cascades to fold records. Merge carries them to the destination
+  account and keeps the destination's identity on conflicts. The records are internal replay guards
+  for removed ids and are omitted from export. Rollback re-pins the previous images and leaves 0108 in place.
+
+## D426 — Run the workout fold as a counts-only Cloud Run job (2026-12-08)
+
+- **Rule.** After 0108 deploys, the owner runs the read-only diagnostic, then runs the live ingest
+  image as a one-off job. The dry run precedes the real run. Each real fold uses the account apply
+  lock and commits its deletions, fold records, queue and outbox together. The job reports a failed
+  account by position, continues with other accounts and exits 1 on failure. A rerun handles any
+  remaining copies.
+- **Output.** The summary counts copies, groups, account-local days, accounts, consent skips and failures.
+  A scoped `-user` run can also print the date and count of each group. All output and errors omit identifiers.

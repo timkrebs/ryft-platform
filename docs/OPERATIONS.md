@@ -4191,6 +4191,48 @@ and `make cloudrun-check` refuses that combination. After its deploy:
 
 Undo: revert that PR, which sets both back together.
 
+## Workout copies (RFT-216)
+
+1. Run [workout_copies_counts.sql](../scripts/sql/workout_copies_counts.sql) in the Supabase SQL editor.
+   It returns counts of affected accounts, account-local days and extra visible copies by shape. The
+   same-source fold rule splits at 2026-11-05 00:00 UTC using the newer upload's creation time. The
+   maximum is the largest group linked by the D146 or D147 rules on one account's local day.
+2. After `deploy.yml` succeeds and migration 0108 is live, create a one-off job from the live ingest
+   service image. Cloud Run sets `CLOUD_RUN_JOB`. The job uses ingest's database role and defaults to
+   enforcing consent. Start with the dry run and review the counts before authorizing the real run.
+
+```bash
+P=ryftlab-prod R=europe-west1
+IMG=$(gcloud run services describe ingest --region=$R --project=$P --format='value(spec.template.spec.containers[0].image)')
+DBURL=$(gcloud run services describe ingest --region=$R --project=$P --format=json \
+  | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="DATABASE_URL") | .value')
+PWV=$(sed -n 's/.*name: db-password-ingest, key: "\([0-9]*\)".*/\1/p' deploy/run/ingest.yaml)
+gcloud run jobs create fold-workouts --region=$R --project=$P --image="$IMG" \
+  --service-account=ryft-ingest@ryftlab-prod.iam.gserviceaccount.com \
+  --set-env-vars="^|^DATABASE_URL=$DBURL|LOG_LEVEL=info" \
+  --set-secrets="PGPASSWORD=db-password-ingest:$PWV" \
+  --args=fold-workouts,-dry-run --max-retries=0 --task-timeout=3600s --cpu=1 --memory=512Mi
+gcloud run jobs execute fold-workouts --region=$R --project=$P --wait
+```
+
+3. In Logs Explorer, filter on `resource.type="cloud_run_job" AND resource.labels.job_name="fold-workouts"`.
+   Read the last application line, `would fold <n> workouts in <g> groups on <d> days of <a> of <N> accounts,
+   <s> skipped without consent, <f> failed`. Days count distinct local start dates of the kept workouts per
+   account. With the dry-run counts reviewed and zero failures, run the correction.
+
+```bash
+gcloud run jobs update fold-workouts --region=$R --project=$P --args=fold-workouts,-all
+gcloud run jobs execute fold-workouts --region=$R --project=$P --wait
+```
+
+4. Read the corresponding `folded` summary. A failed account rolls back its changes and the job continues
+   with the other accounts. An execution with failures exits 1. Rerun the same execution command after
+   resolving the failure. Ingest's outbox sweep sends the queued work for rescoring. Delete the job when done.
+
+```bash
+gcloud run jobs delete fold-workouts --region=$R --project=$P --quiet
+```
+
 ## Rescoring
 
 **After a scoring rule or constant changed** (`SCORING.md`), history is rescored per account:
@@ -4914,8 +4956,8 @@ the user grants again in the app. A kept account's active grant stays (`consent:
 `revoked_at` later than `to`'s grant), do not merge until the user grants again under `to`.
 Merging the account with more scored days into the smaller one is refused (`409`) unless
 `--force`. A second run answers `404` (from is gone). Both accounts may have held copies of one
-workout under different ids; new syncs fold them on their own, but there is no Cloud Run runner for
-`ingest fold-workouts`, the one-off for what is already stored (D246). Afterwards, the person signs in the
+workout under different ids. A new sync folds copies in its scope. The [Workout copies job](#workout-copies-rft-216)
+can fold copies already stored. Afterwards, the person signs in the
 way the kept account uses; if both identities should open it, they link Apple to the
 email account in the app (Supabase **manual linking**, `SUPABASE.md`).
 

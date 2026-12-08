@@ -138,8 +138,19 @@ func foldTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, sc FoldScope, loc 
 	}
 	// A rating belongs to the workout the user sees: it moves to the copy that stays before the others go (the
 	// delete cascades to a rating, D293).
-	if err := moveFoldedRatings(ctx, tx, userID, groups); err != nil {
+	kept := make([]uuid.UUID, 0, len(drop))
+	for _, g := range groups {
+		for range g.Folded {
+			kept = append(kept, g.Keep)
+		}
+	}
+	if _, err := tx.Exec(ctx, moveFoldedRatingsSQL, userID, drop, kept); err != nil {
 		return nil, nil, false, fmt.Errorf("fold ratings: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO workout_folds (user_id, id, kept_id)
+		SELECT $1, d, k FROM unnest($2::uuid[], $3::uuid[]) AS pairs(d, k)
+		ON CONFLICT (user_id, id) DO NOTHING`, userID, drop, kept); err != nil {
+		return nil, nil, false, fmt.Errorf("remember folded workouts: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM workouts WHERE user_id=$1 AND id = ANY($2) AND source <> $3`,
 		userID, drop, model.SessionSource); err != nil {
@@ -159,8 +170,9 @@ func foldedCount(groups []FoldGroup) int {
 // FoldWorkouts folds one user's whole history (ingest fold-workouts). With dryRun it
 // only reads, takes no lock and writes nothing. Otherwise the fold, the queued days and
 // emit (the outbox insert, with the days) run in one transaction under the user's apply
-// lock, so a second run finds nothing. Nothing is queued or emitted when nothing folds.
-func (s *Store) FoldWorkouts(ctx context.Context, userID uuid.UUID, dryRun bool,
+// lock, so a second run finds nothing. When provided, grant is rechecked under that lock.
+// Nothing is queued or emitted when nothing folds.
+func (s *Store) FoldWorkouts(ctx context.Context, userID uuid.UUID, grant *model.Consent, dryRun bool,
 	emit func(pgx.Tx, []string) error) ([]FoldGroup, error) {
 	loc, err := s.userLocation(ctx, userID)
 	if err != nil {
@@ -179,23 +191,13 @@ func (s *Store) FoldWorkouts(ctx context.Context, userID uuid.UUID, dryRun bool,
 		return groups, err
 	}
 	var groups []FoldGroup
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		groups = nil
-		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
-			return err
-		}
+	err = s.healthKitTx(ctx, userID, grant, func(tx pgx.Tx) error {
 		g, days, _, err := foldTx(ctx, tx, userID, FoldScope{}, loc, 0)
 		if err != nil || len(g) == 0 {
 			return err
 		}
 		groups = g
-		if err := queueDays(ctx, tx, userID, days); err != nil {
-			return fmt.Errorf("queue days: %w", err)
-		}
-		if emit != nil {
-			return emit(tx, days)
-		}
-		return nil
+		return queueAndEmit(ctx, tx, userID, days, emit)
 	})
 	if err != nil {
 		return nil, err

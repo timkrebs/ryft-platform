@@ -69,6 +69,12 @@ holds copies Health still has, so either is right. Scoring's own `ryft-session` 
   rows stored earlier (OPERATIONS.md). The copies are **deleted**. Ingest, not scoring, because scoring's role
   may not delete phone workouts (0011) and ingest is the one writer of raw rows. A session attached to a folded
   copy is re-attached when the queued day is scored (`session_id` is not moved by ingest).
+- *Replay (D425):* ingest remembers each folded id in the same transaction that deletes it. A stale
+  upload of that id counts as a duplicate and contributes no new scoring days.
+- *Scores:* the day's strain uses de-duplicated heart rate and counts each session's muscular load once.
+  Before folding, copies can inflate `details.workouts`, listed distance and the training load's average-HR
+  fallback when heart-rate samples are absent (D321). The fold removes those extra entries and fallback
+  contributions. It uses the existing scoring constants and model version.
 - *Tests:* `TestSameWorkoutBoundary` (120 vs 121 s, start and end, both directions, 1 µs past),
   `TestSameWorkoutOverlap` (50 vs 49 %, back to back, zero length), `TestFoldClustersKeepsBackToBackIntervals`
   (the six 45-s intervals: nothing folded; each re-written once: six folds of one),

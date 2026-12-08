@@ -834,25 +834,9 @@ func (s *Store) DeleteWorkoutRating(ctx context.Context, user, id uuid.UUID) err
 	})
 }
 
-// moveFoldedRatings moves the rating of a dropped duplicate to the copy the fold keeps, before the duplicate is
-// deleted (the delete cascades to its rating). A kept copy that already has a rating keeps it, and the dropped
-// one's goes with its workout; of several rated copies of one kept workout the latest rating wins. It runs in the
-// fold's transaction as ryft_ingest, which may repoint a rating but never write a value (0065).
-func moveFoldedRatings(ctx context.Context, tx pgx.Tx, user uuid.UUID, groups []FoldGroup) error {
-	var dropped, kept []uuid.UUID
-	for _, g := range groups {
-		for _, id := range g.Folded {
-			dropped, kept = append(dropped, id), append(kept, g.Keep)
-		}
-	}
-	if len(dropped) == 0 {
-		return nil
-	}
-	_, err := tx.Exec(ctx, moveFoldedRatingsSQL, user, dropped, kept)
-	return err
-}
-
-// moveFoldedRatingsSQL is the one statement of moveFoldedRatings; testdata/applysync_trace.golden records it.
+// moveFoldedRatingsSQL moves ratings before a fold cascades their deletion. A kept
+// workout keeps its own rating, or takes the latest of its dropped copies' ratings.
+// Ingest can repoint a rating without writing its value (0065). The apply trace pins this statement.
 const moveFoldedRatingsSQL = `WITH pairs AS (
 		SELECT t.drop_id, t.keep_id FROM unnest($2::uuid[], $3::uuid[]) AS t(drop_id, keep_id)
 	), pick AS (

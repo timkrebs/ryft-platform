@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -18,8 +19,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/db"
 	"github.com/timkrebs/ryft/internal/model"
@@ -274,8 +277,8 @@ func TestFoldGarminSevenCopies(t *testing.T) {
 	for k := 0; k < 7; k++ {
 		last = uuid.New()
 		f.put(h, copyOf(last, k))
-		if n := len(f.stored(u)); n != 1 {
-			t.Fatalf("after copy %d: %d rows, want 1", k+1, n)
+		if f.ratedOn(u, at, 1)[0].ID != last {
+			t.Fatalf("after copy %d: the day did not list the latest upload", k+1)
 		}
 	}
 	f.wantStored(u, "seven syncs", last)
@@ -599,8 +602,7 @@ func (o oneOff) u1Kept() []uuid.UUID {
 	return []uuid.UUID{o.a3, o.b2, o.lone, o.garmin, o.ride, o.sess1, o.sess2}
 }
 
-// -dry-run lists user, day, kept id and folded ids and changes nothing (no row, no queued
-// day, no event); -user restricts the listing to one account.
+// A dry run reports counts and leaves workouts, queue and outbox alone.
 func TestFoldWorkoutsDryRunListsAndChangesNothing(t *testing.T) {
 	f := newFoldEnv(t)
 	o := f.seedOneOff()
@@ -612,16 +614,8 @@ func TestFoldWorkoutsDryRunListsAndChangesNothing(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	for _, want := range []string{o.u1.ID.String(), o.u2.ID.String(), day(o.d1), day(o.d2),
-		o.a3.String(), o.a1.String(), o.a2.String(), o.b2.String(), o.b1.String(), higher(o.x, o.y).String()} {
-		if !strings.Contains(out, want) {
-			t.Errorf("the listing lacks %s:\n%s", want, out)
-		}
-	}
-	for _, not := range []uuid.UUID{o.lone, o.garmin, o.ride, o.sess1, o.sess2} {
-		if strings.Contains(out, not.String()) {
-			t.Errorf("%s is no part of any fold and must not be listed:\n%s", not, out)
-		}
+	if want := "would fold 4 workouts in 3 groups on 3 days of 2 of 3 accounts, 1 skipped without consent, 0 failed"; strings.TrimSpace(out) != want {
+		t.Errorf("dry-run output = %q, want %q", out, want)
 	}
 	if got := f.count(`SELECT count(*) FROM workouts`); got != before {
 		t.Errorf("a dry run folded: %d rows, was %d", got, before)
@@ -634,8 +628,9 @@ func TestFoldWorkoutsDryRunListsAndChangesNothing(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("-user: exit %d:\n%s", code, out)
 	}
-	if !strings.Contains(out, o.u2.ID.String()) || strings.Contains(out, o.u1.ID.String()) || strings.Contains(out, o.a3.String()) {
-		t.Errorf("-user lists that account only:\n%s", out)
+	want := "day=" + day(o.d1) + " folded=1\nwould fold 1 workouts in 1 groups on 1 days of 1 of 1 accounts, 0 skipped without consent, 0 failed"
+	if strings.TrimSpace(out) != want {
+		t.Errorf("-user output = %q, want %q", out, want)
 	}
 }
 
@@ -729,6 +724,8 @@ func TestFoldWorkoutsExitCodes(t *testing.T) {
 	} {
 		if out, code := f.fold(c.url, c.args...); code != c.want {
 			t.Errorf("%s: exit %d, want %d:\n%s", name, code, c.want, out)
+		} else if strings.Contains(out, o.u1.ID.String()) {
+			t.Error("an invalid argument leaked an account id")
 		}
 	}
 	if got := f.count(`SELECT count(*) FROM workouts`); got != rows {
@@ -741,5 +738,297 @@ func (f *foldEnv) grant(u model.User) {
 	f.t.Helper()
 	if err := f.st.GrantConsent(context.Background(), u.ID, "2026-10-01", nil); err != nil {
 		f.t.Fatal(err)
+	}
+}
+
+func (f *foldEnv) ratedOn(u model.User, at time.Time, want int) []model.Workout {
+	f.t.Helper()
+	from := at.Truncate(24 * time.Hour)
+	ws, err := f.st.RatedWorkoutsBetween(f.t.Context(), u.ID, from, from.AddDate(0, 0, 1))
+	if err != nil || len(ws) != want {
+		f.t.Fatalf("day listed %d workouts, want %d: %v", len(ws), want, err)
+	}
+	return ws
+}
+
+func (f *foldEnv) scoringEngine() *scoring.Engine {
+	f.t.Helper()
+	pool, _ := foldRolePool(f.t, f.pool, "ryft_scoring")
+	engine := scoring.NewEngine(store.New(pool), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	engine.SetConsentMode(config.ModeOff)
+	return engine
+}
+
+func (f *foldEnv) score(engine *scoring.Engine, u model.User, at time.Time) model.DailyScore {
+	f.t.Helper()
+	if err := engine.ComputeDay(f.t.Context(), u.ID, day(at)); err != nil {
+		f.t.Fatal(err)
+	}
+	days, err := f.st.DailyScores(f.t.Context(), u.ID, day(at), day(at))
+	if err != nil || len(days) != 1 {
+		f.t.Fatalf("score read returned %d days: %v", len(days), err)
+	}
+	return days[0]
+}
+
+func (f *foldEnv) heartRate(u model.User, at time.Time) {
+	f.t.Helper()
+	var samples []model.Sample
+	for i := range 12 {
+		ts := at.Add(time.Duration(i) * time.Minute)
+		samples = append(samples, model.Sample{Type: "heart_rate", Start: ts, End: ts, Value: 145, Unit: "bpm", Source: "synthetic"})
+	}
+	if _, err := f.st.UpsertSamples(f.t.Context(), u.ID, samples); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func TestLegacyWorkoutCopiesStayVisibleUntilOneOff(t *testing.T) {
+	f := newFoldEnv(t)
+	engine := f.scoringEngine()
+	at := base()
+	withHR, syncHR := f.fresh()
+	avgOnly, _ := f.fresh()
+	for _, u := range []model.User{withHR, avgOnly} {
+		f.grant(u)
+	}
+	f.heartRate(withHR, at)
+
+	var newest uuid.UUID
+	var single model.DailyScore
+	for i := range 7 {
+		for _, u := range []model.User{withHR, avgOnly} {
+			id := uuid.New()
+			f.legacy(u, id, "running", "synthetic", at, at.Add(time.Hour), at.Add(time.Duration(i)*time.Minute))
+			f.exec(`UPDATE workouts SET avg_hr=145, distance_m=5000 WHERE user_id=$1 AND id=$2`, u.ID, id)
+			if u.ID == withHR.ID {
+				newest = id
+			}
+		}
+		if i == 0 {
+			single = f.score(engine, withHR, at)
+		}
+	}
+	f.put(syncHR, recWorkout(uuid.New(), at.Add(-72*time.Hour), "synthetic"))
+	listed := f.ratedOn(withHR, at, 7)
+	for _, w := range listed {
+		if w.DistanceM == nil || *w.DistanceM != 5000 {
+			t.Fatal("each visible copy carries the full distance")
+		}
+	}
+	seven := f.score(engine, withHR, at)
+	if single.Strain == nil || seven.Strain == nil || *single.Strain != *seven.Strain {
+		t.Fatal("day strain changed with identical workout copies and the same heart rate")
+	}
+	if single.Details["workouts"] != float64(1) || seven.Details["workouts"] != float64(7) {
+		t.Fatal("score details did not count each visible workout")
+	}
+
+	fallback := func() float64 {
+		f.score(engine, avgOnly, at)
+		inputs, _, _, err := coach.TrainingLoadInputs(t.Context(), f.st, avgOnly.ID, time.UTC, day(at), day(at), false, false, nil)
+		if err != nil || !inputs[day(at)].HasHR {
+			t.Fatalf("read training-load fallback: %v", err)
+		}
+		return inputs[day(at)].CardioTRIMP
+	}
+	before := fallback()
+	var output bytes.Buffer
+	if code := runFold(t.Context(), store.New(f.ingest), config.ModeOn, []string{"-all"}, &output, slog.New(slog.DiscardHandler)); code != 0 {
+		t.Fatalf("one-off exit %d: %s", code, &output)
+	}
+	if f.ratedOn(withHR, at, 1)[0].ID != newest {
+		t.Fatal("one-off did not keep the most recently created copy")
+	}
+	f.ratedOn(avgOnly, at, 1)
+	after := fallback()
+	if after <= 0 || math.Abs(before/after-7) > 1e-9 {
+		t.Fatal("expected seven times the average-HR fallback before folding")
+	}
+}
+
+func TestSyncBackToBackPartsStaySeparate(t *testing.T) {
+	f := newFoldEnv(t)
+	u, h := f.fresh()
+	start := base()
+	f.put(h, wk(uuid.New(), "running", "synthetic", start, start.Add(time.Minute)),
+		wk(uuid.New(), "running", "synthetic", start.Add(time.Minute), start.Add(2*time.Minute)))
+	f.ratedOn(u, start, 2)
+}
+
+func TestSyncLateCopyAndStaleReplay(t *testing.T) {
+	f := newFoldEnv(t)
+	engine := f.scoringEngine()
+	u, h := f.fresh()
+	at := base()
+	a, b := uuid.New(), uuid.New()
+	old, newer := recWorkout(a, at, "synthetic"), recWorkout(b, at, "synthetic")
+	f.heartRate(u, at)
+	f.put(h, old)
+	f.score(engine, u, at)
+
+	if out := f.put(h, newer); !slices.Contains(out.Days, day(at)) {
+		t.Fatal("the late copy did not queue its day")
+	}
+	f.wantStored(u, "the newer copy stays", b)
+	f.score(engine, u, at)
+	if w := f.ratedOn(u, at, 1)[0]; w.ID != b || w.Strain == nil {
+		t.Fatal("the kept workout did not receive strain on rescore")
+	}
+
+	f.exec(`DELETE FROM score_queue WHERE user_id=$1`, u.ID)
+	events := f.count(`SELECT count(*) FROM outbox WHERE user_id=$1`, u.ID)
+	body := (part{workouts: []map[string]any{old}}).body()
+	for range 2 {
+		res, out := send(h, body)
+		if res.Code != http.StatusOK || out.Accepted.Workouts != 0 || out.Ignored.Workouts.Duplicate != 1 || len(out.Days) != 0 {
+			t.Errorf("stale upload status %d, accepted=%d, duplicate=%d, days=%d", res.Code, out.Accepted.Workouts, out.Ignored.Workouts.Duplicate, len(out.Days))
+		}
+		f.wantStored(u, "stale upload keeps the newer copy", b)
+	}
+	if len(f.pendingDays(u)) != 0 || f.count(`SELECT count(*) FROM outbox WHERE user_id=$1`, u.ID) != events {
+		t.Error("the stale page queued days or inserted an outbox event")
+	}
+	rec, out := send(h, (part{deleted: []map[string]any{del("workout", a)}}).body())
+	if rec.Code != http.StatusOK || out.Ignored.Workouts.UnknownID != 1 || out.Deleted.Workouts != 0 || len(out.Days) != 0 {
+		t.Error("a deletion of a folded id must count as unknown without queuing a day")
+	}
+	if f.count(`SELECT count(*) FROM workout_folds WHERE user_id=$1 AND id=$2 AND kept_id=$3`, u.ID, a, b) != 1 {
+		t.Fatal("the fold mapping was not retained")
+	}
+}
+
+func TestSyncPairedCopiesReplayKeepsIdentity(t *testing.T) {
+	f := newFoldEnv(t)
+	u, h := f.fresh()
+	at := base()
+	a, b := uuid.New(), uuid.New()
+	body := (part{workouts: []map[string]any{recWorkout(a, at, "synthetic"), recWorkout(b, at, "synthetic")}}).body()
+	for i := range 2 {
+		res, out := send(h, body)
+		if res.Code != http.StatusOK || (i == 1 && (out.Accepted.Workouts != 0 || out.Ignored.Workouts.Duplicate != 2)) {
+			t.Errorf("paired upload %d: status %d, accepted=%d, duplicate=%d", i+1, res.Code, out.Accepted.Workouts, out.Ignored.Workouts.Duplicate)
+		}
+		f.wantStored(u, "the tie-break stays stable on replay", higher(a, b))
+	}
+}
+
+func TestSyncWaitsForOneOffFold(t *testing.T) {
+	f := newFoldEnv(t)
+	u, h := f.fresh()
+	at := base()
+	a, b, other := uuid.New(), uuid.New(), uuid.New()
+	f.legacy(u, a, "running", "synthetic", at, at.Add(time.Hour), at)
+	f.legacy(u, b, "running", "synthetic", at, at.Add(time.Hour), at.Add(time.Minute))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	held, release := make(chan struct{}), make(chan struct{})
+	unlocked := false
+	defer func() {
+		if !unlocked {
+			close(release)
+		}
+	}()
+	fold := make(chan error, 1)
+	go func() {
+		_, err := store.New(f.ingest).FoldWorkouts(ctx, u.ID, nil, false, func(pgx.Tx, []string) error {
+			close(held)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		fold <- err
+	}()
+	select {
+	case <-held:
+	case err := <-fold:
+		t.Fatalf("fold stopped before it could hold the lock: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	body := (part{workouts: []map[string]any{recWorkout(a, at, "synthetic"), recWorkout(other, at.Add(3*time.Hour), "synthetic")}}).body()
+	type syncResult struct {
+		code int
+		out  delOut
+	}
+	synced := make(chan syncResult, 1)
+	go func() {
+		res, out := send(h, body)
+		synced <- syncResult{res.Code, out}
+	}()
+	for f.count(`SELECT count(*) FROM pg_locks WHERE locktype='advisory'
+		AND classid=7419005 AND objid::bigint=(hashtext($1::text)::bigint & 4294967295) AND NOT granted`, u.ID) == 0 {
+		select {
+		case <-ctx.Done():
+			t.Fatal("sync did not wait for the fold's apply lock")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	close(release)
+	unlocked = true
+	if err := <-fold; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case res := <-synced:
+		if res.code != http.StatusOK || res.out.Accepted.Workouts != 1 || res.out.Ignored.Workouts.Duplicate != 1 {
+			t.Errorf("concurrent sync status=%d, accepted=%d, duplicate=%d", res.code, res.out.Accepted.Workouts, res.out.Ignored.Workouts.Duplicate)
+		}
+	case <-ctx.Done():
+		t.Fatal("sync did not finish after the fold released the lock")
+	}
+	f.wantStored(u, "the sync stores its new workout and leaves the kept copy alone", b, other)
+}
+
+func TestOneOffRollsBackFailedAccountAndContinues(t *testing.T) {
+	f := newFoldEnv(t)
+	u1, _ := f.fresh()
+	u2, _ := f.fresh()
+	if higher(u1.ID, u2.ID) == u1.ID {
+		u1, u2 = u2, u1
+	}
+	at := base()
+	for _, u := range []model.User{u1, u2} {
+		f.grant(u)
+		f.legacy(u, uuid.New(), "running", "synthetic", at, at.Add(time.Hour), at)
+		f.legacy(u, uuid.New(), "running", "synthetic", at, at.Add(time.Hour), at.Add(time.Minute))
+	}
+	f.exec(`CREATE FUNCTION fail_fold_event() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN
+			IF NEW.user_id::text = TG_ARGV[0] THEN RAISE EXCEPTION 'fold failed for %', NEW.user_id; END IF;
+			RETURN NEW;
+		END $$`)
+	f.exec(fmt.Sprintf("CREATE TRIGGER fail_fold_event AFTER INSERT ON outbox FOR EACH ROW EXECUTE FUNCTION fail_fold_event('%s')", u1.ID))
+	var out bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&out, nil))
+	code := runFold(t.Context(), store.New(f.ingest), config.ModeOn, []string{"-all"}, &out, log)
+	// The unused account can sort ahead of the failing one.
+	position := 1
+	if higher(u1.ID, f.user.ID) == u1.ID {
+		position = 2
+	}
+	if code != 1 || !strings.Contains(out.String(), fmt.Sprintf("n=%d of=3", position)) ||
+		!strings.HasSuffix(out.String(), "folded 1 workouts in 1 groups on 1 days of 1 of 3 accounts, 1 skipped without consent, 1 failed\n") {
+		t.Errorf("failed account was not reported by position and counts (exit %d)", code)
+	}
+	for _, u := range []model.User{u1, u2} {
+		if strings.Contains(out.String(), u.ID.String()) {
+			t.Error("a fold failure leaked an account id")
+		}
+	}
+	for _, c := range []struct {
+		u       model.User
+		removed int
+	}{{u1, 0}, {u2, 1}} {
+		f.ratedOn(c.u, at, 2-c.removed)
+		if f.count(`SELECT count(*) FROM workout_folds WHERE user_id=$1`, c.u.ID) != c.removed ||
+			f.count(`SELECT count(*) FROM outbox WHERE user_id=$1`, c.u.ID) != c.removed ||
+			len(f.pendingDays(c.u)) != 2*c.removed {
+			t.Errorf("fold and its side effects did not commit or roll back together (expected %d removed)", c.removed)
+		}
 	}
 }

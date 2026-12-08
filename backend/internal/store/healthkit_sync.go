@@ -91,6 +91,13 @@ type Moved struct {
 	Emit func(pgx.Tx, []string) error // runs in the write's transaction with the old dates (the outbox insert)
 }
 
+// HealthKitWorkoutWrite carries the workout inputs still eligible for apply and the
+// dates a workout moved from, which the write transaction already queued.
+type HealthKitWorkoutWrite struct {
+	Workouts  []model.Workout
+	MovedDays []string
+}
+
 // WriteHealthKitRecords stores the request's device and records under the same
 // lock as consent withdrawal. A nil grant is reserved for explicit unenforced modes.
 // The local dates a moved workout left (its old start and end, the day after the
@@ -98,7 +105,7 @@ type Moved struct {
 // queued and announced through moved.Emit in the same transaction, so they are
 // rescored even when the apply that follows fails and the re-sent request moves
 // nothing; they are returned for the response's days.
-func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant *model.Consent, req model.SyncRequest, moved Moved) (counts model.SyncCounts, movedDays []string, sourceErr, err error) {
+func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant *model.Consent, req model.SyncRequest, moved Moved) (counts model.SyncCounts, written HealthKitWorkoutWrite, sourceErr, err error) {
 	err = s.healthKitTx(ctx, user, grant, func(tx pgx.Tx) error {
 		if err := touchDevice(ctx, tx, user, req.DeviceID, req.DeviceName, req.AppVersion, req.OSVersion); err != nil {
 			return fmt.Errorf("device: %w", err)
@@ -111,20 +118,25 @@ func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant
 		if counts.Sleep, err = upsertSleep(ctx, user, req.Sleep, run); err != nil {
 			return fmt.Errorf("sleep: %w", err)
 		}
+		// Read and filter under the apply lock, before looking for moves or running
+		// the workout batch. The same records drive the handler's days and fold scope.
+		if written.Workouts, err = skipFoldedWorkouts(ctx, tx, user, req.Workouts); err != nil {
+			return fmt.Errorf("read folded workouts: %w", err)
+		}
 		if moved.Loc != nil {
-			if movedDays, err = movedWorkoutDays(ctx, tx, user, req.Workouts, moved.Loc); err != nil {
+			if written.MovedDays, err = movedWorkoutDays(ctx, tx, user, written.Workouts, moved.Loc); err != nil {
 				return fmt.Errorf("moved workouts: %w", err)
 			}
 		}
-		if counts.Workouts, err = upsertWorkouts(ctx, user, req.Workouts, run); err != nil {
+		if counts.Workouts, err = upsertWorkouts(ctx, user, written.Workouts, run); err != nil {
 			return fmt.Errorf("workouts: %w", err)
 		}
-		if err := queueAndEmit(ctx, tx, user, movedDays, moved.Emit); err != nil {
+		if err := queueAndEmit(ctx, tx, user, written.MovedDays, moved.Emit); err != nil {
 			return fmt.Errorf("moved workouts: %w", err)
 		}
 		// Device source metadata remains best effort. A savepoint keeps a failure
 		// from aborting storage of the health records.
-		if sources := SourcesOf(req.Samples, req.Sleep, req.Workouts); len(sources) > 0 {
+		if sources := SourcesOf(req.Samples, req.Sleep, written.Workouts); len(sources) > 0 {
 			sourceErr = pgx.BeginFunc(ctx, tx, func(savepoint pgx.Tx) error {
 				return upsertSources(ctx, savepoint, user, sources)
 			})
@@ -132,6 +144,40 @@ func (s *Store) WriteHealthKitRecords(ctx context.Context, user uuid.UUID, grant
 		return nil
 	})
 	return
+}
+
+// skipFoldedWorkouts applies D425 and leaves the input intact so sync can still
+// count every submitted workout. A replay whose only workouts were folded contributes no days or fold scope.
+func skipFoldedWorkouts(ctx context.Context, tx pgx.Tx, user uuid.UUID, in []model.Workout) ([]model.Workout, error) {
+	if len(in) == 0 {
+		return in, nil
+	}
+	ids := make([]uuid.UUID, 0, len(in))
+	for _, w := range in {
+		ids = append(ids, w.ID)
+	}
+	rows, err := tx.Query(ctx, `SELECT id FROM workout_folds WHERE user_id=$1 AND id=ANY($2)`, user, ids)
+	if err != nil {
+		return nil, err
+	}
+	folded := make(map[uuid.UUID]bool)
+	var id uuid.UUID
+	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+		folded[id] = true
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if len(folded) == 0 {
+		return in, nil
+	}
+	eligible := make([]model.Workout, 0, len(in))
+	for _, w := range in {
+		if !folded[w.ID] {
+			eligible = append(eligible, w)
+		}
+	}
+	return eligible, nil
 }
 
 // movedWorkoutDays reads, in tx before the upsert, the stored times of the request's workouts and returns the
