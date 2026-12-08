@@ -5,8 +5,8 @@
 - **Done.** The pre-merge check reads declared prerequisites and verifies production smoke consent,
   new Secret Manager pins and containers, and migration and decision numbers. The PR template, deploy
   preflight and [operator runbook](OPERATIONS.md#deploy-roll-back-rotate) point to the check.
-- **Owner.** Wire the documented command into the merge script after this lands and stop the merge on a
-  non-zero exit.
+- **Owner.** Wire the documented launcher into the merge runner after this lands. Check and merge one PR
+  at a time, stop on a non-zero exit and use `gh pr merge <pr> --match-head-commit <sha>` with the checked SHA.
 
 ## Plus and meal photos in the public beta (2026-12-08, D412–D420, migration 0107)
 

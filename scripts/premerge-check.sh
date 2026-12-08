@@ -38,10 +38,13 @@ ingest_url = os.environ.get("PREMERGE_INGEST_URL") or "https://ingest.ryftlab.de
 smoke_token = os.environ.get("PREMERGE_SMOKE_TOKEN") or ""
 env = {k: v for k, v in os.environ.items()
        if k not in ("API_URL", "INGEST_URL", "SMOKE_TOKEN", "SMOKE_AUTH_FILE", "GCP_PROJECT")
-       and not k.startswith("SMOKE_")}
+       and not k.startswith("SMOKE_")
+       and (not k.startswith("CLOUDSDK_") or k in ("CLOUDSDK_CONFIG", "CLOUDSDK_ACTIVE_CONFIG_NAME"))}
 env.update(GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", LC_ALL="C",
            GH_PROMPT_DISABLED="1", CLOUDSDK_CORE_DISABLE_PROMPTS="1",
-           CLOUDSDK_CORE_DISABLE_FILE_LOGGING="1")
+           CLOUDSDK_CORE_DISABLE_FILE_LOGGING="1", CLOUDSDK_CORE_PROJECT=project,
+           CLOUDSDK_CORE_UNIVERSE_DOMAIN="googleapis.com",
+           CLOUDSDK_API_ENDPOINT_OVERRIDES_SECRETMANAGER="https://secretmanager.googleapis.com/")
 # Every tool is resolved once, before the chdir into the checkout, as an absolute path: a relative PATH entry
 # never finds a program in the working tree.
 tools = {}
@@ -142,6 +145,14 @@ def fetched_heads():
         raise Unreadable("could not read FETCH_HEAD") from None
 
 
+def fetch_main():
+    fetch("main")
+    main = git_text("rev-parse", "--verify", "origin/main^{commit}").strip()
+    if not sha.fullmatch(main) or fetched_heads().get("branch 'main'") != main:
+        raise Unreadable("origin/main does not match the fetched main ref")
+    return main
+
+
 def gh_json(*args):
     try:
         return json.loads(call("gh", *args))
@@ -155,46 +166,51 @@ def pr_info(value):
             and sha.fullmatch(value["headRefOid"]))
 
 
+def verify_open_head(ref, head, fetched):
+    if fetched.get(f"'{ref}'") != head:
+        raise Unreadable("the fetched ref is unavailable or has a different head")
+    git("cat-file", "-e", f"{head}^{{commit}}")
+
+
 def open_heads(entries, pr):
+    own = str(pr["number"])
+    listed = {str(entry["number"]): entry for entry in entries}
+    subject = listed.pop(own, {})
+    if any(subject.get(key) != pr[key] for key in ("headRefOid", "baseRefName")):
+        stop(1, f"premerge #{own}: open PR #{own} is missing from the list or changed head or base; rerun the check")
+    own_ref = f"refs/pull/{own}/head"
+    try:
+        fetch(own_ref, refmap=("--refmap=",))
+        verify_open_head(own_ref, pr["headRefOid"], fetched_heads())
+    except Unreadable as error:
+        stop(1, f"premerge #{own}: could not verify open PR #{own}: {error}; rerun the check")
+
     issues = []
     others = {}
-    listed = {str(entry["number"]): entry for entry in entries}
-    refs = {n: f"refs/pull/{n}/head" for n in listed}
-    subject = listed.get(str(pr["number"]), {})
-    if any(subject.get(key) != pr[key] for key in ("headRefOid", "baseRefName")):
-        issues.append(f"open PR #{pr['number']} is missing from the list or changed head or base; rerun the check")
     if len(entries) == 200:
         issues.append("the open PR list reached the 200 PR limit")
     fetched = {}
-    # The PR under check first and on its own, then the others in one call; when that call fails (one ref gone),
-    # each other PR alone, so one unreadable PR never hides the rest.
-    own = str(pr["number"])
-    groups = [[own]] if own in refs else []
-    rest = [n for n in refs if n != own]
-    if rest:
-        groups.append(rest)
-    for group in groups:
+    refs = {n: f"refs/pull/{n}/head" for n in listed}
+    # Fetch the other PRs together. If a ref is gone, fetch separately so one PR cannot hide the rest.
+    if refs:
         try:
-            fetch(*(refs[n] for n in group), refmap=("--refmap=",))
-            fetched.update(fetched_heads())
+            fetch(*refs.values(), refmap=("--refmap=",))
+            fetched = fetched_heads()
         except Unreadable as error:
-            if len(group) == 1:
-                issues.append(f"could not fetch open PR #{group[0]}: {error}")
-                continue
-            for n in group:
-                try:
-                    fetch(refs[n], refmap=("--refmap=",))
-                    fetched.update(fetched_heads())
-                except Unreadable as single:
-                    issues.append(f"could not fetch open PR #{n}: {single}")
+            if len(refs) == 1:
+                issues.append(f"could not fetch open PR #{next(iter(refs))}: {error}")
+            else:
+                for n, ref in refs.items():
+                    try:
+                        fetch(ref, refmap=("--refmap=",))
+                        fetched.update(fetched_heads())
+                    except Unreadable as single:
+                        issues.append(f"could not fetch open PR #{n}: {single}")
     for n, entry in listed.items():
         head = entry["headRefOid"]
         try:
-            git("cat-file", "-e", f"{head}^{{commit}}")
-            if fetched.get(f"'{refs[n]}'") != head:
-                raise Unreadable("the fetched ref is unavailable or has a different head; rerun the check")
-            if n != str(pr["number"]):
-                others[n] = head
+            verify_open_head(refs[n], head, fetched)
+            others[n] = head
         except Unreadable as error:
             issues.append(f"open PR #{n}: {error}")
     return others, "; ".join(issues)
@@ -249,16 +265,33 @@ def policy(ref):
 consent_results = {}  # version -> None (done) or the reason: one mint per version per run
 
 
-def consent(value, setup_error):
-    if setup_error:
-        raise Unreadable(setup_error)
+@lru_cache(maxsize=None)
+def trusted_smoke(main):
+    trusted = tmp / "main" / main
+    helper = "scripts/lib/smoke_auth.py"
+    try:
+        trusted.mkdir(parents=True)
+        archive = git("archive", main, helper, config_path)
+        call("tar", "-x", "-C", str(trusted), data=archive)
+        if any((trusted / path).is_symlink() or not (trusted / path).is_file()
+               for path in (helper, config_path)):
+            raise Unreadable("expected regular files")
+    except (Unreadable, OSError) as error:
+        return trusted, f"could not extract the smoke helper and config from origin/main: {error}"
+    return trusted, ""
+
+
+def consent(value, main):
     if value not in consent_results:
-        consent_results[value] = read_consent(value)
+        consent_results[value] = read_consent(value, main)
     if consent_results[value]:
         raise Unreadable(consent_results[value])
 
 
-def read_consent(value):
+def read_consent(value, main):
+    trusted, setup_error = trusted_smoke(main)
+    if setup_error:
+        return setup_error
     session = tmp / "session.json"
     # env carries no SMOKE_* and no API_URL/INGEST_URL (see above): the helper's identity comes from main's
     # config.env, and only an explicit PREMERGE_SMOKE_TOKEN (tests, a loopback stack) replaces the mint.
@@ -266,8 +299,8 @@ def read_consent(value):
     if smoke_token:
         settings["SMOKE_TOKEN"] = smoke_token
     try:
-        call("python3", "-I", str(tmp / "main/scripts/lib/smoke_auth.py"), "prepare", api_url, ingest_url,
-             str(session), deadline=150, settings=settings, cwd=tmp / "main")
+        call("python3", "-I", str(trusted / "scripts/lib/smoke_auth.py"), "prepare", api_url, ingest_url,
+             str(session), deadline=150, settings=settings, cwd=trusted)
         return None
     except Unreadable as error:
         return str(error)
@@ -283,19 +316,35 @@ def consent_hint(value):
             f" with {value} (docs/OPERATIONS.md → Deploy, roll back, rotate → Before a merge)")
 
 
-def check_version(name, n):
-    state = call("gcloud", "secrets", "versions", "describe", n, f"--secret={name}",
-                 f"--project={project}", "--format=value(state)").strip()
+def project_number(main):
+    pattern = r"[1-9][0-9]{5,19}"
+    value = os.environ.get("PREMERGE_GCP_PROJECT_NUMBER")
+    if value is None:
+        return setting(main, "GCP_PROJECT_NUMBER", pattern)
+    if not re.fullmatch(pattern, value):
+        raise Unreadable("PREMERGE_GCP_PROJECT_NUMBER is invalid")
+    return value
+
+
+def check_version(main, name, n):
+    expected = f"projects/{project_number(main)}/secrets/{name}/versions/{n}".encode()
+    reply = call("gcloud", "secrets", "versions", "describe", n, f"--secret={name}",
+                 f"--project={project}", "--format=value(name,state)")
+    resource, _, state = reply.removesuffix(b"\n").partition(b"\t")
+    if resource != expected:
+        raise Unreadable("Secret Manager version name has the wrong identity (not the production project or requested resource)")
     if state != b"ENABLED":
         detail = state.decode() if state in (b"DISABLED", b"DESTROYED") else "state unavailable"
         raise Unreadable(f"{detail}, expected ENABLED")
 
 
-def check_secret(name):
+def check_secret(main, name):
     if not re.fullmatch(secret_id, name):
         raise Unreadable("its secret_id is not a literal string; declare a `secret <id>` step for it")
-    if not call("gcloud", "secrets", "describe", name, f"--project={project}", "--format=value(name)").strip():
-        raise Unreadable("Secret Manager returned no container name")
+    expected = f"projects/{project_number(main)}/secrets/{name}".encode()
+    reply = call("gcloud", "secrets", "describe", name, f"--project={project}", "--format=value(name)")
+    if reply.removesuffix(b"\n") != expected:
+        raise Unreadable("Secret Manager container name has the wrong identity (not the production project or requested resource)")
 
 
 def declared_steps(body):
@@ -345,13 +394,13 @@ def declared_steps(body):
     return steps
 
 
-def probe(kind, args, box, setup_error):
+def probe(kind, args, box, main):
     if kind == "smoke-consent":
-        consent(args[0], setup_error)
+        consent(args[0], main)
     elif kind == "secret-version":
-        check_version(*args)
+        check_version(main, *args)
     elif kind == "secret":
-        check_secret(*args)
+        check_secret(main, *args)
     elif kind == "repo-variable":
         name, expected = args
         if call("gh", "variable", "get", name, "-R", repo).removesuffix(b"\n") != expected.encode():
@@ -517,7 +566,7 @@ def step(label, action, hint=""):
     return label, "", []
 
 
-def derived(main, head, others, issues, setup_error):
+def derived(main, head, others, issues):
     try:
         base = merge_base(main, head)
     except Unreadable as error:
@@ -527,14 +576,14 @@ def derived(main, head, others, issues, setup_error):
         on_head = policy(head)
         deployed = on_head if on_head != policy(base) else policy(main)
         smoke = step(f"smoke consent {deployed} (the deploy preflight after the merge)",
-                     lambda: consent(deployed, setup_error), consent_hint(deployed))
+                     lambda: consent(deployed, main), consent_hint(deployed))
     except Unreadable as error:
         smoke = ("smoke consent", str(error), [])
 
     reports = [smoke]
     for read, probe_secret, item, hint, label in (
-        (pins, lambda p: check_version(*p), lambda p: f"{p[0]} version {p[1]}", pin_hint, "secret pins"),
-        (containers, check_secret, str,
+        (pins, lambda p: check_version(main, *p), lambda p: f"{p[0]} version {p[1]}", pin_hint, "secret pins"),
+        (containers, lambda name: check_secret(main, name), str,
          lambda _: "terraform -chdir=infra/gcp plan (then the owner applies; the container must exist before the merge)",
          "secret containers"),
     ):
@@ -549,6 +598,19 @@ def derived(main, head, others, issues, setup_error):
     return reports
 
 
+def open_prs(pr):
+    try:
+        entries = gh_json("pr", "list", "-R", repo, "--state", "open", "--limit", "200",
+                          "--json", "number,headRefOid,baseRefName")
+        if not isinstance(entries, list) or not all(pr_info(entry) for entry in entries):
+            raise Unreadable("gh did not return valid open PR metadata")
+        if len(entries) != len({entry["number"] for entry in entries}):
+            raise Unreadable("gh returned duplicate PR numbers")
+    except Unreadable as error:
+        stop(2, f"premerge #{pr['number']}: {error}")
+    return open_heads(entries, pr)
+
+
 def run(argv):
     if not 1 <= len(argv) <= 2 or not re.fullmatch(r"[0-9]+", argv[0]) or (
         len(argv) == 2 and not sha.fullmatch(argv[1])
@@ -557,22 +619,7 @@ def run(argv):
     pr_number = argv[0]
     try:
         os.chdir(git_text("rev-parse", "--show-toplevel").rstrip("\n"))
-        fetch("main")
-        main = git_text("rev-parse", "--verify", "origin/main^{commit}").strip()
-        if not sha.fullmatch(main) or fetched_heads().get("branch 'main'") != main:
-            raise Unreadable("origin/main does not match the fetched main ref")
-        setup_error = ""
-        try:
-            trusted = tmp / "main"
-            trusted.mkdir()
-            helper = "scripts/lib/smoke_auth.py"
-            archive = git("archive", main, helper, config_path)
-            call("tar", "-x", "-C", str(trusted), data=archive)
-            if any((trusted / path).is_symlink() or not (trusted / path).is_file()
-                   for path in (helper, config_path)):
-                raise Unreadable("expected regular files")
-        except (Unreadable, OSError) as error:
-            setup_error = f"could not extract the smoke helper and config from origin/main: {error}"
+        main = fetch_main()
         pr = gh_json("pr", "view", pr_number, "-R", repo, "--json", "number,state,baseRefName,headRefOid,body")
         if not pr_info(pr) or str(pr["number"]) != pr_number.lstrip("0") or not all(
             isinstance(pr.get(key), str) for key in ("state", "body")
@@ -589,29 +636,28 @@ def run(argv):
     if len(argv) == 2 and head != argv[1]:
         stop(1, f"premerge #{pr_number}: current head {head} does not match the pinned head")
 
-    try:
-        entries = gh_json("pr", "list", "-R", repo, "--state", "open", "--limit", "200",
-                          "--json", "number,headRefOid,baseRefName")
-        if not isinstance(entries, list) or not all(pr_info(entry) for entry in entries):
-            raise Unreadable("gh did not return valid open PR metadata")
-        if len(entries) != len({entry["number"] for entry in entries}):
-            raise Unreadable("gh returned duplicate PR numbers")
-    except Unreadable as error:
-        stop(2, f"premerge #{pr_number}: {error}")
-
-    # The PR's head moved between the two reads (or the list lost it): nothing read so far can be trusted.
-    if not any(entry["number"] == pr["number"] and entry["headRefOid"] == head for entry in entries):
-        stop(1, f"premerge #{pr_number}: open PR #{pr_number} is missing from the list or changed head; rerun the check")
-    others, issues = open_heads(entries, pr)
+    others, issues = open_prs(pr)
     try:
         declared = declared_steps(pr["body"])
         # The PR body's own command is text from the PR: printed under its own label, never as "run:", so
         # nothing reading the log mistakes it for one of this script's instructions.
-        reports = [step(f"{kind} {label}", lambda: probe(kind, args, box, setup_error), BODY + hint)
-                   for kind, label, args, box, hint in declared]
+        declared_reports = [step(f"{kind} {label}", lambda: probe(kind, args, box, main), BODY + hint)
+                            for kind, label, args, box, hint in declared]
     except Unreadable as error:
-        reports = [("declared steps", str(error), [declared_hint])]
-    reports.extend(derived(main, head, others, issues, setup_error))
+        declared_reports = [("declared steps", str(error), [declared_hint])]
+    reports = declared_reports + derived(main, head, others, issues)
+
+    if not any(reason for _, reason, _ in reports):
+        try:
+            latest = fetch_main()
+            if latest != main:
+                output(f"premerge #{pr_number}: main moved during the check; rerunning derived checks against origin/main")
+                others, issues = open_prs(pr)
+                reports = declared_reports + derived(latest, head, others, issues)
+                if fetch_main() != latest:
+                    stop(1, f"premerge #{pr_number}: main moved again during the check; rerun the check")
+        except Unreadable as error:
+            stop(2, f"premerge #{pr_number}: could not recheck origin/main: {error}")
 
     host = re.sub(r"^[a-z]+://", "", api_url).split("/")[0]
     output(f"premerge #{pr_number} {head} (api {host}, project {project})")

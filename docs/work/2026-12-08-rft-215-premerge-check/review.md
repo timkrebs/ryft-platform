@@ -55,3 +55,14 @@ own ref failing to fetch; dead code (`open_heads`' own-head check, the test's `h
 Blocker and should-fix 2–5 resolved. New nits: (1) a container behind a variable that is off in production can never
 pass — documented in OPERATIONS (apply first, or merge that PR by hand); (2) gcloud's ERROR line can name the
 signed-in email — fixed, emails redacted, test; (3) `this`/`retired` in secrets.tf skipped by name only — accepted.
+
+## Codex r1 (fix round 1, 2026-12-08)
+- [high] The documented launcher `bash <(git show origin/main:…)` runs an empty script (exit 0) when `git show`
+  fails. Direction: fetch or stop; `git cat-file -e`; script to a temp file, refuse an empty one; `bash <file>`;
+  pass the exit status on. Test the exact OPERATIONS launcher with a missing and an empty blob.
+- [medium] A moved subject head (fetched ref ≠ listed head) only fails when the PR adds numbers. Direction: a fetch
+  failure or head/base mismatch for the subject PR is fatal; OPERATIONS names `gh pr merge --match-head-commit`.
+- [medium] A concurrent merge between the main fetch and the PR list hides a number collision. Direction: recheck
+  main's SHA before success; if moved, rerun once against the new main; fail if it moves again.
+- [medium] Secret Manager probes inherit gcloud endpoint overrides. Direction: pin the production endpoint and
+  verify the returned resource name is under `projects/<prod number>/secrets/…`; regression for an override.

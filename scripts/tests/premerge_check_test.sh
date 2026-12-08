@@ -12,10 +12,15 @@ fail() { echo "✗ premerge_check_test: $*" >&2; cat "$tmp/out" >&2; exit 1; }
 
 export FIXTURE=$tmp
 export PREMERGE_REPO=fixture/platform PREMERGE_GCP_PROJECT=fixture-prod PREMERGE_SMOKE_TOKEN=fixture-smoke-bearer
+unset PREMERGE_GCP_PROJECT_NUMBER
 # The generic names a smoke against another stack leaves in a shell are ignored (review, RFT-215): were they
 # read, the probes below would go to a dead port, another project and another token, and fail.
 export API_URL=http://127.0.0.1:9 INGEST_URL=http://127.0.0.1:9 GCP_PROJECT=other-project SMOKE_TOKEN=other-token
 export SMOKE_USER_ID=00000000-0000-4000-8000-000000000000
+export CLOUDSDK_API_ENDPOINT_OVERRIDES_SECRETMANAGER=https://secretmanager.test.invalid/
+export CLOUDSDK_CORE_PROJECT=other-project CLOUDSDK_CORE_UNIVERSE_DOMAIN=test.invalid
+export CLOUDSDK_AUTH_ACCESS_TOKEN=fixture-other-token
+export CLOUDSDK_CONFIG="$tmp/gcloud-config" CLOUDSDK_ACTIVE_CONFIG_NAME=fixture-login
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
 mkdir "$tmp/bin"
 export PATH="$tmp/bin:$PATH"
@@ -26,7 +31,15 @@ set -euo pipefail
 echo "$*" >> "$FIXTURE/gh.log"
 case "$*" in
   'pr view 8 -R fixture/platform --json number,state,baseRefName,headRefOid,body') cat "$FIXTURE/pr.json" ;;
-  'pr list -R fixture/platform --state open --limit 200 --json number,headRefOid,baseRefName') cat "$FIXTURE/list.json" ;;
+  'pr list -R fixture/platform --state open --limit 200 --json number,headRefOid,baseRefName')
+    advances="$FIXTURE/main-advances"
+    if [ -s "$advances" ]; then
+      read -r next < "$advances"
+      git -C "$FIXTURE/source" push -q origin "$next:refs/heads/main"
+      sed '1d' "$advances" > "$advances.next"
+      mv "$advances.next" "$advances"
+    fi
+    cat "$FIXTURE/list.json" ;;
   'variable get RELEASE_MODE -R fixture/platform') cat "$FIXTURE/variable" ;;
   'pr view 7 -R fixture/dependency --json state') cat "$FIXTURE/merged" ;;
   *) exit 99 ;;
@@ -35,11 +48,15 @@ STUB
 cat > "$tmp/bin/gcloud" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
+[[ ${CLOUDSDK_API_ENDPOINT_OVERRIDES_SECRETMANAGER:-} = https://secretmanager.googleapis.com/ &&
+   ${CLOUDSDK_CORE_UNIVERSE_DOMAIN:-} = googleapis.com && ${CLOUDSDK_CORE_PROJECT:-} = fixture-prod &&
+   ${CLOUDSDK_AUTH_ACCESS_TOKEN+x} != x &&
+   ${CLOUDSDK_CONFIG:-} = "$FIXTURE/gcloud-config" && ${CLOUDSDK_ACTIVE_CONFIG_NAME:-} = fixture-login ]] || exit 99
 echo "$*" >> "$FIXTURE/gcloud.log"
 case "$*" in
   'secrets versions describe '*)
-    [[ $# = 7 && $6 = --project=fixture-prod && $7 = '--format=value(state)' ]] || exit 99
-    file="$FIXTURE/${5#--secret=}.version"
+    [[ $# = 7 && $6 = --project=fixture-prod && $7 = '--format=value(name,state)' ]] || exit 99
+    file="$FIXTURE/${5#--secret=}.$4.version"
     if [ -f "$file" ]; then cat "$file"; else
       echo 'WARNING: the active account owner@example.com is not the default' >&2
       echo 'ERROR: version missing: 68e9d178-1731-4a05-aa3d-2efe7ef66b5a 123456789012 fixture-smoke-bearer for owner@example.com' >&2
@@ -65,7 +82,10 @@ class API(BaseHTTPRequestHandler):
             self.send_error(401)
             return
         version = (root / "consent").read_text().strip()
-        body = {"id": "68e9d178-1731-4a05-aa3d-2efe7ef66b5a", "consent": {"policy_version": version},
+        with (root / "consent-reads").open("a") as calls:
+            calls.write("read\n")
+        body = {"id": "68e9d178-1731-4a05-aa3d-2efe7ef66b5a",
+                "consent": None if version == "withdrawn" else {"policy_version": version},
                 "tz": "UTC", "beta_access": True}
         if version == "error":
             body["message"] = "68e9d178-1731-4a05-aa3d-2efe7ef66b5a 123456789012 fixture-smoke-bearer"
@@ -123,6 +143,7 @@ base=$(git rev-parse HEAD)
 # Main moves ahead after the shared base. The tested PRs below are cut from that base.
 sed 's/2026-12-01/2026-12-08/' deploy/run/config.env > "$tmp/config"
 mv "$tmp/config" deploy/run/config.env
+echo GCP_PROJECT_NUMBER=111111111111 >> deploy/run/config.env
 git commit -qam 'main policy'
 cp "$HERE/scripts/premerge-check.sh" scripts/
 git add scripts/premerge-check.sh
@@ -140,16 +161,17 @@ publish() {
   git rev-parse HEAD
 }
 facts() {
-  python3 -I - "$tmp" "$head" "$other" "${state:-OPEN}" "${target:-main}" "${listed_head:-$head}" "${other_listed_head:-$other}" <<'PY'
+  python3 -I - "$tmp" "$head" "$other" "${state:-OPEN}" "${target:-main}" "${listed_head:-$head}" \
+    "${listed_target:-${target:-main}}" "${other_listed_head:-$other}" <<'PY'
 import json
 from pathlib import Path
 import sys
 
-directory, head, other, state, target, listed, other_listed = sys.argv[1:]
+directory, head, other, state, target, listed, listed_target, other_listed = sys.argv[1:]
 root = Path(directory)
 pr = dict(number=8, state=state, baseRefName=target, headRefOid=head, body=(root / "body").read_text())
 (root / "pr.json").write_text(json.dumps(pr))
-entries = [dict(number=8, baseRefName=target, headRefOid=listed)]
+entries = [dict(number=8, baseRefName=listed_target, headRefOid=listed)]
 if other:
     entries.append(dict(number=9, baseRefName="main", headRefOid=other_listed))
 (root / "list.json").write_text(json.dumps(entries))
@@ -161,14 +183,21 @@ expect() {
   local expected=$1 line=$2 rc=0
   shift 2
   facts
-  # As the merge script runs it: main's copy through process substitution, with the system bash (3.2 on macOS).
-  (cd "$tmp/clone"; "$sysbash" <(git show origin/main:scripts/premerge-check.sh) "$@") > "$tmp/out" 2>&1 || rc=$?
+  (cd "$tmp/clone"; pr=$1 sha=${2-$head} "$sysbash" "$tmp/premerge-launcher.sh") > "$tmp/out" 2>&1 || rc=$?
   [ "$rc" = "$expected" ] || fail "expected exit $expected, got $rc for $line"
   check_line "$line"
+  if [ "$rc" != 0 ] && grep -qE 'all [0-9]+ steps done$' "$tmp/out"; then fail 'reported success on failure'; fi
 }
 check_line() { grep -qF -- "$1" "$tmp/out" || fail "missing output: $1"; }
-sysbash=bash
-[ ! -x /bin/bash ] || sysbash=/bin/bash
+sysbash=/bin/bash
+# Run the runbook's exact launcher with system Bash (3.2 on macOS).
+awk '
+  $0 == "# premerge-launcher:begin" { begins++; inside = 1; next }
+  $0 == "# premerge-launcher:end" { ends++; inside = 0; next }
+  inside { print }
+  END { if (begins != 1 || ends != 1) exit 1 }
+' "$HERE/docs/OPERATIONS.md" > "$tmp/premerge-launcher.sh" || fail 'could not extract the OPERATIONS launcher'
+[ -s "$tmp/premerge-launcher.sh" ] || fail 'the OPERATIONS launcher is empty'
 
 other=
 declared none
@@ -186,6 +215,9 @@ echo 2026-12-08 > "$tmp/consent"
 expect 0 'premerge #8: all 5 steps done' 8 "$head"
 check_line "premerge #8 $head (api 127.0.0.1:"
 check_line 'project fixture-prod)'
+echo withdrawn > "$tmp/consent"
+expect 1 'the smoke account has no consent for 2026-12-08' 8
+echo 2026-12-08 > "$tmp/consent"
 # The PR template as it is reads as "none".
 cp "$HERE/.github/pull_request_template.md" "$tmp/body"
 expect 0 'premerge #8: all 5 steps done' 8 "$head"
@@ -214,13 +246,15 @@ echo 'valueFrom: { secretKeyRef: { name: admin-api-key, key: "2" } }' > deploy/r
 sed 's/SENTRY_DSN_VERSION=1/SENTRY_DSN_VERSION=2/' deploy/run/config.env > "$tmp/config"
 mv "$tmp/config" deploy/run/config.env
 head=$(publish 8)
-echo DISABLED > "$tmp/admin-api-key.version"
+printf 'projects/111111111111/secrets/admin-api-key/versions/2\tDISABLED\n' > "$tmp/admin-api-key.2.version"
 expect 1 'admin-api-key version 2' 8
 check_line 'DISABLED'
 check_line 'sentry-dsn-server version 2'
 check_line 'ERROR: version missing: <account-id> <number> <token> for <email>'
-echo ENABLED > "$tmp/admin-api-key.version"
-echo ENABLED > "$tmp/sentry-dsn-server.version"
+printf 'projects/222222222222/secrets/admin-api-key/versions/2\tENABLED\n' > "$tmp/admin-api-key.2.version"
+printf 'projects/111111111111/secrets/sentry-dsn-server/versions/2\tENABLED\n' > "$tmp/sentry-dsn-server.2.version"
+expect 1 'admin-api-key version 2: Secret Manager version name has the wrong identity (not the production project' 8
+printf 'projects/111111111111/secrets/admin-api-key/versions/2\tENABLED\n' > "$tmp/admin-api-key.2.version"
 expect 0 '✓ secret pins: done' 8
 
 start_pr
@@ -231,7 +265,13 @@ mv "$tmp/secrets" infra/gcp/secrets.tf
 head=$(publish 8)
 expect 1 '✗ secret containers: not done' 8
 check_line 'new-secret'
-echo projects/fixture-prod/secrets/new-secret > "$tmp/container"
+echo projects/222222222222/secrets/new-secret > "$tmp/container"
+expect 1 'new-secret: Secret Manager container name has the wrong identity (not the production project' 8
+if grep -qE '111111111111|222222222222' "$tmp/out"; then fail 'unredacted project number'; fi
+PREMERGE_GCP_PROJECT_NUMBER=222222222222 expect 0 '✓ secret containers: done' 8
+PREMERGE_GCP_PROJECT_NUMBER='' expect 1 'PREMERGE_GCP_PROJECT_NUMBER is invalid' 8
+PREMERGE_GCP_PROJECT_NUMBER=0123456789 expect 1 'PREMERGE_GCP_PROJECT_NUMBER is invalid' 8
+echo projects/111111111111/secrets/new-secret > "$tmp/container"
 expect 0 '✓ secret containers: done' 8
 
 # A container outside the map, as infra/gcp/nutrition.tf has one: a literal secret_id is probed, another is refused.
@@ -293,7 +333,7 @@ other=$(publish 9)
 expect 0 '✓ migrations: done' 8
 check_line '✓ decisions: done'
 other=$saved_other
-git push -q -f origin "$other:refs/pull/9/head"
+git --git-dir="$tmp/origin" update-ref refs/pull/9/head "$other"
 
 start_pr
 touch backend/internal/db/migrations/0003_x.sql
@@ -372,9 +412,21 @@ expect 1 'does not match the pinned head' 8 "$base"
 state=CLOSED expect 1 'is CLOSED' 8
 target=release expect 1 'base is release' 8
 listed_head=$base expect 1 'open PR #8' 8
+listed_target=release expect 1 'changed head or base; rerun the check' 8
+# View and list agree on the pinned head, but origin serves a different commit for this number-free PR.
+pinned=$head
+publish 8 > /dev/null
+expect 1 'the fetched ref is unavailable or has a different head; rerun the check' 8 "$pinned"
+git --git-dir="$tmp/origin" update-ref -d refs/pull/8/head
+expect 1 'could not verify open PR #8' 8 "$pinned"
+check_line 'rerun the check'
 expect 2 'usage:' abc
 expect 2 'usage:' 8 ABC
-expect 2 'usage:' 8 "$head" extra
+# The launcher always supplies two arguments. Exercise the checker's extra-argument guard directly.
+rc=0
+(cd "$tmp/clone"; "$sysbash" "$HERE/scripts/premerge-check.sh" 8 "$head" extra) > "$tmp/out" 2>&1 || rc=$?
+[ "$rc" = 2 ] || fail "expected exit 2 with an extra argument, got $rc"
+check_line 'usage:'
 
 # A tree from before Sentry (#339) has no SENTRY_* settings: no Sentry pin there, not an error. A PR cut from
 # such a merge base that turns Sentry on adds the pin.
@@ -388,8 +440,9 @@ expect 0 '✓ secret pins: none new: done' 8
 git checkout -q --detach "$pre_sentry"
 printf 'SENTRY_ENABLED=on\nSENTRY_DSN_VERSION=3\n' >> deploy/run/config.env
 head=$(publish 8)
+printf 'projects/111111111111/secrets/sentry-dsn-server/versions/3\tENABLED\n' > "$tmp/sentry-dsn-server.3.version"
 expect 0 '✓ secret pins: done' 8
-rm "$tmp/sentry-dsn-server.version"
+rm "$tmp/sentry-dsn-server.3.version"
 expect 1 'sentry-dsn-server version 3' 8
 printf 'SENTRY_ENABLED=maybe\n' > "$tmp/sentry"
 sed '/^SENTRY_ENABLED=/d' deploy/run/config.env >> "$tmp/sentry"
@@ -417,13 +470,50 @@ expect 1 'confirm deploy a1234567890123456789012345678901234567bc first' 8
 check_line "premerge #8 $head"
 echo 2026-12-08 > "$tmp/consent"
 
+# Advance main after the initial fetch, just before listing the PRs still open.
+declared none
+start_pr "$main"
+touch backend/internal/db/migrations/0108_merged.sql
+printf '## D108 — just merged\n' >> docs/DECISIONS.md
+git add .
+git commit -qm 'fixture competing PR merged'
+just_merged=$(git rev-parse HEAD)
+git commit -qm 'fixture harmless advance' --allow-empty
+advance_once=$(git rev-parse HEAD)
+git commit -qm 'fixture first repeat advance' --allow-empty
+advance_first=$(git rev-parse HEAD)
+git commit -qm 'fixture second repeat advance' --allow-empty
+advance_second=$(git rev-parse HEAD)
+
+start_pr
+touch backend/internal/db/migrations/0108_proposed.sql
+printf '## D108 — proposed\n' >> docs/DECISIONS.md
+head=$(publish 8)
+printf '%s\n' "$just_merged" > "$tmp/main-advances"
+expect 1 '0108 is already on origin/main' 8
+check_line 'D108 is already on origin/main'
+check_line 'rerunning derived checks against origin/main'
+
+start_pr
+head=$(publish 8)
+printf '%s\n' "$advance_once" > "$tmp/main-advances"
+: > "$tmp/consent-reads"
+expect 0 'premerge #8: all 5 steps done' 8
+check_line 'rerunning derived checks against origin/main'
+[ "$(cat "$tmp/consent-reads")" = read ] || fail 'the rerun read the same consent version twice'
+
+printf '%s\n' "$advance_first" "$advance_second" > "$tmp/main-advances"
+expect 1 'main moved again during the check; rerun the check' 8
+check_line 'rerunning derived checks against origin/main'
+
 # Make every real pin new relative to the fixture base and compare the describe requests
 # to the pins in the real renderer's output (including the generated Sentry pin).
 declared none
-start_pr "$main"
+start_pr "$advance_second"
 rm deploy/run/api.yaml
 printf 'name: api\n' > deploy/run/api.yaml
-printf 'PRIVACY_POLICY_VERSION=2026-12-08\nSENTRY_ENABLED=off\nSENTRY_DSN_VERSION=1\n' > deploy/run/config.env
+printf 'PRIVACY_POLICY_VERSION=2026-12-08\nSENTRY_ENABLED=off\nSENTRY_DSN_VERSION=1\nGCP_PROJECT_NUMBER=111111111111\n' \
+  > deploy/run/config.env
 git add deploy/run
 git commit -qm 'renderer fixture with no base pins'
 git push -q origin HEAD:main
@@ -441,10 +531,34 @@ sed -nE 's/^secrets versions describe ([0-9]+) --secret=([^ ]+) .*/\2 \1/p' "$tm
 diff -u "$tmp/rendered-pins" "$tmp/checked-pins"
 
 start_pr "$(git rev-parse origin/main)"
+sed '/^GCP_PROJECT_NUMBER=/d' deploy/run/config.env > "$tmp/config"
+mv "$tmp/config" deploy/run/config.env
+git commit -qam 'fixture main without a project number'
+git push -q origin HEAD:main
+declared '- secret new-secret' '  run: create the container' '- secret-version admin-api-key 2' '  run: add the version'
+expect 1 'GCP_PROJECT_NUMBER is missing or invalid in deploy/run/config.env' 8
+check_line '✗ secret new-secret'
+check_line '✗ secret-version admin-api-key 2'
+
+start_pr "$(git rev-parse origin/main)"
 git rm -q scripts/lib/smoke_auth.py
 git commit -qm 'fixture main without the trusted helper'
 git push -q origin HEAD:main
+declared none
 expect 1 'could not extract the smoke helper and config from origin/main' 8
+
+git rm -q scripts/premerge-check.sh
+git commit -qm 'fixture main without the checker'
+git push -q origin HEAD:main
+expect 2 'checker is missing from origin/main' 8
+mkdir -p scripts
+: > scripts/premerge-check.sh
+git add scripts/premerge-check.sh
+git commit -qm 'fixture main with an empty checker'
+git push -q origin HEAD:main
+expect 2 'checker on origin/main is empty' 8
+git -C "$tmp/clone" remote set-url origin "file://$tmp/unreachable"
+expect 2 'could not fetch origin main' 8
 
 # The reader never executes PR text, changes the checkout or asks a CLI to write.
 cd "$tmp/clone"
@@ -453,4 +567,4 @@ cd "$tmp/clone"
 grep -qxF 'raise SystemExit("checked-out helper ran")' scripts/lib/smoke_auth.py
 if grep -vE '^(secrets describe |secrets versions describe )' "$tmp/probes.log" "$tmp/gcloud.log" ||
    grep -vE '^(pr view |pr list |variable get )' "$tmp/gh.log"; then fail 'unexpected CLI verb'; fi
-echo '✓ premerge_check_test: declared and derived checks, stale refs, redaction and read-only probes'
+echo '✓ premerge_check_test: runbook launcher, stale refs, main reruns, production identity and read-only probes'

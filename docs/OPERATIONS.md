@@ -2731,14 +2731,45 @@ below.
 
 Every command here is yours. Values go through stdin, never argv.
 
-**Before a merge.** The owner's merge script calls the pre-merge check before every merge of this
-repository and stops on a non-zero exit. From the `plattform` checkout, run it against the PR number and
-the head SHA you intend to merge (D428).
+**Before a merge.** The owner's merge runner checks and merges one PR at a time (D428). From the
+`plattform` checkout, fill in the PR number and the head SHA you intend to merge. The launcher fetches
+`main`, runs its checker only after reading a non-empty copy into a temporary file, and returns the
+checker's exit status.
 
 ```bash
-git fetch origin
-bash <(git show origin/main:scripts/premerge-check.sh) <pr> <sha>
+pr='<pr>' sha='<sha>'
+# premerge-launcher:begin
+(
+  if ! git fetch origin main >/dev/null 2>&1; then
+    printf '%s\n' 'premerge: could not fetch origin main' >&2
+    exit 2
+  fi
+  if ! git cat-file -e origin/main:scripts/premerge-check.sh 2>/dev/null; then
+    printf '%s\n' 'premerge: checker is missing from origin/main' >&2
+    exit 2
+  fi
+  if ! tmpfile=$(mktemp 2>/dev/null); then
+    printf '%s\n' 'premerge: could not create a temporary file for the checker' >&2
+    exit 2
+  fi
+  trap 'rm -f "$tmpfile"' EXIT
+  if ! git show origin/main:scripts/premerge-check.sh > "$tmpfile" 2>/dev/null; then
+    printf '%s\n' 'premerge: could not read the checker from origin/main' >&2
+    exit 2
+  fi
+  if [ ! -s "$tmpfile" ]; then
+    printf '%s\n' 'premerge: checker on origin/main is empty' >&2
+    exit 2
+  fi
+  bash "$tmpfile" "$pr" "$sha"
+)
+# premerge-launcher:end
 ```
+
+The check stops if it cannot verify the PR's fetched head or if the open PR list disagrees with its head
+or base. Before reporting success, it fetches `main` again. If `main` moved, it refreshes the open PR list
+and reruns the derived checks once. If `main` moves again, rerun the check. The runner stops on any
+non-zero exit and uses `gh pr merge <pr> --match-head-commit <sha>` with the same pinned SHA.
 
 The PR body carries exactly one block (the template has it), `none` or one step per line, each with the
 owner's command under it; the check runs a fixed read-only probe per kind and only prints the `run:` text:
@@ -2758,9 +2789,16 @@ Kinds: `smoke-consent <date>`, `secret-version <id> <n>` (ENABLED), `secret <id>
 `repo-variable <NAME> <value>`, `merged <owner>/<repo>#<n>`, `confirm <text>` (done only when ticked; only you
 tick it, never an agent). At most 20 steps. The check reads only `PREMERGE_*` settings (defaults: this repository,
 `ryftlab-prod`, `https://api.ryftlab.de`), never `API_URL`, `SMOKE_TOKEN` or `GCP_PROJECT` from your shell, and its
-first line names the API host and the project it read. A new `google_secret_manager_secret` must exist before
-its merge, also one behind a variable that is off in production (as `nutrition.tf`'s is): apply it first, or take
-that PR out of the merge run and merge it by hand after reading the check's output.
+report header names the API host and the project it read. The check pins gcloud to the production Secret Manager
+endpoint and the `googleapis.com` universe. It keeps `CLOUDSDK_CONFIG` and `CLOUDSDK_ACTIVE_CONFIG_NAME` for
+the login and replaces other inherited `CLOUDSDK_*` settings. It checks the full resource name and requires
+versions to be `ENABLED`. The expected project number comes from `GCP_PROJECT_NUMBER` in
+`origin/main:deploy/run/config.env` unless `PREMERGE_GCP_PROJECT_NUMBER` is set. A missing or invalid number
+blocks the secret probes.
+
+A new `google_secret_manager_secret` must exist before its merge, including a container behind a variable that
+is off in production (as in `nutrition.tf`). Apply it first, or take that PR out of the merge run and merge it
+by hand after reading the check's output.
 The check reads the PR body's `premerge` block and derives checks for production smoke consent, new secret
 version pins and containers, and migration and decision number collisions. When consent must move, run
 `scripts/sql/consent_smoke_account.sql` with the reported version in the production Supabase SQL editor as

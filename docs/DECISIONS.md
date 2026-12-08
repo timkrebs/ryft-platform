@@ -12938,12 +12938,24 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   `users.last_seen_at` at most once per 5 minutes. That is the deploy preflight's own path; nothing else is
   written. Secret reads are metadata (`describe`), never `versions access`.
 - **Its own configuration.** Only `PREMERGE_*` names are read (`PREMERGE_REPO`, `PREMERGE_GCP_PROJECT`,
-  `PREMERGE_API_URL`, `PREMERGE_INGEST_URL`, `PREMERGE_SMOKE_TOKEN`); `API_URL`, `INGEST_URL`, `SMOKE_*` and
-  `GCP_PROJECT` left in a shell by a smoke against another stack are dropped, so they can never point the
-  production checks elsewhere. The header line names the API host and the project it read.
+  `PREMERGE_GCP_PROJECT_NUMBER`, `PREMERGE_API_URL`, `PREMERGE_INGEST_URL`, `PREMERGE_SMOKE_TOKEN`).
+  Drop `API_URL`, `INGEST_URL`, `SMOKE_*` and `GCP_PROJECT` left in the shell by a smoke against another
+  stack. The report header names the API host and the project the checker used.
+- **Secret Manager identity.** Keep `CLOUDSDK_CONFIG` and `CLOUDSDK_ACTIVE_CONFIG_NAME` for the login and
+  replace other inherited `CLOUDSDK_*` settings. Pin the Secret Manager endpoint to
+  `https://secretmanager.googleapis.com/`, the universe to `googleapis.com` and the project to the configured
+  project. Each describe reply must carry the exact resource name under the expected project number.
+  Versions must also be `ENABLED`. Read the number from `origin/main:deploy/run/config.env` unless
+  `PREMERGE_GCP_PROJECT_NUMBER` is set. A missing or invalid number blocks the secret probes.
+- **Launcher and head pin.** Fetch `origin main` and verify the checker exists before extracting it into
+  a temporary file. Run it only if the extraction succeeds and the file is non-empty. Pass its exit status
+  back to the caller. Stop if the subject PR's ref cannot be fetched or verified, or if its head or base
+  disagrees with the PR view. The runner checks and merges one PR at a time. It stops on a non-zero check
+  and uses `gh pr merge <pr> --match-head-commit <sha>` with the same pinned SHA.
+- **Main snapshot.** Fetch `main` again before reporting success. If it moved, refresh the open PR list
+  and rerun the derived checks once against the new snapshot. Reuse the smoke consent result for a policy
+  version already checked during the run. If `main` moves again, stop and ask the operator to rerun.
 - **Trust and failure.** Run the check and its smoke helper from `origin/main` and treat PR content as data.
   The PR body's own command is printed under its own label, never as one of the check's `run:` lines.
-  Redact account UUIDs and long numeric IDs and strip control characters from the log. Unreadable state
-  fails closed: a PR that adds a migration or decision number is refused while another open PR's head cannot
-  be verified (a PR that adds none does not depend on them), and a PR whose head moved between the reads is
-  refused outright.
+  Redact account UUIDs and long numeric IDs and strip control characters from the log. An unreadable head
+  for another open PR blocks a PR that adds a migration or decision number.
