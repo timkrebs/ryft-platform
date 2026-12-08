@@ -155,7 +155,10 @@ bedtime for N2R and check-in readiness for coaching), names GPS, live Bluetooth 
 training import exercises, hydration and sex for Strain. §4 names the Garmin connection. §§4a–4e cover the
 correction memory, Plus purchase history, the Nutrition pilot and sex as a coaching input, the daily brief,
 athlete status, decision history, guardrail notification and separate AI coach note. §§5, 6, 8, 9 and 13 carry
-the corresponding bases, recipients, retention, rights and change line. §7 keeps the Quick log event.
+the corresponding bases, recipients, retention, rights and change line. §7 keeps the Quick log event and names the
+beta's opt-in analytics events (meal photo, hydration, coach, opened notifications, morning check-in, Plus, onboarding
+step results, the new screens; the owner's approval of 2026-12-08). §§6–8 say PostHog deletes events after at most
+12 months, currently after 30 days (the owner checked the plan on 2026-12-08).
 The naming lists and the draft are in D418. An answer by disclosure below records what the notice says.
 Contract checks, implementation checks and counsel's legal judgments stay open where listed.
 

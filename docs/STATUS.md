@@ -12,6 +12,9 @@
   APNs request write. The published policy still enables meal-only scoring. Brief and day recommendations
   derive recovery without retained N2R when the pilot is closed. The API and scoring worker use the
   configured serving policy for draft-only processing, including offline rescores.
+- §7 of both drafts names the beta's analytics events (the owner's approval of 2026-12-08, D418), and §§6–8
+  say PostHog deletes events after at most 12 months, currently after 30 days. The app's parallel PR gates each
+  event on exactly 2026-12-17.
 - Verification for PR #345 round 2: `go vet` and `go test ./...` pass locally, including the HTTP/2
   guardrail tests over an in-memory connection. The database-backed regressions and the notification-role
   migration test run in CI (no local Postgres in the review session). Migration 0106 skips 0105, which the

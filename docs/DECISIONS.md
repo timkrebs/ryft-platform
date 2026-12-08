@@ -12831,6 +12831,11 @@ D418, not D397: M12's recognition memory (#344) holds D397–D411 and #346 holds
 - **Owner-reversible:** sex as a Strain input (D310) gets its first naming version, so Strain uses the profile sex
   for accounts that consent to 2026-12-17. Dropping the version from `sexInStrainPolicyVersions` before the publish
   PR keeps Strain sex-neutral.
+- **Analytics (owner 2026-12-08).** §7 names the beta's opt-in events: `meal_photo`, `hydration_action`,
+  `coach_action`, `notification_opened`, `recovery_checkin`, `plus`, `onboarding_step_result` and the new
+  `screen_viewed` values, in plain words with what never leaves the phone. The app gates each on exactly 2026-12-17.
+  PostHog's period reads "after at most 12 months (currently after 30 days)", so the text stays true if the plan
+  changes. Legal basis, withdrawal, PostHog EU, GeoIP off and IP discarded are unchanged.
 
 ## D419 — Bind the Nutrition pilot, brief and guardrail delivery to consent
 
