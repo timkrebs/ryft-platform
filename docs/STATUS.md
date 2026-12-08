@@ -1,5 +1,14 @@
 # RYFT platform — status
 
+## M12 Meal photo recognition memory (2026-12-08, D397–D406, migration 0105)
+
+- **Done.** Meal photo corrections can rank an account's remembered catalog selection first. The account
+  can switch learning off, erase memory and see it in the nutrition export. The operator export includes
+  memory, and the admin-key correction report suppresses counts below five.
+- **Dark.** The merge applies 0105 with `nutrition.recognition_memory` disabled. Counsel must confirm
+  whether Art. 9 GDPR permits learning to default on for accounts with the meal-photo consent or requires
+  a separate opt-in. The owner must approve and publish the privacy disclosure before enabling the flag.
+
 ## M11 Hydration A (2026-12-07, D390–D396, migration 0104)
 
 - **Done.** Account-owned stickers and drink logs, tombstone sync, daily and range totals, the versioned guide

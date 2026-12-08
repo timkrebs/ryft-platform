@@ -7,6 +7,13 @@ import "reflect"
 // TestContractTypesComplete fails when a struct is added to the package and not
 // here, so a new wire type cannot skip the snapshot.
 var contractTypes = map[string]reflect.Type{
+	"RecognitionMemorySetting":             reflect.TypeFor[RecognitionMemorySetting](),
+	"RecognitionMemoryPatch":               reflect.TypeFor[RecognitionMemoryPatch](),
+	"RecognitionMemoryRow":                 reflect.TypeFor[RecognitionMemoryRow](),
+	"NutritionRecognitionCorrectionCounts": reflect.TypeFor[NutritionRecognitionCorrectionCounts](),
+	"NutritionRecognitionCorrectionLabel":  reflect.TypeFor[NutritionRecognitionCorrectionLabel](),
+	"NutritionRecognitionCorrections":      reflect.TypeFor[NutritionRecognitionCorrections](),
+
 	"HydrationTagInput":      reflect.TypeFor[HydrationTagInput](),
 	"HydrationTag":           reflect.TypeFor[HydrationTag](),
 	"HydrationTagList":       reflect.TypeFor[HydrationTagList](),

@@ -72,6 +72,16 @@ for i, b in enumerate(states, 1):
 open(os.path.join(out, "recognition_post.json"), "w").write(image_post[0])
 open(os.path.join(out, "recognition_confirm.json"), "w").write(confirm[0])
 open(os.path.join(out, "user.json"), "w").write(user[0])
+memory = {
+    "personal_match": blocks("model.NutritionRecognitionCandidate"),
+    "memory_patch": [b for b in blocks("model.UserPatch") if '"recognition_memory"' in b],
+    "memory_export": [b for b in blocks("model.NutritionMealExportPage") if '"recognition_memory"' in b],
+    "correction_rates": blocks("model.NutritionRecognitionCorrections"),
+}
+for name, examples in memory.items():
+    if len(examples) != 1:
+        sys.exit("docs/API.md: want one %s example, found %d" % (name, len(examples)))
+    open(os.path.join(out, name + ".json"), "w").write(examples[0])
 PY
 echo "→ the daily brief's examples (offline)"
 mkdir "$WORK/fixtures"

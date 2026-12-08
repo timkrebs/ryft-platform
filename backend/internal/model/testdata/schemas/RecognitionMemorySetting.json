@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "applies": {
+      "type": "boolean"
+    },
+    "enabled": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "applies",
+    "enabled"
+  ],
+  "title": "RecognitionMemorySetting",
+  "type": "object"
+}

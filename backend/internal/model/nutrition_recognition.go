@@ -9,6 +9,12 @@ import (
 // FlagNutritionRecognition enables the meal photo pilot for eligible accounts.
 const FlagNutritionRecognition = "nutrition.recognition"
 
+// FlagNutritionRecognitionMemory enables recognition learning and correction rates.
+const FlagNutritionRecognitionMemory = "nutrition.recognition_memory"
+
+// RecognitionMatchPersonal identifies the remembered first candidate.
+const RecognitionMatchPersonal = "personal"
+
 // Meal recognition from a photo (D370-D374; docs/API.md -> Nutrition -> Meal recognition from a photo).
 // The rule is "the photo proposes, the user decides,
 // the catalog calculates": a draft holds text and catalog IDs, never a nutrient value except inside a candidate's

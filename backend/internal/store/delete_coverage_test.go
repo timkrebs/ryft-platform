@@ -129,14 +129,14 @@ func TestDeleteUserCoversEveryUserKeyedColumn(t *testing.T) {
 	// model_spend_attempts has no account column. It keeps charges and
 	// uncertain sends across erasure while eraseUser releases unclaimed work.
 	for _, column := range columns {
-		if column.table == "model_spend_attempts" {
-			t.Errorf("%s would link the spend ledger to an account", column.name())
+		if column.table == "model_spend_attempts" || column.table == "nutrition_recognition_correction_rates" {
+			t.Errorf("%s would link aggregate records to an account", column.name())
 		}
 	}
 
 	for _, table := range []string{"coach_decisions", "coach_decision_pending", "coach_decision_due", "coach_guardrail_periods",
 		"ai_consents", "ai_consent_history", "nutrition_recognition_admissions", "nutrition_recognition_drafts",
-		"nutrition_recognition_quota", "nutrition_recognition_usage"} {
+		"nutrition_recognition_quota", "nutrition_recognition_usage", "nutrition_recognition_memory"} {
 		if column, ok := columns["public."+table+".user_id"]; !ok || !column.anchored {
 			t.Errorf("%s.user_id must cascade from users", table)
 		}
@@ -223,5 +223,45 @@ func TestDeleteUserLeavesNoUserKeyedRow(t *testing.T) {
 	}
 	if remaining == 0 {
 		t.Error("the other account must still have rows in user-keyed columns")
+	}
+}
+
+func TestRecognitionMemoryDeleteCoverage(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	source, target := uuid.New(), uuid.New()
+	for _, user := range []uuid.UUID{source, target} {
+		seedUser(t, st, pool, user)
+		_, err := pool.Exec(ctx, `INSERT INTO nutrition_recognition_memory (user_id,label,language,food_id,quantity,unit)
+			VALUES ($1,$2,'en',$3,50,'g')`, user, user.String(), uuid.New())
+		recognitionOK(t, err)
+	}
+	const rows = "SELECT count(*) FROM nutrition_recognition_memory WHERE user_id=$1"
+	merged, err := st.MergeUsers(ctx, source, target, false)
+	recognitionOK(t, err)
+	reported := false
+	for _, table := range merged.Tables {
+		if table.Table == "nutrition_recognition_memory" {
+			reported = table.Moved == 0 && table.Dropped == 1
+		}
+	}
+	if !reported {
+		t.Fatal("merge report did not disclose the dropped memory row")
+	}
+	if count(t, pool, rows, source) != 0 || count(t, pool, rows, target) != 1 {
+		t.Fatal("merge transferred or retained the source's recognition memory")
+	}
+	recognitionOK(t, st.DeleteUser(ctx, target))
+	if count(t, pool, rows, target) != 0 {
+		t.Fatal("recognition memory survived account deletion")
+	}
+	if got := count(t, pool, `SELECT count(*) FROM information_schema.columns
+		WHERE table_schema='public' AND table_name='nutrition_recognition_correction_rates'
+		AND column_name IN ('day','label','language','outcome','count')`); got != 5 {
+		t.Fatalf("correction rates have %d expected columns", got)
+	}
+	if got := count(t, pool, `SELECT count(*) FROM information_schema.columns
+		WHERE table_schema='public' AND table_name='nutrition_recognition_correction_rates'`); got != 5 {
+		t.Fatal("correction rates have unexpected columns")
 	}
 }

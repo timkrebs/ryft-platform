@@ -75,11 +75,29 @@ func enrichFoodSearch(ctx context.Context, tx pgx.Tx, user uuid.UUID, page []mod
 			lastPortions = append(lastPortions, p.last.Portion.String())
 		}
 	}
+	if err := loadFoodSelectionData(ctx, tx, ids, lastPortions, recognition != nil, food); err != nil {
+		return err
+	}
+	for i, row := range page {
+		f := food[row.ID]
+		f.Density = preferences[row.ID].density
+		addFoodSelections(f, preferences[row.ID], q.Language)
+		page[i] = f.FoodSummary
+	}
+	if recognition != nil {
+		return recognitionMatchEvidence(ctx, tx, q, page, food, preferences, recognition)
+	}
+	return nil
+}
+
+// loadFoodSelectionData fills the catalog inputs used for portion previews.
+func loadFoodSelectionData(ctx context.Context, tx pgx.Tx, ids, lastPortions []string, allPortions bool,
+	food map[uuid.UUID]*model.FoodDetail) error {
 	batch := &pgx.Batch{}
 	batch.Queue(`SELECT p.food_id,`+foodPortionFields+`
 		FROM nutrition.portions p WHERE p.food_id=ANY($1::text[]::uuid[])
 			AND ($3 OR p.is_default OR p.id=ANY($2::text[]::uuid[]))
-		ORDER BY p.food_id,p.sort_order,p.label,p.id`, ids, lastPortions, recognition != nil).Query(func(rows pgx.Rows) error {
+		ORDER BY p.food_id,p.sort_order,p.label,p.id`, ids, lastPortions, allPortions).Query(func(rows pgx.Rows) error {
 		for rows.Next() {
 			var id uuid.UUID
 			var portion model.FoodPortion
@@ -103,19 +121,7 @@ func enrichFoodSearch(ctx context.Context, tx pgx.Tx, user uuid.UUID, page []mod
 		}
 		return rows.Err()
 	})
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return err
-	}
-	for i, row := range page {
-		f := food[row.ID]
-		f.Density = preferences[row.ID].density
-		addFoodSelections(f, preferences[row.ID], q.Language)
-		page[i] = f.FoodSummary
-	}
-	if recognition != nil {
-		return recognitionMatchEvidence(ctx, tx, q, page, food, preferences, recognition)
-	}
-	return nil
+	return tx.SendBatch(ctx, batch).Close()
 }
 
 // PutFoodFavorite is idempotent and only accepts an active food visible to the owner.

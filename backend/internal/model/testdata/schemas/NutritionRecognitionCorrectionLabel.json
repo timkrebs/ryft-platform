@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "counts": {
+      "$ref": "NutritionRecognitionCorrectionCounts"
+    },
+    "label": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "counts",
+    "label",
+    "language"
+  ],
+  "title": "NutritionRecognitionCorrectionLabel",
+  "type": "object"
+}

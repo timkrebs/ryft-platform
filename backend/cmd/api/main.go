@@ -21,6 +21,7 @@ import (
 	"github.com/timkrebs/ryft/internal/eventbus"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/ratelimit"
@@ -346,6 +347,7 @@ func newMux(h *handler, o muxOptions) http.Handler {
 	h.hydrationRoutes(api)
 	api.HandleFunc("GET "+recognitionDraftPath, h.getRecognition)
 	api.HandleFunc("DELETE "+recognitionDraftPath, h.deleteRecognition)
+	api.HandleFunc("DELETE "+recognitionMemoryPath, h.deleteRecognitionMemory)
 	api.HandleFunc("POST "+recognitionDraftPath+"/confirm", h.confirmRecognition)
 	h.coachingRoutes(api)
 	h.recoveryRoutes(api)
@@ -532,6 +534,21 @@ func (h *handler) serveUser(w http.ResponseWriter, r *http.Request, u model.User
 		return
 	}
 	u.AIConsents = choices
+	all, err := h.st.Flags(r.Context())
+	if err != nil {
+		httpx.Fail(w, r, err)
+		return
+	}
+	if flags.Enabled(all, model.FlagNutritionRecognitionMemory, u.ID) {
+		enabled, err := h.st.RecognitionMemoryEnabled(r.Context(), u.ID)
+		if err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		u.RecognitionMemory = &model.RecognitionMemorySetting{
+			Enabled: enabled, Applies: h.photoPolicy().AIGranted(choices[model.AIPurposeMealPhoto]),
+		}
+	}
 	httpx.WriteJSON(w, 200, u)
 }
 
@@ -625,6 +642,21 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current := userOf(r)
+	if !p.RecognitionMemory.IsZero() {
+		all, err := h.st.Flags(r.Context())
+		if err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		if !flags.Enabled(all, model.FlagNutritionRecognitionMemory, current.ID) {
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "recognition memory is unavailable")
+			return
+		}
+		if p.RecognitionMemory.Enabled == nil {
+			httpx.WriteError(w, http.StatusUnprocessableEntity, "recognition_memory.enabled is required")
+			return
+		}
+	}
 	namesProfileBody := h.profilePolicy()
 	if p.SetsProfileBody() && (current.Consent == nil || !namesProfileBody(current.Consent.PolicyVersion)) {
 		profileConsentRequired(w, r)

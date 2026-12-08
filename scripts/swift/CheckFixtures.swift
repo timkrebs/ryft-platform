@@ -218,14 +218,22 @@ print("✓ every brief fixture of docs/API.md decodes with the mirror")
 
 // ---- D370–D374: meal recognition from a photo and the AI consent per purpose ----
 
-// GET /v1/me: the doc's example carries "ai_consents": null (every server today), which the mirror reads as nil; the same body with the map decodes.
-let userRaw = String(data: data("user.json"), encoding: .utf8)!
+// The current example has the meal-photo choice and recognition memory setting.
 let meToday = decodeFixture(User.self, "user.json")
-expect(userRaw.contains("\"ai_consents\": null") && meToday.aiConsents == nil, "user: ai_consents is null today and reads as nil")
+expect(meToday.aiConsents?["meal_photo"]?.revision == "Yq3v9TzKmP2w" &&
+       meToday.aiConsents?["meal_photo"]?.choice == nil, "user: the meal-photo choice is unasked and has a revision")
+expect(meToday.recognitionMemory?.enabled == true && meToday.recognitionMemory?.applies == false,
+       "user: learning defaults on and needs meal-photo consent")
 expect(meToday.aiConsent == nil && meToday.aiConsentRevision == nil, "user: ai_consent and its revision are null until C2")
-let mapJSON = "{\"coach\": {\"choice\": \"granted\", \"policy_version\": \"2027-01-15\", \"decided_at\": \"2027-01-18T07:12:30Z\", \"revision\": \"Yq3v9TzKmP2w\"}, \"meal_photo\": {\"choice\": null, \"policy_version\": null, \"decided_at\": null, \"revision\": \"Kd82nQp4WxT7\"}, \"a_later_purpose\": {\"choice\": \"later_choice\", \"policy_version\": \"2027-01-15\", \"decided_at\": \"2027-01-18T07:12:30Z\", \"revision\": \"x\"}}"
-let withMap = userRaw.replacingOccurrences(of: "\"ai_consents\": null", with: "\"ai_consents\": " + mapJSON)
-let meMap = decodeFixture(User.self, "user with ai_consents", from: Data(withMap.utf8))
+var userJSON = object(data("user.json"))
+userJSON["ai_consents"] = NSNull()
+userJSON.removeValue(forKey: "recognition_memory")
+let olderUser = decodeFixture(User.self, "older user", from: try! JSONSerialization.data(withJSONObject: userJSON))
+expect(olderUser.aiConsents == nil && olderUser.recognitionMemory == nil, "older user: null AI consents and absent memory still decode")
+let mapJSON = #"{"coach": {"choice": "granted", "policy_version": "2027-01-15", "decided_at": "2027-01-18T07:12:30Z", "revision": "Yq3v9TzKmP2w"}, "meal_photo": {"choice": null, "policy_version": null, "decided_at": null, "revision": "Kd82nQp4WxT7"}, "a_later_purpose": {"choice": "later_choice", "policy_version": "2027-01-15", "decided_at": "2027-01-18T07:12:30Z", "revision": "x"}}"#
+userJSON["ai_consents"] = object(Data(mapJSON.utf8))
+let withMap = try! JSONSerialization.data(withJSONObject: userJSON)
+let meMap = decodeFixture(User.self, "user with ai_consents", from: withMap)
 expect(meMap.aiConsents?.count == 3 && meMap.aiConsents?["coach"]?.choice == .granted && meMap.aiConsents?["coach"]?.revision == "Yq3v9TzKmP2w", "user: the coach entry (dictionary keys are not converted)")
 expect(meMap.aiConsents?["meal_photo"]?.choice == nil && meMap.aiConsents?["meal_photo"]?.policyVersion == nil && meMap.aiConsents?["meal_photo"]?.decidedAt == nil && meMap.aiConsents?["meal_photo"]?.revision == "Kd82nQp4WxT7", "user: meal_photo never asked: a null choice and a revision")
 expect(meMap.aiConsents?["a_later_purpose"]?.choice?.rawValue == "later_choice", "user: an unknown purpose and an unknown choice still decode")
@@ -355,3 +363,20 @@ expect(NSDictionary(dictionary: canonical(confirmSent) as! [String: Any]).isEqua
 expect(((confirmSent["items"] as! [[String: Any]])[1])["draft_item_id"] == nil && confirmSent["consumed_at"] == nil, "confirm: nothing optional is sent that the user did not set")
 print("✓ NutritionRecognitionImagePost and NutritionRecognitionConfirm encode to the doc's bodies")
 print("✓ the AI consent per purpose and meal recognition ← the examples")
+
+let personal = decodeFixture(NutritionRecognitionCandidate.self, "personal_match.json")
+expect(personal.matchBasis == [.personal, .name] && personal.matchConfidence == .high &&
+       personal.proposedPortion?.quantity == 140, "personal match: saved amount and catalog evidence")
+
+let memoryPatch = UserPatch(recognitionMemory: RecognitionMemoryPatch(enabled: false))
+expect(NSDictionary(dictionary: object(try! recEncoder.encode(memoryPatch))).isEqual(to: object(data("memory_patch.json"))),
+       "memory patch: the Swift body matches the documented switch")
+
+struct EmptyMealFixture: Decodable {}
+let memoryExport = decodeFixture(NutritionMealExportPage<EmptyMealFixture>.self, "memory_export.json")
+expect(memoryExport.recognitionMemory?.first?.foodId == personal.foodId &&
+       memoryExport.recognitionMemory?.first?.timesChosen == 2, "export: the remembered selection is present")
+let corrections = decodeFixture(NutritionRecognitionCorrections.self, "correction_rates.json")
+expect(corrections.totals.kept == 19 && corrections.totals.removed == nil &&
+       corrections.labels.first?.counts.foodChanged == 5, "corrections: disclosed and suppressed counts")
+print("✓ recognition memory settings, candidate, export and correction rates")

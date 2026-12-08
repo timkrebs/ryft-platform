@@ -75,7 +75,18 @@ func (s *Store) CleanUpRecognition(ctx context.Context, now time.Time) (CleanUpR
 		out.DeletedAttempts = tag.RowsAffected()
 		return err
 	})
-	return out, errors.Join(spendErr, repairErr, err)
+	// D399: each retention delete commits independently of recognition work and
+	// avoids holding memory locks while waiting for shared rate rows.
+	_, memoryErr := s.pool.Exec(ctx, `WITH expired AS MATERIALIZED (
+		SELECT user_id,label,language FROM nutrition_recognition_memory
+		WHERE last_chosen_at <= ($1::timestamptz AT TIME ZONE 'UTC' - interval '12 months') AT TIME ZONE 'UTC'
+		FOR UPDATE SKIP LOCKED
+	)
+	DELETE FROM nutrition_recognition_memory m USING expired e
+	WHERE m.user_id=e.user_id AND m.label=e.label AND m.language=e.language`, now)
+	_, ratesErr := s.pool.Exec(ctx, `DELETE FROM nutrition_recognition_correction_rates WHERE day<$1::date`,
+		now.UTC().AddDate(0, 0, -400).Format(time.DateOnly))
+	return out, errors.Join(spendErr, repairErr, err, memoryErr, ratesErr)
 }
 
 // Sweep commits before repair takes account locks. A second tick can see the
@@ -173,6 +184,7 @@ type RecognitionExport struct {
 	AIConsentHistory []AIConsentChoiceExport                `json:"ai_consent_history"`
 	Quota            []RecognitionQuotaExport               `json:"quota"`
 	Usage            []RecognitionUsageExport               `json:"usage"`
+	Memory           []model.RecognitionMemoryRow           `json:"memory"`
 	Retention        []RecognitionRetention                 `json:"retention"`
 }
 
@@ -196,6 +208,7 @@ func (s *Store) RecognitionExport(ctx context.Context, user uuid.UUID, now time.
 			{Category: "admission echoes", Retention: "up to 24 hours after admission"},
 			{Category: "admission keys", Retention: "7 days after draft creation or, without a draft, after admission"},
 			{Category: "daily quota", Retention: "2 days"},
+			{Category: "recognition memory", Retention: "12 months after last use"},
 			{Category: "AI consent choices and usage counters", Retention: "until account deletion"},
 		},
 	}
@@ -244,6 +257,10 @@ func (s *Store) RecognitionExport(ctx context.Context, user uuid.UUID, now time.
 		}
 		out.Usage, err = collectRecognitionExport(ctx, tx, user, `SELECT month::text,calls,input_tokens,output_tokens,cost_micro_usd
 			FROM nutrition_recognition_usage WHERE user_id=$1 ORDER BY month`, pgx.RowToStructByPos[RecognitionUsageExport])
+		if err != nil {
+			return err
+		}
+		out.Memory, err = exportRecognitionMemory(ctx, tx, user)
 		return err
 	})
 	return out, err

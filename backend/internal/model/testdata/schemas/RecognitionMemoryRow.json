@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "food_id": {
+      "format": "uuid",
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "language": {
+      "type": "string"
+    },
+    "last_chosen_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "portion_id": {
+      "format": "uuid",
+      "nullable": true,
+      "type": "string"
+    },
+    "quantity": {
+      "type": "number"
+    },
+    "times_chosen": {
+      "type": "integer"
+    },
+    "unit": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "created_at",
+    "food_id",
+    "label",
+    "language",
+    "last_chosen_at",
+    "portion_id",
+    "quantity",
+    "times_chosen",
+    "unit"
+  ],
+  "title": "RecognitionMemoryRow",
+  "type": "object"
+}

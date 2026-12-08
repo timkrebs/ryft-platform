@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -164,7 +165,12 @@ func (h *handler) confirmRecognition(w http.ResponseWriter, r *http.Request) {
 			return store.RequireRecognitionHealth(ctx, tx, u.ID, h.beta.PrivacyPolicyVersion)
 		}
 	}
-	meal, created, err := h.st.ConfirmRecognitionItems(ctx, u.ID, id, body, time.Now(), health)
+	var memory *store.RecognitionPolicy
+	if flags.Enabled(all, model.FlagNutritionRecognitionMemory, u.ID) {
+		policy := h.photoPolicy()
+		memory = &policy
+	}
+	meal, created, err := h.st.ConfirmRecognitionItems(ctx, u.ID, id, body, time.Now(), health, memory)
 	if err != nil {
 		h.photoError(w, r, err)
 		return
@@ -218,4 +224,33 @@ func (a admin) recognitionExport(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.WriteJSON(w, http.StatusOK, export)
+}
+
+const recognitionMemoryPath = "/v1/nutrition/recognition/memory"
+
+func (h *handler) deleteRecognitionMemory(w http.ResponseWriter, r *http.Request) {
+	if err := h.st.EraseRecognitionMemory(r.Context(), userOf(r).ID); err != nil {
+		h.photoError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a admin) recognitionCorrections(w http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	from, fromErr := time.Parse(time.DateOnly, q.Get("from"))
+	to, toErr := time.Parse(time.DateOnly, q.Get("to"))
+	if err != nil || len(q) != 2 || len(q["from"]) != 1 || len(q["to"]) != 1 ||
+		fromErr != nil || toErr != nil || from.Format(time.DateOnly) != q.Get("from") || to.Format(time.DateOnly) != q.Get("to") ||
+		from.Year() < 1 || to.Before(from) || to.Sub(from) >= 90*24*time.Hour {
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "from and to must cover 1 to 90 UTC dates")
+		return
+	}
+	out, err := a.h.st.RecognitionCorrections(r.Context(), from, to)
+	if err != nil {
+		httpx.WriteError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.WriteJSON(w, http.StatusOK, out)
 }

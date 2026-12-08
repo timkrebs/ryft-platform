@@ -1,0 +1,29 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "type": "string"
+    },
+    "labels": {
+      "items": {
+        "$ref": "NutritionRecognitionCorrectionLabel"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "to": {
+      "type": "string"
+    },
+    "totals": {
+      "$ref": "NutritionRecognitionCorrectionCounts"
+    }
+  },
+  "required": [
+    "from",
+    "labels",
+    "to",
+    "totals"
+  ],
+  "title": "NutritionRecognitionCorrections",
+  "type": "object"
+}

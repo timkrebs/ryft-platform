@@ -12672,3 +12672,77 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   was refused. The existing conditional edit and tag delete checks still reject stale revisions. The account
   retains its sequence, eligibility and revision floor until account deletion, so the existing merge guard
   continues to apply after pruning.
+
+## D397 — Meal photo recognition memory and correction rates (owner, 2026-12-08)
+
+- **Decision.** Remember each account's meal-photo corrections and count daily outcomes across accounts.
+  Synonyms, portion defaults, prompt changes, evaluation sets and photo donations are outside this scope.
+
+## D398 — Learn from my corrections (owner, 2026-12-08)
+
+- **Decision.** Give recognition memory its own switch, enabled by default for accounts with a current
+  `meal_photo` AI grant. Use and write memory only with current health-data consent as well.
+- **Open.** Counsel must decide whether Art. 9 GDPR permits the default or requires opt-in. The
+  `nutrition.recognition_memory` flag stays off pending that answer and an approved privacy disclosure.
+
+## D399 — Recognition memory and correction rate retention (owner, 2026-12-08)
+
+- **Decision.** Delete memory rows 12 months after their last use and rate rows after 400 days. Run both
+  retention deletes in the existing recognition cleanup.
+
+## D400 — Store the recognition memory switch on the account (2026-12-08)
+
+- **Decision.** `users.recognition_memory_enabled` is nullable. NULL follows the server default so a later
+  change to that default preserves explicit account choices without a data migration.
+
+## D401 — Measure corrections against the first proposed selection (2026-12-08)
+
+- **Decision.** Join confirmed selections to draft items by `draft_item_id` and compare against candidate zero.
+  Matching food, quantity, unit and portion is `kept`. Another food, including a selection for an unmatched
+  draft item, is `food_changed`. The same food with a different or previously missing amount is
+  `amount_changed`. An unreferenced draft item is `removed`. A new item is `added` under its canonical
+  catalog name; a food the account created itself is counted under the empty label, so no user-written
+  text reaches the counters (lead's review). Normalise all labels with the catalog's normaliser and use the draft language for every outcome.
+- **Consequences.** A confirm counts once in its transaction. A replay returns the meal without counting again.
+
+## D402 — Save and refresh corrected catalog selections (2026-12-08)
+
+- **Decision.** Upsert changed foods and amounts by account, normalised label and language with the confirmed
+  catalog selection. Keep the row's creation time and advance its choice count and last-use time. Labels that
+  normalise to an empty key have no personal match. A retained personal match refreshes an existing row for that
+  food, including when a retired portion used the model amount. A replay or a retained stale draft cannot
+  recreate an erased row. The switch, consents, memory writes and erasure use the account's existing apply lock.
+
+## D403 — Rank the remembered food before catalog search matches (2026-12-08)
+
+- **Decision.** Load the draft's memory keys together. Put an eligible remembered food first with `personal`
+  and any existing search evidence, high confidence and a catalog preview of the saved selection. Keep up to
+  five unique candidates. Use the model amount when the saved amount no longer converts. Prune memory for
+  missing, retired or inaccessible foods when encountered.
+
+## D404 — Keep erasure and account access available outside rollout (2026-12-08)
+
+- **Decision.** The owner erase route returns `204` even with the rollout, beta admission or either consent off.
+  Disabling the switch and withdrawing either consent erase the rows in the same transaction. Account deletion
+  cascades, including for a merge source. The target's memory remains with the target.
+- **Access.** Include memory in the operator's recognition export and on the first page of the account's
+  nutrition export. That page already provides owner access to saved diary data and favourites under the
+  account rights flow. Use the same snapshot and access rules. Drafts remain in the operator export.
+
+## D405 — Suppress small cells in correction rate reads (2026-12-08)
+
+- **Decision.** The counters have no account key. Require the admin key and aggregate an inclusive window of
+  1–90 UTC dates. Each total or label-language outcome under five is null, and an entirely suppressed
+  label-language group is omitted.
+- **Residual risk.** A rare label associated with a known person may still be recognisable. Two overlapping
+  windows (or a total minus the disclosed labels) can be differenced to recover a suppressed small cell, so
+  the threshold is a guard on the route, not anonymisation of the table. Access is limited to operators with
+  the key, who could read the table anyway; the counters carry no account key and no user-written text (D401).
+
+## D406 — Ship the memory flag off (2026-12-08)
+
+- **Decision.** Migration 0105 seeds the flag disabled with an empty allow-list, using the meal-photo alpha
+  allow-list rollout convention. With the account's flag off, omit the profile setting, reject edits to it
+  with `422`, keep ordinary catalog ranking and write neither memory nor correction rates. The erasure and
+  access exports stay available. With the flag on, count outcomes even when the account's personal learning
+  switch is off.

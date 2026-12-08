@@ -153,6 +153,9 @@ func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 		if _, err := tx.Exec(ctx, bumpConsentRev, userID); err != nil {
 			return err
 		}
+		if err := eraseRecognitionMemory(ctx, tx, userID); err != nil {
+			return err
+		}
 		// With no grant to update, the withdrawal trigger cannot erase a
 		// legacy draft that survived an earlier withdrawal.
 		if revoked.RowsAffected() == 0 {

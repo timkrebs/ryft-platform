@@ -11,6 +11,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/aigateway"
 	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/mealphoto"
 	"github.com/timkrebs/ryft/internal/metrics"
@@ -194,29 +195,77 @@ func (h *handler) matchPhotoItems(ctx context.Context, a store.RecognitionAdmiss
 	if a.Market != nil {
 		market = *a.Market
 	}
-	for _, item := range answer {
+	labels := make([]string, len(answer))
+	for i, item := range answer {
+		labels[i] = nutrition.Normalize(item.Label)
+	}
+	all, err := h.st.Flags(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var remembered map[string]store.RecognitionMemoryMatch
+	if flags.Enabled(all, model.FlagNutritionRecognitionMemory, a.UserID) {
+		// The memory only reorders candidates: a failed read leaves the
+		// catalog's order instead of failing the draft.
+		if remembered, err = h.st.RecognitionMemoryMatches(ctx, a.UserID, h.photoPolicy(), *a.Language, labels); err != nil {
+			h.log.Warn("meal photo memory read failed")
+			remembered = nil
+		}
+	}
+	for i, item := range answer {
 		line := model.NutritionRecognitionItem{ID: uuid.New(), Label: item.Label, Kind: item.Kind, Quantity: item.Quantity,
 			Unit: item.Unit, Assumptions: item.Assumptions, Alternatives: item.Alternatives,
 			RecognitionConfidence: item.RecognitionConfidence, PortionConfidence: item.PortionConfidence,
 			Candidates: []model.NutritionRecognitionCandidate{}}
-		if nutrition.Normalize(item.Label) != "" {
+		label := labels[i]
+		if label != "" {
 			matches, err := h.st.SearchRecognitionFoods(ctx, a.UserID, model.FoodSearch{Query: item.Label, Language: *a.Language, Market: market, Limit: 5})
 			if err != nil {
 				return nil, err
 			}
-			for _, match := range matches {
-				candidate := model.NutritionRecognitionCandidate{FoodID: match.Food.ID, Name: match.Food.Name, Brand: match.Food.Brand,
-					MatchConfidence: photoMatchConfidence(nutrition.Normalize(item.Label), match.Normalized, match.Alternate), MatchBasis: match.Basis}
-				if item.Quantity != nil && item.Unit != nil {
-					q, unit := photoMeasure(*item.Quantity, *item.Unit)
-					candidate.ProposedPortion = nutrition.RecognitionPortion(match.Food, q, unit, *a.Language)
-				}
-				line.Candidates = append(line.Candidates, candidate)
-			}
+			line.Candidates = photoCandidates(item, label, *a.Language, matches, remembered[label])
 		}
 		out = append(out, line)
 	}
 	return out, nil
+}
+
+// photoCandidates promotes the remembered selection before the search results (D403).
+func photoCandidates(item mealphoto.Item, label, language string, matches []store.RecognitionFoodMatch,
+	memory store.RecognitionMemoryMatch) []model.NutritionRecognitionCandidate {
+	candidates := make([]model.NutritionRecognitionCandidate, 0, 5)
+	if memory.Food != nil {
+		f := *memory.Food
+		candidate := model.NutritionRecognitionCandidate{FoodID: f.ID, Name: f.Name, Brand: f.Brand, MatchConfidence: "high",
+			MatchBasis:      []string{model.RecognitionMatchPersonal},
+			ProposedPortion: nutrition.RecognitionSavedPortion(f, memory.Quantity, memory.Unit, language, memory.PortionID)}
+		if candidate.ProposedPortion == nil {
+			candidate.ProposedPortion = photoModelPortion(f, item, language)
+		}
+		candidates = append(candidates, candidate)
+	}
+	for _, match := range matches {
+		f := match.Food
+		if memory.Food != nil && f.ID == memory.Food.ID {
+			candidates[0].Name = f.Name
+			candidates[0].MatchBasis = append(candidates[0].MatchBasis, match.Basis...)
+			continue
+		}
+		if len(candidates) < 5 {
+			candidates = append(candidates, model.NutritionRecognitionCandidate{FoodID: f.ID, Name: f.Name, Brand: f.Brand,
+				MatchConfidence: photoMatchConfidence(label, match.Normalized, match.Alternate), MatchBasis: match.Basis,
+				ProposedPortion: photoModelPortion(f, item, language)})
+		}
+	}
+	return candidates
+}
+
+func photoModelPortion(food model.FoodDetail, item mealphoto.Item, language string) *model.FoodPortionSelection {
+	if item.Quantity == nil || item.Unit == nil {
+		return nil
+	}
+	q, unit := photoMeasure(*item.Quantity, *item.Unit)
+	return nutrition.RecognitionPortion(food, q, unit, language)
 }
 
 func (h *handler) finishPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, draft model.NutritionRecognitionDraft) {

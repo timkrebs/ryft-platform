@@ -19,6 +19,13 @@
       "format": "uuid",
       "nullable": true,
       "type": "string"
+    },
+    "recognition_memory": {
+      "items": {
+        "$ref": "RecognitionMemoryRow"
+      },
+      "nullable": true,
+      "type": "array"
     }
   },
   "required": [

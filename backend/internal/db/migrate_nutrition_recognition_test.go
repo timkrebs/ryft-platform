@@ -18,6 +18,10 @@ func TestMigrateNutritionRecognition(t *testing.T) {
 		FROM feature_flags WHERE key = 'nutrition.recognition'`) {
 		t.Fatal("recognition must ship enabled at 0% with an empty allow-list")
 	}
+	if !scalar[bool](t, pool, `SELECT NOT enabled AND rollout_pct = 0 AND cardinality(allow_user_ids) = 0
+		FROM feature_flags WHERE key = 'nutrition.recognition_memory'`) {
+		t.Fatal("recognition memory must ship disabled with an empty allow-list")
+	}
 	if _, err := pool.Exec(ctx, `UPDATE feature_flags SET allow_user_ids = ARRAY[$1::uuid]
 		WHERE key = 'nutrition.recognition'`, seed); err != nil {
 		t.Fatal(err)
@@ -41,6 +45,7 @@ func TestMigrateNutritionRecognition(t *testing.T) {
 	for _, table := range []string{
 		"ai_consents", "ai_consent_history", "nutrition_recognition_admissions", "nutrition_recognition_drafts",
 		"nutrition_recognition_quota", "nutrition_recognition_usage", "model_spend_monthly", "model_spend_attempts",
+		"nutrition_recognition_memory", "nutrition_recognition_correction_rates",
 	} {
 		table = "public." + table
 		if !scalar[bool](t, pool, `SELECT relrowsecurity FROM pg_class WHERE oid = $1::regclass`, table) {

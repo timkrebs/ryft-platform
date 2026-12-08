@@ -63,6 +63,10 @@
       "nullable": true,
       "type": "string"
     },
+    "recognition_memory": {
+      "$ref": "RecognitionMemorySetting",
+      "nullable": true
+    },
     "sex": {
       "nullable": true,
       "type": "string"
