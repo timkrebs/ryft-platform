@@ -82,6 +82,8 @@ for name, examples in memory.items():
     if len(examples) != 1:
         sys.exit("docs/API.md: want one %s example, found %d" % (name, len(examples)))
     open(os.path.join(out, name + ".json"), "w").write(examples[0])
+if '"recognition_correction_contributions"' not in memory["memory_export"][0]:
+    sys.exit("docs/API.md: the recognition memory export example must include correction contributions")
 PY
 echo "→ the daily brief's examples (offline)"
 mkdir "$WORK/fixtures"

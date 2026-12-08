@@ -45,6 +45,14 @@ type RecognitionMemoryRow struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
+// RecognitionCorrectionContribution is the account's contribution to one open-week cell.
+type RecognitionCorrectionContribution struct {
+	WeekStart string `json:"week_start"`
+	Label     string `json:"label"`
+	Language  string `json:"language"`
+	Outcome   string `json:"outcome"`
+}
+
 // NutritionRecognitionCorrectionCounts reports a count of distinct contributors per outcome.
 // A nil count is below the disclosure threshold.
 type NutritionRecognitionCorrectionCounts struct {

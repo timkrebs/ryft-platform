@@ -12725,11 +12725,11 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 ## D404 — Keep erasure and account access available outside rollout (2026-12-08)
 
 - **Decision.** The owner erase route returns `204` even with the rollout, beta admission or either consent off.
-  The erase route and opt-out delete the rows and remove personal candidates from open drafts. The shared SQL
-  recognition eraser also deletes memory and advances the revision on either consent withdrawal, including
-  when the previous API serves the request. Account deletion cascades, including for a merge source.
-  The target's memory remains with the target.
-- **Access.** Include memory in the operator's recognition export and on the first page of the account's
+  The shared SQL eraser deletes memory, advances the revision, redacts ready drafts and removes the account's
+  open-week contributions with their count adjustments. The erase route, opt-out, either consent withdrawal,
+  account deletion and merge source all use it. The contributor foreign key restricts account deletion until
+  erasure has adjusted the rates. The merge target keeps its own memory and contributions.
+- **Access.** Include memory and open-week contributions in the operator's recognition export and on the first page of the account's
   nutrition export. That page already provides owner access to saved diary data and favourites under the
   account rights flow. Use the same snapshot and access rules. Drafts remain in the operator export.
 
@@ -12738,26 +12738,30 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Decision.** The key-only admin route serves fixed Monday through Sunday UTC buckets after finalization.
   Use the chosen public catalog food's UUID or the fixed `other` bucket for unmatched, removed, added and
   account-created items. Keep the draft language and outcome. Count distinct accounts, once per cell.
-- **Disclosure.** Cells below five and missing cells are null. Omit groups and weeks with no disclosed cells.
-  The API exposes no totals from which a hidden cell could be calculated. The temporary per-cell contributor
-  hashes use a new salt each week and are deleted with the salt at finalization (D409).
+- **Disclosure.** Require at least 20 distinct accounts that contributed while eligible to learn in the
+  week. A cell is null when its count is under 5, when the complement within the week's contributors is
+  under 5, or when the cell is missing. Omit groups and weeks with no disclosed cells. The API exposes
+  neither the weekly population nor totals by outcome.
 
 ## D406 — Ship the memory flag off (2026-12-08)
 
 - **Decision.** Migration 0105 seeds the flag disabled with an empty allow-list, using the meal-photo alpha
   allow-list rollout convention. With the account's flag off, omit the profile setting, reject edits to it
   with `422`, keep ordinary catalog ranking and write neither memory nor correction rates. The erasure and
-  access exports stay available. The confirm checks the account's rollout under a shared flag row lock.
-  Both grants and the enabled learning switch are required to write memory or rates.
+  access exports stay available. Draft persistence and confirm take the shared flag row lock under the
+  account's apply lock. Draft persistence rechecks access before saving personal candidates. Loss of
+  access uses the ordinary catalog candidates. Both grants and the enabled learning switch are required
+  to write memory or rates.
 
 
 ## D407 — Capture the memory revision when the photo is admitted (2026-12-08)
 
 - **Decision.** Store the account revision on the admission and carry it into the draft. A missing revision
-  from an admission or draft created by an older API is stale. Persist the ordinary candidates after
-  redaction if the draft's revision differs. A stale draft saves the meal without writing memory or rates.
-- **Erasure.** Use the same SQL redaction for open drafts and in-flight answers so erasure removes the saved
-  selection and amount together. The shared consent eraser calls the memory eraser before clearing admissions.
+  from an admission or draft created by an older API is stale. Persist the ordinary catalog candidates if the
+  draft's revision differs. A stale draft saves the meal without writing memory or rates.
+- **Erasure.** SQL redaction removes the saved selection and amount from already stored ready drafts. It
+  also handles in-flight answers without an ordinary candidate list. The shared consent eraser calls the
+  memory eraser before clearing admissions.
 
 ## D408 — Key rate cells by public food UUID (2026-12-08)
 
@@ -12767,9 +12771,10 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
 ## D409 — Finalize correction weeks in the cleanup tick (2026-12-08)
 
-- **Decision.** Generate a random salt for each active week and hash the account and cell with that salt.
-  A confirm locks the week row in shared mode. Cleanup clears the salt and deletes the contributor set in
-  the same transaction. Finalized weeks accept no further contributions.
+- **Decision.** Keep one account ID per cell in open weeks. A confirm holds the week row in shared mode.
+  Erasure and cleanup take conflicting week locks in ascending order. Cleanup records the distinct account
+  population, timestamps finalization and deletes the contributor set in one transaction. Finalized weeks
+  accept no further contributions.
 - **Compatibility.** Add `weeks` to the admin response. The top-level bounds and labels mirror the latest
   disclosed week. Serve the previous calendar week's bounds with empty arrays when there is no disclosure.
   Keep the existing `totals` keys with null values and refuse query parameters.
@@ -12778,3 +12783,14 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
 - **Decision.** Give the optional rollout and memory lookup 300 ms together within the photo answer budget.
   Failure or expiry of that budget leaves ordinary catalog matching and draft persistence available.
+
+## D411 — Carry recognition erasures through a database restore (2026-12-08)
+
+- **Decision.** Export account learning settings and memory revisions with writes closed before restore.
+  After reimporting `deleted_users`, replay the eraser for every restored account whose live revision was
+  newer or whose setting changed. Carry the live setting forward and advance the revision above both
+  copies. Account-deletion reconciliation handles tombstoned accounts. Rows present on only one side
+  need no snapshot reconciliation.
+- **Fallback.** An empty snapshot erases memory and open-week contributions, adjusts their counts, redacts
+  ready drafts and advances every restored account's memory revision. Reopen traffic after the repair
+  commits and the other restore steps finish.

@@ -376,6 +376,11 @@ struct EmptyMealFixture: Decodable {}
 let memoryExport = decodeFixture(NutritionMealExportPage<EmptyMealFixture>.self, "memory_export.json")
 expect(memoryExport.recognitionMemory?.first?.foodId == personal.foodId &&
        memoryExport.recognitionMemory?.first?.timesChosen == 2, "export: the remembered selection is present")
+let contribution = memoryExport.recognitionCorrectionContributions?.first
+expect(memoryExport.recognitionCorrectionContributions?.count == 1 &&
+       contribution?.weekStart == "2026-12-07" && contribution?.label == personal.foodId.uuidString.lowercased() &&
+       contribution?.language == "de-DE" && contribution?.outcome == "food_changed",
+       "export: the open-week correction contribution is present")
 let corrections = decodeFixture(NutritionRecognitionCorrections.self, "correction_rates.json")
 expect(corrections.totals.kept == nil && corrections.totals.removed == nil &&
        corrections.labels.first?.counts.foodChanged == 5, "corrections: disclosed and suppressed counts")

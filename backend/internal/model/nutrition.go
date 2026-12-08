@@ -275,10 +275,11 @@ type NutritionFavorite struct {
 // NutritionMealExportPage returns stored diary snapshots and a stable page cursor.
 // Favorites is present (possibly empty) on the first page only and omitted on later pages.
 type NutritionMealExportPage struct {
-	Meals             []NutritionMeal        `json:"meals"`
-	NextAfter         *uuid.UUID             `json:"next_after"`
-	Favorites         []NutritionFavorite    `json:"favorites,omitzero"` // nil (later pages) is omitted, [] is sent
-	RecognitionMemory []RecognitionMemoryRow `json:"recognition_memory,omitzero"`
+	Meals                              []NutritionMeal                     `json:"meals"`
+	NextAfter                          *uuid.UUID                          `json:"next_after"`
+	Favorites                          []NutritionFavorite                 `json:"favorites,omitzero"` // nil (later pages) is omitted, [] is sent
+	RecognitionMemory                  []RecognitionMemoryRow              `json:"recognition_memory,omitzero"`
+	RecognitionCorrectionContributions []RecognitionCorrectionContribution `json:"recognition_correction_contributions,omitzero"`
 }
 
 // NutritionTotal reports a known subtotal and coverage among recorded items.

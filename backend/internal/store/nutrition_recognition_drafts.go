@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -73,10 +74,38 @@ func persistRecoveredRecognitionDraft(ctx context.Context, tx pgx.Tx, a Recognit
 	}
 	timeout := "timeout"
 	d := recognitionDraftWithEchoes(model.NutritionRecognitionDraft{State: "failed", FailureReason: &timeout}, a)
-	return persistRecognitionDraft(ctx, tx, a, recognitionDraftView(d, now))
+	return persistRecognitionDraft(ctx, tx, a, recognitionDraftView(d, now), nil)
 }
 
-func persistRecognitionDraft(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, d model.NutritionRecognitionDraft) (model.NutritionRecognitionDraft, error) {
+func persistRecognitionDraft(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, d model.NutritionRecognitionDraft,
+	ordinary []model.NutritionRecognitionItem,
+) (model.NutritionRecognitionDraft, error) {
+	redact := false
+	personal := slices.ContainsFunc(d.Items, func(item model.NutritionRecognitionItem) bool {
+		return slices.ContainsFunc(item.Candidates, func(candidate model.NutritionRecognitionCandidate) bool {
+			return slices.Contains(candidate.MatchBasis, model.RecognitionMatchPersonal)
+		})
+	})
+	if personal {
+		allowed, err := lockRecognitionMemoryRollout(ctx, tx, a.UserID)
+		if err != nil {
+			return model.NutritionRecognitionDraft{}, err
+		}
+		if allowed {
+			err := tx.QueryRow(ctx, `SELECT COALESCE(recognition_memory_revision=$2::bigint,false) FROM users WHERE id=$1`,
+				a.UserID, a.memoryRevision).Scan(&allowed)
+			if err != nil {
+				return model.NutritionRecognitionDraft{}, err
+			}
+		}
+		if !allowed {
+			if ordinary != nil {
+				d.Items = ordinary
+			} else {
+				redact = true
+			}
+		}
+	}
 	items, err := json.Marshal(d.Items)
 	if err != nil {
 		return model.NutritionRecognitionDraft{}, err
@@ -89,11 +118,11 @@ func persistRecognitionDraft(ctx context.Context, tx pgx.Tx, a RecognitionAdmiss
 		(user_id, id, state, failure_reason, input_method, consumed_at, timezone, meal_type, language, items, clarifications,
 		 generated_by, model, generated_at, created_at, expires_at, recognition_memory_revision)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,
-			CASE WHEN $17::bigint = (SELECT recognition_memory_revision FROM users WHERE id=$1) THEN $10::jsonb
-			     ELSE public.redact_meal_photo_personal_candidates($10::jsonb) END,
+			CASE WHEN $18 THEN public.redact_meal_photo_personal_candidates($10::jsonb) ELSE $10::jsonb END,
 			$11::jsonb,$12,$13,$14,$15,$16,$17)
 		RETURNING `+recognitionDraftColumns, a.UserID, d.ID, d.State, d.FailureReason, d.InputMethod, d.ConsumedAt, d.Timezone,
-		d.MealType, d.Language, string(items), string(clarifications), d.GeneratedBy, d.Model, d.GeneratedAt, d.CreatedAt, d.ExpiresAt, a.memoryRevision))
+		d.MealType, d.Language, string(items), string(clarifications), d.GeneratedBy, d.Model, d.GeneratedAt, d.CreatedAt, d.ExpiresAt,
+		a.memoryRevision, redact))
 	if err != nil {
 		return out, err
 	}
@@ -168,6 +197,8 @@ type RecognitionDraftInput struct {
 	Admission RecognitionAdmission
 	Policy    RecognitionPolicy
 	Draft     model.NutritionRecognitionDraft // Only the answer fields are used.
+	// OrdinaryItems carries the same items with the original catalog ranking and amounts.
+	OrdinaryItems []model.NutritionRecognitionItem
 }
 
 // StoreRecognitionDraft accepts an answer only while both admitting grants are
@@ -198,7 +229,7 @@ func (s *Store) StoreRecognitionDraft(ctx context.Context, in RecognitionDraftIn
 		} else if !now.Before(a.AdmittedAt.Add(RecognitionBudget)) {
 			d, err = persistRecoveredRecognitionDraft(ctx, tx, a, now)
 		} else {
-			d, err = persistRecognitionDraft(ctx, tx, a, recognitionDraftWithEchoes(in.Draft, a))
+			d, err = persistRecognitionDraft(ctx, tx, a, recognitionDraftWithEchoes(in.Draft, a), in.OrdinaryItems)
 		}
 		if err != nil {
 			return err

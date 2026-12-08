@@ -57,15 +57,22 @@ func recognitionMemoryAllowed(ctx context.Context, tx pgx.Tx, user uuid.UUID, po
 	return err == nil && policy.AIGranted(ai), err
 }
 
-// recognitionConfirmMayLearn runs under the apply lock, which holds the setting
-// and consents steady. The flag row lock orders the write with operator changes (D406).
-func recognitionConfirmMayLearn(ctx context.Context, tx pgx.Tx, user, draft uuid.UUID, policy RecognitionPolicy) (bool, error) {
+// lockRecognitionMemoryRollout orders draft and confirm writes with flag changes (D406).
+// Both callers hold the account's apply lock before taking the shared flag row lock.
+func lockRecognitionMemoryRollout(ctx context.Context, tx pgx.Tx, user uuid.UUID) (bool, error) {
 	flag, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1 FOR SHARE`,
 		model.FlagNutritionRecognitionMemory))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
-	if err != nil || !flags.Enabled([]model.FeatureFlag{flag}, model.FlagNutritionRecognitionMemory, user) {
+	return err == nil && flags.Enabled([]model.FeatureFlag{flag}, model.FlagNutritionRecognitionMemory, user), err
+}
+
+// recognitionConfirmMayLearn runs under the apply lock, which holds the setting
+// and consents steady.
+func recognitionConfirmMayLearn(ctx context.Context, tx pgx.Tx, user, draft uuid.UUID, policy RecognitionPolicy) (bool, error) {
+	allowed, err := lockRecognitionMemoryRollout(ctx, tx, user)
+	if err != nil || !allowed {
 		return false, err
 	}
 	var current bool
@@ -244,8 +251,7 @@ func recognitionWeek(at time.Time) time.Time {
 	return day.AddDate(0, 0, -(int(day.Weekday())+6)%7)
 }
 
-// A week stays writable while its salt exists. The shared lock orders writes
-// against finalization, which clears the salt and removes the contributor set.
+// The shared week lock orders writes against erasure and finalization.
 func recordRecognitionRateCells(ctx context.Context, tx pgx.Tx, user uuid.UUID, week time.Time,
 	language string, foods, outcomes []string) error {
 	start := week.Format(time.DateOnly)
@@ -253,34 +259,31 @@ func recordRecognitionRateCells(ctx context.Context, tx pgx.Tx, user uuid.UUID, 
 		ON CONFLICT (week_start) DO NOTHING`, start); err != nil {
 		return err
 	}
-	var salt *uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT salt FROM nutrition_recognition_correction_weeks WHERE week_start=$1::date FOR SHARE`,
-		start).Scan(&salt)
+	var open bool
+	err := tx.QueryRow(ctx, `SELECT finalized_at IS NULL FROM nutrition_recognition_correction_weeks WHERE week_start=$1::date FOR SHARE`,
+		start).Scan(&open)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
-	if err != nil || salt == nil {
+	if err != nil || !open {
 		return err
 	}
 
 	// Only public catalog IDs and the fixed fallback can enter the rates (D408).
-	// Use a separate hash per cell so the temporary set cannot link cells.
 	_, err = tx.Exec(ctx, `WITH cells AS (
 		SELECT DISTINCT COALESCE(f.id::text, 'other') AS label, item.outcome
 		FROM unnest($3::text[],$4::text[]) AS item(id,outcome)
 		LEFT JOIN nutrition.foods f ON f.id=NULLIF(item.id, '')::uuid AND f.owner_user_id IS NULL
 	), new_contributors AS (
-		INSERT INTO nutrition_recognition_correction_contributors (week_start,label,language,outcome,contributor_hash)
-		SELECT $1::date,label,$2::text,outcome,sha256(uuid_send($5) || uuid_send($6) ||
-			convert_to(label || ':' || $2::text || ':' || outcome, 'UTF8'))
-		FROM cells
+		INSERT INTO nutrition_recognition_correction_contributors (week_start,label,language,outcome,user_id)
+		SELECT $1::date,label,$2::text,outcome,$5 FROM cells
 		ON CONFLICT DO NOTHING
 		RETURNING week_start,label,language,outcome
 	)
 	INSERT INTO nutrition_recognition_correction_rates (week_start,label,language,outcome,count)
 	SELECT week_start,label,language,outcome,1 FROM new_contributors ORDER BY label,outcome
 	ON CONFLICT (week_start,label,language,outcome) DO UPDATE
-	SET count=nutrition_recognition_correction_rates.count+1`, start, language, foods, outcomes, *salt, user)
+	SET count=nutrition_recognition_correction_rates.count+1`, start, language, foods, outcomes, user)
 	return err
 }
 
@@ -323,7 +326,8 @@ func (s *Store) RecognitionCorrections(ctx context.Context, now time.Time) (mode
 		max(count) FILTER (WHERE outcome='removed') AS removed,
 		max(count) FILTER (WHERE outcome='added') AS added
 		FROM nutrition_recognition_correction_rates r JOIN nutrition_recognition_correction_weeks w USING (week_start)
-		WHERE w.salt IS NULL AND w.week_start < $1::date AND w.week_start >= $2::date AND count >= 5
+		WHERE w.finalized_at IS NOT NULL AND w.week_start < $1::date AND w.week_start >= $2::date
+		  AND w.accounts >= 20 AND count >= 5 AND w.accounts - count >= 5
 		GROUP BY w.week_start,label,language ORDER BY w.week_start DESC,label,language`,
 		week.Format(time.DateOnly), now.UTC().AddDate(0, 0, -400).Format(time.DateOnly))
 	if err != nil {
@@ -356,16 +360,31 @@ func (s *Store) RecognitionCorrections(ctx context.Context, now time.Time) (mode
 // Finalization publishes the week and discards the temporary contributor set together (D409).
 func (s *Store) finalizeRecognitionRates(ctx context.Context, now time.Time) error {
 	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE nutrition_recognition_correction_weeks SET salt=NULL
-			WHERE week_start<$1::date AND salt IS NOT NULL`, recognitionWeek(now).Format(time.DateOnly)); err != nil {
+		rows, err := tx.Query(ctx, `SELECT week_start::text FROM nutrition_recognition_correction_weeks
+			WHERE week_start<$1::date AND finalized_at IS NULL ORDER BY week_start FOR NO KEY UPDATE`,
+			recognitionWeek(now).Format(time.DateOnly))
+		if err != nil {
+			return err
+		}
+		weeks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
 			return err
 		}
 		// After the lock wait, a fresh snapshot sees the last writer's contributions.
-		if _, err := tx.Exec(ctx, `DELETE FROM nutrition_recognition_correction_contributors c
-			USING nutrition_recognition_correction_weeks w WHERE c.week_start=w.week_start AND w.salt IS NULL`); err != nil {
-			return err
+		if len(weeks) > 0 {
+			if _, err := tx.Exec(ctx, `WITH closed AS (
+				UPDATE nutrition_recognition_correction_weeks w SET finalized_at=statement_timestamp(),
+					accounts=(SELECT count(DISTINCT user_id) FROM nutrition_recognition_correction_contributors c
+						WHERE c.week_start=w.week_start)
+				WHERE w.week_start=ANY($1::text[]::date[]) RETURNING w.week_start
+			)
+			DELETE FROM nutrition_recognition_correction_contributors c
+			USING closed w WHERE c.week_start=w.week_start`, weeks); err != nil {
+				return err
+			}
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM nutrition_recognition_correction_weeks WHERE week_start<$1::date`,
+		_, err = tx.Exec(ctx, `DELETE FROM nutrition_recognition_correction_weeks
+			WHERE week_start<$1::date AND finalized_at IS NOT NULL`,
 			now.UTC().AddDate(0, 0, -400).Format(time.DateOnly))
 		return err
 	})

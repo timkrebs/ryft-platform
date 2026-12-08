@@ -675,9 +675,10 @@ A first page with one favourite:
 }
 ```
 
-The first page also includes `recognition_memory`, an array of the account's
-[recognition memory rows](#delete-v1nutritionrecognitionmemory), in the same snapshot and under the same access
-rules as the diary export. It is `[]` when empty and omitted on later pages and by older servers.
+The first page also includes `recognition_memory` and `recognition_correction_contributions`, arrays of the
+account's [remembered selections](#delete-v1nutritionrecognitionmemory) and open-week correction contributions.
+Both share the diary export's snapshot and access rules. Each is `[]` when empty and omitted on later pages
+and by older servers.
 
 <!-- type: model.NutritionMealExportPage -->
 ```json
@@ -697,6 +698,9 @@ rules as the diary export. It is `[]` when empty and omitted on later pages and 
       "last_chosen_at": "2026-12-08T18:44:00Z",
       "created_at": "2026-12-08T08:13:00Z"
     }
+  ],
+  "recognition_correction_contributions": [
+    {"week_start": "2026-12-07", "label": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01", "language": "de-DE", "outcome": "food_changed"}
   ]
 }
 ```
@@ -1101,8 +1105,10 @@ ranks first with `match_confidence: "high"` and the open `match_basis` value `pe
 search. Its `proposed_portion` uses the remembered quantity, unit and optional portion ID as a catalog selection
 with freshly calculated values. If that amount can no longer be selected, use the model amount as for other
 candidates. A food that can no longer be selected is skipped and its memory row is erased. The remaining catalog
-candidates preserve their search order, with up to 5 unique foods in all. A confirm can remember a changed food
-or amount and refresh a retained personal suggestion. At confirm, both consents, the learning setting and the
+candidates preserve their search order, with up to 5 unique foods in all. If rollout access is lost or the
+memory revision changes before a new draft is saved, the draft uses the ordinary catalog candidates.
+A confirm can remember a changed food or amount and refresh a retained personal suggestion.
+At confirm, both consents, the learning setting and the
 rollout must still be active for memory and rates. A draft admitted before an erasure can still save the meal
 without learning or contributing rates. Replaying a confirm changes neither memory nor correction rates.
 
@@ -1387,15 +1393,16 @@ The user changed the apple to a small one (the draft proposed a medium one, so t
 
 #### `DELETE /v1/nutrition/recognition/memory`
 
-Erases all recognition memory rows for the caller and removes personal candidates from open drafts. Returns
-`204` with an empty body, including on repeat. Turning the setting off also removes those candidates.
+Erases the caller's recognition memory and open-week correction contributions, adjusts their counts, and
+removes personal candidates from open drafts. Returns `204` with an empty body, including on repeat.
+Turning the setting off runs the same erasure.
 The usual account authentication and applicable App Attest token apply. This route is exempt from the beta
 gate and consent checks and works with the feature flag off. The learning switch keeps its current value.
 
 Each memory row holds a normalised `label`, the draft's `language`, a catalog `food_id`, `quantity`, `unit`,
 nullable `portion_id`, `times_chosen`, and the UTC timestamps `last_chosen_at` and `created_at`. Retention is
-12 months after last use. Disabling learning, withdrawing either consent, deleting the account or merging it
-away also erases its rows.
+12 months after last use. Withdrawing either consent, deleting the account or merging it away also erases
+its memory and open-week contributions.
 
 #### `GET /v1/nutrition/recognition/{id}` and `DELETE /v1/nutrition/recognition/{id}`
 
@@ -7047,28 +7054,38 @@ text and expired admission echoes omitted. The export does not extend retention.
   "quota": [],
   "usage": [],
   "memory": [],
+  "correction_contributions": [
+    {"week_start": "2026-12-07", "label": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01", "language": "de-DE", "outcome": "food_changed"}
+  ],
   "retention": [
     {"category": "draft contents", "retention": "24 hours after draft creation"},
-    {"category": "recognition memory", "retention": "12 months after last use"}
+    {"category": "recognition memory", "retention": "12 months after last use"},
+    {"category": "correction contributions", "retention": "until the week is finalized"}
   ]
 }
 ```
 
 
-`memory` lists the account's [recognition memory rows](#delete-v1nutritionrecognitionmemory). Both export routes
-include memory regardless of the rollout. The operator export also covers drafts, admissions and consent history.
+`memory` lists the account's [recognition memory rows](#delete-v1nutritionrecognitionmemory).
+`correction_contributions` lists the account's contributions until their week is finalized. Each row has
+the UTC Monday `week_start` (YYYY-MM-DD) and the `label`, `language`, and `outcome` used for correction rates.
+Both exports include these account records regardless of the rollout. The operator export also covers drafts,
+admissions and consent history.
 
 ### `GET /v1/admin/nutrition/recognition/corrections` — correction rates
 
 Requires the admin key and uses the normal admin authentication and rate limit. Send no query parameters.
 Any query parameter returns `422`. The response lists finalized ISO weeks, newest first. Each bucket covers
 Monday through Sunday in UTC, inclusive. The current week is excluded. Cleanup finalizes ended weeks and
-erases their temporary salted contributor hashes. Entire weeks expire once their Monday boundary is older than 400 days.
+records their distinct eligible contributor population and erases their per-account contribution rows. Entire
+weeks expire once their Monday boundary is older than 400 days.
 
 In `labels`, `label` is the chosen public catalog food's `food_id` as a UUID string. Unmatched, removed,
 added and account-created items use the fixed `other` bucket. The language is the draft language. An account
-contributes at most once to each bucket, label, language and outcome. Counts under five distinct accounts,
-including missing counts, are `null`. Label-language groups with no disclosed cells are omitted. Only
+contributes at most once to each week, label, language and outcome while eligible to learn. A week must have
+at least 20 distinct contributing accounts to be disclosed. A count is `null` if fewer than 5 accounts
+contributed to the cell or fewer than 5 of the week's contributing accounts fall outside it. Missing counts
+are also `null`. Label-language groups with no disclosed cells are omitted. Only
 weeks with disclosed cells appear in `weeks`. The top-level `from`, `to` and `labels` mirror the
 latest disclosed bucket. With no disclosed buckets, the bounds describe the previous calendar week and both
 arrays are empty. The compatibility `totals` keys always have `null` values.
@@ -8467,6 +8484,13 @@ struct RecognitionMemoryRow: Codable {
     let createdAt: Date
 }
 
+struct RecognitionCorrectionContribution: Codable {
+    let weekStart: String
+    let label: String
+    let language: String
+    let outcome: String
+}
+
 struct NutritionRecognitionCorrectionCounts: Codable {
     let kept: Int64?
     let foodChanged: Int64?
@@ -8507,9 +8531,10 @@ struct NutritionMealExportPage<Meal: Decodable>: Decodable {
     let nextAfter: UUID?
     let favorites: [NutritionFavorite]?
     let recognitionMemory: [RecognitionMemoryRow]?
+    let recognitionCorrectionContributions: [RecognitionCorrectionContribution]?
 }
 
-// The operator recognition access export includes memory: [RecognitionMemoryRow].
+// The operator export includes memory and correctionContributions arrays using the same row types.
 
 struct NutritionRecognitionItem: Codable, Identifiable {
     let id: UUID                               // the confirm's draftItemId
@@ -9833,6 +9858,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-08 | **Recognition memory access and disclosure (D404–D407, D409). Additive.** Both exports include open-week correction contributions until erasure or finalization. The account's first nutrition-export page adds `recognition_correction_contributions`. The operator export adds `correction_contributions`. Correction reporting requires 20 distinct contributing accounts in a week and at least 5 accounts on each side of a cell's count. Draft persistence rechecks rollout and uses the ordinary catalog ranking if access is lost or the admission revision is stale. **Swift:** `RecognitionCorrectionContribution` and optional `NutritionMealExportPage.recognitionCorrectionContributions`. |
 | 2026-12-08 | **Recognition memory review (D407–D410). Additive.** Erasure clears personal suggestions in open drafts. A stale draft saves the meal without contributing memory or rates. The key-only correction report adds `weeks` with finalized UTC ISO-week buckets and counts distinct accounts. Catalog IDs and the fixed `other` bucket identify cells. The existing `totals` fields return null. The Swift mirror adds `NutritionRecognitionCorrectionWeek` and `NutritionRecognitionCorrections.weeks`. |
 | 2026-12-08 | **Meal photo recognition memory (D397–D406). Additive.** Adds the `recognition_memory` setting and erasure route, the `personal` match basis, memory rows in both account exports, and suppressed aggregate correction counts in a key-only admin route. `nutrition.recognition_memory` ships off. The JSON examples and Swift mirror cover the new shapes. **The app:** show "Learn from my corrections" (Profile → Privacy) only while `GET /v1/me` carries `recognition_memory`, and say it has no effect while `applies` is `false`; turning it off erases (`PATCH /v1/me`), "Erase" calls `DELETE /v1/nutrition/recognition/memory`; mark a `personal` candidate as the user's own earlier choice and ignore any other unknown `match_basis` value. Old builds ignore the new keys. **Swift:** `RecognitionMemorySetting`, `RecognitionMemoryPatch`, `RecognitionMemoryRow`, `NutritionMatchBasis.personal`, `User.recognitionMemory`, `UserPatch.recognitionMemory`. |
 | 2026-12-08 | **Privacy 2026-12-08 names meal photos, Sentry and RYFT Plus** (D389). No field, route or code changes. `GET /v1/config` → `privacy_policy_version` becomes `2026-12-08` with the merge, so every account is asked to consent again (`403 consent_required` on uploads until it does, as for every new version). It is the first entry of `mealPhotoAIPolicies`, with the direct Anthropic route: a `granted` for `meal_photo` with `policy_version` `2026-12-08` is no longer `422` while `MEAL_PHOTO_PROVIDER` is `anthropic`, and it still needs the account on `flags["nutrition.recognition"]`'s allow-list (`404` without a `code` otherwise; the list stays empty). It keeps naming RYFT Age, the profile body data and the analytics events of 2026-12-01. The server's model switch is `on` with a monthly ceiling of 10 USD and Haiku 5.5's token prices. **Docs only (the app's API_REQUESTS MR1, MR2):** the photo log's consent text in **Meal recognition → What the app does** names Anthropic (USA) and the direct API (D384), not Vertex AI `eu`, and the `503` list there names the provider connection instead of a `coach` service; **`market`** now spells out the server's list (two upper-case letters that CLDR names a country, and the markets the catalog prefers), and the app leaves `market` out when the user's region is numeric (`en_150`). **The app:** nothing new to decode; the crash-report switch (Profile → Privacy → Crash reports) is the app's own and sends nothing to this API. **Swift:** none. |

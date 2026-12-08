@@ -24,7 +24,8 @@ CREATE INDEX nutrition_recognition_memory_last_chosen
 
 CREATE TABLE public.nutrition_recognition_correction_weeks (
     week_start date PRIMARY KEY CHECK (extract(isodow FROM week_start) = 1),
-    salt uuid DEFAULT gen_random_uuid()
+    finalized_at timestamptz,
+    accounts bigint NOT NULL DEFAULT 0 CHECK (accounts >= 0)
 );
 
 CREATE TABLE public.nutrition_recognition_correction_rates (
@@ -41,9 +42,13 @@ CREATE TABLE public.nutrition_recognition_correction_contributors (
     label text NOT NULL,
     language text NOT NULL,
     outcome text NOT NULL,
-    contributor_hash bytea NOT NULL CHECK (octet_length(contributor_hash) = 32),
-    PRIMARY KEY (week_start, label, language, outcome, contributor_hash)
+    -- Account deletion must use the eraser so the open week's rates stay in sync.
+    user_id uuid NOT NULL REFERENCES public.users(id) ON DELETE RESTRICT,
+    PRIMARY KEY (week_start, label, language, outcome, user_id)
 );
+
+CREATE INDEX nutrition_recognition_correction_contributors_user
+    ON public.nutrition_recognition_correction_contributors (user_id, week_start);
 
 ALTER TABLE public.nutrition_recognition_memory ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.nutrition_recognition_correction_weeks ENABLE ROW LEVEL SECURITY;
@@ -66,12 +71,39 @@ RETURNS jsonb LANGUAGE sql IMMUTABLE STRICT SET search_path = '' AS $$
     FROM jsonb_array_elements(items) WITH ORDINALITY AS lines(item, item_position);
 $$;
 
+-- D404 and D411: live erasure and restore repair use the same effects.
 CREATE FUNCTION public.erase_meal_photo_memory(account_id uuid)
 RETURNS void LANGUAGE plpgsql SET search_path = '' AS $$
 BEGIN
     PERFORM pg_advisory_xact_lock(7419005, hashtext(account_id::text));
     UPDATE public.users SET recognition_memory_revision = recognition_memory_revision + 1 WHERE id = account_id;
     DELETE FROM public.nutrition_recognition_memory WHERE user_id = account_id;
+
+    -- Confirms hold SHARE before writing cells. Erasure and finalization
+    -- exclude those writers and lock multiple weeks in ascending order.
+    PERFORM w.week_start FROM public.nutrition_recognition_correction_weeks w
+    WHERE w.finalized_at IS NULL AND EXISTS (
+        SELECT 1 FROM public.nutrition_recognition_correction_contributors c
+        WHERE c.user_id = account_id AND c.week_start = w.week_start
+    )
+    ORDER BY w.week_start FOR NO KEY UPDATE OF w;
+
+    -- Both count changes use the same snapshot and affect disjoint rate rows.
+    WITH removed AS (
+        DELETE FROM public.nutrition_recognition_correction_contributors c
+        USING public.nutrition_recognition_correction_weeks w
+        WHERE c.user_id = account_id AND c.week_start = w.week_start AND w.finalized_at IS NULL
+        RETURNING c.week_start, c.label, c.language, c.outcome
+    ), decremented AS (
+        UPDATE public.nutrition_recognition_correction_rates r SET count = r.count - 1
+        FROM removed c
+        WHERE (r.week_start, r.label, r.language, r.outcome) = (c.week_start, c.label, c.language, c.outcome)
+          AND r.count > 1
+    )
+    DELETE FROM public.nutrition_recognition_correction_rates r USING removed c
+    WHERE (r.week_start, r.label, r.language, r.outcome) = (c.week_start, c.label, c.language, c.outcome)
+      AND r.count = 1;
+
     UPDATE public.nutrition_recognition_drafts
     SET items = public.redact_meal_photo_personal_candidates(items)
     WHERE user_id = account_id AND state = 'ready'
@@ -134,7 +166,7 @@ CREATE POLICY nutrition_recognition_correction_contributors_api ON public.nutrit
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.nutrition_recognition_memory,
     public.nutrition_recognition_correction_weeks TO ryft_api;
-GRANT SELECT, INSERT, UPDATE ON public.nutrition_recognition_correction_rates TO ryft_api;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.nutrition_recognition_correction_rates TO ryft_api;
 GRANT INSERT, SELECT, DELETE ON public.nutrition_recognition_correction_contributors TO ryft_api;
 GRANT EXECUTE ON FUNCTION public.redact_meal_photo_personal_candidates(jsonb),
     public.erase_meal_photo_memory(uuid) TO ryft_api;

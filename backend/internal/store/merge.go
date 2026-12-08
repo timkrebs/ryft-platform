@@ -295,6 +295,7 @@ func (m merger) run(res *MergeResult, namesStatus, namesLog func(string) bool) e
 	for _, table := range []string{
 		"ai_consents", "ai_consent_history", "nutrition_recognition_admissions",
 		"nutrition_recognition_drafts", "nutrition_recognition_quota", "nutrition_recognition_usage", "nutrition_recognition_memory",
+		"nutrition_recognition_correction_contributors",
 	} {
 		n, err := m.count(`SELECT count(*) FROM `+table+` WHERE user_id=$1`, m.from)
 		if err != nil {

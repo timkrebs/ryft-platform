@@ -260,8 +260,8 @@ func TestRecognitionMemoryCorrectionStats(t *testing.T) {
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	monday := today.AddDate(0, 0, -(int(today.Weekday())+6)%7)
 	first, second := monday.AddDate(0, 0, -21), monday.AddDate(0, 0, -14)
-	rig.sql(`INSERT INTO nutrition_recognition_correction_weeks (week_start,salt) VALUES
-		($1,NULL), ($2,NULL), ($3,gen_random_uuid()), ($4,NULL)`,
+	rig.sql(`INSERT INTO nutrition_recognition_correction_weeks (week_start,finalized_at,accounts) VALUES
+		($1,now(),20), ($2,now(),20), ($3,NULL,105), ($4,now(),105)`,
 		first, second, monday.AddDate(0, 0, -7), monday)
 	rig.sql(`INSERT INTO nutrition_recognition_correction_rates (week_start,label,language,outcome,count) VALUES
 		($1,$5,'en','kept',5), ($2,$5,'en','kept',6),
@@ -364,7 +364,7 @@ func TestRecognitionMemoryEraseRedactsOpenAndInFlightDrafts(t *testing.T) {
 			openRequest := rig.req
 			rig.req.ClientRequestID = uuid.New()
 			admission := admitMemoryPhoto(t, rig)
-			inFlight, outcome := rig.h.photoAnswer(t.Context(), admission, memoryProviderAnswer(t), nil)
+			inFlight, ordinary, outcome := rig.h.photoAnswer(t.Context(), admission, memoryProviderAnswer(t), nil)
 			if outcome != "ready" {
 				t.Fatalf("in-flight answer = %s", outcome)
 			}
@@ -381,7 +381,7 @@ func TestRecognitionMemoryEraseRedactsOpenAndInFlightDrafts(t *testing.T) {
 			assertCandidates(readPhotoDraft(t, rig.do(rig.user, "GET", openPath, nil), 200, "ready", ""), false)
 			assertCandidates(readPhotoDraft(t, rig.do(rig.user, "POST", mealPhotoImagePath, openRequest), 200, "ready", ""), false)
 			saved, err := rig.st.StoreRecognitionDraft(t.Context(), store.RecognitionDraftInput{
-				Admission: admission, Policy: rig.h.photoPolicy(), Draft: inFlight,
+				Admission: admission, Policy: rig.h.photoPolicy(), Draft: inFlight, OrdinaryItems: ordinary,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -532,7 +532,7 @@ func TestRecognitionMemoryLookupDeadlineKeepsDraftReady(t *testing.T) {
 	admission := admitMemoryPhoto(t, rig)
 	release := rig.holdApplyLock()
 	ctx, cancel := context.WithTimeout(t.Context(), recognitionFinishBudget)
-	draft, outcome := rig.h.photoAnswer(ctx, admission, memoryProviderAnswer(t), nil)
+	draft, ordinary, outcome := rig.h.photoAnswer(ctx, admission, memoryProviderAnswer(t), nil)
 	cancel()
 	release()
 	if outcome != "ready" || len(draft.Items) == 0 || len(draft.Items[0].Candidates) == 0 ||
@@ -540,10 +540,69 @@ func TestRecognitionMemoryLookupDeadlineKeepsDraftReady(t *testing.T) {
 		t.Fatalf("blocked memory lookup lost the ordinary draft: %s, %+v", outcome, draft.Items)
 	}
 	saved, err := rig.st.StoreRecognitionDraft(t.Context(), store.RecognitionDraftInput{
-		Admission: admission, Policy: rig.h.photoPolicy(), Draft: draft,
+		Admission: admission, Policy: rig.h.photoPolicy(), Draft: draft, OrdinaryItems: ordinary,
 	})
 	if err != nil || saved.State != "ready" {
 		t.Fatalf("persisted draft state = %s, error = %v", saved.State, err)
+	}
+}
+
+func TestRecognitionMemoryDraftRechecksRollout(t *testing.T) {
+	for _, path := range []string{"disabled", "removed", "missing", "stale revision"} {
+		t.Run(path, func(t *testing.T) {
+			rig := newMealPhotoRig(t)
+			pear := seedMemoryFood(rig, "Synthetic pear")
+			rig.flag(memoryFlagForTest, true, 0, []uuid.UUID{rig.user})
+			rig.sql(`INSERT INTO nutrition_recognition_memory (user_id,label,language,food_id,quantity,unit)
+				VALUES ($1,'synthetic pear','en-US',$2,77,'g')`, rig.user, pear)
+
+			a := admitMemoryPhoto(t, rig)
+			draft, ordinary, outcome := rig.h.photoAnswer(t.Context(), a, memoryProviderAnswer(t), nil)
+			if outcome != "ready" || len(draft.Items) != 1 || len(draft.Items[0].Candidates) == 0 {
+				t.Fatal("matching did not produce the expected draft")
+			}
+			matched := draft.Items[0].Candidates[0]
+			if matched.FoodID != pear || !slices.Contains(matched.MatchBasis, "personal") || len(matched.MatchBasis) < 2 ||
+				matched.ProposedPortion == nil || matched.ProposedPortion.Quantity != 77 {
+				t.Fatal("the personal candidate must include the search evidence and saved amount")
+			}
+			switch path {
+			case "disabled":
+				rig.flag(memoryFlagForTest, false, 0, []uuid.UUID{rig.user})
+			case "removed":
+				rig.flag(memoryFlagForTest, true, 0, nil)
+			case "missing":
+				rig.sql(`DELETE FROM feature_flags WHERE key=$1`, memoryFlagForTest)
+			case "stale revision":
+				expectPhotoStatus(t, rig.do(rig.user, "DELETE", "/v1/nutrition/recognition/memory", nil), 204, "")
+			}
+			response := httptest.NewRecorder()
+			request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, mealPhotoImagePath, nil)
+			rig.h.finishPhoto(response, request, a, draft, ordinary)
+			saved := readPhotoDraft(t, response, 201, "ready", "")
+			assertOrdinary := func(d model.NutritionRecognitionDraft) {
+				t.Helper()
+				found := false
+				for _, item := range d.Items {
+					for _, c := range item.Candidates {
+						if slices.Contains(c.MatchBasis, "personal") {
+							t.Fatal("the draft retained a personal candidate")
+						}
+						if c.FoodID == pear && slices.Equal(c.MatchBasis, matched.MatchBasis[1:]) {
+							if c.ProposedPortion != nil && c.ProposedPortion.Quantity == 77 {
+								t.Fatal("the search candidate retained the personal amount")
+							}
+							found = true
+						}
+					}
+				}
+				if !found {
+					t.Fatal("the draft dropped the catalog search match")
+				}
+			}
+			assertOrdinary(saved)
+			assertOrdinary(readPhotoDraft(t, rig.do(rig.user, "GET", "/v1/nutrition/recognition/"+saved.ID.String(), nil), 200, "ready", ""))
+		})
 	}
 }
 

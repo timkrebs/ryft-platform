@@ -72,3 +72,30 @@ Six medium findings; the head architect's direction applies all of them:
 
 ## Recommended before the flag goes on
 A security-privacy review of the rates' disclosure (D405) together with the lawyer's answer on D398.
+
+## Round 2 (Codex r2)
+
+1. **Identifiable correction records survive account erasure — fixed.** Open-week contributions are account
+   data in both exports. The shared eraser removes them and adjusts their counts in the same transaction.
+   The contributor foreign key restricts user deletion until the eraser removes the rows through that path.
+   `TestRecognitionOpenContributionsErasure` and `TestRecognitionMemoryDeleteCoverage` cover opt-out,
+   deletion and source-account merge.
+2. **Finalized rates reveal outcomes for small cohorts — fixed.** Finalization stores the distinct week
+   population and deletes the contributor rows. Disclosure requires 20 contributing accounts in the week
+   and at least 5 in the cell and its complement. `TestRecognitionCorrectionCohortDisclosure`.
+3. **Database restore can resurrect erased recognition memory — fixed.** D411 and the Backups runbook
+   cover the pre-restore snapshot, transactional repair and empty-snapshot purge. `TestRecognitionRestoreErasure`.
+4. **In-flight drafts can persist personal selections after rollout is disabled — fixed.** Persistence
+   rechecks the flag under the same shared row lock as confirm. Loss of access or a stale admission
+   uses the original catalog list, including any search match merged into a personal candidate.
+   `TestRecognitionMemoryDraftRechecksRollout`.
+
+Draft persistence and confirm take the account apply lock before the flag lock. Account deletion takes
+the same account lock before locking allow-list rows by key and reaches the week locks after the flag
+locks. A confirm holds the flag and then the week. Erasure and finalization acquire multiple week locks
+in ascending order. Finalization takes only week locks and no path holding a week lock subsequently
+requests a flag lock.
+
+The local database bootstrap failed on shared memory. The Go integration tests require a reachable test
+server. Embedded database checks applied the migrations and exercised contribution erasure, export, the
+delete restriction, finalization thresholds and both restore paths.
