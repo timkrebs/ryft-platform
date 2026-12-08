@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "type": "string"
+    },
+    "labels": {
+      "items": {
+        "$ref": "NutritionRecognitionCorrectionLabel"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "to": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "from",
+    "labels",
+    "to"
+  ],
+  "title": "NutritionRecognitionCorrectionWeek",
+  "type": "object"
+}

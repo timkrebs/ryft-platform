@@ -19,7 +19,8 @@ const TTL = 6 * 60 * 60
 var keyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`)
 
 var allowListOnlyKeys = map[string]struct{}{
-	model.FlagNutritionRecognition: {}, // Alpha only (D384).
+	model.FlagNutritionRecognition:       {}, // Alpha only (D384).
+	model.FlagNutritionRecognitionMemory: {}, // Meal recognition cohort (D406).
 }
 
 // AllowListOnly reports whether a flag has no percentage rollout.

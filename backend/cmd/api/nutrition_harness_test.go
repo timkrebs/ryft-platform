@@ -60,7 +60,7 @@ func newNutritionRigOnPool(t *testing.T, pool *pgxpool.Pool, configure ...func(*
 	log := logx.NewWriter(rig.logs, "api", slog.LevelDebug)
 	beta := config.Beta{Gate: config.ModeOff, Consent: config.ModeOn, PrivacyPolicyVersion: nutritionPolicy}
 	attest := config.AppAttest{Mode: config.ModeOff}
-	h := &handler{st: rig.st, log: log, beta: beta, attestMode: attest.Mode, accounts: &accounts{st: rig.st, log: log}}
+	h := &handler{st: rig.st, log: log, cache: newInsightCache(), beta: beta, attestMode: attest.Mode, accounts: &accounts{st: rig.st, log: log}}
 	for _, fn := range configure {
 		fn(h)
 	}

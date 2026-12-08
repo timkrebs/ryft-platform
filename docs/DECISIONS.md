@@ -12673,6 +12673,128 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   retains its sequence, eligibility and revision floor until account deletion, so the existing merge guard
   continues to apply after pruning.
 
+## D397 — Meal photo recognition memory and correction rates (owner, 2026-12-08)
+
+- **Decision.** Remember each account's meal-photo corrections and count weekly outcomes across accounts (D405).
+  Synonyms, portion defaults, prompt changes, evaluation sets and photo donations are outside this scope.
+
+## D398 — Learn from my corrections (owner, 2026-12-08)
+
+- **Decision.** Give recognition memory its own switch, enabled by default for accounts with a current
+  `meal_photo` AI grant. Use and write memory only with current health-data consent as well.
+- **Open.** Counsel must decide whether Art. 9 GDPR permits the default or requires opt-in. The
+  `nutrition.recognition_memory` flag stays off pending that answer and an approved privacy disclosure.
+
+## D399 — Recognition memory and correction rate retention (owner, 2026-12-08)
+
+- **Decision.** Delete memory rows 12 months after their last use and discard whole rate buckets when their
+  Monday boundary is older than 400 days. Run both retention deletes in the existing recognition cleanup.
+
+## D400 — Store the recognition memory switch on the account (2026-12-08)
+
+- **Decision.** `users.recognition_memory_enabled` is nullable. NULL follows the server default so a later
+  change to that default preserves explicit account choices without a data migration.
+
+## D401 — Measure corrections against the first proposed selection (2026-12-08)
+
+- **Decision.** Join confirmed selections to draft items by `draft_item_id` and compare against candidate zero.
+  Matching food, quantity, unit and portion is `kept`. Another food, including a selection for an unmatched
+  draft item, is `food_changed`. The same food with a different or previously missing amount is
+  `amount_changed`. An unreferenced draft item is `removed`. A new item is `added`. Use the draft language
+  for each outcome. The rates follow D405 for the reporting key. Normalize the draft label only for personal memory.
+- **Consequences.** A confirm records in its transaction. A replay returns the meal without counting again.
+  The same account can contribute at most one count per weekly cell.
+
+## D402 — Save and refresh corrected catalog selections (2026-12-08)
+
+- **Decision.** Upsert changed foods and amounts by account, normalised label and language with the confirmed
+  catalog selection. Keep the row's creation time and advance its choice count and last-use time. Labels that
+  normalise to an empty key have no personal match. A retained personal match refreshes an existing row for that
+  food, including when a retired portion used the model amount. A replay or a retained stale draft cannot
+  recreate an erased row. The revision is captured at admission, checked at persistence and confirm, and
+  advanced under the account's apply lock by erasure and opt-out (D407).
+
+## D403 — Rank the remembered food before catalog search matches (2026-12-08)
+
+- **Decision.** Load the draft's memory keys together. Put an eligible remembered food first with `personal`
+  and any existing search evidence, high confidence and a catalog preview of the saved selection. Keep up to
+  five unique candidates. Use the model amount when the saved amount no longer converts. Prune memory for
+  missing, retired or inaccessible foods when encountered. Optional rollout and memory reads have a shared
+  300 ms child deadline. Catalog search uses the remaining parent deadline (D410).
+
+## D404 — Keep erasure and account access available outside rollout (2026-12-08)
+
+- **Decision.** The owner erase route returns `204` even with the rollout, beta admission or either consent off.
+  The shared SQL eraser deletes memory, advances the revision, redacts ready drafts and removes the account's
+  open-week contributions with their count adjustments. The erase route, opt-out, either consent withdrawal,
+  account deletion and merge source all use it. The contributor foreign key restricts account deletion until
+  erasure has adjusted the rates. The merge target keeps its own memory and contributions.
+- **Access.** Include memory and open-week contributions in the operator's recognition export and on the first page of the account's
+  nutrition export. That page already provides owner access to saved diary data and favourites under the
+  account rights flow. Use the same snapshot and access rules. Drafts remain in the operator export.
+
+## D405 — Publish correction rates in finalized ISO weeks (2026-12-08)
+
+- **Decision.** The key-only admin route serves fixed Monday through Sunday UTC buckets after finalization.
+  Use the chosen public catalog food's UUID or the fixed `other` bucket for unmatched, removed, added and
+  account-created items. Keep the draft language and outcome. Count distinct accounts, once per cell.
+- **Disclosure.** Require at least 20 distinct accounts that contributed while eligible to learn in the
+  week. A cell is null when its count is under 5, when the complement within the week's contributors is
+  under 5, or when the cell is missing. Omit groups and weeks with no disclosed cells. The API exposes
+  neither the weekly population nor totals by outcome.
+
+## D406 — Ship the memory flag off (2026-12-08)
+
+- **Decision.** Migration 0105 seeds the flag disabled with an empty allow-list, using the meal-photo alpha
+  allow-list rollout convention. With the account's flag off, omit the profile setting, reject edits to it
+  with `422`, keep ordinary catalog ranking and write neither memory nor correction rates. The erasure and
+  access exports stay available. Draft persistence and confirm take the shared flag row lock under the
+  account's apply lock. Draft persistence rechecks access before saving personal candidates. Loss of
+  access uses the ordinary catalog candidates. Both grants and the enabled learning switch are required
+  to write memory or rates.
+
+
+## D407 — Capture the memory revision when the photo is admitted (2026-12-08)
+
+- **Decision.** Store the account revision on the admission and carry it into the draft. A missing revision
+  from an admission or draft created by an older API is stale. Persist the ordinary catalog candidates if the
+  draft's revision differs. A stale draft saves the meal without writing memory or rates.
+- **Erasure.** SQL redaction removes the saved selection and amount from already stored ready drafts. It
+  also handles in-flight answers without an ordinary candidate list. The shared consent eraser calls the
+  memory eraser before clearing admissions.
+
+## D408 — Key rate cells by public food UUID (2026-12-08)
+
+- **Decision.** Use the public food ID already in the diary contract for eligible selected foods. Derive
+  it from the validated catalog row and constrain the reporting key to a UUID or `other`. An unmatched item
+  uses `other` even if the user later selects a public catalog food.
+
+## D409 — Finalize correction weeks in the cleanup tick (2026-12-08)
+
+- **Decision.** Keep one account ID per cell in open weeks. A confirm holds the week row in shared mode.
+  Erasure and cleanup take conflicting week locks in ascending order. Cleanup records the distinct account
+  population, timestamps finalization and deletes the contributor set in one transaction. Finalized weeks
+  accept no further contributions.
+- **Compatibility.** Add `weeks` to the admin response. The top-level bounds and labels mirror the latest
+  disclosed week. Serve the previous calendar week's bounds with empty arrays when there is no disclosure.
+  Keep the existing `totals` keys with null values and refuse query parameters.
+
+## D410 — Reserve the catalog deadline on photo answers (2026-12-08)
+
+- **Decision.** Give the optional rollout and memory lookup 300 ms together within the photo answer budget.
+  Failure or expiry of that budget leaves ordinary catalog matching and draft persistence available.
+
+## D411 — Carry recognition erasures through a database restore (2026-12-08)
+
+- **Decision.** Export account learning settings and memory revisions with writes closed before restore.
+  After reimporting `deleted_users`, replay the eraser for every restored account whose live revision was
+  newer or whose setting changed. Carry the live setting forward and advance the revision above both
+  copies. Account-deletion reconciliation handles tombstoned accounts. Rows present on only one side
+  need no snapshot reconciliation.
+- **Fallback.** An empty snapshot erases memory and open-week contributions, adjusts their counts, redacts
+  ready drafts and advances every restored account's memory revision. Reopen traffic after the repair
+  commits and the other restore steps finish.
+
 ## D418 — Privacy 2026-12-17 is the beta draft (owner 2026-12-08)
 
 D418, not D397: M12's recognition memory (#344) holds D397–D411 and #346 holds D412–D417.

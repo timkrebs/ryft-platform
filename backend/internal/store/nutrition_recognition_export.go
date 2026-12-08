@@ -75,7 +75,17 @@ func (s *Store) CleanUpRecognition(ctx context.Context, now time.Time) (CleanUpR
 		out.DeletedAttempts = tag.RowsAffected()
 		return err
 	})
-	return out, errors.Join(spendErr, repairErr, err)
+	// D399: each retention delete commits independently of recognition work and
+	// avoids holding memory locks while waiting for shared rate rows.
+	_, memoryErr := s.pool.Exec(ctx, `WITH expired AS MATERIALIZED (
+		SELECT user_id,label,language FROM nutrition_recognition_memory
+		WHERE last_chosen_at <= ($1::timestamptz AT TIME ZONE 'UTC' - interval '12 months') AT TIME ZONE 'UTC'
+		FOR UPDATE SKIP LOCKED
+	)
+	DELETE FROM nutrition_recognition_memory m USING expired e
+	WHERE m.user_id=e.user_id AND m.label=e.label AND m.language=e.language`, now)
+	ratesErr := s.finalizeRecognitionRates(ctx, now)
+	return out, errors.Join(spendErr, repairErr, err, memoryErr, ratesErr)
 }
 
 // Sweep commits before repair takes account locks. A second tick can see the
@@ -166,14 +176,16 @@ type RecognitionRetention struct {
 
 // RecognitionExport is the operator's access export at CapturedAt.
 type RecognitionExport struct {
-	CapturedAt       time.Time                              `json:"captured_at"`
-	Drafts           []model.NutritionRecognitionDraft      `json:"drafts"`
-	Admissions       []RecognitionAdmission                 `json:"admissions"`
-	AIConsents       map[string]model.AIConsentPurposeState `json:"ai_consents"`
-	AIConsentHistory []AIConsentChoiceExport                `json:"ai_consent_history"`
-	Quota            []RecognitionQuotaExport               `json:"quota"`
-	Usage            []RecognitionUsageExport               `json:"usage"`
-	Retention        []RecognitionRetention                 `json:"retention"`
+	CapturedAt              time.Time                                 `json:"captured_at"`
+	Drafts                  []model.NutritionRecognitionDraft         `json:"drafts"`
+	Admissions              []RecognitionAdmission                    `json:"admissions"`
+	AIConsents              map[string]model.AIConsentPurposeState    `json:"ai_consents"`
+	AIConsentHistory        []AIConsentChoiceExport                   `json:"ai_consent_history"`
+	Quota                   []RecognitionQuotaExport                  `json:"quota"`
+	Usage                   []RecognitionUsageExport                  `json:"usage"`
+	Memory                  []model.RecognitionMemoryRow              `json:"memory"`
+	CorrectionContributions []model.RecognitionCorrectionContribution `json:"correction_contributions"`
+	Retention               []RecognitionRetention                    `json:"retention"`
 }
 
 func collectRecognitionExport[T any](ctx context.Context, tx pgx.Tx, user uuid.UUID, query string,
@@ -183,6 +195,14 @@ func collectRecognitionExport[T any](ctx context.Context, tx pgx.Tx, user uuid.U
 		return nil, err
 	}
 	return pgx.AppendRows([]T{}, rows, scan)
+}
+
+func exportRecognitionCorrectionContributions(ctx context.Context, tx pgx.Tx, user uuid.UUID) ([]model.RecognitionCorrectionContribution, error) {
+	return collectRecognitionExport(ctx, tx, user, `SELECT c.week_start::text,c.label,c.language,c.outcome
+		FROM nutrition_recognition_correction_contributors c
+		JOIN nutrition_recognition_correction_weeks w USING (week_start)
+		WHERE c.user_id=$1 AND w.finalized_at IS NULL
+		ORDER BY c.week_start,c.label,c.language,c.outcome`, pgx.RowToStructByPos[model.RecognitionCorrectionContribution])
 }
 
 // RecognitionExport reads a single snapshot. Running the export never extends
@@ -196,6 +216,8 @@ func (s *Store) RecognitionExport(ctx context.Context, user uuid.UUID, now time.
 			{Category: "admission echoes", Retention: "up to 24 hours after admission"},
 			{Category: "admission keys", Retention: "7 days after draft creation or, without a draft, after admission"},
 			{Category: "daily quota", Retention: "2 days"},
+			{Category: "recognition memory", Retention: "12 months after last use"},
+			{Category: "correction contributions", Retention: "until the week is finalized"},
 			{Category: "AI consent choices and usage counters", Retention: "until account deletion"},
 		},
 	}
@@ -244,6 +266,14 @@ func (s *Store) RecognitionExport(ctx context.Context, user uuid.UUID, now time.
 		}
 		out.Usage, err = collectRecognitionExport(ctx, tx, user, `SELECT month::text,calls,input_tokens,output_tokens,cost_micro_usd
 			FROM nutrition_recognition_usage WHERE user_id=$1 ORDER BY month`, pgx.RowToStructByPos[RecognitionUsageExport])
+		if err != nil {
+			return err
+		}
+		out.Memory, err = exportRecognitionMemory(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		out.CorrectionContributions, err = exportRecognitionCorrectionContributions(ctx, tx, user)
 		return err
 	})
 	return out, err

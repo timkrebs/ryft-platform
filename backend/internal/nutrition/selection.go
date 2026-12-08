@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/uuid"
+
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -177,4 +179,11 @@ func recognitionPortionUnit(p model.FoodPortion, unit string) bool {
 		return len(words) > 0 && slices.Contains(labels[unit], words[len(words)-1])
 	}
 	return p.PortionKey == unit || match(p.Label) || match(p.Labels["en"]) || match(p.Labels["de"])
+}
+
+// RecognitionSavedPortion previews the exact catalog selection from a correction.
+func RecognitionSavedPortion(food model.FoodDetail, quantity float64, unit, language string, portionID *uuid.UUID) *model.FoodPortionSelection {
+	return portionSelection(food, model.NutritionMealItemInput{
+		FoodID: food.ID, Quantity: quantity, Unit: unit, Portion: portionID, Language: strings.ToLower(language),
+	})
 }

@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "from": {
+      "type": "string"
+    },
+    "labels": {
+      "items": {
+        "$ref": "NutritionRecognitionCorrectionLabel"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "to": {
+      "type": "string"
+    },
+    "totals": {
+      "$ref": "NutritionRecognitionCorrectionCounts"
+    },
+    "weeks": {
+      "items": {
+        "$ref": "NutritionRecognitionCorrectionWeek"
+      },
+      "nullable": true,
+      "type": "array"
+    }
+  },
+  "required": [
+    "from",
+    "labels",
+    "to",
+    "totals",
+    "weeks"
+  ],
+  "title": "NutritionRecognitionCorrections",
+  "type": "object"
+}

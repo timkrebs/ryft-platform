@@ -52,7 +52,8 @@ type User struct {
 	// (coach, meal_photo today), each value is that purpose's state with its own revision. Always present from the
 	// implementing server on (D2); null from every server before it, and so from every server today. AIConsent and
 	// AIConsentRevision above keep meaning the coach purpose, unchanged.
-	AIConsents map[string]AIConsentPurposeState `json:"ai_consents"`
+	AIConsents        map[string]AIConsentPurposeState `json:"ai_consents"`
+	RecognitionMemory *RecognitionMemorySetting        `json:"recognition_memory,omitempty"`
 	// ConsentRev is the account's consent revision as this request read it (users.consent_rev, D319): every grant
 	// that records and every withdrawal bumps it under the apply lock. Never served.
 	ConsentRev int64 `json:"-"`
@@ -361,10 +362,11 @@ type UserPatch struct {
 	BirthYear    *int  `json:"birth_year,omitempty"`
 	SleepBaseMin *int  `json:"sleep_base_min,omitempty"` // sets the source to manual
 	// false: back to the learned estimate (or the default); true: keep as manual.
-	SleepBaseManual *bool                         `json:"sleep_base_manual,omitempty"`
-	Goal            optionalProfileValue[string]  `json:"goal,omitzero"`
-	Sex             optionalProfileValue[string]  `json:"sex,omitzero"`
-	WeightKG        optionalProfileValue[float64] `json:"weight_kg,omitzero"`
+	SleepBaseManual   *bool                         `json:"sleep_base_manual,omitempty"`
+	Goal              optionalProfileValue[string]  `json:"goal,omitzero"`
+	Sex               optionalProfileValue[string]  `json:"sex,omitzero"`
+	WeightKG          optionalProfileValue[float64] `json:"weight_kg,omitzero"`
+	RecognitionMemory RecognitionMemoryPatch        `json:"recognition_memory,omitzero"`
 }
 
 // SetsProfileBody reports whether the patch needs consent: it sets sex or weight_kg to a

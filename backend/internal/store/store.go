@@ -468,10 +468,11 @@ func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatc
 		goal = CASE WHEN $11::boolean THEN $12::text ELSE goal END,
 		sex = CASE WHEN $13::boolean THEN $14::text ELSE sex END,
 		weight_manual_kg = CASE WHEN $15::boolean THEN $16::double precision::numeric ELSE weight_manual_kg END,
-		weight_manual_at = CASE WHEN $15::boolean THEN $17::timestamptz ELSE weight_manual_at END
+		weight_manual_at = CASE WHEN $15::boolean THEN $17::timestamptz ELSE weight_manual_at END,
+		recognition_memory_enabled = COALESCE($18, recognition_memory_enabled)
 		WHERE id=$1 RETURNING `+userColumns, id, p.TZ, p.MaxHR, p.SleepBaseMin, manual, defaultSleepBase,
 			p.MaxHRManual, p.BirthYear, maxHREstimate, defaultMaxHR,
-			p.Goal.Set, p.Goal.Value, p.Sex.Set, p.Sex.Value, p.WeightKG.Set, p.WeightKG.Value, measuredAt))
+			p.Goal.Set, p.Goal.Value, p.Sex.Set, p.Sex.Value, p.WeightKG.Set, p.WeightKG.Value, measuredAt, p.RecognitionMemory.Enabled))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return u, ErrNotFound
 		}
@@ -481,7 +482,7 @@ func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatc
 	// transaction, so the lock that serializes the patch with the weekly writer and the scoring upsert is taken
 	// for every patch that names one of the three.
 	touchesAge := p.Sex.Set || p.WeightKG.Set || p.BirthYear != nil
-	if !p.SetsProfileBody() && !touchesAge {
+	if !touchesAge && p.RecognitionMemory.Enabled == nil {
 		return update(s.pool)
 	}
 	var u model.User
@@ -493,15 +494,28 @@ func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatc
 		} else if _, err := tx.Exec(ctx, lockApply, id); err != nil {
 			return err
 		}
-		before, err := ageProfileOf(ctx, tx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrNotFound
+		var before ageProfile
+		if touchesAge {
+			profile, err := ageProfileOf(ctx, tx, id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			if err != nil {
+				return err
+			}
+			before = profile
 		}
-		if err != nil {
-			return err
-		}
+		var err error
 		if u, err = update(tx); err != nil {
 			return err
+		}
+		if p.RecognitionMemory.Enabled != nil && !*p.RecognitionMemory.Enabled {
+			if err := eraseRecognitionMemory(ctx, tx, id); err != nil {
+				return err
+			}
+		}
+		if !touchesAge {
+			return nil
 		}
 		after, err := ageProfileOf(ctx, tx, id)
 		if err != nil {
