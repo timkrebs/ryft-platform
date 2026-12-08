@@ -184,7 +184,7 @@ describe.skipIf(!built)('built site', () => {
   const GERMAN = [
     'beta',
     'privacy',
-    'privacy/2026-12-01',
+    'privacy/2026-12-08',
     'terms',
     'terms/2026-11-26',
     'impressum',

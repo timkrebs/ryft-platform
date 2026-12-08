@@ -228,7 +228,7 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
       ['/de', CACHE.german],
       // Served: the German beta page and a permalink; /de/privacy is a 301 while it is a draft.
       ['/de/beta', CACHE.pages],
-      ['/de/privacy/2026-12-01', CACHE.pages],
+      ['/de/privacy/2026-12-08', CACHE.pages],
       ['/de/privacy', germanServed.includes('/privacy') ? CACHE.pages : CACHE.german],
       ['/de/privacy/2026-10-20', CACHE.german],
       ['/de/x.png', CACHE.german],
