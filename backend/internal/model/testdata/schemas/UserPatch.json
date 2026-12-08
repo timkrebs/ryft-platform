@@ -18,6 +18,9 @@
       "nullable": true,
       "type": "boolean"
     },
+    "recognition_memory": {
+      "$ref": "RecognitionMemoryPatch"
+    },
     "sex": {
       "description": "absent keeps, null clears",
       "nullable": true,

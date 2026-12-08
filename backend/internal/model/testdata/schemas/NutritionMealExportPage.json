@@ -19,6 +19,20 @@
       "format": "uuid",
       "nullable": true,
       "type": "string"
+    },
+    "recognition_correction_contributions": {
+      "items": {
+        "$ref": "RecognitionCorrectionContribution"
+      },
+      "nullable": true,
+      "type": "array"
+    },
+    "recognition_memory": {
+      "items": {
+        "$ref": "RecognitionMemoryRow"
+      },
+      "nullable": true,
+      "type": "array"
     }
   },
   "required": [

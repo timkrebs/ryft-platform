@@ -6048,6 +6048,43 @@ tag predates the exported erasure, the repair uses the latest exported replaceme
 the preset. Existing drink erasures are replayed. Reopen traffic after the repair commits, any service roll
 in step 4 finishes and the other restore steps are complete.
 
+**Recognition** (D411). With step 1, export each account's recognition learning setting and erasure
+revision. Keep client traffic and application writes closed through the repair. Use the private snapshot
+directory from Hydration and remove the CSV after verifying the restore.
+
+```bash
+psql "$SOURCE_DATABASE_URL" -X -v ON_ERROR_STOP=1 --csv \
+  -f scripts/sql/recognition_restore_export.sql -o "$snapshot_dir/recognition-restore.csv"
+```
+
+After reimporting `deleted_users` and applying migration 0105, start from the repository root and connect as
+the migration owner.
+
+```bash
+psql "$RESTORED_DATABASE_URL" -X -v ON_ERROR_STOP=1
+```
+
+In that session, substitute the absolute CSV path and run the transaction.
+
+```sql
+\set ON_ERROR_STOP on
+BEGIN;
+CREATE TEMP TABLE recognition_restore_snapshot (
+    id uuid PRIMARY KEY,
+    recognition_memory_enabled boolean,
+    recognition_memory_revision bigint NOT NULL
+) ON COMMIT DROP;
+\copy recognition_restore_snapshot FROM '/absolute/private/path/recognition-restore.csv' WITH (FORMAT csv, HEADER true)
+\i scripts/sql/recognition_restore_repair.sql
+COMMIT;
+```
+
+If the source predates migration 0105 or the snapshot is unavailable, skip the export and the `\copy` and
+run the same repair with the empty temporary table. It erases all restored recognition memory and open-week
+contributions, adjusts their counts, redacts personal candidates from ready drafts and advances every
+account's memory revision. After the repair commits, complete the other restore steps, including
+account-deletion reconciliation, before reopening traffic.
+
 **Restore drill, monthly** (Pro): **GCP → 14a.7** (D239). It replaces the drill that stood here:
 its copy is connected to nothing, so no service and no smoke runs against it.
 

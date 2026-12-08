@@ -11,6 +11,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/aigateway"
 	"github.com/timkrebs/ryft/internal/config"
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/mealphoto"
 	"github.com/timkrebs/ryft/internal/metrics"
@@ -51,7 +52,7 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 	if err != nil {
 		switch {
 		case errors.Is(err, store.ErrSendDeadline):
-			h.finishPhoto(w, r, a, failedPhoto(aigateway.FailureTimeout))
+			h.finishPhoto(w, r, a, failedPhoto(aigateway.FailureTimeout), nil)
 		case photoDispatchRefused(err):
 			h.photoError(w, r, err)
 		default:
@@ -88,7 +89,7 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 		return
 	}
 	if errors.Is(err, store.ErrSendDeadline) && started.IsZero() {
-		h.finishPhoto(w, r, a, failedPhoto(aigateway.FailureTimeout))
+		h.finishPhoto(w, r, a, failedPhoto(aigateway.FailureTimeout), nil)
 		return
 	}
 
@@ -111,12 +112,12 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 		}
 	}
 	answerCtx, cancel := context.WithTimeout(detached, recognitionFinishBudget)
-	draft, outcome := h.photoAnswer(answerCtx, a, result, err)
+	draft, ordinary, outcome := h.photoAnswer(answerCtx, a, result, err)
 	cancel()
 	if !started.IsZero() {
 		h.observePhotoCall(started, result, outcome)
 	}
-	h.finishPhoto(w, r, a, draft)
+	h.finishPhoto(w, r, a, draft, ordinary)
 }
 
 func (h *handler) recordPhotoUsage(ctx context.Context, a store.RecognitionAdmission, started time.Time, result *aigateway.Result) error {
@@ -158,13 +159,15 @@ func failedPhoto(reason mealphoto.FailureReason) model.NutritionRecognitionDraft
 	return model.NutritionRecognitionDraft{State: "failed", FailureReason: &value}
 }
 
-func (h *handler) photoAnswer(ctx context.Context, a store.RecognitionAdmission, result aigateway.Result, err error) (model.NutritionRecognitionDraft, string) {
+func (h *handler) photoAnswer(ctx context.Context, a store.RecognitionAdmission, result aigateway.Result, err error) (
+	model.NutritionRecognitionDraft, []model.NutritionRecognitionItem, string,
+) {
 	if err != nil && !errors.Is(err, aigateway.ErrInvalidAnswer) {
 		reason := aigateway.FailureProviderError
 		if errors.Is(err, aigateway.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) {
 			reason = aigateway.FailureTimeout
 		}
-		return failedPhoto(reason), string(reason)
+		return failedPhoto(reason), nil, string(reason)
 	}
 	received := time.Now().UTC()
 	answer, reason := mealphoto.ParseAnswer(result.Answer)
@@ -173,57 +176,121 @@ func (h *handler) photoAnswer(ctx context.Context, a store.RecognitionAdmission,
 	}
 	d := model.NutritionRecognitionDraft{State: "no_food", Clarifications: answer.Clarifications}
 	outcome := d.State
+	var ordinary []model.NutritionRecognitionItem
 	switch {
 	case reason != "":
 		d, outcome = failedPhoto(reason), string(reason)
 	case answer.Result == "food":
-		items, err := h.matchPhotoItems(ctx, a, answer.Items)
+		items, catalog, err := h.matchPhotoItems(ctx, a, answer.Items)
 		if err != nil {
-			return failedPhoto(aigateway.FailureProviderError), "provider_error"
+			return failedPhoto(aigateway.FailureProviderError), nil, "provider_error"
 		}
 		d.State, d.Items, outcome = "ready", items, "ready"
+		ordinary = catalog
 	}
 	generated := "ai"
 	d.GeneratedBy, d.Model, d.GeneratedAt = &generated, &h.photoConfig.Model, &received
-	return d, outcome
+	return d, ordinary, outcome
 }
 
-func (h *handler) matchPhotoItems(ctx context.Context, a store.RecognitionAdmission, answer []mealphoto.Item) ([]model.NutritionRecognitionItem, error) {
+func (h *handler) matchPhotoItems(ctx context.Context, a store.RecognitionAdmission, answer []mealphoto.Item) (
+	[]model.NutritionRecognitionItem, []model.NutritionRecognitionItem, error,
+) {
 	out := make([]model.NutritionRecognitionItem, 0, len(answer))
 	market := ""
 	if a.Market != nil {
 		market = *a.Market
 	}
-	for _, item := range answer {
+	labels := make([]string, len(answer))
+	for i, item := range answer {
+		labels[i] = nutrition.Normalize(item.Label)
+	}
+	// Optional reads share a short budget. Catalog search uses the remaining parent deadline (D410).
+	memoryCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	all, err := h.st.Flags(memoryCtx)
+	var remembered map[string]store.RecognitionMemoryMatch
+	if err == nil && flags.Enabled(all, model.FlagNutritionRecognitionMemory, a.UserID) {
+		remembered, err = h.st.RecognitionMemoryMatches(memoryCtx, a.UserID, h.photoPolicy(), *a.Language, labels)
+	}
+	cancel()
+	if err != nil {
+		h.log.Warn("meal photo memory read failed")
+		remembered = nil
+	}
+	var ordinary []model.NutritionRecognitionItem
+	if len(remembered) > 0 {
+		ordinary = make([]model.NutritionRecognitionItem, 0, len(answer))
+	}
+	for i, item := range answer {
 		line := model.NutritionRecognitionItem{ID: uuid.New(), Label: item.Label, Kind: item.Kind, Quantity: item.Quantity,
 			Unit: item.Unit, Assumptions: item.Assumptions, Alternatives: item.Alternatives,
 			RecognitionConfidence: item.RecognitionConfidence, PortionConfidence: item.PortionConfidence,
 			Candidates: []model.NutritionRecognitionCandidate{}}
-		if nutrition.Normalize(item.Label) != "" {
-			matches, err := h.st.SearchRecognitionFoods(ctx, a.UserID, model.FoodSearch{Query: item.Label, Language: *a.Language, Market: market, Limit: 5})
+		label := labels[i]
+		var matches []store.RecognitionFoodMatch
+		if label != "" {
+			matches, err = h.st.SearchRecognitionFoods(ctx, a.UserID, model.FoodSearch{Query: item.Label, Language: *a.Language, Market: market, Limit: 5})
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			for _, match := range matches {
-				candidate := model.NutritionRecognitionCandidate{FoodID: match.Food.ID, Name: match.Food.Name, Brand: match.Food.Brand,
-					MatchConfidence: photoMatchConfidence(nutrition.Normalize(item.Label), match.Normalized, match.Alternate), MatchBasis: match.Basis}
-				if item.Quantity != nil && item.Unit != nil {
-					q, unit := photoMeasure(*item.Quantity, *item.Unit)
-					candidate.ProposedPortion = nutrition.RecognitionPortion(match.Food, q, unit, *a.Language)
-				}
-				line.Candidates = append(line.Candidates, candidate)
-			}
+			line.Candidates = photoCandidates(item, label, *a.Language, matches, store.RecognitionMemoryMatch{})
+		}
+		if ordinary != nil {
+			ordinary = append(ordinary, line)
+		}
+		if memory := remembered[label]; memory.Food != nil {
+			line.Candidates = photoCandidates(item, label, *a.Language, matches, memory)
 		}
 		out = append(out, line)
 	}
-	return out, nil
+	return out, ordinary, nil
 }
 
-func (h *handler) finishPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission, draft model.NutritionRecognitionDraft) {
+// photoCandidates promotes the remembered selection before the search results (D403).
+func photoCandidates(item mealphoto.Item, label, language string, matches []store.RecognitionFoodMatch,
+	memory store.RecognitionMemoryMatch) []model.NutritionRecognitionCandidate {
+	candidates := make([]model.NutritionRecognitionCandidate, 0, 5)
+	if memory.Food != nil {
+		f := *memory.Food
+		candidate := model.NutritionRecognitionCandidate{FoodID: f.ID, Name: f.Name, Brand: f.Brand, MatchConfidence: "high",
+			MatchBasis:      []string{model.RecognitionMatchPersonal},
+			ProposedPortion: nutrition.RecognitionSavedPortion(f, memory.Quantity, memory.Unit, language, memory.PortionID)}
+		if candidate.ProposedPortion == nil {
+			candidate.ProposedPortion = photoModelPortion(f, item, language)
+		}
+		candidates = append(candidates, candidate)
+	}
+	for _, match := range matches {
+		f := match.Food
+		if memory.Food != nil && f.ID == memory.Food.ID {
+			candidates[0].Name = f.Name
+			candidates[0].MatchBasis = append(candidates[0].MatchBasis, match.Basis...)
+			continue
+		}
+		if len(candidates) < 5 {
+			candidates = append(candidates, model.NutritionRecognitionCandidate{FoodID: f.ID, Name: f.Name, Brand: f.Brand,
+				MatchConfidence: photoMatchConfidence(label, match.Normalized, match.Alternate), MatchBasis: match.Basis,
+				ProposedPortion: photoModelPortion(f, item, language)})
+		}
+	}
+	return candidates
+}
+
+func photoModelPortion(food model.FoodDetail, item mealphoto.Item, language string) *model.FoodPortionSelection {
+	if item.Quantity == nil || item.Unit == nil {
+		return nil
+	}
+	q, unit := photoMeasure(*item.Quantity, *item.Unit)
+	return nutrition.RecognitionPortion(food, q, unit, language)
+}
+
+func (h *handler) finishPhoto(w http.ResponseWriter, r *http.Request, a store.RecognitionAdmission,
+	draft model.NutritionRecognitionDraft, ordinary []model.NutritionRecognitionItem,
+) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), recognitionFinishBudget)
 	defer cancel()
 	saved, err := h.st.StoreRecognitionDraft(ctx, store.RecognitionDraftInput{
-		Admission: a, Policy: h.photoPolicy(), Draft: draft,
+		Admission: a, Policy: h.photoPolicy(), Draft: draft, OrdinaryItems: ordinary,
 	})
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {

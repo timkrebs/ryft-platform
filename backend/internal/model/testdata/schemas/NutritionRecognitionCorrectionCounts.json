@@ -1,0 +1,34 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "added": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "amount_changed": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "food_changed": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "kept": {
+      "nullable": true,
+      "type": "integer"
+    },
+    "removed": {
+      "nullable": true,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "added",
+    "amount_changed",
+    "food_changed",
+    "kept",
+    "removed"
+  ],
+  "title": "NutritionRecognitionCorrectionCounts",
+  "type": "object"
+}

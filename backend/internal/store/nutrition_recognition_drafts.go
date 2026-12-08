@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -73,10 +74,38 @@ func persistRecoveredRecognitionDraft(ctx context.Context, tx pgx.Tx, a Recognit
 	}
 	timeout := "timeout"
 	d := recognitionDraftWithEchoes(model.NutritionRecognitionDraft{State: "failed", FailureReason: &timeout}, a)
-	return persistRecognitionDraft(ctx, tx, a.UserID, recognitionDraftView(d, now))
+	return persistRecognitionDraft(ctx, tx, a, recognitionDraftView(d, now), nil)
 }
 
-func persistRecognitionDraft(ctx context.Context, tx pgx.Tx, user uuid.UUID, d model.NutritionRecognitionDraft) (model.NutritionRecognitionDraft, error) {
+func persistRecognitionDraft(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, d model.NutritionRecognitionDraft,
+	ordinary []model.NutritionRecognitionItem,
+) (model.NutritionRecognitionDraft, error) {
+	redact := false
+	personal := slices.ContainsFunc(d.Items, func(item model.NutritionRecognitionItem) bool {
+		return slices.ContainsFunc(item.Candidates, func(candidate model.NutritionRecognitionCandidate) bool {
+			return slices.Contains(candidate.MatchBasis, model.RecognitionMatchPersonal)
+		})
+	})
+	if personal {
+		allowed, err := lockRecognitionMemoryRollout(ctx, tx, a.UserID)
+		if err != nil {
+			return model.NutritionRecognitionDraft{}, err
+		}
+		if allowed {
+			err := tx.QueryRow(ctx, `SELECT COALESCE(recognition_memory_revision=$2::bigint,false) FROM users WHERE id=$1`,
+				a.UserID, a.memoryRevision).Scan(&allowed)
+			if err != nil {
+				return model.NutritionRecognitionDraft{}, err
+			}
+		}
+		if !allowed {
+			if ordinary != nil {
+				d.Items = ordinary
+			} else {
+				redact = true
+			}
+		}
+	}
 	items, err := json.Marshal(d.Items)
 	if err != nil {
 		return model.NutritionRecognitionDraft{}, err
@@ -87,15 +116,18 @@ func persistRecognitionDraft(ctx context.Context, tx pgx.Tx, user uuid.UUID, d m
 	}
 	out, err := scanRecognitionDraft(tx.QueryRow(ctx, `INSERT INTO nutrition_recognition_drafts
 		(user_id, id, state, failure_reason, input_method, consumed_at, timezone, meal_type, language, items, clarifications,
-		 generated_by, model, generated_at, created_at, expires_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16)
-		RETURNING `+recognitionDraftColumns, user, d.ID, d.State, d.FailureReason, d.InputMethod, d.ConsumedAt, d.Timezone,
-		d.MealType, d.Language, string(items), string(clarifications), d.GeneratedBy, d.Model, d.GeneratedAt, d.CreatedAt, d.ExpiresAt))
+		 generated_by, model, generated_at, created_at, expires_at, recognition_memory_revision)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,
+			CASE WHEN $18 THEN public.redact_meal_photo_personal_candidates($10::jsonb) ELSE $10::jsonb END,
+			$11::jsonb,$12,$13,$14,$15,$16,$17)
+		RETURNING `+recognitionDraftColumns, a.UserID, d.ID, d.State, d.FailureReason, d.InputMethod, d.ConsumedAt, d.Timezone,
+		d.MealType, d.Language, string(items), string(clarifications), d.GeneratedBy, d.Model, d.GeneratedAt, d.CreatedAt, d.ExpiresAt,
+		a.memoryRevision, redact))
 	if err != nil {
 		return out, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET drafted=true, market=NULL, `+clearRecognitionEchoes+
-		` WHERE user_id=$1 AND id=$2`, user, d.ID)
+		` WHERE user_id=$1 AND id=$2`, a.UserID, d.ID)
 	return out, err
 }
 
@@ -165,6 +197,8 @@ type RecognitionDraftInput struct {
 	Admission RecognitionAdmission
 	Policy    RecognitionPolicy
 	Draft     model.NutritionRecognitionDraft // Only the answer fields are used.
+	// OrdinaryItems carries the same items with the original catalog ranking and amounts.
+	OrdinaryItems []model.NutritionRecognitionItem
 }
 
 // StoreRecognitionDraft accepts an answer only while both admitting grants are
@@ -195,7 +229,7 @@ func (s *Store) StoreRecognitionDraft(ctx context.Context, in RecognitionDraftIn
 		} else if !now.Before(a.AdmittedAt.Add(RecognitionBudget)) {
 			d, err = persistRecoveredRecognitionDraft(ctx, tx, a, now)
 		} else {
-			d, err = persistRecognitionDraft(ctx, tx, a.UserID, recognitionDraftWithEchoes(in.Draft, a))
+			d, err = persistRecognitionDraft(ctx, tx, a, recognitionDraftWithEchoes(in.Draft, a), in.OrdinaryItems)
 		}
 		if err != nil {
 			return err
@@ -323,7 +357,7 @@ func (s *Store) DiscardRecognitionDraft(ctx context.Context, user, id uuid.UUID)
 // Use a nil callback only when that rule permits writes without a grant.
 func (s *Store) ConfirmRecognition(ctx context.Context, user, id uuid.UUID, in model.NutritionMealInput,
 	unedited map[int]bool, now time.Time, healthOK func(pgx.Tx) error) (model.NutritionMeal, bool, error) {
-	return s.confirmRecognition(ctx, user, id, now, healthOK, func(model.NutritionRecognitionDraft) (model.NutritionMealInput, map[int]bool, error) {
+	return s.confirmRecognition(ctx, user, id, now, healthOK, nil, nil, func(model.NutritionRecognitionDraft) (model.NutritionMealInput, map[int]bool, error) {
 		return in, unedited, nil
 	})
 }
@@ -331,8 +365,8 @@ func (s *Store) ConfirmRecognition(ctx context.Context, user, id uuid.UUID, in m
 // ConfirmRecognitionItems resolves provenance against the same locked draft that
 // supplies the meal echoes and becomes the tombstone.
 func (s *Store) ConfirmRecognitionItems(ctx context.Context, user, id uuid.UUID, body model.NutritionRecognitionConfirm,
-	now time.Time, healthOK func(pgx.Tx) error) (model.NutritionMeal, bool, error) {
-	return s.confirmRecognition(ctx, user, id, now, healthOK, func(d model.NutritionRecognitionDraft) (model.NutritionMealInput, map[int]bool, error) {
+	now time.Time, healthOK func(pgx.Tx) error, memory *RecognitionPolicy) (model.NutritionMeal, bool, error) {
+	return s.confirmRecognition(ctx, user, id, now, healthOK, memory, body.Items, func(d model.NutritionRecognitionDraft) (model.NutritionMealInput, map[int]bool, error) {
 		in := model.NutritionMealInput{Items: make([]model.NutritionMealItemInput, len(body.Items))}
 		if body.ConsumedAt != nil {
 			in.ConsumedAt = *body.ConsumedAt
@@ -387,6 +421,7 @@ func samePhotoPortion(a, b *uuid.UUID) bool {
 }
 
 func (s *Store) confirmRecognition(ctx context.Context, user, id uuid.UUID, now time.Time, healthOK func(pgx.Tx) error,
+	memory *RecognitionPolicy, confirmed []model.NutritionRecognitionConfirmItem,
 	input func(model.NutritionRecognitionDraft) (model.NutritionMealInput, map[int]bool, error)) (model.NutritionMeal, bool, error) {
 	var meal model.NutritionMeal
 	var created bool
@@ -444,6 +479,17 @@ func (s *Store) confirmRecognition(ctx context.Context, user, id uuid.UUID, now 
 		}
 		if !created {
 			return ErrNutritionConflict
+		}
+		if memory != nil {
+			learn, err := recognitionConfirmMayLearn(ctx, tx, user, id, *memory)
+			if err != nil {
+				return err
+			}
+			if learn {
+				if err := recordRecognitionCorrections(ctx, tx, user, d, confirmed, meal.Items, txTime); err != nil {
+					return err
+				}
+			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE nutrition_recognition_drafts SET state='confirmed', meal_id=$3, `+clearRecognitionDraft+
 			` WHERE user_id=$1 AND id=$2`, user, id, meal.ID)
