@@ -559,7 +559,10 @@ jobs:
         if: steps.tip.outputs.current == 'true' && steps.record.outputs.d286 == 'yes' && !inputs.migrate_only
         run: |
           trap 'rm -f "$RUNNER_TEMP/ryft-smoke-auth.json"' EXIT
-          SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight
+          if ! SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight; then
+            echo '::error title=deploy::the smoke authentication preflight failed; nothing was migrated or rolled. A consent step missed before the merge is what scripts/premerge-check.sh catches (docs/OPERATIONS.md → Before a merge).'
+            exit 1
+          fi
       # The D286 bootstrap: the serving api predates D286 (steps.record.outputs.d286 is no, and the record
       # step has already refused a push, so this is a dispatch without migrate_only). It mints a token and
       # requires the running api to answer 401, which means it predates D286; a 200 is refused ("bootstrap is

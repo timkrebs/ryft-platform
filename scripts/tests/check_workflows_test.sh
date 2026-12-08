@@ -291,7 +291,7 @@ deploy_swap "the preflight's tip gate undone by a top-level ||" "no || outside p
 deploy_swap "the bootstrap's tip gate undone by a top-level ||" "no || outside parentheses" \
   "$BOOTSTRAP_IF" "        if: steps.tip.outputs.current == 'true' && steps.record.outputs.d286 == 'no' || github.event_name == 'workflow_dispatch'"
 deploy_swap "smoke preflight removed" "needs one step each, in this order" \
-  '          SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight' '          true'
+  '          if ! SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight; then' '          if ! true; then'
 deploy_swap "smoke bootstrap removed" "needs one step each, in this order" \
   '          ./scripts/smoke_prod.sh --auth-bootstrap' '          true'
 # D286 inputs: `migrate_only` (boolean, default false) is the one dispatch input of the smoke and the rollout; `auth_preflight`
@@ -513,8 +513,8 @@ deploy_swap "the anon key in the preflight" "\`SUPABASE_ANON_KEY\`: the smoke au
 deploy_swap "the retired password name in the preflight, without a secret" "\`SMOKE_PASSWORD\`: the smoke authenticates" \
   "$SMOKE_NAME" "$SMOKE_NAME\n        env:\n          SMOKE_PASSWORD: x"
 deploy_swap "the retired token name in the preflight's command" "\`SMOKE_TOKEN\`: the smoke authenticates" \
-  '          SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight' \
-  '          SMOKE_TOKEN=x SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight'
+  '          if ! SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight; then' \
+  '          if ! SMOKE_TOKEN=x SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight; then'
 # Nor behind the steps' backs: the workflow's or a job's env, or a run script that writes a SMOKE_ name to
 # $GITHUB_ENV, would hand the helper a SMOKE_TOKEN to use instead of minting its own.
 deploy_swap "SMOKE_TOKEN in the workflow's env" "the workflow's \`env:\`: \`SMOKE_TOKEN\`" \

@@ -35,10 +35,12 @@ policy = "2026-10-26"  # PRIVACY_POLICY_VERSION in the fixture config.env: the v
 good_config = f"# comment\n\nSMOKE_USER_ID={owner}\nSMOKE_SA_ID={sa_id}\nPRIVACY_POLICY_VERSION={policy}\n"
 consent_hint = (
     "the smoke account has no consent for %s: record it with scripts/sql/consent_smoke_account.sql (docs/OPERATIONS.md)"
+    " (before a merge, scripts/premerge-check.sh <pr> reads this)"
 )
 mismatch_hint = (  # the consent's version, the commit's, the commit's again
     "the smoke account's consent is for %s, the commit being deployed asks for %s (the gate is an exact match, the sync"
     " would be refused): run scripts/sql/consent_smoke_account.sql with %s (docs/OPERATIONS.md)"
+    " (before a merge, scripts/premerge-check.sh <pr> reads this)"
 )
 
 
@@ -400,7 +402,8 @@ class SmokeAuth(unittest.TestCase):
                 self.client.open.reset_mock()
                 self.client.open.side_effect = [Response({"token": token}), Response(me(consent=consent))]
                 message = self.rejected(r"\Athe smoke account has no consent for 2026-10-26: record it with "
-                                        r"scripts/sql/consent_smoke_account\.sql \(docs/OPERATIONS\.md\)\Z", None, token, access)
+                                        r"scripts/sql/consent_smoke_account\.sql \(docs/OPERATIONS\.md\)"
+                                        r" \(before a merge, scripts/premerge-check\.sh <pr> reads this\)\Z", None, token, access)
                 self.assertEqual(message, consent_hint % policy)
                 self.assertEqual(self.client.open.call_count, 2)  # the mint and one read: no write of any kind
                 self.assertEqual([call.args[0].get_method() for call in self.client.open.call_args_list], ["POST", "GET"])

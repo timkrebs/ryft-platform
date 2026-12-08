@@ -2745,6 +2745,84 @@ below.
 
 Every command here is yours. Values go through stdin, never argv.
 
+**Before a merge.** The owner's merge runner checks and merges one PR at a time (D428). From the
+`plattform` checkout, fill in the PR number and the head SHA you intend to merge. The launcher fetches
+`main`, runs its checker only after reading a non-empty copy into a temporary file, and returns the
+checker's exit status.
+
+```bash
+pr='<pr>' sha='<sha>'
+# premerge-launcher:begin
+(
+  if ! git fetch origin main >/dev/null 2>&1; then
+    printf '%s\n' 'premerge: could not fetch origin main' >&2
+    exit 2
+  fi
+  if ! git cat-file -e origin/main:scripts/premerge-check.sh 2>/dev/null; then
+    printf '%s\n' 'premerge: checker is missing from origin/main' >&2
+    exit 2
+  fi
+  if ! tmpfile=$(mktemp 2>/dev/null); then
+    printf '%s\n' 'premerge: could not create a temporary file for the checker' >&2
+    exit 2
+  fi
+  trap 'rm -f "$tmpfile"' EXIT
+  if ! git show origin/main:scripts/premerge-check.sh > "$tmpfile" 2>/dev/null; then
+    printf '%s\n' 'premerge: could not read the checker from origin/main' >&2
+    exit 2
+  fi
+  if [ ! -s "$tmpfile" ]; then
+    printf '%s\n' 'premerge: checker on origin/main is empty' >&2
+    exit 2
+  fi
+  bash "$tmpfile" "$pr" "$sha"
+)
+# premerge-launcher:end
+```
+
+The check stops if it cannot verify the PR's fetched head or if the open PR list disagrees with its head
+or base. Before reporting success, it fetches `main` again. If `main` moved, it refreshes the open PR list
+and reruns every check, declared and derived, once against the new SHA. It discards all results from the
+earlier SHA, including the consent read. If `main` moves again, rerun the check. The runner stops on any
+non-zero exit and uses `gh pr merge <pr> --match-head-commit <sha>` with the same pinned SHA.
+
+The PR body carries exactly one block (the template has it), `none` or one step per line, each with the
+owner's command under it; the check runs a fixed read-only probe per kind and only prints the `run:` text:
+
+````markdown
+```premerge
+- smoke-consent 2026-12-17
+  run: Supabase SQL editor of production, as postgres: scripts/sql/consent_smoke_account.sql with 2026-12-17
+- secret-version anthropic-api-key 2
+  run: printf '%s' "$VALUE" | gcloud secrets versions add anthropic-api-key --data-file=- --project=ryftlab-prod
+- [ ] confirm App Store Connect: the subscription is Ready to Submit
+  run: App Store Connect → RYFT → Subscriptions; then tick the box ([x])
+```
+````
+
+Kinds: `smoke-consent <date>`, `secret-version <id> <n>` (ENABLED), `secret <id>` (the container exists),
+`repo-variable <NAME> <value>`, `merged <owner>/<repo>#<n>`, `confirm <text>` (done only when ticked; only you
+tick it, never an agent). At most 20 steps. The check reads only `PREMERGE_*` settings (defaults: this repository,
+`ryftlab-prod`, `https://api.ryftlab.de`), never `API_URL`, `SMOKE_TOKEN` or `GCP_PROJECT` from your shell, and its
+report header names the API host and the project it read. The check pins gcloud to the production Secret Manager
+endpoint and the `googleapis.com` universe. It keeps `CLOUDSDK_CONFIG` and `CLOUDSDK_ACTIVE_CONFIG_NAME` for
+the login and replaces other inherited `CLOUDSDK_*` settings. It checks the full resource name and requires
+versions to be `ENABLED`. The expected project number comes from `GCP_PROJECT_NUMBER` in
+`origin/main:deploy/run/config.env` unless `PREMERGE_GCP_PROJECT_NUMBER` is set. A missing or invalid number
+blocks the secret probes.
+
+A new `google_secret_manager_secret` must exist before its merge, including a container behind a variable that
+is off in production (as in `nutrition.tf`). Apply it first, or take that PR out of the merge run and merge it
+by hand after reading the check's output.
+The check reads the PR body's `premerge` block and derives checks for production smoke consent, new secret
+version pins and containers, and migration and decision number collisions. When consent must move, run
+`scripts/sql/consent_smoke_account.sql` with the reported version in the production Supabase SQL editor as
+`postgres`, then rerun the check. Merge that PR before any other PR so the deployed version matches consent.
+The owner's shell needs `python3`, a signed-in `gh`, and `gcloud` signed in as an account in
+`var.smoke_token_creators` with `roles/iam.serviceAccountOpenIdTokenCreator` on `ryft-smoke`. It also needs
+Secret Manager metadata read access on the project, for example `roles/secretmanager.viewer`.
+The deploy authentication preflight remains the second check for consent, before migration or rollout.
+
 **The first deploy (step 8).** First the four prerequisites:
 
 ```bash

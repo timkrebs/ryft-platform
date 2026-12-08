@@ -404,20 +404,20 @@ def require_consent(me):
     migration and the rollout, when the account has none or one for another version than the commit being
     deployed: the smoke sync would get 403 after the traffic switch and the deploy would roll back. The SQL file
     makes the given version the account's only current consent, so it also switches the account back after a
-    rollback."""
+    rollback. The pre-merge check uses this same comparison (D428)."""
     policy = policy_version()
     consent = me.get("consent")
     got = consent.get("policy_version") if isinstance(consent, dict) else None
     if not isinstance(got, str) or re.fullmatch(r"[0-9A-Za-z._-]{1,32}", got) is None:
         raise InvalidSmokeAuth(
             f"the smoke account has no consent for {policy}: record it with scripts/sql/consent_smoke_account.sql"
-            " (docs/OPERATIONS.md)"
+            " (docs/OPERATIONS.md) (before a merge, scripts/premerge-check.sh <pr> reads this)"
         )
     if got != policy:
         raise InvalidSmokeAuth(
             f"the smoke account's consent is for {got}, the commit being deployed asks for {policy} (the gate"
             f" is an exact match, the sync would be refused): run scripts/sql/consent_smoke_account.sql with"
-            f" {policy} (docs/OPERATIONS.md)"
+            f" {policy} (docs/OPERATIONS.md) (before a merge, scripts/premerge-check.sh <pr> reads this)"
         )
 
 
