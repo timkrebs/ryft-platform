@@ -62,6 +62,13 @@ All are spared (warnings) until they next merge `main`. Then each one moves its 
   says what to do.
 - Two PRs can still take the same number if the head architect hands it out twice. `check` on the merge result
   catches it on the second PR. If both merge, the run on main turns `ci-ok` red, as with migrations.
+- Review (code-reviewer, 2026-12-08). Two guard bugs were fixed and tested: rewording an old heading ("amended by
+  D<n>") counted as a new decision, and rewording the last line counted as an append. `make lint` also no longer
+  trips on hidden files such as `.DS_Store`. Accepted as is:
+  - Two decision files with the same number no longer conflict in git. A PR's checks do not rerun when main moves,
+    so the second PR can merge green, and main's `check` then turns `ci-ok` red. Migrations have the same exposure.
+    "Require branches to be up to date" or a merge queue would close it; that is the owner's call.
+  - A fold PR may rewrite `STATUS.md` freely. Folds are rare and reviewed by hand.
 - Rollback: revert the PR. The decision and status files stay readable as Markdown.
 
 ## Needs the owner

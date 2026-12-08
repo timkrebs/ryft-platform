@@ -126,6 +126,20 @@ awk 'NR == 3 { $0 = "Amended body." } { print }' docs/DECISIONS.md > "$tmp/amend
 mv "$tmp/amended" docs/DECISIONS.md
 commit "amend an old entry"; guard; expect 0 'guard checked'
 reset_pr
+awk 'NR == 6 { $0 = "Amended last body." } { print }' docs/DECISIONS.md > "$tmp/amended"
+mv "$tmp/amended" docs/DECISIONS.md
+commit "amend the last line"; guard; expect 0 'guard checked'
+hasnt 'new decisions are files'
+reset_pr
+awk 'NR == 4 { $0 = "## D2 — A decision, amended by D3 (2026-12-08)" } { print }' docs/DECISIONS.md > "$tmp/amended"
+mv "$tmp/amended" docs/DECISIONS.md
+commit "reword an old heading"; guard; expect 0 'guard checked'
+hasnt 'new decisions are files'
+reset_pr
+awk 'NR == 4 { $0 = "## D7 — A decision (2026-12-08)" } { print }' docs/DECISIONS.md > "$tmp/amended"
+mv "$tmp/amended" docs/DECISIONS.md
+commit "renumber an old heading"; guard; expect 1 'new decisions are files'
+reset_pr
 printf 'New status.\n' >> docs/STATUS.md
 commit "edit status"; guard; expect 1 'docs/STATUS.md is not edited any more'
 

@@ -8,7 +8,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export LC_ALL=C
-shopt -s nullglob dotglob
+# No dotglob: a hidden file (Finder's .DS_Store, an editor's swap file) is not a fragment.
+shopt -s nullglob
 
 prefix() {
   if [ "${GITHUB_ACTIONS:-}" = true ]; then
@@ -149,7 +150,9 @@ guard() {
   lines=$(git show "$mb:docs/DECISIONS.md" 2>/dev/null | awk 'END { print NR }') ||
     die 'cannot read docs/DECISIONS.md at the merge base'
 
-  # For a zero-length old range Git gives the line before the insertion.
+  # For a zero-length old range Git gives the line before the insertion. An append is a hunk at the end that
+  # adds more lines than it removes (rewording the last line is an amendment). A heading that is removed and
+  # added with the same number is a reworded old heading ("amended by D<n>"), not a new decision.
   changes=$(git diff --no-renames --no-ext-diff --no-textconv --no-color --text -U0 "$mb" "$head" -- docs/DECISIONS.md |
     awk -v lines="$lines" -v deleted="$deleted" '
       function key(n) { sub(/^0+/, "", n); return "D" n }
@@ -158,19 +161,26 @@ guard() {
         for (i = 1; i <= count; i++) folded[key(numbers[i])] = 1
       }
       /^@@ / {
-        split(substr($2, 2), old, ",")
-        old_end = old[1]
-        if (old[2] > 0) old_end += old[2] - 1
+        old_n = split(substr($2, 2), old, ",")
+        new_n = split(substr($3, 2), added_range, ",")
+        old_count = (old_n > 1) ? old[2] + 0 : 1
+        new_count = (new_n > 1) ? added_range[2] + 0 : 1
+        old_end = old[1] + 0
+        if (old_count > 0) old_end += old_count - 1
+        if (old_end >= lines && new_count > old_count) appended = 1
         in_hunk = 1
+        next
       }
-      in_hunk && /^\+/ {
-        if (old_end >= lines) appended = 1
-        if (match($0, /^\+## D[0-9]+/)) {
+      in_hunk && /^-## D[0-9]/ { match($0, /^-## D[0-9]+/); removed[key(substr($0, 6, RLENGTH - 5))] = 1; next }
+      in_hunk && /^\+## D[0-9]/ { match($0, /^\+## D[0-9]+/); added[key(substr($0, 6, RLENGTH - 5))] = 1 }
+      END {
+        for (k in added) {
+          if (k in removed) continue
           heading = 1
-          if (!(key(substr($0, 6, RLENGTH - 5)) in folded)) unmatched = 1
+          if (!(k in folded)) unmatched = 1
         }
+        print appended + 0, heading + 0, unmatched + 0
       }
-      END { print appended + 0, heading + 0, unmatched + 0 }
     ') || die 'cannot read changes to docs/DECISIONS.md'
   read -r appended heading unmatched <<< "$changes"
 
