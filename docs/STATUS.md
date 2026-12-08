@@ -1,10 +1,15 @@
 # RYFT platform — status
 
-## M12 Meal photo recognition memory (2026-12-08, D397–D406, migration 0105)
+## M12 Meal photo recognition memory (2026-12-08, D397–D410, migration 0105)
 
 - **Done.** Meal photo corrections can rank an account's remembered catalog selection first. The account
   can switch learning off, erase memory and see it in the nutrition export. The operator export includes
-  memory, and the admin-key correction report suppresses counts below five.
+  memory, and the admin-key correction report publishes finalized ISO weeks with at least five distinct
+  accounts per disclosed cell.
+- **Round 1.** The profile test uses the same insight-cache initialization as production. Erasure and
+  opt-out redact open drafts and invalidate older drafts for learning. The consent eraser covers both
+  withdrawals under the previous API. Confirms recheck rollout and consents, rates use catalog UUIDs or
+  `other`, and the optional lookup has a 300 ms deadline.
 - **Dark.** The merge applies 0105 with `nutrition.recognition_memory` disabled. Counsel must confirm
   whether Art. 9 GDPR permits learning to default on for accounts with the meal-photo consent or requires
   a separate opt-in. The owner must approve and publish the privacy disclosure before enabling the flag.

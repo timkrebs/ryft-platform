@@ -129,7 +129,8 @@ func TestDeleteUserCoversEveryUserKeyedColumn(t *testing.T) {
 	// model_spend_attempts has no account column. It keeps charges and
 	// uncertain sends across erasure while eraseUser releases unclaimed work.
 	for _, column := range columns {
-		if column.table == "model_spend_attempts" || column.table == "nutrition_recognition_correction_rates" {
+		if column.table == "model_spend_attempts" || column.table == "nutrition_recognition_correction_rates" ||
+			column.table == "nutrition_recognition_correction_contributors" || column.table == "nutrition_recognition_correction_weeks" {
 			t.Errorf("%s would link aggregate records to an account", column.name())
 		}
 	}
@@ -257,7 +258,7 @@ func TestRecognitionMemoryDeleteCoverage(t *testing.T) {
 	}
 	if got := count(t, pool, `SELECT count(*) FROM information_schema.columns
 		WHERE table_schema='public' AND table_name='nutrition_recognition_correction_rates'
-		AND column_name IN ('day','label','language','outcome','count')`); got != 5 {
+		AND column_name IN ('week_start','label','language','outcome','count')`); got != 5 {
 		t.Fatalf("correction rates have %d expected columns", got)
 	}
 	if got := count(t, pool, `SELECT count(*) FROM information_schema.columns

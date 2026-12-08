@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition"
 )
@@ -35,7 +36,7 @@ func (s *Store) EraseRecognitionMemory(ctx context.Context, user uuid.UUID) erro
 }
 
 func eraseRecognitionMemory(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
-	_, err := tx.Exec(ctx, `DELETE FROM nutrition_recognition_memory WHERE user_id=$1`, user)
+	_, err := tx.Exec(ctx, `SELECT public.erase_meal_photo_memory($1)`, user)
 	return err
 }
 
@@ -54,6 +55,27 @@ func recognitionMemoryAllowed(ctx context.Context, tx pgx.Tx, user uuid.UUID, po
 	}
 	ai, err := currentMealPhotoConsent(ctx, tx, user)
 	return err == nil && policy.AIGranted(ai), err
+}
+
+// recognitionConfirmMayLearn runs under the apply lock, which holds the setting
+// and consents steady. The flag row lock orders the write with operator changes (D406).
+func recognitionConfirmMayLearn(ctx context.Context, tx pgx.Tx, user, draft uuid.UUID, policy RecognitionPolicy) (bool, error) {
+	flag, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1 FOR SHARE`,
+		model.FlagNutritionRecognitionMemory))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || !flags.Enabled([]model.FeatureFlag{flag}, model.FlagNutritionRecognitionMemory, user) {
+		return false, err
+	}
+	var current bool
+	err = tx.QueryRow(ctx, `SELECT COALESCE(d.recognition_memory_revision = u.recognition_memory_revision, false)
+		FROM nutrition_recognition_drafts d JOIN users u ON u.id=d.user_id
+		WHERE d.user_id=$1 AND d.id=$2`, user, draft).Scan(&current)
+	if err != nil || !current {
+		return false, err
+	}
+	return recognitionMemoryAllowed(ctx, tx, user, policy)
 }
 
 const recognitionMemoryFields = `label,language,food_id,quantity,unit,portion_id,times_chosen,last_chosen_at,created_at`
@@ -174,69 +196,92 @@ func recognitionOutcome(item model.NutritionRecognitionItem, selected model.Nutr
 	return recognitionKept
 }
 
-// recordRecognitionCorrections runs once, after the new meal's selections
-// have been validated by the catalog, under the same lock as consent and erasure.
-func recordRecognitionCorrections(ctx context.Context, tx pgx.Tx, user uuid.UUID, policy RecognitionPolicy,
+// recordRecognitionCorrections runs once with current eligibility, after the
+// meal's selections have been validated by the catalog.
+func recordRecognitionCorrections(ctx context.Context, tx pgx.Tx, user uuid.UUID,
 	draft model.NutritionRecognitionDraft, confirmed []model.NutritionRecognitionConfirmItem, saved []model.NutritionMealItem,
 	at time.Time) error {
 	if draft.Language == nil {
 		return nil
 	}
-	allowed, err := recognitionMemoryAllowed(ctx, tx, user, policy)
-	if err != nil {
-		return err
-	}
 	language := *draft.Language
 	selected := make(map[uuid.UUID]model.NutritionMealItem, len(confirmed))
-	var added []uuid.UUID
+	foods := make([]string, 0, len(draft.Items)+len(confirmed))
+	outcomes := make([]string, 0, cap(foods))
 	for i, in := range confirmed {
 		if in.DraftItemID == nil {
-			added = append(added, in.FoodID)
+			foods, outcomes = append(foods, ""), append(outcomes, recognitionAdded)
 		} else {
 			selected[*in.DraftItemID] = saved[i]
 		}
 	}
 
-	labels := make([]string, 0, len(draft.Items)+len(added))
-	outcomes := make([]string, 0, cap(labels))
 	batch := &pgx.Batch{}
 	for _, item := range draft.Items {
-		label := nutrition.Normalize(item.Label)
+		var food string
 		outcome := recognitionRemoved
 		if choice, ok := selected[item.ID]; ok {
 			outcome = recognitionOutcome(item, choice)
-			if allowed && label != "" {
+			if len(item.Candidates) > 0 {
+				food = choice.FoodID.String()
+			}
+			if label := nutrition.Normalize(item.Label); label != "" {
 				queueRecognitionMemory(batch, user, label, language, at, item, choice, outcome)
 			}
 		}
-		labels, outcomes = append(labels, label), append(outcomes, outcome)
+		foods, outcomes = append(foods, food), append(outcomes, outcome)
 	}
-	if len(added) > 0 {
-		// A user's own food is counted without its name: the rates hold no
-		// user-written text (D405).
-		rows, err := tx.Query(ctx, `SELECT CASE WHEN f.owner_user_id IS NULL THEN f.canonical_name ELSE '' END
-			FROM unnest($1::uuid[]) AS item(id) JOIN nutrition.foods f ON f.id=item.id`, added)
-		if err != nil {
+	if batch.Len() > 0 {
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 			return err
 		}
-		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		for _, name := range names {
-			labels, outcomes = append(labels, nutrition.Normalize(name)), append(outcomes, recognitionAdded)
-		}
+	}
+	return recordRecognitionRateCells(ctx, tx, user, recognitionWeek(at), language, foods, outcomes)
+}
+
+func recognitionWeek(at time.Time) time.Time {
+	day := at.UTC().Truncate(24 * time.Hour)
+	return day.AddDate(0, 0, -(int(day.Weekday())+6)%7)
+}
+
+// A week stays writable while its salt exists. The shared lock orders writes
+// against finalization, which clears the salt and removes the contributor set.
+func recordRecognitionRateCells(ctx context.Context, tx pgx.Tx, user uuid.UUID, week time.Time,
+	language string, foods, outcomes []string) error {
+	start := week.Format(time.DateOnly)
+	if _, err := tx.Exec(ctx, `INSERT INTO nutrition_recognition_correction_weeks (week_start) VALUES ($1::date)
+		ON CONFLICT (week_start) DO NOTHING`, start); err != nil {
+		return err
+	}
+	var salt *uuid.UUID
+	err := tx.QueryRow(ctx, `SELECT salt FROM nutrition_recognition_correction_weeks WHERE week_start=$1::date FOR SHARE`,
+		start).Scan(&salt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil || salt == nil {
+		return err
 	}
 
-	// Acquire shared rate keys in the same order across accounts. Duplicates
-	// within one confirmation are folded before the upsert.
-	batch.Queue(`INSERT INTO nutrition_recognition_correction_rates (day,label,language,outcome,count)
-		SELECT $1::date,label,$2,outcome,count(*) FROM unnest($3::text[],$4::text[]) AS item(label,outcome)
-		GROUP BY label,outcome ORDER BY label,outcome
-		ON CONFLICT (day,label,language,outcome) DO UPDATE
-		SET count=nutrition_recognition_correction_rates.count+EXCLUDED.count`,
-		at.UTC().Format(time.DateOnly), language, labels, outcomes)
-	return tx.SendBatch(ctx, batch).Close()
+	// Only public catalog IDs and the fixed fallback can enter the rates (D408).
+	// Use a separate hash per cell so the temporary set cannot link cells.
+	_, err = tx.Exec(ctx, `WITH cells AS (
+		SELECT DISTINCT COALESCE(f.id::text, 'other') AS label, item.outcome
+		FROM unnest($3::text[],$4::text[]) AS item(id,outcome)
+		LEFT JOIN nutrition.foods f ON f.id=NULLIF(item.id, '')::uuid AND f.owner_user_id IS NULL
+	), new_contributors AS (
+		INSERT INTO nutrition_recognition_correction_contributors (week_start,label,language,outcome,contributor_hash)
+		SELECT $1::date,label,$2::text,outcome,sha256(uuid_send($5) || uuid_send($6) ||
+			convert_to(label || ':' || $2::text || ':' || outcome, 'UTF8'))
+		FROM cells
+		ON CONFLICT DO NOTHING
+		RETURNING week_start,label,language,outcome
+	)
+	INSERT INTO nutrition_recognition_correction_rates (week_start,label,language,outcome,count)
+	SELECT week_start,label,language,outcome,1 FROM new_contributors ORDER BY label,outcome
+	ON CONFLICT (week_start,label,language,outcome) DO UPDATE
+	SET count=nutrition_recognition_correction_rates.count+1`, start, language, foods, outcomes, *salt, user)
+	return err
 }
 
 // queueRecognitionMemory keeps the last correction for the key and refreshes personal matches (D402).
@@ -262,38 +307,66 @@ func queueRecognitionMemory(batch *pgx.Batch, user uuid.UUID, label, language st
 	}
 }
 
-// RecognitionCorrections returns only disclosed window totals and label groups (D405).
-func (s *Store) RecognitionCorrections(ctx context.Context, from, to time.Time) (model.NutritionRecognitionCorrections, error) {
-	out := model.NutritionRecognitionCorrections{From: from.Format(time.DateOnly), To: to.Format(time.DateOnly),
-		Labels: []model.NutritionRecognitionCorrectionLabel{}}
-	rows, err := s.pool.Query(ctx, `SELECT label,language,
-		(sum(count) FILTER (WHERE outcome='kept'))::bigint,
-		(sum(count) FILTER (WHERE outcome='food_changed'))::bigint,
-		(sum(count) FILTER (WHERE outcome='amount_changed'))::bigint,
-		(sum(count) FILTER (WHERE outcome='removed'))::bigint,
-		(sum(count) FILTER (WHERE outcome='added'))::bigint
-		FROM nutrition_recognition_correction_rates WHERE day BETWEEN $1::date AND $2::date
-		GROUP BY GROUPING SETS ((),(label,language)) ORDER BY label,language`, out.From, out.To)
+// RecognitionCorrections returns disclosed cells from finalized UTC ISO weeks (D405).
+func (s *Store) RecognitionCorrections(ctx context.Context, now time.Time) (model.NutritionRecognitionCorrections, error) {
+	week := recognitionWeek(now)
+	out := model.NutritionRecognitionCorrections{
+		From:   week.AddDate(0, 0, -7).Format(time.DateOnly),
+		To:     week.AddDate(0, 0, -1).Format(time.DateOnly),
+		Labels: []model.NutritionRecognitionCorrectionLabel{},
+		Weeks:  []model.NutritionRecognitionCorrectionWeek{},
+	}
+	rows, err := s.pool.Query(ctx, `SELECT w.week_start,label,language,
+		max(count) FILTER (WHERE outcome='kept') AS kept,
+		max(count) FILTER (WHERE outcome='food_changed') AS food_changed,
+		max(count) FILTER (WHERE outcome='amount_changed') AS amount_changed,
+		max(count) FILTER (WHERE outcome='removed') AS removed,
+		max(count) FILTER (WHERE outcome='added') AS added
+		FROM nutrition_recognition_correction_rates r JOIN nutrition_recognition_correction_weeks w USING (week_start)
+		WHERE w.salt IS NULL AND w.week_start < $1::date AND w.week_start >= $2::date AND count >= 5
+		GROUP BY w.week_start,label,language ORDER BY w.week_start DESC,label,language`,
+		week.Format(time.DateOnly), now.UTC().AddDate(0, 0, -400).Format(time.DateOnly))
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var label, language *string
-		var c model.NutritionRecognitionCorrectionCounts
-		if err := rows.Scan(&label, &language, &c.Kept, &c.FoodChanged, &c.AmountChanged, &c.Removed, &c.Added); err != nil {
+		var start time.Time
+		var cell model.NutritionRecognitionCorrectionLabel
+		c := &cell.Counts
+		if err := rows.Scan(&start, &cell.Label, &cell.Language, &c.Kept, &c.FoodChanged, &c.AmountChanged, &c.Removed, &c.Added); err != nil {
 			return out, err
 		}
-		for _, cell := range []**int64{&c.Kept, &c.FoodChanged, &c.AmountChanged, &c.Removed, &c.Added} {
-			if *cell != nil && **cell < 5 {
-				*cell = nil
-			}
+		from := start.Format(time.DateOnly)
+		if len(out.Weeks) == 0 || out.Weeks[len(out.Weeks)-1].From != from {
+			out.Weeks = append(out.Weeks, model.NutritionRecognitionCorrectionWeek{
+				From: from, To: start.AddDate(0, 0, 6).Format(time.DateOnly),
+			})
 		}
-		if label == nil {
-			out.Totals = c
-		} else if c != (model.NutritionRecognitionCorrectionCounts{}) {
-			out.Labels = append(out.Labels, model.NutritionRecognitionCorrectionLabel{Label: *label, Language: *language, Counts: c})
-		}
+		last := &out.Weeks[len(out.Weeks)-1]
+		last.Labels = append(last.Labels, cell)
+	}
+	if len(out.Weeks) > 0 {
+		latest := out.Weeks[0]
+		out.From, out.To, out.Labels = latest.From, latest.To, latest.Labels
 	}
 	return out, rows.Err()
+}
+
+// Finalization publishes the week and discards the temporary contributor set together (D409).
+func (s *Store) finalizeRecognitionRates(ctx context.Context, now time.Time) error {
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE nutrition_recognition_correction_weeks SET salt=NULL
+			WHERE week_start<$1::date AND salt IS NOT NULL`, recognitionWeek(now).Format(time.DateOnly)); err != nil {
+			return err
+		}
+		// After the lock wait, a fresh snapshot sees the last writer's contributions.
+		if _, err := tx.Exec(ctx, `DELETE FROM nutrition_recognition_correction_contributors c
+			USING nutrition_recognition_correction_weeks w WHERE c.week_start=w.week_start AND w.salt IS NULL`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `DELETE FROM nutrition_recognition_correction_weeks WHERE week_start<$1::date`,
+			now.UTC().AddDate(0, 0, -400).Format(time.DateOnly))
+		return err
+	})
 }

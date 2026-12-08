@@ -199,18 +199,17 @@ func (h *handler) matchPhotoItems(ctx context.Context, a store.RecognitionAdmiss
 	for i, item := range answer {
 		labels[i] = nutrition.Normalize(item.Label)
 	}
-	all, err := h.st.Flags(ctx)
-	if err != nil {
-		return nil, err
-	}
+	// Optional reads share a short budget. Catalog search uses the remaining parent deadline (D410).
+	memoryCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	all, err := h.st.Flags(memoryCtx)
 	var remembered map[string]store.RecognitionMemoryMatch
-	if flags.Enabled(all, model.FlagNutritionRecognitionMemory, a.UserID) {
-		// The memory only reorders candidates: a failed read leaves the
-		// catalog's order instead of failing the draft.
-		if remembered, err = h.st.RecognitionMemoryMatches(ctx, a.UserID, h.photoPolicy(), *a.Language, labels); err != nil {
-			h.log.Warn("meal photo memory read failed")
-			remembered = nil
-		}
+	if err == nil && flags.Enabled(all, model.FlagNutritionRecognitionMemory, a.UserID) {
+		remembered, err = h.st.RecognitionMemoryMatches(memoryCtx, a.UserID, h.photoPolicy(), *a.Language, labels)
+	}
+	cancel()
+	if err != nil {
+		h.log.Warn("meal photo memory read failed")
+		remembered = nil
 	}
 	for i, item := range answer {
 		line := model.NutritionRecognitionItem{ID: uuid.New(), Label: item.Label, Kind: item.Kind, Quantity: item.Quantity,

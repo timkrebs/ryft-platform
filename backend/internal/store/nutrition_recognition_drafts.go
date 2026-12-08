@@ -73,10 +73,10 @@ func persistRecoveredRecognitionDraft(ctx context.Context, tx pgx.Tx, a Recognit
 	}
 	timeout := "timeout"
 	d := recognitionDraftWithEchoes(model.NutritionRecognitionDraft{State: "failed", FailureReason: &timeout}, a)
-	return persistRecognitionDraft(ctx, tx, a.UserID, recognitionDraftView(d, now))
+	return persistRecognitionDraft(ctx, tx, a, recognitionDraftView(d, now))
 }
 
-func persistRecognitionDraft(ctx context.Context, tx pgx.Tx, user uuid.UUID, d model.NutritionRecognitionDraft) (model.NutritionRecognitionDraft, error) {
+func persistRecognitionDraft(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, d model.NutritionRecognitionDraft) (model.NutritionRecognitionDraft, error) {
 	items, err := json.Marshal(d.Items)
 	if err != nil {
 		return model.NutritionRecognitionDraft{}, err
@@ -87,15 +87,18 @@ func persistRecognitionDraft(ctx context.Context, tx pgx.Tx, user uuid.UUID, d m
 	}
 	out, err := scanRecognitionDraft(tx.QueryRow(ctx, `INSERT INTO nutrition_recognition_drafts
 		(user_id, id, state, failure_reason, input_method, consumed_at, timezone, meal_type, language, items, clarifications,
-		 generated_by, model, generated_at, created_at, expires_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13,$14,$15,$16)
-		RETURNING `+recognitionDraftColumns, user, d.ID, d.State, d.FailureReason, d.InputMethod, d.ConsumedAt, d.Timezone,
-		d.MealType, d.Language, string(items), string(clarifications), d.GeneratedBy, d.Model, d.GeneratedAt, d.CreatedAt, d.ExpiresAt))
+		 generated_by, model, generated_at, created_at, expires_at, recognition_memory_revision)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,
+			CASE WHEN $17::bigint = (SELECT recognition_memory_revision FROM users WHERE id=$1) THEN $10::jsonb
+			     ELSE public.redact_meal_photo_personal_candidates($10::jsonb) END,
+			$11::jsonb,$12,$13,$14,$15,$16,$17)
+		RETURNING `+recognitionDraftColumns, a.UserID, d.ID, d.State, d.FailureReason, d.InputMethod, d.ConsumedAt, d.Timezone,
+		d.MealType, d.Language, string(items), string(clarifications), d.GeneratedBy, d.Model, d.GeneratedAt, d.CreatedAt, d.ExpiresAt, a.memoryRevision))
 	if err != nil {
 		return out, err
 	}
 	_, err = tx.Exec(ctx, `UPDATE nutrition_recognition_admissions SET drafted=true, market=NULL, `+clearRecognitionEchoes+
-		` WHERE user_id=$1 AND id=$2`, user, d.ID)
+		` WHERE user_id=$1 AND id=$2`, a.UserID, d.ID)
 	return out, err
 }
 
@@ -195,7 +198,7 @@ func (s *Store) StoreRecognitionDraft(ctx context.Context, in RecognitionDraftIn
 		} else if !now.Before(a.AdmittedAt.Add(RecognitionBudget)) {
 			d, err = persistRecoveredRecognitionDraft(ctx, tx, a, now)
 		} else {
-			d, err = persistRecognitionDraft(ctx, tx, a.UserID, recognitionDraftWithEchoes(in.Draft, a))
+			d, err = persistRecognitionDraft(ctx, tx, a, recognitionDraftWithEchoes(in.Draft, a))
 		}
 		if err != nil {
 			return err
@@ -447,8 +450,14 @@ func (s *Store) confirmRecognition(ctx context.Context, user, id uuid.UUID, now 
 			return ErrNutritionConflict
 		}
 		if memory != nil {
-			if err := recordRecognitionCorrections(ctx, tx, user, *memory, d, confirmed, meal.Items, txTime); err != nil {
+			learn, err := recognitionConfirmMayLearn(ctx, tx, user, id, *memory)
+			if err != nil {
 				return err
+			}
+			if learn {
+				if err := recordRecognitionCorrections(ctx, tx, user, d, confirmed, meal.Items, txTime); err != nil {
+					return err
+				}
 			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE nutrition_recognition_drafts SET state='confirmed', meal_id=$3, `+clearRecognitionDraft+

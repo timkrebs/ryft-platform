@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/timkrebs/ryft/internal/aigateway"
 	"github.com/timkrebs/ryft/internal/aigateway/aigatewaytest"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/httpx"
@@ -140,7 +143,7 @@ func TestRecognitionMemoryDraftConfirmAndExport(t *testing.T) {
 		memoryTableCount(t, rig, "SELECT times_chosen FROM nutrition_recognition_memory WHERE user_id=$1 AND label='synthetic pear'", rig.user) != 3 {
 		t.Fatal("corrections and kept personal selection must update one row exactly once per confirm")
 	}
-	for outcome, want := range map[string]int{"amount_changed": 1, "food_changed": 1, "kept": 1, "removed": 3, "added": 3} {
+	for outcome, want := range map[string]int{"amount_changed": 1, "food_changed": 1, "kept": 1, "removed": 1, "added": 1} {
 		query := "SELECT COALESCE(sum(count),0) FROM nutrition_recognition_correction_rates WHERE outcome=$1"
 		if got := memoryTableCount(t, rig, query, outcome); got != want {
 			t.Fatalf("%s count = %d, want %d", outcome, got, want)
@@ -201,6 +204,10 @@ func TestRecognitionMemorySettingsAndErasure(t *testing.T) {
 			seed(other)
 			switch path {
 			case "/v1/me":
+				profile := memoryJSON[model.User](t, rig.do(rig.user, "GET", path, nil), 200)
+				if profile.RecognitionMemory == nil || !profile.RecognitionMemory.Enabled || !profile.RecognitionMemory.Applies {
+					t.Fatalf("default setting: %+v", profile.RecognitionMemory)
+				}
 				res := rig.do(rig.user, "PATCH", path, `{"recognition_memory":{"enabled":false}}`)
 				body := memoryJSON[map[string]json.RawMessage](t, res, 200)
 				var setting struct{ Enabled, Applies bool }
@@ -244,33 +251,265 @@ func memoryAdminRequest(t *testing.T, rig *mealPhotoRig, path string, auth bool)
 
 func TestRecognitionMemoryCorrectionStats(t *testing.T) {
 	rig := newMealPhotoRig(t)
-	rig.sql(`INSERT INTO nutrition_recognition_correction_rates (day,label,language,outcome,count) VALUES
-		('2026-12-01','apple','en','kept',2), ('2026-12-02','apple','en','kept',3),
-		('2026-12-02','apple','en','removed',4), ('2026-12-02','rare','en','kept',4),
-		('2026-11-30','outside','en','added',100)`)
 	const path = "/v1/admin/nutrition/recognition/corrections"
-	for _, query := range []string{"", "?from=2026-12-02&to=2026-12-01", "?from=2026-09-01&to=2026-12-02", "?from=2026-02-30&to=2026-12-02"} {
+	// The previous API requires a caller-selected date range.
+	expectPhotoStatus(t, memoryAdminRequest(t, rig, path, true), 200, "")
+	food := uuid.NewString()
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	monday := today.AddDate(0, 0, -(int(today.Weekday())+6)%7)
+	first, second := monday.AddDate(0, 0, -21), monday.AddDate(0, 0, -14)
+	rig.sql(`INSERT INTO nutrition_recognition_correction_weeks (week_start,salt) VALUES
+		($1,NULL), ($2,NULL), ($3,gen_random_uuid()), ($4,NULL)`,
+		first, second, monday.AddDate(0, 0, -7), monday)
+	rig.sql(`INSERT INTO nutrition_recognition_correction_rates (week_start,label,language,outcome,count) VALUES
+		($1,$5,'en','kept',5), ($2,$5,'en','kept',6),
+		($2,$5,'en','amount_changed',4), ($2,'other','en','kept',4),
+		($3,'other','en','added',100), ($4,'other','en','added',100)`,
+		first, second, monday.AddDate(0, 0, -7), monday, food)
+	for _, query := range []string{
+		"?from=2025-12-01&to=2025-12-02", "?from=2025-12-01&to=2025-12-03", "?week=2025-12-01",
+		"?from=2026-12-02&to=2026-12-01", "?from=2026-09-01&to=2026-12-02", "?from=2026-02-30&to=2026-12-02",
+		"?from=2026-12-02&to=2026-12-02",
+	} {
 		expectPhotoStatus(t, memoryAdminRequest(t, rig, path+query, true), 422, "")
 	}
-	expectPhotoStatus(t, memoryAdminRequest(t, rig, path+"?from=2026-12-02&to=2026-12-02", true), 200, "")
-	url := path + "?from=2026-12-01&to=2026-12-02"
-	expectPhotoStatus(t, memoryAdminRequest(t, rig, url, false), 401, "")
-	res := memoryAdminRequest(t, rig, url, true)
+	expectPhotoStatus(t, memoryAdminRequest(t, rig, path+"?from=2026-12-01&to=2026-12-02", false), 401, "")
+	expectPhotoStatus(t, memoryAdminRequest(t, rig, path, false), 401, "")
+	res := memoryAdminRequest(t, rig, path, true)
 	type stats struct {
-		Totals map[string]*int
-		Labels []struct {
+		From, To string
+		Totals   map[string]*int
+		Labels   []struct {
 			Label, Language string
 			Counts          map[string]*int
 		}
+		Weeks []struct {
+			From, To string
+			Labels   []struct {
+				Label, Language string
+				Counts          map[string]*int
+			}
+		}
 	}
 	out := memoryJSON[stats](t, res, 200)
-	if len(out.Totals) != 5 || out.Totals["kept"] == nil || *out.Totals["kept"] != 9 || out.Totals["removed"] != nil || out.Totals["added"] != nil ||
-		len(out.Labels) != 1 || out.Labels[0].Label != "apple" || out.Labels[0].Language != "en" ||
-		len(out.Labels[0].Counts) != 5 || out.Labels[0].Counts["kept"] == nil || *out.Labels[0].Counts["kept"] != 5 || out.Labels[0].Counts["removed"] != nil {
-		t.Fatalf("incorrect suppression or window sums: %s", res.Body)
+	if len(out.Totals) != 5 || out.Totals["kept"] != nil || out.Totals["removed"] != nil || out.Totals["added"] != nil ||
+		len(out.Labels) != 1 || out.Labels[0].Label != food || out.Labels[0].Language != "en" ||
+		len(out.Labels[0].Counts) != 5 || out.Labels[0].Counts["kept"] == nil || *out.Labels[0].Counts["kept"] != 6 ||
+		out.Labels[0].Counts["amount_changed"] != nil || out.Labels[0].Counts["removed"] != nil ||
+		len(out.Weeks) != 2 || out.From != second.Format(time.DateOnly) || out.To != second.AddDate(0, 0, 6).Format(time.DateOnly) ||
+		out.Weeks[0].From != out.From || out.Weeks[0].To != out.To ||
+		out.Weeks[1].From != first.Format(time.DateOnly) || out.Weeks[1].To != first.AddDate(0, 0, 6).Format(time.DateOnly) ||
+		len(out.Weeks[1].Labels) != 1 || out.Weeks[1].Labels[0].Counts["kept"] == nil || *out.Weeks[1].Labels[0].Counts["kept"] != 5 {
+		t.Fatalf("incorrect suppression or week boundaries: %s", res.Body)
+	}
+	for outcome, total := range out.Totals {
+		if total != nil {
+			t.Fatalf("total for %s would allow differencing", outcome)
+		}
 	}
 	if strings.Contains(res.Body.String(), "user_id") || strings.Contains(res.Body.String(), rig.user.String()) {
 		t.Fatal("stats contained an account identifier")
+	}
+}
+
+func admitMemoryPhoto(t *testing.T, rig *mealPhotoRig) store.RecognitionAdmission {
+	t.Helper()
+	req := rig.req
+	req.Language = "en-US"
+	a, err := rig.st.AdmitRecognition(t.Context(), store.AdmitInput{
+		UserID: rig.user, Request: req, Policy: rig.h.photoPolicy(), PhotoLimit: 20,
+		CeilingMicroUSD: 1_000_000, Reservation: store.RecognitionUsage{CostMicroUSD: 100},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func memoryProviderAnswer(t *testing.T) aigateway.Result {
+	t.Helper()
+	var response struct{ Content []struct{ Text string } }
+	if err := json.Unmarshal(photoFixture(t, "ready"), &response); err != nil {
+		t.Fatal(err)
+	}
+	return aigateway.Result{Answer: []byte(response.Content[0].Text)}
+}
+
+func TestRecognitionMemoryEraseRedactsOpenAndInFlightDrafts(t *testing.T) {
+	for _, path := range []string{memoryPathForTest, "/v1/me"} {
+		t.Run(path, func(t *testing.T) {
+			response := aigatewaytest.RecordedResponse{Body: photoFixture(t, "ready")}
+			rig := newMealPhotoRig(t, response)
+			pear := seedMemoryFood(rig, "Synthetic pear")
+			remembered := seedMemoryFood(rig, "Remembered food")
+			rig.flag(memoryFlagForTest, true, 0, []uuid.UUID{rig.user})
+			rig.sql(`INSERT INTO nutrition_recognition_memory (user_id,label,language,food_id,quantity,unit)
+				VALUES ($1,'synthetic pear','en-US',$2,77,'g')`, rig.user, remembered)
+
+			assertCandidates := func(d model.NutritionRecognitionDraft, personal bool) {
+				t.Helper()
+				var ordinary, memory bool
+				for _, c := range d.Items[0].Candidates {
+					ordinary = ordinary || c.FoodID == pear && !slices.Contains(c.MatchBasis, "personal")
+					memory = memory || c.FoodID == remembered || slices.Contains(c.MatchBasis, "personal")
+				}
+				if !ordinary || memory != personal {
+					t.Fatalf("candidates after erasure = %+v, want ordinary candidate and personal = %v", d.Items[0].Candidates, personal)
+				}
+			}
+			open := readPhotoDraft(t, rig.photo(), 201, "ready", "")
+			assertCandidates(open, true)
+			openRequest := rig.req
+			rig.req.ClientRequestID = uuid.New()
+			admission := admitMemoryPhoto(t, rig)
+			inFlight, outcome := rig.h.photoAnswer(t.Context(), admission, memoryProviderAnswer(t), nil)
+			if outcome != "ready" {
+				t.Fatalf("in-flight answer = %s", outcome)
+			}
+			assertCandidates(inFlight, true)
+
+			if path == "/v1/me" {
+				expectPhotoStatus(t, rig.do(rig.user, "PATCH", path, `{"recognition_memory":{"enabled":false}}`), 200, "")
+				expectPhotoStatus(t, rig.do(rig.user, "PATCH", path, `{"recognition_memory":{"enabled":true}}`), 200, "")
+			} else {
+				expectPhotoStatus(t, rig.do(rig.user, "DELETE", path, nil), 204, "")
+			}
+
+			openPath := "/v1/nutrition/recognition/" + open.ID.String()
+			assertCandidates(readPhotoDraft(t, rig.do(rig.user, "GET", openPath, nil), 200, "ready", ""), false)
+			assertCandidates(readPhotoDraft(t, rig.do(rig.user, "POST", mealPhotoImagePath, openRequest), 200, "ready", ""), false)
+			saved, err := rig.st.StoreRecognitionDraft(t.Context(), store.RecognitionDraftInput{
+				Admission: admission, Policy: rig.h.photoPolicy(), Draft: inFlight,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertCandidates(saved, false)
+			for _, d := range []model.NutritionRecognitionDraft{open, saved} {
+				body := model.NutritionRecognitionConfirm{Items: []model.NutritionRecognitionConfirmItem{
+					{DraftItemID: &d.Items[0].ID, FoodID: remembered, Quantity: 93, Unit: "g"},
+				}}
+				meal := memoryJSON[model.NutritionMeal](t, rig.do(rig.user, "POST", "/v1/nutrition/recognition/"+d.ID.String()+"/confirm", body), 201)
+				if len(meal.Items) != 1 || meal.Items[0].FoodID == nil || *meal.Items[0].FoodID != remembered || meal.Items[0].Quantity != 93 {
+					t.Fatal("stale draft did not save the selected meal")
+				}
+			}
+			if memoryTableCount(t, rig, "SELECT count(*) FROM nutrition_recognition_memory") != 0 ||
+				memoryTableCount(t, rig, "SELECT count(*) FROM nutrition_recognition_correction_rates") != 0 {
+				t.Fatal("stale draft confirmation contributed memory or rates")
+			}
+		})
+	}
+}
+
+func TestRecognitionMemoryRatesUsePublicIDsAndOther(t *testing.T) {
+	response := aigatewaytest.RecordedResponse{Body: photoFixture(t, "ready")}
+	rig := newMealPhotoRig(t, response, response)
+	rig.flag(memoryFlagForTest, true, 0, []uuid.UUID{rig.user})
+	pear := seedMemoryFood(rig, "Synthetic pear")
+	replacement := seedMemoryFood(rig, "Catalog alternative")
+	custom := memoryJSON[model.FoodDetail](t, rig.do(rig.user, "POST", nutritionPrefix+"/foods/custom", map[string]any{
+		"client_request_id": uuid.New(), "name": "Private food 117",
+	}), 200)
+	d := readPhotoDraft(t, rig.photo(), 201, "ready", "")
+	body := model.NutritionRecognitionConfirm{Items: []model.NutritionRecognitionConfirmItem{
+		{DraftItemID: &d.Items[0].ID, FoodID: replacement, Quantity: 80, Unit: "g"},
+		{DraftItemID: &d.Items[1].ID, FoodID: pear, Quantity: 90, Unit: "g"},
+		{FoodID: custom.ID, Quantity: 50, Unit: "g"},
+	}}
+	expectPhotoStatus(t, rig.do(rig.user, "POST", "/v1/nutrition/recognition/"+d.ID.String()+"/confirm", body), 201, "")
+	rig.req.ClientRequestID = uuid.New()
+	d = readPhotoDraft(t, rig.photo(), 201, "ready", "")
+	body.Items = []model.NutritionRecognitionConfirmItem{
+		{DraftItemID: &d.Items[0].ID, FoodID: custom.ID, Quantity: 93, Unit: "g"},
+		{FoodID: pear, Quantity: 50, Unit: "g"},
+	}
+	expectPhotoStatus(t, rig.do(rig.user, "POST", "/v1/nutrition/recognition/"+d.ID.String()+"/confirm", body), 201, "")
+	if memoryTableCount(t, rig, `SELECT count(*) FROM nutrition_recognition_correction_rates
+		WHERE (label=$1 AND outcome='food_changed')
+		   OR (label='other' AND outcome IN ('food_changed','added','removed'))`, replacement.String()) != 4 ||
+		memoryTableCount(t, rig, "SELECT count(*) FROM nutrition_recognition_correction_rates") != 4 {
+		t.Fatal("rate cells included a photo label or private food")
+	}
+}
+
+func TestRecognitionMemoryConfirmRechecksRollout(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "switch off", true: "remove from allow-list"}[enabled], func(t *testing.T) {
+			rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "ready")})
+			rig.flag(memoryFlagForTest, true, 0, []uuid.UUID{rig.user})
+			pear := seedMemoryFood(rig, "Synthetic pear")
+			d := readPhotoDraft(t, rig.photo(), 201, "ready", "")
+			body, err := json.Marshal(model.NutritionRecognitionConfirm{Items: []model.NutritionRecognitionConfirmItem{
+				{DraftItemID: &d.Items[0].ID, FoodID: pear, Quantity: 77, Unit: "g"},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			release := rig.holdApplyLock()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/v1/nutrition/recognition/"+d.ID.String()+"/confirm",
+				bytes.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+rig.user.String())
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- rig.servePhoto(req) }()
+			tick := time.NewTicker(10 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				var waiting bool
+				err := rig.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory'
+					AND classid=7419005 AND objsubid=2 AND objid::bigint=(hashtext($1::text)::bigint & 4294967295)
+					AND NOT granted)`, rig.user).Scan(&waiting)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+				select {
+				case res := <-done:
+					t.Fatalf("confirm returned before taking the account apply lock: %d", res.Code)
+				case <-ctx.Done():
+					t.Fatal("confirm did not reach the account apply lock")
+				case <-tick.C:
+				}
+			}
+			rig.flag(memoryFlagForTest, enabled, 0, nil)
+			release()
+			select {
+			case res := <-done:
+				expectPhotoStatus(t, res, 201, "")
+			case <-time.After(5 * time.Second):
+				t.Fatal("confirm did not finish")
+			}
+			if memoryTableCount(t, rig, "SELECT count(*) FROM nutrition_recognition_memory") != 0 ||
+				memoryTableCount(t, rig, "SELECT count(*) FROM nutrition_recognition_correction_rates") != 0 {
+				t.Fatal("confirm wrote after losing rollout access")
+			}
+		})
+	}
+}
+
+func TestRecognitionMemoryLookupDeadlineKeepsDraftReady(t *testing.T) {
+	rig := newMealPhotoRig(t)
+	rig.flag(memoryFlagForTest, true, 0, []uuid.UUID{rig.user})
+	pear := seedMemoryFood(rig, "Synthetic pear")
+	admission := admitMemoryPhoto(t, rig)
+	release := rig.holdApplyLock()
+	ctx, cancel := context.WithTimeout(t.Context(), recognitionFinishBudget)
+	draft, outcome := rig.h.photoAnswer(ctx, admission, memoryProviderAnswer(t), nil)
+	cancel()
+	release()
+	if outcome != "ready" || len(draft.Items) == 0 || len(draft.Items[0].Candidates) == 0 ||
+		draft.Items[0].Candidates[0].FoodID != pear || slices.Contains(draft.Items[0].Candidates[0].MatchBasis, "personal") {
+		t.Fatalf("blocked memory lookup lost the ordinary draft: %s, %+v", outcome, draft.Items)
+	}
+	saved, err := rig.st.StoreRecognitionDraft(t.Context(), store.RecognitionDraftInput{
+		Admission: admission, Policy: rig.h.photoPolicy(), Draft: draft,
+	})
+	if err != nil || saved.State != "ready" {
+		t.Fatalf("persisted draft state = %s, error = %v", saved.State, err)
 	}
 }
 

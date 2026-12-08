@@ -84,8 +84,7 @@ func (s *Store) CleanUpRecognition(ctx context.Context, now time.Time) (CleanUpR
 	)
 	DELETE FROM nutrition_recognition_memory m USING expired e
 	WHERE m.user_id=e.user_id AND m.label=e.label AND m.language=e.language`, now)
-	_, ratesErr := s.pool.Exec(ctx, `DELETE FROM nutrition_recognition_correction_rates WHERE day<$1::date`,
-		now.UTC().AddDate(0, 0, -400).Format(time.DateOnly))
+	ratesErr := s.finalizeRecognitionRates(ctx, now)
 	return out, errors.Join(spendErr, repairErr, err, memoryErr, ratesErr)
 }
 

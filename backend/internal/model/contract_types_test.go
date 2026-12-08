@@ -12,6 +12,7 @@ var contractTypes = map[string]reflect.Type{
 	"RecognitionMemoryRow":                 reflect.TypeFor[RecognitionMemoryRow](),
 	"NutritionRecognitionCorrectionCounts": reflect.TypeFor[NutritionRecognitionCorrectionCounts](),
 	"NutritionRecognitionCorrectionLabel":  reflect.TypeFor[NutritionRecognitionCorrectionLabel](),
+	"NutritionRecognitionCorrectionWeek":   reflect.TypeFor[NutritionRecognitionCorrectionWeek](),
 	"NutritionRecognitionCorrections":      reflect.TypeFor[NutritionRecognitionCorrections](),
 
 	"HydrationTagInput":      reflect.TypeFor[HydrationTagInput](),

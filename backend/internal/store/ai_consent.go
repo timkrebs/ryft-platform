@@ -96,9 +96,6 @@ func (s *Store) DeclineAIConsent(ctx context.Context, user uuid.UUID, purpose, p
 			return err
 		}
 		if purpose == model.AIPurposeMealPhoto {
-			if err := eraseRecognitionMemory(ctx, tx, user); err != nil {
-				return err
-			}
 			return eraseRecognition(ctx, tx, user)
 		}
 		return nil

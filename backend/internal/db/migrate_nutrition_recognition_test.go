@@ -46,6 +46,7 @@ func TestMigrateNutritionRecognition(t *testing.T) {
 		"ai_consents", "ai_consent_history", "nutrition_recognition_admissions", "nutrition_recognition_drafts",
 		"nutrition_recognition_quota", "nutrition_recognition_usage", "model_spend_monthly", "model_spend_attempts",
 		"nutrition_recognition_memory", "nutrition_recognition_correction_rates",
+		"nutrition_recognition_correction_weeks", "nutrition_recognition_correction_contributors",
 	} {
 		table = "public." + table
 		if !scalar[bool](t, pool, `SELECT relrowsecurity FROM pg_class WHERE oid = $1::regclass`, table) {
@@ -85,6 +86,8 @@ func TestMigrateNutritionRecognition(t *testing.T) {
 			"public.rotate_meal_photo_on_health_revision()",
 			"public.erase_meal_photo_recognition(uuid)",
 			"public.release_meal_photo_recognition_spend(uuid[])",
+			"public.erase_meal_photo_memory(uuid)",
+			"public.redact_meal_photo_personal_candidates(jsonb)",
 		} {
 			want := tc.role == "ryft_api" && !strings.HasSuffix(fn, "()")
 			if got := scalar[bool](t, pool, `SELECT has_function_privilege($1,$2,'EXECUTE')`, tc.role, fn); got != want {

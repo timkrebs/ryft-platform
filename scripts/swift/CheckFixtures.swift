@@ -377,6 +377,12 @@ let memoryExport = decodeFixture(NutritionMealExportPage<EmptyMealFixture>.self,
 expect(memoryExport.recognitionMemory?.first?.foodId == personal.foodId &&
        memoryExport.recognitionMemory?.first?.timesChosen == 2, "export: the remembered selection is present")
 let corrections = decodeFixture(NutritionRecognitionCorrections.self, "correction_rates.json")
-expect(corrections.totals.kept == 19 && corrections.totals.removed == nil &&
+expect(corrections.totals.kept == nil && corrections.totals.removed == nil &&
        corrections.labels.first?.counts.foodChanged == 5, "corrections: disclosed and suppressed counts")
+expect(corrections.weeks?.first?.from == "2026-11-30" &&
+       corrections.weeks?.first?.to == "2026-12-06" &&
+       corrections.weeks?.first?.labels.first?.label == "ce4d62a6-0842-4c65-99f6-040cef51dd99" &&
+       corrections.weeks?.first?.labels.first?.counts.kept == 12 &&
+       corrections.weeks?.first?.labels.first?.counts.amountChanged == nil,
+       "corrections: finalized ISO week with public ID and a suppressed cell")
 print("✓ recognition memory settings, candidate, export and correction rates")

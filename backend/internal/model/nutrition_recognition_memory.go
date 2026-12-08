@@ -45,7 +45,7 @@ type RecognitionMemoryRow struct {
 	CreatedAt    time.Time  `json:"created_at"`
 }
 
-// NutritionRecognitionCorrectionCounts reports one window total per outcome.
+// NutritionRecognitionCorrectionCounts reports a count of distinct contributors per outcome.
 // A nil count is below the disclosure threshold.
 type NutritionRecognitionCorrectionCounts struct {
 	Kept          *int64 `json:"kept"`
@@ -55,17 +55,25 @@ type NutritionRecognitionCorrectionCounts struct {
 	Added         *int64 `json:"added"`
 }
 
-// NutritionRecognitionCorrectionLabel breaks down the window by label and language.
+// NutritionRecognitionCorrectionLabel breaks down a week by public catalog ID or other, and language.
 type NutritionRecognitionCorrectionLabel struct {
 	Label    string                               `json:"label"`
 	Language string                               `json:"language"`
 	Counts   NutritionRecognitionCorrectionCounts `json:"counts"`
 }
 
-// NutritionRecognitionCorrections is the operator's aggregate view over inclusive UTC dates.
+// NutritionRecognitionCorrectionWeek is a finalized Monday through Sunday in UTC.
+type NutritionRecognitionCorrectionWeek struct {
+	From   string                                `json:"from"`
+	To     string                                `json:"to"`
+	Labels []NutritionRecognitionCorrectionLabel `json:"labels"`
+}
+
+// NutritionRecognitionCorrections reports finalized weeks and mirrors the latest disclosed week at the top level.
 type NutritionRecognitionCorrections struct {
 	From   string                                `json:"from"`
 	To     string                                `json:"to"`
-	Totals NutritionRecognitionCorrectionCounts  `json:"totals"`
+	Totals NutritionRecognitionCorrectionCounts  `json:"totals"` // All null for compatibility.
 	Labels []NutritionRecognitionCorrectionLabel `json:"labels"`
+	Weeks  []NutritionRecognitionCorrectionWeek  `json:"weeks"`
 }

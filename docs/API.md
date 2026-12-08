@@ -1102,7 +1102,9 @@ search. Its `proposed_portion` uses the remembered quantity, unit and optional p
 with freshly calculated values. If that amount can no longer be selected, use the model amount as for other
 candidates. A food that can no longer be selected is skipped and its memory row is erased. The remaining catalog
 candidates preserve their search order, with up to 5 unique foods in all. A confirm can remember a changed food
-or amount and refresh a retained personal suggestion. Replaying a confirm changes neither memory nor correction rates.
+or amount and refresh a retained personal suggestion. At confirm, both consents, the learning setting and the
+rollout must still be active for memory and rates. A draft admitted before an erasure can still save the meal
+without learning or contributing rates. Replaying a confirm changes neither memory nor correction rates.
 
 <!-- type: model.NutritionRecognitionCandidate -->
 ```json
@@ -1385,7 +1387,8 @@ The user changed the apple to a small one (the draft proposed a medium one, so t
 
 #### `DELETE /v1/nutrition/recognition/memory`
 
-Erases all recognition memory rows for the caller and returns `204` with an empty body, including on repeat.
+Erases all recognition memory rows for the caller and removes personal candidates from open drafts. Returns
+`204` with an empty body, including on repeat. Turning the setting off also removes those candidates.
 The usual account authentication and applicable App Attest token apply. This route is exempt from the beta
 gate and consent checks and works with the feature flag off. The learning switch keeps its current value.
 
@@ -7057,24 +7060,43 @@ include memory regardless of the rollout. The operator export also covers drafts
 
 ### `GET /v1/admin/nutrition/recognition/corrections` — correction rates
 
-Requires the admin key and uses the normal admin authentication and rate limit. Send both
-`from=YYYY-MM-DD` and `to=YYYY-MM-DD` as inclusive UTC dates covering 1–90 days, otherwise the response is
-`422`. The response contains only window totals and totals by normalised label, language and outcome.
-Each count below 5 is `null`, including a missing combination. A label and language with all counts
-suppressed is omitted. The response carries neither per-day counts nor account identifiers. Rate rows
-are retained for 400 days.
+Requires the admin key and uses the normal admin authentication and rate limit. Send no query parameters.
+Any query parameter returns `422`. The response lists finalized ISO weeks, newest first. Each bucket covers
+Monday through Sunday in UTC, inclusive. The current week is excluded. Cleanup finalizes ended weeks and
+erases their temporary salted contributor hashes. Entire weeks expire once their Monday boundary is older than 400 days.
+
+In `labels`, `label` is the chosen public catalog food's `food_id` as a UUID string. Unmatched, removed,
+added and account-created items use the fixed `other` bucket. The language is the draft language. An account
+contributes at most once to each bucket, label, language and outcome. Counts under five distinct accounts,
+including missing counts, are `null`. Label-language groups with no disclosed cells are omitted. Only
+weeks with disclosed cells appear in `weeks`. The top-level `from`, `to` and `labels` mirror the
+latest disclosed bucket. With no disclosed buckets, the bounds describe the previous calendar week and both
+arrays are empty. The compatibility `totals` keys always have `null` values.
 
 <!-- type: model.NutritionRecognitionCorrections -->
 ```json
 {
-  "from": "2026-12-01",
-  "to": "2026-12-08",
-  "totals": {"kept": 19, "food_changed": 6, "amount_changed": null, "removed": null, "added": null},
+  "from": "2026-11-30",
+  "to": "2026-12-06",
+  "totals": {"kept": null, "food_changed": null, "amount_changed": null, "removed": null, "added": null},
   "labels": [
     {
-      "label": "apfel",
+      "label": "ce4d62a6-0842-4c65-99f6-040cef51dd99",
       "language": "de-DE",
       "counts": {"kept": 12, "food_changed": 5, "amount_changed": null, "removed": null, "added": null}
+    }
+  ],
+  "weeks": [
+    {
+      "from": "2026-11-30",
+      "to": "2026-12-06",
+      "labels": [
+        {
+          "label": "ce4d62a6-0842-4c65-99f6-040cef51dd99",
+          "language": "de-DE",
+          "counts": {"kept": 12, "food_changed": 5, "amount_changed": null, "removed": null, "added": null}
+        }
+      ]
     }
   ]
 }
@@ -7142,7 +7164,7 @@ answer a token with `403` (no `code`); the attempt is audited.
 | --- | --- | --- | --- |
 | `GET /v1/admin/evaluation/metrics?since=YYYY-MM-DD` | yes | no | Anonymized coaching cohorts with at least ten accounts, up to 90 days |
 | `GET /v1/admin/users/{id}/nutrition-recognition` | yes | **403** | no (recognition access export) |
-| `GET /v1/admin/nutrition/recognition/corrections?from=YYYY-MM-DD&to=YYYY-MM-DD` | yes | **403** | no (aggregate correction rates) |
+| `GET /v1/admin/nutrition/recognition/corrections` | yes | **403** | no (aggregate correction rates) |
 | `GET /v1/admin/flags` | yes | yes | Flags, read-only: the page shows key, on or off, rollout and only the **count** of allow-listed accounts. The answer itself has no projection for a token: it carries `allow_user_ids` (user ids) to either bearer |
 | `PUT`, `DELETE /v1/admin/flags/{key}` | yes | **403** | no |
 | `POST /v1/admin/invites`, `GET /v1/admin/invites[?emails=1]`, `DELETE /v1/admin/invites/{code}` | yes | yes | Invites (`?emails=1` only while the page's "Show email addresses" switch is on; off by default) |
@@ -8459,11 +8481,18 @@ struct NutritionRecognitionCorrectionLabel: Codable {
     let counts: NutritionRecognitionCorrectionCounts
 }
 
+struct NutritionRecognitionCorrectionWeek: Codable {
+    let from: String
+    let to: String
+    let labels: [NutritionRecognitionCorrectionLabel]
+}
+
 struct NutritionRecognitionCorrections: Codable {
     let from: String
     let to: String
     let totals: NutritionRecognitionCorrectionCounts
     let labels: [NutritionRecognitionCorrectionLabel]
+    let weeks: [NutritionRecognitionCorrectionWeek]?
 }
 
 struct NutritionFavorite: Decodable {
@@ -9804,6 +9833,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-08 | **Recognition memory review (D407–D410). Additive.** Erasure clears personal suggestions in open drafts. A stale draft saves the meal without contributing memory or rates. The key-only correction report adds `weeks` with finalized UTC ISO-week buckets and counts distinct accounts. Catalog IDs and the fixed `other` bucket identify cells. The existing `totals` fields return null. The Swift mirror adds `NutritionRecognitionCorrectionWeek` and `NutritionRecognitionCorrections.weeks`. |
 | 2026-12-08 | **Meal photo recognition memory (D397–D406). Additive.** Adds the `recognition_memory` setting and erasure route, the `personal` match basis, memory rows in both account exports, and suppressed aggregate correction counts in a key-only admin route. `nutrition.recognition_memory` ships off. The JSON examples and Swift mirror cover the new shapes. **The app:** show "Learn from my corrections" (Profile → Privacy) only while `GET /v1/me` carries `recognition_memory`, and say it has no effect while `applies` is `false`; turning it off erases (`PATCH /v1/me`), "Erase" calls `DELETE /v1/nutrition/recognition/memory`; mark a `personal` candidate as the user's own earlier choice and ignore any other unknown `match_basis` value. Old builds ignore the new keys. **Swift:** `RecognitionMemorySetting`, `RecognitionMemoryPatch`, `RecognitionMemoryRow`, `NutritionMatchBasis.personal`, `User.recognitionMemory`, `UserPatch.recognitionMemory`. |
 | 2026-12-08 | **Privacy 2026-12-08 names meal photos, Sentry and RYFT Plus** (D389). No field, route or code changes. `GET /v1/config` → `privacy_policy_version` becomes `2026-12-08` with the merge, so every account is asked to consent again (`403 consent_required` on uploads until it does, as for every new version). It is the first entry of `mealPhotoAIPolicies`, with the direct Anthropic route: a `granted` for `meal_photo` with `policy_version` `2026-12-08` is no longer `422` while `MEAL_PHOTO_PROVIDER` is `anthropic`, and it still needs the account on `flags["nutrition.recognition"]`'s allow-list (`404` without a `code` otherwise; the list stays empty). It keeps naming RYFT Age, the profile body data and the analytics events of 2026-12-01. The server's model switch is `on` with a monthly ceiling of 10 USD and Haiku 5.5's token prices. **Docs only (the app's API_REQUESTS MR1, MR2):** the photo log's consent text in **Meal recognition → What the app does** names Anthropic (USA) and the direct API (D384), not Vertex AI `eu`, and the `503` list there names the provider connection instead of a `coach` service; **`market`** now spells out the server's list (two upper-case letters that CLDR names a country, and the markets the catalog prefers), and the app leaves `market` out when the user's region is numeric (`en_150`). **The app:** nothing new to decode; the crash-report switch (Profile → Privacy → Crash reports) is the app's own and sends nothing to this API. **Swift:** none. |
 | 2026-12-07 | **[Hydration](#hydration) (D390, review amendments).** Adds `409 hydration_sync_reset` for pre-restore or ahead-of-head change cursors and `POST /v1/hydration/tags/{tag_id}/restore` against a tombstone revision. A setup retry on a tombstone returns `409 hydration_tag_deleted`. Tag `DELETE` now requires `?revision=N`, a pre-release change allowed because the section is still dark and has never been served. With enforcement on, a changed consent returns the existing `403 consent_required`. The admin merge refuses a hydration source in both dry runs and live runs. The error tables, JSON examples and Swift mirror cover the revised contract. |

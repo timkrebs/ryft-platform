@@ -16,13 +16,21 @@
     },
     "totals": {
       "$ref": "NutritionRecognitionCorrectionCounts"
+    },
+    "weeks": {
+      "items": {
+        "$ref": "NutritionRecognitionCorrectionWeek"
+      },
+      "nullable": true,
+      "type": "array"
     }
   },
   "required": [
     "from",
     "labels",
     "to",
-    "totals"
+    "totals",
+    "weeks"
   ],
   "title": "NutritionRecognitionCorrections",
   "type": "object"

@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 	"unicode"
@@ -165,12 +164,8 @@ func (h *handler) confirmRecognition(w http.ResponseWriter, r *http.Request) {
 			return store.RequireRecognitionHealth(ctx, tx, u.ID, h.beta.PrivacyPolicyVersion)
 		}
 	}
-	var memory *store.RecognitionPolicy
-	if flags.Enabled(all, model.FlagNutritionRecognitionMemory, u.ID) {
-		policy := h.photoPolicy()
-		memory = &policy
-	}
-	meal, created, err := h.st.ConfirmRecognitionItems(ctx, u.ID, id, body, time.Now(), health, memory)
+	policy := h.photoPolicy()
+	meal, created, err := h.st.ConfirmRecognitionItems(ctx, u.ID, id, body, time.Now(), health, &policy)
 	if err != nil {
 		h.photoError(w, r, err)
 		return
@@ -237,16 +232,11 @@ func (h *handler) deleteRecognitionMemory(w http.ResponseWriter, r *http.Request
 }
 
 func (a admin) recognitionCorrections(w http.ResponseWriter, r *http.Request) {
-	q, err := url.ParseQuery(r.URL.RawQuery)
-	from, fromErr := time.Parse(time.DateOnly, q.Get("from"))
-	to, toErr := time.Parse(time.DateOnly, q.Get("to"))
-	if err != nil || len(q) != 2 || len(q["from"]) != 1 || len(q["to"]) != 1 ||
-		fromErr != nil || toErr != nil || from.Format(time.DateOnly) != q.Get("from") || to.Format(time.DateOnly) != q.Get("to") ||
-		from.Year() < 1 || to.Before(from) || to.Sub(from) >= 90*24*time.Hour {
-		httpx.WriteError(w, http.StatusUnprocessableEntity, "from and to must cover 1 to 90 UTC dates")
+	if r.URL.RawQuery != "" {
+		httpx.WriteError(w, http.StatusUnprocessableEntity, "correction rates take no query parameters")
 		return
 	}
-	out, err := a.h.st.RecognitionCorrections(r.Context(), from, to)
+	out, err := a.h.st.RecognitionCorrections(r.Context(), time.Now())
 	if err != nil {
 		httpx.WriteError(w, http.StatusInternalServerError, "internal error")
 		return
