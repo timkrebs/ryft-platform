@@ -2731,6 +2731,45 @@ below.
 
 Every command here is yours. Values go through stdin, never argv.
 
+**Before a merge.** The owner's merge script calls the pre-merge check before every merge of this
+repository and stops on a non-zero exit. From the `plattform` checkout, run it against the PR number and
+the head SHA you intend to merge (D428).
+
+```bash
+git fetch origin
+bash <(git show origin/main:scripts/premerge-check.sh) <pr> <sha>
+```
+
+The PR body carries exactly one block (the template has it), `none` or one step per line, each with the
+owner's command under it; the check runs a fixed read-only probe per kind and only prints the `run:` text:
+
+````markdown
+```premerge
+- smoke-consent 2026-12-17
+  run: Supabase SQL editor of production, as postgres: scripts/sql/consent_smoke_account.sql with 2026-12-17
+- secret-version anthropic-api-key 2
+  run: printf '%s' "$VALUE" | gcloud secrets versions add anthropic-api-key --data-file=- --project=ryftlab-prod
+- [ ] confirm App Store Connect: the subscription is Ready to Submit
+  run: App Store Connect → RYFT → Subscriptions; then tick the box ([x])
+```
+````
+
+Kinds: `smoke-consent <date>`, `secret-version <id> <n>` (ENABLED), `secret <id>` (the container exists),
+`repo-variable <NAME> <value>`, `merged <owner>/<repo>#<n>`, `confirm <text>` (done only when ticked; only you
+tick it, never an agent). At most 20 steps. The check reads only `PREMERGE_*` settings (defaults: this repository,
+`ryftlab-prod`, `https://api.ryftlab.de`), never `API_URL`, `SMOKE_TOKEN` or `GCP_PROJECT` from your shell, and its
+first line names the API host and the project it read. A new `google_secret_manager_secret` must exist before
+its merge, also one behind a variable that is off in production (as `nutrition.tf`'s is): apply it first, or take
+that PR out of the merge run and merge it by hand after reading the check's output.
+The check reads the PR body's `premerge` block and derives checks for production smoke consent, new secret
+version pins and containers, and migration and decision number collisions. When consent must move, run
+`scripts/sql/consent_smoke_account.sql` with the reported version in the production Supabase SQL editor as
+`postgres`, then rerun the check. Merge that PR before any other PR so the deployed version matches consent.
+The owner's shell needs `python3`, a signed-in `gh`, and `gcloud` signed in as an account in
+`var.smoke_token_creators` with `roles/iam.serviceAccountOpenIdTokenCreator` on `ryft-smoke`. It also needs
+Secret Manager metadata read access on the project, for example `roles/secretmanager.viewer`.
+The deploy authentication preflight remains the second check for consent, before migration or rollout.
+
 **The first deploy (step 8).** First the four prerequisites:
 
 ```bash

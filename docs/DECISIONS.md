@@ -12917,3 +12917,33 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - Consent checks the recognition flag at the write. Admission, claim and final check apply the public
   requirement under the existing flag locks. An ineligible grant receives the existing consent error for
   that step. Keep rollout at 0 % until privacy 2026-12-17 is in force and its version is deployed.
+
+## D428 — Steps before a merge are declared in the PR body and checked by a read-only script (2026-12-08)
+
+- **Context.** The privacy merge reached deploy before the smoke account had consented to the new version.
+  The Plus cutover also needed a Secret Manager container before its merge.
+- **Rule.** The PR body declares `none` or steps of kind `smoke-consent`, `secret-version`, `secret`,
+  `repo-variable`, `merged` or `confirm` in one `premerge` block. The check runs fixed read-only probes
+  and displays the accompanying owner commands when steps fail. The commands in the PR body are text.
+- **Derived checks.** Compare the PR tree with its merge base for new secret version pins, including the
+  rendered Sentry pin, and new secret containers. Compare added migration and decision numbers with main and
+  the other open PRs, and check for duplicates in the PR. Every merge deploys and every deploy runs the
+  preflight, so the check always requires consent to the exact version the merge will deploy. The deploy
+  preflight still checks consent before migration and rollout.
+- **`confirm` is the owner's tick.** Nothing can tell the owner's edit of a PR body from an agent's (both use the
+  owner's GitHub account), so a ticked `confirm` is an assertion, not a proof. Only the owner ticks it; an agent
+  writes `- [ ] confirm …` and never ticks it. Prefer a kind with a probe whenever one fits.
+- **Read-only, as the preflight is.** The consent read mints a Google ID token of `ryft-smoke` (an IAM audit
+  entry) and calls `GET /v1/me`, which, like every authenticated request, updates the smoke account's
+  `users.last_seen_at` at most once per 5 minutes. That is the deploy preflight's own path; nothing else is
+  written. Secret reads are metadata (`describe`), never `versions access`.
+- **Its own configuration.** Only `PREMERGE_*` names are read (`PREMERGE_REPO`, `PREMERGE_GCP_PROJECT`,
+  `PREMERGE_API_URL`, `PREMERGE_INGEST_URL`, `PREMERGE_SMOKE_TOKEN`); `API_URL`, `INGEST_URL`, `SMOKE_*` and
+  `GCP_PROJECT` left in a shell by a smoke against another stack are dropped, so they can never point the
+  production checks elsewhere. The header line names the API host and the project it read.
+- **Trust and failure.** Run the check and its smoke helper from `origin/main` and treat PR content as data.
+  The PR body's own command is printed under its own label, never as one of the check's `run:` lines.
+  Redact account UUIDs and long numeric IDs and strip control characters from the log. Unreadable state
+  fails closed: a PR that adds a migration or decision number is refused while another open PR's head cannot
+  be verified (a PR that adds none does not depend on them), and a PR whose head moved between the reads is
+  refused outright.

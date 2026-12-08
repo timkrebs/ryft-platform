@@ -1,5 +1,14 @@
 ## What and why
 
+## Steps before the merge
+<!-- What the owner must do before the merge; scripts/premerge-check.sh refuses the merge until each is done
+     (docs/OPERATIONS.md → Before a merge). "none", or per step a line "- <kind> <args>" and under it "  run: <command>".
+     Kinds: smoke-consent <date>, secret-version <id> <n>, secret <id>, repo-variable <NAME> <value>,
+     merged <owner>/<repo>#<n>, "[ ] confirm <text>" (only the owner ticks it). -->
+```premerge
+none
+```
+
 ## Checks
 - [ ] Title reads `area: what changed` (any area: `web`, `deploy`, `infra/gcp`, `events` …)
 - [ ] Tests for the change, `make cloudrun-check` for `deploy/run`, `docs/` updated; a judgement call has a `D<n>` in `docs/DECISIONS.md`

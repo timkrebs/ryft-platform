@@ -1,5 +1,13 @@
 # RYFT platform — status
 
+## RFT-215 Pre-merge checks (2026-12-08, D428)
+
+- **Done.** The pre-merge check reads declared prerequisites and verifies production smoke consent,
+  new Secret Manager pins and containers, and migration and decision numbers. The PR template, deploy
+  preflight and [operator runbook](OPERATIONS.md#deploy-roll-back-rotate) point to the check.
+- **Owner.** Wire the documented command into the merge script after this lands and stop the merge on a
+  non-zero exit.
+
 ## Plus and meal photos in the public beta (2026-12-08, D412–D420, migration 0107)
 
 - **Done.** Meal recognition uses the standard percentage rollout and reads live flags at admission and both
