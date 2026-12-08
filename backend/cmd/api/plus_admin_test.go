@@ -117,8 +117,8 @@ func TestPlusSupportLinkOwnershipTimeoutResumeAndReconcile(t *testing.T) {
 					t.Fatal("pending link did not expire")
 				}
 			} else {
-				purchases, _, err := pool.PlusFacts(t.Context(), b.ID)
-				if err != nil || len(links) != 0 || len(purchases) != 1 || stub.status.Transaction.Token != tb.String() {
+				facts, err := pool.PlusFacts(t.Context(), b.ID)
+				if err != nil || len(links) != 0 || len(facts.Purchases) != 1 || stub.status.Transaction.Token != tb.String() {
 					t.Fatal("link did not complete for target")
 				}
 			}
@@ -197,8 +197,8 @@ func plusLinkBehindALaterPeriod(t *testing.T, tokenlessAfter bool) {
 	if stub.writes != 0 {
 		t.Errorf("the link wrote the account's token to Apple %d time(s) although a later period names another account", stub.writes)
 	}
-	if purchases, _, err := h.st.PlusFacts(t.Context(), a.ID); err != nil || len(purchases) != 0 {
-		t.Errorf("the account holds %d purchase(s) (%v), want none", len(purchases), err)
+	if facts, err := h.st.PlusFacts(t.Context(), a.ID); err != nil || len(facts.Purchases) != 0 {
+		t.Errorf("the account holds %d purchase(s) (%v), want none", len(facts.Purchases), err)
 	}
 	var holder string
 	if err = pool.QueryRow(t.Context(), `SELECT COALESCE(user_id::text,'') FROM plus_purchases WHERE original_id=$1`, stale.OriginalID).Scan(&holder); err != nil || holder == a.ID.String() {

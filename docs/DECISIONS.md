@@ -10735,6 +10735,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
 ## D364 — RYFT Plus: the sandbox rule (RFT-144, 2026-12-03)
 
+*Amended by D410.*
+
 - **The sandbox counts per account, read at evaluation** (amended by Codex r1 on #317 and the architect's ruling:
   the purchase is visible only to accounts in the Plus pilot, and the same cohort decides whether a sandbox purchase
   unlocks, never globally). `PLUS_SANDBOX` (env-only config) takes `refuse` (no sandbox purchase counts), `allowlist`
@@ -12047,6 +12049,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
 ## D384 — The meal photo goes to the direct Anthropic API for now; provider and model are configuration; one egress package inside `api` (D2, owner 2026-12-07)
 
+*Amended by D408.*
+
 - **Context.** The owner's decision of 2026-12-07, 14:05. Vertex AI `eu` stays blocked: its Claude quota is 0 and
   requests for more are refused automatically. Opening a GCP support case needs more than 30 € of monthly GCP usage.
   So meal-photo recognition runs on the **direct Anthropic API** for now. This **reverses part of D371** ("Vertex AI
@@ -12228,6 +12232,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Rollback.** Revert the PR. Migration 0103 is additive and stays.
 
 ## D386 — D2's spend is reserved per attempt before egress; the alpha is allow-list only; a privacy version names its provider route (D2, Codex r1 on #337, 2026-12-07)
+
+*Amended by D408.*
 
 - **Context.** Codex's first review of #337 found two highs: the ceiling read completed spend only, so concurrent calls
   could all pass against the same balance, and a billed call could vanish from the ledger (a crash after the write, a
@@ -12672,3 +12678,48 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   was refused. The existing conditional edit and tag delete checks still reject stale revisions. The account
   retains its sequence, eligibility and revision floor until account deletion, so the existing merge guard
   continues to apply after pruning.
+
+
+## D408 — Meal-photo recognition uses percentage rollout (2026-12-08)
+
+- **Context.** The public TestFlight beta has no invite codes (D241). The meal photo was limited to the explicit
+  alpha list (D384, D386).
+- **Rule.** `nutrition.recognition` uses the enabled switch, allow-list and standard 0–100 rollout. Config,
+  the consent grant and the photo gate use the same Go evaluator as admission, claim and final check. The
+  three transaction checks read and lock the current flag rows. A committed switch-off stops the next check.
+  The photo still needs the diary gate, Plus, the age rule and both consents. `MEAL_PHOTO_MODEL_CALLS=off`
+  is the hard stop.
+- **Why.** Eligible Plus accounts can use the meal photo without enrolling each account in an alpha list.
+- **Rollback.** Set the flag off to close admissions and dispatch, or set the rollout to 0 and keep selected
+  accounts on the allow-list.
+
+## D409 — The beta meal-photo ceiling and spend notice (2026-12-08)
+
+- **Context.** Every eligible Plus tester can send a photo in the public beta. The owner set the shared budget
+  at $150 per UTC month and kept the limit of 20 photos per account and local day.
+- **Rule.** Cloud Run config sets the ceiling to $150. The API tick divides settled cost plus reservations by
+  the ceiling, publishes the local gauge and logs one WARN `meal photo spend high` when the ratio is at least
+  0.8. A zero ceiling produces a zero gauge and no notice. Cloud Monitoring uses the existing notices policy. Terraform keeps the live label descriptor under D269
+  and uses the updated label description for new metrics.
+- **Why.** Reservations show budget pressure while calls are in flight. The notice gives the owner time to
+  check spend, raise the ceiling by a config PR or turn off recognition.
+- **Rollback.** Change the ceiling in a config PR. The owner can remove the notice from Terraform's filter.
+
+## D410 — Sandbox testers are separate from the Plus purchase switch (2026-12-08)
+
+- **Context.** TestFlight purchases use Apple's sandbox. The public beta has no invite codes (D241), so the
+  operator cannot know every tester in advance.
+- **Rule.** `PLUS_SANDBOX=beta` counts verified sandbox purchases for every account under the normal Plus
+  rules. Every TestFlight tester can get Plus at no charge in the beta, with meal photos bounded by 20 per
+  account per day, the $150 UTC monthly ceiling and the Anthropic Console's spend limit. Cloud Run accepts
+  `beta` and `allowlist`. In `allowlist`, only accounts in `plus_sandbox_testers` count. Migration 0105 copies
+  existing accounts from the old list. The Admin API manages the tester reason (1–200 characters) and
+  records the original actor and time. A merge keeps tester eligibility if either account had it, with
+  the destination's entry taking precedence when both were listed. Account erasure deletes its row.
+  `plus.enabled` controls the purchase surface and purchase routes independently of sandbox eligibility.
+- **Why.** The purchase flag can roll out to everyone without making its audience the sandbox policy.
+  At App Store release set `PLUS_SANDBOX=allowlist` and list the demo account. App Review purchases in
+  the sandbox against production and needs its purchase to unlock. Use `refuse` only if no sandbox purchase
+  may ever count. `accept` stays local and CI only.
+- **Rollback.** Switch Cloud Run back to `allowlist` in a config PR. Keep the tester table for release and use
+  the purchase flag to close new purchases while the config rolls out.

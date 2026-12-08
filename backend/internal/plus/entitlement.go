@@ -6,7 +6,7 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// Settings supplies the sandbox policy and the account’s current list membership (D364).
+// Settings supplies the sandbox policy and the account’s sandbox tester membership (D364, amended by D410).
 type Settings struct {
 	Sandbox string
 	Listed  bool
@@ -15,7 +15,7 @@ type Settings struct {
 // Counts checks ownership and the sandbox policy for a period.
 func (s Settings) Counts(p model.PlusPeriod) bool {
 	return p.Ownership == "PURCHASED" && (p.Environment == "production" ||
-		(p.Environment == "sandbox" && (s.Sandbox == "accept" || (s.Sandbox == "allowlist" && s.Listed))))
+		(p.Environment == "sandbox" && (s.Sandbox == "accept" || s.Sandbox == "beta" || (s.Sandbox == "allowlist" && s.Listed))))
 }
 
 // Current selects the current period by purchase date, then transaction ID.

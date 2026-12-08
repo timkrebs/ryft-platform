@@ -29,7 +29,7 @@ the workspace variable `alert_app_channel` is set, the app channel's resource na
 | Uptime checks | `monitoring.googleapis.com/uptime_check/check_passed`, `…/time_until_ssl_cert_expires` | `check_id`, `checker_location` | policy 1, the dashboard |
 | Log-based | `logging_googleapis_com:user_ryft_ticks` | `result` (ours), `service_name` (the resource's) | policy 3, the dashboard |
 | Log-based | `logging_googleapis_com:user_ryft_errors` | `service_name` (the resource's) | the dashboard |
-| Log-based (D244, D257) | `logging.googleapis.com/user/ryft_notices` (a classic filter, not PromQL) | `kind` (ours) | policy 6 |
+| Log-based (D244, D257, D409) | `logging.googleapis.com/user/ryft_notices` (a classic filter, not PromQL) | `kind` (ours) | policy 6 |
 | Log-based (D257) | `logging_googleapis_com:user_ryft_connect_pushes` | `provider`, `kind`, `outcome` (ours), `service_name` (the resource's) | the dashboard RYFT · Connections |
 | Load balancer (from `edge = "built"`, D242) | `loadbalancing_googleapis_com:https_request_count` (`https_lb_rule`) | `backend_target_name`, `response_code_class` (a number: `500`), `response_code` | the dashboard |
 | Cloud Armor (the same) | `networksecurity_googleapis_com:https_request_count` (`network_security_policy`) | `backend_target_name`, `blocked` | the dashboard |
@@ -77,6 +77,9 @@ the D257 messages, and the hook's seven outcomes, to the Go that writes them); t
   policy 6 notifies once a day per kind and never every 15 minutes. They must be at `info` or above.
   The line's other fields (counts, providers) stay in the log. No panel (it would change the
   overview; a free follow-up).
+  **D409** adds `meal photo spend high` (api) to `ryft_notices`. It is one WARN per API tick at or above
+  80 % of the UTC monthly ceiling, with `ratio`, `spend_micro_usd`, `ceiling_micro_usd` and `month`.
+  Spend includes settled cost and outstanding reservations. A zero ceiling emits no notice.
 - **`ryft_connect_pushes`** (D257): ingest's line `connect push`, one per request to the hook
   `POST /connect/{provider}/push` of a served provider (an unserved one is a `404` before the line), by
   `provider` (the registry's name) and `outcome`, the request's: `accepted` (verified and split; every
@@ -175,7 +178,7 @@ table with the commands is OPERATIONS → GCP → When an alert fires.
 | 3 | RYFT · Tick missing | each of api, ingest, scoring, notify (`label_replace(vector(1), …)`) `unless` it has `increase(user_ryft_ticks{result="ok"}[45m]) > 0`: no ok tick in three ticks, an absent series included. Only while the tick runs (not under `serve = false` or the stop line) | every 300 s, 300 s | critical |
 | 4 | RYFT · Dead letters held | `max by (subscription_id) (num_undelivered_messages{the hold subscriptions}) > 0` | every 300 s, 300 s | warning |
 | 5 | RYFT · Event backlog over 15 minutes | `max by (subscription_id) (oldest_unacked_message_age{the event subscriptions}) > 900`: a consumer that is down or fails every push, before its 20 attempts run out and policy 4 fires | every 300 s, 300 s | warning |
-| 6 | RYFT · Notices: feedback, admin access, connections (D244; renamed and widened by D257) | `user/ryft_notices`, `ALIGN_SUM` over 300 s, `REDUCE_SUM` by `metric.label.kind`, `> 0`: a feedback, an admin session begun, a refused admin bearer or one of the four connection notices (at most once a day each) in the last 5 minutes, one series per kind, seven kinds. A classic threshold, not PromQL: one feedback is one point of a sparse `DELTA` counter, and `increase()` over one was never verified (D236). `evaluation_missing_data` `INACTIVE`: once 5 minutes pass without a line the incident closes, so the next line is a new incident and a new notification; only the opening is notified (`notification_prompts` `OPENED`) | 60 s | warning |
+| 6 | RYFT · Notices: feedback, admin access, connections (D244; renamed and widened by D257) | `user/ryft_notices`, `ALIGN_SUM` over 300 s, `REDUCE_SUM` by `metric.label.kind`, `> 0`: a feedback, an admin session begun, a refused admin bearer, one of the four connection notices (at most once a day each), a rejected App Store notification or high meal-photo spend in the last 5 minutes, one series per kind. A classic threshold, not PromQL: one feedback is one point of a sparse `DELTA` counter, and `increase()` over one was never verified (D236). `evaluation_missing_data` `INACTIVE`: once 5 minutes pass without a line the incident closes, so the next line is a new incident and a new notification; only the opening is notified (`notification_prompts` `OPENED`) | 60 s | warning |
 
 The subscriptions are named from the topology (`pubsub.auto.tfvars.json`), so a new consumer is in
 4 and 5 without an edit. Incidents close when the query returns nothing, or 30 minutes after their
@@ -356,6 +359,7 @@ app rules', gone with D236 (**Cloud Monitoring → What D236 dropped, and what c
 | `ryft_meal_photo_calls_total` | counter | `provider`, `outcome` | api | Meal-photo model calls by provider and outcome. |
 | `ryft_meal_photo_tokens_total` | counter | `provider`, `direction` | api | Input and output tokens reported by the provider. |
 | `ryft_meal_photo_cost_micro_usd_total` | counter | `provider` | api | Cost of observed meal-photo calls in millionths of a US dollar, using the reservation if provider usage is unavailable. |
+| `ryft_meal_photo_spend_ratio` | gauge | — | api | Current UTC month's settled cost plus reservations over the configured ceiling, sampled each tick. Zero for a disabled ceiling. Local `/metrics` (D224, D409). |
 | `ryft_meal_photo_latency_seconds` | histogram | `provider` | api | Model call latency in seconds. |
 | `ryft_meal_photo_drafts_total` | counter | `state` | api | Meal-photo drafts by state. |
 | `ryft_meal_photo_refusals_total` | counter | `gate` | api | Meal-photo requests refused by a gate. |
@@ -375,7 +379,7 @@ app rules', gone with D236 (**Cloud Monitoring → What D236 dropped, and what c
 | `go_*`, `process_*` | | | all | Go runtime and process collectors; part of what a push would carry (about 50 series per instance). |
 
 Meal-photo metrics are served on `/metrics` in local Compose only (D224). For Cloud Run, use the api's
-per-call `meal photo call` line described under **Logs**.
+per-call `meal photo call` line and the `meal photo spend high` notice.
 
 ## Alerts
 

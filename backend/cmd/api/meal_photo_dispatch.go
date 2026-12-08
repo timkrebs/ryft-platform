@@ -44,7 +44,7 @@ func (h *handler) dispatchPhoto(w http.ResponseWriter, r *http.Request, a store.
 		return
 	}
 	defer func() { _ = call.Close() }()
-	claim := store.ClaimInput{UserID: a.UserID, ID: a.ID, Policy: h.photoPolicy(), Plus: h.photoPlusPolicy(a.UserID),
+	claim := store.ClaimInput{UserID: a.UserID, ID: a.ID, Policy: h.photoPolicy(), Plus: h.photoPlusPolicy(),
 		RequireBetaAccess: h.beta.Gate == config.ModeOn, SendWindow: recognitionBudget - aigateway.ModelTimeout, SendBy: sendBy,
 		CeilingMicroUSD: h.photoConfig.MonthlyCeilingMicroUSD}
 	err = h.st.ClaimRecognition(ctx, claim, h.photoConfig.Open)

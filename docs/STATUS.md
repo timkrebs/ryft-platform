@@ -1,5 +1,18 @@
 # RYFT platform — status
 
+## Plus and meal photos in the public beta (2026-12-08, D408–D410, migration 0105)
+
+- **Done.** Meal recognition uses the standard percentage rollout and reads live flags at admission and both
+  dispatch checks. The API tracks settled and reserved spend against the $150 UTC monthly ceiling. The local
+  gauge and the 80 % notice are ready. Each account still has 20 photos a day.
+- **On merge.** `deploy.yml` applies migration 0105, copies existing pilot testers and rolls the API with
+  `PLUS_SANDBOX=beta` and both TestFlight product IDs. The purchase and photo rollouts are controlled by their
+  existing flag rows. PR #344 also uses 0105. The later PR takes the next number before merging.
+- **Owner.** Set up App Store Connect and the review tester, merge the numbered App Store key pin and group
+  config, check both notification endpoints, and review and apply the spend-notice plan. Then open the
+  rollouts and check an actual TestFlight purchase and photo. Follow
+  [Going live for the beta](OPERATIONS.md#going-live-for-the-beta).
+
 ## M11 Hydration A (2026-12-07, D390–D396, migration 0104)
 
 - **Done.** Account-owned stickers and drink logs, tombstone sync, daily and range totals, the versioned guide
@@ -28,7 +41,7 @@
   "Crash and error reports (Sentry)", pointers in §§2, 3, 5, 6, 8, 11, 12, 13; §7 keeps naming the 2026-12-01
   analytics events. The German draft carries the same. `privacy-versions.json`; `PRIVACY_POLICY_VERSION=2026-12-08`
   (config.env, compose); `mealPhotoAIPolicies` = `{"2026-12-08": anthropic}` (and `NamesProfileBody`,
-  `NamesRyftAge`); `MEAL_PHOTO_MODEL_CALLS=on`, `MEAL_PHOTO_MONTHLY_CEILING_USD=10`, Haiku 5.5's prices 0.10 / 0.50 USD
+  `NamesRyftAge`); `MEAL_PHOTO_MODEL_CALLS=on`, `MEAL_PHOTO_MONTHLY_CEILING_USD` (now $150, D409), Haiku 5.5's prices 0.10 / 0.50 USD
   per MTok (read 2026-12-07). API.md: MR1 (the market rule) and MR2 (the consent text names Anthropic). OPERATIONS →
   Meal recognition, LEGAL_CHECKLIST.
 - **Open.** The owner verifies the statements taken from search excerpts: Anthropic's DPA and retention article
@@ -37,11 +50,11 @@
   TDDDG, off by default; the owner, 2026-12-07); the servers' own stay on Art. 6(1)(f). `SENTRY_ENABLED=on` with the pinned
   `sentry-dsn-server` version gets its own config PR once 2026-12-08 is in force (#339's deploy gate refuses it
   before). `sentry-cocoa 9.36.1` joins the site's licences in the PR that moves `web/.app-ref` past app
-  #208 (not here: the check reads the app at the pin). Lawyer items in the PR body. Nothing is sent to Anthropic
-  until an account is on `nutrition.recognition`'s allow-list.
+  #208 (not here: the check reads the app at the pin). Lawyer items in the PR body. The alpha used an allow-list. The beta
+  uses the recognition rollout (D408).
 - **Owner, in order:** #337's secret steps if not done; right before this merge,
   `scripts/sql/consent_smoke_account.sql` with `2026-12-08`; merge; consent in the app; then the allow-list
-  (OPERATIONS → Meal recognition → Enable for testers).
+  (OPERATIONS → Meal recognition → Enable for testers or roll out to the beta).
 
 ## Sentry for the Go services (2026-12-07, D388)
 

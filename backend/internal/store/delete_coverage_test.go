@@ -120,7 +120,7 @@ func TestDeleteUserCoversEveryUserKeyedColumn(t *testing.T) {
 		}
 	}
 
-	for _, name := range []string{"plus_tokens", "plus_purchases", "plus_grants", "plus_links"} {
+	for _, name := range []string{"plus_tokens", "plus_purchases", "plus_grants", "plus_links", "plus_sandbox_testers"} {
 		if col, ok := columns["public."+name+".user_id"]; !ok || !col.anchored {
 			t.Errorf("%s is missing account deletion coverage", name)
 		}

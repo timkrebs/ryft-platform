@@ -77,7 +77,7 @@ KEYS = {
     # calendar date not after PRIVACY_POLICY_VERSION (checked below, after every key's shape).
     "CONNECT_MIN_POLICY_VERSION": (False, r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
                                    "empty, or a YYYY-MM-DD date not after PRIVACY_POLICY_VERSION"),
-    "PLUS_SANDBOX": (True, r"allowlist", "allowlist"),
+    "PLUS_SANDBOX": (True, r"(?:allowlist|beta)", "allowlist or beta"),
     "PLUS_PRODUCT_IDS": (False, r"[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*", "empty or a comma-separated list of product IDs"),
     "PLUS_RETIRED_PRODUCT_IDS": (False, r"[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*", "empty or a comma-separated list of product IDs"),
     "MEAL_PHOTO_PROVIDER": (True, r"anthropic|vertex", "anthropic or vertex"),

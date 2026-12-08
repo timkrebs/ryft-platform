@@ -591,6 +591,19 @@ func (m merger) mergePlus(res *MergeResult) error {
 		}
 		res.Tables = append(res.Tables, MergeTable{Table: item.table, Moved: n, Rule: "purchase records and grant history follow the account"})
 	}
+	var moved, dropped int64
+	if err := m.tx.QueryRow(m.ctx, `WITH source AS (
+		DELETE FROM plus_sandbox_testers WHERE user_id=$1 RETURNING reason, added_by, added_at
+	), copied AS (
+		INSERT INTO plus_sandbox_testers (user_id, reason, added_by, added_at)
+		SELECT $2, reason, added_by, added_at FROM source ON CONFLICT (user_id) DO NOTHING RETURNING user_id
+	)
+	SELECT (SELECT count(*) FROM copied), (SELECT count(*) FROM source) - (SELECT count(*) FROM copied)`,
+		m.from, m.to).Scan(&moved, &dropped); err != nil {
+		return err
+	}
+	res.Tables = append(res.Tables, MergeTable{Table: "plus_sandbox_testers", Moved: moved, Dropped: dropped,
+		Rule: "tester status follows the account, with the destination entry kept when both are listed"})
 	return nil
 }
 

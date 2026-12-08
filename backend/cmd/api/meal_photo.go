@@ -106,10 +106,10 @@ func (h *handler) photoPolicy() store.RecognitionPolicy {
 		NamesMealPhotoAI: h.mealPhotoPolicyNames()}
 }
 
-func (h *handler) photoPlusPolicy(user uuid.UUID) store.RecognitionPlusPolicy {
+func (h *handler) photoPlusPolicy() store.RecognitionPlusPolicy {
 	return store.RecognitionPlusPolicy{Features: h.plusPublic().Features,
-		IsEntitled: func(all []model.FeatureFlag, purchases []model.PlusPurchase, grant *time.Time, now time.Time) bool {
-			return h.plusEvaluation(all, now)(user, purchases, grant)
+		IsEntitled: func(facts store.PlusAccountFacts, now time.Time) bool {
+			return h.plusEvaluation(now)(facts)
 		},
 	}
 }
@@ -128,7 +128,7 @@ func (h *handler) photoGates(r *http.Request, u model.User) (model.AIConsentPurp
 	case !store.RecognitionAdult(u, time.Now()):
 		return model.AIConsentPurposeState{}, store.ErrRecognitionAge
 	}
-	if err := h.st.CheckRecognitionPlus(ctx, u.ID, h.photoPlusPolicy(u.ID), all, h.plusNow()); err != nil {
+	if err := h.st.CheckRecognitionPlus(ctx, u.ID, h.photoPlusPolicy(), h.plusNow()); err != nil {
 		return model.AIConsentPurposeState{}, err
 	}
 	if h.beta.PrivacyPolicyVersion == "" || !gate.Consented(h.beta, u) {

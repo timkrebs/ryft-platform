@@ -153,6 +153,9 @@ func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (Recognitio
 		if exists {
 			return ErrRecognitionReplay
 		}
+		if err := checkRecognitionFlags(ctx, tx, in.UserID); err != nil {
+			return err
+		}
 		ai, err := currentMealPhotoConsent(ctx, tx, in.UserID)
 		if err != nil {
 			return err
@@ -311,29 +314,28 @@ func RecognitionAdult(u model.User, now time.Time) bool {
 // RecognitionPlusPolicy carries the feature map and the account's entitlement evaluator.
 type RecognitionPlusPolicy struct {
 	Features   map[string]bool
-	IsEntitled func([]model.FeatureFlag, []model.PlusPurchase, *time.Time, time.Time) bool
+	IsEntitled func(PlusAccountFacts, time.Time) bool
 }
 
 // CheckRecognitionPlus applies the feature map and current Plus entitlement.
 // Dispatch uses the same policy with facts read in its write transaction.
-func (s *Store) CheckRecognitionPlus(ctx context.Context, user uuid.UUID, policy RecognitionPlusPolicy, all []model.FeatureFlag, now time.Time) error {
-	var purchases []model.PlusPurchase
-	var grant *time.Time
+func (s *Store) CheckRecognitionPlus(ctx context.Context, user uuid.UUID, policy RecognitionPlusPolicy, now time.Time) error {
+	var facts PlusAccountFacts
 	if policy.requiresPlus() {
 		var err error
-		purchases, grant, err = s.PlusFacts(ctx, user)
+		facts, err = s.PlusFacts(ctx, user)
 		if err != nil {
 			return err
 		}
 	}
-	return policy.check(all, purchases, grant, now)
+	return policy.check(facts, now)
 }
 
 func (p RecognitionPlusPolicy) requiresPlus() bool { return p.Features["nutrition.photo"] }
 
-func (p RecognitionPlusPolicy) check(all []model.FeatureFlag, purchases []model.PlusPurchase, grant *time.Time, now time.Time) error {
+func (p RecognitionPlusPolicy) check(facts PlusAccountFacts, now time.Time) error {
 	required, offered := p.Features["nutrition.photo"]
-	if !offered || (required && (p.IsEntitled == nil || !p.IsEntitled(all, purchases, grant, now))) {
+	if !offered || (required && (p.IsEntitled == nil || !p.IsEntitled(facts, now))) {
 		return ErrRecognitionPlus
 	}
 	return nil
@@ -492,23 +494,13 @@ func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmis
 			return err
 		}
 	}
-	rows, err := tx.Query(ctx, `SELECT `+flagColumns+` FROM feature_flags
-		WHERE key IN ($1,$2,$3,$4) ORDER BY key FOR SHARE`, model.FlagNutritionRecognition, model.FlagNutritionDiary, model.FlagNutrition, model.FlagPlusEnabled)
-	if err != nil {
+	if err := checkRecognitionFlags(ctx, tx, a.UserID); err != nil {
 		return err
 	}
-	active, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.FeatureFlag, error) { return scanFlag(row) })
-	if err != nil {
-		return err
-	}
-	on := flags.Evaluate(active, a.UserID)
-	if !on[model.FlagNutritionRecognition] || (!on[model.FlagNutritionDiary] && !on[model.FlagNutrition]) {
-		return ErrGateClosed
-	}
-	var purchases []model.PlusPurchase
-	var grant *time.Time
+	var facts PlusAccountFacts
 	if in.Plus.requiresPlus() {
-		purchases, grant, err = plusFactsForDispatch(ctx, tx, a.UserID, purchaseIDs)
+		var err error
+		facts, err = readPlusFacts(ctx, tx, a.UserID, purchaseIDs, true)
 		if err != nil {
 			return err
 		}
@@ -521,10 +513,28 @@ func checkRecognitionDispatch(ctx context.Context, tx pgx.Tx, a RecognitionAdmis
 	if !RecognitionAdult(profile, now) {
 		return ErrRecognitionAge
 	}
-	if err := in.Plus.check(active, purchases, grant, now); err != nil {
+	if err := in.Plus.check(facts, now); err != nil {
 		return err
 	}
 	return checkRecognitionCeiling(ctx, tx, now, month, in.CeilingMicroUSD, 0)
+}
+
+// Read the current rows in the write transaction, including immediately before egress.
+func checkRecognitionFlags(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+	rows, err := tx.Query(ctx, `SELECT `+flagColumns+` FROM feature_flags
+		WHERE key IN ($1,$2,$3) ORDER BY key FOR SHARE`, model.FlagNutritionRecognition, model.FlagNutritionDiary, model.FlagNutrition)
+	if err != nil {
+		return err
+	}
+	active, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.FeatureFlag, error) { return scanFlag(row) })
+	if err != nil {
+		return err
+	}
+	on := flags.Evaluate(active, user)
+	if !on[model.FlagNutritionRecognition] || (!on[model.FlagNutritionDiary] && !on[model.FlagNutrition]) {
+		return ErrGateClosed
+	}
+	return nil
 }
 
 func checkRecognitionGrants(ctx context.Context, tx pgx.Tx, a RecognitionAdmission, policy RecognitionPolicy) error {

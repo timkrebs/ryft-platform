@@ -35,7 +35,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Today / Profile — RYFT Age (D333–D336, served behind the flag; not served yet) | an age in years from the last 91 days (the calendar age plus or minus the years each input is worth), its range and how sure it is, the years per input with where each came from and what is missing, what changing one habit would do, the 4-week trend, the weekly history (the export); locked with its progress, preliminary | `GET /v1/age` (**RYFT Age** under `GET /v1/age`); behind `flags["age.enabled"]`; from the calendar year the user turns 19 (`year − birth_year ≥ 19`; `unavailable` below); needs a consent to a privacy version that names RYFT Age (`403 consent_required`; 2026-12-01 is the first, D337); `DailyScore.heart_zone_minutes`, `DailyScore.hr_minutes_awake` (typed; the same two keys in `details`) and `POST /v1/recompute` after the grant |
 | Today — the coach note (RYFT Plus; D366–D368, not served yet) | a short written note on the brief card, in the user's language, with its numbers placed by RYFT and a mark that an AI wrote it; whether it is ready, being written, not written, outdated, discarded or not available and why; "write today's note" | `GET /v1/coach/brief` → `plus` (`note_state`, `unavailable_reason`, `note`), `POST /v1/coach/note` (**Coach — the note** below); behind `flags["coach.enabled"]` and the feature `coach.note` (`GET /v1/config` → `plus.features`); the brief is complete without it |
 | Profile — Privacy: the AI consent (D367, D372) | whether the user was asked whether the coach, and separately the photo meal, may send their data to an AI model, and what they chose for each purpose; two answers of equal weight, changeable at any time | `GET /v1/me` → `ai_consent` (the coach) and `ai_consents` (per purpose), `POST /v1/me/ai-consent` with an optional `purpose` (**The AI consent** below); a `granted` needs `flags["coach.enabled"]` for `coach` and `flags["nutrition.recognition"]` for `meal_photo` |
-| Nutrition — log a meal from a photo (D370–D374, alpha) | take or choose a photo; an AI suggestion to review as an editable list (what it saw, how sure it is, the amount, the catalog matches with their calories); remove, add or change items; save as a meal | `POST /v1/nutrition/recognition/image` → `NutritionRecognitionDraft`, `GET`/`DELETE /v1/nutrition/recognition/{id}`, `POST /v1/nutrition/recognition/{id}/confirm` → `NutritionMeal` (**Meal recognition from a photo** under Nutrition); behind `flags["nutrition.recognition"]`, the diary flag, `plus.features["nutrition.photo"]` and the AI consent for `meal_photo`; the request carries `ai_consent_revision` = `GET /v1/me` → `ai_consents.meal_photo.revision` as read when the photo was taken or chosen (`409 consent_changed` otherwise) |
+| Nutrition — log a meal from a photo (D370–D374, D408) | take or choose a photo; an AI suggestion to review as an editable list (what it saw, how sure it is, the amount, the catalog matches with their calories); remove, add or change items; save as a meal | `POST /v1/nutrition/recognition/image` → `NutritionRecognitionDraft`, `GET`/`DELETE /v1/nutrition/recognition/{id}`, `POST /v1/nutrition/recognition/{id}/confirm` → `NutritionMeal` (**Meal recognition from a photo** under Nutrition); behind `flags["nutrition.recognition"]`, the diary flag, `plus.features["nutrition.photo"]` and the AI consent for `meal_photo`; the request carries `ai_consent_revision` = `GET /v1/me` → `ai_consents.meal_photo.revision` as read when the photo was taken or chosen (`409 consent_changed` otherwise) |
 | Profile — Privacy: the coach's notes (export; D366, not served yet) | every note the coach wrote for the account, as history and as the data export; deleted with a withdrawal of either consent and with the account | `GET /v1/coach/notes?from&to` (**Coach — the note** below); whatever the flag, outside the beta gate |
 | RYFT Plus — the Plus introduction, Profile → Plus, Restore purchases (D362–D365, behind the flag; not served yet) | whether the account has Plus, from where (the App Store or a grant), until when, whether it renews, a billing grace period, a test (sandbox) purchase; which products to load from StoreKit; which features need Plus | `GET /v1/me` → `plus`; `GET /v1/config` → `plus`; `GET /v1/me/plus/token` before a purchase; `POST /v1/me/plus/transactions` after every verified transaction, and after Restore purchases (`409 plus_purchase_not_found`: "Plus could not be confirmed with the App Store", offer Restore purchases) (**RYFT Plus** below); behind `flags["plus.enabled"]` |
 | Fitness — load tiles (D304, D308) | cardio and muscular training load: the last 7 days against the 28-day norm, the optimal band, below / optimal / above, and how many days of data stand behind it; the 28-day chart | `GET /v1/days/{day}` → `score.training_load`; `GET /v1/days?from&to` → `training_load` per day (**Training load** under `GET /v1/days`) |
@@ -998,7 +998,8 @@ The `image` above is the text "not a real photo" in base64, a placeholder: a rea
 
 At the dispatch claim and immediately before sending, the server rechecks age, Plus eligibility and beta access when `BETA_GATE=on`. The existing answers are `404` without a `code` for age, `403 plus_required` for Plus and `403 invite_required` for revoked beta access. Each refusal sends nothing, refunds the photo to its original quota day and releases the reservation.
 
-The claim and final check both require the account to remain explicitly allow-listed and its AI grant to cover the
+Admission, claim and final check read the current flag in their transactions and apply the same rollout and
+allow-list as remote config (D408). Claim and final check also require an AI grant that covers the
 configured provider route. A flag refusal returns `404` without a `code`. An otherwise current grant for a different
 route returns `409 consent_changed` at either dispatch check. Both refusals send nothing, refund the daily count
 and release the spend reservation. Draft storage also requires the grant to cover the configured route.
@@ -1830,6 +1831,13 @@ configuration (`GET /v1/config` → `plus.product_ids`). A purchase in a TestFli
 { "active": true, "source": "app_store", "product": "dev.timkrebs.ryft.plus.monthly", "expires_at": "2027-01-03T09:41:07Z", "will_renew": true, "in_grace": false, "environment": "production" }
 ```
 
+A TestFlight purchase during the beta can return this active Plus state (D410).
+
+<!-- type: model.Plus -->
+```json
+{ "active": true, "source": "app_store", "product": "dev.timkrebs.ryft.plus.monthly", "expires_at": "2027-01-03T09:41:07Z", "will_renew": true, "in_grace": false, "environment": "sandbox" }
+```
+
 The renewal failed and Apple's billing grace period runs (Plus stays on until its end):
 
 <!-- type: model.Plus -->
@@ -1852,7 +1860,7 @@ An operator's grant:
 | `expires_at` | timestamp? | When Plus ends unless something renews it: the end of the paid period, during a billing grace period the end of the grace period, for a grant its end date; when a purchase and a grant both hold, the later of the two. `null` when `active` is `false`, and for an active purchase without an end (a lifetime product; none is offered today). |
 | `will_renew` | bool | The App Store subscription renews at the end of its period (the user has not turned auto-renew off). `false` for a grant alone and when `active` is `false`. With `false` and `active: true` the app says "ends on …", not "renews on …". Until the server has the subscription's renewal info, a subscription in its period counts as renewing. |
 | `in_grace` | bool | A renewal failed and Apple's billing grace period runs: Plus stays on until `expires_at`. The app may say that the payment needs attention and offer Manage subscription (Apple's sheet). `false` otherwise. |
-| `environment` | string? | `production` or `sandbox` (a TestFlight, App Review or Xcode-sandbox purchase, which costs nothing). **Closed** enum. `null` unless `source` is `app_store`. The app may mark a `sandbox` Plus as a test purchase. A sandbox purchase counts only for an account on the allow-list of `flags["plus.enabled"]` when Plus is computed (D364). |
+| `environment` | string? | `production` or `sandbox` (a TestFlight, App Review or Xcode-sandbox purchase, which costs nothing). **Closed** enum. `null` unless `source` is `app_store`. The app may mark a `sandbox` Plus as a test purchase. In `beta` mode, a verified sandbox purchase can count for any account. In `allowlist` mode, it counts only for a registered sandbox tester (D410). |
 
 **The rules** (D362; the implementing PR pins each row with a test):
 
@@ -1864,7 +1872,7 @@ An operator's grant:
 | A renewal failed without a grace period, or the grace period ended, or the subscription expired | off at that time |
 | A refund or a revocation (any `revocationDate`) | off at once; a refund Apple reverses turns it back on until the period's end |
 | A purchase shared through Family Sharing or assigned by an organisation (Apple's `FAMILY_SHARED`, `ASSIGNED`) | unlocks nothing |
-| A sandbox purchase for an account that is not on the allow-list of `flags["plus.enabled"]` when Plus is computed, or while the server refuses the sandbox (D364) | unlocks nothing; it counts while the account is on the allow-list (removed from it: off at the next read) |
+| A verified sandbox purchase (D410) | follows the same purchase rules in `beta` and local `accept`. In `allowlist`, it counts only for accounts in the sandbox tester table at the time of the read. In `refuse`, it unlocks nothing |
 | A grant by the operator | on until its end date, independent of the store |
 | The purchase belongs to another RYFT account (D365) | unlocks nothing here; `409 plus_other_account` |
 | The purchase carries no live account's token and is bound to none (D365) | unlocks nothing from a submission; `409 plus_unlinked`; support links it after checking the buyer's order ID with Apple |
@@ -2672,12 +2680,10 @@ holding (the flag off, `analytics` null, the opt-in withdrawn), stop sending and
 The event list, the pseudonymous identifier and the opt-in screen are the app's (the analytics
 plan, decisions 4–6); no IP is stored (D231).
 
-Most flags are on for a user when enabled and the user is on the allow-list or in the
+A flag is on for a user when enabled and the user is on the allow-list or in the
 first `rollout_pct` of 100 buckets: bucket = the first four bytes of SHA-256 of
 `"<key>:<user id>"` (the lowercase UUID), big-endian, modulo 100. The bucket is stable per
-user and flag, so raising a rollout only adds users. For `nutrition.recognition`, the flag
-must be enabled and the account must be on its explicit alpha allow-list (D384).
-Every evaluation ignores a stored `rollout_pct` for this key, including `GET /v1/config`.
+user and flag, so raising a rollout only adds users. This includes `nutrition.recognition` (D408).
 The operator sets flags in the admin routes (`OPERATIONS.md` → Feature flags). Shipped with:
 
 | Key | Default |
@@ -2685,7 +2691,7 @@ The operator sets flags in the admin routes (`OPERATIONS.md` → Feature flags).
 | `train.enabled`, `sleep.planner` | on (100 %) |
 | `today.redesign`, `push.enabled`, `physiology.card`, `train.import`, `analytics.enabled`, `connect.garmin` | off (enabled, 0 %: on only for allow-listed testers) |
 | `coach.enabled` | off (enabled, 0 %, an empty allow-list; seeded since migration 0014; D366–D368). Gates **every call to a language model**, `CoachBrief.plus`, `POST /v1/coach/note` and a `granted` AI choice (`POST /v1/me/ai-consent`); not the exports (`GET /v1/coach/notes`) and not a `declined`. It is one of eleven gates (`docs/COACH.md` → The gates) |
-| `nutrition.recognition` | off (enabled, 0 %, an empty allow-list: **alpha testers only**, no percentage rollout without a new decision; seeded by D2’s migration, so a server before it omits the key; D370). Gates meal recognition from a photo: `POST /v1/nutrition/recognition/image` (with the diary gate) and a `granted` AI choice for the purpose `meal_photo`; not `GET`, `confirm` or `DELETE` of a draft and not a `declined` |
+| `nutrition.recognition` | off (enabled, 0 %, an empty allow-list: supports percentage rollout; seeded by D2’s migration, so a server before it omits the key; D370, D408). Gates meal recognition from a photo: `POST /v1/nutrition/recognition/image` (with the diary gate) and a `granted` AI choice for the purpose `meal_photo`; not `GET`, `confirm` or `DELETE` of a draft and not a `declined` |
 | `nutrition.enabled` | off (enabled at 0% with the existing protected pilot allow-list) |
 | `nutrition.diary_enabled` | off (disabled at 0% until the diary cohort is authorized) |
 | `recovery.checkin` | off (enabled, 0 %: on only for allow-listed testers, and only after a published privacy version names the check-in; no percentage rollout without a new decision; served from 2026-11-27, D295) |
@@ -2701,10 +2707,9 @@ answer, and `GET /v1/me/plus/token` and `POST /v1/me/plus/transactions` answer `
 the account. It does **not** gate `GET /v1/me` → `plus`, `GET /v1/config` → `plus`, Apple's notifications
 (`POST /v1/webhooks/app-store`), the operator's grants or the gate of a Plus feature: an account that bought Plus keeps it
 when the flag is turned off, and Apple's renewals and refunds still reach it. Turning it off stores nothing new from the
-app and deletes nothing; Apple's notifications are still received and their purchase facts stored (D362). **Its
-allow-list is also the sandbox cohort** (D364): a sandbox (TestFlight, App Review) purchase counts only for an account
-on the allow-list when Plus is computed, never through the rollout percentage; removing an account from the list ends
-its sandbox Plus at the next read. A server without it omits the key: use the compiled default, off.
+app and deletes nothing; Apple's notifications are still received and their purchase facts stored (D362). Sandbox
+eligibility follows `PLUS_SANDBOX` and, in `allowlist`, the sandbox tester table (D410). A server without the flag
+omits the key: use the compiled default, off.
 
 `coach.enabled` (D366–D368; not served yet) is the kill switch of the coach's model features: the daily note first, the weekly review and Ask later. While it is off for the account, `GET /v1/coach/brief` serves `plus` `null`, `POST /v1/coach/note` and a `granted` choice of `POST /v1/me/ai-consent` answer `404` without a `code`, and the server calls no model for the account. **The note also needs `today.recommendation`** (the brief's flag): with that off, `POST /v1/coach/note` answers `404` too and no note is written, since the account cannot read the brief it belongs to. It does **not** gate the brief itself (that is `today.recommendation`), `GET /v1/coach/notes` (the export), a `declined` choice (a withdrawal never fails), `GET /v1/me` → `ai_consent` or the deletions a withdrawal triggers. Turning it off stops new work and deletes nothing; a note already stored is still exported. The flag on is not enough: a birth year that makes the user at least 19, the feature map (`coach.note` a key of `plus.features`, and RYFT Plus when its value is `true`: `403 plus_required`), the health-data consent, the AI consent and the budgets are separate gates, reported by `plus.unavailable_reason`. The app shows the note, its introduction and the first ask for the AI consent only while the flag is `true` in its last answer **and** `CoachBrief.plus` is not `null`; the flag is the app's first read, `plus` the server's. **Profile → Privacy shows the AI choice whenever `User.ai_consent` is not `null`, whatever this flag or Plus says** (Art. 7(3): a user who said yes can always say no, and the notes are deleted with it). A server without the key: use the compiled default, off.
 
@@ -2953,7 +2958,7 @@ A `declined` as the Swift mirror sends it without a revision, and one with a rev
 The two rows are the `coach` purpose's (the default). **The purpose `meal_photo` differs in these ways (D372):**
 
 - **`granted`** follows the same order and age rule with the purpose's own values. It returns `404` without a `code`
-  if `flags["nutrition.recognition"]` is disabled or the account is outside the alpha allow-list. It returns
+  if `flags["nutrition.recognition"]` is off for the account. It returns
   `422` with `invalid AI consent grant` if the version in force has no entry in `mealPhotoAIPolicies` or the entry
   names a different route. **The map's first entry is privacy 2026-12-08 with the direct Anthropic route** (D389;
   published on the owner's decision, the lawyer's review follows), so no `granted` for `meal_photo` is accepted by a
@@ -7037,6 +7042,8 @@ answer a token with `403` (no `code`); the attempt is audited.
 | `GET /v1/admin/evaluation/metrics?since=YYYY-MM-DD` | yes | no | Anonymized coaching cohorts with at least ten accounts, up to 90 days |
 | `GET /v1/admin/flags` | yes | yes | Flags, read-only: the page shows key, on or off, rollout and only the **count** of allow-listed accounts. The answer itself has no projection for a token: it carries `allow_user_ids` (user ids) to either bearer |
 | `PUT`, `DELETE /v1/admin/flags/{key}` | yes | **403** | no |
+| `GET /v1/admin/plus/sandbox-testers` | yes | yes | no |
+| `PUT`, `DELETE /v1/admin/plus/sandbox-testers/{user_id}` | yes | **403** | no |
 | `POST /v1/admin/invites`, `GET /v1/admin/invites[?emails=1]`, `DELETE /v1/admin/invites/{code}` | yes | yes | Invites (`?emails=1` only while the page's "Show email addresses" switch is on; off by default) |
 | `GET /v1/admin/feedback[?since=]`, `POST /v1/admin/feedback/{id}/resolve` | yes | yes | Feedback (`?since=` 30 days back) |
 | `GET /v1/admin/users[?emails=1]` | yes | yes | Users (`?emails=1` as for invites) |
@@ -7335,12 +7342,31 @@ tombstones or only sync state. `force=1` has no effect on this guard. The messag
 in request order, and the flag is left as it was. An id that has never had an account row is accepted if it has no
 tombstone. The `422` validation runs first.
 
-`PUT /v1/admin/flags/nutrition.recognition` requires `rollout_pct: 0` for the alpha allow-list (D384).
-A nonzero value returns `422` with a message naming the alpha allow-list and leaves the stored row unchanged.
+`PUT /v1/admin/flags/nutrition.recognition` accepts `rollout_pct` from 0 to 100 (D408).
+A value outside that range returns `422` and leaves the stored row unchanged.
 
 <!-- type: model.APIError -->
 ```json
 { "error": "human-readable message", "request_id": "00000000-0000-7000-8000-000000000416" }
+```
+
+### RYFT Plus sandbox testers
+
+- `GET /v1/admin/plus/sandbox-testers` returns `200` with the tester records ordered by account UUID, or `[]`.
+  It accepts the admin key or an operator's authenticated session with TOTP, as the flag list does.
+- `PUT /v1/admin/plus/sandbox-testers/{user_id}` requires the admin key and a full account UUID. It adds the
+  account or updates its reason, keeping the original actor and time. The reason is trimmed and must
+  be 1–200 characters. Success is `204`, including a repeat. An unknown account is `404` and an invalid reason is `422`.
+- `DELETE /v1/admin/plus/sandbox-testers/{user_id}` requires the admin key and the full UUID. It returns `204`
+  whether or not a row existed. Admin audit records the route, target account, actor and response status.
+
+```json
+[ { "user_id": "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a", "reason": "App Review demo account", "added_by": "key:24f783ac", "added_at": "2026-12-08T09:00:00Z" }
+]
+```
+
+```json
+{ "reason": "App Review demo account" }
 ```
 
 ### RYFT Plus for an account (D362; not served yet)
@@ -9634,6 +9660,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-08 | **Plus and meal photos in the beta (D408–D410).** `GET /v1/config` evaluates `nutrition.recognition` by rollout and allow-list. The admin flag route accepts 0–100 %, and the photo admission, claim and final check use the live flag. The beta server accepts verified sandbox purchases for every account under the existing purchase rules. An active TestFlight purchase reports `plus.active: true` and `plus.environment: "sandbox"`. The offered monthly and yearly product IDs are in `plus.product_ids`. Sandbox testers for `allowlist` mode are managed through the new admin list, PUT and DELETE routes. App shapes and their Swift mirror are unchanged. |
 | 2026-12-08 | **Privacy 2026-12-08 names meal photos, Sentry and RYFT Plus** (D389). No field, route or code changes. `GET /v1/config` → `privacy_policy_version` becomes `2026-12-08` with the merge, so every account is asked to consent again (`403 consent_required` on uploads until it does, as for every new version). It is the first entry of `mealPhotoAIPolicies`, with the direct Anthropic route: a `granted` for `meal_photo` with `policy_version` `2026-12-08` is no longer `422` while `MEAL_PHOTO_PROVIDER` is `anthropic`, and it still needs the account on `flags["nutrition.recognition"]`'s allow-list (`404` without a `code` otherwise; the list stays empty). It keeps naming RYFT Age, the profile body data and the analytics events of 2026-12-01. The server's model switch is `on` with a monthly ceiling of 10 USD and Haiku 5.5's token prices. **Docs only (the app's API_REQUESTS MR1, MR2):** the photo log's consent text in **Meal recognition → What the app does** names Anthropic (USA) and the direct API (D384), not Vertex AI `eu`, and the `503` list there names the provider connection instead of a `coach` service; **`market`** now spells out the server's list (two upper-case letters that CLDR names a country, and the markets the catalog prefers), and the app leaves `market` out when the user's region is numeric (`en_150`). **The app:** nothing new to decode; the crash-report switch (Profile → Privacy → Crash reports) is the app's own and sends nothing to this API. **Swift:** none. |
 | 2026-12-07 | **[Hydration](#hydration) (D390, review amendments).** Adds `409 hydration_sync_reset` for pre-restore or ahead-of-head change cursors and `POST /v1/hydration/tags/{tag_id}/restore` against a tombstone revision. A setup retry on a tombstone returns `409 hydration_tag_deleted`. Tag `DELETE` now requires `?revision=N`, a pre-release change allowed because the section is still dark and has never been served. With enforcement on, a changed consent returns the existing `403 consent_required`. The admin merge refuses a hydration source in both dry runs and live runs. The error tables, JSON examples and Swift mirror cover the revised contract. |
 | 2026-12-07 | **[Hydration](#hydration) (D390–D395, implementation, not served yet). Additive.** Registers the documented hydration routes and export, seeds the rollout at 0 %, and serves `hydration_tag_limit`, `hydration_conflict` and `revision_conflict` for their documented conflicts. |

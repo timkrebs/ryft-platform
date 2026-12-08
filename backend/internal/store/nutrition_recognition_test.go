@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -222,8 +223,8 @@ func TestRecognitionDispatchEligibility(t *testing.T) {
 				a := r.admit(t, r.input(t))
 				claim := r.dispatch(a)
 				claim.Plus.Features["nutrition.photo"] = true
-				claim.Plus.IsEntitled = func(_ []model.FeatureFlag, _ []model.PlusPurchase, grant *time.Time, now time.Time) bool {
-					return grant != nil && grant.After(now)
+				claim.Plus.IsEntitled = func(facts PlusAccountFacts, now time.Time) bool {
+					return facts.Grant != nil && facts.Grant.After(now)
 				}
 				if stage == "final" {
 					recognitionOK(t, r.st.ClaimRecognition(t.Context(), claim, nil))
@@ -429,6 +430,11 @@ func TestRecognitionDispatchRefusals(t *testing.T) {
 		}{
 			{name: "allow-list", change: func(t *testing.T, r recognitionFixture, _ *ClaimInput) {
 				r.flag(t, model.FlagNutritionRecognition, r.other)
+			}, want: ErrGateClosed},
+			{name: "outside rollout", change: func(t *testing.T, r recognitionFixture, _ *ClaimInput) {
+				_, _, err := New(r.db).PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagNutritionRecognition,
+					Enabled: true, RolloutPct: flags.Bucket(r.user, model.FlagNutritionRecognition)})
+				recognitionOK(t, err)
 			}, want: ErrGateClosed},
 			{name: "diary", change: func(t *testing.T, r recognitionFixture, _ *ClaimInput) { r.flag(t, model.FlagNutritionDiary) }, want: ErrGateClosed},
 			{name: "deadline", change: func(t *testing.T, r recognitionFixture, in *ClaimInput) {
@@ -1155,4 +1161,26 @@ func TestRecognitionLegacyHealthConsentTransactions(t *testing.T) {
 	// The schema owner's consent smoke script uses the same revision bump.
 	r.exec(t, legacyBump, r.user)
 	assertRotated(ingest, r.state(t, r.user))
+}
+
+func TestRecognitionAdmissionReadsLiveRollout(t *testing.T) {
+	r := recognitionTest(t, true, true)
+	ctx := t.Context()
+	set := func(enabled bool, pct int, allowed ...uuid.UUID) {
+		t.Helper()
+		_, _, err := New(r.db).PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutritionRecognition,
+			Enabled: enabled, RolloutPct: pct, AllowUserIDs: allowed})
+		recognitionOK(t, err)
+	}
+	bucket := flags.Bucket(r.user, model.FlagNutritionRecognition)
+	set(true, bucket+1)
+	a := r.admit(t, r.input(t))
+	recognitionOK(t, r.st.RollbackAdmission(ctx, r.user, a.ID))
+	set(true, bucket)
+	_, err := r.st.AdmitRecognition(ctx, r.input(t))
+	recognitionError(t, err, ErrGateClosed)
+	set(false, 100, r.user)
+	_, err = r.st.AdmitRecognition(ctx, r.input(t))
+	recognitionError(t, err, ErrGateClosed)
+	r.counts(t, 0, 0)
 }

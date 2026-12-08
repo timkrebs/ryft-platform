@@ -97,7 +97,7 @@ func TestPlusDeletionErasesEverythingAndALaterAccountBindsAgain(t *testing.T) {
 	if _, err = st.RecordPlus(ctx, next, nil, PlusEvidence{}, now); err != nil {
 		t.Fatal(err)
 	}
-	state, err := st.BindPlusFor(ctx, next, c, func(PlusState) bool { return true })
+	state, err := st.BindPlusFor(ctx, next, c, func(PlusState, bool) bool { return true })
 	if err != nil || state.Owner != c {
 		t.Fatalf("bind for the later account: %+v, %v", state, err)
 	}

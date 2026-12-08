@@ -55,6 +55,9 @@ func (h *handler) setupPlus(cfg config.Plus) error {
 	h.plusConfig = cfg
 	h.plusVerifier = v
 	h.plusApple = appstoreapi.New(cfg.IssuerID, cfg.KeyID, cfg.Bundle, key, v)
+	if cfg.Sandbox == "beta" {
+		h.log.Info("sandbox purchases count for every account")
+	}
 	return nil
 }
 
@@ -65,8 +68,8 @@ func (h *handler) plusNow() time.Time {
 	return time.Now().UTC()
 }
 
-func (h *handler) plusSettings(all []model.FeatureFlag, id uuid.UUID) plus.Settings {
-	return plus.Settings{Sandbox: h.plusConfig.Sandbox, Listed: flags.Listed(all, plusFlag, id)}
+func (h *handler) plusSettings(listed bool) plus.Settings {
+	return plus.Settings{Sandbox: h.plusConfig.Sandbox, Listed: listed}
 }
 
 func (h *handler) plusPublic() model.PlusConfig {
@@ -77,41 +80,33 @@ func (h *handler) plusPublic() model.PlusConfig {
 }
 
 func (h *handler) plusEntitlement(ctx context.Context, user uuid.UUID, now time.Time) (model.Plus, error) {
-	all, err := h.st.Flags(ctx)
+	facts, err := h.st.PlusFacts(ctx, user)
 	if err != nil {
 		return model.Plus{}, err
 	}
-	return h.plusEntitlementWithFlags(ctx, user, now, all)
+	return plus.Entitlement(facts.Purchases, facts.Grant, h.plusSettings(facts.Listed), now), nil
 }
 
-func (h *handler) plusEntitlementWithFlags(ctx context.Context, user uuid.UUID, now time.Time, all []model.FeatureFlag) (model.Plus, error) {
-	p, g, err := h.st.PlusFacts(ctx, user)
-	if err != nil {
-		return model.Plus{}, err
-	}
-	return plus.Entitlement(p, g, h.plusSettings(all, user), now), nil
-}
-
-func (h *handler) plusRoute(w http.ResponseWriter, r *http.Request) (uuid.UUID, []model.FeatureFlag, bool) {
+func (h *handler) plusRoute(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
 	id := userOf(r).ID
 	if h.plusVerifier == nil {
 		httpx.NotFound(w, r)
-		return id, nil, false
+		return id, false
 	}
 	all, err := h.st.Flags(r.Context())
 	if err != nil {
 		plusRetry(w)
-		return id, nil, false
+		return id, false
 	}
 	if !flags.Enabled(all, plusFlag, id) {
 		httpx.NotFound(w, r)
-		return id, nil, false
+		return id, false
 	}
-	return id, all, true
+	return id, true
 }
 
 func (h *handler) plusToken(w http.ResponseWriter, r *http.Request) {
-	user, _, ok := h.plusRoute(w, r)
+	user, ok := h.plusRoute(w, r)
 	if !ok {
 		return
 	}
@@ -160,7 +155,7 @@ func (h *handler) writePlus(w http.ResponseWriter, r *http.Request, user uuid.UU
 }
 
 func (h *handler) plusTransactions(w http.ResponseWriter, r *http.Request) {
-	user, all, ok := h.plusRoute(w, r)
+	user, ok := h.plusRoute(w, r)
 	if !ok {
 		return
 	}
@@ -194,8 +189,13 @@ func (h *handler) plusTransactions(w http.ResponseWriter, r *http.Request) {
 		plusRetry(w)
 		return
 	}
-	settings := h.plusSettings(all, user)
+	listed, err := h.st.PlusSandboxListed(ctx, user)
+	if err != nil {
+		plusRetry(w)
+		return
+	}
 	answer := func(s store.PlusState) plus.Answer {
+		settings := h.plusSettings(listed)
 		current := plus.Current(s.Purchase.Periods)
 		// The submitted ownership and environment also have to count, even if a
 		// different period carries the subscription's latest state.
@@ -231,7 +231,10 @@ func (h *handler) plusTransactions(w http.ResponseWriter, r *http.Request) {
 		action = answer(state)
 	}
 	if action == plus.Bind {
-		state, err = h.st.BindPlusFor(ctx, p, user, func(current store.PlusState) bool { return answer(current) == plus.Bind })
+		state, err = h.st.BindPlusFor(ctx, p, user, func(current store.PlusState, currentListed bool) bool {
+			listed = currentListed
+			return answer(current) == plus.Bind
+		})
 		if err != nil {
 			plusRetry(w)
 			return
@@ -353,12 +356,7 @@ func (h *handler) plusWebhook(w http.ResponseWriter, r *http.Request) {
 		plusRetry(w)
 		return
 	}
-	all, err := h.st.Flags(ctx)
-	if err != nil {
-		plusRetry(w)
-		return
-	}
-	outcome, err = h.st.StorePlusNotification(ctx, n, p, renewal, outcome, now, h.plusEvaluation(all, now), func(tx pgx.Tx, id uuid.UUID) error {
+	outcome, err = h.st.StorePlusNotification(ctx, n, p, renewal, outcome, now, h.plusEvaluation(now), func(tx pgx.Tx, id uuid.UUID) error {
 		msg, err := events.PlusChanged(id)
 		if err != nil {
 			return err
@@ -376,19 +374,15 @@ func (h *handler) plusWebhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
-func (h *handler) plusEvaluation(all []model.FeatureFlag, now time.Time) func(uuid.UUID, []model.PlusPurchase, *time.Time) bool {
-	return func(user uuid.UUID, p []model.PlusPurchase, g *time.Time) bool {
-		return plus.Entitlement(p, g, h.plusSettings(all, user), now).Active
+func (h *handler) plusEvaluation(now time.Time) func(store.PlusAccountFacts) bool {
+	return func(facts store.PlusAccountFacts) bool {
+		return plus.Entitlement(facts.Purchases, facts.Grant, h.plusSettings(facts.Listed), now).Active
 	}
 }
 
 func (h *handler) consumePlus(ctx context.Context, id uuid.UUID) error {
-	all, err := h.st.Flags(ctx)
-	if err != nil {
-		return errors.New("read Plus flags")
-	}
 	now := h.plusNow()
-	transition, err := h.st.ProcessPlusNotification(ctx, id, now, h.plusEvaluation(all, now))
+	transition, err := h.st.ProcessPlusNotification(ctx, id, now, h.plusEvaluation(now))
 	if err != nil {
 		return errors.New("process Plus notification")
 	}

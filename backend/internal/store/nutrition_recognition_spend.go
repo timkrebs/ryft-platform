@@ -16,6 +16,18 @@ func recognitionMonth(now time.Time) time.Time {
 	return time.Date(utc.Year(), utc.Month(), 1, 0, 0, 0, 0, time.UTC)
 }
 
+// RecognitionMonthlySpend reads settled charges and outstanding reservations in the UTC month.
+func (s *Store) RecognitionMonthlySpend(ctx context.Context, now time.Time) (uint64, error) {
+	var cost, reserved int64
+	err := s.pool.QueryRow(ctx, `SELECT cost_micro_usd, reserved_micro_usd FROM model_spend_monthly
+		WHERE purpose=$1 AND month=$2::date`, model.AIPurposeMealPhoto, recognitionMonth(now).Format(time.DateOnly)).
+		Scan(&cost, &reserved)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return uint64(cost) + uint64(reserved), err
+}
+
 func recognitionCeilingLimit(now time.Time) error {
 	return recognitionLimit(ErrCeiling, now, recognitionMonth(now).AddDate(0, 1, 0))
 }

@@ -46,6 +46,7 @@ fresh() {
   baseline ingest.yaml '^ *run[.]googleapis[.]com/ingress:' '    run.googleapis.com/ingress: all'
   baseline config.env '^APP_ATTEST=' 'APP_ATTEST=off'
   baseline config.env '^APP_ATTEST_EXEMPT_USERS=' 'APP_ATTEST_EXEMPT_USERS='
+  baseline config.env '^PLUS_SANDBOX=' 'PLUS_SANDBOX=allowlist'
   for f in api.yaml ingest.yaml; do
     if grep -qF -- "$RINGROW" "$d/$f"; then drop "$f" "$RINGROW"; fi
   done
@@ -780,7 +781,12 @@ edit config.env 'SMOKE_USER_ID=' 'FILL_ME_IN' '00000000-0000-4000-8000-000000000
 edit config.env 'SMOKE_SA_ID=' 'FILL_ME_IN' '200000000000000000000'
 ok "the smoke ids set"
 
-# RYFT Plus runs allow-listed on Cloud Run, and only the API can pin the key.
+# RYFT Plus runs with the tester list or beta policy on Cloud Run, and only the API can pin the key.
+edit config.env 'PLUS_SANDBOX=' 'allowlist' 'beta'
+ok "Plus sandbox beta"
+edit config.env 'PLUS_SANDBOX=' 'allowlist' 'beta'
+edit api.yaml 'name: PLUS_SANDBOX,' '${PLUS_SANDBOX}' 'allowlist'
+bad "Plus sandbox disagrees with config" "want 'beta'"
 edit config.env 'PLUS_SANDBOX=' 'allowlist' 'accept'
 bad "Plus sandbox accept" "PLUS_SANDBOX='accept'"
 edit api.yaml 'name: PLUS_SANDBOX,' '${PLUS_SANDBOX}' 'refuse'

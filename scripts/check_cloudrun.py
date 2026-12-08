@@ -120,7 +120,7 @@ MEAL_PHOTO_ENV = {"MEAL_PHOTO_PROVIDER": None, "MEAL_PHOTO_MODEL": None,
 PLAIN = {
     "api": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_API, **MEAL_PHOTO_ENV, "ADMIN_WEB_ORIGINS": "https://ryftlab.de",
             "APPLE_TEAM_ID": "M77SKHKG63", "APPLE_KEY_ID": None, "APPLE_CLIENT_ID": "dev.timkrebs.ryft",
-            "PLUS_SANDBOX": "allowlist", "PLUS_PRODUCT_IDS": None, "PLUS_RETIRED_PRODUCT_IDS": None},
+            "PLUS_SANDBOX": None, "PLUS_PRODUCT_IDS": None, "PLUS_RETIRED_PRODUCT_IDS": None},
     "ingest": {**SHARED, **PUBLIC, **SMOKE_ENV, **CONNECT_PUBLIC, **CONNECT_INGEST},
     "scoring": dict(SHARED),
     "notify": {**SHARED, "PRIVACY_POLICY_VERSION": None, "APNS_TOPIC": "dev.timkrebs.ryft", "APNS_KEY_ID": None, "APNS_TEAM_ID": "M77SKHKG63"},
@@ -241,8 +241,8 @@ def fakes(committed):
     v[CUTOFF_ENV] = m.group(1) if m else ""
     for name in ("PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS"):
         matches = re.findall(rf"^{name}=(.*)$", committed, re.M)
-        if name == "PLUS_SANDBOX" and matches != ["allowlist"]:
-            fail("config.env", "PLUS_SANDBOX must be allowlist")
+        if name == "PLUS_SANDBOX" and matches not in (["allowlist"], ["beta"]):
+            fail("config.env", "PLUS_SANDBOX must be allowlist or beta")
         v[name] = matches[0] if matches else ""
     for name in MEAL_PHOTO_ENV:
         v[name] = re.search(rf"^{name}=(.*)$", committed, re.M).group(1)

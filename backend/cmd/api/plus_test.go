@@ -574,8 +574,18 @@ func TestPlusSandboxAllowlistAndReadIsolation(t *testing.T) {
 	}
 	p := storekittest.Transaction(now)
 	p["appAccountToken"], p["environment"] = own.String(), "Sandbox"
-	if w := sendPlusTransaction(h, user, chain.Sign(t, p)); w.Code != 200 || !strings.Contains(w.Body.String(), `"active":true`) {
-		t.Fatalf("allow-listed sandbox: %d %s", w.Code, w.Body)
+	jws := chain.Sign(t, p)
+	if w := sendPlusTransaction(h, user, jws); w.Code != 200 || !strings.Contains(w.Body.String(), `"active":false`) {
+		t.Fatalf("flag membership opened sandbox Plus: %d %s", w.Code, w.Body)
+	}
+	key := uuid.NewString()
+	mux := adminRoutes(h, adminOptions{Key: key, Timeout: time.Second})
+	testerPath := "/v1/admin/plus/sandbox-testers/" + user.ID.String()
+	if got := do(mux, http.MethodPut, testerPath, key, `{"reason":"review fixture"}`); got.status != http.StatusNoContent {
+		t.Fatalf("add tester: %+v", got)
+	}
+	if w := sendPlusTransaction(h, user, jws); w.Code != 200 || !strings.Contains(w.Body.String(), `"active":true`) {
+		t.Fatalf("listed sandbox: %d %s", w.Code, w.Body)
 	}
 	read := func(fn http.HandlerFunc) map[string]any {
 		r := httptest.NewRequest(http.MethodGet, "/v1/me", nil)
@@ -589,10 +599,12 @@ func TestPlusSandboxAllowlistAndReadIsolation(t *testing.T) {
 		return body
 	}
 	with, conf := read(h.me), read(h.remoteConfig)
-	enablePlus(t, h, nil)
+	if got := do(mux, http.MethodDelete, testerPath, key, ""); got.status != http.StatusNoContent {
+		t.Fatalf("remove tester: %+v", got)
+	}
 	without, conf2 := read(h.me), read(h.remoteConfig)
 	if with["plus"].(map[string]any)["active"] != true || without["plus"].(map[string]any)["active"] != false {
-		t.Fatal("rollout-only account still has sandbox Plus")
+		t.Fatal("removing the tester did not end sandbox Plus")
 	}
 	for _, pair := range [][2]map[string]any{{with, without}, {conf, conf2}} {
 		delete(pair[0], "plus")
@@ -604,6 +616,34 @@ func TestPlusSandboxAllowlistAndReadIsolation(t *testing.T) {
 	p["transactionId"], p["originalTransactionId"], p["environment"] = "4", "3", "Production"
 	if w := sendPlusTransaction(h, user, chain.Sign(t, p)); w.Code != 200 || !strings.Contains(w.Body.String(), `"active":true`) {
 		t.Fatalf("production purchase: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestPlusBetaPurchaseForUnlistedAccount(t *testing.T) {
+	h, chain, now := plusFixture(t)
+	h.st = store.New(testPool(t))
+	h.plusConfig.Sandbox = "beta"
+	user := plusTestUser(t, h)
+	enablePlus(t, h, nil)
+	own, err := h.st.PlusToken(t.Context(), user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := storekittest.Transaction(now)
+	p["appAccountToken"], p["environment"] = own.String(), "Sandbox"
+	w := sendPlusTransaction(h, user, chain.Sign(t, p))
+	var entitlement model.Plus
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &entitlement) != nil ||
+		!entitlement.Active || entitlement.Environment == nil || *entitlement.Environment != "sandbox" {
+		t.Fatalf("beta purchase: %d %s", w.Code, w.Body)
+	}
+	_, _, err = h.st.PutFlag(t.Context(), model.FeatureFlag{Key: plusFlag, Enabled: false, RolloutPct: 100})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entitlement, err = h.plusEntitlement(t.Context(), user.ID, now)
+	if err != nil || !entitlement.Active {
+		t.Fatalf("purchase switch stopped Plus: %+v, %v", entitlement, err)
 	}
 }
 

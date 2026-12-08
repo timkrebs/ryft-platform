@@ -209,6 +209,9 @@ func build(ctx context.Context, d app.Deps, authCfg config.Auth, beta config.Bet
 		coaching:  h.refreshCoaching,
 		wearables: h.processWearables,
 		ageSweep:  st.SweepRyftAgeWeeks,
+		recognitionSpend: func(ctx context.Context) error {
+			return checkMealPhotoSpend(ctx, st.RecognitionMonthlySpend, log, h.photoConfig.MonthlyCeilingMicroUSD, time.Now())
+		},
 		recognitionCleanup: func(ctx context.Context) error {
 			out, err := st.CleanUpRecognition(ctx, time.Now())
 			if out.SettledAttempts+out.ReleasedAttempts+out.DeletedAttempts+out.RepairedUsage > 0 {

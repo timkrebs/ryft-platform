@@ -16,7 +16,7 @@ import (
 //   - unknown type: cmd/api TestPlusWebhookInvalidUnknownDBAndLogPrivacy (stored as ignored, no facts).
 //   - unlinked: cmd/api TestPlusTransactionsVerifyAndStoreBeforeOwnerAnswer (409 plus_unlinked, no binding).
 //   - no history Apple refunded: cmd/api TestPlusNoHistoryAndProvisionalExpiry.
-//   - sandbox rollout only: cmd/api TestPlusSandboxAllowlistAndReadIsolation (flags.Listed reads the list only).
+//   - sandbox rollout only: cmd/api TestPlusSandboxAllowlistAndReadIsolation (the sandbox tester table decides).
 //   - merge, deletion: store TestPlusLifecycleMergeDeleteAndOperatorExport.
 func TestEntitlementRulesD362(t *testing.T) {
 	now := time.Unix(1800000000, 0).UTC()
@@ -225,6 +225,41 @@ func TestRenewalInfoBelongsToItsPeriod(t *testing.T) {
 			}
 			if tc.active && !got.WillRenew {
 				t.Fatalf("an earlier renewal info is ignored as if none were known: will_renew %+v", got)
+			}
+		})
+	}
+}
+
+func TestSandboxModes(t *testing.T) {
+	now := time.Unix(1800000000, 0).UTC()
+	for _, tc := range []struct {
+		mode                           string
+		sandboxUnlisted, sandboxListed bool
+	}{
+		{"refuse", false, false},
+		{"allowlist", false, true},
+		{"beta", true, true},
+		{"accept", true, true},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			for _, row := range []struct {
+				environment    string
+				listed, active bool
+			}{
+				{"production", false, true},
+				{"production", true, true},
+				{"sandbox", false, tc.sandboxUnlisted},
+				{"sandbox", true, tc.sandboxListed},
+			} {
+				facts := []model.PlusPurchase{{Periods: []model.PlusPeriod{{
+					ID: "1", Environment: row.environment, Ownership: "PURCHASED", Confirmed: true,
+				}}}}
+				got := Entitlement(facts, nil, Settings{Sandbox: tc.mode, Listed: row.listed}, now)
+				if got.Active != row.active {
+					t.Errorf("%s (listed = %t): active = %t, want %t", row.environment, row.listed, got.Active, row.active)
+				} else if row.active && (got.Environment == nil || *got.Environment != row.environment) {
+					t.Errorf("active entitlement has wrong environment: %+v", got)
+				}
 			}
 		})
 	}
