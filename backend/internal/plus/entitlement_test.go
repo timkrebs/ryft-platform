@@ -232,6 +232,7 @@ func TestRenewalInfoBelongsToItsPeriod(t *testing.T) {
 
 func TestSandboxModes(t *testing.T) {
 	now := time.Unix(1800000000, 0).UTC()
+	expires := now.Add(time.Hour)
 	for _, tc := range []struct {
 		mode                           string
 		sandboxUnlisted, sandboxListed bool
@@ -252,7 +253,7 @@ func TestSandboxModes(t *testing.T) {
 				{"sandbox", true, tc.sandboxListed},
 			} {
 				facts := []model.PlusPurchase{{Periods: []model.PlusPeriod{{
-					ID: "1", Environment: row.environment, Ownership: "PURCHASED", Confirmed: true,
+					ID: "1", Environment: row.environment, Ownership: "PURCHASED", Confirmed: true, ExpiresAt: &expires,
 				}}}}
 				got := Entitlement(facts, nil, Settings{Sandbox: tc.mode, Listed: row.listed}, now)
 				if got.Active != row.active {

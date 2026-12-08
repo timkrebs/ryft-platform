@@ -244,6 +244,29 @@ func TestGuardrailPeriod(t *testing.T) {
 	}
 }
 
+func TestPushKillSwitchReleasesGuardrailClaim(t *testing.T) {
+	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+	s, f, ap := coachPushRig(&now)
+	f.claims.recipient.Prefs.Categories = map[string]bool{model.NotifyMorningScore: false}
+	f.avail[13].State = periodization.AvailabilityRed
+	f.claims.flags = []model.FeatureFlag{{Key: model.FlagPushEnabled, Enabled: false}}
+	event := events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: now.Format(time.DateOnly)}}
+	if err := s.Handle(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.sent) != 0 || f.period != nil || len(f.claims.claims) != 0 || len(f.observed) != 1 {
+		t.Fatal("expected the guardrail observation with no APNs request or remaining claim")
+	}
+	f.claims.flags[0].Enabled = true
+	f.claims.flags[0].RolloutPct = 100
+	if err := s.Handle(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if ap.count(apns.PushAlert) != 1 || f.period == nil {
+		t.Fatal("expected one guardrail alert and a retained period claim after re-enabling delivery")
+	}
+}
+
 // X3 (Codex r3, Z2): a period has no timeout, so it ends only where a brief observes a GREEN day. Every
 // account served the guardrail is observed, whatever its push channel says (a muted category, no device
 // token, no APNs client); otherwise weeks of GREEN days go unseen and the old period hides the alert of the
@@ -262,7 +285,7 @@ func TestGuardrailObservesWithoutAPushChannel(t *testing.T) {
 	}{
 		{"category muted, GREEN day", mute, green, false},
 		{"no device token, GREEN day", noToken, green, false},
-		{"no APNs client, GREEN day", func(s *Service, _ *coachPushData) { s.APNs = nil }, green, false},
+		{"no APNs client, GREEN day", func(s *Service, _ *coachPushData) { s.apns = nil }, green, false},
 		{"control: category muted, RED day", mute, red, true},
 		{"control: no device token, RED day", noToken, red, true},
 	} {

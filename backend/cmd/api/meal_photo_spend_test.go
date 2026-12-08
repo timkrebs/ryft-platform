@@ -17,7 +17,7 @@ import (
 func TestMealPhotoSpendTick(t *testing.T) {
 	// The notice slot (06:00–06:14 UTC). In the local timezone it is still December, the UTC ledger is January.
 	slot := time.Date(2026, 12, 31, 23, 5, 0, 0, time.FixedZone("test", -7*3600))
-	// Outside the slot the gauge moves and no notice is written (policy 6 mails once a day, D409).
+	// Outside the slot the gauge moves and no notice is written (policy 6 mails once a day, D412).
 	for _, now := range []time.Time{slot, slot.Add(15 * time.Minute)} {
 		inSlot := now.Equal(slot)
 		testMealPhotoSpendTick(t, now, inSlot)

@@ -13,6 +13,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/coach"
+	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
@@ -22,6 +23,7 @@ import (
 
 // Store is what the service reads and writes (*store.Store as ryft_notify).
 type Store interface {
+	Flags(ctx context.Context) ([]model.FeatureFlag, error)
 	Recipient(ctx context.Context, id uuid.UUID) (store.Recipient, error)
 	MorningScore(ctx context.Context, userID uuid.UUID, day string) (store.Morning, error)
 	SessionNotice(ctx context.Context, userID, sessionID uuid.UUID) (store.SessionNotice, error)
@@ -34,15 +36,14 @@ type Store interface {
 	PushDelivered(ctx context.Context, token string) error
 }
 
-// Sender is APNs (*apns.Client).
-type Sender interface {
+type sender interface {
 	Send(ctx context.Context, n apns.Notification) (apns.Result, error)
 }
 
 // Service turns scoring's events and the stale check into pushes.
 type Service struct {
 	St         Store
-	APNs       Sender // nil: no APNs key configured; nothing is sent or claimed
+	apns       sender // nil: no APNs key configured; nothing is sent or claimed
 	Log        *slog.Logger
 	Now        func() time.Time
 	Coach      *coach.Coach
@@ -55,6 +56,17 @@ type Service struct {
 type refreshKey struct {
 	user     uuid.UUID
 	provider bool
+}
+
+// ConfigureAPNs installs the transport behind the service's delivery checks at startup.
+func (s *Service) ConfigureAPNs(cfg config.APNs) error {
+	client, err := apns.New(apns.Config{KeyID: cfg.KeyID, TeamID: cfg.TeamID, PrivateKey: cfg.PrivateKey, Topic: cfg.Topic}, nil)
+	if err != nil {
+		return err
+	}
+	s.apns = client
+	s.Log.Info("apns configured", "topic", cfg.Topic, "key_id", cfg.KeyID)
+	return nil
 }
 
 const (
@@ -222,7 +234,7 @@ func (s *Service) session(ctx context.Context, ev model.SessionScoredEvent) erro
 // per local day, in the daytime and outside quiet hours. It does nothing
 // without APNs. It stops between two users when ctx ends and returns its error.
 func (s *Service) CheckStale(ctx context.Context) error {
-	if s.APNs == nil {
+	if s.apns == nil {
 		return nil
 	}
 	now := s.Now()
@@ -256,7 +268,7 @@ func (s *Service) CheckStale(ctx context.Context) error {
 		if err := s.deliver(uctx, &r, model.NotifySyncStale, day, apns.PushAlert, func(string) ([]byte, string, time.Time) {
 			m := Stale(day, hours, now)
 			return m.Payload(), m.Category + "-" + day, m.Expiration()
-		}); err != nil {
+		}); err != nil && !errors.Is(err, errPushFlagRead) {
 			s.Log.ErrorContext(uctx, "sync stale", "err", err)
 		}
 	}
@@ -269,7 +281,7 @@ func (s *Service) CheckStale(ctx context.Context) error {
 // error returned, so the event is retried.
 func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day, pushType string,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) error {
-	if s.APNs == nil {
+	if s.apns == nil {
 		count(category, "unconfigured")
 		return nil
 	}
@@ -301,7 +313,7 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 		return lastErr
 	}
 	if held && lastErr == nil {
-		// Nothing was sent and the gate is why (the guardrail's quiet hours, D380): the claim goes back with
+		// A gate stopped delivery without reaching any device: the claim goes back with
 		// what it opened. The gate counted it; a failed release is not retried, as after the claim's check.
 		if err := s.St.ReleaseNotification(ctx, r.ID, day, category); err != nil {
 			s.pushError(ctx, category, "release claim", err)
@@ -322,7 +334,8 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 	return nil
 }
 
-// sendAll sends to every device of r, built per device language, and drops the
+// sendAll checks the live push flag for each request and resend (D415), sends
+// to every device of r, built per device language, and drops the
 // tokens APNs reports as gone: how many devices took it, and the last error of
 // one APNs or the store could not be reached for. Right before each send it
 // reads the binding again and skips one that changed since r was loaded:
@@ -339,9 +352,19 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) (accepted int, lastErr error, held bool) {
 	gated := 0
 	stopped := false
+	var pushErr error
 	kept := r.Tokens[:0:0]
 	for _, t := range r.Tokens {
 		check := func(ctx context.Context) error {
+			if stopped {
+				return errGated
+			}
+			if pushErr == nil {
+				pushErr = s.checkPushFlag(ctx, category)
+			}
+			if pushErr != nil {
+				return pushErr
+			}
 			current, err := s.St.PushBindingCurrent(ctx, r.ID, t)
 			if err != nil {
 				return bindingReadError{err}
@@ -349,35 +372,26 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			if !current {
 				return errBindingChanged
 			}
-			if gate != nil && (stopped || !gate()) {
+			if gate != nil && !gate() {
 				stopped = true
 				return errGated
 			}
 			return nil
 		}
-		if err := check(ctx); err != nil {
-			if errors.Is(err, errGated) {
-				gated++
-				kept = append(kept, t)
-				continue
-			}
-			if s.bindingSkipped(ctx, category, t, err) {
-				continue
-			}
-			lastErr = err
-			kept = append(kept, t)
-			continue
-		}
-		payload, collapse, expires := build(Language(t.Locale))
-		res, err := s.APNs.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
-			Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check})
-		if err != nil {
+		var res apns.Result
+		err := check(ctx)
+		if err == nil {
+			payload, collapse, expires := build(Language(t.Locale))
+			res, err = s.apns.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
+				Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check})
 			label := "error"
 			if res.Status != 0 {
-				label = strconv.Itoa(res.Status) // APNs answered; the resend was stopped
+				label = strconv.Itoa(res.Status)
 			}
 			metrics.APNsResponses.WithLabelValues(pushType, label).Inc()
-			if errors.Is(err, errGated) { // the resend was stopped: the device is neither delivered nor failed
+		}
+		if err != nil {
+			if errors.Is(err, errGated) || errors.Is(err, errPushDisabled) {
 				gated++
 				kept = append(kept, t)
 				continue
@@ -389,7 +403,6 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			kept = append(kept, t)
 			continue
 		}
-		metrics.APNsResponses.WithLabelValues(pushType, strconv.Itoa(res.Status)).Inc()
 		if !res.Gone() {
 			kept = append(kept, t)
 		}
@@ -420,6 +433,30 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 	}
 	r.Tokens = kept // a later send of the same event skips the dropped ones
 	return accepted, lastErr, gated > 0 && accepted == 0
+}
+
+var (
+	errPushDisabled = errors.New("push disabled")
+	errPushFlagRead = errors.New("push flag unavailable")
+)
+
+// checkPushFlag is the server's push kill switch (D415): only a stored push.enabled row with enabled false
+// stops delivery, for every account. Its rollout and allow-list gate the app's push prompt, not the server's
+// sends, so an operator's tester-only row never silences the accounts that already registered a device.
+func (s *Service) checkPushFlag(ctx context.Context, category string) error {
+	all, err := s.St.Flags(ctx)
+	if err != nil {
+		count(category, "flag_error")
+		s.Log.WarnContext(logx.WithoutFields(ctx), "push flag unavailable", "category", categoryLabel(category))
+		return errPushFlagRead
+	}
+	for _, flag := range all {
+		if flag.Key == model.FlagPushEnabled && !flag.Enabled {
+			count(category, "disabled")
+			return errPushDisabled
+		}
+	}
+	return nil
 }
 
 // errBindingChanged: the install's token is now another account's (D327).
@@ -487,7 +524,7 @@ func (s *Service) refreshed(user uuid.UUID, now time.Time, provider bool) bool {
 // import and other reasons check only the user window, shared with the morning
 // refresh. APNs collapses these pushes per day.
 func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
-	if s.APNs == nil {
+	if s.apns == nil {
 		count(Refresh, "unconfigured")
 		return nil
 	}
@@ -501,14 +538,17 @@ func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
 		count(Refresh, "throttled")
 		return nil
 	}
-	accepted, lastErr, _ := s.sendAll(ctx, &r, Refresh, apns.PushBackground, nil, func(string) ([]byte, string, time.Time) {
+	accepted, lastErr, held := s.sendAll(ctx, &r, Refresh, apns.PushBackground, nil, func(string) ([]byte, string, time.Time) {
 		return SilentPayload(ev.Day), "refresh-" + ev.Day, now.Add(6 * time.Hour)
 	})
+	if held && lastErr == nil {
+		return nil
+	}
 	// A refresh minutes late is no use: a failure is logged and counted, not retried.
 	result := "sent"
 	if accepted == 0 {
 		result = "failed"
-		if lastErr != nil {
+		if lastErr != nil && !errors.Is(lastErr, errPushFlagRead) {
 			s.Log.WarnContext(ctx, "refresh push", "err", lastErr)
 		}
 	}

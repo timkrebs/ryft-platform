@@ -112,7 +112,7 @@ resource "google_logging_metric" "errors" {
 #   connect deregistration stuck
 #                        the same step: a row of the deregistration queue is older than 24 h
 #   meal photo spend high
-#                        each api tick at or above 80 % of the UTC month's spend ceiling (D409)
+#                        each api tick at or above 80 % of the UTC month's spend ceiling (D412)
 #   ingest's
 #   connect inbox failed the tick step inbox: at least one provider_inbox row in state failed
 # The four connection notices are written at most once a day, by the tick that starts 06:00-06:14 UTC,
@@ -135,7 +135,7 @@ resource "google_logging_metric" "notices" {
   project         = var.project_id
   name            = "ryft_notices"
   deletion_policy = "PREVENT"
-  description     = "api's feedback received, admin signed in, admin auth rejected (not for reason missing or expired), connection notices, rejected App Store notifications and high meal photo spend, ingest's connect inbox failed, by kind (D244, D257, D409)"
+  description     = "api's feedback received, admin signed in, admin auth rejected (not for reason missing or expired), connection notices, rejected App Store notifications and high meal photo spend, ingest's connect inbox failed, by kind (D244, D257, D412)"
   filter = join("\n", [
     "resource.type=\"cloud_run_revision\"",
     local.log_stdout,

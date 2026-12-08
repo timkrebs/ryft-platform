@@ -44,7 +44,7 @@ tpl=$tmp/tpl
 out=$tmp/out
 fresh() {
   printf '%s\n' "# a fake, of the right shape" "PRIVACY_POLICY_VERSION=$policy" LOG_LEVEL=info "BETA_GATE=$gate" "XFF_TRUSTED_HOPS=$hops" \
-    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
+    "APP_ATTEST=$attest" "APP_ATTEST_EXEMPT_USERS=$exempt" "CONNECT_PROVIDERS=$providers" "CONNECT_GARMIN_USER_CAP=$gcap" "CONNECT_MIN_POLICY_VERSION=$cutoff" "PLUS_SANDBOX=allowlist" "PLUS_SANDBOX_CUTOVER=" "PLUS_PRODUCT_IDS=" "PLUS_RETIRED_PRODUCT_IDS=" "GCP_PROJECT_NUMBER=$pn" "PUSH_SA_ID=$said" "SUPABASE_PROJECT_REF=$ref" "SUPABASE_POOLER_HOST=$host" "APPLE_KEY_ID=$akey" \
     "APNS_KEY_ID=$nkey" "SMOKE_USER_ID=$smokeuser" "SMOKE_SA_ID=$smokesa" \
     "SENTRY_ENABLED=off" "SENTRY_DSN_VERSION=1" "SENTRY_ENVIRONMENT=production" "SENTRY_TRACES_SAMPLE_RATE=0.1" \
     "MEAL_PHOTO_PROVIDER=$meal_provider" "MEAL_PHOTO_MODEL=$meal_model" "MEAL_PHOTO_MODEL_CALLS=$meal_calls" \
@@ -80,6 +80,11 @@ usage() {
 # The committed config.env and templates lint clean (FILL_ME_IN may be left before the bootstrap).
 o=$(render --lint 2>&1) || fail "the committed deploy/run does not lint: $o"
 o=$(render --lint --config "$HERE/deploy/run/config.env" --templates "$HERE/deploy/run" 2>&1) || fail "lint with explicit paths: $o"
+
+fresh
+setcfg PLUS_SANDBOX beta
+setcfg PLUS_SANDBOX_CUTOVER 2026-12-20
+bad "Plus sandbox beta after cutover" "PLUS_SANDBOX_CUTOVER requires PLUS_SANDBOX=allowlist" "${R[@]}" --out "$out" "${D[@]}"
 
 # A clean render: the derived values, by digest, every placeholder filled, nothing else changed.
 fresh

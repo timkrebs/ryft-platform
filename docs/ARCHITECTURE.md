@@ -161,7 +161,8 @@ events, loads what the message needs as `ryft_notify`, checks the category and q
 claims `(user, day, category)` in `notifications_sent` and sends one APNs request per
 device (`internal/apns`, token-based, HTTP/2), with localisation keys the app resolves.
 A 15-minute timer sends the no-data reminder. Without an APNs key it counts instead of
-sending. Rules: D70–D73, payloads: `API.md` → Push notifications.
+sending. The shared send path reads `push.enabled` from Postgres before each APNs
+request and resend; `enabled: false` stops every send (D415). Rules: D70–D73, payloads: `API.md` → Push notifications.
 
 **Request path.** `internal/httpx` holds the chain; the services differ in how much of it they
 use. api and ingest wrap their mux outermost first in **Instrument** (a server-generated
@@ -231,7 +232,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `cmd/api` | api serves the app-facing /v1 API (scores, workouts, settings, Train, journal, consent, push, account deletion) and the operator's /v1/admin. | aigateway, app, appattest, apple, appstoreapi, auth, behavior, coach, config, connect, connect/fake, db, eventbus, events, events/outbox, flags, gate, httpx, hydration, insights, mealphoto, metrics, model, notify, nutrition, nutrition/score, periodization, plus, ratelimit, ryftage, scoring, sealed, store, storekit, train, wearables | 87 files (Postgres) |
 | `cmd/ingest` | ingest serves POST /v1/sync, the HealthKit upload, and the one-off fold-workouts subcommand. | app, auth, config, connect, connect/fake, db, eventbus, events, events/outbox, gate, httpx, metrics, model, ratelimit, store | 17 files (Postgres) |
 | `cmd/migrate` | migrate applies the migrations as the schema owner, loads the built-in exercises and plans, and sets the service roles' passwords where they changed. | db, httpx, smoke | none |
-| `cmd/notify` | notify wires internal/notify to its push routes and the 15-minute tick. | apns, app, coach, config, eventbus, events, logx, model, notify, store | 1 file |
+| `cmd/notify` | notify wires internal/notify to its push routes and the 15-minute tick. | app, coach, config, eventbus, events, logx, model, notify, store | 1 file |
 | `cmd/nutrition-import` | Command nutrition-import validates or loads a bounded USDA or Open Food Facts release. | db, nutrition, nutrition/importer, store | none |
 | `cmd/pubsub-topology` | pubsub-topology writes the Pub/Sub topology (internal/events/pubsub) as Terraform's variables and as the emulator's init script. | events/pubsub | 1 file |
 | `cmd/scoring` | scoring scores the pushed ingest events and runs the 15-minute tick that keeps today and yesterday fresh. | app, coach, config, db, eventbus, events, events/outbox, httpx, localday, logx, metrics, model, ryftage, scoring, store | 5 files (Postgres) |
@@ -267,7 +268,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/mealphoto` | prepares meal images and validates model answers in memory. | none | 4 files |
 | `internal/metrics` | owns every Prometheus metric the services export, declared in one place, and serves them on /metrics or pushes them by OTLP. | none | 1 file |
 | `internal/model` | owns the wire types of docs/API.md, the event payloads the services exchange, and the error code constants. | none | 11 files |
-| `internal/notify` | decides what RYFT pushes, to whom and when. | apns, coach, events, flags, localday, logx, metrics, model, store | 8 files |
+| `internal/notify` | decides what RYFT pushes, to whom and when. | apns, coach, config, events, flags, localday, logx, metrics, model, store | 8 files |
 | `internal/nutrition` | validates catalog and meal inputs and computes food nutrient snapshots. | model | 4 files |
 | `internal/nutrition/importer` | streams and validates versioned food datasets for the Nutrition catalog. | model, nutrition | 1 file |
 | `internal/nutrition/score` | computes nutrition quality, glucose impact, contextual recovery and guidance from timestamped inputs. | model | 7 files |

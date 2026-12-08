@@ -3102,7 +3102,10 @@ By traffic:
      --format='yaml(status.conditions,spec.containers[0].env)'   # Ready True; the secret versions it reads
    ```
 
-3. Move the traffic, and check it:
+3. After the Plus release cutover, verify an API target has `PLUS_SANDBOX=allowlist` before moving traffic.
+   If the target runs `beta` or its mode cannot be verified, keep the current API traffic in place and pick
+   a ready allowlist revision. The check and release order are in [App Store release cutover](#app-store-release-cutover).
+   Move the traffic, and check it:
 
    ```bash
    gcloud run services update-traffic "$S" --to-revisions="$REV=100" --region=europe-west1 --project=ryftlab-prod
@@ -5550,6 +5553,7 @@ adm -X PUT "$API/v1/admin/flags/today.redesign" -d '{"enabled": true, "rollout_p
 adm -X PUT "$API/v1/admin/flags/today.redesign" -d '{"enabled": true, "rollout_pct": 100}'
 # Kill switch (off for everyone, testers included):
 adm -X PUT "$API/v1/admin/flags/today.redesign" -d '{"enabled": false, "rollout_pct": 100}'
+adm -X PUT "$API/v1/admin/flags/push.enabled" -d '{"enabled": false, "rollout_pct": 100}'
 adm -X DELETE "$API/v1/admin/flags/some.old_flag"      # 204
 ```
 
@@ -5558,6 +5562,14 @@ allow-list is empty) and answers `201` for a new key, `200` otherwise; the api l
 every change (`msg="feature flag set"`). The app caches its answer for up to six hours,
 so a change reaches everyone within that. Rotate the key: **GCP → Deploy, roll back, rotate →
 Another secret's pin** (its example is `admin-api-key`).
+
+`push.enabled` (D415) is also the server's push kill switch: `"enabled": false` stops every server APNs
+send (the morning, session, PR and stale pushes, the coach guardrail, the silent refresh) for every
+account, testers included. Once a flag edit commits, the next server send check uses it immediately,
+including before an APNs resend. Requests that have already passed the check can finish. The rollout and
+allow-list do **not** gate server sends (they gate the app's push prompt), so an enabled row at any
+rollout keeps delivery on. To resume, PUT the row back with `"enabled": true` and its previous rollout and
+allow-list (read it first with `GET /v1/admin/flags`). Deleting the row also permits server delivery.
 
 `analytics.enabled` (D231) ships dark as `train.import` did: the app sends product analytics only while
 it is on, `GET /v1/config` → `analytics` is set (GCP → **PostHog's project key**) and the user opted
@@ -5642,8 +5654,9 @@ registered it again after the `410`'s timestamp (D327). Before each send notify 
 again: `push binding changed` (info) is an install another account signed in on since the event
 was read, skipped; `check push binding` (warning) is a read that failed, that device is not sent to
 and an alert no device took is retried. The api logs `push registration superseded` (info) for a
-registration a signed-out account sent before the next account signed in on that install. Raise
-`push.enabled` (above) once sending works, so the app starts asking for permission.
+registration a signed-out account sent before the next account signed in on that install. If you held
+`push.enabled` off (`"enabled": false`) during setup, no server push is sent; enable it once sending works
+(D415).
 
 ## Apex site and apple-app-site-association
 
@@ -6064,9 +6077,9 @@ curl -fsS -X POST https://<host>/v1/recompute -H "Authorization: Bearer $ACCESS_
 ## RYFT Plus
 
 The API serves the entitlement on `GET /v1/me`. `plus.enabled` controls the app's purchase surface and purchase
-routes. `PLUS_SANDBOX=beta` lets every TestFlight tester get Plus without a charge. At App Store release, set
-`allowlist` in a config PR and make sure the review account is in the sandbox tester table. App Review buys in
-the sandbox against production. Use `refuse` only when no sandbox purchase may count. `accept` is for local and CI.
+routes. `PLUS_SANDBOX=beta` lets every TestFlight tester get Plus without a charge. Before App Store release,
+follow the [cutover](#app-store-release-cutover) and make sure the review account is in the sandbox tester
+table. App Review buys in the sandbox against production. `accept` is for local and CI.
 
 - **Grant or revoke.** Send `POST /v1/admin/users/{id}/plus` with an RFC 3339 `until` up to 730 days ahead, a
   `reason` of `founder`, `tester`, `support`, `press` or `other`, and an optional `note` up to 200 characters.
@@ -6207,7 +6220,7 @@ the sandbox against production. Use `refuse` only when no sandbox purchase may c
    adm -X PUT "$API/v1/admin/flags/nutrition.diary_enabled" -d '{"enabled":true,"rollout_pct":100}'
    ```
 
-   To close purchases, photo dispatch or the app's push permission prompt, run the corresponding command and
+   To close purchases, photo dispatch or push delivery, run the corresponding command and
    verify that flag reads `enabled: false`.
 
    ```bash
@@ -6218,13 +6231,39 @@ the sandbox against production. Use `refuse` only when no sandbox purchase may c
 
    A committed photo flag change takes effect on the next admission, claim or final check. As a hard stop, set
    `MEAL_PHOTO_MODEL_CALLS=off` in `deploy/run/config.env` and merge the config PR, then check an eligible new
-   photo returns `503`. The APNs send path is independent of the app flag. To stop deliveries to already
-   registered devices, use the key revocation in [Push (APNs)](#push-apns).
+   photo returns `503`. Turning `push.enabled` off stops the next server send check for already registered
+   devices too.
 
 6. **Check a real TestFlight run.** With a tester account outside the sandbox tester table, restart the app
    to refresh config and buy one Plus product. Check `GET /v1/me` shows `plus.environment: "sandbox"` and
    `plus.active: true`. Complete the current health-data and meal-photo consents on the same age-eligible account.
    Log a meal from a photo and check it returns a draft in the app, then confirm it and check the meal in the diary.
+
+### App Store release cutover
+
+1. In a config PR, set `PLUS_SANDBOX=allowlist` in `deploy/run/config.env` and leave
+   `PLUS_SANDBOX_CUTOVER=` empty. Merge and let `deploy.yml` roll out the API.
+2. The allowlist revision must pass `make smoke-prod` in the deploy's rollout step. On that same serving
+   revision, read `GET /v1/me` as an account outside the sandbox tester table with a still-valid bound sandbox
+   purchase and check `plus.active: false`. Read it as an account with an active paid production purchase
+   and check `plus.active: true` and `plus.environment: "production"`.
+3. In a second commit, set `PLUS_SANDBOX_CUTOVER=<date>` with the date in `YYYY-MM-DD` format.
+   Merge and wait for `deploy.yml` to finish successfully.
+4. Release the app on the App Store.
+
+After cutover, never route API traffic to a `beta` revision. Before running `gcloud run services update-traffic`
+by hand, set `REV` to the ready API revision and `CUTOVER_DATE` to the committed, nonempty cutover date.
+Check the revision's actual Cloud Run setting:
+
+```bash
+gcloud run revisions describe "$REV" --region=europe-west1 --project=ryftlab-prod \
+  --format=json | python3 -I scripts/plus_rollback_guard.py "${CUTOVER_DATE:?set the cutover date}"
+```
+
+After the command succeeds, move traffic to that revision using the
+[rollback instructions](#deploy-roll-back-rotate). If it fails, leave traffic in place and choose a ready
+revision with literal `PLUS_SANDBOX=allowlist`. Keep the marker and allowlist policy when rolling back
+code through a revert.
 
 ### Notifications
 

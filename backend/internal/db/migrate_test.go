@@ -9,7 +9,9 @@ import (
 	"math/rand/v2"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -347,4 +349,25 @@ func TestMigrateSupabaseShape(t *testing.T) {
 	if scalar[bool](t, pool, `SELECT has_table_privilege('authenticated', 'public.later_table', 'SELECT')`) {
 		t.Error("default privileges must keep new tables away from the API roles")
 	}
+}
+
+func TestMigrationVersions(t *testing.T) {
+	fixture := fstest.MapFS{
+		"migrations/0105_first.sql":  {},
+		"migrations/0105_second.sql": {},
+	}
+	if _, err := migrationFiles(fixture); err == nil ||
+		!strings.Contains(err.Error(), "0105_first.sql") || !strings.Contains(err.Error(), "0105_second.sql") {
+		t.Fatalf("duplicate migration error = %v, want both filenames", err)
+	}
+	files, err := migrationFiles(migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if file.name == "0107_plus_sandbox_testers.sql" && file.version == 107 {
+			return
+		}
+	}
+	t.Fatal("migration 0107_plus_sandbox_testers.sql is missing")
 }

@@ -19,6 +19,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
@@ -179,6 +180,14 @@ type fakeStore struct {
 	checkErr  error           // PushBindingCurrent fails
 	checked   []string        // tokens PushBindingCurrent was asked about, in order
 	onRelease func(day, category string)
+	flags     []model.FeatureFlag
+	flagsErr  error
+}
+
+func (f *fakeStore) Flags(context.Context) ([]model.FeatureFlag, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.flags, f.flagsErr
 }
 
 // move is a handoff: the token's install is now another account's.
@@ -310,11 +319,77 @@ func service(now time.Time, prefs model.NotificationPrefs) (*Service, *fakeStore
 		recipient: store.Recipient{ID: uuid.New(), Loc: berlin, Prefs: prefs, Tokens: tokens},
 		morning:   store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}}
 	ap := &fakeAPNs{}
-	return &Service{St: st, APNs: ap, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return now }}, st, ap
+	return &Service{St: st, apns: ap, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return now }}, st, ap
 }
 
 func morningEvent(day string) events.NotifyMessage {
 	return events.NotifyMessage{Scored: &model.ScoredEvent{UserID: uuid.New(), Day: day}}
+}
+
+func TestPushKillSwitchForStaleReminder(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, berlin)
+	last := now.Add(-StaleAfter - time.Hour)
+	for _, tc := range []struct {
+		name    string
+		flag    *model.FeatureFlag
+		listed  bool
+		readErr error
+		send    bool
+		result  string
+	}{
+		{name: "missing", send: true, result: "sent"},
+		{name: "disabled with allow-list", flag: &model.FeatureFlag{RolloutPct: 100}, listed: true, result: "disabled"},
+		// The rollout and allow-list gate the app's prompt only: an enabled row at 0 % (a tester-only rollout)
+		// must not silence the accounts that already registered a device.
+		{name: "enabled outside rollout", flag: &model.FeatureFlag{Enabled: true}, send: true, result: "sent"},
+		{name: "allow-listed", flag: &model.FeatureFlag{Enabled: true}, listed: true, send: true, result: "sent"},
+		{name: "read error", readErr: errors.New("private flag read detail"), result: "flag_error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, st, ap := service(now, model.NotificationPrefs{})
+			st.recipient.LastSample = &last
+			st.stale = []store.Recipient{st.recipient}
+			st.flagsErr = tc.readErr
+			if tc.flag != nil {
+				flag := *tc.flag
+				flag.Key = model.FlagPushEnabled
+				if tc.listed {
+					flag.AllowUserIDs = []uuid.UUID{st.recipient.ID}
+				}
+				st.flags = []model.FeatureFlag{flag}
+			}
+			var logs strings.Builder
+			s.Log = logx.NewWriter(&logs, "notify", slog.LevelInfo)
+			counter := metrics.PushNotifications.WithLabelValues(model.NotifySyncStale, tc.result)
+			before := testutil.ToFloat64(counter)
+			if err := s.CheckStale(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(ap.sent); (got > 0) != tc.send || (got > 0 && got != len(tokens)) {
+				t.Fatalf("APNs received %d sends, want send = %t", got, tc.send)
+			}
+			if _, claimed := st.claims[key(now.Format(dayLayout), model.NotifySyncStale)]; claimed != tc.send {
+				t.Fatalf("unexpected claims: %v", st.claims)
+			}
+			if want := before + 1; testutil.ToFloat64(counter) != want {
+				t.Errorf("expected one %s result", tc.result)
+			}
+			if tc.readErr != nil && (!strings.Contains(logs.String(), `"level":"WARN"`) ||
+				strings.Contains(logs.String(), tc.readErr.Error()) || strings.Contains(logs.String(), st.recipient.ID.String())) {
+				t.Errorf("expected a warning without account or error details: %s", logs.String())
+			}
+			if tc.send {
+				return
+			}
+			st.flags, st.flagsErr = nil, nil
+			if err := s.CheckStale(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(ap.sent); got != len(tokens) {
+				t.Errorf("later reminder sent to %d devices, want %d", got, len(tokens))
+			}
+		})
+	}
 }
 
 func TestMorningSendsOncePerDay(t *testing.T) {
@@ -413,7 +488,7 @@ func TestDeliveryPrunesAndRetries(t *testing.T) {
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil || ap.count(apns.PushAlert) != 2 {
 		t.Fatalf("the retry sends: %v", err)
 	}
-	s.APNs = nil
+	s.apns = nil
 	st.claims = map[string]int{}
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil || len(st.claims) != 0 {
 		t.Fatal("without APNs nothing is claimed")

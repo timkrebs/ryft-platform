@@ -10,6 +10,10 @@ import (
 // /v1/train/import checks itself too.
 const FlagTrainImport = "train.import"
 
+// FlagPushEnabled gates the app's push prompt by rollout and allow-list; its enabled field alone is the
+// server's push kill switch (D415).
+const FlagPushEnabled = "push.enabled"
+
 // ModelInfo is GET /v1/model.
 type ModelInfo struct {
 	Current   string             `json:"current"`

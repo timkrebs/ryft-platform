@@ -6,7 +6,7 @@ GOLANGCI_LINT_VERSION := v2.15.0
 CONTAINER ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
 COMPOSE   ?= $(CONTAINER) compose
 
-.PHONY: test check-api-doc test-scripts build up down logs smoke smoke-hook smoke-supabase smoke-prod pooler-check session-state-check cloudrun-check check-swift web-install web-test web-build web-e2e web-hosting web-tokens hooks coverage load lint pkgmap-check topology-check
+.PHONY: test check-api-doc test-scripts build up down logs smoke smoke-hook smoke-supabase smoke-prod pooler-check session-state-check cloudrun-check check-swift web-install web-test web-build web-e2e web-hosting web-tokens hooks coverage load lint pkgmap-check topology-check migrations-check
 
 test:
 	cd backend && go vet ./... && go test ./...
@@ -117,6 +117,9 @@ smoke-prod:
 CLOUDRUN_BASE ?=
 cloudrun-check:
 	python3 -I scripts/check_cloudrun.py $(if $(CLOUDRUN_BASE),--base-config "$(CLOUDRUN_BASE)")
+
+migrations-check:
+	cd backend && go test ./internal/db -run '^TestMigrationVersions$$'
 
 # After smoke, on macOS: decode every endpoint with the Swift mirror in docs/API.md
 # and with the app's current models (../app). See scripts/check_swift.sh.

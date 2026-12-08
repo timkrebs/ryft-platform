@@ -239,7 +239,7 @@ def fakes(committed):
     # The consent cutoff likewise (D259): check_cutoff compares it with the policy version, no secret.
     m = re.search(rf"^{CUTOFF_ENV}=(.*)$", committed, re.M)
     v[CUTOFF_ENV] = m.group(1) if m else ""
-    for name in ("PLUS_SANDBOX", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS"):
+    for name in ("PLUS_SANDBOX", "PLUS_SANDBOX_CUTOVER", "PLUS_PRODUCT_IDS", "PLUS_RETIRED_PRODUCT_IDS"):
         matches = re.findall(rf"^{name}=(.*)$", committed, re.M)
         if name == "PLUS_SANDBOX" and matches not in (["allowlist"], ["beta"]):
             fail("config.env", "PLUS_SANDBOX must be allowlist or beta")

@@ -219,7 +219,7 @@ func TestGuardrailQuietHoursBeginBeforeTheResend(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			now := time.Date(2027, 1, 18, 21, 59, 59, 0, time.UTC)
 			s, base, ap := quietNightRig(&now)
-			s.APNs = &expiringSender{fakeAPNs: ap, during: func() { now = c.advanceTo }}
+			s.apns = &expiringSender{fakeAPNs: ap, during: func() { now = c.advanceTo }}
 			if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}}); err != nil {
 				t.Fatalf("a resend stopped by quiet hours is no failure: %v", err)
 			}

@@ -78,6 +78,7 @@ KEYS = {
     "CONNECT_MIN_POLICY_VERSION": (False, r"[0-9]{4}-[0-9]{2}-[0-9]{2}",
                                    "empty, or a YYYY-MM-DD date not after PRIVACY_POLICY_VERSION"),
     "PLUS_SANDBOX": (True, r"(?:allowlist|beta)", "allowlist or beta"),
+    "PLUS_SANDBOX_CUTOVER": (False, r"[0-9]{4}-[0-9]{2}-[0-9]{2}", "empty, or a YYYY-MM-DD date"),
     "PLUS_PRODUCT_IDS": (False, r"[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*", "empty or a comma-separated list of product IDs"),
     "PLUS_RETIRED_PRODUCT_IDS": (False, r"[A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*", "empty or a comma-separated list of product IDs"),
     "MEAL_PHOTO_PROVIDER": (True, r"anthropic|vertex", "anthropic or vertex"),
@@ -186,11 +187,13 @@ def read_config(path, lint):
                         f"{', '.join(CONNECT_ON_CLOUD_RUN)} (D257)")
         elif k == "CONNECT_PROVIDERS" and len(set(v.split(","))) != v.count(",") + 1:
             errs.append(f"{path}: CONNECT_PROVIDERS names a provider twice: each id once")
-        elif k in ("PRIVACY_POLICY_VERSION", "CONNECT_MIN_POLICY_VERSION"):
+        elif k in ("PRIVACY_POLICY_VERSION", "CONNECT_MIN_POLICY_VERSION", "PLUS_SANDBOX_CUTOVER"):
             try:
                 datetime.date.fromisoformat(v)
             except ValueError:
-                errs.append(f"{path}: {k}={v} is not a calendar date (the services refuse it)")
+                errs.append(f"{path}: {k}={v} is not a calendar date")
+    if vals.get("PLUS_SANDBOX_CUTOVER") and vals.get("PLUS_SANDBOX") != "allowlist":
+        errs.append(f"{path}: PLUS_SANDBOX_CUTOVER requires PLUS_SANDBOX=allowlist (D414)")
     # D259: the cutoff never after the policy in force (ISO dates compare as strings); only when both are dates.
     cut, pol = vals.get("CONNECT_MIN_POLICY_VERSION", ""), vals.get("PRIVACY_POLICY_VERSION", "")
     date = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")

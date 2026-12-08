@@ -47,6 +47,7 @@ fresh() {
   baseline config.env '^APP_ATTEST=' 'APP_ATTEST=off'
   baseline config.env '^APP_ATTEST_EXEMPT_USERS=' 'APP_ATTEST_EXEMPT_USERS='
   baseline config.env '^PLUS_SANDBOX=' 'PLUS_SANDBOX=allowlist'
+  baseline config.env '^PLUS_SANDBOX_CUTOVER=' 'PLUS_SANDBOX_CUTOVER='
   for f in api.yaml ingest.yaml; do
     if grep -qF -- "$RINGROW" "$d/$f"; then drop "$f" "$RINGROW"; fi
   done
@@ -153,7 +154,7 @@ printf -v s '%10s' ''; akey=${s// /A}; nkey=${s// /N}
 {
   printf '%s\n' "PRIVACY_POLICY_VERSION=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' "$HERE/deploy/run/config.env")" LOG_LEVEL=info \
     BETA_GATE=on XFF_TRUSTED_HOPS=1 APP_ATTEST=off "APP_ATTEST_EXEMPT_USERS=$(printf '%08x-0000-4000-8000-%012x' 7 7)" \
-    CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
+    CONNECT_PROVIDERS= CONNECT_GARMIN_USER_CAP=0 CONNECT_MIN_POLICY_VERSION= PLUS_SANDBOX=allowlist PLUS_SANDBOX_CUTOVER= PLUS_PRODUCT_IDS= PLUS_RETIRED_PRODUCT_IDS=
   printf '%s\n' MEAL_PHOTO_PROVIDER=anthropic MEAL_PHOTO_MODEL=claude-haiku-5-5 MEAL_PHOTO_MODEL_CALLS=off MEAL_PHOTO_MONTHLY_CEILING_USD=0 \
     MEAL_PHOTO_PRICE_INPUT_USD_PER_MTOK= MEAL_PHOTO_PRICE_OUTPUT_USD_PER_MTOK=
   printf 'GCP_PROJECT_NUMBER=7%011d\nPUSH_SA_ID=1%020d\n' 0 0
@@ -784,6 +785,13 @@ ok "the smoke ids set"
 # RYFT Plus runs with the tester list or beta policy on Cloud Run, and only the API can pin the key.
 edit config.env 'PLUS_SANDBOX=' 'allowlist' 'beta'
 ok "Plus sandbox beta"
+edit config.env 'PLUS_SANDBOX=' 'allowlist' 'beta'
+baseline config.env '^PLUS_SANDBOX_CUTOVER=' 'PLUS_SANDBOX_CUTOVER=2026-12-20'
+bad "Plus sandbox beta after cutover" "PLUS_SANDBOX_CUTOVER requires PLUS_SANDBOX=allowlist"
+baseline config.env '^PLUS_SANDBOX_CUTOVER=' 'PLUS_SANDBOX_CUTOVER=2026-12-20'
+ok "Plus sandbox allowlist after cutover"
+baseline config.env '^PLUS_SANDBOX_CUTOVER=' 'PLUS_SANDBOX_CUTOVER=2026-02-30'
+bad "Plus sandbox cutover date is invalid" "PLUS_SANDBOX_CUTOVER=2026-02-30 is not a calendar date"
 edit config.env 'PLUS_SANDBOX=' 'allowlist' 'beta'
 edit api.yaml 'name: PLUS_SANDBOX,' '${PLUS_SANDBOX}' 'allowlist'
 bad "Plus sandbox disagrees with config" "want 'beta'"
