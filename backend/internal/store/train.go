@@ -955,7 +955,8 @@ var sessionPassFault func() error
 // (Session.WorkoutID; missing: none). The pass either happens whole or not at all, so a retry after a failure starts
 // from the same mapping and the ratings follow the sessions to the same workouts: committing the attachments before
 // the move would let the retry read the new mapping as the old one. daySessions are the sessions the pass scored
-// (those of atts); a session of the day missing from atts is released.
+// (those of atts); a session of the day missing from atts is released. The pass takes the account apply lock
+// before locking workouts in (start_at, id) order.
 func (s *Store) ApplySessionPass(ctx context.Context, userID uuid.UUID, atts []SessionAttachment, previous map[uuid.UUID]uuid.UUID) error {
 	day := make([]uuid.UUID, 0, len(atts))
 	chosen := make(map[uuid.UUID]uuid.UUID, len(atts))
@@ -964,6 +965,10 @@ func (s *Store) ApplySessionPass(ctx context.Context, userID uuid.UUID, atts []S
 		chosen[a.SessionID] = a.WorkoutID
 	}
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		keep, err := lockSessionWorkouts(ctx, tx, userID, day, chosen)
+		if err != nil {
+			return err
+		}
 		for _, a := range atts {
 			var err error
 			if a.Own {
@@ -983,7 +988,7 @@ func (s *Store) ApplySessionPass(ctx context.Context, userID uuid.UUID, atts []S
 				return err
 			}
 		}
-		return releaseSessionWorkouts(ctx, tx, userID, day, chosen, previous)
+		return releaseSessionWorkouts(ctx, tx, userID, day, keep, chosen, previous)
 	})
 }
 
@@ -995,7 +1000,8 @@ func attachSession(ctx context.Context, q execQueryer, userID, workoutID, sessio
 }
 
 // EnsureSessionWorkout makes sure the workout scoring owns for a session (no
-// matching HealthKit workout) exists with the session's times and load.
+// matching HealthKit workout) exists with the session's times and load. It
+// touches only the workout identified by workoutID.
 func (s *Store) EnsureSessionWorkout(ctx context.Context, userID, workoutID, sessionID uuid.UUID, start, end time.Time, load float64) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		return ensureSessionWorkout(ctx, tx, userID, workoutID, sessionID, start, end, load)
@@ -1045,30 +1051,48 @@ func ensureSessionWorkout(ctx context.Context, q execQueryer, userID, workoutID,
 // workout, from a HealthKit workout to another, or back to its own, the rating moves with it (D293). The move and
 // the releases run in one transaction (ApplySessionPass runs them in the pass's own, after the attachments, so
 // previous is the mapping from before the pass; a workout of the user that still carries the session through
-// workouts.session_id and is not the chosen one gives up its rating too, as a last resort).
+// workouts.session_id and is not the chosen one gives up its rating too, as a last resort). The account apply
+// lock and ordered workout locks come before the rating moves.
 func (s *Store) ReleaseSessionWorkouts(ctx context.Context, userID uuid.UUID, daySessions []uuid.UUID, chosen, previous map[uuid.UUID]uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return releaseSessionWorkouts(ctx, tx, userID, daySessions, chosen, previous)
+		keep, err := lockSessionWorkouts(ctx, tx, userID, daySessions, chosen)
+		if err != nil {
+			return err
+		}
+		return releaseSessionWorkouts(ctx, tx, userID, daySessions, keep, chosen, previous)
 	})
 }
 
-func releaseSessionWorkouts(ctx context.Context, q execQueryer, userID uuid.UUID, daySessions []uuid.UUID, chosen, previous map[uuid.UUID]uuid.UUID) error {
+const staleSessionWorkout = `session_id IS NOT NULL AND (
+	NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = workouts.user_id AND s.id = workouts.session_id AND s.status = 'completed')
+	OR (session_id = ANY($2) AND NOT (id = ANY($3))))`
+
+// lockSessionWorkouts starts a pass by locking the account, then the existing
+// workouts the pass can attach to, release, or move a rating onto.
+func lockSessionWorkouts(ctx context.Context, tx pgx.Tx, userID uuid.UUID, daySessions []uuid.UUID, chosen map[uuid.UUID]uuid.UUID) ([]uuid.UUID, error) {
+	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
+		return nil, err
+	}
 	keep := make([]uuid.UUID, 0, len(chosen))
 	for _, w := range chosen {
 		keep = append(keep, w)
 	}
+	_, err := tx.Exec(ctx, `SELECT 1 FROM (SELECT id FROM workouts WHERE user_id=$1
+		AND (id = ANY($3) OR (source = $4 AND session_id IS NULL) OR (`+staleSessionWorkout+`))
+		ORDER BY start_at, id FOR UPDATE) l`, userID, daySessions, keep, model.SessionSource)
+	return keep, err
+}
+
+func releaseSessionWorkouts(ctx context.Context, q execQueryer, userID uuid.UUID, daySessions, keep []uuid.UUID, chosen, previous map[uuid.UUID]uuid.UUID) error {
 	if err := moveRatings(ctx, q, userID, chosen, previous); err != nil {
 		return err
 	}
-	stale := `session_id IS NOT NULL AND (
-	NOT EXISTS (SELECT 1 FROM sessions s WHERE s.user_id = workouts.user_id AND s.id = workouts.session_id AND s.status = 'completed')
-	OR (session_id = ANY($2) AND NOT (id = ANY($3))))`
 	if _, err := q.Exec(ctx, `UPDATE workouts SET muscular_load=NULL, session_id=NULL
-		WHERE user_id=$1 AND source <> '`+model.SessionSource+`' AND `+stale, userID, daySessions, keep); err != nil {
+		WHERE user_id=$1 AND source <> $4 AND `+staleSessionWorkout, userID, daySessions, keep, model.SessionSource); err != nil {
 		return err
 	}
-	_, err := q.Exec(ctx, `DELETE FROM workouts WHERE user_id=$1 AND source = '`+model.SessionSource+`'
-		AND (session_id IS NULL OR `+stale+`)`, userID, daySessions, keep)
+	_, err := q.Exec(ctx, `DELETE FROM workouts WHERE user_id=$1 AND source = $4
+		AND (session_id IS NULL OR `+staleSessionWorkout+`)`, userID, daySessions, keep, model.SessionSource)
 	return err
 }
 

@@ -48,3 +48,21 @@ certainly a copy.
    the previous session carrier resolves through the fold mapping.
 5. **[medium] The job reads tombstoned accounts** (`cmd/ingest/fold.go`). → **fix**: excluded at enumeration and
    rechecked under the lock, dry and scoped runs too.
+
+## Codex r2 (head e1f255d7, fix-only review), fix round 2 (last)
+
+Direction from the head architect: fix both.
+
+1. **[high] Sync can deadlock with rescoring** (`store/apply.go`): `SetWorkoutDuplicates` locked rows without the
+   account apply lock. → **fixed**: `SetWorkoutDuplicates`, `ApplySessionPass`, `ReleaseSessionWorkouts`, the
+   standalone `UpsertWorkouts` and `PutWorkoutRating` take `lockApply` first, then rows by (start_at, id); sync,
+   ingest's `ApplyHealthKit`, `FoldWorkouts`, `DeleteUser`, the merge already did. Single-row writers
+   (`EnsureSessionWorkout`, `SetWorkoutLoad`) unchanged. No residual 40P01 between a sync and a scoring writer of
+   one account, so no retry. Test: `TestSyncWorkoutUpdateAndRescoreShareApplyLock` (deterministic: a trigger
+   holds sync after it updated B; scoring must wait on the advisory lock, not on B's row). D426 amended in place.
+2. **[medium] RPE stranded without a Train session** (`store/fold.go`). → **fixed**: when `SetWorkoutDuplicates`
+   hides a rated workout, an unrated visible primary takes its rating (rating keys only, 0065); a rated primary
+   keeps its own. Test: `TestBackfillRatingFollowsVisiblePrimaryWithoutSession/{unrated_primary,rated_primary}`.
+
+Local: no container runtime and no permission to start a native Postgres, so the Postgres tests skip and
+`make smoke` cannot reach a stack; CI's `test` and `smoke` jobs are the proof.

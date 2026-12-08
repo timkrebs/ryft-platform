@@ -5,6 +5,9 @@
 - **Done.** Sync remembers folded workout ids and ignores stale re-uploads. The diagnostic SQL reports
   counts by copy shape. The one-off Cloud Run job folds older copies and queues affected days for rescoring.
 - **Round 1.** Both fold paths require the rewrite fingerprint. Sync applies workout writes and deletions atomically, rescore follows folded ratings, and backfill skips deleted accounts.
+- **Round 4.** Sync and scoring serialize multi-workout writes with the account apply lock. A rating follows a
+  hidden recording to an unrated visible primary, including workouts without a Train session. Postgres regression
+  tests and the local stack smoke remain to be run.
 - **Owner.** Run the read-only counts in the Supabase SQL editor. After the green deploy applies 0108,
   follow [Workout copies](OPERATIONS.md#workout-copies-rft-216) to dry-run, execute and delete the job.
 

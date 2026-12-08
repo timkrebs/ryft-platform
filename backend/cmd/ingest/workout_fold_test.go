@@ -1242,6 +1242,63 @@ func TestBackfillRatingFollowsSessionToVisiblePrimary(t *testing.T) {
 	}
 }
 
+func TestBackfillRatingFollowsVisiblePrimaryWithoutSession(t *testing.T) {
+	f := newFoldEnv(t)
+	engine := f.scoringEngine()
+	api, _ := foldRolePool(t, f.pool, "ryft_api")
+	read := store.New(api)
+	for _, tc := range []struct {
+		name         string
+		primaryRated bool
+	}{
+		{name: "unrated_primary"},
+		{name: "rated_primary", primaryRated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := f.with(t)
+			u, h := f.fresh()
+			at := base()
+			a, b, c := uuid.New(), uuid.New(), uuid.New()
+			f.legacy(u, a, "other", "synthetic-a", at, at.Add(time.Hour), at)
+			f.legacy(u, b, "other", "synthetic-a", at, at.Add(time.Hour), at.Add(time.Minute))
+			if _, err := read.PutWorkoutRating(t.Context(), u.ID, nil, a, 7); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.New(f.ingest).FoldWorkouts(t.Context(), u.ID, false, false, nil); err != nil {
+				t.Fatal(err)
+			}
+			f.wantStored(u, "backfill folds A into B", b)
+			if f.count(`SELECT count(*) FROM workout_ratings WHERE user_id=$1 AND workout_id=$2 AND session_rpe=7`, u.ID, b) != 1 {
+				t.Fatal("the fold should move the rating to B")
+			}
+
+			// C arrives after the fold and wins with its specific activity.
+			f.put(h, wk(c, "running", "synthetic-c", at, at.Add(time.Hour)))
+			want := 7.0
+			var survivorRatings int
+			if tc.primaryRated {
+				want, survivorRatings = 4, 1
+				if _, err := read.PutWorkoutRating(t.Context(), u.ID, nil, c, want); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.score(engine, u, at)
+			start := at.Truncate(24 * time.Hour)
+			visible, err := read.RatedWorkoutsBetween(t.Context(), u.ID, start, start.Add(24*time.Hour))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(visible) != 1 || visible[0].ID != c || visible[0].SessionRPE == nil || *visible[0].SessionRPE != want {
+				t.Fatal("the workout list should show only C with its expected rating")
+			}
+			if f.count(`SELECT count(*) FROM workout_ratings WHERE user_id=$1 AND workout_id=$2 AND session_rpe=7`, u.ID, b) != survivorRatings ||
+				f.count(`SELECT count(*) FROM workout_ratings WHERE user_id=$1`, u.ID) != 1+survivorRatings {
+				t.Fatal("unexpected ratings after rescoring")
+			}
+		})
+	}
+}
+
 func TestBackfillSkipsDeletedAccounts(t *testing.T) {
 	f := newFoldEnv(t)
 	u, _ := f.fresh()

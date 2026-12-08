@@ -12947,6 +12947,11 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   run, including a scoped or read-only run, checks the tombstone again under the account apply lock before
   reading workouts and checks consent when required. Real folds commit deletions, records, queue and outbox
   together. The job reports a failed account by position, continues with other accounts and exits 1 on failure.
+- **Workout writes.** Sync, the fold, standalone upserts, and scoring's duplicate and session passes take
+  the account apply lock before any workout row locks. Batch upserts and locking reads order rows by start
+  and id. Scoring locks the workouts before it repoints ratings. When a workout is hidden, an unrated visible
+  primary takes its rating, even without a Train session. If several hidden recordings are rated, the lowest
+  workout id supplies the rating. Other ratings stay where they are. Rating saves use the same account lock.
 - **Output.** The summary counts copies, confirmed groups, account-local start days, affected and total accounts,
   ambiguous groups left intact, consent skips, deleted-account skips and failures. Cloud Run output is counts
   only. A local `-user` run can print the date and count of each confirmed group. Failures use a fixed reason
