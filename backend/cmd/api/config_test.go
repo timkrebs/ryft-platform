@@ -42,7 +42,7 @@ func TestRemoteConfig(t *testing.T) {
 		"analytics.enabled": false, model.FlagNutrition: false, model.FlagNutritionDiary: false, "connect.garmin": false,
 		model.FlagRecoveryCheckin: false, model.FlagSyncFitnessTypes: false, "app.structure_v2": false,
 		model.FlagTodayRecommendation: false, model.FlagRyftAge: false, plusFlag: false, model.FlagNutritionRecognition: false,
-		model.FlagHydration: false, model.FlagNutritionRecognitionMemory: false}
+		model.FlagHydration: false, model.FlagNutritionRecognitionMemory: false, model.FlagSyncGzip: true}
 	if c.TTLSec != 21600 || len(c.Flags) != len(want) {
 		t.Fatalf("config %+v", c)
 	}
@@ -60,6 +60,28 @@ func TestRemoteConfig(t *testing.T) {
 		admin{h: h}.putFlag(rec, r)
 		return rec.Code
 	}
+	t.Run("sync gzip overrides", func(t *testing.T) {
+		const key = model.FlagSyncGzip
+		for _, c := range []struct {
+			body   string
+			status int
+			on     bool
+		}{
+			{`{"enabled": false, "rollout_pct": 100}`, http.StatusCreated, false},
+			{`{"enabled": true, "rollout_pct": 0}`, http.StatusOK, false},
+			{`{"enabled": true, "rollout_pct": 100}`, http.StatusOK, true},
+		} {
+			if code := put(key, c.body); code != c.status {
+				t.Fatalf("PUT %s: got %d, want %d", key, code, c.status)
+			}
+			if on, present := get(ua).Flags[key]; !present || on != c.on {
+				t.Errorf("%s = %v (present %v), want %v after %s", key, on, present, c.on, c.body)
+			}
+		}
+		if get(ua).Flags["sync.unknown"] {
+			t.Error("an unknown flag evaluated on")
+		}
+	})
 	if code := put("today.redesign", `{"enabled": true, "rollout_pct": 0, "allow_user_ids": ["`+b.String()+`"]}`); code != 200 {
 		t.Fatalf("update: %d", code)
 	}

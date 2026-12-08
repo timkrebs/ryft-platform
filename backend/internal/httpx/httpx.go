@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -184,30 +185,103 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any, limit int64, single
 // ReadJSONStripNUL is ReadJSON for a body whose strings the client cannot
 // correct (POST /v1/sync: HealthKit's source names, the device's name): it
 // removes every "\u0000" from them, keys and values, and decodes the rest
-// instead of refusing it, so one NUL cannot stall an upload stream.
+// instead of refusing it, so one NUL cannot stall an upload stream. It accepts
+// plain JSON and gzip and limits both the wire and the decoded body.
 func ReadJSONStripNUL(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
+	encoding := strings.ToLower(strings.TrimSpace(strings.Join(r.Header.Values("Content-Encoding"), ",")))
+	switch encoding {
+	case "", "identity":
+		encoding = "identity"
+	case "gzip":
+	default:
+		return ErrUnsupportedContentEncoding
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
-	strip := &nulStripper{r: r.Body}
+	wire := &syncByteCounter{r: r.Body}
+	body := wire
+	if encoding == "gzip" {
+		z, err := gzip.NewReader(wire)
+		if err != nil {
+			return &gzipBodyError{err}
+		}
+		defer z.Close()
+		body = &syncByteCounter{r: limitGzipBody(w, z, limit)}
+	}
+	strip := &nulStripper{r: body}
 	dec := json.NewDecoder(strip)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return err
 	}
-	if strip.removed > 0 {
-		metrics.NULStripped.WithLabelValues(routeOf(r)).Inc()
+	// The decoder stops at the first JSON value. Read to EOF to verify the
+	// gzip trailer and count the full body, ignoring the contents of any suffix.
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		return err
 	}
-	return normalizeRaw(v)
+	route := routeOf(r)
+	if strip.removed > 0 {
+		metrics.NULStripped.WithLabelValues(route).Inc()
+	}
+	if err := normalizeRaw(v); err != nil {
+		return err
+	}
+	metrics.SyncBodies.WithLabelValues(route, encoding).Inc()
+	metrics.SyncBodyBytes.WithLabelValues(route, encoding, "wire").Observe(float64(wire.n))
+	metrics.SyncBodyBytes.WithLabelValues(route, encoding, "decoded").Observe(float64(body.n))
+	return nil
+}
+
+type syncByteCounter struct {
+	r io.Reader
+	n int64
+}
+
+func (c *syncByteCounter) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n += int64(n)
+	return n, err
+}
+
+// ErrUnsupportedContentEncoding means the sync body uses an unsupported coding.
+var ErrUnsupportedContentEncoding = errors.New("unsupported content encoding")
+
+type gzipBodyError struct{ err error }
+
+func (e *gzipBodyError) Error() string { return "bad gzip body: " + e.err.Error() }
+func (e *gzipBodyError) Unwrap() error { return e.err }
+
+// MaxBytesReader reads at most one byte past the limit and retains any read
+// error, even if the JSON decoder returned the value it had already read.
+func limitGzipBody(w http.ResponseWriter, body io.ReadCloser, limit int64) io.ReadCloser {
+	return http.MaxBytesReader(w, gzipBodyReader{body}, limit)
+}
+
+type gzipBodyReader struct{ io.ReadCloser }
+
+func (r gzipBodyReader) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if err != nil && err != io.EOF {
+		err = &gzipBodyError{err}
+	}
+	return n, err
 }
 
 // WriteDecodeError answers a ReadJSON failure: 413 for an oversized body,
-// 422 for a NUL in a string or a raw JSON field that cannot be stored, 400
-// otherwise (raw 0x00 bytes included: not JSON).
+// 415 for an unsupported encoding, 422 for a NUL in a string or a raw JSON
+// field that cannot be stored, and 400 for corrupt gzip or invalid JSON.
 func WriteDecodeError(w http.ResponseWriter, err error) {
 	var tooLarge *http.MaxBytesError
+	var badGzip *gzipBodyError
 	var raw *RawJSONError
 	switch {
 	case errors.As(err, &tooLarge):
 		WriteError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("request body over %d bytes", tooLarge.Limit))
+	case errors.Is(err, ErrUnsupportedContentEncoding):
+		w.Header().Set("Accept-Encoding", "gzip") // RFC 7694
+		WriteError(w, http.StatusUnsupportedMediaType, ErrUnsupportedContentEncoding.Error())
+	case errors.As(err, &badGzip):
+		WriteError(w, http.StatusBadRequest, badGzip.Error())
 	case errors.Is(err, ErrNUL):
 		WriteError(w, http.StatusUnprocessableEntity, ErrNUL.Error())
 	case errors.As(err, &raw):

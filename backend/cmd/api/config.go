@@ -29,6 +29,9 @@ func (h *handler) remoteConfig(w http.ResponseWriter, r *http.Request) {
 	if _, present := out[model.FlagHydration]; !present {
 		out[model.FlagHydration] = false
 	}
+	if _, present := out[model.FlagSyncGzip]; !present {
+		out[model.FlagSyncGzip] = true
+	}
 	if out[model.FlagSyncFitnessTypes] {
 		out[model.FlagSyncFitnessTypes] = user.Consent != nil && h.profilePolicy()(user.Consent.PolicyVersion)
 	}

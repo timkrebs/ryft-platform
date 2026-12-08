@@ -1,6 +1,8 @@
 package httpx
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -76,7 +78,7 @@ func TestAPIDocQuotedMessagesMatchCode(t *testing.T) {
 		return answer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { Fail(w, r, err) }), r)
 	}
 
-	// the five messages, each as the code answers it
+	// Each message as the code answers it.
 	type msg struct {
 		name   string
 		status int
@@ -157,6 +159,28 @@ func TestAPIDocQuotedMessagesMatchCode(t *testing.T) {
 		t.Fatalf("a number beyond double precision = %d, want 422", st)
 	}
 	got = append(got, msg{"diagnostics number (ReadJSON)", st, text})
+
+	crc := gzipSyncBody(t, []byte("{}"), gzip.DefaultCompression)
+	crc[len(crc)-8] ^= 1
+	for _, c := range []struct {
+		name   string
+		req    *http.Request
+		status int
+	}{
+		{"sync body limit", syncBodyRequest(strings.NewReader("{}" + strings.Repeat(" ", MaxBodySync))), http.StatusRequestEntityTooLarge},
+		{"sync unsupported encoding", syncBodyRequest(nil, "br"), http.StatusUnsupportedMediaType},
+		{"sync bad gzip", syncBodyRequest(bytes.NewReader(crc), "gzip"), http.StatusBadRequest},
+	} {
+		st, message, _ := answer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if err := ReadJSONStripNUL(w, r, &struct{}{}, MaxBodySync); err != nil {
+				WriteDecodeError(w, err)
+			}
+		}), c.req)
+		if st != c.status {
+			t.Errorf("%s: got %d, want %d", c.name, st, c.status)
+		}
+		got = append(got, msg{c.name, st, message})
+	}
 
 	// a ready path's 503 on Cloud Run (Endpoints → Health), without Retry-After
 	quiet := slog.New(slog.DiscardHandler)

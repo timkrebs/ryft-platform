@@ -14,6 +14,9 @@ const FlagTrainImport = "train.import"
 // server's push kill switch (D416).
 const FlagPushEnabled = "push.enabled"
 
+// FlagSyncGzip tells the app whether to send gzipped sync pages (D430).
+const FlagSyncGzip = "sync.gzip"
+
 // ModelInfo is GET /v1/model.
 type ModelInfo struct {
 	Current   string             `json:"current"`
