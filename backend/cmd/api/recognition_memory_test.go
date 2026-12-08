@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/timkrebs/ryft/internal/aigateway"
 	"github.com/timkrebs/ryft/internal/aigateway/aigatewaytest"
@@ -412,6 +414,29 @@ func TestRecognitionMemoryRatesUsePublicIDsAndOther(t *testing.T) {
 		"client_request_id": uuid.New(), "name": "Private food 117",
 	}), 200)
 	d := readPhotoDraft(t, rig.photo(), 201, "ready", "")
+	if len(d.Items) != 2 || len(d.Items[0].Candidates) == 0 {
+		t.Fatalf("fixture draft must have two items and a matched first item: %+v", d.Items)
+	}
+	// The catalog search also matches by trigram similarity, so "synthetic spring water" may list the pear.
+	// A matched item is counted under the chosen public food's UUID, an unmatched one under `other` (D408).
+	want := map[string]bool{
+		replacement.String() + "/food_changed": true,
+		"other/food_changed":                   true, // second draft: the first item changed to the private food
+		"other/added":                          true,
+		"other/removed":                        true,
+	}
+	if second := d.Items[1]; len(second.Candidates) == 0 {
+		want["other/food_changed"] = true
+	} else {
+		outcome := "food_changed"
+		if top := second.Candidates[0]; top.FoodID == pear {
+			outcome = "amount_changed"
+			if p := top.ProposedPortion; p != nil && p.Quantity == 90 && p.Unit == "g" && p.PortionID == nil {
+				outcome = "kept"
+			}
+		}
+		want[pear.String()+"/"+outcome] = true
+	}
 	body := model.NutritionRecognitionConfirm{Items: []model.NutritionRecognitionConfirmItem{
 		{DraftItemID: &d.Items[0].ID, FoodID: replacement, Quantity: 80, Unit: "g"},
 		{DraftItemID: &d.Items[1].ID, FoodID: pear, Quantity: 90, Unit: "g"},
@@ -425,11 +450,20 @@ func TestRecognitionMemoryRatesUsePublicIDsAndOther(t *testing.T) {
 		{FoodID: pear, Quantity: 50, Unit: "g"},
 	}
 	expectPhotoStatus(t, rig.do(rig.user, "POST", "/v1/nutrition/recognition/"+d.ID.String()+"/confirm", body), 201, "")
-	if memoryTableCount(t, rig, `SELECT count(*) FROM nutrition_recognition_correction_rates
-		WHERE (label=$1 AND outcome='food_changed')
-		   OR (label='other' AND outcome IN ('food_changed','added','removed'))`, replacement.String()) != 4 ||
-		memoryTableCount(t, rig, "SELECT count(*) FROM nutrition_recognition_correction_rates") != 4 {
-		t.Fatal("rate cells included a photo label or private food")
+	rows, err := rig.pool.Query(t.Context(), `SELECT label||'/'||outcome FROM nutrition_recognition_correction_rates`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cells, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, cell := range cells {
+		got[cell] = true
+	}
+	if len(cells) != len(want) || !maps.Equal(got, want) {
+		t.Fatalf("rate cells = %v, want exactly %v (no photo label, no private food)", cells, want)
 	}
 }
 
