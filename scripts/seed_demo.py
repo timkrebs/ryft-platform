@@ -18,7 +18,9 @@ The password goes into App Store Connect (App Review Information), never into th
 import json, os, subprocess, sys, time, urllib.error, urllib.request, uuid
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from lib.sync_pages import sync_pages
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+from sync_pages import sync_pages  # noqa: E402  (scripts/lib, as check_api.py imports it)
 
 API = os.environ.get("API_URL", "https://api.ryftlab.de").rstrip("/")
 INGEST = os.environ.get("INGEST_URL", API).rstrip("/")

@@ -132,7 +132,7 @@ credentials = {os.environ.get(k, "") for k in ("API_KEY", "SUPABASE_ANON_KEY", "
 credentials.add(os.environ["API_KEY"].split(":", 1)[0])
 for value in sorted(filter(None, credentials), key=len, reverse=True):
     body = body.replace(value, "[redacted]")
-print(body)
+print(body[:4096])
 ' < "$tmp/response" >&2
       exit 1
     fi
