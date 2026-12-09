@@ -14,6 +14,7 @@ import (
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // guardrailClaims are the COACH_GUARDRAIL claims the store holds.
@@ -81,6 +82,8 @@ func TestNoCoachValueInLogs(t *testing.T) {
 		{name: "binding changed", setup: func(_ *coachPushData, st *fakeStore, _ *fakeAPNs) { st.move("aaaa") }},
 		{name: "binding unreadable", setup: func(_ *coachPushData, st *fakeStore, _ *fakeAPNs) { st.checkErr = errors.New("db down") },
 			wantErr: true, wantLine: "check push binding"},
+		{name: "binding busy", setup: func(_ *coachPushData, st *fakeStore, _ *fakeAPNs) { st.checkErr = store.ErrPushBindingBusy },
+			wantErr: true, wantLine: "check push binding"},
 		{name: "brief read failed", setup: func(f *coachPushData, _ *fakeStore, _ *fakeAPNs) { f.failBrief = true }, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -135,10 +138,10 @@ func TestGuardrailIsDeliverNowOrNever(t *testing.T) {
 	}
 }
 
-// A guardrail never defers the event. With the morning alert muted, quiet hours drop it without
+// Quiet hours never defer the guardrail. With the morning alert muted, they drop it without
 // a claim and the next day sends it; with the morning alert deferring, the redelivery runs the
 // guardrail again once quiet hours end.
-func TestGuardrailNeverDefersTheEvent(t *testing.T) {
+func TestGuardrailQuietHoursNeverDeferTheEvent(t *testing.T) {
 	quiet := &model.QuietHours{From: "23:00", To: "09:00"}
 
 	t.Run("morning muted", func(t *testing.T) {
@@ -174,6 +177,33 @@ func TestGuardrailNeverDefersTheEvent(t *testing.T) {
 			t.Fatalf("redelivery: err %v, alerts %d of %d", err, len(guardrailAlerts(ap)), ap.count(apns.PushAlert))
 		}
 	})
+}
+
+func TestGuardrailBindingDeferralReleasesClaimAndPeriod(t *testing.T) {
+	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+	s, f, ap := coachPushRig(&now)
+	f.avail[13].State = periodization.AvailabilityRed
+	f.claims.recipient.Prefs = model.NotificationPrefs{Categories: map[string]bool{model.NotifyMorningScore: false}}
+	day := now.Format(time.DateOnly)
+	f.claims.claims[key(day, Refresh)] = 1 // The morning refresh already sent.
+	var logs bytes.Buffer
+	s.Log = logx.NewWriter(&logs, "notify", slog.LevelDebug)
+	ctx := logx.WithFields(t.Context(), &logx.Fields{UserID: f.user.ID.String(), RequestID: "req-1"})
+	ev := events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: day}}
+	release := takeFakeBindingSlot(t, f.claims)
+	requireBindingDeferred(t, s.Handle(ctx, ev))
+	if guardrailClaims(f.claims) != 0 || f.period != nil || len(ap.sent) != 0 || logs.Len() != 0 {
+		t.Fatal("deferred guardrail left a claim or period, submitted a push, or logged a line")
+	}
+	release()
+	for range 2 {
+		if err := s.Handle(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if guardrailClaims(f.claims) != 1 || f.period == nil || len(guardrailAlerts(ap)) != 1 || logs.Len() != 0 {
+		t.Fatal("guardrail retry must send once and record the claim and period without logging")
+	}
 }
 
 // A refusal is final for the guardrail, as it is for the other categories: APNs answering 400

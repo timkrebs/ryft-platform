@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
@@ -260,16 +263,97 @@ func (s *Store) DropPushToken(ctx context.Context, userID uuid.UUID, token model
 	return err == nil && tag.RowsAffected() == 1, err
 }
 
-// PushBindingCurrent reports whether token is still the binding notify loaded
-// for userID: the same account, install, token and registration time. notify
-// asks right before each send, so a handoff to another account after the read
-// (D327) skips the install; the instant between this and APNs remains.
-func (s *Store) PushBindingCurrent(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error) {
-	var current bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM push_tokens
-		WHERE token=$1 AND user_id=$2 AND device_id=$3 AND updated_at=$4)`,
-		token.Token, userID, token.DeviceID, token.UpdatedAt).Scan(&current)
-	return current, err
+// PushBindingLockWait bounds both starting the transaction and waiting on a binding lock.
+const PushBindingLockWait = 3 * time.Second
+
+// PushBindingSlotWait bounds how long a delivery waits for a slot before trying later.
+const PushBindingSlotWait = 2 * time.Second
+
+var (
+	// ErrPushBindingChanged means the loaded binding no longer matches the stored row.
+	ErrPushBindingChanged = errors.New("push binding changed")
+	// ErrPushBindingBusy means the transaction or binding lock could not be obtained in time.
+	ErrPushBindingBusy = errors.New("push binding busy")
+	// ErrPushBindingDeferred means no binding slot opened before PushBindingSlotWait.
+	ErrPushBindingDeferred = errors.New("push binding deferred")
+)
+
+var pushBindingSlots = struct {
+	sync.Mutex
+	byPool map[*pgxpool.Pool]chan struct{}
+}{byPool: make(map[*pgxpool.Pool]chan struct{})}
+
+func pushBindingSlotCapacity(maxConns int32) int {
+	return max(1, int(maxConns)-1)
+}
+
+// PushBindingSlot reserves capacity for one delivery's sequential binding holds.
+// Stores on the same pool share slots so ordinary queries can use the remaining connection.
+func (s *Store) PushBindingSlot(ctx context.Context) (release func(), err error) {
+	pushBindingSlots.Lock()
+	slot := pushBindingSlots.byPool[s.pool]
+	if slot == nil {
+		slot = make(chan struct{}, pushBindingSlotCapacity(s.pool.Config().MaxConns))
+		pushBindingSlots.byPool[s.pool] = slot
+	}
+	pushBindingSlots.Unlock()
+
+	waitCtx, cancel := context.WithTimeout(ctx, PushBindingSlotWait)
+	defer cancel()
+	select {
+	case slot <- struct{}{}:
+		if waitCtx.Err() == nil {
+			return sync.OnceFunc(func() { <-slot }), nil
+		}
+		<-slot
+	case <-waitCtx.Done():
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return nil, ErrPushBindingDeferred
+}
+
+// HoldPushBinding checks the exact row notify loaded for userID and takes a
+// shared lock on it. Re-registration waits for release, closing the window
+// between the binding check and APNs answering (D429). The returned release
+// rolls back the transaction and can be called more than once.
+func (s *Store) HoldPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (release func(), err error) {
+	beginCtx, cancel := context.WithTimeout(ctx, PushBindingLockWait)
+	tx, err := s.pool.Begin(beginCtx)
+	cancel() // pgx uses this context only for acquiring a connection and sending BEGIN.
+	if errors.Is(err, context.DeadlineExceeded) {
+		return nil, ErrPushBindingBusy
+	}
+	if err != nil {
+		return nil, err
+	}
+	release = sync.OnceFunc(func() {
+		rollbackCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = tx.Rollback(rollbackCtx)
+	})
+
+	_, err = tx.Exec(ctx, `SET LOCAL lock_timeout = '`+PushBindingLockWait.String()+`'`)
+	if err == nil {
+		var one int
+		err = tx.QueryRow(ctx, `SELECT 1 FROM push_tokens
+			WHERE token=$1 AND user_id=$2 AND device_id=$3 AND updated_at=$4 FOR SHARE`,
+			token.Token, userID, token.DeviceID, token.UpdatedAt).Scan(&one)
+	}
+	if err == nil {
+		return release, nil
+	}
+	release()
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, ErrPushBindingChanged
+	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
+		return nil, ErrPushBindingBusy
+	default:
+		return nil, err
+	}
 }
 
 // PushDelivered records that APNs accepted a notification for token (the

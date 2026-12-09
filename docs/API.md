@@ -2885,9 +2885,10 @@ bundle ID as topic. **Until the APNs key is configured** (Apple Developer Progra
 With every `MORNING_SCORE` event, also when that category is off or quiet hours hold
 it back, a **silent** push (`content-available`, background priority) tells the app to
 refresh the day: `{"aps": {"content-available": 1}, "ryft": {"kind": "refresh", "day":
-"2026-10-19"}}`. The same silent push follows **every sync once scoring has finished its
-days** (`day`: the newest day the sync touched; collapsed per day), so the app shows the
-new scores without polling. The same silent push follows an **import** once scoring has finished its days (`day`: the newest of `days_touched`); an import sends no `SESSION_SCORED` and no `PR` alert, whatever it contains (`POST /v1/train/import`). Together at most one every 5 minutes per account: iOS
+"2026-10-19", "account": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01"}}`. The same silent push
+follows **every sync once scoring has finished its days** (`day`: the newest day the sync
+touched, with pushes collapsed per day), so the app shows the new scores without polling.
+The same silent push follows an **import** once scoring has finished its days (`day`: the newest of `days_touched`); an import sends no `SESSION_SCORED` and no `PR` alert, whatever it contains (`POST /v1/train/import`). Together at most one every 5 minutes per account: iOS
 budgets background pushes, so poll `GET /v1/me/sync` as the fallback.
 
 The silent push is **not** held back for a provisional day: every scoring of a day, also one that
@@ -2902,7 +2903,8 @@ An alert's payload:
                       "loc-key": "MORNING_SCORE_BODY_BALANCED", "loc-args": ["78"] },
            "sound": "default", "category": "MORNING_SCORE", "thread-id": "MORNING_SCORE",
            "mutable-content": 1 },
-  "ryft": { "category": "MORNING_SCORE", "day": "2026-10-19", "url": "https://ryftlab.de/day/2026-10-19" } }
+  "ryft": { "category": "MORNING_SCORE", "day": "2026-10-19", "url": "https://ryftlab.de/day/2026-10-19",
+            "account": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01" } }
 ```
 
 `category` is the `UNNotificationCategory` identifier, `thread-id` groups by category,
@@ -2913,6 +2915,12 @@ with health values (`MORNING_SCORE`, `SESSION_SCORED`, `PR`) and `COACH_GUARDRAI
 cannot arrive later, after another account took over the install. `SYNC_STALE`
 expires after 6 h. Arguments are formatted for the registered `locale`:
 `82%` / `82 %`, `11.2` / `11,2`, exercise names in English or German.
+
+Every push, alert or silent, carries `ryft.account`. The server adds the recipient account's
+`id` from `GET /v1/me` as a lowercase UUID string alongside the other `ryft` keys. If it differs
+from the signed-in account's id, the app ignores the notification or routes its tap to Today.
+It records no analytics event for that notification (D429). A missing `ryft.account` from an older
+server is unbound.
 
 The keys, as the app ships them in `Localizable.xcstrings` (`%@` and positional
 `%1$@`, as iOS fills `loc-args`):
@@ -2962,7 +2970,8 @@ The notification holds the recovery (the title, as today) and nothing else from 
                       "loc-key": "MORNING_SCORE_BODY_BRIEF", "loc-args": [] },
            "sound": "default", "category": "MORNING_SCORE", "thread-id": "MORNING_SCORE",
            "mutable-content": 1 },
-  "ryft": { "category": "MORNING_SCORE", "day": "2027-01-18", "url": "https://ryftlab.de/day/2027-01-18" } }
+  "ryft": { "category": "MORNING_SCORE", "day": "2027-01-18", "url": "https://ryftlab.de/day/2027-01-18",
+            "account": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01" } }
 ```
 
 | Key | en | de |
@@ -9906,6 +9915,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-08 | **Push payloads carry ryft.account (D429).** Additive. Every APNs payload, alert or silent, gains `ryft.account` in every category. It carries the recipient's user id, the `id` of `GET /v1/me`. No field is renamed or removed. The app compares it with the signed-in account and ignores a notification for another account or routes its tap to Today. **Swift:** none on the wire types (payloads are `userInfo`). |
 | 2026-12-08 | **Workout copies and deletion replay (RFT-216, D425–D427).** Sync and backfill fold only groups whose members all match the same-source rewrite fingerprint. `POST /v1/sync` counts re-uploads of folded or explicitly deleted workout ids in `ignored.workouts.duplicate` and queues no days for those records. The kept id stays stable on replay. Swift uses the existing `IgnoredCounts.duplicate`. |
 | 2026-12-08 | **Privacy for the meal-photo percentage rollout (D420).** Accounts eligible only through `nutrition.recognition`'s percentage need a public-beta meal-photo grant, starting with privacy 2026-12-17 in force. The existing responses are `422` on an invalid grant, `403 ai_consent_required` at admission, and `409 consent_changed` at claim or final check. Allow-listed accounts can use grants under 2026-12-08 that name the configured route. Swift clients submit the grant in `AIConsentPost` and the photo in `NutritionRecognitionImagePost`. |
 | 2026-12-08 | **Server push kill switch (D416).** While the operator has `push.enabled` disabled (`"enabled": false`), the server sends no push at all (alerts, the coach guardrail, the silent refresh), to any account. The key's value in `GET /v1/config` → `flags` keeps its meaning and its rollout (the app's push prompt); an enabled row at any rollout leaves server delivery as it was. No shape change; Swift: none. |
