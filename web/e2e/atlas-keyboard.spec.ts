@@ -37,9 +37,9 @@ test('Tab enters the selected topic, arrows select and restore rotation, and Spa
   await expect(
     page.locator('.atlas-controls').getByRole('radio', { name: 'Sleep', exact: true }),
   ).toBeChecked();
-  await expect(page.locator('.atlas-caption:visible strong')).toHaveText('Sleep');
+  await expect(page.locator('.atlas-caption:visible strong')).toHaveText(['Sleep']);
   await page.keyboard.press('ArrowRight');
-  await expect(page.locator('.atlas-caption:visible strong')).toHaveText('Recovery');
+  await expect(page.locator('.atlas-caption:visible strong')).toHaveText(['Recovery']);
   await page.keyboard.press('ArrowLeft');
   await page.keyboard.press('ArrowLeft');
   await expect(rotate).toBeChecked();
