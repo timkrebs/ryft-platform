@@ -1,0 +1,411 @@
+/* Public document pages use the same paper, pixel ink and grid as the landing page. */
+html.portal {
+  color-scheme: light;
+  --background: var(--atlas-paper);
+  --surface: var(--atlas-panel);
+  --surface-raised: var(--atlas-floor-mist);
+  --text-primary: var(--atlas-ink);
+  --text-secondary: var(--atlas-intro-text);
+  --text-tertiary: var(--atlas-muted);
+  --separator: var(--atlas-hairline);
+  --signal: var(--atlas-mint);
+  --on-signal: var(--atlas-ink);
+  --accent-color: var(--atlas-ink);
+  --recovery: var(--atlas-recovery-front);
+  --warning: var(--atlas-strain-front);
+  --alert: var(--atlas-nutrition-front);
+  --neutral-tile-radius: 0px;
+  --hero-tile-radius: 0px;
+  --glow-tile-radius: 0px;
+  --type-title-weight: 450;
+  --screen-padding: clamp(16px, 2.5vw, 44px);
+  --mono: 'IBM Plex Mono', ui-monospace, Menlo, Consolas, monospace;
+}
+.portal body {
+  font-family: Inter, 'Helvetica Neue', Arial, sans-serif;
+  background: radial-gradient(var(--atlas-paper-dots) 0.65px, transparent 0.85px) 0 0/4px 4px
+    var(--atlas-paper-rail);
+}
+.portal-header,
+.portal-main {
+  width: calc(100% - 20px);
+  max-width: 1800px;
+  margin: auto;
+  background: var(--atlas-paper);
+}
+.portal-header {
+  display: flex;
+  align-items: center;
+  gap: clamp(28px, 7vw, 100px);
+  padding: 0 var(--screen-padding);
+  min-height: 76px;
+  position: relative;
+  z-index: 5;
+}
+.portal-header a,
+.portal-footer a,
+.guide-index a,
+.contact-link {
+  text-decoration: none;
+}
+.portal-header a:hover,
+.portal-footer a:hover,
+.guide-index a:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+.portal-home,
+.portal .brand,
+.portal-signature {
+  display: inline-flex;
+  align-items: center;
+}
+.portal .brand {
+  font-size: 34px;
+  gap: 7px;
+  letter-spacing: -0.085em;
+  font-weight: 650;
+  line-height: 1;
+}
+.portal-nav {
+  display: flex;
+  align-items: center;
+  gap: clamp(20px, 3vw, 48px);
+  font-size: 14px;
+}
+.portal-nav [aria-current] {
+  text-decoration: underline;
+}
+.portal-beta,
+.contact-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 26px;
+  background: var(--atlas-ink);
+  color: var(--atlas-paper);
+  padding: 10px 16px;
+  font-size: 14px;
+  min-height: 42px;
+}
+.portal-header > .portal-beta {
+  margin-left: auto;
+}
+.portal-menu {
+  display: none;
+}
+.portal-main {
+  min-height: 55vh;
+  padding-bottom: clamp(36px, 6vw, 96px);
+}
+.portal-main h1,
+.portal body > main h1 {
+  font-size: clamp(3.2rem, 6.8vw, 7.2rem);
+  line-height: 1;
+  letter-spacing: -0.065em;
+  font-weight: 450;
+  overflow-wrap: anywhere;
+}
+.portal-main h2 {
+  letter-spacing: -0.035em;
+}
+.portal :focus-visible {
+  outline: 3px solid var(--atlas-focus);
+  outline-offset: 3px;
+  border-radius: 0;
+}
+.portal-footer {
+  --atlas-focus: var(--atlas-focus-on-dark);
+  margin: clamp(32px, 5vw, 76px) auto 0;
+  background: var(--atlas-ink);
+  color: var(--atlas-paper);
+  padding: clamp(28px, 4vw, 70px) var(--screen-padding) 22px;
+}
+.portal-footer > nav,
+.portal-fine,
+.portal-colophon,
+.portal-signature {
+  max-width: 1600px;
+  margin-inline: auto;
+}
+.portal-footer > nav {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.portal-footer nav div {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  font-size: 14px;
+}
+.portal-footer h2,
+.guide-index p {
+  background: var(--atlas-panel);
+  color: var(--atlas-ink);
+  padding: 6px 10px;
+  font: 11px/1.3 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin-bottom: 8px;
+}
+.portal-fine,
+.portal-colophon {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 24px;
+  color: var(--atlas-footer-muted);
+  font-size: 13px;
+  border-top: 1px solid var(--atlas-footer-rule);
+  padding-top: 14px;
+}
+.portal-fine {
+  margin-top: 42px;
+}
+.portal-fine p {
+  max-width: 72ch;
+}
+.portal-signature {
+  display: flex;
+  width: fit-content;
+  margin: 30px 0;
+  gap: 0.12em;
+  font-size: clamp(6rem, 14vw, 12rem);
+  line-height: 0.9;
+  letter-spacing: -0.085em;
+  font-weight: 650;
+  color: var(--atlas-paper);
+}
+.portal-signature > .ryft-mark {
+  width: 0.56em;
+  height: 0.7em;
+}
+.guide {
+  padding: clamp(38px, 6vw, 90px) var(--screen-padding) 0;
+  max-width: 1500px;
+  margin: auto;
+}
+.guide-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.8fr) minmax(180px, 1fr);
+  gap: clamp(20px, 5vw, 90px);
+  align-items: end;
+  border-bottom: 1px solid var(--separator);
+  padding-bottom: clamp(26px, 4vw, 58px);
+}
+.guide-intro {
+  min-width: 0;
+}
+.guide-intro > aside {
+  margin-bottom: 20px;
+}
+.guide-art {
+  --card: var(--atlas-sleep-lid);
+  --edge: var(--atlas-sleep-side);
+  --shade: var(--atlas-sleep-front);
+  width: 100%;
+  height: clamp(150px, 13vw, 200px);
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(153.7deg, transparent 0 23px, var(--atlas-hairline) 23px 24px),
+    var(--atlas-panel);
+}
+.art-faq,
+.art-impressum {
+  --card: var(--atlas-workouts-lid);
+  --edge: var(--atlas-workouts-side);
+  --shade: var(--atlas-workouts-front);
+}
+.art-privacy {
+  --card: var(--atlas-recovery-lid);
+  --edge: var(--atlas-recovery-side);
+  --shade: var(--atlas-recovery-front);
+}
+.art-terms {
+  --card: var(--atlas-strain-lid);
+  --edge: var(--atlas-strain-side);
+  --shade: var(--atlas-strain-front);
+}
+.art-licenses {
+  --card: var(--atlas-nutrition-lid);
+  --edge: var(--atlas-nutrition-side);
+  --shade: var(--atlas-nutrition-front);
+}
+.guide-art svg {
+  width: 100%;
+  height: 100%;
+}
+.card-left {
+  fill: var(--edge);
+}
+.card-right,
+.card-glyph {
+  fill: var(--shade);
+}
+.card-top {
+  fill: var(--card);
+  stroke: var(--shade);
+  stroke-width: 0.65;
+}
+.guide-columns {
+  display: grid;
+  grid-template-columns: minmax(10rem, 16rem) minmax(0, 48rem);
+  gap: clamp(28px, 7vw, 120px);
+  align-items: start;
+  padding-top: clamp(28px, 4vw, 58px);
+}
+.guide-index {
+  position: sticky;
+  top: 24px;
+  min-width: 0;
+  display: grid;
+  align-content: start;
+}
+.guide-index p {
+  background: var(--atlas-ink);
+  color: var(--atlas-paper);
+  margin: 0;
+}
+.guide-index a {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--separator);
+  font-size: 14px;
+}
+.guide-index a[aria-current] {
+  background: var(--atlas-input-green);
+  font-weight: 600;
+}
+.guide-content {
+  min-width: 0;
+}
+.guide-content > div:first-child > h2:first-child,
+.guide-content > section:first-child {
+  margin-top: 0;
+  padding-top: 0;
+}
+.guide-content h2 {
+  border-top: 1px solid var(--separator);
+  padding-top: 0.6em;
+}
+.question-list details {
+  border-bottom: 1px solid var(--separator);
+}
+.question-list details:first-child {
+  border-top: 1px solid var(--separator);
+}
+.question-list summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding: 18px 4px;
+  font-size: clamp(19px, 2vw, 27px);
+  line-height: 1.2;
+  letter-spacing: -0.035em;
+  cursor: pointer;
+  list-style: none;
+}
+.question-list summary::-webkit-details-marker {
+  display: none;
+}
+.question-list summary::after {
+  content: '+';
+  font: 20px var(--mono);
+}
+.question-list details[open] summary::after {
+  content: '−';
+}
+.question-list p {
+  max-width: 65ch;
+  padding: 0 4px 22px;
+  color: var(--text-secondary);
+}
+.contact-link {
+  margin-top: 24px;
+}
+@media (max-width: 760px) {
+  .portal-main,
+  .portal-header {
+    width: calc(100% - 10px);
+  }
+  .portal-header {
+    min-height: 64px;
+  }
+  .portal-nav,
+  .portal-header > .portal-beta {
+    display: none;
+  }
+  .portal-menu {
+    display: block;
+    margin-left: auto;
+  }
+  .portal-menu summary {
+    display: grid;
+    place-items: center;
+    list-style: none;
+    width: 52px;
+    height: 42px;
+    background: var(--atlas-ink);
+    color: var(--atlas-paper);
+    font-size: 20px;
+    cursor: pointer;
+  }
+  .portal-menu summary::-webkit-details-marker {
+    display: none;
+  }
+  .portal-menu nav {
+    position: absolute;
+    inset: auto 0 auto 0;
+    top: 100%;
+    background: var(--atlas-paper);
+    padding: 10px var(--screen-padding) 16px;
+    display: grid;
+    border-block: 1px solid var(--separator);
+  }
+  .portal-menu nav a {
+    padding: 10px;
+  }
+  .guide-hero {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 18px;
+    padding-bottom: 20px;
+  }
+  .guide-art {
+    height: 100px;
+  }
+  .guide-columns {
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+  }
+  .guide-content,
+  .guide-index {
+    width: 100%;
+  }
+  .guide-index {
+    position: static;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+  }
+  .guide-index p {
+    grid-column: 1/-1;
+  }
+  .guide-index a {
+    padding: 7px 4px;
+    background: var(--atlas-panel);
+    font-size: 13px;
+    text-align: center;
+    align-content: center;
+    overflow-wrap: anywhere;
+  }
+  .portal-footer > nav {
+    grid-template-columns: 1fr 1fr;
+  }
+  .portal-fine,
+  .portal-colophon {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}

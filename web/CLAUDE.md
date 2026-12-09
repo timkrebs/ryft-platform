@@ -7,6 +7,12 @@ applies to the whole repository, `web/` included (secrets, git, production); thi
 the site's rules. The SwiftUI app is a sibling checkout of the platform, `../../app` from
 here: read from it, never write there.
 
+## Homepage
+
+The English homepage uses the approved Signal Atlas design (web D30), with its own root layout, light palette
+in `src/styles/atlas-palette.css`, system font stack and pixel R. Its topic and score selectors are native
+HTML inputs, and CSS drives the isometric boxes and logo hover. The public subpages share the paper palette and pixel logo. Help and legal pages use the common document layout in ResourceGuide (web D31). The operator console retains its app theme. The static export and marketing CSP apply everywhere.
+
 ## Rules
 - **Brand rule.** One wearable brand's name never appears anywhere: text, code, comments,
   alt text, metadata, file names, URLs, images, commit messages, generated output. No
@@ -21,8 +27,7 @@ here: read from it, never write there.
   app out there; regenerate from a checkout at that commit and move the pin in its own PR
   (`../docs/OPERATIONS.md` → GCP → Deploy, roll back, rotate → The app pin). Never hard-code a
   colour, a label's case or its tracking in CSS or components; CI fails when the tokens drift.
-  The site is dark-only, like the app (web D20): one value per colour, no light palette, no
-  theme switch.
+  The app and operator console retain the dark tokens. Public pages use the shared fixed paper palette.
 - **Static export only.** `output: 'export'`, no API routes, no proxy/middleware, no server
   runtime, no database. Pages render to HTML at build time; the postbuild removes the
   Next/React runtime (D2 in `docs/DECISIONS.md`), so no client components. No page runs a

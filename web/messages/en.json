@@ -277,7 +277,7 @@
         },
         {
           "title": "Your data is yours",
-          "body": "Export your account, scores, workouts and sessions as JSON, or delete your account in the app, at any time. Deletion is immediate."
+          "body": "You can export a JSON file of your account, days, workouts and training sessions and what you added by hand before deleting your account in the app. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them. If you want those, ask support before you delete your account. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days."
         },
         {
           "title": "Honest uncertainty",
@@ -303,7 +303,7 @@
         },
         {
           "title": "Export and delete",
-          "body": "Profile → Export data. Profile → Account → Delete account removes everything at once."
+          "body": "Use Profile → Export data before deleting your account under Profile → Account: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them. If you want those, ask support before you delete your account. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days."
         }
       ],
       "link": "Read the privacy policy"
@@ -342,11 +342,13 @@
         },
         {
           "q": "How do I delete my data?",
-          "a": "In the app: Profile → Account → Delete account. It removes everything RYFT stores about you at once. To keep a copy first, use Profile → Export data."
+          "a": "Export your data under Profile → Export data before deleting your account: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them. If you want those, ask support before you delete your account. Then go to Profile → Account → Delete account. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days.",
+          "link": { "href": "/privacy", "label": "Read the retention periods in the privacy policy" }
         },
         {
           "q": "What happens if I withdraw my consent?",
-          "a": "Uploads and scoring stop at once. What is already stored stays until you delete the account, so you can still export it."
+          "a": "Export your data under Profile → Export data before withdrawing consent: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them. If you want those, ask support before you withdraw. Uploads and the computation of scores stop at once. What is stored stays until you delete the account, except RYFT Age's weekly values and the heart-zone minutes per day, which are deleted at once. The heart-zone minutes per day include the heart-rate minutes outside sleep of each day, which are deleted at once with them. If you log meals from photos, a withdrawal of either consent (to health data or to logging meals from photos) also deletes the drafts, markers and request records at once. If you want your health data erased after withdrawing without deleting the account, write to support@ryftlab.de: we erase it, the data from Apple Health and what was computed from it, your sex and your weight, within one month.",
+          "link": { "href": "/privacy", "label": "Read the retention periods in the privacy policy" }
         },
         {
           "q": "How do I join?",
@@ -479,15 +481,16 @@
         "items": [
           "Open RYFT and go to Profile.",
           "Tap Export data, below the settings.",
-          "Save or share the JSON file it creates."
+          "Save or share the JSON file it creates.",
+          "The file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request from support@ryftlab.de, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them."
         ]
       },
       "delete": {
         "title": "Delete your account",
         "items": [
-          "Open RYFT and go to Profile.",
+          "Open RYFT and go to Profile. Export your data before deleting your account if you want to keep a copy, and ask support@ryftlab.de for what the export does not hold before you delete your account.",
           "Under Account, tap Delete account.",
-          "Confirm. Everything RYFT stores about you is removed at once."
+          "Confirm. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days."
         ]
       },
       "alt": "The Account card in RYFT's Profile: buttons for Log out and, in red, Delete account."

@@ -18,7 +18,7 @@ for (const path of ALL) {
       await expect(page.locator('h1').first()).toBeVisible();
       expect(await page.locator('html').getAttribute('lang')).toBe(path.startsWith('/de/') ? 'de' : 'en');
       expect(await page.title()).toMatch(/RYFT/);
-      expect(await page.locator('html').evaluate((e) => getComputedStyle(e).colorScheme)).toBe('dark');
+      expect(await page.locator('html').evaluate((e) => getComputedStyle(e).colorScheme)).toBe('light');
 
       const axe = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
