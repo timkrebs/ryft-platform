@@ -3,7 +3,7 @@
 # the edge answers for api and ingest, the dedicated smoke user (smoke@ryftapp.de in Supabase, its
 # id is SMOKE_USER_ID, bound by scripts/sql/bind_smoke_account.sql) is authenticated as the service
 # account ryft-smoke (a Google ID token that api and ingest map to that one user, D286), reads
-# /v1/me, sends one tiny sync and reads the day back once scoring has scored it
+# /v1/me, sends a sync (gzip and plain) and reads the day back once scoring has scored it
 # with the current model. Changes nothing but that user's step count for today.
 #
 # From a shell: `gcloud auth login` once (your account needs
@@ -132,10 +132,21 @@ echo "→ connection catalog: authenticated response"
 tz=$(echo "$me" | json 'd["tz"]')
 today=$(TZ="$tz" date +%F)
 now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-sync=$(call -X POST "$INGEST/v1/sync" -d "{\"device_id\": \"5e0c0a5e-0000-4000-8000-0000000000aa\",
+page="{\"device_id\": \"5e0c0a5e-0000-4000-8000-0000000000aa\",
   \"device_name\": \"smoke-prod\", \"app_version\": \"smoke-prod\",
   \"samples\": [{\"type\": \"steps\", \"start\": \"$now\", \"end\": \"$now\", \"value\": 1, \"unit\": \"count\", \"source\": \"smoke-prod\"}],
-  \"sleep\": [], \"workouts\": []}") || fail "POST /v1/sync"
+  \"sleep\": [], \"workouts\": []}"
+printf '%s' "$page" | gzip -c > "$tmp/sync.gz" || fail "POST /v1/sync (gzip): could not compress the page"
+code=$(call -X POST "$INGEST/v1/sync" -H 'Content-Encoding: gzip' --data-binary @"$tmp/sync.gz" \
+  -o "$tmp/sync.json" -w '%{http_code}') || fail "POST /v1/sync (gzip)"
+case "$code" in
+  2[0-9][0-9]) ;;
+  *) fail "POST /v1/sync (gzip): HTTP $code" ;;
+esac
+json '"'"$today"'" in d["days_touched"] or sys.exit(1)' < "$tmp/sync.json" >/dev/null \
+  || fail "POST /v1/sync (gzip): the sync did not touch $today"
+
+sync=$(call -X POST "$INGEST/v1/sync" -d "$page") || fail "POST /v1/sync"
 echo "$sync" | json '"'"$today"'" in d["days_touched"] or sys.exit(1)' >/dev/null || fail "the sync did not touch $today: $sync"
 
 scored=
@@ -179,7 +190,7 @@ if [ -n "${ADMIN_API_KEY:-}" ]; then
   invite_mode=$(probe GET "$API/v1/days" invite_required)
   admin POST >/dev/null || fail "give the smoke user its beta access back (it is left without)"
 fi
-echo "✓ smoke-prod: edge, sign-in, /v1/me, consent $policy, a sync, $today scored with model $model; gates: invite $invite_mode, consent $consent_mode"
+echo "✓ smoke-prod: edge, sign-in, /v1/me, consent $policy, a sync (gzip and plain), $today scored with model $model; gates: invite $invite_mode, consent $consent_mode"
 if [ "${SMOKE_EXPECT_GATES:-}" = on ] && [ "$invite_mode" != on ]; then
   fail "SMOKE_EXPECT_GATES=on, but the invite gate is: $invite_mode (the consent gate is not probed)"
 fi

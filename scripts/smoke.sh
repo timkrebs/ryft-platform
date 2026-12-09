@@ -113,9 +113,9 @@ fi
 echo "→ generating $DAYS synthetic days"
 python3 "$HERE/synth.py" "$DAYS" --nap "$NAP" > /tmp/ryft-synth.json
 
-echo "→ POST /v1/sync"
-curl -fsS -X POST "$INGEST_URL/v1/sync" -H "Authorization: Bearer $API_KEY" \
-  -H 'Content-Type: application/json' --data-binary @/tmp/ryft-synth.json | python3 -m json.tool
+echo "→ POST /v1/sync (gzip)"
+gzip -c /tmp/ryft-synth.json | curl -fsS -X POST "$INGEST_URL/v1/sync" -H "Authorization: Bearer $API_KEY" \
+  -H 'Content-Type: application/json' -H 'Content-Encoding: gzip' --data-binary @- | python3 -m json.tool
 
 # synth.py lays its days on UTC midnights: FROM and TO are UTC dates, on any machine's clock and zone.
 # The product's own "today" is the user's day; check_api.py compares with that where it means it.

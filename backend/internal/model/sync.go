@@ -194,6 +194,15 @@ type SyncRequest struct {
 	Cursor     *HealthKitCursor `json:"cursor,omitempty"`
 }
 
+// MaxSamples and MaxSleep are the most entries per array. The app's
+// HealthKitManager.pageSize holds at most 20 000 records of one stream and
+// pages by bytes below it (about 2 MB). The limits add 25 % headroom. Above
+// either limit ingest returns 422 and stores nothing from the request.
+const (
+	MaxSamples = 25000
+	MaxSleep   = 25000
+)
+
 // MaxWorkouts is the most entries of SyncRequest.Workouts (422 above). The app pages 20 000
 // records of any kind (a page of only workouts would be an extreme backfill, a real account
 // has a few hundred a year), so the bound is far above real use and below a fold's cost.

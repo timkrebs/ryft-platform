@@ -1496,6 +1496,18 @@ Drafts belong to the account: `DELETE /v1/me` deletes them, a merge drops the so
 
 ### `POST /v1/sync` — upload HealthKit data
 
+The app can send the JSON body compressed with `Content-Encoding: gzip` (D430). Omit the
+header or send `identity` for plain JSON. The 32 MiB limit applies both to the body on the
+wire and to the decompressed body, including any bytes after the first JSON value.
+
+| Status | When | Example response body |
+| --- | --- | --- |
+| `413` | The wire or decompressed body exceeds 32 MiB. Send smaller pages. | `{ "error": "request body over 33554432 bytes", "request_id": "…" }` |
+| `415` | The request uses another encoding or lists multiple encodings. The response includes `Accept-Encoding: gzip`. | `{ "error": "unsupported content encoding", "request_id": "…" }` |
+| `400` | The gzip body is corrupt or truncated. | `{ "error": "bad gzip body: gzip: invalid checksum", "request_id": "…" }` |
+
+A repeated top-level key, including a different capitalization of the same key, returns `400` (e.g. `{ "error": "bad json: json: duplicate field \"samples\"", "request_id": "…" }`).
+
 Request `SyncRequest`:
 
 | Field | Type | Notes |
@@ -1504,8 +1516,8 @@ Request `SyncRequest`:
 | `device_name` | string? | Optional, shown nowhere yet. |
 | `app_version` | string? | The app's version and build, e.g. `0.9.0 (41)`. Stored on the device row for support if it is at most 64 bytes. |
 | `os_version` | string? | e.g. `iOS 26.1`. Stored on the device row if it is at most 64 bytes. |
-| `samples` | `[Sample]` | May be empty. |
-| `sleep` | `[SleepSegment]` | May be empty. |
+| `samples` | `[Sample]` | May be empty, at most **25 000** entries (`422` above, nothing of the request is stored, and the app never retries a `422`: split into more requests). |
+| `sleep` | `[SleepSegment]` | May be empty, at most **25 000** entries (`422` above, nothing of the request is stored, and the app never retries a `422`: split into more requests). |
 | `workouts` | `[Workout]` | May be empty, at most **5 000** entries (`422` above, nothing of the request is stored, and the app never retries a `422`: split a larger backfill into more requests). `strain` and `also_recorded_by` are ignored on input. |
 | `deleted` | `[DeletedRecord]?` | HealthKit objects that were deleted in Apple Health: `{"kind": "sample" \| "sleep" \| "workout", "id": uuid}`, at most **2 000** per request (`422` above; send more in the next request). Optional and may be empty; a request with only `deleted` is valid. See **Deletions** below. |
 | `cursor` | `HealthKitCursor?` | Optional anchor. `stream` is 1–48 bytes, `sequence` is nonnegative, and the opaque `value` is at most 4 096 bytes. |
@@ -2699,7 +2711,7 @@ the last answer (and compiled-in defaults) when offline.
 { "flags": { "train.enabled": true, "sleep.planner": true, "today.redesign": false,
              "coach.enabled": false, "push.enabled": false, "physiology.card": false,
              "train.import": false, "analytics.enabled": true, "connect.garmin": false,
-             "sync.fitness_types": false, "age.enabled": false, "hydration.enabled": false },
+             "sync.fitness_types": false, "sync.gzip": true, "age.enabled": false, "hydration.enabled": false },
   "evaluated_at": "2026-11-20T06:12:00Z", "ttl_sec": 21600,
   "privacy_policy_version": "2026-10-26", "privacy_policy_url": "https://ryftlab.de/privacy",
   "analytics": { "host": "https://eu.i.posthog.com", "project_key": "phc_…" },
@@ -2736,6 +2748,10 @@ while the flag is `true` in its last answer; absent counts as `false`. The reaso
 ignored sample is answered `200`, the anchor moves on, and the sample is never sent again. The server
 additionally requires a consent to a policy version that names the types, so a `true` flag with an older consent
 still ends in `ignored.samples.unknown_type`.
+
+**`flags["sync.gzip"]` (D430).** The API serves `true` when there is no operator row. An operator can
+turn it off with `PUT /v1/admin/flags/sync.gzip`. The flag controls whether the app sends gzip.
+Ingest accepts both gzip and plain JSON at either flag value.
 
 **`plus` (RYFT Plus, D362; not served yet).** The value of `GET /v1/config` → `plus`, literally (one `PlusConfig`; the
 B2 PR ties each block to its Go type; the product IDs are examples, the real ones are the server's configuration):
@@ -9188,7 +9204,7 @@ struct BehaviorImpacts: Codable {   // GET /v1/behaviors/impact
 // ---- Remote config and push ----------------------------------------------------
 
 struct RemoteConfig: Codable {   // GET /v1/config
-    let flags: [String: Bool]     // open keys
+    let flags: [String: Bool]     // open keys, including "sync.gzip"
     let evaluatedAt: Date
     let ttlSec: Int
     let privacyPolicyVersion: String
@@ -9915,6 +9931,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-08 | **Gzip sync uploads (D430).** `POST /v1/sync` accepts `Content-Encoding: gzip` and plain JSON. It applies the 32 MiB limit to both the wire and decompressed bodies. Either encoding returns `422` above 25 000 samples or 25 000 sleep segments and `400` for a repeated top-level key. Corrupt gzip returns `400`, and other encodings return `415` with `Accept-Encoding: gzip`. `GET /v1/config` adds `flags["sync.gzip"]`, on by default with an operator override. |
 | 2026-12-08 | **Push payloads carry ryft.account (D429).** Additive. Every APNs payload, alert or silent, gains `ryft.account` in every category. It carries the recipient's user id, the `id` of `GET /v1/me`. No field is renamed or removed. The app compares it with the signed-in account and ignores a notification for another account or routes its tap to Today. **Swift:** none on the wire types (payloads are `userInfo`). |
 | 2026-12-08 | **Workout copies and deletion replay (RFT-216, D425–D427).** Sync and backfill fold only groups whose members all match the same-source rewrite fingerprint. `POST /v1/sync` counts re-uploads of folded or explicitly deleted workout ids in `ignored.workouts.duplicate` and queues no days for those records. The kept id stays stable on replay. Swift uses the existing `IgnoredCounts.duplicate`. |
 | 2026-12-08 | **Privacy for the meal-photo percentage rollout (D420).** Accounts eligible only through `nutrition.recognition`'s percentage need a public-beta meal-photo grant, starting with privacy 2026-12-17 in force. The existing responses are `422` on an invalid grant, `403 ai_consent_required` at admission, and `409 consent_changed` at claim or final check. Allow-listed accounts can use grants under 2026-12-08 that name the configured route. Swift clients submit the grant in `AIConsentPost` and the photo in `NutritionRecognitionImagePost`. |
