@@ -88,7 +88,7 @@ func TestCoachBriefUnavailableLogsNoErrorText(t *testing.T) {
 // diary read fail with the database's own message, which quotes that text.
 func TestCoachBriefReadFailureLogsNoStoredValue(t *testing.T) {
 	logs := captureDefaultLog(t)
-	rig := newRecoveryRig(t, func(h *handler) { h.beta.Consent = config.ModeOff })
+	rig := newRecoveryRig(t, useNutritionPilotPolicy, func(h *handler) { h.beta.Consent = config.ModeOff })
 	u := rig.user()
 	ctx := t.Context()
 	for _, key := range []string{model.FlagTodayRecommendation, model.FlagNutrition} {

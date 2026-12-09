@@ -15,7 +15,7 @@ func TestReadCoachBriefNutritionServesTheSamePlan(t *testing.T) {
 	r.flag(t, true)
 	ctx := t.Context()
 	st, user := r.st, r.athlete
-	if _, err := st.PutCoachingFeedback(ctx, user, r.day, model.CoachingFeedback{IntakeComplete: true, Fasting: true}, r.now); err != nil {
+	if _, err := st.PutCoachingFeedback(ctx, user, nil, r.day, model.CoachingFeedback{IntakeComplete: true, Fasting: true}, r.now); err != nil {
 		t.Fatal(err)
 	}
 	frozen := r.capture(t)
@@ -71,8 +71,8 @@ func TestReadCoachBriefNutritionServesTheSamePlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = read(next.Format(time.DateOnly), next)
-	if got.Consented || !got.HasGoal || !got.HasProfile || got.Plan != nil || got.Yesterday != nil || got.TodayEvidence.History[13].FrozenEnergy != 0 {
-		t.Fatal("a revoked grant must expose profile existence alone")
+	if got.Consented || got.HasGoal || got.HasProfile || got.Plan != nil || got.Yesterday != nil || got.TodayEvidence.History[13].FrozenEnergy != 0 {
+		t.Fatal("a revoked grant must withhold even profile existence")
 	}
 }
 

@@ -6,6 +6,7 @@ import adminConfig from '../config/admin.json';
 import fonts from '../config/fonts.json';
 import { adminPolicy, builtHashes, policy } from '../scripts/lib/csp.mjs';
 import { frontOf } from '../scripts/lib/german-paths.mjs';
+import { sitePolicyVersion } from '../scripts/lib/policy.mjs';
 import { allExcept, firebaseJson, germanPublished } from '../scripts/lib/hosting.mjs';
 import { isBetaOpen } from '../src/lib/site';
 import de from '../messages/de.json';
@@ -158,21 +159,24 @@ describe.skipIf(!built)('built site', () => {
       /<meta name="robots" content="noindex/.test(readFileSync(join(OUT, f), 'utf8'));
     for (const f of ['open.html', 'sticker.html', '404.html', 'styleguide.html'])
       expect(noindex(f), f).toBe(true);
-    // A page is a draft by its front matter (the newest version for the aliases), not by its banner.
+    // A page is a draft by the front matter of the file its alias serves.
     for (const doc of ['privacy', 'terms', 'impressum', 'support']) {
       const dir = join('content/legal/en', doc);
-      const source = existsSync(dir)
-        ? join(
-            dir,
-            `${
-              readdirSync(dir)
-                .filter((n) => n.endsWith('.mdx'))
-                .map((n) => n.slice(0, -4))
-                .sort()
-                .reverse()[0]
-            }.mdx`,
-          )
-        : `${dir}.mdx`;
+      const source =
+        doc === 'privacy'
+          ? join(dir, `${sitePolicyVersion('.')}.mdx`)
+          : existsSync(dir)
+            ? join(
+                dir,
+                `${
+                  readdirSync(dir)
+                    .filter((n) => n.endsWith('.mdx'))
+                    .map((n) => n.slice(0, -4))
+                    .sort()
+                    .reverse()[0]
+                }.mdx`,
+              )
+            : `${dir}.mdx`;
       if (frontOf(source).status !== 'published') expect(noindex(`${doc}.html`), doc).toBe(true);
     }
     const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
@@ -187,6 +191,7 @@ describe.skipIf(!built)('built site', () => {
     'beta',
     'privacy',
     'privacy/2026-12-08',
+    'privacy/2026-12-17',
     'terms',
     'terms/2026-11-26',
     'impressum',
@@ -215,8 +220,9 @@ describe.skipIf(!built)('built site', () => {
       expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${own}"`);
       expect(de, path).toContain('property="og:locale" content="de_DE"');
       expect(de, path).toContain('property="og:image" content="https://ryftlab.de/og/en.png"');
-      // Every German page links to its English page; the English page links back only when published.
-      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${english}"[^>]*>English</a>`));
+      // A German translation of an English draft links to the English alias.
+      const englishLink = english === 'privacy/2026-12-17' ? 'privacy' : english;
+      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${englishLink}"[^>]*>English</a>`));
       const back = new RegExp(`<a[^>]*href="/de/${english}"[^>]*>Deutsch</a>`);
       if (published) expect(en, path).toMatch(back);
       else expect(en, path).not.toMatch(/>Deutsch<\/a>/);
@@ -257,6 +263,23 @@ describe.skipIf(!built)('built site', () => {
       const page = readFileSync(join(OUT, `${path}.html`), 'utf8');
       expect(page, path).not.toMatch(/hrefLang=/i);
       expect(page, path).toContain('<html lang="en"');
+    }
+  });
+
+  it('serves the published English privacy text at the alias and keeps the beta draft unlinked', () => {
+    const alias = readFileSync(join(OUT, 'privacy.html'), 'utf8');
+    const current = readFileSync(join(OUT, 'privacy/2026-12-08.html'), 'utf8');
+    const draft = readFileSync(join(OUT, 'privacy/2026-12-17.html'), 'utf8');
+    expect(alias).toContain('Version 2026-12-08');
+    expect(alias).not.toContain('noindex');
+    expect(current).toContain('<link rel="canonical" href="https://ryftlab.de/privacy"');
+    expect(draft).toContain('Version 2026-12-17');
+    expect(draft).toContain('under legal review');
+    expect(draft).toMatch(/<meta name="robots" content="noindex/);
+    expect(draft).toContain('<link rel="canonical" href="https://ryftlab.de/privacy/2026-12-17"');
+    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).not.toContain('/privacy/2026-12-17');
+    for (const f of html) {
+      expect(readFileSync(f, 'utf8'), f).not.toMatch(/<a[^>]+href="(?:\/de)?\/privacy\/2026-12-17["#?]/);
     }
   });
 

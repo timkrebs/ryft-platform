@@ -28,10 +28,14 @@ func ValidSex(sex string) bool {
 	return false
 }
 
-// StrainSex is the sex the Banister heart-rate weighting may read: the profile's while the account's current consent
-// names sex as a Strain input (model.NamesSexInStrain), else nil, which scores at the documented midpoint (D310). A
-// withdrawn consent is nil too. No published privacy text names it yet, so this is nil for every account today.
-func StrainSex(u model.User) *string { return strainSexUnder(u, model.NamesSexInStrain) }
+// StrainSex admits the profile sex only when both the serving policy and the
+// account's grant name it for Banister weighting. Otherwise use the midpoint.
+func StrainSex(u model.User, servingPolicy string) *string {
+	if !model.NamesSexInStrain(servingPolicy) {
+		return nil
+	}
+	return strainSexUnder(u, model.NamesSexInStrain)
+}
 
 // strainSexUnder is StrainSex with the naming list injected, so the open path stays under test.
 func strainSexUnder(u model.User, names func(string) bool) *string {

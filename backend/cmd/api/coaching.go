@@ -15,7 +15,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/flags"
-	"github.com/timkrebs/ryft/internal/gate"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/nutrition"
@@ -32,22 +31,22 @@ func (h *handler) coachingNow() time.Time {
 }
 
 func (h *handler) coachingRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /v1/users/goal-profile", h.nutritionGate(h.n2rConsent(func(w http.ResponseWriter, r *http.Request) {
+	api.HandleFunc("GET /v1/users/goal-profile", h.nutritionGate(func(w http.ResponseWriter, r *http.Request) {
 		out, err := h.st.CoachingGoal(r.Context(), userOf(r).ID)
 		h.coachingGoalAnswer(w, r, http.StatusOK, out, err)
-	})))
-	api.HandleFunc("PUT /v1/users/goal-profile", h.nutritionGate(h.n2rConsent(h.putCoachingGoal)))
+	}))
+	api.HandleFunc("PUT /v1/users/goal-profile", h.nutritionGate(h.putCoachingGoal))
 	api.HandleFunc("DELETE /v1/users/goal-profile", h.deleteCoachingGoal)
-	api.HandleFunc("PUT /v1/coaching/feedback/{date}", h.nutritionGate(h.n2rConsent(func(w http.ResponseWriter, r *http.Request) {
+	api.HandleFunc("PUT /v1/coaching/feedback/{date}", h.nutritionGate(func(w http.ResponseWriter, r *http.Request) {
 		var in model.CoachingFeedback
 		if err := httpx.ReadSingleJSON(w, r, &in, httpx.MaxBodyDefault); err != nil {
 			httpx.WriteDecodeError(w, err)
 			return
 		}
-		out, err := h.st.PutCoachingFeedback(r.Context(), userOf(r).ID, r.PathValue("date"), in, h.coachingNow())
-		nutritionAnswer(w, r, 200, out, err)
-	})))
-	api.HandleFunc("GET /v1/coaching/daily-briefing", h.nutritionGate(h.n2rConsent(func(w http.ResponseWriter, r *http.Request) {
+		out, err := h.st.PutCoachingFeedback(r.Context(), userOf(r).ID, admittedPilotGrant(r), r.PathValue("date"), in, h.coachingNow())
+		h.pilotWriteAnswer(w, r, http.StatusOK, out, err)
+	}))
+	api.HandleFunc("GET /v1/coaching/daily-briefing", h.nutritionGate(func(w http.ResponseWriter, r *http.Request) {
 		ctx, user := r.Context(), userOf(r)
 		out, err := h.st.CoachingBriefing(ctx, user.ID, h.coachingNow(), h.statusPolicy())
 		if err != nil || out.Plan == nil {
@@ -62,13 +61,13 @@ func (h *handler) coachingRoutes(api *http.ServeMux) {
 		if flags.Enabled(all, model.FlagTodayRecommendation, user.ID) {
 			result, err := h.coach().Day(ctx, user, all, out.Date, true)
 			if err != nil {
-				coachBriefUnavailable(w, r, err)
+				h.coachBriefError(w, r, err)
 				return
 			}
 			out.Plan = servedPlan(out.Plan, result.Plan)
 		}
 		nutritionAnswer(w, r, 200, out, nil)
-	})))
+	}))
 }
 
 // ignoredGoalProfileVersion accepts an echoed version without decoding its value.
@@ -94,7 +93,7 @@ func (h *handler) putCoachingGoal(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	out, err := h.st.PutCoachingGoal(r.Context(), userOf(r).ID, in.GoalProfile, h.coachingNow(), condition)
+	out, err := h.st.PutCoachingGoal(r.Context(), userOf(r).ID, admittedPilotGrant(r), in.GoalProfile, h.coachingNow(), condition)
 	h.coachingGoalAnswer(w, r, http.StatusOK, out, err)
 }
 
@@ -158,10 +157,14 @@ func (h *handler) canReadCoachingGoal(ctx context.Context, userID uuid.UUID) boo
 		return false
 	}
 	fresh, _, err := h.st.GetUser(ctx, userID)
-	return err == nil && gate.ConsentAllows(h.n2rConsentPolicy(fresh), fresh)
+	return err == nil && store.NutritionPilotGrant(fresh.Consent, h.beta.PrivacyPolicyVersion) != nil
 }
 
 func (h *handler) coachingGoalAnswer(w http.ResponseWriter, r *http.Request, status int, out *model.GoalProfile, err error) {
+	if errors.Is(err, store.ErrHealthKitConsentChanged) {
+		h.healthConsentRequired(w, r)
+		return
+	}
 	changed := errors.Is(err, store.ErrGoalProfileChanged)
 	redacted := changed && !h.canReadCoachingGoal(r.Context(), userOf(r).ID)
 	if out != nil && (err == nil || (changed && !redacted)) {
@@ -291,7 +294,7 @@ func (h *handler) partnerWebhook(kind string) http.HandlerFunc {
 			httpx.WriteError(w, 422, "invalid wearable notification")
 			return
 		}
-		if len(deliveries) > 0 {
+		if len(deliveries) > 0 && model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
 			if err := h.st.EnqueueWearable(ctx, kind, h.beta.PrivacyPolicyVersion, deliveries); err != nil {
 				httpx.WriteError(w, 503, "wearable queue unavailable")
 				return
@@ -307,6 +310,9 @@ func (h *handler) processWearables(ctx context.Context) error {
 	// Retention applies to existing data even after disabling the last provider.
 	if err := h.st.PurgeWearableInbox(ctx, h.coachingNow()); err != nil {
 		return errors.New("wearable queue retention failed")
+	}
+	if !model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+		return nil
 	}
 	var providers []string
 	for provider, secret := range h.partners.secrets {
@@ -350,6 +356,9 @@ func (h *handler) processWearables(ctx context.Context) error {
 }
 
 func (h *handler) refreshCoaching(ctx context.Context) error {
+	if !model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	all, err := h.st.Flags(ctx)

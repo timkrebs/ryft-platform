@@ -69,6 +69,10 @@ func (f *fakeStore) Flags(context.Context) ([]model.FeatureFlag, error) {
 	return f.flags, f.enter("Flags")
 }
 
+func (f *fakeStore) HealthGrantCurrent(_ context.Context, _ uuid.UUID, grant *model.Consent) (bool, error) {
+	return grant != nil && f.subject.Consent == grant, f.enter("HealthGrantCurrent")
+}
+
 func (f *fakeStore) CoachSubject(context.Context, uuid.UUID) (model.User, error) {
 	if err := f.enter("CoachSubject"); err != nil {
 		return model.User{}, err
@@ -76,7 +80,7 @@ func (f *fakeStore) CoachSubject(context.Context, uuid.UUID) (model.User, error)
 	return f.subject, nil
 }
 
-func (f *fakeStore) CoachBriefMorning(_ context.Context, _ uuid.UUID, from, to string, checkinsOn bool) ([]model.DailyScore, map[string]int, error) {
+func (f *fakeStore) CoachBriefMorning(_ context.Context, _ uuid.UUID, from, to string, checkinsOn bool, _ func(store.CheckinFacts) int) ([]model.DailyScore, map[string]int, error) {
 	f.morning = append(f.morning, morningCall{from, to, checkinsOn})
 	if err := f.enter("CoachBriefMorning"); err != nil {
 		return nil, nil, err
@@ -131,7 +135,7 @@ func (f *fakeStore) ReadCoachBriefNutrition(_ context.Context, _ uuid.UUID, day 
 	grant *model.Consent, pilot, diary, checkins bool, names func(string) bool) (store.CoachBriefNutrition, error) {
 	call := nutritionCall{day: day, grant: grant, pilot: pilot, diary: diary, chk: checkins, namesStatusWasNil: names == nil}
 	if names != nil {
-		call.namesStatusAllowed = names("v1")
+		call.namesStatusAllowed = names(testVersion)
 	}
 	f.nutritionArgs = append(f.nutritionArgs, call)
 	if err := f.enter("ReadCoachBriefNutrition"); err != nil {

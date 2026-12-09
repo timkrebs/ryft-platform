@@ -86,8 +86,8 @@ func (s *Store) AllStatusPeriods(ctx context.Context, user uuid.UUID) ([]model.S
 // paths before the first policy that names status ships.
 func (s *Store) PutStatus(ctx context.Context, user uuid.UUID, grant *model.Consent, put model.StatusPut, today string, policyOverride ...func(string) bool) (model.StatusState, error) {
 	var out model.StatusState
-	namesStatus := namesAthleteStatus
-	if len(policyOverride) != 0 { // tests only: no production caller passes one
+	namesStatus := namedUse(s.PrivacyPolicyVersion, namesAthleteStatus)
+	if len(policyOverride) != 0 { // the API can supply its serving-policy check
 		namesStatus = policyOverride[0]
 	}
 	err := pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -99,7 +99,7 @@ func (s *Store) PutStatus(ctx context.Context, user uuid.UUID, grant *model.Cons
 			if err != nil {
 				return err
 			}
-			if grant == nil || !sameGrant(consent, grant) || !namesStatus(consent.PolicyVersion) {
+			if namesStatus == nil || grant == nil || !sameGrant(consent, grant) || !namesStatus(consent.PolicyVersion) {
 				return ErrAthleteStatusConsentRequired
 			}
 		}

@@ -447,7 +447,7 @@ func TestNutritionImportIdempotencyAndRollback(t *testing.T) {
 func TestNutritionDailyWithoutConsentSkipsScoreInputs(t *testing.T) {
 	ctx := context.Background()
 	st, root, owner, _ := nutritionTestStore(t)
-	const policy = "2026-10-26"
+	const policy = "2026-12-17"
 	const day = "2026-11-24"
 	at := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	if _, _, err := st.CreateNutritionMeal(ctx, owner, model.NutritionMealInput{
@@ -456,13 +456,17 @@ func TestNutritionDailyWithoutConsentSkipsScoreInputs(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.PutNutritionGlucose(ctx, owner, []model.NutritionGlucoseSample{
+	if err := st.GrantConsent(ctx, owner, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	account, _, err := st.GetUser(ctx, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutNutritionGlucose(ctx, owner, account.Consent, []model.NutritionGlucoseSample{
 		{Timestamp: at, GlucoseMgDL: 100}, {Timestamp: at.Add(30 * time.Minute), GlucoseMgDL: 100},
 		{Timestamp: at.Add(time.Hour), GlucoseMgDL: 100},
 	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.GrantConsent(ctx, owner, policy, nil); err != nil {
 		t.Fatal(err)
 	}
 	days, err := st.NutritionDailyWithN2R(ctx, owner, day, day, true, at, policy)
@@ -485,12 +489,19 @@ func TestNutritionDailyWithoutConsentSkipsScoreInputs(t *testing.T) {
 func TestNutritionGlucoseExecModeAndAccountDeletion(t *testing.T) {
 	ctx := context.Background()
 	st, root, a, b := nutritionTestStore(t)
+	if err := st.GrantConsent(ctx, a, "2026-12-17", nil); err != nil {
+		t.Fatal(err)
+	}
+	account, _, grantErr := st.GetUser(ctx, a)
+	if grantErr != nil {
+		t.Fatal(grantErr)
+	}
 	sample := model.NutritionGlucoseSample{Timestamp: time.Date(2026, 11, 24, 23, 0, 0, 0, time.UTC), GlucoseMgDL: 100}
-	if err := st.PutNutritionGlucose(ctx, a, []model.NutritionGlucoseSample{sample}); err != nil {
+	if err := st.PutNutritionGlucose(ctx, a, account.Consent, []model.NutritionGlucoseSample{sample}); err != nil {
 		t.Fatal(err)
 	}
 	sample.GlucoseMgDL = 125
-	if err := st.PutNutritionGlucose(ctx, a, []model.NutritionGlucoseSample{sample}); err != nil {
+	if err := st.PutNutritionGlucose(ctx, a, account.Consent, []model.NutritionGlucoseSample{sample}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.nutritionTx(ctx, b, pgx.TxOptions{}, func(tx pgx.Tx) error {

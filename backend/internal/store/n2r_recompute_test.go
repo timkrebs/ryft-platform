@@ -21,7 +21,7 @@ func TestN2RRecomputeRewritesPastNight(t *testing.T) {
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='Europe/Berlin' WHERE id=$1", user); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := root.Exec(ctx, `INSERT INTO daily_scores(user_id,day,rhr) VALUES
@@ -67,10 +67,10 @@ func seedCoachingN2R(t *testing.T, st *Store, root *pgxpool.Pool, user uuid.UUID
 	if _, err := root.Exec(ctx, "UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1", user); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, Sex: "female", ExpectedBedtime: "23:00"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, Sex: "female", ExpectedBedtime: "23:00"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutCoachingGoal(ctx, user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, enrolled, GoalProfilePrecondition{}); err != nil {
+	if _, err := st.PutCoachingGoal(ctx, user, nil, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 172}, enrolled, GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -15,7 +15,10 @@ import (
 const maxGlucoseBatch = 500
 
 // PutNutritionGlucose stores a batch atomically, keyed by account and normalized timestamp.
-func (s *Store) PutNutritionGlucose(ctx context.Context, user uuid.UUID, samples []model.NutritionGlucoseSample) error {
+func (s *Store) PutNutritionGlucose(ctx context.Context, user uuid.UUID, grant *model.Consent, samples []model.NutritionGlucoseSample) error {
+	if grant == nil || !model.NamesNutritionPilot(grant.PolicyVersion) {
+		return ErrConsentRequired
+	}
 	if len(samples) == 0 || len(samples) > maxGlucoseBatch {
 		return nutrition.ErrInvalid
 	}
@@ -32,6 +35,9 @@ func (s *Store) PutNutritionGlucose(ctx context.Context, user uuid.UUID, samples
 		values = append(values, p.GlucoseMgDL)
 	}
 	return s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `INSERT INTO nutrition.glucose_samples(user_id,measured_at,glucose_mg_dl)
 			SELECT $1, t.at::timestamptz, t.value FROM unnest($2::text[],$3::float8[]) t(at,value) ORDER BY t.at::timestamptz
 			ON CONFLICT(user_id,measured_at) DO UPDATE SET glucose_mg_dl=excluded.glucose_mg_dl`, user, times, values)
@@ -48,7 +54,7 @@ func (s *Store) DeleteNutritionGlucose(ctx context.Context, user uuid.UUID) erro
 }
 
 func scoreNutritionDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []model.NutritionDaily,
-	index map[string]int, chrononutrition bool) error {
+	index map[string]int, chrononutrition, withGlucose bool) error {
 	from, to := days[0].LocalDate, days[len(days)-1].LocalDate
 	rows, err := tx.Query(ctx, `SELECT `+mealFields+` FROM nutrition.meals
 		WHERE user_id=$1 AND local_date BETWEEN $2::date AND $3::date ORDER BY consumed_at,id`, user, from, to)
@@ -70,11 +76,14 @@ func scoreNutritionDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []m
 	if err := nutritionMealItems(ctx, tx, user, meals); err != nil {
 		return err
 	}
-	neighbors, samples, err := nutritionGlucoseInputs(ctx, tx, user, meals[0].ConsumedAt, meals[len(meals)-1].ConsumedAt)
-	if err != nil {
-		return err
+	var glucose map[uuid.UUID]model.NutritionMealGlucoseScore
+	if withGlucose {
+		neighbors, samples, err := nutritionGlucoseInputs(ctx, tx, user, meals[0].ConsumedAt, meals[len(meals)-1].ConsumedAt)
+		if err != nil {
+			return err
+		}
+		glucose = score.GlucoseByMeal(meals, neighbors, samples)
 	}
-	glucose := score.GlucoseByMeal(meals, neighbors, samples)
 	var bedtimes map[string]*time.Time
 	var localTimes map[uuid.UUID]time.Time
 	if chrononutrition {

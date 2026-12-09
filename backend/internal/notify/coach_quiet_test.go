@@ -16,6 +16,7 @@ import (
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // quietClockStore is the coach rig's store, with two additions: the first brief read moves the
@@ -28,10 +29,10 @@ type quietClockStore struct {
 	claimCall int
 }
 
-func (f *quietClockStore) CoachBriefMorning(ctx context.Context, user uuid.UUID, from, day string, flag bool) ([]model.DailyScore, map[string]int, error) {
+func (f *quietClockStore) CoachBriefMorning(ctx context.Context, user uuid.UUID, from, day string, flag bool, withoutN2R func(store.CheckinFacts) int) ([]model.DailyScore, map[string]int, error) {
 	f.reads++
 	*f.now = f.advanceTo
-	return f.coachPushData.CoachBriefMorning(ctx, user, from, day, flag)
+	return f.coachPushData.CoachBriefMorning(ctx, user, from, day, flag, withoutN2R)
 }
 
 func (f *quietClockStore) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since string, open bool, grant *model.Consent) (bool, error) {
@@ -51,7 +52,7 @@ func TestGuardrailQuietHoursBeginDuringBriefRead(t *testing.T) {
 	}
 	base.avail[13].State = periodization.AvailabilityRed
 	f := &quietClockStore{coachPushData: base, now: &now, advanceTo: time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC)}
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: "test"}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
 	s.CoachStore = f
 
 	err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}})
@@ -91,7 +92,7 @@ func TestGuardrailQuietHoursBeginBetweenClaimAndSend(t *testing.T) {
 	}
 	base.avail[13].State = periodization.AvailabilityRed
 	f := &quietAfterClaimStore{coachPushData: base, now: &now, advanceTo: time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC)}
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: "test"}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
 	s.CoachStore = f
 	handle := func(day string) {
 		t.Helper()
@@ -113,23 +114,6 @@ func TestGuardrailQuietHoursBeginBetweenClaimAndSend(t *testing.T) {
 		t.Fatalf("next morning: claims %v, period %v, guardrail pushes %d, want one of each",
 			base.claims.claims, base.period, len(guardrailAlerts(ap)))
 	}
-}
-
-// bindingClockStore is the rig's notification store whose binding read takes time: once the guardrail's
-// claim exists, the read moves the service's clock to advanceTo (the last blocking call before APNs).
-type bindingClockStore struct {
-	*fakeStore
-	now       *time.Time
-	advanceTo time.Time
-	reads     int
-}
-
-func (f *bindingClockStore) HoldPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
-	if guardrailClaims(f.fakeStore) != 0 {
-		f.reads++
-		*f.now = f.advanceTo
-	}
-	return f.fakeStore.HoldPushBinding(ctx, user, token)
 }
 
 // expiringSender is APNs answering every alert with ExpiredProviderToken, as apns.Client.Send does: after the
@@ -167,7 +151,58 @@ func quietNightRig(now *time.Time) (*Service, *coachPushData, *fakeAPNs) {
 	return s, base, ap
 }
 
-// X4 (Codex r2): the binding read is the last blocking call before APNs. Quiet hours (or midnight) that
+type afterGuardrailClaimStore struct {
+	*coachPushData
+	afterClaim func()
+	claimed    bool
+}
+
+func (s *afterGuardrailClaimStore) ClaimGuardrail(ctx context.Context, user uuid.UUID, day, since string, open bool, grant *model.Consent) (bool, error) {
+	claimed, err := s.coachPushData.ClaimGuardrail(ctx, user, day, since, open, grant)
+	s.claimed = claimed
+	if claimed && s.afterClaim != nil {
+		s.afterClaim()
+	}
+	return claimed, err
+}
+
+func TestGuardrailDispatchRequiresAdmittingGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		beforeRetry bool
+		wantPushes  int
+	}{
+		{"withdrawal after claim", false, 0},
+		{"withdrawal and regrant before resend", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+			s, base, ap := quietNightRig(&now)
+			st := &afterGuardrailClaimStore{coachPushData: base}
+			s.CoachStore = st
+			if tc.beforeRetry {
+				s.apns = &expiringSender{fakeAPNs: ap, during: func() {
+					replacement := *base.user.Consent
+					replacement.ID++
+					base.user.Consent = &replacement
+				}}
+			} else {
+				st.afterClaim = func() { base.user.Consent = nil }
+			}
+			if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}}); err != nil {
+				t.Fatal(err)
+			}
+			if !st.claimed {
+				t.Fatal("the guardrail never reached the claim")
+			}
+			if got := len(guardrailAlerts(ap)); got != tc.wantPushes {
+				t.Fatalf("guardrail requests to APNs: got %d, want %d", got, tc.wantPushes)
+			}
+		})
+	}
+}
+
+// X4: the binding read can delay the write to APNs. Quiet hours (or midnight) that
 // begin during it win: the post-claim check passed at 21:59:59, the read returns at 22:00:01, and nothing
 // goes to APNs; the claim goes back with its period. Without the clock jump the same read sends once and
 // keeps the claim.
@@ -185,12 +220,17 @@ func TestGuardrailQuietHoursBeginDuringBindingRead(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			now := time.Date(2027, 1, 18, 21, 59, 59, 0, time.UTC)
 			s, base, ap := quietNightRig(&now)
-			f := &bindingClockStore{fakeStore: base.claims, now: &now, advanceTo: c.advanceTo}
-			s.St = f
+			reads := 0
+			base.onGuardedStep = func(step string) {
+				if step == "row" {
+					reads++
+					now = c.advanceTo
+				}
+			}
 			if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}}); err != nil {
 				t.Fatal(err)
 			}
-			if f.reads == 0 {
+			if reads == 0 {
 				t.Fatal("the binding was never read after the claim, the test would pass vacuously")
 			}
 			if n := len(guardrailAlerts(ap)); n != c.pushes {
@@ -295,7 +335,7 @@ func TestGuardrailFailedReleaseDoesNotFailTheEvent(t *testing.T) {
 	}
 	base.avail[13].State = periodization.AvailabilityRed
 	f := &quietAfterClaimStore{coachPushData: base, now: &now, advanceTo: time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC)}
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: "test"}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
 	s.CoachStore = f
 	s.St = failingRelease{base.claims}
 

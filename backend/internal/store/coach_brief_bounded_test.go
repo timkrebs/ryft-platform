@@ -30,7 +30,7 @@ func newFrozenBriefRig(t *testing.T) frozenBriefRig {
 	// The planned session is saved before 11-24 is frozen, so the frozen plan carries its class (ZONE2_LOW) and
 	// PlannedSession is true on both readers.
 	session := &model.PlannedSession{Start: time.Date(2026, 11, 24, 18, 0, 0, 0, time.UTC), Sport: "running", Minutes: 60, Class: periodization.Zone2}
-	if _, err := r.st.PutCoachingFeedback(ctx, r.athlete, "2026-11-24", model.CoachingFeedback{Session: session}, r.now); err != nil {
+	if _, err := r.st.PutCoachingFeedback(ctx, r.athlete, nil, "2026-11-24", model.CoachingFeedback{Session: session}, r.now); err != nil {
 		t.Fatal(err)
 	}
 	for back := 2; back >= 0; back-- {
@@ -54,7 +54,7 @@ func newFrozenBriefRig(t *testing.T) frozenBriefRig {
 		"2026-11-22": {IntakeComplete: true},
 		"2026-11-23": {IntakeComplete: true, Fasting: true},
 	} {
-		if _, err := r.st.PutCoachingFeedback(ctx, r.athlete, day, feedback, r.now); err != nil {
+		if _, err := r.st.PutCoachingFeedback(ctx, r.athlete, nil, day, feedback, r.now); err != nil {
 			t.Fatal(err)
 		}
 	}

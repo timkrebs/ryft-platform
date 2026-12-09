@@ -48,6 +48,7 @@ spec:
             - { name: PUSH_AUDIENCE, value: "${PUSH_AUDIENCE}" }
             - { name: PUSH_SA_EMAIL, value: ryft-push@ryftlab-prod.iam.gserviceaccount.com }
             - { name: PUSH_SA_ID, value: "${PUSH_SA_ID}" }
+            - { name: PRIVACY_POLICY_VERSION, value: "${PRIVACY_POLICY_VERSION}" }
             - { name: LOG_LEVEL, value: "${LOG_LEVEL}" }
             ${SENTRY_SECRET_ENV}
             - { name: SENTRY_ENVIRONMENT, value: "${SENTRY_ENVIRONMENT}" }

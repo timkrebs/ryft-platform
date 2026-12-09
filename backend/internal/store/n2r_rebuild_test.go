@@ -55,7 +55,7 @@ func TestN2RCalibrationIgnoresIncompleteCaffeineLog(t *testing.T) {
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='UTC' WHERE id=$1", user); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
@@ -117,7 +117,7 @@ func TestN2RRecomputeRebuildsCalibration(t *testing.T) {
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='UTC' WHERE id=$1", user); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
@@ -171,7 +171,7 @@ func TestN2RRecomputeHoldsAccountLock(t *testing.T) {
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='UTC' WHERE id=$1", user); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
@@ -210,7 +210,7 @@ func TestN2RTuningRequiresVerifiedExposureVersion(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
 	wake := utc("2026-11-20T00:00:00Z")
-	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_biometric_baselines
@@ -273,12 +273,12 @@ func TestN2RNightIncludesCaffeineAfterMidnightBeforeBed(t *testing.T) {
 	if _, err := root.Exec(ctx, `UPDATE daily_scores SET sleep_start=NULL WHERE user_id=$1 AND day=$2::date`, user, date); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "01:30"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "01:30"}); err != nil {
 		t.Fatal(err)
 	}
 	days := []model.NutritionDaily{{LocalDate: bed.AddDate(0, 0, -1).Format(time.DateOnly)}}
 	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		return addN2RDays(ctx, tx, user, days, now)
+		return addN2RDays(ctx, tx, user, days, now, "")
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -302,7 +302,7 @@ func TestN2RRecomputePreservesOlderVerifiedPairs(t *testing.T) {
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='UTC' WHERE id=$1", user); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {

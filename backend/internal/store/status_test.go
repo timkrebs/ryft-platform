@@ -273,6 +273,7 @@ func newSickModeRig(t *testing.T) sickModeRig {
 	t.Helper()
 	st, root, athlete, _ := nutritionTestStore(t)
 	ctx := context.Background()
+	st.PrivacyPolicyVersion = statusTestVersion
 	restore := namesAthleteStatus
 	namesAthleteStatus = namingStatusPolicy
 	t.Cleanup(func() { namesAthleteStatus = restore })
@@ -282,10 +283,10 @@ func newSickModeRig(t *testing.T) sickModeRig {
 	}
 	r.exec(t, "UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1", athlete)
 	// The api's recovery rig's pilot: its plan keeps the deficit until the status says sick.
-	if _, err := st.PutN2RProfile(ctx, athlete, model.N2RProfile{Sex: "unspecified", BodyMassKG: 70, ExpectedBedtime: "23:15"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, athlete, nil, model.N2RProfile{Sex: "unspecified", BodyMassKG: 70, ExpectedBedtime: "23:15"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutCoachingGoal(ctx, athlete, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 178}, r.now.AddDate(0, 0, -3), GoalProfilePrecondition{}); err != nil {
+	if _, err := st.PutCoachingGoal(ctx, athlete, nil, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 178}, r.now.AddDate(0, 0, -3), GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	insertStatusFixtures(t, st, athlete, []periodFixture{{model.StatusSick, r.day, r.day}})
@@ -359,7 +360,7 @@ func TestFrozenSickDayFollowsTheStatusGate(t *testing.T) {
 			if err != nil || p == nil {
 				return fmt.Errorf("profile %v: %w", p, err)
 			}
-			h, err := readN2RHistory(ctx, tx, r.athlete, *p, r.day, r.day, next, namesAthleteStatus)
+			h, err := readN2RHistory(ctx, tx, r.athlete, *p, r.day, r.day, next, statusTestVersion, namesAthleteStatus)
 			carbs = h.Coaching.plans[r.day].Plan.CarbsG
 			return err
 		})

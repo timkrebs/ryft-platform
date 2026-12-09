@@ -62,7 +62,7 @@ func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 		if briefing {
 			fromDate = addDays(out.Date, -1)
 		}
-		h, err := readN2RHistory(ctx, tx, user, *p, fromDate, today, now, namesStatus)
+		h, err := readN2RHistory(ctx, tx, user, *p, fromDate, today, now, s.PrivacyPolicyVersion, namesStatus)
 		if err != nil {
 			return err
 		}

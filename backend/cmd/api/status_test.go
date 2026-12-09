@@ -163,12 +163,14 @@ func TestStatusRequestDoesNotLogOrEchoPrivateValues(t *testing.T) {
 }
 
 func TestStatusSickInLiveCoachingBriefing(t *testing.T) {
-	rr := newRecoveryRig(t, func(h *handler) { h.statusPolicyNames = apiStatusPolicy })
+	rr := newRecoveryRig(t, useNutritionPilotPolicy, func(h *handler) {
+		h.statusPolicyNames = func(version string) bool { return version == nutritionPilotPolicy }
+	})
 	u := rr.user()
 	rr.flags([]uuid.UUID{u}, nil)
 	rr.pilot(u, "unspecified", periodization.FatLoss)
 	ctx := context.Background()
-	if _, err := rr.st.PutN2RProfile(ctx, u, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "01:30"}); err != nil {
+	if _, err := rr.st.PutN2RProfile(ctx, u, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "01:30"}); err != nil {
 		t.Fatal(err)
 	}
 	// The briefing still describes the prior day, when this period ended.

@@ -76,7 +76,7 @@ func validN2RSetting(v *float64, low, high float64) bool { return v == nil || *v
 // PutN2RProfile enrolls the account or replaces its settings. Changing the caffeine half-life setting clears the
 // learned half-life but, as before, keeps the watermark, and with it the calibration_version stamp and
 // calibration_verified_through that say who wrote the watermark (D375): they still match, the half-life reads as absent.
-func (s *Store) PutN2RProfile(ctx context.Context, user uuid.UUID, p model.N2RProfile) (model.N2RProfile, error) {
+func (s *Store) PutN2RProfile(ctx context.Context, user uuid.UUID, grant *model.Consent, p model.N2RProfile) (model.N2RProfile, error) {
 	if p.Sex == "" {
 		p.Sex = "unspecified"
 	}
@@ -94,6 +94,9 @@ func (s *Store) PutN2RProfile(ctx context.Context, user uuid.UUID, p model.N2RPr
 		return model.N2RProfile{}, nutrition.ErrInvalid
 	}
 	err := s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `INSERT INTO nutrition.n2r_profiles AS p
 			(user_id,body_mass_kg,sex,sweat_rate_l_per_h,sweat_na_mg_per_l,caffeine_half_life_h,expected_bedtime,next_workout_start_at)
 			VALUES ($1,$2,$3,$4,$5,$6,nullif($7,'')::time,$8)
@@ -224,22 +227,22 @@ func n2rMeals(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string, a
 
 // readN2RHistory is the history a reader shows: namesStatus is the status gate's policy list (sickStatusDays,
 // D332), so a sick date's plan is the protective one, live or frozen.
-func readN2RHistory(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, namesStatus func(string) bool) (n2rHistory, error) {
+func readN2RHistory(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, policy string, namesStatus func(string) bool) (n2rHistory, error) {
 	on, err := recoveryOn(ctx, tx, user)
 	if err != nil {
 		return n2rHistory{}, err
 	}
-	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, on, true, namesStatus)
+	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, on, true, policy, namesStatus)
 }
 
 // readN2RHistoryWith is the status-independent history (the freeze, the evaluation, the calibration) with the flag
 // recovery.checkin decided by the caller: with recovery off no check-in bedtime, no check-in readiness and no rating
 // counts (the kill switch, D295).
-func readN2RHistoryWith(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, recovery bool) (n2rHistory, error) {
-	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, recovery, false, nil)
+func readN2RHistoryWith(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, recovery bool, policy string) (n2rHistory, error) {
+	return readN2RHistoryFor(ctx, tx, user, p, from, to, asOf, recovery, false, policy, nil)
 }
 
-func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, recovery, served bool, namesStatus func(string) bool) (n2rHistory, error) {
+func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, from, to string, asOf time.Time, recovery, served bool, policy string, namesStatus func(string) bool) (n2rHistory, error) {
 	if p.NextWorkoutAt != nil && p.NextWorkoutAt.Before(asOf) {
 		p.NextWorkoutAt = nil
 	}
@@ -283,7 +286,8 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	if err != nil {
 		return h, err
 	}
-	h.Coaching, err = loadCoaching(ctx, tx, user, p, historyKey, to, asOf, coaching, recovery, namesStatus, calendar, coachingNamesSex, false)
+	h.Coaching, err = loadCoaching(ctx, tx, user, p, historyKey, to, asOf, coaching, recovery,
+		namedUse(policy, namesStatus), calendar, namedUse(policy, coachingNamesSex), false)
 	if err != nil {
 		return h, err
 	}
@@ -421,21 +425,21 @@ func (h n2rHistory) caffeineFloor(calendar n2rCalendar, date string, bed time.Ti
 	return calendar.start(calendar.date(date), 0), nil
 }
 
-func addN2RDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []model.NutritionDaily, now time.Time) error {
+func addN2RDays(ctx context.Context, tx pgx.Tx, user uuid.UUID, days []model.NutritionDaily, now time.Time, policy string) error {
 	p, err := readN2RProfile(ctx, tx, user, false)
 	if err != nil || p == nil {
 		return err
 	}
-	return addN2RDaysForProfile(ctx, tx, user, *p, days, now)
+	return addN2RDaysForProfile(ctx, tx, user, *p, days, now, policy)
 }
 
-func addN2RDaysForProfile(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, days []model.NutritionDaily, now time.Time) error {
+func addN2RDaysForProfile(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, days []model.NutritionDaily, now time.Time, policy string) error {
 	today := now.In(p.Location).Format(time.DateOnly)
 	// The Nutrition sick mode (D332): a sick date's plan, which feeds n2r.budget, is
 	// protective exactly as the briefing's is, today's live one and a past day's
 	// frozen one alike, while the status gate allows that date. Inert until a
 	// privacy version names the status.
-	h, err := readN2RHistory(ctx, tx, user, p, days[0].LocalDate, days[len(days)-1].LocalDate, now, namesAthleteStatus)
+	h, err := readN2RHistory(ctx, tx, user, p, days[0].LocalDate, days[len(days)-1].LocalDate, now, policy, namesAthleteStatus)
 	if err != nil {
 		return err
 	}

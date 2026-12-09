@@ -276,6 +276,8 @@ var (
 	ErrPushBindingBusy = errors.New("push binding busy")
 	// ErrPushBindingDeferred means no binding slot opened before PushBindingSlotWait.
 	ErrPushBindingDeferred = errors.New("push binding deferred")
+	// ErrPushFlagRead means the guarded attempt could not read the live flag.
+	ErrPushFlagRead = errors.New("push flag unavailable")
 )
 
 var pushBindingSlots = struct {
@@ -318,7 +320,45 @@ func (s *Store) PushBindingSlot(ctx context.Context) (release func(), err error)
 // shared lock on it. Re-registration waits for release, closing the window
 // between the binding check and APNs answering (D429). The returned release
 // rolls back the transaction and can be called more than once.
-func (s *Store) HoldPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (release func(), err error) {
+func (s *Store) HoldPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (func(), error) {
+	return s.holdPushBindingTx(ctx, func(tx pgx.Tx) error {
+		return lockPushBinding(ctx, tx, userID, token)
+	})
+}
+
+// HoldGuardedPushBinding checks the grant, exact binding and live push flag in one transaction (D424).
+// afterGrant checks the time window under the grant lock before the row hold.
+// The caller holds a slot and releases the transaction when APNs answers or before another attempt.
+func (s *Store) HoldGuardedPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken,
+	grant *model.Consent, afterGrant func() error) (release func(), pushEnabled bool, err error) {
+	if grant == nil {
+		return nil, false, ErrConsentRequired
+	}
+	release, err = s.holdPushBindingTx(ctx, func(tx pgx.Tx) error {
+		if err := lockGrant(ctx, tx, userID, grant); err != nil {
+			if errors.Is(err, ErrHealthKitConsentChanged) {
+				return ErrConsentRequired
+			}
+			return err
+		}
+		if err := afterGrant(); err != nil {
+			return err
+		}
+		if err := lockPushBinding(ctx, tx, userID, token); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `SELECT enabled FROM feature_flags WHERE key=$1`, model.FlagPushEnabled).Scan(&pushEnabled)
+		if errors.Is(err, pgx.ErrNoRows) {
+			pushEnabled = true // only an explicit off switch stops a send (D416)
+		} else if err != nil {
+			return ErrPushFlagRead
+		}
+		return nil
+	})
+	return release, pushEnabled, err
+}
+
+func (s *Store) holdPushBindingTx(ctx context.Context, prepare func(pgx.Tx) error) (func(), error) {
 	beginCtx, cancel := context.WithTimeout(ctx, PushBindingLockWait)
 	tx, err := s.pool.Begin(beginCtx)
 	cancel() // pgx uses this context only for acquiring a connection and sending BEGIN.
@@ -328,31 +368,34 @@ func (s *Store) HoldPushBinding(ctx context.Context, userID uuid.UUID, token mod
 	if err != nil {
 		return nil, err
 	}
-	release = sync.OnceFunc(func() {
+	release := sync.OnceFunc(func() {
 		rollbackCtx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_ = tx.Rollback(rollbackCtx)
 	})
+	if err := prepare(tx); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
 
-	_, err = tx.Exec(ctx, `SET LOCAL lock_timeout = '`+PushBindingLockWait.String()+`'`)
+func lockPushBinding(ctx context.Context, tx pgx.Tx, userID uuid.UUID, token model.PushToken) error {
+	_, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '`+PushBindingLockWait.String()+`'`)
 	if err == nil {
 		var one int
 		err = tx.QueryRow(ctx, `SELECT 1 FROM push_tokens
 			WHERE token=$1 AND user_id=$2 AND device_id=$3 AND updated_at=$4 FOR SHARE`,
 			token.Token, userID, token.DeviceID, token.UpdatedAt).Scan(&one)
 	}
-	if err == nil {
-		return release, nil
-	}
-	release()
 	var pgErr *pgconn.PgError
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return nil, ErrPushBindingChanged
+		return ErrPushBindingChanged
 	case errors.As(err, &pgErr) && pgErr.Code == "55P03":
-		return nil, ErrPushBindingBusy
+		return ErrPushBindingBusy
 	default:
-		return nil, err
+		return err
 	}
 }
 

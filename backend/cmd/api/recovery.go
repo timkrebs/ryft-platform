@@ -14,7 +14,6 @@ import (
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
-	"github.com/timkrebs/ryft/internal/periodization"
 	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
 )
@@ -123,35 +122,6 @@ func recoveryFail(w http.ResponseWriter, r *http.Request, err error) {
 	httpx.Fail(w, r, errors.New("recovery store operation failed"))
 }
 
-// scoreCheckin is the store's CheckinScorer: the pure check-in score (scoring.CheckinScore, D292) and the
-// confounders of the evening before (periodization.CheckinConfounders, D294). scoring imports the store, so the
-// store takes it from here.
-func scoreCheckin(f store.CheckinFacts) store.CheckinResult {
-	in := scoring.CheckinInput{
-		Bedtime: f.Report.Bedtime, WakeTime: f.Report.WakeTime, TZOffsetSec: f.Report.TZOffsetSec,
-		Quality: f.Report.Quality, Freshness: f.Report.Freshness, Soreness: f.Report.Soreness,
-		SleepBaseMin: f.SleepBaseMin, SleepBaseSource: f.SleepBaseSource, N2R: f.N2R,
-	}
-	for _, p := range f.Prior {
-		in.Prior = append(in.Prior, scoring.CheckinRating{Quality: p[0], Freshness: p[1]})
-	}
-	for _, n := range f.PriorNights {
-		in.PriorMidpoints = append(in.PriorMidpoints, scoring.SleepMidpointMin(n.Bedtime, n.Wake, n.TZOffsetSec))
-	}
-	r := scoring.CheckinScore(in)
-	c := r.Components
-	return store.CheckinResult{
-		SleepDurationMin: r.SleepDurationMin,
-		RecoveryScore:    r.RecoveryScore,
-		Components: model.RecoveryComponents{Wellness: c.Wellness, WellnessAbsolute: c.WellnessAbsolute,
-			WellnessPersonal: c.WellnessPersonal, Duration: c.Duration, Regularity: c.Regularity, N2R: c.N2R},
-		AcuteDrop:    r.AcuteDrop,
-		DropReason:   r.DropReason,
-		Confounders:  periodization.CheckinConfounders(r.AcuteDrop, f.N2RTags, f.Journal, f.Report.Bedtime),
-		ModelVersion: scoring.CheckinModelVersion,
-	}
-}
-
 // checkinDate reads {date} (YYYY-MM-DD, the wake day).
 func checkinDate(w http.ResponseWriter, r *http.Request) (string, bool) {
 	date := r.PathValue("date")
@@ -212,7 +182,7 @@ func (h *handler) putCheckin(w http.ResponseWriter, r *http.Request) {
 	out, err := h.st.PutCheckin(r.Context(), userOf(r).ID, h.recoveryGrant(r), date, store.CheckinReport{
 		Bedtime: in.Bedtime.UTC(), WakeTime: in.WakeTime.UTC(), TZOffsetSec: *in.TZOffsetSec,
 		Quality: in.PerceivedSleepQuality, Freshness: in.PerceivedFreshness, Soreness: *in.Soreness,
-	}, now, scoreCheckin)
+	}, now, scoring.ScoreCheckinFacts)
 	if h.recoveryConsentChanged(w, r, err) {
 		return
 	}
@@ -250,7 +220,7 @@ func (h *handler) deleteCheckin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := h.st.DeleteCheckin(r.Context(), userOf(r).ID, date, h.coachingNow(), scoreCheckin); err != nil {
+	if err := h.st.DeleteCheckin(r.Context(), userOf(r).ID, date, h.coachingNow(), scoring.ScoreCheckinFacts); err != nil {
 		recoveryFail(w, r, err)
 		return
 	}
@@ -350,7 +320,7 @@ func (h *handler) deleteWorkoutRPE(w http.ResponseWriter, r *http.Request) {
 // rescoreStaleCheckins rescores the caller's check-ins that an older model version computed (a model bump, D292):
 // the next recompute does it. Best effort: a failure is logged without its error and never fails the recompute.
 func (h *handler) rescoreStaleCheckins(r *http.Request) {
-	if _, err := h.st.RescoreStaleCheckins(r.Context(), userOf(r).ID, scoring.CheckinModelVersion, h.coachingNow(), scoreCheckin); err != nil {
+	if _, err := h.st.RescoreStaleCheckins(r.Context(), userOf(r).ID, scoring.CheckinModelVersion, h.coachingNow(), scoring.ScoreCheckinFacts); err != nil {
 		h.log.WarnContext(r.Context(), "rescoring check-ins failed")
 	}
 }

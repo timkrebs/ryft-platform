@@ -21,7 +21,7 @@ func TestN2RPostgresMorningGuidanceAndIsolation(t *testing.T) {
 	if _, err := root.Exec(ctx, `UPDATE users SET tz='UTC' WHERE id=$1`, a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, a, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, a, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := st.N2RProfile(ctx, b); err != nil || p != nil {
@@ -123,7 +123,7 @@ func TestN2RPostgresMorningGuidanceAndIsolation(t *testing.T) {
 	}); err != nil || count != 0 {
 		t.Fatalf("baseline scope: %d %v", count, err)
 	}
-	if _, err := st.PutN2RProfile(ctx, a, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "01:00"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, a, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "01:00"}); err != nil {
 		t.Fatal(err)
 	}
 	guide, err = st.N2RGuidance(ctx, a, now.Add(210*time.Minute))

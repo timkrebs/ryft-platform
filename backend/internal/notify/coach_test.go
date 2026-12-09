@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,6 +61,7 @@ type coachPushData struct {
 	claims            *fakeStore
 	period            *guardrailPeriod             // nil: none
 	observed          []store.GuardrailObservation // every observation, in order
+	onGuardedStep     func(string)
 }
 
 func (f *coachPushData) Flags(context.Context) ([]model.FeatureFlag, error) {
@@ -70,13 +72,65 @@ func (f *coachPushData) Flags(context.Context) ([]model.FeatureFlag, error) {
 	return out, nil
 }
 
+const coachPushPolicy = "2026-12-17"
+
+func (f *coachPushData) HealthGrantCurrent(_ context.Context, _ uuid.UUID, grant *model.Consent) (bool, error) {
+	return grant != nil && f.user.Consent != nil && grant.ID == f.user.Consent.ID, nil
+}
+
+func (f *coachPushData) HoldGuardedPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken,
+	grant *model.Consent, afterGrant func() error) (func(), bool, error) {
+	current, err := f.HealthGrantCurrent(ctx, user, grant)
+	if err != nil {
+		return nil, false, err
+	}
+	if !current {
+		return nil, false, store.ErrConsentRequired
+	}
+	step := func(name string) {
+		if f.onGuardedStep != nil {
+			f.onGuardedStep(name)
+		}
+	}
+	step("grant-lock")
+	var releaseRow func()
+	release := sync.OnceFunc(func() {
+		if releaseRow != nil {
+			releaseRow()
+		}
+		step("transaction release")
+	})
+	if err := afterGrant(); err != nil {
+		release()
+		return nil, false, err
+	}
+	step("row")
+	releaseRow, err = f.claims.HoldPushBinding(ctx, user, token)
+	if err != nil {
+		release()
+		return nil, false, err
+	}
+	step("flag")
+	all, err := f.claims.Flags(ctx)
+	if err != nil {
+		release()
+		return nil, false, store.ErrPushFlagRead
+	}
+	for _, flag := range all {
+		if flag.Key == model.FlagPushEnabled {
+			return release, flag.Enabled, nil
+		}
+	}
+	return release, true, nil
+}
+
 func (f *coachPushData) CoachSubject(context.Context, uuid.UUID) (model.User, error) {
 	return f.user, nil
 }
 func (f *coachPushData) CoachPending(context.Context, uuid.UUID, string) ([]store.CoachPending, error) {
 	return nil, nil
 }
-func (f *coachPushData) CoachBriefMorning(_ context.Context, _ uuid.UUID, _, day string, _ bool) ([]model.DailyScore, map[string]int, error) {
+func (f *coachPushData) CoachBriefMorning(_ context.Context, _ uuid.UUID, _, day string, _ bool, _ func(store.CheckinFacts) int) ([]model.DailyScore, map[string]int, error) {
 	if f.failBrief {
 		return nil, nil, errors.New("private day recover 6.0–10.0")
 	}
@@ -162,9 +216,9 @@ func coachPushRig(now *time.Time) (*Service, *coachPushData, *fakeAPNs) {
 	r := 72
 	st.morning.Recovery = &r
 	s.Now = func() time.Time { return *now }
-	f := &coachPushData{user: model.User{ID: st.recipient.ID, TZ: "UTC", Consent: &model.Consent{ID: 1, PolicyVersion: "test"}}, claims: st}
+	f := &coachPushData{user: model.User{ID: st.recipient.ID, TZ: "UTC", Consent: &model.Consent{ID: 1, PolicyVersion: coachPushPolicy}}, claims: st}
 	st.onRelease = f.release
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: "test"}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
 	s.CoachStore = f
 	return s, f, ap
 }
@@ -173,7 +227,7 @@ func TestMorningScoreImpliesBriefMorningInput(t *testing.T) {
 	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
 	s, f, ap := coachPushRig(&now)
 	day := now.Format(time.DateOnly)
-	rows, _, err := f.CoachBriefMorning(t.Context(), f.user.ID, day, day, false)
+	rows, _, err := f.CoachBriefMorning(t.Context(), f.user.ID, day, day, false, nil)
 	if err != nil || len(rows) != 1 || !coach.MorningInput(day, map[string]model.DailyScore{day: rows[0]}, nil) {
 		t.Fatal("a wearable recovery qualifies as a morning brief input")
 	}

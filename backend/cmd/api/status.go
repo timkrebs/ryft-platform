@@ -14,10 +14,13 @@ import (
 )
 
 func (h *handler) statusPolicy() func(string) bool {
-	if h.statusPolicyNames != nil {
-		return h.statusPolicyNames
+	names := h.statusPolicyNames
+	if names == nil {
+		names = model.NamesAthleteStatus
 	}
-	return model.NamesAthleteStatus
+	return func(version string) bool {
+		return names(h.beta.PrivacyPolicyVersion) && names(version)
+	}
 }
 
 func statusConsentRequired(w http.ResponseWriter, r *http.Request) {

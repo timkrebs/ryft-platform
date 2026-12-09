@@ -77,7 +77,7 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		// were off, so they do not outlive the kill switch (D295); only the evaluation's adherence follows the flag
 		// (the plan shown while on, recovery_off once off). With the flag on, the plan the user is shown (a
 		// check-in's readiness can move it) is saved, and the recovery-off one beside it when they differ (frozenPlan).
-		h, err := readN2RHistoryWith(ctx, tx, user, *n2r, yesterday, key, now, false)
+		h, err := readN2RHistoryWith(ctx, tx, user, *n2r, yesterday, key, now, false, policy)
 		if err != nil {
 			return err
 		}
@@ -95,7 +95,7 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 			return err
 		}
 		if on {
-			live, err := readN2RHistoryWith(ctx, tx, user, *n2r, yesterday, key, now, true)
+			live, err := readN2RHistoryWith(ctx, tx, user, *n2r, yesterday, key, now, true, policy)
 			if err != nil {
 				return err
 			}

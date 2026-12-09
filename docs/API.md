@@ -651,9 +651,27 @@ the keys and challenges. No receipt, no device model, no address.
 
 ## Nutrition
 
-The `/v1/nutrition` contract covers food search, barcode lookup, portions, owner-private custom foods and submissions, meal logging, daily summaries and user-configured goals. Meals, food lookup, custom foods and daily totals require either `nutrition.diary_enabled` or the existing protected pilot's `nutrition.enabled`. Submissions, CGM upload, contextual scoring and coaching require the protected pilot. Both flags default dark for new accounts. Nutrition data writes use current consent under `CONSENT_ENFORCE=on` or `warn`. Authenticated owner erasure routes continue to work when these flags are off. [Nutrition endpoints and wire examples](architecture/nutrition/04-api-contracts.md)
+The `/v1/nutrition` contract covers food search, barcode lookup, portions, owner-private custom foods and submissions, meal logging, daily summaries and user-configured goals. Meals, food lookup, custom foods and daily totals require either `nutrition.diary_enabled` or the existing protected pilot's `nutrition.enabled`. Submissions, CGM upload, contextual scoring and training-to-nutrition coaching require the protected pilot. Pilot reads and writes require the rollout flag and a current grant to the policy in force that names the pilot (D422). Pilot-only routes answer `404` when the flag is off and the existing `403 consent_required` when the grant is missing or the policy does not name the pilot. CGM upload checks the same grant again in the write transaction. Both flags default dark for new accounts. Nutrition data writes use current consent under `CONSENT_ENFORCE=on` or `warn`. Authenticated owner erasure routes continue to work when these flags are off. [Nutrition endpoints and wire examples](architecture/nutrition/04-api-contracts.md)
 
-Daily and range summaries continue to return meal counts and nutrient totals to the owner after consent withdrawal. Fresh scoring requires current consent and the protected pilot flag. For the diary cohort or when consent is unavailable, the three scores and all ten quality components are `null`, the per-meal glucose list is `[]`, the timing penalty is zero and `n2r` is omitted. The response still contains `score_version`.
+With consent to the serving policy, the diary returns meal-based Nutrition quality scores when sufficient
+food data is available. Glucose, Nutrition-to-Recovery and pilot timing inputs require the pilot flag and
+a current naming grant. The N2R profile, coaching goal and coaching feedback writes recheck the admitting
+grant in their transaction. A withdrawal or replacement before the write returns the existing error.
+
+<!-- type: model.APIError -->
+```json
+{ "error": "consent to the privacy policy 2026-12-17 is required before uploading health data", "code": "consent_required", "request_id": "01a1…" }
+```
+
+Brief recommendations and day Strain targets use check-in recovery computed without N2R when the pilot
+gate is closed. Retained check-ins remain available through their existing access routes. Sex-specific Strain,
+sex-specific coaching, athlete status, the coach decision log and the Nutrition pilot require both the serving
+policy and the account grant to name the use. Owner access and erasure retain their existing routes.
+
+Daily and range summaries continue to return meal counts, nutrient totals and `score_version` to the owner after
+consent withdrawal. Without a current health grant, the three scores and all ten quality components are `null`.
+When the pilot gate is closed, the per-meal glucose list is `[]`, the glucose score is `null`, the timing penalty
+is zero and `n2r` is omitted.
 
 `GET /v1/me/nutrition-export` returns `{"meals": [...], "next_after": "uuid"}` with the owner's saved meal and item snapshots across all dates. Set `limit` from 1 to 25 (default 20) and pass `next_after` unchanged as `after` until it is `null`. Each page is a consistent read and later pages reflect subsequent edits and erasures. Responses use `Cache-Control: no-store`. The caller needs the normal account bearer and applicable App Attest token even when beta admission, Nutrition flags or health-data processing consent are inactive. The endpoint exports meal diary snapshots and, on the first page only, the caller's food favourites as `favorites` (D284). The first page (no `after`) always carries `favorites`, as `[]` when there are none. Later pages (`after` set) omit the field, so decode it as optional. Each entry has `food_id`, `food_name` (the catalog's canonical name, `""` when the food is no longer readable; the ID is kept) and `favorited_at` (UTC), ordered by `favorited_at` and then `food_id`. Favourites are read in the same consistent snapshot as the first page. Private foods, goals, CGM and other personal data use the existing account rights process.
 
@@ -4806,9 +4824,9 @@ The brief is one read that says what today asks of the user: a **stance** (`buil
 
 #### `GET /v1/coach/brief[?day=YYYY-MM-DD]` — the brief for a day
 
-No body. `day` is the only parameter (an unknown parameter is ignored). An api route under the Conventions: bearer token, rate limits, App Attest and the beta gate (`403 invite_required`, like `GET /v1/days`). There is no consent gate on the read (reads keep working, never a `403 consent_required`), but three inputs count only under a consent: **the fuel pillar** under the Nutrition pilot's check (below), the status (D332) and the decision log (D361, below).
+No body. `day` is the only parameter (an unknown parameter is ignored). An api route under the Conventions: bearer token, rate limits, App Attest and the beta gate (`403 invite_required`, like `GET /v1/days`). Generating a brief requires a current grant to the policy in force, regardless of `CONSENT_ENFORCE` (D422). Without a valid grant the server answers the existing `403 consent_required` before reading the health inputs. Account-data access and the decision log export keep their existing routes.
 
-**The fuel pillar needs the Nutrition consent.** The coaching plan, the food log and everything computed from them (`fuel`, the fuel term, `guardrails`, the fuel reasons, `yesterday.energy_kcal` and `energy_target_kcal`, the `fuel_low` shift and the plan's `deficit_paused`, `deficit_loosened` and `carbs_raised` `effect`s) are read only while the account passes the check the Nutrition routes apply (`GET /v1/coaching/daily-briefing` answers `403 consent_required` without it: the current grant is to the privacy version in force, whatever `CONSENT_ENFORCE` says). Without it the brief is still `200`, with `fuel` `null`, `setup.missing` holding `consent`, `confidence.fuel` `missing`, `guardrails` `[]`, no fuel reason, and D331's range moved by the load shift only, as if there were no plan. A profile's contents and a food log kept after a withdrawal are never read for the brief; `setup` still says whether a profile exists (`state`) and lists `consent` with whatever else is missing. **The flag stays on its allow-list until the January privacy version is live** (the owner's decision of 2026-12-03, D358).
+**The fuel pillar requires a policy that names the Nutrition pilot.** A current health grant may cover the brief while the pilot remains closed. Without a naming grant the brief has `fuel: null`, `confidence.fuel: missing`, `guardrails: []` and no fuel-driven shift. The pilot flag gates the coaching plan and its energy availability inputs (D422). **The flag stays on its allow-list until the January privacy version is live** (the owner's decision of 2026-12-03, D358).
 
 **The checks, in this order:**
 
@@ -4818,7 +4836,8 @@ No body. `day` is the only parameter (an unknown parameter is ignored). An api r
 | 2 | The beta gate | `403 invite_required` |
 | 3 | `day` is not a date | `400`; a date outside today − 13 … today (the account's local today) is `422` |
 | 4 | `flags["today.recommendation"]` is off for the account | `404` without a `code` |
-| 5 | The computation | `200 CoachBrief`; a failed read of the stored days is `503` with `Retry-After: 5` (never a brief from partial data) |
+| 5 | The current health grant | `403 consent_required` when the grant is absent, withdrawn or replaced |
+| 6 | The computation | `200 CoachBrief`; a failed read of the stored days is `503` with `Retry-After: 5` (never a brief from partial data) |
 
 **Which day.**
 
@@ -4847,7 +4866,7 @@ No body. `day` is the only parameter (an unknown parameter is ignored). An api r
 | `levers` | `[CoachStep]` | At most two things the user can do, most useful first. Behaviours only. May be `[]`. |
 | `plus` | `CoachPlus?` | **The Plus fields (D366; not served yet).** The coach's note and whether it is available: `{note_state, unavailable_reason, note}` (**Coach — the note** below). `null` while `flags["coach.enabled"]` is off for the account, while `coach.note` is not a key of the feature map (`GET /v1/config` → `plus.features`: not offered), **and from every server before the coach service (C2)**: always present, so decode it as optional and read `null` as "no coach note here". **The only field of the brief that depends on RYFT Plus** (D366): outside `plus` a Free and a Plus brief are equal, field by field, so "no field asks the entitlement" holds **except `plus`**. The decision log stores its briefs with `plus` `null` always (the log is the free brief). |
 
-`CoachSetup`: `state` (string: `ready`, `incomplete`, `not_started`; **open**) and `missing` (`[string]`: `birth_year`, `goal`, `height`, `weight`, `nutrition_access`, `consent`; **open**, `[]` when `ready`). `not_started` means the account has neither a goal profile nor a Nutrition-to-Recovery profile; `incomplete` means a profile exists and something in `missing` is not there. `consent`: no current consent to the privacy version in force, so the plan is not read (above); the app offers the consent screen, not the Nutrition setup. Without a plan `fuel` is `null`.
+`CoachSetup`: `state` (string: `ready`, `incomplete`, `not_started`; **open**) and `missing` (`[string]`: `birth_year`, `goal`, `height`, `weight`, `nutrition_access`, `consent`; **open**, `[]` when `ready`). `not_started` means the account has neither a goal profile nor a Nutrition-to-Recovery profile; `incomplete` means a profile exists and something in `missing` is not there. `consent`: the current grant does not admit the Nutrition pilot, so the plan is unavailable (above). Without a plan `fuel` is `null`.
 
 `CoachTrain`:
 
@@ -6426,7 +6445,7 @@ while the flag is off.
 | `confounders` | `[string]` | With `acute_drop`, what the evening before may explain it (D294): Nutrition-to-Recovery tags `alcohol_above_035gkg`, `caffeine_bed_high`, `late_satfat_meal`; journal behaviors of the day before `journal_alcohol` (`alcohol` or `alcohol_drinks`), `journal_late_caffeine` (`caffeine_after_2pm`, or `last_caffeine` within 8 h of `bedtime`), `journal_late_meal` (`late_meal`), and the journal states of the day before `journal_sick` (`sick`), `journal_travel` (`travel`), `journal_work_stress` (`work_stress`; decided 2026-11-27). An **open** set: ignore a value you don't know. `[]` without `acute_drop` or without one found. |
 | `confidence` | string | `medium` or `low` (the tiers above). |
 | `superseded` | bool | `date` has a wearable night: the day uses it, not this check-in. |
-| `n2r_bedtime_applied` | bool | Yesterday's Nutrition-to-Recovery uses this `bedtime` (the account is enrolled, the flag is on and the night has no measured sleep start; D293). |
+| `n2r_bedtime_applied` | bool | Yesterday's Nutrition-to-Recovery uses this `bedtime` (the account is enrolled, the check-in flag and pilot gate are open and the night has no measured sleep start; D293, D422). |
 | `model_version` | string | The scoring model that computed it (`GET /v1/model`). A newer model rescores stored check-ins. |
 | `created_at`, `updated_at` | timestamp | First save; last change of the content. |
 
@@ -9932,6 +9951,9 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 | Date | Change |
 | --- | --- |
 | 2026-12-08 | **Gzip sync uploads (D430).** `POST /v1/sync` accepts `Content-Encoding: gzip` and plain JSON. It applies the 32 MiB limit to both the wire and decompressed bodies. Either encoding returns `422` above 25 000 samples or 25 000 sleep segments and `400` for a repeated top-level key. Corrupt gzip returns `400`, and other encodings return `415` with `Accept-Encoding: gzip`. `GET /v1/config` adds `flags["sync.gzip"]`, on by default with an operator override. |
+| 2026-12-08 | **Privacy beta review** (D423). Nutrition daily and summary return the existing meal-quality scores under current diary consent. Pilot writes return the existing `403 consent_required` if the admitting grant changes. New recommendations exclude retained N2R-derived recovery when the pilot is closed. Draft-only processing also requires a serving policy that names the use. **Swift:** existing Nutrition scores, Strain target, brief and `APIErrorCode.consentRequired` shapes. |
+| 2026-12-08 | **Privacy beta consent gates** (D422). Nutrition pilot-only routes and fresh pilot scoring require a current grant to a naming policy. The daily brief requires current consent before reading health inputs. Guardrail delivery and resends check the grant that admitted the alert. Refusals use the existing `403 consent_required` shape. **Swift:** no wire changes. |
+| 2026-12-08 | **Privacy 2026-12-17 drafted, not in force** (D421). No field, route or API behavior changes. `profileBodyPolicyVersions`, `athleteStatusPolicyVersions`, `coachDecisionPolicyVersions`, `ryftAgePolicyVersions`, `sexInStrainPolicyVersions`, `sexInCoachingPolicyVersions`, `mealPhotoAIPolicies` (direct Anthropic), `hydrationPolicyVersions` and the matching `HYDRATION_POLICIES` smoke allow-list name the draft. `GET /v1/config` → `privacy_policy_version` stays `2026-12-08`. **Swift:** no wire changes. |
 | 2026-12-08 | **Push payloads carry ryft.account (D429).** Additive. Every APNs payload, alert or silent, gains `ryft.account` in every category. It carries the recipient's user id, the `id` of `GET /v1/me`. No field is renamed or removed. The app compares it with the signed-in account and ignores a notification for another account or routes its tap to Today. **Swift:** none on the wire types (payloads are `userInfo`). |
 | 2026-12-08 | **Workout copies and deletion replay (RFT-216, D425–D427).** Sync and backfill fold only groups whose members all match the same-source rewrite fingerprint. `POST /v1/sync` counts re-uploads of folded or explicitly deleted workout ids in `ignored.workouts.duplicate` and queues no days for those records. The kept id stays stable on replay. Swift uses the existing `IgnoredCounts.duplicate`. |
 | 2026-12-08 | **Privacy for the meal-photo percentage rollout (D420).** Accounts eligible only through `nutrition.recognition`'s percentage need a public-beta meal-photo grant, starting with privacy 2026-12-17 in force. The existing responses are `422` on an invalid grant, `403 ai_consent_required` at admission, and `409 consent_changed` at claim or final check. Allow-listed accounts can use grants under 2026-12-08 that name the configured route. Swift clients submit the grant in `AIConsentPost` and the photo in `NutritionRecognitionImagePost`. |

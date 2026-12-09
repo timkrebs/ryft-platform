@@ -114,20 +114,20 @@ type coachVectorRig struct {
 func newCoachVectorRig(t *testing.T, recovery int, heavy bool) coachVectorRig {
 	t.Helper()
 	var h *handler
-	r := newRecoveryRig(t, func(handler *handler) {
+	r := newRecoveryRig(t, useNutritionPilotPolicy, func(handler *handler) {
 		h = handler
-		h.st.CoachLogNames = func(version string) bool { return version == nutritionPolicy }
+		h.st.CoachLogNames = func(version string) bool { return version == nutritionPilotPolicy }
 		h.beta.Consent = config.ModeOff
 	})
 	v := coachVectorRig{recoveryRig: r, handler: h, user: r.user(), day: r.now.AddDate(0, 0, -1)}
 	v.exec(`UPDATE users SET birth_year=1990 WHERE id=$1`, v.user)
 	v.flag(model.FlagNutrition, true)
 	v.flag(model.FlagTodayRecommendation, true)
-	if _, err := r.st.PutN2RProfile(t.Context(), v.user, model.N2RProfile{BodyMassKG: 80}); err != nil {
+	if _, err := r.st.PutN2RProfile(t.Context(), v.user, nil, model.N2RProfile{BodyMassKG: 80}); err != nil {
 		t.Fatal(err)
 	}
 	fat := 25.
-	if _, err := r.st.PutCoachingGoal(t.Context(), v.user, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 180, BodyFatPct: &fat}, v.day.AddDate(0, 0, -30), store.GoalProfilePrecondition{}); err != nil {
+	if _, err := r.st.PutCoachingGoal(t.Context(), v.user, nil, model.GoalProfile{Goal: periodization.FatLoss, HeightCM: 180, BodyFatPct: &fat}, v.day.AddDate(0, 0, -30), store.GoalProfilePrecondition{}); err != nil {
 		t.Fatal(err)
 	}
 	for n := 0; n <= 29; n++ {
@@ -190,7 +190,7 @@ func (v coachVectorRig) food(back, amount, carbs int) {
 	}
 	v.exec(`UPDATE nutrition.meal_items SET nutrients=$2::jsonb WHERE meal_id=$1`, m.ID,
 		fmt.Sprintf(`{"energy_kcal":{"amount":%d},"carbohydrates":{"amount":%d},"protein":{"amount":130},"fat":{"amount":70}}`, amount, carbs))
-	if _, err := v.st.PutCoachingFeedback(ctx, v.user, v.key(back), model.CoachingFeedback{IntakeComplete: true}, v.now); err != nil {
+	if _, err := v.st.PutCoachingFeedback(ctx, v.user, nil, v.key(back), model.CoachingFeedback{IntakeComplete: true}, v.now); err != nil {
 		v.t.Fatal(err)
 	}
 }
@@ -291,7 +291,12 @@ func TestYesterdayNeedsNamingConsent(t *testing.T) {
 		t.Fatal("a grant outside the log naming list projected the stored decision")
 	}
 	v.handler.st.CoachLogNames = func(string) bool { return true }
-	v.handler.beta.PrivacyPolicyVersion = "2027-01-01"
+	const earlierPolicy = "2026-12-08"
+	v.handler.beta.PrivacyPolicyVersion = earlierPolicy
+	v.call(v.user, http.MethodGet, coachBriefPath+"?day="+v.key(0), nil, http.StatusForbidden, nil)
+	if err := v.st.GrantConsent(t.Context(), v.user, earlierPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
 	out := v.brief()
 	if y := out.Yesterday; out.Fuel != nil || len(out.Guardrails) != 0 || !slices.Contains(out.Setup.Missing, "consent") ||
 		y == nil || y.Stance != nil || y.EnergyKcal != nil || y.EnergyTargetKcal != nil ||
@@ -307,6 +312,12 @@ func TestE17NutritionWithdrawnThroughStore(t *testing.T) {
 	v := newCoachVectorRig(t, 60, false)
 	v.food(1, 1400, 240)
 	if err := v.st.RevokeConsent(t.Context(), v.user); err != nil {
+		t.Fatal(err)
+	}
+	v.call(v.user, http.MethodGet, coachBriefPath+"?day="+v.key(0), nil, http.StatusForbidden, nil)
+	const earlierPolicy = "2026-12-08"
+	v.handler.beta.PrivacyPolicyVersion = earlierPolicy
+	if err := v.st.GrantConsent(t.Context(), v.user, earlierPolicy, nil); err != nil {
 		t.Fatal(err)
 	}
 	out := v.brief()

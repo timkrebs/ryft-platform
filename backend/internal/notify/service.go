@@ -299,12 +299,19 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 	return s.deliverClaimed(ctx, r, category, day, pushType, nil, build)
 }
 
-// deliverClaimed sends for a claim made by the caller. gate, when set, is asked after each device's
-// binding read and before each resend, and says whether the send may still go (see sendAll); a delivery
-// the gate stopped without any device accepting the push gives the claim back.
-func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, category, day, pushType string, gate func() bool,
+// deliverClaimed sends for a claim made by the caller and settles the claim from
+// the outcome. Without a gate (D429) every device holds its binding row in
+// sendAll's check until APNs answers. With one (D424) the transport holds the
+// grant lock and binding row together until APNs answers. A withdrawn grant
+// (store.ErrConsentRequired) erased the claim: it is left alone, so a claim made
+// under a new grant survives. A time hold that stopped every device gives an
+// undelivered claim back.
+func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, category, day, pushType string, gate *writeGate,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) error {
 	accepted, lastErr, held := s.sendAll(ctx, r, category, pushType, false, gate, build)
+	if errors.Is(lastErr, store.ErrConsentRequired) {
+		return nil
+	}
 	// Release on a send error, including a failed payload stamp, when nothing was delivered.
 	// A final APNs refusal alone keeps the claim, including for guardrails (D361).
 	if accepted == 0 && lastErr != nil {
@@ -340,7 +347,7 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 	return nil
 }
 
-// sendAll checks the live push flag for each request and resend (D416), builds
+// sendAll checks the live push flag (D416), builds
 // the push per device language, and drops tokens APNs reports as gone. It
 // reports how many devices took the push and the last error, including stamping
 // failures. Each submission holds a shared lock on the loaded binding until APNs
@@ -348,14 +355,22 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 // check on a resend and before recording delivery or pruning a token. Changed
 // bindings are skipped. Busy and unreadable bindings are skipped and may be retried.
 // One pool slot covers all holds in the delivery, including resends. Without a slot
-// the delivery defers before it touches any device.
+// the delivery defers before it touches any device. retryServerErrors makes a
+// 429 or 5xx from APNs the returned error, so the caller can retry.
 //
-// gate, when set, runs after each of those binding reads, so after the last blocking call before APNs: the
-// guardrail's quiet hours and local day (guardrailMayGo) are read there. A device it stops is no failure: not
-// an error, not retried, not logged, and its token stays. Once it said no it is not asked again. held reports
-// that it stopped a device and no device accepted the push, so the caller gives its claim back: a device APNs
-// only answered (410 for a stale token, a final refusal) is no delivery, and nobody was alerted.
-func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pushType string, retryServerErrors bool, gate func() bool,
+// Without a gate, check reads the flag and takes the row hold (D429). With a
+// gate, each BeforeWrite uses one transaction inside the slot (D424). It takes
+// the grant lock, checks the time window, holds the row, reads the live flag,
+// and checks the time window again. Both locks stay held until APNs answers or
+// the transport fails. Both are given back before a retry or resend.
+//
+// A changed grant (store.ErrConsentRequired) stops delivery without recording or releasing a claim.
+// A hold for time keeps the token and counts as no failure. Once the time gate holds a send it is
+// not asked again. held reports that it stopped a device and no device accepted the push, so the
+// caller gives its claim back: a device APNs only answered (410 for a stale token, a final refusal)
+// is no delivery, and nobody was alerted (D423).
+func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pushType string, retryServerErrors bool,
+	gate *writeGate,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) (accepted int, lastErr error, held bool) {
 	if len(r.Tokens) == 0 {
 		return 0, nil, false
@@ -383,26 +398,52 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			if stopped {
 				return errGated
 			}
+			if gate != nil {
+				return nil // BeforeWrite checks the grant, binding and flag together (D424).
+			}
 			if pushErr == nil {
 				pushErr = s.checkPushFlag(ctx, category)
 			}
 			if pushErr != nil {
 				return pushErr
 			}
-			hold, err := s.St.HoldPushBinding(ctx, r.ID, t)
-			if errors.Is(err, store.ErrPushBindingChanged) {
-				return errBindingChanged
-			}
-			if err != nil {
-				return bindingReadError{err}
-			}
-			release = hold
-			if gate != nil && !gate() {
-				stopped = true
+			var err error
+			release, err = s.St.HoldPushBinding(ctx, r.ID, t)
+			return pushBindingError(err)
+		}
+		var beforeWrite func(context.Context) (func(), error)
+		if gate != nil {
+			beforeWrite = func(ctx context.Context) (func(), error) {
+				// A transport retry gives back the previous transaction before taking either lock.
 				releaseBinding()
-				return errGated
+				hold, enabled, err := s.CoachStore.HoldGuardedPushBinding(ctx, r.ID, t, gate.grant, func() error {
+					if !gate.mayGo() {
+						return errGated
+					}
+					return nil
+				})
+				switch {
+				case errors.Is(err, store.ErrConsentRequired):
+					count(category, "stale")
+					return nil, err
+				case errors.Is(err, errGated):
+					return nil, err
+				case errors.Is(err, store.ErrPushFlagRead):
+					return nil, s.pushFlagResult(ctx, category, false, err)
+				case err != nil:
+					return nil, pushBindingError(err)
+				}
+				release = hold
+				if err := s.pushFlagResult(ctx, category, enabled, nil); err != nil {
+					releaseBinding()
+					return nil, err
+				}
+				if !gate.mayGo() { // the row and flag reads can take time
+					releaseBinding()
+					return nil, errGated
+				}
+				return func() {}, nil // Send owns the hold through the APNs response.
 			}
-			return nil
 		}
 		var res apns.Result
 		err := check(ctx)
@@ -413,16 +454,25 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				releaseBinding()
 			} else {
 				res, err = s.apns.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
-					Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check})
+					Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check, BeforeWrite: beforeWrite})
 				releaseBinding()
-				label := "error"
 				if res.Status != 0 {
-					label = strconv.Itoa(res.Status)
+					metrics.APNsResponses.WithLabelValues(pushType, strconv.Itoa(res.Status)).Inc()
+				} else if !noRequestSent(err) { // a gate or binding refusal sent nothing: no response to count
+					metrics.APNsResponses.WithLabelValues(pushType, "error").Inc()
 				}
-				metrics.APNsResponses.WithLabelValues(pushType, label).Inc()
+				if errors.Is(err, errGated) {
+					stopped = true // the transport's gate held this send: it is not asked again
+				}
+				if gate != nil && (errors.Is(err, errPushDisabled) || errors.Is(err, errPushFlagRead)) {
+					stopped = true // the kill switch stops the rest of the delivery (D416)
+				}
 			}
 		}
 		if err != nil {
+			if errors.Is(err, store.ErrConsentRequired) {
+				return accepted, err, false
+			}
 			if errors.Is(err, errGated) || errors.Is(err, errPushDisabled) {
 				gated++
 				kept = append(kept, t)
@@ -483,15 +533,25 @@ var (
 func (s *Service) checkPushFlag(ctx context.Context, category string) error {
 	all, err := s.St.Flags(ctx)
 	if err != nil {
+		return s.pushFlagResult(ctx, category, false, err)
+	}
+	for _, flag := range all {
+		if flag.Key == model.FlagPushEnabled && !flag.Enabled {
+			return s.pushFlagResult(ctx, category, false, nil)
+		}
+	}
+	return nil
+}
+
+func (s *Service) pushFlagResult(ctx context.Context, category string, enabled bool, err error) error {
+	if err != nil {
 		count(category, "flag_error")
 		s.Log.WarnContext(logx.WithoutFields(ctx), "push flag unavailable", "category", categoryLabel(category))
 		return errPushFlagRead
 	}
-	for _, flag := range all {
-		if flag.Key == model.FlagPushEnabled && !flag.Enabled {
-			count(category, "disabled")
-			return errPushDisabled
-		}
+	if !enabled {
+		count(category, "disabled")
+		return errPushDisabled
 	}
 	return nil
 }
@@ -501,6 +561,13 @@ var errBindingChanged = errors.New("push binding changed")
 
 // errGated: sendAll's gate said the send may no longer go.
 var errGated = errors.New("send gated")
+
+// writeGate carries the admitting grant into the transport (D424). mayGo checks
+// quiet hours and local day after the grant lock and again after the row and flag reads.
+type writeGate struct {
+	grant *model.Consent
+	mayGo func() bool
+}
 
 // bindingSkipped logs err from a binding check and reports whether it says the
 // binding changed, so the device is skipped rather than retried. Any other
@@ -522,11 +589,29 @@ func (s *Service) bindingSkipped(ctx context.Context, category string, t model.P
 	return false
 }
 
+// noRequestSent says err is a refusal from the guarded write,
+// raised before any request went out: a real transport error is not.
+func noRequestSent(err error) bool {
+	var read bindingReadError
+	return errors.Is(err, errGated) || errors.Is(err, errBindingChanged) || errors.As(err, &read) ||
+		errors.Is(err, store.ErrConsentRequired) || errors.Is(err, errPushDisabled) || errors.Is(err, errPushFlagRead)
+}
+
 // bindingReadError is a binding the store could not read.
 type bindingReadError struct{ err error }
 
 func (e bindingReadError) Error() string { return "check push binding: " + e.err.Error() }
 func (e bindingReadError) Unwrap() error { return e.err }
+
+func pushBindingError(err error) error {
+	if errors.Is(err, store.ErrPushBindingChanged) {
+		return errBindingChanged
+	}
+	if err != nil {
+		return bindingReadError{err}
+	}
+	return nil
+}
 
 // RefreshEvery is the length of both silent refresh windows per account.
 // iOS budgets background pushes, and the app polls GET /v1/me/sync meanwhile (D92).

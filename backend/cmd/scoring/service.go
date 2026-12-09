@@ -21,7 +21,6 @@ import (
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
-	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -41,8 +40,7 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 		return app.Parts{}, errors.New("scoring needs the transport for its push routes")
 	}
 	st := store.New(d.Pool)
-	engine := scoring.NewEngine(st, d.Log)
-	engine.SetConsentMode(beta.Consent)
+	engine := scoringEngine(st, d.Log, beta)
 	pub := events.Publisher{Sender: d.Outbox}
 	enqueue := coachEnqueue(st, d.Outbox)
 	engine.OnScored(onScored(d.Log, enqueue))
@@ -63,8 +61,13 @@ func build(d app.Deps, beta config.Beta) (app.Parts, error) {
 	// The scoring pass first: the end-of-day sweep takes the account lock per (user, day) it has to
 	// mark, and must not use up the tick's budget before the pass has run.
 	return app.Parts{
-		Push:  []app.PushRoutes{push},
-		Ticks: []eventbus.Tick{{Name: "scoring pass", Run: passStep(pass)}, {Name: "coach due", Run: coachDue(st, model.CoachDecisionPolicyVersions, enqueue)}},
+		Push: []app.PushRoutes{push},
+		Ticks: []eventbus.Tick{{Name: "scoring pass", Run: passStep(pass)}, {Name: "coach due", Run: coachDue(st, func() []string {
+			if !st.CoachDecisionNames(beta.PrivacyPolicyVersion) {
+				return nil
+			}
+			return model.CoachDecisionPolicyVersions()
+		}, enqueue)}},
 	}, nil
 }
 

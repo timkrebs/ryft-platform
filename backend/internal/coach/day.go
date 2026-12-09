@@ -19,7 +19,8 @@ const dayLayout = time.DateOnly
 type Store interface {
 	Flags(context.Context) ([]model.FeatureFlag, error)
 	CoachSubject(context.Context, uuid.UUID) (model.User, error)
-	CoachBriefMorning(context.Context, uuid.UUID, string, string, bool) ([]model.DailyScore, map[string]int, error)
+	HealthGrantCurrent(context.Context, uuid.UUID, *model.Consent) (bool, error)
+	CoachBriefMorning(context.Context, uuid.UUID, string, string, bool, func(store.CheckinFacts) int) ([]model.DailyScore, map[string]int, error)
 	TrainingLoadStore
 	StatusStore
 	StoredNights(context.Context, uuid.UUID, string, string) ([]store.StoredNight, error)
@@ -88,8 +89,23 @@ type coachBriefInput struct {
 	previousDecision        *model.CoachDecision
 }
 
+// BriefGrantValid reports whether the account has granted the policy in force.
+func BriefGrantValid(grant *model.Consent, version string) bool {
+	return version != "" && grant != nil && grant.PolicyVersion == version
+}
+
 // Day assembles the requested day or selects a stale day for an implicit read.
 func (c Coach) Day(ctx context.Context, u model.User, all []model.FeatureFlag, day string, explicit bool) (Result, error) {
+	if !BriefGrantValid(u.Consent, c.Policy.Version) {
+		return Result{}, store.ErrConsentRequired
+	}
+	current, err := c.St.HealthGrantCurrent(ctx, u.ID, u.Consent)
+	if err != nil {
+		return Result{}, err
+	}
+	if !current {
+		return Result{}, store.ErrConsentRequired
+	}
 	loc, err := Location(u.TZ)
 	if err != nil {
 		return Result{}, err
@@ -104,7 +120,7 @@ func (c Coach) Day(ctx context.Context, u model.User, all []model.FeatureFlag, d
 	}
 	from := start.Format(dayLayout)
 	// One snapshot: a check-in is hidden by a wearable night of its day, so scores and check-ins must agree.
-	rows, checkins, err := c.St.CoachBriefMorning(ctx, u.ID, from, day, checkinsOn)
+	rows, checkins, err := c.St.CoachBriefMorning(ctx, u.ID, from, day, checkinsOn, scoring.CheckinRecoveryWithoutN2R)
 	if err != nil {
 		return Result{}, err
 	}

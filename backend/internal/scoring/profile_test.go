@@ -150,7 +150,7 @@ func TestStrainSexNeedsSexInStrainConsent(t *testing.T) {
 	}
 	for _, version := range append(published, "2026-10-26", "2026-11-28", "2026-12-01") {
 		t.Run("published "+version, func(t *testing.T) {
-			sex := StrainSex(model.User{Sex: female, Consent: &model.Consent{PolicyVersion: version}})
+			sex := StrainSex(model.User{Sex: female, Consent: &model.Consent{PolicyVersion: version}}, version)
 			if sex != nil {
 				t.Fatalf("StrainSex read the sex under %s, which no published text names for Strain", version)
 			}
@@ -158,7 +158,7 @@ func TestStrainSexNeedsSexInStrainConsent(t *testing.T) {
 		})
 	}
 	t.Run("no consent", func(t *testing.T) {
-		score(t, StrainSex(model.User{Sex: female}), 14.9, 123.1)
+		score(t, StrainSex(model.User{Sex: female}, "2026-12-17"), 14.9, 123.1)
 	})
 
 	// The open path, for the day a policy names it: the naming list is injected.
@@ -186,5 +186,57 @@ func TestStrainSexNeedsSexInStrainConsent(t *testing.T) {
 			}
 			score(t, sex, tc.strain, tc.rated)
 		})
+	}
+}
+
+func TestEnginePolicyRollbackRescoresWithoutProfileSex(t *testing.T) {
+	st, engine, user := engineStore(t)
+	ctx := t.Context()
+	const day = "2026-12-06"
+	const draft = "2026-12-17"
+	st.PrivacyPolicyVersion = "2026-12-08"
+	if err := st.GrantConsent(ctx, user, draft, nil); err != nil {
+		t.Fatal(err)
+	}
+	first, _ := time.Parse(time.DateOnly, day)
+	seedSpan(t, st, user, first, 1)
+	for i := range 60 {
+		addSamples(t, st, user, day, model.SampleHeartRate, "count/min", 150, 12*time.Hour+time.Duration(i)*time.Minute)
+	}
+	score := func() float64 {
+		t.Helper()
+		row := scoresByDay(t, st, user, day, day)[day]
+		if row.Strain == nil || *row.Strain == 0 {
+			t.Fatal("fixture did not produce heart-rate Strain")
+		}
+		return *row.Strain
+	}
+	rescore := func() float64 {
+		t.Helper()
+		if err := engine.ComputeRangeChunk(ctx, user, day, day); err != nil {
+			t.Fatal(err)
+		}
+		return score()
+	}
+	neutral := rescore()
+	var patch model.UserPatch
+	if err := json.Unmarshal([]byte(`{"sex":"female"}`), &patch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateUser(ctx, user, patch, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.ComputeDays(ctx, user, []string{day}); err != nil {
+		t.Fatal(err)
+	}
+	if score() != neutral {
+		t.Error("profile sex changed event scoring under the serving policy")
+	}
+	if rolledBack := rescore(); rolledBack != neutral {
+		t.Error("profile sex changed the rescore under the serving policy")
+	}
+	st.PrivacyPolicyVersion = draft
+	if rescore() == neutral {
+		t.Error("fixture did not exercise sex weighting when the draft was in force")
 	}
 }

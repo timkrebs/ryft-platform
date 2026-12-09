@@ -2,7 +2,7 @@
 // The privacy policy on the site and PRIVACY_POLICY_VERSION in deploy/run/config.env (this
 // repository; the published version, its home on Cloud Run) must be the same date: consent is
 // recorded against that version, so content/legal/en/privacy/<version>.mdx must exist and be
-// the newest, every version in content/legal/privacy-versions.json must keep its page, and the
+// the newest published page, every version in content/legal/privacy-versions.json must keep its page, and the
 // local stack's docker-compose.yml must agree with it (lib/policy.mjs, checkPolicy). Warns by
 // default; --strict fails (CI, in the manifests job).
 // Node built-ins only, so it runs from the repository root without `npm ci`:

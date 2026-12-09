@@ -365,7 +365,7 @@ func TestRecoveryCheckinPersonalBlendAndRescoring(t *testing.T) {
 // The reported bedtime moves the day before's N2R at once (D293): its late-meal penalty, bedtime_source and the
 // check-in's n2r_bedtime_applied; a measured sleep start beats it; the delete and the flag put it back.
 func TestRecoveryCheckinBedtimeFeedsYesterdaysN2R(t *testing.T) {
-	rr := newRecoveryRig(t)
+	rr := newRecoveryRig(t, useNutritionPilotPolicy)
 	rr.now = time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
 	a := rr.user()
 	rr.flags([]uuid.UUID{a}, []uuid.UUID{a})
@@ -661,7 +661,7 @@ func (rr *recoveryRig) briefing(user uuid.UUID) model.CoachingBriefing {
 // 60 minutes at RPE 8 with no heart rate is 151 (sex unspecified), 143 male, 157 female of coaching load; heart rate
 // wins and the rating only shows; the flag off or the rating deleted takes it away.
 func TestRatedWorkoutCountsInTheCoachingLoad(t *testing.T) {
-	rr := newRecoveryRig(t)
+	rr := newRecoveryRig(t, useNutritionPilotPolicy)
 	ctx := context.Background()
 	a := rr.user()
 	rr.flags([]uuid.UUID{a}, []uuid.UUID{a})
@@ -676,9 +676,8 @@ func TestRatedWorkoutCountsInTheCoachingLoad(t *testing.T) {
 		t.Fatalf("an unrated workout without heart rate has no load: %v", got)
 	}
 	rr.call(a, http.MethodPut, "/v1/workouts/"+hk.ID.String()+"/rpe", map[string]any{"session_rpe": 8}, 200, nil)
-	// No published policy names sex for Strain, so every profile sex takes the midpoint (D357, RFT-204); the
-	// sex-specific path under a naming policy is pinned in store's TestCoachingProfileSexRequiresNamingConsent.
-	for sex, want := range map[string]float64{"unspecified": 151, "male": 151, "female": 151} {
+	// The named coaching grant covers sex-based load, with the midpoint for an unspecified sex.
+	for sex, want := range map[string]float64{"unspecified": 151, "male": 143, "female": 157} {
 		rr.call(a, http.MethodPut, nutritionPrefix+"/n2r/profile", model.N2RProfile{Sex: sex, BodyMassKG: 70, ExpectedBedtime: "23:15"}, 200, nil)
 		if got := acute(); math.Round(got) != want {
 			t.Errorf("sex %s: acute load %v, want %v", sex, got, want)
@@ -722,7 +721,7 @@ func TestRatedWorkoutCountsInTheCoachingLoad(t *testing.T) {
 // the journal of the day before explains a drop and the wake day does not; soreness only adds its reason; the neutral
 // readiness_display and recovery are in the briefing; the flag off gives the briefing of an account without a check-in.
 func TestBriefingReadinessFromACheckin(t *testing.T) {
-	rr := newRecoveryRig(t)
+	rr := newRecoveryRig(t, useNutritionPilotPolicy)
 	ctx := context.Background()
 	a, b := rr.user(), rr.user()
 	rr.flags([]uuid.UUID{a, b}, []uuid.UUID{a})

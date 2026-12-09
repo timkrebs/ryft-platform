@@ -413,7 +413,7 @@ func TestSyncReplacementWithBadOffsetSurvivesItsDeletion(t *testing.T) {
 // invalid under the generic per-kind key only (Codex #286).
 func TestSyncOutOfRangeBodyMassLogsNothingWeightSpecific(t *testing.T) {
 	e := newDelEnv(t)
-	pilot := e.newUser()
+	pilot := grantNutritionPilot(t, e, e.newUser())
 	if _, _, err := e.st.PutFlag(context.Background(), model.FeatureFlag{Key: model.FlagNutrition, Enabled: true,
 		AllowUserIDs: []uuid.UUID{pilot.ID}}); err != nil {
 		t.Fatal(err)

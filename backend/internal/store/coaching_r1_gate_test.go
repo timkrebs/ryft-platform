@@ -25,7 +25,7 @@ func TestCoachingStrainOnlyConsentStaysSexNeutral(t *testing.T) {
 	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
 	plan := func(sex string) model.CoachingPlan {
 		t.Helper()
-		if _, err := st.PutN2RProfile(ctx, user, model.N2RProfile{BodyMassKG: 70, Sex: sex}); err != nil {
+		if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, Sex: sex}); err != nil {
 			t.Fatal(err)
 		}
 		b, err := st.CoachingBriefing(ctx, user, now)
@@ -46,6 +46,7 @@ func TestCoachingStrainOnlyConsentStaysSexNeutral(t *testing.T) {
 	// A coaching list that names another version than the granted one (the Strain-only case, as far as the store can
 	// tell: it never sees the Strain list) stays neutral; the grant that is named switches it on.
 	const strainOnly, named = "2026-12-01", "2027-01-15"
+	st.PrivacyPolicyVersion = named
 	old := coachingNamesSex
 	coachingNamesSex = func(version string) bool { return version == named }
 	t.Cleanup(func() { coachingNamesSex = old })
@@ -61,6 +62,37 @@ func TestCoachingStrainOnlyConsentStaysSexNeutral(t *testing.T) {
 	}
 	if male := plan("male"); male.EnergyKcal <= neutral.EnergyKcal {
 		t.Errorf("a grant the coaching list names: male energy %g, want above the neutral %g", male.EnergyKcal, neutral.EnergyKcal)
+	}
+}
+
+func TestCoachingPolicyRollbackKeepsSexNeutral(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := t.Context()
+	now := utc("2026-11-20T12:00:00Z")
+	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
+	const draft = "2026-12-17"
+	if err := st.GrantConsent(ctx, user, draft, nil); err != nil {
+		t.Fatal(err)
+	}
+	st.PrivacyPolicyVersion = "2026-12-08"
+	plan := func(sex string) model.CoachingPlan {
+		t.Helper()
+		if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, Sex: sex}); err != nil {
+			t.Fatal(err)
+		}
+		b, err := st.CoachingBriefing(ctx, user, now)
+		if err != nil || b.Plan == nil {
+			t.Fatalf("coaching plan unavailable: %v", err)
+		}
+		return *b.Plan
+	}
+	neutral := plan("unspecified")
+	if male := plan("male"); !reflect.DeepEqual(male, neutral) {
+		t.Error("profile sex changed coaching under the serving policy")
+	}
+	st.PrivacyPolicyVersion = draft
+	if male := plan("male"); male.EnergyKcal <= neutral.EnergyKcal {
+		t.Error("fixture did not exercise sex weighting when the draft was in force")
 	}
 }
 

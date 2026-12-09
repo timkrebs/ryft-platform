@@ -288,6 +288,14 @@ func TestRecoveryStatusSuggestsTimes(t *testing.T) {
 	st, pool := testStore(t)
 	ctx := context.Background()
 	u := recoveryUserUTC(t, st, pool)
+	const policy = "2026-12-17"
+	st.PrivacyPolicyVersion = policy
+	if err := st.GrantConsent(ctx, u, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{u}}); err != nil {
+		t.Fatal(err)
+	}
 	now := utc("2026-11-26T10:00:00Z")
 	status := func() model.RecoveryStatus {
 		t.Helper()
@@ -733,7 +741,7 @@ func TestStoredN2RNightIgnoresACheckinBedtime(t *testing.T) {
 	if _, err := root.Exec(ctx, `ALTER TABLE daily_scores ADD COLUMN IF NOT EXISTS hrv_metric text`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutN2RProfile(ctx, a, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
+	if _, err := st.PutN2RProfile(ctx, a, nil, model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.GrantConsent(ctx, a, policy, nil); err != nil {

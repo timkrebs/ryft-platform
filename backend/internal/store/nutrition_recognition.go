@@ -79,7 +79,7 @@ func RequireRecognitionHealth(ctx context.Context, tx pgx.Tx, user uuid.UUID, ve
 	if err != nil {
 		return err
 	}
-	if NutritionPilotGrant(current, version) == nil {
+	if current == nil || current.PolicyVersion != version {
 		return ErrConsentRequired
 	}
 	return nil

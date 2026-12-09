@@ -52,8 +52,8 @@ func spec() app.Spec {
 		Name:       "scoring",
 		Outbox:     app.EventOutbox, // what scoring tells notify goes through the outbox (D101), flushed inline (D219)
 		TickBudget: tickBudget,
-		// Only the consent mode; scoring needs no policy version (any recorded one
-		// counts, D78), so no RequirePolicy here.
+		// Any recorded grant allows general scoring (D78). A missing serving
+		// policy closes inputs that require a named use.
 		Load: func(log *slog.Logger) (err error) {
 			if beta, err = config.LoadBeta(); err != nil {
 				return app.ConfigError{Msg: "beta config", Err: err}

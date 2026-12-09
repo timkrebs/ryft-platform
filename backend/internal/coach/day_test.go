@@ -17,7 +17,7 @@ import (
 const (
 	testToday     = "2027-01-18"
 	testYesterday = "2027-01-17"
-	testVersion   = "v1"
+	testVersion   = "2026-12-17"
 )
 
 var testUser = uuid.MustParse("00000000-0000-4000-8000-000000000001")
@@ -133,17 +133,26 @@ func TestDayNutritionPilotCheck(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		policy      string
+		grant       string
 		wantConsent bool
 	}{
-		{"policy version in force matches the grant", testVersion, true},
-		{"no policy version in force fails closed", "", false},
-		{"grant is for another version", "v2", false},
+		{"policy version in force matches the grant", testVersion, testVersion, true},
+		{"current policy does not name the pilot", "2026-12-08", "2026-12-08", false},
+		{"no policy version in force fails closed", "", testVersion, false},
+		{"grant is for another version", "2026-12-08", testVersion, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, st := dayFixture()
 			c.Policy.Version = tc.policy
+			st.subject.Consent.PolicyVersion = tc.grant
 			out, err := c.Day(context.Background(), st.subject, st.flags, testToday, true)
+			if tc.policy != tc.grant {
+				if !errors.Is(err, store.ErrConsentRequired) || len(st.morning) != 0 || len(st.nutritionArgs) != 0 {
+					t.Fatalf("invalid health grant reached the brief: %+v, %v", out.Brief, err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -184,11 +193,8 @@ func TestDayUserWithoutAnyConsentFailsClosed(t *testing.T) {
 	c, st := dayFixture()
 	st.subject.Consent = nil
 	out, err := c.Day(context.Background(), st.subject, st.flags, testToday, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out.Brief.Fuel != nil || !slices.Contains(out.Brief.Setup.Missing, "consent") || out.NutritionGrant != nil {
-		t.Fatalf("a user with no consent was served Nutrition fields: %+v", out.Brief)
+	if !errors.Is(err, store.ErrConsentRequired) || out.Brief.Fuel != nil || out.NutritionGrant != nil || len(st.morning) != 0 {
+		t.Fatalf("a user with no consent reached the brief: %+v, %v", out.Brief, err)
 	}
 	if len(st.periodsArgs) != 0 || len(st.decisionDays) != 0 {
 		t.Fatal("status periods or the decision log were read without a consent")
@@ -199,18 +205,21 @@ func TestDayYesterdayStanceNeedsTheLogNamedInTheGrantAndTheNutritionCheck(t *tes
 	t.Parallel()
 	for _, tc := range []struct {
 		name     string
-		change   func(*Coach)
+		change   func(*Coach, *fakeStore)
 		wantRead bool
 	}{
-		{"grant names the log", func(*Coach) {}, true},
-		{"no log policy at all", func(c *Coach) { c.Policy.NamesLog = nil }, false},
-		{"grant does not name the log", func(c *Coach) { c.Policy.NamesLog = versionIs("other") }, false},
-		{"nutrition check fails", func(c *Coach) { c.Policy.Version = "" }, false},
+		{"grant names the log", func(*Coach, *fakeStore) {}, true},
+		{"no log policy at all", func(c *Coach, _ *fakeStore) { c.Policy.NamesLog = nil }, false},
+		{"grant does not name the log", func(c *Coach, _ *fakeStore) { c.Policy.NamesLog = versionIs("other") }, false},
+		{"nutrition check fails", func(c *Coach, st *fakeStore) {
+			c.Policy.Version = "2026-12-08"
+			st.subject.Consent.PolicyVersion = c.Policy.Version
+		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			c, st := dayFixture()
-			tc.change(&c)
+			tc.change(&c, st)
 			out, err := c.Day(context.Background(), st.subject, st.flags, testToday, true)
 			if err != nil {
 				t.Fatal(err)

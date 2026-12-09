@@ -559,7 +559,7 @@ func (s *Store) HydrationSweat(ctx context.Context, user uuid.UUID, days []model
 		for i := range days {
 			budgets[i].LocalDate = days[i].LocalDate
 		}
-		if err := addN2RDaysForProfile(ctx, tx, user, *profile, budgets, now); err != nil {
+		if err := addN2RDaysForProfile(ctx, tx, user, *profile, budgets, now, policy); err != nil {
 			return err
 		}
 		loss = make([]int, len(budgets))

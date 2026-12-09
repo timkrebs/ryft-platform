@@ -149,6 +149,84 @@ the lawyer's items are listed in the PR, not in the text. The version joins
 2026-12-01 (connections unchanged). The German draft moves to 2026-12-08. Before the merge, the smoke account's
 consent moves forward (OPERATIONS.md → `consent_smoke_account.sql`).
 
+**2026-12-17 (D421, web D29): public beta draft, prepared 2026-12-08.** EN and DE have draft permalinks with
+no effective date. `/privacy` and the running consent version stay 2026-12-08. §3 completes F16 (check-in
+bedtime for N2R and check-in readiness for coaching), names GPS, live Bluetooth heart rate, tracker setup,
+training import exercises, hydration and sex for Strain. §4 names the Garmin connection. §§4a–4e cover the
+correction memory, Plus purchase history, the Nutrition pilot and sex as a coaching input, the daily brief,
+athlete status, decision history, guardrail notification and separate AI coach note. §§5, 6, 8, 9 and 13 carry
+the corresponding bases, recipients, retention, rights and change line. §7 keeps the Quick log event and names the
+beta's opt-in analytics events (meal photo, hydration, coach, opened notifications, morning check-in, Plus, onboarding
+step results, the new screens; the owner's approval of 2026-12-08). §§6–8 say PostHog deletes events after at most
+12 months, currently after 30 days (the owner checked the plan on 2026-12-08).
+The naming lists and the draft are in D421. An answer by disclosure below records what the notice says.
+Contract checks, implementation checks and counsel's legal judgments stay open where listed.
+
+| Item | Answer by disclosure or open |
+| --- | --- |
+| U1 | Open. Controller's legal identity and service address. |
+| U2 | Open. DPO assessment. |
+| U3 | Answered by disclosure in 2026-12-17 §§4a, 4e, 5, 7 and 7a for the proposed bases and separate choices. Counsel's review of those bases remains open. |
+| U4 | Open. Competent supervisory authority. |
+| U5 | Open. Second contact channel. |
+| U6 | Open. Person responsible for site content. |
+| U7 | Answered by disclosure in 2026-12-17 §§3 and 6 for Google sign-in's availability and conditional data flow. App and Supabase setup, actual fields and role, and earlier email accounts remain open. |
+| U8 | Open. 2026-12-17 §§4 and 6 keep 2026-12-08's wording (Garmin delivers on the user's instruction under its own terms, not as RYFT's processor; Suunto only through Apple Health). D257 leaves Garmin's role to phase 2: the agreement and the role are counsel's. |
+| U9 | Open. App Attest device-storage basis under §25 TDDDG. §5 gives RYFT's GDPR basis. |
+| U10 | Answered by disclosure in 2026-12-17 §§4a, 4e, 6 and 7a for the stated cloud routes and transfer terms. Accepted DPAs, processor chains, transfer bases and Microsoft terms remain open as applicable. |
+| U11 | Open. Trace, auth and support retention and mailbox access. The earlier PostHog facts remain disclosed in §§6–8. |
+| U12 | Open. Support response-time decision. |
+| U13 | Open. App notification of amended terms. |
+| U14 | Open for the publish change. 2026-12-17 does not move the connection cutoff. |
+| U15 | Answered by disclosure in 2026-12-17 §§2, 4c–4e for the planned beta features and the separate note consent. Counsel's C2 questions, advance disclosure and language for Art. 9 consent remain open. |
+| P1 | Open. Support export steps. |
+| P2 | Open. Screenshot alt text. |
+| P3 | Open. Legacy email sign-up, login and reset screens. |
+| P4 | Open. Supabase documentation about email accounts. |
+| P5 | Open. Deletion test coverage. Actual retention and erasure are disclosed in §8. |
+| P6 | Answered by disclosure in 2026-12-17 §§4b, 8 and 9 for access on request and the account-data services. App export coverage remains open. |
+| P7 | The EN draft follows the 2026-11-27 rule. The proposed published-page marker guard remains open. |
+| P8 | Open. Garmin model attribution in the app and export. |
+
+Lawyer items 1–25 below use the numbering in
+[`pr-body.md`](../../docs/work/2026-12-07-privacy-meal-photo/pr-body.md). The accompanying
+[`review.md`](../../docs/work/2026-12-07-privacy-meal-photo/review.md) points are carried forward below.
+
+| Item | Answer by disclosure or open |
+| --- | --- |
+| 1 | Answered by disclosure in 2026-12-17 §§4a, 4e, 5 and 11. Counsel to confirm the consent design and adult cutoff. |
+| 2 | Answered by disclosure in 2026-12-17 §4a (photograph only the food). Sufficiency for third parties remains open. |
+| 3 | Open. Classification of recognised foods under Art. 9. |
+| 4 | Answered by disclosure in 2026-12-17 §§4a and 9 (records available at the time of the request). Review of Art. 15 scope remains open. |
+| 5 | Answered by disclosure in 2026-12-17 §§4a and 4e (AI labelling). Confirm Art. 50 compliance. |
+| 6 | Answered by disclosure in 2026-12-17 §§4a and 8 (confirmed meals stay after withdrawal). |
+| 7 | Answered by disclosure in 2026-12-17 §§4a and 6 for the meal-photo route and stated SCCs. Verify the DPA, transfer mechanism, assessment and consent coverage. |
+| 8 | Answered by disclosure in 2026-12-17 §4a for the stated API retention. Confirm current terms and the role for flagged content. |
+| 9 | Open. Processor due diligence, Art. 30 record and DPIA. |
+| 10 | Answered by disclosure in 2026-12-17 §4a as a description of Anthropic's terms. Counsel to confirm wording. |
+| 11 | Open. Anthropic contracting entity. |
+| 12 | Open. Binding language. The German front matter and existing marker record its draft status. |
+| 13 | Answered by disclosure in 2026-12-17 §§4a, 5 and 8 (per-account cost, proposed basis and period). Balancing and retention review remain open. |
+| 14 | Answered by disclosure in 2026-12-17 §§4b and 5 (proposed contract basis). Counsel review remains open. |
+| 15 | Answered by disclosure in 2026-12-17 §§4b and 9 (access to Plus purchase history). Art. 20 scope and app export remain open. |
+| 16 | Answered by disclosure in 2026-12-17 §§4b, 5 and 8 (60 days and proposed legitimate interest). Balancing remains open. |
+| 17 | Answered by disclosure in 2026-12-17 §§4b and 6 (Apple as seller and controller, status checks and order linking). Confirm scope under Apple's terms. |
+| 18 | Answered by disclosure in 2026-12-17 §§4b, 8 and 10 (operator grants, note and retention). Limits on note content remain open. |
+| 19 | Answered by disclosure in 2026-12-17 §§5 and 7a (separate crash-report opt-in and §25 basis). Counsel to confirm validity and the app's switch and pending-report behavior. |
+| 20 | Answered by disclosure in 2026-12-17 §§5 and 7a (server purpose and proposed legitimate interest). Balancing remains open. |
+| 21 | Answered by disclosure in 2026-12-17 §§6 and 7a for the stated DPF and SCC basis. Verify Sentry terms, certification and US metadata. |
+| 22 | Open. Sentry identifiability and Art. 11 rights. |
+| 23 | Answered by disclosure in 2026-12-17 §§7a and 8 for the stated 30-day ceiling. Verify the plan, contract and wording. |
+| 24 | Answered by disclosure in 2026-12-17 §§4b and 9 for access to operator grants. Counsel to confirm access to the internal note and its presentation. |
+| 25 | Answered by disclosure in 2026-12-17 §§3, 5, 6, 8, 9 and 12 (sticker and drink data, Apple Health, Firebase request, guide and account export). Counsel to review Art. 9, URL identifiability, wording and device permissions. |
+
+Additional open checks from the meal-photo review include the Sentry SDK's installation ID, sessions,
+breadcrumbs, pre-consent storage and device retention, the provider terms cited from excerpts, the deployed
+model and production flag settings, and App Store privacy answers for purchases and crash data. Verify the
+C2 request-record schedule, processor terms and training settings, the app's GPS and strap storage paths,
+the Garmin partner scope and terms, and the M12 setting default and small-count disclosure. The M12 rate
+table has no account identifier. Its threshold limits disclosure and does not establish legal anonymisation.
+
 ### Recognition memory and correction rates (D397–D406)
 
 **Lawyer item.** Does Art. 9 GDPR permit “Learn from my corrections” to default on for accounts with a

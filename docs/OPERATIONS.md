@@ -4353,8 +4353,8 @@ repeats both steps from the rows the first run left; an account whose nights sit
 another base then (D340).
 
 **Every account on GCP: a one-off Cloud Run job (D337).** `scoring rescore` runs as a Cloud Run job
-(`CLOUD_RUN_JOB`: no push identity, no `GCP_PROJECT`; `DATABASE_URL` and the password are all it
-reads) with the live scoring image, scoring's own service account and database role. The operator
+(`CLOUD_RUN_JOB`) with the live scoring image, serving policy, service account and database role.
+The job uses `PRIVACY_POLICY_VERSION` from the serving scoring revision to gate named processing. The operator
 creates it, runs it once and deletes it; nothing in git or Terraform keeps it. In zsh, from the
 repository root on an up-to-date main, after the deploy that should be rescored for:
 
@@ -4363,10 +4363,12 @@ P=ryftlab-prod R=europe-west1
 IMG=$(gcloud run services describe scoring --region=$R --project=$P --format='value(spec.template.spec.containers[0].image)')
 DBURL=$(gcloud run services describe scoring --region=$R --project=$P --format=json \
   | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="DATABASE_URL") | .value')   # no password in it
+POLICY=$(gcloud run services describe scoring --region=$R --project=$P --format=json \
+  | jq -r '.spec.template.spec.containers[0].env[] | select(.name=="PRIVACY_POLICY_VERSION") | .value')
 PWV=$(sed -n 's/.*name: db-password-scoring, key: "\([0-9]*\)".*/\1/p' deploy/run/scoring.yaml)  # the pinned version
 gcloud run jobs create rescore --region=$R --project=$P --image="$IMG" \
   --service-account=ryft-scoring@ryftlab-prod.iam.gserviceaccount.com \
-  --set-env-vars="^|^DATABASE_URL=$DBURL|LOG_LEVEL=info" \
+  --set-env-vars="^|^DATABASE_URL=$DBURL|PRIVACY_POLICY_VERSION=$POLICY|LOG_LEVEL=info" \
   --set-secrets="PGPASSWORD=db-password-scoring:$PWV" \
   --args=rescore,-days,455 --max-retries=0 --task-timeout=3600s --cpu=1 --memory=512Mi
 gcloud run jobs execute rescore --region=$R --project=$P --wait

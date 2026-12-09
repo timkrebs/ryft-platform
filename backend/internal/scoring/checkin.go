@@ -3,6 +3,10 @@ package scoring
 import (
 	"math"
 	"time"
+
+	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/periodization"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 // The morning check-in: a recovery estimate for a night without a wearable
@@ -289,3 +293,41 @@ func clampRating(v int) int { return min(checkinRatingMax, max(checkinRatingMin,
 func roundInt(v float64) int { return int(math.Round(v)) }
 
 func intPtr(v int) *int { return &v }
+
+// ScoreCheckinFacts scores a stored report and the history gathered for it.
+func ScoreCheckinFacts(f store.CheckinFacts) store.CheckinResult {
+	r := CheckinScore(checkinInput(f))
+	c := r.Components
+	return store.CheckinResult{
+		SleepDurationMin: r.SleepDurationMin,
+		RecoveryScore:    r.RecoveryScore,
+		Components: model.RecoveryComponents{Wellness: c.Wellness, WellnessAbsolute: c.WellnessAbsolute,
+			WellnessPersonal: c.WellnessPersonal, Duration: c.Duration, Regularity: c.Regularity, N2R: c.N2R},
+		AcuteDrop:    r.AcuteDrop,
+		DropReason:   r.DropReason,
+		Confounders:  periodization.CheckinConfounders(r.AcuteDrop, f.N2RTags, f.Journal, f.Report.Bedtime),
+		ModelVersion: CheckinModelVersion,
+	}
+}
+
+// CheckinRecoveryWithoutN2R uses only the report and its sleep and check-in
+// history. It computes the score before the optional N2R term is applied.
+func CheckinRecoveryWithoutN2R(f store.CheckinFacts) int {
+	f.N2R = nil
+	return CheckinScore(checkinInput(f)).RecoveryScore
+}
+
+func checkinInput(f store.CheckinFacts) CheckinInput {
+	in := CheckinInput{
+		Bedtime: f.Report.Bedtime, WakeTime: f.Report.WakeTime, TZOffsetSec: f.Report.TZOffsetSec,
+		Quality: f.Report.Quality, Freshness: f.Report.Freshness, Soreness: f.Report.Soreness,
+		SleepBaseMin: f.SleepBaseMin, SleepBaseSource: f.SleepBaseSource, N2R: f.N2R,
+	}
+	for _, p := range f.Prior {
+		in.Prior = append(in.Prior, CheckinRating{Quality: p[0], Freshness: p[1]})
+	}
+	for _, n := range f.PriorNights {
+		in.PriorMidpoints = append(in.PriorMidpoints, SleepMidpointMin(n.Bedtime, n.Wake, n.TZOffsetSec))
+	}
+	return in
+}

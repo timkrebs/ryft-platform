@@ -138,14 +138,29 @@ describe('privacy policy version check', () => {
     const r = checkPolicy({ siteRoot: site({ en: [V] }), repoRoot: repo('2026-11-01') });
     expect(r.problems.join('\n')).toMatch(/2026-11-01\.mdx is missing/);
     expect(r.problems.join('\n')).toMatch(
-      /newest en privacy policy is 2026-10-20, PRIVACY_POLICY_VERSION is 2026-11-01/,
+      /newest published en privacy policy is 2026-10-20, PRIVACY_POLICY_VERSION is 2026-11-01/,
     );
+  });
+
+  it('allows a newer English draft without moving the version in force', () => {
+    const draft = '2026-12-17';
+    const siteRoot = site({ en: [V, draft] });
+    writeFileSync(join(siteRoot, `content/legal/en/privacy/${draft}.mdx`), '---\nstatus: draft\n---\n');
+    expect(sitePolicyVersion(siteRoot)).toBe(V);
+    expect(checkPolicy({ siteRoot, repoRoot: repo(V) })).toMatchObject({ problems: [], warnings: [] });
+  });
+
+  it('rejects a newer English page with an invalid status', () => {
+    const draft = '2026-12-17';
+    const siteRoot = site({ en: [V, draft] });
+    writeFileSync(join(siteRoot, `content/legal/en/privacy/${draft}.mdx`), '---\nstatus: draft-extra\n---\n');
+    expect(checkPolicy({ siteRoot, repoRoot: repo(V) }).problems.join('\n')).toMatch(/2026-12-17.*status/);
   });
 
   it('fails when the site is ahead of config.env (a new text nobody consents to)', () => {
     const r = checkPolicy({ siteRoot: site({ en: [V, '2026-11-01'] }), repoRoot: repo(V) });
     expect(r.problems).toHaveLength(1);
-    expect(r.problems.join('\n')).toMatch(/newest en privacy policy is 2026-11-01/);
+    expect(r.problems.join('\n')).toMatch(/newest published en privacy policy is 2026-11-01/);
   });
 
   it('fails when deploy/run/config.env is missing, and checks nothing else', () => {
@@ -203,11 +218,9 @@ describe('privacy versions that users consented to', () => {
     expect(sitePolicyVersion(dir)).toBe(V);
   });
 
-  it('warns, but does not fail, while the consented page is a draft', () => {
+  it('fails while the configured policy is a draft', () => {
     const r = checkPolicy({ siteRoot: site({ en: [V] }, ['2026-10-20'], 'draft'), repoRoot: repo(V) });
-    expect(r.problems).toEqual([]);
-    expect(r.warnings).toHaveLength(1);
-    expect(r.warnings[0]).toMatch(/still a draft/);
+    expect(r.problems.join('\n')).toMatch(/2026-10-20.*status: published/);
   });
 
   it("fails when docker-compose.yml's version differs from deploy/run/config.env", () => {

@@ -34,7 +34,7 @@ func TestGoalProfileConditionalRequests(t *testing.T) {
 	const profile = `{"goal":"CYCLING_RACE","height_cm":178}`
 	const versionEcho = `{"goal":"CYCLING_RACE","height_cm":178,"version":"ignored"}`
 	now := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
-	rig := newNutritionRig(t, func(h *handler) {
+	rig := newNutritionRig(t, useNutritionPilotPolicy, func(h *handler) {
 		h.coachingClock = func() time.Time { return now }
 	})
 	user, noConsent := rig.account(), rig.account(true)
@@ -235,7 +235,7 @@ func TestGoalProfileDeleteRedactsConflictWithoutReadAccess(t *testing.T) {
 		{"n2r_consent_withdrawn", true, http.StatusForbidden},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newNutritionRig(t)
+			rig := newNutritionRig(t, useNutritionPilotPolicy)
 			ctx := t.Context()
 			user := rig.account()
 			flag := model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{user}}
@@ -280,16 +280,18 @@ func TestGoalProfileDeleteRedactsConflictWithoutReadAccess(t *testing.T) {
 	}
 }
 
+// The erasure (DELETE) takes no grant lock, so a withdrawal can commit while it waits for the profile row. A PUT
+// holds the grant lock across its transaction (D423), so a withdrawal waits for it instead: see
+// TestGoalProfileStalePutSerializesWithWithdrawal.
 func TestGoalProfileStaleDeleteRedactsAfterConcurrentConsentWithdrawal(t *testing.T) {
 	for _, tc := range []struct {
 		method string
 		body   string
 	}{
 		{http.MethodDelete, ""},
-		{http.MethodPut, goalProfileTestBody},
 	} {
 		t.Run(tc.method, func(t *testing.T) {
-			rig := newNutritionRig(t)
+			rig := newNutritionRig(t, useNutritionPilotPolicy)
 			user := rig.account()
 			flag := model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{user}}
 			if _, _, err := rig.st.PutFlag(t.Context(), flag); err != nil {
@@ -369,12 +371,164 @@ func TestGoalProfileStaleDeleteRedactsAfterConcurrentConsentWithdrawal(t *testin
 	}
 }
 
+// A stale PUT and a withdrawal are ordered by the grant lock (D423). A withdrawal that commits after admission
+// refuses the PUT with no current profile and no ETag. A withdrawal that starts while the PUT is in its
+// transaction waits for it. Either way the stored profile keeps its version.
+func TestGoalProfileStalePutSerializesWithWithdrawal(t *testing.T) {
+	setup := func(t *testing.T) (*nutritionRig, uuid.UUID, string, string) {
+		rig := newNutritionRig(t, useNutritionPilotPolicy)
+		user := rig.account()
+		flag := model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{user}}
+		if _, _, err := rig.st.PutFlag(t.Context(), flag); err != nil {
+			t.Fatal(err)
+		}
+		stale, current := goalProfileTestVersions(t, rig, user)
+		return rig, user, stale, current
+	}
+	preserved := func(t *testing.T, rig *nutritionRig, user uuid.UUID, current string) {
+		t.Helper()
+		if got, err := rig.st.CoachingGoal(t.Context(), user); err != nil || got == nil || strconv.Quote(got.Version) != current {
+			t.Fatalf("stale PUT did not preserve the profile version: %v", err)
+		}
+	}
+
+	t.Run("withdrawn after admission", func(t *testing.T) {
+		rig, user, stale, current := setup(t)
+		body := &beforePilotBody{Reader: strings.NewReader(goalProfileTestBody), before: func() {
+			if err := rig.st.RevokeConsent(t.Context(), user); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		req := httptest.NewRequest(http.MethodPut, goalProfileTestPath, body)
+		req.Header.Set("Authorization", "Bearer "+user.String())
+		req.Header.Set("If-Match", stale)
+		resp := httptest.NewRecorder()
+		rig.srv.ServeHTTP(resp, req)
+		if body.before != nil {
+			t.Fatal("request never reached body decoding after admission")
+		}
+		if resp.Code != http.StatusForbidden || errorCode(t, resp.Body.Bytes()) != model.CodeConsentRequired {
+			t.Fatalf("PUT after withdrawal: got %d, want 403 consent_required", resp.Code)
+		}
+		var out struct {
+			Current json.RawMessage `json:"current"`
+		}
+		if err := json.Unmarshal(resp.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if out.Current != nil || len(resp.Header().Values("ETag")) != 0 {
+			t.Error("refusal included current or an ETag after withdrawal")
+		}
+		preserved(t, rig, user, current)
+	})
+
+	t.Run("withdrawal waits for the PUT", func(t *testing.T) {
+		rig, user, stale, current := setup(t)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		tx, err := rig.pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		var blockerPID int32
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()
+			FROM nutrition.user_goal_profiles WHERE user_id=$1 FOR UPDATE`, user).Scan(&blockerPID); err != nil {
+			t.Fatal(err)
+		}
+		waitFor := func(what, query string, args ...any) {
+			t.Helper()
+			poll := time.NewTicker(10 * time.Millisecond)
+			defer poll.Stop()
+			for {
+				var waiting bool
+				if err := rig.pool.QueryRow(ctx, query, args...).Scan(&waiting); err != nil {
+					t.Fatalf("check %s: %v", what, err)
+				}
+				if waiting {
+					return
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatalf("%s: %v", what, ctx.Err())
+				case <-poll.C:
+				}
+			}
+		}
+
+		req := httptest.NewRequestWithContext(ctx, http.MethodPut, goalProfileTestPath, strings.NewReader(goalProfileTestBody))
+		req.Header.Set("Authorization", "Bearer "+user.String())
+		req.Header.Set("If-Match", stale)
+		put := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			resp := httptest.NewRecorder()
+			rig.srv.ServeHTTP(resp, req)
+			put <- resp
+		}()
+		waitFor("PUT waits for the profile row", `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock'
+				AND $1 = ANY(pg_blocking_pids(pid))
+				AND query LIKE '%FROM nutrition.user_goal_profiles%FOR UPDATE%')`, blockerPID)
+
+		withdraw := httptest.NewRequestWithContext(ctx, http.MethodDelete, "/v1/me/consent", nil)
+		withdraw.Header.Set("Authorization", "Bearer "+user.String())
+		withdrawn := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			resp := httptest.NewRecorder()
+			rig.srv.ServeHTTP(resp, withdraw)
+			withdrawn <- resp
+		}()
+		// The withdrawal queues on the grant lock behind the PUT's transaction, not behind the test's row lock.
+		waitFor("withdrawal waits for the PUT", `SELECT EXISTS (
+			SELECT 1 FROM pg_stat_activity w
+			WHERE w.datname = current_database() AND w.wait_event_type = 'Lock'
+				AND w.query LIKE '%pg_advisory_xact_lock(7419005%'
+				AND NOT ($1 = ANY(pg_blocking_pids(w.pid)))
+				AND EXISTS (SELECT 1 FROM pg_stat_activity p
+					WHERE p.pid = ANY(pg_blocking_pids(w.pid))
+						AND p.query LIKE '%FROM nutrition.user_goal_profiles%FOR UPDATE%'))`, blockerPID)
+		select {
+		case resp := <-withdrawn:
+			t.Fatalf("withdrawal returned %d while the PUT was in flight", resp.Code)
+		default:
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+
+		select {
+		case resp := <-put:
+			var body struct {
+				Code string `json:"code"`
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if resp.Code != http.StatusPreconditionFailed || body.Code != model.CodePreconditionFailed {
+				t.Fatalf("stale PUT: got %d with code %q, want the coded precondition failure", resp.Code, body.Code)
+			}
+		case <-ctx.Done():
+			t.Fatalf("PUT response after releasing the profile row: %v", ctx.Err())
+		}
+		select {
+		case resp := <-withdrawn:
+			if resp.Code != http.StatusNoContent {
+				t.Fatalf("withdraw consent: status %d", resp.Code)
+			}
+		case <-ctx.Done():
+			t.Fatalf("withdrawal after the PUT: %v", ctx.Err())
+		}
+		preserved(t, rig, user, current)
+	})
+}
+
 func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 11, 24, 15, 0, 0, 0, time.UTC)
 	const secret = "fixture-only-garmin-signing-key-at-least-32"
 	var h *handler
-	rig := newNutritionRig(t, func(handler *handler) {
+	rig := newNutritionRig(t, useNutritionPilotPolicy, func(handler *handler) {
 		h = handler
 		h.partners.secrets = map[string]string{"garmin": secret, "suunto": secret}
 		h.coachingClock = func() time.Time { return now }
@@ -491,18 +645,19 @@ func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 	var out model.CoachingBriefing
 	check(a, http.MethodGet, "/v1/coaching/daily-briefing", nil, 200, &out)
 	expected := energy.Workout(wearables.Workout{Provider: wearables.SuuntoFIT, Sport: "cycling", WorkKJ: 725, Start: start, End: start.Add(80 * time.Minute)},
-		// The profile says male, but no published policy names sex for Strain: coaching takes the neutral path (D357).
-		energy.Physiology{MassKG: 70, RMR: energy.MifflinStJeor(70, 178, 36, "unspecified")}).NetKcal
+		// The rig serves 2026-12-17 and the account consents to it, which names sex as a coaching input: the
+		// profile's male takes effect (D357, D423). Serving 2026-12-08 closes the pilot (TestAPIPolicyRollbackClosesDraftUses).
+		energy.Physiology{MassKG: 70, RMR: energy.MifflinStJeor(70, 178, 36, "male")}).NetKcal
 	if out.Plan == nil || out.Plan.SessionClass != periodization.Moderate || math.Abs(out.Plan.NetExercise-expected) > .00001 ||
 		out.N2R == nil || out.N2R.Budget.EnergyTarget != out.Plan.EnergyKcal || out.N2R.Budget.CarbTarget != out.Plan.CarbsG {
 		t.Fatalf("briefing: %+v plan: %+v expected exercise: %v", out, out.Plan, expected)
 	}
 	enabled := func(id uuid.UUID) bool { return id == a }
-	if err := rig.st.RefreshCoaching(ctx, now, nutritionPolicy, enabled); err != nil {
+	if err := rig.st.RefreshCoaching(ctx, now, nutritionPilotPolicy, enabled); err != nil {
 		t.Fatal(err)
 	}
 	now = now.AddDate(0, 0, 1)
-	if err := rig.st.RefreshCoaching(ctx, now, nutritionPolicy, enabled); err != nil {
+	if err := rig.st.RefreshCoaching(ctx, now, nutritionPilotPolicy, enabled); err != nil {
 		t.Fatal(err)
 	}
 	if err := rig.pool.QueryRow(ctx, `SELECT count(*) FROM nutrition.model_evaluation_logs WHERE user_id=$1 AND workout_source='SUUNTO_FIT'`, a).Scan(&n); err != nil || n != 1 {

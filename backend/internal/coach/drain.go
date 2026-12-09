@@ -22,6 +22,9 @@ type DecisionStore interface {
 // Drain treats the event as a nudge. The pending rows dictate the work and the
 // transaction that writes a result consumes its pending row.
 func (c Coach) Drain(ctx context.Context, st DecisionStore, user uuid.UUID, through string, all []model.FeatureFlag) error {
+	if c.Policy.NamesLog == nil || !c.Policy.NamesLog(c.Policy.Version) {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 40*time.Second)
 	defer cancel()
 	pending, err := st.CoachPending(ctx, user, through)
@@ -55,6 +58,9 @@ func (c Coach) Drain(ctx context.Context, st DecisionStore, user uuid.UUID, thro
 		out, ok := cache[day]
 		if !ok {
 			out, err = c.Day(ctx, subject, all, day, true)
+			if errors.Is(err, store.ErrConsentRequired) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}

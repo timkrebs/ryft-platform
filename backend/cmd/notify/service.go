@@ -78,6 +78,7 @@ func pushRoutes(tr *eventbus.Transport, handle func(context.Context, events.Noti
 // what it would have sent. A key that does not parse is a ConfigError under "apns".
 func newService(d app.Deps, push pushSettings) (*notify.Service, error) {
 	st := store.New(d.Pool)
+	st.PrivacyPolicyVersion = push.policy
 	svc := &notify.Service{St: st, Log: d.Log, Now: time.Now, CoachStore: st,
 		Coach: &coach.Coach{St: st, Now: time.Now, Policy: coach.Policy{
 			Version: push.policy, NamesStatus: model.NamesAthleteStatus, NamesLog: st.CoachDecisionNames,
