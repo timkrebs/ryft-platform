@@ -3,27 +3,29 @@ import { topics, ScoreArt } from './Art';
 export function AtlasControls() {
   return (
     <div className="atlas-console">
-      <div className="atlas-controls" role="group" aria-label="Choose a health topic">
-        {topics.map((topic) => (
-          <label key={topic.id} className={'topic-key theme-' + topic.id} title={topic.name}>
-            <input type="radio" name="atlas-topic" value={topic.id} aria-label={topic.name} />
-            <svg viewBox="-1 -1 7 7" aria-hidden="true">
-              <use href={'#motif-' + topic.id} />
-            </svg>
+      <div className="atlas-controls">
+        <div className="topic-options" role="radiogroup" aria-label="Choose a health topic">
+          <label className="cycle-control auto-choice" title="Rotate through all topics">
+            <input
+              type="radio"
+              name="atlas-topic"
+              value="auto"
+              defaultChecked
+              aria-label="Rotate through all topics"
+            />
+            <span aria-hidden="true">↻</span>
           </label>
-        ))}
-        <label className="cycle-control auto-choice" title="Play topic rotation">
-          <input
-            type="radio"
-            name="atlas-topic"
-            value="auto"
-            defaultChecked
-            aria-label="Play topic rotation"
-          />
-          ▶
-        </label>
+          {topics.map((topic) => (
+            <label key={topic.id} className={'topic-key theme-' + topic.id} title={topic.name}>
+              <input type="radio" name="atlas-topic" value={topic.id} aria-label={topic.name} />
+              <svg viewBox="-1 -1 7 7" aria-hidden="true">
+                <use href={'#motif-' + topic.id} />
+              </svg>
+            </label>
+          ))}
+        </div>
         <label className="cycle-control pause-choice" title="Pause topic rotation">
-          <input type="radio" name="atlas-topic" value="pause" aria-label="Pause topic rotation" />
+          <input type="checkbox" aria-label="Pause topic rotation" />
           <span aria-hidden="true">Ⅱ</span>
         </label>
       </div>
