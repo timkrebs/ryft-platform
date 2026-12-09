@@ -116,23 +116,6 @@ func TestGuardrailQuietHoursBeginBetweenClaimAndSend(t *testing.T) {
 	}
 }
 
-// bindingClockStore is the rig's notification store whose binding read takes time: once the guardrail's
-// claim exists, the read moves the service's clock to advanceTo (the last blocking call before APNs).
-type bindingClockStore struct {
-	*fakeStore
-	now       *time.Time
-	advanceTo time.Time
-	reads     int
-}
-
-func (f *bindingClockStore) HoldPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
-	if guardrailClaims(f.fakeStore) != 0 {
-		f.reads++
-		*f.now = f.advanceTo
-	}
-	return f.fakeStore.HoldPushBinding(ctx, user, token)
-}
-
 // expiringSender is APNs answering every alert with ExpiredProviderToken, as apns.Client.Send does: after the
 // first request (and during, the moment it is in flight) it asks BeforeResend and, only when that allows it,
 // sends once more. Both requests are recorded in the wrapped fake.
@@ -219,7 +202,7 @@ func TestGuardrailDispatchRequiresAdmittingGrant(t *testing.T) {
 	}
 }
 
-// X4 (Codex r2): the binding read is the last blocking call before APNs. Quiet hours (or midnight) that
+// X4: the binding read can delay the write to APNs. Quiet hours (or midnight) that
 // begin during it win: the post-claim check passed at 21:59:59, the read returns at 22:00:01, and nothing
 // goes to APNs; the claim goes back with its period. Without the clock jump the same read sends once and
 // keeps the claim.
@@ -237,12 +220,17 @@ func TestGuardrailQuietHoursBeginDuringBindingRead(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			now := time.Date(2027, 1, 18, 21, 59, 59, 0, time.UTC)
 			s, base, ap := quietNightRig(&now)
-			f := &bindingClockStore{fakeStore: base.claims, now: &now, advanceTo: c.advanceTo}
-			s.St = f
+			reads := 0
+			base.onGuardedStep = func(step string) {
+				if step == "row" {
+					reads++
+					now = c.advanceTo
+				}
+			}
 			if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}}); err != nil {
 				t.Fatal(err)
 			}
-			if f.reads == 0 {
+			if reads == 0 {
 				t.Fatal("the binding was never read after the claim, the test would pass vacuously")
 			}
 			if n := len(guardrailAlerts(ap)); n != c.pushes {

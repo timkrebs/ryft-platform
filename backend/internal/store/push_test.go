@@ -418,6 +418,134 @@ func TestHoldPushBindingIsShared(t *testing.T) {
 	defer second()
 }
 
+func TestGuardedPushBindingKeepsAConnectionForNotify(t *testing.T) {
+	st, pool, user, _ := pushAccounts(t)
+	ns := asPushRoleWithPoolSize(t, pool, "ryft_notify", 2)
+	setup := t.Context()
+	if err := st.GrantConsent(setup, user, "2026-12-17", nil); err != nil {
+		t.Fatal(err)
+	}
+	subject, err := ns.CoachSubject(setup, user)
+	if err != nil || subject.Consent == nil {
+		t.Fatalf("load admitting grant: %v", err)
+	}
+	phone := uuid.New()
+	if err := st.RegisterPushToken(setup, user, phone, model.PushRegistration{Token: hexToken(phone), Env: "sandbox", Locale: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded := onlyBinding(t, ns, user)
+	const claimedOn, observedOn = "2027-01-18", "2027-01-19"
+	if _, err := pool.Exec(setup, `INSERT INTO coach_guardrail_periods (user_id, claimed_on, seen_on)
+		VALUES ($1, $2::date, $2::date)`, user, claimedOn); err != nil {
+		t.Fatal(err)
+	}
+	setPush := func(enabled bool) {
+		t.Helper()
+		if _, _, err := st.PutFlag(setup, model.FeatureFlag{Key: model.FlagPushEnabled, Enabled: enabled}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setPush(true)
+	ctx, cancel := context.WithTimeout(setup, 2*time.Second) // all three calls must finish before the binding timeout
+	defer cancel()
+	releaseSlot, err := ns.PushBindingSlot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer releaseSlot()
+	acquire := func(ctx context.Context, wantEnabled bool) func() {
+		t.Helper()
+		release, enabled, err := ns.HoldGuardedPushBinding(ctx, user, loaded, subject.Consent, func() error { return nil })
+		if release != nil {
+			t.Cleanup(release)
+		}
+		if err != nil || release == nil || enabled != wantEnabled {
+			t.Fatalf("guarded binding: enabled = %v, want %v, err = %v", enabled, wantEnabled, err)
+		}
+		return release
+	}
+	release := acquire(ctx, true)
+	defer release()
+	if got := ns.pool.Stat().AcquiredConns(); got != 1 {
+		t.Fatalf("guarded acquisition uses %d connections, want one", got)
+	}
+	if _, err := ns.Flags(ctx); err != nil {
+		t.Fatalf("notify query during guarded hold: %v", err)
+	}
+
+	observed := make(chan error, 1)
+	go func() {
+		observed <- ns.ObserveGuardrailPeriod(ctx, user, GuardrailObservation{Day: observedOn}, subject.Consent)
+	}()
+	poll := time.NewTicker(10 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		var waiting bool
+		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+			WHERE datname=current_database() AND wait_event_type='Lock'
+			AND query LIKE 'SELECT pg_advisory_xact_lock(%')`).Scan(&waiting); err != nil {
+			t.Fatalf("look for observer: %v", err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case err := <-observed:
+			t.Fatalf("observer finished before release: %v", err)
+		case <-ctx.Done():
+			t.Fatal("observer never reached the grant lock")
+		case <-poll.C:
+		}
+	}
+	queried := make(chan error, 1)
+	go func() {
+		_, err := ns.Flags(ctx)
+		queried <- err
+	}()
+	roundTrip := time.NewTimer(300 * time.Millisecond)
+	defer roundTrip.Stop()
+	select {
+	case err := <-observed:
+		t.Fatalf("observer finished before release: %v", err)
+	case <-ctx.Done():
+		t.Fatal("guarded attempt exceeded its deadline")
+	case <-roundTrip.C:
+		release()
+	}
+	for _, done := range []struct {
+		name string
+		ch   <-chan error
+	}{{"observer", observed}, {"unrelated notify query", queried}} {
+		select {
+		case err := <-done.ch:
+			if err != nil {
+				t.Fatalf("%s: %v", done.name, err)
+			}
+		case <-ctx.Done():
+			t.Fatalf("%s missed the deadline", done.name)
+		}
+	}
+	var seenOn string
+	if err := pool.QueryRow(ctx, `SELECT seen_on::text FROM coach_guardrail_periods WHERE user_id=$1`, user).Scan(&seenOn); err != nil || seenOn != observedOn {
+		t.Fatalf("observer did not advance seen_on: %q, %v", seenOn, err)
+	}
+
+	setPush(false)
+	flagCtx, cancelFlag := context.WithTimeout(setup, 2*time.Second)
+	defer cancelFlag()
+	// Leave only one connection available for both the hold and the flag read.
+	spare, err := ns.pool.Acquire(flagCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spare.Release()
+	acquire(flagCtx, false)()
+	if err := st.DeleteFlag(flagCtx, model.FlagPushEnabled); err != nil {
+		t.Fatal(err)
+	}
+	acquire(flagCtx, true)()
+}
+
 func TestPushBindingSlotCapacity(t *testing.T) {
 	for _, tc := range []struct {
 		maxConns int32

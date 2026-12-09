@@ -17,8 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/model"
 )
@@ -67,22 +65,29 @@ func TestGuardrailWithdrawalDuringAPNsPreparation(t *testing.T) {
 	}
 }
 
-func TestGuardrailReleasesGrantAfterWriteBeforeAPNsResponse(t *testing.T) {
+func TestGuardrailHoldsGrantAndBindingUntilAPNsResponse(t *testing.T) {
 	now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
 	svc, st, _ := quietNightRig(&now)
-	lock := &recordedGuardrailPermit{coachPushData: st, acquired: make(chan struct{}), released: make(chan struct{})}
-	svc.CoachStore = lock
+	acquired, released := make(chan struct{}), make(chan struct{})
+	st.onGuardedStep = func(step string) {
+		switch step {
+		case "flag":
+			close(acquired)
+		case "transaction release":
+			close(released)
+		}
+	}
 	svc.apns = testGuardrailAPNs(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case <-lock.acquired:
+		case <-acquired:
 		default:
 			t.Error("APNs received a request without the grant lock")
 		}
 		_, _ = io.Copy(io.Discard, r.Body)
 		select {
-		case <-lock.released:
-		case <-time.After(time.Second):
-			t.Error("grant lock was held while waiting for the APNs response")
+		case <-released:
+			t.Error("the transaction was released before the APNs response")
+		case <-time.After(25 * time.Millisecond):
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -94,27 +99,10 @@ func TestGuardrailReleasesGrantAfterWriteBeforeAPNsResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	select {
-	case <-lock.released:
+	case <-released:
 	default:
 		t.Fatal("the guardrail never obtained and released the grant lock")
 	}
-}
-
-type recordedGuardrailPermit struct {
-	*coachPushData
-	acquired, released chan struct{}
-}
-
-func (s *recordedGuardrailPermit) LockHealthGrant(ctx context.Context, user uuid.UUID, grant *model.Consent) (func(), error) {
-	release, err := s.coachPushData.LockHealthGrant(ctx, user, grant)
-	if err != nil {
-		return nil, err
-	}
-	close(s.acquired)
-	return func() {
-		release()
-		close(s.released)
-	}, nil
 }
 
 func testGuardrailAPNs(t *testing.T, handler http.Handler) *apns.Client {

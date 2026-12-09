@@ -11,12 +11,13 @@
   correction counts as merged (#344, D405). Synced with main after #344, #346–#349: decisions renumbered from
   D418–D420, the push kill switch (D416) merged into the guardrail send path, and #350's binding hold (D429)
   ordered after the guardrail's grant lock, as deletion and merge order them (D424).
+- **Review fixes.** Each guarded attempt now takes one transaction inside the binding slot and reads the live
+  push flag there. The EN and DE drafts disclose the account identifier in all pushes, the cleanup cutoff for
+  correction contributions and the daily and monthly limits behind the photo-limit analytics outcome.
 - **Open.** Before publication: match the GPS, Bluetooth, C2, Garmin and M12 disclosures to the beta build, review
   the [legal checklist](../../web/docs/LEGAL_CHECKLIST.md), and add 2026-12-17 to the app's naming lists. The
-  publish steps are in D421. **Blocker for the publish PR:** a guarded push can take notify's whole two-connection
-  pool (D424 → Cost). Pick (a) or (b) there before 2026-12-17 goes into force. Until then the guardrail never runs.
-  Also before publication: #350 (D429) puts the account ID into every APNs payload, and §6's Apple bullet names only
-  the push token and the notification text.
+  publish steps are in D421. The PostgreSQL regression and smoke checks are pending CI. The Apple disclosure
+  for the published 2026-12-08 notice is drafted for the owner.
 - **Deploy.** The merge rolls the services with migration 0106 (deploy.yml's migrate job, then api, ingest,
   scoring, notify) and ships the site with the draft permalinks; nothing comes into force. The publish PR that
   moves `PRIVACY_POLICY_VERSION` to 2026-12-17 needs, before its merge, `scripts/sql/consent_smoke_account.sql`

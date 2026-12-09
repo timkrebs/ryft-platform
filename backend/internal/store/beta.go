@@ -83,31 +83,6 @@ func namedUse(serving string, names func(string) bool) func(string) bool {
 	return names
 }
 
-// LockHealthGrant holds the consent-mutation lock until release. Callers
-// acquire it only once an external write is ready to begin (D423).
-func (s *Store) LockHealthGrant(ctx context.Context, user uuid.UUID, grant *model.Consent) (release func(), err error) {
-	if grant == nil {
-		return nil, ErrConsentRequired
-	}
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return nil, err
-	}
-	release = func() {
-		end, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-		defer cancel()
-		_ = tx.Rollback(end)
-	}
-	if err := lockGrant(ctx, tx, user, grant); err != nil {
-		release()
-		if errors.Is(err, ErrHealthKitConsentChanged) {
-			return nil, ErrConsentRequired
-		}
-		return nil, err
-	}
-	return release, nil
-}
-
 // GrantConsent records the user's consent to policyVersion and makes it the current one, whatever happened since
 // the caller read the account: GrantConsentSeen without the revision check (tests, fixtures).
 func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string) error {

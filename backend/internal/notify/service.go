@@ -301,9 +301,8 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 
 // deliverClaimed sends for a claim made by the caller and settles the claim from
 // the outcome. Without a gate (D429) every device holds its binding row in
-// sendAll's check until APNs answers. With one (D423, D424) the transport takes
-// the gate's grant lock first and the binding row second, as account deletion
-// does, and holds the permit across the request write. A withdrawn grant
+// sendAll's check until APNs answers. With one (D424) the transport holds the
+// grant lock and binding row together until APNs answers. A withdrawn grant
 // (store.ErrConsentRequired) erased the claim: it is left alone, so a claim made
 // under a new grant survives. A time hold that stopped every device gives an
 // undelivered claim back.
@@ -348,7 +347,7 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 	return nil
 }
 
-// sendAll checks the live push flag for each request and resend (D416), builds
+// sendAll checks the live push flag (D416), builds
 // the push per device language, and drops tokens APNs reports as gone. It
 // reports how many devices took the push and the last error, including stamping
 // failures. Each submission holds a shared lock on the loaded binding until APNs
@@ -356,18 +355,14 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 // check on a resend and before recording delivery or pruning a token. Changed
 // bindings are skipped. Busy and unreadable bindings are skipped and may be retried.
 // One pool slot covers all holds in the delivery, including resends. Without a slot
-// the delivery defers before it touches any device. A guarded delivery also holds its grant
-// connection (the lock's permit) outside the slot (D424). retryServerErrors makes a 429
-// or 5xx from APNs the returned error, so the caller can retry.
+// the delivery defers before it touches any device. retryServerErrors makes a
+// 429 or 5xx from APNs the returned error, so the caller can retry.
 //
-// Lock order (D424): the guardrail's grant lock (the per-user lockApply) comes before the push_tokens
-// row, as in account deletion and merge. Without a gate, check takes the row hold (D429). With one,
-// check only reads the flag, and the BeforeWrite handed to the transport, on the send and on every
-// resend, first calls gate.lock (it takes the grant lock and checks the grant, quiet hours and local day),
-// then takes the row hold and asks gate.late, the clock once more, because the hold can take time; if
-// either fails the gate's permit goes back. The transport releases the permit after the request write,
-// the row hold is released after APNs answered, and on a resend before check runs again, so the hold
-// is never kept while the grant lock is waited for.
+// Without a gate, check reads the flag and takes the row hold (D429). With a
+// gate, each BeforeWrite uses one transaction inside the slot (D424). It takes
+// the grant lock, checks the time window, holds the row, reads the live flag,
+// and checks the time window again. Both locks stay held until APNs answers or
+// the transport fails. Both are given back before a retry or resend.
 //
 // A changed grant (store.ErrConsentRequired) stops delivery without recording or releasing a claim.
 // A hold for time keeps the token and counts as no failure. Once the time gate holds a send it is
@@ -398,22 +393,13 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				release = nil
 			}
 		}
-		// holdBinding takes the shared lock on this token's exact row and keeps it in release.
-		holdBinding := func(ctx context.Context) error {
-			hold, err := s.St.HoldPushBinding(ctx, r.ID, t)
-			if errors.Is(err, store.ErrPushBindingChanged) {
-				return errBindingChanged
-			}
-			if err != nil {
-				return bindingReadError{err}
-			}
-			release = hold
-			return nil
-		}
 		check := func(ctx context.Context) error {
 			releaseBinding() // On a resend, give back the connection before reading the flag.
 			if stopped {
 				return errGated
+			}
+			if gate != nil {
+				return nil // BeforeWrite checks the grant, binding and flag together (D424).
 			}
 			if pushErr == nil {
 				pushErr = s.checkPushFlag(ctx, category)
@@ -421,31 +407,42 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			if pushErr != nil {
 				return pushErr
 			}
-			if gate != nil {
-				return nil // the row is held after the gate's lock, in beforeWrite (D424)
-			}
-			return holdBinding(ctx)
+			var err error
+			release, err = s.St.HoldPushBinding(ctx, r.ID, t)
+			return pushBindingError(err)
 		}
 		var beforeWrite func(context.Context) (func(), error)
 		if gate != nil {
 			beforeWrite = func(ctx context.Context) (func(), error) {
-				// A transport retry comes back here with the row still held: give it back
-				// first, so the grant lock is never waited for while holding the row (D424).
+				// A transport retry gives back the previous transaction before taking either lock.
 				releaseBinding()
-				permit, err := gate.lock(ctx)
-				if err != nil {
+				hold, enabled, err := s.CoachStore.HoldGuardedPushBinding(ctx, r.ID, t, gate.grant, func() error {
+					if !gate.mayGo() {
+						return errGated
+					}
+					return nil
+				})
+				switch {
+				case errors.Is(err, store.ErrConsentRequired):
+					count(category, "stale")
 					return nil, err
-				}
-				if err := holdBinding(ctx); err != nil {
-					permit()
+				case errors.Is(err, errGated):
 					return nil, err
+				case errors.Is(err, store.ErrPushFlagRead):
+					return nil, s.pushFlagResult(ctx, category, false, err)
+				case err != nil:
+					return nil, pushBindingError(err)
 				}
-				if gate.late != nil && !gate.late() { // the hold took time: the clock is read once more
+				release = hold
+				if err := s.pushFlagResult(ctx, category, enabled, nil); err != nil {
 					releaseBinding()
-					permit()
+					return nil, err
+				}
+				if !gate.mayGo() { // the row and flag reads can take time
+					releaseBinding()
 					return nil, errGated
 				}
-				return permit, nil
+				return func() {}, nil // Send owns the hold through the APNs response.
 			}
 		}
 		var res apns.Result
@@ -466,6 +463,9 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				}
 				if errors.Is(err, errGated) {
 					stopped = true // the transport's gate held this send: it is not asked again
+				}
+				if gate != nil && (errors.Is(err, errPushDisabled) || errors.Is(err, errPushFlagRead)) {
+					stopped = true // the kill switch stops the rest of the delivery (D416)
 				}
 			}
 		}
@@ -533,15 +533,25 @@ var (
 func (s *Service) checkPushFlag(ctx context.Context, category string) error {
 	all, err := s.St.Flags(ctx)
 	if err != nil {
+		return s.pushFlagResult(ctx, category, false, err)
+	}
+	for _, flag := range all {
+		if flag.Key == model.FlagPushEnabled && !flag.Enabled {
+			return s.pushFlagResult(ctx, category, false, nil)
+		}
+	}
+	return nil
+}
+
+func (s *Service) pushFlagResult(ctx context.Context, category string, enabled bool, err error) error {
+	if err != nil {
 		count(category, "flag_error")
 		s.Log.WarnContext(logx.WithoutFields(ctx), "push flag unavailable", "category", categoryLabel(category))
 		return errPushFlagRead
 	}
-	for _, flag := range all {
-		if flag.Key == model.FlagPushEnabled && !flag.Enabled {
-			count(category, "disabled")
-			return errPushDisabled
-		}
+	if !enabled {
+		count(category, "disabled")
+		return errPushDisabled
 	}
 	return nil
 }
@@ -552,13 +562,11 @@ var errBindingChanged = errors.New("push binding changed")
 // errGated: sendAll's gate said the send may no longer go.
 var errGated = errors.New("send gated")
 
-// writeGate guards a guardrail send in the transport (D423, D424). lock takes the user's grant lock, checks
-// the admitting grant, the quiet hours and the local day, and returns the permit the transport releases
-// after the request write. late, when set, says whether the send may still go once the binding row is
-// held; that read comes after the lock and can take time.
+// writeGate carries the admitting grant into the transport (D424). mayGo checks
+// quiet hours and local day after the grant lock and again after the row and flag reads.
 type writeGate struct {
-	lock func(context.Context) (release func(), err error)
-	late func() bool
+	grant *model.Consent
+	mayGo func() bool
 }
 
 // bindingSkipped logs err from a binding check and reports whether it says the
@@ -581,12 +589,12 @@ func (s *Service) bindingSkipped(ctx context.Context, category string, t model.P
 	return false
 }
 
-// noRequestSent says err is a refusal from the guarded write (the gate, the grant or the binding hold),
+// noRequestSent says err is a refusal from the guarded write,
 // raised before any request went out: a real transport error is not.
 func noRequestSent(err error) bool {
 	var read bindingReadError
 	return errors.Is(err, errGated) || errors.Is(err, errBindingChanged) || errors.As(err, &read) ||
-		errors.Is(err, store.ErrConsentRequired)
+		errors.Is(err, store.ErrConsentRequired) || errors.Is(err, errPushDisabled) || errors.Is(err, errPushFlagRead)
 }
 
 // bindingReadError is a binding the store could not read.
@@ -594,6 +602,16 @@ type bindingReadError struct{ err error }
 
 func (e bindingReadError) Error() string { return "check push binding: " + e.err.Error() }
 func (e bindingReadError) Unwrap() error { return e.err }
+
+func pushBindingError(err error) error {
+	if errors.Is(err, store.ErrPushBindingChanged) {
+		return errBindingChanged
+	}
+	if err != nil {
+		return bindingReadError{err}
+	}
+	return nil
+}
 
 // RefreshEvery is the length of both silent refresh windows per account.
 // iOS budgets background pushes, and the app polls GET /v1/me/sync meanwhile (D92).

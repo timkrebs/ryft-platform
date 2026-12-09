@@ -18,7 +18,7 @@ import (
 // CoachStore contains the notification producer's decision writes and period claim.
 type CoachStore interface {
 	coach.DecisionStore
-	LockHealthGrant(context.Context, uuid.UUID, *model.Consent) (func(), error)
+	HoldGuardedPushBinding(context.Context, uuid.UUID, model.PushToken, *model.Consent, func() error) (func(), bool, error)
 	ClaimGuardrail(context.Context, uuid.UUID, string, string, bool, *model.Consent) (bool, error)
 	ObserveGuardrailPeriod(context.Context, uuid.UUID, store.GuardrailObservation, *model.Consent) error
 }
@@ -157,24 +157,9 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		}
 		return nil
 	}
-	// The transport holds the lock's permit across the request write on each attempt. The binding row is
-	// taken after the lock (D424) and that read can take time, so the clock is read once more after it.
 	gate := &writeGate{
-		lock: func(ctx context.Context) (func(), error) {
-			release, err := s.CoachStore.LockHealthGrant(ctx, r.ID, result.NutritionGrant)
-			if err != nil {
-				if errors.Is(err, store.ErrConsentRequired) {
-					count(category, "stale")
-				}
-				return nil, err
-			}
-			if !s.guardrailMayGo(&r, ev.Day) {
-				release()
-				return nil, errGated
-			}
-			return release, nil
-		},
-		late: func() bool { return s.guardrailMayGo(&r, ev.Day) },
+		grant: result.NutritionGrant,
+		mayGo: func() bool { return s.guardrailMayGo(&r, ev.Day) },
 	}
 	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
 		m := Guardrail(ev.Day)

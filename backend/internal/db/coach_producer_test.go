@@ -82,11 +82,6 @@ func TestCoachProducerAsNotifyRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, err := notify.LockHealthGrant(ctx, user, subject.Consent)
-	if err != nil {
-		t.Fatalf("notify role must lock the admitting grant: %v", err)
-	}
-	release()
 	all, err := notify.Flags(ctx)
 	if err != nil {
 		t.Fatal(err)

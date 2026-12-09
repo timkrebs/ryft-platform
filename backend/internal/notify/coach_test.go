@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,6 +61,7 @@ type coachPushData struct {
 	claims            *fakeStore
 	period            *guardrailPeriod             // nil: none
 	observed          []store.GuardrailObservation // every observation, in order
+	onGuardedStep     func(string)
 }
 
 func (f *coachPushData) Flags(context.Context) ([]model.FeatureFlag, error) {
@@ -76,15 +78,50 @@ func (f *coachPushData) HealthGrantCurrent(_ context.Context, _ uuid.UUID, grant
 	return grant != nil && f.user.Consent != nil && grant.ID == f.user.Consent.ID, nil
 }
 
-func (f *coachPushData) LockHealthGrant(ctx context.Context, user uuid.UUID, grant *model.Consent) (func(), error) {
+func (f *coachPushData) HoldGuardedPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken,
+	grant *model.Consent, afterGrant func() error) (func(), bool, error) {
 	current, err := f.HealthGrantCurrent(ctx, user, grant)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if !current {
-		return nil, store.ErrConsentRequired
+		return nil, false, store.ErrConsentRequired
 	}
-	return func() {}, nil
+	step := func(name string) {
+		if f.onGuardedStep != nil {
+			f.onGuardedStep(name)
+		}
+	}
+	step("grant-lock")
+	var releaseRow func()
+	release := sync.OnceFunc(func() {
+		if releaseRow != nil {
+			releaseRow()
+		}
+		step("transaction release")
+	})
+	if err := afterGrant(); err != nil {
+		release()
+		return nil, false, err
+	}
+	step("row")
+	releaseRow, err = f.claims.HoldPushBinding(ctx, user, token)
+	if err != nil {
+		release()
+		return nil, false, err
+	}
+	step("flag")
+	all, err := f.claims.Flags(ctx)
+	if err != nil {
+		release()
+		return nil, false, store.ErrPushFlagRead
+	}
+	for _, flag := range all {
+		if flag.Key == model.FlagPushEnabled {
+			return release, flag.Enabled, nil
+		}
+	}
+	return release, true, nil
 }
 
 func (f *coachPushData) CoachSubject(context.Context, uuid.UUID) (model.User, error) {
