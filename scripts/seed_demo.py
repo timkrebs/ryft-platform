@@ -18,6 +18,7 @@ The password goes into App Store Connect (App Review Information), never into th
 import json, os, subprocess, sys, time, urllib.error, urllib.request, uuid
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from lib.sync_pages import sync_pages
 
 API = os.environ.get("API_URL", "https://api.ryftlab.de").rstrip("/")
 INGEST = os.environ.get("INGEST_URL", API).rstrip("/")
@@ -129,17 +130,10 @@ ok(f"consent to {policy}; Europe/Berlin, born 1990 → max HR {me['max_hr']} ({m
 
 payload = json.loads(subprocess.run([sys.executable, os.path.join(HERE, "synth.py"), str(DAYS), "--demo"],
                                     check=True, capture_output=True).stdout)
-day_of = lambda rec: rec["start"][:10]
-cut = sorted({day_of(s) for s in payload["samples"]})
-chunks = [cut[k:k + 10] for k in range(0, len(cut), 10)]  # ten days a request, well inside the sync timeout
-for chunk in chunks:
-    keep = set(chunk)
-    part = {**payload, "samples": [s for s in payload["samples"] if day_of(s) in keep],
-            "sleep": [s for s in payload["sleep"] if day_of(s) in keep],
-            "workouts": [w for w in payload["workouts"] if day_of(w) in keep]}
+for page_number, part in enumerate(sync_pages(payload), 1):
     status, out = call("POST", INGEST + "/v1/sync", headers=AUTH, raw_body=json.dumps(part).encode())
     if status != 200:
-        fail(f"POST /v1/sync {chunk[0]}..{chunk[-1]}: {status} {out}")
+        fail(f"POST /v1/sync page {page_number}: {status} {out}")
 ok(f"synced {len(payload['samples'])} samples, {len(payload['sleep'])} sleep segments, "
    f"{len(payload['workouts'])} workouts over {DAYS} days")
 
