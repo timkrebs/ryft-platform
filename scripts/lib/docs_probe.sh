@@ -10,12 +10,16 @@ expected=$(jq -er '[.hosting.headers[].headers[] | select(.key == "Content-Secur
 probe() {
   local path=$1 status=$2
   curl --disable -s --retry 3 --max-time 30 -o /dev/null -w '{"status":%{http_code},"headers":%{header_json}}' "$base/$path" \
-    | jq -se --argjson status "$status" --arg csp "$expected" --arg none "'none'" '
+    | jq -se --argjson status "$status" --arg csp "$expected" --arg none "'none'" --arg self "'self'" '
         def restrictive:
           split(";") | map([scan("\\S+")] | select(length > 0)) as $directives |
-          all("default-src", "script-src", "frame-ancestors", "object-src", "base-uri", "form-action";
+          {
+            "default-src": [$none], "script-src": [$none], "style-src": [$self],
+            "img-src": [$self], "connect-src": [$none], "object-src": [$none],
+            "base-uri": [$none], "form-action": [$none], "frame-ancestors": [$none]
+          } | all(to_entries[];
             . as $required |
-            [$directives[] | select((.[0] | ascii_downcase) == $required) | .[1:]] == [[$none]]);
+            [$directives[] | select((.[0] | ascii_downcase) == $required.key) | .[1:]] == [$required.value]);
         length == 1 and (.[0] |
           .status == $status and .headers["content-security-policy"] == [$csp] and
           (.headers["content-security-policy"][0] | restrictive))' >/dev/null \

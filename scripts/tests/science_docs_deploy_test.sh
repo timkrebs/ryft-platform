@@ -105,16 +105,22 @@ for mode in bad-status network-error bad-status-404 duplicate-header different-c
   check "$mode" "$expected" failure
 done
 
-# Even a perfectly delivered config must keep all six restrictions.
-for weak in missing relaxed duplicate; do
+# Even a perfectly delivered config must keep all required directives restrictive.
+for weak in missing relaxed duplicate relaxed-img relaxed-style relaxed-connect missing-img; do
   case $weak in
     missing) edit="sub(\"; frame-ancestors 'none'\"; \"\")" ;;
     relaxed) edit="sub(\"script-src 'none'\"; \"script-src 'self'\")" ;;
     duplicate) edit=". + \"; SCRIPT-SRC 'none'\"" ;;
+    relaxed-img) edit="sub(\"img-src 'self'\"; \"img-src *\")" ;;
+    relaxed-style) edit="sub(\"style-src 'self'\"; \"style-src 'self' 'unsafe-inline'\")" ;;
+    relaxed-connect) edit="sub(\"connect-src 'none'\"; \"connect-src https:\")" ;;
+    missing-img) edit="sub(\"; img-src 'self'\"; \"\")" ;;
   esac
   enabled_fixture
+  original_policy=$(cat "$RUNNER_TEMP/policy")
   jq ".hosting.headers[0].headers[0].value |= ($edit)" "$HERE/$config" > "$config"
   jq -r '.hosting.headers[0].headers[0].value' "$config" > "$RUNNER_TEMP/policy"
+  [[ $(cat "$RUNNER_TEMP/policy") != "$original_policy" ]] || { echo "$weak: policy edit had no effect" >&2; exit 1; }
   check "$weak policy" "$docs"$'\n'overview failure
 done
 

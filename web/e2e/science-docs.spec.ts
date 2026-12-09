@@ -10,19 +10,23 @@ const csp = config.hosting.headers[0].headers.find(({ key }) => key === 'Content
 function expectDocsCsp(header: string | undefined) {
   expect(header).toBe(csp);
   const directives = header!.split(';').map((part) => part.trim().split(/\s+/));
-  for (const required of [
-    'default-src',
-    'script-src',
-    'frame-ancestors',
-    'object-src',
-    'base-uri',
-    'form-action',
-  ]) {
+  const expected = {
+    'default-src': ["'none'"],
+    'script-src': ["'none'"],
+    'style-src': ["'self'"],
+    'img-src': ["'self'"],
+    'connect-src': ["'none'"],
+    'object-src': ["'none'"],
+    'base-uri': ["'none'"],
+    'form-action': ["'none'"],
+    'frame-ancestors': ["'none'"],
+  };
+  for (const [required, expectedValues] of Object.entries(expected)) {
     const matches = directives.filter(([name]) => name.toLowerCase() === required);
     expect(
       matches.map(([, ...values]) => values),
       required,
-    ).toEqual([["'none'"]]);
+    ).toEqual([expectedValues]);
   }
 }
 

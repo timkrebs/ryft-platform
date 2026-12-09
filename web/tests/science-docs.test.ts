@@ -31,25 +31,30 @@ it('requires the restrictive directives in the docs Hosting policy', () => {
   );
   expect(policies).toHaveLength(1);
   const directives = policies[0].value.split(';').map((part) => part.trim().split(/\s+/));
-  for (const required of [
-    'default-src',
-    'script-src',
-    'frame-ancestors',
-    'object-src',
-    'base-uri',
-    'form-action',
-  ]) {
+  const expected = {
+    'default-src': ["'none'"],
+    'script-src': ["'none'"],
+    'style-src': ["'self'"],
+    'img-src': ["'self'"],
+    'connect-src': ["'none'"],
+    'object-src': ["'none'"],
+    'base-uri': ["'none'"],
+    'form-action': ["'none'"],
+    'frame-ancestors': ["'none'"],
+  };
+  for (const [required, expectedValues] of Object.entries(expected)) {
     const matches = directives.filter(([name]) => name.toLowerCase() === required);
     expect(
       matches.map(([, ...values]) => values),
       required,
-    ).toEqual([["'none'"]]);
+    ).toEqual([expectedValues]);
   }
 });
 
 function expectRescoreAdvice(copy: string) {
   expect(copy).toContain('2026.12.3');
-  expect(copy).toContain('455');
+  expect(copy).toContain('455 days for accounts with current consent to health-data processing');
+  expect(copy).not.toMatch(/every account/i);
   expect(copy).toMatch(/compare (?:the |their )?stored model versions/i);
   expect(copy).not.toMatch(/history is scored again|earlier days can be compared under the same rules/i);
 }
@@ -57,6 +62,10 @@ function expectRescoreAdvice(copy: string) {
 it('explains the historical score window in the Model versions reference', () => {
   const mdx = readFileSync('content/science/en.mdx', 'utf8');
   expectRescoreAdvice(mdx.split('<h2 id="versions">')[1].split('<h2')[0]);
+});
+
+it('explains the historical score window in the versions guide answer', () => {
+  expectRescoreAdvice(guides.find(({ id }) => id === 'versions')!.answer);
 });
 
 it('enables the science guide only for the exact release switch', () => {
