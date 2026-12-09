@@ -201,12 +201,16 @@ func TestMorningScoreImpliesBriefMorningInput(t *testing.T) {
 	if len(ap.sent) != 2 || !bytes.Contains(ap.sent[1].Payload, []byte("MORNING_SCORE_BODY_BRIEF")) {
 		t.Fatal("the morning notification must be sent despite a failed brief read")
 	}
+	assertPushAccount(t, ap.sent[1].Payload, f.user.ID, map[string]string{
+		"category": model.NotifyMorningScore, "day": day, "url": site + "/day/" + day})
 }
 
 func TestGuardrailYellowYellowVsYellowRed(t *testing.T) {
+	account := uuid.New()
 	sequence := func(second string) [][]byte {
 		now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
 		s, f, ap := coachPushRig(&now)
+		f.user.ID, f.claims.recipient.ID = account, account
 		var out [][]byte
 		for i, state := range []string{periodization.AvailabilityYellow, second} {
 			f.avail[13-i].State = periodization.AvailabilityYellow
@@ -228,6 +232,8 @@ func TestGuardrailYellowYellowVsYellowRed(t *testing.T) {
 	if len(hold) != 3 || !bytes.Contains(hold[1], []byte(model.NotifyCoachGuardrail)) || !reflect.DeepEqual(hold, escalation) {
 		t.Fatal("the complete alert sequence must be byte-equal across the period")
 	}
+	assertPushAccount(t, hold[1], account, map[string]string{
+		"category": model.NotifyCoachGuardrail, "day": "2027-01-18", "url": site + "/day/2027-01-18"})
 }
 
 func TestGuardrailPeriod(t *testing.T) {

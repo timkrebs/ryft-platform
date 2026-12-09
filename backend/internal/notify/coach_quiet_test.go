@@ -125,12 +125,12 @@ type bindingClockStore struct {
 	reads     int
 }
 
-func (f *bindingClockStore) PushBindingCurrent(ctx context.Context, user uuid.UUID, token model.PushToken) (bool, error) {
+func (f *bindingClockStore) HoldPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
 	if guardrailClaims(f.fakeStore) != 0 {
 		f.reads++
 		*f.now = f.advanceTo
 	}
-	return f.fakeStore.PushBindingCurrent(ctx, user, token)
+	return f.fakeStore.HoldPushBinding(ctx, user, token)
 }
 
 // expiringSender is APNs answering every alert with ExpiredProviderToken, as apns.Client.Send does: after the

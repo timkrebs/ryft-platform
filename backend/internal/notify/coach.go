@@ -45,7 +45,9 @@ func (s *Service) scored(ctx context.Context, ev model.ScoredEvent) error {
 	if served { // the observation needs no APNs client (see guardrailDelivery)
 		guardrailErr = s.guardrail(ctx, ev, all)
 	}
-	// Only the morning alert defers an event: the guardrail never does (see guardrailDelivery).
+	if _, deferred := events.Deferred(guardrailErr); deferred {
+		return guardrailErr
+	}
 	if _, deferred := events.Deferred(morningErr); deferred {
 		return morningErr
 	}
@@ -61,16 +63,17 @@ func (s *Service) drainCoach(ctx context.Context, ev model.ScoredEvent, all []mo
 }
 
 func (s *Service) guardrail(ctx context.Context, ev model.ScoredEvent, all []model.FeatureFlag) error {
-	return coach.SafeError(s.guardrailDelivery(ctx, ev, all))
+	err := s.guardrailDelivery(ctx, ev, all)
+	if errors.Is(err, errPushBindingDeferred) {
+		return err
+	}
+	return coach.SafeError(err)
 }
 
-// guardrailDelivery claims the period under the grant used by the brief (D380). It never
-// defers the event: a deferral that exists only for a guardrail would be logged by the event
-// bus, and say that the account had one (D361). Quiet hours win over the guardrail: it sends
-// nothing and keeps no claim in them (see guardrailMayGo, read again right before the claim
-// and right before the send, since the brief read takes time). When the morning alert defers,
-// the redelivery runs this again once they end; when it does not, the next day in the same
-// period sends it.
+// guardrailDelivery claims the period under the grant used by the brief (D380).
+// A binding slot timeout releases the claim and its period, then defers the event to the wait box.
+// Quiet hours suppress the guardrail and leave no claim (see guardrailMayGo, read again right
+// before the claim and the send). A morning deferral can bring it back when quiet hours end.
 //
 // Every brief is also an observation of the account's period (store.ObserveGuardrailPeriod),
 // sent or not: a GREEN day ends it, a day without a guardrail or in quiet hours keeps it. A period has
@@ -154,20 +157,24 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 		}
 		return nil
 	}
-	// The transport holds this permit across the request write on each attempt.
-	gate := func(ctx context.Context) (func(), error) {
-		release, err := s.CoachStore.LockHealthGrant(ctx, r.ID, result.NutritionGrant)
-		if err != nil {
-			if errors.Is(err, store.ErrConsentRequired) {
-				count(category, "stale")
+	// The transport holds the lock's permit across the request write on each attempt. The binding row is
+	// taken after the lock (D424) and that read can take time, so the clock is read once more after it.
+	gate := &writeGate{
+		lock: func(ctx context.Context) (func(), error) {
+			release, err := s.CoachStore.LockHealthGrant(ctx, r.ID, result.NutritionGrant)
+			if err != nil {
+				if errors.Is(err, store.ErrConsentRequired) {
+					count(category, "stale")
+				}
+				return nil, err
 			}
-			return nil, err
-		}
-		if !s.guardrailMayGo(&r, ev.Day) {
-			release()
-			return nil, errGated
-		}
-		return release, nil
+			if !s.guardrailMayGo(&r, ev.Day) {
+				release()
+				return nil, errGated
+			}
+			return release, nil
+		},
+		late: func() bool { return s.guardrailMayGo(&r, ev.Day) },
 	}
 	return s.deliverClaimed(ctx, &r, category, ev.Day, apns.PushAlert, gate, func(string) ([]byte, string, time.Time) {
 		m := Guardrail(ev.Day)
