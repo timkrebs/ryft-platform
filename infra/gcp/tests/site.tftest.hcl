@@ -40,6 +40,7 @@ variables {
   site_www_a                 = []
   site_www_txt               = ""
   site_www_cname             = ""
+  site_docs_cname            = ""
   # The edge's phases are tests/edge.tftest.hcl; here off, whatever gates.auto.tfvars holds.
   edge = "off"
 }
@@ -53,6 +54,7 @@ run "empty_adds_nothing" {
       length(google_dns_record_set.site_www_a) == 0 &&
       length(google_dns_record_set.site_www_txt) == 0 &&
       length(google_dns_record_set.site_www_cname) == 0 &&
+      length(google_dns_record_set.site_docs_cname) == 0 &&
       length(google_dns_record_set.apex_txt.rrdatas) == 3
     )
     error_message = "with the variables empty, the site adds no record and the apex TXT set is the three of dns.tf"
@@ -125,20 +127,56 @@ run "www_by_cname" {
   }
 }
 
-# The committed file sets the five site variables once each and nothing else: no gate, no ID and no
+run "docs_by_cname" {
+  command = plan
+
+  variables {
+    site_docs_cname = "ryftlab-docs.web.app"
+  }
+
+  assert {
+    condition = (
+      google_dns_record_set.site_docs_cname[0].name == "docs.ryftlab.de." &&
+      google_dns_record_set.site_docs_cname[0].type == "CNAME" &&
+      google_dns_record_set.site_docs_cname[0].ttl == 300 &&
+      google_dns_record_set.site_docs_cname[0].rrdatas == tolist(["ryftlab-docs.web.app."])
+    )
+    error_message = "docs.ryftlab.de gets the science docs site's CNAME with a 300-second TTL"
+  }
+}
+
+run "docs_by_cname_with_trailing_dot" {
+  command = plan
+
+  variables {
+    site_docs_cname = "ryftlab-docs.web.app."
+  }
+
+  assert {
+    condition     = google_dns_record_set.site_docs_cname[0].rrdatas == tolist(["ryftlab-docs.web.app."])
+    error_message = "the docs CNAME target ends in exactly one dot"
+  }
+}
+
+# The committed file sets the six site variables once each and nothing else: no gate, no ID and no
 # other value can ride along in the site's DNS PR.
 run "site_file_sets_only_the_site_variables" {
   command = plan
 
   assert {
     condition = (
-      length(regexall("(?m)^[a-z_]+\\s*=", file("${path.module}/site.auto.tfvars"))) == 5 &&
+      length(regexall("(?m)^[a-z_]+\\s*=", file("${path.module}/site.auto.tfvars"))) == 6 &&
       alltrue([
-        for k in ["site_apex_a", "site_apex_txt", "site_www_a", "site_www_txt", "site_www_cname"] :
+        for k in ["site_apex_a", "site_apex_txt", "site_www_a", "site_www_txt", "site_www_cname", "site_docs_cname"] :
         length(regexall("(?m)^${k}\\s*=", file("${path.module}/site.auto.tfvars"))) == 1
       ])
     )
-    error_message = "site.auto.tfvars sets site_apex_a, site_apex_txt, site_www_a, site_www_txt and site_www_cname, once each, and nothing else"
+    error_message = "site.auto.tfvars sets site_apex_a, site_apex_txt, site_www_a, site_www_txt, site_www_cname and site_docs_cname, once each, and nothing else"
+  }
+
+  assert {
+    condition     = can(regex("(?m)^site_docs_cname[ \\t]*=[ \\t]*\"ryftlab-docs\\.web\\.app\"$", file("${path.module}/site.auto.tfvars")))
+    error_message = "site.auto.tfvars points docs.ryftlab.de at ryftlab-docs.web.app without a trailing dot"
   }
 }
 
@@ -151,6 +189,16 @@ run "rejects_a_cname_next_to_a_records" {
   }
 
   expect_failures = [var.site_www_cname]
+}
+
+run "rejects_a_docs_cname_to_another_host" {
+  command = plan
+
+  variables {
+    site_docs_cname = "evil.example."
+  }
+
+  expect_failures = [var.site_docs_cname]
 }
 
 run "rejects_an_address_that_is_not_ipv4" {

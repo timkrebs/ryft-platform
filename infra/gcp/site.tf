@@ -9,6 +9,8 @@
 # string joins the apex TXT set (dns.tf). For www the wizard shows either A records (with their own
 # `hosting-site=` TXT) or one CNAME to the site's web.app name; a CNAME can't share its name with
 # anything else, so the two forms are exclusive.
+# docs.ryftlab.de points to a second Hosting site (ryftlab-docs, D431) with one CNAME. Firebase can
+# issue the certificate over HTTP, so we omit its optional _acme-challenge TXT, which changes per issuance.
 
 variable "site_apex_a" {
   description = "The A records the Firebase wizard shows for ryftlab.de (runbook step 10). Empty: no apex A record"
@@ -76,6 +78,17 @@ variable "site_www_cname" {
   }
 }
 
+variable "site_docs_cname" {
+  description = "The CNAME target for docs.ryftlab.de, the Firebase Hosting site ryftlab-docs (<site id>.web.app). Empty: no docs record"
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.site_docs_cname == "" || can(regex("^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]\\.(web\\.app|firebaseapp\\.com)\\.?$", var.site_docs_cname))
+    error_message = "site_docs_cname is empty or the site's own name the wizard shows: <site id>.web.app (or .firebaseapp.com)."
+  }
+}
+
 resource "google_dns_record_set" "site_apex_a" {
   count = length(var.site_apex_a) > 0 ? 1 : 0
 
@@ -118,4 +131,15 @@ resource "google_dns_record_set" "site_www_cname" {
   type         = "CNAME"
   ttl          = 300
   rrdatas      = ["${trimsuffix(var.site_www_cname, ".")}."]
+}
+
+resource "google_dns_record_set" "site_docs_cname" {
+  count = var.site_docs_cname != "" ? 1 : 0
+
+  project      = var.project_id
+  managed_zone = google_dns_managed_zone.ryftlab_de.name
+  name         = "docs.${google_dns_managed_zone.ryftlab_de.dns_name}"
+  type         = "CNAME"
+  ttl          = 300
+  rrdatas      = ["${trimsuffix(var.site_docs_cname, ".")}."]
 }
