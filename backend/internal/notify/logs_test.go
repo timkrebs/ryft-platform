@@ -50,11 +50,11 @@ type logStore struct {
 	failCheck                                      string // the token whose binding check fails
 }
 
-func (s *logStore) PushBindingCurrent(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error) {
+func (s *logStore) HoldPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (func(), error) {
 	if token.Token == s.failCheck {
-		return false, errDB
+		return nil, errDB
 	}
-	return s.fakeStore.PushBindingCurrent(ctx, userID, token)
+	return s.fakeStore.HoldPushBinding(ctx, userID, token)
 }
 
 var errDB = errors.New("db down")
@@ -147,8 +147,8 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 	// 3. a refresh to an unreachable APNs
 	s, st, la := build()
 	la.down = true
-	if err := handle(s, st.recipient.ID, events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: st.recipient.ID, Day: "2026-10-19"}}); err != nil {
-		t.Fatal(err)
+	if err := handle(s, st.recipient.ID, events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: st.recipient.ID, Day: "2026-10-19"}}); err == nil {
+		t.Fatal("APNs unreachable: the refresh is retried")
 	}
 	// 4. the stale check to an unreachable APNs, in the loop's context: no user in it
 	s, st, la = build()
@@ -164,8 +164,8 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 	s, ls, _ = build()
 	ls.move(live)
 	ls.failCheck = refused
-	if err := handle(s, ls.recipient.ID, events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: ls.recipient.ID, Day: "2026-10-19"}}); err != nil {
-		t.Fatal(err)
+	if err := handle(s, ls.recipient.ID, events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: ls.recipient.ID, Day: "2026-10-19"}}); !errors.Is(err, errDB) {
+		t.Fatalf("unreadable binding: want a retry, got %v", err)
 	}
 
 	forbid := logcheck.Forbidden{

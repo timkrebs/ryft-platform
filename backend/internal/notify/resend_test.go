@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -25,23 +27,23 @@ import (
 // in flight. Silent pushes are accepted.
 type expiringAPNs struct {
 	mu     sync.Mutex
-	alerts map[string]int // alert requests per device token
+	alerts map[string][][]byte // alert request bodies per device token
 	during func(token string)
 }
 
 func newExpiringAPNs(t *testing.T, during func(string)) (*expiringAPNs, *apns.Client) {
 	t.Helper()
-	f := &expiringAPNs{alerts: map[string]int{}, during: during}
+	f := &expiringAPNs{alerts: map[string][][]byte{}, during: during}
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = io.Copy(io.Discard, r.Body)
+		payload, _ := io.ReadAll(r.Body)
 		if r.Header.Get("apns-push-type") != apns.PushAlert {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		token := strings.TrimPrefix(r.URL.Path, "/3/device/")
 		f.mu.Lock()
-		f.alerts[token]++
-		first := f.alerts[token] == 1
+		f.alerts[token] = append(f.alerts[token], payload)
+		first := len(f.alerts[token]) == 1
 		f.mu.Unlock()
 		if !first {
 			w.WriteHeader(http.StatusOK)
@@ -65,7 +67,7 @@ func newExpiringAPNs(t *testing.T, during func(string)) (*expiringAPNs, *apns.Cl
 	return f, c
 }
 
-func (f *expiringAPNs) count(token string) int {
+func (f *expiringAPNs) payloads(token string) [][]byte {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.alerts[token]
@@ -83,16 +85,25 @@ func TestExpiredProviderTokenResendRechecksTheBinding(t *testing.T) {
 		}
 	})
 	s.apns = c
-	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil {
+	const day = "2026-10-19"
+	ev := morningEvent(day)
+	ev.Scored.UserID = st.recipient.ID
+	if err := s.Handle(context.Background(), ev); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.count("aaaa"); n != 1 {
+	if n := len(f.payloads("aaaa")); n != 1 {
 		t.Fatalf("the alert went %d times to the install handed off during the first request, want 1 (no resend)", n)
 	}
-	if n := f.count("bbbb"); n != 2 {
+	retried := f.payloads("bbbb")
+	if n := len(retried); n != 2 {
 		t.Fatalf("the other install's alert is resent after the renewal: %d requests, want 2", n)
 	}
-	if got := st.claims[key("2026-10-19", model.NotifyMorningScore)]; got != 1 {
+	if !bytes.Equal(retried[0], retried[1]) {
+		t.Error("the resend changed the APNs payload")
+	}
+	assertPushAccount(t, retried[1], st.recipient.ID, map[string]string{
+		"category": model.NotifyMorningScore, "day": day, "url": site + "/day/" + day})
+	if got := st.claims[key(day, model.NotifyMorningScore)]; got != 1 {
 		t.Fatalf("one device took the alert: claims %v", st.claims)
 	}
 }
@@ -111,7 +122,7 @@ func TestExpiredProviderTokenResendSkipsAnUnreadableBinding(t *testing.T) {
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err == nil {
 		t.Fatal("an unreadable binding before the resend fails the event for a retry")
 	}
-	if n := f.count("aaaa"); n != 1 {
+	if n := len(f.payloads("aaaa")); n != 1 {
 		t.Fatalf("the alert went %d times, want 1 (no resend)", n)
 	}
 	if _, ok := st.claims[key("2026-10-19", model.NotifyMorningScore)]; ok {
@@ -132,5 +143,49 @@ func TestExpiredProviderTokenResendHonorsPushKillSwitch(t *testing.T) {
 	}
 	if _, ok := st.claims[key("2026-10-19", model.NotifyMorningScore)]; ok {
 		t.Fatalf("the suppressed alert kept a claim: %v", st.claims)
+	}
+}
+
+func TestExpiredProviderTokenResendTakesAFreshHold(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		handoff bool
+		want    []string
+	}{
+		{"binding still current", false, []string{
+			"slot",
+			"hold aaaa", "send aaaa", "release aaaa",
+			"hold aaaa", "send aaaa", "release aaaa", "delivered aaaa",
+			"slot release",
+		}},
+		{"handoff between attempts", true, []string{
+			"slot",
+			"hold aaaa", "send aaaa", "release aaaa", "binding failed aaaa",
+			"slot release",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const day = "2026-10-19"
+			s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+			f := &recordingBindingStore{fakeStore: st}
+			if tc.handoff {
+				f.onBindingRelease = st.move
+			}
+			s.St = f
+			s.apns = &expiringSender{fakeAPNs: ap}
+			ap.onSend = func(n apns.Notification) { f.trace = append(f.trace, "send "+n.Token) }
+			r := st.recipient
+			r.Tokens = tokens[:1]
+			_, err, _ := s.sendAll(t.Context(), &r, model.NotifyMorningScore, apns.PushAlert, false, nil, func(string) ([]byte, string, time.Time) {
+				m := Morning(day, 82, nil, "balanced", berlin, "en", false)
+				return m.Payload(), "", m.Expiration()
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(f.trace, tc.want) {
+				t.Fatalf("resend trace = %v, want %v", f.trace, tc.want)
+			}
+		})
 	}
 }

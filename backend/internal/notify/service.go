@@ -32,7 +32,8 @@ type Store interface {
 	ReleaseNotification(ctx context.Context, userID uuid.UUID, day, category string) error
 	NotificationSent(ctx context.Context, userID uuid.UUID, day, category string, devices int) error
 	DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken, invalidSince time.Time) (bool, error)
-	PushBindingCurrent(ctx context.Context, userID uuid.UUID, token model.PushToken) (bool, error)
+	PushBindingSlot(ctx context.Context) (release func(), err error)
+	HoldPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (release func(), err error)
 	PushDelivered(ctx context.Context, token string) error
 }
 
@@ -86,6 +87,8 @@ const (
 	// one that ended longer ago (an offline queue replayed days later) is
 	// scored, not announced.
 	SessionFresh = 12 * time.Hour
+	// PushBindingRetryAfter is the wait-box delay for a delivery that could not get a binding slot.
+	PushBindingRetryAfter = time.Minute
 )
 
 const dayLayout = "2006-01-02"
@@ -268,7 +271,7 @@ func (s *Service) CheckStale(ctx context.Context) error {
 		if err := s.deliver(uctx, &r, model.NotifySyncStale, day, apns.PushAlert, func(string) ([]byte, string, time.Time) {
 			m := Stale(day, hours, now)
 			return m.Payload(), m.Category + "-" + day, m.Expiration()
-		}); err != nil && !errors.Is(err, errPushFlagRead) {
+		}); err != nil && !errors.Is(err, errPushFlagRead) && !errors.Is(err, errPushBindingDeferred) {
 			s.Log.ErrorContext(uctx, "sync stale", "err", err)
 		}
 	}
@@ -301,13 +304,16 @@ func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day
 // the gate stopped without any device accepting the push gives the claim back.
 func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, category, day, pushType string, gate func() bool,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) error {
-	accepted, lastErr, held := s.sendAll(ctx, r, category, pushType, gate, build)
-	// Release only when nothing was delivered and the failure can pass: a refusal is final for every
-	// category, the guardrail's included (D361). sendAll sets lastErr for the guardrail only on a
-	// transport error, 429 or 5xx.
+	accepted, lastErr, held := s.sendAll(ctx, r, category, pushType, false, gate, build)
+	// Release on a send error, including a failed payload stamp, when nothing was delivered.
+	// A final APNs refusal alone keeps the claim, including for guardrails (D361).
 	if accepted == 0 && lastErr != nil {
 		if err := s.St.ReleaseNotification(ctx, r.ID, day, category); err != nil {
 			s.pushError(ctx, category, "release claim", err)
+		}
+		if errors.Is(lastErr, store.ErrPushBindingDeferred) {
+			count(category, "binding_deferred")
+			return errPushBindingDeferred
 		}
 		count(category, "failed")
 		return lastErr
@@ -334,28 +340,46 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 	return nil
 }
 
-// sendAll checks the live push flag for each request and resend (D416), sends
-// to every device of r, built per device language, and drops the
-// tokens APNs reports as gone: how many devices took it, and the last error of
-// one APNs or the store could not be reached for. Right before each send it
-// reads the binding again and skips one that changed since r was loaded:
-// another account signed in on the install (D327). The APNs client reads it
-// once more before it resends after an expired provider token. A binding it
-// cannot read is not sent to.
+// sendAll checks the live push flag for each request and resend (D416), builds
+// the push per device language, and drops tokens APNs reports as gone. It
+// reports how many devices took the push and the last error, including stamping
+// failures. Each submission holds a shared lock on the loaded binding until APNs
+// answers or the transport fails (D429). The hold is released before the next
+// check on a resend and before recording delivery or pruning a token. Changed
+// bindings are skipped. Busy and unreadable bindings are skipped and may be retried.
+// One pool slot covers all holds in the delivery, including resends. Without a slot
+// the delivery defers before it touches any device.
 //
 // gate, when set, runs after each of those binding reads, so after the last blocking call before APNs: the
 // guardrail's quiet hours and local day (guardrailMayGo) are read there. A device it stops is no failure: not
 // an error, not retried, not logged, and its token stays. Once it said no it is not asked again. held reports
 // that it stopped a device and no device accepted the push, so the caller gives its claim back: a device APNs
 // only answered (410 for a stale token, a final refusal) is no delivery, and nobody was alerted.
-func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pushType string, gate func() bool,
+func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pushType string, retryServerErrors bool, gate func() bool,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) (accepted int, lastErr error, held bool) {
+	if len(r.Tokens) == 0 {
+		return 0, nil, false
+	}
+	releaseSlot, err := s.St.PushBindingSlot(ctx)
+	if err != nil {
+		return 0, err, false
+	}
+	defer releaseSlot()
+
 	gated := 0
 	stopped := false
 	var pushErr error
 	kept := r.Tokens[:0:0]
 	for _, t := range r.Tokens {
+		var release func()
+		releaseBinding := func() {
+			if release != nil {
+				release()
+				release = nil
+			}
+		}
 		check := func(ctx context.Context) error {
+			releaseBinding() // On a resend, give back the connection before reading the flag.
 			if stopped {
 				return errGated
 			}
@@ -365,15 +389,17 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			if pushErr != nil {
 				return pushErr
 			}
-			current, err := s.St.PushBindingCurrent(ctx, r.ID, t)
+			hold, err := s.St.HoldPushBinding(ctx, r.ID, t)
+			if errors.Is(err, store.ErrPushBindingChanged) {
+				return errBindingChanged
+			}
 			if err != nil {
 				return bindingReadError{err}
 			}
-			if !current {
-				return errBindingChanged
-			}
+			release = hold
 			if gate != nil && !gate() {
 				stopped = true
+				releaseBinding()
 				return errGated
 			}
 			return nil
@@ -382,13 +408,19 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 		err := check(ctx)
 		if err == nil {
 			payload, collapse, expires := build(Language(t.Locale))
-			res, err = s.apns.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
-				Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check})
-			label := "error"
-			if res.Status != 0 {
-				label = strconv.Itoa(res.Status)
+			payload, err = WithAccount(payload, r.ID)
+			if err != nil {
+				releaseBinding()
+			} else {
+				res, err = s.apns.Send(ctx, apns.Notification{Token: t.Token, Env: t.Env, PushType: pushType,
+					Payload: payload, CollapseID: collapse, Expiration: expires, BeforeResend: check})
+				releaseBinding()
+				label := "error"
+				if res.Status != 0 {
+					label = strconv.Itoa(res.Status)
+				}
+				metrics.APNsResponses.WithLabelValues(pushType, label).Inc()
 			}
-			metrics.APNsResponses.WithLabelValues(pushType, label).Inc()
 		}
 		if err != nil {
 			if errors.Is(err, errGated) || errors.Is(err, errPushDisabled) {
@@ -428,6 +460,9 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				}
 			} else {
 				s.Log.WarnContext(ctx, "apns refused", "category", category, "status", res.Status, "reason", res.Reason, "device_id", t.DeviceID)
+				if retryServerErrors && (res.Status == http.StatusTooManyRequests || res.Status >= http.StatusInternalServerError) && lastErr == nil {
+					lastErr = errRefreshAPNsUnavailable
+				}
 			}
 		}
 	}
@@ -436,8 +471,10 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 }
 
 var (
-	errPushDisabled = errors.New("push disabled")
-	errPushFlagRead = errors.New("push flag unavailable")
+	errPushDisabled           = errors.New("push disabled")
+	errPushFlagRead           = errors.New("push flag unavailable")
+	errPushBindingDeferred    = events.Defer(PushBindingRetryAfter)
+	errRefreshAPNsUnavailable = errors.New("APNs could not take the refresh push")
 )
 
 // checkPushFlag is the server's push kill switch (D416): only a stored push.enabled row with enabled false
@@ -467,7 +504,7 @@ var errGated = errors.New("send gated")
 
 // bindingSkipped logs err from a binding check and reports whether it says the
 // binding changed, so the device is skipped rather than retried. Any other
-// error is a store that could not be read.
+// binding error is retryable. A busy binding gets its own count.
 func (s *Service) bindingSkipped(ctx context.Context, category string, t model.PushToken, err error) bool {
 	if errors.Is(err, errBindingChanged) {
 		if category != model.NotifyCoachGuardrail { // the guardrail leaves no line next to a user (D361)
@@ -477,6 +514,9 @@ func (s *Service) bindingSkipped(ctx context.Context, category string, t model.P
 	}
 	var read bindingReadError
 	if errors.As(err, &read) {
+		if errors.Is(read.err, store.ErrPushBindingBusy) {
+			count(category, "binding_busy")
+		}
 		s.pushError(ctx, category, "check push binding", read.err)
 	}
 	return false
@@ -538,22 +578,33 @@ func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
 		count(Refresh, "throttled")
 		return nil
 	}
-	accepted, lastErr, held := s.sendAll(ctx, &r, Refresh, apns.PushBackground, nil, func(string) ([]byte, string, time.Time) {
+	accepted, lastErr, held := s.sendAll(ctx, &r, Refresh, apns.PushBackground, true, nil, func(string) ([]byte, string, time.Time) {
 		return SilentPayload(ev.Day), "refresh-" + ev.Day, now.Add(6 * time.Hour)
 	})
-	if held && lastErr == nil {
+	if held {
 		return nil
 	}
-	// A refresh minutes late is no use: a failure is logged and counted, not retried.
-	result := "sent"
-	if accepted == 0 {
-		result = "failed"
-		if lastErr != nil && !errors.Is(lastErr, errPushFlagRead) {
+	if accepted > 0 {
+		count(Refresh, "sent")
+		return nil
+	}
+	if lastErr != nil {
+		key := refreshKey{user: ev.UserID, provider: provider}
+		s.refreshMu.Lock()
+		if last, ok := s.lastRefresh[key]; ok && last.Equal(now) {
+			delete(s.lastRefresh, key)
+		}
+		s.refreshMu.Unlock()
+		if errors.Is(lastErr, store.ErrPushBindingDeferred) {
+			count(Refresh, "binding_deferred")
+			return errPushBindingDeferred
+		}
+		if !errors.Is(lastErr, errPushFlagRead) && !errors.Is(lastErr, errRefreshAPNsUnavailable) {
 			s.Log.WarnContext(ctx, "refresh push", "err", lastErr)
 		}
 	}
-	count(Refresh, result)
-	return nil
+	count(Refresh, "failed")
+	return lastErr
 }
 
 func (s *Service) pushError(ctx context.Context, category, message string, err error) {

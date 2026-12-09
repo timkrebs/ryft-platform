@@ -1,12 +1,15 @@
 package notify
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -166,6 +169,9 @@ func TestQuietUntil(t *testing.T) {
 // ---- the service, with a fake store and a fake APNs ----
 
 type fakeStore struct {
+	bindingSlotOnce sync.Once
+	bindingSlot     chan struct{}
+
 	mu        sync.Mutex
 	recipient store.Recipient
 	morning   store.Morning
@@ -177,8 +183,8 @@ type fakeStore struct {
 	dropMiss  bool
 	delivered []string
 	moved     map[string]bool // tokens whose binding changed since Recipient read it
-	checkErr  error           // PushBindingCurrent fails
-	checked   []string        // tokens PushBindingCurrent was asked about, in order
+	checkErr  error           // HoldPushBinding fails
+	checked   []string        // tokens HoldPushBinding was asked about, in order
 	onRelease func(day, category string)
 	flags     []model.FeatureFlag
 	flagsErr  error
@@ -256,14 +262,78 @@ func (f *fakeStore) DropPushToken(_ context.Context, userID uuid.UUID, token mod
 	f.dropSince = append(f.dropSince, invalidSince)
 	return !f.dropMiss, nil
 }
-func (f *fakeStore) PushBindingCurrent(_ context.Context, _ uuid.UUID, token model.PushToken) (bool, error) {
+func (f *fakeStore) PushBindingSlot(ctx context.Context) (func(), error) {
+	f.bindingSlotOnce.Do(func() { f.bindingSlot = make(chan struct{}, 1) })
+	timer := time.NewTimer(20 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case f.bindingSlot <- struct{}{}:
+		return sync.OnceFunc(func() { <-f.bindingSlot }), nil
+	case <-timer.C:
+		return nil, store.ErrPushBindingDeferred
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+func (f *fakeStore) HoldPushBinding(_ context.Context, _ uuid.UUID, token model.PushToken) (func(), error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.checked = append(f.checked, token.Token)
 	if f.checkErr != nil {
-		return false, f.checkErr
+		return nil, f.checkErr
 	}
-	return !f.moved[token.Token], nil
+	if f.moved[token.Token] {
+		return nil, store.ErrPushBindingChanged
+	}
+	return func() {}, nil
+}
+
+type recordingBindingStore struct {
+	*fakeStore
+	trace            []string
+	onBindingRelease func(string)
+	onSlotRelease    func()
+}
+
+func (f *recordingBindingStore) PushBindingSlot(ctx context.Context) (func(), error) {
+	release, err := f.fakeStore.PushBindingSlot(ctx)
+	if err != nil {
+		return nil, err
+	}
+	f.trace = append(f.trace, "slot")
+	return sync.OnceFunc(func() {
+		release()
+		f.trace = append(f.trace, "slot release")
+		if f.onSlotRelease != nil {
+			f.onSlotRelease()
+		}
+	}), nil
+}
+
+func (f *recordingBindingStore) HoldPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
+	release, err := f.fakeStore.HoldPushBinding(ctx, user, token)
+	if err != nil {
+		f.trace = append(f.trace, "binding failed "+token.Token)
+		return nil, err
+	}
+	f.trace = append(f.trace, "hold "+token.Token)
+	return sync.OnceFunc(func() {
+		release()
+		f.trace = append(f.trace, "release "+token.Token)
+		if f.onBindingRelease != nil {
+			f.onBindingRelease(token.Token)
+		}
+	}), nil
+}
+
+func (f *recordingBindingStore) PushDelivered(ctx context.Context, token string) error {
+	f.trace = append(f.trace, "delivered "+token)
+	return f.fakeStore.PushDelivered(ctx, token)
+}
+
+func (f *recordingBindingStore) DropPushToken(ctx context.Context, user uuid.UUID, token model.PushToken, invalidSince time.Time) (bool, error) {
+	f.trace = append(f.trace, "drop "+token.Token)
+	return f.fakeStore.DropPushToken(ctx, user, token, invalidSince)
 }
 
 type fakeAPNs struct {
@@ -477,12 +547,17 @@ func TestDeliveryPrunesAndRetries(t *testing.T) {
 	}
 
 	s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	f := &recordingBindingStore{fakeStore: st}
+	s.St = f
 	ap.down = true
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err == nil {
 		t.Fatal("APNs unreachable: the event is retried")
 	}
 	if len(st.claims) != 0 {
 		t.Fatalf("and the claims are released for the retry: %v", st.claims)
+	}
+	if want := []string{"slot", "hold aaaa", "release aaaa", "hold bbbb", "release bbbb", "slot release"}; !slices.Equal(f.trace, want) {
+		t.Fatalf("binding holds after transport failures = %v, want %v", f.trace, want)
 	}
 	ap.down = false
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil || ap.count(apns.PushAlert) != 2 {
@@ -492,6 +567,230 @@ func TestDeliveryPrunesAndRetries(t *testing.T) {
 	st.claims = map[string]int{}
 	if err := s.Handle(context.Background(), morningEvent("2026-10-19")); err != nil || len(st.claims) != 0 {
 		t.Fatal("without APNs nothing is claimed")
+	}
+}
+
+func TestSendAllHoldsBindingThroughEachSubmission(t *testing.T) {
+	const day = "2026-10-19"
+	s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	f := &recordingBindingStore{fakeStore: st}
+	s.St = f
+	r := st.recipient
+	r.Tokens = []model.PushToken{tokens[0], {Token: "dead2", Env: apns.Sandbox}, tokens[1]}
+	ap.onSend = func(n apns.Notification) {
+		f.trace = append(f.trace, "send "+n.Token)
+		if claim, ok := st.claims[key(day, Refresh)]; !ok || claim != -1 {
+			t.Error("APNs received a request before the delivery had a claim")
+		}
+	}
+	if err := s.deliver(t.Context(), &r, Refresh, day, apns.PushBackground, func(string) ([]byte, string, time.Time) {
+		return SilentPayload(day), "", time.Time{}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"slot",
+		"hold aaaa", "send aaaa", "release aaaa", "delivered aaaa",
+		"hold dead2", "send dead2", "release dead2", "drop dead2",
+		"hold bbbb", "send bbbb", "release bbbb", "delivered bbbb",
+		"slot release",
+	}
+	if !slices.Equal(f.trace, want) {
+		t.Fatalf("submission trace = %v, want %v", f.trace, want)
+	}
+}
+
+func requireBindingDeferred(t *testing.T, err error) {
+	t.Helper()
+	if after, ok := events.Deferred(err); !ok || after != time.Minute {
+		t.Fatalf("want a one-minute deferral, got %v", err)
+	}
+}
+
+func takeFakeBindingSlot(t *testing.T, st *fakeStore) func() {
+	t.Helper()
+	release, err := st.PushBindingSlot(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	return release
+}
+
+func TestStalledAPNsDefersConcurrentDeliveries(t *testing.T) {
+	testStalledAPNsDefersDelivery(t, tokens[1:])
+}
+
+func TestDeferredDeliveryLeavesNoPartialClaim(t *testing.T) {
+	testStalledAPNsDefersDelivery(t, []model.PushToken{tokens[1], {
+		DeviceID: uuid.New(), Token: "cccc", Env: apns.Sandbox,
+	}})
+}
+
+func testStalledAPNsDefersDelivery(t *testing.T, secondTokens []model.PushToken) {
+	t.Helper()
+	// Distinct days keep the two claims separate in the fake store.
+	const firstDay, secondDay = "2026-10-19", "2026-10-20"
+	now := time.Date(2026, 10, 20, 1, 0, 0, 0, berlin)
+	s, st, ap := service(now, model.NotificationPrefs{})
+	ended := now.Add(-90 * time.Minute)
+	st.session = store.SessionNotice{Status: model.SessionCompleted, EndedAt: &ended}
+	a, b := st.recipient, st.recipient
+	a.Tokens, b.Tokens, b.ID = tokens[:1], secondTokens, uuid.New()
+	owners := map[string]uuid.UUID{a.Tokens[0].Token: a.ID}
+	for _, token := range b.Tokens {
+		owners[token.Token] = b.ID
+	}
+	s.St = &accountPushStore{fakeStore: st, recipients: map[uuid.UUID]store.Recipient{a.ID: a, b.ID: b}, owners: owners}
+	entered, resume := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(resume) })
+	defer unblock()
+	ap.onSend = func(n apns.Notification) {
+		if n.Token == a.Tokens[0].Token {
+			close(entered)
+			<-resume
+		}
+	}
+	ctx := t.Context()
+	event := func(r store.Recipient, day string) events.NotifyMessage {
+		return events.NotifyMessage{SessionScored: &model.SessionScoredEvent{UserID: r.ID, SessionID: uuid.New(), Day: day}}
+	}
+	first, second := event(a, firstDay), event(b, secondDay)
+	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+	go func() { firstDone <- s.Handle(ctx, first) }()
+	select {
+	case <-entered:
+	case err := <-firstDone:
+		t.Fatalf("first delivery finished before reaching APNs: %v", err)
+	case <-time.After(time.Second):
+		t.Fatal("first delivery did not reach APNs")
+	}
+
+	const category = model.NotifySessionScored
+	metric := metrics.PushNotifications.WithLabelValues(category, "binding_deferred")
+	before := testutil.ToFloat64(metric)
+	go func() { secondDone <- s.Handle(ctx, second) }()
+	select {
+	case err := <-secondDone:
+		requireBindingDeferred(t, err)
+	case <-time.After(time.Second):
+		t.Fatal("second delivery did not defer while APNs was stalled")
+	}
+	if _, claimed := st.claims[key(secondDay, category)]; claimed || len(ap.sent) != 1 || len(st.checked) != 1 {
+		t.Fatal("deferred delivery kept a claim, touched a binding, or submitted a push")
+	}
+	if got := testutil.ToFloat64(metric) - before; got != 1 {
+		t.Errorf("binding_deferred increased by %v, want 1", got)
+	}
+
+	unblock()
+	select {
+	case err := <-firstDone:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first delivery did not finish")
+	}
+	if got := st.claims[key(firstDay, category)]; got != 1 {
+		t.Fatalf("first delivery recorded %d devices, want 1", got)
+	}
+	for range 2 { // The retry sends. A repeat of the same event deduplicates.
+		if err := s.Handle(ctx, second); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{a.Tokens[0].Token}
+	for _, token := range b.Tokens {
+		want = append(want, token.Token)
+	}
+	if got := st.claims[key(secondDay, category)]; got != len(b.Tokens) || !slices.Equal(st.delivered, want) || len(ap.sent) != len(want) {
+		t.Fatalf("retry recorded %d devices and sent %d total pushes, want %d and %d", got, len(ap.sent), len(b.Tokens), len(want))
+	}
+}
+
+func TestSendAllWithoutTokensDoesNotTakeBindingSlot(t *testing.T) {
+	s, st, _ := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	f := &recordingBindingStore{fakeStore: st}
+	s.St = f
+	r := st.recipient
+	r.Tokens = nil
+	accepted, err, held := s.sendAll(t.Context(), &r, Refresh, apns.PushBackground, false, nil, nil)
+	if accepted != 0 || err != nil || held || len(f.trace) != 0 {
+		t.Fatalf("no devices: accepted = %d, err = %v, held = %t, trace = %v", accepted, err, held, f.trace)
+	}
+}
+
+func TestMorningBindingDeferralRetriesWithoutRepeatingRefresh(t *testing.T) {
+	for _, deferAlert := range []bool{false, true} {
+		name := "refresh"
+		if deferAlert {
+			name = "alert"
+		}
+		t.Run(name, func(t *testing.T) {
+			const day = "2026-10-19"
+			now := time.Date(2026, 10, 19, 8, 0, 0, 0, berlin)
+			s, st, ap := service(now, model.NotificationPrefs{})
+			st.recipient.Tokens = tokens[:1]
+			var release func()
+			if deferAlert {
+				recording := &recordingBindingStore{fakeStore: st}
+				recording.onSlotRelease = func() {
+					recording.onSlotRelease = nil
+					release = takeFakeBindingSlot(t, st)
+				}
+				s.St = recording
+			} else {
+				release = takeFakeBindingSlot(t, st)
+			}
+			ev := morningEvent(day)
+			ev.Scored.UserID = st.recipient.ID
+			requireBindingDeferred(t, s.Handle(t.Context(), ev))
+			_, throttled := s.lastRefresh[refreshKey{user: st.recipient.ID}]
+			_, refreshed := st.claims[key(day, Refresh)]
+			_, alerted := st.claims[key(day, model.NotifyMorningScore)]
+			if throttled != deferAlert || refreshed != deferAlert || alerted || ap.count(apns.PushAlert) != 0 {
+				t.Fatal("deferral left the wrong refresh window or claims, or sent the alert")
+			}
+			release()
+			if err := s.Handle(t.Context(), ev); err != nil {
+				t.Fatal(err)
+			}
+			if ap.count(apns.PushBackground) != 1 || ap.count(apns.PushAlert) != 1 {
+				t.Fatal("retry must leave exactly one refresh and one alert sent")
+			}
+		})
+	}
+}
+
+func TestBusyPushBindingReleasesClaimForRetry(t *testing.T) {
+	const day = "2026-10-19"
+	now := time.Date(2026, 10, 19, 8, 0, 0, 0, berlin)
+	s, st, ap := service(now, model.NotificationPrefs{})
+	st.recipient.Tokens = tokens[:1]
+	st.session = store.SessionNotice{Status: model.SessionCompleted, EndedAt: &now}
+	st.checkErr = store.ErrPushBindingBusy
+	metric := metrics.PushNotifications.WithLabelValues(model.NotifySessionScored, "binding_busy")
+	before := testutil.ToFloat64(metric)
+	ev := events.NotifyMessage{SessionScored: &model.SessionScoredEvent{
+		UserID: st.recipient.ID, SessionID: uuid.New(), Day: day,
+	}}
+	if err := s.Handle(t.Context(), ev); !errors.Is(err, store.ErrPushBindingBusy) {
+		t.Fatalf("busy binding must return a retryable error, got %v", err)
+	}
+	if len(ap.sent) != 0 || len(st.claims) != 0 {
+		t.Fatal("a busy binding must receive no push and leave no claim")
+	}
+	if got := testutil.ToFloat64(metric) - before; got != 1 {
+		t.Errorf("binding_busy increased by %v, want 1", got)
+	}
+
+	st.checkErr = nil
+	if err := s.Handle(t.Context(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if got := ap.count(apns.PushAlert); got != 1 || st.claims[key(day, model.NotifySessionScored)] != 1 {
+		t.Fatalf("retried alert requests = %d, claims = %v, want one delivery", got, st.claims)
 	}
 }
 
@@ -571,14 +870,25 @@ func TestSessionNotifications(t *testing.T) {
 
 	s, st, ap := service(now, model.NotificationPrefs{})
 	st.session = notice
+	ev.SessionScored.UserID = st.recipient.ID
 	if err := s.Handle(context.Background(), ev); err != nil || len(ap.sent) != 2 || !strings.Contains(string(ap.sent[0].Payload), "SESSION_SCORED_BODY_PR") {
 		t.Fatalf("session scored: %v %+v", err, ap.sent)
 	}
+	want := map[string]string{"category": model.NotifySessionScored, "day": ev.SessionScored.Day,
+		"url": site + "/train/session/" + ev.SessionScored.SessionID.String()}
+	for _, n := range ap.sent {
+		assertPushAccount(t, n.Payload, st.recipient.ID, want)
+	}
 	s, st, ap = service(now, model.NotificationPrefs{Categories: map[string]bool{model.NotifySessionScored: false}})
 	st.session = notice
+	ev.SessionScored.UserID = st.recipient.ID
 	_ = s.Handle(context.Background(), ev)
 	if len(ap.sent) != 2 || !strings.Contains(string(ap.sent[1].Payload), "Bankdrücken") || st.claims[key("2026-10-19", model.NotifyPR)] != 2 {
 		t.Fatalf("records only: %+v", ap.sent)
+	}
+	want["category"] = model.NotifyPR
+	for _, n := range ap.sent {
+		assertPushAccount(t, n.Payload, st.recipient.ID, want)
 	}
 	s, st, ap = service(now, model.NotificationPrefs{})
 	old := now.Add(-13 * time.Hour)
@@ -685,6 +995,9 @@ func TestCheckStale(t *testing.T) {
 	if len(ap.sent) != 2 || !strings.Contains(string(ap.sent[0].Payload), `"loc-args":["21"]`) {
 		t.Fatalf("only the stale user, both devices: %+v", ap.sent)
 	}
+	for _, n := range ap.sent {
+		assertPushAccount(t, n.Payload, stale.ID, map[string]string{"category": model.NotifySyncStale, "day": "2026-10-19"})
+	}
 	_ = s.CheckStale(context.Background())
 	if len(ap.sent) != 2 {
 		t.Fatal("once per day")
@@ -699,6 +1012,24 @@ func TestCheckStale(t *testing.T) {
 
 // The shutdown ends the stale check between two users: nothing is sent once the
 // context has ended, the claims stay free for the next pass, and the error says why.
+func TestCheckStaleRetriesBindingDeferralNextTick(t *testing.T) {
+	now := time.Date(2026, 10, 19, 12, 0, 0, 0, berlin)
+	s, st, ap := service(now, model.NotificationPrefs{})
+	last := now.Add(-StaleAfter - time.Hour)
+	st.recipient.LastSample, st.recipient.Tokens = &last, tokens[:1]
+	st.stale = []store.Recipient{st.recipient}
+	var logs bytes.Buffer
+	s.Log = logx.NewWriter(&logs, "notify", slog.LevelDebug)
+	release := takeFakeBindingSlot(t, st)
+	if err := s.CheckStale(t.Context()); err != nil || len(st.claims) != 0 || len(ap.sent) != 0 || logs.Len() != 0 {
+		t.Fatalf("deferred tick: err %v, claims %d, sends %d, log bytes %d", err, len(st.claims), len(ap.sent), logs.Len())
+	}
+	release()
+	if err := s.CheckStale(t.Context()); err != nil || len(ap.sent) != 1 || st.claims[key(now.Format(time.DateOnly), model.NotifySyncStale)] != 1 {
+		t.Fatalf("next tick: err %v, claims %d, sends %d", err, len(st.claims), len(ap.sent))
+	}
+}
+
 func TestCheckStaleStopsWhenTheContextEnds(t *testing.T) {
 	now := time.Date(2026, 10, 19, 12, 0, 0, 0, berlin)
 	s, st, ap := service(now, model.NotificationPrefs{})
@@ -730,10 +1061,11 @@ func TestRefreshAfterSync(t *testing.T) {
 	if ap.count(apns.PushBackground) != len(tokens) || len(st.claims) != 0 {
 		t.Fatalf("one silent push per device, no daily claim: %d sent, claims %v", ap.count(apns.PushBackground), st.claims)
 	}
-	var payload map[string]any
-	_ = json.Unmarshal(ap.sent[0].Payload, &payload)
-	if r, _ := payload["ryft"].(map[string]any); r["kind"] != "refresh" || r["day"] != "2026-10-21" || ap.sent[0].CollapseID != "refresh-2026-10-21" {
-		t.Fatalf("payload %s, collapse %s", ap.sent[0].Payload, ap.sent[0].CollapseID)
+	for _, n := range ap.sent {
+		assertPushAccount(t, n.Payload, st.recipient.ID, map[string]string{"kind": "refresh", "day": ev.Refresh.Day})
+		if n.CollapseID != "refresh-2026-10-21" {
+			t.Errorf("collapse id = %s", n.CollapseID)
+		}
 	}
 	clock = now.Add(4 * time.Minute)
 	_ = s.Handle(context.Background(), ev)
@@ -808,6 +1140,121 @@ func TestRefreshThrottle(t *testing.T) {
 	}
 }
 
+func TestRefreshNotAcknowledgedWithoutADevice(t *testing.T) {
+	unreadable := errors.New("binding unreadable")
+	for _, tc := range []struct {
+		name       string
+		bindingErr error
+		slotBusy   bool
+		down       bool
+		flagsErr   bool
+		disabled   bool
+		status     int
+		wantErr    bool
+	}{
+		{name: "slot deferred", slotBusy: true, wantErr: true},
+		{name: "binding busy", bindingErr: store.ErrPushBindingBusy, wantErr: true},
+		{name: "binding unreadable", bindingErr: unreadable, wantErr: true},
+		{name: "transport failure", down: true, wantErr: true},
+		{name: "APNs 503", status: http.StatusServiceUnavailable, wantErr: true},
+		{name: "APNs 429", status: http.StatusTooManyRequests, wantErr: true},
+		{name: "flag read", flagsErr: true, wantErr: true},
+		{name: "push disabled", disabled: true},
+		{name: "gone", status: http.StatusGone},
+		{name: "final refusal", status: http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const day = "2026-10-21"
+			s, st, ap := service(time.Date(2026, 10, 21, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+			st.recipient.Tokens = tokens[:1]
+			if tc.status == http.StatusGone {
+				st.recipient.Tokens = []model.PushToken{{Token: "dead1", Env: apns.Sandbox}}
+			} else {
+				ap.status, ap.refuse = tc.status, tc.status != 0
+			}
+			st.checkErr, ap.down = tc.bindingErr, tc.down
+			if tc.flagsErr {
+				st.flagsErr = errDB
+			}
+			if tc.disabled {
+				st.flags = []model.FeatureFlag{{Key: model.FlagPushEnabled, Enabled: false}}
+			}
+			var release func()
+			if tc.slotBusy {
+				release = takeFakeBindingSlot(t, st)
+			}
+			ev := events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: st.recipient.ID, Day: day, Reason: model.ReasonConnect}}
+			err := s.Handle(t.Context(), ev)
+			if tc.slotBusy {
+				requireBindingDeferred(t, err)
+			} else if (err != nil) != tc.wantErr || tc.bindingErr != nil && !errors.Is(err, tc.bindingErr) {
+				t.Fatalf("err = %v, want retryable error %t", err, tc.wantErr)
+			}
+			_, throttled := s.lastRefresh[refreshKey{user: st.recipient.ID, provider: true}]
+			if throttled == tc.wantErr {
+				t.Fatalf("provider throttle window recorded = %t after %s", throttled, tc.name)
+			}
+			st.checkErr, st.flagsErr, ap.down, ap.refuse = nil, nil, false, false
+			if release != nil {
+				release()
+			}
+			before := ap.count(apns.PushBackground)
+			if tc.wantErr {
+				if err := s.Handle(t.Context(), ev); err != nil || ap.count(apns.PushBackground) != before+1 {
+					t.Fatalf("retry inside the throttle window did not send: %v", err)
+				}
+				return
+			}
+			want := 0
+			if tc.status != 0 {
+				want = 1
+			}
+			if before != want {
+				t.Fatalf("after %s: got %d APNs requests, want %d", tc.name, before, want)
+			}
+		})
+	}
+}
+
+func TestFailedRefreshKeepsNewerThrottleEntry(t *testing.T) {
+	const day = "2026-10-21"
+	now := time.Date(2026, 10, 21, 8, 0, 0, 0, berlin)
+	s, st, ap := service(now, model.NotificationPrefs{})
+	st.recipient.Tokens = tokens[:1]
+	key := refreshKey{user: st.recipient.ID}
+	newer := now.Add(RefreshEvery)
+	ap.refuse, ap.status = true, http.StatusServiceUnavailable
+	ap.onSend = func(apns.Notification) {
+		if s.refreshed(st.recipient.ID, newer, false) {
+			t.Error("newer refresh unexpectedly throttled")
+		}
+	}
+	ev := events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: st.recipient.ID, Day: day}}
+	if err := s.Handle(t.Context(), ev); err == nil {
+		t.Fatal("want a retry after the failed refresh")
+	}
+	if got := s.lastRefresh[key]; got != newer {
+		t.Fatalf("throttle entry = %v, want newer entry %v", got, newer)
+	}
+}
+
+func TestRefreshAcknowledgesPartialDelivery(t *testing.T) {
+	const day = "2026-10-21"
+	s, st, ap := service(time.Date(2026, 10, 21, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	ap.onSend = func(apns.Notification) { // APNs accepts the first push and refuses the second.
+		ap.refuse, ap.status = true, http.StatusServiceUnavailable
+	}
+	ev := events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: st.recipient.ID, Day: day}}
+	for range 2 {
+		if err := s.Handle(t.Context(), ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(st.delivered) != 1 || ap.count(apns.PushBackground) != 2 {
+		t.Fatal("one accepted refresh must keep the window even if the second device could retry")
+	}
+}
+
 // D100: without publish dedup a session.scored can arrive twice; the claim per user,
 // day and category keeps it to one push (scored: TestMorningSendsOncePerDay; refresh:
 // the 5-minute throttle in TestRefreshAfterSync).
@@ -850,5 +1297,228 @@ func TestQuietUntilSkippedMidnight(t *testing.T) {
 	want := time.Date(2026, 9, 6, 4, 0, 0, 0, time.UTC)
 	if got, quiet := QuietUntil(prefs, now); !quiet || !got.Equal(want) {
 		t.Fatalf("quiet until %s (%t), want %s", got, quiet, want)
+	}
+}
+
+const examplePushAccount = "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01"
+
+func TestWithAccount(t *testing.T) {
+	account := uuid.MustParse("0F3C9A52-6A1E-4D0B-9C61-6D3F0A1B2C01")
+	const aps = `"aps":{"sound":"default","content-available":1}`
+	for _, tc := range []struct {
+		name     string
+		payload  string
+		wantRYFT string
+	}{
+		{
+			name:     "preserves existing keys",
+			payload:  `{` + aps + `,"extra":9007199254740993,"ryft":{"category":"PR","day":"2026-10-19","url":"https://ryftlab.de","kind":"refresh","extra":[true,null]}}`,
+			wantRYFT: `{"account":"` + examplePushAccount + `","category":"PR","day":"2026-10-19","extra":[true,null],"kind":"refresh","url":"https://ryftlab.de"}`,
+		},
+		{
+			name:     "creates ryft",
+			payload:  `{` + aps + `}`,
+			wantRYFT: `{"account":"` + examplePushAccount + `"}`,
+		},
+		{
+			name:     "replaces foreign account",
+			payload:  `{` + aps + `,"ryft":{"account":"5f0e8c1a-6c1b-4a4e-9d55-1f1d2f6a3b7c","kind":"refresh"}}`,
+			wantRYFT: `{"account":"` + examplePushAccount + `","kind":"refresh"}`,
+		},
+		{name: "invalid JSON", payload: `{"ryft":`},
+		{name: "trailing JSON", payload: `{} {}`},
+		{name: "null payload", payload: `null`},
+		{name: "array payload", payload: `[]`},
+		{name: "null ryft", payload: `{"ryft":null}`},
+		{name: "array ryft", payload: `{"ryft":[]}`},
+		{name: "string ryft", payload: `{"ryft":"refresh"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := WithAccount([]byte(tc.payload), account)
+			if tc.wantRYFT == "" {
+				if err == nil || got != nil {
+					t.Error("invalid payload must return an error and no bytes")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before, after map[string]json.RawMessage
+			if json.Unmarshal([]byte(tc.payload), &before) != nil || json.Unmarshal(got, &after) != nil {
+				t.Fatal("could not decode the input or stamped payload")
+			}
+			if string(after["ryft"]) != tc.wantRYFT {
+				t.Error("stamped ryft differs from the expected object")
+			}
+			delete(before, "ryft")
+			delete(after, "ryft")
+			if !maps.EqualFunc(before, after, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+				t.Error("aps or another top-level value changed")
+			}
+		})
+	}
+}
+
+func assertPushAccount(t *testing.T, payload []byte, account uuid.UUID, otherKeys map[string]string) {
+	t.Helper()
+	var body struct {
+		RYFT map[string]string `json:"ryft"`
+	}
+	if err := json.Unmarshal(payload, &body); err != nil {
+		t.Fatal("sent payload is not valid")
+	}
+	if body.RYFT["account"] != account.String() {
+		t.Error("payload does not carry the recipient account")
+	}
+	delete(body.RYFT, "account")
+	if !maps.Equal(body.RYFT, otherKeys) {
+		t.Error("other ryft keys changed")
+	}
+}
+
+func TestSentMorningPayloadGolden(t *testing.T) {
+	const day = "2026-10-19"
+	s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+	st.recipient.ID = uuid.MustParse(examplePushAccount)
+	st.recipient.Tokens = tokens[:1]
+	ev := events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}}
+	if err := s.Handle(t.Context(), ev); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.sent) != 2 {
+		t.Fatalf("APNs received %d pushes, want 2", len(ap.sent))
+	}
+	const silent = `{"aps":{"content-available":1},"ryft":{"account":"` + examplePushAccount + `","day":"2026-10-19","kind":"refresh"}}`
+	const alert = `{"aps":{"alert":{"loc-args":["78"],"loc-key":"MORNING_SCORE_BODY_BALANCED","title-loc-args":["82%"],"title-loc-key":"MORNING_SCORE_TITLE"},"category":"MORNING_SCORE","mutable-content":1,"sound":"default","thread-id":"MORNING_SCORE"},"ryft":{"account":"` + examplePushAccount + `","category":"MORNING_SCORE","day":"2026-10-19","url":"https://ryftlab.de/day/2026-10-19"}}`
+	if ap.sent[0].PushType != apns.PushBackground || string(ap.sent[0].Payload) != silent {
+		t.Error("sent silent refresh differs from its golden payload")
+	}
+	if ap.sent[1].PushType != apns.PushAlert || string(ap.sent[1].Payload) != alert {
+		t.Error("sent morning alert differs from its golden payload")
+	}
+}
+
+type accountPushStore struct {
+	*fakeStore
+	recipients map[uuid.UUID]store.Recipient
+	owners     map[string]uuid.UUID
+}
+
+func (f *accountPushStore) Recipient(_ context.Context, user uuid.UUID) (store.Recipient, error) {
+	r, ok := f.recipients[user]
+	if !ok {
+		return r, store.ErrNotFound
+	}
+	return r, nil
+}
+
+func (f *accountPushStore) HoldPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
+	if f.owners[token.Token] != user {
+		return nil, store.ErrPushBindingChanged
+	}
+	return f.fakeStore.HoldPushBinding(ctx, user, token)
+}
+
+func TestPushPayloadAccountsAcrossBindings(t *testing.T) {
+	const day = "2026-10-19"
+	for _, rebind := range []bool{false, true} {
+		name := "separate devices"
+		if rebind {
+			name = "shared device re-registered"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+			a, b := st.recipient, st.recipient
+			a.Tokens, b.Tokens = tokens[:1], tokens[1:]
+			b.ID = uuid.New()
+			owners := map[string]uuid.UUID{a.Tokens[0].Token: a.ID, b.Tokens[0].Token: b.ID}
+			if rebind {
+				b.Tokens = a.Tokens
+				owners[b.Tokens[0].Token] = b.ID // A's loaded recipient still has the old binding.
+			}
+			s.St = &accountPushStore{fakeStore: st, recipients: map[uuid.UUID]store.Recipient{a.ID: a, b.ID: b}, owners: owners}
+			for _, r := range []store.Recipient{a, b} {
+				before := len(ap.sent)
+				ev := events.NotifyMessage{Refresh: &model.RefreshEvent{UserID: r.ID, Day: day}}
+				if err := s.Handle(t.Context(), ev); err != nil {
+					t.Fatal(err)
+				}
+				if rebind && r.ID == a.ID {
+					if len(ap.sent) != before {
+						t.Error("the previous account reached the re-registered device")
+					}
+					continue
+				}
+				if len(ap.sent) != before+1 || ap.sent[before].Token != r.Tokens[0].Token {
+					t.Fatal("the current account did not reach its own device exactly once")
+				}
+				assertPushAccount(t, ap.sent[before].Payload, r.ID, map[string]string{"day": day, "kind": "refresh"})
+			}
+		})
+	}
+}
+
+func TestAccountStampFailureClaims(t *testing.T) {
+	const day = "2026-10-19"
+	for _, tc := range []struct {
+		name     string
+		accepted int
+	}{
+		{name: "all devices fail"},
+		{name: "one device accepts", accepted: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, st, ap := service(time.Date(2026, 10, 19, 8, 0, 0, 0, berlin), model.NotificationPrefs{})
+			f := &recordingBindingStore{fakeStore: st}
+			s.St = f
+			r := st.recipient
+			var logs strings.Builder
+			s.Log = logx.NewWriter(&logs, "notify", slog.LevelDebug)
+			build := func(lang string) ([]byte, string, time.Time) {
+				if tc.accepted > 0 && lang == "en" {
+					return SilentPayload(day), "", time.Time{}
+				}
+				return []byte(`{"ryft":"private fixture"}`), "", time.Time{}
+			}
+			err := s.deliver(t.Context(), &r, Refresh, day, apns.PushBackground, build)
+			if tc.accepted == 0 {
+				if err == nil || err.Error() != "push ryft must be a JSON object" {
+					t.Error("stamping failure must return a fixed error for retry")
+				}
+			} else if err != nil {
+				t.Error("partial delivery must keep the claim and finish")
+			}
+			if len(ap.sent) != tc.accepted || len(st.delivered) != tc.accepted {
+				t.Fatal("a device with an invalid payload was sent to or recorded as delivered")
+			}
+			if len(st.dropped) != 0 || !slices.Equal(r.Tokens, st.recipient.Tokens) {
+				t.Fatal("a stamping failure changed a device binding")
+			}
+			if len(f.trace) < 2 || !slices.Equal(f.trace[len(f.trace)-2:], []string{"release bbbb", "slot release"}) {
+				t.Fatalf("the invalid payload left a binding hold open: %v", f.trace)
+			}
+			devices, claimed := st.claims[key(day, Refresh)]
+			if claimed != (tc.accepted > 0) || devices != tc.accepted {
+				t.Fatalf("claim present = %t with %d devices after %d deliveries", claimed, devices, tc.accepted)
+			}
+			if err := s.deliver(t.Context(), &r, Refresh, day, apns.PushBackground, func(string) ([]byte, string, time.Time) {
+				return SilentPayload(day), "", time.Time{}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			want := len(r.Tokens)
+			if claimed {
+				want = tc.accepted
+			}
+			if len(ap.sent) != want || st.claims[key(day, Refresh)] != want {
+				t.Fatal("retry must send after a full failure and skip a recorded delivery")
+			}
+			for _, detail := range []string{r.ID.String(), "private fixture", "content-available"} {
+				if strings.Contains(logs.String(), detail) {
+					t.Error("a log line included the stamped account or payload")
+				}
+			}
+		})
 	}
 }
