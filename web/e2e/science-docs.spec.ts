@@ -7,11 +7,30 @@ test.skip(!baseURL, 'Run against the docs Hosting emulator');
 test.use({ baseURL });
 
 const csp = config.hosting.headers[0].headers.find(({ key }) => key === 'Content-Security-Policy')!.value;
+function expectDocsCsp(header: string | undefined) {
+  expect(header).toBe(csp);
+  const directives = header!.split(';').map((part) => part.trim().split(/\s+/));
+  for (const required of [
+    'default-src',
+    'script-src',
+    'frame-ancestors',
+    'object-src',
+    'base-uri',
+    'form-action',
+  ]) {
+    const matches = directives.filter(([name]) => name.toLowerCase() === required);
+    expect(
+      matches.map(([, ...values]) => values),
+      required,
+    ).toEqual([["'none'"]]);
+  }
+}
+
 for (const path of ['/', '/overview', '/topics', ...guides.map(({ id }) => '/' + id)]) {
   test(`serves ${path} with the docs headers`, async ({ request }) => {
     const response = await request.get(path, { maxRedirects: 0 });
     expect(response.status()).toBe(200);
-    expect(response.headers()['content-security-policy']).toBe(csp);
+    expectDocsCsp(response.headers()['content-security-policy']);
     expect(response.headers()['referrer-policy']).toBe('no-referrer');
     expect(response.headers()['x-content-type-options']).toBe('nosniff');
   });
@@ -21,7 +40,7 @@ for (const path of ['/no-such-page', '/science/docs/overview']) {
   test(`serves the docs 404 at ${path}`, async ({ page }) => {
     const response = await page.goto(path);
     expect(response?.status()).toBe(404);
-    expect(response?.headers()['content-security-policy']).toBe(csp);
+    expectDocsCsp(response?.headers()['content-security-policy']);
     await expect(page.getByRole('heading', { name: 'Page not found' })).toBeVisible();
   });
 }

@@ -147,7 +147,7 @@ A habit unlocks with at least **5 days with and 5 without** a scored recovery. T
 The model has a version, year.month.n, currently **2026.12.3**. Scoring writes it on every daily score and every workout it puts a load on.
 
 - **The bump rule:** any change that moves a stored number (a formula, a constant, a source rule, a new input) gets a new version in the same change, with a changelog entry in English and German that lists the metrics it moves. A refactor that keeps every number does not.
-- After a new version, history is scored again with it, so old and new days are comparable.
+- After model 2026.12.3 is deployed, a separate one-off job rescores the last 455 days for every account. Until the job reaches a day, its score keeps the model version that computed it. Days outside that range keep their stored version. Compare the stored model versions before comparing historical scores.
 - The platform serves the version with its changelog, so the app can say why a number moved.
 - Scores computed before 20 October 2026 carry no version until they are scored again.
 

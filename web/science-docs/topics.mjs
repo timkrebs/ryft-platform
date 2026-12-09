@@ -114,7 +114,7 @@ export const guides = [
       'A version ties a score to a particular set of rules. Use it when comparing an explanation here with a score shown in the app.',
     question: 'Why can a historical score change?',
     answer:
-      'When a scoring change introduces a new model version, history is scored again so that earlier days can be compared under the same rules.',
+      'After model 2026.12.3 is deployed, a separate one-off job rescores the last 455 days for every account. Each score keeps its original model version until the job reaches that day. Older days are outside its range and keep their stored version. When comparing scores from different days, compare the stored model versions first.',
     terms: 'Changelog, model version, history, rescoring',
   },
 ];

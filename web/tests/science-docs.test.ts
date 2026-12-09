@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import matter from 'gray-matter';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import en from '../messages/en.json';
+import docsConfig from '../science-docs/firebase.docs.json';
 import { guides } from '../science-docs/topics.mjs';
 import { renderFormula } from '../src/lib/mathml.mjs';
 import { scienceGuide } from '../src/lib/science-docs';
@@ -22,6 +24,40 @@ const articles = [
 ];
 const pages = ['index', 'overview', 'topics', ...articles, '404'];
 const html = (id: string) => readFileSync(join(dir, id + '.html'), 'utf8');
+
+it('requires the restrictive directives in the docs Hosting policy', () => {
+  const policies = docsConfig.hosting.headers.flatMap((rule) =>
+    rule.headers.filter(({ key }) => key.toLowerCase() === 'content-security-policy'),
+  );
+  expect(policies).toHaveLength(1);
+  const directives = policies[0].value.split(';').map((part) => part.trim().split(/\s+/));
+  for (const required of [
+    'default-src',
+    'script-src',
+    'frame-ancestors',
+    'object-src',
+    'base-uri',
+    'form-action',
+  ]) {
+    const matches = directives.filter(([name]) => name.toLowerCase() === required);
+    expect(
+      matches.map(([, ...values]) => values),
+      required,
+    ).toEqual([["'none'"]]);
+  }
+});
+
+function expectRescoreAdvice(copy: string) {
+  expect(copy).toContain('2026.12.3');
+  expect(copy).toContain('455');
+  expect(copy).toMatch(/compare (?:the |their )?stored model versions/i);
+  expect(copy).not.toMatch(/history is scored again|earlier days can be compared under the same rules/i);
+}
+
+it('explains the historical score window in the Model versions reference', () => {
+  const mdx = readFileSync('content/science/en.mdx', 'utf8');
+  expectRescoreAdvice(mdx.split('<h2 id="versions">')[1].split('<h2')[0]);
+});
 
 it('enables the science guide only for the exact release switch', () => {
   expect(scienceGuide('on')).toBe(origin + '/overview');
@@ -56,6 +92,26 @@ it.each([undefined, 'on'])(
 );
 
 describe.skipIf(!existsSync('out'))('standalone science site', () => {
+  it('explains the historical score window in the versions FAQ', () => {
+    const page = html('versions');
+    expectRescoreAdvice(page.split('<h2 id="example">')[1].split('</p>')[0]);
+    expect(page).not.toMatch(/history is scored again|earlier days can be compared under the same rules/i);
+  });
+
+  it.each(['readiness', 'recovery', 'strain', 'sleep', 'baselines'])(
+    'places the wellness notice directly before the method on %s',
+    (id) => {
+      const page = html(id);
+      const disclaimer = en.home.scores.disclaimer;
+      expect(page.split(disclaimer)).toHaveLength(2);
+      expect(page).toContain(`Method details</h2><p class="wellness" role="note">${disclaimer}</p><article>`);
+    },
+  );
+
+  it.each(['sources', 'versions', 'journal'])('keeps the method on %s free of a score notice', (id) => {
+    expect(html(id)).not.toContain(en.home.scores.disclaimer);
+  });
+
   it('exports the overview, topic index and nine reference articles', () => {
     expect(
       readdirSync(dir)

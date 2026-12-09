@@ -993,10 +993,12 @@ jobs:
             test -f "$site/$f" || { echo "::error title=site::site-build's artifact has no $f"; exit 1; }
           done
           jq -e '(.hosting | type) == "object" and .hosting.public == "out"
+            and (.hosting | (has("site") | not) or .site == "ryftlab-site")
+            and (.hosting | has("target") | not)
             and (.hosting.ignore | type == "array" and index("science/docs/**") != null)
             and (.hosting | has("source") or has("frameworksBackend") | not)
             and ([.. | objects | select(has("predeploy") or has("postdeploy"))] | length == 0)' "$site/firebase.json" >/dev/null \
-            || { echo "::error title=site::the artifact's firebase.json must serve out, ignore science/docs/** and contain no hooks or framework build"; exit 1; }
+            || { echo "::error title=site::the artifact's firebase.json must serve out on ryftlab-site with no target, ignore science/docs/** and contain no hooks or framework build"; exit 1; }
           cd "$site"
           if [ "${SCIENCE_DOCS_DEPLOY:-}" = on ]; then
             grep -Fq 'https://docs.ryftlab.de/overview' out/science.html \
@@ -1005,11 +1007,13 @@ jobs:
               || { echo "::error title=site::site-build's artifact has no out/science/docs/overview.html"; exit 1; }
             cp "$GITHUB_WORKSPACE/web/science-docs/firebase.docs.json" firebase.docs.json
             jq -e '(.hosting | type) == "object" and .hosting.site == "ryftlab-docs"
+              and (.hosting | has("target") | not)
               and .hosting.public == "out/science/docs"
               and (.hosting | has("source") or has("frameworksBackend") | not)
               and ([.. | objects | select(has("predeploy") or has("postdeploy"))] | length == 0)' firebase.docs.json >/dev/null \
-              || { echo "::error title=site::firebase.docs.json must serve out/science/docs on ryftlab-docs with no hooks or framework build"; exit 1; }
+              || { echo "::error title=site::firebase.docs.json must serve out/science/docs on ryftlab-docs with no target, hooks or framework build"; exit 1; }
             GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/gcp-wif.json" npx --yes "firebase-tools@$v" deploy --config firebase.docs.json --only hosting --project "$SITE_PROJECT" --non-interactive --message "science docs $GITHUB_SHA"
+            env -i PATH="$PATH" GITHUB_RUN_ID="$GITHUB_RUN_ID" bash "$GITHUB_WORKSPACE/scripts/lib/docs_probe.sh" https://docs.ryftlab.de
           else
             # grep returns 1 for a clean batch. A match or a read error blocks the release.
             find out -path out/science/docs -prune -o -type f -exec sh -c '
@@ -1036,15 +1040,7 @@ jobs:
         run: |
           # Actions compares strings case-insensitively. Apply the same exact switch as the build.
           [ "$SCIENCE_DOCS_DEPLOY" = on ] || exit 0
-          expected=$(jq -er '[.hosting.headers[].headers[] | select(.key == "Content-Security-Policy").value]
-            | select(length == 1) | .[0]' web/science-docs/firebase.docs.json)
-          base=https://docs.ryftlab.de
-          curl -sS --retry 3 --max-time 30 -o /dev/null -w '{"status":%{http_code},"headers":%{header_json}}' "$base/overview" \
-            | jq -e --arg csp "$expected" '.status == 200 and .headers["content-security-policy"] == [$csp]' >/dev/null \
-            || { echo "::error title=site::the live docs overview must return 200 and the configured CSP"; exit 1; }
-          status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' "$base/missing-$GITHUB_RUN_ID-$RANDOM") \
-            || { echo "::error title=site::could not check an unknown docs URL"; exit 1; }
-          [ "$status" = 404 ] || { echo "::error title=site::an unknown docs URL must return 404"; exit 1; }
+          env -i PATH="$PATH" GITHUB_RUN_ID="$GITHUB_RUN_ID" bash "$GITHUB_WORKSPACE/scripts/lib/docs_probe.sh" https://docs.ryftlab.de
       # On success, when superseded and when unchanged. After a failure nothing runs (no status
       # function in this file), and the runner empties $RUNNER_TEMP, where the credentials are.
       - name: Sign out

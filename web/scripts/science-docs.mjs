@@ -8,6 +8,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import * as runtime from 'react/jsx-runtime';
 import remarkGfm from 'remark-gfm';
 import { renderFormula } from '../src/lib/mathml.mjs';
+import en from '../messages/en.json' with { type: 'json' };
 import { guides } from '../science-docs/topics.mjs';
 import { signalFigure } from '../science-docs/illustration.mjs';
 
@@ -154,8 +155,12 @@ for (const [i, page] of guides.entries()) {
     ['example', page.question],
   ];
   const next = guides[i + 1] ?? index;
+  const notice =
+    page.group === 'Daily scores' || page.id === 'baselines'
+      ? `<p class="wellness" role="note">${escape(en.home.scores.disclaimer)}</p>`
+      : '';
   const body = `<div class="model"><span class="status"></span> Model ${escape(data.model)} <span>·</span> Reviewed ${escape(data.checked)}</div>
-  ${heading(...toc[0])}<p>${page.context}</p>${heading(...toc[1])}<article>${reference}</article>
+  ${heading(...toc[0])}<p>${page.context}</p>${heading(...toc[1])}${notice}<article>${reference}</article>
   ${heading(...toc[2])}<p>${page.answer}</p><a class="next" href="${local(next.id)}"><small>Continue reading</small><strong>${next.title} →</strong></a>`;
   await save(page.id + '.html', layout(page, toc, body));
 }
