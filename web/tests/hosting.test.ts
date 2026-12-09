@@ -129,8 +129,9 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
     expect(hosting.cleanUrls).toBe(true);
     // Unset: Hosting redirects no trailing slash itself; #156's rule does, for safe paths only.
     expect(hosting).not.toHaveProperty('trailingSlash');
-    // Only the precompressed copies: firebase init's "**/.*" would drop .well-known/ and the AASA.
-    expect(hosting.ignore).toEqual(['**/*.gz']);
+    // Only the precompressed copies (firebase init's "**/.*" would drop .well-known/ and the AASA),
+    // and the guide's export, which belongs to the ryftlab-docs site (web D32).
+    expect(hosting.ignore).toEqual(['**/*.gz', 'science/docs/**']);
     expect(fb.emulators).toEqual({ hosting: { host: 'localhost', port: 8080 }, ui: { enabled: false } });
   });
 

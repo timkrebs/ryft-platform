@@ -10,6 +10,16 @@ import { germanDraftAliases, germanPublished, germanServed } from '../scripts/li
 // redirects, query strings, "//") is settled in e2e/hosting.spec.ts. A Location is compared as a
 // path of the site: relative, or absolute on this origin.
 test.describe('routes the app depends on', () => {
+  test('the science reference keeps its anchors and the guide has its own host', async ({
+    page,
+    request,
+  }) => {
+    expect((await request.get('/science', { maxRedirects: 0 })).status()).toBe(200);
+    await page.goto('/science#sources');
+    await expect(page.locator('#sources')).toBeVisible();
+    expect((await request.get('/science/docs/overview', { maxRedirects: 0 })).status()).toBe(404);
+  });
+
   for (const path of ['/privacy', '/terms', '/support', '/impressum']) {
     test(`${path} is 200`, async ({ request }) => {
       const res = await request.get(path, { maxRedirects: 0 });

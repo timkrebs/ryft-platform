@@ -65,3 +65,9 @@
   font-size: var(--type-callout);
   color: var(--text-secondary);
 }
+
+.guideLink {
+  justify-self: start;
+  color: var(--atlas-forest);
+  text-underline-offset: 0.2em;
+}

@@ -1,3 +1,4 @@
+import { SCIENCE_GUIDE } from '@/lib/science-docs';
 import { PageShell } from '@/components/chrome';
 import { Mark } from '@/components/Mark';
 import { Prose, mdxComponents } from '@/components/prose';
@@ -42,6 +43,11 @@ export async function SciencePage({ locale }: { locale: 'en' }) {
             <Mark size={16} />
             {format(t.science.model, { model: data.model, date: checked })}
           </p>
+          {SCIENCE_GUIDE && (
+            <a className={styles.guideLink} href={SCIENCE_GUIDE}>
+              Explore the science documentation <span aria-hidden="true">↗</span>
+            </a>
+          )}
         </header>
         <nav aria-labelledby="toc-title" className={styles.toc}>
           <Label as="h2" id="toc-title" tone="tertiary">

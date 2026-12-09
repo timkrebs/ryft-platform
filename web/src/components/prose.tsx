@@ -3,17 +3,14 @@
 // the TODO(user) marker of the legal drafts.
 import type { MDXComponents } from 'mdx/types';
 import type { ReactNode } from 'react';
-import temml from 'temml';
+import { renderFormula } from '@/lib/mathml.mjs';
 import { germanHref } from '@/lib/i18n';
 import { Todo } from './ui';
 import styles from './prose.module.css';
 
 /** A display formula. MathML is native in current browsers and read by screen readers. */
 export function Formula({ tex }: { tex: string }) {
-  const mathml = temml
-    .renderToString(tex, { displayMode: true, annotate: true, throwOnError: true })
-    // Temml sets display:block math inline; the stylesheet does it (CSP: no inline styles).
-    .replace(/\s+style="[^"]*"/g, '');
+  const mathml = renderFormula(tex);
   // Wide formulas scroll sideways inside their box, which must then be reachable by keyboard.
   return <div className={styles.formula} tabIndex={0} dangerouslySetInnerHTML={{ __html: mathml }} />;
 }

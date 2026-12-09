@@ -8,8 +8,9 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
 
-const OUT = resolve(import.meta.dirname, '../out');
-const port = Number(process.argv[2] ?? 4321);
+const docs = process.argv.includes('--docs');
+const OUT = resolve(import.meta.dirname, docs ? '../out/science/docs' : '../out');
+const port = Number(process.argv.slice(2).find((arg) => arg !== '--docs') ?? (docs ? 4398 : 4321));
 const types = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css',
@@ -27,8 +28,8 @@ const types = {
 
 createServer((req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname));
-  const appLink = /^\/(day|sleep|insights|train|auth|invite)(\/|$)/.test(path);
-  const stickerLink = /^\/h(?:\/|$)/.test(path);
+  const appLink = !docs && /^\/(day|sleep|insights|train|auth|invite)(\/|$)/.test(path);
+  const stickerLink = !docs && /^\/h(?:\/|$)/.test(path);
   const candidates = stickerLink
     ? ['/sticker.html']
     : appLink

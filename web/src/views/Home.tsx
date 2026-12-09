@@ -1,3 +1,4 @@
+import { SCIENCE_LINK } from '@/lib/science-docs';
 import { FaqItems } from '@/components/FaqItems';
 import { messages } from '@/lib/i18n';
 import { ArtDefinitions, Scene, Mark, Lettering, Ribbon } from './atlas/Art';
@@ -34,7 +35,7 @@ export function HomePage({ locale }: { locale: 'en' }) {
           <a href="#scores">The scores</a>
           <a href="#features">Inside the app</a>
           <a href="#start">How it works</a>
-          <a href="/science">Science</a>
+          <a href={SCIENCE_LINK}>Science</a>
         </nav>
         <a className="btn" href="/beta">
           Join the beta <span aria-hidden="true">↗</span>
@@ -47,7 +48,7 @@ export function HomePage({ locale }: { locale: 'en' }) {
             <a href="#scores">The scores</a>
             <a href="#features">Inside the app</a>
             <a href="#start">How it works</a>
-            <a href="/science">Science</a>
+            <a href={SCIENCE_LINK}>Science</a>
             <a href="/beta">Join the beta ↗</a>
           </nav>
         </details>
@@ -137,7 +138,7 @@ export function HomePage({ locale }: { locale: 'en' }) {
           <div className="readings" id="science">
             <h3 className="mono">Further reading</h3>
             <div className="reading-grid">
-              <a href="/science">
+              <a href={SCIENCE_LINK}>
                 <div className="placeholder" aria-hidden="true">
                   <span className="caption">Method notes</span>
                 </div>
@@ -216,7 +217,7 @@ export function HomePage({ locale }: { locale: 'en' }) {
           </div>
           <div>
             <h3>Resources</h3>
-            <a href="/science">Science</a>
+            <a href={SCIENCE_LINK}>Science</a>
             <a href="/support">Support</a>
             <a href="/faq">FAQ</a>
           </div>

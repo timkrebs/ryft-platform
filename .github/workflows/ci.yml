@@ -634,6 +634,9 @@ jobs:
       # `manifests` is the job that every change under .github/ selects. A Dependabot bump of an action
       # in deploy.yml alone skipped `smoke`, and its stale test first failed on main (#198, D235).
       - run: bash scripts/tests/check_workflows_test.sh
+      # The site job's deploy step as written (web D32's switch), for the same reason: a change to
+      # that step alone selects `manifests`, not `smoke`.
+      - run: bash scripts/tests/science_docs_deploy_test.sh
       # deploy/run (Cloud Run, what deploy.yml applies): config.env lints, every template renders with
       # fake values, and the rendered YAML has design §3's limits, the ingress, account, h2c port and
       # probes per service, the env of ticket-b.md, secrets pinned by number (migrate's equal to the
@@ -819,7 +822,7 @@ jobs:
           REQUIRE_SIBLINGS: '1'
       - run: npm run build
       - name: Tests on the built site
-        run: npx vitest run tests/output.test.ts
+        run: npx vitest run tests/output.test.ts tests/science-docs.test.ts
         env:
           REQUIRE_OUT: '1'
 

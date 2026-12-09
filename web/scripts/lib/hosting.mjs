@@ -152,8 +152,9 @@ export function firebaseJson({ hashes, adminHashes, config, served = germanServe
       cleanUrls: true,
       // Only precompressed copies: the build makes none (Hosting compresses on its own, web D19),
       // and a stray *.gz is never uploaded. Never "**/.*", firebase init's default: it would drop
-      // .well-known/ and the AASA with it.
-      ignore: ['**/*.gz'],
+      // .well-known/ and the AASA with it. science/docs/: the guide's export, which ships only to
+      // the ryftlab-docs site (docs.ryftlab.de, web D32), never to ryftlab.de.
+      ignore: ['**/*.gz', 'science/docs/**'],
       // Before any file is looked up. 1: #156's trailing slash, the only one (trailingSlash is
       // unset, so Hosting redirects no other). 2: bare /de as an exact rule, so it never depends
       // on how Hosting fills a capture that did not match. 3: /de/<path> to the English page.

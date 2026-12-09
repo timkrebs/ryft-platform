@@ -904,3 +904,16 @@ at least 3:1 contrast against the footer background.
 ## D31 — Public document layout (2026-12-09)
 
 The public pages share the landing palette and pixel wordmark. Help, FAQ and legal documents use a common resource index. The FAQ uses the existing homepage answers. Published legal text, draft status, locale links and canonical versions keep their existing sources.
+
+## D32 — The science guide has its own Hosting site (2026-12-09)
+
+The guide lives at `docs.ryftlab.de` on the `ryftlab-docs` Hosting site with its own Content Security Policy.
+With `SCIENCE_DOCS_DEPLOY=on`, the site workflow publishes the guide first, then the main site with Science
+links to the guide's overview. Main-site Hosting ignores `science/docs/**` on every release.
+
+With any other value or an unset switch, ryftlab.de keeps its Science links to `/science` and the reference
+omits the documentation link. Turning the switch off requires a run by hand to put those links back.
+A push skips the site deploy when `web/` is unchanged. The docs site's previous release stays live,
+unlinked and no longer checked live; to take it down the owner runs
+`firebase hosting:disable --site ryftlab-docs --project ryftlab-site` (the next deploy with the switch on
+puts it back).
