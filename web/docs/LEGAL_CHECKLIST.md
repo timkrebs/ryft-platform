@@ -28,6 +28,8 @@ where you live or work; the rest of the markers were dropped with no replacement
 no longer shows a response time (U12), and `/licenses` names "the provider named in the legal notice" as the rights
 holder. The older pages have none.
 
+**Corrected 2026-12-09 (editorial, no new version).** Since #350 (D429) every APNs payload carries `ryft.account`, the recipient's account UUID. Privacy 2026-12-08 §6 (EN, and the German draft) now says so in the Apple bullet, with the two sentences written in #345 and approved by the owner on 2026-12-09. The version stays 2026-12-08, `privacy-versions.json` and `PRIVACY_POLICY_VERSION` don't move, and nobody is asked to consent again. The text as consented to before the correction stays in git history, as with the 2026-11-27 changes (D290 item 3). Privacy 2026-12-17 carries the same sentences (#345).
+
 ---
 
 ## 0. Your personal details stay off the internet (decided 2026-10-21)
