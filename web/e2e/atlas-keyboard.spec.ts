@@ -6,11 +6,11 @@ test('Tab enters the selected topic, arrows select and restore rotation, and Spa
   browserName,
   page,
 }) => {
-  // With Safari's default keyboard settings on macOS, Option+Tab includes links in the tab order.
-  const linkKey = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+  // macOS keyboard navigation is off by default, so Option+Tab moves through every control in Safari.
+  const tabKey = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
   await page.goto('/');
   await test.step('the first keyboard stop puts the skip link above the header', async () => {
-    await page.keyboard.press(linkKey);
+    await page.keyboard.press(tabKey);
     const skip = page.getByRole('link', { name: 'Skip to content' });
     await expect(skip).toBeFocused();
     expect(
@@ -24,10 +24,10 @@ test('Tab enters the selected topic, arrows select and restore rotation, and Spa
   const preceding = page.getByRole('link', { name: 'Explore scores' });
   const links = await page.getByRole('link').count();
   for (let i = 0; i < links && !(await preceding.evaluate((a) => a === document.activeElement)); i++) {
-    await page.keyboard.press(linkKey);
+    await page.keyboard.press(tabKey);
   }
   await expect(preceding).toBeFocused();
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(tabKey);
   const rotate = page.getByRole('radio', { name: 'Rotate through all topics' });
   await expect(rotate).toHaveAttribute('name', 'atlas-topic');
   await expect(rotate).toBeChecked();
@@ -46,7 +46,7 @@ test('Tab enters the selected topic, arrows select and restore rotation, and Spa
   const caption = page.locator('.atlas-caption').first();
   await expect(caption).toHaveCSS('animation-name', 'topic-window');
   await expect(caption).toHaveCSS('animation-play-state', 'running');
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(tabKey);
   const pause = page.getByRole('checkbox', { name: 'Pause topic rotation' });
   await expect(pause).toBeFocused();
   await page.keyboard.press('Space');
