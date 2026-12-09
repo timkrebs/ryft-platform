@@ -110,12 +110,34 @@ if [ "$AUTH_MODE" = apikey ]; then
   [ "$CODE" = 501 ] || { echo "✗ POST /v1/app-attest/challenge: $CODE, want 501"; exit 1; }
 fi
 
-echo "→ generating $DAYS synthetic days"
-python3 "$HERE/synth.py" "$DAYS" --nap "$NAP" > /tmp/ryft-synth.json
-
-echo "→ POST /v1/sync (gzip)"
-gzip -c /tmp/ryft-synth.json | curl -fsS -X POST "$INGEST_URL/v1/sync" -H "Authorization: Bearer $API_KEY" \
-  -H 'Content-Type: application/json' -H 'Content-Encoding: gzip' --data-binary @- | python3 -m json.tool
+(
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  echo "→ generating $DAYS synthetic days"
+  pages=$(python3 "$HERE/synth.py" "$DAYS" --nap "$NAP" | python3 "$HERE/lib/sync_pages.py" --output-dir "$tmp")
+  for ((i=1; i<=pages; i++)); do
+    page=$(printf '%s/page-%03d.json' "$tmp" "$i")
+    counts=$(python3 -c 'import json,sys; p=json.load(sys.stdin); print("%d samples, %d sleep" % (len(p["samples"]), len(p["sleep"])))' < "$page")
+    echo "→ POST /v1/sync (gzip) page $i/$pages ($counts)"
+    gzip -c "$page" > "$tmp/upload.gz"
+    code=$(curl -sS -o "$tmp/response" -w '%{http_code}' -X POST "$INGEST_URL/v1/sync" -H "Authorization: Bearer $API_KEY" \
+      -H 'Content-Type: application/json' -H 'Content-Encoding: gzip' --data-binary @"$tmp/upload.gz")
+    if [[ $code != 2?? ]]; then
+      echo "✗ POST /v1/sync page $i/$pages: HTTP $code" >&2
+      # A proxy can echo a credential in its error body, including just the key of a key:uuid bearer.
+      API_KEY="$API_KEY" python3 -c '
+import os, sys
+body = sys.stdin.read()
+credentials = {os.environ.get(k, "") for k in ("API_KEY", "SUPABASE_ANON_KEY", "ADMIN_API_KEY", "SMOKE_PASSWORD")}
+credentials.add(os.environ["API_KEY"].split(":", 1)[0])
+for value in sorted(filter(None, credentials), key=len, reverse=True):
+    body = body.replace(value, "[redacted]")
+print(body[:4096])
+' < "$tmp/response" >&2
+      exit 1
+    fi
+  done
+)
 
 # synth.py lays its days on UTC midnights: FROM and TO are UTC dates, on any machine's clock and zone.
 # The product's own "today" is the user's day; check_api.py compares with that where it means it.
