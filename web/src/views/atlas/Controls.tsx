@@ -1,10 +1,30 @@
 import { topics, ScoreArt } from './Art';
 
+function TopicKeys({ name, checked }: { name: string; checked?: string }) {
+  return topics.map((topic) => (
+    <label key={topic.id} className={'topic-key theme-' + topic.id} title={topic.name}>
+      <input
+        type="radio"
+        name={name}
+        value={topic.id}
+        defaultChecked={topic.id === checked}
+        aria-label={topic.name}
+      />
+      <svg viewBox="-1 -1 7 7" aria-hidden="true">
+        <use href={'#motif-' + topic.id} />
+      </svg>
+    </label>
+  ));
+}
+
+// Two groups share the topic keys. CSS shows the one that matches prefers-reduced-motion and hides the
+// other with display:none, so a keyboard or a screen reader meets one set: with motion the rotation
+// radio, the five topics and the pause box, with reduced motion only the five topics, Sleep checked.
 export function AtlasControls() {
   return (
     <div className="atlas-console">
       <div className="atlas-controls">
-        <div className="topic-options" role="radiogroup" aria-label="Choose a health topic">
+        <div className="topic-options motion-topics" role="radiogroup" aria-label="Choose a health topic">
           <label className="cycle-control auto-choice" title="Rotate through all topics">
             <input
               type="radio"
@@ -15,19 +35,15 @@ export function AtlasControls() {
             />
             <span aria-hidden="true">↻</span>
           </label>
-          {topics.map((topic) => (
-            <label key={topic.id} className={'topic-key theme-' + topic.id} title={topic.name}>
-              <input type="radio" name="atlas-topic" value={topic.id} aria-label={topic.name} />
-              <svg viewBox="-1 -1 7 7" aria-hidden="true">
-                <use href={'#motif-' + topic.id} />
-              </svg>
-            </label>
-          ))}
+          <TopicKeys name="atlas-topic" />
         </div>
         <label className="cycle-control pause-choice" title="Pause topic rotation">
           <input type="checkbox" aria-label="Pause topic rotation" />
           <span aria-hidden="true">Ⅱ</span>
         </label>
+        <div className="topic-options still-topics" role="radiogroup" aria-label="Choose a health topic">
+          <TopicKeys name="atlas-topic-still" checked="sleep" />
+        </div>
       </div>
       <div className="captions">
         {topics.map((topic) => (

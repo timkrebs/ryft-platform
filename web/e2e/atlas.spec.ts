@@ -6,8 +6,12 @@ test.use({ javaScriptEnabled: false, reducedMotion: 'reduce' });
 test('all five health topics can be selected without a script', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Read the shape of your day.' })).toBeVisible();
-  await expect(page.getByRole('radio', { name: 'Rotate through all topics' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pause topic rotation' })).toBeVisible();
+  await expect(page.getByRole('radio', { name: 'Rotate through all topics' })).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Pause topic rotation' })).toHaveCount(0);
+  await expect(
+    page.locator('.atlas-controls').getByRole('radio', { name: 'Sleep', exact: true }),
+  ).toBeChecked();
+  await expect(page.locator('.atlas-caption:visible strong')).toHaveText('Sleep');
   await expect(page.locator('.atlas-caption').first()).toHaveCSS('animation-name', 'none');
   for (const topic of ['Sleep', 'Recovery', 'Strain', 'Workouts', 'Nutrition']) {
     await page
@@ -72,9 +76,9 @@ test('rotation can resume after pausing and choosing a topic', async ({ page }) 
   await expect(scene).toHaveCSS('animation-name', 'topic-window');
   await page.locator('.pause-choice').click();
   await expect(scene).toHaveCSS('animation-play-state', 'paused');
-  await page.locator('.topic-key.theme-strain').click();
+  await page.locator('.motion-topics .topic-key.theme-strain').click();
   await expect(page.locator('.atlas-caption:visible strong')).toHaveText('Strain');
-  await page.locator('.auto-choice').click();
+  await page.locator('.motion-topics .auto-choice').click();
   await expect(scene).toHaveCSS('animation-name', 'topic-window');
   await expect(scene).toHaveCSS('animation-play-state', 'paused');
   await page.getByRole('checkbox', { name: 'Pause topic rotation' }).uncheck();

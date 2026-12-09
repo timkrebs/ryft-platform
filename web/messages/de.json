@@ -38,15 +38,16 @@
         "items": [
           "Öffne RYFT und geh zu Profil.",
           "Tippe unterhalb der Einstellungen auf „Daten exportieren“.",
-          "Sichere oder teile die JSON-Datei, die dabei entsteht."
+          "Sichere oder teile die JSON-Datei, die dabei entsteht.",
+          "Der Export ist eine JSON-Datei mit deinem Konto, deinen Tagen, Workouts und Trainingseinheiten sowie deinen manuellen Eingaben. Alles Weitere, etwa das Tagebuch, Morgen-Check-ins, das Ernährungstagebuch oder Daten aus einer Verbindung, erhältst du auf Anfrage bei support@ryftlab.de, ebenso die täglichen Herzfrequenzzonen-Minuten und Herzfrequenzminuten außerhalb des Schlafs sowie die RYFT-Age-Wochenwerte, soweit der Export sie nicht enthält."
         ]
       },
       "delete": {
         "title": "Konto löschen",
         "items": [
-          "Öffne RYFT und geh zu Profil. Wenn du eine Kopie behalten möchtest, exportiere deine Daten, bevor du dein Konto löschst.",
+          "Öffne RYFT und geh zu Profil. Wenn du eine Kopie behalten möchtest, exportiere deine Daten, bevor du dein Konto löschst. Was der Export nicht enthält, fordere vorher bei support@ryftlab.de an.",
           "Tippe unter Konto auf Konto löschen.",
-          "Bestätige die Löschung. Dadurch werden deine Daten sofort aus der Datenbank entfernt. Datenbank-Sicherungen bei Supabase werden 7 Tage aufbewahrt. Gelöschte Daten verschwinden in dieser Zeit auch aus ihnen. Das verschlüsselte Apple-Token bleibt gespeichert, bis Apple den Widerruf bestätigt, und die verschlüsselten Token der Anbieter, bis sie ihn bestätigen, höchstens 30 Tage."
+          "Bestätige die Löschung. Dadurch werden deine Daten sofort aus der Datenbank entfernt, bis auf eine zufällige Kontokennung: Sie bleibt in der Aufzeichnung der Löschung und im Protokoll der Aktionen des Betreibers erhalten, damit das Konto nicht wieder auftauchen kann und diese Aktionen nachvollziehbar bleiben. Datenbank-Sicherungen bei Supabase werden 7 Tage aufbewahrt. Gelöschte Daten verschwinden in dieser Zeit auch aus ihnen. Das verschlüsselte Apple-Token bleibt gespeichert, bis Apple den Widerruf bestätigt, und die verschlüsselten Token der Anbieter, bis sie ihn bestätigen, höchstens 30 Tage."
         ]
       }
     },
