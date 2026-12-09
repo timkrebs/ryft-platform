@@ -68,7 +68,9 @@
     "get-uri": {
       "basic-ftp": "6.2.6"
     },
-    "minimatch@^10.0.0": "11.0.8",
+    "cross-spawn@^7.0.0": "7.1.2",
+    "minimatch@^10.0.0": "11.0.10",
+    "minimatch@^11.0.0": "11.0.10",
     "linkinator": {
       "glob": "14.0.6"
     },
