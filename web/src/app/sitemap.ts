@@ -7,7 +7,7 @@ export const dynamic = 'force-static';
 
 // Published pages only: no drafts, no styleguide, no app-link fallback, no 404.
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const pages = ['/', '/science', '/beta', '/licenses', '/de/beta'];
+  const pages = ['/', '/science', '/faq', '/beta', '/licenses', '/de/beta'];
   for (const locale of locales) {
     for (const doc of [...VERSIONED, ...SINGLE]) {
       const path = `/${doc}`;

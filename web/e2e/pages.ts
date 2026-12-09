@@ -11,6 +11,7 @@ export const PAGES: { path: string }[] = [
   { path: '/terms/2026-10-20' },
   { path: '/impressum' },
   { path: '/support' },
+  { path: '/faq' },
   { path: '/licenses' },
   { path: '/styleguide' },
   { path: '/open' },

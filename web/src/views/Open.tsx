@@ -1,4 +1,4 @@
-import { Logo } from '@/components/Brand';
+import { AtlasLogo } from '@/components/chrome';
 import { ButtonLink } from '@/components/ui';
 import { messages } from '@/lib/i18n';
 import { BETA_OPEN, TESTFLIGHT_URL } from '@/lib/site';
@@ -16,7 +16,9 @@ export function OpenPage() {
   const testflight = BETA_OPEN ? TESTFLIGHT_URL : null;
   return (
     <main id="main" className={styles.main}>
-      <Logo size={32} />
+      <div role="img" aria-label="Ryft">
+        <AtlasLogo />
+      </div>
       <section className={styles.block} aria-labelledby="open-en">
         <h1 id="open-en">{t.title}</h1>
         <p>{t.body}</p>

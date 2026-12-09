@@ -1,20 +1,18 @@
 import type { ReactNode } from 'react';
-import tokens from '@/styles/tokens.json';
 import { satoshi } from '@/lib/fonts';
 import type { Locale } from '@/lib/i18n';
 import '@/styles/tokens.css';
 import '@/styles/nocturne.css';
 import '@/styles/globals.css';
+import '@/styles/atlas-palette.css';
+import '@/styles/atlas-brand.css';
+import '@/styles/portal.css';
 
-/**
- * <html> for the site's root layout and the 404 page. Dark-only, like the app (web D20): one
- * theme-color, the background token, and no script.
- */
 export function RootDocument({ locale, children }: { locale: Locale; children: ReactNode }) {
   return (
-    <html lang={locale} className={satoshi.variable}>
+    <html lang={locale} className={'portal ' + satoshi.variable}>
       <head>
-        <meta name="theme-color" content={tokens.colors.background.dark} />
+        <meta name="theme-color" content="white" />
       </head>
       <body>{children}</body>
     </html>

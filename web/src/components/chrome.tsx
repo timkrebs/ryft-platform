@@ -1,175 +1,105 @@
-// The frame around every page: skip link, header and footer. No theme switch: the site is
-// dark-only, like the app (web D20). The header is the app's: the lock-up leading, the dot tab bar
-// as the navigation; the footer is the app's grouped list (web/docs/NOCTURNE.md).
 import type { ReactNode } from 'react';
-import { Logo, Lockup } from './Brand';
-import { Container, Group, GroupLink } from './ui';
 import { format, localePath, messages, pairedLocale, type Locale } from '@/lib/i18n';
 import { BUILD_YEAR } from '@/lib/site';
-import styles from './chrome.module.css';
+import { Mark, Lettering } from '@/views/atlas/Art';
+import { guideLinks } from './ResourceGuide';
 
-type ShellProps = {
-  locale: Locale;
-  /** This page's path (`/privacy`), for `aria-current` in the navigation. */
-  path: string;
-  children: ReactNode;
-  landing?: boolean;
-};
+export function AtlasLogo() {
+  return (
+    <span className="brand">
+      <Mark />
+      <Lettering />
+    </span>
+  );
+}
 
-export function PageShell({ locale, path, children, landing = false }: ShellProps) {
+export function PageShell({ locale, path, children }: { locale: Locale; path: string; children: ReactNode }) {
   const t = messages(locale);
+  const to = (route: string) => localePath(locale, route);
+  const other = pairedLocale(locale, path);
+  const nav = [
+    ['/#scores', locale === 'de' ? 'Scores' : 'Daily scores'],
+    ['/science', t.nav.science],
+    ['/support', t.footer.support],
+    ['/faq', 'FAQ'],
+  ];
+  const links = (items: string[][]) =>
+    items.map(([route, label]) => (
+      <a key={route} href={to(route)} aria-current={route === path ? 'page' : undefined}>
+        {label}
+      </a>
+    ));
+  const beta = (
+    <a className="portal-beta" href={to('/beta')}>
+      {t.nav.beta} <span aria-hidden="true">↗</span>
+    </a>
+  );
+  const guides = guideLinks(locale);
   return (
     <>
       <a className="skip-link" href="#main">
         {t.a11y.skip}
       </a>
-      {landing ? <LandingHeader /> : <Header locale={locale} path={path} />}
-      <main id="main" tabIndex={-1} className={styles.main}>
+      <header className="portal-header">
+        <a className="portal-home" href="/" aria-label={t.a11y.home}>
+          <AtlasLogo />
+        </a>
+        <nav className="portal-nav" aria-label={t.a11y.mainNav}>
+          {links(nav)}
+        </nav>
+        {beta}
+        <details className="portal-menu">
+          <summary aria-label={locale === 'de' ? 'Navigationsmenü' : 'Navigation menu'}>
+            <span aria-hidden="true">☰</span>
+          </summary>
+          <nav aria-label={t.a11y.mainNav}>
+            {links(nav)}
+            {beta}
+          </nav>
+        </details>
+      </header>
+      <main id="main" className="portal-main" tabIndex={-1}>
         {children}
       </main>
-      <Footer locale={locale} path={path} landing={landing} />
-    </>
-  );
-}
-
-function Header({ locale, path }: Omit<ShellProps, 'children'>) {
-  const t = messages(locale);
-  const home = localePath(locale, '/');
-  return (
-    <header className={styles.header}>
-      <Container className={styles.headerRow}>
-        <a href={home} className={styles.home} aria-label={t.a11y.home}>
-          <Logo />
-        </a>
-        {/* The app's tab bar as a nav: a dot above each label, the current page's dot is Volt. */}
-        <nav aria-label={t.a11y.mainNav} className={styles.nav}>
-          <ul>
-            <li>
-              <a href={home === '/' ? '/#how' : `${home}#how`}>
-                <span className={styles.dot} aria-hidden="true" />
-                {t.nav.how}
-              </a>
-            </li>
-            <li>
-              <a
-                href={localePath(locale, '/science')}
-                aria-current={path === '/science' ? 'page' : undefined}
-              >
-                <span className={styles.dot} aria-hidden="true" />
-                {t.nav.science}
-              </a>
-            </li>
-            <li>
-              <a href={localePath(locale, '/beta')} aria-current={path === '/beta' ? 'page' : undefined}>
-                <span className={styles.dot} aria-hidden="true" />
-                {t.nav.beta}
-              </a>
-            </li>
-          </ul>
-        </nav>
-      </Container>
-    </header>
-  );
-}
-
-function LandingHeader() {
-  const t = messages('en');
-  const links = [
-    ['#scores', t.home.scores.label],
-    ['#features', t.home.redesign.featuresLabel],
-    ['#how', t.nav.how],
-    ['#science', t.nav.science],
-  ];
-  const beta = '/beta';
-  const nav = (
-    <nav aria-label={t.a11y.mainNav}>
-      <ul>
-        {links.map(([href, label]) => (
-          <li key={href}>
-            <a href={href}>{label}</a>
-          </li>
-        ))}
-      </ul>
-    </nav>
-  );
-
-  return (
-    <header className={styles.landingHeader}>
-      <a href="/" className={styles.home} aria-label={t.a11y.home}>
-        <Logo size={29} />
-      </a>
-      <div className={styles.landingNav}>{nav}</div>
-      <a className={styles.landingBeta} href={beta}>
-        {t.home.hero.primary}
-      </a>
-      <details className={styles.landingMenu}>
-        <summary>{t.nav.menu}</summary>
-        <div className={styles.landingMenuPanel}>
-          {nav}
-          <a href={beta}>{t.home.hero.primary}</a>
-        </div>
-      </details>
-    </header>
-  );
-}
-
-function Footer({ locale, path, landing }: Omit<ShellProps, 'children'>) {
-  const t = messages(locale);
-  const other = pairedLocale(locale, path);
-  const link = (p: string) => localePath(locale, p);
-  const items: [string, string][] = [
-    [link('/privacy'), t.footer.privacy],
-    [link('/terms'), t.footer.terms],
-    [link('/support'), t.footer.support],
-    [link('/licenses'), t.footer.licenses],
-    [link('/impressum'), t.footer.impressum],
-  ];
-  if (landing) {
-    return (
-      <footer className={styles.landingFooter}>
-        <a href={link('/')} className={styles.home} aria-label={t.a11y.home}>
-          <Logo size={29} />
-        </a>
+      <footer className="portal-footer">
         <nav aria-label={t.a11y.footerNav}>
-          <ul>
-            {items.map(([href, label]) => (
-              <li key={href}>
-                <a href={href}>{label}</a>
-              </li>
-            ))}
-          </ul>
+          <div>
+            <h2>{locale === 'de' ? 'Entdecken' : 'Explore'}</h2>
+            {links([nav[0], nav[1], ['/beta', t.nav.beta]])}
+          </div>
+          <div>
+            <h2>{locale === 'de' ? 'Hilfe' : 'Help'}</h2>
+            {links([
+              ['/support', guides.support],
+              ['/faq', 'FAQ'],
+            ])}
+          </div>
+          <div>
+            <h2>{locale === 'de' ? 'Rechtliches' : 'Legal'}</h2>
+            {links(
+              Object.entries(guides)
+                .filter(([id]) => id !== 'support' && id !== 'faq')
+                .map(([id, label]) => ['/' + id, label]),
+            )}
+          </div>
         </nav>
-        <p>{format(t.footer.copyright, { year: BUILD_YEAR })}</p>
-      </footer>
-    );
-  }
-  return (
-    <footer className={styles.footer}>
-      <Container className={styles.footerGrid}>
-        <div className={styles.footerBrand}>
-          <Lockup tagline={t.site.tagline} />
-          <p className={styles.wellness}>{t.footer.wellness}</p>
-        </div>
-        {/* Profile's grouped list: a surface card of rows, a hairline between them, a chevron each. */}
-        <nav aria-label={t.a11y.footerNav} className={styles.footerNav}>
-          <Group>
-            {items.map(([href, label]) => (
-              <GroupLink key={href} href={href} current={href === (locale === 'de' ? `/de${path}` : path)}>
-                {label}
-              </GroupLink>
-            ))}
-          </Group>
-        </nav>
-        <div className={styles.footerMeta}>
-          <p>{format(t.footer.copyright, { year: BUILD_YEAR })}</p>
-          <p>{t.footer.noTracking}</p>
+        <div className="portal-fine">
+          <p>{t.footer.wellness}</p>
           {other && (
             <a href={localePath(other, path)} hrefLang={other} lang={other}>
               {other === 'de' ? 'Deutsch' : 'English'}
             </a>
           )}
         </div>
-      </Container>
-    </footer>
+        <a className="portal-signature signature" href="/" aria-label={t.a11y.home}>
+          <Mark />
+          <Lettering />
+        </a>
+        <div className="portal-colophon">
+          <p>{format(t.footer.copyright, { year: BUILD_YEAR })}</p>
+          <p>{t.footer.noTracking}</p>
+        </div>
+      </footer>
+    </>
   );
 }

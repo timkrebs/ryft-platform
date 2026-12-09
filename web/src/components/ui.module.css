@@ -281,3 +281,12 @@
   border: var(--hairline) solid var(--ink-ring);
   color: var(--text-primary);
 }
+
+:global(.portal) .button {
+  border-radius: 0;
+  min-height: 44px;
+}
+:global(.portal) .circle {
+  background: transparent;
+  color: inherit;
+}

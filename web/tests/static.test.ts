@@ -26,9 +26,9 @@ describe('source', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('hard-codes no colours outside the generated tokens', () => {
+  it('keeps literal colours in the app tokens and route-scoped atlas palette', () => {
     const offenders = [...files('src')]
-      .filter((f) => /\.(css|tsx?)$/.test(f) && !/src\/styles\/(tokens|swatches)\./.test(f))
+      .filter((f) => /\.(css|tsx?)$/.test(f) && !/src\/styles\/(tokens|swatches|atlas-palette)\./.test(f))
       .flatMap((f) =>
         readFileSync(f, 'utf8')
           .split('\n')

@@ -876,3 +876,16 @@ policy in force, as does the language switch on its German translation.
 The German alias still follows the newest German file and Hosting redirects it to English while that
 file is a draft. Both German privacy permalinks remain available. The live Hosting check continues to
 check the version supplied by deployment, and the platform's publish guard still guards a version bump.
+
+
+## Signal Atlas homepage (2026-12-09)
+
+The public homepage uses the approved light design and pixel R. A dedicated Next.js root layout
+keeps its typography, palette and artwork local to this route. CSS animates the five topics and
+implements the controls using native radio buttons, a pause checkbox and disclosure elements.
+The static export and marketing CSP remain script-free. Nutrition is presented as a journal concept.
+The existing score formula links, setup instructions and FAQ remain reachable from the homepage.
+
+## Public document layout (2026-12-09)
+
+The public pages share the landing palette and pixel wordmark. Help, FAQ and legal documents use a common resource index. The FAQ uses the existing homepage answers. Published legal text, draft status, locale links and canonical versions keep their existing sources.

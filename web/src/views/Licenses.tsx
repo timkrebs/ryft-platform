@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { ResourceGuide } from '@/components/ResourceGuide';
 import { PageShell } from '@/components/chrome';
-import { Container, Label } from '@/components/ui';
+import { Label } from '@/components/ui';
 import { format, messages } from '@/lib/i18n';
 import { pageMetadata } from '@/lib/metadata';
 import { BUILD_YEAR } from '@/lib/site';
@@ -26,17 +27,22 @@ export function LicensesPage({ locale }: { locale: 'en' }) {
   const [before, after] = t.copyright.split('{holder}');
   return (
     <PageShell locale={locale} path="/licenses">
-      <Container narrow className={styles.page}>
-        <header className={styles.header}>
-          <Label>{t.label}</Label>
-          <h1>{t.title}</h1>
-          <p className={styles.copyright}>
-            {format(before, { year: BUILD_YEAR })}
-            {t.holder}
-            {after}
-          </p>
-          <p className={styles.intro}>{t.intro}</p>
-        </header>
+      <ResourceGuide
+        kind="licenses"
+        locale={locale}
+        header={
+          <header className={styles.header}>
+            <Label>{t.label}</Label>
+            <h1>{t.title}</h1>
+            <p className={styles.copyright}>
+              {format(before, { year: BUILD_YEAR })}
+              {t.holder}
+              {after}
+            </p>
+            <p className={styles.intro}>{t.intro}</p>
+          </header>
+        }
+      >
         <Group id="app" title={t.app} intro={t.appIntro} items={data.app} locale={locale} />
         <Group id="web" title={t.web} intro={t.webIntro} items={data.web} locale={locale} />
         <section aria-labelledby="data-title" className={styles.group}>
@@ -54,7 +60,7 @@ export function LicensesPage({ locale }: { locale: 'en' }) {
             </li>
           </ul>
         </section>
-      </Container>
+      </ResourceGuide>
     </PageShell>
   );
 }

@@ -1,0 +1,83 @@
+.ryft-type {
+  white-space: nowrap;
+  display: inline-flex;
+}
+.pixel-letter {
+  position: relative;
+  display: inline-block;
+}
+.pixel-letter svg {
+  position: absolute;
+  inset: 0.12em 0 0.02em;
+  width: 100%;
+  height: calc(100% - 0.14em);
+  overflow: hidden;
+  pointer-events: none;
+}
+.brand > .ryft-mark {
+  width: 26px;
+  height: 32px;
+}
+.signature .pixel-letter svg {
+  width: 100%;
+  height: calc(100% - 0.14em);
+  max-height: none;
+}
+
+.pixel-strip {
+  display: none;
+}
+.ryft-mark {
+  overflow: hidden;
+}
+@keyframes scan-pixels {
+  to {
+    transform: translateX(var(--travel));
+  }
+}
+@keyframes show-noise {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+@keyframes resolve-ink {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.brand, .signature):is(:hover, :focus-within):not(:active) .pixel-strip {
+    display: inline;
+    animation:
+      scan-pixels var(--burst, 360ms) steps(8, end) both,
+      show-noise var(--burst, 360ms) step-end both;
+  }
+  :is(.brand, .signature):is(:hover, :focus-within):not(:active) .clean-ink {
+    animation: resolve-ink var(--burst, 360ms) step-end both;
+  }
+}
+
+.three-cells {
+  --travel: -24px;
+}
+.four-cells {
+  --travel: -32px;
+}
+.pixel-letter:nth-child(1) {
+  --burst: 255ms;
+}
+.pixel-letter:nth-child(2) {
+  --burst: 410ms;
+}
+.pixel-letter:nth-child(3) {
+  --burst: 330ms;
+}
+.pixel-letter:nth-child(4) {
+  --burst: 285ms;
+}

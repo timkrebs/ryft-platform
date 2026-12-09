@@ -11,7 +11,6 @@ import { allExcept, firebaseJson, germanPublished } from '../scripts/lib/hosting
 import { isBetaOpen } from '../src/lib/site';
 import de from '../messages/de.json';
 import en from '../messages/en.json';
-import tokens from '../src/styles/tokens.json';
 
 // Checks on the built site (out/). Skipped before a build unless REQUIRE_OUT=1 (CI).
 const OUT = 'out';
@@ -53,12 +52,12 @@ describe.skipIf(!built)('built site', () => {
     expect([...files(OUT)].filter((f) => f.endsWith('.js'))).toEqual([]);
   });
 
-  it('is dark-only: one theme-color, the background token, and no light palette (web D20)', () => {
-    for (const f of ['index.html', 'privacy.html', '404.html']) {
+  it('keeps a fixed paper theme on all public pages', () => {
+    for (const f of ['index.html', 'privacy.html', 'faq.html', '404.html']) {
       const page = readFileSync(join(OUT, f), 'utf8');
       const metas = [...page.matchAll(/<meta\b[^>]*\bname="theme-color"[^>]*>/g)].map((m) => m[0]);
       expect(metas, f).toHaveLength(1);
-      expect(metas[0], f).toContain(`content="${tokens.colors.background.dark}"`);
+      expect(metas[0], f).toContain('content="white"');
       expect(metas[0], f).not.toContain('media=');
     }
     const css = [...files(OUT)].filter((f) => f.endsWith('.css')).map((f) => readFileSync(f, 'utf8'));
