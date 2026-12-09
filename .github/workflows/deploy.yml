@@ -752,6 +752,7 @@ jobs:
       NEXT_PUBLIC_TESTFLIGHT_URL: ${{ vars.TESTFLIGHT_URL }}
       NEXT_PUBLIC_BETA_OPEN: ${{ vars.BETA_OPEN }}
       NEXT_PUBLIC_SUPPORT_EMAIL: ${{ vars.SUPPORT_EMAIL }}
+      RYFT_SCIENCE_DOCS_LIVE: ${{ vars.SCIENCE_DOCS_DEPLOY }}
       NEXT_TELEMETRY_DISABLED: "1"
     defaults:
       run:
@@ -976,6 +977,7 @@ jobs:
       - name: firebase deploy --only hosting (ryftlab-site)
         if: steps.tip.outputs.current == 'true' && steps.live.outputs.deploy == 'true'
         env:
+          SCIENCE_DOCS_DEPLOY: ${{ vars.SCIENCE_DOCS_DEPLOY }}
           npm_config_ignore_scripts: "true"
         run: |
           v=$(cat web/.firebase-tools-version)
@@ -991,6 +993,11 @@ jobs:
             and ([.. | objects | select(has("predeploy") or has("postdeploy"))] | length == 0)' "$site/firebase.json" >/dev/null \
             || { echo "::error title=site::the artifact's firebase.json must be one hosting entry with public: out, and no predeploy, postdeploy, hosting.source or frameworksBackend"; exit 1; }
           cd "$site"
+          if [ "$SCIENCE_DOCS_DEPLOY" = on ]; then
+            test -f out/science/docs/overview.html
+            cp "$GITHUB_WORKSPACE/web/science-docs/firebase.docs.json" firebase.docs.json
+            GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/gcp-wif.json" npx --yes "firebase-tools@$v" deploy --config firebase.docs.json --only hosting --project "$SITE_PROJECT" --non-interactive --message "science docs $GITHUB_SHA"
+          fi
           GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/gcp-wif.json" npx --yes "firebase-tools@$v" deploy --only hosting --project "$SITE_PROJECT" --non-interactive --message "web $GITHUB_SHA"
           printf '### Site\nweb %s is live on %s (firebase-tools %s).\n' "$GITHUB_SHA" "$SITE_PROJECT" "$v" >> "$GITHUB_STEP_SUMMARY"
       # The emulator's assertions (ci.yml's web-e2e) again, against ryftlab.de and www: headers, the
