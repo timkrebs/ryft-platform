@@ -348,6 +348,9 @@ func TestRecognitionMemoryWeeklyContributors(t *testing.T) {
 		r.grant(t, user)
 	}
 	r.flag(t, model.FlagNutritionRecognitionMemory, accounts...)
+	// Admission reads the photo and diary flags since D412, so every contributor is listed there too.
+	r.flag(t, model.FlagNutritionRecognition, accounts...)
+	r.flag(t, model.FlagNutritionDiary, accounts...)
 	confirm := func(user uuid.UUID) {
 		t.Helper()
 		fixture := r

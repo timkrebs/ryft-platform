@@ -329,8 +329,10 @@ run "the_conditions" {
     condition = length(google_monitoring_alert_policy.notices[0].documentation) == 1 && alltrue([
       for d in google_monitoring_alert_policy.notices[0].documentation : (
         strcontains(d.subject, "$${metric.label.kind}") && strcontains(d.content, "$${metric.label.kind}") &&
-        alltrue([for k in ["feedback received", "admin signed in", "admin auth rejected", "connect capacity", "connect no data", "connect deregistration stuck", "connect inbox failed"] : strcontains(d.content, "**${k}**")]) &&
+        alltrue([for k in ["feedback received", "admin signed in", "admin auth rejected", "connect capacity", "connect no data", "connect deregistration stuck", "connect inbox failed", "meal photo spend high"] : strcontains(d.content, "**${k}**")]) &&
         alltrue([for r in ["The cap", "Connected but no data", "The deregistration queue", "Failed inbox rows"] : strcontains(d.content, "docs/OPERATIONS.md -> Direct connections -> ${r}")]) &&
+        strcontains(d.content, "MEAL_PHOTO_MONTHLY_CEILING_USD") &&
+        strcontains(d.content, "nutrition.recognition") &&
         strcontains(d.content, "RYFT · Connections") &&
         strcontains(d.content, "/admin -> Feedback") && strcontains(d.content, "scripts/beta_report.sh feedback") &&
         strcontains(d.content, "Lost phone, or any doubt about the admin account") && strcontains(d.content, "/admin -> Audit") &&
@@ -339,7 +341,7 @@ run "the_conditions" {
         !strcontains("${d.subject} ${d.content}", "$${log.")
       )
     ])
-    error_message = "the notices policy's documentation: the kind, the seven kinds (/admin, the script, the lost-phone runbook, the reject line, the four Direct connections runbooks and their dashboard); no identifier, no $${log.*} variable"
+    error_message = "the notices policy's documentation: the kind and first-look steps; no identifier, no $${log.*} variable"
   }
 }
 
@@ -606,7 +608,7 @@ run "the_log_based_metrics" {
         "logName=\"projects/ryftlab-prod/logs/run.googleapis.com%2Fstdout\"",
         join("", [
           "((resource.labels.service_name=\"api\" AND (jsonPayload.message=\"feedback received\" OR jsonPayload.message=\"admin signed in\" OR (jsonPayload.message=\"admin auth rejected\" AND NOT jsonPayload.reason=\"missing\" AND NOT jsonPayload.reason=\"expired\")",
-          " OR jsonPayload.kind=\"plus_notification_rejected\" OR jsonPayload.message=\"connect capacity\" OR jsonPayload.message=\"connect no data\" OR jsonPayload.message=\"connect deregistration stuck\"))",
+          " OR jsonPayload.kind=\"plus_notification_rejected\" OR jsonPayload.message=\"connect capacity\" OR jsonPayload.message=\"connect no data\" OR jsonPayload.message=\"connect deregistration stuck\" OR jsonPayload.message=\"meal photo spend high\"))",
           " OR (resource.labels.service_name=\"ingest\" AND jsonPayload.message=\"connect inbox failed\"))",
         ]),
       ]) &&
@@ -614,7 +616,7 @@ run "the_log_based_metrics" {
       !strcontains(google_logging_metric.notices.filter, "run.googleapis.com%2Frequests") &&
       !strcontains(google_logging_metric.notices.filter, "admin second factor required")
     )
-    error_message = "ryft_notices counts api's stdout lines feedback received, admin signed in, admin auth rejected (not for reason missing or expired), connect capacity, connect no data and connect deregistration stuck, and ingest's connect inbox failed, nothing else"
+    error_message = "ryft_notices counts api's stdout lines feedback received, admin signed in, admin auth rejected (not for reason missing or expired), connect capacity, connect no data, connect deregistration stuck and meal photo spend high, and ingest's connect inbox failed, nothing else"
   }
 
   assert {
@@ -622,9 +624,9 @@ run "the_log_based_metrics" {
       google_logging_metric.notices.label_extractors == tomap({ kind = "EXTRACT(jsonPayload.message)" }) &&
       google_logging_metric.notices.deletion_policy == "PREVENT" &&
       [for d in google_logging_metric.notices.metric_descriptor : [d.metric_kind, d.value_type]] == [["DELTA", "INT64"]] &&
-      [for l in google_logging_metric.notices.metric_descriptor[0].labels : [l.key, l.value_type, l.description]] == [["kind", "STRING", "The line's message: feedback received, admin signed in or admin auth rejected"]]
+      [for l in google_logging_metric.notices.metric_descriptor[0].labels : [l.key, l.value_type, l.description]] == [["kind", "STRING", "The notice message for feedback, admin access, connections, App Store verification or meal photo spend"]]
     )
-    error_message = "ryft_notices has one label, kind, the line's message (a closed set of seven by the filter)"
+    error_message = "ryft_notices has one label, kind, the line's message"
   }
 
   # D257: ingest's hook line, one per request to a served provider, by provider and outcome (both closed:
@@ -673,9 +675,10 @@ run "the_log_based_metrics" {
       strcontains(file("${path.module}/../../backend/cmd/api/adminauth.go"), "a.log.InfoContext(r.Context(), \"admin signed in\")") &&
       strcontains(file("${path.module}/../../backend/cmd/api/adminauth.go"), "a.log.InfoContext(r.Context(), \"admin auth rejected\", \"reason\", reason)") &&
       strcontains(file("${path.module}/../../backend/cmd/api/adminauth.go"), "a.reject(w, r, \"missing\")") &&
-      strcontains(file("${path.module}/../../backend/internal/auth/supabase.go"), "Unauthorized(\"expired\",")
+      strcontains(file("${path.module}/../../backend/internal/auth/supabase.go"), "Unauthorized(\"expired\",") &&
+      strcontains(file("${path.module}/../../backend/cmd/api/meal_photo_spend.go"), "log.WarnContext(ctx, \"meal photo spend high\",")
     )
-    error_message = "ryft_notices' messages and excluded reasons are the ones the api writes (feedback.go, adminauth.go, internal/auth/supabase.go)"
+    error_message = "ryft_notices' messages and excluded reasons are the ones the api writes (feedback.go, adminauth.go, internal/auth/supabase.go, meal_photo_spend.go)"
   }
 }
 

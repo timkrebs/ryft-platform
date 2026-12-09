@@ -10,8 +10,10 @@ services, D218; locally the emulator, `deploy/pubsub-emulator`), the Cloud Run t
 `deploy/run` (rendered from `deploy/run/config.env`, applied by `deploy.yml`, D223), Terraform
 for GCP in `infra/gcp` (HCP org `ryft-lab`, workspace `ryft-gcp`), scripts in `scripts/`, and
 the website `web/` (ryftlab.de: a static Next.js export with the legal texts and the AASA,
-served by Firebase Hosting in the project `ryftlab-site`; D107, D233). Read `docs/STATUS.md`, `docs/DECISIONS.md`,
-`docs/ARCHITECTURE.md` and `docs/API.md` before changing anything; add a `D<n>` entry to `DECISIONS.md` for every judgement call. The
+served by Firebase Hosting in the project `ryftlab-site`; D107, D233). Read the status view (`make status`), `docs/STATUS.md`,
+`docs/DECISIONS.md`, `docs/decisions/`, `docs/ARCHITECTURE.md` and `docs/API.md` before changing anything; add a decision file
+`docs/decisions/D<n>-<slug>.md` (the number from the head architect) for every judgement call; `docs/DECISIONS.md`
+keeps D1–D420 and is not appended to. The
 roadmap is `../ROADMAP.md`; the user pastes one milestone per session.
 
 ## Rules
@@ -42,7 +44,8 @@ roadmap is `../ROADMAP.md`; the user pastes one milestone per session.
 - Terraform in `infra/gcp` is the user's; never run `apply`/`destroy` yourself — print the
   plan command and stop. Never touch `terraform.tfstate`.
 - Never commit secrets. `.env`, `terraform.tfvars` and `secrets.yaml` are git-ignored.
-- End each session with `docs/STATUS.md` (done / open / exact deploy commands) and a
+- End each session with a status fragment `docs/status/<yyyy-mm-dd>-<slug>.md` (date, PR, done / open /
+  exact deploy commands; `make status` prints the view; `docs/STATUS.md` is not edited) and a
   commit per milestone.
 
 ## web/

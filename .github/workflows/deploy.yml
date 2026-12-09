@@ -341,6 +341,12 @@ jobs:
         run: |
           mapfile -t args < "$RUNNER_TEMP/digests"
           python3 -I scripts/cloudrun_render.py --out "$RUNNER_TEMP/run" "${args[@]}"
+          # The effective release marker applies to the preflight and any rollback (D418).
+          persisted=$(python3 -I scripts/plus_cutover_state.py --read-persisted)
+          mode=$(sed -n 's/^PLUS_SANDBOX=//p' deploy/run/config.env | tr -d '\r')
+          committed=$(sed -n 's/^PLUS_SANDBOX_CUTOVER=//p' deploy/run/config.env | tr -d '\r')
+          cutover=$(python3 -I scripts/plus_cutover_state.py "$persisted" "$mode" "$committed")
+          printf 'PLUS_SANDBOX_CUTOVER=%s\n' "$cutover" >> "$GITHUB_ENV"
       # Right before migrate: is main still at this commit? A newer commit's run deploys main (it waits
       # for its own ci-ok, then for this job's concurrency group), and this older one must not roll the
       # services back behind it. Superseded: a notice, the steps below are skipped, the run is green.
@@ -390,6 +396,8 @@ jobs:
       #    commit may not write those labels. `git grep` finds the files of backend/ (tests and the two
       #    migrations that add the columns aside) that name them; a git grep that fails counts as a writer
       #    (fail closed). The run stops before migrate.
+      #  - After the Plus release cutover, the serving api must already run allowlist with the tester table.
+      #    Its rollout and smoke must finish with the marker empty before recording the cutover.
       #  - migrate_only: a notice, and the steps after this one skip the smoke authentication and the rollout.
       #  - d286=no on a push: the bootstrap is pending, the run stops before migrate (nothing changes).
       #    A dispatch runs the bootstrap (d286=no) or the preflight (d286=yes) in the steps below.
@@ -424,6 +432,11 @@ jobs:
           api_rev=$(sed -n 's/^api //p' "$RUNNER_TEMP/previous" | head -n 1)
           rjson=$(timeout -k 10 60 gcloud run revisions describe "$api_rev" --region="$REGION" --project="$PROJECT" --format=json) ||
             { echo "::error title=deploy::cannot describe the serving api revision $api_rev: nothing is migrated or rolled"; exit 1; }
+          if [[ -n ${PLUS_SANDBOX_CUTOVER:-} ]] &&
+             ! python3 -I scripts/plus_rollback_guard.py "$PLUS_SANDBOX_CUTOVER" <<< "$rjson"; then
+            echo "::error title=Plus cutover::The serving api revision $api_rev is unsafe for rollback. Verify a ready revision with PLUS_SANDBOX=allowlist and PLUS_SANDBOX_SCHEMA=testers (OPERATIONS.md → RYFT Plus). Nothing was migrated or rolled."
+            exit 1
+          fi
           facts=$(printf '%s' "$rjson" | python3 -I -c '
           import json, re, sys
           registry = sys.argv[1]
@@ -546,7 +559,10 @@ jobs:
         if: steps.tip.outputs.current == 'true' && steps.record.outputs.d286 == 'yes' && !inputs.migrate_only
         run: |
           trap 'rm -f "$RUNNER_TEMP/ryft-smoke-auth.json"' EXIT
-          SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight
+          if ! SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight; then
+            echo '::error title=deploy::the smoke authentication preflight failed; nothing was migrated or rolled. A consent step missed before the merge is what scripts/premerge-check.sh catches (docs/OPERATIONS.md → Before a merge).'
+            exit 1
+          fi
       # The D286 bootstrap: the serving api predates D286 (steps.record.outputs.d286 is no, and the record
       # step has already refused a push, so this is a dispatch without migrate_only). It mints a token and
       # requires the running api to answer 401, which means it predates D286; a 200 is refused ("bootstrap is
@@ -578,7 +594,8 @@ jobs:
       # Time: the job has JOB_S seconds (its timeout-minutes) from $RUNNER_TEMP/deploy-started, and the
       # restores need theirs when the job is cut off. Every forward call (replace, describe, the smoke) runs
       # under `bounded`: a cap, and never past forward_end, which keeps 4 restores of RESTORE_S each and 180 s.
-      # Each restore has its own fixed budget (RESTORE_S), whatever forward_end is. The commands to restore
+      # Each restore has its own fixed budget (RESTORE_S), whatever forward_end is. The extra time includes
+      # the API rollback's read-only sandbox check (D415). The commands to restore
       # by hand are printed first: a job killed by its timeout cannot run its own handler.
       - name: The services, then make smoke-prod, and roll back when either fails
         if: steps.tip.outputs.current == 'true' && !inputs.migrate_only
@@ -591,12 +608,37 @@ jobs:
           touched=()
           reason="unexpected error"
           summary() { printf '%s\n' "$*" >> "$GITHUB_STEP_SUMMARY" || true; }
+          safe_api_rollback() {
+            local rev=$1 revision
+            [[ -n ${PLUS_SANDBOX_CUTOVER:-} ]] || return 0
+            [[ $rev =~ ^api-[0-9]{5}-[a-z0-9]{3}$ ]] || return 1
+            revision=$(timeout -k 10 30 gcloud run revisions describe "$rev" --region="$REGION" --project="$PROJECT" --format=json) ||
+              return 1
+            python3 -I scripts/plus_rollback_guard.py "$PLUS_SANDBOX_CUTOVER" <<< "$revision"
+          }
+          manual_api_check() {
+            # Read the live cutover when the printed command is run, including commands printed before cutover.
+            # shellcheck disable=SC2016
+            printf 'cutover=$(python3 -I scripts/plus_cutover_state.py --read-persisted) && revision=$(gcloud run revisions describe %s --region=%s --project=%s --format=json) && python3 -I scripts/plus_rollback_guard.py "${cutover:-%s}" <<< "$revision" && ' "$1" "$REGION" "$PROJECT" "$PLUS_SANDBOX_CUTOVER"
+          }
           rollback() {
-            local want=" $* " s prev failed=
+            local want=" $* " s prev failed='' cmd
             summary "### Rolled back"
             for s in api ingest notify scoring; do
               [[ $want == *" $s "* ]] || continue
               prev=$(sed -n "s/^$s //p" "$RUNNER_TEMP/previous" | head -n 1)
+              if [[ $s == api ]] && ! safe_api_rollback "$prev"; then
+                echo "::error title=deploy rollback::The rollback target '$prev' is not verified for the Plus cutover. Current API traffic stays in place. Set SAFE_API_REV to a ready revision with PLUS_SANDBOX=allowlist and PLUS_SANDBOX_SCHEMA=testers (OPERATIONS.md → RYFT Plus)."
+                cmd=$(manual_api_check "\"\$SAFE_API_REV\"")
+                cmd+=$(printf 'gcloud run services update-traffic api --to-revisions="%s=100" --region=%s --project=%s' "\$SAFE_API_REV" "$REGION" "$PROJECT")
+                printf '%s\n' "$cmd"
+                summary "- API traffic left in place. Set SAFE_API_REV and run the printed command to verify and restore it."
+                summary '```bash'
+                summary "$cmd"
+                summary '```'
+                failed="$failed $s"
+                continue
+              fi
               if [[ $prev =~ ^$s-[0-9]{5}-[a-z0-9]{3}$ ]] &&
                  timeout -k 10 "$RESTORE_S" gcloud run services update-traffic "$s" --to-revisions="$prev=100" --region="$REGION" --project="$PROJECT" --quiet; then
                 summary "- rolled back to $prev ($s)"
@@ -613,7 +655,7 @@ jobs:
             trap - EXIT
             set +e # every rollback is attempted, whatever fails in between
             if [ "$rc" -ne 0 ] && [ "${#touched[@]}" -gt 0 ]; then
-              echo "::error title=deploy::$reason (exit $rc): ${touched[*]} go back to the revisions recorded before the rollout"
+              echo "::error title=deploy::$reason (exit $rc): attempting to restore ${touched[*]} to the revisions recorded before the rollout"
               rollback "${touched[@]}"
             fi
             exit "$rc"
@@ -639,6 +681,9 @@ jobs:
             local s prev
             for s in api ingest notify scoring; do
               prev=$(sed -n "s/^$s //p" "$RUNNER_TEMP/previous" | head -n 1)
+              if [[ $s == api ]]; then
+                manual_api_check "$prev"
+              fi
               printf 'gcloud run services update-traffic %s --to-revisions=%s=100 --region=%s --project=%s\n' "$s" "$prev" "$REGION" "$PROJECT"
             done
           }

@@ -123,7 +123,7 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 	}
 	// The push channel comes after the observation: a period has no timeout, so every served account is
 	// observed, whether it has a device, allows the category or has an APNs client.
-	if s.APNs == nil {
+	if s.apns == nil {
 		count(category, "unconfigured")
 		return nil
 	}

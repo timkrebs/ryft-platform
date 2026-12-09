@@ -829,10 +829,14 @@ func withRating(w *model.Workout, rpe *float64) {
 // PutWorkoutRating stores (or replaces) the user's rating of one of their workouts and returns the workout.
 // ErrNotFound when it is not the user's (or gone), ErrHiddenDuplicate for a hidden duplicate. The composite foreign
 // key keeps the rating the workout's owner's. grant is the admitting consent, checked again in the transaction as
-// PutCheckin does (ErrHealthKitConsentChanged).
+// PutCheckin does (ErrHealthKitConsentChanged). The apply lock also serializes an unrated primary's first rating
+// with a fold or rescore moving a rating to it.
 func (s *Store) PutWorkoutRating(ctx context.Context, user uuid.UUID, grant *model.Consent, id uuid.UUID, rpe float64) (model.Workout, error) {
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := lockGrant(ctx, tx, user, grant); err != nil {
+		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+			return err
+		}
+		if err := requireGrant(ctx, tx, user, grant); err != nil {
 			return err
 		}
 		var hidden bool
@@ -882,25 +886,9 @@ func (s *Store) DeleteWorkoutRating(ctx context.Context, user, id uuid.UUID) err
 	})
 }
 
-// moveFoldedRatings moves the rating of a dropped duplicate to the copy the fold keeps, before the duplicate is
-// deleted (the delete cascades to its rating). A kept copy that already has a rating keeps it, and the dropped
-// one's goes with its workout; of several rated copies of one kept workout the latest rating wins. It runs in the
-// fold's transaction as ryft_ingest, which may repoint a rating but never write a value (0065).
-func moveFoldedRatings(ctx context.Context, tx pgx.Tx, user uuid.UUID, groups []FoldGroup) error {
-	var dropped, kept []uuid.UUID
-	for _, g := range groups {
-		for _, id := range g.Folded {
-			dropped, kept = append(dropped, id), append(kept, g.Keep)
-		}
-	}
-	if len(dropped) == 0 {
-		return nil
-	}
-	_, err := tx.Exec(ctx, moveFoldedRatingsSQL, user, dropped, kept)
-	return err
-}
-
-// moveFoldedRatingsSQL is the one statement of moveFoldedRatings; testdata/applysync_trace.golden records it.
+// moveFoldedRatingsSQL moves ratings before a fold cascades their deletion. A kept
+// workout keeps its own rating, or takes the latest of its dropped copies' ratings.
+// Ingest can repoint a rating without writing its value (0065). The apply trace pins this statement.
 const moveFoldedRatingsSQL = `WITH pairs AS (
 		SELECT t.drop_id, t.keep_id FROM unnest($2::uuid[], $3::uuid[]) AS t(drop_id, keep_id)
 	), pick AS (
@@ -910,4 +898,19 @@ const moveFoldedRatingsSQL = `WITH pairs AS (
 		ORDER BY p.keep_id, r.updated_at DESC, r.workout_id
 	)
 	UPDATE workout_ratings r SET workout_id = pick.keep_id, updated_at = now()
+	FROM pick WHERE r.user_id = $1 AND r.workout_id = pick.from_id`
+
+// moveDuplicateRatingsSQL moves at most one rating per unrated visible primary.
+// A rated primary keeps its rating, and any unselected ratings stay on their rows.
+// Scoring chooses by workout id using only the rating keys it can read (0065).
+const moveDuplicateRatingsSQL = `WITH pick AS (
+		SELECT DISTINCT ON (p.id) w.id AS from_id, p.id AS to_id
+		FROM workouts w JOIN workouts p ON p.user_id = w.user_id AND p.id = w.duplicate_of
+		JOIN workout_ratings r ON r.user_id = w.user_id AND r.workout_id = w.id
+		WHERE w.user_id = $1 AND w.id = ANY($2) AND w.source <> $3
+		  AND p.duplicate_of IS NULL AND p.source <> w.source AND p.source <> $3
+		  AND NOT EXISTS (SELECT 1 FROM workout_ratings k WHERE k.user_id = p.user_id AND k.workout_id = p.id)
+		ORDER BY p.id, w.id
+	)
+	UPDATE workout_ratings r SET workout_id = pick.to_id, updated_at = now()
 	FROM pick WHERE r.user_id = $1 AND r.workout_id = pick.from_id`

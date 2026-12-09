@@ -10,7 +10,7 @@ Branch `legal/privacy-beta` off `origin/main` (aa0c9a4e). Codex writes text and 
 
 | # | What | Owner | Acceptance |
 |---|---|---|---|
-| 1 | A newer privacy page may exist as `status: draft`: `/privacy` and the guards read the newest *published* English page (D418, web D29; D397–D411 belong to M12, #344, and D412–D417 to #346) | Codex, lead | `npm run check:policy` green with `en/privacy/2026-12-17.mdx` as a draft; `/privacy` still shows 2026-12-08; the draft only at its permalink, noindex, not in the sitemap |
+| 1 | A newer privacy page may exist as `status: draft`: `/privacy` and the guards read the newest *published* English page (D421, written D418 before the 2026-12-09 sync; web D29; D397–D411 belong to M12, #344, and D412–D420 to #346) | Codex, lead | `npm run check:policy` green with `en/privacy/2026-12-17.mdx` as a draft; `/privacy` still shows 2026-12-08; the draft only at its permalink, noindex, not in the sitemap |
 | 2 | EN `privacy/2026-12-17.mdx` (draft): 2026-12-08 plus sections 1–9 of the brief | Codex, lead | every claim traceable to a D-entry, API.md, COACH.md, a PR or the app's docs; every assumption listed in the PR body |
 | 3 | DE `privacy/2026-12-17.mdx` (draft), the same sections | Codex, lead | `tests/legal.test.ts`, german-paths tests green |
 | 4 | Naming lists: 2026-12-17 in every Go list (+ `scripts/check_api.py`) | Codex, lead | `go test ./internal/model/...` and the policy-list tests green; `PRIVACY_POLICY_VERSION` unchanged |

@@ -281,7 +281,7 @@ func TestGoalProfileDeleteRedactsConflictWithoutReadAccess(t *testing.T) {
 }
 
 // The erasure (DELETE) takes no grant lock, so a withdrawal can commit while it waits for the profile row. A PUT
-// holds the grant lock across its transaction (D420), so a withdrawal waits for it instead: see
+// holds the grant lock across its transaction (D423), so a withdrawal waits for it instead: see
 // TestGoalProfileStalePutSerializesWithWithdrawal.
 func TestGoalProfileStaleDeleteRedactsAfterConcurrentConsentWithdrawal(t *testing.T) {
 	for _, tc := range []struct {
@@ -371,7 +371,7 @@ func TestGoalProfileStaleDeleteRedactsAfterConcurrentConsentWithdrawal(t *testin
 	}
 }
 
-// A stale PUT and a withdrawal are ordered by the grant lock (D420). A withdrawal that commits after admission
+// A stale PUT and a withdrawal are ordered by the grant lock (D423). A withdrawal that commits after admission
 // refuses the PUT with no current profile and no ETag. A withdrawal that starts while the PUT is in its
 // transaction waits for it. Either way the stored profile keeps its version.
 func TestGoalProfileStalePutSerializesWithWithdrawal(t *testing.T) {
@@ -646,7 +646,7 @@ func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 	check(a, http.MethodGet, "/v1/coaching/daily-briefing", nil, 200, &out)
 	expected := energy.Workout(wearables.Workout{Provider: wearables.SuuntoFIT, Sport: "cycling", WorkKJ: 725, Start: start, End: start.Add(80 * time.Minute)},
 		// The rig serves 2026-12-17 and the account consents to it, which names sex as a coaching input: the
-		// profile's male takes effect (D357, D420). Serving 2026-12-08 closes the pilot (TestAPIPolicyRollbackClosesDraftUses).
+		// profile's male takes effect (D357, D423). Serving 2026-12-08 closes the pilot (TestAPIPolicyRollbackClosesDraftUses).
 		energy.Physiology{MassKG: 70, RMR: energy.MifflinStJeor(70, 178, 36, "male")}).NetKcal
 	if out.Plan == nil || out.Plan.SessionClass != periodization.Moderate || math.Abs(out.Plan.NetExercise-expected) > .00001 ||
 		out.N2R == nil || out.N2R.Budget.EnergyTarget != out.Plan.EnergyKcal || out.N2R.Budget.CarbTarget != out.Plan.CarbsG {

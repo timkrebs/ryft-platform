@@ -184,11 +184,12 @@ func TestNewServiceWithAKeySends(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if svc.APNs == nil || !strings.Contains(logs.String(), `"msg":"apns configured"`) {
-		t.Fatalf("APNs %v, log %s: a configured key sends", svc.APNs, logs.String())
+	if svc == nil || !strings.Contains(logs.String(), `"msg":"apns configured"`) {
+		t.Fatal("configured APNs client did not start")
 	}
-	if svc, err = newService(d, pushSettings{}); err != nil || svc.APNs != nil {
-		t.Fatalf("no key: APNs %v, err %v: nothing is sent", svc.APNs, err)
+	logs.Reset()
+	if svc, err = newService(d, pushSettings{}); err != nil || svc == nil || !strings.Contains(logs.String(), "not set: nothing is sent") {
+		t.Fatalf("expected unconfigured APNs without a key: %v", err)
 	}
 }
 

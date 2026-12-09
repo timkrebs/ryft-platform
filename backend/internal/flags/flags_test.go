@@ -108,28 +108,24 @@ func TestEnabled(t *testing.T) {
 	}
 }
 
-func TestListedIgnoresRolloutAndEnabled(t *testing.T) {
-	all := []model.FeatureFlag{{Key: "plus.enabled", RolloutPct: 100, AllowUserIDs: []uuid.UUID{alice}}}
-	if !Listed(all, "plus.enabled", alice) || Listed(all, "plus.enabled", bob) || Listed(all, "missing", alice) {
-		t.Fatal("sandbox membership must read the flag's list directly")
-	}
-}
-
-func TestMealPhotoRecognitionIgnoresRollout(t *testing.T) {
-	f := model.FeatureFlag{Key: model.FlagNutritionRecognition, Enabled: true, RolloutPct: 100,
+func TestMealPhotoRecognitionRollout(t *testing.T) {
+	f := model.FeatureFlag{Key: model.FlagNutritionRecognition, Enabled: true, RolloutPct: Bucket(bob, model.FlagNutritionRecognition),
 		AllowUserIDs: []uuid.UUID{alice}}
 	for _, tc := range []struct {
 		name    string
 		user    uuid.UUID
 		enabled bool
+		extra   int
 		want    bool
 	}{
-		{"unlisted", bob, true, false},
-		{"listed", alice, true, true},
-		{"disabled", alice, false, false},
+		{"outside rollout", bob, true, 0, false},
+		{"inside rollout", bob, true, 1, true},
+		{"listed", alice, true, 0, true},
+		{"disabled", alice, false, 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f.Enabled = tc.enabled
+			f.RolloutPct = Bucket(bob, f.Key) + tc.extra
 			all := []model.FeatureFlag{f}
 			if got := On(f, tc.user); got != tc.want {
 				t.Errorf("On = %t, want %t", got, tc.want)

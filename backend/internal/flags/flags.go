@@ -18,8 +18,8 @@ const TTL = 6 * 60 * 60
 // (the same CHECK as migration 0014).
 var keyPattern = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$`)
 
+// nutrition.recognition takes a rollout since D412; the learning cohort stays allow-list-only.
 var allowListOnlyKeys = map[string]struct{}{
-	model.FlagNutritionRecognition:       {}, // Alpha only (D384).
 	model.FlagNutritionRecognitionMemory: {}, // Meal recognition cohort (D406).
 }
 
@@ -46,7 +46,22 @@ func On(f model.FeatureFlag, user uuid.UUID) bool {
 	if !f.Enabled {
 		return false
 	}
-	return slices.Contains(f.AllowUserIDs, user) || (!AllowListOnly(f.Key) && Bucket(user, f.Key) < f.RolloutPct)
+	return OnAllowList(f, user) || (!AllowListOnly(f.Key) && Bucket(user, f.Key) < f.RolloutPct)
+}
+
+// OnAllowList reports whether the flag explicitly lists the user.
+func OnAllowList(f model.FeatureFlag, user uuid.UUID) bool {
+	return slices.Contains(f.AllowUserIDs, user)
+}
+
+// AllowListed reports whether the user is explicitly listed for the key.
+func AllowListed(all []model.FeatureFlag, key string, user uuid.UUID) bool {
+	for _, f := range all {
+		if f.Key == key {
+			return OnAllowList(f, user)
+		}
+	}
+	return false
 }
 
 // Evaluate is every flag for one user.
@@ -63,16 +78,6 @@ func Enabled(all []model.FeatureFlag, key string, user uuid.UUID) bool {
 	for _, f := range all {
 		if f.Key == key {
 			return On(f, user)
-		}
-	}
-	return false
-}
-
-// Listed reads the allow-list independently of the flag's rollout and switch.
-func Listed(all []model.FeatureFlag, key string, user uuid.UUID) bool {
-	for _, f := range all {
-		if f.Key == key {
-			return slices.Contains(f.AllowUserIDs, user)
 		}
 	}
 	return false

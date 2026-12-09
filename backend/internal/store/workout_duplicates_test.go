@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -246,5 +247,101 @@ func TestVisibleWorkoutsHideADuplicateOnlyOfAVisiblePrimary(t *testing.T) {
 		if got := listed(s); !slices.Equal(got, want(a, b, c, own)) {
 			t.Errorf("%s: a gone primary and a ryft-session mark: %v", role, got)
 		}
+	}
+}
+
+func TestWorkoutCopiesDiagnosticCounts(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	a, b := dupUser(t, st), dupUser(t, st)
+	at := time.Date(2026, 10, 1, 23, 30, 0, 0, time.UTC)
+	before := time.Date(2026, 11, 4, 23, 59, 0, 0, time.UTC)
+	cutoff := before.Add(time.Minute)
+	put := func(user uuid.UUID, day int, offset, duration time.Duration, source, activity string, created time.Time) uuid.UUID {
+		t.Helper()
+		id := uuid.New()
+		start := at.AddDate(0, 0, day).Add(offset)
+		if _, err := pool.Exec(ctx, `INSERT INTO workouts (user_id,id,start_at,end_at,source,activity,created_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7)`, user, id, start, start.Add(duration), source, activity, created); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	for i := range 3 {
+		put(a, 0, 0, time.Hour, "synthetic-a", "running", before.Add(-time.Duration(i)*time.Minute))
+	}
+	put(b, 0, 0, time.Hour, "synthetic-a", "running", before)
+	put(b, 0, 0, time.Hour, "synthetic-a", "running", before)
+	put(a, 1, 0, time.Hour, "synthetic-a", "running", before)
+	put(a, 1, 0, time.Hour, "synthetic-a", "running", cutoff)
+	put(a, 2, 0, time.Hour, "synthetic-a", "running", cutoff)
+	put(a, 2, 121*time.Second, time.Hour, "synthetic-a", "running", cutoff.Add(time.Second))
+	put(a, 3, 0, time.Hour, "synthetic-a", "running", cutoff)
+	put(a, 3, 0, time.Hour, "synthetic-a", "cycling", cutoff)
+	primary := put(a, 4, 0, time.Hour, "synthetic-a", "running", cutoff)
+	put(a, 4, 0, time.Hour, "synthetic-b", "other", cutoff)
+	hidden := put(a, 4, 0, time.Hour, "synthetic-c", "running", cutoff)
+	put(a, 4, 0, time.Hour, "ryft-session", "running", cutoff)
+	if _, err := pool.Exec(ctx, `UPDATE workouts SET duplicate_of=$1 WHERE user_id=$2 AND id=$3`, primary, a, hidden); err != nil {
+		t.Fatal(err)
+	}
+	put(a, 5, 0, time.Minute, "synthetic-a", "running", cutoff)
+	put(a, 5, time.Minute, time.Minute, "synthetic-a", "running", cutoff)
+	// An orphaned duplicate is visible. Its pair straddles UTC midnight but starts on
+	// one local day in the account's zone, so it contributes to the same-day maximum.
+	if _, err := pool.Exec(ctx, `UPDATE users SET tz='Europe/Berlin' WHERE id=$1`, a); err != nil {
+		t.Fatal(err)
+	}
+	put(a, 6, 29*time.Minute, time.Hour, "synthetic-a", "running", cutoff)
+	orphan := put(a, 6, 30*time.Minute, time.Hour, "synthetic-b", "running", cutoff)
+	if _, err := pool.Exec(ctx, `UPDATE workouts SET duplicate_of=$1 WHERE user_id=$2 AND id=$3`, uuid.New(), a, orphan); err != nil {
+		t.Fatal(err)
+	}
+
+	put(a, 7, 0, time.Hour, "synthetic-a", "running", cutoff)
+	put(a, 7, 0, time.Hour+2*time.Second, "synthetic-a", "running", cutoff.Add(time.Second))
+
+	sql, err := os.ReadFile("../../../scripts/sql/workout_copies_counts.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	rows, err := tx.Query(ctx, string(sql))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	type counts struct{ accounts, days, extra, max int }
+	want := map[string]counts{
+		"same_source_fingerprint/before": {2, 2, 3, 0},
+		"same_source_fingerprint/after":  {1, 1, 1, 0},
+		"same_source_ambiguous/":         {1, 1, 1, 0},
+		"same_source_outside_120s/":      {1, 1, 1, 0},
+		"same_source_other_activity/":    {1, 1, 1, 0},
+		"cross_source_not_hidden/":       {1, 2, 2, 0},
+		"back_to_back_parts/":            {1, 1, 1, 0},
+		"largest_visible_copy_group/":    {0, 0, 0, 3},
+	}
+	for rows.Next() {
+		var shape, period string
+		var got counts
+		if err := rows.Scan(&shape, &period, &got.accounts, &got.days, &got.extra, &got.max); err != nil {
+			t.Fatal(err)
+		}
+		key := shape + "/" + period
+		if expected, ok := want[key]; !ok || got != expected {
+			t.Errorf("%s = %+v, want %+v", key, got, expected)
+		}
+		delete(want, key)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing rows: %v", want)
 	}
 }

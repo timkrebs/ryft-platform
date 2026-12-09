@@ -520,7 +520,7 @@ func TestFoldMovesTheRatingToTheSurvivor(t *testing.T) {
 		u := applyUser(t, st)
 		old := seedWorkout(t, pool, u, seedW{source: "Garmin", start: at, created: at.Add(-2 * time.Hour)})
 		mid := seedWorkout(t, pool, u, seedW{source: "Garmin", start: at.Add(time.Second), created: at.Add(-time.Hour)})
-		kept := seedWorkout(t, pool, u, seedW{source: "Garmin", start: at.Add(2 * time.Second), created: at})
+		kept := seedWorkout(t, pool, u, seedW{source: "Garmin", start: at.Add(time.Second), created: at})
 		for _, r := range []struct {
 			id  uuid.UUID
 			rpe float64
@@ -836,5 +836,27 @@ func TestDeleteCheckinErasesAffectedAgeWeeksAndRejectsAnOldSave(t *testing.T) {
 	}
 	if _, err := st.SaveRyftAgeWeeks(ctx, write); !errors.Is(err, ErrAgeProfileChanged) {
 		t.Fatalf("save prepared before delete returned %v; want ErrAgeProfileChanged", err)
+	}
+}
+
+func TestLiveRatingSourcesFollowFoldChains(t *testing.T) {
+	owner, pool := testStore(t)
+	scoring := dupRolePool(t, pool, "ryft_scoring")
+	ctx := t.Context()
+	user, other := dupUser(t, owner), dupUser(t, owner)
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	live := dupWorkout(t, pool, user, "fixture", at)
+	foreign := dupWorkout(t, pool, other, "fixture", at)
+	first, next, cycleA, cycleB, missing := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	for from, to := range map[uuid.UUID]uuid.UUID{
+		first: next, next: live, live: foreign, cycleA: cycleB, cycleB: cycleA, missing: foreign,
+	} {
+		if _, err := pool.Exec(ctx, `INSERT INTO workout_folds (user_id,id,kept_id) VALUES ($1,$2,$3)`, user, from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := liveRatingSources(ctx, scoring, user, []uuid.UUID{first, live, cycleA, missing})
+	if err != nil || len(got) != 2 || got[first] != live || got[live] != live {
+		t.Fatalf("resolved %v, error %v; want the live workout for the chain and the live id only", got, err)
 	}
 }

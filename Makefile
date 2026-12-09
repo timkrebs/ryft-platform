@@ -6,7 +6,7 @@ GOLANGCI_LINT_VERSION := v2.15.0
 CONTAINER ?= $(shell command -v docker >/dev/null 2>&1 && echo docker || echo podman)
 COMPOSE   ?= $(CONTAINER) compose
 
-.PHONY: test check-api-doc test-scripts build up down logs smoke smoke-hook smoke-supabase smoke-prod pooler-check session-state-check cloudrun-check check-swift web-install web-test web-build web-e2e web-hosting web-tokens hooks coverage load lint pkgmap-check topology-check
+.PHONY: test check-api-doc test-scripts build up down logs smoke smoke-hook smoke-supabase smoke-prod pooler-check session-state-check cloudrun-check check-swift web-install web-test web-build web-e2e web-hosting web-tokens hooks coverage load lint pkgmap-check topology-check migrations-check status docs-check
 
 test:
 	cd backend && go vet ./... && go test ./...
@@ -118,6 +118,9 @@ CLOUDRUN_BASE ?=
 cloudrun-check:
 	python3 -I scripts/check_cloudrun.py $(if $(CLOUDRUN_BASE),--base-config "$(CLOUDRUN_BASE)")
 
+migrations-check:
+	cd backend && go test ./internal/db -run '^TestMigrationVersions$$'
+
 # After smoke, on macOS: decode every endpoint with the Swift mirror in docs/API.md
 # and with the app's current models (../app). See scripts/check_swift.sh.
 check-swift:
@@ -140,8 +143,8 @@ load:
 	CONTAINER="$(CONTAINER)" COMPOSE="$(COMPOSE)" ./scripts/load.sh
 
 # What CI's `lint` job runs: golangci-lint with the repo config (.golangci.yml) from backend/, the package
-# map check and the session-state check. Then the decision references (D165), which CI runs in its `bytes` job
-# (warnings only: scripts/decision_refs.sh exits 0 unless it cannot work).
+# map check and the session-state check. Then the decision references (D165, warnings only) and the fragment
+# formats and decision number check (RFT-213), both of which CI runs in its `bytes` job.
 # The linter is not installed by the Makefile: CI pins GOLANGCI_LINT_VERSION, and another version can report
 # different findings, so a mismatch is said out loud before the run.
 lint:
@@ -154,6 +157,15 @@ lint:
 	./scripts/pkgmap.sh --check
 	bash scripts/check_session_state.sh
 	./scripts/decision_refs.sh
+	./scripts/docs_fragments.sh check
+
+# Print the newest status fragments first, followed by the legacy status log.
+status:
+	@./scripts/docs_fragments.sh status
+
+# Check decision numbers and the format of decision files and status fragments.
+docs-check:
+	./scripts/docs_fragments.sh check
 
 # After editing docs/API.md (D167): the tests that read it (examples, Errors tables, quoted messages).
 # docs/ is outside the Go module, so the test cache does not see an edit; -count=1 re-runs them.

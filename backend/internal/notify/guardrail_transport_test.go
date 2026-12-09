@@ -43,7 +43,7 @@ func TestGuardrailWithdrawalDuringAPNsPreparation(t *testing.T) {
 					_, _ = io.WriteString(w, `{"reason":"ExpiredProviderToken"}`)
 				}
 			}))
-			svc.APNs = client
+			svc.apns = client
 			var attempts atomic.Int32
 			ctx := httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{
 				GetConn: func(string) {
@@ -72,7 +72,7 @@ func TestGuardrailReleasesGrantAfterWriteBeforeAPNsResponse(t *testing.T) {
 	svc, st, _ := quietNightRig(&now)
 	lock := &recordedGuardrailPermit{coachPushData: st, acquired: make(chan struct{}), released: make(chan struct{})}
 	svc.CoachStore = lock
-	svc.APNs = testGuardrailAPNs(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	svc.apns = testGuardrailAPNs(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-lock.acquired:
 		default:

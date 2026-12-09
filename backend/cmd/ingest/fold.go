@@ -10,10 +10,10 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/db"
@@ -24,66 +24,49 @@ import (
 	"github.com/timkrebs/ryft/internal/store"
 )
 
-// foldRequest is the fold of one sync (D-c): the request's workout sources, starts from
-// one day before its first workout to one day after its last. nil without workouts.
-func foldRequest(ws []model.Workout) *store.FoldScope {
-	if len(ws) == 0 {
-		return nil
-	}
-	seen := map[string]bool{}
-	sc := store.FoldScope{Sources: []string{}, From: ws[0].Start, To: ws[0].Start}
-	for _, w := range ws {
-		if !seen[w.Source] {
-			seen[w.Source] = true
-			sc.Sources = append(sc.Sources, w.Source)
-		}
-		if w.Start.Before(sc.From) {
-			sc.From = w.Start
-		}
-		if w.Start.After(sc.To) {
-			sc.To = w.Start
-		}
-	}
-	sc.From, sc.To = sc.From.Add(-24*time.Hour), sc.To.Add(24*time.Hour)
-	return &sc
-}
-
-// foldWorkouts is `ingest fold-workouts [-user <uuid>] [-dry-run]`: the one-off for copies
-// uploaded before the app sent deletions (D-c). It exits non-zero when any user failed.
-// It runs with the ingest service's environment (config.Load, Pub/Sub's settings
-// included) but publishes nothing: its ingested rows wait in ingest's outbox for the
-// next tick's sweep (D219).
+// foldWorkouts is the one-off for copies already stored (D146, D426). It exits
+// non-zero when any account fails.
+// Cloud Run supplies the job identity in the environment. The job writes events to
+// ingest's outbox for the next sweep (D219).
 func foldWorkouts(args []string) int {
 	log := httpx.Logger("ingest-fold")
 	cfg, err := config.Load("ingest")
 	if err != nil {
-		log.Error("config", "err", err)
+		log.Error("invalid fold job configuration")
 		return 1
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	pool, err := db.Open(ctx, cfg.DatabaseURL, 2, log)
+	// Startup retries log raw database errors, which can include identifiers.
+	pool, err := db.Open(ctx, cfg.DatabaseURL, 2, slog.New(slog.DiscardHandler))
 	if err != nil {
-		log.Error("db", "err", err)
+		log.Error("fold job could not open the migrated database", "reason", foldErrorReason(err))
 		return 1
 	}
 	defer pool.Close()
 	beta, err := config.LoadBeta() // the consent mode, as scoring's rescore reads it
 	if err != nil {
-		log.Error("beta config", "err", err)
+		log.Error("invalid fold job consent configuration")
 		return 1
 	}
-	return runFold(ctx, store.New(pool), beta.Consent, args, os.Stdout, log)
+	_, cloudRunJob := os.LookupEnv("CLOUD_RUN_JOB")
+	return runFold(ctx, store.New(pool), beta.Consent, !cloudRunJob, args, os.Stdout, log)
 }
 
 // runFold is foldWorkouts after the connection, so tests can hand in a store.
-func runFold(ctx context.Context, st *store.Store, consent config.Mode, args []string, out io.Writer, log *slog.Logger) int {
+func runFold(ctx context.Context, st *store.Store, consent config.Mode, showScopedDays bool, args []string, out io.Writer, log *slog.Logger) int {
 	fs := flag.NewFlagSet("fold-workouts", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
+	fs.SetOutput(io.Discard)
 	user := fs.String("user", "", "fold only this user (uuid); default every user")
 	dry := fs.Bool("dry-run", false, "list what would be folded; write nothing")
 	all := fs.Bool("all", false, "a real run (no -dry-run) over every user; required when -user is not given")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(out)
+			fs.Usage()
+		} else {
+			log.Error("invalid flags; use -help for usage")
+		}
 		return 2
 	}
 	if fs.NArg() > 0 { // "fold-workouts dry-run" or "<uuid> -dry-run" would otherwise run for real
@@ -99,6 +82,7 @@ func runFold(ctx context.Context, st *store.Store, consent config.Mode, args []s
 		return 2
 	}
 	var users []uuid.UUID
+	var deleted int
 	if *user != "" {
 		id, err := uuid.Parse(*user)
 		if err != nil {
@@ -108,69 +92,82 @@ func runFold(ctx context.Context, st *store.Store, consent config.Mode, args []s
 		users = []uuid.UUID{id}
 	} else {
 		var err error
-		if users, err = st.UserIDs(ctx); err != nil {
-			log.Error("list users", "err", err)
+		if users, deleted, err = st.FoldAccounts(ctx); err != nil {
+			log.Error("fold job could not list accounts")
 			return 1
 		}
 	}
-	var folded, groups, affected, failed, skipped int
+	total := len(users) + deleted
+	var folded, groups, days, affected, failed, skipped, ambiguous int
 	for i, id := range users {
 		if ctx.Err() != nil {
 			break
 		}
-		u, _, err := st.GetUser(ctx, id)
-		if err == nil && u.Consent == nil && consent == config.ModeOn { // no consent, no processing (as scoring)
+		result, err := st.FoldWorkouts(ctx, id, consent == config.ModeOn, *dry, func(tx pgx.Tx, days []string) error {
+			m, err := events.Ingested(model.IngestedEvent{UserID: id, Days: days, Reason: model.ReasonSync, RequestID: "fold-workouts"}, "")
+			if err != nil {
+				return err
+			}
+			return outbox.Insert(ctx, tx, "ingest", m)
+		})
+		if errors.Is(err, store.ErrDeleted) {
+			deleted++
+			continue
+		}
+		if errors.Is(err, store.ErrHealthKitConsentChanged) {
 			skipped++
 			continue
 		}
-		var gs []store.FoldGroup
-		if err == nil {
-			gs, err = st.FoldWorkouts(ctx, id, *dry, func(tx pgx.Tx, days []string) error {
-				m, err := events.Ingested(model.IngestedEvent{UserID: id, Days: days, Reason: model.ReasonSync, RequestID: "fold-workouts"}, "")
-				if err != nil {
-					return err
-				}
-				return outbox.Insert(ctx, tx, "ingest", m)
-			})
-		}
 		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				log.Error("fold user", "user_id", id, "n", i+1, "of", len(users), "err", err)
-			}
+			log.Error("fold account failed", "n", i+1, "of", len(users), "reason", foldErrorReason(err))
 			failed++
 			continue
 		}
-		if len(gs) > 0 {
+		ambiguous += result.Ambiguous
+		if len(result.Groups) > 0 {
 			affected++
 		}
-		for _, g := range gs {
+		accountDays := make(map[string]bool)
+		for _, g := range result.Groups {
 			groups++
 			folded += len(g.Folded)
-			fmt.Fprintf(out, "user=%s day=%s kept=%s folded=%s\n", id, g.Day, g.Keep, joinIDs(g.Folded))
+			accountDays[g.Day] = true
+			if showScopedDays && *user != "" {
+				fmt.Fprintf(out, "day=%s folded=%d\n", g.Day, len(g.Folded))
+			}
 		}
+		days += len(accountDays)
 	}
 	mode := "folded"
 	if *dry {
 		mode = "would fold"
 	}
-	fmt.Fprintf(out, "%s %d workouts in %d groups, %d of %d users, %d skipped without consent, %d failed\n", mode, folded, groups, affected, len(users), skipped, failed)
-	if err := ctx.Err(); err != nil {
-		log.Error("interrupted", "err", err)
-		return 1
+	if ctx.Err() != nil {
+		log.Error("fold job interrupted")
 	}
-	if failed > 0 {
+	fmt.Fprintf(out, "%s %d workouts in %d groups on %d days of %d of %d accounts, %d ambiguous groups left intact, %d skipped without consent, %d skipped deleted, %d failed\n",
+		mode, folded, groups, days, affected, total, ambiguous, skipped, deleted, failed)
+	if ctx.Err() != nil || failed > 0 {
 		return 1
 	}
 	return 0
 }
 
-func joinIDs(ids []uuid.UUID) string {
-	s := ""
-	for i, id := range ids {
-		if i > 0 {
-			s += ","
-		}
-		s += id.String()
+// foldErrorReason exposes only a fixed class or SQLSTATE for an error.
+func foldErrorReason(err error) string {
+	var pgErr *pgconn.PgError
+	switch {
+	case errors.Is(err, store.ErrHealthKitConsentChanged):
+		return "consent"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded), pgconn.Timeout(err):
+		return "timeout"
+	case db.LoginRefused(err):
+		return "login_refused"
+	case errors.As(err, &pgErr):
+		return pgErr.Code
+	default:
+		return "other"
 	}
-	return s
 }

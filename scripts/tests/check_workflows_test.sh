@@ -291,7 +291,7 @@ deploy_swap "the preflight's tip gate undone by a top-level ||" "no || outside p
 deploy_swap "the bootstrap's tip gate undone by a top-level ||" "no || outside parentheses" \
   "$BOOTSTRAP_IF" "        if: steps.tip.outputs.current == 'true' && steps.record.outputs.d286 == 'no' || github.event_name == 'workflow_dispatch'"
 deploy_swap "smoke preflight removed" "needs one step each, in this order" \
-  '          SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight' '          true'
+  '          if ! SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight; then' '          if ! true; then'
 deploy_swap "smoke bootstrap removed" "needs one step each, in this order" \
   '          ./scripts/smoke_prod.sh --auth-bootstrap' '          true'
 # D286 inputs: `migrate_only` (boolean, default false) is the one dispatch input of the smoke and the rollout; `auth_preflight`
@@ -513,8 +513,8 @@ deploy_swap "the anon key in the preflight" "\`SUPABASE_ANON_KEY\`: the smoke au
 deploy_swap "the retired password name in the preflight, without a secret" "\`SMOKE_PASSWORD\`: the smoke authenticates" \
   "$SMOKE_NAME" "$SMOKE_NAME\n        env:\n          SMOKE_PASSWORD: x"
 deploy_swap "the retired token name in the preflight's command" "\`SMOKE_TOKEN\`: the smoke authenticates" \
-  '          SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight' \
-  '          SMOKE_TOKEN=x SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight'
+  '          if ! SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight; then' \
+  '          if ! SMOKE_TOKEN=x SMOKE_AUTH_FILE="$RUNNER_TEMP/ryft-smoke-auth.json" ./scripts/smoke_prod.sh --auth-preflight; then'
 # Nor behind the steps' backs: the workflow's or a job's env, or a run script that writes a SMOKE_ name to
 # $GITHUB_ENV, would hand the helper a SMOKE_TOKEN to use instead of minting its own.
 deploy_swap "SMOKE_TOKEN in the workflow's env" "the workflow's \`env:\`: \`SMOKE_TOKEN\`" \
@@ -635,7 +635,7 @@ rollout_go() { # [VAR=value]...
     sed "s/^${kv%%=*}=.*/$kv/" "$x/rollout_use.sh" > "$x/rollout_use.new" && mv "$x/rollout_use.new" "$x/rollout_use.sh"
     grep -qx -- "$kv" "$x/rollout_use.sh" || fail "the constant ${kv%%=*} is not assigned in the rollout step (the test is stale)"
   done
-  env PATH="$x/bin:$PATH" CALLS="$x/calls" RUNNER_TEMP="$x/rt" GITHUB_STEP_SUMMARY="$x/summary" REGION=europe-west1 PROJECT=ryftlab-prod "$@" \
+  env PATH="$x/bin:$PATH" CALLS="$x/calls" RUNNER_TEMP="$x/rt" GITHUB_STEP_SUMMARY="$x/summary" REGION=europe-west1 PROJECT=ryftlab-prod PLUS_SANDBOX_CUTOVER= "$@" \
     bash --noprofile --norc -eo pipefail "$x/rollout_use.sh" > "$x/out" 2>&1 || rc=$?
 }
 run_rollout() { rollout_setup; rollout_go "$@"; }
@@ -735,6 +735,12 @@ first_replace=$({ grep -n '^replaced ' "$x/out" || true; } | head -n 1 | cut -d:
   || fail "(h) the restore commands are not printed before the first replace (lines: hand '$first_hand', replace '$first_replace'): $(cat "$x/out")"
 for s in api:api-00044-5lh ingest:ingest-00003-ccc notify:notify-00002-bbb scoring:scoring-00001-aaa; do
   cmd="gcloud run services update-traffic ${s%%:*} --to-revisions=${s#*:}=100 --region=europe-west1 --project=ryftlab-prod"
+  if [ "${s%%:*}" = api ]; then
+    persisted_check='cutover=$(python3 -I scripts/plus_cutover_state.py --read-persisted)'
+    revision_check='revision=$(gcloud run revisions describe api-00044-5lh --region=europe-west1 --project=ryftlab-prod --format=json)'
+    policy_check='python3 -I scripts/plus_rollback_guard.py "${cutover:-}" <<< "$revision"'
+    cmd="$persisted_check && $revision_check && $policy_check && $cmd"
+  fi
   ex_out "(h) the log has the restore command of ${s%%:*}" "$cmd"
   grep -qxF -- "$cmd" "$x/summary" || fail "(h) the summary lacks '$cmd': $(cat "$x/summary")"
 done

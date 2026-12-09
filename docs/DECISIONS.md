@@ -1,3 +1,5 @@
+> New decisions are files in [decisions/](decisions/) (`D<n>-<slug>.md`, RFT-213). This file keeps D1–D420 as they were.
+
 # Decisions and discrepancies
 
 Where the engagement prompt (`CLAUDE_PROMPT.md`) and the code disagreed, the prompt
@@ -2899,7 +2901,7 @@ sent, and whether a second account shares its phone.
 
 ## D146 — The same-source fold lives in ingest, not scoring
 
-- **Rule:** two workouts of one user with the same `source` (the name; `workouts` stores no bundle id, so the
+- **Original rule (deletion narrowed by D427):** two workouts of one user with the same `source` (the name; `workouts` stores no bundle id, so the
   brief's bundle-id key is not available), the same `activity`, `|Δstart| ≤ 120 s` and `|Δend| ≤ 120 s`, **and an
   overlap of at least 50 % of the shorter one** are one workout (connected components, so a chain of copies is
   one). The overlap clause is the code review's: without it, six 45-second interval workouts a minute apart, which
@@ -2924,7 +2926,7 @@ sent, and whether a second account shares its phone.
   `ryft_workouts_folded_total{reason="same_source"}`.
 - **Cost caps:** at most `MaxWorkouts` workouts per request (`422`), the fold is skipped above a row count in scope
   (`ryft_workouts_fold_skipped_total`), and the clustering checks its context.
-- **Accepted risk, ties:** copies that arrive new in one request share a `created_at` (one transaction), so the
+- **Accepted risk, ties (re-upload behavior superseded by D425):** copies that arrive new in one request share a `created_at` (one transaction), so the
   higher id is kept. If Health later deletes exactly that object while still holding the other, the next sync's
   deletion removes the last row and the other copy returns with the next upload of it. This needs both copies
   alive in Health at the same anchor, which a rewriting source does not do.
@@ -10735,6 +10737,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
 ## D364 — RYFT Plus: the sandbox rule (RFT-144, 2026-12-03)
 
+*Amended by D413.*
+
 - **The sandbox counts per account, read at evaluation** (amended by Codex r1 on #317 and the architect's ruling:
   the purchase is visible only to accounts in the Plus pilot, and the same cohort decides whether a sandbox purchase
   unlocks, never globally). `PLUS_SANDBOX` (env-only config) takes `refuse` (no sandbox purchase counts), `allowlist`
@@ -12047,6 +12051,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 
 ## D384 — The meal photo goes to the direct Anthropic API for now; provider and model are configuration; one egress package inside `api` (D2, owner 2026-12-07)
 
+*Amended by D411.*
+
 - **Context.** The owner's decision of 2026-12-07, 14:05. Vertex AI `eu` stays blocked: its Claude quota is 0 and
   requests for more are refused automatically. Opening a GCP support case needs more than 30 € of monthly GCP usage.
   So meal-photo recognition runs on the **direct Anthropic API** for now. This **reverses part of D371** ("Vertex AI
@@ -12228,6 +12234,8 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
 - **Rollback.** Revert the PR. Migration 0103 is additive and stays.
 
 ## D386 — D2's spend is reserved per attempt before egress; the alpha is allow-list only; a privacy version names its provider route (D2, Codex r1 on #337, 2026-12-07)
+
+*Amended by D411.*
 
 - **Context.** Codex's first review of #337 found two highs: the ceiling read completed spend only, so concurrent calls
   could all pass against the same balance, and a billed call could vanish from the ledger (a crash after the write, a
@@ -12795,90 +12803,172 @@ B1). Nothing is served or stored by it; package B2 implements it, B3 is the app.
   ready drafts and advances every restored account's memory revision. Reopen traffic after the repair
   commits and the other restore steps finish.
 
-## D418 — Privacy 2026-12-17 is the beta draft (owner 2026-12-08)
+## D412 — Meal-photo recognition uses percentage rollout (2026-12-08)
 
-D418, not D397: M12's recognition memory (#344) holds D397–D411 and #346 holds D412–D417.
+- **Context.** The public TestFlight beta has no invite codes (D241). The meal photo was limited to the explicit
+  alpha list (D384, D386).
+- **Rule.** `nutrition.recognition` uses the enabled switch, allow-list and standard 0–100 rollout. Config,
+  the consent grant and the photo gate use the same Go evaluator as admission, claim and final check. The
+  three transaction checks read and lock the current flag rows. A committed switch-off stops the next check.
+  The photo still needs the diary gate, Plus, the age rule and both consents. `MEAL_PHOTO_MODEL_CALLS=off`
+  is the hard stop. `nutrition.recognition_memory` (D406, merged with #344) stays allow-list-only: the admin
+  route refuses a nonzero rollout for it and the evaluator ignores one.
+- **Why.** Eligible Plus accounts can use the meal photo without enrolling each account in an alpha list.
+- **Rollback.** Set the flag off to close admissions and dispatch, or set the rollout to 0 and keep selected
+  accounts on the allow-list.
 
-- **Scope.** The public TestFlight beta planned for 2027-01-01 includes the flagged features, the Nutrition
-  pilot (N2R, CGM and coaching), GPS activity recording, live Bluetooth heart rate, the C2 coach note and the
-  Garmin direct connection. The English draft and its German port describe these and the meal-photo correction
-  memory. The hosted Nutrition coaching relays are disabled (D272, D274, D275), separate from the Garmin sleep
-  and overnight HRV connection (D257–D260).
-- **Draft workflow.** This replaces D248's rule that a privacy draft lives in `docs/work` until review. The
-  draft can have a newer EN and DE permalink on the site with a banner and `noindex` (web D29). Links and
-  the sitemap omit those permalinks. The newest published English version is the alias and must match the
-  last entry in `privacy-versions.json` and the configured version. German still serves its newest file at
-  the alias only when published. `PRIVACY_POLICY_VERSION` and the consented-version list stay at 2026-12-08.
-- **Naming lists.** Add 2026-12-17 to `profileBodyPolicyVersions` (profile and fitness inputs),
-  `athleteStatusPolicyVersions` (status periods), `coachDecisionPolicyVersions` (decision log),
-  `ryftAgePolicyVersions` (RYFT Age), `sexInStrainPolicyVersions` (heart-rate weighting and rated-workout load),
-  `sexInCoachingPolicyVersions` (resting energy, workout physiology and energy availability),
-  `mealPhotoAIPolicies` (direct Anthropic), and `hydrationPolicyVersions` and the matching
-  `HYDRATION_POLICIES` smoke list (stickers, drink logs and guide). The draft names each use. It is the
-  first entry for athlete status, the decision log and both sex uses. Earlier naming entries stay in place.
-- **Consent.** `POST /v1/me/consent` compares the submitted version with the running API's
-  `PrivacyPolicyVersion` before recording a grant (`backend/cmd/api/beta.go`). A mismatch returns `422`.
-  Adding the draft to the lists is inert until the version is put in force and an account consents to it.
-  The publish change also moves the connection consent cutoff and keeps the existing version pages.
-- **Sources.** The text follows the C2 contract (`docs/COACH.md`, D366–D372), the Garmin contract (D257–D260, open
-  #234/#235), the M12 branch (#344, D397–D411: on by default, 12 months, rates 400 days), and for GPS and the chest strap
-  the app's design (ADR 0005, API_REQUESTS R19: the route, trimmed by privacy zones on the iPhone, goes up with the
-  activity, `route` and `hr_samples`). The platform has no route or strap endpoint yet, so the text says routes and
-  samples are stored on the servers once the activity is saved to the account. If the beta ships them on the
-  phone only, the text says more than happens and the publish PR narrows it.
-- **Garmin's role** stays as 2026-12-08 worded it (on the user's instruction, not RYFT's processor). D257 leaves
-  the role to phase 2, so the checklist's U8 stays open.
-- **Owner-reversible:** sex as a Strain input (D310) gets its first naming version, so Strain uses the profile sex
-  for accounts that consent to 2026-12-17. Dropping the version from `sexInStrainPolicyVersions` before the publish
-  PR keeps Strain sex-neutral.
-- **Analytics (owner 2026-12-08).** §7 names the beta's opt-in events: `meal_photo`, `hydration_action`,
-  `coach_action`, `notification_opened`, `recovery_checkin`, `plus`, `onboarding_step_result` and the new
-  `screen_viewed` values, in plain words with what never leaves the phone. The app gates each on exactly 2026-12-17.
-  PostHog's period reads "after at most 12 months (currently after 30 days)", so the text stays true if the plan
-  changes. Legal basis, withdrawal, PostHog EU, GeoIP off and IP discarded are unchanged.
+## D413 — The beta meal-photo ceiling and spend notice (2026-12-08)
 
-## D419 — Bind the Nutrition pilot, brief and guardrail delivery to consent
+- **Context.** Every eligible Plus tester can send a photo in the public beta. The owner set the shared budget
+  at $150 per UTC month and kept the limit of 20 photos per account and local day.
+- **Rule.** Cloud Run config sets the ceiling to $150. The API tick divides settled cost plus reservations by
+  the ceiling and publishes the local gauge on every tick. When the ratio is at least 0.8, only the day's
+  notice tick (06:00–06:14 UTC, as the connect notices) logs one WARN `meal photo spend high`, so policy 6
+  mails once a day, not every 15 minutes (code review of this PR). The notice can trail the crossing by up to
+  a day; the ceiling itself still refuses spend at 100 % (`429 recognition_quota`). A zero ceiling produces a
+  zero gauge and no notice. Cloud Monitoring uses the existing notices policy. Terraform keeps the live label
+  descriptor under D269 and uses the updated label description for new metrics.
+- **Why.** Reservations show budget pressure while calls are in flight. The notice gives the owner time to
+  check spend, raise the ceiling by a config PR or turn off recognition.
+- **Rollback.** Change the ceiling in a config PR. The owner can remove the notice from Terraform's filter.
 
-- The Nutrition pilot requires the rollout flag and a current grant to the policy in force that names N2R,
-  glucose imports and training-to-nutrition coaching. `nutritionPilotPolicyVersions` starts with
-  `2026-12-17`, which stays a draft. The gate covers pilot API routes, optional HealthKit pilot weight,
-  recovery's N2R inputs, hydration's sweat estimate, calibration, evaluation and coaching relay jobs.
-  Glucose writes recheck the admitting grant under the consent lock in the insert transaction.
-- Computing a daily brief requires a current health-data grant before the builder reads its inputs.
-  Pilot evidence within the brief requires a naming grant. The brief and pilot-only routes use the
-  existing `consent_required` refusal. Account-data access and erasure retain their existing paths.
-- Each guardrail send and resend checks the same immutable grant used to claim the alert, after checking the
-  push-token binding. A withdrawal or replacement stops the attempt. A later grant of the same version
-  cannot authorize the old alert. Withdrawal clears the period and its claims in the same transaction.
+## D414 — Sandbox testers are separate from the Plus purchase switch (2026-12-08)
 
-## D420 — Recheck pilot writes at commit and named uses at serving time
+- **Context.** TestFlight purchases use Apple's sandbox. The public beta has no invite codes (D241), so the
+  operator cannot know every tester in advance.
+- **Rule.** `PLUS_SANDBOX=beta` counts verified sandbox purchases for every account under the normal Plus
+  rules. Every TestFlight tester can get Plus at no charge in the beta, with meal photos bounded by 20 per
+  account per day, the $150 UTC monthly ceiling and the Anthropic Console's spend limit. Cloud Run accepts
+  `beta` and `allowlist`. In `allowlist`, only accounts in `plus_sandbox_testers` count. Migration 0107 copies
+  existing accounts from the old list. The Admin API manages the tester reason (1–200 characters) and
+  records the original actor and time. A merge keeps tester eligibility if either account had it, with
+  the destination's entry taking precedence when both were listed. Account erasure deletes its row.
+  `plus.enabled` controls the purchase surface and purchase routes independently of sandbox eligibility.
+  The migration leaves the copied accounts on `plus.enabled`'s allow-list, where they now only keep the
+  purchase surface; nothing reads that list for the sandbox, and removing a tester leaves it.
+- **Why.** The purchase flag can roll out to everyone without making its audience the sandbox policy.
+  Before App Store release follow D415 and list the demo account. App Review purchases in
+  the sandbox against production and needs its purchase to unlock. Use `refuse` only if no sandbox purchase
+  may ever count. `accept` stays local and CI only.
+- **Rollback.** Switch Cloud Run back to `allowlist` in a config PR. Keep the tester table for release and use
+  the purchase flag to close new purchases while the config rolls out.
 
-- N2R profile, coaching goal and coaching feedback writes take the same consent lock as glucose
-  upload before reading or changing pilot state. A withdrawal or replacement that wins the lock
-  produces the existing `403 consent_required`. Erasure and account-data access retain their
-  existing routes.
-- Guardrail dispatch prepares the APNs provider token and connection before taking the consent
-  lock. Each attempt checks its admitting grant and quiet hours under that lock and releases it
-  when the request write ends. A failed or interrupted write closes its isolated connection
-  before releasing the lock. The initial send and the expired-token resend use the same path.
-  Trade-off: a guarded attempt opens its own HTTP/2 connection and closes it after the answer,
-  instead of reusing the shared pool. Guardrail alerts are rare (one per period), so the extra
-  TLS handshakes are acceptable; other pushes keep the pooled connection.
-- Current health-data consent enables diary quality scoring from meal data and saved goals.
-  The pilot gate controls CGM, N2R and timing inputs. With the pilot closed, brief and day
-  recommendations recompute N2R-derived check-in recovery from the report and its sleep and
-  check-in history. Migration 0106 grants the notification producer the additional read columns
-  (0106, not 0105: the open PRs #344 and #346 each add a 0105).
-  Retained check-ins keep their stored values for owner access.
-- The API and workers require a serving policy that names sex in Strain, sex in coaching,
-  athlete status, the coach decision log and the Nutrition pilot, alongside the naming grant.
-  The scoring worker and offline rescore use the same policy configuration. General scoring
-  retains its existing consent rule. The configured and published policy remains 2026-12-08.
-- Two tests follow the new order rather than lose their point. A withdrawal can no longer commit while
-  a stale goal-profile PUT waits for its row (the PUT holds the grant lock), so the PUT case asserts
-  that the withdrawal waits for it, and that a withdrawal committed after admission refuses the PUT
-  with no current profile and no ETag (the DELETE case is unchanged). The coaching briefing test
-  serves and grants 2026-12-17, which names sex as a coaching input, so it expects the profile's sex.
-- web: the two e2e specs that predated web D29 now follow it: `/privacy` shows the newest published
-  version (each draft permalink still shows the banner), and the German draft's language switch
-  goes to `/privacy`.
+## D415 — Verify the allowlist revision before recording the Plus release cutover (2026-12-08)
+
+- Deploy `PLUS_SANDBOX=allowlist` with `PLUS_SANDBOX_CUTOVER` empty. The serving revision must pass the
+  rollout's production smoke and manual entitlement checks for an unlisted sandbox purchaser and a paid
+  production purchaser. Record the date in a second commit. Release on the App Store after that deploy succeeds.
+- Keep the recorded date and `allowlist` after release. Rendering rejects a recorded date with `beta`.
+  Before migrating or rolling out, deploy verifies that its recorded API rollback target runs literal
+  `allowlist`. Automatic rollback rechecks the target with a bounded revision lookup. If it is unsafe
+  or cannot be verified, keep current API traffic in place and restore the other touched services. Manual
+  rollbacks verify an allowlist target before moving traffic.
+
+## D416 — The live push flag gates every server APNs request (2026-12-08)
+
+- The server reads only `enabled`. A missing `push.enabled` row or an enabled row permits delivery, at any
+  rollout. A disabled row stops every account, including allow-listed accounts. The rollout and allow-list
+  keep their meaning for the app (its push prompt) and do not gate server sends.
+- **Why not per account.** Production's row may be an operator's tester-only setting (STATUS: "turn
+  `push.enabled` on for yourself"), while the server today sends to every registered device. Evaluating the
+  rollout would silence all other testers on merge, and a migration lifting the 0014 seed would change what
+  the app shows. A kill switch needs one off state, not a second rollout. No migration, no app-visible change.
+- Notify owns the APNs client and reads the flag from Postgres before every initial request and provider-token
+  resend. The next check sees a committed edit. Requests already past the check can finish. Category preferences,
+  quiet hours and device binding checks still apply.
+- A denied push is counted as `disabled` and dropped for that attempt. Release an undelivered daily or guardrail
+  claim so a later eligible event or reminder tick can send. If any device already accepted the push, keep the
+  claim to avoid a duplicate (D100). On a flag read failure, send nothing further, count `flag_error` and warn
+  without account or error details. Use the existing transient-failure behavior for each sender: retry eligible
+  broker events and leave reminders to the next tick. A standalone silent refresh remains best effort.
+
+## D417 — Duplicate migration versions fail CI and migration startup (2026-12-08)
+
+- PR #344 owns 0105 and PR #345 owns 0106. The Plus sandbox tester table uses 0107 (the brief said 0106; #345
+  already holds it, so the lead took the next free number). Migration discovery checks all embedded files
+  for duplicate numeric versions before applying any SQL. The CI job checks the merge result on pull
+  requests and also runs on main.
+
+## D418 — Preserve the Plus cutover date outside the deployed config (2026-12-08)
+
+- The owner creates `plus-sandbox-cutover` and its two secret-scoped deployer bindings before PR #346 merges.
+  At cutover, after the marked deployment succeeds, the owner writes the one enabled version as a calendar
+  date. The version stays enabled and is kept permanently. An empty container means the date has yet to be
+  persisted.
+- Deploy reads the secret before migrate. When a date is persisted, committed config must request allowlist
+  mode and carry a date. The persisted date takes precedence. An unreadable secret or an invalid date stops
+  the deploy. The revision preflight and automatic rollback use the effective date, and printed and runbook
+  traffic restores read the secret when run. This keeps the release cutover in force across config reverts.
+- `ryft-deployer` held no Secret Manager or Cloud Storage role, so no existing store qualified (the direction
+  named one the deployer could already read). The new access is read-only and scoped to this one secret; only
+  the owner can add a version, so neither a commit nor the workflow can clear the cutover.
+
+## D419 — Require the tester-table revision marker for Plus rollbacks (2026-12-08)
+
+- API revisions with the tester-table logic carry literal `PLUS_SANDBOX_SCHEMA=testers`. The renderer and
+  manifest check pin it. After cutover, preflight and both rollback paths require exactly one literal
+  `PLUS_SANDBOX=allowlist` and one literal `PLUS_SANDBOX_SCHEMA=testers`. Older allowlist revisions use
+  the purchase flag for sandbox eligibility, so they cannot serve as post-cutover rollback targets.
+
+## D420 — Public meal-photo rollout requires public-beta consent (2026-12-08)
+
+- An account eligible only by the percentage rollout needs a grant whose policy names public-beta access
+  and the configured provider route. Privacy 2026-12-17 is the first public naming version, with the
+  privacy text and its provider mapping in PR #345. Allow-listed accounts retain the provider-route rule
+  and can use existing 2026-12-08 grants.
+- Consent checks the recognition flag at the write. Admission, claim and final check apply the public
+  requirement under the existing flag locks. An ineligible grant receives the existing consent error for
+  that step. Keep rollout at 0 % until privacy 2026-12-17 is in force and its version is deployed.
+
+## D425 — Remember folded and explicitly deleted workout ids (2026-12-08)
+
+- **Context.** A stale page could reinsert a removed workout id with a fresh `created_at`, making it win a later
+  fold over the current recording. An explicit deletion can also reach the server before the original upload.
+- **Rule.** Migration 0108 keys both `workout_folds` and `workout_deletions` by account and removed id. Both fold
+  paths record the kept id with the delete. Sync records each distinct named workout deletion, including an
+  absent id, and excludes live `ryft-session` workouts. Under the apply lock, sync skips folded and explicitly
+  deleted ids before looking up moved days or upserting workouts, and reports them in `ignored.workouts.duplicate`.
+  The same grant-checked transaction upserts workouts, applies and records deletions, folds confirmed copies, and
+  commits the affected days and outbox. A page may upload and then delete the same id.
+- **Why two tables.** A fold records a successor for rescore to find the Train session's rating, including across
+  successive folds. Scoring follows at most 64 links and stops at a repeated id or the first live workout.
+  An explicit deletion has no successor. Separate records keep those meanings and the service
+  grants distinct. A fold keeps the newest upload among confirmed copies. Its mapping survives later folds and
+  deletions, superseding D146's replay fallback.
+- **Lifecycle.** Both tables are account-owned and cascade on account erasure. The eraser also explicitly clears
+  deletion records. Merge transfers the records and gives precedence to the destination on conflicts. The
+  records are personal data under Art. 15. The self-service export omits them, and an on-request answer includes
+  them. Rollback re-pins the previous images and leaves 0108 in place. If an older image reinserted a folded id
+  during rollback, sync can update the live workout while it exists. An explicitly deleted id is excluded
+  from uploads and fold candidates even if an older image reinserted its row.
+
+## D426 — Run the workout fold as a counts-only Cloud Run job (2026-12-08)
+
+- **Rule.** After 0108 deploys, the owner runs the counts-only diagnostic and the dry run using the live ingest
+  image before running the correction. Enumeration excludes restored accounts with a deletion tombstone. Every
+  run, including a scoped or read-only run, checks the tombstone again under the account apply lock before
+  reading workouts and checks consent when required. Real folds commit deletions, records, queue and outbox
+  together. The job reports a failed account by position, continues with other accounts and exits 1 on failure.
+- **Workout writes.** Sync, the fold, standalone upserts, and scoring's duplicate and session passes take
+  the account apply lock before any workout row locks. Batch upserts and locking reads order rows by start
+  and id. Scoring locks the workouts before it repoints ratings. When a workout is hidden, an unrated visible
+  primary takes its rating, even without a Train session. If several hidden recordings are rated, the lowest
+  workout id supplies the rating. Other ratings stay where they are. Rating saves use the same account lock.
+- **Output.** The summary counts copies, confirmed groups, account-local start days, affected and total accounts,
+  ambiguous groups left intact, consent skips, deleted-account skips and failures. Cloud Run output is counts
+  only. A local `-user` run can print the date and count of each confirmed group. Failures use a fixed reason
+  or a SQLSTATE. Output omits identifiers.
+
+## D427 — Require the observed rewrite fingerprint for a destructive fold (2026-12-08)
+
+- **Rule.** D146's same-source, same-activity, 120-second start and end window and 50% overlap identify candidate
+  components. Sync and the correction may delete an older workout only when every pair in the component
+  matches the observed rewrite fingerprint. The source and activity must agree, the start and end may each differ
+  by at most one second, and the distance may differ by at most one metre. Both distances may be missing.
+  A supplied distance and a missing distance fail the fingerprint. `ryft-session` rows remain excluded.
+- **Why.** The three tight tolerances allow the timestamp and distance rounding of a recorded rewrite. A real
+  workout can share its start with another and still cover a different duration or distance. A recording
+  that overlaps two adjacent workouts cannot join them into one deletion group. Any pair that fails the
+  fingerprint leaves the entire component intact, with no fold records. Sync counts ambiguous components in
+  its fold metric and the job counts them in its summary. Sync reads a 120-second margin to detect ambiguous
+  groups at the edge of its scope and folds only groups wholly in scope. The scoring model version stays the same.

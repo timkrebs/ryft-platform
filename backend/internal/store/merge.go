@@ -317,16 +317,28 @@ func (m merger) run(res *MergeResult, namesStatus, namesLog func(string) bool) e
 		"same start, end, stage and source, or the same HealthKit id: to's kept")); err != nil {
 		return err
 	}
+	// Merge the workout identities before moving live rows. An existing
+	// destination row or marker of the same kind wins. An id can be folded
+	// first and explicitly deleted later, so preserve both marker kinds.
+	for _, table := range []string{"workout_folds", "workout_deletions"} {
+		if err := add(m.move(table, `NOT EXISTS (SELECT 1 FROM `+table+` t WHERE t.user_id = $2 AND t.id = s.id)
+			AND NOT EXISTS (SELECT 1 FROM workouts t WHERE t.user_id = $2 AND t.id = s.id)`,
+			"same workout id: destination workout or matching marker kept")); err != nil {
+			return err
+		}
+	}
 	ratings, err := m.count(`SELECT count(*) FROM workout_ratings WHERE user_id = $1`, m.from)
 	if err != nil {
 		return fmt.Errorf("workout_ratings: %w", err)
 	}
-	if err := add(m.move("workouts", `NOT EXISTS (SELECT 1 FROM workouts t WHERE t.user_id = $2 AND t.id = s.id)`,
-		"same workout id: to's kept")); err != nil {
+	if err := add(m.move("workouts", `NOT EXISTS (SELECT 1 FROM workouts t WHERE t.user_id = $2 AND t.id = s.id)
+		AND NOT EXISTS (SELECT 1 FROM workout_folds t WHERE t.user_id = $2 AND t.id = s.id)
+		AND NOT EXISTS (SELECT 1 FROM workout_deletions t WHERE t.user_id = $2 AND t.id = s.id AND s.source <> 'ryft-session')`,
+		"same workout id: destination identity kept")); err != nil {
 		return err
 	}
 	// A rating follows its workout: the foreign key (user_id, workout_id) cascades the move above (ON UPDATE CASCADE,
-	// 0065), so the ones left with from belong to the workouts to already had, and go with from.
+	// 0065). Ratings of dropped workouts go with the source account.
 	left, err := m.count(`SELECT count(*) FROM workout_ratings WHERE user_id = $1`, m.from)
 	if err != nil {
 		return fmt.Errorf("workout_ratings: %w", err)
@@ -593,6 +605,19 @@ func (m merger) mergePlus(res *MergeResult) error {
 		}
 		res.Tables = append(res.Tables, MergeTable{Table: item.table, Moved: n, Rule: "purchase records and grant history follow the account"})
 	}
+	var moved, dropped int64
+	if err := m.tx.QueryRow(m.ctx, `WITH source AS (
+		DELETE FROM plus_sandbox_testers WHERE user_id=$1 RETURNING reason, added_by, added_at
+	), copied AS (
+		INSERT INTO plus_sandbox_testers (user_id, reason, added_by, added_at)
+		SELECT $2, reason, added_by, added_at FROM source ON CONFLICT (user_id) DO NOTHING RETURNING user_id
+	)
+	SELECT (SELECT count(*) FROM copied), (SELECT count(*) FROM source) - (SELECT count(*) FROM copied)`,
+		m.from, m.to).Scan(&moved, &dropped); err != nil {
+		return err
+	}
+	res.Tables = append(res.Tables, MergeTable{Table: "plus_sandbox_testers", Moved: moved, Dropped: dropped,
+		Rule: "tester status follows the account, with the destination entry kept when both are listed"})
 	return nil
 }
 

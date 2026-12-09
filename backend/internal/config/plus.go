@@ -28,7 +28,7 @@ func LoadPlus() (Plus, error) {
 	switch c.Sandbox {
 	case "":
 		c.Sandbox = "refuse"
-	case "refuse", "allowlist":
+	case "refuse", "allowlist", "beta":
 	case "accept":
 		for _, key := range cloudRunEnv {
 			if os.Getenv(key) != "" {
@@ -36,7 +36,7 @@ func LoadPlus() (Plus, error) {
 			}
 		}
 	default:
-		return Plus{}, errors.New("PLUS_SANDBOX must be refuse, allowlist or accept")
+		return Plus{}, errors.New("PLUS_SANDBOX must be refuse, allowlist, beta or accept")
 	}
 	if c.Bundle == "" {
 		c.Bundle = "dev.timkrebs.ryft"

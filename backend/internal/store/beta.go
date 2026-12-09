@@ -84,7 +84,7 @@ func namedUse(serving string, names func(string) bool) func(string) bool {
 }
 
 // LockHealthGrant holds the consent-mutation lock until release. Callers
-// acquire it only once an external write is ready to begin (D420).
+// acquire it only once an external write is ready to begin (D423).
 func (s *Store) LockHealthGrant(ctx context.Context, user uuid.UUID, grant *model.Consent) (release func(), err error) {
 	if grant == nil {
 		return nil, ErrConsentRequired

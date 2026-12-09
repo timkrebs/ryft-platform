@@ -197,12 +197,12 @@ resource "google_monitoring_alert_policy" "promql" {
 
 # Condition 6 (D244, D257): a line of ryft_notices (monitoring.tf) in the last 5 minutes, one series per
 # kind (feedback received, admin signed in, admin auth rejected; connect capacity, connect no data,
-# connect deregistration stuck, connect inbox failed). Held 60 s, the shortest that lets missing data
+# connect deregistration stuck, connect inbox failed; App Store notification rejected, meal photo spend high). Held 60 s, the shortest that lets missing data
 # count: once 5 minutes pass without a line the series has no data, INACTIVE closes the incident, and
 # the next line opens a new one and notifies again (with the default, an open incident would swallow it
 # until auto_close). Only the opening is notified: no closing mail for every feedback. The connection
 # notices come at most once a day each (the tick of 06:00-06:14 UTC), so each notifies once a day while
-# its condition holds. One policy for all eight kinds, no seventh policy (D244's cap, D257). Gated by
+# its condition holds. One policy for all nine kinds, no seventh policy (D244's cap, D257). Gated by
 # alerting alone, like 1, 2, 4 and 5: under the stop line or with serve = false no line comes, so it
 # stays quiet, and the flips don't destroy and recreate it. Renaming it is an update in place.
 # Documentation variables: Google renders ${metric.label.kind}, a label group_by keeps; written $${...}
@@ -217,7 +217,7 @@ resource "google_monitoring_alert_policy" "notices" {
   notification_channels = [data.google_monitoring_notification_channel.email[0].name]
 
   conditions {
-    display_name = "A feedback, an admin sign-in, a refused admin bearer or a connection notice, by kind"
+    display_name = "Feedback, admin access, connection, App Store and meal photo spend notices, by kind"
 
     condition_threshold {
       filter                  = "metric.type=\"logging.googleapis.com/user/${google_logging_metric.notices.name}\" AND resource.type=\"cloud_run_revision\""
@@ -257,6 +257,7 @@ resource "google_monitoring_alert_policy" "notices" {
       - **connect no data** (api, once a day): a connected account has stored nothing from its provider for 36 h. First the dashboard RYFT · Connections (rejected pushes: the provider's secret or verification), then docs/OPERATIONS.md -> Direct connections -> Connected but no data.
       - **connect deregistration stuck** (api, once a day): a provider deregistration has waited over 24 h. docs/OPERATIONS.md -> Direct connections -> The deregistration queue.
       - **App Store notification rejected** (api): inspect the fixed verification step. docs/OPERATIONS.md -> RYFT Plus -> Notifications.
+      - **meal photo spend high** (api, once a day while at or above 80 %): check the UTC month's settled and reserved spend. Raise `MEAL_PHOTO_MONTHLY_CEILING_USD` by a config PR or turn off `nutrition.recognition`. docs/OPERATIONS.md -> Meal recognition from a photo -> Check cost.
       - **connect inbox failed** (ingest, once a day): inbox rows ingest could not process. docs/OPERATIONS.md -> Direct connections -> Failed inbox rows.
 
       ${local.alert_look}.

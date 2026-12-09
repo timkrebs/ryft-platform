@@ -294,6 +294,7 @@ func eraseUser(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 		`DELETE FROM exercises WHERE user_id=$1`,
 		`DELETE FROM samples WHERE user_id=$1`,
 		`DELETE FROM sleep_segments WHERE user_id=$1`,
+		`DELETE FROM workout_deletions WHERE user_id=$1`,
 		`DELETE FROM workouts WHERE user_id=$1`,
 		`DELETE FROM daily_scores WHERE user_id=$1`,
 		`DELETE FROM devices WHERE user_id=$1`,
@@ -825,12 +826,25 @@ func upsertSleep(ctx context.Context, userID uuid.UUID, in []model.SleepSegment,
 	return run(ctx, b)
 }
 
-// UpsertWorkouts stores a sync's workouts in one transaction and returns how many
-// rows changed. A row from a Train session (model.SessionSource) is never
-// overwritten by a sync, and an identical re-send is not counted. Workouts go in
-// (start_at, id) order, the order the fold and SetWorkoutDuplicates lock in.
+// UpsertWorkouts stores workouts under the account apply lock and returns how
+// many rows changed. The sync applies the same upsert inside its own transaction.
+// A Train workout is never overwritten, and an identical re-send is not counted.
 func (s *Store) UpsertWorkouts(ctx context.Context, userID uuid.UUID, in []model.Workout) (int, error) {
-	return upsertWorkouts(ctx, userID, in, s.runBatch)
+	if len(in) == 0 {
+		return 0, nil
+	}
+	var n int
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
+			return err
+		}
+		var err error
+		n, err = upsertWorkouts(ctx, userID, in, func(ctx context.Context, batch *pgx.Batch) (int, error) {
+			return runBatch(ctx, tx, batch)
+		})
+		return err
+	})
+	return n, err
 }
 
 func upsertWorkouts(ctx context.Context, userID uuid.UUID, in []model.Workout, run batchRunner) (int, error) {
@@ -1072,7 +1086,9 @@ func queryWorkouts(ctx context.Context, q querier, userID uuid.UUID, from, to ti
 // SetWorkoutDuplicates stores which workouts of a local day are another source's
 // duplicate: dups maps a duplicate to its primary. Every other workout of the day gets
 // duplicate_of cleared, so a deletion or late heart rate heals on the next scoring. It
-// runs as ryft_scoring, which may write only that column (0031). The day is the user's
+// takes the account apply lock before locking workouts in (start_at, id) order. It runs
+// as ryft_scoring, which may write duplicate_of (0031) and repoint rating keys (0065).
+// A visible primary without a rating can take one from a duplicate. The day is the user's
 // local day of the workout's start, as scoring's day window. Newly marked workouts are
 // counted in ryft_workouts_folded_total{reason="cross_source"}. A ryft-session workout and
 // a self-reference are never marked.
@@ -1085,14 +1101,15 @@ func (s *Store) SetWorkoutDuplicates(ctx context.Context, userID uuid.UUID, day 
 	}
 	marked := 0
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		marked = 0
-		// Lock the rows this pass may change in (start_at, id) order, as the fold does, so two
-		// writers of one user cannot deadlock (40P01).
+		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
+			return fmt.Errorf("lock account for duplicates: %w", err)
+		}
+		// Lock changed rows and possible rating destinations before touching any ratings.
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM (SELECT id FROM workouts WHERE user_id=$1
-			  AND (id = ANY($3) OR (duplicate_of IS NOT NULL
+			  AND (id = ANY($3) OR id = ANY($4) OR (duplicate_of IS NOT NULL
 			    AND start_at >= $2::text::date - 2 AND start_at < $2::text::date + 3
 			    AND (start_at AT TIME ZONE (SELECT tz FROM users WHERE id=$1))::date = $2::text::date))
-			ORDER BY start_at, id FOR UPDATE) l`, userID, day, ids); err != nil {
+			ORDER BY start_at, id FOR UPDATE) l`, userID, day, ids, primaries); err != nil {
 			return fmt.Errorf("lock duplicates: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE workouts SET duplicate_of = NULL
@@ -1112,6 +1129,9 @@ func (s *Store) SetWorkoutDuplicates(ctx context.Context, userID uuid.UUID, day 
 			return fmt.Errorf("set duplicates: %w", err)
 		}
 		marked = int(tag.RowsAffected())
+		if _, err := tx.Exec(ctx, moveDuplicateRatingsSQL, userID, ids, model.SessionSource); err != nil {
+			return fmt.Errorf("move duplicate ratings: %w", err)
+		}
 		return nil
 	})
 	if err == nil && marked > 0 {

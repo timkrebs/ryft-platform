@@ -180,7 +180,7 @@ if again["deleted"]["samples"] != 0 or again["ignored"]["samples"]["unknown_id"]
 print("  ok: deleted 1, re-sent is unknown_id 1")
 PY
 
-echo "→ fold: upload two copies of one workout 60 s apart, expect one workout afterwards"
+echo "→ fold: two exact copies of one workout become one; two recordings 60 s apart both stay (D427)"
 INGEST_URL="$INGEST_URL" API_URL="$API_URL" API_KEY="$API_KEY" python3 - <<'PY'
 import json, os, sys, urllib.request, uuid
 from datetime import datetime, timedelta, timezone
@@ -197,27 +197,38 @@ def fail(msg, got):
 device = "5eed0000-0000-4000-8000-00000000de1e"  # fixed: no new device row per run
 t0 = (datetime.now(timezone.utc) - timedelta(days=3)).replace(hour=4, minute=10, second=0, microsecond=0)
 iso = lambda t: t.isoformat().replace("+00:00", "Z")
-def copy(shift):
-    s = t0 + timedelta(seconds=shift)
-    return {"id": str(uuid.uuid4()), "activity": "swimming", "start": iso(s), "end": iso(s + timedelta(minutes=30)), "source": "smoke-fold"}
-older, newer = copy(0), copy(60)
+def copy(at, shift):
+    s = at + timedelta(seconds=shift)
+    return {"id": str(uuid.uuid4()), "activity": "swimming", "start": iso(s), "end": iso(s + timedelta(minutes=30)),
+            "distance_m": 1500, "source": "smoke-fold"}
 post = lambda w: call("POST", os.environ["INGEST_URL"] + "/v1/sync", {"device_id": device, "samples": [], "sleep": [], "workouts": [w]})
-first = post(older)
-if first["accepted"]["workouts"] != 1:
-    fail("the first copy is accepted", first)
-second = post(newer)
-if second["accepted"]["workouts"] != 1 or second["deleted"]["workouts"] != 0:
-    fail("the second copy is accepted and a fold is not counted as deleted", second)
-day = second["days_touched"][0]
+def upload_pair(older, newer):
+    first = post(older)
+    if first["accepted"]["workouts"] != 1:
+        fail("the first copy is accepted", first)
+    second = post(newer)
+    if second["accepted"]["workouts"] != 1 or second["deleted"]["workouts"] != 0:
+        fail("the second copy is accepted and a fold is not counted as deleted", second)
+    return second["days_touched"][0]
+# The rewrite fingerprint (D427): same source, activity, start, end and distance. The newer upload stays.
+older, newer = copy(t0, 0), copy(t0, 0)
+day = upload_pair(older, newer)
 mine = lambda: [w for w in call("GET", os.environ["API_URL"] + "/v1/days/" + day)["workouts"] if w["source"] == "smoke-fold" and w["start"][:10] == t0.date().isoformat()]
 got = mine()
 if [w["id"] for w in got] != [newer["id"]]:
     fail("one workout remains, the newer upload", got)
+# 60 s apart is not certainly a copy: both stay.
+t1 = t0 + timedelta(hours=2)
+a, b = copy(t1, 0), copy(t1, 60)
+upload_pair(a, b)
+got = mine()
+if sorted(w["id"] for w in got) != sorted([newer["id"], a["id"], b["id"]]):
+    fail("two recordings 60 s apart both stay", got)
 del_ = call("POST", os.environ["INGEST_URL"] + "/v1/sync", {"device_id": device, "samples": [], "sleep": [], "workouts": [],
-                                                           "deleted": [{"kind": "workout", "id": newer["id"]}]})
-if del_["deleted"]["workouts"] != 1:
-    fail("the remaining copy is deletable (leaves the synthetic user clean)", del_)
-print("  ok: two copies 60 s apart, one workout")
+                                                           "deleted": [{"kind": "workout", "id": i} for i in (newer["id"], a["id"], b["id"])]})
+if del_["deleted"]["workouts"] != 3:
+    fail("the remaining workouts are deletable (leaves the synthetic user clean)", del_)
+print("  ok: exact copies fold to one workout, 60 s apart stay two")
 PY
 
 if [ "$CONNECT_SMOKE" != on ]; then

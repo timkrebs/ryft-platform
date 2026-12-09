@@ -13,6 +13,15 @@ func TestPlusSandboxCloudRun(t *testing.T) {
 		})
 	}
 }
+func TestPlusSandboxBetaOnCloudRun(t *testing.T) {
+	t.Setenv("K_SERVICE", "api")
+	t.Setenv("PLUS_SANDBOX", "beta")
+	c, err := LoadPlus()
+	if err != nil || c.Sandbox != "beta" {
+		t.Fatalf("beta on Cloud Run: %q, %v", c.Sandbox, err)
+	}
+}
+
 func TestPlusConfiguration(t *testing.T) {
 	t.Setenv("PLUS_PRODUCT_IDS", "first, second")
 	t.Setenv("PLUS_FEATURES", `{"coach.ask":false}`)

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"time"
 
-	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/app"
 	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
@@ -89,13 +88,9 @@ func newService(d app.Deps, push pushSettings) (*notify.Service, error) {
 		d.Log.Warn("APNS_KEY_ID/APNS_TEAM_ID/APNS_KEY_P8 not set: nothing is sent (ryft_push_notifications_total{result=\"unconfigured\"})")
 		return svc, nil
 	}
-	c, err := apns.New(apns.Config{KeyID: push.cfg.KeyID, TeamID: push.cfg.TeamID, PrivateKey: push.cfg.PrivateKey,
-		Topic: push.cfg.Topic}, nil)
-	if err != nil {
+	if err := svc.ConfigureAPNs(push.cfg); err != nil {
 		return nil, app.ConfigError{Msg: "apns", Err: err}
 	}
-	svc.APNs = c
-	d.Log.Info("apns configured", "topic", push.cfg.Topic, "key_id", push.cfg.KeyID)
 	return svc, nil
 }
 

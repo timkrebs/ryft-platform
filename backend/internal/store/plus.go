@@ -216,7 +216,7 @@ func (s *Store) BindPlus(ctx context.Context, p storekit.Transaction) (uuid.UUID
 
 // BindPlusFor rechecks the verified state and owner under the purchase row lock
 // before an app submission can bind it, including after a status API round trip.
-func (s *Store) BindPlusFor(ctx context.Context, p storekit.Transaction, user uuid.UUID, mayBind func(PlusState) bool) (PlusState, error) {
+func (s *Store) BindPlusFor(ctx context.Context, p storekit.Transaction, user uuid.UUID, mayBind func(PlusState, bool) bool) (PlusState, error) {
 	var state PlusState
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := lockPlusPurchase(ctx, tx, p.OriginalID); err != nil {
@@ -232,7 +232,11 @@ func (s *Store) BindPlusFor(ctx context.Context, p storekit.Transaction, user uu
 			return err
 		}
 		state.Purchase, err = readPlusPurchase(ctx, tx, p.OriginalID)
-		if err != nil || state.Candidate != user || !mayBind(state) {
+		if err != nil {
+			return err
+		}
+		listed, err := plusSandboxListed(ctx, tx, user, true)
+		if err != nil || !mayBind(state, listed) || state.Candidate != user {
 			return err
 		}
 		state.Owner, err = s.bindPlus(ctx, tx, p)
@@ -330,27 +334,29 @@ func readPlusPurchase(ctx context.Context, db plusReader, id string) (model.Plus
 	return p, err
 }
 
-// PlusFacts reads an account’s bound purchases and its current grant consistently.
-func (s *Store) PlusFacts(ctx context.Context, user uuid.UUID) ([]model.PlusPurchase, *time.Time, error) {
+// PlusAccountFacts are the account's verified purchases, current grant and sandbox membership.
+type PlusAccountFacts struct {
+	Purchases []model.PlusPurchase
+	Grant     *time.Time
+	Listed    bool
+}
+
+// PlusFacts reads the account's entitlement inputs in one snapshot.
+func (s *Store) PlusFacts(ctx context.Context, user uuid.UUID) (PlusAccountFacts, error) {
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return nil, nil, err
+		return PlusAccountFacts{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	return plusFacts(ctx, tx, user)
 }
 
-func plusFacts(ctx context.Context, db plusReader, user uuid.UUID) ([]model.PlusPurchase, *time.Time, error) {
+func plusFacts(ctx context.Context, db plusReader, user uuid.UUID) (PlusAccountFacts, error) {
 	ids, err := plusPurchaseIDs(ctx, db, user, false)
 	if err != nil {
-		return nil, nil, err
+		return PlusAccountFacts{}, err
 	}
 	return readPlusFacts(ctx, db, user, ids, false)
-}
-
-// plusFactsForDispatch reads facts for the purchases already locked by dispatch.
-func plusFactsForDispatch(ctx context.Context, tx pgx.Tx, user uuid.UUID, ids []string) ([]model.PlusPurchase, *time.Time, error) {
-	return readPlusFacts(ctx, tx, user, ids, true)
 }
 
 func plusPurchaseIDs(ctx context.Context, db plusReader, user uuid.UUID, lock bool) ([]string, error) {
@@ -368,26 +374,26 @@ func plusPurchaseIDs(ctx context.Context, db plusReader, user uuid.UUID, lock bo
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func readPlusFacts(ctx context.Context, db plusReader, user uuid.UUID, ids []string, lockGrant bool) ([]model.PlusPurchase, *time.Time, error) {
-	purchases := make([]model.PlusPurchase, 0, len(ids))
+func readPlusFacts(ctx context.Context, db plusReader, user uuid.UUID, ids []string, lock bool) (PlusAccountFacts, error) {
+	facts := PlusAccountFacts{Purchases: make([]model.PlusPurchase, 0, len(ids))}
 	for _, id := range ids {
 		p, err := readPlusPurchase(ctx, db, id)
 		if err != nil {
-			return nil, nil, err
+			return PlusAccountFacts{}, err
 		}
-		purchases = append(purchases, p)
+		facts.Purchases = append(facts.Purchases, p)
 	}
-	var end *time.Time
 	// The partial unique index allows one current grant. WritePlusGrant locks
 	// the users row before inserting or ending a grant. The row lock here
 	// also coordinates with the purge of an expired grant.
 	query := `SELECT until_at FROM plus_grants WHERE user_id=$1 AND ended_at IS NULL`
-	if lockGrant {
+	if lock {
 		query += ` FOR SHARE`
 	}
-	err := db.QueryRow(ctx, query, user).Scan(&end)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = nil
+	if err := db.QueryRow(ctx, query, user).Scan(&facts.Grant); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return PlusAccountFacts{}, err
 	}
-	return purchases, end, err
+	listed, err := plusSandboxListed(ctx, db, user, lock)
+	facts.Listed = listed
+	return facts, err
 }

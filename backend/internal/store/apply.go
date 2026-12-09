@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,34 +17,33 @@ import (
 
 // Apply is what one sync asks of the apply transaction.
 type Apply struct {
-	Days    []string                     // local days the request's records touched
-	Deleted []model.DeletedRecord        // the request's deletions (any kind; unknown kinds are skipped)
-	Loc     *time.Location               // the user's tz, for the days of deleted rows
-	Emit    func(pgx.Tx, []string) error // runs in the transaction with the final days (the outbox insert)
+	Workouts []model.Workout                // HealthKit workouts to write under the apply lock
+	DaysOf   func([]model.Workout) []string // request days, using only eligible workouts
+	Days     []string                       // local days the request's records touched
+	Deleted  []model.DeletedRecord          // the request's deletions (any kind; unknown kinds are skipped)
+	Loc      *time.Location                 // the user's tz, for the days of deleted rows
+	Emit     func(pgx.Tx, []string) error   // runs in the transaction with the final days (the outbox insert)
 
-	// Fold, when set, folds same-source copies of the request's new workouts (D-c) after the
-	// deletions: the request's sources and its starts +-1 day.
+	// Fold supplies a scope for a standalone apply. Sync derives its scope from
+	// eligible workout uploads under the lock.
 	Fold *FoldScope
 }
 
 // Applied is the outcome of Apply.
 type Applied struct {
-	Deleted     model.SyncDeleted
-	Unknown     model.SyncDeleted // distinct ids that named nothing deletable, per kind
-	Days        []string          // Apply.Days plus the days of deleted and folded rows, sorted, distinct
-	Folded      int               // workouts the same-source fold removed; not part of Deleted
-	FoldSkipped bool              // the fold found more than FoldMaxRows rows in scope and did nothing
+	Workouts           int
+	WorkoutSourceError error // best-effort metadata; the workout write still committed
+	FoldAmbiguous      int
+	Deleted            model.SyncDeleted
+	Unknown            model.SyncDeleted // distinct ids that named nothing deletable, per kind
+	Days               []string          // request, moved, deleted and folded days, sorted and distinct
+	Folded             int               // workouts the same-source fold removed; not part of Deleted
+	FoldSkipped        bool              // the fold found more than FoldMaxRows rows in scope and did nothing
 }
 
-// ApplySync deletes what the request's deletions name (after its upserts, which
-// are already stored), queues every touched day and runs Emit, in one
-// transaction under the user's apply lock. Everything is scoped to userID: an id
-// of another user, an unknown id and a ryft-session workout are all "unknown".
-// A failure rolls everything back; sending the request again is harmless.
-//
-// The transaction is applyTx's steps in this order and no other (D145, D146): lock,
-// deletions (samples, sleep, workouts), the same-source fold, queue, Emit.
-// apply_trace_test.go pins the statements and their order.
+// ApplySync applies changes and queues scoring under the user's apply lock.
+// The order is lock, skip removed ids, find moved days, upsert workouts,
+// requested deletions, fold, queue and emit. A failure rolls back the apply.
 func (s *Store) ApplySync(ctx context.Context, userID uuid.UUID, a Apply) (Applied, error) {
 	del := dedupeDeletions(a.Deleted) // reads no row: outside the transaction, before the lock
 	var out Applied
@@ -59,11 +59,7 @@ func (s *Store) ApplySync(ctx context.Context, userID uuid.UUID, a Apply) (Appli
 	return out, nil
 }
 
-// applyTx is the apply transaction's body. The order matters: the lock first, so two syncs
-// of a user (and `ingest fold-workouts`) never interleave their deletes and fold (D145);
-// deletions before the fold, so a copy the request deletes is not also folded and counted
-// twice (D146); queue and Emit last, with the final days, so the event and the queue rows
-// commit or roll back with the deletions (D101, D145).
+// applyTx takes the same lock ApplyHealthKit uses before running applyLocked (D145).
 func applyTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, a Apply, del deletions) (Applied, error) {
 	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 		return Applied{}, err
@@ -71,15 +67,40 @@ func applyTx(ctx context.Context, tx pgx.Tx, userID uuid.UUID, a Apply, del dele
 	return applyLocked(ctx, tx, userID, a, del)
 }
 
+// ErrHealthKitWorkoutUpsert preserves the sync handler's database error classification for upserts.
+var ErrHealthKitWorkoutUpsert = errors.New("workouts")
+
 func applyLocked(ctx context.Context, tx pgx.Tx, userID uuid.UUID, a Apply, del deletions) (Applied, error) {
-	days := newDaySet(a.Loc, a.Days)
 	var out Applied
-	var err error
+	eligible, err := skipRemovedWorkouts(ctx, tx, userID, a.Workouts)
+	if err != nil {
+		return Applied{}, fmt.Errorf("read removed workouts: %w", err)
+	}
+	days := newDaySet(a.Loc, a.Days)
+	if a.DaysOf != nil {
+		for _, d := range a.DaysOf(eligible) {
+			days.addDay(d)
+		}
+	}
+	if len(eligible) > 0 {
+		moved, err := movedWorkoutDays(ctx, tx, userID, eligible, a.Loc)
+		if err != nil {
+			return Applied{}, fmt.Errorf("moved workouts: %w", err)
+		}
+		for _, d := range moved {
+			days.addDay(d)
+		}
+		run := func(ctx context.Context, batch *pgx.Batch) (int, error) { return runBatch(ctx, tx, batch) }
+		if out.Workouts, err = upsertWorkouts(ctx, userID, eligible, run); err != nil {
+			return Applied{}, fmt.Errorf("%w: %w", ErrHealthKitWorkoutUpsert, err)
+		}
+		a.Fold = foldRequest(eligible)
+	}
 	if out.Deleted, err = applyDeletions(ctx, tx, userID, del, days); err != nil {
 		return Applied{}, err
 	}
 	if a.Fold != nil {
-		if out.Folded, out.FoldSkipped, err = applyFold(ctx, tx, userID, a, days); err != nil {
+		if err := applyFold(ctx, tx, userID, a, days, &out); err != nil {
 			return Applied{}, err
 		}
 	}
@@ -88,6 +109,7 @@ func applyLocked(ctx context.Context, tx pgx.Tx, userID uuid.UUID, a Apply, del 
 	if err := queueAndEmit(ctx, tx, userID, out.Days, a.Emit); err != nil {
 		return Applied{}, err
 	}
+	out.WorkoutSourceError = writeSyncSources(ctx, tx, userID, SourcesOf(nil, nil, eligible))
 	return out, nil
 }
 
@@ -179,6 +201,9 @@ func applyDeletions(ctx context.Context, tx pgx.Tx, userID uuid.UUID, d deletion
 		}
 	}
 	if ids := d.ids[model.DeletedWorkout]; len(ids) > 0 {
+		if err := rememberWorkoutDeletions(ctx, tx, userID, ids); err != nil {
+			return model.SyncDeleted{}, err
+		}
 		if out.Workouts, err = deleteWorkouts(ctx, tx, userID, ids, days); err != nil {
 			return model.SyncDeleted{}, err
 		}
@@ -227,6 +252,18 @@ func deleteSleep(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []uuid.UU
 		[]any{userID, ids}, []any{&at}, func() { days.addTime(at) })
 }
 
+// Remember unknown ids too: their deletion can arrive before an older page that uploads them.
+func rememberWorkoutDeletions(ctx context.Context, tx pgx.Tx, user uuid.UUID, ids []uuid.UUID) error {
+	_, err := tx.Exec(ctx, `INSERT INTO workout_deletions (user_id, id)
+		SELECT $1, d.id FROM unnest($2::uuid[]) AS d(id)
+		WHERE NOT EXISTS (SELECT 1 FROM workouts w WHERE w.user_id=$1 AND w.id=d.id AND w.source=$3)
+		ON CONFLICT (user_id, id) DO NOTHING`, user, ids, model.SessionSource)
+	if err != nil {
+		return fmt.Errorf("remember workout deletions: %w", err)
+	}
+	return nil
+}
+
 // deleteWorkouts never removes a ryft-session workout (the training log's own row; scoring
 // re-creates it). The days follow the fold's rule (planFold): the day, the next (tomorrow's
 // sleep need depends on today's strain) and, when a Train session sits on the row, the day
@@ -246,23 +283,21 @@ func deleteWorkouts(ctx context.Context, tx pgx.Tx, userID uuid.UUID, ids []uuid
 		})
 }
 
-// applyFold folds the request's same-source copies (D146) inside the apply transaction,
-// which holds the lock, and adds the days of the removed rows. skipped: the scope held more
-// than FoldMaxRows rows and nothing was folded.
-func applyFold(ctx context.Context, tx pgx.Tx, userID uuid.UUID, a Apply, days *daySet) (folded int, skipped bool, err error) {
-	groups, fdays, skipped, err := foldTx(ctx, tx, userID, *a.Fold, a.Loc, FoldMaxRows)
+// applyFold adds the affected days and records the outcome of the locked fold.
+func applyFold(ctx context.Context, tx pgx.Tx, userID uuid.UUID, a Apply, days *daySet, out *Applied) error {
+	plan, err := foldTx(ctx, tx, userID, *a.Fold, a.Loc, FoldMaxRows)
 	if err != nil {
-		return 0, false, err
+		return err
 	}
-	for _, d := range fdays {
+	for _, d := range plan.days {
 		days.addDay(d)
 	}
-	return foldedCount(groups), skipped, nil
+	out.Folded, out.FoldSkipped, out.FoldAmbiguous = foldedCount(plan.Groups), plan.skipped, plan.Ambiguous
+	return nil
 }
 
-// queueAndEmit queues the days for scoring and runs emit (the outbox insert) in the same
-// transaction (D101, D145): the event exists if and only if the deletions committed. No
-// days, no queue and no event.
+// queueAndEmit stores score requests and their outbox event in the same transaction
+// as the changes (D101, D145). If there are no affected days it writes neither.
 func queueAndEmit(ctx context.Context, tx pgx.Tx, userID uuid.UUID, days []string, emit func(pgx.Tx, []string) error) error {
 	if len(days) == 0 {
 		return nil
@@ -280,6 +315,9 @@ func queueAndEmit(ctx context.Context, tx pgx.Tx, userID uuid.UUID, days []strin
 func countFold(out Applied) {
 	if out.FoldSkipped {
 		metrics.WorkoutsFoldSkipped.WithLabelValues("too_many").Inc()
+	}
+	if out.FoldAmbiguous > 0 {
+		metrics.WorkoutsFoldSkipped.WithLabelValues("ambiguous").Add(float64(out.FoldAmbiguous))
 	}
 	if out.Folded > 0 {
 		metrics.WorkoutsFolded.WithLabelValues("same_source").Add(float64(out.Folded))

@@ -10,7 +10,9 @@ package store
 //	                        DeleteUser takes lockApply right after it, the same order (D319)
 //	7419003  lockSession      saves of one Train session, per user and session
 //	7419004  lockEnrollments  a user's plan enrolment changes
-//	7419005  lockApply        a user's HealthKit writes and sync apply, workout fold,
+//	7419005  lockApply        a user's HealthKit writes and sync apply, workout fold and standalone upsert,
+//	                        SetWorkoutDuplicates, ApplySessionPass, ReleaseSessionWorkouts, PutWorkoutRating,
+//	                        the consent-bound UpsertDailyScore,
 //	                        native connection changes, inbox writes, consent changes, and a
 //	                        PATCH /v1/me with sex or weight_kg (D306), the status switch (D332), a check-in
 //	                        delete, before lockCheckin as PutCheckin's lockGrant (D351); the

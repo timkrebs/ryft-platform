@@ -57,7 +57,8 @@ var (
 	}, []string{"reason"})
 	WorkoutsFoldSkipped = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_workouts_fold_skipped_total",
-		Help: "Syncs whose same-source workout fold was skipped, by reason (too_many: more workouts in scope than the fold's bound).",
+		Help: "Same-source workout folds skipped by sync: too_many (scopes above the row bound) " +
+			"or ambiguous (candidate groups left intact).",
 	}, []string{"reason"})
 	LastSync = promauto.NewGaugeVec(prometheus.GaugeOpts{
 		Name: "ryft_last_sync_timestamp_seconds",

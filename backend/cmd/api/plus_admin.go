@@ -256,12 +256,7 @@ func (a admin) plusRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h, ctx := a.h, r.Context()
-	all, err := h.st.Flags(ctx)
-	if err != nil {
-		plusRetry(w)
-		return
-	}
-	facts, grant, err := h.st.PlusFacts(ctx, user)
+	facts, err := h.st.PlusFacts(ctx, user)
 	if err != nil {
 		plusRetry(w)
 		return
@@ -271,9 +266,9 @@ func (a admin) plusRead(w http.ResponseWriter, r *http.Request) {
 		plusRetry(w)
 		return
 	}
-	now, settings := h.plusNow(), h.plusSettings(all, user)
-	purchases := make([]plusAdminPurchase, 0, len(facts))
-	for _, p := range facts {
+	now, settings := h.plusNow(), h.plusSettings(facts.Listed)
+	purchases := make([]plusAdminPurchase, 0, len(facts.Purchases))
+	for _, p := range facts.Purchases {
 		x := plus.Current(p.Periods)
 		renewal := plus.RenewalFor(x, p.Renewal) // renewal info of an earlier period says nothing about this one
 		status := plus.Status(x, renewal, settings, now)
@@ -293,5 +288,5 @@ func (a admin) plusRead(w http.ResponseWriter, r *http.Request) {
 		Purchases     []plusAdminPurchase `json:"purchases"`
 		Links         []store.PlusLink    `json:"links"`
 		Notifications []store.PlusNotice  `json:"notifications"`
-	}{plus.Entitlement(facts, grant, settings, now), grants, purchases, links, notices})
+	}{plus.Entitlement(facts.Purchases, facts.Grant, settings, now), grants, purchases, links, notices})
 }

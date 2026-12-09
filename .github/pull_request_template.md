@@ -1,8 +1,18 @@
 ## What and why
 
+## Steps before the merge
+<!-- What the owner must do before the merge; scripts/premerge-check.sh refuses the merge until each is done
+     (docs/OPERATIONS.md → Before a merge). "none", or per step a line "- <kind> <args>" and under it "  run: <command>".
+     Kinds: smoke-consent <date>, secret-version <id> <n>, secret <id>, repo-variable <NAME> <value>,
+     merged <owner>/<repo>#<n>, "[ ] confirm <text>" (only the owner ticks it). -->
+```premerge
+none
+```
+
 ## Checks
 - [ ] Title reads `area: what changed` (any area: `web`, `deploy`, `infra/gcp`, `events` …)
-- [ ] Tests for the change, `make cloudrun-check` for `deploy/run`, `docs/` updated; a judgement call has a `D<n>` in `docs/DECISIONS.md`
+- [ ] Tests for the change, `make cloudrun-check` for `deploy/run`, `docs/` updated; a judgement call has a file `docs/decisions/D<n>-<slug>.md` (number from the head architect)
+- [ ] A status fragment `docs/status/<yyyy-mm-dd>-<slug>.md` (done / open / deploy commands); `docs/STATUS.md` and `docs/DECISIONS.md` are not appended to (`docs-guard`)
 - [ ] `docs/API.md` changed? Additive only, with a JSON example and a changelog entry
 
 - [ ] Changes to `.github/`, `scripts/`, `.gitleaks.toml`, `web/config/` or `web/scripts/check-*` read line by line (a PR runs its own CI)

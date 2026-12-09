@@ -147,8 +147,8 @@ func TestPlusLifecycleMergeDeleteAndOperatorExport(t *testing.T) {
 	if _, err = st.MergeUsers(ctx, a, b, false); err != nil {
 		t.Fatal(err)
 	}
-	facts, end, err := st.PlusFacts(ctx, b)
-	if err != nil || len(facts) != 1 || end == nil || !end.Equal(now.Add(2*time.Hour)) {
+	facts, err := st.PlusFacts(ctx, b)
+	if err != nil || len(facts.Purchases) != 1 || facts.Grant == nil || !facts.Grant.Equal(now.Add(2*time.Hour)) {
 		t.Fatalf("merge: %v", err)
 	}
 	if own, err := st.PlusToken(ctx, b); err != nil || own != second {
@@ -312,5 +312,51 @@ func TestPlusNewerVersionWithoutRevocationEndsTheRefund(t *testing.T) {
 	}
 	if !revoked(reversal, PlusEvidence{Notification: true, RefundReversed: true}) {
 		t.Fatal("an earlier reversal cleared a later refund")
+	}
+}
+
+func TestPlusSandboxTesterMergeAndErasure(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		fromListed, toListed bool
+		want                 string
+	}{
+		{"from only", true, false, "source"},
+		{"to only", false, true, "destination"},
+		{"both", true, true, "destination"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, db := testStore(t)
+			ctx := t.Context()
+			from, to := uuid.New(), uuid.New()
+			seedUser(t, st, db, from)
+			seedUser(t, st, db, to)
+			for _, row := range []struct {
+				id     uuid.UUID
+				listed bool
+				reason string
+			}{{from, tc.fromListed, "source"}, {to, tc.toListed, "destination"}} {
+				if row.listed {
+					if _, err := db.Exec(ctx, `INSERT INTO plus_sandbox_testers (user_id, reason, added_by)
+						VALUES ($1,$2,'test')`, row.id, row.reason); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if _, err := st.MergeUsers(ctx, from, to, false); err != nil {
+				t.Fatal(err)
+			}
+			var reason string
+			if err := db.QueryRow(ctx, `SELECT reason FROM plus_sandbox_testers WHERE user_id=$1`, to).Scan(&reason); err != nil || reason != tc.want {
+				t.Fatalf("surviving tester reason = %q, want %q: %v", reason, tc.want, err)
+			}
+			if err := st.DeleteUser(ctx, to); err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err := db.QueryRow(ctx, `SELECT count(*) FROM plus_sandbox_testers WHERE user_id IN ($1,$2)`, from, to).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("tester records survived erasure: %d, %v", count, err)
+			}
+		})
 	}
 }
