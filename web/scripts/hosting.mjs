@@ -53,6 +53,8 @@ if (cmd === 'version') {
   const checks = 'node scripts/hosting.mjs checks';
   const env = { ...process.env, NO_UPDATE_NOTIFIER: '1' };
   const stage = mkdtempSync(join(tmpdir(), 'ryft-hosting-'));
+  // Ctrl-C reaches the emulator, which stops; this process outlives it so `finally` removes the copy.
+  process.on('SIGINT', () => {});
   let code;
   try {
     const main = [...only, '--config', stageMainSite(stage)];

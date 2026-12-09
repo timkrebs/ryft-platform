@@ -898,4 +898,7 @@ links to the guide's overview. Main-site Hosting ignores `science/docs/**` on ev
 
 With any other value or an unset switch, ryftlab.de keeps its Science links to `/science` and the reference
 omits the documentation link. Turning the switch off requires a run by hand to put those links back.
-A push skips the site deploy when `web/` is unchanged. The docs site's previous release stays live.
+A push skips the site deploy when `web/` is unchanged. The docs site's previous release stays live,
+unlinked and no longer checked live; to take it down the owner runs
+`firebase hosting:disable --site ryftlab-docs --project ryftlab-site` (the next deploy with the switch on
+puts it back).

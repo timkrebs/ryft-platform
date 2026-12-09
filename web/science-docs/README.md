@@ -6,4 +6,4 @@ The public host is `docs.ryftlab.de`. In the existing Firebase project `ryftlab-
 
 Only the exact value `on` enables the guide. Otherwise the main site's Science links open `/science` and the reference omits the documentation link. Main-site Hosting excludes `science/docs/**` from every release. The reference keeps its section anchors, including `/science#sources`.
 
-After turning the switch off, run `gh workflow run deploy.yml --ref main` to restore the public links. A push can skip the site deploy when `web/` has no changes. The secondary site's last release remains available at its own domain.
+After turning the switch off, run `gh workflow run deploy.yml --ref main` to restore the public links. A push can skip the site deploy when `web/` has no changes. The secondary site's last release remains available at its own domain, unlinked and no longer checked; to take it down, the owner runs `firebase hosting:disable --site ryftlab-docs --project ryftlab-site` (web D32).
