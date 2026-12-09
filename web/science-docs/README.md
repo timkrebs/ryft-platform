@@ -4,4 +4,6 @@ Run `npm run build:science-docs` in `web/` to build the standalone site into `ou
 
 The public host is `docs.ryftlab.de`. In the existing Firebase project `ryftlab-site`, provision the secondary Hosting site `ryftlab-docs`, attach the custom domain, and complete the DNS and certificate steps shown by Firebase. The checked-in Hosting configuration serves only the docs export. Once the domain is ready, set the repository variable `SCIENCE_DOCS_DEPLOY=on` and dispatch the existing site deployment workflow on main. The existing GCP and site deployment switches must also be on. The workflow publishes the docs before switching the main site's Science links to the custom domain.
 
-With the switch unset, Science opens the same guide at `/science/docs/overview`. Existing links into the long-form reference, including `/science#sources`, continue to work.
+Only the exact value `on` enables the guide. Otherwise the main site's Science links open `/science` and the reference omits the documentation link. Main-site Hosting excludes `science/docs/**` from every release. The reference keeps its section anchors, including `/science#sources`.
+
+After turning the switch off, run `gh workflow run deploy.yml --ref main` to restore the public links. A push can skip the site deploy when `web/` has no changes. The secondary site's last release remains available at its own domain.

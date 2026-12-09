@@ -1,4 +1,4 @@
-import { SCIENCE_GUIDE } from '@/lib/science-docs';
+import { SCIENCE_LINK } from '@/lib/science-docs';
 import type { ReactNode } from 'react';
 import { format, localePath, messages, pairedLocale, type Locale } from '@/lib/i18n';
 import { BUILD_YEAR } from '@/lib/site';
@@ -20,7 +20,7 @@ export function PageShell({ locale, path, children }: { locale: Locale; path: st
   const other = pairedLocale(locale, path);
   const nav = [
     ['/#scores', locale === 'de' ? 'Scores' : 'Daily scores'],
-    [SCIENCE_GUIDE, t.nav.science],
+    [SCIENCE_LINK, t.nav.science],
     ['/support', t.footer.support],
     ['/faq', 'FAQ'],
   ];

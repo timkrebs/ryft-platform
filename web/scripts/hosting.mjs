@@ -17,9 +17,19 @@
 //                                     running emulator: all four run, exit 1 if any failed
 //   node scripts/hosting.mjs version  the pinned firebase-tools version
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
-import { join, relative, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const BASE = 'http://localhost:8080';
@@ -41,9 +51,42 @@ if (cmd === 'version') {
   const firebase = cli();
   const only = ['--only', 'hosting', '--project', PROJECT];
   const checks = 'node scripts/hosting.mjs checks';
-  const args = cmd === 'exec' ? ['emulators:exec', ...only, checks] : ['emulators:start', ...only];
-  const code = run(firebase, args, { ...process.env, NO_UPDATE_NOTIFIER: '1' });
+  const env = { ...process.env, NO_UPDATE_NOTIFIER: '1' };
+  const stage = mkdtempSync(join(tmpdir(), 'ryft-hosting-'));
+  let code;
+  try {
+    const main = [...only, '--config', stageMainSite(stage)];
+    const args = cmd === 'exec' ? ['emulators:exec', ...main, checks] : ['emulators:start', ...main];
+    code = run(firebase, args, { ...env, DOCS_BASE_URL: '' });
+  } finally {
+    rmSync(stage, { recursive: true, force: true });
+  }
   if (code !== 0) debugLog();
+  if (cmd === 'exec') {
+    // The guide's own Hosting site (web D32) on 8091: not 5000 (macOS AirPlay), not 8081/8082
+    // (the local stack's ingest and api, docker-compose.yml).
+    const config = JSON.parse(readFileSync(join(ROOT, 'science-docs/firebase.docs.json'), 'utf8'));
+    config.emulators = { hosting: { host: 'localhost', port: 8091 }, ui: { enabled: false } };
+    const copy = join(ROOT, 'firebase.docs.json');
+    writeFileSync(copy, JSON.stringify(config, null, 2) + '\n');
+    const docs = run(
+      firebase,
+      [
+        'emulators:exec',
+        ...only,
+        '--config',
+        copy,
+        'npx --no playwright test science-docs.spec.ts --output=test-results/science-docs',
+      ],
+      {
+        ...env,
+        DOCS_BASE_URL: 'http://localhost:8091',
+        PLAYWRIGHT_HTML_OUTPUT_DIR: 'playwright-report/science-docs',
+      },
+    );
+    if (docs !== 0) debugLog();
+    code ||= docs;
+  }
   process.exit(code);
 } else if (cmd === 'checks') {
   const steps = [
@@ -69,6 +112,26 @@ function version() {
     fail(`hosting: .firebase-tools-version must hold one exact version, not ${JSON.stringify(v)}.`);
   }
   return v;
+}
+
+// Hosting applies ignore when selecting files to upload. The emulator serves its public
+// directory directly, so give it the files selected by the generated release config.
+function stageMainSite(stage) {
+  const config = join(ROOT, 'firebase.json');
+  const { hosting } = JSON.parse(readFileSync(config, 'utf8'));
+  const source = join(ROOT, hosting.public);
+  for (const entry of readdirSync(source, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const file = join(entry.parentPath, entry.name);
+    const path = relative(source, file);
+    if (hosting.ignore.some((pattern) => matchesGlob(path, pattern))) continue;
+    const dest = join(stage, hosting.public, path);
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(file, dest);
+  }
+  const stagedConfig = join(stage, 'firebase.json');
+  copyFileSync(config, stagedConfig);
+  return stagedConfig;
 }
 
 // The pinned CLI's bin, installed on first use: the whole tree without install scripts, then re2's

@@ -3,6 +3,7 @@ node_modules
 out
 src/generated
 firebase.json
+/firebase.docs.json
 src/styles/tokens.css
 src/styles/tokens.json
 public

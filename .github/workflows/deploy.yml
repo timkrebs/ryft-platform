@@ -793,6 +793,8 @@ jobs:
           # A re-run of this job replaces the artifact instead of failing on the name.
           overwrite: true
 
+  # SCIENCE_DOCS_DEPLOY=on publishes ryftlab-docs first and enables the main site's Science guide links.
+  # Dispatch after changing the switch to deploy even when web/ is unchanged.
   # The site on Firebase Hosting in the project ryftlab-site (design §8, runbook step 10), from main's
   # tip only. Every step of a job with id-token: write can mint a token, so: the only actions are
   # checkout, download-artifact and setup-node, by SHA; setup-node without a cache (no `cache:`, and
@@ -814,8 +816,10 @@ jobs:
   # PRIVACY_POLICY_VERSION against the live release's commit is refused (red), and so is every deploy
   # while that commit is unknown: the site would show a version the api does not ask for yet. The
   # live check runs on every run from main's tip.
-  # A failed `firebase deploy` is red and leaves nothing half-done: Hosting releases a version only
-  # once all of it is uploaded and finalized, and the live release stays the old one. A failed live
+  # A failed `firebase deploy` is red and leaves nothing half-done on its site: Hosting releases a
+  # version only once all of it is uploaded and finalized, and the live release stays the old one.
+  # The two sites release separately: if the main deploy fails after the guide's succeeded, the new
+  # guide is live and ryftlab.de keeps its previous release (links unchanged). A failed live
   # check (check-hosting.mjs) is red and leaves the NEW release live. Rollback: Firebase console ->
   # Hosting -> Release history -> Roll back (seconds, nothing built). Then SITE_DEPLOY off, so that no
   # run deploys main's web/ over it, and a revert of the merge, merged while it is off; then
@@ -989,14 +993,29 @@ jobs:
             test -f "$site/$f" || { echo "::error title=site::site-build's artifact has no $f"; exit 1; }
           done
           jq -e '(.hosting | type) == "object" and .hosting.public == "out"
+            and (.hosting.ignore | type == "array" and index("science/docs/**") != null)
             and (.hosting | has("source") or has("frameworksBackend") | not)
             and ([.. | objects | select(has("predeploy") or has("postdeploy"))] | length == 0)' "$site/firebase.json" >/dev/null \
-            || { echo "::error title=site::the artifact's firebase.json must be one hosting entry with public: out, and no predeploy, postdeploy, hosting.source or frameworksBackend"; exit 1; }
+            || { echo "::error title=site::the artifact's firebase.json must serve out, ignore science/docs/** and contain no hooks or framework build"; exit 1; }
           cd "$site"
-          if [ "$SCIENCE_DOCS_DEPLOY" = on ]; then
-            test -f out/science/docs/overview.html
+          if [ "${SCIENCE_DOCS_DEPLOY:-}" = on ]; then
+            grep -Fq 'https://docs.ryftlab.de/overview' out/science.html \
+              || { echo "::error title=site::docs enabled but the built science page lacks the guide URL"; exit 1; }
+            test -f out/science/docs/overview.html \
+              || { echo "::error title=site::site-build's artifact has no out/science/docs/overview.html"; exit 1; }
             cp "$GITHUB_WORKSPACE/web/science-docs/firebase.docs.json" firebase.docs.json
+            jq -e '(.hosting | type) == "object" and .hosting.site == "ryftlab-docs"
+              and .hosting.public == "out/science/docs"
+              and (.hosting | has("source") or has("frameworksBackend") | not)
+              and ([.. | objects | select(has("predeploy") or has("postdeploy"))] | length == 0)' firebase.docs.json >/dev/null \
+              || { echo "::error title=site::firebase.docs.json must serve out/science/docs on ryftlab-docs with no hooks or framework build"; exit 1; }
             GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/gcp-wif.json" npx --yes "firebase-tools@$v" deploy --config firebase.docs.json --only hosting --project "$SITE_PROJECT" --non-interactive --message "science docs $GITHUB_SHA"
+          else
+            # grep returns 1 for a clean batch. A match or a read error blocks the release.
+            find out -path out/science/docs -prune -o -type f -exec sh -c '
+              grep -aF docs.ryftlab.de "$@" >/dev/null
+              [ "$?" -eq 1 ]
+            ' sh {} + || { echo "::error title=site::cannot verify that the main export omits docs.ryftlab.de while docs are off"; exit 1; }
           fi
           GOOGLE_APPLICATION_CREDENTIALS="$RUNNER_TEMP/gcp-wif.json" npx --yes "firebase-tools@$v" deploy --only hosting --project "$SITE_PROJECT" --non-interactive --message "web $GITHUB_SHA"
           printf '### Site\nweb %s is live on %s (firebase-tools %s).\n' "$GITHUB_SHA" "$SITE_PROJECT" "$v" >> "$GITHUB_STEP_SUMMARY"
@@ -1010,6 +1029,22 @@ jobs:
           pv=$(sed -n 's/^PRIVACY_POLICY_VERSION=//p' deploy/run/config.env)
           [[ $pv =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error title=site::PRIVACY_POLICY_VERSION in deploy/run/config.env is not a date"; exit 1; }
           node web/scripts/check-hosting.mjs --base https://ryftlab.de --www https://www.ryftlab.de --policy-version "$pv"
+      - name: The live science guide
+        if: steps.tip.outputs.current == 'true' && vars.SCIENCE_DOCS_DEPLOY == 'on'
+        env:
+          SCIENCE_DOCS_DEPLOY: ${{ vars.SCIENCE_DOCS_DEPLOY }}
+        run: |
+          # Actions compares strings case-insensitively. Apply the same exact switch as the build.
+          [ "$SCIENCE_DOCS_DEPLOY" = on ] || exit 0
+          expected=$(jq -er '[.hosting.headers[].headers[] | select(.key == "Content-Security-Policy").value]
+            | select(length == 1) | .[0]' web/science-docs/firebase.docs.json)
+          base=https://docs.ryftlab.de
+          curl -sS --retry 3 --max-time 30 -o /dev/null -w '{"status":%{http_code},"headers":%{header_json}}' "$base/overview" \
+            | jq -e --arg csp "$expected" '.status == 200 and .headers["content-security-policy"] == [$csp]' >/dev/null \
+            || { echo "::error title=site::the live docs overview must return 200 and the configured CSP"; exit 1; }
+          status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' "$base/missing-$GITHUB_RUN_ID-$RANDOM") \
+            || { echo "::error title=site::could not check an unknown docs URL"; exit 1; }
+          [ "$status" = 404 ] || { echo "::error title=site::an unknown docs URL must return 404"; exit 1; }
       # On success, when superseded and when unchanged. After a failure nothing runs (no status
       # function in this file), and the runner empties $RUNNER_TEMP, where the credentials are.
       - name: Sign out
