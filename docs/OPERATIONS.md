@@ -1080,6 +1080,20 @@ curl -sI https://ryftlab.de/ | head -n 1                    # an HTTP status lin
 
 **Stop if** a certificate is still pending after 24 hours.
 
+**Science docs (D431).** The Hosting site `ryftlab-docs` in project `ryftlab-site` and its custom
+domain `docs.ryftlab.de` were added through the Hosting API on 2026-12-09. Set only
+`site_docs_cname = "ryftlab-docs.web.app"`. The TXT stop in 10c applies to the apex and www.
+For docs, omit the optional `_acme-challenge` TXT. Its apply 3 plan must show **1 to add, 0 to
+change, 0 to destroy**, for `google_dns_record_set.site_docs_cname[0]` alone. After apply, wait
+for the console to show `docs.ryftlab.de` connected. Check the first zone name server and HTTPS:
+
+```bash
+dig +short CNAME docs.ryftlab.de @"$(terraform -chdir=infra/gcp output -json name_servers | jq -r '.[0]')"   # ryftlab-docs.web.app.
+curl -sI https://docs.ryftlab.de/ | head -n 1               # an HTTP status line, no TLS error
+```
+
+**Stop if** the docs certificate is still pending after 24 hours.
+
 **10f. The switch, and the first site deploy.** Only after all three parts of 10a:
 - the environment `site` exists;
 - the split was applied at least ten minutes ago (IAM's propagation), and the dispatch after it
