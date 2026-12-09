@@ -259,7 +259,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/events/pubsub` | owns events.Bus on Pub/Sub over REST, the push and tick handlers, and the topology that Terraform's and the emulator's files are written from. | auth, config, events, httpx, metrics | 5 files (Pub/Sub emulator) |
 | `internal/flags` | evaluates remote-config feature flags for one user (GET /v1/config): flags and a user id in, booleans out. | model | 1 file |
 | `internal/gate` | owns the decision and the answer of the beta invite gate, the consent gate and the App Attest token check, for a caller already authenticated. | appattest, auth, config, httpx, metrics, model | 3 files |
-| `internal/httpx` | owns the HTTP plumbing every service shares: error shape, JSON I/O with size and NUL rules, the middleware chain, the server, health, the logger. | logx, metrics, model | 9 files |
+| `internal/httpx` | owns the HTTP plumbing every service shares: error shape, JSON I/O with size and NUL rules, the middleware chain, the server, health, the logger. | logx, metrics, model | 10 files |
 | `internal/hydration` | computes the versioned hydration guide and drink factors. | model, nutrition/score | 1 file |
 | `internal/insights` | turns recent scored days into the short cards on the Insights screen, one rule at a time. | model | 1 file |
 | `internal/localday` | resolves civil day boundaries in a time zone. | none | 1 file |
