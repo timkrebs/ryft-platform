@@ -1089,8 +1089,10 @@ for the console to show `docs.ryftlab.de` connected. Check the first zone name s
 
 ```bash
 dig +short CNAME docs.ryftlab.de @"$(terraform -chdir=infra/gcp output -json name_servers | jq -r '.[0]')"   # ryftlab-docs.web.app.
-curl -sI https://docs.ryftlab.de/
+curl -sI https://docs.ryftlab.de/ | head -n 1               # an HTTP status line, no TLS error
 ```
+
+**Stop if** the docs certificate is still pending after 24 hours.
 
 **10f. The switch, and the first site deploy.** Only after all three parts of 10a:
 - the environment `site` exists;

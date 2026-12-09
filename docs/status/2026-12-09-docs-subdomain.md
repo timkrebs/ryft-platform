@@ -1,6 +1,6 @@
 ## docs.ryftlab.de CNAME to the science docs site (2026-12-09, D431)
 
-- **PR.** Branch `infra/docs-cname`.
+- **PR.** #355 (`infra/docs-cname`).
 - **Done.** Terraform defines the CNAME from `docs.ryftlab.de` to `ryftlab-docs.web.app` with TTL 300.
   Runbook step 10e covers the DNS and certificate checks.
 - **Open.** The owner runs apply 3, then waits for Firebase to issue the certificate and show the

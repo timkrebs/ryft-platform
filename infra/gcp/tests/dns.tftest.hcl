@@ -40,11 +40,12 @@ variables {
   github_repository_owner_id = "200000002"
   google_site_verification   = "google-site-verification=example-only"
   # The site's records (site.tf) are tested in site.tftest.hcl; empty here, whatever site.auto.tfvars holds.
-  site_apex_a    = []
-  site_apex_txt  = ""
-  site_www_a     = []
-  site_www_txt   = ""
-  site_www_cname = ""
+  site_apex_a     = []
+  site_apex_txt   = ""
+  site_www_a      = []
+  site_www_txt    = ""
+  site_www_cname  = ""
+  site_docs_cname = ""
   # api. and ingest.'s records follow the edge (tests/edge.tftest.hcl); here off, whatever
   # gates.auto.tfvars holds.
   edge = "off"
