@@ -46,6 +46,61 @@ on Pub/Sub and Cloud Run.
 Each step ends with its stop rule. A stop means: do nothing further, find the cause, then start
 that step again.
 
+### Before any full apply: the nutrition ETL stays
+
+A full plan (no `-target`) must not delete or replace any nutrition ETL resource. On 2026-12-09
+the plan showed `1 to add, 2 to change, 3 to destroy`. The workspace value lacked `image_digest`,
+so `local.nutrition_etl_job` was false and Terraform reported `index [0] is out of range for count`
+for all three resources:
+
+- `google_cloud_run_v2_job.nutrition_etl[0]`
+- `google_cloud_run_v2_job_iam_member.nutrition_scheduler[0]`
+- `google_cloud_scheduler_job.nutrition_etl[0]`
+
+In HCP workspace `ryft-gcp`, set `nutrition_etl` as a Terraform variable with HCL on and Sensitive off.
+Keep it out of the local, git-ignored `infra/gcp/terraform.tfvars`. HCP remote runs use the workspace
+value even if the local file has the full object. For a new image digest, secret version or
+`schedule_enabled` setting, change the workspace variable and plan again.
+
+This workspace value matches the live job and paused scheduler on 2026-12-09:
+
+```hcl
+{
+  image_digest            = "sha256:af3caf6aeb40843ae9d7a703130b6888642339e7531365a955a910a78ee2c550"
+  database_secret_version = 2
+  schedule_enabled        = false
+  row_limit               = 1000
+  full_import             = false
+  cloud_sql               = null
+}
+```
+
+- `image_digest` is the digest of the live job's image in the plan.
+- `database_secret_version` is 2. The live job reads `DATABASE_URL` from version 2 of `nutrition-etl-db`.
+- `schedule_enabled` is false. Both `serve` and `public_invokers` are true in `gates.auto.tfvars`, so `local.tick` is true. The module keeps the scheduler paused through `paused = !schedule_enabled || !local.tick`.
+- `row_limit` is 1000 from the live job's arguments, `--source all --limit 1000`.
+- `full_import` is false because the live job uses `--limit` instead of `--full`.
+- `cloud_sql` is null because the live job uses `DATABASE_URL`. Cloud SQL mode uses `PGPASSWORD`.
+
+Save the full plan. From the repository root, check only the resource addresses and action metadata:
+
+```bash
+terraform -chdir=infra/gcp plan -out=full.tfplan
+set -o pipefail
+terraform -chdir=infra/gcp show -json full.tfplan | jq -e '
+  any(.resource_changes[]; .address == "google_cloud_run_v2_job.nutrition_etl[0]") and
+  all(.resource_changes[] | select(.address | contains("nutrition_etl") or
+      contains("nutrition_cloud_sql") or . == "google_cloud_run_v2_job_iam_member.nutrition_scheduler[0]");
+      (.change.actions | index("delete")) == null)
+'
+```
+
+The check prints `true` and exits 0 only when the job is in the plan and no nutrition ETL resource
+is deleted or replaced. A replacement includes both a delete and a create.
+
+**Stop if** the check fails or the summary shows a destroy you can't name. Don't apply.
+Fix the workspace variable and plan again. Account for every destroy before applying.
+
 ### Coach decision log
 
 The scoring tick looks back three local days for due work. The outbox relays each

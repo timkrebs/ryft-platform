@@ -74,7 +74,7 @@ The existing API serves the scores and guidance and its 15-minute tick runs the 
 
 Merge the Nutrition backend and infrastructure through the normal review and CI flow. Run the following from `plattform` on green `main` after hosted validation and sign-off on the catalog sources and health-data consent.
 
-1. In the operator's local, git-ignored `infra/gcp/terraform.tfvars`, set `nutrition_etl = {}`. The variable is kept there and not in HCP workspace `ryft-gcp`. If an earlier version of this step left a workspace variable `nutrition_etl`, delete it: it can override the local file, and a plan would then not move the pins. Plan the dedicated service accounts, the `nutrition-etl-db` secret container and its one accessor.
+1. For the first rollout only, before the job exists, set the Terraform variable `nutrition_etl` to `{}` in HCP workspace `ryft-gcp` (HCL on, Sensitive off). Remove `nutrition_etl` from the local, git-ignored `infra/gcp/terraform.tfvars`. HCP remote runs use the workspace value. Plan the dedicated service accounts, the `nutrition-etl-db` secret container and its one accessor. For the current workspace value and the full-plan check, see [Before any full apply: the nutrition ETL stays](../../docs/OPERATIONS.md#before-any-full-apply-the-nutrition-etl-stays).
 
    ```bash
    terraform -chdir=infra/gcp plan -out=nutrition-bootstrap.tfplan
@@ -147,10 +147,10 @@ Merge the Nutrition backend and infrastructure through the normal review and CI 
 
    Keep the current job pin if this check fails. Correct the dedicated login DSN or confirm the reviewed CA against the Supabase Dashboard and run preflight again. Follow the bounded rollout below using the same image digest and secret version that passed.
 
-4. Set `nutrition_etl` with the actual image digest and numeric secret version. It is **not** an HCP workspace variable: it lives in the operator's local, git-ignored `infra/gcp/terraform.tfvars`. Start with a bounded import and paused schedule.
+4. Update the `nutrition_etl` variable in HCP workspace `ryft-gcp` with the image digest and numeric secret version that passed preflight. This first-rollout example starts with a bounded import and a paused schedule.
 
    ```hcl
-   nutrition_etl = {
+   {
      image_digest            = "sha256:<digest shown in the GitHub Actions summary>"
      database_secret_version = 1
      row_limit               = 1000
