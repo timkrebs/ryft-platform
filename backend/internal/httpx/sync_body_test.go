@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func syncDecodeError(t *testing.T, r *http.Request, limit int64, status int, mes
 	t.Helper()
 	w := httptest.NewRecorder()
 	w.Header().Set(RequestIDHeader, "sync-test")
-	var v struct{}
+	var v model.SyncRequest
 	err := ReadJSONStripNUL(w, r, &v, limit)
 	if err == nil {
 		t.Fatal("accepted the body")
@@ -60,7 +61,7 @@ func syncDecodeError(t *testing.T, r *http.Request, limit int64, status int, mes
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if w.Code != status || got.Error != message || got.RequestID != "sync-test" || got.Code != nil {
+	if w.Code != status || got.Error == "" || (message != "" && got.Error != message) || got.RequestID != "sync-test" || got.Code != nil {
 		t.Errorf("response: %d %s, want %d with %q and the request ID", w.Code, w.Body, status, message)
 	}
 	return w.Header()
@@ -91,6 +92,208 @@ func TestSyncBodyEncodings(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, want) {
 				t.Errorf("decoded %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestSyncBodyMatchesStrictJSON(t *testing.T) {
+	const at = "2026-12-08T11:00:00Z"
+	const id = "5e0c0a5e-0000-4000-8000-0000000000aa"
+	golden := fmt.Sprintf(`{
+		"device_id": %[1]q, "device_name": "Test device", "app_version": "1.0", "os_version": "26.1",
+		"samples": [{"type":"steps","start":%[2]q,"end":%[2]q,"value":1,"unit":"count","source":"test"}],
+		"sleep": [{"start":%[2]q,"end":"2026-12-08T12:00:00Z","stage":"core","source":"test"}],
+		"workouts": [{"id":%[1]q,"activity":"running","start":%[2]q,"end":"2026-12-08T12:00:00Z","source":"test","distance_m":120}],
+		"deleted": [{"kind":"sleep","id":%[1]q}],
+		"cursor": {"stream":"steps","sequence":2,"value":"test-anchor"}
+	}`, id, at)
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"golden", golden},
+		{"null", `{"workouts":null,"deleted":null}`},
+		{"absent", `{"device_name":"test"}`},
+		{"top level null", `null`},
+		{"top level array", ` []`},
+		{"top level string", ` "x"`},
+		{"empty body", " \t\r\n"},
+		{"empty", `{"workouts":[],"deleted":[]}`},
+		{"folded keys", `{"WORKOUTS":[{"ACTIVITY":"running"}],"DELETED":[{"KIND":"sleep"}]}`},
+		{"Unicode fold", `{"WORKOUTſ":[{"activity":"running"}]}`},
+		{"duplicate keys", `{"workouts":[{"activity":"running","source":"test"},{}],"Workouts":[{"source":"last"}],"deleted":[{}],"Deleted":null}`},
+		{"duplicate empty array", `{"workouts":[{"activity":"running"}],"Workouts":[]}`},
+		{"NUL in element", `{"workouts":[{"act\u0000ivity":"run\u0000ning"}],"deleted":[{"kind":"sl\u0000eep"}]}`},
+		{"unknown workout field", `{"workouts":[{"extra":true}]}`},
+		{"unknown deleted field", `{"deleted":[{"extra":true}]}`},
+		{"unknown cursor field", `{"cursor":{"extra":true}}`},
+		{"unknown envelope field", `{"extra":true}`},
+		{"wrong array type", `{"workouts":{"activity":"running"},"deleted":[]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := json.NewDecoder(strings.NewReader(strings.ReplaceAll(tc.body, `\u0000`, "")))
+			dec.DisallowUnknownFields()
+			var want model.SyncRequest
+			wantErr := dec.Decode(&want)
+			for encoding, wire := range map[string][]byte{
+				"identity": []byte(tc.body),
+				"gzip":     gzipSyncBody(t, []byte(tc.body), gzip.DefaultCompression),
+			} {
+				t.Run(encoding, func(t *testing.T) {
+					r := syncBodyRequest(bytes.NewReader(wire), encoding)
+					var got model.SyncRequest
+					err := ReadJSONStripNUL(httptest.NewRecorder(), r, &got, MaxBodySync)
+					if wantErr != nil {
+						if err == nil || err.Error() != wantErr.Error() {
+							t.Fatalf("decode error = %v, want %v", err, wantErr)
+						}
+					} else if err != nil || !reflect.DeepEqual(got, want) {
+						t.Fatalf("decoded %+v, error %v, want %+v", got, err, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestSyncBodyAcceptsEveryJSONField(t *testing.T) {
+	requestType := reflect.TypeFor[model.SyncRequest]()
+	for i := 0; i < requestType.NumField(); i++ {
+		field := requestType.Field(i)
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if !field.IsExported() || name == "-" {
+			continue
+		}
+		if name == "" {
+			name = field.Name
+		}
+		value, err := json.Marshal(reflect.Zero(field.Type).Interface())
+		if err != nil {
+			t.Fatal(err)
+		}
+		folded := strings.ToUpper(name)
+		if folded == name {
+			folded = strings.ToLower(name)
+		}
+		for _, key := range []string{name, folded} {
+			t.Run(key, func(t *testing.T) {
+				body := fmt.Sprintf(`{%q:%s}`, key, value)
+				r := syncBodyRequest(strings.NewReader(body))
+				var got model.SyncRequest
+				if err := ReadJSONStripNUL(httptest.NewRecorder(), r, &got, MaxBodySync); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
+func TestSyncBodyRejectsUnknownFields(t *testing.T) {
+	for _, field := range []string{"envelope", "workouts", "deleted", "samples"} {
+		t.Run(field, func(t *testing.T) {
+			body := `{"extra":true}`
+			if field != "envelope" {
+				body = fmt.Sprintf(`{%q:[%s]}`, field, body)
+			}
+			dec := json.NewDecoder(strings.NewReader(body))
+			dec.DisallowUnknownFields()
+			err := dec.Decode(&model.SyncRequest{})
+			if err == nil {
+				t.Fatal("strict JSON decoder accepted the unknown field")
+			}
+			r := syncBodyRequest(strings.NewReader(body))
+			syncDecodeError(t, r, MaxBodySync, http.StatusBadRequest, "bad json: "+err.Error())
+		})
+	}
+}
+
+func TestSyncBodyInvalidJSONIsBadRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+	}{
+		{"wrong element type", `{"workouts":[{"activity":true}]}`},
+		{"malformed object", `{"device_name":"test", []}`},
+		{"malformed array", `{"workouts":[{},]}`},
+		{"truncated array", `{"deleted":[{}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The token walk and whole-value decoder can word these errors
+			// differently. Both encodings must still return a JSON 400.
+			syncDecodeError(t, syncBodyRequest(strings.NewReader(tc.body)), MaxBodySync, http.StatusBadRequest, "")
+			zipped := gzipSyncBody(t, []byte(tc.body), gzip.DefaultCompression)
+			syncDecodeError(t, syncBodyRequest(bytes.NewReader(zipped), "gzip"), MaxBodySync, http.StatusBadRequest, "")
+		})
+	}
+}
+
+func TestSyncBodyDanglingCommaAtLimit(t *testing.T) {
+	plain := []byte(`{"workouts":[` + strings.Repeat("{},", model.MaxWorkouts) + `]}`)
+	for encoding, wire := range map[string][]byte{
+		"identity": plain,
+		"gzip":     gzipSyncBody(t, plain, gzip.DefaultCompression),
+	} {
+		t.Run(encoding, func(t *testing.T) {
+			r := syncBodyRequest(bytes.NewReader(wire), encoding)
+			var got model.SyncRequest
+			err := ReadJSONStripNUL(httptest.NewRecorder(), r, &got, MaxBodySync)
+			var limitErr *SyncRecordLimitError
+			if !errors.As(err, &limitErr) || limitErr.Field != "workouts" || limitErr.Limit != model.MaxWorkouts {
+				t.Fatalf("got %v, want the workouts record limit error", err)
+			}
+		})
+	}
+}
+
+func TestSyncBodyAllocations(t *testing.T) {
+	// Pad the samples array with whitespace to isolate buffering costs from
+	// string allocation. Stay just below 8 MiB to avoid a decoder growth step.
+	record := strings.Repeat(" ", 2048) + `{"type":"steps","start":"2026-12-08T11:00:00Z","end":"2026-12-08T11:00:00Z","value":1,"unit":"count","source":"test"}`
+	const target = (8 << 20) - (64 << 10)
+	count := target / (len(record) + 1)
+	body := `{"device_id":"5e0c0a5e-0000-4000-8000-0000000000aa","samples":[` + strings.Repeat(record+",", count-1) + record + "]}"
+	r := syncBodyRequest(strings.NewReader(body))
+	w := httptest.NewRecorder()
+	var got model.SyncRequest
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	err := ReadJSONStripNUL(w, r, &got, MaxBodySync)
+	runtime.ReadMemStats(&after)
+	if err != nil || len(got.Samples) != count {
+		t.Fatalf("decoded %d samples, error %v, want %d samples", len(got.Samples), err, count)
+	}
+	// One decoder cumulatively allocates about twice the page size as its
+	// buffer grows. Allow slack for slice growth and the decoded samples.
+	bound := uint64(5*len(body)/2) + uint64(count)*uint64(reflect.TypeFor[model.Sample]().Size())
+	allocated := after.TotalAlloc - before.TotalAlloc
+	t.Logf("%d body bytes, %d allocated bytes, bound %d", len(body), allocated, bound)
+	if allocated >= bound {
+		t.Errorf("allocated %d bytes, want less than %d", allocated, bound)
+	}
+}
+
+func TestSyncBodyRecordLimitsAcceptBoundary(t *testing.T) {
+	records := func(n int) string { return "[" + strings.Repeat("{},", n-1) + "{}]" }
+	// Samples and sleep can exceed either of the record limits.
+	unlimited := records(max(model.MaxWorkouts, model.MaxDeleted) + 1)
+	plain := []byte(fmt.Sprintf(`{"workouts":%s,"deleted":%s,"samples":%s,"sleep":%s}`,
+		records(model.MaxWorkouts), records(model.MaxDeleted), unlimited, unlimited))
+	for encoding, wire := range map[string][]byte{
+		"identity": plain,
+		"gzip":     gzipSyncBody(t, plain, gzip.DefaultCompression),
+	} {
+		t.Run(encoding, func(t *testing.T) {
+			r := syncBodyRequest(bytes.NewReader(wire), encoding)
+			var got model.SyncRequest
+			if err := ReadJSONStripNUL(httptest.NewRecorder(), r, &got, MaxBodySync); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Workouts) != model.MaxWorkouts || len(got.Deleted) != model.MaxDeleted {
+				t.Fatalf("decoded %d workouts and %d deletions", len(got.Workouts), len(got.Deleted))
+			}
+			if n := max(model.MaxWorkouts, model.MaxDeleted) + 1; len(got.Samples) != n || len(got.Sleep) != n {
+				t.Fatalf("decoded %d samples and %d sleep records, want %d each", len(got.Samples), len(got.Sleep), n)
 			}
 		})
 	}
@@ -216,7 +419,7 @@ func TestSyncBodyMetrics(t *testing.T) {
 			read := func(limit int64) error {
 				r := syncBodyRequest(bytes.NewReader(wire), encoding)
 				r = r.WithContext(logx.WithFields(r.Context(), &logx.Fields{Route: route}))
-				return ReadJSONStripNUL(httptest.NewRecorder(), r, &struct{}{}, limit)
+				return ReadJSONStripNUL(httptest.NewRecorder(), r, &model.SyncRequest{}, limit)
 			}
 			if err := read(MaxBodySync); err != nil {
 				t.Fatal(err)

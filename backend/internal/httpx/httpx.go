@@ -186,7 +186,8 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any, limit int64, single
 // correct (POST /v1/sync: HealthKit's source names, the device's name): it
 // removes every "\u0000" from them, keys and values, and decodes the rest
 // instead of refusing it, so one NUL cannot stall an upload stream. It accepts
-// plain JSON and gzip and limits both the wire and the decoded body.
+// plain JSON and gzip, limits both the wire and the decoded body, and checks
+// the record limits before decoding into a SyncRequest.
 func ReadJSONStripNUL(w http.ResponseWriter, r *http.Request, v any, limit int64) error {
 	encoding := strings.ToLower(strings.TrimSpace(strings.Join(r.Header.Values("Content-Encoding"), ",")))
 	switch encoding {
@@ -209,9 +210,7 @@ func ReadJSONStripNUL(w http.ResponseWriter, r *http.Request, v any, limit int64
 		body = &syncByteCounter{r: limitGzipBody(w, z, limit)}
 	}
 	strip := &nulStripper{r: body}
-	dec := json.NewDecoder(strip)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(v); err != nil {
+	if err := decodeSyncJSON(strip, v); err != nil {
 		return err
 	}
 	// The decoder stops at the first JSON value. Read to EOF to verify the

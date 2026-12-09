@@ -6,3 +6,7 @@
 - The owner decided on 2026-12-08 that flagged features ship on permanently. With no migration number assigned,
   the API serves `sync.gzip` on in code. An operator row overrides it as a kill switch for the app's use of gzip.
   Ingest accepts both encodings at either flag value.
+- Ingest refuses workout and deletion arrays over their existing record limits while decoding, before
+  building the slices. The byte caps alone bound samples and sleep.
+- The production smoke requires a gzip sync and then a plain JSON sync through the ingest origin,
+  with no fallback if the gzip probe fails.

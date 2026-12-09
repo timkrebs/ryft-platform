@@ -268,7 +268,12 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 	// NULs removed, not refused: the app does not retry a 422, and its strings come
 	// from HealthKit and the device, so one NUL would stall that stream for good.
 	if err := httpx.ReadJSONStripNUL(w, r, &req, httpx.MaxBodySync); err != nil {
-		httpx.WriteDecodeError(w, err)
+		var recordLimit *httpx.SyncRecordLimitError
+		if errors.As(err, &recordLimit) {
+			httpx.WriteError(w, http.StatusUnprocessableEntity, recordLimit.Error())
+		} else {
+			httpx.WriteDecodeError(w, err)
+		}
 		return
 	}
 	if err := validate(&req); err != nil {
@@ -563,10 +568,10 @@ func validate(req *model.SyncRequest) error {
 		return fmt.Errorf("invalid HealthKit cursor")
 	}
 	if len(req.Deleted) > model.MaxDeleted {
-		return fmt.Errorf("deleted: at most %d entries per request", model.MaxDeleted)
+		return &httpx.SyncRecordLimitError{Field: "deleted", Limit: model.MaxDeleted}
 	}
 	if len(req.Workouts) > model.MaxWorkouts {
-		return fmt.Errorf("workouts: at most %d entries per request", model.MaxWorkouts)
+		return &httpx.SyncRecordLimitError{Field: "workouts", Limit: model.MaxWorkouts}
 	}
 	return nil
 }
