@@ -114,6 +114,7 @@ html.portal {
   border-radius: 0;
 }
 .portal-footer {
+  --atlas-focus: var(--atlas-focus-on-dark);
   margin: clamp(32px, 5vw, 76px) auto 0;
   background: var(--atlas-ink);
   color: var(--atlas-paper);

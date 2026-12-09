@@ -1,6 +1,6 @@
 import { PageShell } from '@/components/chrome';
 import { ResourceGuide } from '@/components/ResourceGuide';
-import { messages } from '@/lib/i18n';
+import { FaqItems } from '@/components/FaqItems';
 import { pageMetadata } from '@/lib/metadata';
 
 const title = 'Frequently asked questions';
@@ -15,12 +15,7 @@ export default function Page() {
     <PageShell locale="en" path="/faq">
       <ResourceGuide locale="en" kind="faq" header={<h1>{title}</h1>}>
         <div className="question-list">
-          {messages('en').home.faq.items.map(({ q, a }) => (
-            <details key={q}>
-              <summary>{q}</summary>
-              <p>{a}</p>
-            </details>
-          ))}
+          <FaqItems />
         </div>
         <a className="contact-link" href="/support">
           Visit support <span aria-hidden="true">↗</span>

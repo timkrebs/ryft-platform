@@ -1,4 +1,5 @@
 import { SCIENCE_LINK } from '@/lib/science-docs';
+import { FaqItems } from '@/components/FaqItems';
 import { messages } from '@/lib/i18n';
 import { ArtDefinitions, Scene, Mark, Lettering, Ribbon } from './atlas/Art';
 import { AtlasControls, ScoreExplorer, AppChoices, AppPanels } from './atlas/Controls';
@@ -190,6 +191,21 @@ export function HomePage({ locale }: { locale: 'en' }) {
           </ol>
         </section>
         <div className="break"></div>
+        <section id="privacy" className="sheet module" aria-labelledby="privacy-title">
+          <h2 id="privacy-title">{home.privacy.title}</h2>
+          <div className="privacy-items">
+            {home.privacy.items.map(({ title, body }) => (
+              <div key={title}>
+                <h3>{title}</h3>
+                <p>{body}</p>
+              </div>
+            ))}
+          </div>
+          <a className="text-link" href="/privacy">
+            {home.privacy.link}
+          </a>
+        </section>
+        <div className="break"></div>
       </main>
       <footer>
         <div className="footer-grid">
@@ -206,7 +222,7 @@ export function HomePage({ locale }: { locale: 'en' }) {
             <a href="/faq">FAQ</a>
           </div>
           <div>
-            <h3 id="privacy">Legal</h3>
+            <h3>Legal</h3>
             <a href="/privacy">Privacy</a>
             <a href="/terms">Terms</a>
             <a href="/impressum">Impressum</a>
@@ -221,12 +237,7 @@ export function HomePage({ locale }: { locale: 'en' }) {
         <section id="faq" aria-label="Frequently asked questions">
           <details className="faq-disclosure">
             <summary>Frequently asked questions</summary>
-            {home.faq.items.map((item) => (
-              <details key={item.q}>
-                <summary>{item.q}</summary>
-                <p>{item.a}</p>
-              </details>
-            ))}
+            <FaqItems />
           </details>
         </section>
         <div className="footer-line">

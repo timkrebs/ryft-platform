@@ -9,9 +9,9 @@ here: read from it, never write there.
 
 ## Homepage
 
-The English homepage uses the approved Signal Atlas design, with its own root layout, light palette
+The English homepage uses the approved Signal Atlas design (web D30), with its own root layout, light palette
 in `src/styles/atlas-palette.css`, system font stack and pixel R. Its topic and score selectors are native
-HTML inputs, and CSS drives the isometric boxes and logo hover. The public subpages share the paper palette and pixel logo. Help and legal pages use the common document layout in ResourceGuide. The operator console retains its app theme. The static export and marketing CSP apply everywhere.
+HTML inputs, and CSS drives the isometric boxes and logo hover. The public subpages share the paper palette and pixel logo. Help and legal pages use the common document layout in ResourceGuide (web D31). The operator console retains its app theme. The static export and marketing CSP apply everywhere.
 
 ## Rules
 - **Brand rule.** One wearable brand's name never appears anywhere: text, code, comments,

@@ -3,6 +3,7 @@
   --atlas-ink: #101611;
   --atlas-forest: #154e42;
   --atlas-focus: #1851b0;
+  --atlas-focus-on-dark: var(--atlas-ice);
   --atlas-recovery-front: #226744;
   --atlas-sleep-front: #245481;
   --atlas-beta-dot: #347d52;

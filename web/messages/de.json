@@ -44,9 +44,9 @@
       "delete": {
         "title": "Konto löschen",
         "items": [
-          "Öffne RYFT und geh zu Profil.",
+          "Öffne RYFT und geh zu Profil. Wenn du eine Kopie behalten möchtest, exportiere deine Daten, bevor du dein Konto löschst.",
           "Tippe unter Konto auf Konto löschen.",
-          "Bestätige. Alles, was RYFT über dich speichert, wird sofort entfernt."
+          "Bestätige die Löschung. Dadurch werden deine Daten sofort aus der Datenbank entfernt. Datenbank-Sicherungen bei Supabase werden 7 Tage aufbewahrt. Gelöschte Daten verschwinden in dieser Zeit auch aus ihnen. Das verschlüsselte Apple-Token bleibt gespeichert, bis Apple den Widerruf bestätigt, und die verschlüsselten Token der Anbieter, bis sie ihn bestätigen, höchstens 30 Tage."
         ]
       }
     },

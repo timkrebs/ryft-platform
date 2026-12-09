@@ -877,8 +877,7 @@ The German alias still follows the newest German file and Hosting redirects it t
 file is a draft. Both German privacy permalinks remain available. The live Hosting check continues to
 check the version supplied by deployment, and the platform's publish guard still guards a version bump.
 
-
-## Signal Atlas homepage (2026-12-09)
+## D30 — Signal Atlas homepage (2026-12-09)
 
 The public homepage uses the approved light design and pixel R. A dedicated Next.js root layout
 keeps its typography, palette and artwork local to this route. CSS animates the five topics and
@@ -886,7 +885,23 @@ implements the controls using native radio buttons, a pause checkbox and disclos
 The static export and marketing CSP remain script-free. Nutrition is presented as a journal concept.
 The existing score formula links, setup instructions and FAQ remain reachable from the homepage.
 
-## Public document layout (2026-12-09)
+Homepage controls have a minimum target of 24 × 24 CSS px under WCAG 2.2 AA, SC 2.5.8.
+The approved console has no room for 44 px topic keys. Score and app-view choices retain 44 × 44 px targets.
+
+The visible “Rotate through all topics” radio is selected on entry. Arrow keys select a topic or return to
+rotation. A separate, persistent “Pause topic rotation” checkbox keeps its state across those choices.
+Reduced motion shows a static topic.
+
+The existing `/#privacy` link reaches “Privacy at a glance”, with consent before upload, optional usage
+analytics, the website's cookie and third-party statement, and a link to the full policy.
+
+The focused skip link stacks above the header on desktop and phone so its label and focus ring are visible
+on the first Tab press.
+
+Both dark footers use the shared light `--atlas-focus-on-dark` token for keyboard focus outlines with
+at least 3:1 contrast against the footer background.
+
+## D31 — Public document layout (2026-12-09)
 
 The public pages share the landing palette and pixel wordmark. Help, FAQ and legal documents use a common resource index. The FAQ uses the existing homepage answers. Published legal text, draft status, locale links and canonical versions keep their existing sources.
 
