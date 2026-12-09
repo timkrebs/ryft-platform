@@ -1000,14 +1000,22 @@ SH
 cat > "$tmp/fake/curl" <<'SH'
 #!/usr/bin/env bash
 cat > /dev/null   # the bearer header arrives on stdin (-H @-)
-method=GET out= hdr= fmt= url= fail=
+method=GET out= hdr= fmt= url= fail= content_type= encoding= binary= data=
 while [ $# -gt 0 ]; do
   case $1 in
     -X) method=$2; shift 2 ;;
     -o) out=$2; shift 2 ;;
     -D) hdr=$2; shift 2 ;;
     -w) fmt=$2; shift 2 ;;
-    -H|-d|--retry|--retry-delay) shift 2 ;;
+    -H)
+      case $2 in
+        'Content-Type: '*) content_type=${2#*: } ;;
+        'Content-Encoding: '*) encoding=${2#*: } ;;
+      esac
+      shift 2 ;;
+    --data-binary) binary=$2; shift 2 ;;
+    -d) data=$2; shift 2 ;;
+    --retry|--retry-delay) shift 2 ;;
     -f|-fsS) fail=1; shift ;;
     http*) url=$1; shift ;;
     *) shift ;;
@@ -1016,7 +1024,7 @@ done
 rest=${url#*://}
 host=${rest%%/*}
 path=/${rest#*/}
-echo "$method $host $path" >> "$CURL_LOG"
+echo "$method $host $path${encoding:+ $encoding}" >> "$CURL_LOG"
 status=200 body='{}'
 case "$method $host $path" in
   "GET api.fake.test /v1/me") status=401 ;;
@@ -1024,7 +1032,19 @@ case "$method $host $path" in
   "GET api.fake.test /v1/config") body="{\"privacy_policy_version\": \"$FAKE_POLICY\"}" ;;
   "GET api.fake.test /v1/model") body='{"current": "m1"}' ;;
   "GET api.fake.test /v1/me/connections") body='{"connections": [], "available": [], "providers": [{"provider": "garmin"}, {"provider": "suunto"}]}' ;;
-  "POST ingest.fake.test /v1/sync") body="{\"days_touched\": [\"$(date -u +%F)\"]}" ;;
+  "POST ingest.fake.test /v1/sync")
+    [ "$content_type" = application/json ] && [ -n "$fail" ] || exit 1
+    body="{\"days_touched\": [\"$(date -u +%F)\"]}"
+    if [ "$encoding" = gzip ]; then
+      [[ "$binary" = @* && -z "$data" ]] || exit 1
+      gzip -dc "${binary#@}" > "$CURL_LOG.page" || exit 1
+      status=${FAKE_GZIP_STATUS:-200}
+      if [ "${FAKE_GZIP_WRONG_DAY:-}" = 1 ]; then body='{"days_touched": []}'; fi
+    else
+      [ -z "$encoding" ] && [ -z "$binary" ] && [ -n "$data" ] || exit 1
+      [ -f "$CURL_LOG.page" ] && [ "$data" = "$(cat "$CURL_LOG.page")" ] || exit 1
+      status=${FAKE_PLAIN_STATUS:-200}
+    fi ;;
   "GET api.fake.test /v1/days/"*) body='{"score": {"computed_at": "9999-01-01T00:00:00", "model_version": "m1"}}' ;;
   "GET api.fake.test /v1/days")
     if [ "$FAKE_INVITE" = on ]; then status=403 body='{"error": "forbidden", "code": "invite_required"}'; fi ;;
@@ -1041,6 +1061,7 @@ fake_me() {  # consent JSON → the smoke account's /v1/me
 consent_now='{"policy_version": "2026-10-26", "granted_at": "2026-10-26T09:00:00Z"}'
 smoke_fake() {  # NAME=value... → exit status of smoke_prod.sh; the requests are in $tmp/api.log, the output in $tmp/run.out
   : > "$tmp/api.log"
+  rm -f "$tmp/api.log.page"
   env -i PATH="$tmp/fake:$PATH" REAL_PY="$real_py" CURL_LOG="$tmp/api.log" API_URL=http://api.fake.test \
     INGEST_URL=http://ingest.fake.test FAKE_POLICY=2026-10-26 FAKE_INVITE=off FAKE_ME="$(fake_me "$consent_now")" "$@" \
     bash "$HERE/scripts/smoke_prod.sh" < /dev/null > "$tmp/run.out" 2>&1
@@ -1050,11 +1071,34 @@ no_consent_write() {  # the smoke token neither grants nor withdraws consent: no
   if grep -q '^DELETE api.fake.test /v1/me' "$tmp/api.log"; then echo 'smoke_prod.sh sent a DELETE to the api' >&2; exit 1; fi
 }
 
-# The consent is current: the smoke passes, reads no consent route, writes only the sync.
+# Current consent allows the smoke to send the same sync page in both encodings.
 smoke_fake || { echo 'smoke_prod.sh failed with a current consent' >&2; cat "$tmp/run.out" >&2; exit 1; }
 no_consent_write
-[ "$(grep '^POST' "$tmp/api.log")" = 'POST ingest.fake.test /v1/sync' ] || { echo 'smoke_prod.sh wrote something but the sync' >&2; exit 1; }
+sync_posts='POST ingest.fake.test /v1/sync gzip
+POST ingest.fake.test /v1/sync'
+[ "$(grep '^POST' "$tmp/api.log")" = "$sync_posts" ] || { echo 'expected gzip then plain sync' >&2; exit 1; }
+grep -qF 'a sync (gzip and plain)' "$tmp/run.out"
 grep -qF 'gates: invite unknown (no ADMIN_API_KEY), consent not probed (D286: the smoke token writes no consent)' "$tmp/run.out"
+
+# Either probe can fail the smoke. A failed gzip probe prevents the plain POST.
+for failure in FAKE_GZIP_STATUS=415 FAKE_GZIP_STATUS=302 FAKE_GZIP_WRONG_DAY=1; do
+  smoke_fake "$failure" && { echo "smoke-prod passed with $failure" >&2; exit 1; }
+  [ "$(grep '^POST' "$tmp/api.log")" = 'POST ingest.fake.test /v1/sync gzip' ]
+  grep -qF '✗ smoke-prod: POST /v1/sync (gzip)' "$tmp/run.out"
+done
+smoke_fake FAKE_PLAIN_STATUS=400 && { echo 'smoke-prod passed with a failed plain probe' >&2; exit 1; }
+[ "$(grep '^POST' "$tmp/api.log")" = "$sync_posts" ]
+grep -qF '✗ smoke-prod: POST /v1/sync' "$tmp/run.out"
+
+cat > "$tmp/fake/gzip" <<'SH'
+#!/usr/bin/env bash
+exit 1
+SH
+chmod +x "$tmp/fake/gzip"
+smoke_fake && { echo 'smoke-prod passed after compression failed' >&2; exit 1; }
+grep -qF '✗ smoke-prod: POST /v1/sync (gzip): could not compress the page' "$tmp/run.out"
+if grep -q '^POST' "$tmp/api.log"; then echo 'smoke-prod posted after compression failed' >&2; exit 1; fi
+rm "$tmp/fake/gzip"
 
 # The gate probe takes the beta access away and gives it back (admin key); it never touches consent.
 smoke_fake ADMIN_API_KEY=fixture-admin FAKE_INVITE=on SMOKE_EXPECT_GATES=on \

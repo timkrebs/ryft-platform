@@ -493,6 +493,10 @@ func TestSyncEnvelopeRefusalsStoreNothing(t *testing.T) {
 	}{
 		{"missing device", "device_id is required", func(r *model.SyncRequest) { r.DeviceID = uuid.Nil }},
 		{"bad cursor", "invalid HealthKit cursor", func(r *model.SyncRequest) { r.Cursor.Sequence = -1 }},
+		{"too many samples", fmt.Sprintf("samples: at most %d entries per request", model.MaxSamples),
+			func(r *model.SyncRequest) { r.Samples = make([]model.Sample, model.MaxSamples+1) }},
+		{"too many sleep segments", fmt.Sprintf("sleep: at most %d entries per request", model.MaxSleep),
+			func(r *model.SyncRequest) { r.Sleep = make([]model.SleepSegment, model.MaxSleep+1) }},
 		{"too many workouts", fmt.Sprintf("workouts: at most %d entries per request", model.MaxWorkouts),
 			func(r *model.SyncRequest) { r.Workouts = make([]model.Workout, model.MaxWorkouts+1) }},
 		{"too many deletions", fmt.Sprintf("deleted: at most %d entries per request", model.MaxDeleted),
@@ -502,6 +506,9 @@ func TestSyncEnvelopeRefusalsStoreNothing(t *testing.T) {
 			req := model.SyncRequest{DeviceID: uuid.New(), Cursor: &model.HealthKitCursor{Stream: "steps", Value: "anchor"},
 				Samples: []model.Sample{{Type: model.SampleSteps, Start: at, End: at, Value: 5, Unit: "count", Source: "Watch"}}}
 			tc.breakEnvelope(&req)
+			if err := validate(&req); err == nil || err.Error() != tc.message {
+				t.Errorf("validate returned %v, want %q", err, tc.message)
+			}
 			var out struct {
 				Error string `json:"error"`
 			}

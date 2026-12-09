@@ -36,6 +36,15 @@ var (
 		Name: "ryft_http_nul_stripped_total",
 		Help: "Requests accepted after the NUL characters were removed from their body's strings (POST /v1/sync), by route pattern.",
 	}, []string{"route"})
+	SyncBodies = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "ryft_sync_bodies_total",
+		Help: "Sync request bodies successfully read and decoded, by route pattern and encoding (gzip or identity).",
+	}, []string{"route", "encoding"})
+	SyncBodyBytes = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "ryft_sync_body_bytes",
+		Help:    "Sync body sizes in bytes after a successful read, by route pattern, encoding and side (wire or decoded).",
+		Buckets: prometheus.ExponentialBuckets(1024, 4, 9),
+	}, []string{"route", "encoding", "side"})
 
 	Ingested = promauto.NewCounterVec(prometheus.CounterOpts{
 		Name: "ryft_samples_ingested_total",
