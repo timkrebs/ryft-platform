@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/prometheus/client_golang/prometheus"
 
 	"github.com/timkrebs/ryft/internal/config"
@@ -412,17 +413,7 @@ func TestSyncWorkoutUpdateAndRescoreShareApplyLock(t *testing.T) {
 	workers.Go(func() {
 		scored <- store.New(sp).SetWorkoutDuplicates(ctx, u.ID, day(at), map[uuid.UUID]uuid.UUID{b: a})
 	})
-	var waitEvent string
-	for waitEvent == "" {
-		err := f.pool.QueryRow(ctx, `SELECT COALESCE((
-			SELECT s.wait_event FROM pg_stat_activity s JOIN pg_stat_activity i
-			  ON i.pid = ANY(pg_blocking_pids(s.pid))
-			WHERE s.datname=current_database() AND s.usename='ryft_scoring' AND i.usename='ryft_ingest'
-			LIMIT 1), '')`).Scan(&waitEvent)
-		if err != nil {
-			t.Fatalf("waiting for scoring to block on sync: %v", err)
-		}
-	}
+	f.waitForScoringApplyLock(ctx, u.ID)
 	// With the old row-lock wait, releasing sync completes the cycle: the fold
 	// tries to lock A while scoring holds A and waits for B.
 	if err := block.Commit(ctx); err != nil {
@@ -434,13 +425,36 @@ func TestSyncWorkoutUpdateAndRescoreShareApplyLock(t *testing.T) {
 	if err := <-scored; err != nil {
 		t.Errorf("set workout duplicates: %v", err)
 	}
-	if waitEvent != "advisory" {
-		t.Errorf("scoring waited on %q, want the account advisory lock", waitEvent)
-	}
 	if f.count(`SELECT count(*) FROM workouts WHERE user_id=$1 AND id=$2 AND duplicate_of IS NULL`, u.ID, a) != 1 ||
 		f.count(`SELECT count(*) FROM workouts WHERE user_id=$1 AND id=$2
 			AND source='synthetic-a' AND distance_m=1200 AND duplicate_of=$3`, u.ID, b, a) != 1 {
 		t.Fatal("wanted the sync update and both duplicate mark changes to commit")
+	}
+}
+
+func (f *foldEnv) waitForScoringApplyLock(ctx context.Context, user uuid.UUID) {
+	f.t.Helper()
+	for {
+		var lockType string
+		var accountApply bool
+		err := f.pool.QueryRow(ctx, `SELECT l.locktype,
+			l.locktype='advisory' AND l.classid=7419005 AND l.objsubid=2
+			  AND l.objid::bigint=(hashtext($1::text)::bigint & 4294967295)
+			FROM pg_locks l JOIN pg_stat_activity s ON s.pid=l.pid
+			WHERE NOT l.granted AND s.datname=current_database() AND s.usename='ryft_scoring'
+			ORDER BY l.waitstart LIMIT 1`, user).Scan(&lockType, &accountApply)
+		switch {
+		case err == nil:
+			if !accountApply {
+				f.t.Fatalf("scoring waited on locktype %q, want this account's advisory apply lock (7419005)", lockType)
+			}
+			return
+		case ctx.Err() != nil:
+			f.t.Fatalf("timed out waiting for an ungranted ryft_scoring lock on the paused sync")
+		case !errors.Is(err, pgx.ErrNoRows):
+			f.t.Fatalf("reading ungranted scoring locks: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

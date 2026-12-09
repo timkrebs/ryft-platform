@@ -283,6 +283,25 @@ jobs:
             echo "::error title=goal-profile tests::a goal-profile test skipped"
             exit 1
           fi
+      # The sync/re-score lock-order test, 50 times under -race: a single sample of the scoring
+      # backend's wait state made it flaky on main after #352. A skip fails the step too.
+      - name: Sync and re-score share the apply lock, 50 runs
+        shell: bash
+        run: |
+          log="$RUNNER_TEMP/apply-lock.log"
+          status=0
+          go test -race -count=50 -timeout 10m -v -run '^TestSyncWorkoutUpdateAndRescoreShareApplyLock$' ./cmd/ingest/ \
+            > "$log" 2>&1 || status=$?
+          passed=$(grep -c -- '--- PASS' "$log" || true)
+          echo "pass $passed, fail $(grep -c -- '--- FAIL' "$log" || true), skip $(grep -c -- '--- SKIP' "$log" || true)"
+          if [ "$status" != 0 ]; then
+            grep -v -- '^=== RUN' "$log" | tail -60
+            exit "$status"
+          fi
+          if [ "$passed" != 50 ]; then
+            echo "::error title=apply-lock test::$passed of 50 runs passed (a skip, or -run matched nothing)"
+            exit 1
+          fi
       - name: Nutrition ETL fixtures and PostgreSQL COPY
         working-directory: scripts/etl
         run: |
