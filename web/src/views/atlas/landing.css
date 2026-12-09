@@ -1208,7 +1208,7 @@ label:has(input:focus-visible) {
 .topic-layer[data-topic='sleep'] {
   visibility: visible;
 }
-.hero-field:has(.topic-key input:checked) .topic-layer {
+.hero-field:has(.motion-topics .topic-key input:checked) .topic-layer {
   visibility: hidden;
 }
 .score-panel,
@@ -1317,9 +1317,31 @@ label:has(input:focus-visible) {
     animation-play-state: paused;
   }
 }
+/* Only one control set exists at a time: the motion group (rotation, topics, pause) or the still group
+   (the five topics, Sleep checked). The other is display:none, out of the tab order and the accessibility
+   tree. Scene rules read the motion group's inputs below; the still group's rules exist only for reduce. */
+@media (prefers-reduced-motion: no-preference) {
+  .atlas-controls .still-topics {
+    display: none;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
-  .hero-field:has(.auto-choice input:checked) .theme-sleep.topic-key {
-    border-color: var(--front);
+  .atlas-controls .motion-topics,
+  .atlas-controls .pause-choice {
+    display: none;
+  }
+  .hero-field:has(.still-topics .topic-key input:checked) .topic-layer {
+    visibility: hidden;
+  }
+  .hero-field:has(.still-topics .topic-key input[value='sleep']:checked) .topic-layer[data-topic='sleep'],
+  .hero-field:has(.still-topics .topic-key input[value='recovery']:checked)
+    .topic-layer[data-topic='recovery'],
+  .hero-field:has(.still-topics .topic-key input[value='strain']:checked) .topic-layer[data-topic='strain'],
+  .hero-field:has(.still-topics .topic-key input[value='workouts']:checked)
+    .topic-layer[data-topic='workouts'],
+  .hero-field:has(.still-topics .topic-key input[value='nutrition']:checked)
+    .topic-layer[data-topic='nutrition'] {
+    visibility: visible;
   }
 }
 .theme-sleep,
@@ -1329,14 +1351,14 @@ label:has(input:focus-visible) {
   --side: var(--atlas-sleep-side);
   --front: var(--atlas-sleep-front);
 }
-.hero-field:has(.topic-key input[value='sleep']:checked) .topic-layer[data-topic='sleep'] {
+.hero-field:has(.motion-topics .topic-key input[value='sleep']:checked) .topic-layer[data-topic='sleep'] {
   visibility: visible;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .hero-field:has(.topic-key input[value='sleep']:checked) .theme-sleep .wall {
+  .hero-field:has(.motion-topics .topic-key input[value='sleep']:checked) .theme-sleep .wall {
     animation: raise-wall 0.65s ease-out;
   }
-  .hero-field:has(.topic-key input[value='sleep']:checked) .theme-sleep .lid {
+  .hero-field:has(.motion-topics .topic-key input[value='sleep']:checked) .theme-sleep .lid {
     animation: raise-lid 0.65s ease-out;
   }
 }
@@ -1347,14 +1369,15 @@ label:has(input:focus-visible) {
   --side: var(--atlas-recovery-side);
   --front: var(--atlas-recovery-front);
 }
-.hero-field:has(.topic-key input[value='recovery']:checked) .topic-layer[data-topic='recovery'] {
+.hero-field:has(.motion-topics .topic-key input[value='recovery']:checked)
+  .topic-layer[data-topic='recovery'] {
   visibility: visible;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .hero-field:has(.topic-key input[value='recovery']:checked) .theme-recovery .wall {
+  .hero-field:has(.motion-topics .topic-key input[value='recovery']:checked) .theme-recovery .wall {
     animation: raise-wall 0.65s ease-out;
   }
-  .hero-field:has(.topic-key input[value='recovery']:checked) .theme-recovery .lid {
+  .hero-field:has(.motion-topics .topic-key input[value='recovery']:checked) .theme-recovery .lid {
     animation: raise-lid 0.65s ease-out;
   }
 }
@@ -1365,14 +1388,14 @@ label:has(input:focus-visible) {
   --side: var(--atlas-strain-side);
   --front: var(--atlas-strain-front);
 }
-.hero-field:has(.topic-key input[value='strain']:checked) .topic-layer[data-topic='strain'] {
+.hero-field:has(.motion-topics .topic-key input[value='strain']:checked) .topic-layer[data-topic='strain'] {
   visibility: visible;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .hero-field:has(.topic-key input[value='strain']:checked) .theme-strain .wall {
+  .hero-field:has(.motion-topics .topic-key input[value='strain']:checked) .theme-strain .wall {
     animation: raise-wall 0.65s ease-out;
   }
-  .hero-field:has(.topic-key input[value='strain']:checked) .theme-strain .lid {
+  .hero-field:has(.motion-topics .topic-key input[value='strain']:checked) .theme-strain .lid {
     animation: raise-lid 0.65s ease-out;
   }
 }
@@ -1383,14 +1406,15 @@ label:has(input:focus-visible) {
   --side: var(--atlas-workouts-side);
   --front: var(--atlas-workouts-front);
 }
-.hero-field:has(.topic-key input[value='workouts']:checked) .topic-layer[data-topic='workouts'] {
+.hero-field:has(.motion-topics .topic-key input[value='workouts']:checked)
+  .topic-layer[data-topic='workouts'] {
   visibility: visible;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .hero-field:has(.topic-key input[value='workouts']:checked) .theme-workouts .wall {
+  .hero-field:has(.motion-topics .topic-key input[value='workouts']:checked) .theme-workouts .wall {
     animation: raise-wall 0.65s ease-out;
   }
-  .hero-field:has(.topic-key input[value='workouts']:checked) .theme-workouts .lid {
+  .hero-field:has(.motion-topics .topic-key input[value='workouts']:checked) .theme-workouts .lid {
     animation: raise-lid 0.65s ease-out;
   }
 }
@@ -1401,14 +1425,15 @@ label:has(input:focus-visible) {
   --side: var(--atlas-nutrition-side);
   --front: var(--atlas-nutrition-front);
 }
-.hero-field:has(.topic-key input[value='nutrition']:checked) .topic-layer[data-topic='nutrition'] {
+.hero-field:has(.motion-topics .topic-key input[value='nutrition']:checked)
+  .topic-layer[data-topic='nutrition'] {
   visibility: visible;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .hero-field:has(.topic-key input[value='nutrition']:checked) .theme-nutrition .wall {
+  .hero-field:has(.motion-topics .topic-key input[value='nutrition']:checked) .theme-nutrition .wall {
     animation: raise-wall 0.65s ease-out;
   }
-  .hero-field:has(.topic-key input[value='nutrition']:checked) .theme-nutrition .lid {
+  .hero-field:has(.motion-topics .topic-key input[value='nutrition']:checked) .theme-nutrition .lid {
     animation: raise-lid 0.65s ease-out;
   }
 }
