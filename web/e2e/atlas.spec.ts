@@ -22,6 +22,36 @@ test('all five health topics can be selected without a script', async ({ page })
   ).toBeChecked();
 });
 
+for (const viewport of [
+  { width: 1280, height: 800 },
+  { width: 390, height: 844 },
+]) {
+  // The score and app-view choices meet 44 by 44. The topic keys meet WCAG 2.2 AA's 24 by 24 (target size,
+  // 2.5.8): 44 there needs a wider console than the approved layout has, an open owner decision.
+  for (const [selector, min] of [
+    ['.choice-list label', 44],
+    ['.atlas-controls label', 24],
+  ] as const) {
+    test(`${selector} is at least ${min} by ${min} at ${viewport.width}px`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await page.goto('/');
+      const controls = page.locator(selector);
+      let measured = 0;
+      for (let i = 0; i < (await controls.count()); i++) {
+        const control = controls.nth(i);
+        if (!(await control.isVisible())) continue;
+        const box = await control.boundingBox();
+        const name = (await control.getAttribute('title')) ?? (await control.innerText());
+        expect(box, name).not.toBeNull();
+        expect(box!.width, `${name} width`).toBeGreaterThanOrEqual(min);
+        expect(box!.height, `${name} height`).toBeGreaterThanOrEqual(min);
+        measured++;
+      }
+      expect(measured).toBeGreaterThan(0);
+    });
+  }
+}
+
 test('rotation can resume after pausing and choosing a topic', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto('/');
