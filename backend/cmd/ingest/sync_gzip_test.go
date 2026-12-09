@@ -64,89 +64,54 @@ func TestSyncGzipValidationAndFailureLogs(t *testing.T) {
 	}
 }
 
-// endlessSyncRecords keeps sending minimal records without closing the array.
-type endlessSyncRecords struct{ offset int }
-
-func (r *endlessSyncRecords) Read(p []byte) (int, error) {
-	const record = "{},"
-	for i := range p {
-		p[i] = record[r.offset]
-		r.offset = (r.offset + 1) % len(record)
-	}
-	return len(p), nil
-}
-
-type countedSyncBody struct {
-	io.Reader
-	n int
-}
-
-func (b *countedSyncBody) Read(p []byte) (int, error) {
-	n, err := b.Reader.Read(p)
-	b.n += n
-	return n, err
-}
-
-func TestSyncRefusesExcessRecordsWhileReading(t *testing.T) {
+func TestSyncRefusesExcessRecords(t *testing.T) {
 	for _, tc := range []struct {
 		field string
 		limit int
-	}{{"workouts", model.MaxWorkouts}, {"deleted", model.MaxDeleted}} {
+	}{
+		{"samples", model.MaxSamples}, {"sleep", model.MaxSleep},
+		{"workouts", model.MaxWorkouts}, {"deleted", model.MaxDeleted},
+	} {
 		t.Run(tc.field, func(t *testing.T) {
-			// More than enough for the minimal records and gzip read-ahead.
-			const readBound = 256 << 10
-			prefix := fmt.Sprintf(`{"device_id":%q,"device_name":"private-body-marker",%q:[`, uuid.New(), tc.field)
-			atLimit := prefix + strings.Repeat("{},", tc.limit)
-			page := atLimit + "{}]}"
-			// The large extra record proves the decoder stops at its start.
-			field := "source"
-			if tc.field == "deleted" {
-				field = "kind"
+			// Decoding the extra record into a struct would reject its unknown field as 400.
+			page := fmt.Sprintf(`{"device_id":%q,%q:[%s{"private-body-marker":true}]}`,
+				uuid.New(), tc.field, strings.Repeat("{},", tc.limit))
+			want := fmt.Sprintf("%s: at most %d entries per request", tc.field, tc.limit)
+			assertSyncRefusal(t, page, http.StatusUnprocessableEntity, want)
+		})
+	}
+}
+
+func TestSyncRefusesDuplicateKeys(t *testing.T) {
+	t.Run("folded", func(t *testing.T) {
+		page := `{"device_name":"private-body-marker","samples":[],"Samples":[]}`
+		assertSyncRefusal(t, page, http.StatusBadRequest, `bad json: json: duplicate field "samples"`)
+	})
+	t.Run("over-limit workouts", func(t *testing.T) {
+		page := `{"device_name":"private-body-marker","workouts":[` + strings.Repeat("{},", model.MaxWorkouts) + `{}],"workouts":[]}`
+		assertSyncRefusal(t, page, http.StatusBadRequest, `bad json: json: duplicate field "workouts"`)
+	})
+}
+
+func assertSyncRefusal(t *testing.T, page string, status int, message string) {
+	t.Helper()
+	for encoding, wire := range map[string][]byte{"identity": []byte(page), "gzip": gzipSyncPage(t, page)} {
+		t.Run(encoding, func(t *testing.T) {
+			srv, logs := syncServer(t, nil, nil, model.User{ID: uuid.New(), TZ: "UTC"})
+			r := httptest.NewRequest(http.MethodPost, "/v1/sync", bytes.NewReader(wire))
+			r.Header.Set("Content-Encoding", encoding)
+			w := httptest.NewRecorder()
+			srv.ServeHTTP(w, r)
+			var got model.APIError
+			err := json.Unmarshal(w.Body.Bytes(), &got)
+			if w.Code != status || err != nil || got.Error != message || got.RequestID == "" ||
+				got.RequestID != w.Header().Get(httpx.RequestIDHeader) || got.Code != nil {
+				t.Errorf("response: %d %s, want %d with %q and the request ID", w.Code, w.Body, status, message)
 			}
-			largeExtra := atLimit + fmt.Sprintf(`{%q:%q}]}`, field, strings.Repeat(" ", 2*readBound))
-			var zipped bytes.Buffer
-			z, err := gzip.NewWriterLevel(&zipped, gzip.NoCompression)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := io.WriteString(z, largeExtra); err != nil {
-				t.Fatal(err)
-			}
-			if err := z.Close(); err != nil {
-				t.Fatal(err)
-			}
-			for _, c := range []struct {
-				name, encoding string
-				body           io.Reader
-			}{
-				{"one over", "", strings.NewReader(page)},
-				{"endless", "identity", io.MultiReader(strings.NewReader(prefix), &endlessSyncRecords{})},
-				{"gzip one over", "gzip", bytes.NewReader(gzipSyncPage(t, page))},
-				{"gzip with large extra record", "gzip", &zipped},
-			} {
-				t.Run(c.name, func(t *testing.T) {
-					srv, logs := syncServer(t, nil, nil, model.User{ID: uuid.New(), TZ: "UTC"})
-					body := &countedSyncBody{Reader: c.body}
-					r := httptest.NewRequest(http.MethodPost, "/v1/sync", body)
-					r.Header.Set("Content-Encoding", c.encoding)
-					w := httptest.NewRecorder()
-					srv.ServeHTTP(w, r)
-					var got model.APIError
-					err := json.Unmarshal(w.Body.Bytes(), &got)
-					want := fmt.Sprintf("%s: at most %d entries per request", tc.field, tc.limit)
-					if w.Code != http.StatusUnprocessableEntity || err != nil || got.Error != want ||
-						got.RequestID == "" || got.RequestID != w.Header().Get(httpx.RequestIDHeader) || got.Code != nil {
-						t.Errorf("response: %d %s, want 422 with %q and the request ID", w.Code, w.Body, want)
-					}
-					if body.n > readBound {
-						t.Errorf("read %d wire bytes, want at most %d", body.n, readBound)
-					}
-					lines := checkSyncLog(t, logs.String(), []string{"private-body-marker"}, nil)
-					assertStatuses(t, lines["http"], 422)
-					if len(lines) != 1 {
-						t.Errorf("expected only access logs, got %v", lines)
-					}
-				})
+			lines := checkSyncLog(t, logs.String(), []string{"private-body-marker"}, nil)
+			assertStatuses(t, lines["http"], float64(status))
+			if len(lines) != 1 {
+				t.Errorf("expected only access logs, got %v", lines)
 			}
 		})
 	}

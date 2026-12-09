@@ -13,7 +13,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	dto "github.com/prometheus/client_model/go"
@@ -47,7 +49,7 @@ func syncBodyRequest(body io.Reader, encodings ...string) *http.Request {
 	return r
 }
 
-func syncDecodeError(t *testing.T, r *http.Request, limit int64, status int, message string) http.Header {
+func syncDecodeError(t *testing.T, r *http.Request, limit int64, status int, message string) (http.Header, error) {
 	t.Helper()
 	w := httptest.NewRecorder()
 	w.Header().Set(RequestIDHeader, "sync-test")
@@ -64,7 +66,7 @@ func syncDecodeError(t *testing.T, r *http.Request, limit int64, status int, mes
 	if w.Code != status || got.Error == "" || (message != "" && got.Error != message) || got.RequestID != "sync-test" || got.Code != nil {
 		t.Errorf("response: %d %s, want %d with %q and the request ID", w.Code, w.Body, status, message)
 	}
-	return w.Header()
+	return w.Header(), err
 }
 
 func TestSyncBodyEncodings(t *testing.T) {
@@ -113,18 +115,18 @@ func TestSyncBodyMatchesStrictJSON(t *testing.T) {
 		body string
 	}{
 		{"golden", golden},
-		{"null", `{"workouts":null,"deleted":null}`},
+		{"null", `{"samples":null,"sleep":null,"workouts":null,"deleted":null}`},
 		{"absent", `{"device_name":"test"}`},
 		{"top level null", `null`},
 		{"top level array", ` []`},
 		{"top level string", ` "x"`},
 		{"empty body", " \t\r\n"},
-		{"empty", `{"workouts":[],"deleted":[]}`},
+		{"empty", `{"samples":[],"sleep":[],"workouts":[],"deleted":[]}`},
 		{"folded keys", `{"WORKOUTS":[{"ACTIVITY":"running"}],"DELETED":[{"KIND":"sleep"}]}`},
 		{"Unicode fold", `{"WORKOUTſ":[{"activity":"running"}]}`},
-		{"duplicate keys", `{"workouts":[{"activity":"running","source":"test"},{}],"Workouts":[{"source":"last"}],"deleted":[{}],"Deleted":null}`},
-		{"duplicate empty array", `{"workouts":[{"activity":"running"}],"Workouts":[]}`},
 		{"NUL in element", `{"workouts":[{"act\u0000ivity":"run\u0000ning"}],"deleted":[{"kind":"sl\u0000eep"}]}`},
+		{"unknown sample field", `{"samples":[{"extra":true}]}`},
+		{"unknown sleep field", `{"sleep":[{"extra":true}]}`},
 		{"unknown workout field", `{"workouts":[{"extra":true}]}`},
 		{"unknown deleted field", `{"deleted":[{"extra":true}]}`},
 		{"unknown cursor field", `{"cursor":{"extra":true}}`},
@@ -154,6 +156,40 @@ func TestSyncBodyMatchesStrictJSON(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestSyncBodyRejectsDuplicateFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, body string
+	}{
+		{"samples", "samples", `{"samples":[],"samples":[]}`},
+		{"sleep", "sleep", `{"sleep":null,"sleep":[]}`},
+		{"workouts", "workouts", `{"workouts":[{"activity":"running"}],"workouts":[]}`},
+		{"deleted", "deleted", `{"deleted":[{}],"deleted":null}`},
+		{"device_id", "device_id", `{"device_id":null,"device_id":null}`},
+		{"cursor", "cursor", `{"cursor":{},"cursor":{}}`},
+		{"folded", "samples", `{"samples":[],"Samples":[]}`},
+		{"before reading value", "samples", `{"samples":[],"Samples":`},
+		{"over-limit workouts", "workouts", `{"workouts":[` + strings.Repeat("{},", model.MaxWorkouts) + `{}],"workouts":[]}`},
+		{"duplicate after overflow", "cursor", `{"cursor":{},"samples":[` + strings.Repeat("{},", model.MaxSamples) +
+			`{"cursor":[{"samples":[]}]}],"sleep":[{}],"cursor":null}`},
+	} {
+		plain := []byte(tc.body)
+		for encoding, wire := range map[string][]byte{
+			"identity": plain,
+			"gzip":     gzipSyncBody(t, plain, gzip.DefaultCompression),
+		} {
+			t.Run(tc.name+"/"+encoding, func(t *testing.T) {
+				r := syncBodyRequest(bytes.NewReader(wire), encoding)
+				want := fmt.Sprintf("bad json: json: duplicate field %q", tc.field)
+				_, err := syncDecodeError(t, r, MaxBodySync, http.StatusBadRequest, want)
+				var limitErr *SyncRecordLimitError
+				if errors.As(err, &limitErr) {
+					t.Fatalf("duplicate field returned a record limit error: %v", err)
+				}
+			})
+		}
 	}
 }
 
@@ -263,8 +299,7 @@ func TestSyncBodyAllocations(t *testing.T) {
 	if err != nil || len(got.Samples) != count {
 		t.Fatalf("decoded %d samples, error %v, want %d samples", len(got.Samples), err, count)
 	}
-	// One decoder cumulatively allocates about twice the page size as its
-	// buffer grows. Allow slack for slice growth and the decoded samples.
+	// Allow for decoder buffer growth, slice growth and the decoded samples.
 	bound := uint64(5*len(body)/2) + uint64(count)*uint64(reflect.TypeFor[model.Sample]().Size())
 	allocated := after.TotalAlloc - before.TotalAlloc
 	t.Logf("%d body bytes, %d allocated bytes, bound %d", len(body), allocated, bound)
@@ -274,11 +309,38 @@ func TestSyncBodyAllocations(t *testing.T) {
 }
 
 func TestSyncBodyRecordLimitsAcceptBoundary(t *testing.T) {
-	records := func(n int) string { return "[" + strings.Repeat("{},", n-1) + "{}]" }
-	// Samples and sleep can exceed either of the record limits.
-	unlimited := records(max(model.MaxWorkouts, model.MaxDeleted) + 1)
-	plain := []byte(fmt.Sprintf(`{"workouts":%s,"deleted":%s,"samples":%s,"sleep":%s}`,
-		records(model.MaxWorkouts), records(model.MaxDeleted), unlimited, unlimited))
+	page := model.SyncRequest{
+		DeviceID: uuid.New(), Samples: make([]model.Sample, model.MaxSamples), Sleep: make([]model.SleepSegment, model.MaxSleep),
+		Workouts: make([]model.Workout, model.MaxWorkouts), Deleted: make([]model.DeletedRecord, model.MaxDeleted),
+	}
+	at := time.Date(2026, 12, 8, 11, 0, 0, 0, time.UTC)
+	bundle := "com.example.health"
+	for i := range page.Samples {
+		id := uuid.UUID{6: 0x40, 8: 0x80, 14: byte(i >> 8), 15: byte(i)}
+		start := at.Add(time.Duration(i) * time.Second)
+		page.Samples[i] = model.Sample{
+			Type: model.SampleHeartRate, Start: start, End: start, Value: 72, Unit: "bpm", Source: "Test device",
+			ID: &id, SourceBundleID: &bundle, WasUserEntered: true,
+		}
+	}
+	for i := range page.Sleep {
+		id := uuid.UUID{6: 0x40, 8: 0x80, 13: 1, 14: byte(i >> 8), 15: byte(i)}
+		start := at.Add(time.Duration(i) * 5 * time.Minute)
+		page.Sleep[i] = model.SleepSegment{
+			Start: start, End: start.Add(5 * time.Minute), Stage: model.SleepCore, Source: "Test device",
+			ID: &id, SourceBundleID: &bundle,
+		}
+	}
+	plain, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(plain))
+	dec.DisallowUnknownFields()
+	var want model.SyncRequest
+	if err := dec.Decode(&want); err != nil {
+		t.Fatal(err)
+	}
 	for encoding, wire := range map[string][]byte{
 		"identity": plain,
 		"gzip":     gzipSyncBody(t, plain, gzip.DefaultCompression),
@@ -289,13 +351,52 @@ func TestSyncBodyRecordLimitsAcceptBoundary(t *testing.T) {
 			if err := ReadJSONStripNUL(httptest.NewRecorder(), r, &got, MaxBodySync); err != nil {
 				t.Fatal(err)
 			}
-			if len(got.Workouts) != model.MaxWorkouts || len(got.Deleted) != model.MaxDeleted {
-				t.Fatalf("decoded %d workouts and %d deletions", len(got.Workouts), len(got.Deleted))
-			}
-			if n := max(model.MaxWorkouts, model.MaxDeleted) + 1; len(got.Samples) != n || len(got.Sleep) != n {
-				t.Fatalf("decoded %d samples and %d sleep records, want %d each", len(got.Samples), len(got.Sleep), n)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("boundary page differs from strict JSON: decoded %d samples, %d sleep segments, %d workouts, %d deletions",
+					len(got.Samples), len(got.Sleep), len(got.Workouts), len(got.Deleted))
 			}
 		})
+	}
+}
+
+func TestSyncBodySampleAndSleepLimitAllocations(t *testing.T) {
+	for _, tc := range []struct {
+		field string
+		limit int
+		size  uintptr
+	}{
+		{"samples", model.MaxSamples, reflect.TypeFor[model.Sample]().Size()},
+		{"sleep", model.MaxSleep, reflect.TypeFor[model.SleepSegment]().Size()},
+	} {
+		for _, n := range []int{tc.limit + 1, 16 * tc.limit} {
+			plain := []byte(fmt.Sprintf(`{%q:[%s{}]}`, tc.field, strings.Repeat("{},", n-1)))
+			for encoding, wire := range map[string][]byte{
+				"identity": plain,
+				"gzip":     gzipSyncBody(t, plain, gzip.DefaultCompression),
+			} {
+				t.Run(fmt.Sprintf("%s/%d/%s", tc.field, n, encoding), func(t *testing.T) {
+					r := syncBodyRequest(bytes.NewReader(wire), encoding)
+					w := httptest.NewRecorder()
+					var got model.SyncRequest
+					var before, after runtime.MemStats
+					runtime.GC()
+					runtime.ReadMemStats(&before)
+					err := ReadJSONStripNUL(w, r, &got, MaxBodySync)
+					runtime.ReadMemStats(&after)
+					var limitErr *SyncRecordLimitError
+					if !errors.As(err, &limitErr) || limitErr.Field != tc.field || limitErr.Limit != tc.limit {
+						t.Fatalf("got %v, want the %s limit error for %d records", err, tc.field, tc.limit)
+					}
+					// Allow slice growth and decoder overhead, with the same bound at
+					// one over the limit and far beyond it. The large input's full
+					// slice alone would cost twice this bound.
+					bound := 8 * uint64(tc.limit) * uint64(tc.size)
+					if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= bound {
+						t.Errorf("allocated %d bytes, want less than %d", allocated, bound)
+					}
+				})
+			}
+		}
 	}
 }
 
@@ -310,7 +411,7 @@ func TestSyncBodyRejectsUnsupportedEncodings(t *testing.T) {
 	for _, encodings := range [][]string{{"br"}, {"deflate"}, {"x-gzip"}, {"gzip, gzip"}, {"gzip", "gzip"}} {
 		t.Run(strings.Join(encodings, "/"), func(t *testing.T) {
 			r := syncBodyRequest(syncUnreadBody{t}, encodings...)
-			h := syncDecodeError(t, r, MaxBodySync, http.StatusUnsupportedMediaType, "unsupported content encoding")
+			h, _ := syncDecodeError(t, r, MaxBodySync, http.StatusUnsupportedMediaType, "unsupported content encoding")
 			if h.Get("Accept-Encoding") != "gzip" {
 				t.Errorf("Accept-Encoding = %q, want gzip", h.Get("Accept-Encoding"))
 			}

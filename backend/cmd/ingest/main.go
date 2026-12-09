@@ -567,6 +567,12 @@ func validate(req *model.SyncRequest) error {
 	if c := req.Cursor; c != nil && (len(c.Stream) == 0 || len(c.Stream) > 48 || c.Sequence < 0 || len(c.Value) > 4096) {
 		return fmt.Errorf("invalid HealthKit cursor")
 	}
+	if len(req.Samples) > model.MaxSamples {
+		return &httpx.SyncRecordLimitError{Field: "samples", Limit: model.MaxSamples}
+	}
+	if len(req.Sleep) > model.MaxSleep {
+		return &httpx.SyncRecordLimitError{Field: "sleep", Limit: model.MaxSleep}
+	}
 	if len(req.Deleted) > model.MaxDeleted {
 		return &httpx.SyncRecordLimitError{Field: "deleted", Limit: model.MaxDeleted}
 	}

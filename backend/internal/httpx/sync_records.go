@@ -12,7 +12,7 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-// SyncRecordLimitError reports an oversized workouts or deleted array.
+// SyncRecordLimitError reports an oversized samples, sleep, workouts, or deleted array.
 type SyncRecordLimitError struct {
 	Field string
 	Limit int
@@ -108,13 +108,13 @@ func findSyncJSONField(key string) *syncJSONField {
 // decodeSyncObject walks one object with the strict decoder. Token syntax
 // errors may be worded differently, and record type errors may name a shorter
 // Go struct field path. Both still answer 400.
-// A dangling comma immediately after the record limit answers 422 because
-// More sees the comma before the next value would be decoded.
 func decodeSyncObject(dec *json.Decoder, req *model.SyncRequest) error {
 	if _, err := dec.Token(); err != nil {
 		return err
 	}
 	dst := reflect.ValueOf(req).Elem()
+	seen := make(map[string]bool, len(syncJSONFields))
+	var firstLimit *SyncRecordLimitError
 	for dec.More() {
 		tok, err := dec.Token()
 		if err != nil {
@@ -125,7 +125,15 @@ func decodeSyncObject(dec *json.Decoder, req *model.SyncRequest) error {
 		if field == nil {
 			return fmt.Errorf("json: unknown field %q", key)
 		}
+		if seen[field.name] {
+			return fmt.Errorf("json: duplicate field %q", field.name)
+		}
+		seen[field.name] = true
 		switch field.name {
+		case "samples":
+			err = decodeSyncRecords(dec, &req.Samples, field.name, model.MaxSamples)
+		case "sleep":
+			err = decodeSyncRecords(dec, &req.Sleep, field.name, model.MaxSleep)
 		case "workouts":
 			err = decodeSyncRecords(dec, &req.Workouts, field.name, model.MaxWorkouts)
 		case "deleted":
@@ -133,7 +141,46 @@ func decodeSyncObject(dec *json.Decoder, req *model.SyncRequest) error {
 		default:
 			err = dec.Decode(dst.Field(field.index).Addr().Interface())
 		}
-		if err != nil {
+		if err == nil {
+			continue
+		}
+		var over *SyncRecordLimitError
+		if !errors.As(err, &over) {
+			return err
+		}
+		if firstLimit == nil {
+			firstLimit = over
+		}
+		// Finish the array so the remaining keys can be checked for duplicates.
+		if err := discardSyncRecords(dec); err != nil {
+			var syntax *json.SyntaxError
+			if errors.As(err, &syntax) {
+				// A dangling comma immediately after the record limit still
+				// answers 422: More saw the comma before reading the next value.
+				return firstLimit
+			}
+			return err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return err
+	}
+	if firstLimit != nil {
+		return firstLimit
+	}
+	return nil
+}
+
+// discardedSyncRecord lets the decoder check one JSON value's syntax without
+// allocating its fields or retaining the bytes.
+type discardedSyncRecord struct{}
+
+func (*discardedSyncRecord) UnmarshalJSON([]byte) error { return nil }
+
+func discardSyncRecords(dec *json.Decoder) error {
+	var discard discardedSyncRecord
+	for dec.More() {
+		if err := dec.Decode(&discard); err != nil {
 			return err
 		}
 	}
@@ -167,19 +214,13 @@ func decodeSyncRecords[T any](dec *json.Decoder, dst *[]T, field string, limit i
 		}
 	}
 
-	records := (*dst)[:0]
+	records := []T{}
 	var elem, zero T
 	for dec.More() {
-		i := len(records)
-		if i == limit {
+		if len(records) == limit {
 			return &SyncRecordLimitError{Field: field, Limit: limit}
 		}
-		// Match encoding/json's reuse of slice elements. With a duplicate
-		// key, omitted fields in a reused record keep their earlier values.
 		elem = zero
-		if i < cap(records) {
-			elem = records[:i+1][i]
-		}
 		if err := dec.Decode(&elem); err != nil {
 			return err
 		}
@@ -187,9 +228,6 @@ func decodeSyncRecords[T any](dec *json.Decoder, dst *[]T, field string, limit i
 	}
 	if _, err := dec.Token(); err != nil {
 		return err
-	}
-	if len(records) == 0 {
-		records = []T{}
 	}
 	*dst = records
 	return nil
