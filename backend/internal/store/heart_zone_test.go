@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/ryftage"
 )
 
 // heartZoneStore wires the injected naming list the tests use and an account with a birth year.
@@ -143,8 +144,9 @@ func TestHeartZoneWindowRecheckedAtLocalMidnight(t *testing.T) {
 	now := time.Date(2026, 12, 9, 22, 59, 0, 0, time.UTC) // 23:59 local
 	st.ScoringNow = func() time.Time { return now }
 	day := now.AddDate(0, 0, -400).Format(time.DateOnly)
+	version := ryftage.FirstZoneModel
 	row := ScoreRow{HeartZoneGrant: u.Consent, LocalToday: "2026-12-09", DailyScore: model.DailyScore{
-		Day: day, Details: map[string]any{"heart_zone_minutes": 60, "hr_minutes_awake": 300, "hr_minutes": 500},
+		Day: day, ModelVersion: &version, Details: map[string]any{"heart_zone_minutes": 60, "hr_minutes_awake": 300, "hr_minutes": 500},
 	}}
 	write := func(want bool) {
 		t.Helper()
@@ -191,11 +193,6 @@ func TestHeartZoneWindowRecheckedAtLocalMidnight(t *testing.T) {
 	write(false)
 	seed(0)
 	write(true) // equal to the cutoff passes the sweep's strict "before" comparison
-	// An in-window computation that found no heart rate has no measurement for midnight to reject.
-	row.HeartZoneGrant, row.HeartZoneKeep = u.Consent, nil
-	write(false)
-	row.HeartZoneKeep, row.HeartZoneGrant = u.Consent, nil
-	seed(0)
 	// Model an old row left behind with a birth year that no longer qualifies on its date.
 	if _, err := pool.Exec(ctx, `UPDATE users SET birth_year=2010 WHERE id=$1`, user); err != nil {
 		t.Fatal(err)
@@ -244,18 +241,14 @@ func TestHeartZoneTimezoneUpdateWaitsForScore(t *testing.T) {
 		score <- err
 	}()
 	waitForBlockedBackend(t, pool, "boundary score upsert", score)
-	patcher := New(pool) // independent connection even when the scoring store uses a single pooler connection
+	patcher := advisoryWaiterStore(t, pool)
 	updated := make(chan error, 1)
 	go func() {
 		nextZone := "Europe/Berlin"
 		_, err := patcher.UpdateUser(ctx, user, model.UserPatch{TZ: &nextZone}, nil)
 		updated <- err
 	}()
-	select {
-	case err := <-updated:
-		t.Fatalf("timezone patch returned while the scorer held the window check: %v", err)
-	case <-time.After(300 * time.Millisecond):
-	}
+	waitForAdvisoryWaiter(t, ctx, pool, user, updated, "timezone patch returned without waiting for the scorer's lock")
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -272,5 +265,123 @@ func TestHeartZoneTimezoneUpdateWaitsForScore(t *testing.T) {
 	z, a, _ := dayKeys(t, pool, user, day)
 	if z == nil || *z != 61 || a == nil || *a != 300 {
 		t.Fatal("score did not commit under the original local date")
+	}
+}
+
+func advisoryWaiterStore(t *testing.T, pool *pgxpool.Pool) *Store {
+	t.Helper()
+	cfg := pool.Config()
+	cfg.ConnConfig.RuntimeParams["application_name"] = "consent-lock-waiter"
+	worker, err := pgxpool.NewWithConfig(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(worker.Close)
+	return New(worker)
+}
+
+// Each test has its own database. Only the worker pool has this application name.
+func waitForAdvisoryWaiter(t *testing.T, ctx context.Context, pool *pgxpool.Pool, user uuid.UUID, done <-chan error, early string) {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		var waiting bool
+		err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a USING (pid)
+			WHERE a.datname=current_database() AND a.application_name='consent-lock-waiter'
+			AND l.locktype='advisory' AND NOT l.granted AND l.classid=7419005
+			AND l.objid=hashtext($1::text)::oid AND l.objsubid=2)`, user).Scan(&waiting)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if waiting {
+			return
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("%s: %v", early, err)
+		case <-ctx.Done():
+			t.Fatal("account advisory lock wait was not observed:", ctx.Err())
+		case <-tick.C:
+		}
+	}
+}
+
+func TestHeartZoneRetentionModelFloor(t *testing.T) {
+	birth := 1990
+	st, pool, user, _ := heartZoneStore(t, &birth)
+	ctx := t.Context()
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := st.GetUser(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := st.ScoringNow().AddDate(0, 0, -401).Format(time.DateOnly)
+	current := ryftage.FirstZoneModel
+	row := ScoreRow{HeartZoneKeep: u.Consent, DailyScore: model.DailyScore{
+		Day: day, ModelVersion: &current, Details: map[string]any{"hr_minutes": 100},
+	}}
+	for _, tc := range []struct {
+		version string
+		keep    bool
+	}{{"2026.11.3", false}, {"2026.12.1", false}, {"2026.12.2", false}, {"2026.12.3", true}, {"2026.12.10", true}} {
+		t.Run(tc.version, func(t *testing.T) {
+			if _, err := pool.Exec(ctx, `INSERT INTO daily_scores(user_id,day,model_version,details)
+				VALUES($1,$2::date,$3,'{"heart_zone_minutes":0,"hr_minutes_awake":30}')
+				ON CONFLICT(user_id,day) DO UPDATE SET model_version=EXCLUDED.model_version, details=EXCLUDED.details`,
+				user, day, tc.version); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.UpsertDailyScore(ctx, user, row); err != nil {
+				t.Fatal(err)
+			}
+			z, a, all := dayKeys(t, pool, user, day)
+			if tc.keep && (z == nil || *z != 0 || a == nil || *a != 30) || !tc.keep && (z != nil || a != nil) || all != 100 {
+				t.Fatalf("incorrect retention for stored model %s", tc.version)
+			}
+		})
+	}
+}
+
+func TestHeartZoneEmptyMeasurementAcrossMidnight(t *testing.T) {
+	birth := 1990
+	st, pool, user, _ := heartZoneStore(t, &birth)
+	ctx := t.Context()
+	tz := "Europe/Berlin"
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &tz}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := st.GetUser(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := time.Date(2026, 12, 9, 22, 59, 0, 0, time.UTC)
+	now := before
+	st.ScoringNow = func() time.Time { return now }
+	day := before.AddDate(0, 0, -400).Format(time.DateOnly)
+	version := ryftage.FirstZoneModel
+	row := ScoreRow{HeartZoneGrant: u.Consent, DailyScore: model.DailyScore{Day: day, ModelVersion: &version,
+		Details: map[string]any{"heart_zone_minutes": 60, "hr_minutes_awake": 300, "hr_minutes": 500}}}
+	if _, err := st.UpsertDailyScore(ctx, user, row); err != nil {
+		t.Fatal(err)
+	}
+	row.Details = map[string]any{"hr_minutes": 25}
+	for _, at := range []time.Time{before.Add(time.Minute), before} {
+		now = at
+		if _, err := st.UpsertDailyScore(ctx, user, row); err != nil {
+			t.Fatal(err)
+		}
+		z, a, all := dayKeys(t, pool, user, day)
+		if at.After(before) && (z == nil || *z != 60 || a == nil || *a != 300) {
+			t.Fatal("empty day-400 computation erased the day-401 measurements")
+		}
+		if at.Equal(before) && (z != nil || a != nil) || all != 25 {
+			t.Fatal("in-window empty computation should clear both keys and refresh ordinary minutes")
+		}
 	}
 }

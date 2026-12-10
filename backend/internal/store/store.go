@@ -1318,7 +1318,7 @@ type ScoreRow struct {
 	Sleep             SleepNight // zero when no sleep was recorded
 	Load              DayLoad
 	WorkoutLoads      []WorkoutLoad
-	ResetWorkoutLoads []uuid.UUID    // Train-owned workouts moved by this pass
+	ResetWorkoutLoads []MovedWorkout // Train-owned workouts moved by this pass
 	AdmissionGrant    *model.Consent // non-nil when health-processing consent admitted the day
 	StrainSexGrant    *model.Consent // admits both daily Strain and workout loads; nil for midpoint
 	// HRWorkouts are the workouts whose window Load's heart-rate curve covers
@@ -1588,11 +1588,6 @@ const (
 func (s *Store) heartZoneWrite(ctx context.Context, tx pgx.Tx, user uuid.UUID, row ScoreRow, current *model.Consent) (heartZoneWrite, error) {
 	grant := row.HeartZoneKeep
 	if row.HeartZoneGrant != nil {
-		_, zones := row.Details["heart_zone_minutes"]
-		_, awake := row.Details["hr_minutes_awake"]
-		if !zones && !awake {
-			return dropHeartZone, nil
-		}
 		grant = row.HeartZoneGrant
 	}
 	if grant == nil || !sameGrant(current, grant) || !namesRyftAge(current.PolicyVersion) {
@@ -1610,15 +1605,29 @@ func (s *Store) heartZoneWrite(ctx context.Context, tx pgx.Tx, user uuid.UUID, r
 	if birth == nil || !model.RyftAgeAdult(d.Year(), *birth) {
 		return dropHeartZone, nil
 	}
-	if row.HeartZoneGrant == nil {
-		return retainHeartZone, nil
-	}
 	loc, err := time.LoadLocation(tz)
 	if err != nil {
 		return dropHeartZone, errors.New("invalid scoring timezone")
 	}
-	if !ryftage.WithinHeartZoneWindow(d, s.ScoringNow().In(loc)) {
+	if !ryftage.WithinHeartZoneWindow(d, s.ScoringNow().In(loc)) || row.HeartZoneGrant == nil {
+		// Check the model of the exact row whose keys the conflict update would copy.
+		var version *string
+		err := tx.QueryRow(ctx, `SELECT model_version FROM daily_scores WHERE user_id=$1 AND day=$2::date FOR UPDATE`, user, row.Day).Scan(&version)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return dropHeartZone, nil
+		}
+		if err != nil {
+			return dropHeartZone, err
+		}
+		if version == nil || !model.ScoringVersionAtLeast(*version, ryftage.FirstZoneModel) {
+			return dropHeartZone, nil
+		}
 		return retainHeartZone, nil
+	}
+	_, zones := row.Details["heart_zone_minutes"]
+	_, awake := row.Details["hr_minutes_awake"]
+	if !zones && !awake {
+		return dropHeartZone, nil
 	}
 	return writeHeartZone, nil
 }

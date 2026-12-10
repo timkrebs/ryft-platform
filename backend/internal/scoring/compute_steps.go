@@ -296,7 +296,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 		return out, fmt.Errorf("workout duplicates: %w", err)
 	}
 	// Strength sessions next: they may create the workouts the loop below scores.
-	if out.strength, err = e.strength(ctx, userID, dayStart, dayEnd); err != nil {
+	if out.strength, err = e.strength(ctx, userID, dayStart, dayEnd, p.admissionGrant); err != nil {
 		return out, fmt.Errorf("strength: %w", err)
 	}
 	// Every workout of the day, hidden duplicates included: each keeps a load

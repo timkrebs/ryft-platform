@@ -14,7 +14,7 @@ import (
 
 // strengthDay is what a day's completed strength sessions add to it.
 type strengthDay struct {
-	movedWorkouts []uuid.UUID
+	movedWorkouts []store.MovedWorkout
 	TRIMP         float64 // Σ muscular load
 	Minutes       int
 	VolumeKG      float64
@@ -27,7 +27,7 @@ type strengthDay struct {
 // or one scoring creates, D60) and releases attachments that no longer hold.
 // It runs before the per-workout heart-rate pass, so a created workout is
 // scored like any other.
-func (e *Engine) strength(ctx context.Context, userID uuid.UUID, dayStart, dayEnd time.Time) (strengthDay, error) {
+func (e *Engine) strength(ctx context.Context, userID uuid.UUID, dayStart, dayEnd time.Time, grant *model.Consent) (strengthDay, error) {
 	var out strengthDay
 	sessions, err := e.st.CompletedSessionsStartedBetween(ctx, userID, dayStart, dayEnd)
 	if err != nil {
@@ -71,7 +71,7 @@ func (e *Engine) strength(ctx context.Context, userID uuid.UUID, dayStart, dayEn
 	}
 	// The attachments, the session pointers, the rating moves and the releases are one transaction, planned from
 	// the mapping read above: a failure leaves nothing half done, and the retry starts from the same mapping.
-	if out.movedWorkouts, err = e.st.ApplySessionPass(ctx, userID, atts, previous); err != nil {
+	if out.movedWorkouts, err = e.st.ApplySessionPass(ctx, userID, grant, atts, previous); err != nil {
 		return out, err
 	}
 	out.Week, err = e.strengthWeek(ctx, userID, scoringDayOffset(dayStart, -6), dayEnd)

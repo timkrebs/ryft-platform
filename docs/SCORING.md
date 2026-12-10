@@ -352,11 +352,15 @@ computed when the day is scored (`scoring.heartZoneMinutes`, `heart_zone.go`), i
   `limited` when fewer than half of days with a value are covered (a RYFT heuristic, D334; it moves a label only).
 
 **Lookback at scoring time (D432).** Both keys can be computed for local today and the preceding
-400 calendar dates, including day 400. A rescore on day 401 or later retains the stored measurements.
-An unmeasured day outside the window stays unmeasured. Scoring rechecks the local date under the same
-account lock that serializes timezone changes. If midnight passed, it keeps the stored values only while
-the grant still matches, the birth year qualifies for the scored day and the row was computed at or after
-the last withdrawal. Withdrawal, a disqualifying birth-year change and account deletion erase the values.
+400 calendar dates, including day 400. Scoring checks the local date under the account lock shared with
+timezone changes. A pass that found no usable heart rate clears both keys if it writes on day 400.
+If local midnight moves the write to day 401, it retains eligible stored values, even when the pass
+computed neither key. A rescore outside the window can retain values only from a row already scored by
+model 2026.12.3 or later. This is the RYFT Age reader's floor for the resting-heart-rate fallback used in
+zone minutes. The naming grant must still match, the birth year must qualify for the scored day and the
+row must have been computed at or after the last withdrawal. Below the model floor, an out-of-window
+rescore drops both keys.
+Withdrawal, a disqualifying birth-year change and account deletion erase the values.
 The 455-date rescore still supplies the other inputs
 for RYFT Age (D339). Its weekly average excludes dates without these keys. With fewer than four counted
 days with a zone value, the component is `missing` and has no value.
@@ -720,13 +724,16 @@ adds `i × a × exp(b × i)` to TRIMP. The day and workout paths use the shared 
 health-processing consent must name sex for Strain (`model.NamesSexInStrain`, D310). Privacy 2026-12-17 is the first such version
 (D432). Other grants and an unspecified, absent or unrecognised sex use the midpoint, 0.75 / 1.795.
 
-With `CONSENT_ENFORCE=on`, the daily write rechecks the health-processing grant that admitted the
-pass, including midpoint Strain and days without workouts. Sex-specific Strain also rechecks its grant
-in every mode. A withdrawal or replacement that wins the account lock rejects the write with
-`ErrConsentChanged`. Redelivery reads consent again. The daily score and workout loads commit together,
-including crossing workouts. A Train-owned workout follows an edited session's times immediately.
-The guarded write replaces its load or clears it if the pass has no replacement. A score committed
-before withdrawal retains its Strain.
+With `CONSENT_ENFORCE=on`, both the Train session pass and the daily write recheck the grant that
+admitted the day, including midpoint Strain and days without workouts. Train checks under the account
+apply lock before changing session loads, attaching workouts, moving ratings or releasing attachments.
+Sex-specific Strain also rechecks its grant at the daily write in every mode. A withdrawal or replacement
+that wins the account lock rejects the corresponding transaction with `ErrConsentChanged`. Redelivery
+reads consent again. The daily score and workout loads commit together, including crossing workouts.
+When a Train-owned workout follows an edited session, the session pass records its new start and end and
+its five stored load fields. If the daily write has no replacement for that workout, it clears the old
+load only while both times and all five fields still match. A difference in any field skips the reset.
+A score committed before withdrawal retains its Strain.
 
 The conversion `21 × (1 − exp(−TRIMP / 80))` retains its existing scale.
 

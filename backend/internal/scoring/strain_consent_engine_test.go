@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"reflect"
-	"slices"
 	"testing"
 	"time"
 
@@ -219,7 +218,7 @@ func TestMovedSessionWorkoutLoadAtWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(scoreRow(p).ResetWorkoutLoads, []uuid.UUID{wid}) {
+	if moved := scoreRow(p).ResetWorkoutLoads; len(moved) != 1 || moved[0].ID != wid {
 		t.Fatal("moved workout did not reach the daily write")
 	}
 	if err := st.RevokeConsent(ctx, user); err != nil {
