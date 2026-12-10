@@ -10,6 +10,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/energy"
 	"github.com/timkrebs/ryft/internal/model"
@@ -321,6 +323,7 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	if !slices.ContainsFunc(briefing.Cards, func(c model.N2RGuidanceCard) bool { return c.Code == "EVENING_FUEL" }) {
 		t.Fatalf("evening guidance: %+v", briefing.Cards)
 	}
+	allowCoachingAccounts(t, st, athlete)
 	enabled := func(id uuid.UUID) bool { return id == athlete }
 	check(st.RefreshCoaching(ctx, now, policy, enabled))
 	tomorrow := now.AddDate(0, 0, 1)
@@ -337,6 +340,9 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 		WHERE user_id=$1 AND workout_source='SUUNTO_FIT' AND adherence?'gi_distress' AND sws_min IS NULL`, athlete); n != 1 {
 		t.Fatalf("evaluation with adherence and unknown next-morning stages: %d", n)
 	}
+	// Keep the athlete eligible so this assertion exercises the ten-account threshold.
+	st.PrivacyPolicyVersion = "2026-12-17"
+	check(st.GrantConsent(ctx, athlete, st.PrivacyPolicyVersion, nil))
 	if cohorts, err := st.CoachingCohorts(ctx, start.Format(time.DateOnly)); err != nil || len(cohorts) != 0 {
 		t.Fatalf("cohort privacy threshold: %+v %v", cohorts, err)
 	}
@@ -588,5 +594,213 @@ func TestCoachingProfileSexRequiresNamingConsent(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCoachingCohortsWithoutPilotPolicySkipsDatabase(t *testing.T) {
+	for _, policy := range []string{"", "2026-12-08"} {
+		st := &Store{PrivacyPolicyVersion: policy}
+		cohorts, err := st.CoachingCohorts(t.Context(), "2026-12-01")
+		if err != nil || len(cohorts) != 0 {
+			t.Fatalf("serving %q: want no cohorts, got %d (%v)", policy, len(cohorts), err)
+		}
+	}
+}
+
+func allowCoachingAccounts(t *testing.T, st *Store, users ...uuid.UUID) {
+	t.Helper()
+	if _, _, err := st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: users}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type coachingCaptureState struct {
+	calibration            string
+	forecasts, evaluations int
+}
+
+const coachingCapturePolicy = "2026-12-17"
+
+func seedDueCoachingCapture(t *testing.T, st *Store, root *pgxpool.Pool, user, other uuid.UUID) (time.Time, func() coachingCaptureState) {
+	t.Helper()
+	ctx := t.Context()
+	yesterday := utc("2026-12-19T12:00:00Z")
+	today := yesterday.AddDate(0, 0, 1)
+	seedCoachingN2R(t, st, root, user, yesterday.AddDate(0, 0, -2))
+	if err := st.GrantConsent(ctx, user, coachingCapturePolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	allowCoachingAccounts(t, st, user, other)
+	enabled := func(id uuid.UUID) bool { return id == user }
+	if err := st.RefreshCoaching(ctx, yesterday, coachingCapturePolicy, enabled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutCoachingFeedback(ctx, user, nil, yesterday.Format(time.DateOnly),
+		model.CoachingFeedback{SweatPatch: coachingNumber(850)}, yesterday); err != nil {
+		t.Fatal(err)
+	}
+
+	return today, func() coachingCaptureState {
+		t.Helper()
+		var s coachingCaptureState
+		if err := root.QueryRow(ctx, `SELECT jsonb_build_array(gme,tissue_density,sweat_rate_lph,sweat_sodium_mg_l,last_calibrated)::text,
+			(SELECT count(*) FROM nutrition.daily_energy_states WHERE user_id=$1),
+			(SELECT count(*) FROM nutrition.model_evaluation_logs WHERE user_id=$1)
+			FROM nutrition.user_goal_profiles WHERE user_id=$1`, user).Scan(&s.calibration, &s.forecasts, &s.evaluations); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+}
+
+func TestRefreshCoachingRechecksPilotAfterBatchAdmission(t *testing.T) {
+	st, root, user, other := nutritionTestStore(t)
+	ctx := t.Context()
+	today, read := seedDueCoachingCapture(t, st, root, user, other)
+	enabled := func(id uuid.UUID) bool { return id == user }
+	before := read()
+	called := false
+	if err := st.RefreshCoaching(ctx, today, coachingCapturePolicy, func(id uuid.UUID) bool {
+		if id != user {
+			return false
+		}
+		called = true
+		allowCoachingAccounts(t, st, other)
+		return true // The batch still considers this account eligible.
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("account was not due for capture")
+	}
+	if after := read(); after != before {
+		t.Fatalf("capture after removal: calibration changed=%t, new forecasts=%d, new evaluations=%d",
+			after.calibration != before.calibration, after.forecasts-before.forecasts, after.evaluations-before.evaluations)
+	}
+	if err := st.DeleteFlag(ctx, model.FlagNutrition); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RefreshCoaching(ctx, today, coachingCapturePolicy, enabled); err != nil || read() != before {
+		t.Fatalf("absent pilot flag must skip capture: %v", err)
+	}
+	allowCoachingAccounts(t, st, user, other)
+	if err := st.RefreshCoaching(ctx, today, coachingCapturePolicy, enabled); err != nil {
+		t.Fatal(err)
+	}
+	if after := read(); after.calibration == before.calibration || after.forecasts != before.forecasts+1 || after.evaluations != before.evaluations+1 {
+		t.Fatal("eligible retry must tune calibration and add one forecast and one evaluation")
+	}
+}
+
+func requireCoachingSerializationFailure(t *testing.T, err error) {
+	t.Helper()
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
+		t.Fatalf("want serialization failure (40001), got %v", err)
+	}
+}
+
+func TestCaptureAbortsWhenConsentReplacedAfterCheck(t *testing.T) {
+	st, root, user, other := nutritionTestStore(t)
+	today, read := seedDueCoachingCapture(t, st, root, user, other)
+	before := read()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	enabled := func(id uuid.UUID) bool { return id == user }
+
+	previous := afterCoachingConsentCheck
+	t.Cleanup(func() { afterCoachingConsentCheck = previous })
+	called := false
+	afterCoachingConsentCheck = func(id uuid.UUID) {
+		if id != user || called {
+			return
+		}
+		called = true
+		if err := st.GrantConsent(ctx, user, "2026-12-08", nil); err != nil {
+			t.Fatalf("replace consent: %v", err)
+		}
+	}
+	err := st.RefreshCoaching(ctx, today, coachingCapturePolicy, enabled)
+	if !called {
+		t.Fatal("capture did not reach the consent check")
+	}
+	requireCoachingSerializationFailure(t, err)
+	if read() != before {
+		t.Fatal("capture changed state after consent was replaced")
+	}
+
+	afterCoachingConsentCheck = nil
+	if err := st.RefreshCoaching(ctx, today, coachingCapturePolicy, enabled); err != nil || read() != before {
+		t.Fatalf("retry with non-pilot consent must skip capture: %v", err)
+	}
+}
+
+func TestCaptureWaitsForUncommittedPilotRemoval(t *testing.T) {
+	st, root, user, other := nutritionTestStore(t)
+	today, read := seedDueCoachingCapture(t, st, root, user, other)
+	before := read()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	tx, err := root.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		rollbackCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = tx.Rollback(rollbackCtx)
+	})
+	if _, err := tx.Exec(ctx, `UPDATE feature_flags SET allow_user_ids=array_remove(allow_user_ids,$1)
+		WHERE key='nutrition.enabled'`, user); err != nil {
+		t.Fatal(err)
+	}
+
+	enabled := func(id uuid.UUID) bool { return id == user }
+	done := make(chan error, 1)
+	go func() { done <- st.RefreshCoaching(ctx, today, coachingCapturePolicy, enabled) }()
+
+	pollCtx, stopPolling := context.WithTimeout(ctx, 10*time.Second)
+	defer stopPolling()
+	ticker := time.NewTicker(20 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		var waiting bool
+		err := root.QueryRow(pollCtx, `SELECT EXISTS (SELECT FROM pg_stat_activity
+			WHERE wait_event_type='Lock' AND query ILIKE '%feature_flags%' AND query ILIKE '%FOR SHARE%'
+			AND $1::integer=ANY(pg_blocking_pids(pid)))`, tx.Conn().PgConn().PID()).Scan(&waiting)
+		select {
+		case <-done:
+			t.Fatal("capture did not wait for the flag removal")
+		default:
+		}
+		if err != nil {
+			t.Fatalf("observe flag lock wait: %v", err)
+		}
+		if waiting {
+			break
+		}
+		select {
+		case <-done:
+			t.Fatal("capture did not wait for the flag removal")
+		case <-pollCtx.Done():
+			t.Fatal("timed out waiting for capture at the flag lock")
+		case <-ticker.C:
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		requireCoachingSerializationFailure(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("capture did not finish after flag removal committed")
+	}
+	if read() != before {
+		t.Fatal("capture changed state after pilot removal")
+	}
+	if err := st.RefreshCoaching(ctx, today, coachingCapturePolicy, enabled); err != nil || read() != before {
+		t.Fatalf("retry after pilot removal must skip capture: %v", err)
 	}
 }

@@ -135,8 +135,12 @@ func NamesCoachDecisions(version string) bool {
 	return false
 }
 
-// Add later versions with their texts. The beta draft first names the pilot (D422).
+// The beta draft first names the pilot (D422). Each new naming version needs its text and
+// a migration redefining nutrition.nutrition_pilot_policy_versions(). TestNutritionPilotPolicyVersionsMatchSQL enforces parity.
 const nutritionPilotPolicyVersions = "2026-12-17"
+
+// NutritionPilotPolicyVersions returns the naming versions used for coaching evaluation.
+func NutritionPilotPolicyVersions() []string { return strings.Fields(nutritionPilotPolicyVersions) }
 
 // NamesNutritionPilot reports whether the policy covers N2R, CGM and training-to-nutrition coaching.
 func NamesNutritionPilot(version string) bool {

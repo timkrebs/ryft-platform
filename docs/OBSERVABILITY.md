@@ -623,6 +623,14 @@ birth years are excluded from logs, error strings and metric labels.
 
 ## Nutrition
 
+The operator route `GET /v1/admin/evaluation/metrics` uses up to 90 days of coaching predictions.
+Each request includes only accounts admitted by the live `nutrition.enabled` allow-list or rollout
+whose newest unrevoked health-processing grant matches the serving policy naming the pilot.
+Withdrawal takes effect on the next read. Cohorts below ten eligible accounts disappear, and a
+metric with fewer than ten eligible contributors is null. The threshold applies per response only, so the
+admin key holder can infer one account’s contribution by comparing responses across a withdrawal or an
+allow-list edit, making the metrics pseudonymous personal data (D432).
+
 The existing route histograms and counters cover Nutrition requests, including daily summary failures.
 `ryft_nutrition_db_duration_seconds` tracks the database path for `search`, `barcode` and `daily`.
 `ryft_nutrition_search_results` records result counts and `ryft_nutrition_barcode_lookups_total` records hit,

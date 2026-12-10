@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -18,6 +20,15 @@ func scanFlag(r pgx.Row) (model.FeatureFlag, error) {
 		f.AllowUserIDs = []uuid.UUID{}
 	}
 	return f, err
+}
+
+// lockFlagOn holds the current rollout steady for this account until the transaction ends.
+func lockFlagOn(ctx context.Context, tx pgx.Tx, key string, user uuid.UUID) (bool, error) {
+	f, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1 FOR SHARE`, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && flags.On(f, user), err
 }
 
 // Flags returns every feature flag, by key.

@@ -35,6 +35,7 @@ func TestFrozenPlanDoesNotOutliveTheKillSwitch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	allowCoachingAccounts(t, st, a, b)
 	for _, u := range []uuid.UUID{a, b} {
 		exec(`UPDATE users SET birth_year=1990,tz='UTC' WHERE id=$1`, u)
 		if err := st.GrantConsent(ctx, u, policy, nil); err != nil {

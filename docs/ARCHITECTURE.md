@@ -313,6 +313,11 @@ guide formula and uses N2R's shared sweat calculation.
 - `consents` — every grant and withdrawal of consent to health-data processing, with the policy and app version (D78); `beta_invite_codes` — invite codes with their uses (D79), optionally bound to an email, revoked not deleted, created by an actor (migration 0033, D159); `beta_invite_uses` — which account redeemed which code (deleted with the account; D159); `users.beta_access_at` / `beta_invite_code`.
 - `feedback` — reports from the app with versions, request ids and diagnostics; `resolved_at` is set by the operator (D83). Deleted with the account.
 - `score_queue` — the days a sync queued for scoring, and when scoring finished each (`GET /v1/me/sync` → `pending_days`, `freshness`, the sync-to-score latency; D91, D297). `closed_reason` (0067, `no_consent`) marks a row scoring closed without scoring it for an account without consent (D301). `users.resync_requested_at`: the operator's request for a full re-sync.
+- **Coaching evaluation** (0109, D432). The API reads aggregate coaching metrics through
+  `nutrition.evaluation_cohorts`. The function checks the pilot flag and current consent on the
+  source rows before computing within-account statistics and applying the ten-account thresholds.
+  It accepts only the versions in `nutrition.nutrition_pilot_policy_versions()`. The Postgres test
+  `TestNutritionPilotPolicyVersionsMatchSQL` compares that list with the Go pilot gate’s naming versions.
 - **Meal recognition** (0103, D370–D374). `ai_consents` holds each purpose's current choice and revision, with
   decisions in `ai_consent_history`. `nutrition_recognition_admissions` holds the idempotency key and dispatch claim.
   `nutrition_recognition_drafts` holds the suggestion for 24 hours and the tombstone for seven days from creation.

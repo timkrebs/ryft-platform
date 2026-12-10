@@ -56,9 +56,29 @@ func (s *Store) RefreshCoaching(ctx context.Context, now time.Time, policy strin
 	return result
 }
 
+// lockCoachingConsentRevision holds the account row that every new grant and withdrawal updates.
+func lockCoachingConsentRevision(ctx context.Context, tx pgx.Tx, user uuid.UUID) error {
+	var rev int64
+	return tx.QueryRow(ctx, `SELECT consent_rev FROM public.users WHERE id=$1 FOR SHARE`, user).Scan(&rev)
+}
+
+var afterCoachingConsentCheck func(uuid.UUID) // Test hook before the revision lock.
+
 func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key string, now time.Time, policy string) error {
 	return s.nutritionTx(ctx, user, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}, func(tx pgx.Tx) error {
 		if ok, err := coachingConsent(ctx, tx, user, policy); err != nil || !ok {
+			return err
+		}
+		if afterCoachingConsentCheck != nil {
+			afterCoachingConsentCheck(user)
+		}
+		// Hold both the consent revision and the live pilot flag before reading history.
+		// Under RepeatableRead, a change to either row since the snapshot aborts capture
+		// at FOR SHARE. The next refresh checks eligibility again.
+		if err := lockCoachingConsentRevision(ctx, tx, user); err != nil {
+			return err
+		}
+		if ok, err := lockFlagOn(ctx, tx, model.FlagNutrition, user); err != nil || !ok {
 			return err
 		}
 		profile, err := readCoachingState(ctx, tx, user, true)
@@ -305,7 +325,10 @@ func tuneCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, date string, n
 
 // CoachingCohorts reads only aggregate metrics exposed by the operator function.
 func (s *Store) CoachingCohorts(ctx context.Context, since string) ([]model.EvaluationCohort, error) {
-	rows, err := s.pool.Query(ctx, `SELECT * FROM nutrition.evaluation_cohorts($1::date)`, since)
+	if !model.NamesNutritionPilot(s.PrivacyPolicyVersion) {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT * FROM nutrition.evaluation_cohorts($1::date,$2)`, since, s.PrivacyPolicyVersion)
 	if err != nil {
 		return nil, err
 	}
