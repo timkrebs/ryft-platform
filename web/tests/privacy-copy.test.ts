@@ -111,6 +111,29 @@ function supportPageDeletion(locale: 'en' | 'de') {
   return capture(page, new RegExp(`^## ${heading}\\n\\n([^\\n]+)`, 'm'));
 }
 
+it.each([
+  {
+    locale: 'en' as const,
+    request: /asks any connected provider to end RYFT’s access/,
+    confirmation: /Until the provider confirms/,
+    retry:
+      /(retries for up to \d+ days, keeping the encrypted tokens and the identifiers needed for the retry, then deletes them)/,
+  },
+  {
+    locale: 'de' as const,
+    request: /bittet jeden verbundenen Anbieter, den Zugriff zu beenden/,
+    confirmation: /Bis der Anbieter das Ende des Zugriffs bestätigt/,
+    retry:
+      /(versucht RYFT es bis zu \d+ Tage erneut\. Dafür speichert RYFT die verschlüsselten Token und die benötigten Kennungen und löscht sie danach)/,
+  },
+])('$locale support describes the provider request and retry from privacy §4', (test) => {
+  const section4 = capture(policyText(test.locale), /^## 4\.[^\n]*\n([\s\S]+?)^## /m);
+  const copy = supportPageDeletion(test.locale);
+  expect(copy).toMatch(test.request);
+  expect(copy).toMatch(test.confirmation);
+  expect(copy).toContain(capture(section4, test.retry));
+});
+
 it('the support page gives the deletion periods and scope of privacy §8', () => {
   const policy = section8('en');
   const copy = supportPageDeletion('en');
@@ -120,9 +143,7 @@ it('the support page gives the deletion periods and scope of privacy §8', () =>
     /the encrypted Apple token[^.]+providers' encrypted tokens[^.]+for at most (\d+) days/,
   );
   expect(capture(copy, /backups at Supabase[^.]+?(\d+) days/i)).toBe(backups);
-  expect(
-    capture(copy, /encrypted Apple token[^.]+providers' encrypted tokens[^.]+for at most (\d+) days/i),
-  ).toBe(tokens);
+  expect(capture(copy, /encrypted Apple token[^.]+for at most (\d+) days/i)).toBe(tokens);
   expect(copy).toContain('kept until Apple confirms the revocation');
   expect(copy).toContain('from the database at once');
   expect(copy).toMatch(/deleted data leaves them within that time/i);
@@ -144,6 +165,9 @@ it('the German support page gives the deletion scope of the German §8', () => {
   expect(copy).toMatch(/Sicherungen bis zu 7 Tage/);
   expect(copy).toContain('zufällige Kontokennung');
   expect(copy).toContain('Absturz- und Fehlerberichte, die nicht mit deinem Konto verknüpft sind');
+  expect(copy).toContain(
+    capture(policy, /PostHog löscht die Ereignisse (spätestens nach \d+ Monaten \(derzeit nach \d+ Tagen\))/),
+  );
   expect(copy).not.toMatch(/Suunto/);
 });
 
@@ -280,3 +304,24 @@ it('the coaching section names the optional measurements and the two-cycle rule 
     expect(english).toContain(topic);
   }
 });
+
+it.each([
+  [
+    'en',
+    'marked the day as a fasting day',
+    'zero calories and zero grams of carbohydrate',
+    'only days you marked complete',
+  ],
+  [
+    'de',
+    'den Tag als Fastentag markiert',
+    'null Kilokalorien und null Gramm Kohlenhydraten',
+    'nur Tage, deren Tagebuch du als vollständig bestätigt hast',
+  ],
+] as const)(
+  '%s privacy §4c distinguishes fasting from a complete diary',
+  (locale, fasting, zero, complete) => {
+    const coaching = capture(policyText(locale), /^## 4c\.[^\n]*\n([\s\S]+?)^## /m);
+    for (const phrase of [fasting, zero, complete]) expect(coaching).toContain(phrase);
+  },
+);

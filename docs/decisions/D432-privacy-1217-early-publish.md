@@ -60,8 +60,11 @@ nothing; withdrawals are never paused. The pause is needed because the site ship
 roll, and the app opens `/privacy` whatever URL the API gives, so in that window a tester would read one
 version and consent to another. Give the smoke account consent to 2026-12-17 immediately before the
 merge. Merge with nothing in between. `deploy.yml` ships the site and rolls api and ingest with the new
-policy. When the site, api and ingest all serve 2026-12-17 (the version checks in OPERATIONS), reopen
-grants with `'{"enabled":true,"rollout_pct":100}'`. Then every account consents again in the app.
+policy. Reopen grants only after the merge commit’s `deploy.yml` jobs `site` and `deploy` succeed and
+step 5 of PR #364’s **Pause health-data consent grants for a policy cutover (D432)** confirms that
+https://ryftlab.de/privacy, `privacy_policy_version` from `GET /v1/config` and `PRIVACY_POLICY_VERSION`
+on every api and ingest revision receiving traffic all show `2026-12-17` (keep grants paused on failure
+or rollback and follow step 7 before a later rollback). Then every account consents again in the app.
 
 **What a tester sees.** The app's consent sheet for 2026-12-17 opens at the next start. Until the
 tester consents, `gate.Consented` fails for a 2026-12-08 grant: sync, Train, check-in, RPE, nutrition,

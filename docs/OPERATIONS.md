@@ -4758,9 +4758,12 @@ Every tester consents again before the next sync; the access lines' `code="conse
    editor as `postgres`, and confirm it returns one current grant for that version.
 4. Merge the policy PR with nothing merged in between. The `site` job ships the page. With Sentry on,
    `deploy.yml` waits for the live policy before rolling api and ingest with the new version.
-5. Run the version checks above (the live `/privacy`, api and ingest each on 2026-12-17). Only when the
-   site, api and ingest all serve 2026-12-17, reopen grants:
-   `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":true,"rollout_pct":100}'`.
+5. Keep grants paused until the merge commit’s `deploy.yml` jobs `site` and `deploy` have both succeeded.
+   Under **Feature flags → Pause health-data consent grants for a policy cutover (D432)** (PR #364), follow
+   step 5, **Verify what is live, before reopening**. Reopen only when https://ryftlab.de/privacy and
+   `privacy_policy_version` from `GET /v1/config` both show `2026-12-17` and every api and ingest revision
+   receiving traffic (`status.traffic[]` with `percent > 0`) serves `PRIVACY_POLICY_VERSION=2026-12-17`.
+   A failed or rolled-back deploy keeps grants paused. For a later rollback, pause again first as in #364’s step 7.
 6. Every tester, including the owner, consents again in the app (the sheet opens at the next start).
 7. Run the beta-log checks above and `make smoke-prod`.
 8. After the consents that should count, rescore every account (**Rescoring → Every account on GCP**).
