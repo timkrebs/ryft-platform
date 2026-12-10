@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/db"
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/testsupport"
 	"github.com/timkrebs/ryft/internal/train"
@@ -445,6 +446,17 @@ func TestGuardedPushBindingKeepsAConnectionForNotify(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	for _, key := range []string{model.FlagNutrition, model.FlagTodayRecommendation} {
+		if _, _, err := st.PutFlag(setup, model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkRollout := func(all []model.FeatureFlag) error {
+		if !flags.Enabled(all, model.FlagNutrition, user) || !flags.Enabled(all, model.FlagTodayRecommendation, user) {
+			return errors.New("notify could not read the account's rollouts")
+		}
+		return nil
+	}
 	setPush(true)
 	ctx, cancel := context.WithTimeout(setup, 2*time.Second) // all three calls must finish before the binding timeout
 	defer cancel()
@@ -455,7 +467,7 @@ func TestGuardedPushBindingKeepsAConnectionForNotify(t *testing.T) {
 	defer releaseSlot()
 	acquire := func(ctx context.Context, wantEnabled bool) func() {
 		t.Helper()
-		release, enabled, err := ns.HoldGuardedPushBinding(ctx, user, loaded, subject.Consent, func() error { return nil })
+		release, enabled, err := ns.HoldGuardedPushBinding(ctx, user, loaded, subject.Consent, func() error { return nil }, checkRollout)
 		if release != nil {
 			t.Cleanup(release)
 		}

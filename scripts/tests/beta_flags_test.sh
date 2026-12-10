@@ -8,6 +8,7 @@ cleanup() {
   rm -rf "$work"
 }
 trap cleanup EXIT
+export TMPDIR="$work"
 export ADMIN_API_KEY=synthetic-admin-fixture
 cat > "$work/server.py" <<'PY'
 import json
@@ -35,12 +36,24 @@ class Flags(BaseHTTPRequestHandler):
             if (work / "policy").exists():
                 result = {"privacy_policy_version": (work / "policy").read_text()}
             else:
-                status = 401
+                status = int((work / "config-status").read_text()) if (work / "config-status").exists() else 401
                 result = {"error": "user required"}
         elif self.path == "/v1/admin/flags":
+            if (work / "drift").exists() and (work / "requests").read_text().count('"/v1/admin/flags"') == 2:
+                key, fields = json.loads((work / "drift").read_text())
+                rows.setdefault(key, {"key": key}).update(fields)
             result = list(rows.values())
+            if (work / "bad-readback").exists() and (work / "requests").read_text().count('"/v1/admin/flags"') == 2:
+                status, result = 503, {}
         else:
             key = self.path.split("/")[-1]
+            record, = work.glob("beta_flags-restore-*.txt")
+            lines = record.read_text().splitlines()
+            assert lines[-1].startswith("pending " + key + ": adm -X ")
+            assert "applied " + key not in lines
+            if (work / "drop").exists() and key == "sleep.planner":
+                self.close_connection = True
+                return
             if (work / "fail").exists() and key == "sleep.planner":
                 status = 422
                 result = {"error": "synthetic refusal " + os.environ["ADMIN_API_KEY"] + " 00000000-0000-4000-8000-000000000001"}
@@ -105,6 +118,7 @@ python3 -I - "$work" <<'PY'
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -121,25 +135,28 @@ def reset():
     (work / "rows").write_text(json.dumps(base))
 
 def run(code, *args):
+    for old in work.glob("beta_flags-restore-*.txt"):
+        old.unlink()
     (work / "requests").write_text("")
     script = work / "client.py" if (work / "client.py").exists() else "scripts/beta_flags.py"
     proc = subprocess.run([sys.executable, "-I", script, *args], stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True)
     assert os.environ["ADMIN_API_KEY"] not in proc.stdout
+    ids_only_where_named(proc.stdout)
     assert proc.returncode == code, (proc.returncode, proc.stdout)
     return proc.stdout, [json.loads(line) for line in (work / "requests").read_text().splitlines()]
 
-ID_LINES = ("adm -X PUT", "  removes from the allow-list: ", ": removed from the allow-list: ")
+UUID_PATTERN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
+ID_LINES = ("  removes from the allow-list: ", ": removed from the allow-list: ")
 def ids_only_where_named(out):
-    # A user ID appears only in a restore command or an allow-list removal line, never next to anything else.
-    assert all(any(m in line for m in ID_LINES) for line in out.splitlines() if uid in line), out
+    # A user ID appears only in an allow-list removal line, never next to anything else.
+    assert all(any(m in line for m in ID_LINES) for line in out.splitlines() if UUID_PATTERN.search(line)), out
 
 reset()
 out, reqs = run(0)
 assert [r[:2] for r in reqs] == [["GET", "/v1/admin/flags"], ["GET", "/v1/config"]]
 for phrase in ["privacy 2026-12-17 not in force", "absent, off, unchanged", "not in the beta scope, unchanged"]:
     assert phrase in out
-ids_only_where_named(out)
 lines = out.splitlines()
 i = lines.index("nutrition.enabled: enabled=true rollout=50% allow=1 -> enabled=true rollout=0% allow=0  # off for every account")
 assert lines[i + 1] == "  removes from the allow-list: " + uid
@@ -157,40 +174,120 @@ expected = [(k, dict(enabled=True, rollout_pct=100, allow_user_ids=[uid] if k ==
 expected += [("today.recommendation", dict(enabled=False, rollout_pct=0, allow_user_ids=[])),
              ("nutrition.enabled", dict(enabled=True, rollout_pct=0, allow_user_ids=[]))]
 assert writes == expected, writes
-ids_only_where_named(out)
 assert "nutrition.enabled: removed from the allow-list: " + uid in out.splitlines()
-restores = [shlex.split(line) for line in out.splitlines() if line.startswith("adm ")]
-assert len(restores) == len(writes)
-for command, (key, _) in zip(restores, writes):
-    url = "$API/v1/admin/flags/" + key
-    if key in base:
-        assert command[:5] == ["adm", "-X", "PUT", url, "-d"]
-        assert json.loads(command[5]) == {k: v for k, v in base[key].items() if k != "key"}
-    else:
-        assert command == ["adm", "-X", "DELETE", url]
+
+def journal(out):
+    record, = work.glob("beta_flags-restore-*.txt")
+    assert str(record) in out and "adm -X" not in out
+    assert record.stat().st_mode & 0o777 == 0o600
+    return record.read_text().splitlines()
+
+def test_restore_commands(out, writes):
+    lines = journal(out)
+    assert lines[-1] == "readback matched"
+    assert lines[1:-1:2] == ["applied " + key for key, _ in writes]
+    restores = [shlex.split(line.split(": ", 1)[1]) for line in lines if line.startswith("pending ")]
+    assert len(restores) == len(writes)
+    for command, (key, _) in zip(restores, writes):
+        url = "$API/v1/admin/flags/" + key
+        if key in base:
+            assert command[:5] == ["adm", "-X", "PUT", url, "-d"]
+            assert json.loads(command[5]) == {k: v for k, v in base[key].items() if k != "key"}
+        else:
+            assert command == ["adm", "-X", "DELETE", url]
+
+test_restore_commands(out, writes)
 assert out.rstrip().endswith("beta_flags: 16 changed, 13 unchanged, 0 held")
 out, reqs = run(0, *args)
 assert all(method == "GET" for method, _, _ in reqs)
-reset()
-(work / "fail").touch()
-out, reqs = run(1, *args)
-assert [p.split("/")[-1] for method,p,_ in reqs if method == "PUT"] == on[:3]
-assert all(word in out for word in ["422","synthetic refusal","sleep.planner","already applied: today.strain_target, recovery.checkin"])
-ids_only_where_named(out)
-assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
+
+def test_partial_apply_record():
+    reset()
+    (work / "fail").touch()
+    out, reqs = run(1, *args)
+    assert [p.split("/")[-1] for method,p,_ in reqs if method == "PUT"] == on[:3]
+    assert all(word in out for word in ["422","sleep.planner","already applied: today.strain_target, recovery.checkin"])
+    # The server's reason reaches the owner with the key and the account ID redacted (run() checks the key).
+    assert "synthetic refusal [redacted] [redacted]" in out
+    ids_only_where_named(out)
+    assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
+    assert "refused sleep.planner: 422" in journal(out)
+    assert journal(out)[-1] == "readback mismatched"
+    assert "sleep.planner: expected " in out and "nutrition.enabled: expected " in out
+
+    reset()
+    (work / "drop").touch()
+    out, reqs = run(1, *args)
+    lines = journal(out)
+    assert [line for line in lines if line.startswith("applied ")] == ["applied " + k for k in on[:2]]
+    assert lines[-2:] == ["uncertain sleep.planner", "readback mismatched"]
+    assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
+    (work / "drop").unlink()
+    (work / "fail").unlink()
+    reset()
+    (work / "bad-readback").touch()
+    out, _ = run(1, *args)
+    assert journal(out)[-1] == "readback failed"
+    (work / "bad-readback").unlink()
+
+test_partial_apply_record()
 out, reqs = run(2, "--policy-in-force", "2026-02-30")
 assert not reqs
 
-# A readable config is authoritative, even if an owner supplies a newer date.
-reset()
-(work / "fail").unlink()
-(work / "policy").write_text("2026-12-16")
-out, reqs = run(0, *args)
-assert all(not p.endswith("/recovery.checkin") for _, p, _ in reqs)
-assert "held: privacy 2026-12-17 not in force" in out
-(work / "policy").write_text("2026-12-18")
-out, reqs = run(0, "--apply", "--push", "--design-ryft")
-assert [p for method, p, _ in reqs if method == "PUT"] == ["/v1/admin/flags/recovery.checkin"]
+def test_readback_drift():
+    # Every non-held target is checked, including unchanged and absent rows.
+    other = "00000000-0000-4000-8000-000000000099"
+    for key, fields, detail in [
+        ("nutrition.enabled", {"allow_user_ids": [other]}, "allow=1"),
+        ("sync.gzip", {"rollout_pct": 12}, "rollout=12%"),
+        ("sync.gzip", {"enabled": False}, "got enabled=false"),
+        ("sleep.planner", {"allow_user_ids": [other]}, "allow-list differs"),
+        ("coach.enabled", row("coach.enabled"), "expected absent"),
+    ]:
+        reset()
+        (work / "drift").write_text(json.dumps([key, fields]))
+        out, _ = run(1, *args)
+        assert any(line.startswith(key + ": expected ") and "got " in line and detail in line for line in out.splitlines())
+        assert other not in out
+    reset()
+    rows = json.loads((work / "rows").read_text())
+    rows["sleep.planner"]["allow_user_ids"] = [uid, other]
+    (work / "rows").write_text(json.dumps(rows))
+    (work / "drift").write_text(json.dumps(["sleep.planner", {"allow_user_ids": [other, uid]}]))
+    run(0, *args)
+    (work / "drift").unlink()
+
+test_readback_drift()
+
+def test_checkin_confirmation():
+    for status in (401, 403, 503):
+        reset()
+        (work / "config-status").write_text(str(status))
+        _, reqs = run(int(status == 503), *args)
+        if status == 503:
+            assert all(method == "GET" for method, _, _ in reqs)
+        else:
+            assert any(p.endswith("/recovery.checkin") for method, p, _ in reqs if method == "PUT")
+    (work / "config-status").unlink()
+    reset()
+    (work / "policy").write_text("invalid")
+    _, reqs = run(1, *args)
+    assert all(method == "GET" for method, _, _ in reqs)
+    # The deployed policy may veto the explicit owner confirmation.
+    (work / "policy").write_text("2026-12-16")
+    out, reqs = run(0, *args)
+    assert all(not p.endswith("/recovery.checkin") for _, p, _ in reqs)
+    assert "held: privacy 2026-12-17 not in force" in out and "deployed policy vetoed" in out
+    (work / "policy").write_text("2026-12-18")
+    out, reqs = run(0, "--apply", "--push", "--design-ryft")
+    assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
+    out, reqs = run(0, "--apply", "--policy-in-force", "2026-12-18")
+    assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
+    (work / "policy").write_text("2026-12-17")
+    out, reqs = run(0, *args)
+    assert [p for method, p, _ in reqs if method == "PUT"] == ["/v1/admin/flags/recovery.checkin"]
+
+test_checkin_confirmation()
 
 # Existing off-scope feature rows in D433 have their lists cleared, including at 0%.
 off = """today.recommendation coach.enabled nutrition.recognition nutrition.recognition_memory plus.enabled

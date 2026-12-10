@@ -1,18 +1,20 @@
 ## The beta's flags (2026-12-10, D433)
 
-- **PR.** `ops/beta-flags`
-- **Done.** `scripts/beta_flags.py`: the 29 scoped keys from the scope of 2026-12-10, a read-only preview by default,
-  the apply in order, private restore commands, and other keys untouched. `recovery.checkin` is held until privacy
-  2026-12-17 is in force, `push.enabled` until the owner's device test, `app.design_ryft` until every screen is done.
-  `nutrition.enabled` goes to 0 % with an empty allow-list (owner's amendment, 2026-12-10): off for every account,
-  the owner's three included; the script names the removed user IDs before and after. Job tests for an absent flag,
-  the flag on for no account at all, a 0 % flag and an allow-listed account: the coaching job, the daily briefing,
-  both N2R jobs, the photo dispatch and the guardrail push. `TestBetaFlagsKeepWithdrawalAndErasure`: with the beta's
-  flags, or no flag row at all, declining the meal-photo AI consent and every withdrawal, erasure and export route
-  still work (no route needed a fix).
-- **Open.** A guardrail skipped while `today.recommendation` was off wrote no claim. A redelivery of that day's event
-  after the flag is on is its first send, and it goes under the claim, once (pinned by `TestGuardrailRecommendationRollout`).
-  The wearable worker marks an excluded account's delivery complete after its lease: no partner fetch, no health
-  write.
-- **Deploy.** Nothing to deploy. The owner runs the script after #374 is live: OPERATIONS → Feature flags → The
-  beta's flags.
+- **PR.** #375 (`ops/beta-flags`).
+- **Done.** `scripts/beta_flags.py` previews the 29 scoped keys. Check-in requires the owner to pass
+  `--policy-in-force 2026-12-17`. An older deployed policy vetoes confirmation. A config 401 or 403 leaves
+  it in effect. Push waits for the owner's device test and `app.design_ryft` waits until every screen is done.
+  Apply prints a private 0600 restore-file path and records each pending restore command to disk before its
+  PUT, followed by the applied, refused or uncertain outcome. Readback checks every non-held target, including
+  full allow-lists and absent rows, even after partial failure. A write or verification failure exits 1.
+- **Done.** The empty nutrition rollout covers every account, including the owner's. The webhook acknowledges
+  deliveries without queuing inline measurements or fetch requests while the rollout is empty. A failed
+  flag read returns 503. Workers check each claimed account before fetching or importing and complete excluded
+  jobs. Imports recheck the rollout in the write transaction after any partner fetch. N2R rebuilds check the locked rollout row per account. Guardrail sends and resends check both account
+  flags under the consent and binding holds. Withdrawal, erasure and export tests cover saved data with beta
+  flags and with absent rows.
+- **Open.** Per-account webhook admission during a nonempty rollout requires a migration. A guardrail skipped
+  before its claim can still make its first send on redelivery after enablement, once per period.
+- **Deploy.** Merging #375 deploys the services through `deploy.yml`. Once #374 is live, the owner runs
+  `python3 -I scripts/beta_flags.py` and then `python3 -I scripts/beta_flags.py --apply` with the intended
+  confirmations from OPERATIONS → Feature flags → The beta's flags.

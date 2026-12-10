@@ -269,6 +269,7 @@ func TestN2RLiveRefreshIgnoresCalibrationAnOldPodWrote(t *testing.T) {
 // The tick stamps legacy state it re-tunes; a rebuild clears calibration, watermark and stamp together.
 func TestN2RRecomputeClearsCalibrationStamp(t *testing.T) {
 	st, root, user, policy := r1Account(t, "UTC", "23:00")
+	allowNutritionRollout(t, st, user)
 	ctx := context.Background()
 	seedN2RRecoveryDays(t, root, user, "2026-11-05", 16, "2026-11-15")
 	if _, err := root.Exec(ctx, `UPDATE nutrition.n2r_profiles SET calibrated_half_life_h=6,last_calibrated_day='2026-11-20',

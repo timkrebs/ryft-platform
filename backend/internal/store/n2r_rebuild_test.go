@@ -111,6 +111,7 @@ func n2rRebuildState(t *testing.T, root *pgxpool.Pool, user uuid.UUID) string {
 // rerun gives the same result.
 func TestN2RRecomputeRebuildsCalibration(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
+	allowNutritionRollout(t, st, user)
 	ctx := context.Background()
 	const policy = "2026-10-01"
 	now := utc("2026-11-21T12:00:00Z")
@@ -165,6 +166,7 @@ func TestN2RRecomputeRebuildsCalibration(t *testing.T) {
 // tick locks for every night, so the tick cannot interleave between two rewritten nights.
 func TestN2RRecomputeHoldsAccountLock(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
+	allowNutritionRollout(t, st, user)
 	ctx := context.Background()
 	const policy = "2026-10-01"
 	now := utc("2026-11-21T12:00:00Z")
@@ -296,6 +298,7 @@ func TestN2RNightIncludesCaffeineAfterMidnightBeforeBed(t *testing.T) {
 
 func TestN2RRecomputePreservesOlderVerifiedPairs(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
+	allowNutritionRollout(t, st, user)
 	ctx := context.Background()
 	const policy = "2026-10-01"
 	now := utc("2026-11-30T12:00:00Z") // window starts 1 November

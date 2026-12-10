@@ -295,6 +295,16 @@ func (h *handler) partnerWebhook(kind string) http.HandlerFunc {
 			return
 		}
 		if len(deliveries) > 0 && model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+			// Per-account admission needs a migration: only enqueue_wearable can resolve the private link.
+			all, err := h.st.Flags(ctx)
+			if err != nil {
+				httpx.WriteError(w, http.StatusServiceUnavailable, "wearable rollout unavailable")
+				return
+			}
+			if !nutritionRolloutActive(all) {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 			if err := h.st.EnqueueWearable(ctx, kind, h.beta.PrivacyPolicyVersion, deliveries); err != nil {
 				httpx.WriteError(w, 503, "wearable queue unavailable")
 				return
@@ -323,10 +333,6 @@ func (h *handler) processWearables(ctx context.Context) error {
 	if len(providers) == 0 {
 		return nil
 	}
-	all, err := h.st.Flags(ctx)
-	if err != nil {
-		return errors.New("read wearable rollout")
-	}
 	for range 6 {
 		job, err := h.st.ClaimWearable(ctx, h.coachingNow(), h.beta.PrivacyPolicyVersion, providers)
 		if err != nil {
@@ -334,6 +340,13 @@ func (h *handler) processWearables(ctx context.Context) error {
 		}
 		if job == nil {
 			return nil
+		}
+		all, err := h.st.Flags(ctx)
+		if err != nil {
+			if err := h.st.FinishWearable(ctx, *job, h.coachingNow(), false); err != nil {
+				return errors.New("wearable queue completion failed")
+			}
+			return errors.New("read wearable rollout")
 		}
 		if !flags.Enabled(all, model.FlagNutrition, job.User) {
 			if err := h.st.FinishWearable(ctx, *job, h.coachingNow(), true); err != nil {

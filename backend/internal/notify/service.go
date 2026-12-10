@@ -15,6 +15,7 @@ import (
 	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
@@ -418,6 +419,11 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 				releaseBinding()
 				hold, enabled, err := s.CoachStore.HoldGuardedPushBinding(ctx, r.ID, t, gate.grant, func() error {
 					if !gate.mayGo() {
+						return errGated
+					}
+					return nil
+				}, func(all []model.FeatureFlag) error {
+					if !flags.Enabled(all, model.FlagNutrition, r.ID) || !flags.Enabled(all, model.FlagTodayRecommendation, r.ID) {
 						return errGated
 					}
 					return nil

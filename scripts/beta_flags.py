@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 from typing import NamedTuple, Optional
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -93,9 +94,9 @@ def flag_bodies(rows):
     return result
 
 
-def plan(before: list[dict], policy_in_force: str, options) -> list[Change]:
+def plan(before: list[dict], policy_in_force: bool, options) -> list[Change]:
     rows = flag_bodies(before)
-    ready = {"policy": bool(policy_in_force and policy_date(policy_in_force) >= "2026-12-17"),
+    ready = {"policy": policy_in_force,
              "push": options.push, "design": options.design_ryft}
     changes = []
     for key, target in SCOPE.items():
@@ -144,6 +145,49 @@ def removed(c):
     return [u for u in (c.before or {}).get("allow_user_ids", []) if u not in keep]
 
 
+def record(file, line):
+    print(line, file=file)
+    file.flush()
+    os.fsync(file.fileno())
+
+
+def restore_command(c):
+    url = f'"$API{FLAGS}/{c.key}"'
+    if c.before is None:
+        return f"adm -X DELETE {url}"
+    return f"adm -X PUT {url} -d '{json.dumps(c.before)}'"
+
+
+def verify(changes, after, applied):
+    verified = True
+    print("After")
+    for key in dict.fromkeys([*SCOPE, *sorted(after)]):
+        print(f"{key}: {state(after.get(key))}")
+    for c in changes:
+        if c.held or c.key not in SCOPE:
+            continue
+        expected, got = c.after, after.get(c.key)
+        detail = ""
+        if expected is None or got is None:
+            matches = expected is got
+        else:
+            lists_match = set(expected["allow_user_ids"]) == set(got["allow_user_ids"])
+            matches = (expected["enabled"] == got["enabled"] and expected["rollout_pct"] == got["rollout_pct"]
+                       and lists_match)
+            if not lists_match and len(expected["allow_user_ids"]) == len(got["allow_user_ids"]):
+                detail = " (allow-list differs)"
+        if not matches:
+            print(f"{c.key}: expected {state(expected)}, got {state(got)}{detail}")
+            verified = False
+        if c.key in applied and removed(c):
+            listed = set((got or {}).get("allow_user_ids", []))
+            gone = [u for u in removed(c) if u not in listed]
+            still = [u for u in removed(c) if u in listed]
+            print(f"{c.key}: removed from the allow-list: {', '.join(gone) or 'none'}"
+                  + (f"; still listed: {', '.join(still)}" if still else ""))
+    return verified
+
+
 def run(options):
     api = os.getenv("API", "https://api.ryftlab.de").rstrip("/")
     # The admin key travels in a header: plain http only to this machine.
@@ -165,7 +209,6 @@ def run(options):
             with opener.open(req, timeout=30) as response:
                 if body is None:
                     return json.load(response)
-                response.read()
         except HTTPError as err:
             with err:
                 raw = err.read().decode("utf-8", "replace")
@@ -173,21 +216,23 @@ def run(options):
                 message = json.loads(raw)["error"]
             except (TypeError, ValueError, KeyError):
                 message = raw
+            # The reason helps the owner; the key and any account ID are redacted from it.
             message = UUID_PATTERN.sub("[redacted]", str(message).replace(secret, "[redacted]"))
             raise RequestFailed(path, err.code, " ".join(message.splitlines())) from None
         except (URLError, HTTPException, OSError):
             raise RequestFailed(path, "request failed", "(connection error)") from None
 
     before = request(FLAGS)
+    confirmed = options.policy_in_force == "2026-12-17"
     try:
-        policy = policy_date(request("/v1/config")["privacy_policy_version"])
+        deployed = policy_date(request("/v1/config")["privacy_policy_version"])
+        if deployed < "2026-12-17":
+            print("recovery.checkin: deployed policy vetoed release")
+            confirmed = False
     except RequestFailed as err:
         if err.status not in (401, 403):
             raise
-        policy = options.policy_in_force
-        if not policy:
-            print("User config requires authentication. Supply --policy-in-force to confirm the deployed policy.")
-    changes = plan(before, policy or "", options)
+    changes = plan(before, confirmed, options)
     print("Plan (before -> target)")
     for c in changes:
         reason = "held: " + c.reason if c.held else c.reason
@@ -199,37 +244,33 @@ def run(options):
     changed = len(writes)
     failed = False
     if options.apply:
-        print("Private restore commands (use only for applied keys)")
-        for c in writes:
-            url = f'"$API{FLAGS}/{c.key}"'
-            if c.before is None:
-                print(f"adm -X DELETE {url}")
-            else:
-                print(f"adm -X PUT {url} -d '{json.dumps(c.before)}'")
-        sys.stdout.flush()
-        applied = []
-        try:
+        fd, path = tempfile.mkstemp(prefix="beta_flags-restore-", suffix=".txt")
+        with os.fdopen(fd, "w") as file:
+            print(f"Private restore file: {path}", flush=True)
+            applied = []
             for c in writes:
-                request(f"{FLAGS}/{c.key}", c.after)
+                record(file, f"pending {c.key}: {restore_command(c)}")
+                try:
+                    request(f"{FLAGS}/{c.key}", c.after)
+                except RequestFailed as err:
+                    outcome = f"refused {c.key}: {err.status}" if isinstance(err.status, int) else f"uncertain {c.key}"
+                    record(file, outcome)
+                    print(f"beta_flags: {err}", file=sys.stderr)
+                    print("already applied:", ", ".join(applied) or "none", flush=True)
+                    failed = True
+                    break
+                record(file, f"applied {c.key}")
                 applied.append(c.key)
-        except RequestFailed as err:
-            print(f"beta_flags: {err}", file=sys.stderr)
-            print("already applied:", ", ".join(applied) or "none", flush=True)
-            failed = True
-        changed = len(applied)
-        after = flag_bodies(request(FLAGS))
-        print("After")
-        for key in dict.fromkeys([*SCOPE, *sorted(after)]):
-            print(f"{key}: {state(after.get(key))}")
-        for c in writes:
-            if c.key in applied and removed(c):
-                listed = set((after.get(c.key) or {}).get("allow_user_ids", []))
-                gone = [u for u in removed(c) if u not in listed]
-                still = [u for u in removed(c) if u in listed]
-                failed = failed or bool(still)
-                print(f"{c.key}: removed from the allow-list: {', '.join(gone) or 'none'}"
-                      + (f"; still listed: {', '.join(still)}" if still else ""))
-    unchanged = len(SCOPE) - changed - held
+            try:
+                after = flag_bodies(request(FLAGS))
+            except (RequestFailed, ValueError, KeyError, TypeError, OSError):
+                record(file, "readback failed")
+                raise
+            verified = verify(changes, after, applied)
+            record(file, "readback matched" if verified else "readback mismatched")
+            failed = failed or not verified
+            changed = len(applied)
+    unchanged = len(SCOPE) - len(writes) - held
     print(f"beta_flags: {changed} changed, {unchanged} unchanged, {held} held")
     # A held row is the expected state until its condition holds (push waits for the device test): not a failure.
     return int(failed)

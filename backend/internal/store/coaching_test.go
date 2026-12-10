@@ -203,6 +203,7 @@ func TestCoachingGoalProfileConcurrentCreate(t *testing.T) {
 
 func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	st, root, athlete, other := nutritionTestStore(t)
+	allowNutritionRollout(t, st, athlete)
 	ctx := context.Background()
 	const policy = "2026-10-26"
 	now := time.Date(2026, 11, 24, 19, 30, 0, 0, time.UTC)

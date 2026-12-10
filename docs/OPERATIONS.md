@@ -4521,10 +4521,10 @@ gcloud run jobs execute n2r-recompute --region=$R --project=$P --wait
 gcloud run jobs delete n2r-recompute --region=$R --project=$P --quiet
 ```
 
-Look for `n2r recomputed` with `user_id` and `nights` for each eligible account, then `n2r recompute done`
-with `accounts`, `nights`, `no_consent`, `failed` and `n2r_version`. An enrolled account without a consent to the
-policy in force is skipped (`n2r recompute skipped, no consent`) and counted in `no_consent`: after a new privacy
-version, run the job again (create, execute, delete) once those accounts have consented. If an account fails, the job exits 1. Retry the execution
+Look for `n2r recompute done` with the aggregate `accounts`, `nights`, `no_consent`, `failed` and
+`n2r_version`. Each account must still be in the rollout when its rebuild transaction starts. An enrolled
+account in the rollout without current consent counts toward `no_consent`. After a new privacy version,
+run the job again (create, execute, delete) once those accounts have consented. If an account fails, the job exits 1. Retry the execution
 before deleting the job. A failed account is rolled back whole; a retry rebuilds it from the same reset and gives
 the same result.
 
@@ -5852,8 +5852,7 @@ export API=https://api.ryftlab.de
 V=$(sed -n 's/.*name: admin-api-key, key: "\([0-9]*\)".*/\1/p' deploy/run/api.yaml)
 ADMIN_API_KEY=$(gcloud secrets versions access "$V" --secret=admin-api-key --project=ryftlab-prod) && export ADMIN_API_KEY
 python3 -I scripts/beta_flags.py
-restore=$(mktemp "$HOME/beta-flags-XXXXXX")
-python3 -I scripts/beta_flags.py --apply > "$restore"
+python3 -I scripts/beta_flags.py --apply
 ```
 
 The preview makes only GET requests. It shows every scoped key, including missing rows, and
@@ -5866,26 +5865,33 @@ nutrition.enabled: enabled=true rollout=0% allow=3 -> enabled=true rollout=0% al
 activities.manual: absent -> absent  # absent, off, unchanged
 ```
 
-`nutrition.enabled` goes to 0 % with an empty allow-list: off for every account, the owner's own included
-(owner, 2026-12-10, D433). The preview names the user IDs that each key's change takes off its allow-list,
-and only the IDs. After an apply, the script names them again under the after state, and it exits 1 if one
-is still listed.
+`nutrition.enabled` goes to 0 % with an empty allow-list for every account, including the owner's.
+While this rollout is empty, the relay webhook answers 200 and queues nothing, including inline
+measurements. A rollout read failure returns 503. During an active rollout the worker checks the
+account after each claim and drops excluded jobs before fetching. The import transaction checks again
+after a fetch. If the account was removed in the meantime, only the scrubbed lease is committed.
 
-`GET /v1/config` requires a user bearer in production. Without a confirmed version,
-the script holds `recovery.checkin`. Once privacy 2026-12-17 or later is published and in force
-on the deployed API, pass the confirmed date with `--policy-in-force YYYY-MM-DD` on both runs.
-Add `--push` only after the owner's device test of the five morning cases and `--design-ryft`
-once every screen is done. Until then the script preserves those rows, including the global
-push kill switch.
+Pass `--policy-in-force 2026-12-17` on both preview and apply only when the owner confirms that
+policy is in force. Any other date or an omitted argument holds `recovery.checkin`. A readable
+`GET /v1/config` can veto confirmation if its policy is older. A 401 or 403 leaves the owner's
+confirmation in effect. Other errors and invalid versions abort before writes.
+Add `--push` after the owner's device test of the five morning cases and `--design-ryft` once
+every screen is done.
 
-An apply writes the eligible changes in order and exits 0; a held key is expected until its condition
-holds (`tail -1 "$restore"` shows `beta_flags: <n> changed, <m> unchanged, <k> held`). A failed PUT stops
-further writes, lists the keys already applied and exits 1. The
-private file named by `$restore` in your home directory contains the restore commands and the removed
-allow-list IDs. Keep it, and the preview's output, out of tickets and shared logs. To roll back, run the printed restore lines for
-the keys actually applied using the same `API` and `adm`. Check the live row before restoring
-a request whose connection failed, since its outcome can be uncertain. Run `unset ADMIN_API_KEY`
-when finished.
+Apply prints the path of a private restore file (mode 0600, in `TMPDIR` when set) before its first
+PUT. Each `pending <key>` entry contains the restore command and is flushed to disk before the
+request. The next entry records `applied`, `refused` with the HTTP status, or `uncertain` for a
+connection failure. A failed PUT stops subsequent writes. Keep the file and console output private.
+The file can contain original allow-lists, and the console names accounts on the removal lines.
+
+After the last PUT, including a partial apply, the script reads back every non-held scoped key.
+It checks presence, enabled state, percentage and full allow-list membership. A mismatch prints
+the key and the expected and observed states. The restore file ends with the readback result.
+Exit 0 means the eligible plan was verified. A failed write, failed readback or mismatch exits 1.
+
+To roll back confirmed writes, run the commands from their `pending` entries using the same
+`API` and `adm` helper. Check live state before acting on an `uncertain` entry or a `pending`
+entry with no outcome after an interruption. Run `unset ADMIN_API_KEY` when finished.
 
 ## Push (APNs)
 

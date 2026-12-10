@@ -62,9 +62,13 @@ type coachPushData struct {
 	period            *guardrailPeriod             // nil: none
 	observed          []store.GuardrailObservation // every observation, in order
 	onGuardedStep     func(string)
+	rolloutRead       func() ([]model.FeatureFlag, error)
 }
 
 func (f *coachPushData) Flags(context.Context) ([]model.FeatureFlag, error) {
+	if f.rolloutRead != nil {
+		return f.rolloutRead()
+	}
 	out := []model.FeatureFlag{}
 	for _, name := range []string{model.FlagNutrition, model.FlagTodayRecommendation} {
 		out = append(out, model.FeatureFlag{Key: name, Enabled: true, AllowUserIDs: []uuid.UUID{f.user.ID}})
@@ -79,7 +83,7 @@ func (f *coachPushData) HealthGrantCurrent(_ context.Context, _ uuid.UUID, grant
 }
 
 func (f *coachPushData) HoldGuardedPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken,
-	grant *model.Consent, afterGrant func() error) (func(), bool, error) {
+	grant *model.Consent, afterGrant func() error, checkRollout func([]model.FeatureFlag) error) (func(), bool, error) {
 	current, err := f.HealthGrantCurrent(ctx, user, grant)
 	if err != nil {
 		return nil, false, err
@@ -111,6 +115,14 @@ func (f *coachPushData) HoldGuardedPushBinding(ctx context.Context, user uuid.UU
 		return nil, false, err
 	}
 	step("flag")
+	rollout, readErr := f.Flags(ctx)
+	if readErr != nil {
+		rollout = nil
+	}
+	if err := checkRollout(rollout); err != nil {
+		release()
+		return nil, false, err
+	}
 	all, err := f.claims.Flags(ctx)
 	if err != nil {
 		release()
@@ -444,5 +456,44 @@ func TestGuardrailRecommendationRollout(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestGuardrailRechecksRolloutAtWrite(t *testing.T) {
+	for _, key := range []string{model.FlagNutrition, model.FlagTodayRecommendation, "read error"} {
+		for _, when := range []string{"after claim", "before resend"} {
+			t.Run(key+"/"+when, func(t *testing.T) {
+				now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+				s, base, ap := quietNightRig(&now)
+				all, _ := base.Flags(t.Context())
+				closeGate := func() {
+					base.rolloutRead = func() ([]model.FeatureFlag, error) {
+						if key == "read error" {
+							return nil, errors.New("unavailable")
+						}
+						fresh := append([]model.FeatureFlag(nil), all...)
+						for i := range fresh {
+							if fresh[i].Key == key {
+								fresh[i].AllowUserIDs = nil
+							}
+						}
+						return fresh, nil
+					}
+				}
+				st := &afterGuardrailClaimStore{coachPushData: base}
+				s.CoachStore = st
+				want := 0
+				if when == "after claim" {
+					st.afterClaim = closeGate
+				} else {
+					want = 1
+					s.apns = &expiringSender{fakeAPNs: ap, during: closeGate}
+				}
+				err := s.guardrailDelivery(t.Context(), model.ScoredEvent{UserID: base.user.ID, Day: now.Format(time.DateOnly)}, all)
+				if err != nil || !st.claimed || len(guardrailAlerts(ap)) != want || base.period != nil {
+					t.Fatalf("claimed=%t writes=%d want=%d period released=%t err=%v", st.claimed, len(guardrailAlerts(ap)), want, base.period == nil, err)
+				}
+			})
+		}
 	}
 }

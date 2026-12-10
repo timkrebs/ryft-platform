@@ -241,6 +241,7 @@ func r1StartRecompute(st *Store, user uuid.UUID, now time.Time, policy string) <
 // The rebuild takes the account's apply lock (the lock GrantConsent and RevokeConsent take) before anything else.
 func TestR1RecomputeWaitsForAccountApplyLock(t *testing.T) {
 	st, root, user, policy := r1Account(t, "UTC", "23:00")
+	allowNutritionRollout(t, st, user)
 	ctx := context.Background()
 	seedN2RRecoveryDays(t, root, user, "2026-11-05", 16, "2026-11-15")
 	held, err := root.Begin(ctx)
@@ -270,6 +271,7 @@ func TestR1RecomputeWaitsForAccountApplyLock(t *testing.T) {
 // replays every night.
 func TestR1GrantWaitsForRebuild(t *testing.T) {
 	st, root, user, policy := r1Account(t, "UTC", "23:00")
+	allowNutritionRollout(t, st, user)
 	ctx := context.Background()
 	seedN2RRecoveryDays(t, root, user, "2026-11-05", 16, "2026-11-15")
 	held, err := root.Begin(ctx)
