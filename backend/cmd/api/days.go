@@ -162,7 +162,7 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		}
 	}
 	if targetOn {
-		return h.withStrainTarget(r, rows, ratingsOn, inputs, firstSessionDay)
+		return h.withStrainTarget(r, rows, todayOn, ratingsOn, inputs, firstSessionDay)
 	}
 	return nil
 }

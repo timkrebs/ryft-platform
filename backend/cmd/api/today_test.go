@@ -205,16 +205,39 @@ func TestDailyScoreStrainTargetGate(t *testing.T) {
 	setStrainTargetFlag(t, rr.st, user)
 	check(true, true)
 
-	// A stored sick period cannot hide the target while the coach is off.
-	if _, err := rr.pool.Exec(t.Context(), `INSERT INTO athlete_status_periods (user_id,status,from_date)
-		VALUES ($1,'sick',$2::date)`, user, day); err != nil {
-		t.Fatal(err)
-	}
 	setTodayFlag(t, rr.st, false, user)
 	check(true, false)
 	resp := rr.do(user, http.MethodGet, coachBriefPath, nil)
 	if resp.Code != http.StatusNotFound || errorCode(t, resp.Body.Bytes()) != "" {
 		t.Fatalf("target-only coach brief: %d %s", resp.Code, resp.Body)
+	}
+
+	// The kill switch: enabled false with the account allow-listed is off.
+	if _, _, err := rr.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagTodayStrainTarget,
+		Enabled: false, RolloutPct: 100, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	check(false, false)
+	setStrainTargetFlag(t, rr.st, user)
+
+	// A stored sick period still hides the target once the coach is off (class 7: turning
+	// today.recommendation off does not reopen what the status closed); athlete_status stays unserved.
+	if _, err := rr.pool.Exec(t.Context(), `INSERT INTO athlete_status_periods (user_id,status,from_date)
+		VALUES ($1,'sick',$2::date)`, user, day); err != nil {
+		t.Fatal(err)
+	}
+	var detail model.DayDetail
+	rr.call(user, http.MethodGet, "/v1/days/"+day, nil, http.StatusOK, &detail)
+	var days []model.DailyScore
+	rr.call(user, http.MethodGet, "/v1/days?from="+day+"&to="+day, nil, http.StatusOK, &days)
+	if len(days) != 1 {
+		t.Fatalf("got %d scores, want one", len(days))
+	}
+	for _, score := range []model.DailyScore{detail.Score, days[0]} {
+		if score.StrainTarget != nil || score.AthleteStatus != nil || score.SleepRegularity != nil {
+			t.Errorf("sick day with the coach off: target %+v, status %v, regularity %v",
+				score.StrainTarget, score.AthleteStatus, score.SleepRegularity)
+		}
 	}
 }
 

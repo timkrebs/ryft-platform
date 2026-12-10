@@ -47,21 +47,35 @@ func (h *handler) withTodayRecommendation(r *http.Request, rows []model.DailySco
 	return nil
 }
 
-func (h *handler) withStrainTarget(r *http.Request, rows []model.DailyScore, checkinsOn bool,
+// withStrainTarget attaches today.strain_target's field (D433). A day with a status other than normal gets no
+// target whatever today.recommendation says: with that flag on, withTodayRecommendation has set athlete_status;
+// with it off, the consented periods are read here only to hide the target and athlete_status stays null, so turning
+// the coach off never shows a target on a day the user marked as sick, injured, travelling or on a break.
+func (h *handler) withStrainTarget(r *http.Request, rows []model.DailyScore, statusServed, checkinsOn bool,
 	loads map[string]scoring.TrainingLoadDay, firstSessionDay string) error {
 	ctx, user := r.Context(), userOf(r).ID
+	from, to := rows[0].Day, rows[len(rows)-1].Day
 	var checkins map[string]int
 	if checkinsOn {
 		var err error
-		from, to := rows[0].Day, rows[len(rows)-1].Day
 		checkins, err = h.st.CurrentCheckinRecoveries(ctx, user, from, to, scoring.CheckinRecoveryWithoutN2R)
 		if err != nil {
+			return err
+		}
+	}
+	var hidden []model.StatusPeriod
+	if !statusServed {
+		var err error
+		if hidden, err = h.effectiveStatusPeriods(r, from, to); err != nil {
 			return err
 		}
 	}
 	for i := range rows {
 		d := &rows[i]
 		if d.AthleteStatus != nil {
+			continue
+		}
+		if p := model.StatusOn(hidden, d.Day); p != nil && p.Status != model.StatusNormal {
 			continue
 		}
 		recovery, source, ok := coach.TargetRecovery(*d, checkins)
