@@ -406,7 +406,7 @@ func TestNewCoachingVersionSeeds(t *testing.T) {
 		t.Fatalf("coaching version = %q", coachingModelVersion)
 	}
 	for _, version := range []string{"1.2.0", "1.3.0"} {
-		if got := latestFrozenTDEE(map[string]frozenCoachDay{"2026-11-18": {tdee: 2600, version: version}}, civilDay("2026-11-19")); got != 2600 {
+		if got := latestFrozenTDEE(map[string]frozenCoachDay{"2026-11-18": {tdee: 2600, version: version}}, civilDay("2026-11-19"), false); got != 2600 {
 			t.Fatalf("version %s gave forecast %g", version, got)
 		}
 	}

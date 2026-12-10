@@ -1103,9 +1103,23 @@ Coaching 1.2.0 uses the workout evidence in D355 and the race-day floor in D356.
 from the current health-processing consent. Only versions named in `model.NamesSexInCoaching`, coaching's own
 list, admit profile sex; a version naming sex for Strain only does not (D375). The `unspecified` path uses the −78
 Mifflin–St Jeor offset, midpoint heart-rate coefficients and the existing unspecified availability thresholds
-(D357). The list is empty, so every account uses that path. Only a frozen expenditure from coaching 1.2.0 seeds a new
-forecast's learned expenditure; older rows (possibly sex-shaped) fall back to the prior, while frozen plans are
+(D357). The list's first entry is 2026-12-17 (D432): an account consenting to it plans with its profile sex, every
+other account on that path. Only a frozen expenditure from coaching 1.2.0 or 1.3.0 (`seedingModelVersions`) seeds a
+new forecast's learned expenditure; older rows (possibly sex-shaped) fall back to the prior, while frozen plans are
 still served as shown (D375).
+
+**Sex use on frozen estimates** (D375, D432). The model version stays 1.3.0 whether or not a capture used the profile
+sex, so the row records it: `daily_energy_states.plan` carries `sex_adjusted: true` when the day's estimate
+(`tdee_kcal`, `projected_kcal`, the plans) planned with male or female, which happens only under a grant whose
+version `model.NamesSexInCoaching` names while the serving policy names it too. A neutral row omits the key, and a
+row without it reads as neutral (nothing captured before 2026-12-17 was in force could use sex). A sex-adjusted row
+seeds the learned expenditure (in the window and past it) and counts as a forecast in the evaluation's weight
+residual only for a computation that uses the sex too. For any other computation it is passed over, as if it did not
+exist: no grant, a withdrawn one, a grant to a version that does not name the use, a serving policy that does not
+name it (a rollback) or an unspecified profile. Such a computation then seeds from the latest neutral row, or from
+the prior. A neutral row seeds both kinds of computation, because it holds less than a covered computation may use.
+A row re-captured for a past day keeps the mark when it restores a sex-adjusted plan. No existing row moves: none
+carries the key.
 
 1. Maintenance `M = Base + 0.72 × NetExercise`. Base is the estimated expenditure without the exercise contribution.
    Until a workout is measured on the day, `NetExercise` is the planned session's projected exercise, from before

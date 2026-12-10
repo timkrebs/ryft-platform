@@ -89,7 +89,11 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		// gate, are the same whatever the status; a reader picks the variant per date (frozenPlan). The evaluation's
 		// adherence is therefore measured against the status-independent plan.
 		protectiveOff := state.Protective
-		saved := frozenPlan{CoachingPlan: state.Plan, Protective: &protectiveOff, Fit: state.Fit, ProtectiveFit: state.ProtectiveFit}
+		// The row records whether its estimate used the profile sex (loadCoaching under the grant's
+		// model.NamesSexInCoaching), so a later computation without that coverage never seeds from it (D375, D432).
+		// The live read below is the same grant in the same snapshot, so it decides the same.
+		saved := frozenPlan{CoachingPlan: state.Plan, Protective: &protectiveOff, Fit: state.Fit, ProtectiveFit: state.ProtectiveFit,
+			SexAdjusted: state.sexAdjusted}
 		on, err := recoveryOn(ctx, tx, user)
 		if err != nil {
 			return err
