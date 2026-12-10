@@ -5871,30 +5871,36 @@ measurements. A rollout read failure returns 503. During an active rollout the w
 account after each claim and drops excluded jobs before fetching. The import transaction checks again
 after a fetch. If the account was removed in the meantime, only the scrubbed lease is committed.
 
-Pass `--policy-in-force 2026-12-17` on both preview and apply only when the owner confirms that
-policy is in force. The script holds `recovery.checkin` before that local date, or if the argument
-is missing or names another date. A readable `GET /v1/config` vetoes confirmation if its policy
-is older. A 401 or 403 leaves the calendar and owner checks in effect. Other errors and invalid
-versions abort before writes.
+Pass `--policy-in-force YYYY-MM-DD` on both preview and apply when the owner confirms that policy
+is in force. To release `recovery.checkin`, the date must be on or after 2026-12-17 and must have
+arrived on the local calendar. Omitting the argument holds check-in. If `GET /v1/config` is readable,
+its `privacy_policy_version` must match the supplied date. A 401 or 403 leaves the calendar and
+owner checks in effect. Other errors and invalid versions abort before writes.
 Add `--push` after the owner's device test of the five morning cases and `--design-ryft` once
 every screen is done.
 
 Apply prints the path of a private restore file (mode 0600, in `TMPDIR` when set) before its first
 PUT. Each `pending <key>` entry contains the restore command and is flushed to disk before the
-request. The next entry records `applied`, `refused` with the HTTP status, or `uncertain` for a
-connection failure. A failed PUT stops subsequent writes. Keep the file and console output private.
+request. A successful PUT records `applied`. A 4xx other than 408, 409 or 429 records
+`refused <key>: <status>`. Other HTTP failures, including 5xx, 408, 409 and 429, record
+`uncertain <key>: <status>`. A timeout or lost connection records `uncertain <key>: connection error`.
+A failed PUT stops subsequent writes. Keep the file and console output private.
 The file can contain original allow-lists, and the console names accounts on the removal lines.
 
 An N2R recompute holds the `nutrition.enabled` row `FOR SHARE` for up to two minutes per account. If the admin PUT times out waiting for that lock, the script records `uncertain` and readback reports a mismatch while the old value is visible. The PUT may still commit. Rerun the dry run to see the final state.
 
 After the last PUT, including a partial apply, the script reads back every non-held scoped key.
 It checks presence, enabled state, percentage and full allow-list membership. A mismatch prints
-the key and the expected and observed states. The restore file ends with the readback result.
+the key and the expected and observed states. After readback, both the console and the restore file
+list every key to restore on one line, for example `restore: run the pending entries for: a, b`.
+This includes all applied keys and any uncertain key whose state differs from its original value.
+The summary counts that key as uncertain. If readback shows its old value, the console says so
+and counts it as not applied. When the restore list is empty, the guidance line is omitted.
 Exit 0 means the eligible plan was verified. A failed write, failed readback or mismatch exits 1.
 
-To roll back confirmed writes, run the commands from their `pending` entries using the same
-`API` and `adm` helper. Check live state before acting on an `uncertain` entry or a `pending`
-entry with no outcome after an interruption. Run `unset ADMIN_API_KEY` when finished.
+To roll back, run the `pending` commands for the listed keys using the same `API` and `adm` helper.
+If readback failed or a run was interrupted, check live state against the private restore file
+before restoring an uncertain or unfinished write. Run `unset ADMIN_API_KEY` when finished.
 
 ## Push (APNs)
 

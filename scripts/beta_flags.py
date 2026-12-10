@@ -159,6 +159,13 @@ def restore_command(c):
     return f"adm -X PUT {url} -d '{json.dumps(c.before)}'"
 
 
+def same_flag(left, right):
+    if left is None or right is None:
+        return left is right
+    return (left["enabled"] == right["enabled"] and left["rollout_pct"] == right["rollout_pct"]
+            and set(left["allow_user_ids"]) == set(right["allow_user_ids"]))
+
+
 def verify(changes, after, applied):
     verified = True
     print("After")
@@ -168,16 +175,12 @@ def verify(changes, after, applied):
         if c.held or c.key not in SCOPE:
             continue
         expected, got = c.after, after.get(c.key)
-        detail = ""
-        if expected is None or got is None:
-            matches = expected is got
-        else:
-            lists_match = set(expected["allow_user_ids"]) == set(got["allow_user_ids"])
-            matches = (expected["enabled"] == got["enabled"] and expected["rollout_pct"] == got["rollout_pct"]
-                       and lists_match)
-            if not lists_match and len(expected["allow_user_ids"]) == len(got["allow_user_ids"]):
+        if not same_flag(expected, got):
+            detail = ""
+            if (expected is not None and got is not None
+                    and len(expected["allow_user_ids"]) == len(got["allow_user_ids"])
+                    and set(expected["allow_user_ids"]) != set(got["allow_user_ids"])):
                 detail = " (allow-list differs)"
-        if not matches:
             print(f"{c.key}: expected {state(expected)}, got {state(got)}{detail}")
             verified = False
         if c.key in applied and removed(c):
@@ -212,7 +215,10 @@ def run(options):
                     return json.load(response)
         except HTTPError as err:
             with err:
-                raw = err.read().decode("utf-8", "replace")
+                try:
+                    raw = err.read().decode("utf-8", "replace")
+                except (HTTPException, OSError):
+                    raw = "response body unavailable"
             try:
                 message = json.loads(raw)["error"]
             except (TypeError, ValueError, KeyError):
@@ -224,13 +230,14 @@ def run(options):
             raise RequestFailed(path, "request failed", "(connection error)") from None
 
     before = request(FLAGS)
-    confirmed = options.policy_in_force == CHECKIN_POLICY
-    if date.today() < date.fromisoformat(CHECKIN_POLICY):
+    today = date.today().isoformat()
+    policy = options.policy_in_force
+    confirmed = policy is not None and CHECKIN_POLICY <= policy <= today
+    if today < CHECKIN_POLICY:
         print("recovery.checkin: calendar vetoed release")
-        confirmed = False
     try:
         deployed = policy_date(request("/v1/config")["privacy_policy_version"])
-        if deployed < CHECKIN_POLICY:
+        if policy is not None and deployed != policy:
             print("recovery.checkin: deployed policy vetoed release")
             confirmed = False
     except RequestFailed as err:
@@ -253,16 +260,18 @@ def run(options):
         with os.fdopen(fd, "w") as file:
             print(f"Private restore file: {path}", flush=True)
             applied = []
+            uncertain_write = None
             for c in writes:
                 record(file, f"pending {c.key}: {restore_command(c)}")
                 try:
                     request(f"{FLAGS}/{c.key}", c.after)
                 except RequestFailed as err:
-                    if isinstance(err.status, int):
+                    if isinstance(err.status, int) and 400 <= err.status < 500 and err.status not in (408, 409, 429):
                         outcome = f"refused {c.key}: {err.status}"
                     else:
-                        outcome = f"uncertain {c.key}"
-                        uncertain = 1
+                        reason = err.status if isinstance(err.status, int) else "connection error"
+                        outcome = f"uncertain {c.key}: {reason}"
+                        uncertain_write = c
                     record(file, outcome)
                     print(f"beta_flags: {err}", file=sys.stderr)
                     print("already applied:", ", ".join(applied) or "none", flush=True)
@@ -277,6 +286,17 @@ def run(options):
                 raise
             verified = verify(changes, after, applied)
             record(file, "readback matched" if verified else "readback mismatched")
+            restore = applied.copy()
+            if uncertain_write is not None:
+                if same_flag(uncertain_write.before, after.get(uncertain_write.key)):
+                    print(f"{uncertain_write.key}: uncertain, readback shows the old value")
+                else:
+                    uncertain = 1
+                    restore.append(uncertain_write.key)
+            if restore:
+                guidance = "restore: run the pending entries for: " + ", ".join(restore)
+                record(file, guidance)
+                print(guidance)
             failed = failed or not verified
             changed = len(applied)
     unchanged = len(SCOPE) - len(writes) - held

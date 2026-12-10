@@ -584,6 +584,19 @@ func TestGuardedPushBindingKeepsAConnectionForNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 	acquire(flagCtx, true)()
+	t.Run("rollout read error", func(t *testing.T) {
+		if _, err := pool.Exec(t.Context(), `REVOKE SELECT ON feature_flags FROM ryft_notify`); err != nil {
+			t.Fatal(err)
+		}
+		release, _, err := ns.HoldGuardedPushBinding(t.Context(), user, loaded, subject.Consent, func() error { return nil }, checkRollout)
+		if release != nil {
+			release()
+			t.Fatal("failed rollout read returned a binding hold")
+		}
+		if !errors.Is(err, ErrRolloutRead) {
+			t.Fatalf("want ErrRolloutRead, got %v", err)
+		}
+	})
 }
 
 func TestPushBindingSlotCapacity(t *testing.T) {

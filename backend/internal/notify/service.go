@@ -434,7 +434,7 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 					return nil, err
 				case errors.Is(err, errGated):
 					return nil, err
-				case errors.Is(err, store.ErrPushFlagRead):
+				case errors.Is(err, store.ErrPushFlagRead), errors.Is(err, store.ErrRolloutRead):
 					return nil, s.pushFlagResult(ctx, category, false, err)
 				case err != nil:
 					return nil, pushBindingError(err)
@@ -471,7 +471,7 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 					stopped = true // the transport's gate held this send: it is not asked again
 				}
 				if gate != nil && (errors.Is(err, errPushDisabled) || errors.Is(err, errPushFlagRead)) {
-					stopped = true // the kill switch stops the rest of the delivery (D416)
+					stopped = true // a disabled push flag or a failed flag read stops the delivery
 				}
 			}
 		}

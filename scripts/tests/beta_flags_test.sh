@@ -55,13 +55,18 @@ class Flags(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             if (work / "fail").exists() and key == "sleep.planner":
-                status = 422
+                status = int((work / "fail").read_text())
                 result = {"error": "synthetic refusal " + os.environ["ADMIN_API_KEY"] + " 00000000-0000-4000-8000-000000000001"}
             else:
                 status = 200 if key in rows else 201
                 rows[key] = result = dict(body, key=key)
                 (work / "rows").write_text(json.dumps(rows))
+                if key == "sleep.planner" and (work / "gateway-timeout").exists():
+                    status, result = 504, {"error": "gateway timeout"}
         self.send_response(status)
+        if status == 504:
+            # The gateway can also lose the body after sending the HTTP status.
+            self.send_header("Content-Length", str(len(json.dumps(result).encode()) + 1))
         self.end_headers()
         self.wfile.write(json.dumps(result).encode())
 
@@ -200,8 +205,10 @@ def journal(out):
 
 def test_restore_commands(out, writes):
     lines = journal(out)
-    assert lines[-1] == "readback matched"
-    assert lines[1:-1:2] == ["applied " + key for key, _ in writes]
+    guidance = "restore: run the pending entries for: " + ", ".join(key for key, _ in writes)
+    assert lines[-2:] == ["readback matched", guidance]
+    assert guidance in out.splitlines()
+    assert lines[1:-2:2] == ["applied " + key for key, _ in writes]
     restores = [shlex.split(line.split(": ", 1)[1]) for line in lines if line.startswith("pending ")]
     assert len(restores) == len(writes)
     for command, (key, _) in zip(restores, writes):
@@ -216,10 +223,11 @@ test_restore_commands(out, writes)
 assert out.rstrip().endswith("beta_flags: 16 changed, 13 unchanged, 0 held")
 out, reqs = run(0, *args)
 assert all(method == "GET" for method, _, _ in reqs)
+assert "restore: run" not in out and journal(out) == ["readback matched"]
 
 def test_partial_apply_record():
     reset()
-    (work / "fail").touch()
+    (work / "fail").write_text("422")
     out, reqs = run(1, *args)
     assert [p.split("/")[-1] for method,p,_ in reqs if method == "PUT"] == on[:3]
     assert all(word in out for word in ["422","sleep.planner","already applied: today.strain_target, recovery.checkin"])
@@ -228,20 +236,24 @@ def test_partial_apply_record():
     ids_only_where_named(out)
     assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
     assert "refused sleep.planner: 422" in journal(out)
-    assert journal(out)[-1] == "readback mismatched"
+    guidance = "restore: run the pending entries for: today.strain_target, recovery.checkin"
+    assert journal(out)[-2:] == ["readback mismatched", guidance]
+    assert guidance in out.splitlines()
     assert "sleep.planner: expected " in out and "nutrition.enabled: expected " in out
     assert out.splitlines()[-1] == "beta_flags: 2 changed, 13 unchanged, 0 held, 14 not applied"
 
-    reset()
-    (work / "drop").touch()
-    out, reqs = run(1, *args)
-    lines = journal(out)
-    assert [line for line in lines if line.startswith("applied ")] == ["applied " + k for k in on[:2]]
-    assert lines[-2:] == ["uncertain sleep.planner", "readback mismatched"]
-    assert out.splitlines()[-1] == "beta_flags: 2 changed, 13 unchanged, 0 held, 13 not applied, 1 uncertain"
-    assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
-    (work / "drop").unlink()
     (work / "fail").unlink()
+    for status in ("408", "409", "429", "connection error"):
+        reset()
+        fault = work / ("drop" if status == "connection error" else "fail")
+        fault.write_text(status)
+        out, reqs = run(1, *args)
+        assert journal(out)[-3:] == [f"uncertain sleep.planner: {status}", "readback mismatched", guidance]
+        assert guidance in out.splitlines()
+        assert "sleep.planner: uncertain, readback shows the old value" in out.splitlines()
+        assert out.splitlines()[-1] == "beta_flags: 2 changed, 13 unchanged, 0 held, 14 not applied"
+        assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
+        fault.unlink()
     reset()
     (work / "bad-readback").touch()
     out, _ = run(1, *args)
@@ -249,6 +261,23 @@ def test_partial_apply_record():
     (work / "bad-readback").unlink()
 
 test_partial_apply_record()
+
+def test_gateway_timeout_after_commit():
+    reset()
+    fault = work / "gateway-timeout"
+    fault.touch()
+    out, reqs = run(1, *args)
+    fault.unlink()
+    assert [p.split("/")[-1] for method, p, _ in reqs if method == "PUT"] == on[:3]
+    guidance = "restore: run the pending entries for: today.strain_target, recovery.checkin, sleep.planner"
+    lines = journal(out)
+    assert lines[-3:] == ["uncertain sleep.planner: 504", "readback mismatched", guidance]
+    assert "refused sleep.planner: 504" not in lines
+    after = out.split("\nAfter\n", 1)[1].splitlines()
+    assert "sleep.planner: enabled=true rollout=100% allow=1" in after and guidance in after
+    assert after[-1] == "beta_flags: 2 changed, 13 unchanged, 0 held, 13 not applied, 1 uncertain"
+
+test_gateway_timeout_after_commit()
 out, reqs = run(2, "--policy-in-force", "2026-02-30")
 assert not reqs
 
@@ -310,12 +339,20 @@ def test_checkin_confirmation():
     assert all(not p.endswith("/recovery.checkin") for _, p, _ in reqs)
     assert "held: privacy 2026-12-17 not in force" in out and "deployed policy vetoed" in out
     (work / "policy").write_text("2026-12-18")
-    out, reqs = run(0, "--apply", "--push", "--design-ryft")
+    out, reqs = run(0, "--apply", "--push", "--design-ryft", today="2026-12-18")
     assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
-    out, reqs = run(0, "--apply", "--policy-in-force", "2026-12-18")
+    later = ["--apply", "--policy-in-force", "2026-12-18"]
+    out, reqs = run(0, *later, today="2026-12-17")
     assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
     (work / "policy").write_text("2026-12-17")
-    out, reqs = run(0, *args)
+    out, reqs = run(0, *later, today="2026-12-18")
+    assert "recovery.checkin: deployed policy vetoed release" in out.splitlines()
+    assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
+    (work / "policy").write_text("2026-12-18")
+    out, reqs = run(0, *args, today="2026-12-18")
+    assert "recovery.checkin: deployed policy vetoed release" in out.splitlines()
+    assert not any(p.endswith("/recovery.checkin") for _, p, _ in reqs)
+    out, reqs = run(0, *later, today="2026-12-18")
     assert [p for method, p, _ in reqs if method == "PUT"] == ["/v1/admin/flags/recovery.checkin"]
 
 test_checkin_confirmation()

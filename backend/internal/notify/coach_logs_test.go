@@ -84,6 +84,13 @@ func TestNoCoachValueInLogs(t *testing.T) {
 			wantErr: true, wantLine: "check push binding"},
 		{name: "binding busy", setup: func(_ *coachPushData, st *fakeStore, _ *fakeAPNs) { st.checkErr = store.ErrPushBindingBusy },
 			wantErr: true, wantLine: "check push binding"},
+		{name: "rollout read failed", setup: func(f *coachPushData, _ *fakeStore, _ *fakeAPNs) {
+			f.onGuardedStep = func(step string) {
+				if step == "flag" {
+					f.rolloutRead = func() ([]model.FeatureFlag, error) { return nil, errors.New("private") }
+				}
+			}
+		}, wantErr: true, wantLine: "push flag unavailable"},
 		{name: "brief read failed", setup: func(f *coachPushData, _ *fakeStore, _ *fakeAPNs) { f.failBrief = true }, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
