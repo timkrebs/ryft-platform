@@ -381,3 +381,62 @@ func TestEndOfDayScoredSendsNoPush(t *testing.T) {
 		t.Fatal("end-of-day work must not send a push", err)
 	}
 }
+
+type guardrailFlagStore struct {
+	*coachPushData
+	flags []model.FeatureFlag
+}
+
+func (f *guardrailFlagStore) Flags(context.Context) ([]model.FeatureFlag, error) { return f.flags, nil }
+
+func TestGuardrailRecommendationRollout(t *testing.T) {
+	for _, mode := range []string{"absent", "outside", "listed"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+			s, data, ap := coachPushRig(&now)
+			data.claims.recipient.Prefs.Categories = map[string]bool{model.NotifyMorningScore: false}
+			data.avail[13].State = periodization.AvailabilityRed
+			f := &guardrailFlagStore{data, []model.FeatureFlag{{Key: model.FlagNutrition, Enabled: true, RolloutPct: 100}}}
+			recommendation := model.FeatureFlag{Key: model.FlagTodayRecommendation, Enabled: true, AllowUserIDs: []uuid.UUID{uuid.New()}}
+			if mode == "listed" {
+				recommendation.AllowUserIDs = []uuid.UUID{data.user.ID}
+			}
+			if mode != "absent" {
+				f.flags = append(f.flags, recommendation)
+			}
+			s.Coach.St = f
+			day := now.Format(time.DateOnly)
+			event := events.NotifyMessage{Scored: &model.ScoredEvent{UserID: data.user.ID, Day: day}}
+			if err := s.Handle(t.Context(), event); err != nil {
+				t.Fatal(err)
+			}
+			_, claimed := data.claims.claims[key(day, model.NotifyCoachGuardrail)]
+			want := 0
+			if mode == "listed" {
+				want = 1
+			}
+			if claimed != (want == 1) || ap.count(apns.PushAlert) != want || len(data.observed) != want {
+				t.Fatalf("guardrail claim=%t alerts=%d observations=%d", claimed, ap.count(apns.PushAlert), len(data.observed))
+			}
+			if mode != "listed" {
+				// D433: a guardrail skipped while the flag was off wrote no claim, so a redelivery of the same
+				// day's event after the flag is on is its first send, under the claim (class 4: once only).
+				// A further redelivery sends nothing.
+				t.Run("redelivery after enable sends at most once", func(t *testing.T) {
+					recommendation.AllowUserIDs = []uuid.UUID{data.user.ID}
+					f.flags = []model.FeatureFlag{f.flags[0], recommendation}
+					for range 2 {
+						if err := s.Handle(t.Context(), event); err != nil {
+							t.Fatal(err)
+						}
+					}
+					_, claimed := data.claims.claims[key(day, model.NotifyCoachGuardrail)]
+					if !claimed || ap.count(apns.PushAlert) != 1 {
+						t.Fatalf("guardrail after enable: claim=%t alerts=%d, want one claim and one alert",
+							claimed, ap.count(apns.PushAlert))
+					}
+				})
+			}
+		})
+	}
+}

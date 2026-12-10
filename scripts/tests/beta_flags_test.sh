@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+work=$(mktemp -d)
+pid=
+cleanup() {
+  if [[ -n $pid ]]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+export ADMIN_API_KEY=synthetic-admin-fixture
+cat > "$work/server.py" <<'PY'
+import json
+import os
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+work = Path(__file__).parent
+
+
+class Flags(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def serve(self):
+        admin = self.path.startswith("/v1/admin/flags")
+        expected = "Bearer " + os.environ["ADMIN_API_KEY"] if admin else None
+        assert self.headers.get("Authorization") == expected
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"]))) if self.command == "PUT" else None
+        with (work / "requests").open("a") as log:
+            print(json.dumps([self.command, self.path, body]), file=log)
+        rows = json.loads((work / "rows").read_text())
+        status = 200
+        if self.path == "/v1/config":
+            if (work / "policy").exists():
+                result = {"privacy_policy_version": (work / "policy").read_text()}
+            else:
+                status = 401
+                result = {"error": "user required"}
+        elif self.path == "/v1/admin/flags":
+            result = list(rows.values())
+        else:
+            key = self.path.split("/")[-1]
+            if (work / "fail").exists() and key == "sleep.planner":
+                status = 422
+                result = {"error": "synthetic refusal " + os.environ["ADMIN_API_KEY"] + " 00000000-0000-4000-8000-000000000001"}
+            else:
+                status = 200 if key in rows else 201
+                rows[key] = result = dict(body, key=key)
+                (work / "rows").write_text(json.dumps(rows))
+        self.send_response(status)
+        self.end_headers()
+        self.wfile.write(json.dumps(result).encode())
+
+    do_GET = do_PUT = serve
+
+if __name__ == "__main__":
+    try:
+        server = HTTPServer(("127.0.0.1", 0), Flags)
+    except PermissionError:
+        (work / "port").write_text("socketpair")
+    else:
+        with server:
+            (work / "port").write_text(str(server.server_port))
+            server.serve_forever()
+PY
+python3 -I "$work/server.py" &
+pid=$!
+for ((i=0;i<100;i++)); do
+  [[ -s "$work/port" ]] && break
+  kill -0 "$pid" 2>/dev/null || [[ -s "$work/port" ]] || exit 1
+  sleep .05
+done
+port=$(cat "$work/port")
+if [[ $port == socketpair ]]; then
+  wait "$pid"
+  pid=
+  # The sandbox denies bind(). Keep the same HTTP handler and CLI assertions
+  # over connected local sockets. Only connection establishment is replaced.
+  port=8082
+  cat > "$work/client.py" <<'PYCLIENT'
+import http.client
+from pathlib import Path
+import runpy
+import socket
+import threading
+
+handler = runpy.run_path(str(Path(__file__).with_name("server.py")))["Flags"]
+
+def connect(connection):
+    assert connection.host == "127.0.0.1"
+    connection.sock, peer = socket.socketpair()
+    def serve():
+        with peer:
+            handler(peer, ("127.0.0.1", 0), None)
+    threading.Thread(target=serve).start()
+
+http.client.HTTPConnection.connect = connect
+runpy.run_path("scripts/beta_flags.py", run_name="__main__")
+PYCLIENT
+  echo "beta_flags_test: TCP bind unavailable, testing HTTP over local socket pairs"
+fi
+export API="http://127.0.0.1:$port"
+python3 -I - "$work" <<'PY'
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+
+work = Path(sys.argv[1])
+uid = "00000000-0000-4000-8000-000000000001"
+def row(key, pct=0, users=None):
+    return dict(key=key, enabled=True, rollout_pct=pct, allow_user_ids=users or [])
+base = {r["key"]: r for r in [row("outside.beta", 73, [uid]), row("nutrition.enabled", 50, [uid]),
+                               row("today.recommendation", 90, [uid]), row("sync.gzip", 100), row("sleep.planner", 2, [uid])]}
+on = "today.strain_target recovery.checkin sleep.planner today.my_day train.enabled train.focused_session analytics.enabled devices.setup age.enabled app.structure_v2 sync.fitness_types notifications.reminders push.enabled app.design_ryft".split()
+
+def reset():
+    (work / "rows").write_text(json.dumps(base))
+
+def run(code, *args):
+    (work / "requests").write_text("")
+    script = work / "client.py" if (work / "client.py").exists() else "scripts/beta_flags.py"
+    proc = subprocess.run([sys.executable, "-I", script, *args], stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True)
+    assert os.environ["ADMIN_API_KEY"] not in proc.stdout
+    assert proc.returncode == code, (proc.returncode, proc.stdout)
+    return proc.stdout, [json.loads(line) for line in (work / "requests").read_text().splitlines()]
+
+reset()
+out, reqs = run(0)
+assert [r[:2] for r in reqs] == [["GET", "/v1/admin/flags"], ["GET", "/v1/config"]]
+for phrase in ["privacy 2026-12-17 not in force", "absent, off, unchanged", "not in the beta scope, unchanged"]:
+    assert phrase in out
+assert uid not in out
+out, reqs = run(0, "--apply", "--policy-in-force", "2026-12-16")  # held rows are expected, not a failure
+writes = [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"]
+assert [key for key, _ in writes] == [k for k in on if k not in {"recovery.checkin","push.enabled","app.design_ryft"}] + ["today.recommendation","nutrition.enabled"]
+assert reqs[-1][:2] == ["GET","/v1/admin/flags"]
+assert out.rstrip().endswith("3 held")
+reset()
+args = ["--apply", "--policy-in-force", "2026-12-17", "--push", "--design-ryft"]
+out, reqs = run(0, *args)
+writes = [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"]
+expected = [(k, dict(enabled=True, rollout_pct=100, allow_user_ids=[uid] if k == "sleep.planner" else [])) for k in on]
+expected += [("today.recommendation", dict(enabled=False, rollout_pct=0, allow_user_ids=[])),
+             ("nutrition.enabled", dict(enabled=True, rollout_pct=0, allow_user_ids=[uid]))]
+assert writes == expected, writes
+assert all("adm -X PUT" in line for line in out.splitlines() if uid in line)
+restores = [shlex.split(line) for line in out.splitlines() if line.startswith("adm ")]
+assert len(restores) == len(writes)
+for command, (key, _) in zip(restores, writes):
+    url = "$API/v1/admin/flags/" + key
+    if key in base:
+        assert command[:5] == ["adm", "-X", "PUT", url, "-d"]
+        assert json.loads(command[5]) == {k: v for k, v in base[key].items() if k != "key"}
+    else:
+        assert command == ["adm", "-X", "DELETE", url]
+assert out.rstrip().endswith("beta_flags: 16 changed, 13 unchanged, 0 held")
+out, reqs = run(0, *args)
+assert all(method == "GET" for method, _, _ in reqs)
+reset()
+(work / "fail").touch()
+out, reqs = run(1, *args)
+assert [p.split("/")[-1] for method,p,_ in reqs if method == "PUT"] == on[:3]
+assert all(word in out for word in ["422","synthetic refusal","sleep.planner","already applied: today.strain_target, recovery.checkin"])
+assert all("adm -X PUT" in line for line in out.splitlines() if uid in line)
+assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
+out, reqs = run(2, "--policy-in-force", "2026-02-30")
+assert not reqs
+
+# A readable config is authoritative, even if an owner supplies a newer date.
+reset()
+(work / "fail").unlink()
+(work / "policy").write_text("2026-12-16")
+out, reqs = run(0, *args)
+assert all(not p.endswith("/recovery.checkin") for _, p, _ in reqs)
+assert "held: privacy 2026-12-17 not in force" in out
+(work / "policy").write_text("2026-12-18")
+out, reqs = run(0, "--apply", "--push", "--design-ryft")
+assert [p for method, p, _ in reqs if method == "PUT"] == ["/v1/admin/flags/recovery.checkin"]
+
+# Existing off-scope feature rows in D433 have their lists cleared, including at 0%.
+off = """today.recommendation coach.enabled nutrition.recognition nutrition.recognition_memory plus.enabled
+nutrition.diary_enabled hydration.enabled activities.recording activity.live_hr activities.manual
+train.import connect.garmin app.glass""".split()
+rows = json.loads((work / "rows").read_text())
+rows.update({key: row(key, 0, [uid]) for key in off})
+(work / "rows").write_text(json.dumps(rows))
+out, reqs = run(0, *args)
+assert [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"] == [
+    (key, dict(enabled=False, rollout_pct=0, allow_user_ids=[])) for key in off
+]
+PY
+echo "beta_flags_test: passed"

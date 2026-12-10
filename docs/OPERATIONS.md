@@ -5841,6 +5841,46 @@ doesn't have **Discard client IP data** on. Testers are real people: their event
 processor the published text doesn't name. A quick look: `curl -s https://ryftlab.de/privacy | grep -c PostHog`
 must not print `0`.
 
+### The beta's flags (RFT-220, D433)
+
+Run the owner script from the repository root after #374 is deployed. In the shell with the
+`adm` helper from **GCP → The beta gate: warn, then on → 1**, load the API's pinned admin key.
+Preview the plan before applying it.
+
+```bash
+export API=https://api.ryftlab.de
+V=$(sed -n 's/.*name: admin-api-key, key: "\([0-9]*\)".*/\1/p' deploy/run/api.yaml)
+ADMIN_API_KEY=$(gcloud secrets versions access "$V" --secret=admin-api-key --project=ryftlab-prod) && export ADMIN_API_KEY
+python3 -I scripts/beta_flags.py
+restore=$(mktemp "$HOME/beta-flags-XXXXXX")
+python3 -I scripts/beta_flags.py --apply > "$restore"
+```
+
+The preview makes only GET requests. It shows every scoped key, including missing rows, and
+lists other keys with their current state. The summary counts the 29 scoped keys. A preview includes lines like these.
+
+```text
+today.strain_target: absent -> enabled=true rollout=100% allow=0  # on for beta
+nutrition.enabled: enabled=true rollout=10% allow=2 -> enabled=true rollout=0% allow=2  # owner allow-list only
+activities.manual: absent -> absent  # absent, off, unchanged
+```
+
+`GET /v1/config` requires a user bearer in production. Without a confirmed version,
+the script holds `recovery.checkin`. Once privacy 2026-12-17 or later is published and in force
+on the deployed API, pass the confirmed date with `--policy-in-force YYYY-MM-DD` on both runs.
+Add `--push` only after the owner's device test of the five morning cases and `--design-ryft`
+once every screen is done. Until then the script preserves those rows, including the global
+push kill switch.
+
+An apply writes the eligible changes in order and exits 0; a held key is expected until its condition
+holds (`tail -1 "$restore"` shows `beta_flags: <n> changed, <m> unchanged, <k> held`). A failed PUT stops
+further writes, lists the keys already applied and exits 1. The
+private file named by `$restore` in your home directory contains the restore commands, including any tester
+IDs. Keep it out of tickets and shared logs. To roll back, run the printed restore lines for
+the keys actually applied using the same `API` and `adm`. Check the live row before restoring
+a request whose connection failed, since its outcome can be uncertain. Run `unset ADMIN_API_KEY`
+when finished.
+
 ## Push (APNs)
 
 notify sends with token-based APNs (D73). Until the key exists it runs and counts
