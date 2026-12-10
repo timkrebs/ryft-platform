@@ -381,7 +381,7 @@ func TestTrainImportResumesAnInterruptedRequest(t *testing.T) {
 	first, second := done(daysAgo(30), squatID, 100), done(daysAgo(25), squatID, 105)
 	ctx := context.Background()
 	from, to := train.ImportWindow(time.Now(), time.UTC)
-	out, err := b.st.ImportSession(ctx, user, model.ImportSourceAlphaProgression, first.ToSession(), time.UTC, store.DayWindow{From: from, To: to})
+	out, err := b.st.ImportSession(ctx, user, currentGrant(t, b.st, user), model.ImportSourceAlphaProgression, first.ToSession(), time.UTC, store.DayWindow{From: from, To: to})
 	if err != nil || out.Status != store.ImportCreated {
 		t.Fatalf("the interrupted attempt's one item: %+v %v", out, err)
 	}
@@ -492,7 +492,7 @@ func TestTrainImportGates(t *testing.T) {
 		// On this route warn is on (S3): no app build without the consent screen calls it.
 		{"consent warn acts as on", config.Beta{Gate: config.ModeOff, Consent: config.ModeWarn, PrivacyPolicyVersion: benchPolicy}, false,
 			http.StatusForbidden, model.CodeConsentRequired, ""},
-		{"consent off", config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: benchPolicy}, false, http.StatusOK, "", ""},
+		{"consent off", config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: benchPolicy}, false, http.StatusForbidden, model.CodeConsentRequired, ""},
 		{"invite on", config.Beta{Gate: config.ModeOn, Consent: config.ModeOn, PrivacyPolicyVersion: benchPolicy}, true,
 			http.StatusForbidden, model.CodeInviteRequired, ""},
 		{"invite warn", config.Beta{Gate: config.ModeWarn, Consent: config.ModeOn, PrivacyPolicyVersion: benchPolicy}, true,
@@ -752,5 +752,75 @@ func TestTrainImportLogsCountsOnly(t *testing.T) {
 	if len(imp) != 1 || imp[0]["source"] != nil || imp[0]["result"] != "ok" || imp[0]["plans"] != 1.0 ||
 		imp[0]["sessions"] != 2.0 || imp[0]["created"] != 2.0 || imp[0]["rejected"] != 1.0 || imp[0]["days"] != 1.0 {
 		t.Fatalf("one line with the counts: %v", imp)
+	}
+}
+
+func TestTrainImportPolicyCutover(t *testing.T) {
+	for _, version := range []string{"2026-12-08", "2026-12-17"} {
+		t.Run(version, func(t *testing.T) {
+			beta := defaultBeta()
+			beta.PrivacyPolicyVersion = version
+			b := newBench(t, beta)
+			user, token := b.user("UTC", false)
+			if err := b.st.GrantConsent(t.Context(), user, version, nil); err != nil {
+				t.Fatal(err)
+			}
+			res := b.call(token, "POST", "/v1/train/import", request(nil, done(daysAgo(2), squatID, 100)))
+			n := b.count("SELECT count(*) FROM sessions WHERE user_id=$1", user)
+			if version == "2026-12-08" {
+				if res.Code != 200 || n != 1 {
+					t.Fatalf("import: HTTP %d, rows %d", res.Code, n)
+				}
+			} else if res.Code != 403 || errorCode(t, res.Body.Bytes()) != model.CodeConsentRequired || n != 0 {
+				t.Fatalf("import: HTTP %d, rows %d", res.Code, n)
+			}
+		})
+	}
+}
+
+func TestTrainImportRejectsGrantChangeDuringDecode(t *testing.T) {
+	beta := defaultBeta()
+	beta.PrivacyPolicyVersion = publishedPrivacyPolicy
+	b := newBench(t, beta)
+	for _, withPlan := range []bool{false, true} {
+		user, token := b.user("UTC", false)
+		if err := b.st.GrantConsent(t.Context(), user, publishedPrivacyPolicy, nil); err != nil {
+			t.Fatal(err)
+		}
+		in := request(nil, done(daysAgo(2), squatID, 100))
+		if withPlan {
+			in = request([]model.Plan{twoDayPlan()})
+		}
+		data, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := &beforePilotBody{Reader: strings.NewReader(string(data)), before: func() {
+			if err := b.st.GrantConsent(t.Context(), user, "2026-12-17", nil); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		req := httptest.NewRequest(http.MethodPost, "/v1/train/import", body)
+		req.Header.Set("Authorization", "Bearer "+token)
+		res := httptest.NewRecorder()
+		b.srv.ServeHTTP(res, req)
+		if body.before != nil || res.Code != 403 || errorCode(t, res.Body.Bytes()) != model.CodeConsentRequired {
+			t.Fatalf("stale import, plan=%v: HTTP %d", withPlan, res.Code)
+		}
+		if b.count("SELECT count(*) FROM sessions WHERE user_id=$1", user)+b.count("SELECT count(*) FROM plans WHERE user_id=$1", user) != 0 || len(b.outbox(user)) != 0 {
+			t.Fatal("stale import persisted data or announced work")
+		}
+	}
+}
+
+func TestUnnamedImportPolicyRefusesBeforeBodyOrFlags(t *testing.T) {
+	for _, tc := range []struct{ serving, grant string }{{"2026-12-17", "2026-12-17"}, {"2026-12-17", publishedPrivacyPolicy}, {publishedPrivacyPolicy, "2026-12-17"}} {
+		h := &handler{beta: config.Beta{Consent: config.ModeOff, PrivacyPolicyVersion: tc.serving}}
+		req := httptest.NewRequest(http.MethodPost, "/v1/train/import", nil)
+		user := model.User{Consent: &model.Consent{PolicyVersion: tc.grant}}
+		res := httptest.NewRecorder()
+		if h.importGates(&importCall{w: res, r: req, user: user}) || res.Code != 403 || errorCode(t, res.Body.Bytes()) != model.CodeConsentRequired {
+			t.Fatal("import admitted without coverage")
+		}
 	}
 }

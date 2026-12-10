@@ -18,7 +18,7 @@ import (
 func n2rMealWithNutrients(t *testing.T, st *Store, root *pgxpool.Pool, user uuid.UUID, at time.Time, nutrients string) {
 	t.Helper()
 	ctx := context.Background()
-	meal, _, err := st.CreateNutritionMeal(ctx, user, model.NutritionMealInput{
+	meal, _, err := st.CreateNutritionMeal(ctx, user, diaryGrant(t, st, user), model.NutritionMealInput{
 		ClientRequestID: uuid.New(), ConsumedAt: at, Timezone: "UTC", MealType: "snack", InputMethod: "manual_search",
 		Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 100, Unit: "g"}},
 	})
@@ -50,7 +50,7 @@ func seedN2RRecoveryDays(t *testing.T, root *pgxpool.Pool, user uuid.UUID, from 
 func TestN2RCalibrationIgnoresIncompleteCaffeineLog(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
-	const policy = "2026-10-01"
+	const policy = "2026-11-26"
 	wake := utc("2026-11-20T00:00:00Z")
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='UTC' WHERE id=$1", user); err != nil {
 		t.Fatal(err)
@@ -112,7 +112,7 @@ func n2rRebuildState(t *testing.T, root *pgxpool.Pool, user uuid.UUID) string {
 func TestN2RRecomputeRebuildsCalibration(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
-	const policy = "2026-10-01"
+	const policy = "2026-11-26"
 	now := utc("2026-11-21T12:00:00Z")
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='UTC' WHERE id=$1", user); err != nil {
 		t.Fatal(err)
@@ -166,7 +166,7 @@ func TestN2RRecomputeRebuildsCalibration(t *testing.T) {
 func TestN2RRecomputeHoldsAccountLock(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
-	const policy = "2026-10-01"
+	const policy = "2026-11-26"
 	now := utc("2026-11-21T12:00:00Z")
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='UTC' WHERE id=$1", user); err != nil {
 		t.Fatal(err)
@@ -234,7 +234,7 @@ func TestN2RTuningRequiresVerifiedExposureVersion(t *testing.T) {
 func TestN2RNightIncludesCaffeineAfterMidnightBeforeBed(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
-	const policy = "2026-10-01"
+	const policy = "2026-11-26"
 	const date = "2026-11-20"
 	serveTestPilot(st, policy)
 	bed := utc("2026-11-20T01:30:00Z")
@@ -298,7 +298,7 @@ func TestN2RNightIncludesCaffeineAfterMidnightBeforeBed(t *testing.T) {
 func TestN2RRecomputePreservesOlderVerifiedPairs(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
-	const policy = "2026-10-01"
+	const policy = "2026-11-26"
 	now := utc("2026-11-30T12:00:00Z") // window starts 1 November
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='UTC' WHERE id=$1", user); err != nil {
 		t.Fatal(err)

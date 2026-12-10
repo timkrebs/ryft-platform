@@ -16,7 +16,7 @@ import (
 func TestN2RRecomputeRewritesPastNight(t *testing.T) {
 	st, root, user, unenrolled := nutritionTestStore(t)
 	ctx := context.Background()
-	const policy = "2026-10-01"
+	const policy = "2026-11-26"
 	now := utc("2026-11-20T23:30:00Z") // 21 November in Berlin.
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='Europe/Berlin' WHERE id=$1", user); err != nil {
 		t.Fatal(err)
@@ -78,7 +78,7 @@ func seedCoachingN2R(t *testing.T, st *Store, root *pgxpool.Pool, user uuid.UUID
 func TestCoachingN2RCalibrationExcludesMissingExposure(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
-	const policy = "2026-10-01"
+	const policy = "2026-11-26"
 	wake := utc("2026-11-20T00:00:00Z")
 	seedCoachingN2R(t, st, root, user, wake.AddDate(0, 0, -21))
 	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
@@ -98,7 +98,7 @@ func TestCoachingN2RCalibrationExcludesMissingExposure(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		intake := wake.AddDate(0, 0, i-1)
-		meal, _, err := st.CreateNutritionMeal(ctx, user, model.NutritionMealInput{
+		meal, _, err := st.CreateNutritionMeal(ctx, user, diaryGrant(t, st, user), model.NutritionMealInput{
 			ClientRequestID: uuid.New(), ConsumedAt: intake.Add(18 * time.Hour), Timezone: "UTC", MealType: "dinner", InputMethod: "manual_search",
 			Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 200, Unit: "g"}},
 		})

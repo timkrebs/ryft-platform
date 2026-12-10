@@ -90,7 +90,7 @@ func (s *Store) nutritionSnapshot(ctx context.Context, user uuid.UUID, mode pgx.
 }
 
 // CreateNutritionMeal commits a meal once per account and client request key.
-func (s *Store) CreateNutritionMeal(ctx context.Context, user uuid.UUID, in model.NutritionMealInput) (model.NutritionMeal, bool, error) {
+func (s *Store) CreateNutritionMeal(ctx context.Context, user uuid.UUID, grant *model.Consent, in model.NutritionMealInput) (model.NutritionMeal, bool, error) {
 	prepared, err := prepareNutritionMeal(in)
 	if err != nil {
 		return model.NutritionMeal{}, false, err
@@ -98,6 +98,9 @@ func (s *Store) CreateNutritionMeal(ctx context.Context, user uuid.UUID, in mode
 	var out model.NutritionMeal
 	var created bool
 	err = s.nutritionSnapshot(ctx, user, pgx.ReadWrite, func(tx pgx.Tx) error {
+		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
 		out, created, err = createNutritionMealInTx(ctx, tx, user, prepared, nil)
 		return err
 	})
@@ -265,12 +268,15 @@ func (s *Store) NutritionMeal(ctx context.Context, user, id uuid.UUID) (model.Nu
 }
 
 // PatchNutritionMeal updates an expected revision and preserves retained snapshots.
-func (s *Store) PatchNutritionMeal(ctx context.Context, user, id uuid.UUID, patch model.NutritionMealPatch) (model.NutritionMeal, error) {
+func (s *Store) PatchNutritionMeal(ctx context.Context, user, id uuid.UUID, grant *model.Consent, patch model.NutritionMealPatch) (model.NutritionMeal, error) {
 	var out model.NutritionMeal
 	if patch.Revision < 1 || (patch.Items != nil && !validItemCount(*patch.Items)) {
 		return out, nutrition.ErrInvalid
 	}
 	err := s.nutritionSnapshot(ctx, user, pgx.ReadWrite, func(tx pgx.Tx) error {
+		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
 		old, err := readNutritionMeal(ctx, tx, user, id, true)
 		if err != nil {
 			return err
@@ -401,7 +407,7 @@ func (s *Store) NutritionDailyForPolicy(ctx context.Context, user uuid.UUID, fro
 	if pilot && s.PilotPolicy.Names(policy) {
 		return s.NutritionDailyWithN2R(ctx, user, from, to, chrononutrition, now, policy)
 	}
-	return s.nutritionDaily(ctx, user, from, to, false, nil, policy, policy != "", false)
+	return s.nutritionDaily(ctx, user, from, to, false, nil, policy, model.NamesFoodDiary(policy), false)
 }
 
 func (s *Store) nutritionDaily(ctx context.Context, user uuid.UUID, from, to string, chrononutrition bool, n2rNow *time.Time, policy string, scoreAllowed, glucose bool) ([]model.NutritionDaily, error) {
@@ -416,7 +422,7 @@ func (s *Store) nutritionDaily(ctx context.Context, user uuid.UUID, from, to str
 	}
 	var days []model.NutritionDaily
 	mode := pgx.ReadOnly
-	if policy != "" {
+	if scoreAllowed && policy != "" {
 		mode = pgx.ReadWrite // FOR SHARE keeps the grant current until scoring finishes.
 	}
 	err = s.nutritionSnapshot(ctx, user, mode, func(tx pgx.Tx) error {
@@ -507,7 +513,7 @@ func (s *Store) NutritionGoals(ctx context.Context, user uuid.UUID) (model.Nutri
 }
 
 // PutNutritionGoals commits a new target revision or returns a matching retry.
-func (s *Store) PutNutritionGoals(ctx context.Context, user uuid.UUID, input model.NutritionGoalInput) (model.NutritionGoals, error) {
+func (s *Store) PutNutritionGoals(ctx context.Context, user uuid.UUID, grant *model.Consent, input model.NutritionGoalInput) (model.NutritionGoals, error) {
 	var out model.NutritionGoals
 	if input.Revision < 0 || input.Revision >= 2147483647 || input.Targets == nil || len(input.Targets) > 45 {
 		return out, nutrition.ErrInvalid
@@ -515,6 +521,9 @@ func (s *Store) PutNutritionGoals(ctx context.Context, user uuid.UUID, input mod
 	err := s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		// Serializes first-time writes as well as revisions.
 		if _, err := tx.Exec(ctx, lockUser, user); err != nil {
+			return err
+		}
+		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
 			return err
 		}
 		old, err := readNutritionGoals(ctx, tx, user)

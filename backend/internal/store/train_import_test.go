@@ -93,6 +93,11 @@ var importWindow = DayWindow{From: "2025-09-19", To: "2026-10-26"}
 
 func importStore(t *testing.T) (*Store, *pgxpool.Pool, uuid.UUID, uuid.UUID) {
 	st, pool, a, b := trainStore(t)
+	for _, user := range []uuid.UUID{a, b} {
+		if err := st.GrantConsent(t.Context(), user, "2026-12-08", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return st.WithImportRules(testImportRules()), pool, a, b
 }
 
@@ -110,7 +115,7 @@ func imported(ex uuid.UUID, start time.Time, kg ...float64) model.Session {
 
 func importSess(t *testing.T, st *Store, user uuid.UUID, x model.Session) ImportOutcome {
 	t.Helper()
-	out, err := st.ImportSession(context.Background(), user, "alpha_progression", x, time.UTC, importWindow)
+	out, err := st.ImportSession(context.Background(), user, currentGrant(t, st, user), "alpha_progression", x, time.UTC, importWindow)
 	if err != nil {
 		t.Fatalf("ImportSession: %v", err)
 	}
@@ -181,7 +186,7 @@ func TestImportSessionCreatedUnchangedUpdated(t *testing.T) {
 	}
 
 	// A different source is content (D126).
-	if out, err := st.ImportSession(ctx, a, "other_app", y, time.UTC, importWindow); err != nil || out.Status != ImportUpdated {
+	if out, err := st.ImportSession(ctx, a, currentGrant(t, st, a), "other_app", y, time.UTC, importWindow); err != nil || out.Status != ImportUpdated {
 		t.Fatalf("source changed: %+v %v", out, err)
 	}
 	if got, _ = st.Session(ctx, a, x.ID); *got.ImportSource != "other_app" {
@@ -235,7 +240,7 @@ func TestImportSessionRejections(t *testing.T) {
 	}
 	// A plan day of another user's plan is not visible either.
 	p := userPlan()
-	if out, err := st.ImportPlan(ctx, b, p); err != nil || out.Status != ImportCreated {
+	if out, err := st.ImportPlan(ctx, b, currentGrant(t, st, b), p); err != nil || out.Status != ImportCreated {
 		t.Fatalf("plan for b: %+v %v", out, err)
 	}
 	foreign := imported(squat, t0, 50)
@@ -343,7 +348,7 @@ func TestImportSessionWindowAndMove(t *testing.T) {
 	// A move from outside into the window, and the window's local days (UTC+2 puts 23:30Z on the next day).
 	berlin, _ := time.LoadLocation("Europe/Berlin")
 	late := imported(squat, time.Date(2026, 10, 20, 23, 30, 0, 0, time.UTC), 70)
-	if out, err := st.ImportSession(ctx, a, "alpha_progression", late, berlin, importWindow); err != nil || out.Day != "2026-10-21" {
+	if out, err := st.ImportSession(ctx, a, currentGrant(t, st, a), "alpha_progression", late, berlin, importWindow); err != nil || out.Day != "2026-10-21" {
 		t.Fatalf("local day: %+v %v", out, err)
 	}
 }
@@ -352,14 +357,14 @@ func TestImportPlan(t *testing.T) {
 	st, pool, a, b := importStore(t)
 	ctx := context.Background()
 	p := userPlan()
-	if out, err := st.ImportPlan(ctx, a, p); err != nil || out.Status != ImportCreated {
+	if out, err := st.ImportPlan(ctx, a, currentGrant(t, st, a), p); err != nil || out.Status != ImportCreated {
 		t.Fatalf("create: %+v %v", out, err)
 	}
 	var v1 string
 	if err := pool.QueryRow(ctx, `SELECT xmin::text FROM plans WHERE id=$1`, p.ID).Scan(&v1); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := st.ImportPlan(ctx, a, p); err != nil || out.Status != ImportUnchanged {
+	if out, err := st.ImportPlan(ctx, a, currentGrant(t, st, a), p); err != nil || out.Status != ImportUnchanged {
 		t.Fatalf("resend: %+v %v", out, err)
 	}
 	var v2 string
@@ -371,14 +376,14 @@ func TestImportPlan(t *testing.T) {
 	changed.Name = "Renamed"
 	changed.Days = p.Days[:2]
 	changed.DaysPerWeek = 2
-	if out, err := st.ImportPlan(ctx, a, changed); err != nil || out.Status != ImportUpdated {
+	if out, err := st.ImportPlan(ctx, a, currentGrant(t, st, a), changed); err != nil || out.Status != ImportUpdated {
 		t.Fatalf("update: %+v %v", out, err)
 	}
 	if got, _ := st.Plan(ctx, a, p.ID); got.Name != "Renamed" || len(got.Days) != 2 {
 		t.Fatalf("replaced whole: %+v", got)
 	}
 	// Taken: another account's plan id, a built-in's, a day id of another of the user's plans.
-	if out, _ := st.ImportPlan(ctx, b, p); out.Code != ImportIDTaken {
+	if out, _ := st.ImportPlan(ctx, b, currentGrant(t, st, b), p); out.Code != ImportIDTaken {
 		t.Fatalf("another user's id: %+v", out)
 	}
 	builtins, _, _ := st.PlanSummaries(ctx, a)
@@ -387,12 +392,12 @@ func TestImportPlan(t *testing.T) {
 	}
 	bi := userPlan()
 	bi.ID = builtins[0].ID
-	if out, _ := st.ImportPlan(ctx, a, bi); out.Code != ImportIDTaken {
+	if out, _ := st.ImportPlan(ctx, a, currentGrant(t, st, a), bi); out.Code != ImportIDTaken {
 		t.Fatalf("built-in id: %+v", out)
 	}
 	share := userPlan()
 	share.Days[0].ID = p.Days[0].ID
-	if out, _ := st.ImportPlan(ctx, a, share); out.Code != ImportIDTaken {
+	if out, _ := st.ImportPlan(ctx, a, currentGrant(t, st, a), share); out.Code != ImportIDTaken {
 		t.Fatalf("a day id of another plan: %+v", out)
 	}
 	if n := count(t, pool, `SELECT count(*) FROM plans WHERE id=$1`, share.ID); n != 0 {
@@ -400,7 +405,7 @@ func TestImportPlan(t *testing.T) {
 	}
 	unknown := userPlan()
 	unknown.Days[0].Exercises[0].ExerciseID = uuid.New()
-	if out, _ := st.ImportPlan(ctx, a, unknown); out.Code != ImportUnknownExercise {
+	if out, _ := st.ImportPlan(ctx, a, currentGrant(t, st, a), unknown); out.Code != ImportUnknownExercise {
 		t.Fatalf("unknown exercise: %+v", out)
 	}
 	// A session of the same request can name the plan that was stored first.
@@ -542,13 +547,13 @@ func TestFinishImportIsAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.FinishImport(ctx, a, nil, ev); err != nil {
+	if err := st.FinishImport(ctx, a, currentGrant(t, st, a), nil, ev); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, pool, `SELECT count(*) FROM outbox WHERE user_id=$1`, a); n != 0 {
 		t.Fatal("no days, no event")
 	}
-	if err := st.FinishImport(ctx, a, []string{"2026-10-17", "2026-10-18"}, ev); err != nil {
+	if err := st.FinishImport(ctx, a, currentGrant(t, st, a), []string{"2026-10-17", "2026-10-18"}, ev); err != nil {
 		t.Fatal(err)
 	}
 	var key, reason, payload string
@@ -571,7 +576,7 @@ func TestFinishImportIsAtomic(t *testing.T) {
 	}
 	bad := ev
 	bad.Reason = "bad\x00" // Postgres text cannot hold a NUL
-	if err := st.FinishImport(ctx, a, []string{"2026-10-20"}, bad); err == nil {
+	if err := st.FinishImport(ctx, a, currentGrant(t, st, a), []string{"2026-10-20"}, bad); err == nil {
 		t.Fatal("a NUL in the reason cannot be stored")
 	}
 	if pending, _ := st.PendingDays(ctx, a); len(pending) != 0 {
@@ -697,12 +702,12 @@ func TestImportItemsAreIndependentTransactions(t *testing.T) {
 	// A cancelled context is a failure, not a rejection, and stores nothing.
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := st.ImportSession(cancelled, a, "alpha_progression", imported(squat, t0.Add(5*time.Hour), 70), time.UTC, importWindow); err == nil {
+	if _, err := st.ImportSession(cancelled, a, currentGrant(t, st, a), "alpha_progression", imported(squat, t0.Add(5*time.Hour), 70), time.UTC, importWindow); err == nil {
 		t.Fatal("a database failure must be returned, not turned into a rejection")
 	}
 	// Without the rules the store refuses to guess.
 	bare := New(st.pool)
-	if _, err := bare.ImportSession(ctx, a, "alpha_progression", ok1, time.UTC, importWindow); !errors.Is(err, ErrImportRules) {
+	if _, err := bare.ImportSession(ctx, a, currentGrant(t, bare, a), "alpha_progression", ok1, time.UTC, importWindow); !errors.Is(err, ErrImportRules) {
 		t.Fatalf("rules not set: %v", err)
 	}
 }
@@ -778,7 +783,7 @@ func TestImportSessionWaitsForALiveSave(t *testing.T) {
 	}
 	done := make(chan ImportOutcome, 1)
 	go func() {
-		out, _ := st.ImportSession(ctx, a, "alpha_progression", x, time.UTC, importWindow)
+		out, _ := st.ImportSession(ctx, a, currentGrant(t, st, a), "alpha_progression", x, time.UTC, importWindow)
 		done <- out
 	}()
 	select {

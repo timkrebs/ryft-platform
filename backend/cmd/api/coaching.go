@@ -44,7 +44,7 @@ func (h *handler) coachingRoutes(api *http.ServeMux) {
 			return
 		}
 		out, err := h.st.PutCoachingFeedback(r.Context(), userOf(r).ID, admittedPilotGrant(r), r.PathValue("date"), in, h.coachingNow())
-		h.pilotWriteAnswer(w, r, http.StatusOK, out, err)
+		h.nutritionWriteAnswer(w, r, http.StatusOK, out, err)
 	}))
 	api.HandleFunc("GET /v1/coaching/daily-briefing", h.nutritionGate(func(w http.ResponseWriter, r *http.Request) {
 		ctx, user := r.Context(), userOf(r)

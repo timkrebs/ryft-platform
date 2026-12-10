@@ -1601,3 +1601,40 @@ func TestConnectRegistryRefusesAProviderWithoutAnAdapter(t *testing.T) {
 		t.Fatalf("%v %v", reg, err)
 	}
 }
+
+func TestRefreshSkipsUnnamedServingPolicyOrGrant(t *testing.T) {
+	rg := newConnRig(t)
+	user := rg.account()
+	rg.connectAccount(user, "fake")
+	ctx := t.Context()
+	var due time.Time
+	if err := rg.pool.QueryRow(ctx, "UPDATE connection_tokens SET refresh_due_at=now()-interval '1 minute' WHERE user_id=$1 RETURNING refresh_due_at", user).Scan(&due); err != nil {
+		t.Fatal(err)
+	}
+	calls := len(rg.fake.Calls())
+	for _, serving := range []string{"2026-12-17", connPolicy} {
+		rg.conn.beta.PrivacyPolicyVersion = serving
+		if serving == connPolicy {
+			if err := rg.st.GrantConsent(ctx, user, "2026-12-17", nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := rg.conn.refreshStep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		var after time.Time
+		if err := rg.pool.QueryRow(ctx, "SELECT refresh_due_at FROM connection_tokens WHERE user_id=$1", user).Scan(&after); err != nil {
+			t.Fatal(err)
+		}
+		if !after.Equal(due) || len(rg.fake.Calls()) != calls {
+			t.Fatal("refresh claimed a row or called the provider")
+		}
+	}
+}
+
+func TestUnnamedServingPolicySkipsRefreshClaim(t *testing.T) {
+	c := &connectAPI{beta: config.Beta{PrivacyPolicyVersion: "2026-12-17"}}
+	if err := c.refreshStep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}

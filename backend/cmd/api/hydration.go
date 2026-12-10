@@ -348,16 +348,19 @@ func (h *handler) hydrationTotals(ctx context.Context, user model.User, from, to
 	if err != nil {
 		return nil, err
 	}
-	current, err := h.currentWeighIn(ctx, user)
-	if err != nil {
-		return nil, err
-	}
 	var mass *float64
-	if current != nil {
-		mass = &current.KG
+	personalized := h.namesHydration(h.beta.PrivacyPolicyVersion) && h.hydrationConsented(user)
+	if personalized {
+		current, err := h.currentWeighIn(ctx, user)
+		if err != nil {
+			return nil, err
+		}
+		if current != nil {
+			mass = &current.KG
+		}
 	}
 	var sweat []int
-	if h.st.PilotPolicy.Grant(user.Consent, h.beta.PrivacyPolicyVersion) != nil {
+	if personalized && h.st.PilotPolicy.Grant(user.Consent, h.beta.PrivacyPolicyVersion) != nil {
 		all, err := h.st.Flags(ctx)
 		if err != nil {
 			return nil, err

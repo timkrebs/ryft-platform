@@ -28,7 +28,7 @@ func TestN2RPostgresMorningGuidanceAndIsolation(t *testing.T) {
 	if p, err := st.N2RProfile(ctx, b); err != nil || p != nil {
 		t.Fatalf("cross account profile: %+v %v", p, err)
 	}
-	if _, err := st.PutNutritionGoals(ctx, a, model.NutritionGoalInput{Targets: map[string]float64{"energy_kcal": 2000}}); err != nil {
+	if _, err := st.PutNutritionGoals(ctx, a, diaryGrant(t, st, a), model.NutritionGoalInput{Targets: map[string]float64{"energy_kcal": 2000}}); err != nil {
 		t.Fatal(err)
 	}
 	// Simulate the typed biometric column supplied by direct wearable ingestion.

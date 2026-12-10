@@ -767,10 +767,12 @@ func (s *Store) ClaimRefreshes(ctx context.Context, limit int) ([]RefreshDue, er
 		WHERE (t.user_id, t.provider) IN (SELECT t2.user_id, t2.provider FROM connection_tokens t2
 		    JOIN connections c ON c.user_id=t2.user_id AND c.provider=t2.provider
 		  WHERE t2.refresh_due_at <= now() AND t2.refresh_enc IS NOT NULL AND c.status='connected'
+		    AND (SELECT policy_version FROM consents WHERE user_id=t2.user_id AND kind='health_processing'
+		      AND revoked_at IS NULL ORDER BY granted_at DESC,id DESC LIMIT 1) = ANY($2::text[])
 		  ORDER BY t2.refresh_due_at LIMIT $1 FOR UPDATE OF t2 SKIP LOCKED)
 		RETURNING t.user_id, t.provider,
 		  COALESCE((SELECT c.provider_user_id FROM connections c WHERE c.user_id=t.user_id AND c.provider=t.provider), ''),
-		  t.access_enc, t.refresh_enc, t.refresh_attempts`, limit)
+		  t.access_enc, t.refresh_enc, t.refresh_attempts`, limit, model.DirectConnectionPolicyVersions())
 	if err != nil {
 		return nil, err
 	}

@@ -44,7 +44,7 @@ func newFrozenBriefRig(t *testing.T) frozenBriefRig {
 		AND day BETWEEN '2026-11-22' AND '2026-11-24'`, r.athlete).Scan(&frozen); err != nil || frozen != 3 {
 		t.Fatalf("frozen days: %d, %v", frozen, err)
 	}
-	if _, _, err := r.st.CreateNutritionMeal(ctx, r.athlete, model.NutritionMealInput{
+	if _, _, err := r.st.CreateNutritionMeal(ctx, r.athlete, diaryGrant(t, r.st, r.athlete), model.NutritionMealInput{
 		ClientRequestID: uuid.New(), ConsumedAt: time.Date(2026, 11, 22, 12, 0, 0, 0, time.UTC), Timezone: "UTC", MealType: "lunch",
 		InputMethod: "manual_search", Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 200, Unit: "g"}},
 	}); err != nil {

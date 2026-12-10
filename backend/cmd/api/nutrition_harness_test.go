@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	nutritionPolicy      = "2026-10-26"
+	nutritionPolicy      = "2026-11-26"
 	nutritionPilotPolicy = "2026-11-26"
 )
 

@@ -68,6 +68,7 @@ func importRoute(o auth.Options, mode config.Mode, attest func(http.Handler) htt
 
 // importRun is one request's items as they are processed, by their index in the request.
 type importRun struct {
+	grant    *model.Consent
 	user     uuid.UUID
 	source   string
 	loc      *time.Location
@@ -130,6 +131,7 @@ func (h *handler) trainImport(w http.ResponseWriter, r *http.Request) {
 	defer free()
 	start := time.Now()
 	run := newImportRun(c.user.ID, req, loc, start)
+	run.grant = c.user.Consent
 	// The items stop before the budget ends, so that the finish has its time inside it.
 	finish := cmp.Or(h.importFinish, importFinishTimeout)
 	itemsCtx, stop := importItemsContext(ctx, finish)
@@ -143,6 +145,10 @@ func (h *handler) trainImport(w http.ResponseWriter, r *http.Request) {
 	end := h.importEnd(fctx, itemsCtx, r, run, stopped, free)
 	c.result = end.result
 	h.logImport(r, run, end.days, start, end.result)
+	if errors.Is(end.err, store.ErrConsentRequired) {
+		h.healthConsentRequired(w, r)
+		return
+	}
 	importRespond(c, run, req, end)
 }
 
@@ -156,6 +162,10 @@ func (h *handler) importGates(c *importCall) bool {
 		consent.Consent = config.ModeOn
 	}
 	if !gate.Consent(c.w, c.r, consent, c.user, "api") {
+		return false
+	}
+	if c.user.Consent == nil || !model.NamesTrainImport(consent.PrivacyPolicyVersion) || !model.NamesTrainImport(c.user.Consent.PolicyVersion) {
+		h.healthConsentRequired(c.w, c.r)
 		return false
 	}
 	// The app's switch, enforced here too (S4): an account the flag is off for imports nothing.
@@ -311,7 +321,7 @@ func (h *handler) importPlans(ctx context.Context, run *importRun, req model.Tra
 			run.plans[i] = invalid(err)
 			continue
 		}
-		out, err := h.st.ImportPlan(ctx, run.user, p)
+		out, err := h.st.ImportPlan(ctx, run.user, run.grant, p)
 		if err != nil {
 			return err
 		}
@@ -344,7 +354,7 @@ func (h *handler) importSessions(ctx context.Context, run *importRun, req model.
 			run.sessions[i] = invalid(err)
 			continue
 		}
-		out, err := h.st.ImportSession(ctx, run.user, run.source, *s, run.loc, run.window)
+		out, err := h.st.ImportSession(ctx, run.user, run.grant, run.source, *s, run.loc, run.window)
 		if err != nil {
 			return err
 		}
@@ -389,7 +399,7 @@ func (h *handler) finishImport(ctx context.Context, r *http.Request, run *import
 		return nil, err
 	}
 	if len(f.records) > 0 {
-		if err := h.recordsFor(ctx, run.user, uniqueIDs(f.records)); err != nil {
+		if err := h.st.ImportRecords(ctx, run.user, run.grant, uniqueIDs(f.records), scoring.PersonalRecords); err != nil {
 			return nil, err
 		}
 	}
@@ -479,7 +489,7 @@ func (h *handler) queueImport(ctx context.Context, r *http.Request, run *importR
 	if err != nil {
 		return err
 	}
-	if err := h.st.FinishImport(ctx, run.user, days, m); err != nil {
+	if err := h.st.FinishImport(ctx, run.user, run.grant, days, m); err != nil {
 		return err
 	}
 	if len(days) > 0 && h.outbox != nil {

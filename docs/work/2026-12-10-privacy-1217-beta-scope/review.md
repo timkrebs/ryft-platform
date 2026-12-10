@@ -898,3 +898,26 @@ Entire section removed.
 **Revised**
 
 > Changed on 2026-11-28 against the version of 2026-11-26: resting energy, heart rate recovery and body weight from Apple Health (Section 3); your goal, sex and weight in the profile, what RYFT computes from them and from your training (training load, muscle recovery, VO₂ max with its change, heart rate recovery, active time), their legal basis and how long they are kept (Sections 2, 3, 5 and 8); where a sync stopped, and what the logs record of a sync (Section 3); Art. 6(1)(a) next to Art. 9(2)(a) for health data (Section 5); erasing health data on request after a withdrawal (Section 8); and, in Section 7, the sync events in full and the action you chose in Quick log.
+
+## Head architect's Codex review, round 1 (fix round 1)
+
+Rule for the round: the 2026-12-17 text describes exactly what the beta's code does under a 2026-12-17 grant. Out
+features are gated on a naming list; core behaviour gets its text back. Decided before the round: F3 restores the text;
+F12 keeps §4d and makes it true; direct connections stay out, Plus stays, the Google sentence stays out.
+
+| # | Finding (Codex r1) | Route | Outcome |
+| --- | --- | --- | --- |
+| 1 | [high] The CSV importer still accepts beta writes | gate + text | pending |
+| 2 | [high] Day reads use sex, weight and retained meals for energy | text (resting energy) + gate (meals) | pending |
+| 3 | [high] §7 drops `connected_providers_count` | text | pending |
+| 4 | [high] Direct-ingest transactions accept the draft grant during rollout or rollback | gate in both transactions | pending |
+| 5 | [high] Diary writes can commit after the user accepts the narrower policy | grant recheck in the write transaction | pending |
+| 6 | [high] Reading historical meals scores them under the beta grant | gate | pending |
+| 7 | [high] Hydration reads turn weight into a new target | gate | pending |
+| 8 | [high] §8 promises immediate erasure of credentials the server keeps | text | pending |
+| 9 | [high] Withdrawal text omits immediate erasure and shorter lifetimes | text | pending |
+| 10 | [medium] §9 understates the shared JSON export | text | pending |
+| 11 | [medium] The cutover rejects provider erasure but keeps refreshing tokens | gate | pending |
+| 12 | [medium] §4d promises a switch the beta disables | text + test | pending |
+| 13 | [medium] §3 misses the Sleep Planner's wake time | text | pending |
+| 14 | [medium] The diary list starts at two October versions | list + test | pending |

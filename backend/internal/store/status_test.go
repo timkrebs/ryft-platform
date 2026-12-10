@@ -18,7 +18,7 @@ import (
 	"github.com/timkrebs/ryft/internal/periodization"
 )
 
-const statusTestVersion = "status-fixture-version"
+const statusTestVersion = "2026-11-26"
 
 var oldStatusWrite = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
 

@@ -125,7 +125,7 @@ func (s *Store) ApplyDirect(ctx context.Context, r DirectRecord) (DirectResult, 
 		if _, err := tx.Exec(ctx, lockApply, r.UserID); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, r.InboxID, r.Revision, r.UserID, r.Provider, r.MinPolicy)
+		o, err := lockInbox(ctx, tx, r.InboxID, r.Revision, r.UserID, r.Provider, r.Kind, r.MinPolicy)
 		if err != nil || o != "" {
 			out.Outcome = o
 			return err
@@ -142,7 +142,7 @@ func (s *Store) ApplyDirect(ctx context.Context, r DirectRecord) (DirectResult, 
 			if x.UserID != r.UserID || x.Provider != r.Provider || x.InboxID == r.InboxID {
 				continue // not this account's: the caller's bug, never stored
 			}
-			if o, err := lockInbox(ctx, tx, x.InboxID, x.Revision, x.UserID, x.Provider, r.MinPolicy); err != nil {
+			if o, err := lockInbox(ctx, tx, x.InboxID, x.Revision, x.UserID, x.Provider, x.Kind, r.MinPolicy); err != nil {
 				return err
 			} else if o != "" {
 				continue
@@ -286,31 +286,31 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 // replaced by another provider account is told by the confirm's swap deleting the account's inbox rows, and by the
 // hook's owner lookup holding the link's row (StoreInbox).
 //
-// Consent (D320): the current grant (currentConsentSQL's order) must meet minPolicy, and the revision must still
+// Consent (D320): the current grant (currentConsentSQL's order) must name direct connections and meet minPolicy, and the revision must still
 // stand under the grant the hook admitted it under. StoreInbox records that grant's consents.id on every revision
 // it admits (provider_inbox.consent_id), and the grant must still be unrevoked here. The wall-clock received_at is
 // not compared with granted_at: a regrant after a clock step is dated ahead of wall time, and the hook had
 // admitted the revision under it. A withdrawal revokes every active grant, so a regrant never revives a revision
 // admitted before it; a later grant without a withdrawal (a policy upgrade) leaves the admitting grant active.
 // A row without a grant id (stored before migration 0074 or by an ingest revision rolled back since) keeps the
-// earlier rule: an unrevoked grant of minPolicy or later that dates from before the row arrived.
-func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid.UUID, provider, minPolicy string) (DirectOutcome, error) {
+// time check on an eligible grant that predates arrival. Verified deregistrations only erase the bound link.
+func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid.UUID, provider, kind, minPolicy string) (DirectOutcome, error) {
 	var state string
 	var rev int
 	var consented bool
 	err := tx.QueryRow(ctx, `SELECT p.state, p.revision,
-		COALESCE((SELECT policy_version FROM consents
+		(p.kind='deregistration' OR (COALESCE((SELECT policy_version >= $4 AND policy_version = ANY($5::text[]) FROM consents
 			WHERE user_id=$2 AND kind='health_processing' AND revoked_at IS NULL
-			ORDER BY granted_at DESC, id DESC LIMIT 1) >= $4, false)
+			ORDER BY granted_at DESC, id DESC LIMIT 1), false)
 		AND CASE WHEN p.consent_id IS NOT NULL
 			THEN EXISTS (SELECT 1 FROM consents
 				WHERE id=p.consent_id AND user_id=$2 AND kind='health_processing' AND revoked_at IS NULL)
 			ELSE EXISTS (SELECT 1 FROM consents
 				WHERE user_id=$2 AND kind='health_processing' AND revoked_at IS NULL
-				AND policy_version >= $4 AND granted_at <= p.received_at)
-			END
+				AND policy_version >= $4 AND policy_version = ANY($5::text[]) AND granted_at <= p.received_at)
+			END))
 		FROM provider_inbox p
-		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 FOR UPDATE OF p`, id, user, provider, minPolicy).Scan(&state, &rev, &consented)
+		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 AND p.kind=$6 FOR UPDATE OF p`, id, user, provider, minPolicy, model.DirectConnectionPolicyVersions(), kind).Scan(&state, &rev, &consented)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (state != "pending" || rev != revision)) {
 		return DirectNotPending, nil
 	}
@@ -358,7 +358,7 @@ func (s *Store) ApplyDeregistration(ctx context.Context, inboxID int64, revision
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, minPolicy)
+		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindDeregistration, minPolicy)
 		if err != nil || o != "" {
 			out.Outcome = o
 			return err
@@ -401,7 +401,7 @@ func (s *Store) ApplyPermissions(ctx context.Context, inboxID int64, revision in
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 			return err
 		}
-		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, minPolicy)
+		o, err := lockInbox(ctx, tx, inboxID, revision, user, provider, connect.KindPermissions, minPolicy)
 		if err != nil || o != "" {
 			out = o
 			return err

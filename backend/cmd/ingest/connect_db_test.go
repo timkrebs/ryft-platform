@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect/fake"
@@ -32,11 +33,11 @@ func TestHookAndConsumerOnPostgres(t *testing.T) {
 	if _, err := st.EnsureUser(ctx, store.Identity{ID: user, Email: "u@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.GrantConsent(ctx, user, "2026-12-01", nil); err != nil {
+	if err := st.GrantConsent(ctx, user, "2026-12-08", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version)
-		VALUES ($1, 'fake', 'puid-1', 'connected', '{read_sleep,read_hrv}', '2026-12-01')`, user); err != nil {
+		VALUES ($1, 'fake', 'puid-1', 'connected', '{read_sleep,read_hrv}', '2026-12-08')`, user); err != nil {
 		t.Fatal(err)
 	}
 	reg, err := pushRegistry(config.Connect{Fake: true, FakePushSecret: fakeSecret, Providers: []string{"fake"}})
@@ -44,7 +45,7 @@ func TestHookAndConsumerOnPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	ob := outbox.New(pool, "ingest", nil, log) // no transport: the rows stay for the test to read
-	hook := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-01", Consent: config.ModeOn}, "", ob, log)
+	hook := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-08", Consent: config.ModeOn}, "", ob, log)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /connect/{provider}/push", hook.push)
 
@@ -116,15 +117,48 @@ func TestHookAndConsumerOnPostgres(t *testing.T) {
 		t.Fatal("last_data_at not set")
 	}
 
-	// Without consent in force the record is dropped, not stored.
-	if _, err := pool.Exec(ctx, `UPDATE consents SET policy_version='2025-01-01'`); err != nil {
-		t.Fatal(err)
-	}
-	body = `{"items":[{"kind":"hrv","record_id":"h-2","user":"puid-1","version":1,"hrv":{"start":"` + night.Format(time.RFC3339) + `","end":"` + night.Format(time.RFC3339) + `","rmssd_ms":50}}]}`
+	// A newer, narrower grant on another connection wins between parse and commit.
+	body = `{"items":[{"kind":"hrv","record_id":"race","user":"puid-1","version":1,"hrv":{"start":"` + night.Format(time.RFC3339) + `","end":"` + night.Format(time.RFC3339) + `","rmssd_ms":50}}]}`
 	if code := push(); code != 200 {
 		t.Fatal(code)
 	}
-	if n := count(`SELECT count(*) FROM provider_inbox WHERE record_id='h-2'`); n != 0 {
-		t.Fatal("stored a record without consent in force")
+	var ev model.InboxReceivedEvent
+	if err := pool.QueryRow(ctx, "SELECT id,user_id,provider,kind,revision FROM provider_inbox WHERE record_id='race'").Scan(&ev.InboxID, &ev.UserID, &ev.Provider, &ev.Kind, &ev.Revision); err != nil {
+		t.Fatal(err)
+	}
+	grantPool, err := pgxpool.NewWithConfig(ctx, pool.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(grantPool.Close)
+	grantStore := store.New(grantPool)
+	afterDirectParse = func() {
+		if err := grantStore.GrantConsent(ctx, user, "2026-12-17", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterDirectParse = nil })
+	if err := hook.consume(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	afterDirectParse = nil
+	if count(`SELECT count(*) FROM provider_inbox WHERE record_id='race' AND state='dropped' AND error='no_consent' AND payload IS NULL`) != 1 || count(`SELECT count(*) FROM samples WHERE origin='direct'`) != 1 {
+		t.Fatal("parsed delivery survived cutover")
+	}
+	hook.beta.PrivacyPolicyVersion = "2026-12-17"
+	body = `{"items":[{"kind":"deregistration","record_id":"erase","user":"puid-1","version":1}]}`
+	if code := push(); code != 200 {
+		t.Fatal(code)
+	}
+	if err := pool.QueryRow(ctx, "SELECT id,user_id,provider,kind,revision FROM provider_inbox WHERE record_id='erase'").Scan(&ev.InboxID, &ev.UserID, &ev.Provider, &ev.Kind, &ev.Revision); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := hook.consume(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count(`SELECT count(*) FROM samples WHERE origin='direct'`)+count(`SELECT count(*) FROM sleep_segments WHERE origin='direct'`) != 0 || count(`SELECT count(*) FROM connections WHERE status='revoked'`) != 1 {
+		t.Fatal("verified deregistration did not erase the link data")
 	}
 }

@@ -154,13 +154,17 @@ func goldenRun(t *testing.T, st *store.Store, pool *pgxpool.Pool, engine *Engine
 		}
 	}
 	from, to := train.ImportWindow(goldenNow, g.loc)
+	account, _, err := st.GetUser(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, k := range train.ImportOrder(imports) { // oldest first, as cmd/api/train_import.go
 		s := imports[k]
 		s.Status = model.SessionCompleted
 		if err := train.CheckImportSession(&s, goldenNow, exercises); err != nil {
 			t.Fatalf("import %s: %v", s.Title, err)
 		}
-		out, err := st.ImportSession(ctx, user, model.ImportSourceAlphaProgression, s, g.loc, store.DayWindow{From: from, To: to})
+		out, err := st.ImportSession(ctx, user, account.Consent, model.ImportSourceAlphaProgression, s, g.loc, store.DayWindow{From: from, To: to})
 		if err != nil || out.Status != store.ImportCreated {
 			t.Fatalf("import %s: %+v %v", s.Title, out, err)
 		}

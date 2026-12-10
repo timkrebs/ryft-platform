@@ -211,3 +211,21 @@ func TestDaysServeEnergy(t *testing.T) {
 		t.Fatalf("the diary was read with both flags off (%d warn lines)", n)
 	}
 }
+
+func TestDayEnergySkipsMealReadWithoutDiaryCoverage(t *testing.T) {
+	const draft = "2026-12-17"
+	for _, tc := range []struct {
+		serving string
+		grant   *model.Consent
+	}{
+		{draft, &model.Consent{PolicyVersion: publishedPrivacyPolicy}},
+		{publishedPrivacyPolicy, &model.Consent{PolicyVersion: draft}},
+		{publishedPrivacyPolicy, nil},
+	} {
+		h := &handler{} // Any attempt to read flags or meals would need a store.
+		h.beta.PrivacyPolicyVersion = tc.serving
+		if totals, on := h.diaryIntake(t.Context(), model.User{Consent: tc.grant}, "2026-12-08", "2026-12-08"); on || totals != nil {
+			t.Fatal("diary intake used without coverage")
+		}
+	}
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/timkrebs/ryft/internal/connect"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -56,10 +57,9 @@ const (
 )
 
 // StoreInbox is the hook's write. It resolves the items' provider users to accounts with a live link, drops the
-// accounts whose consent is not to minPolicy or a later version, or is withdrawn (not stored: the same rule as the
-// consumer's, D259), and in one transaction
+// health deliveries without a current naming grant at or above minPolicy (D259, D433), and in one transaction
 // inserts or updates one inbox row per item, with the inbox.received event of each new or changed row written by
-// emit in that transaction. The outcomes line up with items. The conflict update is guarded by user_id (S1), by
+// emit in that transaction. A deregistration requires the live link and can be admitted without a grant. The outcomes line up with items. The conflict update is guarded by user_id (S1), by
 // the payload's digest (an identical re-push is a no-op) and by the version (a lower one is stale).
 func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, items []HookItem,
 	emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) ([]HookOutcome, error) {
@@ -117,7 +117,7 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 			if rows, err = tx.Query(ctx, `SELECT t.u, c.id FROM unnest($1::uuid[]) AS t(u)
 				JOIN LATERAL (SELECT id, policy_version FROM consents
 				  WHERE user_id = t.u AND kind='health_processing' AND revoked_at IS NULL
-				  ORDER BY granted_at DESC, id DESC LIMIT 1) c ON c.policy_version >= $2`, users, minPolicy); err != nil {
+				  ORDER BY granted_at DESC, id DESC LIMIT 1) c ON c.policy_version >= $2 AND c.policy_version = ANY($3::text[])`, users, minPolicy, model.DirectConnectionPolicyVersions()); err != nil {
 				return err
 			}
 			var grant int64
@@ -140,7 +140,7 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 			case !ok:
 				out[i] = HookUnknownUser
 				continue
-			case !granted:
+			case !granted && it.Kind != connect.KindDeregistration:
 				out[i] = HookNoConsent
 				continue
 			case counted[u] >= MaxPendingPerUser:
@@ -203,7 +203,7 @@ func storeItem(ctx context.Context, tx pgx.Tx, provider string, user uuid.UUID, 
 	var revision int
 	var inserted bool
 	err := tx.QueryRow(ctx, `INSERT INTO provider_inbox (provider, kind, record_id, user_id, version, payload, payload_sha256, received_at, consent_id)
-		VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,statement_timestamp(),$8)
+		VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,statement_timestamp(),NULLIF($8::bigint,0))
 		ON CONFLICT (provider, kind, record_id) DO UPDATE SET version=EXCLUDED.version, revision=provider_inbox.revision + 1,
 		  payload=EXCLUDED.payload, payload_sha256=EXCLUDED.payload_sha256, state='pending', received_at=EXCLUDED.received_at,
 		  processed_at=NULL, attempts=0, error=NULL, consent_id=EXCLUDED.consent_id

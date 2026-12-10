@@ -169,13 +169,16 @@ func rejected(err error) (ImportOutcome, bool) {
 // another account's, or another plan's id or day or exercise id; unknown_exercise;
 // newer_on_server for a plan the app changed since the import wrote it, or made itself).
 // The caller has run train.CheckPlan. A returned error is a database failure.
-func (s *Store) ImportPlan(ctx context.Context, userID uuid.UUID, p model.Plan) (ImportOutcome, error) {
+func (s *Store) ImportPlan(ctx context.Context, userID uuid.UUID, grant *model.Consent, p model.Plan) (ImportOutcome, error) {
 	rules, err := s.importRules()
 	if err != nil {
 		return ImportOutcome{}, err
 	}
 	var out ImportOutcome
 	err = s.unit(ctx, func(tx pgx.Tx) error {
+		if err := lockNamedGrant(ctx, tx, userID, grant, model.NamesTrainImport); err != nil {
+			return err
+		}
 		out = ImportOutcome{}
 		own, exists, err := owner(ctx, tx, "plans", p.ID) // FOR UPDATE: a concurrent PUT of the plan waits
 		switch {
@@ -253,7 +256,7 @@ func (s *Store) ImportPlan(ctx context.Context, userID uuid.UUID, p model.Plan) 
 // (muscular_trimp, strain, volume_kg, workout_id) are scoring's and stay as they are.
 // The caller has run train.CheckImportSession (status completed, ended_at set, every set
 // completed). A returned error is a database failure that stops the request (503).
-func (s *Store) ImportSession(ctx context.Context, userID uuid.UUID, source string, in model.Session, loc *time.Location, window DayWindow) (ImportOutcome, error) {
+func (s *Store) ImportSession(ctx context.Context, userID uuid.UUID, grant *model.Consent, source string, in model.Session, loc *time.Location, window DayWindow) (ImportOutcome, error) {
 	rules, err := s.importRules()
 	if err != nil {
 		return ImportOutcome{}, err
@@ -267,6 +270,9 @@ func (s *Store) ImportSession(ctx context.Context, userID uuid.UUID, source stri
 	day := localDay(in.StartedAt, loc)
 	var out ImportOutcome
 	err = s.unit(ctx, func(tx pgx.Tx) error {
+		if err := lockNamedGrant(ctx, tx, userID, grant, model.NamesTrainImport); err != nil {
+			return err
+		}
 		out = ImportOutcome{Day: day}
 		if _, err := tx.Exec(ctx, lockSession, userID, in.ID); err != nil {
 			return err
@@ -514,8 +520,44 @@ func (s *Store) DependentDays(ctx context.Context, userID uuid.UUID, q Dependent
 // with reason "import", D125) into the outbox in the same transaction (D101): the days are
 // queued and announced together or not at all. It does nothing for an empty days list (no event
 // either). The caller kicks the outbox relay after it returns.
-func (s *Store) FinishImport(ctx context.Context, userID uuid.UUID, days []string, ev events.Message) error {
-	return s.QueueDaysWith(ctx, userID, days, func(tx pgx.Tx) error {
+func (s *Store) FinishImport(ctx context.Context, userID uuid.UUID, grant *model.Consent, days []string, ev events.Message) error {
+	if len(days) == 0 {
+		return nil
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockNamedGrant(ctx, tx, userID, grant, model.NamesTrainImport); err != nil {
+			return err
+		}
+		if err := queueDays(ctx, tx, userID, days); err != nil {
+			return err
+		}
 		return outbox.Insert(ctx, tx, "api", ev)
+	})
+}
+
+// ImportRecords refreshes personal records only while the import's grant is current.
+func (s *Store) ImportRecords(ctx context.Context, user uuid.UUID, grant *model.Consent, ids []uuid.UUID, compute func([]LoggedSet, model.Exercise) []model.PR) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := lockNamedGrant(ctx, tx, user, grant, model.NamesTrainImport); err != nil {
+			return err
+		}
+		exercises, err := visibleExercises(ctx, tx, user, ids)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			ex, ok := exercises[id]
+			if !ok {
+				continue
+			}
+			sets, err := loggedSets(ctx, tx, user, []uuid.UUID{id}, nil, time.Now().Add(24*time.Hour), uuid.Nil)
+			if err != nil {
+				return err
+			}
+			if err := replacePRs(ctx, tx, user, id, compute(sets, ex)); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }

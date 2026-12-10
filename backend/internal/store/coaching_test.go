@@ -204,7 +204,7 @@ func TestCoachingGoalProfileConcurrentCreate(t *testing.T) {
 func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	st, root, athlete, other := nutritionTestStore(t)
 	ctx := context.Background()
-	const policy = "2026-10-26"
+	const policy = "2026-11-26"
 	serveTestPilot(st, policy)
 	now := time.Date(2026, 11, 24, 19, 30, 0, 0, time.UTC)
 	start := now.AddDate(0, 0, -15)
@@ -291,7 +291,7 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	for day := 0; day <= 15; day++ {
 		at := start.AddDate(0, 0, day)
 		exec(`INSERT INTO nutrition.wearable_weights(user_id,provider,at_time,mass_kg) VALUES($1,'suunto',$2,$3)`, athlete, at.Add(-5*time.Hour), 70+float64(day)*.02)
-		meal, _, err := st.CreateNutritionMeal(ctx, athlete, model.NutritionMealInput{
+		meal, _, err := st.CreateNutritionMeal(ctx, athlete, diaryGrant(t, st, athlete), model.NutritionMealInput{
 			ClientRequestID: uuid.New(), ConsumedAt: at.Add(-6 * time.Hour), Timezone: "UTC", MealType: "lunch", InputMethod: "manual_search",
 			Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 200, Unit: "g"}},
 		})

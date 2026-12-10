@@ -91,8 +91,21 @@ const FlagSyncFitnessTypes = "sync.fitness_types"
 // postConsent refuses a version other than the one in force before GrantConsentSeen,
 // so removing this unpublished draft from a naming list revokes no grant.
 
-// For food diary access, add a version in the same PR as its privacy text.
-const foodDiaryPolicyVersions = "2026-10-20 2026-10-26 2026-11-26 2026-11-28 2026-12-01 2026-12-08"
+// Training file import is described from October 26 until the narrowed beta draft.
+const trainImportPolicyVersions = "2026-10-26 2026-11-26 2026-11-28 2026-12-01 2026-12-08"
+
+// NamesTrainImport reports whether the policy covers imports from training export files.
+func NamesTrainImport(version string) bool {
+	for named := range strings.FieldsSeq(trainImportPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
+// For food diary writes, add a version in the same PR as its privacy text.
+const foodDiaryPolicyVersions = "2026-11-26 2026-11-28 2026-12-01 2026-12-08"
 
 // NamesFoodDiary reports whether the policy version covers food diary access.
 func NamesFoodDiary(version string) bool {
@@ -106,6 +119,9 @@ func NamesFoodDiary(version string) bool {
 
 // For direct connections, add a version in the same PR as its privacy text.
 const directConnectionPolicyVersions = "2026-12-01 2026-12-08"
+
+// DirectConnectionPolicyVersions provides the naming list for transactional checks.
+func DirectConnectionPolicyVersions() []string { return strings.Fields(directConnectionPolicyVersions) }
 
 // NamesDirectConnections reports whether the policy version covers direct connections.
 func NamesDirectConnections(version string) bool {

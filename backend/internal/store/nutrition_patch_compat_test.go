@@ -31,7 +31,7 @@ func TestNutritionPatchCopiesRetainedItemsAsStored(t *testing.T) {
 	ctx := context.Background()
 	st, root, a, _ := nutritionTestStore(t)
 	at := time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)
-	created, _, err := st.CreateNutritionMeal(ctx, a, model.NutritionMealInput{
+	created, _, err := st.CreateNutritionMeal(ctx, a, diaryGrant(t, st, a), model.NutritionMealInput{
 		ClientRequestID: uuid.New(), ConsumedAt: at, Timezone: "Europe/Berlin", MealType: "snack", InputMethod: "manual_search",
 		Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 150, Unit: "g"},
 			{FoodID: uuid.MustParse("a7e40c6e-bfb4-47eb-ad64-aea61136db02"), Quantity: 10, Unit: "g"}}})
@@ -52,7 +52,7 @@ func TestNutritionPatchCopiesRetainedItemsAsStored(t *testing.T) {
 
 	notes := "evening"
 	patch := []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 50, Unit: "g"}, {ItemID: &item1}}
-	updated, err := st.PatchNutritionMeal(ctx, a, created.ID, model.NutritionMealPatch{Revision: created.Revision, Notes: &notes, Items: &patch})
+	updated, err := st.PatchNutritionMeal(ctx, a, created.ID, diaryGrant(t, st, a), model.NutritionMealPatch{Revision: created.Revision, Notes: &notes, Items: &patch})
 	if err != nil {
 		t.Fatalf("patch: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestNutritionPatchCopiesRetainedItemsAsStored(t *testing.T) {
 	// Retained items only, in their current order: every row stays as it is, position included.
 	rows := map[uuid.UUID]string{item1: itemRow(t, root, item1, true), newID: itemRow(t, root, newID, true)}
 	same := []model.NutritionMealItemInput{{ItemID: &newID}, {ItemID: &item1}}
-	again, err := st.PatchNutritionMeal(ctx, a, created.ID, model.NutritionMealPatch{Revision: updated.Revision, Items: &same})
+	again, err := st.PatchNutritionMeal(ctx, a, created.ID, diaryGrant(t, st, a), model.NutritionMealPatch{Revision: updated.Revision, Items: &same})
 	if err != nil || again.Revision != updated.Revision+1 || len(again.Items) != 2 || again.Items[0].ID != newID || again.Items[1].ID != item1 {
 		t.Fatalf("second patch: %+v %v", again, err)
 	}

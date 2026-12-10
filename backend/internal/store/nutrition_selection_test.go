@@ -60,7 +60,7 @@ SELECT f.id,s.id,'en',f.canonical_name,lower(f.canonical_name) FROM foods f JOIN
 		return page
 	}
 	for _, id := range []uuid.UUID{juice, pieces, pieces} {
-		if err := st.PutFoodFavorite(ctx, a, id); err != nil {
+		if err := st.PutFoodFavorite(ctx, a, id, diaryGrant(t, st, a)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -92,7 +92,7 @@ SELECT f.id,s.id,'en',f.canonical_name,lower(f.canonical_name) FROM foods f JOIN
 	mealInput := model.NutritionMealInput{ClientRequestID: uuid.New(), ConsumedAt: time.Now().UTC(),
 		Timezone: "UTC", MealType: "snack", InputMethod: "manual_search",
 		Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: .5, Unit: "portion", Portion: &medium, Language: "de-DE"}}}
-	meal, _, err := st.CreateNutritionMeal(ctx, a, mealInput)
+	meal, _, err := st.CreateNutritionMeal(ctx, a, diaryGrant(t, st, a), mealInput)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,14 +120,14 @@ SELECT f.id,s.id,'en',f.canonical_name,lower(f.canonical_name) FROM foods f JOIN
 		t.Fatal(err)
 	}
 	keep := []model.NutritionMealItemInput{{ItemID: &item.ID}}
-	patched, err := st.PatchNutritionMeal(ctx, a, meal.ID, model.NutritionMealPatch{Revision: meal.Revision, Items: &keep})
+	patched, err := st.PatchNutritionMeal(ctx, a, meal.ID, diaryGrant(t, st, a), model.NutritionMealPatch{Revision: meal.Revision, Items: &keep})
 	if err != nil || patched.Items[0].FoodName != item.FoodName || *patched.Items[0].PortionLabel != *item.PortionLabel ||
 		*patched.Items[0].PortionShortLabel != *item.PortionShortLabel ||
 		*patched.Items[0].WeightG != 91 || patched.Items[0].Nutrients["energy_kcal"].Amount != 47.32 {
 		t.Fatalf("retired portion changed the historical snapshot: %+v %v", patched, err)
 	}
 	mealInput.ClientRequestID = uuid.New()
-	if _, _, err := st.CreateNutritionMeal(ctx, a, mealInput); !errors.Is(err, nutrition.ErrInvalid) {
+	if _, _, err := st.CreateNutritionMeal(ctx, a, diaryGrant(t, st, a), mealInput); !errors.Is(err, nutrition.ErrInvalid) {
 		t.Fatalf("retired ID still saves: %v", err)
 	}
 	detail, err = st.FoodForLanguage(ctx, a, fixtureApple, "de")
@@ -155,7 +155,7 @@ SELECT f.id,s.id,'en',f.canonical_name,lower(f.canonical_name) FROM foods f JOIN
 	for _, id := range []uuid.UUID{pieces, pieces, slicesID} {
 		mealInput.ClientRequestID = uuid.New()
 		mealInput.Items = []model.NutritionMealItemInput{{FoodID: id, Quantity: 100, Unit: "g"}}
-		if _, _, err := st.CreateNutritionMeal(ctx, a, mealInput); err != nil {
+		if _, _, err := st.CreateNutritionMeal(ctx, a, diaryGrant(t, st, a), mealInput); err != nil {
 			t.Fatal(err)
 		}
 	}

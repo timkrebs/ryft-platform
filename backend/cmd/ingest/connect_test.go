@@ -1065,3 +1065,17 @@ func TestHookCountsABadItemFromTheStore(t *testing.T) {
 		t.Fatalf("the line lacks the count:\n%s", rg.log)
 	}
 }
+
+func TestUnnamedPolicyAcceptsOnlyVerifiedDeregistration(t *testing.T) {
+	rig := newRig(t)
+	rig.hook.beta.PrivacyPolicyVersion = "2026-12-17"
+	const notice = `{"kind":"deregistration","record_id":"d","user":"puid-1","version":1}`
+	body := `{"items":[` + notice + `]}`
+	if res := rig.post("fake", body, ""); res.Code != 401 || len(rig.st.stored) != 0 {
+		t.Fatalf("unverified: %d", res.Code)
+	}
+	mixed := strings.Replace(goodPush, `"items":[`, `"items":[`+notice+",", 1)
+	if res := rig.signed(mixed); res.Code != 200 || len(rig.st.stored) != 1 || len(rig.st.stored[0]) != 1 || rig.st.stored[0][0].Kind != "deregistration" {
+		t.Fatalf("verified mixed push: %d, stored %d", res.Code, len(rig.st.stored))
+	}
+}

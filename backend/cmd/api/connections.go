@@ -851,6 +851,9 @@ func (c *connectAPI) within(budget *time.Duration, step func(context.Context) er
 // refreshStep refreshes up to 20 due connections, oldest first. A refusal of the grant makes the link needs_reauth
 // (tokens kept); a transient failure backs off. Processing a push never waits for this.
 func (c *connectAPI) refreshStep(ctx context.Context) error {
+	if !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
+		return nil
+	}
 	due, err := c.st.ClaimRefreshes(ctx, refreshBatch)
 	if err != nil {
 		return err
