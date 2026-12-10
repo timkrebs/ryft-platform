@@ -451,6 +451,11 @@ func (h *handler) nutritionWriteAnswer(w http.ResponseWriter, r *http.Request, s
 		h.healthConsentRequired(w, r)
 		return
 	}
+	var pgErr interface{ SQLState() string }
+	if errors.As(err, &pgErr) && pgErr.SQLState() == "40001" {
+		writeRetryableUnavailable(w, r, errors.New("nutrition write serialization failure"), retryDatabaseMessage)
+		return
+	}
 	nutritionAnswer(w, r, status, out, err)
 }
 

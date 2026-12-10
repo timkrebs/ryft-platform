@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/model"
@@ -231,5 +235,28 @@ func TestNutritionFavoriteOwnershipAndErasure(t *testing.T) {
 	body = check(a, http.MethodGet, detail, nil, 200)
 	if err := json.Unmarshal(body, &f); err != nil || f.Favorited == nil || *f.Favorited {
 		t.Fatal("detail must advertise explicit false after erasure")
+	}
+}
+
+func TestNutritionWriteSerializationFailure(t *testing.T) {
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+	for _, tc := range []struct {
+		state  string
+		status int
+		retry  string
+	}{{"40001", 503, "5"}, {"23503", 500, ""}} {
+		r := httptest.NewRequest(http.MethodPost, "/v1/nutrition/meals", nil)
+		w := httptest.NewRecorder()
+		err := fmt.Errorf("meal write: %w", &pgconn.PgError{Code: tc.state, Message: "private database detail"})
+		new(handler).nutritionWriteAnswer(w, r, http.StatusCreated, nil, err)
+		if w.Code != tc.status || w.Header().Get("Retry-After") != tc.retry || strings.Contains(w.Body.String(), "private database detail") {
+			t.Errorf("SQLSTATE %s: got %d %v %s", tc.state, w.Code, w.Header(), w.Body)
+		}
+	}
+	if strings.Contains(logs.String(), "private database detail") {
+		t.Fatal("nutrition write logged the database error text")
 	}
 }

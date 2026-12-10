@@ -246,8 +246,8 @@ func (s *Store) ImportPlan(ctx context.Context, userID uuid.UUID, grant *model.C
 //   - a reference (exercise, plan day, plan exercise) the user cannot see: rejected
 //     unknown_exercise / unknown_plan_reference (plans of the same request are committed
 //     first, so they are visible);
-//   - stored and Conflict: rejected newer_on_server; stored and SameSession: unchanged, nothing
-//     written, nothing queued;
+//   - stored and Conflict: rejected newer_on_server; stored and SameSession: unchanged,
+//     stored session left untouched; its day is repaired if scoring missed it;
 //   - otherwise replaced whole: updated.
 //
 // A created or updated session whose day (and, when an update moved it, the previous day) is
@@ -294,6 +294,9 @@ func (s *Store) ImportSession(ctx context.Context, userID uuid.UUID, grant *mode
 			}
 			if rules.SameSession(*stored, in) {
 				out.Status = ImportUnchanged
+				if window.Contains(day) {
+					return resumeImportDay(ctx, tx, userID, day, stored.UpdatedAt)
+				}
 				return nil
 			}
 		}
@@ -444,6 +447,22 @@ func (s *Store) AcquireImportLease(ctx context.Context, userID uuid.UUID, ttl ti
 
 // ---- the days -----------------------------------------------------------------------------
 
+// resumeImportDay repairs an unchanged item's day under the item's admitting grant.
+// A no-consent close sets scored_at without scoring. After pruning, only a daily
+// score computed since the session was stored is evidence that scoring finished.
+func resumeImportDay(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, storedAt time.Time) error {
+	var needsQueue bool
+	err := tx.QueryRow(ctx, `SELECT COALESCE(
+		(SELECT scored_at IS NOT NULL AND (closed_reason IS NOT NULL OR scored_at < $3)
+		 FROM score_queue WHERE user_id=$1 AND day=$2::date),
+		NOT EXISTS (SELECT 1 FROM daily_scores WHERE user_id=$1 AND day=$2::date AND computed_at >= $3)
+	)`, user, day, storedAt).Scan(&needsQueue)
+	if err != nil || !needsQueue {
+		return err
+	}
+	return queueDays(ctx, tx, user, []string{day})
+}
+
 // PendingAmong returns those of days (local "2006-01-02" days) that are queued for scoring and not
 // yet scored, sorted: the days an earlier, interrupted attempt of the same import left behind.
 func (s *Store) PendingAmong(ctx context.Context, userID uuid.UUID, days []string) ([]string, error) {
@@ -535,29 +554,35 @@ func (s *Store) FinishImport(ctx context.Context, userID uuid.UUID, grant *model
 	})
 }
 
-// ImportRecords refreshes personal records only while the import's grant is current.
+// ImportRecords reads history without holding the consent locks and rechecks the
+// admitting grant immediately before replacing each exercise's records. The request
+// holds the import lease throughout. Live session edits use their own session locks.
 func (s *Store) ImportRecords(ctx context.Context, user uuid.UUID, grant *model.Consent, ids []uuid.UUID, compute func([]LoggedSet, model.Exercise) []model.PR) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := lockNamedGrant(ctx, tx, user, grant, model.NamesTrainImport); err != nil {
-			return err
+	if err := checkNamedGrant(ctx, s.pool, user, grant, model.NamesTrainImport); err != nil {
+		return err
+	}
+	exercises, err := s.VisibleExercises(ctx, user, ids)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		ex, ok := exercises[id]
+		if !ok {
+			continue
 		}
-		exercises, err := visibleExercises(ctx, tx, user, ids)
+		sets, err := s.LoggedSets(ctx, user, []uuid.UUID{id}, time.Now().Add(24*time.Hour), uuid.Nil)
 		if err != nil {
 			return err
 		}
-		for _, id := range ids {
-			ex, ok := exercises[id]
-			if !ok {
-				continue
-			}
-			sets, err := loggedSets(ctx, tx, user, []uuid.UUID{id}, nil, time.Now().Add(24*time.Hour), uuid.Nil)
-			if err != nil {
+		prs := compute(sets, ex)
+		if err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := lockNamedGrant(ctx, tx, user, grant, model.NamesTrainImport); err != nil {
 				return err
 			}
-			if err := replacePRs(ctx, tx, user, id, compute(sets, ex)); err != nil {
-				return err
-			}
+			return replacePRs(ctx, tx, user, id, prs)
+		}); err != nil {
+			return err
 		}
-		return nil
-	})
+	}
+	return nil
 }

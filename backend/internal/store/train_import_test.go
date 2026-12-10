@@ -194,6 +194,81 @@ func TestImportSessionCreatedUnchangedUpdated(t *testing.T) {
 	}
 }
 
+func TestImportResendLeavesScoredDayPruned(t *testing.T) {
+	st, pool, user, _ := importStore(t)
+	s := imported(squat, t0, 100)
+	if out := importSess(t, st, user, s); out.Status != ImportCreated {
+		t.Fatalf("create: %+v", out)
+	}
+	if _, err := pool.Exec(t.Context(), `INSERT INTO daily_scores(user_id,day) VALUES ($1,$2::date)`, user, localDay(s.StartedAt, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), "DELETE FROM score_queue WHERE user_id=$1", user); err != nil {
+		t.Fatal(err)
+	}
+	if out := importSess(t, st, user, s); out.Status != ImportUnchanged {
+		t.Fatalf("resend: %+v", out)
+	}
+	if n := count(t, pool, "SELECT count(*) FROM score_queue WHERE user_id=$1", user); n != 0 {
+		t.Fatal("resend queued a day that already has a current score")
+	}
+}
+
+func TestImportResendLeavesScoredQueueRowUnchanged(t *testing.T) {
+	st, pool, user, _ := importStore(t)
+	ctx := t.Context()
+	s := imported(squat, t0, 100)
+	day := localDay(s.StartedAt, time.UTC)
+	finish := func(days []string, requestID string) {
+		t.Helper()
+		ev, err := events.Ingested(model.IngestedEvent{UserID: user, Days: days, Reason: model.ReasonImport, RequestID: requestID}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.FinishImport(ctx, user, currentGrant(t, st, user), days, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if out := importSess(t, st, user, s); out.Status != ImportCreated || out.Day != day {
+		t.Fatalf("create: %+v", out)
+	}
+	finish([]string{day}, "first")
+	const outboxCount = `SELECT count(*) FROM outbox WHERE user_id=$1`
+	if n := count(t, pool, outboxCount, user); n != 1 {
+		t.Fatalf("first import wrote %d outbox rows, want 1", n)
+	}
+	var queuedAt, scoredAt time.Time
+	if err := pool.QueryRow(ctx, `SELECT queued_at FROM score_queue WHERE user_id=$1 AND day=$2::date`, user, day).Scan(&queuedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := st.MarkScored(ctx, user, day, queuedAt); err != nil || !ok {
+		t.Fatalf("mark scored: ok=%v err=%v", ok, err)
+	}
+	if err := pool.QueryRow(ctx, `SELECT q.scored_at FROM score_queue q JOIN sessions s USING (user_id)
+		WHERE q.user_id=$1 AND q.day=$2::date AND s.id=$3 AND q.closed_reason IS NULL AND q.scored_at >= s.updated_at`,
+		user, day, s.ID).Scan(&scoredAt); err != nil {
+		t.Fatalf("expected a successful score since the session was stored: %v", err)
+	}
+
+	out := importSess(t, st, user, s)
+	if out.Status != ImportUnchanged || out.Day != day {
+		t.Fatalf("resend: %+v", out)
+	}
+	pending, err := st.PendingAmong(ctx, user, []string{out.Day})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish(pending, "resend")
+	if n := count(t, pool, `SELECT count(*) FROM score_queue WHERE user_id=$1 AND day=$2::date
+		AND queued_at=$3 AND scored_at=$4 AND closed_reason IS NULL`, user, day, queuedAt, scoredAt); n != 1 {
+		t.Error("resend changed the scored queue row")
+	}
+	if n := count(t, pool, outboxCount, user); n != 1 {
+		t.Errorf("after resend got %d outbox rows, want only the first import's event", n)
+	}
+}
+
 func TestImportSessionRejections(t *testing.T) {
 	st, pool, a, b := importStore(t)
 	ctx := context.Background()

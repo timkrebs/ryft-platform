@@ -653,6 +653,10 @@ the keys and challenges. No receipt, no device model, no address.
 
 The `/v1/nutrition` contract covers food search, barcode lookup, portions, owner-private custom foods and submissions, meal logging, daily summaries and user-configured goals. Meals, food lookup, custom foods and daily totals require either `nutrition.diary_enabled` or the existing protected pilot's `nutrition.enabled`. Submissions, CGM upload, contextual scoring and training-to-nutrition coaching require the protected pilot. Pilot reads and writes require the rollout flag and a current grant to the policy in force that names the pilot (D422). Pilot-only routes answer `404` when the flag is off and the existing `403 consent_required` when the grant is missing or the policy does not name the pilot. CGM upload checks the same grant again in the write transaction. Both flags default dark for new accounts. Nutrition data writes use current consent under `CONSENT_ENFORCE=on` or `warn`. Authenticated owner erasure routes continue to work when these flags are off. [Nutrition endpoints and wire examples](architecture/nutrition/04-api-contracts.md)
 
+Meal creation (`POST /v1/nutrition/meals`) and editing (`PATCH /v1/nutrition/meals/{id}`) return
+`503` with `Retry-After: 5` if concurrent updates exhaust the transaction retries. Retry the same
+request after the indicated delay. The response uses the existing [error body](#errors).
+
 With consent to the serving policy, the diary returns meal-based Nutrition quality scores when sufficient
 food data is available. Glucose, Nutrition-to-Recovery and pilot timing inputs require the pilot flag and
 a current naming grant. The N2R profile, coaching goal and coaching feedback writes recheck the admitting
@@ -9954,6 +9958,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-10 | Meal creation and editing return `503` with `Retry-After: 5` when concurrent updates exhaust the write retries. Swift uses the existing retry response and error shape. |
 | 2026-12-10 | **Training file import (D433).** `POST /v1/train/import` returns the existing `403 consent_required` when either policy omits file imports or the admitting grant changes before an item is written. Swift uses the existing `APIErrorCode.consentRequired`. |
 | 2026-12-10 | **Privacy 2026-12-17 narrowed to the beta's scope** (D433; RFT-220). The draft no longer covers the daily coach brief or decision log, AI coach notes and weekly reviews, meal photos and correction memory, the nutrition pilot (glucose and weight imports, coaching and its use of sex), the food diary, hydration and stickers, GPS and live heart rate, or direct wearable connections. Profile body data, athlete status, RYFT Age and sex for Strain remain covered. A meal-photo grant under the draft returns `422`; image admission returns `403 ai_consent_required` even with a retained 2026-12-08 AI grant. Pilot, diary and hydration writes return `403 consent_required`, including meal-photo confirmation. Stored diary days, owner exports, meal deletion, connection state and disconnection remain available under their existing access rules. The published version remains 2026-12-08. **Swift:** existing request, response and error shapes. |
 | 2026-12-08 | **Gzip sync uploads (D430).** `POST /v1/sync` accepts `Content-Encoding: gzip` and plain JSON. It applies the 32 MiB limit to both the wire and decompressed bodies. Either encoding returns `422` above 25 000 samples or 25 000 sleep segments and `400` for a repeated top-level key. Corrupt gzip returns `400`, and other encodings return `415` with `Accept-Encoding: gzip`. `GET /v1/config` adds `flags["sync.gzip"]`, on by default with an operator override. |

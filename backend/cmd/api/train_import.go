@@ -41,8 +41,8 @@ const (
 	importFinishTimeout = 10 * time.Second
 	// importBusyRetry is the Retry-After of 429 import_in_progress (the contract's 10 s).
 	importBusyRetry = 10
-	// importRetry is the Retry-After of a 503: the database failed, or the time ran out.
-	importRetry = 5
+	// databaseRetrySeconds is the delay after a retryable database failure or timeout.
+	databaseRetrySeconds = 5
 )
 
 // importRules are internal/train's comparisons, which the store needs for the import
@@ -287,16 +287,22 @@ func importResult(ctx context.Context, err error) string {
 // What was stored stays stored, and the app sends the same request again (API.md → Retries).
 // A client that went away gets nothing (logged as 499).
 func importUnavailable(w http.ResponseWriter, r *http.Request, err error, result string) {
+	msg := retryDatabaseMessage
+	if result == "timeout" {
+		msg = "request timed out"
+	}
+	writeRetryableUnavailable(w, r, err, msg)
+}
+
+const retryDatabaseMessage = "the database is unavailable; send the same request again"
+
+func writeRetryableUnavailable(w http.ResponseWriter, r *http.Request, err error, msg string) {
 	if errors.Is(r.Context().Err(), context.Canceled) {
 		httpx.Fail(w, r, err)
 		return
 	}
-	msg := "the database is unavailable; send the same request again"
-	if result == "timeout" {
-		msg = "request timed out"
-	}
 	slog.Default().ErrorContext(r.Context(), "request failed", "status", http.StatusServiceUnavailable, "err", err)
-	w.Header().Set("Retry-After", strconv.Itoa(importRetry))
+	w.Header().Set("Retry-After", strconv.Itoa(databaseRetrySeconds))
 	httpx.WriteError(w, http.StatusServiceUnavailable, msg)
 }
 
@@ -330,6 +336,9 @@ func (h *handler) importPlans(ctx context.Context, run *importRun, req model.Tra
 	return nil
 }
 
+// Test hooks at the two boundaries where a concurrent grant change can win.
+var afterImportSession, afterImportRecordsCompute func()
+
 // importSessions stores the sessions oldest first (T5), after the plans they may name.
 func (h *handler) importSessions(ctx context.Context, run *importRun, req model.TrainImportRequest) error {
 	var exIDs []uuid.UUID
@@ -359,6 +368,9 @@ func (h *handler) importSessions(ctx context.Context, run *importRun, req model.
 			return err
 		}
 		run.sessions[i] = out
+		if afterImportSession != nil {
+			afterImportSession()
+		}
 	}
 	return nil
 }
@@ -379,7 +391,7 @@ func invalid(err error) store.ImportOutcome {
 // order, so that a slow or failing records step never strands days that are stored but not
 // queued: the 503 it causes leaves them pending, and the resend repairs the records. The days
 // are those of the created and updated sessions (and the days an update moved them from),
-// those of unchanged sessions that an earlier attempt queued and scoring has not finished,
+// those of unchanged sessions whose days still need scoring,
 // and the days of the user's other sessions whose load the changed ones can move
 // (scoring.ScopeOf over the changed sessions and the versions they replaced, D135: a shared
 // exercise within the e1RM window after the newest of them, or no body weight of their own
@@ -399,11 +411,19 @@ func (h *handler) finishImport(ctx context.Context, r *http.Request, run *import
 		return nil, err
 	}
 	if len(f.records) > 0 {
-		if err := h.st.ImportRecords(ctx, run.user, run.grant, uniqueIDs(f.records), scoring.PersonalRecords); err != nil {
+		if err := h.st.ImportRecords(ctx, run.user, run.grant, uniqueIDs(f.records), importPersonalRecords); err != nil {
 			return nil, err
 		}
 	}
 	return days, nil
+}
+
+func importPersonalRecords(sets []store.LoggedSet, ex model.Exercise) []model.PR {
+	prs := scoring.PersonalRecords(sets, ex)
+	if afterImportRecordsCompute != nil {
+		afterImportRecordsCompute()
+	}
+	return prs
 }
 
 // importStored is what the stored items imply for the finish: the exercises whose records are

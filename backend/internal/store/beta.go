@@ -95,7 +95,15 @@ func lockNamedGrant(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model
 	if _, err := tx.Exec(ctx, "SELECT consent_rev FROM public.users WHERE id=$1 FOR SHARE", user); err != nil {
 		return err
 	}
-	current, err := currentConsent(ctx, tx, user)
+	return checkNamedGrant(ctx, tx, user, grant, names)
+}
+
+// checkNamedGrant also admits an unlocked history read. Writes must use lockNamedGrant.
+func checkNamedGrant(ctx context.Context, q querier, user uuid.UUID, grant *model.Consent, names func(string) bool) error {
+	if grant == nil || !names(grant.PolicyVersion) {
+		return ErrConsentRequired
+	}
+	current, err := currentConsent(ctx, q, user)
 	if err != nil {
 		return err
 	}

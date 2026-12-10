@@ -907,17 +907,39 @@ F12 keeps §4d and makes it true; direct connections stay out, Plus stays, the G
 
 | # | Finding (Codex r1) | Route | Outcome |
 | --- | --- | --- | --- |
-| 1 | [high] The CSV importer still accepts beta writes | gate + text | pending |
-| 2 | [high] Day reads use sex, weight and retained meals for energy | text (resting energy) + gate (meals) | pending |
-| 3 | [high] §7 drops `connected_providers_count` | text | pending |
-| 4 | [high] Direct-ingest transactions accept the draft grant during rollout or rollback | gate in both transactions | pending |
-| 5 | [high] Diary writes can commit after the user accepts the narrower policy | grant recheck in the write transaction | pending |
-| 6 | [high] Reading historical meals scores them under the beta grant | gate | pending |
-| 7 | [high] Hydration reads turn weight into a new target | gate | pending |
-| 8 | [high] §8 promises immediate erasure of credentials the server keeps | text | pending |
-| 9 | [high] Withdrawal text omits immediate erasure and shorter lifetimes | text | pending |
-| 10 | [medium] §9 understates the shared JSON export | text | pending |
-| 11 | [medium] The cutover rejects provider erasure but keeps refreshing tokens | gate | pending |
-| 12 | [medium] §4d promises a switch the beta disables | text + test | pending |
-| 13 | [medium] §3 misses the Sleep Planner's wake time | text | pending |
-| 14 | [medium] The diary list starts at two October versions | list + test | pending |
+| 1 | [high] The CSV importer still accepts beta writes | gate + text | Fixed. `NamesTrainImport` (2026-10-26 … 2026-12-08, each text checked); serving policy and grant checked, grant rechecked in every import transaction. §3 keeps only what earlier imports stored. `TestUnnamedImportPolicyRefusesBeforeBodyOrFlags`, `TestTrainImportPolicyCutover`, `TestTrainImportRejectsGrantChangeDuringDecode`. |
+| 2 | [high] Day reads use sex, weight and retained meals for energy | text (resting energy) + gate (meals) | Fixed. §3 restores the resting-energy estimate; meal totals are read only under a diary-naming grant, so `net_kcal` is `null` under 2026-12-17. `TestDayEnergySkipsMealReadWithoutDiaryCoverage`. |
+| 3 | [high] §7 drops `connected_providers_count` | text | Fixed. The bucket sentence restored verbatim, EN and DE; `legal.test.ts`. |
+| 4 | [high] Direct-ingest transactions accept the draft grant during rollout or rollback | gate in both transactions | Fixed. `StoreInbox` and `lockInbox` check the naming list and the cutoff on the latest grant under the account lock. `TestOlderReplicaRefusesDraftInboxGrant`, `TestHookAndConsumerOnPostgres`. |
+| 5 | [high] Diary writes can commit after the user accepts the narrower policy | grant recheck in the write transaction | Fixed. All six diary mutations and the photo confirm take the admitting grant and recheck it (`RequireDiaryGrant`). `TestDiaryWriteRechecksGrantAfterAdmission` (grant change and withdrawal), `TestDiaryMutationsRequireTheAdmittingAccountsGrant`. |
+| 6 | [high] Reading historical meals scores them under the beta grant | gate | Fixed. Scoring needs `NamesFoodDiary(policy)`. `TestDraftDiaryReadsAndErasure`, `TestPublishedPolicyKeepsMealOnlyNutritionScore`. |
+| 7 | [high] Hydration reads turn weight into a new target | gate | Fixed. No weight or sweat read without hydration coverage; the 2,500 ml fallback. `TestDraftDiaryReadsAndErasure`, `TestHydrationCurrentWeightAndSweat`. |
+| 8 | [high] §8 promises immediate erasure of credentials the server keeps | text | Fixed. The deregistration-queue exception restored (provider account ID, encrypted tokens, 30 days); `legal.test.ts`. |
+| 9 | [high] Withdrawal text omits immediate erasure and shorter lifetimes | text | Fixed. A §8 paragraph for earlier coach and photo-log users: automatic expiry, erased at once on withdrawal, confirmed meals kept. DE no longer narrows the exceptions. |
+| 10 | [medium] §9 understates the shared JSON export | text | Fixed. A §9 paragraph: what the shared file can hold, the drink-log export, what support provides. |
+| 11 | [medium] The cutover rejects provider erasure but keeps refreshing tokens | gate | Fixed. Refresh stops before claiming; verified deregistrations pass and reach `ApplyDeregistration`; health deliveries refused. `TestUnnamedServingPolicySkipsRefreshClaim`, `TestUnnamedPolicyAcceptsOnlyVerifiedDeregistration`, `TestUnnamedServingPolicyRefusesDirectPushAndQueuedItem`, `TestRefreshSkipsUnnamedServingPolicyOrGrant`. |
+| 12 | [medium] §4d promises a switch the beta disables | text + test | Fixed. §4d: no status can be set; a stored one keeps hiding the target on its days until it ends or is removed; no Trends marks (true with and without #374's `today.strain_target`). `TestCoreBetaKeepsProfileStatusAndAge` now runs with the coach flag off. |
+| 13 | [medium] §3 misses the Sleep Planner's wake time | text | Fixed. One sentence, EN and DE (`days.go:411-423`; not stored on the server). |
+| 14 | [medium] The diary list starts at two October versions | list + test | Fixed. Starts at 2026-11-26; both October versions refuse diary writes in `TestBetaScopeNamingListsMatchPublishedVersions`. |
+
+### Lead's verification of round 1
+
+A read-only code review of the round-1 diff found no blocker and these, sent back to Codex (round 1b):
+- should-fix: a grant change in the middle of an import stranded the already stored sessions unscored (the resend
+  found them `unchanged`, and `FinishImport` had been refused);
+- should-fix: `ImportRecords` held `lockApply` and the account row for the whole records recompute;
+- nit: an exhausted 40001 on the recheck answered 500 instead of 503.
+
+Round 1b (Codex), all fixed:
+- the stranded import: a resend repairs an unchanged session's in-window day under the revalidated grant, only when it
+  was closed for missing consent, scored before the session was stored, or pruned unscored
+  (`TestTrainImportResumesAfterWithdrawal`; `TestImportResendLeavesScoredDayPruned` is a guard, not the counterfactual);
+- the records recompute runs without the locks; each exercise's write rechecks the exact grant
+  (`TestTrainImportWithdrawalBeforeRecordWrite`);
+- an exhausted 40001 on a diary write answers `503` with `Retry-After` (`TestNutritionWriteSerializationFailure`).
+The narrow re-review of 1b found no blocker. Its test gap (a resend of an already-scored day must not requeue it) went to
+Codex as round 1c. Left open, as before this PR: an exhausted 40001 on a diary *read* with scoring still answers 500.
+
+The lead's own text edits: §4d no longer says the target isn't calculated in the beta (#374 serves it on its own flag),
+and the legacy paragraphs in §8 and §9 name the features ("these features" had no antecedent) without naming the food
+diary in the body, which the core-scope test forbids.
