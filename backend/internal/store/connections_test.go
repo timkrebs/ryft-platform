@@ -26,7 +26,7 @@ func newAccount(t *testing.T, st *Store) uuid.UUID {
 	if _, err := st.EnsureUser(context.Background(), Identity{ID: id, Email: id.String()[:8] + "@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.GrantConsent(context.Background(), id, "2026-12-01", nil); err != nil {
+	if err := st.GrantConsent(context.Background(), id, "2026-10-26", nil); err != nil {
 		t.Fatal(err)
 	}
 	return id
@@ -49,7 +49,7 @@ func callback(t *testing.T, st *Store, user uuid.UUID, puid string, cap int) str
 
 func confirm(st *Store, user uuid.UUID, ticket string, cap int) (ConfirmOut, error) {
 	return st.ConfirmConnection(context.Background(), ConfirmIn{UserID: user, Provider: testProvider, TicketHash: connect.Hash(ticket),
-		Cap: cap, PolicyVersion: "2026-12-01", Reseal: identityReseal})
+		Cap: cap, PolicyVersion: "2026-10-26", Reseal: identityReseal})
 }
 
 func connectAs(t *testing.T, st *Store, user uuid.UUID, puid string) ConfirmOut {
@@ -78,7 +78,7 @@ func pushNight(t *testing.T, st *Store, pool *pgxpool.Pool, user uuid.UUID, puid
 	t.Helper()
 	ctx := context.Background()
 	for _, kind := range []string{connect.KindSleep, connect.KindHRV} {
-		outs, err := st.StoreInbox(ctx, testProvider, "2026-12-01", []HookItem{{Kind: kind, RecordID: puid + recordID + kind, ProviderUserID: puid, Version: 1,
+		outs, err := st.StoreInbox(ctx, testProvider, "2026-10-26", []HookItem{{Kind: kind, RecordID: puid + recordID + kind, ProviderUserID: puid, Version: 1,
 			Payload: []byte(`{"n":"` + night.String() + kind + `"}`)}}, nil)
 		if err != nil || (outs[0] != HookStored && outs[0] != HookUpdated) {
 			t.Fatalf("store inbox: %v %v", outs, err)
@@ -235,7 +235,7 @@ func TestConfirmSwapDifferentProviderAccountDisconnectsTheOld(t *testing.T) {
 	connectAs(t, st, u, "puid-old")
 	pushNight(t, st, pool, u, "puid-old", "n1", time.Now().Add(-10*time.Hour).UTC().Truncate(time.Second))
 	var emitted [][]string
-	in := ConfirmIn{UserID: u, Provider: testProvider, Cap: 5, PolicyVersion: "2026-12-01", Reseal: identityReseal,
+	in := ConfirmIn{UserID: u, Provider: testProvider, Cap: 5, PolicyVersion: "2026-10-26", Reseal: identityReseal,
 		Emit: func(tx pgx.Tx, user uuid.UUID, days []string) error { emitted = append(emitted, days); return nil }}
 	ticket := callback(t, st, u, "puid-new", 5)
 	in.TicketHash = connect.Hash(ticket)

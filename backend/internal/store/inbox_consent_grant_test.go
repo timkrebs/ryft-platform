@@ -173,7 +173,7 @@ func TestInboxRevisionSurvivesPolicyUpgrade(t *testing.T) {
 	u := newAccount(t, st)
 	connectAs(t, st, u, "p1")
 	id := admitSleep(t, st, pool, "n1")
-	if err := st.GrantConsent(ctx, u, "2026-12-08", nil); err != nil {
+	if err := st.GrantConsent(ctx, u, "2026-11-28", nil); err != nil {
 		t.Fatal(err)
 	}
 	if out := applySleep(t, st, u, id, "n1"); out != DirectApplied {
