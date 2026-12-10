@@ -12,6 +12,10 @@ Brief: head architect, 2026-12-10 (scope: owner, 2026-12-10). Decision **D433**
 | 2 | `ops: the beta's flags` | all rows + "Out for now" | Codex (or backend-engineer), lead verifies | `scripts/beta_flags.py` (dry run by default, `--apply` to write) sets every server flag to the scope tables through the admin routes, keeps the allow-list where the table says so, prints before/after, touches no other key; a test per job (coaching, N2R refresh, photo dispatch, guardrail push) that a 0 % flag runs nothing for a non-allow-listed account; OPERATIONS.md names the script |
 | 3 | `legal: privacy 2026-12-17 for the beta's scope` | 4, rule 7 | Codex (or web-engineer), lead verifies | the 2026-12-17 draft keeps the check-in and the core, drops coach brief/note, photo meal log and provider, nutrition pilot, diary, hydration, GPS, strap; text ported only; `status: draft`; the naming lists in `internal/model` match the text and a write of an out feature under 2026-12-17 is refused (test); #364/#365 behaviour kept |
 
+**Amendment (owner, 2026-12-10, D433):** `nutrition.enabled` is off for every account, the owner's three included.
+Ticket 2's script sets it to 0 % with an empty allow-list and names the removed user IDs before and after; its job
+tests also cover the flag on for no account at all.
+
 ## Review classes
 1 consent and withdrawal (PR 3), 4 once only (PR 2's jobs), 7 flags, rollouts and config (PR 1, PR 2). Each tested.
 
