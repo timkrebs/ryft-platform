@@ -122,7 +122,7 @@ func TestCoachingGoalProfileVersionsAcrossLegacyWrites(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return tuneCoaching(ctx, tx, user, date, now, *p, model.CoachingFeedback{})
+		return tuneCoaching(ctx, tx, user, date, now, *p, model.CoachingFeedback{}, false)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -354,14 +354,14 @@ func TestLatestFrozenTDEEFillsForecastGapC26(t *testing.T) {
 		"2026-11-18": {tdee: 2600, version: coachingModelVersion},
 		"2026-11-20": {tdee: 2800, version: coachingModelVersion},
 	}
-	if got := latestFrozenTDEE(frozen, day); got != 2600 {
+	if got := latestFrozenTDEE(frozen, day, false); got != 2600 {
 		t.Errorf("latest frozen TDEE = %g, want 2600", got)
 	}
 	frozen["2026-11-19"] = frozenCoachDay{version: coachingModelVersion}
-	if got := latestFrozenTDEE(frozen, day); got != 2600 {
+	if got := latestFrozenTDEE(frozen, day, false); got != 2600 {
 		t.Errorf("zero-valued row hid the previous TDEE: %g", got)
 	}
-	if got := latestFrozenTDEE(frozen, utc("2026-11-16T00:00:00Z")); got != 0 {
+	if got := latestFrozenTDEE(frozen, utc("2026-11-16T00:00:00Z"), false); got != 0 {
 		t.Errorf("a row on or after the day was used: %g", got)
 	}
 }
@@ -372,7 +372,7 @@ func TestLatestFrozenTDEEReachesPastTheWindow(t *testing.T) {
 	day := utc("2026-11-20T00:00:00Z")
 	gap := day.AddDate(0, 0, -(coachingHistoryDays + 1)).Format(time.DateOnly)
 	frozen := map[string]frozenCoachDay{gap: {tdee: 2450, version: coachingModelVersion}, day.Format(time.DateOnly): {tdee: 2800, version: coachingModelVersion}}
-	if got := latestFrozenTDEE(frozen, day); got != 2450 {
+	if got := latestFrozenTDEE(frozen, day, false); got != 2450 {
 		t.Errorf("46-day gap: TDEE %g, want 2450", got)
 	}
 }
@@ -401,7 +401,7 @@ func TestCoachingREC1DoesNotTuneCaffeineOrAlcohol(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return tuneCoaching(ctx, tx, user, day.Format(time.DateOnly), day, *p, model.CoachingFeedback{})
+		return tuneCoaching(ctx, tx, user, day.Format(time.DateOnly), day, *p, model.CoachingFeedback{}, false)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -574,8 +574,12 @@ func TestCoachingProfileSexRequiresNamingConsent(t *testing.T) {
 		calendar := n2rCalendar{loc: p.Location, served: true}
 		date := now.Format(time.DateOnly)
 		day := calendar.date(date)
-		out, err := loadCoaching(ctx, tx, user, *p, date, date, now, profile, false, nil, calendar,
-			func(version string) bool { return version == policy }, false)
+		consent, err := currentConsent(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		sexUse := coachingSex(consent, func(version string) bool { return version == policy }, p.Sex)
+		out, err := loadCoaching(ctx, tx, user, *p, date, date, now, profile, false, nil, calendar, sexUse, false)
 		if err != nil {
 			return err
 		}

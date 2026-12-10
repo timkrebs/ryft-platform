@@ -21,14 +21,10 @@ func frozenBriefReads(t *testing.T, r frozenBriefRig, day string, now time.Time,
 		if err != nil || goal == nil {
 			t.Fatalf("goal profile: %v, %v", goal, err)
 		}
-		current, err := currentConsent(ctx, tx, r.athlete)
-		if err != nil || current == nil {
-			t.Fatalf("consent: %v, %v", current, err)
-		}
-		if frozen, served, err = frozenCoachBriefPlans(ctx, tx, r.athlete, day, now, time.UTC, goal, checkins, namingStatusPolicy); err != nil {
+		if frozen, served, err = frozenCoachBriefPlans(ctx, tx, r.athlete, day, now, time.UTC, goal, false, checkins, namingStatusPolicy); err != nil {
 			return err
 		}
-		live, err = liveCoachBriefPlans(ctx, tx, r.athlete, day, now, time.UTC, goal, current, checkins, namingStatusPolicy, statusTestVersion)
+		live, err = liveCoachBriefPlans(ctx, tx, r.athlete, day, now, time.UTC, goal, coachingSexUse{value: "unspecified"}, checkins, namingStatusPolicy)
 		return err
 	})
 	if err != nil {

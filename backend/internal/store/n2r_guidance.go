@@ -95,28 +95,15 @@ func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 		out.Cards = score.Guidance(score.GuidanceInput{Now: now, Score: result, Profile: in.Profile,
 			Workouts: todayWorkouts, Meals: in.Meals, Morning: out.Biometrics, SleepLatencyMinutes: latency})
 		if state, ok := h.Coaching.plans[out.Date]; ok {
-			if fuel := state.Plan.Fuel; fuel != nil {
-				for i := range out.Cards {
-					if out.Cards[i].Code != score.GuideEndurance {
-						continue
-					}
-					targets := out.Cards[i].Targets
-					targets["post_workout_carb_budget_g"] = result.Budget.CarbAllowance
-					if fuel.RehydrateL != nil {
-						targets["post_workout_fluids_l"] = *fuel.RehydrateL
-					}
-					if fuel.SweatSodiumMg != nil {
-						targets["workout_sweat_sodium_mg"] = *fuel.SweatSodiumMg
-					}
-				}
-			}
+			// The plan is shown as it is held (restored, for the day before an after-midnight bedtime). What is
+			// derived from it anew goes through planGuidance.
+			out.Cards = h.Coaching.planGuidance(out.Date, previous.Format(time.DateOnly), out.Cards, result, now)
 			out.Plan = &state.Plan
 			out.Readiness, out.Reasons, out.Load = state.Readiness, state.Reasons, state.Load
 			if h.Coaching.sick[out.Date] && !slices.Contains(out.Reasons, model.ReasonStatusSick) {
 				// Only next to the plan it explains (D332).
 				out.Reasons = append(slices.Clip(out.Reasons), model.ReasonStatusSick)
 			}
-			out.Cards = append(coachingCards(state, result, now, h.Coaching.days, h.Coaching.plans[previous.Format(time.DateOnly)].Plan), out.Cards...)
 			if briefing {
 				yesterday := addDays(out.Date, -1)
 				if yesterday >= fromDate {
@@ -145,6 +132,40 @@ func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 	})
 	out.ReadinessDisplay = periodization.ReadinessDisplay(out.Readiness)
 	return out, err
+}
+
+// planGuidance derives the coaching cards and the endurance card's fuel targets from the plan the walk holds for day.
+// Before an expected after-midnight bedtime that plan is the previous day's, restored from its frozen row, so a saved
+// availability or fuel plan would otherwise reach new guidance without the check every reader makes: a plan that may
+// not inform this walk (n2rPlan: marked as sex-adjusted for a walk that does not use the sex, or of a model without
+// known neutral provenance) derives nothing, and neither does a previous plan of that kind (the zero plan stands in).
+// The plan itself is still shown by the caller as it was captured (D375, D432).
+func (d coachingData) planGuidance(day, previousDay string, cards []model.N2RGuidanceCard, result model.N2RScore, at time.Time) []model.N2RGuidanceCard {
+	plan := d.n2rPlan(day)
+	if plan == nil {
+		return cards
+	}
+	if fuel := plan.Fuel; fuel != nil {
+		for i := range cards {
+			if cards[i].Code != score.GuideEndurance {
+				continue
+			}
+			targets := cards[i].Targets
+			targets["post_workout_carb_budget_g"] = result.Budget.CarbAllowance
+			if fuel.RehydrateL != nil {
+				targets["post_workout_fluids_l"] = *fuel.RehydrateL
+			}
+			if fuel.SweatSodiumMg != nil {
+				targets["workout_sweat_sodium_mg"] = *fuel.SweatSodiumMg
+			}
+		}
+	}
+	var previous model.CoachingPlan
+	if p := d.n2rPlan(previousDay); p != nil {
+		previous = *p
+	}
+	state := d.plans[day]
+	return append(coachingCards(state, result, at, d.days, previous), cards...)
 }
 
 type foodMatch struct{ text, criteria string }

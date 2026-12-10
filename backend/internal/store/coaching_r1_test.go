@@ -66,7 +66,7 @@ func TestFrozenTDEEFromAnOlderModelDoesNotSeed(t *testing.T) {
 		{"an older row under a newer incompatible one", map[string]frozenCoachDay{
 			"2026-11-10": {tdee: 2500, version: coachingModelVersion}, "2026-11-18": {tdee: 3400, version: "1.1.0"}}, 2500},
 	} {
-		if got := latestFrozenTDEE(tc.frozen, day); got != tc.want {
+		if got := latestFrozenTDEE(tc.frozen, day, false); got != tc.want {
 			t.Errorf("%s: seed %g, want %g", tc.name, got, tc.want)
 		}
 	}

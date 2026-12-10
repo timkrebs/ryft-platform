@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
+	"github.com/timkrebs/ryft/internal/scoring"
 	"github.com/timkrebs/ryft/internal/store"
 )
 
@@ -408,4 +410,67 @@ func TestE16YesterdayVariantDoesNotMoveReference(t *testing.T) {
 		out.Yesterday == nil || out.Yesterday.EnergyTargetKcal == nil || *out.Yesterday.EnergyTargetKcal != 2600 {
 		t.Fatalf("E16: the balance should use 2200 even though yesterday closed at 2600: %+v", out)
 	}
+}
+
+func TestBriefFuelFollowsProfileSex(t *testing.T) {
+	v := newCoachVectorRig(t, 60, false)
+	ctx := t.Context()
+	account, err := v.st.EnsureUser(ctx, store.Identity{ID: v.user, MustExist: true})
+	if err != nil || account.Consent == nil || account.Consent.PolicyVersion != nutritionPilotPolicy {
+		t.Fatalf("missing naming grant: %v", err)
+	}
+	setSex := func(sex string) {
+		t.Helper()
+		if _, err := v.st.PutN2RProfile(ctx, v.user, account.Consent, model.N2RProfile{BodyMassKG: 80, Sex: sex}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setSex("female")
+	for back := 0; back <= 2; back++ {
+		v.freeze(back, model.CoachingPlan{EnergyKcal: 3200}, periodization.Fit{Mass: 80}, nil)
+		if back > 0 {
+			v.food(back, 900, 150)
+		}
+	}
+	v.exec(`UPDATE nutrition.daily_energy_states SET plan=plan || '{"sex_adjusted":true}' WHERE user_id=$1`, v.user)
+	// The older evidence day is sick and has no saved protective variant. Only a covered read needs its live fallback.
+	v.exec(`INSERT INTO athlete_status_periods(user_id,status,from_date,until_date) VALUES($1,'sick',$2,$2)`, v.user, v.key(2))
+	check := func(ctx context.Context, day string, covered bool) {
+		t.Helper()
+		got, err := v.st.ReadCoachBriefNutrition(ctx, v.user, day, v.now, time.UTC, account.Consent, true, true, false, model.NamesAthleteStatus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Plan == nil || got.Yesterday == nil || got.Yesterday.EnergyKcal != 3200 || day == v.key(0) && got.Plan.EnergyKcal != 3200 {
+			t.Fatal("brief lost its frozen display target")
+		}
+		e := got.TodayEvidence
+		term := scoring.EvaluateBriefFuel(true, e.History, e.Tagged, e.Availability)
+		if term.Gate != covered || term.Low != covered || !covered && term.Counting != 0 {
+			t.Errorf("%s covered %v: counting %d, gate %v, fuel_low %v", day, covered, term.Counting, term.Gate, term.Low)
+		}
+		if !covered {
+			for _, d := range e.History {
+				if d.FrozenEnergy != 0 {
+					t.Errorf("neutral fuel reference %g, want 0", d.FrozenEnergy)
+				}
+			}
+		}
+	}
+	check(ctx, v.key(-1), true)
+	check(ctx, v.key(0), true)
+	setSex("unspecified")
+	check(ctx, v.key(-1), false)
+	// A live walk needs daily_scores. The bounded past read must finish with that table locked.
+	lock, err := v.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Rollback(ctx) }()
+	if _, err := lock.Exec(ctx, `LOCK TABLE daily_scores IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	check(bounded, v.key(0), false)
 }
