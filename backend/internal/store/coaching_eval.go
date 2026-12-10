@@ -61,8 +61,8 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		if ok, err := coachingConsent(ctx, tx, user, policy); err != nil || !ok {
 			return err
 		}
-		profile, err := readCoachingState(ctx, tx, user, true)
-		if err != nil || profile == nil {
+		locked, err := readCoachingState(ctx, tx, user, true)
+		if err != nil || locked == nil {
 			return err
 		}
 		n2r, err := readN2RProfile(ctx, tx, user, false)
@@ -81,6 +81,7 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		if err != nil {
 			return err
 		}
+		profile := h.Coaching.profile
 		state, ok := h.Coaching.plans[key]
 		if !ok {
 			return nil
@@ -93,7 +94,9 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		// model.NamesSexInCoaching), so a later computation without that coverage never seeds from it (D375, D432).
 		// The live read below is the same grant in the same snapshot, so it decides the same.
 		saved := frozenPlan{CoachingPlan: state.Plan, Protective: &protectiveOff, Fit: state.Fit, ProtectiveFit: state.ProtectiveFit,
-			SexAdjusted: state.sexAdjusted}
+			// A same-day retry can replace a live plan after calibration already ran.
+			// Its mark still identifies the coefficients moved by the first capture.
+			SexAdjusted: state.sexAdjusted || h.Coaching.frozen[key].sexAdjusted}
 		on, err := recoveryOn(ctx, tx, user)
 		if err != nil {
 			return err
@@ -125,7 +128,7 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		if err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO nutrition.daily_energy_states AS saved
+		captured, err := tx.Exec(ctx, `INSERT INTO nutrition.daily_energy_states AS saved
 			(user_id,day,goal,workout_source,sport,tdee_kcal,projected_kcal,gme,tissue_density,plan,n2r_projection,captured_at,model_version)
 			VALUES($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13)
 			ON CONFLICT(user_id,day) DO UPDATE SET goal=excluded.goal,workout_source=excluded.workout_source,sport=excluded.sport,
@@ -133,7 +136,7 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 			plan=excluded.plan,n2r_projection=excluded.n2r_projection,captured_at=excluded.captured_at,model_version=excluded.model_version WHERE saved.captured_at<excluded.captured_at`,
 			user, key, profile.Goal, state.Source, state.Sport, state.Adaptive.TDEE, state.Adaptive.Base+energy.Compensation*state.Plan.NetExercise,
 			profile.GME, profile.Density, string(data), string(b), now, coachingModelVersion)
-		if err != nil {
+		if err != nil || captured.RowsAffected() == 0 {
 			return err
 		}
 		if err := writeCoachingEvaluation(ctx, tx, user, key, n2r.Location, now, h, on); err != nil {
@@ -143,7 +146,7 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 			return nil
 		}
 		c := civilDay(key)
-		return tuneCoaching(ctx, tx, user, yesterday, localday.DayStartIn(c.Year(), c.Month(), c.Day(), n2r.Location), *profile, h.Coaching.plans[yesterday].Feedback)
+		return tuneCoaching(ctx, tx, user, yesterday, localday.DayStartIn(c.Year(), c.Month(), c.Day(), n2r.Location), *profile, h.Coaching.plans[yesterday].Feedback, h.Coaching.sexAdjusted)
 	})
 }
 
@@ -276,9 +279,15 @@ func writeCoachingEvaluation(ctx context.Context, tx pgx.Tx, user uuid.UUID, tod
 	return err
 }
 
-func tuneCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, date string, now time.Time, p coachingProfile, f model.CoachingFeedback) error {
+func tuneCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, date string, now time.Time, p coachingProfile, f model.CoachingFeedback, sexUsed bool) error {
 	rows, err := tx.Query(ctx, `SELECT energy_bias,intake_confidence,cycling_power_kcal,predicted_kg,actual_kg
-		FROM nutrition.model_evaluation_logs WHERE user_id=$1 AND day BETWEEN $2::date-29 AND $2::date ORDER BY day`, user, date)
+		FROM nutrition.model_evaluation_logs e
+		LEFT JOIN nutrition.daily_energy_states evaluated ON evaluated.user_id=e.user_id AND evaluated.day=e.day
+		LEFT JOIN nutrition.daily_energy_states capture ON capture.user_id=e.user_id AND capture.day=e.day+1
+		WHERE e.user_id=$1 AND e.day BETWEEN $2::date-29 AND $2::date
+		AND ($3::bool OR (evaluated.plan->'sex_adjusted' IS DISTINCT FROM 'true'::jsonb
+			AND capture.plan->'sex_adjusted' IS DISTINCT FROM 'true'::jsonb))
+		ORDER BY e.day`, user, date, sexUsed)
 	if err != nil {
 		return err
 	}

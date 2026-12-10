@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -51,7 +52,8 @@ func TestCoachingSexAdjustedExactlyWhenTheSexMovesAnEstimate(t *testing.T) {
 			{"a named grant, the serving policy not naming (namedUse nil)", grant(sexNamingPolicy), nil, false},
 			{"a named grant", grant(sexNamingPolicy), named, true},
 		} {
-			sex, adjusted := coachingSex(tc.consent, tc.names, profile)
+			use := coachingSex(tc.consent, tc.names, profile)
+			sex, adjusted := use.value, use.adjusted
 			wantSex := "unspecified"
 			if tc.covered {
 				wantSex = profile
@@ -213,11 +215,12 @@ func TestSexAdjustedSeedFollowsTheGrant(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			read := coachingSeedReader(t, c)
-			prior, _ := read("", 0)
+			prior, _ := read("", 0, coachingModelVersion)
 			if prior == 3400 {
 				t.Fatalf("the prior base %g equals the seed under test", prior)
 			}
-			for _, gap := range []int{2, coachingHistoryDays + 1} {
+			// The walk starts at D − 13 − 45. Only the earlier-row query reaches D − 59.
+			for _, gap := range []int{2, n2rLookback + coachingHistoryDays + 1} {
 				for _, row := range []struct {
 					name, plan string
 					seeds      bool
@@ -225,7 +228,7 @@ func TestSexAdjustedSeedFollowsTheGrant(t *testing.T) {
 					{"a row without the key", `{}`, true},
 					{"a sex-adjusted row", `{"sex_adjusted":true}`, c.sexUsed},
 				} {
-					base, forecast := read(row.plan, gap)
+					base, forecast := read(row.plan, gap, coachingModelVersion)
 					want := prior
 					if row.seeds {
 						want = 3400
@@ -244,16 +247,14 @@ func TestSexAdjustedSeedFollowsTheGrant(t *testing.T) {
 
 // coachingSeedReader sets the account up under c and returns a reader of today's adaptive base and whether the
 // frozen day counts as a forecast, with one frozen row (the given plan; none when plan is "") gap days before today.
-func coachingSeedReader(t *testing.T, c seedCondition) func(plan string, gap int) (float64, bool) {
+func coachingSeedReader(t *testing.T, c seedCondition) func(plan string, gap int, version string) (float64, bool) {
 	t.Helper()
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := t.Context()
 	now := utc("2026-11-20T21:00:00Z")
 	day := now.Format(time.DateOnly)
 	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
-	if _, err := st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 70, Sex: c.sex, ExpectedBedtime: "23:00"}); err != nil {
-		t.Fatal(err)
-	}
+	setSeedProfileSex(t, st, user, c.sex)
 	if c.grant != "" {
 		if err := st.GrantConsent(ctx, user, c.grant, nil); err != nil {
 			t.Fatal(err)
@@ -264,7 +265,7 @@ func coachingSeedReader(t *testing.T, c seedCondition) func(plan string, gap int
 			t.Fatal(err)
 		}
 	}
-	return func(plan string, gap int) (float64, bool) {
+	return func(plan string, gap int, version string) (float64, bool) {
 		t.Helper()
 		if _, err := root.Exec(ctx, `DELETE FROM nutrition.daily_energy_states WHERE user_id=$1`, user); err != nil {
 			t.Fatal(err)
@@ -273,30 +274,232 @@ func coachingSeedReader(t *testing.T, c seedCondition) func(plan string, gap int
 			if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_energy_states
 				(user_id,day,goal,model_version,workout_source,sport,tdee_kcal,projected_kcal,gme,tissue_density,plan,captured_at)
 				VALUES($1,$2::date-$4::int,'FAT_LOSS_RECOMP',$5,'none','none',3400,3400,.239,7700,$6::jsonb,$3)`,
-				user, day, now.AddDate(0, 0, -gap), gap, coachingModelVersion, plan); err != nil {
+				user, day, now.AddDate(0, 0, -gap), gap, version, plan); err != nil {
 				t.Fatal(err)
 			}
 		}
-		var base float64
-		var forecast bool
-		if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-			p, err := readN2RProfile(ctx, tx, user, false)
-			if err != nil {
-				return err
+		data := seedHistory(t, st, user, now, c.policy).Coaching
+		if data.sexAdjusted != c.sexUsed {
+			t.Errorf("fixture: the walk uses the sex %v, want %v", data.sexAdjusted, c.sexUsed)
+		}
+		key := addCivilDays(day, -gap)
+		if gap > coachingHistoryDays {
+			// A far seed must come only from the earlier-row query, which filters before LIMIT 1.
+			first := data.days[0].Date.Format(time.DateOnly)
+			if key >= first {
+				t.Fatalf("far seed %s is inside the walk beginning %s", key, first)
 			}
-			h, err := readN2RHistoryWith(ctx, tx, user, *p, day, day, now, false, c.policy)
-			if err != nil {
-				return err
+			_, loaded := data.frozen[key]
+			if want := plan == "{}" || c.sexUsed; loaded != want {
+				t.Errorf("far seed returned by the earlier lookup %v, want %v", loaded, want)
 			}
-			if h.Coaching.sexAdjusted != c.sexUsed {
-				t.Errorf("fixture: the walk uses the sex %v, want %v", h.Coaching.sexAdjusted, c.sexUsed)
+		}
+		_, forecast := data.forecasts[key]
+		return data.plans[day].Adaptive.Base, forecast
+	}
+}
+
+func TestForecastRequiresSeedingVersion(t *testing.T) {
+	read := coachingSeedReader(t, seedCondition{sex: "unspecified"})
+	prior, _ := read("", 0, coachingModelVersion)
+	for _, tc := range []struct {
+		version string
+		base    float64
+		counts  bool
+	}{{"1.1.0", prior, false}, {"1.3.0", 3400, true}} {
+		base, counts := read("{}", 2, tc.version)
+		if base != tc.base || counts != tc.counts {
+			t.Errorf("%s: base %g, forecast %v; want %g, %v", tc.version, base, counts, tc.base, tc.counts)
+		}
+	}
+}
+
+// Each residual needs both the evaluated day and the following capture day to be safe.
+// With exactly 21 known biases, excluding even one prevents the .001 GME step.
+func TestCalibrationUsesEligibleResiduals(t *testing.T) {
+	for _, tc := range []struct {
+		name, sex           string
+		firstMark, lastMark int // days before the capture, inclusive
+		want                float64
+	}{
+		{"all captures marked", "unspecified", 1, 21, .239},
+		{"covered captures", "female", 1, 21, .238},
+		{"only final capture marked", "unspecified", 1, 1, .239},
+		{"only first evaluated day marked", "unspecified", 22, 22, .239},
+		{"no frozen rows", "unspecified", 1, 0, .238},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, root, user, _ := nutritionTestStore(t)
+			ctx := t.Context()
+			now := utc("2026-11-20T21:00:00Z")
+			day := now.Format(time.DateOnly)
+			seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -40))
+			setSeedProfileSex(t, st, user, tc.sex)
+			if err := st.GrantConsent(ctx, user, sexNamingPolicy, nil); err != nil {
+				t.Fatal(err)
 			}
-			base = h.Coaching.plans[day].Adaptive.Base
-			_, forecast = h.Coaching.forecasts[addCivilDays(day, -gap)]
-			return nil
-		}); err != nil {
+			if _, err := root.Exec(ctx, `INSERT INTO nutrition.model_evaluation_logs
+				(user_id,day,goal,model_version,workout_source,sport,energy_bias,intake_confidence,cycling_power_kcal,confounder_attributed,adherence)
+				SELECT $1,$2::date-i,'FAT_LOSS_RECOMP','1.3.0','none','none',100,.9,150,false,'{}'
+				FROM generate_series(2,22) i`, user, day); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := root.Exec(ctx, `INSERT INTO nutrition.daily_energy_states
+				(user_id,day,goal,model_version,workout_source,sport,tdee_kcal,projected_kcal,gme,tissue_density,plan,captured_at)
+				SELECT $1,$2::date-i,'FAT_LOSS_RECOMP','1.3.0','none','none',2400,2400,.239,7700,'{"sex_adjusted":true}',$3
+				FROM generate_series($4::int,$5::int) i`, user, day, now, tc.firstMark, tc.lastMark); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 { // replay must not tune twice
+				if err := st.captureCoachingDay(ctx, user, day, now, sexNamingPolicy); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var gme float64
+			if err := root.QueryRow(ctx, `SELECT gme FROM nutrition.user_goal_profiles
+				WHERE user_id=$1 AND last_calibrated=$2::date-1`, user, day).Scan(&gme); err != nil {
+				t.Fatal(err)
+			}
+			if math.Abs(gme-tc.want) > 1e-9 {
+				t.Errorf("calibrated GME %g, want %g", gme, tc.want)
+			}
+		})
+	}
+}
+
+func setSeedProfileSex(t *testing.T, st *Store, user uuid.UUID, sex string) {
+	t.Helper()
+	if _, err := st.PutN2RProfile(t.Context(), user, nil, model.N2RProfile{BodyMassKG: 70, Sex: sex, ExpectedBedtime: "23:00"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func seedHistory(t *testing.T, st *Store, user uuid.UUID, now time.Time, policy string) n2rHistory {
+	t.Helper()
+	ctx := t.Context()
+	var h n2rHistory
+	if err := st.nutritionTx(ctx, user, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		p, err := readN2RProfile(ctx, tx, user, false)
+		if err != nil {
+			return err
+		}
+		day := now.Format(time.DateOnly)
+		h, err = readN2RHistoryWith(ctx, tx, user, *p, day, day, now, false, policy)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+func TestCalibrationCoefficientsFollowCaptureMark(t *testing.T) {
+	st, root, user, other := nutritionTestStore(t)
+	ctx := t.Context()
+	now := utc("2026-11-20T20:00:00Z")
+	day := now.Format(time.DateOnly)
+	// Both accounts have the same calibration date. Only the first one's capture used sex.
+	for _, id := range []uuid.UUID{user, other} {
+		seedCoachingN2R(t, st, root, id, now.AddDate(0, 0, -40))
+		if id == other {
+			setSeedProfileSex(t, st, id, "unspecified")
+		}
+		if err := st.GrantConsent(ctx, id, sexNamingPolicy, nil); err != nil {
 			t.Fatal(err)
 		}
-		return base, forecast
+		if err := st.captureCoachingDay(ctx, id, day, now, sexNamingPolicy); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := root.Exec(ctx, `UPDATE nutrition.user_goal_profiles SET gme=.22,tissue_density=6900
+			WHERE user_id=$1 AND last_calibrated=$2::date-1`, id, day); err != nil {
+			t.Fatal(err)
+		}
 	}
+	check := func(id uuid.UUID, at time.Time, policy string, gme, density float64) {
+		t.Helper()
+		p := seedHistory(t, st, id, at, policy).Coaching.profile
+		if p == nil {
+			t.Fatal("missing coaching profile")
+		}
+		if p.GME != gme || p.Density != density {
+			t.Fatalf("walk GME %g, density %g; want %g, %g", p.GME, p.Density, gme, density)
+		}
+	}
+	check(user, now, sexNamingPolicy, .22, 6900)
+	check(other, now, sexNamingPolicy, .22, 6900)
+
+	// A late arrival for yesterday makes an evaluation possible on retry. The already saved
+	// neutral capture must not acquire an evaluation written by a now-covered walk.
+	yesterday := now.AddDate(0, 0, -1)
+	if err := st.captureCoachingDay(ctx, other, yesterday.Format(time.DateOnly), yesterday, sexNamingPolicy); err != nil {
+		t.Fatal(err)
+	}
+	setSeedProfileSex(t, st, other, "female")
+	if err := st.captureCoachingDay(ctx, other, day, now, sexNamingPolicy); err != nil {
+		t.Fatal(err)
+	}
+	if countRows(t, root, `SELECT count(*) FROM nutrition.model_evaluation_logs WHERE user_id=$1 AND day=$2::date-1`, other, day) != 0 {
+		t.Error("retry wrote a covered evaluation under the original neutral capture")
+	}
+
+	check(user, now, sexNotNamingPolicy, .239, 7700)
+	setSeedProfileSex(t, st, user, "unspecified")
+	// Re-capturing on the same evening must keep the mark that identifies the stored calibration.
+	if err := st.captureCoachingDay(ctx, user, day, now.Add(time.Hour), sexNamingPolicy); err != nil {
+		t.Fatal(err)
+	}
+	check(user, now.Add(time.Hour), sexNamingPolicy, .239, 7700)
+	tomorrow := now.AddDate(0, 0, 1)
+	if err := st.captureCoachingDay(ctx, user, tomorrow.Format(time.DateOnly), tomorrow, sexNamingPolicy); err != nil {
+		t.Fatal(err)
+	}
+	var gme, density float64
+	var marked bool
+	if err := root.QueryRow(ctx, `SELECT gme,tissue_density,plan ? 'sex_adjusted' FROM nutrition.daily_energy_states
+		WHERE user_id=$1 AND day=$2::date`, user, tomorrow.Format(time.DateOnly)).Scan(&gme, &density, &marked); err != nil {
+		t.Fatal(err)
+	}
+	if gme != .239 || density != 7700 || marked {
+		t.Fatalf("neutral capture GME %g, density %g, marked %v", gme, density, marked)
+	}
+	check(user, tomorrow, sexNamingPolicy, .239, 7700)
+}
+
+func TestMarkedPlanCannotSetNeutralOmegaTarget(t *testing.T) {
+	st, root, user, _ := nutritionTestStore(t)
+	ctx := t.Context()
+	now := utc("2026-11-20T21:00:00Z")
+	past := now.AddDate(0, 0, -1)
+	key := past.Format(time.DateOnly)
+	seedCoachingN2R(t, st, root, user, past.AddDate(0, 0, -3))
+	if err := st.GrantConsent(ctx, user, sexNamingPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutNutritionGoals(ctx, user, model.NutritionGoalInput{Targets: map[string]float64{"energy_kcal": 2000}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.captureCoachingDay(ctx, user, key, past, sexNamingPolicy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Exec(ctx, `UPDATE nutrition.daily_energy_states SET plan=plan || '{"energy_target_kcal":4000}'
+		WHERE user_id=$1 AND day=$2::date AND plan @> '{"sex_adjusted":true}'`, user, key); err != nil {
+		t.Fatal(err)
+	}
+	// 900 kcal clears 30% of 2000, but not of 4000.
+	n2rMealWithNutrients(t, st, root, user, past.Add(-time.Hour), `{"energy_kcal":{"amount":900,"unit":"kcal"},"epa":{"amount":0.25,"unit":"g"},"dha":{"amount":0.25,"unit":"g"}}`)
+	check := func(policy string, covered bool) {
+		t.Helper()
+		h := seedHistory(t, st, user, now, policy)
+		if mg, ok := h.Omega[key]; ok == covered || ok && mg != 500 {
+			t.Errorf("covered %v: omega history %g mg, present %v", covered, mg, ok)
+		}
+		if got := h.input(key, false).Coaching; (got != nil) != covered {
+			t.Errorf("covered %v: frozen plan used for the day's N2R budget %v", covered, got != nil)
+		}
+	}
+	check(sexNamingPolicy, true)
+	check(sexNotNamingPolicy, false)
+	if err := st.RevokeConsent(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	check(sexNamingPolicy, false)
 }

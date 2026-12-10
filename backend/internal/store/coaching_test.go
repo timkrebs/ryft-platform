@@ -122,7 +122,7 @@ func TestCoachingGoalProfileVersionsAcrossLegacyWrites(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return tuneCoaching(ctx, tx, user, date, now, *p, model.CoachingFeedback{})
+		return tuneCoaching(ctx, tx, user, date, now, *p, model.CoachingFeedback{}, false)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +401,7 @@ func TestCoachingREC1DoesNotTuneCaffeineOrAlcohol(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return tuneCoaching(ctx, tx, user, day.Format(time.DateOnly), day, *p, model.CoachingFeedback{})
+		return tuneCoaching(ctx, tx, user, day.Format(time.DateOnly), day, *p, model.CoachingFeedback{}, false)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -574,8 +574,12 @@ func TestCoachingProfileSexRequiresNamingConsent(t *testing.T) {
 		calendar := n2rCalendar{loc: p.Location, served: true}
 		date := now.Format(time.DateOnly)
 		day := calendar.date(date)
-		out, err := loadCoaching(ctx, tx, user, *p, date, date, now, profile, false, nil, calendar,
-			func(version string) bool { return version == policy }, false)
+		consent, err := currentConsent(ctx, tx, user)
+		if err != nil {
+			return err
+		}
+		sexUse := coachingSex(consent, func(version string) bool { return version == policy }, p.Sex)
+		out, err := loadCoaching(ctx, tx, user, *p, date, date, now, profile, false, nil, calendar, sexUse, false)
 		if err != nil {
 			return err
 		}

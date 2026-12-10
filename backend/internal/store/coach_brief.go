@@ -131,12 +131,20 @@ func (s *Store) ReadCoachBriefNutrition(ctx context.Context, user uuid.UUID, day
 		if goal.birthYear == nil || !model.RyftAgeAdult(civilDay(day).Year(), *goal.birthYear) {
 			return nil
 		}
-		plans, frozen, err := frozenCoachBriefPlans(ctx, tx, user, day, now, loc, goal, checkinsOn, namesStatus)
+		namesSex := namedUse(s.PrivacyPolicyVersion, model.NamesSexInCoaching)
+		var profileSex string
+		if namesSex != nil && namesSex(current.PolicyVersion) {
+			if err := tx.QueryRow(ctx, `SELECT sex FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&profileSex); err != nil {
+				return err
+			}
+		}
+		sexUse := coachingSex(current, namesSex, profileSex)
+		plans, frozen, err := frozenCoachBriefPlans(ctx, tx, user, day, now, loc, goal, sexUse.adjusted, checkinsOn, namesStatus)
 		if err != nil {
 			return err
 		}
 		if !frozen {
-			if plans, err = liveCoachBriefPlans(ctx, tx, user, day, now, loc, goal, current, checkinsOn, namesStatus, s.PrivacyPolicyVersion); err != nil {
+			if plans, err = liveCoachBriefPlans(ctx, tx, user, day, now, loc, goal, sexUse, checkinsOn, namesStatus); err != nil {
 				return err
 			}
 		}
@@ -150,25 +158,19 @@ func (s *Store) ReadCoachBriefNutrition(ctx context.Context, user uuid.UUID, day
 // liveCoachBriefPlans walks the coaching days as the live briefing does and reads the plans of D and D-1 and the
 // gate's days off the result.
 func liveCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, now time.Time, loc *time.Location,
-	goal *coachingProfile, current *model.Consent, checkinsOn bool, namesStatus func(string) bool, policy string) (CoachBriefNutrition, error) {
+	goal *coachingProfile, sexUse coachingSexUse, checkinsOn bool, namesStatus func(string) bool) (CoachBriefNutrition, error) {
 	var out CoachBriefNutrition
 	p := n2rProfile{Location: loc}
 	if err := tx.QueryRow(ctx, `SELECT body_mass_kg,sweat_rate_l_per_h,sweat_na_mg_per_l
 		FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&p.BodyMassKG, &p.SweatRateLPH, &p.SweatSodiumMgL); err != nil {
 		return out, err
 	}
-	namesSex := namedUse(policy, model.NamesSexInCoaching)
-	if namesSex != nil && namesSex(current.PolicyVersion) {
-		if err := tx.QueryRow(ctx, `SELECT sex FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&p.Sex); err != nil {
-			return out, err
-		}
-	}
 	calendar := n2rCalendar{loc: loc, served: true}
 	yesterday := addCivilDays(day, -1)
 	// Match the starting history of readN2RHistoryFor for the briefing.
 	// The longer history can still carry the last usable weight into D.
 	historyStart := addCivilDays(yesterday, -n2rLookback)
-	data, err := loadCoaching(ctx, tx, user, p, historyStart, day, now, goal, checkinsOn, namesStatus, calendar, namesSex, true)
+	data, err := loadCoaching(ctx, tx, user, p, historyStart, day, now, goal, checkinsOn, namesStatus, calendar, sexUse, true)
 	if err != nil {
 		return out, err
 	}
@@ -177,16 +179,11 @@ func liveCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day str
 		return out, errors.New("coach brief: coaching history shorter than 16 days")
 	}
 	ref := func(key string) float64 {
-		saved := data.frozen[key]
-		if data.sick[key] {
-			if protective := saved.protectivePlan(checkinsOn); protective != nil {
-				return protective.EnergyKcal
-			}
-			if _, ok := data.frozen[key]; ok {
-				return data.plans[key].Protective.EnergyKcal
-			}
+		kcal, needsLive := frozenFuelReference(data.frozen, key, checkinsOn, data.sick[key], data.sexAdjusted)
+		if needsLive {
+			return data.plans[key].Protective.EnergyKcal
 		}
-		return saved.plan(checkinsOn).EnergyKcal
+		return kcal
 	}
 	evidence := func(key string, back int) CoachFuelEvidence {
 		entry := data.briefEvidence[key]
@@ -217,7 +214,7 @@ func liveCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day str
 //
 // It reads the 16 days of frozen rows, status, feedback and intake that cover both fuel gates.
 func frozenCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string, now time.Time, loc *time.Location,
-	goal *coachingProfile, checkinsOn bool, namesStatus func(string) bool) (CoachBriefNutrition, bool, error) {
+	goal *coachingProfile, sexUsed, checkinsOn bool, namesStatus func(string) bool) (CoachBriefNutrition, bool, error) {
 	var out CoachBriefNutrition
 	yesterday, first := addCivilDays(day, -1), addCivilDays(day, -15)
 	today, active := now.In(loc).Format(time.DateOnly), goal.active.Format(time.DateOnly)
@@ -263,14 +260,10 @@ func frozenCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day s
 	out.Plan, out.Yesterday = serve(day), serve(yesterday)
 	for i := range 15 {
 		key := addCivilDays(first, i)
-		f, saved := feedback[key], frozen[key]
-		ref := saved.plan(checkinsOn).EnergyKcal
-		if sick[key] {
-			if protective := saved.protectivePlan(checkinsOn); protective != nil {
-				ref = protective.EnergyKcal
-			} else if _, ok := frozen[key]; ok {
-				return CoachBriefNutrition{}, false, nil
-			}
+		f := feedback[key]
+		ref, needsLive := frozenFuelReference(frozen, key, checkinsOn, sick[key], sexUsed)
+		if needsLive {
+			return CoachBriefNutrition{}, false, nil
 		}
 		entry := energy.BriefFuelDay{Day: briefFuelDay(civilDay(key), intakes[key].kcal, f.Fasting, f.IntakeComplete), FrozenEnergy: ref}
 		if i < 14 {

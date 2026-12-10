@@ -1108,18 +1108,26 @@ other account on that path. Only a frozen expenditure from coaching 1.2.0 or 1.3
 new forecast's learned expenditure; older rows (possibly sex-shaped) fall back to the prior, while frozen plans are
 still served as shown (D375).
 
-**Sex use on frozen estimates** (D375, D432). The model version stays 1.3.0 whether or not a capture used the profile
-sex, so the row records it: `daily_energy_states.plan` carries `sex_adjusted: true` when the day's estimate
-(`tdee_kcal`, `projected_kcal`, the plans) planned with male or female, which happens only under a grant whose
-version `model.NamesSexInCoaching` names while the serving policy names it too. A neutral row omits the key, and a
-row without it reads as neutral (nothing captured before 2026-12-17 was in force could use sex). A sex-adjusted row
-seeds the learned expenditure (in the window and past it) and counts as a forecast in the evaluation's weight
-residual only for a computation that uses the sex too. For any other computation it is passed over, as if it did not
-exist: no grant, a withdrawn one, a grant to a version that does not name the use, a serving policy that does not
-name it (a rollback) or an unspecified profile. Such a computation then seeds from the latest neutral row, or from
-the prior. A neutral row seeds both kinds of computation, because it holds less than a covered computation may use.
-A row re-captured for a past day keeps the mark when it restores a sex-adjusted plan. No existing row moves: none
-carries the key.
+**Sex use on frozen estimates** (D375, D432). Coaching 1.3.0 records `sex_adjusted: true` in
+`daily_energy_states.plan` when a capture uses a male or female profile. The mark covers `tdee_kcal`,
+`projected_kcal` and the saved plans. Re-capture preserves an existing mark. A new neutral row omits the key.
+
+A walk can use the profile sex only when `model.NamesSexInCoaching` names both the serving policy and the current
+grant. A missing or withdrawn grant, an unnamed version on either side, or an unspecified profile gives a neutral
+walk. It skips marked rows in both expenditure seed lookups and falls back to the latest eligible row or the prior.
+An unmarked row from a seeding model version can seed either walk. Historical display still serves the saved plans.
+
+- The daily brief takes its fuel reference from an eligible frozen row. A marked row gives a neutral computation
+  a reference of zero, including on sick days. That day cannot open the fuel gate.
+- Only projections from `seedingModelVersions` (1.2.0 and 1.3.0) count in the weight residual. Older projections
+  may reflect profile sex even without a mark.
+- Calibration evaluates day Y during the capture of Y+1. A neutral tuning skips a residual if either day's frozen
+  row is marked. A missing row carries no mark. A walk using the profile sex can use all residuals.
+- The capture on `last_calibrated + 1` identifies the stored energy coefficients. If it is marked, a neutral walk
+  starts with GME 0.239 and tissue density 7700 kcal/kg. Its capture and tuning use those same values. A later
+  neutral walk can reuse coefficients learned by an unmarked capture.
+- For a neutral N2R calculation, a marked plan supplies no target. The day's budget and the EPA/DHA history use
+  the goal and workouts, as on a day without a coaching plan.
 
 1. Maintenance `M = Base + 0.72 × NetExercise`. Base is the estimated expenditure without the exercise contribution.
    Until a workout is measured on the day, `NetExercise` is the planned session's projected exercise, from before
@@ -1497,9 +1505,9 @@ part of this contract. When A3 ships the variants, the **coaching** version move
 | `D331(D)` | D331's range in tenths before its shift, `(40 + R, 80 + R)`, or none (no `R`, or a status). |
 | `plan` | The coaching plan for D. Read (with the food log and everything derived from it) **only while the account passes the Nutrition pilot's consent check** (`n2rConsent` on `GET /v1/coaching/daily-briefing`: the account's current grant is to the privacy version in force, whatever `CONSENT_ENFORCE` says). Without it there is no plan: `fuel` `null`, `setup.missing` holds `consent`, and nothing below that reads intake or the plan applies (Codex r1 on #316, finding 4). **The same check covers what the decision log projects into `yesterday`** (a stored row is an earlier read of the plan and the food log): without it `yesterday.strain_target` is D331's range for D − 1 as served (not the row's), `yesterday.stance` is `null`, `yesterday.energy_kcal` and `energy_target_kcal` are `null`, and `effect` holds only what yesterday's load changed (no `deficit_paused` or `deficit_loosened`, no `carbs_raised`, no `target_lowered` from the fuel term). A row kept across a policy change (no withdrawal, so D361 keeps it) is still stored and exported, never projected (Codex r2 on #316, finding 2; vector E17b). |
 | `avail` (the brief's availability) | `periodization.CheckAvailability` (unchanged) over the plan's own inputs for D, except that every day whose feedback lacks `intake_complete: true` is passed as unlogged (`Intake` and `Carbs` nil). So it rests on **complete** intake only and needs 7 credible, complete days in the window; fewer give `UNKNOWN`, which is neither `YELLOW` nor `RED`. The plan's own `availability.state` reads every credible day (no `intake_complete`), so it can be `YELLOW` or `RED` where `avail` is `UNKNOWN`: it still shapes the plan the brief serves (its pause, its floors), never the brief's stance, range, guardrails or reasons (Codex r2 on #316, finding 1; vector E15d). The `availability_*` reasons' values are `avail`'s. |
-| `days3` | D − 3, D − 2, D − 1. A day **counts** when its intake is credible (`energy.CredibleIntake`, against `energy.MedianLogged` of D − 14 … D − 1, the 50 % cut of `Learn`), the day's feedback has `intake_complete: true`, and the day has a frozen plan with `energy_kcal > 0`. A logged fasting day is credible (as in `CredibleIntake`) and counts. |
+| `days3` | D − 3, D − 2, D − 1. A day **counts** when its intake is credible (`energy.CredibleIntake`, against `energy.MedianLogged` of D − 14 … D − 1, the 50 % cut of `Learn`), the day's feedback has `intake_complete: true`, and the day has `ref(d) > 0`. A logged fasting day is credible (as in `CredibleIntake`) and counts. |
 | `gate` (the fuel gate) | A `plan` for D and at least **2** of `days3` count; the same condition makes the fuel pillar `measured`. Every fuel signal (availability, the tag, the balance) acts on the brief only through it. |
-| `ref(d)` | The energy target of the plan the reader picks for day d **without the brief's own variants**: the frozen plan, with D295's `recovery_off` and D332's protective variant where they count. Not the variant the brief served (that would make the balance depend on the previous brief, and a paused or loosened deficit would keep itself so while the user eats to the deficit plan). So `ref(D − 1)` is **not** `CoachYesterday.energy_target_kcal`, which is the plan as served, its variants included (vector E16). |
+| `ref(d)` | The energy target of the plan the reader picks for day d **without the brief's own variants**: the frozen plan, with D295's `recovery_off` and D332's protective variant where they count. A neutral computation gives a marked row a reference of zero (D375, D432). Not the variant the brief served (that would make the balance depend on the previous brief, and a paused or loosened deficit would keep itself so while the user eats to the deficit plan). So `ref(D − 1)` is **not** `CoachYesterday.energy_target_kcal`, which is the plan as served, its variants included (vector E16). |
 | `calibrating` | `CoachCalibration` non-null: no load part with 21 data days, or `R_shown` wearable while `short_history`. |
 
 ### Fuel term

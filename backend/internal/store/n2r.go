@@ -286,12 +286,17 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	if err != nil {
 		return h, err
 	}
-	h.Coaching, err = loadCoaching(ctx, tx, user, p, historyKey, to, asOf, coaching, recovery,
-		namedUse(policy, namesStatus), calendar, namedUse(policy, coachingNamesSex), false)
-	if err != nil {
-		return h, err
-	}
 	if coaching != nil {
+		consent, err := currentConsent(ctx, tx, user)
+		if err != nil {
+			return h, err
+		}
+		sexUse := coachingSex(consent, namedUse(policy, coachingNamesSex), p.Sex)
+		h.Coaching, err = loadCoaching(ctx, tx, user, p, historyKey, to, asOf, coaching, recovery,
+			namedUse(policy, namesStatus), calendar, sexUse, false)
+		if err != nil {
+			return h, err
+		}
 		if coaching.SweatRate != nil {
 			h.Profile.SweatRateLPH = coaching.SweatRate
 		}
@@ -316,8 +321,8 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 		key := civil.Format(time.DateOnly)
 		d := calendar.date(key)
 		target := score.EnergyTarget(h.BaseKcal, h.Workouts, calendar.start(d, 0), calendar.start(d, 1))
-		if state, ok := h.Coaching.plans[key]; ok {
-			target = state.Plan.EnergyKcal
+		if plan := h.Coaching.n2rPlan(key); plan != nil {
+			target = plan.EnergyKcal
 		}
 		if v := score.EPAIntake(h.Meals[key], target); v != nil {
 			h.Omega[key] = *v
@@ -334,6 +339,15 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 		h.Glucose = score.GlucoseByMeal(current, neighbors, samples)
 	}
 	return h, nil
+}
+
+// n2rPlan is the target eligible for a new N2R calculation, including its omega history.
+func (d coachingData) n2rPlan(day string) *model.CoachingPlan {
+	state, ok := d.plans[day]
+	if !ok || state.sexAdjusted && !d.sexAdjusted {
+		return nil
+	}
+	return &state.Plan
 }
 
 func (h n2rHistory) input(date string, measuredBed bool) score.N2RInput {
@@ -369,8 +383,8 @@ func (h n2rHistory) inputSource(date string, measuredBed bool) (score.N2RInput, 
 	if bed != nil {
 		input.CaffeineMeals = h.caffeineWindow(calendar, date, *bed)
 	}
+	input.Coaching = h.Coaching.n2rPlan(date)
 	if state, ok := h.Coaching.plans[date]; ok {
-		input.Coaching = &state.Plan
 		input.Profile.BodyMassKG = state.Physiology.MassKG
 	}
 	return input, source
