@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,6 +15,7 @@ import (
 func heartZoneStore(t *testing.T, birth *int) (*Store, *pgxpool.Pool, uuid.UUID, func(string) bool) {
 	t.Helper()
 	st, pool := testStore(t)
+	st.ScoringNow = func() time.Time { return time.Date(2027, 1, 1, 12, 0, 0, 0, time.UTC) }
 	user := uuid.New()
 	if _, err := st.EnsureUser(context.Background(), Identity{ID: user}); err != nil {
 		t.Fatal(err)
@@ -121,4 +123,37 @@ func TestHeartZoneDetailsRequireAnAdultByTheDaysYear(t *testing.T) {
 		t.Fatal(err)
 	}
 	write("2027-01-01", false)
+}
+
+func TestHeartZoneWindowRecheckedAtLocalMidnight(t *testing.T) {
+	birth := 1990
+	st, pool, user, _ := heartZoneStore(t, &birth)
+	ctx := t.Context()
+	tz := "Europe/Berlin"
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &tz}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := st.GetUser(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 9, 22, 59, 0, 0, time.UTC) // 23:59 local
+	st.ScoringNow = func() time.Time { return now }
+	day := now.AddDate(0, 0, -400).Format(time.DateOnly)
+	row := ScoreRow{HeartZoneGrant: u.Consent, LocalToday: "2026-12-09", DailyScore: model.DailyScore{
+		Day: day, Details: map[string]any{"heart_zone_minutes": 60, "hr_minutes_awake": 300, "hr_minutes": 500},
+	}}
+	for _, want := range []bool{true, false} {
+		if _, err := st.UpsertDailyScore(ctx, user, row); err != nil {
+			t.Fatal(err)
+		}
+		z, a, all := dayKeys(t, pool, user, day)
+		if (z != nil) != want || (a != nil) != want || all != 500 {
+			t.Fatalf("local window: want both keys present %t and ordinary minutes preserved", want)
+		}
+		now = now.Add(time.Minute) // same pass and same UTC date; local today advanced
+	}
 }

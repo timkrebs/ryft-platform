@@ -21,6 +21,7 @@ import (
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/ryftage"
 )
 
 // Store is a service's handle on the domain tables, bound to that service's
@@ -28,6 +29,7 @@ import (
 // which service.
 type Store struct {
 	pool                 *pgxpool.Pool
+	ScoringNow           func() time.Time  // local-date clock shared by score computation and its locked write
 	rules                ImportRules       // the import's comparisons (WithImportRules)
 	CoachLogNames        func(string) bool // nil uses model.NamesCoachDecisions
 	PrivacyPolicyVersion string            // policy in force for optional health-data uses
@@ -43,7 +45,7 @@ var ErrDeleted = errors.New("account deleted")
 
 // New is a Store on pool, which the caller opened with db.Open and still owns
 // (closing it).
-func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool} }
+func New(pool *pgxpool.Pool) *Store { return &Store{pool: pool, ScoringNow: time.Now} }
 
 // Ready pings the database; the services' /readyz calls it.
 func (s *Store) Ready(ctx context.Context) error { return s.pool.Ping(ctx) }
@@ -1140,20 +1142,22 @@ func (s *Store) SetWorkoutDuplicates(ctx context.Context, userID uuid.UUID, day 
 	return err
 }
 
-// SetWorkoutLoad stores what scoring computed for one workout: strain, TRIMP
-// and minutes in the five heart-rate-reserve zones. measured says the load came from heart rate (a sampled interval
-// or the workout's average) or a Train session's muscular load, so a stored 0 is a measurement; false is the 0
-// scoring writes for a workout with none (strain_measured, D375). Both are written together, so a rescore never
-// leaves one from an earlier run beside the other.
-func (s *Store) SetWorkoutLoad(ctx context.Context, userID, id uuid.UUID, strain, trimp float64, zones [5]float64, version string, measured bool) error {
-	z, err := json.Marshal(roundZones(zones[:]))
+// WorkoutLoad is a workout's part of a daily score write, including a previous day's crossing workout.
+type WorkoutLoad struct {
+	ID            uuid.UUID
+	Strain, TRIMP float64
+	Zones         [5]float64
+	Measured      bool
+}
+
+// setWorkoutLoad shares the daily row's transaction and grant check (D432).
+func setWorkoutLoad(ctx context.Context, tx pgx.Tx, user uuid.UUID, load WorkoutLoad, version *string) error {
+	z, err := json.Marshal(roundZones(load.Zones[:]))
 	if err != nil {
 		return err
 	}
-	// string(z), not z: in pgx's exec mode (the transaction pooler, D221) a []byte goes as bytea,
-	// which a jsonb column refuses.
-	_, err = s.pool.Exec(ctx, `UPDATE workouts SET strain=$3, trimp=$4, zone_minutes=$5, model_version=$6, strain_measured=$7 WHERE user_id=$1 AND id=$2`,
-		userID, id, strain, math.Round(trimp*10)/10, string(z), version, measured)
+	_, err = tx.Exec(ctx, `UPDATE workouts SET strain=$3, trimp=$4, zone_minutes=$5, model_version=$6, strain_measured=$7 WHERE user_id=$1 AND id=$2`,
+		user, load.ID, load.Strain, math.Round(load.TRIMP*10)/10, string(z), version, load.Measured)
 	return err
 }
 
@@ -1310,8 +1314,10 @@ type DayLoad struct {
 // plus the typed columns other views are assembled from.
 type ScoreRow struct {
 	model.DailyScore
-	Sleep SleepNight // zero when no sleep was recorded
-	Load  DayLoad
+	Sleep          SleepNight // zero when no sleep was recorded
+	Load           DayLoad
+	WorkoutLoads   []WorkoutLoad
+	StrainSexGrant *model.Consent // admits both daily Strain and workout loads; nil for midpoint
 	// HRWorkouts are the workouts whose window Load's heart-rate curve covers
 	// (scoring.HRCoveredWorkouts, daily_scores.hr_workouts, D321). Stored as
 	// given; nil is stored as an empty list, never as NULL (NULL is a row
@@ -1376,17 +1382,18 @@ func inputColumns(inputs []string) []string {
 }
 
 // UpsertDailyScore writes the day's row, with every score and sleep column, in a
-// single statement (a workout's own load is stored apart, by SetWorkoutLoad), and
-// reports in ScoreWrite whether it was the day's first recovery (the morning push)
+// single statement. ScoreWrite reports whether it was the day's first recovery (the morning push)
 // and whether an input of a later day's history changed (a re-score of the days
 // after follows, D112). The baselines are stored with the day (D11), so trends and insights read the one
 // definition recovery scored against. The same statement writes the day's coach_decision_due marker on the
 // first recovery of the local today (ScoreRow.LocalToday, resolved in Go as scoring resolves it) after a night
 // with sleep (D379), so the morning due moment is stored with the score and not with the enqueue that follows it.
 //
-// Two columns depend on a particular consent, so they are stored under the consent lock: with a value for either,
-// the write runs in a transaction that takes lockApply (the lock a withdrawal and a grant take) once, reads the
-// current consent once, and checks each against its own grant.
+// Workout loads and consent-bound values share the daily row's transaction. It takes lockApply
+// (the lock a withdrawal and a grant take), reads the current consent once, and checks each admitting grant.
+//
+//   - Sex-specific Strain (D432): a stale grant rejects the entire write with ErrConsentChanged,
+//     including all workout loads. This also protects TRIMP and the score details.
 //
 //   - Active minutes (a policy version that names active time): active_min is kept only while ActiveGrant is still
 //     the current consent (D311); otherwise the row is stored with active_min NULL.
@@ -1399,8 +1406,8 @@ func inputColumns(inputs []string) []string {
 //
 //   - The heart-zone day keys (D334, D336; details.heart_zone_minutes and hr_minutes_awake): kept only while
 //     HeartZoneGrant is still the current consent, its version names RYFT Age, and the account's birth year (read
-//     under the same lock) satisfies model.RyftAgeAdult for the day's year; otherwise both keys are dropped and
-//     every other value of the row is stored as it is.
+//     under the same lock) satisfies model.RyftAgeAdult for the day's year and the day is in the local window.
+//     Otherwise both keys are dropped.
 //
 // Without any it stays a single statement. The other columns keep the admission check scoring made when it
 // loaded the user (D78), as before.
@@ -1499,7 +1506,7 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 	noGrantTotal := row.RestingGrant == nil && d.RestingKcal != nil
 	heartZoneAdmitted := row.HeartZoneGrant != nil && namesRyftAge(row.HeartZoneGrant.PolicyVersion) && hasHeartZoneKeys(d.Details)
 	var err error
-	if d.ActiveMin == nil && row.RestingGrant == nil && !heartZoneAdmitted {
+	if d.ActiveMin == nil && row.RestingGrant == nil && !heartZoneAdmitted && row.StrainSexGrant == nil && len(row.WorkoutLoads) == 0 {
 		// No consent-bound value: no active minutes, and the resting total skipped (the pass had no grant to read
 		// basal energy under, so it says nothing about the stored total; a pass admitted before a regrant must not
 		// erase the newer one).
@@ -1515,6 +1522,14 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		if err != nil {
 			return err
 		}
+		if row.StrainSexGrant != nil && !sameGrant(current, row.StrainSexGrant) {
+			return ErrConsentChanged
+		}
+		for _, load := range row.WorkoutLoads {
+			if err := setWorkoutLoad(ctx, tx, userID, load, d.ModelVersion); err != nil {
+				return err
+			}
+		}
 		var active *int
 		if d.ActiveMin != nil && row.ActiveGrant != nil && sameGrant(current, row.ActiveGrant) {
 			active = d.ActiveMin
@@ -1523,7 +1538,7 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 		// the birth year, read under the same lock, makes the account certainly 18 on that day.
 		keepHeartZone := false
 		if heartZoneAdmitted && sameGrant(current, row.HeartZoneGrant) && namesRyftAge(current.PolicyVersion) {
-			if keepHeartZone, err = adultOnDay(ctx, tx, userID, d.Day); err != nil {
+			if keepHeartZone, err = s.heartZoneDayAllowed(ctx, tx, userID, d.Day); err != nil {
 				return err
 			}
 		}
@@ -1554,14 +1569,12 @@ func hasHeartZoneKeys(details map[string]any) bool {
 	return zone || awake
 }
 
-// adultOnDay reports whether the account's birth year makes it certainly 18 on day (YYYY-MM-DD, model.RyftAgeAdult).
-// No birth year is no; a day that does not parse is an error (the write would fail on it anyway). The read is
-// serialized with a birth-year PATCH by lockApply, which UpdateUserAt takes for a birth-year change from the RYFT Age
-// route's PR on (D336); no policy version names RYFT Age before that PR is in production (privacy-note.md), so no key
-// can be admitted without it.
-func adultOnDay(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string) (bool, error) {
+// heartZoneDayAllowed rechecks birth year and the date window after taking the consent lock.
+// Use the account's current zone and clock, even if midnight passed since calculation.
+func (s *Store) heartZoneDayAllowed(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string) (bool, error) {
 	var birth *int
-	if err := tx.QueryRow(ctx, `SELECT birth_year FROM public.users WHERE id=$1`, user).Scan(&birth); err != nil {
+	var tz string
+	if err := tx.QueryRow(ctx, `SELECT birth_year, tz FROM public.users WHERE id=$1`, user).Scan(&birth, &tz); err != nil {
 		return false, ageStoreError{err}
 	}
 	if birth == nil {
@@ -1571,7 +1584,11 @@ func adultOnDay(ctx context.Context, tx pgx.Tx, user uuid.UUID, day string) (boo
 	if err != nil {
 		return false, errors.New("the day of a score row is not a date")
 	}
-	return model.RyftAgeAdult(d.Year(), *birth), nil
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return false, errors.New("invalid scoring timezone")
+	}
+	return model.RyftAgeAdult(d.Year(), *birth) && ryftage.WithinHeartZoneWindow(d, s.ScoringNow().In(loc)), nil
 }
 
 // consentUnderLock is the user's current consent, read after taking lockApply, the lock a withdrawal and a grant

@@ -255,7 +255,7 @@ func TestHeartZoneGrantAdultRule(t *testing.T) {
 		{other, ptrTo(1990), "2026-11-29", false},
 		{nil, ptrTo(1990), "2026-11-29", false},
 	} {
-		got := heartZoneGrant(model.User{Consent: tc.consent, BirthYear: tc.birth}, day(tc.day))
+		got := heartZoneGrant(model.User{Consent: tc.consent, BirthYear: tc.birth}, day(tc.day), day(tc.day))
 		if (got != nil) != tc.want || (got != nil && got != tc.consent) {
 			t.Errorf("consent %v, birth %v, day %s: got %v, want granted %v", tc.consent, tc.birth, tc.day, got, tc.want)
 		}
@@ -288,5 +288,25 @@ func TestHeartZoneDetailsOmitUnknown(t *testing.T) {
 	}
 	if row.Steps == nil || *row.Steps != 8000 {
 		t.Fatal("steps were lost")
+	}
+}
+
+func TestHeartZoneGrantLocalWindow(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Still the previous UTC date. Compare civil dates across DST, including the whole boundary day.
+	now := time.Date(2026, 12, 9, 23, 45, 0, 0, time.UTC)
+	today := time.Date(2026, 12, 10, 0, 0, 0, 0, loc)
+	u := model.User{Consent: &model.Consent{ID: 1, PolicyVersion: "2026-12-01"}, BirthYear: ptrTo(1990)}
+	for _, tc := range []struct {
+		offset int
+		want   bool
+	}{{-401, false}, {-400, true}, {-399, true}, {0, true}, {1, false}} {
+		d := today.AddDate(0, 0, tc.offset)
+		if got := heartZoneGrant(u, d, now.In(loc)); (got != nil) != tc.want {
+			t.Errorf("offset %d: admitted %t, want %t", tc.offset, got != nil, tc.want)
+		}
 	}
 }

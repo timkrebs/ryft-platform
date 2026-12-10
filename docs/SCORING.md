@@ -351,6 +351,14 @@ computed when the day is scored (`scoring.heartZoneMinutes`, `heart_zone.go`), i
   minutes) from a quiet day. RYFT Age calls a day **heart-rate covered** at ≥ 300 and the component
   `limited` when fewer than half of days with a value are covered (a RYFT heuristic, D334; it moves a label only).
 
+**Lookback at scoring time (D432).** Both keys can be computed for local today and the preceding
+400 calendar dates, including the date exactly 400 days before today (401 eligible dates). Future dates
+and dates 401 or more days back receive neither key. Scoring uses the account's timezone, and the write
+checks the window again under the consent lock using the current local date. Rescoring an older day
+removes any previously stored keys from that row. The 455-date rescore still supplies the other inputs
+for RYFT Age (D339). Its weekly average excludes dates without these keys. With fewer than four counted
+days with a zone value, the component is `missing` and has no value.
+
 **The storage gate (D336, review S-B1):** both keys are written to `daily_scores.details` only when the day's pass
 holds a current consent to a version in `model.NamesRyftAge` **and** the account has a birth year with
 `model.RyftAgeAdult(year(day), birth_year)`, i.e. `year(day) − birth_year ≥ 19` by the day's local calendar year
@@ -706,13 +714,19 @@ import skips a file workout that overlaps a session logged in RYFT (it has them 
 
 Strain credits effective intensity `i = max(0, HRR − 0.25) / 0.75`. Each minute at that intensity
 adds `i × a × exp(b × i)` to TRIMP. The day and workout paths use the shared Banister coefficients
-`a / b`: 0.64 / 1.92 for male and 0.86 / 1.67 for female. The profile's `sex` counts only while the
-account's current consent is to a policy version that names sex for strain (`model.NamesSexInStrain`; a withdrawn
-consent reads as not naming). That list is empty today, so **every account is scored at the midpoint** 0.75 / 1.795
-until a privacy policy version names sex for strain; the profile-body consent (`model.NamesProfileBody`, D310)
-does not open it. The midpoint also applies when the profile sex is unspecified, absent or unrecognised. The
-midpoint is RYFT's choice. When a policy version is added to the list, a rescore moves the accounts consenting to
-it to their curve. The conversion `21 × (1 − exp(−TRIMP / 80))` retains its existing scale.
+`a / b`: 0.64 / 1.92 for male and 0.86 / 1.67 for female. Both the serving policy and the account's
+health-processing consent must name sex for Strain (`model.NamesSexInStrain`, D310). Privacy 2026-12-17 is the first such version
+(D432). Other grants and an unspecified, absent or unrecognised sex use the midpoint, 0.75 / 1.795.
+
+When scoring uses sex-specific coefficients, it carries the admitting consent row's ID through to the
+write. Under the account's consent lock it compares that ID with the current grant and commits the day's
+Strain, TRIMP, score details and all workout loads together, including loads for workouts crossing midnight.
+If a withdrawal or replacement wins the lock, the store returns `ErrConsentChanged` and skips the
+whole write. Event redelivery reads consent again. A new grant of the same policy version has a different
+ID. A pass that committed before withdrawal retains its Strain. For midpoint Strain the existing
+day-admission rule still applies, so a pass admitted before withdrawal can finish.
+
+The conversion `21 × (1 − exp(−TRIMP / 80))` retains its existing scale.
 
 | Example (resting HR 60, max HR 190) | Male Strain | Female Strain | Midpoint Strain |
 | --- | ---: | ---: | ---: |
@@ -1219,8 +1233,7 @@ heart rate (no heart-rate reserve: no TRIMP) nor power (no TSS) counts on the TR
 D293): Banister's TRIMP with `r = RPE / 10` in place of the heart-rate-reserve fraction,
 `minutes × r × a × e^(b·r)`, with the heart-rate path's constants for the sex (Banister 1991: 0.64/1.92 male,
 0.86/1.67 female; RYFT's midpoint of 0.75/1.795 otherwise, and also without a consent to a policy version that
-names sex for strain, `model.NamesSexInStrain`, empty today, so the midpoint for every account for now; read at
-once, see **Heart-rate strain**). Reading RPE × 10 as the reserve percentage is a **RYFT
+names sex for strain and a serving policy that names it, as described in **Heart-rate strain**). Reading RPE × 10 as the reserve percentage is a **RYFT
 heuristic**. A flat AU → TRIMP factor was rejected: TRIMP per AU is `0.075·e^(0.1795·RPE)` with the default
 constants (0.13 at RPE 3, 0.32 at 8), so one factor overstates easy sessions up to 2.3×.
 

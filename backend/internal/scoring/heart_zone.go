@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/ryftage"
 )
 
 // namesRyftAge defaults to the published policy list. Tests inject a naming policy.
@@ -15,9 +16,9 @@ var namesRyftAge = model.NamesRyftAge
 // current one when its policy version names RYFT Age **and** the account has a birth year that makes it certainly 18
 // in the day's calendar year (model.RyftAgeAdult: year(day) − birth_year ≥ 19); else nil, and the keys stay absent
 // (never 0). Not tied to age.enabled or CONSENT_ENFORCE. The grant travels with the row (store.ScoreRow.HeartZoneGrant):
-// UpsertDailyScore rechecks the grant and the birth year under lockApply, as active_min (D311).
-func heartZoneGrant(u model.User, day time.Time) *model.Consent {
-	if u.Consent == nil || !namesRyftAge(u.Consent.PolicyVersion) ||
+// UpsertDailyScore rechecks the local window, grant and birth year under lockApply, as active_min (D311).
+func heartZoneGrant(u model.User, day, today time.Time) *model.Consent {
+	if !ryftage.WithinHeartZoneWindow(day, today) || u.Consent == nil || !namesRyftAge(u.Consent.PolicyVersion) ||
 		u.BirthYear == nil || !model.RyftAgeAdult(day.Year(), *u.BirthYear) {
 		return nil
 	}

@@ -93,6 +93,7 @@ func TestEngineHeartZoneWiring(t *testing.T) {
 	namesRyftAge = func(v string) bool { return v == version }
 
 	st, engine, user := engineStore(t)
+	st.ScoringNow = func() time.Time { return time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC) }
 	ctx := context.Background()
 	if _, err := st.UpdateUser(ctx, user, model.UserPatch{MaxHR: ptrTo(190), BirthYear: ptrTo(1990)}, nil); err != nil {
 		t.Fatal(err)

@@ -347,3 +347,19 @@ func TestRescoreDaysCoversTheRetainedHistory(t *testing.T) {
 		t.Errorf("widest need = %d, RescoreDays = %d; want both 455", widest, RescoreDays)
 	}
 }
+
+func TestAgeWindowWithOlderHeartZoneKeysAbsent(t *testing.T) {
+	in := windowInputs(6, 2)
+	for key, d := range in.Days {
+		// Rescored beyond the disclosed window. The ordinary HR minutes survive.
+		d.ZoneMinutes, d.AwakeHR = nil, 0
+		in.Days[key] = d
+	}
+	out := in.Evaluate(account, sunday, FirstZoneModel, true)
+	if out.Status != "ok" || out.Window.CountedDays != 12 {
+		t.Fatalf("age with measured steps and sleep: %s, window %+v", out.Status, out.Window)
+	}
+	if part := out.Components[zone]; part.State != "missing" || part.Value != nil || part.Quality != "missing" {
+		t.Fatalf("heart-zone component without admitted keys: %+v", part)
+	}
+}
