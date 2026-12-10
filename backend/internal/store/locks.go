@@ -13,7 +13,7 @@ package store
 //	7419005  lockApply        a user's HealthKit writes and sync apply, workout fold and standalone upsert,
 //	                        SetWorkoutDuplicates, ApplySessionPass, ReleaseSessionWorkouts, PutWorkoutRating,
 //	                        the consent-bound UpsertDailyScore,
-//	                        native connection changes, inbox writes, consent changes, and a
+//	                        native connection changes, inbox writes, consent changes (grants take 7419011 first), and a
 //	                        PATCH /v1/me with sex or weight_kg (D306), the status switch (D332), a check-in
 //	                        delete, before lockCheckin as PutCheckin's lockGrant (D351); the
 //	                        n2r-recompute (RecomputeN2RNights, one account's whole rebuild); the
@@ -28,12 +28,12 @@ package store
 //	7419009  lockConnectCap  a provider's user cap and its confirm swap (D257), per provider.
 //	                        7419008 belongs to open PR push/activity-scored.
 //	7419010  lockCheckin     a user's check-in writes and their rescoring of the later ones (D292), per user
-//	7419011  consent.grants  the consent.grants switch (D432), one key. Both consent grants (grantConsent and
-//	                        GrantMealPhotoAIConsent) take it shared, after lockApply and before they read the flag;
-//	                        PutFlag and DeleteFlag of that key take it exclusive before the write, so a successful
-//	                        pause means every grant admitted before it has committed. It also orders the first
-//	                        creation of the row, where there is no row to lock. Order: lockApply, then this lock; no
-//	                        path holds it and then takes lockApply (the writers take no account lock).
+//	7419011  consent.grants  grants take this shared, check the flag, then take lockApply and hold both to commit.
+//	                        A grant queued behind a pause leaves its account free for withdrawal and deletion.
+//	                        Nothing holding lockApply may wait for 7419011. PutFlag and DeleteFlag take the
+//	                        exclusive advisory lock before locking the consent.grants row and take no account lock.
+//	                        DeleteUser's FOR NO KEY UPDATE on feature_flags never takes 7419011. The advisory
+//	                        lock also orders first creation, when there is no flag row to lock (D432).
 const (
 	lockUser        = `SELECT pg_advisory_xact_lock(7419002, hashtext($1::text))`
 	lockSession     = `SELECT pg_advisory_xact_lock(7419003, hashtext($1::text || ':' || $2::text))`

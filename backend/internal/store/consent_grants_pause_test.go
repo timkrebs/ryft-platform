@@ -14,7 +14,7 @@ import (
 )
 
 // D432 (F3): a successful pause of consent.grants means every grant admitted before it has committed. Each test
-// holds a grant right after its flag check (afterConsentGrantsCheck), starts the writer of the flag in a goroutine
+// holds a grant after it has both locks (afterConsentGrantsCheck), starts the writer of the flag in a goroutine
 // and proves the writer waits for the grant. They need a throwaway Postgres (testStore) and skip without one.
 
 const pauseTestPolicy = "2026-12-08"
@@ -77,7 +77,8 @@ func pauseFlag(enabled bool) model.FeatureFlag {
 type grantPath struct {
 	name string
 	// prepare makes a user able to grant (the grant is refused only by the pause) and returns the grant call.
-	prepare func(t *testing.T, st *Store) (user uuid.UUID, grant func(ctx context.Context) error)
+	prepare  func(t *testing.T, st *Store) (user uuid.UUID, grant func(ctx context.Context) error)
+	withdraw func(*Store, context.Context, uuid.UUID) error
 	// recorded counts the user's recorded grants.
 	recorded func(t *testing.T, pool *pgxpool.Pool, user uuid.UUID) int
 }
@@ -92,6 +93,7 @@ func pauseGrantPaths() []grantPath {
 				return st.GrantConsentSeen(ctx, user, pauseTestPolicy, nil, rev)
 			}
 		},
+		withdraw: (*Store).RevokeConsent,
 		recorded: func(t *testing.T, pool *pgxpool.Pool, user uuid.UUID) int {
 			return unrevokedGrants(t, pool, user)
 		},
@@ -112,11 +114,88 @@ func pauseGrantPaths() []grantPath {
 				return st.GrantMealPhotoAIConsent(ctx, user, pauseTestPolicy, "test-app", revision)
 			}
 		},
+		withdraw: func(st *Store, ctx context.Context, user uuid.UUID) error {
+			return st.DeclineAIConsent(ctx, user, model.AIPurposeMealPhoto, pauseTestPolicy, "test-app")
+		},
 		recorded: func(t *testing.T, pool *pgxpool.Pool, user uuid.UUID) int {
 			return count(t, pool, `SELECT count(*) FROM ai_consent_history WHERE user_id=$1 AND purpose=$2 AND choice='granted'`,
 				user, model.AIPurposeMealPhoto)
 		},
 	}}
+}
+
+func TestQueuedConsentGrantAllowsWithdrawalAndDeletion(t *testing.T) {
+	for _, path := range pauseGrantPaths() {
+		t.Run(path.name, func(t *testing.T) {
+			st, pool := testStore(t)
+			a, grantA := path.prepare(t, st)
+			b, grantB := path.prepare(t, st)
+			// The meal-photo path needs both accounts in the audience at the same time.
+			if _, _, err := st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagNutritionRecognition,
+				Enabled: true, AllowUserIDs: []uuid.UUID{a, b}}); err != nil {
+				t.Fatal(err)
+			}
+			// Deleting B must also be able to remove B from the pause flag's allow-list.
+			flag := pauseFlag(true)
+			flag.AllowUserIDs = []uuid.UUID{b}
+			if _, _, err := st.PutFlag(t.Context(), flag); err != nil {
+				t.Fatal(err)
+			}
+
+			// Finish before the hold's 30 s safety release, including on a lock-order regression.
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+			defer cancel()
+			var running sync.WaitGroup
+			hold := holdNextGrant(t, &running)
+			start := func(fn func(context.Context) error) <-chan error {
+				done := make(chan error, 1)
+				running.Go(func() { done <- fn(ctx) })
+				return done
+			}
+			admitted := start(grantA)
+			waitFor(t, hold.entered, "A to hold both grant locks")
+			writer := start(func(ctx context.Context) error {
+				_, _, err := st.PutFlag(ctx, pauseFlag(false))
+				return err
+			})
+			waitForBlockedBackend(t, pool, "the pause", writer)
+			queued := start(grantB)
+			for {
+				var waiters int
+				err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE database =
+					(SELECT oid FROM pg_database WHERE datname=current_database())
+					AND locktype='advisory' AND classid=7419011 AND NOT granted`).Scan(&waiters)
+				if err != nil {
+					t.Fatalf("waiting for the pause and B's grant to queue: %v", err)
+				}
+				if waiters == 2 {
+					break
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err := path.withdraw(st, ctx, b); err != nil {
+				t.Fatalf("withdraw B while A holds both locks: %v", err)
+			}
+			if err := st.DeleteUser(ctx, b); err != nil {
+				t.Fatalf("delete B while A holds both locks: %v", err)
+			}
+			hold.release()
+			if err := waitFor(t, admitted, "A to commit"); err != nil {
+				t.Fatal(err)
+			}
+			if err := waitFor(t, writer, "the pause to commit"); err != nil {
+				t.Fatal(err)
+			}
+			// B was deleted before the queued grant resumed. Whatever it returns, B must stay erased.
+			err := waitFor(t, queued, "B's grant to finish")
+			if count(t, pool, `SELECT count(*) FROM users WHERE id=$1`, b) != 0 || path.recorded(t, pool, b) != 0 {
+				t.Fatalf("B has an account or grant after deletion (queued grant returned %v)", err)
+			}
+			if got := path.recorded(t, pool, a); got != 1 {
+				t.Fatalf("A's recorded grants = %d, want 1", got)
+			}
+		})
+	}
 }
 
 // raceWriter holds a grant after its check, runs write in a goroutine, proves it waits, releases the grant and

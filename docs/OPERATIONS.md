@@ -5799,16 +5799,19 @@ committed**; a grant after it is refused. The reason for the pause: no tester ma
 round, while `deploy.yml` replaces the services and the site. The shell is the one of **Feature flags**
 (`adm`, `API=https://api.ryftlab.de`).
 
-1. **Precondition: this PR's API revision serves all API traffic.** Merge this PR and let its `deploy.yml`
-   run finish (step 4's commands, for this PR's merge commit). Then one entry in `status.traffic`, 100 %,
-   and it is the latest ready revision:
+1. **Record the API revision deployed by #364.** Wait for the `deploy.yml` run for #364's merge commit to
+   complete successfully (use step 4's commands with #364). Read the new `api` revision from the rollout
+   summary of that run. Verify that it is the latest ready revision and serves 100 % of traffic:
 
    ```bash
-   gcloud run services describe api --region=europe-west1 --project=ryftlab-prod \
-     --format='yaml(status.traffic,status.latestReadyRevisionName)'   # one entry: percent 100, revisionName == latestReadyRevisionName
+   REV364=$(gcloud run services describe api --region=europe-west1 --project=ryftlab-prod --format=json |
+     jq -er '.status | select((.traffic | length) == 1 and .traffic[0].percent == 100
+       and .traffic[0].revisionName == .latestReadyRevisionName) | .traffic[0].revisionName | select(length > 0)')
+   echo "$REV364"
    ```
 
-   A revision that does not check the flag would let a grant through the pause, so do not start before this.
+   Proceed only if `REV364` matches the new revision in that run's summary. Write down `REV364` and the run ID
+   together for step 7.
 2. **Pause.** The PUT creates the flag on first use. Then confirm the row:
 
    ```bash
@@ -5863,13 +5866,41 @@ round, while `deploy.yml` replaces the services and the site. The shell is the o
 
    The smoke account's consent now matches what the services serve (2026-12-17), so the next deploy's
    preflight passes.
-7. **A later rollback that would put a revision serving 2026-12-08 back on traffic** (by hand with
-   `gcloud run services update-traffic`, to a revision from before #363): **pause again first** (step 2),
-   then roll back, then run the smoke account's consent **Back** with `2026-12-08`. The site keeps serving
-   2026-12-17 (a policy PR is not reverted: **Withdrawing a version** above), so the old revision would
-   record grants against 2026-12-08 from testers who read 2026-12-17: grants stay paused until a fix
-   forward serves 2026-12-17 again on every revision with traffic. Then the smoke consent **Forward** with
-   `2026-12-17` before that merge, and steps 4 to 6.
+7. **Before a rollback to 2026-12-08, pause again** (step 2). The API target must be the recorded `REV364`
+   or a revision whose image was built from a commit containing #364's merge commit, which introduced both
+   pause checks. For another candidate, set `REV` to its revision name. Match its pinned API image digest
+   to the tags in Artifact Registry, as `deploy.yml` does:
+
+   ```bash
+   repo=europe-west1-docker.pkg.dev/ryftlab-prod/ryft/api
+   digest=$(gcloud run revisions describe "$REV" --region=europe-west1 --project=ryftlab-prod --format=json |
+     jq -er --arg repo "$repo" '.spec.containers[0].image | select(startswith($repo + "@"))
+       | ltrimstr($repo + "@") | select(test("^sha256:[0-9a-f]{64}$"))')
+   gcloud artifacts docker tags list "$repo" --project=ryftlab-prod --format=json |
+     jq -r --arg d "$digest" '.[] | select($d != "" and
+       ([.version, .digest] | any(strings | sub("^.*[/@]"; "") == $d))) |
+       (.tag // .name) | split("/")[-1] | select(test("^[0-9a-f]{7}(-[0-9]+-[0-9]+)?$"))'
+   ```
+
+   Take a tag printed for that digest (`<sha7>` or `<sha7>-<run>-<attempt>`) and set `tag` to its full value.
+   From a checkout with the full main history, require the following chain to succeed:
+
+   ```bash
+   git fetch origin main &&
+     merge364=$(gh pr view 364 --json mergeCommit --jq .mergeCommit.oid) &&
+     sha7=${tag%%-*} &&
+     [[ "$sha7" =~ ^[0-9a-f]{7}$ ]] &&
+     built=$(git rev-parse --verify "${sha7}^{commit}") &&
+     [[ "$built" == "$sha7"* ]] &&
+     git merge-base --is-ancestor "$built" origin/main &&
+     git merge-base --is-ancestor "$merge364" "$built"
+   ```
+
+   If neither `REV364` nor a proven revision is available, keep grants paused and fix forward. Otherwise
+   roll traffic back to the verified target with `gcloud run services update-traffic`, then run the smoke
+   account's consent **Back** with `2026-12-08`. The site still serves 2026-12-17 (**Withdrawing a version**
+   above). Keep grants paused through the fix forward. Run smoke consent **Forward** with `2026-12-17`
+   before merging the fix, then follow steps 4 to 6 so grants reopen only once 2026-12-17 serves everywhere.
 8. **Recovery after publication: a failed rollout.** Stay paused (step 2 stays in force). The state decides:
    - `deploy` failed and rolled the services back to 2026-12-08, while `site` may already show 2026-12-17
      (it does not wait for `deploy`). The smoke account's consent stays 2026-12-17 (Forward): it matches the

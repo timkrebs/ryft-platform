@@ -66,10 +66,7 @@ func (s *Store) AIConsents(ctx context.Context, user uuid.UUID) (map[string]mode
 // The caller validates the purpose, policy version, age and flag for its use. It honours the consent.grants
 // pause (D432) like every grant: ErrConsentGrantsPaused.
 func (s *Store) GrantAIConsent(ctx context.Context, user uuid.UUID, purpose, policyVersion, appVersion, revision string) error {
-	return s.withApplyLock(ctx, user, func(tx pgx.Tx) error {
-		if err := consentGrantsOpen(ctx, tx); err != nil {
-			return err
-		}
+	return s.withGrantLocks(ctx, user, func(tx pgx.Tx) error {
 		return grantAIConsent(ctx, tx, user, purpose, policyVersion, appVersion, revision)
 	})
 }
@@ -77,10 +74,7 @@ func (s *Store) GrantAIConsent(ctx context.Context, user uuid.UUID, purpose, pol
 // GrantMealPhotoAIConsent rechecks the recognition audience under a flag row lock before writing the grant. Like
 // the health grant it honours the consent.grants pause (D432) first, before any write: ErrConsentGrantsPaused.
 func (s *Store) GrantMealPhotoAIConsent(ctx context.Context, user uuid.UUID, policyVersion, appVersion, revision string) error {
-	return s.withApplyLock(ctx, user, func(tx pgx.Tx) error {
-		if err := consentGrantsOpen(ctx, tx); err != nil {
-			return err
-		}
+	return s.withGrantLocks(ctx, user, func(tx pgx.Tx) error {
 		flag, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1 FOR SHARE`,
 			model.FlagNutritionRecognition))
 		if errors.Is(err, pgx.ErrNoRows) {
