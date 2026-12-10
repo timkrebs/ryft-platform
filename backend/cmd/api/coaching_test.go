@@ -693,9 +693,10 @@ func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 }
 
 // D433: keep the profile, current grant and due work identical across cohorts.
-// A different listed account keeps the jobs running for the 0% negative case.
+// A different listed account keeps the jobs running for the 0% negative case. "nobody" is the state
+// scripts/beta_flags.py writes (owner, 2026-12-10): the row kept, 0 % and an empty allow-list, so no account at all.
 func TestBetaNutritionJobRollout(t *testing.T) {
-	for _, mode := range []string{"absent", "outside", "listed"} {
+	for _, mode := range []string{"absent", "nobody", "outside", "listed"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			var h *handler
@@ -754,6 +755,8 @@ func TestBetaNutritionJobRollout(t *testing.T) {
 				if err := rig.st.DeleteFlag(ctx, model.FlagNutrition); err != nil {
 					t.Fatal(err)
 				}
+			case "nobody":
+				put()
 			case "outside":
 				put(rig.account())
 			case "listed":
@@ -790,6 +793,16 @@ func TestBetaNutritionJobRollout(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkRows(nights)
+			if mode == "nobody" {
+				// No account at all: the passes write nothing for any account, not only for this one.
+				var n int
+				err := rig.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM nutrition.wearable_weights)
+					+ (SELECT count(*) FROM nutrition.daily_energy_states)
+					+ (SELECT count(*) FROM nutrition.daily_biometric_baselines)`).Scan(&n)
+				if err != nil || n != 0 {
+					t.Fatalf("nutrition.enabled for nobody wrote %d pilot rows, error %v", n, err)
+				}
+			}
 			if mode != "listed" {
 				// D433: the worker learns the account from its lease, so an excluded account's delivery is leased once
 				// and completed without a partner fetch or a health write (checkWearables above): dropped, never

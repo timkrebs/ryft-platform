@@ -129,12 +129,21 @@ def run(code, *args):
     assert proc.returncode == code, (proc.returncode, proc.stdout)
     return proc.stdout, [json.loads(line) for line in (work / "requests").read_text().splitlines()]
 
+ID_LINES = ("adm -X PUT", "  removes from the allow-list: ", ": removed from the allow-list: ")
+def ids_only_where_named(out):
+    # A user ID appears only in a restore command or an allow-list removal line, never next to anything else.
+    assert all(any(m in line for m in ID_LINES) for line in out.splitlines() if uid in line), out
+
 reset()
 out, reqs = run(0)
 assert [r[:2] for r in reqs] == [["GET", "/v1/admin/flags"], ["GET", "/v1/config"]]
 for phrase in ["privacy 2026-12-17 not in force", "absent, off, unchanged", "not in the beta scope, unchanged"]:
     assert phrase in out
-assert uid not in out
+ids_only_where_named(out)
+lines = out.splitlines()
+i = lines.index("nutrition.enabled: enabled=true rollout=50% allow=1 -> enabled=true rollout=0% allow=0  # off for every account")
+assert lines[i + 1] == "  removes from the allow-list: " + uid
+assert sum("removes from the allow-list" in line for line in lines) == 2  # nutrition.enabled, today.recommendation
 out, reqs = run(0, "--apply", "--policy-in-force", "2026-12-16")  # held rows are expected, not a failure
 writes = [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"]
 assert [key for key, _ in writes] == [k for k in on if k not in {"recovery.checkin","push.enabled","app.design_ryft"}] + ["today.recommendation","nutrition.enabled"]
@@ -146,9 +155,10 @@ out, reqs = run(0, *args)
 writes = [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"]
 expected = [(k, dict(enabled=True, rollout_pct=100, allow_user_ids=[uid] if k == "sleep.planner" else [])) for k in on]
 expected += [("today.recommendation", dict(enabled=False, rollout_pct=0, allow_user_ids=[])),
-             ("nutrition.enabled", dict(enabled=True, rollout_pct=0, allow_user_ids=[uid]))]
+             ("nutrition.enabled", dict(enabled=True, rollout_pct=0, allow_user_ids=[]))]
 assert writes == expected, writes
-assert all("adm -X PUT" in line for line in out.splitlines() if uid in line)
+ids_only_where_named(out)
+assert "nutrition.enabled: removed from the allow-list: " + uid in out.splitlines()
 restores = [shlex.split(line) for line in out.splitlines() if line.startswith("adm ")]
 assert len(restores) == len(writes)
 for command, (key, _) in zip(restores, writes):
@@ -166,7 +176,7 @@ reset()
 out, reqs = run(1, *args)
 assert [p.split("/")[-1] for method,p,_ in reqs if method == "PUT"] == on[:3]
 assert all(word in out for word in ["422","synthetic refusal","sleep.planner","already applied: today.strain_target, recovery.checkin"])
-assert all("adm -X PUT" in line for line in out.splitlines() if uid in line)
+ids_only_where_named(out)
 assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
 out, reqs = run(2, "--policy-in-force", "2026-02-30")
 assert not reqs
@@ -193,5 +203,27 @@ out, reqs = run(0, *args)
 assert [(p.split("/")[-1], body) for method, p, body in reqs if method == "PUT"] == [
     (key, dict(enabled=False, rollout_pct=0, allow_user_ids=[])) for key in off
 ]
+
+# nutrition.enabled, owner 2026-12-10: off for every account, the owner's own allow-listed accounts included.
+owners = [uid, "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003"]
+def nutrition_only(body):
+    (work / "rows").write_text(json.dumps({} if body is None else {"nutrition.enabled": dict(body, key="nutrition.enabled")}))
+nutrition_only(dict(enabled=True, rollout_pct=0, allow_user_ids=owners))
+out, reqs = run(0)  # the dry run is the default: GETs only, and it names the three IDs
+assert all(method == "GET" for method, _, _ in reqs)
+assert "  removes from the allow-list: " + ", ".join(owners) in out.splitlines()
+out, reqs = run(0, "--apply", "--policy-in-force", "2026-12-18")
+nutrition = [body for method, p, body in reqs if method == "PUT" and p.endswith("/nutrition.enabled")]
+assert nutrition == [dict(enabled=True, rollout_pct=0, allow_user_ids=[])], nutrition
+assert "nutrition.enabled: removed from the allow-list: " + ", ".join(owners) in out.splitlines()
+out, reqs = run(0, "--apply", "--policy-in-force", "2026-12-18")  # applied: nothing left to remove
+assert not any(p.endswith("/nutrition.enabled") for method, p, _ in reqs if method == "PUT")
+assert "removes from the allow-list" not in out
+for body in [None, dict(enabled=False, rollout_pct=40, allow_user_ids=[uid])]:
+    nutrition_only(body)
+    out, reqs = run(0, "--apply", "--policy-in-force", "2026-12-18")
+    nutrition = [b for method, p, b in reqs if method == "PUT" and p.endswith("/nutrition.enabled")]
+    # Absent is off and stays absent; a disabled row stays disabled and loses its rollout and its list.
+    assert nutrition == ([] if body is None else [dict(enabled=False, rollout_pct=0, allow_user_ids=[])]), nutrition
 PY
 echo "beta_flags_test: passed"

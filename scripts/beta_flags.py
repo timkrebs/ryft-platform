@@ -30,7 +30,8 @@ SCOPE = {
     "app.design_ryft": "design",
     "today.recommendation": "off",
     "coach.enabled": "off",
-    "nutrition.enabled": "allow",
+    # Owner, 2026-12-10: off for every account, the owner's own three included (D433 amendment).
+    "nutrition.enabled": "nobody",
     "nutrition.recognition": "off",
     "nutrition.recognition_memory": "off",
     "plus.enabled": "off",
@@ -102,13 +103,16 @@ def plan(before: list[dict], policy_in_force: str, options) -> list[Change]:
         new = old
         if target in ready and not ready[target]:
             reason = HOLDS[target]
-        elif target == "off" and old is None:
+        elif target in ("off", "nobody") and old is None:
             reason = "absent, off, unchanged"
+        elif target == "nobody":
+            # 0 % and an empty allow-list: off for every account. enabled stays as it is.
+            new = dict(old, rollout_pct=0, allow_user_ids=[])
+            reason = "off for every account"
         else:
             users = old["allow_user_ids"] if old and target != "off" else []
-            new = dict(enabled=target != "off", rollout_pct=0 if target in ("off", "allow") else 100,
-                       allow_user_ids=users)
-            reason = {"off": "outside beta", "allow": "owner allow-list only"}.get(target, "on for beta")
+            new = dict(enabled=target != "off", rollout_pct=0 if target == "off" else 100, allow_user_ids=users)
+            reason = "outside beta" if target == "off" else "on for beta"
             if new == old:
                 reason = "unchanged"
         changes.append(Change(key, old, new, reason))
@@ -132,6 +136,12 @@ def state(body):
     if body is None:
         return "absent"
     return f"enabled={str(body['enabled']).lower()} rollout={body['rollout_pct']}% allow={len(body['allow_user_ids'])}"
+
+
+def removed(c):
+    """The user IDs the change takes off the key's allow-list (IDs only: nothing else about the accounts)."""
+    keep = set(c.after["allow_user_ids"]) if c.after else set()
+    return [u for u in (c.before or {}).get("allow_user_ids", []) if u not in keep]
 
 
 def run(options):
@@ -182,6 +192,8 @@ def run(options):
     for c in changes:
         reason = "held: " + c.reason if c.held else c.reason
         print(f"{c.key}: {state(c.before)} -> {state(c.after)}  # {reason}")
+        if removed(c):
+            print(f"  removes from the allow-list: {', '.join(removed(c))}")
     writes = [c for c in changes if c.before != c.after]
     held = sum(c.held for c in changes)
     changed = len(writes)
@@ -209,6 +221,14 @@ def run(options):
         print("After")
         for key in dict.fromkeys([*SCOPE, *sorted(after)]):
             print(f"{key}: {state(after.get(key))}")
+        for c in writes:
+            if c.key in applied and removed(c):
+                listed = set((after.get(c.key) or {}).get("allow_user_ids", []))
+                gone = [u for u in removed(c) if u not in listed]
+                still = [u for u in removed(c) if u in listed]
+                failed = failed or bool(still)
+                print(f"{c.key}: removed from the allow-list: {', '.join(gone) or 'none'}"
+                      + (f"; still listed: {', '.join(still)}" if still else ""))
     unchanged = len(SCOPE) - changed - held
     print(f"beta_flags: {changed} changed, {unchanged} unchanged, {held} held")
     # A held row is the expected state until its condition holds (push waits for the device test): not a failure.

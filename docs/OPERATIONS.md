@@ -5861,9 +5861,15 @@ lists other keys with their current state. The summary counts the 29 scoped keys
 
 ```text
 today.strain_target: absent -> enabled=true rollout=100% allow=0  # on for beta
-nutrition.enabled: enabled=true rollout=10% allow=2 -> enabled=true rollout=0% allow=2  # owner allow-list only
+nutrition.enabled: enabled=true rollout=0% allow=3 -> enabled=true rollout=0% allow=0  # off for every account
+  removes from the allow-list: <user-id-1>, <user-id-2>, <user-id-3>
 activities.manual: absent -> absent  # absent, off, unchanged
 ```
+
+`nutrition.enabled` goes to 0 % with an empty allow-list: off for every account, the owner's own included
+(owner, 2026-12-10, D433). The preview names the user IDs that each key's change takes off its allow-list,
+and only the IDs. After an apply, the script names them again under the after state, and it exits 1 if one
+is still listed.
 
 `GET /v1/config` requires a user bearer in production. Without a confirmed version,
 the script holds `recovery.checkin`. Once privacy 2026-12-17 or later is published and in force
@@ -5875,8 +5881,8 @@ push kill switch.
 An apply writes the eligible changes in order and exits 0; a held key is expected until its condition
 holds (`tail -1 "$restore"` shows `beta_flags: <n> changed, <m> unchanged, <k> held`). A failed PUT stops
 further writes, lists the keys already applied and exits 1. The
-private file named by `$restore` in your home directory contains the restore commands, including any tester
-IDs. Keep it out of tickets and shared logs. To roll back, run the printed restore lines for
+private file named by `$restore` in your home directory contains the restore commands and the removed
+allow-list IDs. Keep it, and the preview's output, out of tickets and shared logs. To roll back, run the printed restore lines for
 the keys actually applied using the same `API` and `adm`. Check the live row before restoring
 a request whose connection failed, since its outcome can be uncertain. Run `unset ADMIN_API_KEY`
 when finished.

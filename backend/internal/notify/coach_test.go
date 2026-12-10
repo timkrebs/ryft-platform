@@ -389,17 +389,23 @@ type guardrailFlagStore struct {
 
 func (f *guardrailFlagStore) Flags(context.Context) ([]model.FeatureFlag, error) { return f.flags, nil }
 
+// "nutrition nobody" is the beta's state (owner, 2026-12-10, D433): nutrition.enabled at 0 % with an empty
+// allow-list. The guardrail sends nothing to any account, even one listed for today.recommendation.
 func TestGuardrailRecommendationRollout(t *testing.T) {
-	for _, mode := range []string{"absent", "outside", "listed"} {
+	for _, mode := range []string{"absent", "outside", "nutrition nobody", "listed"} {
 		t.Run(mode, func(t *testing.T) {
 			now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
 			s, data, ap := coachPushRig(&now)
 			data.claims.recipient.Prefs.Categories = map[string]bool{model.NotifyMorningScore: false}
 			data.avail[13].State = periodization.AvailabilityRed
-			f := &guardrailFlagStore{data, []model.FeatureFlag{{Key: model.FlagNutrition, Enabled: true, RolloutPct: 100}}}
+			nutrition := model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, RolloutPct: 100}
+			f := &guardrailFlagStore{data, []model.FeatureFlag{nutrition}}
 			recommendation := model.FeatureFlag{Key: model.FlagTodayRecommendation, Enabled: true, AllowUserIDs: []uuid.UUID{uuid.New()}}
-			if mode == "listed" {
+			if mode == "listed" || mode == "nutrition nobody" {
 				recommendation.AllowUserIDs = []uuid.UUID{data.user.ID}
+			}
+			if mode == "nutrition nobody" {
+				f.flags[0].RolloutPct = 0
 			}
 			if mode != "absent" {
 				f.flags = append(f.flags, recommendation)
@@ -424,7 +430,7 @@ func TestGuardrailRecommendationRollout(t *testing.T) {
 				// A further redelivery sends nothing.
 				t.Run("redelivery after enable sends at most once", func(t *testing.T) {
 					recommendation.AllowUserIDs = []uuid.UUID{data.user.ID}
-					f.flags = []model.FeatureFlag{f.flags[0], recommendation}
+					f.flags = []model.FeatureFlag{nutrition, recommendation}
 					for range 2 {
 						if err := s.Handle(t.Context(), event); err != nil {
 							t.Fatal(err)
