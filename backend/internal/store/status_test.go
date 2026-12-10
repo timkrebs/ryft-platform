@@ -321,6 +321,10 @@ func (r sickModeRig) capture(t *testing.T) map[string]any {
 	if err := json.Unmarshal(raw, &plan); err != nil {
 		t.Fatal(err)
 	}
+	// plan.calibration and plan.residual record the provenance of what the capture tuned and evaluated (D432), not
+	// the plan: only the first capture of the day tunes, so they differ between two captures of the same day.
+	delete(plan, "calibration")
+	delete(plan, "residual")
 	return plan
 }
 
