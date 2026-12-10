@@ -21,7 +21,11 @@ tests also cover the flag on for no account at all.
 
 ## Risks and rollback
 - PR 1: the allow-listed coach testers lose `strain_target` until the owner turns `today.strain_target` on (PR 2's
-  script). Rollback: revert the PR; 0110's row stays and is harmless (an unread key).
+  script). Rollback before PR 2's script has run: revert the PR. After it has run, the order matters, because the
+  old `/v1/config` still reports every stored flag (`today.strain_target: true` while the old day routes serve no
+  target to a coach-off account): (1) restore the saved flag settings from the script's `$restore` file, at least
+  `today.strain_target` and `today.recommendation`; (2) revert the PR; (3) verify `/v1/config` and a scored day for
+  a coach-off account (OPERATIONS → Feature flags → Rolling back #374). Migration 0110 stays in place.
 - PR 2: the script is the owner's; a dry run is the default. Rollback: the script prints the before state as the
   exact admin `PUT` bodies to restore.
 - PR 3: text only and the naming lists; #363 is redone on top afterwards (head architect).

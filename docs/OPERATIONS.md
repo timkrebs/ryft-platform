@@ -5783,6 +5783,21 @@ Another secret's pin** (its example is `admin-api-key`).
 seeds it enabled at 0 % with an empty allow-list. A missing row or a disabled flag returns a null
 target, so the app shows the fixed band. The coach keeps its own `today.recommendation` gate.
 
+**Rolling back #374 after the beta's flags have run (D433).** An API from before #374 still lists every
+stored flag in `GET /v1/config` but serves the target only under `today.recommendation`. Revert the API
+alone, and the config says `today.strain_target: true` while a coach-off account's days carry
+`strain_target: null`. So, in this order:
+1. Restore the saved flag settings first: the restore commands in the private `$restore` file from
+   **The beta's flags** (#375, in this section), for `today.strain_target` and `today.recommendation` at least (the same `API` and
+   `adm`). Without that file, put `today.strain_target` back to 0110's state:
+   `adm -X PUT "$API/v1/admin/flags/today.strain_target" -d '{"enabled":true,"rollout_pct":0,"allow_user_ids":[]}'`.
+2. Then revert the PR on `main` (a revert PR; `deploy.yml` rolls api).
+3. Verify with an account that is not on `today.recommendation`'s allow-list: `GET /v1/config` shows
+   `flags["today.strain_target"]` `false`, and `GET /v1/days/<a scored day>` shows `score.strain_target` `null`
+   (the fixed band). An allow-listed coach tester's scored day has its target again.
+
+Migration 0110 stays. Never edit or undo it: its row is harmless once the flag is back at 0 %.
+
 `push.enabled` (D416) is also the server's push kill switch: `"enabled": false` stops every server APNs
 send (the morning, session, PR and stale pushes, the coach guardrail, the silent refresh) for every
 account, testers included. Once a flag edit commits, the next server send check uses it immediately,

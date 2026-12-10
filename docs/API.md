@@ -3193,9 +3193,14 @@ older than the implementation answers every route here `404` without a `code` (a
 
 **Stored periods count only while both hold:** the flag is on for the account **and** its current consent is to a
 policy version that names the status. Otherwise (the flag off, consent withdrawn, or consent to a version that does
-not name it) they count nowhere: `DailyScore.athlete_status` is `null`, the strain target is not hidden for them,
-`Trend.status_periods` is `[]` and the coaching plan ignores `sick`. `GET /v1/me/status` still lists them, and
-`PUT normal` and `DELETE` still remove them.
+not name it) they count nowhere: `DailyScore.athlete_status` is `null`, `Trend.status_periods` is `[]` and the
+coaching plan ignores `sick`. `GET /v1/me/status` still lists them, and `PUT normal` and `DELETE` still remove them.
+
+**One exception: the strain target (D433).** A stored period other than normal, under a current consent to a policy
+version that names the status, hides `DailyScore.strain_target` on its days **whatever `today.recommendation` says**.
+With that flag off, the day carries `strain_target: null` **and** `athlete_status: null`: the period is not shown,
+but it still withholds the target, so switching the coach off never shows a target on a day the user marked as
+sick, injured, travelling or on a break. Without such a consent the period hides nothing.
 
 The status is kept as **periods**: `from` and `until` are local days (`users.tz`), both inclusive; `until: null`
 means "until I change it". A period whose `until` has passed ends by itself: the next day is normal, with no request.
@@ -3883,12 +3888,15 @@ A day with a status: no target, the other two as usual.
 | `form_state` | string? | `fresh`, `neutral` or `fatigued` (**closed**), from the combined loads against the `training_load` band (below). `null` exactly when `form` is. |
 | `reasons` | `[string]` | Why the range is where it is, recovery first: `recovery_high` (≥ 67), `recovery_medium` (34–66), `recovery_low` (< 34); then `load_above_usual` (`form_state` `fatigued`), `load_below_usual` (`fresh` with `recovery_high`: the range moved up). **Open**: ignore a value you don't know. |
 
-**When it is `null`:** the flag is off for the account; the day has neither a wearable night (asleep stages or
+**When it is `null`:** `today.strain_target` is off for the account; the day has neither a wearable night (asleep stages or
 HRV readings in the sleep window, and a non-null `DailyScore.recovery`: **Recovery without a watch**, *The wearable
 night*; a night recorded only as time in bed is not one, even though it now reports an estimated Sleep) nor,
 while `recovery.checkin` is on, a current check-in; the recovery is a wearable one on a day that is `calibrating`
-with `calibrating_reason` `short_history` or `null` (fewer than 7 nights of baseline, or a reason not known); or the
-day has an `athlete_status`. `no_hrv` and `no_rhr` do not withhold it: waiting does not end them, and a check-in
+with `calibrating_reason` `short_history` or `null` (fewer than 7 nights of baseline, or a reason not known); or a
+**stored** status period other than normal covers the day under a current consent that names the status, whatever
+`today.recommendation` says (D433). The response shows that period as `athlete_status` only while
+`today.recommendation` is on; with it off, `athlete_status` is `null` and the target is `null` all the same, so don't
+infer from `athlete_status: null` that a target is due. `no_hrv` and `no_rhr` do not withhold it: waiting does not end them, and a check-in
 recovery is used whatever the day's `calibrating` (a phone-only account is always calibrating). Then the app shows
 the fixed band, labelled as a band.
 
@@ -9968,7 +9976,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
-| 2026-12-10 | **The strain target on its own gate** (D433, migration 0110; RFT-220). Both day routes serve `DailyScore.strain_target` under the per-account `today.strain_target` flag. Migration 0110 seeds it at 0 % with an empty allow-list. A missing key is off. Sleep regularity, social jetlag and athlete status still use `today.recommendation`. Swift continues to decode the optional target and show the fixed band for `null`. |
+| 2026-12-10 | **The strain target on its own gate** (D433, migration 0110; RFT-220). Both day routes serve `DailyScore.strain_target` under the per-account `today.strain_target` flag. Migration 0110 seeds it at 0 % with an empty allow-list. A missing key is off. Sleep regularity, social jetlag and athlete status still use `today.recommendation`. A stored status period other than normal, under a consent that names it, hides the target whatever `today.recommendation` says; with that flag off the day carries `athlete_status: null` and `strain_target: null` (the status section and **When it is `null`**). Swift continues to decode the optional target and show the fixed band for `null`. |
 | 2026-12-08 | **Gzip sync uploads (D430).** `POST /v1/sync` accepts `Content-Encoding: gzip` and plain JSON. It applies the 32 MiB limit to both the wire and decompressed bodies. Either encoding returns `422` above 25 000 samples or 25 000 sleep segments and `400` for a repeated top-level key. Corrupt gzip returns `400`, and other encodings return `415` with `Accept-Encoding: gzip`. `GET /v1/config` adds `flags["sync.gzip"]`, on by default with an operator override. |
 | 2026-12-08 | **Privacy beta review** (D423). Nutrition daily and summary return the existing meal-quality scores under current diary consent. Pilot writes return the existing `403 consent_required` if the admitting grant changes. New recommendations exclude retained N2R-derived recovery when the pilot is closed. Draft-only processing also requires a serving policy that names the use. **Swift:** existing Nutrition scores, Strain target, brief and `APIErrorCode.consentRequired` shapes. |
 | 2026-12-08 | **Privacy beta consent gates** (D422). Nutrition pilot-only routes and fresh pilot scoring require a current grant to a naming policy. The daily brief requires current consent before reading health inputs. Guardrail delivery and resends check the grant that admitted the alert. Refusals use the existing `403 consent_required` shape. **Swift:** no wire changes. |
