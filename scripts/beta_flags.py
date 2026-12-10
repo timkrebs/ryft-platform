@@ -47,6 +47,7 @@ SCOPE = {
 }
 
 FLAGS = "/v1/admin/flags"
+CHECKIN_POLICY = "2026-12-17"
 UUID_PATTERN = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.I)
 
 
@@ -71,7 +72,7 @@ class Change(NamedTuple):
 
 
 HOLDS = {
-    "policy": "privacy 2026-12-17 not in force",
+    "policy": f"privacy {CHECKIN_POLICY} not in force",
     "push": "on only after the device test of the five morning cases",
     "design": "on once every screen is done",
 }
@@ -223,10 +224,13 @@ def run(options):
             raise RequestFailed(path, "request failed", "(connection error)") from None
 
     before = request(FLAGS)
-    confirmed = options.policy_in_force == "2026-12-17"
+    confirmed = options.policy_in_force == CHECKIN_POLICY
+    if date.today() < date.fromisoformat(CHECKIN_POLICY):
+        print("recovery.checkin: calendar vetoed release")
+        confirmed = False
     try:
         deployed = policy_date(request("/v1/config")["privacy_policy_version"])
-        if deployed < "2026-12-17":
+        if deployed < CHECKIN_POLICY:
             print("recovery.checkin: deployed policy vetoed release")
             confirmed = False
     except RequestFailed as err:
@@ -242,6 +246,7 @@ def run(options):
     writes = [c for c in changes if c.before != c.after]
     held = sum(c.held for c in changes)
     changed = len(writes)
+    uncertain = 0
     failed = False
     if options.apply:
         fd, path = tempfile.mkstemp(prefix="beta_flags-restore-", suffix=".txt")
@@ -253,7 +258,11 @@ def run(options):
                 try:
                     request(f"{FLAGS}/{c.key}", c.after)
                 except RequestFailed as err:
-                    outcome = f"refused {c.key}: {err.status}" if isinstance(err.status, int) else f"uncertain {c.key}"
+                    if isinstance(err.status, int):
+                        outcome = f"refused {c.key}: {err.status}"
+                    else:
+                        outcome = f"uncertain {c.key}"
+                        uncertain = 1
                     record(file, outcome)
                     print(f"beta_flags: {err}", file=sys.stderr)
                     print("already applied:", ", ".join(applied) or "none", flush=True)
@@ -271,7 +280,13 @@ def run(options):
             failed = failed or not verified
             changed = len(applied)
     unchanged = len(SCOPE) - len(writes) - held
-    print(f"beta_flags: {changed} changed, {unchanged} unchanged, {held} held")
+    summary = f"beta_flags: {changed} changed, {unchanged} unchanged, {held} held"
+    not_applied = len(writes) - changed - uncertain
+    if not_applied:
+        summary += f", {not_applied} not applied"
+    if uncertain:
+        summary += f", {uncertain} uncertain"
+    print(summary)
     # A held row is the expected state until its condition holds (push waits for the device test): not a failure.
     return int(failed)
 

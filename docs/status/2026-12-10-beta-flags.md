@@ -2,11 +2,13 @@
 
 - **PR.** #375 (`ops/beta-flags`).
 - **Done.** `scripts/beta_flags.py` previews the 29 scoped keys. Check-in requires the owner to pass
-  `--policy-in-force 2026-12-17`. An older deployed policy vetoes confirmation. A config 401 or 403 leaves
-  it in effect. Push waits for the owner's device test and `app.design_ryft` waits until every screen is done.
+  `--policy-in-force 2026-12-17` on or after that local date. An older deployed policy vetoes confirmation.
+  A config 401 or 403 still requires both calendar and owner checks. Push waits for the owner's device test
+  and `app.design_ryft` waits until every screen is done.
   Apply prints a private 0600 restore-file path and records each pending restore command to disk before its
   PUT, followed by the applied, refused or uncertain outcome. Readback checks every non-held target, including
-  full allow-lists and absent rows, even after partial failure. A write or verification failure exits 1.
+  full allow-lists and absent rows, even after partial failure. The summary counts refused or unattempted
+  writes as not applied and identifies an uncertain PUT separately. A write or verification failure exits 1.
 - **Done.** The empty nutrition rollout covers every account, including the owner's. The webhook acknowledges
   deliveries without queuing inline measurements or fetch requests while the rollout is empty. A failed
   flag read returns 503. Workers check each claimed account before fetching or importing and complete excluded

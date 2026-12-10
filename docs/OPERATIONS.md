@@ -5872,9 +5872,10 @@ account after each claim and drops excluded jobs before fetching. The import tra
 after a fetch. If the account was removed in the meantime, only the scrubbed lease is committed.
 
 Pass `--policy-in-force 2026-12-17` on both preview and apply only when the owner confirms that
-policy is in force. Any other date or an omitted argument holds `recovery.checkin`. A readable
-`GET /v1/config` can veto confirmation if its policy is older. A 401 or 403 leaves the owner's
-confirmation in effect. Other errors and invalid versions abort before writes.
+policy is in force. The script holds `recovery.checkin` before that local date, or if the argument
+is missing or names another date. A readable `GET /v1/config` vetoes confirmation if its policy
+is older. A 401 or 403 leaves the calendar and owner checks in effect. Other errors and invalid
+versions abort before writes.
 Add `--push` after the owner's device test of the five morning cases and `--design-ryft` once
 every screen is done.
 
@@ -5883,6 +5884,8 @@ PUT. Each `pending <key>` entry contains the restore command and is flushed to d
 request. The next entry records `applied`, `refused` with the HTTP status, or `uncertain` for a
 connection failure. A failed PUT stops subsequent writes. Keep the file and console output private.
 The file can contain original allow-lists, and the console names accounts on the removal lines.
+
+An N2R recompute holds the `nutrition.enabled` row `FOR SHARE` for up to two minutes per account. If the admin PUT times out waiting for that lock, the script records `uncertain` and readback reports a mismatch while the old value is visible. The PUT may still commit. Rerun the dry run to see the final state.
 
 After the last PUT, including a partial apply, the script reads back every non-held scoped key.
 It checks presence, enabled state, percentage and full allow-list membership. A mismatch prints

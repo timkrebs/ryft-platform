@@ -446,25 +446,53 @@ func TestGuardedPushBindingKeepsAConnectionForNotify(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, key := range []string{model.FlagNutrition, model.FlagTodayRecommendation} {
-		if _, _, err := st.PutFlag(setup, model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+	setRollout := func(key string, users ...uuid.UUID) {
+		t.Helper()
+		if _, _, err := st.PutFlag(setup, model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: users}); err != nil {
 			t.Fatal(err)
 		}
 	}
+	setRollout(model.FlagNutrition, user)
+	setRollout(model.FlagTodayRecommendation, user)
+	nutritionOff := errors.New("nutrition rollout off")
+	recommendationOff := errors.New("recommendation rollout off")
 	checkRollout := func(all []model.FeatureFlag) error {
-		if !flags.Enabled(all, model.FlagNutrition, user) || !flags.Enabled(all, model.FlagTodayRecommendation, user) {
-			return errors.New("notify could not read the account's rollouts")
+		if !flags.Enabled(all, model.FlagNutrition, user) {
+			return nutritionOff
+		}
+		if !flags.Enabled(all, model.FlagTodayRecommendation, user) {
+			return recommendationOff
 		}
 		return nil
 	}
 	setPush(true)
-	ctx, cancel := context.WithTimeout(setup, 2*time.Second) // all three calls must finish before the binding timeout
-	defer cancel()
-	releaseSlot, err := ns.PushBindingSlot(ctx)
+	releaseSlot, err := ns.PushBindingSlot(setup)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer releaseSlot()
+	for _, tc := range []struct {
+		key string
+		err error
+	}{{model.FlagNutrition, nutritionOff}, {model.FlagTodayRecommendation, recommendationOff}} {
+		setRollout(tc.key)
+		t.Run(tc.key+"_cleared", func(t *testing.T) {
+			release, enabled, err := ns.HoldGuardedPushBinding(t.Context(), user, loaded, subject.Consent, func() error { return nil }, checkRollout)
+			if release != nil {
+				release()
+				t.Fatal("refused rollout returned a binding hold")
+			}
+			if !errors.Is(err, tc.err) || enabled {
+				t.Fatalf("refused rollout: enabled = %v, err = %v, want %v", enabled, err, tc.err)
+			}
+			if got := ns.pool.Stat().AcquiredConns(); got != 0 {
+				t.Fatalf("refused rollout kept %d connections", got)
+			}
+		})
+		setRollout(tc.key, user)
+	}
+	ctx, cancel := context.WithTimeout(setup, 2*time.Second) // all three calls must finish before the binding timeout
+	defer cancel()
 	acquire := func(ctx context.Context, wantEnabled bool) func() {
 		t.Helper()
 		release, enabled, err := ns.HoldGuardedPushBinding(ctx, user, loaded, subject.Consent, func() error { return nil }, checkRollout)

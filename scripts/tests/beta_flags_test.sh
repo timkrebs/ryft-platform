@@ -109,11 +109,28 @@ def connect(connection):
     threading.Thread(target=serve).start()
 
 http.client.HTTPConnection.connect = connect
-runpy.run_path("scripts/beta_flags.py", run_name="__main__")
 PYCLIENT
   echo "beta_flags_test: TCP bind unavailable, testing HTTP over local socket pairs"
 fi
 export API="http://127.0.0.1:$port"
+cat > "$work/runner.py" <<'PY'
+import datetime
+from pathlib import Path
+import runpy
+import sys
+
+class TestDate(datetime.date):
+    @classmethod
+    def today(cls):
+        return today
+
+today = TestDate.fromisoformat(sys.argv.pop(1))
+datetime.date = TestDate
+client = Path(__file__).with_name("client.py")
+if client.exists():
+    runpy.run_path(str(client))
+runpy.run_path("scripts/beta_flags.py", run_name="__main__")
+PY
 python3 -I - "$work" <<'PY'
 import json
 import os
@@ -134,12 +151,11 @@ on = "today.strain_target recovery.checkin sleep.planner today.my_day train.enab
 def reset():
     (work / "rows").write_text(json.dumps(base))
 
-def run(code, *args):
+def run(code, *args, today="2026-12-17"):
     for old in work.glob("beta_flags-restore-*.txt"):
         old.unlink()
     (work / "requests").write_text("")
-    script = work / "client.py" if (work / "client.py").exists() else "scripts/beta_flags.py"
-    proc = subprocess.run([sys.executable, "-I", script, *args], stdout=subprocess.PIPE,
+    proc = subprocess.run([sys.executable, "-I", work / "runner.py", today, *args], stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True)
     assert os.environ["ADMIN_API_KEY"] not in proc.stdout
     ids_only_where_named(proc.stdout)
@@ -214,6 +230,7 @@ def test_partial_apply_record():
     assert "refused sleep.planner: 422" in journal(out)
     assert journal(out)[-1] == "readback mismatched"
     assert "sleep.planner: expected " in out and "nutrition.enabled: expected " in out
+    assert out.splitlines()[-1] == "beta_flags: 2 changed, 13 unchanged, 0 held, 14 not applied"
 
     reset()
     (work / "drop").touch()
@@ -221,6 +238,7 @@ def test_partial_apply_record():
     lines = journal(out)
     assert [line for line in lines if line.startswith("applied ")] == ["applied " + k for k in on[:2]]
     assert lines[-2:] == ["uncertain sleep.planner", "readback mismatched"]
+    assert out.splitlines()[-1] == "beta_flags: 2 changed, 13 unchanged, 0 held, 13 not applied, 1 uncertain"
     assert reqs[-1][:2] == ["GET", "/v1/admin/flags"]
     (work / "drop").unlink()
     (work / "fail").unlink()
@@ -258,6 +276,19 @@ def test_readback_drift():
     (work / "drift").unlink()
 
 test_readback_drift()
+
+def test_checkin_calendar_veto():
+    # Without a published policy fixture the config route returns 401.
+    reset()
+    out, reqs = run(0, *args, today="2026-12-16")
+    checkin = ["PUT", "/v1/admin/flags/recovery.checkin"]
+    assert all(r[:2] != checkin for r in reqs)
+    assert out.splitlines().count("recovery.checkin: calendar vetoed release") == 1
+    out, reqs = run(0, *args, today="2026-12-17")
+    assert [r[:2] for r in reqs if r[0] == "PUT"] == [checkin]
+    assert "calendar vetoed" not in out
+
+test_checkin_calendar_veto()
 
 def test_checkin_confirmation():
     for status in (401, 403, 503):
