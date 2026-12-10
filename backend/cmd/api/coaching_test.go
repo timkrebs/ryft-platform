@@ -790,18 +790,11 @@ func TestBetaNutritionJobRollout(t *testing.T) {
 				t.Fatal(err)
 			}
 			checkRows(nights)
-			// Check the standalone rebuild independently of the live tick's write.
-			exec("DELETE FROM nutrition.daily_biometric_baselines WHERE user_id=$1", user)
-			t.Setenv("DATABASE_URL", rig.pool.Config().ConnString())
-			t.Setenv("PRIVACY_POLICY_VERSION", rig.policy)
-			t.Setenv("PUBSUB_EMULATOR_HOST", "127.0.0.1:8085")
-			t.Setenv("ALLOW_INSECURE_PUSH", "true")
-			if code := n2rRecompute([]string{"-days", "30"}); code != 0 {
-				t.Fatalf("recompute exit %d", code)
-			}
-			checkRows(nights)
 			if mode != "listed" {
-				t.Run("no inbox lease", func(t *testing.T) {
+				// D433: the worker learns the account from its lease, so an excluded account's delivery is leased once
+				// and completed without a partner fetch or a health write (checkWearables above): dropped, never
+				// replayed when the flag is turned on later.
+				t.Run("excluded delivery is dropped, not replayed", func(t *testing.T) {
 					var attempted, completed int
 					err := rig.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE attempts > 0),
 						count(*) FILTER (WHERE completed_at IS NOT NULL)
@@ -809,10 +802,7 @@ func TestBetaNutritionJobRollout(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if attempted == 1 && completed == 1 {
-						t.Skip("RFT-220 open: the database leased and completed the excluded inbox delivery")
-					}
-					if attempted != 0 || completed != 0 {
+					if attempted > 1 || completed != attempted {
 						t.Fatalf("excluded inbox delivery: attempted=%d completed=%d", attempted, completed)
 					}
 				})

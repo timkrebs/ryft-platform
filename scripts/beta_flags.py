@@ -136,6 +136,9 @@ def state(body):
 
 def run(options):
     api = os.getenv("API", "https://api.ryftlab.de").rstrip("/")
+    # The admin key travels in a header: plain http only to this machine.
+    if not re.match(r"https://|http://(127\.0\.0\.1|localhost)(:[0-9]+)?(/|$)", api):
+        raise ValueError("API must be https:// (or http:// on localhost)")
     secret = os.getenv("ADMIN_API_KEY")
     if not secret:
         raise ValueError("set ADMIN_API_KEY")
