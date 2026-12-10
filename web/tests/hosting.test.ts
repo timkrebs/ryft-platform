@@ -233,10 +233,11 @@ describe('firebase.json (scripts/lib/hosting.mjs)', () => {
       ['/de', CACHE.german],
       // Served: the German beta page and a permalink; /de/privacy is a 301 while it is a draft.
       ['/de/beta', CACHE.pages],
+      ['/privacy/2026-12-08', CACHE.pages],
       ['/de/privacy/2026-12-08', CACHE.pages],
       ['/privacy/2026-12-17', CACHE.pages],
       ['/de/privacy/2026-12-17', CACHE.pages],
-      ['/de/privacy', germanServed.includes('/privacy') ? CACHE.pages : CACHE.german],
+      ['/de/privacy', CACHE.german],
       ['/de/privacy/2026-10-20', CACHE.german],
       ['/de/x.png', CACHE.german],
       ['/de/', CACHE.pages],
@@ -549,12 +550,12 @@ describe('check-hosting.mjs', () => {
 
   it.each([
     { name: 'fully valid', failures: 0 },
-    { name: 'valid English export date', effective: 'In force since 8 December 2026', failures: 0 },
+    { name: 'valid English export date', effective: 'In force since 10 December 2026', failures: 0 },
     { name: 'wrong version', version: '2026-11-28', diagnostic: 'shows version', failures: 1 },
     { name: 'matching draft', draft: true, diagnostic: 'is published', failures: 1 },
     {
       name: 'future effective date',
-      effective: 'In force since December 9, 2026',
+      effective: 'In force since December 11, 2026',
       diagnostic: 'is in force',
       failures: 1,
     },
@@ -576,12 +577,12 @@ describe('check-hosting.mjs', () => {
     },
   ])('checks only the live privacy policy with --policy-only ($name)', async (test) => {
     const paths: string[] = [];
-    const requested = test.requested ?? '2026-12-01';
+    const requested = test.requested ?? '2026-12-17';
     const html = `<main>
       ${test.draft ? '<aside><p>Draft — not yet in force</p></aside>' : ''}
       <header><h1>Privacy policy</h1><p>
         <span>Version ${test.version ?? requested} (revision note)</span>
-        <span>${test.effective ?? 'In force since December 8, 2026'}</span>
+        <span>${test.effective ?? 'In force since December 10, 2026'}</span>
       </p></header>
       <article><p>${test.disclosure ?? 'We use Sentry.'}</p></article>
     </main>`;
@@ -610,7 +611,7 @@ describe('check-hosting.mjs', () => {
         '--policy-version',
         requested,
       ]);
-      expect(await run({ ...opts, now: new Date('2026-12-08T23:59:59Z') })).toBe(test.failures);
+      expect(await run({ ...opts, now: new Date('2026-12-10T23:59:59Z') })).toBe(test.failures);
       if (test.diagnostic) {
         expect(
           log.mock.calls.some(([line]) => line.startsWith('FAIL') && line.includes(test.diagnostic)),

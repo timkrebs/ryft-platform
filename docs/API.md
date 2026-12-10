@@ -2821,7 +2821,7 @@ The operator sets flags in the admin routes (`OPERATIONS.md` → Feature flags).
 | `nutrition.diary_enabled` | off (disabled at 0% until the diary cohort is authorized) |
 | `recovery.checkin` | off (enabled, 0 %: on only for allow-listed testers, and only after a published privacy version names the check-in; no percentage rollout without a new decision; served from 2026-11-27, D295) |
 | `app.structure_v2` | off (enabled, 0 %, an empty allow-list: on only for allow-listed testers; from 2026-11-28, D314) |
-| `today.recommendation` | off (enabled, 0 %, an empty allow-list; D331, D332). The strain target, sleep regularity, social jetlag, the status switch and the Nutrition sick mode; the status itself needs a privacy version that names it. Later also the daily brief (D358), so it **stays allow-list-only until the January privacy version is live** (the owner's decision of 2026-12-03) |
+| `today.recommendation` | off (enabled, 0 %, an empty allow-list; D331, D332). The strain target, sleep regularity, social jetlag, the status switch and the Nutrition sick mode; the status itself needs a privacy version that names it. Later also the daily brief (D358), so it **stays allow-list-only until the owner widens it** (the owner's decision of 2026-12-03; the naming privacy version, 2026-12-17, is in force with D432, and widening the flag is a decision of its own) |
 | `age.enabled` | off (enabled, 0 %, an empty allow-list; D336, migration 0084; not served yet). RYFT Age (`GET /v1/age`): an age in years from the last 91 days; it needs a privacy version that names RYFT Age |
 | `hydration.enabled` | off (enabled, 0 %, an empty allow-list; D390, migration 0104; not served yet). Hydration sticker setup, logging, sync and daily totals with the guide value |
 | `plus.enabled` | off (enabled, 0 %, an empty allow-list; D362; not served yet: the implementing PR's migration seeds it). The RYFT Plus purchase surface and the two purchase routes |
@@ -3252,7 +3252,7 @@ The same body twice leaves the same periods (only `updated_at` moves): retrying 
 1. `400` on a malformed body or date; `422` as in the table.
 2. `404` without a `code` for a status other than `normal` while the flag is off (above).
 3. `403 consent_required` for a status other than `normal` unless the account's consent is to a privacy policy
-   version that names the status (none does yet: a later version will, 2026-12-01 does not; D332, D337). The check ignores
+   version that names the status (2026-12-17 is the first, in force with D432; earlier versions do not; D332, D337). The check ignores
    `CONSENT_ENFORCE` (`warn` and `off` act as `on`, as for `sex` and `weight_kg`) and is repeated inside the write,
    so a consent withdrawn in between refuses it. `normal` is never refused for consent: removing a status needs no
    consent, as clearing `sex` (D316).
@@ -4826,7 +4826,7 @@ The brief is one read that says what today asks of the user: a **stance** (`buil
 
 No body. `day` is the only parameter (an unknown parameter is ignored). An api route under the Conventions: bearer token, rate limits, App Attest and the beta gate (`403 invite_required`, like `GET /v1/days`). Generating a brief requires a current grant to the policy in force, regardless of `CONSENT_ENFORCE` (D422). Without a valid grant the server answers the existing `403 consent_required` before reading the health inputs. Account-data access and the decision log export keep their existing routes.
 
-**The fuel pillar requires a policy that names the Nutrition pilot.** A current health grant may cover the brief while the pilot remains closed. Without a naming grant the brief has `fuel: null`, `confidence.fuel: missing`, `guardrails: []` and no fuel-driven shift. The pilot flag gates the coaching plan and its energy availability inputs (D422). **The flag stays on its allow-list until the January privacy version is live** (the owner's decision of 2026-12-03, D358).
+**The fuel pillar requires a policy that names the Nutrition pilot.** A current health grant may cover the brief while the pilot remains closed. Without a naming grant the brief has `fuel: null`, `confidence.fuel: missing`, `guardrails: []` and no fuel-driven shift. The pilot flag gates the coaching plan and its energy availability inputs (D422). **The flag stays on its allow-list until the owner widens it** (the owner's decision of 2026-12-03, D358; the naming privacy version, 2026-12-17, is in force with D432, and widening the flag is a decision of its own).
 
 **The checks, in this order:**
 
@@ -5351,7 +5351,7 @@ The coach's note is two or three sentences on the brief card that connect today'
 
 A stored, current note stays `ready` when a gate closes afterwards (D362: when Plus ends, nothing is deleted and only new work stops), **except** after a withdrawal of the health-data consent or of the AI consent, which deletes the notes (D367). `plus` is read for the brief's `day`: a note written for another day is never shown, and on a brief that is not for the account's local today (`stale` or `?day=`) a day without a note is `none` and the app offers nothing, because `POST /v1/coach/note` writes today's note only.
 
-**When a note is written.** Automatically, at most once a day, when the day's morning brief is produced and its stance differs from yesterday's stance in the decision log (so not before the January privacy version names the log, D361: no decision row for yesterday, no automatic note); and on request (`POST /v1/coach/note`). Never on a read, and **never on a `paused` day** (D366). One note per account, day and kind; a ready note is never written again, an `outdated` one can be written again on request within the budget.
+**When a note is written.** Automatically, at most once a day, when the day's morning brief is produced and its stance differs from yesterday's stance in the decision log (so not before the account consents to a version that names the log, 2026-12-17 being the first, D361, D432: no decision row for yesterday, no automatic note); and on request (`POST /v1/coach/note`). Never on a read, and **never on a `paused` day** (D366). One note per account, day and kind; a ready note is never written again, an `outdated` one can be written again on request within the budget.
 
 `CoachNote` (in `plus.note`, and `GET /v1/coach/notes`):
 
@@ -9950,6 +9950,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-10 | **Privacy 2026-12-17 in force** (D432). `GET /v1/config` → `privacy_policy_version` becomes `2026-12-17` with the merge, so every account is asked to consent again (`403 consent_required` on writes and on `GET /v1/coach/brief` until it does, as for every new version; other reads and every `DELETE` keep working). No field, route or shape changes. **Swift:** none. |
 | 2026-12-08 | **Gzip sync uploads (D430).** `POST /v1/sync` accepts `Content-Encoding: gzip` and plain JSON. It applies the 32 MiB limit to both the wire and decompressed bodies. Either encoding returns `422` above 25 000 samples or 25 000 sleep segments and `400` for a repeated top-level key. Corrupt gzip returns `400`, and other encodings return `415` with `Accept-Encoding: gzip`. `GET /v1/config` adds `flags["sync.gzip"]`, on by default with an operator override. |
 | 2026-12-08 | **Privacy beta review** (D423). Nutrition daily and summary return the existing meal-quality scores under current diary consent. Pilot writes return the existing `403 consent_required` if the admitting grant changes. New recommendations exclude retained N2R-derived recovery when the pilot is closed. Draft-only processing also requires a serving policy that names the use. **Swift:** existing Nutrition scores, Strain target, brief and `APIErrorCode.consentRequired` shapes. |
 | 2026-12-08 | **Privacy beta consent gates** (D422). Nutrition pilot-only routes and fresh pilot scoring require a current grant to a naming policy. The daily brief requires current consent before reading health inputs. Guardrail delivery and resends check the grant that admitted the alert. Refusals use the existing `403 consent_required` shape. **Swift:** no wire changes. |

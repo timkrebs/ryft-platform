@@ -1,0 +1,45 @@
+# D432 review
+
+## security-privacy-reviewer (2026-12-10, r1)
+
+No blockers. The consent switch is sound: a 2026-12-08 grant opens nothing new. StrainSex returns the midpoint
+without a naming grant, and NutritionPilotGrant needs the exact version in force. The cutoff move is correct per D259.
+
+| # | Finding | Decision |
+|---|---|---|
+| S1 | 12-17 §9 sends readers to "Section 10" for meal-photo drafts and request records; they are in §4a | **Fix now** (EN, DE): not yet published |
+| S2 | 12-17 §3: heart-zone minutes "for adults who consented to this version"; code admits 12-01/12-08 grants too | **Fix now** (EN, DE): "a version of this policy that describes them" |
+| S3 | `web/messages/en.json` says "no subscription" / free, although Plus is sold (since 12-08 §4b) | Pre-existing since 12-08; follow-up for the owner (marketing copy) |
+| S4 | EN support: "Deleting removes everything … at once" claims more than §8 | Pre-existing; follow-up |
+| S5 | Support names Suunto as a planned direct connection; 12-17 §4 says it is not available | Pre-existing wording; follow-up |
+| S6 | `en.json:389` "sign in with Apple or Google"; §3 says Google is not offered yet | Pre-existing; follow-up |
+| S7 | Counsel: English-only publication while DE is a draft (RFT-156, Art. 12); Anthropic SCC transfer; one consent for sex in Strain and coaching | Needs owner/counsel; in the PR's premerge confirm |
+
+## code-reviewer (2026-12-10, r1)
+
+No test weakened. Deploy path works (Sentry gate, cutoff check, smoke-prod preflight). D432's claims match the code.
+
+| # | Finding | Decision |
+|---|---|---|
+| C1 **blocker** | OPERATIONS RYFT Age rollback SQL lists `ARRAY['2026-12-01','2026-12-08']`; after 12-17 consents it would erase every account's weeks and keys | **Fix**: add `'2026-12-17'` in all three places |
+| C2 | No rescore planned: consenting accounts get mixed Strain history (SCORING.md promises a rescore) | **Fix**: runbook step "Rescoring → Every account on GCP" after the consents; D432 says so |
+| C3 | The go-live block sits inside the RYFT Age section | **Fix**: move next to **A new policy text** |
+| C4 | The legal test's German rule changed without a web decision; web D29 still calls 12-17 a draft | **Fix**: amend web D29 in place (no new web number: numbers come from the head architect) |
+| C5 | API.md:3255 "none does yet" (athlete status); 2824/4829 "until the January privacy version" | **Fix** |
+| C6 nit | API changelog "403 on writes": the brief (a read) too | Fix |
+| C7 nit | D432 names `gate.Consented` for the brief; it is `coach.BriefGrantValid` | Fix |
+| C8 nit | Stale "beta draft" comments in three tests | Fix |
+| C9 nit | FAQ "Deleted at once" for decision log and guardrail goes beyond §8's "deletes" | Fix wording |
+| C10 note | Effective date is compared with UTC midnight: merging before 01:00 CET on the effective day fails the gate | In Needs owner |
+
+**r1 fixes (lead, 2026-12-10):** S1, S2, C1–C9 fixed as decided above; C9's memory check still reads §8's deferral
+to §4a (nit kept). S3–S6 go to the owner as follow-ups. The gate was re-run on the final tree: lint, vet, test,
+cloudrun-check, web-test, web-build green.
+
+## Lead's own findings while gating
+
+- Codex added `/privacy/<version>` to the sitemap: reverted (the alias is canonical; prior publishes listed only `/privacy`).
+- The German-translations test hard-coded the 12-08 archive: replaced by the general rule.
+- `profile_test.go` asserted that no published text names sex in Strain: now pins both paths under 12-17.
+- The homepage FAQ and support withdrawal lines disagreed with 12-17 §8 (`privacy-copy.test.ts` caught it): copy updated, test pins each §8 deletion.
+- SCORING.md "That list is empty today" (sex in Strain): updated.

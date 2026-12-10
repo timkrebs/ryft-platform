@@ -125,8 +125,9 @@ func TestDominantIsCycling(t *testing.T) {
 }
 
 // TestStrainSexNeedsSexInStrainConsent pins D310 for the strain sex: the profile sex is read only under a consent whose
-// policy names it as a Strain input (model.NamesSexInStrain). No published version does, so a female profile scores the
-// midpoint under every one of them (S1: 60 min at 75 % of reserve, rest 60, max 190; and a 60-minute RPE 8 workout).
+// policy names it as a Strain input (model.NamesSexInStrain). 2026-12-17, published with D432, is the first that does:
+// under it a female profile scores as female; under every other published version she scores the midpoint (S1: 60 min
+// at 75 % of reserve, rest 60, max 190; and a 60-minute RPE 8 workout).
 func TestStrainSexNeedsSexInStrainConsent(t *testing.T) {
 	start := time.Date(2026, 12, 2, 8, 0, 0, 0, time.UTC)
 	const rhr, maxHR, runBPM = 60, 190, 157.5
@@ -148,14 +149,30 @@ func TestStrainSexNeedsSexInStrainConsent(t *testing.T) {
 	if err := json.Unmarshal(data, &published); err != nil {
 		t.Fatal(err)
 	}
+	namingPublished := 0
 	for _, version := range append(published, "2026-10-26", "2026-11-28", "2026-12-01") {
 		t.Run("published "+version, func(t *testing.T) {
 			sex := StrainSex(model.User{Sex: female, Consent: &model.Consent{PolicyVersion: version}}, version)
-			if sex != nil {
-				t.Fatalf("StrainSex read the sex under %s, which no published text names for Strain", version)
+			if !model.NamesSexInStrain(version) {
+				if sex != nil {
+					t.Fatalf("StrainSex read the sex under %s, whose text does not name it for Strain", version)
+				}
+				score(t, sex, 14.9, 123.1)
+				return
 			}
-			score(t, sex, 14.9, 123.1)
+			namingPublished++
+			if sex == nil || *sex != "female" {
+				t.Fatalf("StrainSex under %s = %v, want the profile sex (its text names it for Strain)", version, sex)
+			}
+			score(t, sex, 15.3, 128.8)
+			// A grant to another version does not carry it into the one in force.
+			if got := StrainSex(model.User{Sex: female, Consent: &model.Consent{PolicyVersion: "2026-12-08"}}, version); got != nil {
+				t.Fatalf("StrainSex read the sex under a 2026-12-08 grant while %s is in force", version)
+			}
 		})
+	}
+	if namingPublished == 0 || !model.NamesSexInStrain("2026-12-17") {
+		t.Fatal("2026-12-17 is published and names sex for Strain (D421, D432): the naming path must be covered")
 	}
 	t.Run("no consent", func(t *testing.T) {
 		score(t, StrainSex(model.User{Sex: female}, "2026-12-17"), 14.9, 123.1)
@@ -237,6 +254,6 @@ func TestEnginePolicyRollbackRescoresWithoutProfileSex(t *testing.T) {
 	}
 	st.PrivacyPolicyVersion = draft
 	if rescore() == neutral {
-		t.Error("fixture did not exercise sex weighting when the draft was in force")
+		t.Error("fixture did not exercise sex weighting while 2026-12-17 was in force")
 	}
 }

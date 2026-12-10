@@ -1,0 +1,61 @@
+## D432 — Privacy 2026-12-17 in force before the beta (2026-12-10)
+
+On 2026-12-10 the owner decided to publish D421’s English policy. He wanted to use Nutrition coaching
+before the public beta (“vor dem Beta-Start selbst nutzen”). The owner’s `GET /v1/coaching/daily-briefing` returned
+`403 consent_required` (request `01a25f32-3b3d-7a00-981a-ef37cebdf789`). For a pilot account,
+`nutritionGate` calls `NutritionPilotGrant`, which requires a current grant to a version in
+`nutritionPilotPolicyVersions`. Its only entry is 2026-12-17. While the API served 2026-12-08,
+`POST /v1/me/consent` refused 2026-12-17 because it accepts only the version in force.
+
+**Readiness.** In both languages §2 now describes the small TestFlight group, the subsequent public
+beta and the per-account rollout. The January date would go stale, and the old wording suggested the
+features would be open to everyone. GPS, live Bluetooth heart rate, Garmin direct and the AI coach
+note already have availability conditions in §2, including “once activity recording is available in
+your app” and “where available in your app version”. None of those four processes data today.
+The app has no location or Bluetooth recording code, `CONNECT_PROVIDERS` is empty and no coach-note
+service runs. D421’s conditional server-storage wording for routes and samples stays because it
+already describes more processing than happens today. §§4c and 8 already describe the hosted
+coaching relays as disabled (D272, D274, D275). The privacy review found two more sentences, fixed in
+both languages before publication. §9 sent readers to "Section 10" for the meal-photo drafts and request
+records, which §4a describes. §3 limited the heart-zone minutes to adults "who consented to this version",
+while every version in `ryftAgePolicyVersions` (2026-12-01 onwards) admits them. It now reads "a version of
+this policy that describes them".
+
+**Version and date.** Keep the ID 2026-12-17. The body gives no effective date. §13 refers to
+“the version of 2026-12-17”. The page shows “Version 2026-12-17” and, from `effective`,
+“In force since 10 December 2026”. A new ID would require changing every naming list, including
+`mealPhotoPublicPolicyVersions`, the `HYDRATION_POLICIES` smoke list and the app’s exact-version
+analytics gates (D421). The owner would need a new app build before consenting. The Sentry gate
+in `deploy.yml` runs `web/scripts/check-hosting.mjs` and refuses a future effective date.
+If the merge moves to a later day, set the English `effective` to that day before merging.
+
+**Language and connections.** German stays a draft pending counsel’s decision about the binding
+language (TODO RFT-156). Its permalink retains the draft banner and `noindex`, and `/de/privacy`
+keeps its 301 to `/privacy`. The text changes health processing, including what a Garmin
+connection delivers (sleep stages and overnight RMSSD; Suunto only through Apple Health), so
+`CONNECT_MIN_POLICY_VERSION` moves to 2026-12-17 under D259. The cutoff has no effect
+while ingest serves no provider.
+
+**Rollout.** Give the smoke account consent to 2026-12-17 immediately before the merge. Merge with
+nothing in between. `deploy.yml` ships the site and rolls api and ingest with the new policy.
+Every account consents again in the app.
+
+**What a tester sees.** The app's consent sheet for 2026-12-17 opens at the next start. Until the
+tester consents, `gate.Consented` fails for a 2026-12-08 grant: sync, Train, check-in, RPE, nutrition,
+hydration and meal-photo writes and connection starts answer `403 consent_required`. So does
+`GET /v1/coach/brief` (`coach.BriefGrantValid`), which worked under 2026-12-08. Reads (days, trends, workouts, `/v1/me`, nutrition
+daily and summary, `/v1/age`), every `DELETE` including account deletion, the exports and the
+decision log keep working. Scoring keeps admitting any grant that is not withdrawn, and the morning
+push has no consent check. No naming list holds 2026-12-08 without 2026-12-17, so no feature is
+lost by consenting: profile body data, RYFT Age, hydration and meal photos name both. An
+allow-listed tester's meal-photo AI grant under 2026-12-08 stays valid; a percentage-only account
+needs a new one under 2026-12-17 (D420). After consenting, the pilot, the coaching brief, athlete
+status, the decision log and both sex uses open where their flags allow. Strain then weights by
+the profile sex: `training_load` moves at once (computed on read), stored day scores only when
+they are scored again (a grant starts no rescore). So the go-live order (OPERATIONS → **Going live with
+privacy 2026-12-17**) ends with a rescore of every account after the consents, as D337's did. Without it a
+consenting account's Strain history mixes midpoint and sex-weighted days.
+
+Sex as a Strain input (D310, D421) now applies to accounts
+that consent. The owner can reverse that decision only with a new policy version.
+Correct a published text by issuing a new version. Never revert this publication.

@@ -219,9 +219,7 @@ describe.skipIf(!built)('built site', () => {
       expect(de, path).toContain(`<link rel="canonical" href="https://ryftlab.de/de/${own}"`);
       expect(de, path).toContain('property="og:locale" content="de_DE"');
       expect(de, path).toContain('property="og:image" content="https://ryftlab.de/og/en.png"');
-      // A German translation of an English draft links to the English alias.
-      const englishLink = english === 'privacy/2026-12-17' ? 'privacy' : english;
-      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${englishLink}"[^>]*>English</a>`));
+      expect(de, path).toMatch(new RegExp(`<a[^>]*href="/${english}"[^>]*>English</a>`));
       const back = new RegExp(`<a[^>]*href="/de/${english}"[^>]*>Deutsch</a>`);
       if (published) expect(en, path).toMatch(back);
       else expect(en, path).not.toMatch(/>Deutsch<\/a>/);
@@ -265,21 +263,31 @@ describe.skipIf(!built)('built site', () => {
     }
   });
 
-  it('serves the published English privacy text at the alias and keeps the beta draft unlinked', () => {
+  it('publishes the English privacy alias and permalink and preserves the archived version', () => {
     const alias = readFileSync(join(OUT, 'privacy.html'), 'utf8');
-    const current = readFileSync(join(OUT, 'privacy/2026-12-08.html'), 'utf8');
-    const draft = readFileSync(join(OUT, 'privacy/2026-12-17.html'), 'utf8');
-    expect(alias).toContain('Version 2026-12-08');
-    expect(alias).not.toContain('noindex');
-    expect(current).toContain('<link rel="canonical" href="https://ryftlab.de/privacy"');
-    expect(draft).toContain('Version 2026-12-17');
-    expect(draft).toContain('under legal review');
-    expect(draft).toMatch(/<meta name="robots" content="noindex/);
-    expect(draft).toContain('<link rel="canonical" href="https://ryftlab.de/privacy/2026-12-17"');
-    expect(readFileSync(join(OUT, 'sitemap.xml'), 'utf8')).not.toContain('/privacy/2026-12-17');
-    for (const f of html) {
-      expect(readFileSync(f, 'utf8'), f).not.toMatch(/<a[^>]+href="(?:\/de)?\/privacy\/2026-12-17["#?]/);
+    const current = readFileSync(join(OUT, 'privacy/2026-12-17.html'), 'utf8');
+    const archived = readFileSync(join(OUT, 'privacy/2026-12-08.html'), 'utf8');
+    for (const page of [alias, current]) {
+      expect(page).toContain('Version 2026-12-17');
+      expect(page).toContain('In force since 10 December 2026');
+      expect(page).toContain('the app asks for your consent to this version');
+      expect(page).not.toContain('id="draft-title"');
+      expect(page).not.toContain('noindex');
+      expect(page).toContain('<link rel="canonical" href="https://ryftlab.de/privacy"');
+      expect(page).toContain('href="/privacy/2026-12-08"');
     }
+    const german = readFileSync(join(OUT, 'de/privacy/2026-12-17.html'), 'utf8');
+    expect(german).toContain('Diese deutsche Fassung ist ein Entwurf, wird rechtlich geprüft');
+    expect(german).toContain('Die geltende Fassung findest du unter /privacy.');
+    expect(german).toMatch(/<meta name="robots" content="noindex/);
+    expect(archived).toContain('Version 2026-12-08');
+    expect(archived).toContain('<link rel="canonical" href="https://ryftlab.de/privacy/2026-12-08"');
+    expect(archived).toContain('href="/privacy/2026-12-17">2026-12-17</a>');
+    const sitemap = readFileSync(join(OUT, 'sitemap.xml'), 'utf8');
+    expect(sitemap).toContain('<loc>https://ryftlab.de/privacy</loc>');
+    // The alias is the canonical URL of the version in force; permalinks stay out of the sitemap.
+    expect(sitemap).not.toContain('/privacy/2026-12-');
+    expect(sitemap).not.toContain('/de/privacy');
   });
 
   it('links no German page that is a draft, from any exported page (web D27, #312 r1)', () => {

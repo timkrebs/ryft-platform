@@ -184,8 +184,8 @@ func logCompleteNutritionMeal(t *testing.T, at time.Time, check func(string, str
 	return meal, food
 }
 
-func TestPublishedPolicyKeepsMealOnlyNutritionScore(t *testing.T) {
-	rig := newNutritionRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = publishedPrivacyPolicy })
+func TestPrePilotPolicyKeepsMealOnlyNutritionScore(t *testing.T) {
+	rig := newNutritionRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = prePilotPolicy })
 	user := rig.account()
 	ctx := t.Context()
 	if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true,
@@ -220,6 +220,6 @@ func TestPublishedPolicyKeepsMealOnlyNutritionScore(t *testing.T) {
 		t.Fatalf("meal-only scoring unavailable: %+v", out.NutritionScores)
 	}
 	if out.GlucoseScore != nil || len(out.MealGlucoseScores) != 0 || out.N2R != nil || out.ChrononutritionPenalty != 0 {
-		t.Fatal("pilot inputs were used with the published policy")
+		t.Fatal("pilot inputs were used with the pre-pilot policy")
 	}
 }

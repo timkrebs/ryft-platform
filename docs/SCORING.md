@@ -708,9 +708,9 @@ Strain credits effective intensity `i = max(0, HRR − 0.25) / 0.75`. Each minut
 adds `i × a × exp(b × i)` to TRIMP. The day and workout paths use the shared Banister coefficients
 `a / b`: 0.64 / 1.92 for male and 0.86 / 1.67 for female. The profile's `sex` counts only while the
 account's current consent is to a policy version that names sex for strain (`model.NamesSexInStrain`; a withdrawn
-consent reads as not naming). That list is empty today, so **every account is scored at the midpoint** 0.75 / 1.795
-until a privacy policy version names sex for strain; the profile-body consent (`model.NamesProfileBody`, D310)
-does not open it. The midpoint also applies when the profile sex is unspecified, absent or unrecognised. The
+consent reads as not naming) and the policy in force names it too. Its first entry is 2026-12-17 (D421, in force
+with D432): an account consenting to it is scored on its sex's curve, and **every other account at the midpoint**
+0.75 / 1.795; the profile-body consent (`model.NamesProfileBody`, D310) does not open it. The midpoint also applies when the profile sex is unspecified, absent or unrecognised. The
 midpoint is RYFT's choice. When a policy version is added to the list, a rescore moves the accounts consenting to
 it to their curve. The conversion `21 × (1 − exp(−TRIMP / 80))` retains its existing scale.
 
@@ -1219,7 +1219,7 @@ heart rate (no heart-rate reserve: no TRIMP) nor power (no TSS) counts on the TR
 D293): Banister's TRIMP with `r = RPE / 10` in place of the heart-rate-reserve fraction,
 `minutes × r × a × e^(b·r)`, with the heart-rate path's constants for the sex (Banister 1991: 0.64/1.92 male,
 0.86/1.67 female; RYFT's midpoint of 0.75/1.795 otherwise, and also without a consent to a policy version that
-names sex for strain, `model.NamesSexInStrain`, empty today, so the midpoint for every account for now; read at
+names sex for strain, `model.NamesSexInStrain`, whose first entry is 2026-12-17 (D432); read at
 once, see **Heart-rate strain**). Reading RPE × 10 as the reserve percentage is a **RYFT
 heuristic**. A flat AU → TRIMP factor was rejected: TRIMP per AU is `0.075·e^(0.1795·RPE)` with the default
 constants (0.13 at RPE 3, 0.32 at 8), so one factor overstates easy sessions up to 2.3×.

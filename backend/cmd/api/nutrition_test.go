@@ -18,28 +18,30 @@ import (
 )
 
 func TestNutritionPilotRequiresNamingPolicy(t *testing.T) {
-	const publishedPolicy = "2026-12-08"
 	user := uuid.New()
 	all := []model.FeatureFlag{{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{user}}}
 	if !nutritionPilotEnabled(all, user) {
 		t.Fatal("pilot rollout must be enabled for the account")
 	}
-	grant := &model.Consent{ID: 1, PolicyVersion: publishedPolicy}
-	if store.NutritionPilotGrant(grant, publishedPolicy) != nil {
+	grant := &model.Consent{ID: 1, PolicyVersion: prePilotPolicy}
+	if store.NutritionPilotGrant(grant, prePilotPolicy) != nil {
 		t.Error("the current grant admits the pilot even though the policy excludes it")
 	}
-	draftGrant := &model.Consent{ID: 2, PolicyVersion: nutritionPilotPolicy}
-	if store.NutritionPilotGrant(draftGrant, publishedPolicy) != nil {
-		t.Error("the draft grant admits the pilot while another policy is in force")
+	if store.NutritionPilotGrant(grant, nutritionPilotPolicy) != nil {
+		t.Error("the previous grant admits the pilot after the policy change")
 	}
-	if store.NutritionPilotGrant(draftGrant, nutritionPilotPolicy) != draftGrant {
+	pilotGrant := &model.Consent{ID: 2, PolicyVersion: nutritionPilotPolicy}
+	if store.NutritionPilotGrant(pilotGrant, prePilotPolicy) != nil {
+		t.Error("the pilot grant admits the pilot while another policy is in force")
+	}
+	if store.NutritionPilotGrant(pilotGrant, nutritionPilotPolicy) != pilotGrant {
 		t.Error("the matching naming grant should admit the pilot")
 	}
 	t.Run("glucose route", func(t *testing.T) {
 		for _, withdraw := range []bool{false, true} {
 			rig := newNutritionRig(t, func(h *handler) {
 				h.beta.Consent = config.ModeOff
-				h.beta.PrivacyPolicyVersion = publishedPolicy
+				h.beta.PrivacyPolicyVersion = prePilotPolicy
 				if withdraw {
 					useNutritionPilotPolicy(h)
 				}

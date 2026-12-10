@@ -11,6 +11,7 @@ import (
 // FlagHydration controls the hydration rollout.
 const FlagHydration = "hydration.enabled"
 
+// 2026-12-17 (in force with D432) continues to name hydration.
 // Add every later naming policy version in the same PR as its privacy text. Retain all earlier versions (D396).
 const hydrationPolicyVersions = "2026-12-08 2026-12-17"
 

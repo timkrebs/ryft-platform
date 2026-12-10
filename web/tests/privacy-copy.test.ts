@@ -69,11 +69,24 @@ it('German support gives the deletion periods in the matching German §8', () =>
 });
 
 it('the withdrawal answer names the immediate losses in privacy §8 and advises exporting first', () => {
-  const exceptions = capture(
-    section8('en'),
-    /except (RYFT Age's weekly values and the heart-zone minutes per day, which are deleted at once)/,
+  const policy = section8('en');
+  expect(policy).toMatch(
+    /stored data stays until you delete the account, subject to the earlier deletions listed above/,
   );
-  expect(withdrawal.a).toContain(exceptions);
+  // Each early deletion that §8 ties to a withdrawal, and the words the answer uses for it.
+  const losses: [RegExp, string][] = [
+    [/They are deleted at once when you withdraw your consent/, "RYFT Age's weekly values"],
+    [/deleted at once when you withdraw your consent, and for/, 'the heart-zone minutes per day'],
+    [/deletes the decision log and outstanding work/, 'the coach decision log and its outstanding work'],
+    [/deletes the record when[^.]+when you withdraw health-data consent/, 'a guardrail period'],
+    [/notes for 90 days, with earlier deletion on account deletion or withdrawal/, 'AI coach notes'],
+    [/Meal-photo memory: 12 months after last use/, 'the meal-photo correction memory'],
+  ];
+  for (const [inPolicy, inAnswer] of losses) {
+    expect(policy).toMatch(inPolicy);
+    expect(withdrawal.a).toContain(inAnswer);
+  }
+  expect(withdrawal.a).toContain('except what the privacy policy deletes earlier');
   expect(withdrawal.a).toMatch(/uploads and the computation of scores stop at once/i);
   expect(withdrawal.a).toMatch(/what is stored stays until you delete the account/i);
   expect(withdrawal.a).toMatch(/export[^.]+before withdraw/i);
