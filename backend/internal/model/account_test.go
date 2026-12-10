@@ -67,7 +67,8 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 				}
 			}
 			for _, v := range published {
-				if policy.first != "" && v >= policy.first && (policy.draft || v <= "2026-12-08") && !policy.names(v) {
+				if policy.first != "" && v >= policy.first && (policy.draft || v != "2026-12-17") && !policy.names(v) {
+					// 2026-12-17 leaves hydration and the meal photo out (D433); any other published version must decide.
 					t.Errorf("published privacy policy %s missing from the code list", v)
 				}
 			}

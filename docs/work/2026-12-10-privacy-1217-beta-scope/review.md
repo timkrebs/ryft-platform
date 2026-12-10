@@ -6,6 +6,12 @@ RFT-220 · D433 · 10 December 2026
 those versions changed. They are restored verbatim. The "Revised" entries below for those two notes no longer apply.
 Only the note for 2026-12-17 itself is narrowed. The security-privacy review found nothing blocking in the backend.
 It asked for the confirm route to answer the flag's 404 before the naming 403, which is fixed.
+The code review of #375 and #376:
+- Fixed: the published-version guard in `account_test.go` exempts only 2026-12-17, so any later version must decide.
+- Fixed in #375: the cross-PR conflict (the standalone `n2rRecompute` read the real pilot list).
+- Left open: no notify test for a version outside `NamesCoachBrief`. Reading the code shows `morning()` runs unconditionally.
+- Left open: `TestBetaScopeWrites` has no `CONSENT_ENFORCE=off` case.
+- Left open: the new `ErrConsentRequired` in `n2r_guidance.go` maps to a 500 if reached. Today it can't be reached.
 
 ## Owner decisions before publication
 
