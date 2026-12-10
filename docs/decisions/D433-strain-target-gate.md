@@ -24,7 +24,7 @@ The owner amended the scope the same day, in these words:
 - `nutrition.enabled` goes to 0 % with an **empty allow-list**. This replaces the scope table's "off, the owner's own
   accounts by allow-list only". PR 2's script writes it, and its dry run names the user IDs it takes off the list.
 - The owner's three accounts lose what the flag gates: the coaching brief and its guardrail push, N2R (the nightly
-  refresh and the recompute), and the glucose and weight imports (partner deliveries and HealthKit body mass). Their
-  stored data stays untouched, as for every account. Turning the flag back on for an account resumes the jobs from
-  that day; partner deliveries skipped while it was off are not replayed.
+  refresh and the recompute), and the partners' glucose and weight imports. Body weight from Apple Health keeps
+  syncing under `sync.fitness_types`. Their stored data stays untouched, as for every account. Turning the flag back
+  on for an account resumes the jobs from that day; partner deliveries skipped while it was off are not replayed.
 - The privacy text of 2026-12-17 (PR 3) already leaves the nutrition pilot out, so it needs no change.
