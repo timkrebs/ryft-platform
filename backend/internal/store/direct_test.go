@@ -94,7 +94,7 @@ func TestApplyDirectIsIdempotentAndReplacesTheNight(t *testing.T) {
 }
 
 func TestApplyDirectRechecksConsentAfterParsing(t *testing.T) {
-	for _, scenario := range []string{"withdrawn", "older policy", "same policy regranted", "core beta"} {
+	for _, scenario := range []string{"withdrawn", "older policy", "same policy regranted"} {
 		t.Run(scenario, func(t *testing.T) {
 			st, pool := testStore(t)
 			ctx := context.Background()
@@ -111,20 +111,10 @@ func TestApplyDirectRechecksConsentAfterParsing(t *testing.T) {
 			if err != nil || user.Consent == nil || user.Consent.PolicyVersion != policy {
 				t.Fatalf("before change: consent=%v err=%v", user.Consent != nil, err)
 			}
-			if scenario != "core beta" {
-				if err := st.RevokeConsent(ctx, u); err != nil {
-					t.Fatal(err)
-				}
+			if err := st.RevokeConsent(ctx, u); err != nil {
+				t.Fatal(err)
 			}
 			switch scenario {
-			case "core beta":
-				// The admitting grant is still active, but the newer current grant excludes the connection.
-				if err := st.GrantConsent(ctx, u, "2026-12-17", nil); err != nil {
-					t.Fatal(err)
-				}
-				if got := store1(t, st, item("sleep", "n2", "p1", 1, `{"v":1}`)); got != HookNoConsent {
-					t.Fatalf("beta delivery: %v", got)
-				}
 			case "older policy":
 				if err := st.GrantConsent(ctx, u, "2025-01-01", nil); err != nil {
 					t.Fatal(err)

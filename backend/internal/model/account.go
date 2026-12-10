@@ -107,9 +107,6 @@ func NamesFoodDiary(version string) bool {
 // For direct connections, add a version in the same PR as its privacy text.
 const directConnectionPolicyVersions = "2026-12-01 2026-12-08"
 
-// DirectConnectionPolicyVersions supplies the naming list for SQL consent checks.
-func DirectConnectionPolicyVersions() []string { return strings.Fields(directConnectionPolicyVersions) }
-
 // NamesDirectConnections reports whether the policy version covers direct connections.
 func NamesDirectConnections(version string) bool {
 	for named := range strings.FieldsSeq(directConnectionPolicyVersions) {

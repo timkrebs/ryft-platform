@@ -71,6 +71,8 @@ func newNutritionRigOnPool(t *testing.T, pool *pgxpool.Pool, configure ...func(*
 	if rig.st.PilotPolicy != nil {
 		namesPilot := rig.st.PilotPolicy
 		h.st.PilotPolicy = namesPilot
+		// The pilot's test policy names the profile sex in coaching too; the model's list names none until a text does.
+		t.Cleanup(store.OverrideCoachingSexPolicy(namesPilot))
 		if h.statusPolicyNames == nil {
 			h.statusPolicyNames = namesPilot
 		}

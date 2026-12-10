@@ -168,7 +168,7 @@ func liveCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day str
 		FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&p.BodyMassKG, &p.SweatRateLPH, &p.SweatSodiumMgL); err != nil {
 		return out, err
 	}
-	namesSex := namedUse(policy, model.NamesSexInCoaching)
+	namesSex := namedUse(policy, coachingNamesSex)
 	if namesSex != nil && namesSex(current.PolicyVersion) {
 		if err := tx.QueryRow(ctx, `SELECT sex FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&p.Sex); err != nil {
 			return out, err

@@ -527,7 +527,6 @@ func TestStoreInboxConsentCutoff(t *testing.T) {
 	mk("c-new", "2026-12-08")
 	mk("c-at", "2026-12-01")
 	mk("c-old", "2026-11-28")
-	mk("c-unlisted", "2027-01-01")
 	mk("c-none", "")
 	withdrawn := mk("c-withdrawn", "2026-12-01")
 	if err := st.RevokeConsent(ctx, withdrawn); err != nil {
@@ -539,7 +538,7 @@ func TestStoreInboxConsentCutoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	var items []HookItem
-	puids := []string{"c-new", "c-at", "c-old", "c-none", "c-withdrawn", "c-both", "c-unlisted"}
+	puids := []string{"c-new", "c-at", "c-old", "c-none", "c-withdrawn", "c-both"}
 	for _, p := range puids {
 		items = append(items, item("sleep", "r-"+p, p, 1, `{"a":1}`))
 	}
@@ -547,7 +546,7 @@ func TestStoreInboxConsentCutoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []HookOutcome{HookStored, HookStored, HookNoConsent, HookNoConsent, HookNoConsent, HookStored, HookNoConsent}
+	want := []HookOutcome{HookStored, HookStored, HookNoConsent, HookNoConsent, HookNoConsent, HookStored}
 	for i := range want {
 		if outs[i] != want[i] {
 			t.Errorf("%s: %s, want %s", puids[i], outs[i], want[i])

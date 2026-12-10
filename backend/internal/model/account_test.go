@@ -91,7 +91,7 @@ func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
 		names      func(string) bool
 	}{
 		{"food diary", "", strings.Fields(foodDiaryPolicyVersions), NamesFoodDiary},
-		{"direct connections", "2026-12-01", DirectConnectionPolicyVersions(), NamesDirectConnections},
+		{"direct connections", "2026-12-01", strings.Fields(directConnectionPolicyVersions), NamesDirectConnections},
 		{"daily coach brief", "", strings.Fields(coachBriefPolicyVersions), NamesCoachBrief},
 	} {
 		t.Run(tc.use, func(t *testing.T) {

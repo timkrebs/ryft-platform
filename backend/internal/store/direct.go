@@ -286,32 +286,31 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 // replaced by another provider account is told by the confirm's swap deleting the account's inbox rows, and by the
 // hook's owner lookup holding the link's row (StoreInbox).
 //
-// Consent (D320): the current grant (currentConsentSQL's order) must name direct connections and meet minPolicy. The revision must still
+// Consent (D320): the current grant (currentConsentSQL's order) must meet minPolicy, and the revision must still
 // stand under the grant the hook admitted it under. StoreInbox records that grant's consents.id on every revision
 // it admits (provider_inbox.consent_id), and the grant must still be unrevoked here. The wall-clock received_at is
 // not compared with granted_at: a regrant after a clock step is dated ahead of wall time, and the hook had
 // admitted the revision under it. A withdrawal revokes every active grant, so a regrant never revives a revision
 // admitted before it; a later grant without a withdrawal (a policy upgrade) leaves the admitting grant active.
 // A row without a grant id (stored before migration 0074 or by an ingest revision rolled back since) keeps the
-// earlier time check: a naming grant of minPolicy or later that was active when the row arrived and is still active.
+// earlier rule: an unrevoked grant of minPolicy or later that dates from before the row arrived.
 func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid.UUID, provider, minPolicy string) (DirectOutcome, error) {
 	var state string
 	var rev int
 	var consented bool
 	err := tx.QueryRow(ctx, `SELECT p.state, p.revision,
-		COALESCE((SELECT policy_version >= $4 AND policy_version = ANY($5::text[]) FROM consents
+		COALESCE((SELECT policy_version FROM consents
 			WHERE user_id=$2 AND kind='health_processing' AND revoked_at IS NULL
-			ORDER BY granted_at DESC, id DESC LIMIT 1), false)
+			ORDER BY granted_at DESC, id DESC LIMIT 1) >= $4, false)
 		AND CASE WHEN p.consent_id IS NOT NULL
 			THEN EXISTS (SELECT 1 FROM consents
-				WHERE id=p.consent_id AND policy_version = ANY($5::text[]) AND user_id=$2 AND kind='health_processing' AND revoked_at IS NULL)
+				WHERE id=p.consent_id AND user_id=$2 AND kind='health_processing' AND revoked_at IS NULL)
 			ELSE EXISTS (SELECT 1 FROM consents
 				WHERE user_id=$2 AND kind='health_processing' AND revoked_at IS NULL
-				AND policy_version >= $4 AND policy_version = ANY($5::text[]) AND granted_at <= p.received_at)
+				AND policy_version >= $4 AND granted_at <= p.received_at)
 			END
 		FROM provider_inbox p
-		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 FOR UPDATE OF p`,
-		id, user, provider, minPolicy, model.DirectConnectionPolicyVersions()).Scan(&state, &rev, &consented)
+		WHERE p.id=$1 AND p.user_id=$2 AND p.provider=$3 FOR UPDATE OF p`, id, user, provider, minPolicy).Scan(&state, &rev, &consented)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (state != "pending" || rev != revision)) {
 		return DirectNotPending, nil
 	}
