@@ -10,6 +10,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/coach"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 func TestTodayRecommendationReads(t *testing.T) {
@@ -69,6 +70,7 @@ func TestTodayRecommendationReads(t *testing.T) {
 		t.Fatalf("flag off periods: %+v", periods)
 	}
 	setTodayFlag(t, rr.st, true, u)
+	setStrainTargetFlag(t, rr.st, u)
 	withStatus := assertDay(0)
 	if withStatus.StrainTarget != nil || withStatus.AthleteStatus == nil || *withStatus.AthleteStatus != model.StatusSick ||
 		withStatus.SleepRegularity == nil || *withStatus.SleepRegularity != 100 ||
@@ -143,6 +145,76 @@ func TestTodayRecommendationReads(t *testing.T) {
 	rr.flags(nil, nil)
 	if target := assertDay(1).StrainTarget; target != nil {
 		t.Fatalf("check-in flag off: %+v", target)
+	}
+}
+
+func setStrainTargetFlag(t *testing.T, st *store.Store, users ...uuid.UUID) {
+	t.Helper()
+	if _, _, err := st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagTodayStrainTarget,
+		Enabled: true, AllowUserIDs: users}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDailyScoreStrainTargetGate(t *testing.T) {
+	rr := newRecoveryRig(t, func(h *handler) { h.statusPolicyNames = apiStatusPolicy })
+	user := rr.user()
+	const day = "2026-11-29"
+	// As in TestTodayRecommendationReads, D − 28 supplies the 21st cardio data day
+	// and all 400 units of load. The equal sleep windows qualify for both sleep fields.
+	_, err := rr.pool.Exec(t.Context(), `INSERT INTO daily_scores
+		(user_id,day,trimp,hr_min,hr_workouts,recovery,sleep_has_stages,calibrating_reason,baseline_hrv_days,baseline_rhr_days,details)
+		SELECT $1,$2::date+n,CASE WHEN n=-28 THEN 400 ELSE 0 END,CASE WHEN n<=-8 THEN 60 ELSE 0 END,
+			'{}'::uuid[],CASE WHEN n=0 THEN 72 END,n=0,'no_hrv',0,10,
+			jsonb_build_object('sleep_start',($2::date+n-1)::text||'T23:00:00Z','sleep_end',($2::date+n)::text||'T07:00:00Z')
+		FROM generate_series(-28,0) AS n WHERE n <> -1`, user, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(targetOn, recommendationOn bool) {
+		t.Helper()
+		if on, err := rr.st.StrainTargetEnabled(t.Context(), user); err != nil || on != targetOn {
+			t.Fatalf("StrainTargetEnabled = %t, %v; want %t", on, err, targetOn)
+		}
+		var detail model.DayDetail
+		rr.call(user, http.MethodGet, "/v1/days/"+day, nil, http.StatusOK, &detail)
+		var days []model.DailyScore
+		rr.call(user, http.MethodGet, "/v1/days?from="+day+"&to="+day, nil, http.StatusOK, &days)
+		if len(days) != 1 {
+			t.Fatalf("got %d scores, want one", len(days))
+		}
+		for _, score := range []model.DailyScore{detail.Score, days[0]} {
+			target := score.StrainTarget
+			if (target != nil) != targetOn || (target != nil && (target.Form == nil || *target.Form != 100 || target.Min != 12.2)) {
+				t.Errorf("target gate %t, recommendation gate %t: target %+v", targetOn, recommendationOn, target)
+			}
+			if (score.SleepRegularity != nil) != recommendationOn || (score.SocialJetlagMin != nil) != recommendationOn || score.AthleteStatus != nil {
+				t.Errorf("target gate %t, recommendation gate %t: unexpected sleep fields or status", targetOn, recommendationOn)
+			}
+		}
+	}
+
+	setStrainTargetFlag(t, rr.st, uuid.New()) // 0 %, another account on the allow-list
+	check(false, false)
+	setTodayFlag(t, rr.st, true, user)
+	if err := rr.st.DeleteFlag(t.Context(), model.FlagTodayStrainTarget); err != nil {
+		t.Fatal(err)
+	}
+	check(false, true) // missing target row
+	setStrainTargetFlag(t, rr.st, user)
+	check(true, true)
+
+	// A stored sick period cannot hide the target while the coach is off.
+	if _, err := rr.pool.Exec(t.Context(), `INSERT INTO athlete_status_periods (user_id,status,from_date)
+		VALUES ($1,'sick',$2::date)`, user, day); err != nil {
+		t.Fatal(err)
+	}
+	setTodayFlag(t, rr.st, false, user)
+	check(true, false)
+	resp := rr.do(user, http.MethodGet, coachBriefPath, nil)
+	if resp.Code != http.StatusNotFound || errorCode(t, resp.Body.Bytes()) != "" {
+		t.Fatalf("target-only coach brief: %d %s", resp.Code, resp.Body)
 	}
 }
 

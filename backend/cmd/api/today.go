@@ -9,8 +9,7 @@ import (
 	"github.com/timkrebs/ryft/internal/scoring"
 )
 
-func (h *handler) withTodayRecommendation(r *http.Request, rows []model.DailyScore, lookback string, checkinsOn bool,
-	loads map[string]scoring.TrainingLoadDay, firstSessionDay string) error {
+func (h *handler) withTodayRecommendation(r *http.Request, rows []model.DailyScore, lookback string) error {
 	ctx, user := r.Context(), userOf(r).ID
 	from, to := rows[0].Day, rows[len(rows)-1].Day
 	stored, err := h.st.StoredNights(ctx, user, lookback, to)
@@ -26,13 +25,6 @@ func (h *handler) withTodayRecommendation(r *http.Request, rows []model.DailySco
 	periods, err := h.effectiveStatusPeriods(r, from, to)
 	if err != nil {
 		return err
-	}
-	var checkins map[string]int
-	if checkinsOn {
-		checkins, err = h.st.CurrentCheckinRecoveries(ctx, user, from, to, scoring.CheckinRecoveryWithoutN2R)
-		if err != nil {
-			return err
-		}
 	}
 	// Score rows are oldest first and periods newest first, so advance through
 	// the periods in reverse once across the score rows.
@@ -51,6 +43,24 @@ func (h *handler) withTodayRecommendation(r *http.Request, rows []model.DailySco
 			}
 			break
 		}
+	}
+	return nil
+}
+
+func (h *handler) withStrainTarget(r *http.Request, rows []model.DailyScore, checkinsOn bool,
+	loads map[string]scoring.TrainingLoadDay, firstSessionDay string) error {
+	ctx, user := r.Context(), userOf(r).ID
+	var checkins map[string]int
+	if checkinsOn {
+		var err error
+		from, to := rows[0].Day, rows[len(rows)-1].Day
+		checkins, err = h.st.CurrentCheckinRecoveries(ctx, user, from, to, scoring.CheckinRecoveryWithoutN2R)
+		if err != nil {
+			return err
+		}
+	}
+	for i := range rows {
+		d := &rows[i]
 		if d.AthleteStatus != nil {
 			continue
 		}

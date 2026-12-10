@@ -2,8 +2,11 @@ package model
 
 import "time"
 
-// FlagTodayRecommendation controls M3 and the effects of athlete status.
+// FlagTodayRecommendation controls the daily brief, sleep regularity, social jetlag and the effects of athlete status.
 const FlagTodayRecommendation = "today.recommendation"
+
+// FlagTodayStrainTarget is D433: DailyScore.strain_target on its own gate.
+const FlagTodayStrainTarget = "today.strain_target"
 
 // Status values are closed on input and open in responses.
 const (

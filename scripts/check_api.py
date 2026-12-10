@@ -368,7 +368,7 @@ ok(f"PATCH /v1/me: manual 481 → {m['sleep_base_source']} {m['sleep_base_min']}
 
 # ---- remote config (GET /v1/config, /v1/admin/flags) ---------------------------
 APP_FLAGS = {"train.enabled", "sleep.planner", "today.redesign", "coach.enabled", "push.enabled", "physiology.card",
-             "analytics.enabled", "plus.enabled"}
+             "analytics.enabled", "plus.enabled", "today.strain_target"}
 cfg = get("/v1/config")
 check(set(cfg["plus"]) == {"product_ids", "subscription_group_id", "features"},
       "/v1/config includes the Plus configuration")

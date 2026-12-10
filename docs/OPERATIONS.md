@@ -5779,6 +5779,10 @@ every change (`msg="feature flag set"`). The app caches its answer for up to six
 so a change reaches everyone within that. Rotate the key: **GCP → Deploy, roll back, rotate →
 Another secret's pin** (its example is `admin-api-key`).
 
+`today.strain_target` (D433) controls `DailyScore.strain_target` on both day routes. Migration 0110
+seeds it enabled at 0 % with an empty allow-list. A missing row or a disabled flag returns a null
+target, so the app shows the fixed band. The coach keeps its own `today.recommendation` gate.
+
 `push.enabled` (D416) is also the server's push kill switch: `"enabled": false` stops every server APNs
 send (the morning, session, PR and stale pushes, the coach guardrail, the silent refresh) for every
 account, testers included. Once a flag edit commits, the next server send check uses it immediately,
