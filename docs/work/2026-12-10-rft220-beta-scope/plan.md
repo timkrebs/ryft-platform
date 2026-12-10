@@ -21,11 +21,16 @@ tests also cover the flag on for no account at all.
 
 ## Risks and rollback
 - PR 1: the allow-listed coach testers lose `strain_target` until the owner turns `today.strain_target` on (PR 2's
-  script). Rollback before PR 2's script has run: revert the PR. After it has run, the order matters, because the
-  old `/v1/config` still reports every stored flag (`today.strain_target: true` while the old day routes serve no
-  target to a coach-off account): (1) restore the saved flag settings from the script's `$restore` file, at least
-  `today.strain_target` and `today.recommendation`; (2) revert the PR; (3) verify `/v1/config` and a scored day for
-  a coach-off account (OPERATIONS → Feature flags → Rolling back #374). Migration 0110 stays in place.
+  script). Rollback, the same every time: the old `/v1/config` still reports every stored flag
+  (`today.strain_target: true` while the old day routes serve no target to a coach-off account), so the
+  **precondition for any API revert** is `today.strain_target` off for every account (0 %, an empty allow-list),
+  **read back from `GET /v1/admin/flags`**, whoever set the flag and however many times PR 2's script ran. In order:
+  (1) optionally restore a saved `$restore` file; (2) put `today.strain_target` at 0110's state, after every
+  restore of a flags snapshot (a file from a later script run can hold it on); (3) read it back, and revert only
+  once it is off; (4) revert the PR; (5) read it back again, then verify `/v1/config` and a scored day for a
+  coach-off account (`null`), and an allow-listed coach tester's day that qualifies for a target (a recovery, 7 or
+  more nights of baseline, no status period other than normal) has its target. A `null` target on a day a status
+  period covers (a sick day) is correct. OPERATIONS → Feature flags → Rolling back #374. Migration 0110 stays.
 - PR 2: the script is the owner's; a dry run is the default. Rollback: the script prints the before state as the
   exact admin `PUT` bodies to restore.
 - PR 3: text only and the naming lists; #363 is redone on top afterwards (head architect).

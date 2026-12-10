@@ -5783,18 +5783,36 @@ Another secret's pin** (its example is `admin-api-key`).
 seeds it enabled at 0 % with an empty allow-list. A missing row or a disabled flag returns a null
 target, so the app shows the fixed band. The coach keeps its own `today.recommendation` gate.
 
-**Rolling back #374 after the beta's flags have run (D433).** An API from before #374 still lists every
-stored flag in `GET /v1/config` but serves the target only under `today.recommendation`. Revert the API
-alone, and the config says `today.strain_target: true` while a coach-off account's days carry
-`strain_target: null`. So, in this order:
-1. Restore the saved flag settings first: the restore commands in the private `$restore` file from
-   **The beta's flags** (#375, in this section), for `today.strain_target` and `today.recommendation` at least (the same `API` and
-   `adm`). Without that file, put `today.strain_target` back to 0110's state:
+**Rolling back #374 (D433), every time.** An API from before #374 still lists every stored flag in
+`GET /v1/config` but serves the target only under `today.recommendation`. Revert it while
+`today.strain_target` is on for any account, and the config says `today.strain_target: true` while a
+coach-off account's days carry `strain_target: null`. Who set the flag, and whether or how often the beta's
+flags script ran, does not decide anything: the precondition is the flag's state **read back from the API**.
+So, in this order (the same `API` and `adm`):
+1. Optional: restore saved flag settings, the restore commands in a private `$restore` file from **The beta's
+   flags** (#375, in this section). A file saved during a later run of the script holds the state an earlier
+   run left, so it can turn `today.strain_target` back on. Step 2 follows **every** restore, whatever the file says.
+2. Put `today.strain_target` at 0110's state, off for every account (0 %, an empty allow-list):
    `adm -X PUT "$API/v1/admin/flags/today.strain_target" -d '{"enabled":true,"rollout_pct":0,"allow_user_ids":[]}'`.
-2. Then revert the PR on `main` (a revert PR; `deploy.yml` rolls api).
-3. Verify with an account that is not on `today.recommendation`'s allow-list: `GET /v1/config` shows
+3. **Precondition:** read it back. This prints `true` only while the flag is off for every account (a missing
+   row is off too); anything else, go back to step 2. Open no revert PR before it prints `true`.
+   ```bash
+   adm "$API/v1/admin/flags" | jq -e '[.[] | select(.key=="today.strain_target")]
+     | all(.enabled == false or (.rollout_pct == 0 and ((.allow_user_ids // []) | length) == 0))'
+   ```
+4. Then revert the PR on `main` (a revert PR; `deploy.yml` rolls api).
+5. Verify once the deploy is done. Run step 3 again first (the flag may have changed while the PR was open).
+   Then, with an account that is not on `today.recommendation`'s allow-list: `GET /v1/config` shows
    `flags["today.strain_target"]` `false`, and `GET /v1/days/<a scored day>` shows `score.strain_target` `null`
-   (the fixed band). An allow-listed coach tester's scored day has its target again.
+   (the fixed band). Then with a coach tester on `today.recommendation`'s allow-list and a day that **qualifies
+   for a target**: a non-null `score.recovery`, at least 7 nights of baseline (not `calibrating` with
+   `calibrating_reason` `short_history` or `null`), and no status period other than normal covering it
+   (`GET /v1/me/status` lists none for that day; `score.athlete_status` is `null`). That day has
+   `score.strain_target` again. On a day such a period covers (a sick day, say), `null` is correct, not a
+   failed rollback: pick another day.
+
+While the reverted API runs, restoring any flags snapshot, by the script's `$restore` file or by hand, is
+followed by steps 2 and 3 again.
 
 Migration 0110 stays. Never edit or undo it: its row is harmless once the flag is back at 0 %.
 
