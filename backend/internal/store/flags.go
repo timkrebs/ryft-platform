@@ -24,7 +24,7 @@ func scanFlag(r pgx.Row) (model.FeatureFlag, error) {
 
 // lockFlagOn holds the current rollout steady for this account until the transaction ends.
 func lockFlagOn(ctx context.Context, tx pgx.Tx, key string, user uuid.UUID) (bool, error) {
-	f, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1 FOR SHARE`, key))
+	f, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1`, key)) // MUTANT: no FOR SHARE
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}

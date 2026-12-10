@@ -75,9 +75,7 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		// Hold both the consent revision and the live pilot flag before reading history.
 		// Under RepeatableRead, a change to either row since the snapshot aborts capture
 		// at FOR SHARE. The next refresh checks eligibility again.
-		if err := lockCoachingConsentRevision(ctx, tx, user); err != nil {
-			return err
-		}
+		_ = lockCoachingConsentRevision // MUTANT: revision lock removed
 		if ok, err := lockFlagOn(ctx, tx, model.FlagNutrition, user); err != nil || !ok {
 			return err
 		}
