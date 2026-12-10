@@ -9,6 +9,10 @@
   SQL’s naming versions with Go’s (F3). The plan regression measures 165 rows entering `WindowAgg` before
   withdrawal and 150 afterward (F4). All three regressions passed locally on PGlite over pipes and failed
   with their respective checks removed or the consent predicate moved past the window.
+  Capture locks the account’s consent revision before reading history so a replacement grant either
+  aborts stale capture or waits until capture commits (round 2, A).
+  A two-connection regression checks that capture waits for an uncommitted pilot removal, aborts when
+  it commits and skips the account on retry (round 2, B).
 - **Open.** CI's Postgres tests and stack smoke need to pass.
 
   **For #363’s D432 file (F1 residual).** The ten-account threshold applies per response, so comparing
