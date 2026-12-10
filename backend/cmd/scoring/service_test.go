@@ -426,7 +426,7 @@ func TestScoringRuntimeGatesDecisionLogByServingPolicy(t *testing.T) {
 	}{
 		{"2026-12-08", false},
 		{"", false},
-		{draft, true},
+		{draft, false},
 	} {
 		st := store.New(nil)
 		scoringEngine(st, slog.Default(), config.Beta{PrivacyPolicyVersion: tc.version})

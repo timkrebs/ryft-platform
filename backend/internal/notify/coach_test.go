@@ -72,7 +72,11 @@ func (f *coachPushData) Flags(context.Context) ([]model.FeatureFlag, error) {
 	return out, nil
 }
 
-const coachPushPolicy = "2026-12-17"
+const coachPushPolicy = "2026-11-26"
+
+func pushPolicy() coach.Policy {
+	return coach.Policy{Version: coachPushPolicy, Pilot: func(v string) bool { return v == coachPushPolicy }}
+}
 
 func (f *coachPushData) HealthGrantCurrent(_ context.Context, _ uuid.UUID, grant *model.Consent) (bool, error) {
 	return grant != nil && f.user.Consent != nil && grant.ID == f.user.Consent.ID, nil
@@ -218,7 +222,7 @@ func coachPushRig(now *time.Time) (*Service, *coachPushData, *fakeAPNs) {
 	s.Now = func() time.Time { return *now }
 	f := &coachPushData{user: model.User{ID: st.recipient.ID, TZ: "UTC", Consent: &model.Consent{ID: 1, PolicyVersion: coachPushPolicy}}, claims: st}
 	st.onRelease = f.release
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: pushPolicy(), Now: s.Now}
 	s.CoachStore = f
 	return s, f, ap
 }

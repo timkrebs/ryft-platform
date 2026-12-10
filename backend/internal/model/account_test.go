@@ -29,8 +29,8 @@ func TestNamesProfileBody(t *testing.T) {
 	}
 }
 
-// Once a policy names a data category, every later published policy must name
-// it too. Every named version must have an English privacy page, including drafts.
+// Pin the published grants independently of the narrowed draft. Every listed version
+// must have an English privacy page, including drafts.
 func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	data, err := os.ReadFile("../../../web/content/legal/privacy-versions.json")
 	if err != nil {
@@ -42,22 +42,24 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	}
 	for _, policy := range []struct {
 		category, versions, first string
+		draft                     bool
 		names                     func(string) bool
 	}{
-		{"profile body", profileBodyPolicyVersions, "2026-11-28", NamesProfileBody},
-		{"athlete status", athleteStatusPolicyVersions, "2026-12-17", NamesAthleteStatus},
-		{"coach decision log", coachDecisionPolicyVersions, "2026-12-17", NamesCoachDecisions},
-		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", NamesRyftAge},
-		{"sex in Strain", sexInStrainPolicyVersions, "2026-12-17", NamesSexInStrain},
-		{"sex in coaching", sexInCoachingPolicyVersions, "2026-12-17", NamesSexInCoaching},
-		{"hydration", hydrationPolicyVersions, "2026-12-08", NamesHydration},
+		{"profile body", profileBodyPolicyVersions, "2026-11-28", true, NamesProfileBody},
+		{"athlete status", athleteStatusPolicyVersions, "2026-12-17", true, NamesAthleteStatus},
+		{"coach decision log", coachDecisionPolicyVersions, "", false, NamesCoachDecisions},
+		{"RYFT Age", ryftAgePolicyVersions, "2026-12-01", true, NamesRyftAge},
+		{"sex in Strain", sexInStrainPolicyVersions, "2026-12-17", true, NamesSexInStrain},
+		{"nutrition pilot", nutritionPilotPolicyVersions, "", false, NamesNutritionPilot},
+		{"sex in coaching", sexInCoachingPolicyVersions, "", false, NamesSexInCoaching},
+		{"hydration", hydrationPolicyVersions, "2026-12-08", false, NamesHydration},
 		// Any route counts here: the route each version names is pinned in meal_photo_policy_test.go.
-		{"meal photo AI", strings.Join(slices.Collect(maps.Keys(mealPhotoAIPolicies)), " "), "2026-12-08",
+		{"meal photo AI", strings.Join(slices.Collect(maps.Keys(mealPhotoAIPolicies)), " "), "2026-12-08", false,
 			func(v string) bool { _, listed := mealPhotoAIPolicies[v]; return listed }},
 	} {
 		t.Run(policy.category, func(t *testing.T) {
-			if !policy.names(policy.first) || !policy.names("2026-12-17") {
-				t.Errorf("the list must include its first naming policy %s and the beta draft", policy.first)
+			if got := policy.names("2026-12-17"); got != policy.draft {
+				t.Errorf("draft naming = %t, want %t", got, policy.draft)
 			}
 			for _, v := range strings.Fields(policy.versions) {
 				if _, err := os.Stat("../../../web/content/legal/en/privacy/" + v + ".mdx"); err != nil {
@@ -65,7 +67,7 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 				}
 			}
 			for _, v := range published {
-				if v >= policy.first && !policy.names(v) {
+				if policy.first != "" && v >= policy.first && (policy.draft || v <= "2026-12-08") && !policy.names(v) {
 					t.Errorf("published privacy policy %s missing from the code list", v)
 				}
 			}
@@ -73,7 +75,48 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	}
 }
 
-// The Strain sex is read from the profile, so a version naming it must name profile body data too. The beta draft is the first naming version.
+func TestBetaScopeNamingListsMatchPublishedVersions(t *testing.T) {
+	data, err := os.ReadFile("../../../web/content/legal/privacy-versions.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var published []string
+	if err := json.Unmarshal(data, &published); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		use, first string
+		listed     []string
+		names      func(string) bool
+	}{
+		{"food diary", "", strings.Fields(foodDiaryPolicyVersions), NamesFoodDiary},
+		{"direct connections", "2026-12-01", DirectConnectionPolicyVersions(), NamesDirectConnections},
+		{"daily coach brief", "", strings.Fields(coachBriefPolicyVersions), NamesCoachBrief},
+	} {
+		t.Run(tc.use, func(t *testing.T) {
+			var want []string
+			for _, version := range published {
+				listed := version >= tc.first && version != "2026-12-17"
+				if listed {
+					want = append(want, version)
+				}
+				if tc.names(version) != listed {
+					t.Errorf("unexpected naming for published version %s", version)
+				}
+			}
+			if !slices.Equal(tc.listed, want) {
+				t.Errorf("listed %v, want %v", tc.listed, want)
+			}
+			for _, version := range []string{"2026-12-17", "2027-01-01", ""} {
+				if tc.names(version) {
+					t.Errorf("unlisted version %q admitted", version)
+				}
+			}
+		})
+	}
+}
+
+// The Strain sex is read from the profile, so a version naming it must name profile body data too.
 func TestSexInStrainPoliciesNameProfileBody(t *testing.T) {
 	for _, version := range strings.Fields(sexInStrainPolicyVersions) {
 		if !NamesProfileBody(version) {
@@ -89,7 +132,7 @@ func TestSexInStrainPoliciesNameProfileBody(t *testing.T) {
 
 // Coaching's sex gate is its own list (D357, D375): naming sex for Strain does not cover resting energy, workout
 // physiology or energy availability. The coaching sex is read from the profile, so a version that names it must name
-// profile body data too. The beta draft is the first naming version.
+// profile body data too.
 func TestSexInCoachingPoliciesNameProfileBody(t *testing.T) {
 	for _, version := range strings.Fields(sexInCoachingPolicyVersions) {
 		if !NamesProfileBody(version) {

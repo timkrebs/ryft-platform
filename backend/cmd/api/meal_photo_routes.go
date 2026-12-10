@@ -144,6 +144,10 @@ func (h *handler) confirmRecognition(w http.ResponseWriter, r *http.Request) {
 		h.photoError(w, r, err)
 		return
 	}
+	if !model.NamesFoodDiary(h.beta.PrivacyPolicyVersion) {
+		h.healthConsentRequired(w, r)
+		return
+	}
 	if !nutritionPilotEnabled(all, u.ID) && !flags.Enabled(all, model.FlagNutritionDiary, u.ID) {
 		httpx.NotFound(w, r)
 		return

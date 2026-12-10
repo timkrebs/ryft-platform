@@ -59,6 +59,11 @@ func nutritionTestStore(t *testing.T) (*Store, *pgxpool.Pool, uuid.UUID, uuid.UU
 	return st, root, a, b
 }
 
+func serveTestPilot(st *Store, version string) {
+	st.PrivacyPolicyVersion = version
+	st.PilotPolicy = func(v string) bool { return v == version }
+}
+
 func TestNutritionBilingualCatalogSearch(t *testing.T) {
 	ctx := context.Background()
 	st, root, user, _ := nutritionTestStore(t)
@@ -447,7 +452,8 @@ func TestNutritionImportIdempotencyAndRollback(t *testing.T) {
 func TestNutritionDailyWithoutConsentSkipsScoreInputs(t *testing.T) {
 	ctx := context.Background()
 	st, root, owner, _ := nutritionTestStore(t)
-	const policy = "2026-12-17"
+	const policy = "test-pilot-policy"
+	st.PilotPolicy = func(v string) bool { return v == policy }
 	const day = "2026-11-24"
 	at := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
 	if _, _, err := st.CreateNutritionMeal(ctx, owner, model.NutritionMealInput{
@@ -489,7 +495,9 @@ func TestNutritionDailyWithoutConsentSkipsScoreInputs(t *testing.T) {
 func TestNutritionGlucoseExecModeAndAccountDeletion(t *testing.T) {
 	ctx := context.Background()
 	st, root, a, b := nutritionTestStore(t)
-	if err := st.GrantConsent(ctx, a, "2026-12-17", nil); err != nil {
+	const policy = "test-pilot-policy"
+	st.PilotPolicy = func(v string) bool { return v == policy }
+	if err := st.GrantConsent(ctx, a, policy, nil); err != nil {
 		t.Fatal(err)
 	}
 	account, _, grantErr := st.GetUser(ctx, a)

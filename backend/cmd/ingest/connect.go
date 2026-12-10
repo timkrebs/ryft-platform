@@ -114,7 +114,7 @@ var itemOutcomes = []string{"stored", "updated", "duplicate", "stale", "unknown_
 func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("provider")
 	ps, ok := c.reg.Get(name)
-	if !ok {
+	if !ok || !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
 		httpx.NotFound(w, r)
 		return
 	}
@@ -402,10 +402,11 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 	return out
 }
 
-// consented says whether the account's current consent (the user row's: the latest not withdrawn) is to the cutoff
-// policy version or a later one. Versions are YYYY-MM-DD dates, so the text order is the date order.
+// Both the serving policy and the latest unrevoked grant must name direct connections.
+// The grant must also meet the configured cutoff. YYYY-MM-DD versions sort in date order.
 func (c *connectHook) consented(u model.User) bool {
-	return u.Consent != nil && u.Consent.PolicyVersion >= c.minPolicy
+	return model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) && u.Consent != nil &&
+		model.NamesDirectConnections(u.Consent.PolicyVersion) && u.Consent.PolicyVersion >= c.minPolicy
 }
 
 // screenRecord is a sync's screen for a parsed record: known stages and types, the window, and a bounded span and

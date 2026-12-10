@@ -236,6 +236,7 @@ func TestN2RNightIncludesCaffeineAfterMidnightBeforeBed(t *testing.T) {
 	ctx := context.Background()
 	const policy = "2026-10-01"
 	const date = "2026-11-20"
+	serveTestPilot(st, policy)
 	bed := utc("2026-11-20T01:30:00Z")
 	now := utc("2026-11-20T09:00:00Z")
 	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -5))

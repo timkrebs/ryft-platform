@@ -28,7 +28,8 @@ import (
 // which service.
 type Store struct {
 	pool                 *pgxpool.Pool
-	rules                ImportRules       // the import's comparisons (WithImportRules)
+	rules                ImportRules // the import's comparisons (WithImportRules)
+	PilotPolicy          PilotPolicy
 	CoachLogNames        func(string) bool // nil uses model.NamesCoachDecisions
 	PrivacyPolicyVersion string            // policy in force for optional health-data uses
 }

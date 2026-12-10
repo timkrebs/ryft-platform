@@ -505,15 +505,13 @@ func TestHydrationConsentMustNameHydration(t *testing.T) {
 					t.Errorf("%s %s: got %d, want %d", method, path, w.Code, status)
 				}
 			}
-			if mode != config.ModeOff {
-				check("PUT", tagPath, tag, 403)
-				check("POST", tagPath+"/restore", replacement, 403)
-				check("POST", logs, log, 403)
-				check("PATCH", logPath, `{"revision":1}`, 403)
-				h.beta.PrivacyPolicyVersion = namingPolicy
-				if err := rig.st.GrantConsent(ctx, user, namingPolicy, nil); err != nil {
-					t.Fatal(err)
-				}
+			check("PUT", tagPath, tag, 403)
+			check("POST", tagPath+"/restore", replacement, 403)
+			check("POST", logs, log, 403)
+			check("PATCH", logPath, `{"revision":1}`, 403)
+			h.beta.PrivacyPolicyVersion = namingPolicy
+			if err := rig.st.GrantConsent(ctx, user, namingPolicy, nil); err != nil {
+				t.Fatal(err)
 			}
 			check("PUT", tagPath, tag, 201)
 			check("DELETE", tagPath+"?revision=1", "", 204)

@@ -111,25 +111,36 @@ func (h *handler) nutritionRoutes(mux *http.ServeMux) {
 	erasure := func(path string, fn http.HandlerFunc) {
 		mux.HandleFunc("DELETE "+nutritionPrefix+path, fn)
 	}
+	diaryWrite := func(fn http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if !model.NamesFoodDiary(h.beta.PrivacyPolicyVersion) {
+				h.healthConsentRequired(w, r)
+				return
+			}
+			if gate.Consent(w, r, h.writeConsentBeta(), userOf(r), "api") {
+				fn(w, r)
+			}
+		}
+	}
 	register("POST", "/foods/search", nutritionBody(http.StatusOK, h.searchNutritionFoods))
 	register("POST", "/foods/barcode", nutritionBody(http.StatusOK, h.nutritionBarcode))
 	register("GET", "/foods/{id}", h.nutritionFoodDetail)
 	register("GET", "/foods/{id}/portions", nutritionByID(h.st.FoodPortions))
-	register("PUT", "/foods/{id}/favorite", h.nutritionFoodFavorite(h.st.PutFoodFavorite))
+	register("PUT", "/foods/{id}/favorite", diaryWrite(h.nutritionFoodFavorite(h.st.PutFoodFavorite)))
 	erasure("/foods/{id}/favorite", h.nutritionFoodFavorite(h.st.DeleteFoodFavorite))
-	register("POST", "/foods/custom", nutritionBody(http.StatusOK, h.st.CreateCustomFood))
-	advanced("POST", "/foods/submissions", nutritionBody(http.StatusOK, h.st.SubmitFood))
-	register("POST", "/meals", h.createNutritionMeal)
+	register("POST", "/foods/custom", diaryWrite(nutritionBody(http.StatusOK, h.st.CreateCustomFood)))
+	advanced("POST", "/foods/submissions", diaryWrite(nutritionBody(http.StatusOK, h.st.SubmitFood)))
+	register("POST", "/meals", diaryWrite(h.createNutritionMeal))
 	register("GET", "/meals", h.listNutritionMeals)
 	register("GET", "/meals/{id}", nutritionByID(h.st.NutritionMeal))
-	register("PATCH", "/meals/{id}", h.patchNutritionMeal)
+	register("PATCH", "/meals/{id}", diaryWrite(h.patchNutritionMeal))
 	erasure("/meals/{id}", h.deleteNutritionMeal)
 	register("GET", "/daily", h.dailyNutrition)
 	register("GET", "/summary", h.dailyNutrition)
 	advanced("PUT", "/glucose", h.putNutritionGlucose)
 	erasure("/glucose", h.deleteNutritionGlucose)
 	register("GET", "/goals", h.nutritionGoals)
-	register("PUT", "/goals", nutritionBody(http.StatusOK, h.st.PutNutritionGoals))
+	register("PUT", "/goals", diaryWrite(nutritionBody(http.StatusOK, h.st.PutNutritionGoals)))
 	advanced("GET", "/n2r/profile", h.getN2RProfile)
 	advanced("PUT", "/n2r/profile", h.putN2RProfile)
 	erasure("/n2r/profile", h.deleteN2RProfile)
@@ -160,26 +171,10 @@ func (h *handler) nutritionAccess(advancedOnly bool, fn http.HandlerFunc) http.H
 			httpx.NotFound(w, r)
 			return
 		}
-		grant := store.NutritionPilotGrant(user.Consent, h.beta.PrivacyPolicyVersion)
+		grant := h.st.PilotPolicy.Grant(user.Consent, h.beta.PrivacyPolicyVersion)
 		if advancedOnly && grant == nil {
 			h.healthConsentRequired(w, r)
 			return
-		}
-		if !advancedOnly {
-			switch r.Method {
-			case http.MethodPost, http.MethodPut, http.MethodPatch:
-				switch r.URL.Path {
-				case nutritionPrefix + "/foods/search", nutritionPrefix + "/foods/barcode":
-				default:
-					consent := h.beta
-					if consent.Consent == config.ModeWarn {
-						consent.Consent = config.ModeOn
-					}
-					if !gate.Consent(w, r, consent, user, "api") {
-						return
-					}
-				}
-			}
 		}
 		if pilot && grant != nil {
 			r = r.WithContext(context.WithValue(r.Context(), nutritionPilotGrantKey{}, grant))
@@ -389,7 +384,7 @@ func (h *handler) currentN2RGuidance(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) refreshN2R(ctx context.Context) error {
-	if !model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+	if !h.st.PilotPolicy.Names(h.beta.PrivacyPolicyVersion) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)

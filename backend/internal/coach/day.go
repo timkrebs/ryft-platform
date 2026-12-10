@@ -31,6 +31,7 @@ type Store interface {
 
 // Policy gates Nutrition, status and decision-log evidence.
 type Policy struct {
+	Pilot                 store.PilotPolicy
 	Version               string
 	NamesStatus, NamesLog func(string) bool
 }
@@ -89,9 +90,9 @@ type coachBriefInput struct {
 	previousDecision        *model.CoachDecision
 }
 
-// BriefGrantValid reports whether the account has granted the policy in force.
+// BriefGrantValid reports whether the current grant matches a serving policy that covers the daily brief.
 func BriefGrantValid(grant *model.Consent, version string) bool {
-	return version != "" && grant != nil && grant.PolicyVersion == version
+	return model.NamesCoachBrief(version) && grant != nil && grant.PolicyVersion == version
 }
 
 // Day assembles the requested day or selects a stale day for an implicit read.
@@ -166,7 +167,7 @@ func (c Coach) Day(ctx context.Context, u model.User, all []model.FeatureFlag, d
 			return Result{}, err
 		}
 	}
-	grant := store.NutritionPilotGrant(u.Consent, c.Policy.Version)
+	grant := c.Policy.Pilot.Grant(u.Consent, c.Policy.Version)
 	access := flags.Enabled(all, model.FlagNutrition, u.ID)
 	diaryOn := access || flags.Enabled(all, model.FlagNutritionDiary, u.ID)
 	adult := u.BirthYear != nil && model.RyftAgeAdult(date.Year(), *u.BirthYear)

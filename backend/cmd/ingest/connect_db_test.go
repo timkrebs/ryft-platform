@@ -32,11 +32,11 @@ func TestHookAndConsumerOnPostgres(t *testing.T) {
 	if _, err := st.EnsureUser(ctx, store.Identity{ID: user, Email: "u@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.GrantConsent(ctx, user, "2026-10-26", nil); err != nil {
+	if err := st.GrantConsent(ctx, user, "2026-12-01", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version)
-		VALUES ($1, 'fake', 'puid-1', 'connected', '{read_sleep,read_hrv}', '2026-10-26')`, user); err != nil {
+		VALUES ($1, 'fake', 'puid-1', 'connected', '{read_sleep,read_hrv}', '2026-12-01')`, user); err != nil {
 		t.Fatal(err)
 	}
 	reg, err := pushRegistry(config.Connect{Fake: true, FakePushSecret: fakeSecret, Providers: []string{"fake"}})
@@ -44,7 +44,7 @@ func TestHookAndConsumerOnPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	ob := outbox.New(pool, "ingest", nil, log) // no transport: the rows stay for the test to read
-	hook := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-10-26", Consent: config.ModeOn}, "", ob, log)
+	hook := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-01", Consent: config.ModeOn}, "", ob, log)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /connect/{provider}/push", hook.push)
 

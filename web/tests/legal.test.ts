@@ -99,6 +99,16 @@ describe('legal content', () => {
     expect((await loadLegal('de', 'privacy')).data).toMatchObject({ version: '2026-12-17', status: 'draft' });
   });
 
+  it.each(locales)('keeps the core beta scope in the %s draft', (locale) => {
+    const { content } = read(locale, 'privacy/2026-12-17.mdx');
+    expect(content).toMatch(/morning check-in|Morgen-Check-in/i);
+    expect(content).toMatch(/athlete status|Athletenstatus/i);
+    expect(content).toMatch(/400 days back|400 Tage rückwirkend/);
+    expect(content).not.toMatch(
+      /Anthropic|Garmin|Suunto|GPS|Sticker|Nutrition-to-Recovery|food diary|Ernährungstagebuch/i,
+    );
+  });
+
   // A German page is the same version as its English page in a second language (web D27):
   // no new policy version and no new consent, and it never outlives the English version.
   describe('German translations', () => {

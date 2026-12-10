@@ -866,7 +866,7 @@ raw("DELETE", "/v1/me", key=KEY_R)
 # ---- hydration sticker, replay and erasure (D390) ------------------------------
 # The privacy versions that name hydration: keep equal to hydrationPolicyVersions in
 # backend/internal/model/hydration.go (D396).
-HYDRATION_POLICIES = {"2026-12-08", "2026-12-17"}
+HYDRATION_POLICIES = {"2026-12-08"}
 
 
 class SkipHydration(Exception):

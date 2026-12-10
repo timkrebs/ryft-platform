@@ -183,7 +183,7 @@ func (c *connectAPI) open(enc []byte, ads ...[]byte) (string, error) {
 // has no flag (CONNECT_FAKE=on is its gate). It answers false for an id that is not served, without saying why.
 func (c *connectAPI) served(ctx context.Context, provider string, user uuid.UUID) (connect.Provider, bool, error) {
 	p, ok := c.reg.Get(provider)
-	if !ok {
+	if !ok || !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
 		return nil, false, nil
 	}
 	if provider == config.FakeName {

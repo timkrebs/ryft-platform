@@ -157,7 +157,7 @@ func (h *handler) canReadCoachingGoal(ctx context.Context, userID uuid.UUID) boo
 		return false
 	}
 	fresh, _, err := h.st.GetUser(ctx, userID)
-	return err == nil && store.NutritionPilotGrant(fresh.Consent, h.beta.PrivacyPolicyVersion) != nil
+	return err == nil && h.st.PilotPolicy.Grant(fresh.Consent, h.beta.PrivacyPolicyVersion) != nil
 }
 
 func (h *handler) coachingGoalAnswer(w http.ResponseWriter, r *http.Request, status int, out *model.GoalProfile, err error) {
@@ -294,7 +294,7 @@ func (h *handler) partnerWebhook(kind string) http.HandlerFunc {
 			httpx.WriteError(w, 422, "invalid wearable notification")
 			return
 		}
-		if len(deliveries) > 0 && model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+		if len(deliveries) > 0 && h.st.PilotPolicy.Names(h.beta.PrivacyPolicyVersion) {
 			if err := h.st.EnqueueWearable(ctx, kind, h.beta.PrivacyPolicyVersion, deliveries); err != nil {
 				httpx.WriteError(w, 503, "wearable queue unavailable")
 				return
@@ -311,7 +311,7 @@ func (h *handler) processWearables(ctx context.Context) error {
 	if err := h.st.PurgeWearableInbox(ctx, h.coachingNow()); err != nil {
 		return errors.New("wearable queue retention failed")
 	}
-	if !model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+	if !h.st.PilotPolicy.Names(h.beta.PrivacyPolicyVersion) {
 		return nil
 	}
 	var providers []string
@@ -356,7 +356,7 @@ func (h *handler) processWearables(ctx context.Context) error {
 }
 
 func (h *handler) refreshCoaching(ctx context.Context) error {
-	if !model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+	if !h.st.PilotPolicy.Names(h.beta.PrivacyPolicyVersion) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)

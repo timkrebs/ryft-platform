@@ -66,7 +66,7 @@ func (p RecognitionPolicy) AIGranted(state model.AIConsentPurposeState, allowLis
 		names = model.NamesMealPhotoAI
 	}
 	return state.Choice != nil && *state.Choice == "granted" && state.PolicyVersion != nil && state.DecidedAt != nil &&
-		names(*state.PolicyVersion, p.ProviderRoute) && (allowListed || model.NamesMealPhotoPublic(*state.PolicyVersion))
+		names(p.HealthVersion, p.ProviderRoute) && names(*state.PolicyVersion, p.ProviderRoute) && (allowListed || model.NamesMealPhotoPublic(*state.PolicyVersion))
 }
 
 // RequireRecognitionHealth checks the current health grant inside the caller's

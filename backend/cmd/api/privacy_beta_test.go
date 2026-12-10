@@ -131,7 +131,7 @@ func TestAPIPolicyRollbackClosesDraftUses(t *testing.T) {
 	rig := newNutritionRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = publishedPrivacyPolicy })
 	user := rig.account(true)
 	ctx := t.Context()
-	if err := rig.st.GrantConsent(ctx, user, nutritionPilotPolicy, nil); err != nil {
+	if err := rig.st.GrantConsent(ctx, user, "2026-12-17", nil); err != nil {
 		t.Fatal(err)
 	}
 	setTodayFlag(t, rig.st, true, user)
@@ -184,5 +184,96 @@ func TestAPIPolicyRollbackClosesDraftUses(t *testing.T) {
 	want := math.Round(scoring.RatedWorkoutTRIMP(60, 8, nil)*10) / 10
 	if detail.Score.TrainingLoad.Cardio.Acute7D != want {
 		t.Fatal("day load did not use the sex-neutral weighting")
+	}
+}
+
+func TestBetaScopeWrites(t *testing.T) {
+	const draft = "2026-12-17"
+	rig := newNutritionRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = draft })
+	user := rig.account()
+	for _, key := range []string{model.FlagNutrition, model.FlagNutritionDiary, model.FlagHydration, model.FlagTodayRecommendation} {
+		if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct{ method, path, body string }{
+		{"PUT", "/v1/hydration/tags/" + uuid.NewString(), `{"revision":0,"name":"Bottle","volume_ml":500,"drink_type":"water","default_mode":"instant"}`},
+		{"PUT", nutritionPrefix + "/n2r/profile", `{"body_mass_kg":70}`},
+		{"POST", nutritionPrefix + "/meals", "{}"},
+		{"POST", nutritionPrefix + "/recognition/" + uuid.NewString() + "/confirm", "{}"},
+		{"GET", coachBriefPath, ""},
+		{"GET", "/v1/coaching/daily-briefing", ""},
+	} {
+		res := rig.do(user, tc.method, tc.path, tc.body)
+		if res.Code != http.StatusForbidden || errorCode(t, res.Body.Bytes()) != model.CodeConsentRequired {
+			t.Errorf("%s: got %d, want 403 consent_required", tc.path, res.Code)
+		}
+	}
+}
+
+func TestDraftDiaryReadsAndErasure(t *testing.T) {
+	rig := newNutritionRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = "2026-12-17" })
+	user := rig.account()
+	ctx := t.Context()
+	if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutritionDiary, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	food, err := rig.st.CreateCustomFood(ctx, user, model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Diary fixture"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now().UTC()
+	input := model.NutritionMealInput{ClientRequestID: uuid.New(), ConsumedAt: at, Timezone: "UTC", MealType: "snack", InputMethod: "manual_entry",
+		Items: []model.NutritionMealItemInput{{FoodID: food.ID, Quantity: 100, Unit: "g"}}}
+	meal, _, err := rig.st.CreateNutritionMeal(ctx, user, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.ClientRequestID = uuid.New()
+	post := rig.do(user, http.MethodPost, nutritionPrefix+"/meals", input)
+	if post.Code != http.StatusForbidden || errorCode(t, post.Body.Bytes()) != model.CodeConsentRequired {
+		t.Fatalf("new meal: got %d, want 403 consent_required", post.Code)
+	}
+	daily := rig.do(user, http.MethodGet, nutritionPrefix+"/daily?date="+at.Format(time.DateOnly), nil)
+	var day model.NutritionDaily
+	if daily.Code != http.StatusOK || json.Unmarshal(daily.Body.Bytes(), &day) != nil || day.Meals != 1 {
+		t.Fatalf("stored diary day: HTTP %d, meals %d", daily.Code, day.Meals)
+	}
+	if res := rig.do(user, http.MethodDelete, nutritionPrefix+"/meals/"+meal.ID.String(), nil); res.Code != http.StatusNoContent {
+		t.Fatalf("delete stored meal: got %d, want 204", res.Code)
+	}
+}
+
+func TestCoreBetaKeepsProfileStatusAndAge(t *testing.T) {
+	rig := newNutritionRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = "2026-12-17" })
+	user := rig.account()
+	setTodayFlag(t, rig.st, true, user)
+	if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagRyftAge, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rig.pool.Exec(t.Context(), "UPDATE users SET birth_year=1990 WHERE id=$1", user); err != nil {
+		t.Fatal(err)
+	}
+	profile := profileResponse(t, rig, user, http.MethodPatch, `{"sex":"female"}`, http.StatusOK)
+	assertProfileFields(t, profile, map[string]any{"sex": "female"})
+	for _, tc := range []struct{ method, path, body string }{
+		{http.MethodPut, meStatusPath, `{"status":"on_break"}`},
+		{http.MethodGet, agePath, ""},
+	} {
+		res := rig.do(user, tc.method, tc.path, tc.body)
+		if res.Code != http.StatusOK {
+			t.Errorf("%s: got %d, want 200", tc.path, res.Code)
+		}
+	}
+}
+
+func TestUnpublishedBetaConsentRefused(t *testing.T) {
+	h := &handler{}
+	h.beta.PrivacyPolicyVersion = publishedPrivacyPolicy
+	req := httptest.NewRequest(http.MethodPost, "/v1/me/consent", strings.NewReader(`{"policy_version":"2026-12-17"}`))
+	res := httptest.NewRecorder()
+	h.postConsent(res, req)
+	if res.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("draft consent: got %d, want 422", res.Code)
 	}
 }

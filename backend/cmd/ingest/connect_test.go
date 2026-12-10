@@ -173,7 +173,7 @@ func newRig(t *testing.T) *hookRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rg.hook = newConnectHook(rg.st, reg, config.Beta{PrivacyPolicyVersion: "2026-10-26", Consent: config.ModeOn}, "", nil, lg)
+	rg.hook = newConnectHook(rg.st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-08", Consent: config.ModeOn}, "", nil, lg)
 	rg.hook.insert = func(_ context.Context, _ pgx.Tx, m events.Message) error {
 		rg.events = append(rg.events, m)
 		return nil
@@ -400,7 +400,7 @@ func (rg *hookRig) consume(row store.InboxItem) error {
 }
 
 func consented() model.User {
-	return model.User{Consent: &model.Consent{PolicyVersion: "2026-10-26", GrantedAt: time.Now()}}
+	return model.User{Consent: &model.Consent{PolicyVersion: "2026-12-08", GrantedAt: time.Now()}}
 }
 
 func sleepRow(now time.Time) store.InboxItem {
@@ -970,12 +970,31 @@ func TestHookSlowBodyIsCutAndNothingIsStored(t *testing.T) {
 	}
 }
 
+func TestUnnamedServingPolicyRefusesDirectPushAndQueuedItem(t *testing.T) {
+	for _, version := range []string{"2026-12-17", "2027-01-01"} {
+		t.Run(version, func(t *testing.T) {
+			rig := newRig(t)
+			rig.hook.beta.PrivacyPolicyVersion = version
+			if res := rig.signed(goodPush); res.Code != http.StatusNotFound || len(rig.st.stored) != 0 {
+				t.Fatalf("push: HTTP %d, stored %d", res.Code, len(rig.st.stored))
+			}
+			rig.st.user = consented()
+			if err := rig.consume(sleepRow(rig.now)); err != nil {
+				t.Fatal(err)
+			}
+			if len(rig.st.applied) != 0 || len(rig.st.finished) != 1 || rig.st.finished[0] != "dropped/no_consent" {
+				t.Fatalf("pending item: applied %d, finished %v", len(rig.st.applied), rig.st.finished)
+			}
+		})
+	}
+}
+
 // D259: the hook is given the cutoff (the policy in force when none is set), and the consumer keeps an account whose
 // consent is to the cutoff or later, and drops one below it or withdrawn.
 func TestConsentCutoffInHookAndConsumer(t *testing.T) {
 	rg := newRig(t)
 	rg.signed(goodPush)
-	if rg.st.gotMin != "2026-10-26" {
+	if rg.st.gotMin != "2026-12-08" {
 		t.Fatalf("the hook was given cutoff %q, want the policy in force", rg.st.gotMin)
 	}
 	for name, tc := range map[string]struct {
@@ -983,10 +1002,11 @@ func TestConsentCutoffInHookAndConsumer(t *testing.T) {
 		user   model.User
 		kept   bool
 	}{
-		"older than the policy, at the cutoff":    {"2026-09-01", model.User{Consent: &model.Consent{PolicyVersion: "2026-09-01", GrantedAt: time.Now()}}, true},
-		"older than the policy, after the cutoff": {"2026-06-01", model.User{Consent: &model.Consent{PolicyVersion: "2026-09-01", GrantedAt: time.Now()}}, true},
-		"the policy in force":                     {"2026-09-01", consented(), true},
-		"below the cutoff":                        {"2026-09-01", model.User{Consent: &model.Consent{PolicyVersion: "2026-08-31", GrantedAt: time.Now()}}, false},
+		"older than the policy, at the cutoff":    {"2026-12-01", model.User{Consent: &model.Consent{PolicyVersion: "2026-12-01", GrantedAt: time.Now()}}, true},
+		"older than the policy, after the cutoff": {"2026-06-01", model.User{Consent: &model.Consent{PolicyVersion: "2026-12-01", GrantedAt: time.Now()}}, true},
+		"the policy in force":                     {"2026-12-01", consented(), true},
+		"below the cutoff":                        {"2026-12-08", model.User{Consent: &model.Consent{PolicyVersion: "2026-12-01", GrantedAt: time.Now()}}, false},
+		"unnamed later grant":                     {"2026-12-01", model.User{Consent: &model.Consent{PolicyVersion: "2027-01-01"}}, false},
 		"withdrawn (no current consent)":          {"2026-06-01", model.User{}, false},
 	} {
 		rg := newRig(t)
@@ -1005,7 +1025,7 @@ func TestConsentCutoffInHookAndConsumer(t *testing.T) {
 	// A cutoff configured is the hook's.
 	reg, _ := pushRegistry(config.Connect{Fake: true, FakePushSecret: fakeSecret, Providers: []string{"fake"}})
 	st := &stubStore{}
-	h := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-10-26"}, "2026-06-01", nil, slog.Default())
+	h := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-08"}, "2026-06-01", nil, slog.Default())
 	if h.minPolicy != "2026-06-01" {
 		t.Fatalf("minPolicy %q", h.minPolicy)
 	}

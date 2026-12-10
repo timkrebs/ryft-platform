@@ -39,7 +39,7 @@ import (
 // The Connections routes, the callback and the tick's steps on a migrated database, through the api's own mux
 // (newMux): the bearer, the app token, the invite gate, the per-user limit, then the routes (D257).
 
-const connPolicy = "2026-10-26"
+const connPolicy = "2026-12-01"
 
 // tokenVerifier takes the user's id as the token.
 type tokenVerifier struct{}
@@ -469,6 +469,37 @@ func TestADarkProviderCanStillBeDisconnected(t *testing.T) {
 	}
 	if w := rg.do(u, "DELETE", "/v1/me/connections/Not-Valid", nil); w.Code != 404 || codeOf(w) != "" {
 		t.Fatalf("a malformed id: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestUnnamedConnectionPolicyPreservesStateAndDisconnect(t *testing.T) {
+	rig := newConnRig(t)
+	user := rig.account()
+	rig.flag("garmin", user)
+	rig.connectAccount(user, "garmin")
+	_, pending := rig.begin(user, "fake")
+	const draft = "2026-12-17"
+	rig.conn.beta.PrivacyPolicyVersion = draft
+	if err := rig.st.GrantConsent(t.Context(), user, draft, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []struct {
+		path string
+		body any
+	}{
+		{"/v1/me/connections/garmin/start", nil},
+		{"/v1/me/connections/fake/confirm", model.ConnectConfirmPost{Ticket: pending.Query().Get("ticket")}},
+	} {
+		if res := rig.do(user, http.MethodPost, request.path, request.body); res.Code != http.StatusNotFound || codeOf(res) != model.CodeUnknownProvider {
+			t.Fatalf("%s: got %d, want 404 unknown_provider", request.path, res.Code)
+		}
+	}
+	list := decode[model.ConnectionsResponse](t, rig.do(user, http.MethodGet, "/v1/me/connections", nil), http.StatusOK)
+	if len(list.Connections) != 1 || list.Connections[0].Provider != "garmin" {
+		t.Fatal("stored connection missing after policy cutover")
+	}
+	if res := rig.do(user, http.MethodDelete, "/v1/me/connections/garmin", nil); res.Code != http.StatusOK {
+		t.Fatalf("disconnect: got %d, want 200", res.Code)
 	}
 }
 

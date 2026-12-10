@@ -86,6 +86,53 @@ const (
 // FlagSyncFitnessTypes controls access to the additional Fitness sample types.
 const FlagSyncFitnessTypes = "sync.fitness_types"
 
+// The 2026-12-17 draft was narrowed for the beta's scope before publication (D433).
+// It is absent from web/content/legal/privacy-versions.json. In cmd/api/beta.go,
+// postConsent refuses a version other than the one in force before GrantConsentSeen,
+// so removing this unpublished draft from a naming list revokes no grant.
+
+// For food diary access, add a version in the same PR as its privacy text.
+const foodDiaryPolicyVersions = "2026-10-20 2026-10-26 2026-11-26 2026-11-28 2026-12-01 2026-12-08"
+
+// NamesFoodDiary reports whether the policy version covers food diary access.
+func NamesFoodDiary(version string) bool {
+	for named := range strings.FieldsSeq(foodDiaryPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
+// For direct connections, add a version in the same PR as its privacy text.
+const directConnectionPolicyVersions = "2026-12-01 2026-12-08"
+
+// DirectConnectionPolicyVersions supplies the naming list for SQL consent checks.
+func DirectConnectionPolicyVersions() []string { return strings.Fields(directConnectionPolicyVersions) }
+
+// NamesDirectConnections reports whether the policy version covers direct connections.
+func NamesDirectConnections(version string) bool {
+	for named := range strings.FieldsSeq(directConnectionPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
+// For the daily coach brief, add a version in the same PR as its privacy text.
+const coachBriefPolicyVersions = "2026-10-20 2026-10-26 2026-11-26 2026-11-28 2026-12-01 2026-12-08"
+
+// NamesCoachBrief reports whether the policy version covers the daily coach brief.
+func NamesCoachBrief(version string) bool {
+	for named := range strings.FieldsSeq(coachBriefPolicyVersions) {
+		if version == named {
+			return true
+		}
+	}
+	return false
+}
+
 // Space-separated policy versions whose text names goal, sex, weight and the new
 // HealthKit types: an exact match, read by both gates (PATCH /v1/me sex/weight_kg and
 // sync.fitness_types in /v1/sync). 2026-11-28 is the first (D315).
@@ -104,7 +151,7 @@ func NamesProfileBody(version string) bool {
 }
 
 // Space-separated policy versions whose text names athlete status (D332).
-// The 2026-12-17 draft is the first naming version (D421).
+// The draft retains athlete status in the narrower beta scope (D421, D433).
 // Every later privacy policy PR must add its version here too: a missing version
 // closes the status gate for every account consenting to it.
 const athleteStatusPolicyVersions = "2026-12-17"
@@ -119,8 +166,8 @@ func NamesAthleteStatus(version string) bool {
 	return false
 }
 
-// The 2026-12-17 draft first names the decision log (D361, D421). Add later versions with their texts.
-const coachDecisionPolicyVersions = "2026-12-17"
+// Add a version when its text names the decision log (D361).
+const coachDecisionPolicyVersions = ""
 
 // CoachDecisionPolicyVersions lists the policies that name the decision log.
 func CoachDecisionPolicyVersions() []string { return strings.Fields(coachDecisionPolicyVersions) }
@@ -135,8 +182,8 @@ func NamesCoachDecisions(version string) bool {
 	return false
 }
 
-// Add later versions with their texts. The beta draft first names the pilot (D422).
-const nutritionPilotPolicyVersions = "2026-12-17"
+// Add a version when its text names the nutrition pilot (D422, D433).
+const nutritionPilotPolicyVersions = ""
 
 // NamesNutritionPilot reports whether the policy covers N2R, CGM and training-to-nutrition coaching.
 func NamesNutritionPilot(version string) bool {
@@ -166,7 +213,7 @@ func NamesRyftAge(version string) bool {
 }
 
 // Space-separated policy versions whose text names sex among the inputs to Strain (the heart-rate weighting and the
-// rated-workout load), a purpose of its own under Art. 9(2)(a). The 2026-12-17 draft is the first naming version.
+// rated-workout load), a purpose of its own under Art. 9(2)(a). The draft retains this use (D433).
 // Add each later naming version with its text: a missing version
 // scores Strain at the midpoint for every account consenting to it (D310).
 const sexInStrainPolicyVersions = "2026-12-17"
@@ -183,8 +230,8 @@ func NamesSexInStrain(version string) bool {
 
 // Space-separated policy versions whose text names sex among coaching's inputs (resting energy, workout physiology
 // and energy availability in the coaching plan), a use of its own: naming sex for Strain does not cover it (D357,
-// D375). The 2026-12-17 draft is the first naming version. Add each later naming version with its text.
-const sexInCoachingPolicyVersions = "2026-12-17"
+// D375). Add a version with its naming text (D433).
+const sexInCoachingPolicyVersions = ""
 
 // NamesSexInCoaching reports whether the policy version covers the profile sex as a coaching input.
 func NamesSexInCoaching(version string) bool {
@@ -261,12 +308,10 @@ const (
 )
 
 // mealPhotoAIPolicies lists every privacy policy version whose text names meal photo processing, with the one
-// provider route that text names. Add a version in the same PR as its privacy text (D372, D386). Never remove a
-// version: a grant counts only while its version is listed (gate 7). 2026-12-08 is the first: the direct Anthropic
+// provider route that text names. Add a version in the same PR as its privacy text (D372, D386). Keep published versions: a grant counts only while its version is listed (gate 7). 2026-12-08 is the first: the direct Anthropic
 // API, the photo never stored, drafts 24 hours (D384, D389).
 var mealPhotoAIPolicies = map[string]string{
 	"2026-12-08": MealPhotoRouteAnthropic,
-	"2026-12-17": MealPhotoRouteAnthropic,
 }
 
 // NamesMealPhotoAI reports whether the policy version covers meal photo processing on the given route.
@@ -275,8 +320,8 @@ func NamesMealPhotoAI(version, route string) bool {
 	return listed && route != "" && named == route
 }
 
-// Add each later version that names public meal-photo access with its privacy text (D420). Never remove one.
-const mealPhotoPublicPolicyVersions = "2026-12-17"
+// Add each later version that names public meal-photo access with its privacy text (D420, D433).
+const mealPhotoPublicPolicyVersions = ""
 
 // NamesMealPhotoPublic reports whether the policy version covers public meal-photo access.
 func NamesMealPhotoPublic(version string) bool {

@@ -398,7 +398,7 @@ func (s *Store) NutritionDailyWithN2R(ctx context.Context, user uuid.UUID, from,
 // inputs require flag admission and a policy in force that names them.
 func (s *Store) NutritionDailyForPolicy(ctx context.Context, user uuid.UUID, from, to string, chrononutrition bool,
 	now time.Time, policy string, pilot bool) ([]model.NutritionDaily, error) {
-	if pilot && model.NamesNutritionPilot(policy) {
+	if pilot && s.PilotPolicy.Names(policy) {
 		return s.NutritionDailyWithN2R(ctx, user, from, to, chrononutrition, now, policy)
 	}
 	return s.nutritionDaily(ctx, user, from, to, false, nil, policy, policy != "", false)

@@ -205,6 +205,7 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	st, root, athlete, other := nutritionTestStore(t)
 	ctx := context.Background()
 	const policy = "2026-10-26"
+	serveTestPilot(st, policy)
 	now := time.Date(2026, 11, 24, 19, 30, 0, 0, time.UTC)
 	start := now.AddDate(0, 0, -15)
 	exec := func(query string, args ...any) {
@@ -542,6 +543,7 @@ func TestCoachingProfileSexRequiresNamingConsent(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
 	const policy = "2026-10-01"
+	serveTestPilot(st, policy)
 	now := utc("2026-11-20T12:00:00Z")
 	seedCoachingN2R(t, st, root, user, now.AddDate(0, 0, -3))
 	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {

@@ -25,15 +25,15 @@ func TestNutritionPilotRequiresNamingPolicy(t *testing.T) {
 		t.Fatal("pilot rollout must be enabled for the account")
 	}
 	grant := &model.Consent{ID: 1, PolicyVersion: publishedPolicy}
-	if store.NutritionPilotGrant(grant, publishedPolicy) != nil {
+	if store.PilotPolicy(nil).Grant(grant, publishedPolicy) != nil {
 		t.Error("the current grant admits the pilot even though the policy excludes it")
 	}
-	draftGrant := &model.Consent{ID: 2, PolicyVersion: nutritionPilotPolicy}
-	if store.NutritionPilotGrant(draftGrant, publishedPolicy) != nil {
+	draftGrant := &model.Consent{ID: 2, PolicyVersion: "2026-12-17"}
+	if store.PilotPolicy(nil).Grant(draftGrant, publishedPolicy) != nil {
 		t.Error("the draft grant admits the pilot while another policy is in force")
 	}
-	if store.NutritionPilotGrant(draftGrant, nutritionPilotPolicy) != draftGrant {
-		t.Error("the matching naming grant should admit the pilot")
+	if store.PilotPolicy(nil).Grant(draftGrant, "2026-12-17") != nil {
+		t.Error("the narrowed beta grant must refuse the pilot")
 	}
 	t.Run("glucose route", func(t *testing.T) {
 		for _, withdraw := range []bool{false, true} {

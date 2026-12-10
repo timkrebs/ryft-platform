@@ -18,6 +18,7 @@ func TestN2RPostgresMorningGuidanceAndIsolation(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 10, 19, 21, 0, 0, 0, time.UTC)
 	const policy = "2026-10-01"
+	serveTestPilot(st, policy)
 	if _, err := root.Exec(ctx, `UPDATE users SET tz='UTC' WHERE id=$1`, a); err != nil {
 		t.Fatal(err)
 	}
