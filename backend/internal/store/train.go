@@ -945,6 +945,15 @@ type SessionAttachment struct {
 	VolumeKG             float64
 }
 
+// MovedWorkout records the times and nullable score columns observed when Train moved its workout.
+type MovedWorkout struct {
+	ID             uuid.UUID
+	start, end     time.Time
+	strain, trimp  *float64
+	measured       *bool
+	zones, version *string
+}
+
 // sessionPassFault is a test hook: it runs in ApplySessionPass after the attachments and before the rating moves,
 // and its error rolls the pass back. Nil in production.
 var sessionPassFault func() error
@@ -956,23 +965,28 @@ var sessionPassFault func() error
 // from the same mapping and the ratings follow the sessions to the same workouts: committing the attachments before
 // the move would let the retry read the new mapping as the old one. daySessions are the sessions the pass scored
 // (those of atts); a session of the day missing from atts is released. The pass takes the account apply lock
-// before locking workouts in (start_at, id) order.
-func (s *Store) ApplySessionPass(ctx context.Context, userID uuid.UUID, atts []SessionAttachment, previous map[uuid.UUID]uuid.UUID) error {
+// before locking workouts in (start_at, id) order. It returns the observed workout states for the daily score write.
+func (s *Store) ApplySessionPass(ctx context.Context, userID uuid.UUID, grant *model.Consent, atts []SessionAttachment, previous map[uuid.UUID]uuid.UUID) ([]MovedWorkout, error) {
 	day := make([]uuid.UUID, 0, len(atts))
 	chosen := make(map[uuid.UUID]uuid.UUID, len(atts))
 	for _, a := range atts {
 		day = append(day, a.SessionID)
 		chosen[a.SessionID] = a.WorkoutID
 	}
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		keep, err := lockSessionWorkouts(ctx, tx, userID, day, chosen)
+	var moved []MovedWorkout
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		keep, err := lockSessionWorkouts(ctx, tx, userID, grant, day, chosen)
 		if err != nil {
 			return err
 		}
 		for _, a := range atts {
 			var err error
 			if a.Own {
-				err = ensureSessionWorkout(ctx, tx, userID, a.WorkoutID, a.SessionID, a.Start, a.End, a.TRIMP)
+				var observation *MovedWorkout
+				observation, err = ensureSessionWorkout(ctx, tx, userID, a.WorkoutID, a.SessionID, a.Start, a.End, a.TRIMP)
+				if observation != nil {
+					moved = append(moved, *observation)
+				}
 			} else {
 				err = attachSession(ctx, tx, userID, a.WorkoutID, a.SessionID, a.TRIMP)
 			}
@@ -990,6 +1004,10 @@ func (s *Store) ApplySessionPass(ctx context.Context, userID uuid.UUID, atts []S
 		}
 		return releaseSessionWorkouts(ctx, tx, userID, day, keep, chosen, previous)
 	})
+	if err != nil {
+		return nil, err
+	}
+	return moved, nil
 }
 
 // attachSession puts a session's load on one of the phone's workouts.
@@ -1004,11 +1022,15 @@ func attachSession(ctx context.Context, q execQueryer, userID, workoutID, sessio
 // touches only the workout identified by workoutID.
 func (s *Store) EnsureSessionWorkout(ctx context.Context, userID, workoutID, sessionID uuid.UUID, start, end time.Time, load float64) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		return ensureSessionWorkout(ctx, tx, userID, workoutID, sessionID, start, end, load)
+		moved, err := ensureSessionWorkout(ctx, tx, userID, workoutID, sessionID, start, end, load)
+		if err != nil || moved == nil {
+			return err
+		}
+		return resetWorkoutLoads(ctx, tx, userID, []MovedWorkout{*moved}, nil)
 	})
 }
 
-func ensureSessionWorkout(ctx context.Context, q execQueryer, userID, workoutID, sessionID uuid.UUID, start, end time.Time, load float64) error {
+func ensureSessionWorkout(ctx context.Context, q execQueryer, userID, workoutID, sessionID uuid.UUID, start, end time.Time, load float64) (*MovedWorkout, error) {
 	var a, b time.Time
 	err := q.QueryRow(ctx, `SELECT start_at, end_at FROM workouts WHERE user_id=$1 AND id=$2 AND source=$3`,
 		userID, workoutID, model.SessionSource).Scan(&a, &b)
@@ -1016,29 +1038,56 @@ func ensureSessionWorkout(ctx context.Context, q execQueryer, userID, workoutID,
 	case err == nil && a.Equal(start) && b.Equal(end):
 		_, err = q.Exec(ctx, `UPDATE workouts SET muscular_load=$3, session_id=$4 WHERE user_id=$1 AND id=$2
 			AND (muscular_load, session_id) IS DISTINCT FROM ($3::float8, $4::uuid)`, userID, workoutID, load, sessionID)
-		return err
+		return nil, err
 	case err == nil:
 		// Times changed: the session's own workout follows them in place, so its rating stays (a delete and insert
 		// would cascade it away). Scoring has no grant on the times: 0065's function sets them from the owner's
 		// completed session the workout belongs to (it takes no times), and reports whether it found one.
 		var moved bool
 		if err := q.QueryRow(ctx, `SELECT public.scoring_follow_session_times($1, $2)`, userID, workoutID).Scan(&moved); err != nil {
-			return err
+			return nil, err
 		}
 		if !moved {
-			return fmt.Errorf("session workout %s: its session %s is no longer completed", workoutID, sessionID)
+			return nil, fmt.Errorf("session workout %s: its session %s is no longer completed", workoutID, sessionID)
 		}
-		// The load columns start over as a new row's do: the day's pass scores the workout again.
-		_, err = q.Exec(ctx, `UPDATE workouts SET muscular_load=$3, session_id=$4,
-			strain=NULL, strain_measured=NULL, trimp=NULL, zone_minutes=NULL, model_version=NULL
-			WHERE user_id=$1 AND id=$2 AND source=$5`, userID, workoutID, load, sessionID, model.SessionSource)
-		return err
+		observation := MovedWorkout{ID: workoutID}
+		err = q.QueryRow(ctx, `UPDATE workouts SET muscular_load=$3, session_id=$4
+			WHERE user_id=$1 AND id=$2 AND source=$5
+			RETURNING start_at,end_at,strain,strain_measured,trimp,zone_minutes::text,model_version`,
+			userID, workoutID, load, sessionID, model.SessionSource).Scan(&observation.start, &observation.end,
+			&observation.strain, &observation.measured, &observation.trimp, &observation.zones, &observation.version)
+		if err != nil {
+			return nil, err
+		}
+		return &observation, nil
 	case !errors.Is(err, pgx.ErrNoRows):
-		return err
+		return nil, err
 	}
 	_, err = q.Exec(ctx, `INSERT INTO workouts (user_id, id, activity, start_at, end_at, source, session_id, muscular_load)
 		VALUES ($1,$2,'strength',$3,$4,$5,$6,$7)`, userID, workoutID, start, end, model.SessionSource, sessionID, load)
-	return err
+	return nil, err
+}
+
+// A delayed daily write can clear only the score observed at the move.
+func resetWorkoutLoads(ctx context.Context, tx pgx.Tx, user uuid.UUID, moved []MovedWorkout, loads []WorkoutLoad) error {
+	replaced := make(map[uuid.UUID]bool, len(loads))
+	for _, load := range loads {
+		replaced[load.ID] = true
+	}
+	for _, w := range moved {
+		if replaced[w.ID] {
+			continue
+		}
+		_, err := tx.Exec(ctx, `UPDATE workouts SET strain=NULL, strain_measured=NULL, trimp=NULL,
+			zone_minutes=NULL, model_version=NULL WHERE user_id=$1 AND id=$2 AND source=$3
+			AND (start_at,end_at,strain,strain_measured,trimp,zone_minutes,model_version) IS NOT DISTINCT FROM
+			    ($4::timestamptz,$5::timestamptz,$6::float8,$7::boolean,$8::float8,$9::jsonb,$10::text)`,
+			user, w.ID, model.SessionSource, w.start, w.end, w.strain, w.measured, w.trimp, w.zones, w.version)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // ReleaseSessionWorkouts undoes stale attachments after a day's pass: a
@@ -1055,7 +1104,7 @@ func ensureSessionWorkout(ctx context.Context, q execQueryer, userID, workoutID,
 // lock and ordered workout locks come before the rating moves.
 func (s *Store) ReleaseSessionWorkouts(ctx context.Context, userID uuid.UUID, daySessions []uuid.UUID, chosen, previous map[uuid.UUID]uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		keep, err := lockSessionWorkouts(ctx, tx, userID, daySessions, chosen)
+		keep, err := lockSessionWorkouts(ctx, tx, userID, nil, daySessions, chosen)
 		if err != nil {
 			return err
 		}
@@ -1069,9 +1118,18 @@ const staleSessionWorkout = `session_id IS NOT NULL AND (
 
 // lockSessionWorkouts starts a pass by locking the account, then the existing
 // workouts the pass can attach to, release, or move a rating onto.
-func lockSessionWorkouts(ctx context.Context, tx pgx.Tx, userID uuid.UUID, daySessions []uuid.UUID, chosen map[uuid.UUID]uuid.UUID) ([]uuid.UUID, error) {
+func lockSessionWorkouts(ctx context.Context, tx pgx.Tx, userID uuid.UUID, grant *model.Consent, daySessions []uuid.UUID, chosen map[uuid.UUID]uuid.UUID) ([]uuid.UUID, error) {
 	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 		return nil, err
+	}
+	if grant != nil {
+		current, err := currentConsent(ctx, tx, userID)
+		if err != nil {
+			return nil, err
+		}
+		if !sameGrant(current, grant) {
+			return nil, ErrConsentChanged
+		}
 	}
 	keep := make([]uuid.UUID, 0, len(chosen))
 	for _, w := range chosen {

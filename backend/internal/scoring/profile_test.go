@@ -240,3 +240,27 @@ func TestEnginePolicyRollbackRescoresWithoutProfileSex(t *testing.T) {
 		t.Error("fixture did not exercise sex weighting when the draft was in force")
 	}
 }
+
+func TestStrainSexGrantForPersistence(t *testing.T) {
+	const naming, older = "2026-12-17", "2026-12-08"
+	for _, tc := range []struct {
+		serving, granted, sex string
+		weighted              bool
+	}{
+		{naming, naming, "female", true},
+		{naming, naming, "male", true},
+		{naming, naming, "unspecified", false},
+		{naming, older, "female", false},
+		{older, naming, "female", false},
+		{naming, "", "female", false},
+	} {
+		u := model.User{Sex: &tc.sex}
+		if tc.granted != "" {
+			u.Consent = &model.Consent{ID: 8, PolicyVersion: tc.granted}
+		}
+		sex, grant := strainSexForScore(u, tc.serving)
+		if tc.weighted && (sex != u.Sex || grant != u.Consent) || !tc.weighted && (sex != nil || grant != nil) {
+			t.Errorf("serving %s, grant %s, sex %s: expected weighted %t", tc.serving, tc.granted, tc.sex, tc.weighted)
+		}
+	}
+}

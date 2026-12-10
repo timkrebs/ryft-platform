@@ -32,9 +32,12 @@ type dayScore struct {
 	steps, kcal, restingKcal *int
 	// activeGrant is the consent strain.active was computed under (activeGrant); nil: not computed.
 	activeGrant *model.Consent
-	// heartZoneGrant is the consent the two D334 keys were computed under (heartZoneGrant: it names RYFT Age and the
+	// heartZoneGrant is the consent the two D334 keys were computed under (heartZoneGrants: it names RYFT Age and the
 	// birth year passes model.RyftAgeAdult for the day); nil: not computed, the keys are absent.
 	heartZoneGrant *model.Consent
+	heartZoneKeep  *model.Consent // outside the computation window
+	admissionGrant *model.Consent // health-processing grant required by enforced admission
+	strainSexGrant *model.Consent // the grant for sex-specific Banister coefficients; nil for midpoint
 	// restingGrant is the consent restingKcal was computed under (restingGrant); nil: not computed.
 	restingGrant *model.Consent
 }
@@ -266,11 +269,12 @@ type strainDay struct {
 	workouts           []model.Workout // hidden duplicates included
 	// hrWorkouts are the workouts, of this date or reaching into it from the day
 	// before, whose window hr's curve covers (HRCoveredWorkouts, D321).
-	hrWorkouts []uuid.UUID
+	hrWorkouts   []uuid.UUID
+	workoutLoads []store.WorkoutLoad
 }
 
 // strain scores the day's heart rate, decides its cross-source duplicates,
-// scores its strength sessions and stores every workout's load, in that order.
+// scores its strength sessions and computes every workout's load, in that order.
 // Active time only when granted (p.activeGrant != nil): otherwise it stays nil. The heart-zone minutes and
 // hr_minutes_awake (D334) only under p.heartZoneGrant, from the same points, rhr and maxHR as Strain.
 func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d time.Time, rhr, maxHR float64, sex *string, p *dayScore) (strainDay, error) {
@@ -292,7 +296,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 		return out, fmt.Errorf("workout duplicates: %w", err)
 	}
 	// Strength sessions next: they may create the workouts the loop below scores.
-	if out.strength, err = e.strength(ctx, userID, dayStart, dayEnd); err != nil {
+	if out.strength, err = e.strength(ctx, userID, dayStart, dayEnd, p.admissionGrant); err != nil {
 		return out, fmt.Errorf("strength: %w", err)
 	}
 	// Every workout of the day, hidden duplicates included: each keeps a load
@@ -326,13 +330,15 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 		return out, err
 	}
 	out.hrWorkouts = HRCoveredWorkouts(hr, append(before, out.workouts...))
-	if err := e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR, sex); err != nil {
+	if out.workoutLoads, err = e.workoutLoads(ctx, userID, out.workouts, rhr, maxHR, sex); err != nil {
 		return out, err
 	}
-	return out, e.crossingLoads(ctx, userID, day, d, before, maxHR, sex)
+	crossing, err := e.crossingLoads(ctx, userID, day, d, before, maxHR, sex)
+	out.workoutLoads = append(out.workoutLoads, crossing...)
+	return out, err
 }
 
-// crossingLoads stores again the load of the day before's workouts whose
+// crossingLoads recomputes the load of the day before's workouts whose
 // window reaches past this date's midnight (WorkoutWindowEnd after it). A
 // sample added or deleted after midnight rescores this date only (ingest
 // touches a sample's own date), and the training load's fallback adds a
@@ -341,7 +347,7 @@ func (e *Engine) strain(ctx context.Context, userID uuid.UUID, day string, d tim
 // its stored load instead of the average heart rate's. Each workout keeps the
 // resting HR of its own start date (strainRHROn), so the number is the one
 // that date's rollup stores, whichever of the two is scored last.
-func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string, d time.Time, before []model.Workout, maxHR float64, sex *string) error {
+func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string, d time.Time, before []model.Workout, maxHR float64, sex *string) ([]store.WorkoutLoad, error) {
 	dayStart, _ := localDay(d)
 	var crossing []model.Workout
 	for _, w := range before {
@@ -350,17 +356,18 @@ func (e *Engine) crossingLoads(ctx context.Context, userID uuid.UUID, day string
 		}
 	}
 	if len(crossing) == 0 {
-		return nil
+		return nil, nil
 	}
 	rhr, err := e.strainRHROn(ctx, userID, addDays(day, -1), scoringDayOffset(d, -1))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	return e.workoutLoads(ctx, userID, crossing, rhr, maxHR, sex)
 }
 
-// workoutLoads stores each workout's load (workoutLoad) with its strain.
-func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64, sex *string) error {
+// workoutLoads prepares the loads to be written in the daily score transaction.
+func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []model.Workout, rhr, maxHR float64, sex *string) ([]store.WorkoutLoad, error) {
+	var loads []store.WorkoutLoad
 	for _, w := range workouts {
 		// Each workout loads its own window rather than filtering the day's
 		// samples (D22): a 23:20–00:40 run must count its minutes after midnight too,
@@ -369,15 +376,13 @@ func (e *Engine) workoutLoads(ctx context.Context, userID uuid.UUID, workouts []
 		from, to := SampleWindow(w.Start, WorkoutWindowEnd(w))
 		around, err := e.st.SamplesBetween(ctx, userID, model.SampleHeartRate, from, to)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		load, measured := workoutLoadMeasured(w, around, rhr, maxHR, sex)
-		if err := e.st.SetWorkoutLoad(ctx, userID, w.ID, strainOf(load, w), load.TRIMP, load.ZoneMinutes, ModelVersion,
-			measured || loadFromSession(w)); err != nil {
-			return err
-		}
+		loads = append(loads, store.WorkoutLoad{ID: w.ID, Strain: strainOf(load, w), TRIMP: load.TRIMP,
+			Zones: load.ZoneMinutes, Measured: measured || loadFromSession(w)})
 	}
-	return nil
+	return loads, nil
 }
 
 // workoutLoad is a workout's load from the heart-rate samples around it (cut
@@ -590,6 +595,8 @@ func scoreRow(p dayScore) store.ScoreRow {
 		row.StrengthMin, row.VolumeKG = &minutes, &volume
 	}
 	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load,
+		WorkoutLoads: p.strain.workoutLoads, ResetWorkoutLoads: p.strain.strength.movedWorkouts,
+		AdmissionGrant: p.admissionGrant, StrainSexGrant: p.strainSexGrant, HeartZoneKeep: p.heartZoneKeep,
 		HRWorkouts: p.strain.hrWorkouts, ActiveGrant: p.activeGrant, HeartZoneGrant: p.heartZoneGrant, RestingGrant: p.restingGrant}
 }
 
@@ -598,7 +605,7 @@ func scoreRow(p dayScore) store.ScoreRow {
 func (e *Engine) persist(ctx context.Context, userID uuid.UUID, p dayScore) (bool, error) {
 	row := scoreRow(p)
 	// One local today for the coach marker the write stores and the push below (D379).
-	today := time.Now().In(p.loc).Format(dayLayout)
+	today := e.st.ScoringNow().In(p.loc).Format(dayLayout)
 	row.LocalToday = today
 	written, err := e.st.UpsertDailyScore(ctx, userID, row)
 	if err != nil {

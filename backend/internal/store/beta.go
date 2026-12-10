@@ -144,40 +144,44 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 // a grant read before this withdrawal is refused (D319).
 func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
-			return err
-		}
-		revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
-			WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
-		if err != nil {
-			return err
-		}
-		// D336: the weekly RYFT Age rows and the two per-day heart-zone keys are derived data that a 403 would hide
-		// from the user, so a withdrawal erases them in the same transaction (the two exceptions to "a withdrawal
-		// deletes nothing").
-		if err := eraseRyftAge(ctx, tx, userID); err != nil {
-			return err
-		}
-		for _, query := range []string{
-			`DELETE FROM coach_decisions WHERE user_id=$1`,
-			`DELETE FROM coach_decision_pending WHERE user_id=$1`,
-			`DELETE FROM notifications_sent WHERE user_id=$1 AND category='COACH_GUARDRAIL'`,
-			`DELETE FROM coach_guardrail_periods WHERE user_id=$1`, // the period's state goes with its claim (D380)
-		} {
-			if _, err := tx.Exec(ctx, query, userID); err != nil {
-				return statusStoreError{err}
-			}
-		}
-		if _, err := tx.Exec(ctx, bumpConsentRev, userID); err != nil {
-			return err
-		}
-		// With no grant to update, the withdrawal trigger cannot erase a
-		// legacy draft that survived an earlier withdrawal.
-		if revoked.RowsAffected() == 0 {
-			return eraseRecognition(ctx, tx, userID)
-		}
-		return nil
+		return revokeConsent(ctx, tx, userID)
 	})
+}
+
+func revokeConsent(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
+		return err
+	}
+	revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
+		WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
+	if err != nil {
+		return err
+	}
+	// D336: the weekly RYFT Age rows and the two per-day heart-zone keys are derived data that a 403 would hide
+	// from the user, so a withdrawal erases them in the same transaction (the two exceptions to "a withdrawal
+	// deletes nothing").
+	if err := eraseRyftAge(ctx, tx, userID); err != nil {
+		return err
+	}
+	for _, query := range []string{
+		`DELETE FROM coach_decisions WHERE user_id=$1`,
+		`DELETE FROM coach_decision_pending WHERE user_id=$1`,
+		`DELETE FROM notifications_sent WHERE user_id=$1 AND category='COACH_GUARDRAIL'`,
+		`DELETE FROM coach_guardrail_periods WHERE user_id=$1`, // the period's state goes with its claim (D380)
+	} {
+		if _, err := tx.Exec(ctx, query, userID); err != nil {
+			return statusStoreError{err}
+		}
+	}
+	if _, err := tx.Exec(ctx, bumpConsentRev, userID); err != nil {
+		return err
+	}
+	// With no grant to update, the withdrawal trigger cannot erase a
+	// legacy draft that survived an earlier withdrawal.
+	if revoked.RowsAffected() == 0 {
+		return eraseRecognition(ctx, tx, userID)
+	}
+	return nil
 }
 
 // inviteAlphabet has no 0/O, 1/I/L: codes are read aloud and typed on a phone.

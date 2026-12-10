@@ -61,7 +61,7 @@ func TestSessionPassRollsBackAndRetries(t *testing.T) {
 	boom := errors.New("injected")
 	sessionPassFault = func() error { return boom }
 	t.Cleanup(func() { sessionPassFault = nil })
-	if err := scoring.ApplySessionPass(ctx, u, atts, previous); !errors.Is(err, boom) {
+	if _, err := scoring.ApplySessionPass(ctx, u, nil, atts, previous); !errors.Is(err, boom) {
 		t.Fatalf("the pass: %v, want the injected failure", err)
 	}
 	// Nothing happened: the pointers, the attachments, B's own workout and the ratings are as they were.
@@ -87,7 +87,7 @@ func TestSessionPassRollsBackAndRetries(t *testing.T) {
 	// The retry, twice (the pass is idempotent): each rating on its session's workout.
 	sessionPassFault = nil
 	for i := 1; i <= 2; i++ {
-		if err := scoring.ApplySessionPass(ctx, u, atts, previous); err != nil {
+		if _, err := scoring.ApplySessionPass(ctx, u, nil, atts, previous); err != nil {
 			t.Fatalf("retry %d: %v", i, err)
 		}
 		if got, want := ratings(t, pool, u), map[uuid.UUID]float64{hk2: 8, ownB: 5}; !maps.Equal(got, want) {
@@ -139,7 +139,7 @@ func TestSessionPassSwapKeepsBothRatings(t *testing.T) {
 	rate(t, pool, u, hk1, 8)
 	rate(t, pool, u, hk2, 5)
 	atts := []SessionAttachment{{SessionID: a, WorkoutID: hk2}, {SessionID: b, WorkoutID: hk1}}
-	if err := scoring.ApplySessionPass(ctx, u, atts, map[uuid.UUID]uuid.UUID{a: hk1, b: hk2}); err != nil {
+	if _, err := scoring.ApplySessionPass(ctx, u, nil, atts, map[uuid.UUID]uuid.UUID{a: hk1, b: hk2}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := ratings(t, pool, u), map[uuid.UUID]float64{hk1: 8, hk2: 5}; !maps.Equal(got, want) {
@@ -171,5 +171,128 @@ func TestEnsureSessionWorkoutTimesNeedTheCompletedSession(t *testing.T) {
 	var end string
 	if err := pool.QueryRow(ctx, `SELECT to_char(end_at AT TIME ZONE 'UTC', 'HH24:MI') FROM workouts WHERE user_id=$1 AND id=$2`, u, own).Scan(&end); err != nil || end != "18:00" {
 		t.Fatalf("end %q %v", end, err)
+	}
+}
+
+func TestSessionPassWaitsForUncommittedWithdrawal(t *testing.T) {
+	st, pool := testStore(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	user := consentUser(t, st, true)
+	profile, _, err := st.GetUser(ctx, user)
+	if err != nil || profile.Consent == nil {
+		t.Fatalf("read admitting grant: %v", err)
+	}
+	session := uuid.New()
+	at := utc("2026-12-07T17:00:00Z")
+	workout := seedWorkout(t, pool, user, seedW{source: "Watch", start: at})
+	if _, err := pool.Exec(ctx, `INSERT INTO sessions(user_id,id,started_at,ended_at,status,workout_id,strain,muscular_trimp,volume_kg)
+		VALUES($1,$2,$3,$4,'completed',$5,5,20,400)`, user, session, at, at.Add(time.Hour), workout); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE workouts SET muscular_load=20, session_id=$3 WHERE user_id=$1 AND id=$2`,
+		user, workout, session); err != nil {
+		t.Fatal(err)
+	}
+	worker := advisoryWaiterStore(t, pool)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := revokeConsent(ctx, tx, user); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := worker.ApplySessionPass(ctx, user, profile.Consent, []SessionAttachment{{
+			SessionID: session, WorkoutID: workout, Strain: 8, TRIMP: 30, VolumeKG: 900,
+		}}, map[uuid.UUID]uuid.UUID{session: workout})
+		done <- err
+	}()
+	waitForAdvisoryWaiter(t, ctx, pool, user, done, "session pass returned before withdrawal committed")
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrConsentChanged) {
+		t.Errorf("session pass after withdrawal: got %v, want ErrConsentChanged", err)
+	}
+	if countRows(t, pool, `SELECT count(*) FROM sessions s JOIN workouts w ON w.user_id=s.user_id AND w.id=s.workout_id
+		WHERE s.user_id=$1 AND s.id=$2 AND w.id=$3 AND w.session_id=s.id AND w.muscular_load=20
+		AND s.strain=5 AND s.muscular_trimp=20 AND s.volume_kg=400`, user, session, workout) != 1 {
+		t.Fatal("withdrawal changed the previously scored session or workout")
+	}
+}
+
+func TestMovedWorkoutResetChecksObservedScore(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := t.Context()
+	scorer := New(dupRolePool(t, pool, "ryft_scoring"))
+	monday := utc("2026-12-07T17:00:00Z")
+	version := "2026.12.3"
+	for _, change := range []string{"unchanged", "new load", "Tuesday session and load"} {
+		t.Run(change, func(t *testing.T) {
+			user := applyUser(t, st)
+			session := uuid.New()
+			workout := train.SessionWorkoutID(user, session)
+			end := monday.Add(time.Hour)
+			if _, err := pool.Exec(ctx, `INSERT INTO sessions(user_id,id,started_at,ended_at,status)
+				VALUES($1,$2,$3,$4,'completed')`, user, session, monday, end); err != nil {
+				t.Fatal(err)
+			}
+			if err := scorer.EnsureSessionWorkout(ctx, user, workout, session, monday, end, 20); err != nil {
+				t.Fatal(err)
+			}
+			score := func(day time.Time, strain float64, moved []MovedWorkout) {
+				t.Helper()
+				row := ScoreRow{DailyScore: model.DailyScore{Day: day.Format(time.DateOnly), ModelVersion: &version},
+					ResetWorkoutLoads: moved, WorkoutLoads: []WorkoutLoad{{ID: workout, Strain: strain, TRIMP: strain * 5, Measured: true, Zones: [5]float64{strain}}}}
+				if _, err := scorer.UpsertDailyScore(ctx, user, row); err != nil {
+					t.Fatal(err)
+				}
+			}
+			move := func(start, end time.Time) []MovedWorkout {
+				t.Helper()
+				if _, err := pool.Exec(ctx, `UPDATE sessions SET started_at=$3, ended_at=$4 WHERE user_id=$1 AND id=$2`,
+					user, session, start, end); err != nil {
+					t.Fatal(err)
+				}
+				moved, err := scorer.ApplySessionPass(ctx, user, nil, []SessionAttachment{{
+					SessionID: session, WorkoutID: workout, Own: true, Start: start, End: end, TRIMP: 20,
+				}}, map[uuid.UUID]uuid.UUID{session: workout})
+				if err != nil || len(moved) != 1 || moved[0].ID != workout {
+					t.Fatalf("expected one moved workout: %v", err)
+				}
+				return moved
+			}
+			score(monday, 4, nil)
+			// A legacy scored workout can have NULL provenance. It still matches itself.
+			if _, err := pool.Exec(ctx, `UPDATE workouts SET strain_measured=NULL WHERE user_id=$1 AND id=$2`, user, workout); err != nil {
+				t.Fatal(err)
+			}
+			stale := move(monday, end.Add(-time.Minute))
+			switch change {
+			case "Tuesday session and load":
+				tuesday := monday.AddDate(0, 0, 1)
+				moved := move(tuesday, tuesday.Add(time.Hour))
+				score(tuesday, 8, moved)
+			case "new load":
+				score(monday, 8, nil)
+			}
+			row := ScoreRow{DailyScore: model.DailyScore{Day: monday.Format(time.DateOnly), ModelVersion: &version}, ResetWorkoutLoads: stale}
+			if _, err := scorer.UpsertDailyScore(ctx, user, row); err != nil {
+				t.Fatal(err)
+			}
+			if change == "unchanged" {
+				if countRows(t, pool, `SELECT count(*) FROM workouts WHERE user_id=$1 AND id=$2 AND
+					(strain,strain_measured,trimp,zone_minutes,model_version) IS NULL`, user, workout) != 1 {
+					t.Fatal("unchanged moved workout kept its old load")
+				}
+			} else if countRows(t, pool, `SELECT count(*) FROM workouts WHERE user_id=$1 AND id=$2
+				AND strain=8 AND strain_measured AND trimp=40 AND zone_minutes='[8,0,0,0,0]'::jsonb AND model_version=$3`,
+				user, workout, version) != 1 {
+				t.Fatal("stale Monday reset erased the newer workout score")
+			}
+		})
 	}
 }

@@ -351,10 +351,24 @@ computed when the day is scored (`scoring.heartZoneMinutes`, `heart_zone.go`), i
   minutes) from a quiet day. RYFT Age calls a day **heart-rate covered** at ≥ 300 and the component
   `limited` when fewer than half of days with a value are covered (a RYFT heuristic, D334; it moves a label only).
 
+**Lookback at scoring time (D432).** Both keys can be computed for local today and the preceding
+400 calendar dates, including day 400. Scoring checks the local date under the account lock shared with
+timezone changes. A pass that found no usable heart rate clears both keys if it writes on day 400.
+If local midnight moves the write to day 401, it retains eligible stored values, even when the pass
+computed neither key. A rescore outside the window can retain values only from a row already scored by
+model 2026.12.3 or later. This is the RYFT Age reader's floor for the resting-heart-rate fallback used in
+zone minutes. The naming grant must still match, the birth year must qualify for the scored day and the
+row must have been computed at or after the last withdrawal. Below the model floor, an out-of-window
+rescore drops both keys.
+Withdrawal, a disqualifying birth-year change and account deletion erase the values.
+The 455-date rescore still supplies the other inputs
+for RYFT Age (D339). Its weekly average excludes dates without these keys. With fewer than four counted
+days with a zone value, the component is `missing` and has no value.
+
 **The storage gate (D336, review S-B1):** both keys are written to `daily_scores.details` only when the day's pass
 holds a current consent to a version in `model.NamesRyftAge` **and** the account has a birth year with
 `model.RyftAgeAdult(year(day), birth_year)`, i.e. `year(day) − birth_year ≥ 19` by the day's local calendar year
-(`scoring.heartZoneGrant`, `TestHeartZoneGrantAdultRule`: born 2008, no key through 2026-12-31, keys from 2027-01-01).
+(`scoring.heartZoneGrants`, `TestHeartZoneGrantAdultRule`: born 2008, no key through 2026-12-31, keys from 2027-01-01).
 The grant travels with the row (`store.ScoreRow.HeartZoneGrant`); `UpsertDailyScore` rechecks the grant and the birth
 year under `lockApply`, as `active_min`. A day also needs heart-rate data. The API reads
 the keys only from model 2026.12.1 or later, RYFT Age only from 2026.12.3 (`ryftage.FirstZoneModel`, whose resting-HR
@@ -706,13 +720,22 @@ import skips a file workout that overlaps a session logged in RYFT (it has them 
 
 Strain credits effective intensity `i = max(0, HRR − 0.25) / 0.75`. Each minute at that intensity
 adds `i × a × exp(b × i)` to TRIMP. The day and workout paths use the shared Banister coefficients
-`a / b`: 0.64 / 1.92 for male and 0.86 / 1.67 for female. The profile's `sex` counts only while the
-account's current consent is to a policy version that names sex for strain (`model.NamesSexInStrain`; a withdrawn
-consent reads as not naming). That list is empty today, so **every account is scored at the midpoint** 0.75 / 1.795
-until a privacy policy version names sex for strain; the profile-body consent (`model.NamesProfileBody`, D310)
-does not open it. The midpoint also applies when the profile sex is unspecified, absent or unrecognised. The
-midpoint is RYFT's choice. When a policy version is added to the list, a rescore moves the accounts consenting to
-it to their curve. The conversion `21 × (1 − exp(−TRIMP / 80))` retains its existing scale.
+`a / b`: 0.64 / 1.92 for male and 0.86 / 1.67 for female. Both the serving policy and the account's
+health-processing consent must name sex for Strain (`model.NamesSexInStrain`, D310). Privacy 2026-12-17 is the first such version
+(D432). Other grants and an unspecified, absent or unrecognised sex use the midpoint, 0.75 / 1.795.
+
+With `CONSENT_ENFORCE=on`, both the Train session pass and the daily write recheck the grant that
+admitted the day, including midpoint Strain and days without workouts. Train checks under the account
+apply lock before changing session loads, attaching workouts, moving ratings or releasing attachments.
+Sex-specific Strain also rechecks its grant at the daily write in every mode. A withdrawal or replacement
+that wins the account lock rejects the corresponding transaction with `ErrConsentChanged`. Redelivery
+reads consent again. The daily score and workout loads commit together, including crossing workouts.
+When a Train-owned workout follows an edited session, the session pass records its new start and end and
+its five stored load fields. If the daily write has no replacement for that workout, it clears the old
+load only while both times and all five fields still match. A difference in any field skips the reset.
+A score committed before withdrawal retains its Strain.
+
+The conversion `21 × (1 − exp(−TRIMP / 80))` retains its existing scale.
 
 | Example (resting HR 60, max HR 190) | Male Strain | Female Strain | Midpoint Strain |
 | --- | ---: | ---: | ---: |
@@ -1219,8 +1242,7 @@ heart rate (no heart-rate reserve: no TRIMP) nor power (no TSS) counts on the TR
 D293): Banister's TRIMP with `r = RPE / 10` in place of the heart-rate-reserve fraction,
 `minutes × r × a × e^(b·r)`, with the heart-rate path's constants for the sex (Banister 1991: 0.64/1.92 male,
 0.86/1.67 female; RYFT's midpoint of 0.75/1.795 otherwise, and also without a consent to a policy version that
-names sex for strain, `model.NamesSexInStrain`, empty today, so the midpoint for every account for now; read at
-once, see **Heart-rate strain**). Reading RPE × 10 as the reserve percentage is a **RYFT
+names sex for strain and a serving policy that names it, as described in **Heart-rate strain**). Reading RPE × 10 as the reserve percentage is a **RYFT
 heuristic**. A flat AU → TRIMP factor was rejected: TRIMP per AU is `0.075·e^(0.1795·RPE)` with the default
 constants (0.13 at RPE 3, 0.32 at 8), so one factor overstates easy sessions up to 2.3×.
 
