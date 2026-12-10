@@ -1110,24 +1110,38 @@ still served as shown (D375).
 
 **Sex use on frozen estimates** (D375, D432). Coaching 1.3.0 records `sex_adjusted: true` in
 `daily_energy_states.plan` when a capture uses a male or female profile. The mark covers `tdee_kcal`,
-`projected_kcal` and the saved plans. Re-capture preserves an existing mark. A new neutral row omits the key.
+`projected_kcal` and the saved plans of that capture only. A re-capture sets or omits the key by its own walk and
+does not inherit it from the row it replaces. A new neutral row omits the key.
 
 A walk can use the profile sex only when `model.NamesSexInCoaching` names both the serving policy and the current
 grant. A missing or withdrawn grant, an unnamed version on either side, or an unspecified profile gives a neutral
-walk. It skips marked rows in both expenditure seed lookups and falls back to the latest eligible row or the prior.
-An unmarked row from a seeding model version can seed either walk. Historical display still serves the saved plans.
+walk. Historical display still serves the saved plans as captured.
 
-- The daily brief takes its fuel reference from an eligible frozen row. A marked row gives a neutral computation
-  a reference of zero, including on sick days. That day cannot open the fuel gate.
-- Only projections from `seedingModelVersions` (1.2.0 and 1.3.0) count in the weight residual. Older projections
-  may reflect profile sex even without a mark.
-- Calibration evaluates day Y during the capture of Y+1. A neutral tuning skips a residual if either day's frozen
-  row is marked. A missing row carries no mark. A walk using the profile sex can use all residuals.
-- The capture on `last_calibrated + 1` identifies the stored energy coefficients. If it is marked, a neutral walk
-  starts with GME 0.239 and tissue density 7700 kcal/kg. Its capture and tuning use those same values. A later
-  neutral walk can reuse coefficients learned by an unmarked capture.
-- For a neutral N2R calculation, a marked plan supplies no target. The day's budget and the EPA/DHA history use
-  the goal and workouts, as on a day without a coaching plan.
+**Known neutral provenance.** On a neutral walk, a stored row, plan, residual or coefficient may change what the walk
+computes only when it carries no sex-use mark and its version is coaching 1.2.0 or 1.3.0
+(`seedingModelVersions`). Rows before 1.2.0 may be shaped by the sex and carry no mark, so they are never neutral.
+Deriving a new target, gate, card, residual or coefficient from anything else is out. A walk that uses the sex may
+use everything. One rule (`knownNeutral`, `mayInform`) serves every reader:
+
+- Both expenditure seed lookups and the weight residual's forecasts. A forecast also needs a seeding version on
+  either kind of walk.
+- The daily brief's fuel reference. A row without known neutral provenance gives a neutral computation a reference of
+  zero, including on sick days. That day cannot open the fuel gate.
+- The N2R target and its EPA/DHA history, and the guidance cards and fuel targets (the after-midnight guidance reads
+  yesterday's saved plan). A plan without known neutral provenance supplies no target, no card and no fuel target,
+  and a previous plan of that kind counts as none. The day's budget uses the goal and workouts, as on a day without a
+  coaching plan. The saved plan is still shown.
+- Residuals. The capture of Y+1 records the residual of day Y as `plan.residual` on its own row: `neutral` when every
+  forecast it used has known neutral provenance and so has the density, else `sex_adjusted`. A neutral tuning reads
+  a residual only when that key says `neutral`. A residual without the key (legacy) counts only when its inputs
+  verify: the evaluation's version and every frozen row from Y−13 to Y+1 that exists have known neutral provenance
+  and the default coefficients (GME 0.239, density 7700). A walk that uses the sex reads all residuals.
+- Coefficients. The capture that tunes (it sets `last_calibrated = Y` on the row of Y+1) records the provenance of
+  GME and density as `plan.calibration`: unchanged coefficients keep their input's provenance, moved ones are
+  `sex_adjusted` when the walk used the sex, else `neutral`. A re-capture keeps the key and does not tune again. The
+  stored coefficients have known neutral provenance when nothing was ever tuned or the key on the row of
+  `last_calibrated + 1` says `neutral`. A neutral walk with any other coefficients, legacy ones included, plans,
+  captures and tunes with GME 0.239 and density 7700.
 
 1. Maintenance `M = Base + 0.72 × NetExercise`. Base is the estimated expenditure without the exercise contribution.
    Until a workout is measured on the day, `NetExercise` is the planned session's projected exercise, from before

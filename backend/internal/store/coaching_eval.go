@@ -90,13 +90,14 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		// gate, are the same whatever the status; a reader picks the variant per date (frozenPlan). The evaluation's
 		// adherence is therefore measured against the status-independent plan.
 		protectiveOff := state.Protective
-		// The row records whether its estimate used the profile sex (loadCoaching under the grant's
-		// model.NamesSexInCoaching), so a later computation without that coverage never seeds from it (D375, D432).
-		// The live read below is the same grant in the same snapshot, so it decides the same.
+		// The row records whether its own estimate used the profile sex (loadCoaching under the grant's
+		// model.NamesSexInCoaching, or a restored plan that did), so a later computation without that coverage never
+		// seeds from it (D375, D432). The live read below is the same grant in the same snapshot, so it decides the
+		// same. The mark describes this capture's plan and forecast only: a recapture does not inherit it from the row it
+		// replaces. The provenance of the coefficients a capture tuned (plan.calibration) and of the residual it
+		// evaluated (plan.residual) are separate keys, kept or rewritten below.
 		saved := frozenPlan{CoachingPlan: state.Plan, Protective: &protectiveOff, Fit: state.Fit, ProtectiveFit: state.ProtectiveFit,
-			// A same-day retry can replace a live plan after calibration already ran.
-			// Its mark still identifies the coefficients moved by the first capture.
-			SexAdjusted: state.sexAdjusted || h.Coaching.frozen[key].sexAdjusted}
+			SexAdjusted: state.sexAdjusted}
 		on, err := recoveryOn(ctx, tx, user)
 		if err != nil {
 			return err
@@ -133,7 +134,8 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 			VALUES($1,$2::date,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12,$13)
 			ON CONFLICT(user_id,day) DO UPDATE SET goal=excluded.goal,workout_source=excluded.workout_source,sport=excluded.sport,
 			tdee_kcal=excluded.tdee_kcal,projected_kcal=excluded.projected_kcal,gme=excluded.gme,tissue_density=excluded.tissue_density,
-			plan=excluded.plan,n2r_projection=excluded.n2r_projection,captured_at=excluded.captured_at,model_version=excluded.model_version WHERE saved.captured_at<excluded.captured_at`,
+			plan=excluded.plan || jsonb_strip_nulls(jsonb_build_object('calibration',saved.plan->'calibration','residual',saved.plan->'residual')),
+			n2r_projection=excluded.n2r_projection,captured_at=excluded.captured_at,model_version=excluded.model_version WHERE saved.captured_at<excluded.captured_at`,
 			user, key, profile.Goal, state.Source, state.Sport, state.Adaptive.TDEE, state.Adaptive.Base+energy.Compensation*state.Plan.NetExercise,
 			profile.GME, profile.Density, string(data), string(b), now, coachingModelVersion)
 		if err != nil || captured.RowsAffected() == 0 {
@@ -173,6 +175,7 @@ func writeCoachingEvaluation(ctx context.Context, tx pgx.Tx, user uuid.UUID, tod
 	profile := h.Coaching.profile
 	recovery := state.Recovery.Today
 	var residual *evaluation.Residual
+	var forecastRows []frozenCoachDay // the frozen rows whose projections the residual used
 	days := h.Coaching.days
 	n := len(days)
 	if n > 14 && state.Adaptive.WeightChange != nil {
@@ -180,8 +183,10 @@ func writeCoachingEvaluation(ctx context.Context, tx pgx.Tx, user uuid.UUID, tod
 		window := days[n-15 : n-1]
 		median := energy.MedianLogged(window)
 		for _, d := range window {
-			if f := h.Coaching.forecasts[d.Date.Format(time.DateOnly)]; f > 0 && energy.CredibleIntake(d, median) {
+			key := d.Date.Format(time.DateOnly)
+			if f := h.Coaching.forecasts[key]; f > 0 && energy.CredibleIntake(d, median) {
 				forecasts = append(forecasts, evaluation.ForecastDay{Intake: *d.Intake, TDEE: f})
+				forecastRows = append(forecastRows, h.Coaching.frozen[key])
 			}
 		}
 		residual = evaluation.WeightResidual(forecasts, *state.Adaptive.WeightChange, profile.Density)
@@ -276,32 +281,150 @@ func writeCoachingEvaluation(ctx context.Context, tx pgx.Tx, user uuid.UUID, tod
 	intervention_recovered=excluded.intervention_recovered,adherence=excluded.adherence`,
 		user, yesterday, saved.goal, saved.state.Source, saved.state.Sport, bias, mape, predicted, actual, state.Adaptive.Confidence, power,
 		n2r, alc, caff, late, exposure, dose, hrv, rhr, sws, rem, probability, outcome, attributed, f.ReportedConfounder, recovered, string(data), saved.version)
-	return err
-}
-
-func tuneCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, date string, now time.Time, p coachingProfile, f model.CoachingFeedback, sexUsed bool) error {
-	rows, err := tx.Query(ctx, `SELECT energy_bias,intake_confidence,cycling_power_kcal,predicted_kg,actual_kg
-		FROM nutrition.model_evaluation_logs e
-		LEFT JOIN nutrition.daily_energy_states evaluated ON evaluated.user_id=e.user_id AND evaluated.day=e.day
-		LEFT JOIN nutrition.daily_energy_states capture ON capture.user_id=e.user_id AND capture.day=e.day+1
-		WHERE e.user_id=$1 AND e.day BETWEEN $2::date-29 AND $2::date
-		AND ($3::bool OR (evaluated.plan->'sex_adjusted' IS DISTINCT FROM 'true'::jsonb
-			AND capture.plan->'sex_adjusted' IS DISTINCT FROM 'true'::jsonb))
-		ORDER BY e.day`, user, date, sexUsed)
 	if err != nil {
 		return err
 	}
-	var evidence []evaluation.Evidence
-	for rows.Next() {
-		var e evaluation.Evidence
-		if err := rows.Scan(&e.Bias, &e.Confidence, &e.PowerKcal, &e.PredictedKG, &e.ActualKG); err != nil {
-			rows.Close()
-			return err
-		}
-		evidence = append(evidence, e)
+	// The residual's provenance goes on this capture's row, in the same transaction as the evaluation, so the row
+	// and the residual it evaluated agree: set with the residual, removed without one. (Without a frozen row for
+	// yesterday this function returned above and the upsert's kept key still describes the earlier evaluation.)
+	_, err = tx.Exec(ctx, `UPDATE nutrition.daily_energy_states
+		SET plan=CASE WHEN $3::text='' THEN plan-'residual' ELSE plan||jsonb_build_object('residual',$3::text) END
+		WHERE user_id=$1 AND day=$2::date`, user, today, residualProvenance(residual != nil, forecastRows, profile.coefficients))
+	return err
+}
+
+// residualProvenance says whether the residual of a capture may inform a computation that does not use the sex
+// (provenanceNeutral) or not (provenanceSexAdjusted), and is empty without a residual. It is neutral exactly when
+// every forecast it used has known neutral provenance (knownNeutral: no mark, a seeding version) and so has the
+// density it was computed with (coefficients). A neutral walk admits only neutral forecasts and starts from neutral
+// coefficients (loadCoaching); a walk that uses the sex can mix, and the residual then says so (D375, D432).
+func residualProvenance(has bool, forecasts []frozenCoachDay, coefficients string) string {
+	if !has {
+		return ""
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	if coefficients != provenanceNeutral {
+		return provenanceSexAdjusted
+	}
+	for _, d := range forecasts {
+		if !knownNeutral(d.version, d.sexAdjusted) {
+			return provenanceSexAdjusted
+		}
+	}
+	return provenanceNeutral
+}
+
+// capturedRow is what a frozen row says about where a residual came from: its version and sex-use mark, the
+// coefficients its capture used (the columns of the row) and the provenance of the residual it evaluated.
+type capturedRow struct {
+	version, residual string
+	marked            bool
+	gme, density      float64
+}
+
+// admitsResidual says a stored residual of day (written by the capture of the next day) may feed a tuning that does
+// not use the sex. Its capture row records the residual's provenance (plan.residual): neutral admits it, anything
+// else records the sex and excludes it. A legacy residual (its capture row has no key, or there is no row) is
+// admitted only when its inputs verify: the evaluation row's version and every frozen row of the 14 forecast days
+// (day-13 to day, writeCoachingEvaluation's window days[n-15:n-1]) and of the capture row (day+1) that exists have
+// known neutral provenance and the default coefficients (a legacy row's coefficients may be tuned, so unknown). A
+// walk that uses the sex reads every residual and does not call this (D375, D432).
+func admitsResidual(day, version string, rows map[string]capturedRow) bool {
+	switch rows[addCivilDays(day, 1)].residual {
+	case provenanceNeutral:
+		return true
+	case "":
+	default:
+		return false
+	}
+	if !slices.Contains(seedingModelVersions, version) {
+		return false
+	}
+	for offset := -13; offset <= 1; offset++ {
+		r, ok := rows[addCivilDays(day, offset)]
+		if ok && (!knownNeutral(r.version, r.marked) || r.gme != energy.DefaultGME || r.density != energy.DefaultTissueDensity) {
+			return false
+		}
+	}
+	return true
+}
+
+// calibrationEvidence reads the 30 days of stored residuals up to date for a tuning. A walk that does not use the
+// sex gets only those that admitsResidual.
+func calibrationEvidence(ctx context.Context, tx pgx.Tx, user uuid.UUID, date string, sexUsed bool) ([]evaluation.Evidence, error) {
+	rows, err := tx.Query(ctx, `SELECT day::text,model_version,energy_bias,intake_confidence,cycling_power_kcal,predicted_kg,actual_kg
+		FROM nutrition.model_evaluation_logs WHERE user_id=$1 AND day BETWEEN $2::date-29 AND $2::date ORDER BY day`, user, date)
+	if err != nil {
+		return nil, err
+	}
+	type logged struct {
+		day, version string
+		evidence     evaluation.Evidence
+	}
+	all, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (logged, error) {
+		var l logged
+		e := &l.evidence
+		err := row.Scan(&l.day, &l.version, &e.Bias, &e.Confidence, &e.PowerKcal, &e.PredictedKG, &e.ActualKG)
+		return l, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	var captures map[string]capturedRow
+	if !sexUsed {
+		// The forecast window of the oldest residual starts 13 days before it; the newest one's capture row is date + 1.
+		if captures, err = readCapturedRows(ctx, tx, user, addCivilDays(date, -42), addCivilDays(date, 1)); err != nil {
+			return nil, err
+		}
+	}
+	var evidence []evaluation.Evidence
+	for _, l := range all {
+		if sexUsed || admitsResidual(l.day, l.version, captures) {
+			evidence = append(evidence, l.evidence)
+		}
+	}
+	return evidence, nil
+}
+
+func readCapturedRows(ctx context.Context, tx pgx.Tx, user uuid.UUID, from, to string) (map[string]capturedRow, error) {
+	rows, err := tx.Query(ctx, `SELECT day::text,model_version,coalesce(plan->>'residual',''),
+		coalesce(plan @> '{"sex_adjusted":true}'::jsonb,false),gme,tissue_density
+		FROM nutrition.daily_energy_states WHERE user_id=$1 AND day BETWEEN $2::date AND $3::date`, user, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]capturedRow{}
+	for rows.Next() {
+		var day string
+		var r capturedRow
+		if err := rows.Scan(&day, &r.version, &r.residual, &r.marked, &r.gme, &r.density); err != nil {
+			return nil, err
+		}
+		out[day] = r
+	}
+	return out, rows.Err()
+}
+
+// calibrationProvenance is the provenance of the coefficients a tuning leaves: the input's when it did not move
+// them (empty stays unknown), and when it did, sex-adjusted for a walk that uses the sex, else neutral. A walk that
+// does not use the sex starts from neutral coefficients (loadCoaching) and read only neutral residuals
+// (admitsResidual), so its use of the sex is the whole question (D375, D432).
+func calibrationProvenance(input string, moved, sexUsed bool) string {
+	switch {
+	case !moved:
+		return input
+	case sexUsed:
+		return provenanceSexAdjusted
+	}
+	return provenanceNeutral
+}
+
+// tuneCoaching moves the individual coefficients and records on the row of the capture that tuned (date + 1, written
+// in the same transaction) whether they may inform a computation that does not use the sex (plan.calibration; a
+// recapture of that row keeps it). p holds the coefficients the walk used.
+func tuneCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, date string, now time.Time, p coachingProfile, f model.CoachingFeedback, sexUsed bool) error {
+	evidence, err := calibrationEvidence(ctx, tx, user, date, sexUsed)
+	if err != nil {
 		return err
 	}
 	transition := p.switched != nil && now.Before(p.switched.AddDate(0, 0, 28))
@@ -309,10 +432,16 @@ func tuneCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, date string, n
 		race, err := time.Parse(time.DateOnly, *p.RaceDate)
 		transition = transition || err == nil && !now.Before(race.AddDate(0, 0, -2)) && now.Before(race.AddDate(0, 0, 26))
 	}
-	updated := evaluation.Sweat(evaluation.EnergyParameters(p.Parameters, evidence, transition), f)
-	_, err = tx.Exec(ctx, `UPDATE nutrition.user_goal_profiles SET gme=$3,tissue_density=$4,
+	tuned := evaluation.EnergyParameters(p.Parameters, evidence, transition)
+	provenance := calibrationProvenance(p.coefficients, tuned.GME != p.GME || tuned.Density != p.Density, sexUsed)
+	updated := evaluation.Sweat(tuned, f)
+	if _, err = tx.Exec(ctx, `UPDATE nutrition.user_goal_profiles SET gme=$3,tissue_density=$4,
 		sweat_rate_lph=$5,sweat_sodium_mg_l=$6,last_calibrated=$2::date WHERE user_id=$1`,
-		user, date, updated.GME, updated.Density, updated.SweatRate, updated.SweatSodium)
+		user, date, updated.GME, updated.Density, updated.SweatRate, updated.SweatSodium); err != nil || provenance == "" {
+		return err
+	}
+	_, err = tx.Exec(ctx, `UPDATE nutrition.daily_energy_states SET plan=plan||jsonb_build_object('calibration',$3::text)
+		WHERE user_id=$1 AND day=$2::date+1`, user, date, provenance)
 	return err
 }
 

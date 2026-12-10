@@ -341,10 +341,13 @@ func readN2RHistoryFor(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProf
 	return h, nil
 }
 
-// n2rPlan is the target eligible for a new N2R calculation, including its omega history.
+// n2rPlan is the target eligible for a new calculation (an N2R budget, its omega history, a card, a fuel target):
+// nil for a day without a plan and for a plan that may not inform this walk (coachingPlanDay.mayInform), so the
+// calculation falls back to what a day without a plan uses. Showing the saved plan as it was captured does not
+// go through here.
 func (d coachingData) n2rPlan(day string) *model.CoachingPlan {
 	state, ok := d.plans[day]
-	if !ok || state.sexAdjusted && !d.sexAdjusted {
+	if !ok || !state.mayInform(d.sexAdjusted) {
 		return nil
 	}
 	return &state.Plan

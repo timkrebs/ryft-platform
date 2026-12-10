@@ -56,28 +56,55 @@ func (c GoalProfilePrecondition) check(ctx context.Context, tx pgx.Tx, user uuid
 type coachingProfile struct {
 	model.GoalProfile
 	evaluation.Parameters
-	active                 time.Time
-	switched               *time.Time
-	calibrated             *time.Time
-	calibrationSexAdjusted bool
-	birthYear              *int
-	maxHR                  int
+	active     time.Time
+	switched   *time.Time
+	calibrated *time.Time
+	// coefficients is the provenance of GME and Density: provenanceNeutral when no tuning ever moved them or the
+	// capture that last tuned recorded them as neutral, provenanceSexAdjusted when it recorded the sex, and empty
+	// when the row of that capture has no record (tuned before the key existed: unknown, so never neutral). A
+	// computation that does not use the sex plans with the defaults unless this says neutral (loadCoaching; D375, D432).
+	coefficients string
+	birthYear    *int
+	maxHR        int
 }
+
+// forWalk is the profile a walk plans, captures and tunes with. Coefficients of unknown or sex-adjusted provenance
+// never reach a walk that does not use the sex: it starts from the defaults, which are neutral by construction (a copy;
+// the stored profile and what the API serves of it stay as they are). A walk that uses the sex takes them as stored.
+func (p *coachingProfile) forWalk(sexUsed bool) *coachingProfile {
+	if sexUsed || p.coefficients == provenanceNeutral {
+		return p
+	}
+	effective := *p
+	effective.GME, effective.Density = energy.DefaultGME, energy.DefaultTissueDensity
+	effective.coefficients = provenanceNeutral
+	return &effective
+}
+
+// The provenance a frozen row records beside its plan: plan.calibration for the coefficients its capture tuned and
+// plan.residual for the weight residual its capture evaluated (D375, D432). A row without the key is a legacy one.
+const (
+	provenanceNeutral     = "neutral"
+	provenanceSexAdjusted = "sex_adjusted"
+)
 
 // readCoachingState serves the coaching calculations, including the notify role's column-scoped reads.
 func readCoachingState(ctx context.Context, tx pgx.Tx, user uuid.UUID, lock bool) (*coachingProfile, error) {
 	var p coachingProfile
 	var data []byte
+	var coefficients *string
+	// The capture that tuned set last_calibrated = Y and recorded the coefficients' provenance on its own row, Y + 1.
 	sql := `SELECT p.settings,p.active_from,p.switched_on,p.gme,p.tissue_density,
 		p.sweat_rate_lph,p.sweat_sodium_mg_l,p.last_calibrated,u.birth_year,u.max_hr,
-		EXISTS (SELECT FROM nutrition.daily_energy_states d WHERE d.user_id=p.user_id AND d.day=p.last_calibrated+1
-			AND d.plan->'sex_adjusted'='true'::jsonb)
+		CASE WHEN p.last_calibrated IS NULL THEN 'neutral'::text ELSE
+			(SELECT d.plan->>'calibration' FROM nutrition.daily_energy_states d
+			WHERE d.user_id=p.user_id AND d.day=p.last_calibrated+1) END
 		FROM nutrition.user_goal_profiles p JOIN users u ON u.id=p.user_id WHERE p.user_id=$1`
 	if lock {
 		sql += " FOR UPDATE OF p"
 	}
 	err := tx.QueryRow(ctx, sql, user).Scan(&data, &p.active, &p.switched, &p.GME, &p.Density,
-		&p.SweatRate, &p.Parameters.SweatSodium, &p.calibrated, &p.birthYear, &p.maxHR, &p.calibrationSexAdjusted)
+		&p.SweatRate, &p.Parameters.SweatSodium, &p.calibrated, &p.birthYear, &p.maxHR, &coefficients)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -86,6 +113,9 @@ func readCoachingState(ctx context.Context, tx pgx.Tx, user uuid.UUID, lock bool
 	}
 	if err := json.Unmarshal(data, &p.GoalProfile); err != nil {
 		return nil, err
+	}
+	if coefficients != nil {
+		p.coefficients = *coefficients
 	}
 	return &p, nil
 }
@@ -280,7 +310,7 @@ type coachingData struct {
 	forecasts     map[string]float64
 	sick          map[string]bool // the dates whose plan is the protective one (sickStatusDays)
 	// sexAdjusted says this walk plans with the profile sex (coachingSex): only then may a frozen row whose estimate
-	// used it seed the learned expenditure or count as a forecast (frozenCoachDay.sexSafe).
+	// used it seed the learned expenditure, count as a forecast or give a target (mayInform).
 	sexAdjusted bool
 }
 
@@ -432,20 +462,35 @@ type frozenCoachDay struct {
 	sexAdjusted bool
 }
 
-// sexSafe says the row may supply expenditure, a forecast or a fuel reference: a row whose estimate used the
-// profile sex feeds only a computation that uses it too (sexUsed, coachingData.sexAdjusted), so a withdrawal, a
-// grant to a version that does not name sex in coaching, a serving policy that does not (a rollback) or an
-// unspecified profile does not carry the sex into new targets. A neutral row feeds both: it holds less than a
-// covered computation may use (D375, D432).
-func (d frozenCoachDay) sexSafe(sexUsed bool) bool {
-	return sexUsed || !d.sexAdjusted
+// knownNeutral is the one rule every reader of stored coaching evidence applies on a walk that does not use the
+// profile sex: the evidence carries no sex-use mark and its version has known neutral provenance (seedingModelVersions;
+// rows before 1.2.0 may be shaped by the sex and carry no mark, D375). Unmarked is not enough, and neither is a
+// listed version when the row is marked (D432).
+func knownNeutral(version string, sexMarked bool) bool {
+	return !sexMarked && slices.Contains(seedingModelVersions, version)
+}
+
+// mayInform says the row may change what a walk computes (an expenditure, a forecast, a fuel reference, a target,
+// a card, a residual): a walk that uses the sex (sexUsed, coachingData.sexAdjusted) may use every row, as before; one
+// that does not (a withdrawal, a grant to a version that does not name sex in coaching, a serving policy that does
+// not name it, an unspecified profile) only a row of known neutral provenance. A saved plan may still be shown as it
+// was captured; deriving something new from it needs this (D375, D432).
+func (d frozenCoachDay) mayInform(sexUsed bool) bool {
+	return sexUsed || knownNeutral(d.version, d.sexAdjusted)
+}
+
+// mayInform is frozenCoachDay.mayInform for the plan a walk holds for a day: a live plan carries the walk's own
+// mark and the current version, a restored one the saved row's mark (loadCoaching) and version.
+func (s coachingPlanDay) mayInform(sexUsed bool) bool {
+	return sexUsed || knownNeutral(s.version, s.sexAdjusted)
 }
 
 // frozenFuelReference gives the brief's evidence target. Only an eligible sick day
-// without a saved protective variant needs the live protective plan.
+// without a saved protective variant needs the live protective plan. A row that may not inform the walk gives no
+// reference, as a day without a frozen row does (energy.BriefFuelCounting then does not count it).
 func frozenFuelReference(frozen map[string]frozenCoachDay, key string, withRecovery, sick, sexUsed bool) (kcal float64, needsLive bool) {
 	d, ok := frozen[key]
-	if !ok || !d.sexSafe(sexUsed) {
+	if !ok || !d.mayInform(sexUsed) {
 		return 0, false
 	}
 	if sick {
@@ -533,7 +578,9 @@ type frozenPlan struct {
 	ProtectiveRecoveryOff    *model.CoachingPlan `json:"protective_recovery_off,omitempty"`
 	// SexAdjusted records that the row's estimate (tdee_kcal, projected_kcal and the plans) used the profile sex.
 	// Absent means neutral: no row captured before 2026-12-17 was in force could use it. The model version stays
-	// 1.3.0; the key keeps D375's distinction instead, so a seed lookup can leave the row out (sexSafe; D432).
+	// 1.3.0; the key keeps D375's distinction instead, so a reader can leave the row out (mayInform; D432). It
+	// describes this row's own estimate: a re-capture sets it by its own walk. plan.calibration and plan.residual are
+	// separate keys written beside it by SQL (tuneCoaching, writeCoachingEvaluation), not fields of this struct.
 	SexAdjusted bool `json:"sex_adjusted,omitempty"`
 }
 
@@ -619,11 +666,7 @@ func loadCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, p n2rProfile, 
 		return out, nil
 	}
 	sex, sexAdjusted := sexUse.value, sexUse.adjusted
-	if !sexAdjusted && profile.calibrationSexAdjusted {
-		effective := *profile
-		effective.GME, effective.Density = energy.DefaultGME, energy.DefaultTissueDensity
-		profile = &effective
-	}
+	profile = profile.forWalk(sexAdjusted)
 	out.profile, out.sexAdjusted = profile, sexAdjusted
 	firstKey, lastKey := addCivilDays(first, -coachingHistoryDays), last
 	start := calendar.date(firstKey)
@@ -860,19 +903,21 @@ func plannedExerciseKcal(s *model.PlannedSession, measuredMinutes float64, dayEn
 	return energy.Workout(w, phys).NetKcal, true
 }
 
-// seedingModelVersions lists reviewed models whose expenditure can seed a forecast or enter a weight residual
-// (D375), like verifiedN2RExposureVersions. A frozen plan is served as it was captured whatever its version,
-// but an older version's learned expenditure (before 1.2.0, shaped by the profile sex) is not carried into new calorie
-// targets: the account restarts from the physiological prior and learns again. Review this list when bumping
+// seedingModelVersions lists the models of known neutral provenance (knownNeutral): their expenditure can seed a
+// forecast, enter a weight residual, set a target or a card on a walk that does not use the sex (D375), like
+// verifiedN2RExposureVersions. A frozen plan is served as it was captured whatever its version, but an older
+// version's learned expenditure (before 1.2.0, shaped by the profile sex) is not carried into new calorie targets:
+// the account restarts from the physiological prior and learns again. Review this list when bumping
 // coachingModelVersion. 1.2.0 rows are all sex-neutral (no policy version named sex for coaching, D357). From
 // 2026-12-17 (model.NamesSexInCoaching, in force with D432) a 1.3.0 row can be sex-adjusted: it records that
-// (frozenPlan.SexAdjusted) and seeds only a computation that uses the sex too (sexSafe), so a withdrawn consent or a
-// rolled-back policy does not leave sex in the seed (D375).
+// (frozenPlan.SexAdjusted) and informs only a walk that uses the sex too (mayInform), so a withdrawn consent or a
+// rolled-back policy does not leave sex in a new target (D375).
 var seedingModelVersions = []string{"1.2.0", "1.3.0"}
 
-// countsAsForecast admits a projection to weight residuals only for a reviewed model and an eligible walk.
+// countsAsForecast admits a projection to weight residuals only for a reviewed model, for either kind of walk, and
+// only a row that may inform the walk.
 func (d frozenCoachDay) countsAsForecast(sexUsed bool) bool {
-	return slices.Contains(seedingModelVersions, d.version) && d.sexSafe(sexUsed)
+	return slices.Contains(seedingModelVersions, d.version) && d.mayInform(sexUsed)
 }
 
 // seedsForecast says a frozen day's learned expenditure may seed the next forecast of a computation that uses the
@@ -895,7 +940,7 @@ func latestFrozenTDEE(frozen map[string]frozenCoachDay, day time.Time, sexUsed b
 }
 
 // readEarlierFrozenTDEE reads the latest positive expenditure frozen before day under a seeding model version, for a
-// gap longer than the window loadCoaching reads; without sexUsed it passes over sex-adjusted rows (sexSafe) as the
+// gap longer than the window loadCoaching reads; without sexUsed it passes over sex-adjusted rows (mayInform) as the
 // window does. It uses the table's primary key (user_id, day) backwards and stops at the first match. The predicate
 // reads plan, a column every coaching role may read (0047, 0100), under the same row-level security.
 func readEarlierFrozenTDEE(ctx context.Context, tx pgx.Tx, user uuid.UUID, before string, asOf time.Time, sexUsed bool) (string, frozenCoachDay, error) {

@@ -409,8 +409,20 @@ func TestCalibrationCoefficientsFollowCaptureMark(t *testing.T) {
 		if err := st.captureCoachingDay(ctx, id, day, now, sexNamingPolicy); err != nil {
 			t.Fatal(err)
 		}
+		// Stand in for a tuning that moved the coefficients. The capture records its provenance on its own row
+		// (plan.calibration): the covered account's tuning used the sex, the other's did not. Round 2 changed this
+		// fixture: the provenance used to be derived from the row's sex_adjusted mark, which describes the row's own
+		// forecast and now follows each capture.
 		if _, err := root.Exec(ctx, `UPDATE nutrition.user_goal_profiles SET gme=.22,tissue_density=6900
 			WHERE user_id=$1 AND last_calibrated=$2::date-1`, id, day); err != nil {
+			t.Fatal(err)
+		}
+		provenance := provenanceNeutral
+		if id == user {
+			provenance = provenanceSexAdjusted
+		}
+		if _, err := root.Exec(ctx, `UPDATE nutrition.daily_energy_states SET plan=plan||jsonb_build_object('calibration',$3::text)
+			WHERE user_id=$1 AND day=$2::date`, id, day, provenance); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -443,9 +455,19 @@ func TestCalibrationCoefficientsFollowCaptureMark(t *testing.T) {
 
 	check(user, now, sexNotNamingPolicy, .239, 7700)
 	setSeedProfileSex(t, st, user, "unspecified")
-	// Re-capturing on the same evening must keep the mark that identifies the stored calibration.
+	// Re-capturing on the same evening must keep the calibration's provenance, not the row's own mark: the walk is
+	// neutral now, so the row is unmarked, while the coefficients stay recorded as tuned under the sex.
 	if err := st.captureCoachingDay(ctx, user, day, now.Add(time.Hour), sexNamingPolicy); err != nil {
 		t.Fatal(err)
+	}
+	var calibration string
+	var ownMark bool
+	if err := root.QueryRow(ctx, `SELECT plan->>'calibration',plan ? 'sex_adjusted' FROM nutrition.daily_energy_states
+		WHERE user_id=$1 AND day=$2::date`, user, day).Scan(&calibration, &ownMark); err != nil {
+		t.Fatal(err)
+	}
+	if calibration != provenanceSexAdjusted || ownMark {
+		t.Fatalf("recapture: calibration %q, own mark %v; want %q, false", calibration, ownMark, provenanceSexAdjusted)
 	}
 	check(user, now.Add(time.Hour), sexNamingPolicy, .239, 7700)
 	tomorrow := now.AddDate(0, 0, 1)
