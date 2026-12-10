@@ -5787,6 +5787,137 @@ allow-list do **not** gate server sends (they gate the app's push prompt), so an
 rollout keeps delivery on. To resume, PUT the row back with `"enabled": true` and its previous rollout and
 allow-list (read it first with `GET /v1/admin/flags`). Deleting the row also permits server delivery.
 
+**Pause health-data consent grants for a policy cutover (D432).** `consent.grants` pauses both consent
+grants, `POST /v1/me/consent` and a `granted` `POST /v1/me/ai-consent` (the meal-photo purpose): each answers
+`503` with `Retry-After: 60` and records nothing. Only an explicit `"enabled": false` row pauses; an absent
+row, an enabled row and any rollout let grants through. Withdrawals (`DELETE /v1/me/consent`, a `declined`
+AI choice) are never paused. `make smoke-prod` never writes consent, so the pause does not touch it (the local `make smoke` does,
+against its own stack). The PUT takes a
+database lock that every grant also takes, so **it returns only after every grant admitted before it has
+committed**; a grant after it is refused. The reason for the pause: no tester may read the new text
+(2026-12-17, PR #363) while a grant is recorded against the text in force (2026-12-08), or the other way
+round, while `deploy.yml` replaces the services and the site. The shell is the one of **Feature flags**
+(`adm`, `API=https://api.ryftlab.de`).
+
+1. **Record the API revision deployed by #364.** Wait for the `deploy.yml` run for #364's merge commit to
+   complete successfully (use step 4's commands with #364). Read the new `api` revision from the rollout
+   summary of that run. Verify that it is the latest ready revision and serves 100 % of traffic:
+
+   ```bash
+   REV364=$(gcloud run services describe api --region=europe-west1 --project=ryftlab-prod --format=json |
+     jq -er '.status | select((.traffic | length) == 1 and .traffic[0].percent == 100
+       and .traffic[0].revisionName == .latestReadyRevisionName) | .traffic[0].revisionName | select(length > 0)')
+   echo "$REV364"
+   ```
+
+   Proceed only if `REV364` matches the new revision in that run's summary. Write down `REV364` and the run ID
+   together for step 7.
+2. **Pause.** The PUT creates the flag on first use. Then confirm the row:
+
+   ```bash
+   adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'
+   adm "$API/v1/admin/flags" | jq '.[] | select(.key == "consent.grants")'   # "enabled": false
+   ```
+
+3. **Smoke account consent, Forward, then merge #363, nothing else in between.** Run
+   `scripts/sql/consent_smoke_account.sql` with `2026-12-17` (**The smoke account's consent → Forward**, in
+   GCP → The smoke authentication), then merge #363 (the `premerge` block of its body names the step).
+   Merge nothing else until step 4 is done: until the new revision serves, the old one refuses the smoke sync.
+4. **Reopen only after the `deploy.yml` run of #363's merge commit has completed successfully.** Both jobs:
+   `deploy` (the rollout **and** `make smoke-prod`: a failed smoke rolls the services back by itself, so the
+   job is only past that window when it has finished green) and `site` (it needs only `ci` and `site-build`,
+   so it can publish while `deploy` fails, and the other way round). Never while `make smoke-prod` is running.
+
+   ```bash
+   SHA=<the merge commit of #363, from gh pr view 363 --json mergeCommit --jq .mergeCommit.oid>
+   gh run list --workflow deploy.yml --commit "$SHA" --json databaseId,status,conclusion,event
+   gh run view <databaseId> --json status,conclusion,jobs \
+     --jq '{status, conclusion, jobs: [.jobs[] | {name, status, conclusion}]}'
+   ```
+
+   Expect `status` `completed`, `conclusion` `success`, and the jobs `deploy` and `site` each `completed` /
+   `success`. Do not reopen on anything else: a `site-off` job (the variable `SITE_DEPLOY` is not `on`) or a
+   skipped `site` means the text is not published; a run superseded by a newer commit ("superseded by <sha>",
+   in the job log only) can end green while it deployed nothing, so look at the run of the newer commit. A green
+   run is necessary, not sufficient: step 5 is the gate.
+5. **Verify what is live, before reopening.** The text, both services on every revision that has traffic,
+   and the config the app reads:
+
+   ```bash
+   node web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-17
+   for s in api ingest; do
+     for r in $(gcloud run services describe "$s" --region=europe-west1 --project=ryftlab-prod --format=json | jq -r '.status.traffic[] | select(.percent > 0) | .revisionName'); do
+       echo "$s $r $(gcloud run revisions describe "$r" --region=europe-west1 --project=ryftlab-prod --format=json \
+         | jq -r '[.spec.containers[].env[]? | select(.name == "PRIVACY_POLICY_VERSION") | .value] | join(",")')"
+     done
+   done                                                   # every line ends in 2026-12-17, none lists another revision
+   as_smoke "$API/v1/config" | jq -r .privacy_policy_version   # 2026-12-17
+   ```
+
+   (`as_smoke` is the beta gate's step 3 shell.) `deploy/run/api.yaml` and `ingest.yaml` set
+   `PRIVACY_POLICY_VERSION` from `config.env`, so a revision that still lists 2026-12-08 is an old one with
+   traffic: stay paused.
+6. **Reopen.**
+
+   ```bash
+   adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":true,"rollout_pct":100}'
+   adm "$API/v1/admin/flags" | jq '.[] | select(.key == "consent.grants")'   # "enabled": true
+   ```
+
+   The smoke account's consent now matches what the services serve (2026-12-17), so the next deploy's
+   preflight passes.
+7. **Before a rollback to 2026-12-08, pause again** (step 2). The API target must be the recorded `REV364`
+   or a revision whose image was built from a commit containing #364's merge commit, which introduced both
+   pause checks. For another candidate, set `REV` to its revision name. Match its pinned API image digest
+   to the tags in Artifact Registry, as `deploy.yml` does:
+
+   ```bash
+   repo=europe-west1-docker.pkg.dev/ryftlab-prod/ryft/api
+   digest=$(gcloud run revisions describe "$REV" --region=europe-west1 --project=ryftlab-prod --format=json |
+     jq -er --arg repo "$repo" '.spec.containers[0].image | select(startswith($repo + "@"))
+       | ltrimstr($repo + "@") | select(test("^sha256:[0-9a-f]{64}$"))')
+   gcloud artifacts docker tags list "$repo" --project=ryftlab-prod --format=json |
+     jq -r --arg d "$digest" '.[] | select($d != "" and
+       ([.version, .digest] | any(strings | sub("^.*[/@]"; "") == $d))) |
+       (.tag // .name) | split("/")[-1] | select(test("^[0-9a-f]{7}(-[0-9]+-[0-9]+)?$"))'
+   ```
+
+   Take a tag printed for that digest (`<sha7>` or `<sha7>-<run>-<attempt>`) and set `tag` to its full value.
+   From a checkout with the full main history, require the following chain to succeed:
+
+   ```bash
+   git fetch origin main &&
+     merge364=$(gh pr view 364 --json mergeCommit --jq .mergeCommit.oid) &&
+     sha7=${tag%%-*} &&
+     [[ "$sha7" =~ ^[0-9a-f]{7}$ ]] &&
+     built=$(git rev-parse --verify "${sha7}^{commit}") &&
+     [[ "$built" == "$sha7"* ]] &&
+     git merge-base --is-ancestor "$built" origin/main &&
+     git merge-base --is-ancestor "$merge364" "$built"
+   ```
+
+   If neither `REV364` nor a proven revision is available, keep grants paused and fix forward. Otherwise
+   roll traffic back to the verified target with `gcloud run services update-traffic`, then run the smoke
+   account's consent **Back** with `2026-12-08`. The site still serves 2026-12-17 (**Withdrawing a version**
+   above). Keep grants paused through the fix forward. Run smoke consent **Forward** with `2026-12-17`
+   before merging the fix, then follow steps 4 to 6 so grants reopen only once 2026-12-17 serves everywhere.
+8. **Recovery after publication: a failed rollout.** Stay paused (step 2 stays in force). The state decides:
+   - `deploy` failed and rolled the services back to 2026-12-08, while `site` may already show 2026-12-17
+     (it does not wait for `deploy`). The smoke account's consent stays 2026-12-17 (Forward): it matches the
+     commit the fix will deploy, and the old revision's smoke refusals only block other deploys.
+   - `site` failed (or `SITE_DEPLOY` is off) while the services serve 2026-12-17: the new text is not live.
+     The smoke account's consent matches the services, 2026-12-17.
+
+   In both, **fix forward**: merge the fix (or re-run the failed job); its `deploy.yml` run preflights against
+   the commit's `config.env`, which asks for 2026-12-17, matching the smoke consent as it stands; then steps
+   4 to 6. There is no retreat by revert: the versions list is append-only and the site serves the newest
+   page (**Withdrawing a version** above). If the 2026-12-17 text itself must go, that is a new version from
+   the head architect; grants stay paused until it is live and steps 4 to 6 pass for it.
+9. **Recovery before publication: abort with #363 not merged.** Grants stay paused. If the smoke consent
+   was already moved Forward, run it **Back** with `2026-12-08`; verify with step 5, with 2026-12-08, that
+   the site (`check-hosting.mjs --policy-version 2026-12-08`) and `api` / `ingest` serve it and the config
+   says it; then reopen (step 6). Without the Forward run, nothing but the pause needs undoing.
+
 `analytics.enabled` (D231) ships dark as `train.import` did: the app sends product analytics only while
 it is on, `GET /v1/config` → `analytics` is set (GCP → **PostHog's project key**) and the user opted
 in. Testers first, by the allow-list; `{"enabled": false, "rollout_pct": 100}` is the kill switch.

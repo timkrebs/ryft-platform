@@ -71,7 +71,10 @@ func (h *handler) postAIConsent(w http.ResponseWriter, r *http.Request) {
 			httpx.WriteError(w, 422, "invalid AI consent grant")
 			return
 		}
-		if err := h.st.GrantMealPhotoAIConsent(ctx, u.ID, body.PolicyVersion, body.AppVersion, revision); errors.Is(err, store.ErrAIConsentRequired) {
+		if err := h.st.GrantMealPhotoAIConsent(ctx, u.ID, body.PolicyVersion, body.AppVersion, revision); errors.Is(err, store.ErrConsentGrantsPaused) {
+			writeConsentGrantsPaused(w, r)
+			return
+		} else if errors.Is(err, store.ErrAIConsentRequired) {
 			httpx.WriteError(w, 422, "invalid AI consent grant")
 			return
 		} else if err != nil {
