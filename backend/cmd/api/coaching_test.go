@@ -12,12 +12,16 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/muktihari/fit/encoder"
 	"github.com/muktihari/fit/profile/mesgdef"
 	"github.com/muktihari/fit/profile/typedef"
@@ -28,6 +32,7 @@ import (
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
+	"github.com/timkrebs/ryft/internal/store"
 	"github.com/timkrebs/ryft/internal/wearables"
 )
 
@@ -692,22 +697,22 @@ func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 	}
 }
 
-func TestEvaluationMetricsRechecksPilotBeforeAggregation(t *testing.T) {
-	d := newAdminDB(t)
+func seedEvaluationCohort(t *testing.T, pool *pgxpool.Pool, accounts int, policy string) []uuid.UUID {
+	t.Helper()
 	ctx := t.Context()
-	d.st.PrivacyPolicyVersion = nutritionPilotPolicy
+	st := store.New(pool)
 	exec := func(query string, args ...any) {
 		t.Helper()
-		if _, err := d.pool.Exec(ctx, query, args...); err != nil {
+		if _, err := pool.Exec(ctx, query, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var users []uuid.UUID
-	for i := 0; i < 11; i++ {
+	for i := range accounts {
 		user := uuid.New()
 		users = append(users, user)
 		exec(`INSERT INTO public.users (id) VALUES ($1)`, user)
-		if err := d.st.GrantConsent(ctx, user, nutritionPilotPolicy, nil); err != nil {
+		if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
 			t.Fatal(err)
 		}
 		exec(`INSERT INTO nutrition.user_goal_profiles (user_id,settings,goal,active_from)
@@ -722,6 +727,23 @@ func TestEvaluationMetricsRechecksPilotBeforeAggregation(t *testing.T) {
 			 intake_confidence,cycling_power_kcal,confounder_attributed,adherence)
 			SELECT $1,current_date-n,'MARATHON','fixture','MANUAL','running',$2,n,n*$3::integer,
 				1,0,false,'{}' FROM generate_series(0,2) AS days(n)`, user, bias, slope)
+	}
+	if _, _, err := st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: users}); err != nil {
+		t.Fatal(err)
+	}
+	return users
+}
+
+func TestEvaluationMetricsRechecksPilotBeforeAggregation(t *testing.T) {
+	d := newAdminDB(t)
+	ctx := t.Context()
+	d.st.PrivacyPolicyVersion = nutritionPilotPolicy
+	users := seedEvaluationCohort(t, d.pool, 11, nutritionPilotPolicy)
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := d.pool.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// Ten accounts have a weight observation. Removing the outlier hides this metric
 	// even though the ten remaining accounts still form a reportable cohort.
@@ -761,7 +783,6 @@ func TestEvaluationMetricsRechecksPilotBeforeAggregation(t *testing.T) {
 		}
 	}
 	outlier := users[10]
-	setFlag(true, 0, users)
 	check("before withdrawal", 11, 2, 9.0/11)
 	d.st.PrivacyPolicyVersion = publishedPrivacyPolicy
 	check("serving policy no longer names the pilot", 0, 0, 0)
@@ -805,4 +826,125 @@ func TestEvaluationMetricsRechecksPilotBeforeAggregation(t *testing.T) {
 	check("rollout includes bucket", 11, 2, 9.0/11)
 	setFlag(true, 0, users[:9])
 	check("below threshold", 0, 0, 0)
+}
+
+func TestEvaluationCohortsRequiresPilotPolicyAsAPIRole(t *testing.T) {
+	pool := testPool(t)
+	st := store.New(pool)
+	ctx := t.Context()
+	users := seedEvaluationCohort(t, pool, 10, publishedPrivacyPolicy)
+	check := func(policy string, want int) {
+		t.Helper()
+		err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "SET LOCAL ROLE ryft_api"); err != nil {
+				return err
+			}
+			var n int
+			if err := tx.QueryRow(ctx, `SELECT count(*) FROM nutrition.evaluation_cohorts(current_date-30,$1)`, policy).Scan(&n); err != nil {
+				return err
+			}
+			if n != want {
+				return fmt.Errorf("direct API role call with %s returned %d cohorts, want %d", policy, n, want)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(publishedPrivacyPolicy, 0)
+	for _, id := range users {
+		if err := st.GrantConsent(ctx, id, nutritionPilotPolicy, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(nutritionPilotPolicy, 5)
+}
+
+func TestNutritionPilotPolicyVersionsMatchSQL(t *testing.T) {
+	var versions []string
+	if err := testPool(t).QueryRow(t.Context(), "SELECT nutrition.nutrition_pilot_policy_versions()").Scan(&versions); err != nil {
+		t.Fatal(err)
+	}
+	if want := model.NutritionPilotPolicyVersions(); !slices.Equal(versions, want) {
+		t.Fatalf("SQL pilot policy versions %v, want %v", versions, want)
+	}
+}
+
+func TestEvaluationWindowInputExcludesWithdrawal(t *testing.T) {
+	pool := testPool(t)
+	st := store.New(pool)
+	ctx := t.Context()
+	users := seedEvaluationCohort(t, pool, 11, nutritionPilotPolicy)
+	const rowsPerAccount = 3 * 5 // three in-range evaluation days across five dimensions
+	before := evaluationWindowInput(t, pool)
+	if want := len(users) * rowsPerAccount; before != want {
+		t.Fatalf("WindowAgg input before withdrawal = %d, want %d", before, want)
+	}
+	if err := st.RevokeConsent(ctx, users[10]); err != nil {
+		t.Fatal(err)
+	}
+	if after := evaluationWindowInput(t, pool); after != before-rowsPerAccount {
+		t.Fatalf("WindowAgg input after withdrawal = %d, want %d", after, before-rowsPerAccount)
+	}
+}
+
+func evaluationWindowInput(t *testing.T, pool *pgxpool.Pool) int {
+	t.Helper()
+	ctx := t.Context()
+	// Explain the definer's body as its owner so the window's input is visible.
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	var body string
+	if err := conn.QueryRow(ctx, `SELECT prosrc FROM pg_proc WHERE oid='nutrition.evaluation_cohorts(date,text)'::regprocedure`).Scan(&body); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"since", "serving_policy"} {
+		param := regexp.MustCompile(`\b` + name + `\b`)
+		if !param.MatchString(body) {
+			t.Fatalf("function body did not reference %s", name)
+		}
+		body = param.ReplaceAllLiteralString(body, fmt.Sprintf("$%d", i+1))
+	}
+	if _, err := conn.Exec(ctx, "PREPARE cohort_window(date,text) AS "+body); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if _, err := conn.Exec(ctx, "DEALLOCATE cohort_window"); err != nil {
+			t.Error(err)
+		}
+	}()
+	type node struct {
+		Type  string `json:"Node Type"`
+		Rows  int    `json:"Actual Rows"`
+		Loops int    `json:"Actual Loops"`
+		Plans []node
+	}
+	var plan []struct{ Plan node }
+	if err := conn.QueryRow(ctx, `EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE cohort_window(current_date-30,'2026-12-17')`).Scan(&plan); err != nil {
+		t.Fatal(err)
+	}
+	var inputs, windows int
+	var visit func(node)
+	visit = func(n node) {
+		if n.Type == "WindowAgg" {
+			windows++
+			for _, child := range n.Plans {
+				inputs += child.Rows * child.Loops
+			}
+		}
+		for _, child := range n.Plans {
+			visit(child)
+		}
+	}
+	for _, root := range plan {
+		visit(root.Plan)
+	}
+	if windows != 1 {
+		t.Fatalf("expected one WindowAgg, found %d", windows)
+	}
+	return inputs
 }

@@ -273,6 +273,7 @@ func newSickModeRig(t *testing.T) sickModeRig {
 	t.Helper()
 	st, root, athlete, _ := nutritionTestStore(t)
 	ctx := context.Background()
+	allowCoachingAccounts(t, st, athlete)
 	st.PrivacyPolicyVersion = statusTestVersion
 	restore := namesAthleteStatus
 	namesAthleteStatus = namingStatusPolicy

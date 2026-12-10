@@ -321,6 +321,7 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	if !slices.ContainsFunc(briefing.Cards, func(c model.N2RGuidanceCard) bool { return c.Code == "EVENING_FUEL" }) {
 		t.Fatalf("evening guidance: %+v", briefing.Cards)
 	}
+	allowCoachingAccounts(t, st, athlete)
 	enabled := func(id uuid.UUID) bool { return id == athlete }
 	check(st.RefreshCoaching(ctx, now, policy, enabled))
 	tomorrow := now.AddDate(0, 0, 1)
@@ -340,8 +341,6 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 	// Keep the athlete eligible so this assertion exercises the ten-account threshold.
 	st.PrivacyPolicyVersion = "2026-12-17"
 	check(st.GrantConsent(ctx, athlete, st.PrivacyPolicyVersion, nil))
-	_, _, err = st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{athlete}})
-	check(err)
 	if cohorts, err := st.CoachingCohorts(ctx, start.Format(time.DateOnly)); err != nil || len(cohorts) != 0 {
 		t.Fatalf("cohort privacy threshold: %+v %v", cohorts, err)
 	}
@@ -603,5 +602,81 @@ func TestCoachingCohortsWithoutPilotPolicySkipsDatabase(t *testing.T) {
 		if err != nil || len(cohorts) != 0 {
 			t.Fatalf("serving %q: want no cohorts, got %d (%v)", policy, len(cohorts), err)
 		}
+	}
+}
+
+func allowCoachingAccounts(t *testing.T, st *Store, users ...uuid.UUID) {
+	t.Helper()
+	if _, _, err := st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: users}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRefreshCoachingRechecksPilotAfterBatchAdmission(t *testing.T) {
+	st, root, user, other := nutritionTestStore(t)
+	ctx := t.Context()
+	const policy = "2026-12-17"
+	yesterday := utc("2026-12-19T12:00:00Z")
+	today := yesterday.AddDate(0, 0, 1)
+	seedCoachingN2R(t, st, root, user, yesterday.AddDate(0, 0, -2))
+	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
+		t.Fatal(err)
+	}
+	allowCoachingAccounts(t, st, user, other)
+	enabled := func(id uuid.UUID) bool { return id == user }
+	if err := st.RefreshCoaching(ctx, yesterday, policy, enabled); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutCoachingFeedback(ctx, user, nil, yesterday.Format(time.DateOnly),
+		model.CoachingFeedback{SweatPatch: coachingNumber(850)}, yesterday); err != nil {
+		t.Fatal(err)
+	}
+
+	type state struct {
+		calibration            string
+		forecasts, evaluations int
+	}
+	read := func() state {
+		t.Helper()
+		var s state
+		if err := root.QueryRow(ctx, `SELECT jsonb_build_array(gme,tissue_density,sweat_rate_lph,sweat_sodium_mg_l,last_calibrated)::text,
+			(SELECT count(*) FROM nutrition.daily_energy_states WHERE user_id=$1),
+			(SELECT count(*) FROM nutrition.model_evaluation_logs WHERE user_id=$1)
+			FROM nutrition.user_goal_profiles WHERE user_id=$1`, user).Scan(&s.calibration, &s.forecasts, &s.evaluations); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := read()
+	called := false
+	if err := st.RefreshCoaching(ctx, today, policy, func(id uuid.UUID) bool {
+		if id != user {
+			return false
+		}
+		called = true
+		allowCoachingAccounts(t, st, other)
+		return true // The batch still considers this account eligible.
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !called {
+		t.Fatal("account was not due for capture")
+	}
+	if after := read(); after != before {
+		t.Fatalf("capture after removal: calibration changed=%t, new forecasts=%d, new evaluations=%d",
+			after.calibration != before.calibration, after.forecasts-before.forecasts, after.evaluations-before.evaluations)
+	}
+	if err := st.DeleteFlag(ctx, model.FlagNutrition); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RefreshCoaching(ctx, today, policy, enabled); err != nil || read() != before {
+		t.Fatalf("absent pilot flag must skip capture: %v", err)
+	}
+	allowCoachingAccounts(t, st, user, other)
+	if err := st.RefreshCoaching(ctx, today, policy, enabled); err != nil {
+		t.Fatal(err)
+	}
+	if after := read(); after.calibration == before.calibration || after.forecasts != before.forecasts+1 || after.evaluations != before.evaluations+1 {
+		t.Fatal("eligible retry must tune calibration and add one forecast and one evaluation")
 	}
 }

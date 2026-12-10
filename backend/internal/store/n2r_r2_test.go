@@ -149,6 +149,7 @@ func TestR2CoachingEvaluationAfterSkippedMidnight(t *testing.T) {
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
 	const policy = "2026-08-01"
+	allowCoachingAccounts(t, st, user)
 	seedCoachingN2R(t, st, root, user, utc("2026-08-20T12:00:00Z"))
 	if _, err := root.Exec(ctx, "UPDATE users SET tz='America/Santiago' WHERE id=$1", user); err != nil {
 		t.Fatal(err)

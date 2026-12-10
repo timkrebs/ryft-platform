@@ -1,3 +1,10 @@
+-- Keep this list in sync with model.NutritionPilotPolicyVersions() (D432).
+CREATE OR REPLACE FUNCTION nutrition.nutrition_pilot_policy_versions() RETURNS text[]
+LANGUAGE sql IMMUTABLE SET search_path=pg_catalog AS $$
+    SELECT ARRAY['2026-12-17']::text[]
+$$;
+REVOKE ALL ON FUNCTION nutrition.nutrition_pilot_policy_versions() FROM PUBLIC;
+
 -- D432: callers on older API revisions omit the policy. DEFAULT NULL and STRICT
 -- give them an empty set during rollout and rollback.
 DROP FUNCTION IF EXISTS nutrition.evaluation_cohorts(date);
@@ -17,6 +24,7 @@ LANGUAGE sql STABLE STRICT SECURITY DEFINER SET search_path=pg_catalog AS $$
           -- flags.Bucket: the first four SHA-256 bytes as an unsigned big-endian integer.
           AND (e.user_id=ANY(f.allow_user_ids) OR
                ('x' || substr(encode(sha256(convert_to(f.key || ':' || e.user_id::text, 'UTF8')), 'hex'), 1, 8))::bit(32)::bigint % 100 < f.rollout_pct)
+          AND serving_policy = ANY(nutrition.nutrition_pilot_policy_versions())
           -- Match currentConsentSQL: compare the version only after selecting the current grant.
           AND serving_policy=(
               SELECT g.policy_version FROM public.consents g

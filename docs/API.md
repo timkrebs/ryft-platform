@@ -7249,7 +7249,7 @@ answer a token with `403` (no `code`); the attempt is audited.
 
 | Route | Key | Token | Used by the page |
 | --- | --- | --- | --- |
-| `GET /v1/admin/evaluation/metrics?since=YYYY-MM-DD` | yes | no | Anonymized coaching cohorts with at least ten currently eligible, consenting pilot accounts, up to 90 days |
+| `GET /v1/admin/evaluation/metrics?since=YYYY-MM-DD` | yes | no | Aggregate coaching cohorts with at least ten currently eligible, consenting pilot accounts, up to 90 days |
 | `GET /v1/admin/users/{id}/nutrition-recognition` | yes | **403** | no (recognition access export) |
 | `GET /v1/admin/nutrition/recognition/corrections` | yes | **403** | no (aggregate correction rates) |
 | `GET /v1/admin/flags` | yes | yes | Flags, read-only: the page shows key, on or off, rollout and only the **count** of allow-listed accounts. The answer itself has no projection for a token: it carries `allow_user_ids` (user ids) to either bearer |
@@ -7273,6 +7273,9 @@ Each evaluation metrics request checks `nutrition.enabled` and the account's cur
 grant before computing per-account statistics or applying the ten-account thresholds. A withdrawal or
 loss of pilot eligibility excludes that account's retained predictions from the next response. The
 endpoint returns `200` with `[]` when the serving policy does not name the pilot or no cohort qualifies.
+The threshold applies per response. Comparing two cohorts that differ by one account, after a withdrawal
+or an allow-list change made with the same admin key, can reveal that account’s contribution. The
+response is pseudonymous personal data for the key holder. There is no cross-release suppression (D432).
 
 `{id}` is a user id or its first 8 hex digits (`404` when none matches, `409` when the short id is
 ambiguous). An unknown path under `/v1/admin/` is `404` after the bearer check.
@@ -9955,7 +9958,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
-| 2026-12-10 | (D432) `GET /v1/admin/evaluation/metrics` counts only accounts currently admitted by the Nutrition pilot flag whose current grant matches the serving policy naming the pilot. Withdrawal takes effect on the next request. **Swift:** none. |
+| 2026-12-10 | (D432) `GET /v1/admin/evaluation/metrics` counts only accounts currently admitted by the Nutrition pilot flag whose current grant matches the serving policy naming the pilot. Withdrawal takes effect on the next request. The threshold applies per response, so comparing releases can reveal one account’s contribution. **Swift:** none. |
 | 2026-12-08 | **Gzip sync uploads (D430).** `POST /v1/sync` accepts `Content-Encoding: gzip` and plain JSON. It applies the 32 MiB limit to both the wire and decompressed bodies. Either encoding returns `422` above 25 000 samples or 25 000 sleep segments and `400` for a repeated top-level key. Corrupt gzip returns `400`, and other encodings return `415` with `Accept-Encoding: gzip`. `GET /v1/config` adds `flags["sync.gzip"]`, on by default with an operator override. |
 | 2026-12-08 | **Privacy beta review** (D423). Nutrition daily and summary return the existing meal-quality scores under current diary consent. Pilot writes return the existing `403 consent_required` if the admitting grant changes. New recommendations exclude retained N2R-derived recovery when the pilot is closed. Draft-only processing also requires a serving policy that names the use. **Swift:** existing Nutrition scores, Strain target, brief and `APIErrorCode.consentRequired` shapes. |
 | 2026-12-08 | **Privacy beta consent gates** (D422). Nutrition pilot-only routes and fresh pilot scoring require a current grant to a naming policy. The daily brief requires current consent before reading health inputs. Guardrail delivery and resends check the grant that admitted the alert. Refusals use the existing `403 consent_required` shape. **Swift:** no wire changes. |

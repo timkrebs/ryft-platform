@@ -316,6 +316,8 @@ guide formula and uses N2R's shared sweat calculation.
 - **Coaching evaluation** (0109, D432). The API reads aggregate coaching metrics through
   `nutrition.evaluation_cohorts`. The function checks the pilot flag and current consent on the
   source rows before computing within-account statistics and applying the ten-account thresholds.
+  It accepts only the versions in `nutrition.nutrition_pilot_policy_versions()`. The Postgres test
+  `TestNutritionPilotPolicyVersionsMatchSQL` compares that list with the Go pilot gate’s naming versions.
 - **Meal recognition** (0103, D370–D374). `ai_consents` holds each purpose's current choice and revision, with
   decisions in `ai_consent_history`. `nutrition_recognition_admissions` holds the idempotency key and dispatch claim.
   `nutrition_recognition_drafts` holds the suggestion for 24 hours and the tombstone for seven days from creation.

@@ -75,12 +75,7 @@ func recognitionAllowListed(ctx context.Context, tx pgx.Tx, user uuid.UUID) (boo
 // lockRecognitionMemoryRollout orders draft and confirm writes with flag changes (D406).
 // Both callers hold the account's apply lock before taking the shared flag row lock.
 func lockRecognitionMemoryRollout(ctx context.Context, tx pgx.Tx, user uuid.UUID) (bool, error) {
-	flag, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1 FOR SHARE`,
-		model.FlagNutritionRecognitionMemory))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return err == nil && flags.Enabled([]model.FeatureFlag{flag}, model.FlagNutritionRecognitionMemory, user), err
+	return lockFlagOn(ctx, tx, model.FlagNutritionRecognitionMemory, user)
 }
 
 // recognitionConfirmMayLearn runs under the apply lock, which holds the setting

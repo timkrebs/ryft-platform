@@ -61,6 +61,12 @@ func (s *Store) captureCoachingDay(ctx context.Context, user uuid.UUID, key stri
 		if ok, err := coachingConsent(ctx, tx, user, policy); err != nil || !ok {
 			return err
 		}
+		// The batch flag snapshot can be stale. Under RepeatableRead, a flag update
+		// committed after our snapshot causes a serialization error at FOR SHARE.
+		// RefreshCoaching reports it and the next refresh retries the due work.
+		if ok, err := lockFlagOn(ctx, tx, model.FlagNutrition, user); err != nil || !ok {
+			return err
+		}
 		profile, err := readCoachingState(ctx, tx, user, true)
 		if err != nil || profile == nil {
 			return err
