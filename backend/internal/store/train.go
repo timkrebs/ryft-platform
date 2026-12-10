@@ -1079,10 +1079,8 @@ func resetWorkoutLoads(ctx context.Context, tx pgx.Tx, user uuid.UUID, moved []M
 			continue
 		}
 		_, err := tx.Exec(ctx, `UPDATE workouts SET strain=NULL, strain_measured=NULL, trimp=NULL,
-			zone_minutes=NULL, model_version=NULL WHERE user_id=$1 AND id=$2 AND source=$3
-			AND (start_at,end_at,strain,strain_measured,trimp,zone_minutes,model_version) IS NOT DISTINCT FROM
-			    ($4::timestamptz,$5::timestamptz,$6::float8,$7::boolean,$8::float8,$9::jsonb,$10::text)`,
-			user, w.ID, model.SessionSource, w.start, w.end, w.strain, w.measured, w.trimp, w.zones, w.version)
+			zone_minutes=NULL, model_version=NULL WHERE user_id=$1 AND id=$2 AND source=$3`,
+			user, w.ID, model.SessionSource)
 		if err != nil {
 			return err
 		}
@@ -1121,15 +1119,6 @@ const staleSessionWorkout = `session_id IS NOT NULL AND (
 func lockSessionWorkouts(ctx context.Context, tx pgx.Tx, userID uuid.UUID, grant *model.Consent, daySessions []uuid.UUID, chosen map[uuid.UUID]uuid.UUID) ([]uuid.UUID, error) {
 	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 		return nil, err
-	}
-	if grant != nil {
-		current, err := currentConsent(ctx, tx, userID)
-		if err != nil {
-			return nil, err
-		}
-		if !sameGrant(current, grant) {
-			return nil, ErrConsentChanged
-		}
 	}
 	keep := make([]uuid.UUID, 0, len(chosen))
 	for _, w := range chosen {
