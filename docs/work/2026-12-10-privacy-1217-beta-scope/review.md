@@ -2,6 +2,11 @@
 
 RFT-220 · D433 · 10 December 2026
 
+**Lead's correction (after round 2).** The change notes for 2026-12-08 and 2026-11-28 in Section 13 record what
+those versions changed. They are restored verbatim. The "Revised" entries below for those two notes no longer apply.
+Only the note for 2026-12-17 itself is narrowed. The security-privacy review found nothing blocking in the backend.
+It asked for the confirm route to answer the flag's 404 before the naming 403, which is fixed.
+
 ## Owner decisions before publication
 
 - Should athlete status ship? Section 4d retains the status, its dates, Trends and the Strain target. The switch shares the coach flag.

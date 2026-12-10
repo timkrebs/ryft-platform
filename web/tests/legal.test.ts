@@ -104,7 +104,9 @@ describe('legal content', () => {
     expect(content).toMatch(/morning check-in|Morgen-Check-in/i);
     expect(content).toMatch(/athlete status|Athletenstatus/i);
     expect(content).toMatch(/400 days back|400 Tage rückwirkend/);
-    expect(content).not.toMatch(
+    // The change notes record what earlier versions changed, verbatim; only the text before them is checked.
+    const body = content.split(/^(?:Changed|Geändert) /m)[0];
+    expect(body).not.toMatch(
       /Anthropic|Garmin|Suunto|GPS|Sticker|Nutrition-to-Recovery|food diary|Ernährungstagebuch/i,
     );
   });
