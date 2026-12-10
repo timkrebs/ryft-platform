@@ -398,8 +398,8 @@ func TestRescore455DaysBoundsOnlyHeartZoneKeys(t *testing.T) {
 	now := time.Date(2026, 12, 9, 23, 45, 0, 0, time.UTC)
 	st.ScoringNow = func() time.Time { return now }
 	today := now.In(loc)
-	tz, birth := loc.String(), 1990
-	if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &tz, BirthYear: &birth}, nil); err != nil {
+	tz, birth, maxHR := loc.String(), 1990, 190
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &tz, BirthYear: &birth}, &maxHR); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.GrantConsent(ctx, user, "2026-12-01", nil); err != nil {
