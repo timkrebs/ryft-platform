@@ -4745,7 +4745,7 @@ Every tester consents again before the next sync; the access lines' `code="conse
 **Going live with privacy 2026-12-17 (D432).** In this order:
 
 1. Merge and deploy PR #364 (the flag `consent.grants`), PR #365 (the rescore of the heart-zone keys only
-   within 400 days and the Strain sex rechecked at write) and PR #366 (sex-adjusted coaching seeds) first, each with its own
+   within 400 days and the Strain sex rechecked at write) PR #366 (sex-adjusted coaching seeds) and PR #367 (migration 0109: evaluation cohorts count only current pilot consents) first, in that order, each with its own
    deploy, before the policy PR.
 2. Pause consent grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`.
    With an explicit `"enabled": false`, `POST /v1/me/consent` answers `503` with `Retry-After: 60` and

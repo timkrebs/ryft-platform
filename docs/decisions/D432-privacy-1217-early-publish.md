@@ -37,10 +37,11 @@ the low-energy-availability check, a disturbed night only in aggregate checks of
 the cycle water-weight adjustment only with at least two tracked cycles). §4b says a TestFlight purchase is
 a free Apple sandbox purchase. §§5 and 13 follow. The owner approves this wording. Code, each in its own PR
 ahead of this one: #364 (`consent.grants`, the cutover pause), #365 (the heart-zone keys only within the
-disclosed 400 days, enforced rather than reworded; the Strain sex rechecked under the consent lock) and #366
-(frozen coaching estimates mark sex use, so seeds respect the grant, D375). The evaluation cohorts still
-admit withdrawn accounts (`nutrition.evaluation_cohorts`): the fix is a new migration whose number comes from
-the head architect, and this PR waits for it.
+disclosed 400 days, enforced rather than reworded; the Strain sex rechecked under the consent lock), #366
+(frozen coaching estimates mark sex use, so seeds respect the grant, D375) and #367 (migration 0109, number
+from the head architect: `nutrition.evaluation_cohorts` filters its source rows by the pilot flag and the
+current grant to the serving policy before the per-account statistics, so a withdrawn account leaves the
+next metrics request).
 
 **Language and connections.** German stays a draft pending counsel’s decision about the binding
 language (TODO RFT-156). Its permalink retains the draft banner and `noindex`, and `/de/privacy`
@@ -50,8 +51,9 @@ connection delivers (sleep stages and overnight RMSSD; Suunto only through Apple
 while ingest serves no provider.
 
 **Rollout.** First merge and deploy PR #364 (the flag `consent.grants`), PR #365 (the rescore of the
-heart-zone keys only within 400 days, the Strain sex rechecked at write) and PR #366 (frozen coaching
-estimates mark sex use; seeds respect the grant, D375). Then pause
+heart-zone keys only within 400 days, the Strain sex rechecked at write), PR #366 (frozen coaching
+estimates mark sex use; seeds respect the grant, D375) and PR #367 (migration 0109, consent-filtered
+evaluation cohorts), in that order. Then pause
 grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`. An
 explicit `"enabled": false` makes `POST /v1/me/consent` answer `503` with `Retry-After: 60` and record
 nothing; withdrawals are never paused. The pause is needed because the site ships before the services

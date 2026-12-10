@@ -17,7 +17,8 @@
 
 **Fix round 1 (Codex r1 on PR #363).** The go-live order now starts before the merge: merge and deploy PR #364
 (the flag `consent.grants`), PR #365 (the heart-zone rescore window, the Strain sex recheck) and PR #366
-(sex-adjusted coaching seeds) first. The evaluation-cohort fix (F3) waits for a migration number. Pause grants with
+(sex-adjusted coaching seeds) and PR #367 (migration 0109: evaluation cohorts count only current pilot
+consents) first, in that order. Pause grants with
 `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`, set the smoke
 consent, merge the policy PR, check that the site, api and ingest serve 2026-12-17, then reopen with
 `'{"enabled":true,"rollout_pct":100}'`. Only then do the testers consent. The pause is needed because the site
