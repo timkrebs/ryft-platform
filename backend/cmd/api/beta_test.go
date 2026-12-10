@@ -98,19 +98,22 @@ func TestConsentGrantsCutover(t *testing.T) {
 	ctx := t.Context()
 	pool := testPool(t)
 	st := store.New(pool)
-	h := &handler{st: st, log: slog.Default(), beta: config.Beta{PrivacyPolicyVersion: "2026-12-08"}}
+	// One store, two serving revisions of the API: the one that requires the policy in force (2026-12-08) and the
+	// one the cutover publishes (2026-12-17). The operator pauses and reopens through the admin routes.
+	const oldPolicy, newPolicy = "2026-12-08", "2026-12-17"
+	oldH := &handler{st: st, log: slog.Default(), beta: config.Beta{PrivacyPolicyVersion: oldPolicy}}
+	newH := &handler{st: st, log: slog.Default(), beta: config.Beta{PrivacyPolicyVersion: newPolicy}}
 	const key = "consent.grants"
 	const path = "/v1/me/consent"
-	const body = `{"policy_version":"2026-12-08"}`
-	newUser := func() model.User {
+	newUser := func() uuid.UUID {
 		t.Helper()
 		u, err := st.EnsureUser(ctx, store.Identity{ID: uuid.New()})
 		if err != nil {
 			t.Fatal(err)
 		}
-		return u
+		return u.ID
 	}
-	set := func(body string, want int) {
+	set := func(h *handler, body string, want int) {
 		t.Helper()
 		r := httptest.NewRequest(http.MethodPut, "/v1/admin/flags/"+key, strings.NewReader(body))
 		r.SetPathValue("key", key)
@@ -120,11 +123,17 @@ func TestConsentGrantsCutover(t *testing.T) {
 			t.Fatalf("PUT flag: %d %s", rec.Code, rec.Body)
 		}
 	}
-	grant := func(u model.User, want int) {
+	// grant sends the agreement to version through h, as the API does: the account is read fresh for the request,
+	// so the consent revision the grant is checked against is the current one.
+	grant := func(h *handler, id uuid.UUID, version string, want int) {
 		t.Helper()
-		rec := call(t, h.postConsent, u, "POST", path, body)
+		u, _, err := st.GetUser(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := call(t, h.postConsent, u, "POST", path, `{"policy_version":"`+version+`"}`)
 		if rec.Code != want {
-			t.Fatalf("POST consent: %d %s, want %d", rec.Code, rec.Body, want)
+			t.Fatalf("POST consent %s: %d %s, want %d", version, rec.Code, rec.Body, want)
 		}
 		if want == http.StatusServiceUnavailable {
 			var e model.APIError
@@ -133,29 +142,40 @@ func TestConsentGrantsCutover(t *testing.T) {
 			}
 		}
 	}
-	rows := func(u model.User, want int) {
+	rows := func(id uuid.UUID, want int) {
 		t.Helper()
 		var n int
-		if err := pool.QueryRow(ctx, "SELECT count(*) FROM consents WHERE user_id=$1", u.ID).Scan(&n); err != nil || n != want {
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM consents WHERE user_id=$1", id).Scan(&n); err != nil || n != want {
 			t.Fatalf("consent rows = %d, want %d, err = %v", n, want, err)
 		}
 	}
 
 	existing, fresh := newUser(), newUser()
-	grant(existing, http.StatusNoContent) // absent row
-	set(`{"enabled":false,"rollout_pct":100,"allow_user_ids":["`+fresh.ID.String()+`"]}`, http.StatusCreated)
-	grant(existing, http.StatusServiceUnavailable)
-	grant(fresh, http.StatusServiceUnavailable)
+	grant(oldH, existing, oldPolicy, http.StatusNoContent) // absent row: grants are open
+	set(oldH, `{"enabled":false,"rollout_pct":100,"allow_user_ids":["`+fresh.String()+`"]}`, http.StatusCreated)
+	// Paused: both revisions refuse, whichever policy the body names, and nothing is recorded.
+	grant(oldH, existing, oldPolicy, http.StatusServiceUnavailable)
+	grant(oldH, fresh, oldPolicy, http.StatusServiceUnavailable)
+	grant(newH, fresh, newPolicy, http.StatusServiceUnavailable)
 	rows(fresh, 0)
-	if rec := call(t, h.deleteConsent, existing, "DELETE", path, ""); rec.Code != http.StatusNoContent {
+	u, _, err := st.GetUser(ctx, existing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := call(t, newH.deleteConsent, u, "DELETE", path, ""); rec.Code != http.StatusNoContent {
 		t.Fatalf("withdraw during pause: %d %s", rec.Code, rec.Body)
 	}
-	withdrawn, _, err := st.GetUser(ctx, existing.ID)
+	withdrawn, _, err := st.GetUser(ctx, existing)
 	if err != nil || withdrawn.Consent != nil {
 		t.Fatalf("withdrawal during pause: consent %v, err %v", withdrawn.Consent, err)
 	}
-	set(`{"enabled":true,"rollout_pct":0}`, http.StatusOK)
-	rec := call(t, h.remoteConfig, fresh, "GET", "/v1/config", "")
+	// Reopen through the new revision, as the runbook does after the cutover.
+	set(newH, `{"enabled":true,"rollout_pct":0}`, http.StatusOK)
+	fu, _, err := st.GetUser(ctx, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := call(t, newH.remoteConfig, fu, "GET", "/v1/config", "")
 	var cfg model.RemoteConfig
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &cfg) != nil {
 		t.Fatalf("GET config: %d %s", rec.Code, rec.Body)
@@ -163,9 +183,17 @@ func TestConsentGrantsCutover(t *testing.T) {
 	if on, present := cfg.Flags[key]; !present || on {
 		t.Fatalf("config at zero rollout: %v (present %v), want false", on, present)
 	}
-	grant(fresh, http.StatusNoContent) // server grants are independent of the client rollout
-	grant(fresh, http.StatusNoContent)
+	// A request the old text produced is refused by the new revision (the app showed an outdated text) and records
+	// nothing; the fresh agreement to the new text is recorded once, a repeat keeps it.
+	grant(newH, fresh, oldPolicy, http.StatusUnprocessableEntity)
+	rows(fresh, 0)
+	grant(newH, fresh, newPolicy, http.StatusNoContent) // server grants are independent of the client rollout
+	grant(newH, fresh, newPolicy, http.StatusNoContent)
 	rows(fresh, 1)
+	var version string
+	if err := pool.QueryRow(ctx, "SELECT policy_version FROM consents WHERE user_id=$1", fresh).Scan(&version); err != nil || version != newPolicy {
+		t.Fatalf("recorded policy_version = %q, want %q, err = %v", version, newPolicy, err)
+	}
 }
 
 func TestConsentAndInviteAPI(t *testing.T) {

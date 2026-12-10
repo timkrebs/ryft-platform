@@ -28,6 +28,12 @@ package store
 //	7419009  lockConnectCap  a provider's user cap and its confirm swap (D257), per provider.
 //	                        7419008 belongs to open PR push/activity-scored.
 //	7419010  lockCheckin     a user's check-in writes and their rescoring of the later ones (D292), per user
+//	7419011  consent.grants  the consent.grants switch (D432), one key. Both consent grants (grantConsent and
+//	                        GrantMealPhotoAIConsent) take it shared, after lockApply and before they read the flag;
+//	                        PutFlag and DeleteFlag of that key take it exclusive before the write, so a successful
+//	                        pause means every grant admitted before it has committed. It also orders the first
+//	                        creation of the row, where there is no row to lock. Order: lockApply, then this lock; no
+//	                        path holds it and then takes lockApply (the writers take no account lock).
 const (
 	lockUser        = `SELECT pg_advisory_xact_lock(7419002, hashtext($1::text))`
 	lockSession     = `SELECT pg_advisory_xact_lock(7419003, hashtext($1::text || ':' || $2::text))`
@@ -36,4 +42,7 @@ const (
 	lockAttest      = `SELECT pg_advisory_xact_lock(7419007, hashtext($1::text))`
 	lockConnectCap  = `SELECT pg_advisory_xact_lock(7419009, hashtext($1::text))`
 	lockCheckin     = `SELECT pg_advisory_xact_lock(7419010, hashtext($1::text))`
+
+	lockConsentGrantsShared    = `SELECT pg_advisory_xact_lock_shared(7419011, hashtext($1::text))`
+	lockConsentGrantsExclusive = `SELECT pg_advisory_xact_lock(7419011, hashtext($1::text))`
 )

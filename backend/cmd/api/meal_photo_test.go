@@ -798,6 +798,56 @@ func TestMealPhotoD2_ConsentAndErasure(t *testing.T) {
 	}
 }
 
+// D432: the meal-photo grant honours the consent.grants pause like the health grant; a decline never does.
+func TestMealPhotoD2_ConsentGrantsPause(t *testing.T) {
+	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
+	d := readPhotoDraft(t, rig.photo(), 201, "no_food", "")
+	draftPath := "/v1/nutrition/recognition/" + d.ID.String()
+	history := func() int {
+		t.Helper()
+		var n int
+		if err := rig.pool.QueryRow(t.Context(), `SELECT count(*) FROM ai_consent_history WHERE user_id=$1`, rig.user).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	grant := func() *httptest.ResponseRecorder {
+		return rig.do(rig.user, "POST", mealPhotoConsentPath, map[string]any{
+			"purpose": "meal_photo", "choice": "granted", "policy_version": nutritionPolicy, "revision": rig.ai().Revision})
+	}
+	pause := func(enabled bool) {
+		t.Helper()
+		if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagConsentGrants, Enabled: enabled, RolloutPct: 100}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pause(false)
+	// A decline is a withdrawal: recorded, and the recognition data still goes.
+	expectPhotoStatus(t, rig.do(rig.user, "POST", mealPhotoConsentPath, `{"purpose":"meal_photo","choice":"declined"}`), 204, "")
+	if valueOrEmpty(rig.ai().Choice) != "declined" {
+		t.Fatal("decline during the pause was not recorded")
+	}
+	expectPhotoStatus(t, rig.do(rig.user, "GET", draftPath, nil), 404, "")
+	// A grant is refused with the health grant's answer and records nothing.
+	recorded, state := history(), rig.ai()
+	res := grant()
+	var body model.APIError
+	if res.Code != http.StatusServiceUnavailable || res.Header().Get("Retry-After") != "60" ||
+		json.Unmarshal(res.Body.Bytes(), &body) != nil || body.Error != "temporarily unavailable, send the request again" || body.Code != nil {
+		t.Fatalf("paused grant: %d, Retry-After %q, %s", res.Code, res.Header().Get("Retry-After"), res.Body)
+	}
+	if after := rig.ai(); valueOrEmpty(after.Choice) != "declined" || after.Revision != state.Revision || history() != recorded {
+		t.Fatalf("a refused grant changed the consent: %+v -> %+v, history %d -> %d", state, after, recorded, history())
+	}
+
+	pause(true)
+	expectPhotoStatus(t, grant(), 204, "")
+	if valueOrEmpty(rig.ai().Choice) != "granted" || history() != recorded+1 {
+		t.Fatal("the grant after reopening was not recorded")
+	}
+}
+
 func TestMealPhotoD2_InFlight(t *testing.T) {
 	for _, withdraw := range []bool{false, true} {
 		t.Run(strconv.FormatBool(withdraw), func(t *testing.T) {

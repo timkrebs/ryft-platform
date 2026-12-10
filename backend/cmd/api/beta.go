@@ -50,6 +50,15 @@ func betaGate(mode config.Mode, next http.Handler) http.Handler {
 	})
 }
 
+// writeConsentGrantsPaused is the answer of every consent grant while the operator has disabled consent.grants
+// (D432): POST /v1/me/consent and a granted POST /v1/me/ai-consent share it so the two cannot drift. Nothing was
+// recorded and a withdrawal is never paused. Not a coded error: the app retries a 503 as it is.
+func writeConsentGrantsPaused(w http.ResponseWriter, r *http.Request) {
+	httpx.MarkExpectedUnavailable(r)
+	w.Header().Set("Retry-After", "60")
+	httpx.WriteError(w, http.StatusServiceUnavailable, "temporarily unavailable, send the request again")
+}
+
 func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 	var p model.ConsentPost
 	if err := httpx.ReadJSON(w, r, &p, httpx.MaxBodyDefault); err != nil {
@@ -68,9 +77,7 @@ func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 	u := userOf(r)
 	err := h.st.GrantConsentSeen(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev)
 	if errors.Is(err, store.ErrConsentGrantsPaused) {
-		httpx.MarkExpectedUnavailable(r)
-		w.Header().Set("Retry-After", "60")
-		httpx.WriteError(w, http.StatusServiceUnavailable, "temporarily unavailable, send the request again")
+		writeConsentGrantsPaused(w, r)
 		return
 	}
 	if errors.Is(err, store.ErrConsentChanged) {

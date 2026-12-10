@@ -94,7 +94,9 @@ func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 
 // GrantConsentSeen is POST /v1/me/consent's grant (D319). seenRev is the account's consent revision the request
 // read with the user row (model.User.ConsentRev; the row is read fresh for every request); policyVersion is the
-// version the serving revision requires, already checked by the handler. Under lockApply:
+// version the serving revision requires, already checked by the handler. Under lockApply, then the consent-grants
+// lock (shared, held to the commit: PutFlag and DeleteFlag of consent.grants take it exclusive, so a pause that
+// returned means every grant admitted before it has committed; consentGrantsOpen):
 //   - the operator has disabled consent.grants: nothing changes, ErrConsentGrantsPaused;
 //   - the current consent already is policyVersion: nothing changes (its granted_at stays), nil;
 //   - the revision is still seenRev: a new row, which becomes current, and the revision moves on. This is also the
@@ -108,19 +110,42 @@ func (s *Store) GrantConsentSeen(ctx context.Context, userID uuid.UUID, policyVe
 	return s.grantConsent(ctx, userID, policyVersion, appVersion, seenRev, true)
 }
 
+// afterConsentGrantsCheck is a test hook: called inside a grant's transaction right after consentGrantsOpen
+// admitted it, while the shared lock is held. Nil in production.
+var afterConsentGrantsCheck func()
+
+// consentGrantsOpen is the pause check of both consent grants (D432). Call it inside the grant's transaction after
+// lockApply: it takes the consent-grants lock shared (grants do not wait for each other; a pause waits for them),
+// then reads the flag, so under Read Committed the read sees every PUT or DELETE that committed before the lock.
+// Only an explicit enabled=false row pauses; an absent row, an enabled row and any rollout let the grant through.
+// The lock stays held until the transaction ends, so a pause that returned cannot interleave with this grant.
+func consentGrantsOpen(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, lockConsentGrantsShared, model.FlagConsentGrants); err != nil {
+		return err
+	}
+	var paused bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM feature_flags WHERE key=$1 AND NOT enabled)`,
+		model.FlagConsentGrants).Scan(&paused); err != nil {
+		return err
+	}
+	if paused {
+		return ErrConsentGrantsPaused
+	}
+	if afterConsentGrantsCheck != nil {
+		afterConsentGrantsCheck()
+	}
+	return nil
+}
+
 func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string, seenRev int64, check bool) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	// Read Committed, explicitly: consentGrantsOpen's flag read must see a pause that committed while it waited.
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 			return err
 		}
 		// Read the live switch after taking the account lock, including for a repeat grant.
-		var paused bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM feature_flags WHERE key=$1 AND NOT enabled)`,
-			model.FlagConsentGrants).Scan(&paused); err != nil {
+		if err := consentGrantsOpen(ctx, tx); err != nil {
 			return err
-		}
-		if paused {
-			return ErrConsentGrantsPaused
 		}
 		cur, err := currentConsent(ctx, tx, userID)
 		if err != nil {

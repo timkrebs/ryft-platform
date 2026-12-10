@@ -55,13 +55,31 @@ func (s *Store) DeletedUserIDs(ctx context.Context, ids []uuid.UUID) ([]uuid.UUI
 	return matches, nil
 }
 
-// PutFlag creates or replaces a flag; created says whether it was new.
+// PutFlag creates or replaces a flag; created says whether it was new. The consent.grants switch is written under
+// the exclusive consent-grants lock, so a returned pause means every grant admitted before it has committed (D432).
 func (s *Store) PutFlag(ctx context.Context, f model.FeatureFlag) (model.FeatureFlag, bool, error) {
 	if f.AllowUserIDs == nil {
 		f.AllowUserIDs = []uuid.UUID{}
 	}
+	if f.Key != model.FlagConsentGrants {
+		return putFlag(ctx, s.pool, f)
+	}
+	var out model.FeatureFlag
 	var created bool
-	row := s.pool.QueryRow(ctx, `INSERT INTO feature_flags (key, enabled, rollout_pct, allow_user_ids, updated_at)
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockConsentGrantsExclusive, model.FlagConsentGrants); err != nil {
+			return err
+		}
+		var err error
+		out, created, err = putFlag(ctx, tx, f)
+		return err
+	})
+	return out, created, err
+}
+
+func putFlag(ctx context.Context, q querier, f model.FeatureFlag) (model.FeatureFlag, bool, error) {
+	var created bool
+	row := q.QueryRow(ctx, `INSERT INTO feature_flags (key, enabled, rollout_pct, allow_user_ids, updated_at)
 		VALUES ($1, $2, $3, $4, now())
 		ON CONFLICT (key) DO UPDATE SET enabled=EXCLUDED.enabled, rollout_pct=EXCLUDED.rollout_pct,
 		  allow_user_ids=EXCLUDED.allow_user_ids, updated_at=now()
@@ -71,9 +89,22 @@ func (s *Store) PutFlag(ctx context.Context, f model.FeatureFlag) (model.Feature
 	return out, created, err
 }
 
-// DeleteFlag removes a flag; ErrNotFound when there is none.
+// DeleteFlag removes a flag; ErrNotFound when there is none. Deleting consent.grants takes the same exclusive lock
+// as PutFlag: it reopens grants, so it is ordered against the grants in flight too.
 func (s *Store) DeleteFlag(ctx context.Context, key string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM feature_flags WHERE key=$1`, key)
+	if key != model.FlagConsentGrants {
+		return deleteFlag(ctx, s.pool, key)
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockConsentGrantsExclusive, key); err != nil {
+			return err
+		}
+		return deleteFlag(ctx, tx, key)
+	})
+}
+
+func deleteFlag(ctx context.Context, q sqlExecutor, key string) error {
+	tag, err := q.Exec(ctx, `DELETE FROM feature_flags WHERE key=$1`, key)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound
 	}

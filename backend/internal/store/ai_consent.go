@@ -63,16 +63,24 @@ func (s *Store) AIConsents(ctx context.Context, user uuid.UUID) (map[string]mode
 }
 
 // GrantAIConsent records a choice with the screen's revision in the UPDATE predicate.
-// The caller validates the purpose, policy version, age and flag for its use.
+// The caller validates the purpose, policy version, age and flag for its use. It honours the consent.grants
+// pause (D432) like every grant: ErrConsentGrantsPaused.
 func (s *Store) GrantAIConsent(ctx context.Context, user uuid.UUID, purpose, policyVersion, appVersion, revision string) error {
 	return s.withApplyLock(ctx, user, func(tx pgx.Tx) error {
+		if err := consentGrantsOpen(ctx, tx); err != nil {
+			return err
+		}
 		return grantAIConsent(ctx, tx, user, purpose, policyVersion, appVersion, revision)
 	})
 }
 
-// GrantMealPhotoAIConsent rechecks the recognition audience under a flag row lock before writing the grant.
+// GrantMealPhotoAIConsent rechecks the recognition audience under a flag row lock before writing the grant. Like
+// the health grant it honours the consent.grants pause (D432) first, before any write: ErrConsentGrantsPaused.
 func (s *Store) GrantMealPhotoAIConsent(ctx context.Context, user uuid.UUID, policyVersion, appVersion, revision string) error {
 	return s.withApplyLock(ctx, user, func(tx pgx.Tx) error {
+		if err := consentGrantsOpen(ctx, tx); err != nil {
+			return err
+		}
 		flag, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1 FOR SHARE`,
 			model.FlagNutritionRecognition))
 		if errors.Is(err, pgx.ErrNoRows) {
