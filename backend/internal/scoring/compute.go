@@ -333,6 +333,9 @@ func (e *Engine) scoreSteps(ctx context.Context, userID uuid.UUID, day string) (
 		return dayScore{}, fmt.Errorf("bad day %q: %w", day, err)
 	}
 	p := dayScore{day: day, loc: loc}
+	if e.consent == config.ModeOn {
+		p.admissionGrant = user.Consent
+	}
 	if p.night, err = e.loadNight(ctx, userID, d); err != nil {
 		return p, err
 	}
@@ -344,7 +347,7 @@ func (e *Engine) scoreSteps(ctx context.Context, userID uuid.UUID, day string) (
 	p.sleep = sleepNeed(user.SleepBaseMin, hist, p.base, p.night, d)
 	p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
 	p.activeGrant = activeGrant(user)
-	p.heartZoneGrant = heartZoneGrant(user, d, e.st.ScoringNow().In(loc))
+	p.heartZoneGrant, p.heartZoneKeep = heartZoneGrants(user, d, e.st.ScoringNow().In(loc))
 	var sex *string
 	sex, p.strainSexGrant = strainSexForScore(user, e.st.PrivacyPolicyVersion)
 	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), sex, &p); err != nil {

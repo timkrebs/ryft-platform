@@ -352,17 +352,19 @@ computed when the day is scored (`scoring.heartZoneMinutes`, `heart_zone.go`), i
   `limited` when fewer than half of days with a value are covered (a RYFT heuristic, D334; it moves a label only).
 
 **Lookback at scoring time (D432).** Both keys can be computed for local today and the preceding
-400 calendar dates, including the date exactly 400 days before today (401 eligible dates). Future dates
-and dates 401 or more days back receive neither key. Scoring uses the account's timezone, and the write
-checks the window again under the consent lock using the current local date. Rescoring an older day
-removes any previously stored keys from that row. The 455-date rescore still supplies the other inputs
+400 calendar dates, including day 400. A rescore on day 401 or later retains the stored measurements.
+An unmeasured day outside the window stays unmeasured. Scoring rechecks the local date under the same
+account lock that serializes timezone changes. If midnight passed, it keeps the stored values only while
+the grant still matches, the birth year qualifies for the scored day and the row was computed at or after
+the last withdrawal. Withdrawal, a disqualifying birth-year change and account deletion erase the values.
+The 455-date rescore still supplies the other inputs
 for RYFT Age (D339). Its weekly average excludes dates without these keys. With fewer than four counted
 days with a zone value, the component is `missing` and has no value.
 
 **The storage gate (D336, review S-B1):** both keys are written to `daily_scores.details` only when the day's pass
 holds a current consent to a version in `model.NamesRyftAge` **and** the account has a birth year with
 `model.RyftAgeAdult(year(day), birth_year)`, i.e. `year(day) − birth_year ≥ 19` by the day's local calendar year
-(`scoring.heartZoneGrant`, `TestHeartZoneGrantAdultRule`: born 2008, no key through 2026-12-31, keys from 2027-01-01).
+(`scoring.heartZoneGrants`, `TestHeartZoneGrantAdultRule`: born 2008, no key through 2026-12-31, keys from 2027-01-01).
 The grant travels with the row (`store.ScoreRow.HeartZoneGrant`); `UpsertDailyScore` rechecks the grant and the birth
 year under `lockApply`, as `active_min`. A day also needs heart-rate data. The API reads
 the keys only from model 2026.12.1 or later, RYFT Age only from 2026.12.3 (`ryftage.FirstZoneModel`, whose resting-HR
@@ -718,13 +720,13 @@ adds `i × a × exp(b × i)` to TRIMP. The day and workout paths use the shared 
 health-processing consent must name sex for Strain (`model.NamesSexInStrain`, D310). Privacy 2026-12-17 is the first such version
 (D432). Other grants and an unspecified, absent or unrecognised sex use the midpoint, 0.75 / 1.795.
 
-When scoring uses sex-specific coefficients, it carries the admitting consent row's ID through to the
-write. Under the account's consent lock it compares that ID with the current grant and commits the day's
-Strain, TRIMP, score details and all workout loads together, including loads for workouts crossing midnight.
-If a withdrawal or replacement wins the lock, the store returns `ErrConsentChanged` and skips the
-whole write. Event redelivery reads consent again. A new grant of the same policy version has a different
-ID. A pass that committed before withdrawal retains its Strain. For midpoint Strain the existing
-day-admission rule still applies, so a pass admitted before withdrawal can finish.
+With `CONSENT_ENFORCE=on`, the daily write rechecks the health-processing grant that admitted the
+pass, including midpoint Strain and days without workouts. Sex-specific Strain also rechecks its grant
+in every mode. A withdrawal or replacement that wins the account lock rejects the write with
+`ErrConsentChanged`. Redelivery reads consent again. The daily score and workout loads commit together,
+including crossing workouts. A Train-owned workout follows an edited session's times immediately.
+The guarded write replaces its load or clears it if the pass has no replacement. A score committed
+before withdrawal retains its Strain.
 
 The conversion `21 × (1 − exp(−TRIMP / 80))` retains its existing scale.
 

@@ -415,6 +415,14 @@ func TestRescore455DaysBoundsOnlyHeartZoneKeys(t *testing.T) {
 	if _, err := st.UpsertSamples(ctx, user, samples); err != nil {
 		t.Fatal(err)
 	}
+	// Populate just day 401 while it is still day 400. The full job must retain it
+	// while leaving other older dates without a measurement.
+	retained := today.AddDate(0, 0, -401).Format(time.DateOnly)
+	now = now.AddDate(0, 0, -1)
+	if err := engine.ComputeDay(ctx, user, retained); err != nil {
+		t.Fatal(err)
+	}
+	now = now.AddDate(0, 0, 1)
 	chunks := rescoreChunks(today, ryftage.RescoreDays)
 	if err := scoreChunks(ctx, engine, user, chunks); err != nil {
 		t.Fatal(err)
@@ -430,7 +438,7 @@ func TestRescore455DaysBoundsOnlyHeartZoneKeys(t *testing.T) {
 		}
 		for _, key := range []string{"heart_zone_minutes", "hr_minutes_awake"} {
 			value, present := row.Details[key]
-			if present != (row.Day >= first) || present && value == float64(0) {
+			if present != (row.Day >= first || row.Day == retained) || present && value == float64(0) {
 				t.Fatalf("%s on %s: %v (present %t)", key, row.Day, value, present)
 			}
 		}

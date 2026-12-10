@@ -255,8 +255,8 @@ func TestHeartZoneGrantAdultRule(t *testing.T) {
 		{other, ptrTo(1990), "2026-11-29", false},
 		{nil, ptrTo(1990), "2026-11-29", false},
 	} {
-		got := heartZoneGrant(model.User{Consent: tc.consent, BirthYear: tc.birth}, day(tc.day), day(tc.day))
-		if (got != nil) != tc.want || (got != nil && got != tc.consent) {
+		got, keep := heartZoneGrants(model.User{Consent: tc.consent, BirthYear: tc.birth}, day(tc.day), day(tc.day))
+		if keep != nil || (got != nil) != tc.want || (got != nil && got != tc.consent) {
 			t.Errorf("consent %v, birth %v, day %s: got %v, want granted %v", tc.consent, tc.birth, tc.day, got, tc.want)
 		}
 	}
@@ -305,8 +305,9 @@ func TestHeartZoneGrantLocalWindow(t *testing.T) {
 		want   bool
 	}{{-401, false}, {-400, true}, {-399, true}, {0, true}, {1, false}} {
 		d := today.AddDate(0, 0, tc.offset)
-		if got := heartZoneGrant(u, d, now.In(loc)); (got != nil) != tc.want {
-			t.Errorf("offset %d: admitted %t, want %t", tc.offset, got != nil, tc.want)
+		got, keep := heartZoneGrants(u, d, now.In(loc))
+		if (got != nil) != tc.want || (!tc.want && keep != u.Consent) || (tc.want && keep != nil) {
+			t.Errorf("offset %d: compute %t, retain %t; want compute %t, retain %t", tc.offset, got != nil, keep != nil, tc.want, !tc.want)
 		}
 	}
 }

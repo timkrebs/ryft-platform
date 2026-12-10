@@ -161,3 +161,74 @@ func TestRecoveryWritesWaitForAnInFlightRevoke(t *testing.T) {
 		})
 	}
 }
+
+func TestDailyScoreWaitsForUncommittedWithdrawal(t *testing.T) {
+	st, pool := testStore(t)
+	for _, tc := range []struct {
+		name              string
+		sexGrant, workout bool
+	}{
+		{"female", true, true},
+		{"unspecified", false, true},
+		{"no workouts", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			t.Cleanup(cancel)
+			user := consentUser(t, st, false)
+			if err := st.GrantConsent(ctx, user, "2026-12-17", nil); err != nil {
+				t.Fatal(err)
+			}
+			u, _, err := st.GetUser(ctx, user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := ScoreRow{DailyScore: model.DailyScore{Day: "2026-12-10"}}
+			if tc.sexGrant {
+				row.StrainSexGrant = u.Consent // this check also applies in warn/off mode
+			} else {
+				row.AdmissionGrant = u.Consent
+			}
+			if tc.workout {
+				id := seedWorkout(t, pool, user, seedW{source: "watch", start: utc("2026-12-10T12:00:00Z")})
+				row.WorkoutLoads = []WorkoutLoad{{ID: id, Strain: 10, TRIMP: 50, Measured: true}}
+			}
+
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback(context.Background()) })
+			if err := revokeConsent(ctx, tx, user); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := st.UpsertDailyScore(ctx, user, row)
+				done <- err
+			}()
+			waitForBlockedBackend(t, pool, "score during withdrawal", done)
+			select {
+			case err := <-done:
+				t.Fatalf("score returned before withdrawal committed: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, ErrConsentChanged) {
+					t.Fatalf("write after withdrawal: %v", err)
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if countRows(t, pool, `SELECT count(*) FROM daily_scores WHERE user_id=$1`, user) != 0 ||
+				countRows(t, pool, `SELECT count(*) FROM workouts WHERE user_id=$1 AND
+				(strain IS NOT NULL OR trimp IS NOT NULL OR strain_measured IS NOT NULL OR zone_minutes IS NOT NULL OR model_version IS NOT NULL)`, user) != 0 {
+				t.Fatal("withdrawal left a new daily score or workout load")
+			}
+		})
+	}
+}

@@ -108,16 +108,15 @@ func TestEngineRestingNeedsNamingConsent(t *testing.T) {
 	}
 }
 
-// A withdrawal that commits after the day was computed and before its row is stored must not let the pass store its
-// resting total: the row is stored under the consent lock, after the grant it was computed under is checked again
-// (D319). The pass skipped the total, so it keeps the one stored before (retained data, D310; Codex round 2), and
-// does not clear it. The withdrawal here holds the lock and has not committed, so the row cannot be stored before it.
+// With optional health-processing admission, the column-specific resting grant still controls
+// the basal total. Its withdrawal keeps the stored total while ordinary inputs can be refreshed.
 func TestEngineRestingWithdrawalBetweenComputeAndPersist(t *testing.T) {
 	admin := os.Getenv("RYFT_TEST_POSTGRES_URL")
 	if admin == "" {
 		t.Skip("set RYFT_TEST_POSTGRES_URL to a throwaway Postgres server to run engine tests")
 	}
 	st, pool, engine := engineDB(t, admin)
+	engine.SetConsentMode(config.ModeWarn)
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	user := restingUser(t, st, namingPolicy)

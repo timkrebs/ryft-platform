@@ -146,14 +146,131 @@ func TestHeartZoneWindowRecheckedAtLocalMidnight(t *testing.T) {
 	row := ScoreRow{HeartZoneGrant: u.Consent, LocalToday: "2026-12-09", DailyScore: model.DailyScore{
 		Day: day, Details: map[string]any{"heart_zone_minutes": 60, "hr_minutes_awake": 300, "hr_minutes": 500},
 	}}
-	for _, want := range []bool{true, false} {
+	write := func(want bool) {
+		t.Helper()
 		if _, err := st.UpsertDailyScore(ctx, user, row); err != nil {
 			t.Fatal(err)
 		}
 		z, a, all := dayKeys(t, pool, user, day)
-		if (z != nil) != want || (a != nil) != want || all != 500 {
-			t.Fatalf("local window: want both keys present %t and ordinary minutes preserved", want)
+		if want && (z == nil || *z != 60 || a == nil || *a != 300) ||
+			!want && (z != nil || a != nil) || all != row.Details["hr_minutes"] {
+			t.Fatal("rescore did not retain the permitted stored values and update ordinary minutes")
 		}
-		now = now.Add(time.Minute) // same pass and same UTC date; local today advanced
+	}
+	write(true)
+	now = now.Add(time.Minute)
+	row.Details = map[string]any{"heart_zone_minutes": 5, "hr_minutes_awake": 10, "hr_minutes": 100}
+	write(true) // midnight passed after computation: keep the original measurements
+	row.HeartZoneKeep, row.HeartZoneGrant = u.Consent, nil
+	row.Details = map[string]any{"hr_minutes": 101}
+	write(true) // the whole pass ran on day 401
+	if err := st.RevokeConsent(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	write(false)
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err = st.GetUser(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.HeartZoneKeep = u.Consent
+	// A legacy withdrawal erased nothing. A rescore must not move these keys past the sweep's cutoff.
+	seed := func(secondsAfterWithdrawal int) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `UPDATE daily_scores SET computed_at=(
+			SELECT max(revoked_at) FROM consents WHERE user_id=$1 AND kind='health_processing'
+			) + $3::int * interval '1 second',
+			details=details || '{"heart_zone_minutes":60,"hr_minutes_awake":300}' WHERE user_id=$1 AND day=$2::date`,
+			user, day, secondsAfterWithdrawal); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed(-1)
+	write(false)
+	seed(0)
+	write(true) // equal to the cutoff passes the sweep's strict "before" comparison
+	// An in-window computation that found no heart rate has no measurement for midnight to reject.
+	row.HeartZoneGrant, row.HeartZoneKeep = u.Consent, nil
+	write(false)
+	row.HeartZoneKeep, row.HeartZoneGrant = u.Consent, nil
+	seed(0)
+	// Model an old row left behind with a birth year that no longer qualifies on its date.
+	if _, err := pool.Exec(ctx, `UPDATE users SET birth_year=2010 WHERE id=$1`, user); err != nil {
+		t.Fatal(err)
+	}
+	write(false)
+}
+
+// Hold the conflict row so the scorer stops inside the upsert, after checking the current zone.
+func TestHeartZoneTimezoneUpdateWaitsForScore(t *testing.T) {
+	birth := 1990
+	st, pool, user, _ := heartZoneStore(t, &birth)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	t.Cleanup(cancel)
+	now := time.Date(2026, 12, 9, 23, 45, 0, 0, time.UTC)
+	st.ScoringNow = func() time.Time { return now }
+	tz := "UTC"
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &tz}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-11-28", nil); err != nil {
+		t.Fatal(err)
+	}
+	u, _, err := st.GetUser(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := now.AddDate(0, 0, -400).Format(time.DateOnly)
+	row := ScoreRow{HeartZoneGrant: u.Consent, DailyScore: model.DailyScore{
+		Day: day, Details: map[string]any{"heart_zone_minutes": 60, "hr_minutes_awake": 300, "hr_minutes": 500},
+	}}
+	if _, err := st.UpsertDailyScore(ctx, user, row); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(ctx, `SELECT 1 FROM daily_scores WHERE user_id=$1 AND day=$2::date FOR UPDATE`, user, day); err != nil {
+		t.Fatal(err)
+	}
+	row.Details["heart_zone_minutes"] = 61
+	score := make(chan error, 1)
+	go func() {
+		_, err := st.UpsertDailyScore(ctx, user, row)
+		score <- err
+	}()
+	waitForBlockedBackend(t, pool, "boundary score upsert", score)
+	patcher := New(pool) // independent connection even when the scoring store uses a single pooler connection
+	updated := make(chan error, 1)
+	go func() {
+		nextZone := "Europe/Berlin"
+		_, err := patcher.UpdateUser(ctx, user, model.UserPatch{TZ: &nextZone}, nil)
+		updated <- err
+	}()
+	select {
+	case err := <-updated:
+		t.Fatalf("timezone patch returned while the scorer held the window check: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, done := range []chan error{score, updated} {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	z, a, _ := dayKeys(t, pool, user, day)
+	if z == nil || *z != 61 || a == nil || *a != 300 {
+		t.Fatal("score did not commit under the original local date")
 	}
 }

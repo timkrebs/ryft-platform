@@ -135,6 +135,21 @@ func TestEngineHeartZoneWiring(t *testing.T) {
 		t.Errorf("details workouts %v, want 1 (the copy hidden)", n)
 	}
 
+	// On the still-unpopulated day 401 the same inputs may only retain an existing measurement.
+	inWindow := st.ScoringNow
+	st.ScoringNow = func() time.Time { return s.at(day+" 12:00").AddDate(0, 0, 401) }
+	old, err := engine.scoreSteps(ctx, user, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRow := scoreRow(old)
+	_, zonesComputed := oldRow.Details["heart_zone_minutes"]
+	_, awakeComputed := oldRow.Details["hr_minutes_awake"]
+	if oldRow.HeartZoneKeep == nil || oldRow.HeartZoneKeep.ID != row.HeartZoneGrant.ID ||
+		oldRow.HeartZoneGrant != nil || old.strain.hasHeartRate || zonesComputed || awakeComputed {
+		t.Fatal("day 401 should carry only the retention grant")
+	}
+	st.ScoringNow = inWindow
 	if err := engine.ComputeDay(ctx, user, day); err != nil {
 		t.Fatal(err)
 	}

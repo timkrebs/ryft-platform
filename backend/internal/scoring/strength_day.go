@@ -14,11 +14,12 @@ import (
 
 // strengthDay is what a day's completed strength sessions add to it.
 type strengthDay struct {
-	TRIMP    float64 // Σ muscular load
-	Minutes  int
-	VolumeKG float64
-	Sessions int
-	Week     map[string]any // details.strength_week: the 7 days ending on this day
+	movedWorkouts []uuid.UUID
+	TRIMP         float64 // Σ muscular load
+	Minutes       int
+	VolumeKG      float64
+	Sessions      int
+	Week          map[string]any // details.strength_week: the 7 days ending on this day
 }
 
 // strength scores the strength sessions started on [dayStart, dayEnd), stores
@@ -70,7 +71,7 @@ func (e *Engine) strength(ctx context.Context, userID uuid.UUID, dayStart, dayEn
 	}
 	// The attachments, the session pointers, the rating moves and the releases are one transaction, planned from
 	// the mapping read above: a failure leaves nothing half done, and the retry starts from the same mapping.
-	if err := e.st.ApplySessionPass(ctx, userID, atts, previous); err != nil {
+	if out.movedWorkouts, err = e.st.ApplySessionPass(ctx, userID, atts, previous); err != nil {
 		return out, err
 	}
 	out.Week, err = e.strengthWeek(ctx, userID, scoringDayOffset(dayStart, -6), dayEnd)

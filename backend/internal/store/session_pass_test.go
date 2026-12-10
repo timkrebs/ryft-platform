@@ -61,7 +61,7 @@ func TestSessionPassRollsBackAndRetries(t *testing.T) {
 	boom := errors.New("injected")
 	sessionPassFault = func() error { return boom }
 	t.Cleanup(func() { sessionPassFault = nil })
-	if err := scoring.ApplySessionPass(ctx, u, atts, previous); !errors.Is(err, boom) {
+	if _, err := scoring.ApplySessionPass(ctx, u, atts, previous); !errors.Is(err, boom) {
 		t.Fatalf("the pass: %v, want the injected failure", err)
 	}
 	// Nothing happened: the pointers, the attachments, B's own workout and the ratings are as they were.
@@ -87,7 +87,7 @@ func TestSessionPassRollsBackAndRetries(t *testing.T) {
 	// The retry, twice (the pass is idempotent): each rating on its session's workout.
 	sessionPassFault = nil
 	for i := 1; i <= 2; i++ {
-		if err := scoring.ApplySessionPass(ctx, u, atts, previous); err != nil {
+		if _, err := scoring.ApplySessionPass(ctx, u, atts, previous); err != nil {
 			t.Fatalf("retry %d: %v", i, err)
 		}
 		if got, want := ratings(t, pool, u), map[uuid.UUID]float64{hk2: 8, ownB: 5}; !maps.Equal(got, want) {
@@ -139,7 +139,7 @@ func TestSessionPassSwapKeepsBothRatings(t *testing.T) {
 	rate(t, pool, u, hk1, 8)
 	rate(t, pool, u, hk2, 5)
 	atts := []SessionAttachment{{SessionID: a, WorkoutID: hk2}, {SessionID: b, WorkoutID: hk1}}
-	if err := scoring.ApplySessionPass(ctx, u, atts, map[uuid.UUID]uuid.UUID{a: hk1, b: hk2}); err != nil {
+	if _, err := scoring.ApplySessionPass(ctx, u, atts, map[uuid.UUID]uuid.UUID{a: hk1, b: hk2}); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := ratings(t, pool, u), map[uuid.UUID]float64{hk1: 8, hk2: 5}; !maps.Equal(got, want) {

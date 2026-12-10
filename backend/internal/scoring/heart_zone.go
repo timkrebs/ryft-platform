@@ -12,17 +12,17 @@ import (
 // namesRyftAge defaults to the published policy list. Tests inject a naming policy.
 var namesRyftAge = model.NamesRyftAge
 
-// heartZoneGrant is the consent the day's two D334 keys may be computed under (D336's storage gate): the user's
-// current one when its policy version names RYFT Age **and** the account has a birth year that makes it certainly 18
-// in the day's calendar year (model.RyftAgeAdult: year(day) − birth_year ≥ 19); else nil, and the keys stay absent
-// (never 0). Not tied to age.enabled or CONSENT_ENFORCE. The grant travels with the row (store.ScoreRow.HeartZoneGrant):
-// UpsertDailyScore rechecks the local window, grant and birth year under lockApply, as active_min (D311).
-func heartZoneGrant(u model.User, day, today time.Time) *model.Consent {
-	if !ryftage.WithinHeartZoneWindow(day, today) || u.Consent == nil || !namesRyftAge(u.Consent.PolicyVersion) ||
+// heartZoneGrants distinguishes an eligible measurement from a date on which only
+// previously stored keys may survive. Both require the naming grant and an adult on that date.
+func heartZoneGrants(u model.User, day, today time.Time) (compute, keep *model.Consent) {
+	if u.Consent == nil || !namesRyftAge(u.Consent.PolicyVersion) ||
 		u.BirthYear == nil || !model.RyftAgeAdult(day.Year(), *u.BirthYear) {
-		return nil
+		return nil, nil
 	}
-	return u.Consent
+	if !ryftage.WithinHeartZoneWindow(day, today) {
+		return nil, u.Consent
+	}
+	return u.Consent, nil
 }
 
 // heartZoneMinutes uses the sorted, de-duplicated points that Strain uses (D334).

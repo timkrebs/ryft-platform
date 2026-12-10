@@ -32,9 +32,11 @@ type dayScore struct {
 	steps, kcal, restingKcal *int
 	// activeGrant is the consent strain.active was computed under (activeGrant); nil: not computed.
 	activeGrant *model.Consent
-	// heartZoneGrant is the consent the two D334 keys were computed under (heartZoneGrant: it names RYFT Age and the
+	// heartZoneGrant is the consent the two D334 keys were computed under (heartZoneGrants: it names RYFT Age and the
 	// birth year passes model.RyftAgeAdult for the day); nil: not computed, the keys are absent.
 	heartZoneGrant *model.Consent
+	heartZoneKeep  *model.Consent // outside the computation window
+	admissionGrant *model.Consent // health-processing grant required by enforced admission
 	strainSexGrant *model.Consent // the grant for sex-specific Banister coefficients; nil for midpoint
 	// restingGrant is the consent restingKcal was computed under (restingGrant); nil: not computed.
 	restingGrant *model.Consent
@@ -593,7 +595,8 @@ func scoreRow(p dayScore) store.ScoreRow {
 		row.StrengthMin, row.VolumeKG = &minutes, &volume
 	}
 	return store.ScoreRow{DailyScore: row, Sleep: sleepNight(p.day, sleep, s.performance), Load: load,
-		WorkoutLoads: p.strain.workoutLoads, StrainSexGrant: p.strainSexGrant,
+		WorkoutLoads: p.strain.workoutLoads, ResetWorkoutLoads: p.strain.strength.movedWorkouts,
+		AdmissionGrant: p.admissionGrant, StrainSexGrant: p.strainSexGrant, HeartZoneKeep: p.heartZoneKeep,
 		HRWorkouts: p.strain.hrWorkouts, ActiveGrant: p.activeGrant, HeartZoneGrant: p.heartZoneGrant, RestingGrant: p.restingGrant}
 }
 
