@@ -191,12 +191,14 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 	}
 	kind = pushKind(items)
 	named := model.NamesDirectConnections(c.beta.PrivacyPolicyVersion)
+	badDeregistration := false
 	var hook []store.HookItem
 	for _, it := range items {
 		if !named && it.Kind != connect.KindDeregistration {
 			continue
 		}
 		if !boundedItem(it) {
+			badDeregistration = badDeregistration || it.Kind == connect.KindDeregistration
 			counts["bad_item"]++
 			metrics.ConnectPushItems.WithLabelValues(name, labelKind(it.Kind), "bad_item").Inc()
 			continue
@@ -207,7 +209,7 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 		}
 		hook = append(hook, store.HookItem{Kind: it.Kind, RecordID: it.RecordID, ProviderUserID: it.ProviderUserID, Version: it.Version, Payload: it.Payload})
 	}
-	if !named && len(hook) == 0 {
+	if !named && len(hook) == 0 && !badDeregistration {
 		outcome = "rejected"
 		httpx.NotFound(w, r)
 		return
@@ -230,11 +232,21 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "temporarily unavailable, send the push again")
 		return
 	}
-	fresh := false
+	fresh, retryDeregistration := false, false
 	for i, o := range outs {
 		counts[string(o)]++
 		metrics.ConnectPushItems.WithLabelValues(name, labelKind(hook[i].Kind), string(o)).Inc()
 		fresh = fresh || o == store.HookStored || o == store.HookUpdated
+		if hook[i].Kind == connect.KindDeregistration {
+			switch o {
+			case store.HookStored, store.HookUpdated, store.HookDuplicate, store.HookStale, store.HookUnknownUser:
+				// Recorded already, or there is no live link to erase.
+			case store.HookBadItem:
+				badDeregistration = true // a permanent data error
+			default:
+				retryDeregistration = true
+			}
+		}
 		if o == store.HookCollision {
 			// The adapter's record ids are not unique across users: its bug. Provider and kind only.
 			c.log.ErrorContext(ctx, "connect record id collision", "provider", name, "kind", hook[i].Kind)
@@ -242,6 +254,16 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 	}
 	if fresh {
 		c.flush(ctx) // before the answer: nothing runs after it (D219)
+	}
+	if retryDeregistration {
+		w.Header().Set("Retry-After", "30")
+		httpx.WriteError(w, http.StatusServiceUnavailable, "temporarily unavailable, send the push again")
+		return
+	}
+	if badDeregistration {
+		outcome = "bad_body"
+		httpx.WriteError(w, http.StatusBadRequest, "bad deregistration item")
+		return
 	}
 	outcome = "accepted"
 	w.WriteHeader(http.StatusOK)

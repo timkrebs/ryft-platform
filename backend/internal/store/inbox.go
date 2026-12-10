@@ -20,7 +20,7 @@ import (
 // provider record with its event in the same transaction, the consumer applies it, the tick keeps it.
 
 // MaxPendingPerUser is how many pending inbox rows an account may hold (review S5): a day's real traffic is a few
-// records, so more is a stuck consumer or a forged flood. Items past it are not stored.
+// records, so more is a stuck consumer or a forged flood. Only verified deregistrations may enter a full inbox.
 const MaxPendingPerUser = 500
 
 // Inbox retention (design 7.4).
@@ -143,7 +143,7 @@ func (s *Store) StoreInbox(ctx context.Context, provider, minPolicy string, item
 			case !granted && it.Kind != connect.KindDeregistration:
 				out[i] = HookNoConsent
 				continue
-			case counted[u] >= MaxPendingPerUser:
+			case counted[u] >= MaxPendingPerUser && it.Kind != connect.KindDeregistration:
 				out[i] = HookOverCap
 				continue
 			}
@@ -195,7 +195,7 @@ func copyCounts(m map[uuid.UUID]int) map[uuid.UUID]int {
 
 // storeItem writes one item under grant, the consents.id it was admitted under (D320). Every new or changed
 // revision carries the grant that was current when the hook stored it, and the consumer applies it only while that
-// grant is unrevoked (lockInbox). The caller holds the account's apply lock.
+// grant remains eligible (lockInbox). The caller holds the account's apply lock.
 func storeItem(ctx context.Context, tx pgx.Tx, provider string, user uuid.UUID, grant int64, it HookItem,
 	emit func(tx pgx.Tx, ev model.InboxReceivedEvent) error) (HookOutcome, error) {
 	sum := sha256.Sum256(it.Payload)

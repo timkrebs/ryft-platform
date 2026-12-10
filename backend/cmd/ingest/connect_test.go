@@ -1079,3 +1079,41 @@ func TestUnnamedPolicyAcceptsOnlyVerifiedDeregistration(t *testing.T) {
 		t.Fatalf("verified mixed push: %d, stored %d", res.Code, len(rig.st.stored))
 	}
 }
+
+const deregistrationPush = `{"items":[{"kind":"deregistration","record_id":"erase","user":"puid-1","version":1}]}`
+
+func TestDeregistrationPushStoreOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		out    store.HookOutcome
+		status int
+	}{
+		{store.HookOverCap, 503}, {store.HookCollision, 503}, {store.HookNoConsent, 503},
+		{store.HookBadItem, 400}, {store.HookStored, 200}, {store.HookUpdated, 200},
+		{store.HookDuplicate, 200}, {store.HookStale, 200}, {store.HookUnknownUser, 200},
+	} {
+		t.Run(string(tc.out), func(t *testing.T) {
+			rg := newRig(t)
+			rg.st.outcomes = func([]store.HookItem) []store.HookOutcome { return []store.HookOutcome{tc.out} }
+			counter := metrics.ConnectPushItems.WithLabelValues("fake", "deregistration", string(tc.out))
+			before := testutil.ToFloat64(counter)
+			w := rg.signed(deregistrationPush)
+			if w.Code != tc.status || (w.Header().Get("Retry-After") != "") != (tc.status == 503) {
+				t.Fatalf("status %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
+			}
+			if got := testutil.ToFloat64(counter) - before; got != 1 {
+				t.Fatalf("items counted %v, want 1", got)
+			}
+		})
+	}
+}
+
+func TestDeregistrationRetryFlushesStoredSiblings(t *testing.T) {
+	rg := newRig(t)
+	body := strings.TrimSuffix(goodPush, "]}") + `,{"kind":"deregistration","record_id":"erase","user":"puid-1","version":1}]}`
+	rg.st.outcomes = func([]store.HookItem) []store.HookOutcome {
+		return []store.HookOutcome{store.HookStored, store.HookBadItem, store.HookOverCap}
+	}
+	if w := rg.signed(body); w.Code != 503 || w.Header().Get("Retry-After") != "30" || rg.flush != 1 || len(rg.events) != 1 {
+		t.Fatalf("status %d, Retry-After %q, flushes %d, events %d", w.Code, w.Header().Get("Retry-After"), rg.flush, len(rg.events))
+	}
+}

@@ -650,22 +650,21 @@ func TestRefreshClaimsAndFailures(t *testing.T) {
 	if held, _ := st.HoldsLiveGrant(ctx, testProvider, "r1"); !held {
 		t.Fatal("needs_reauth is live")
 	}
-	var claimed []byte
-	if err := pool.QueryRow(ctx, `SELECT refresh_enc FROM connection_tokens WHERE user_id=$1`, u).Scan(&claimed); err != nil {
-		t.Fatal(err)
-	}
+	claim := got[0]
+	wrongToken := claim
+	wrongToken.RefreshEnc = []byte("not the stored token")
 	// P2-25: the save is a compare-and-swap on the refresh token the refresh started from.
-	if saved, err := st.SaveRefresh(ctx, u, testProvider, []byte("not the stored token"), []byte("a2"), nil, time.Now(), time.Time{}); err != nil || saved {
+	if saved, err := st.SaveRefresh(ctx, wrongToken, []byte("a2"), nil, time.Now(), time.Time{}); err != nil || saved != RefreshTokensChanged {
 		t.Fatalf("saved over other tokens: %v %v", saved, err)
 	}
-	if saved, err := st.SaveRefresh(ctx, u, testProvider, claimed, []byte("a2"), nil, time.Now(), time.Time{}); err != nil || !saved {
+	if saved, err := st.SaveRefresh(ctx, claim, []byte("a2"), nil, time.Now(), time.Time{}); err != nil || saved != RefreshSaved {
 		t.Fatalf("%v %v", saved, err)
 	}
 	// P2-19: after a disconnect there is no token row: nothing is saved, and the caller is told.
 	if _, err := st.Disconnect(ctx, u, testProvider, nil); err != nil {
 		t.Fatal(err)
 	}
-	if saved, err := st.SaveRefresh(ctx, u, testProvider, claimed, []byte("a3"), nil, time.Now(), time.Time{}); err != nil || saved {
+	if saved, err := st.SaveRefresh(ctx, claim, []byte("a3"), nil, time.Now(), time.Time{}); err != nil || saved != RefreshTokensChanged {
 		t.Fatalf("saved after a disconnect: %v %v", saved, err)
 	}
 }

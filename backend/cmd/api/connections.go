@@ -58,7 +58,8 @@ type connectStore interface {
 	OldestDeregistration(ctx context.Context) (time.Duration, error)
 
 	ClaimRefreshes(ctx context.Context, limit int) ([]store.RefreshDue, error)
-	SaveRefresh(ctx context.Context, user uuid.UUID, provider string, claimedRefresh, accessEnc, refreshEnc []byte, accessExp, due time.Time) (bool, error)
+	RefreshConsentCurrent(ctx context.Context, user uuid.UUID, consentID int64) (bool, error)
+	SaveRefresh(ctx context.Context, d store.RefreshDue, accessEnc, refreshEnc []byte, accessExp, due time.Time) (store.RefreshResult, error)
 	RefreshFailed(ctx context.Context, user uuid.UUID, provider, code string, attempts int, next time.Time) error
 	NeedsReauth(ctx context.Context, user uuid.UUID, provider, code string) error
 
@@ -879,6 +880,18 @@ func (c *connectAPI) roomForRefresh(ctx context.Context) bool {
 }
 
 func (c *connectAPI) refreshOne(ctx context.Context, d store.RefreshDue) {
+	if !model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) {
+		return
+	}
+	current, err := c.st.RefreshConsentCurrent(ctx, d.UserID, d.ConsentID)
+	if err != nil {
+		c.log.WarnContext(ctx, "connect refresh consent check failed", "provider", c.label(d.Provider))
+		metrics.ConnectRefreshes.WithLabelValues(c.label(d.Provider), "error").Inc()
+		return
+	}
+	if !current {
+		return // leave the claim's due time in place; the next claim evaluates the latest grant
+	}
 	prov, ok := c.reg.Get(d.Provider)
 	if !ok {
 		// Not served now: look again tomorrow.
@@ -919,15 +932,17 @@ func (c *connectAPI) refreshOne(ctx context.Context, d store.RefreshDue) {
 		metrics.ConnectRefreshes.WithLabelValues(d.Provider, "error").Inc()
 		return
 	}
-	// The provider has rotated the tokens: save them even when the step's deadline or the tick's has passed. Only if the
-	// row still holds the refresh token this refresh started from (P2-25).
-	saved, err := c.st.SaveRefresh(sctx, d.UserID, d.Provider, d.RefreshEnc, access, newRefresh, g.AccessExpires, g.RefreshDue)
+	// A rotated token may outlive the step. Persist it only under the claimed consent and token (D433, P2-25).
+	result, err := c.st.SaveRefresh(sctx, d, access, newRefresh, g.AccessExpires, g.RefreshDue)
 	if err != nil {
 		c.log.ErrorContext(ctx, "connect refresh: the refreshed grant was not saved", "provider", c.label(d.Provider), "err", err)
 		metrics.ConnectRefreshes.WithLabelValues(d.Provider, "error").Inc()
 		return
 	}
-	if !saved {
+	if result == store.RefreshConsentChanged {
+		return // the changed consent bars saving the credentials or queuing them for provider cleanup
+	}
+	if result == store.RefreshTokensChanged {
 		// A disconnect, a replace or a relink ran while the provider answered: the account's tokens are gone or are
 		// another grant's, and these are the ones the provider holds now (the old ones may have been rotated away).
 		// Queue them, so the grant is ended (P2-19, P2-25); the refresh token the provider kept is the one this refresh

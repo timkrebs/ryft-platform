@@ -288,7 +288,8 @@ func replaceRecord(ctx context.Context, tx pgx.Tx, r DirectRecord, key string, l
 //
 // Consent (D320): the current grant (currentConsentSQL's order) must name direct connections and meet minPolicy, and the revision must still
 // stand under the grant the hook admitted it under. StoreInbox records that grant's consents.id on every revision
-// it admits (provider_inbox.consent_id), and the grant must still be unrevoked here. The wall-clock received_at is
+// it admits (provider_inbox.consent_id). That grant must also be unrevoked, name direct connections and meet
+// minPolicy, including after a rollback to a naming policy (D433). The wall-clock received_at is
 // not compared with granted_at: a regrant after a clock step is dated ahead of wall time, and the hook had
 // admitted the revision under it. A withdrawal revokes every active grant, so a regrant never revives a revision
 // admitted before it; a later grant without a withdrawal (a policy upgrade) leaves the admitting grant active.
@@ -304,7 +305,8 @@ func lockInbox(ctx context.Context, tx pgx.Tx, id int64, revision int, user uuid
 			ORDER BY granted_at DESC, id DESC LIMIT 1), false)
 		AND CASE WHEN p.consent_id IS NOT NULL
 			THEN EXISTS (SELECT 1 FROM consents
-				WHERE id=p.consent_id AND user_id=$2 AND kind='health_processing' AND revoked_at IS NULL)
+				WHERE id=p.consent_id AND user_id=$2 AND kind='health_processing' AND revoked_at IS NULL
+				AND policy_version >= $4 AND policy_version = ANY($5::text[]))
 			ELSE EXISTS (SELECT 1 FROM consents
 				WHERE user_id=$2 AND kind='health_processing' AND revoked_at IS NULL
 				AND policy_version >= $4 AND policy_version = ANY($5::text[]) AND granted_at <= p.received_at)
