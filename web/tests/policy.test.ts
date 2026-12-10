@@ -44,7 +44,7 @@ const V = '2026-10-20';
 
 describe('privacy policy version check', () => {
   it('reads the newest version on the site', () => {
-    expect(sitePolicyVersion('.')).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(sitePolicyVersion('.')).toBe('2026-12-17');
     expect(sitePolicyVersion(site({ en: ['2026-01-01', '2026-10-20', '2026-03-03'] }))).toBe(V);
     expect(sitePolicyVersion(site({ en: [] }))).toBeNull();
   });
@@ -261,6 +261,6 @@ describe('check-policy-version.mjs', () => {
   it('passes --strict in this repository, against deploy/run/config.env', () => {
     const script = resolve('scripts/check-policy-version.mjs');
     const out = execFileSync('node', [script, '--strict'], { encoding: 'utf8' });
-    expect(out).toMatch(/^privacy policy: \d{4}-\d{2}-\d{2} on the site and in deploy\/run\/config\.env\.$/m);
+    expect(out).toMatch(/^privacy policy: 2026-12-17 on the site and in deploy\/run\/config\.env\.$/m);
   });
 });

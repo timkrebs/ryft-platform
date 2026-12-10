@@ -104,7 +104,7 @@ func NamesProfileBody(version string) bool {
 }
 
 // Space-separated policy versions whose text names athlete status (D332).
-// The 2026-12-17 draft is the first naming version (D421).
+// 2026-12-17 (in force with D432) is the first naming version (D421).
 // Every later privacy policy PR must add its version here too: a missing version
 // closes the status gate for every account consenting to it.
 const athleteStatusPolicyVersions = "2026-12-17"
@@ -119,7 +119,7 @@ func NamesAthleteStatus(version string) bool {
 	return false
 }
 
-// The 2026-12-17 draft first names the decision log (D361, D421). Add later versions with their texts.
+// 2026-12-17 (in force with D432) first names the decision log (D361, D421). Add later versions with their texts.
 const coachDecisionPolicyVersions = "2026-12-17"
 
 // CoachDecisionPolicyVersions lists the policies that name the decision log.
@@ -135,7 +135,7 @@ func NamesCoachDecisions(version string) bool {
 	return false
 }
 
-// Add later versions with their texts. The beta draft first names the pilot (D422).
+// Add later versions with their texts. 2026-12-17 (in force with D432) first names the pilot (D422).
 const nutritionPilotPolicyVersions = "2026-12-17"
 
 // NamesNutritionPilot reports whether the policy covers N2R, CGM and training-to-nutrition coaching.
@@ -166,7 +166,7 @@ func NamesRyftAge(version string) bool {
 }
 
 // Space-separated policy versions whose text names sex among the inputs to Strain (the heart-rate weighting and the
-// rated-workout load), a purpose of its own under Art. 9(2)(a). The 2026-12-17 draft is the first naming version.
+// rated-workout load), a purpose of its own under Art. 9(2)(a). 2026-12-17 (in force with D432) is the first naming version.
 // Add each later naming version with its text: a missing version
 // scores Strain at the midpoint for every account consenting to it (D310).
 const sexInStrainPolicyVersions = "2026-12-17"
@@ -183,7 +183,7 @@ func NamesSexInStrain(version string) bool {
 
 // Space-separated policy versions whose text names sex among coaching's inputs (resting energy, workout physiology
 // and energy availability in the coaching plan), a use of its own: naming sex for Strain does not cover it (D357,
-// D375). The 2026-12-17 draft is the first naming version. Add each later naming version with its text.
+// D375). 2026-12-17 (in force with D432) is the first naming version. Add each later naming version with its text.
 const sexInCoachingPolicyVersions = "2026-12-17"
 
 // NamesSexInCoaching reports whether the policy version covers the profile sex as a coaching input.

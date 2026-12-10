@@ -86,17 +86,15 @@ describe('legal content', () => {
     );
   });
 
-  it('keeps the English privacy alias on 2026-12-08 while 2026-12-17 is a draft', async () => {
-    expect((await loadLegal('en', 'privacy')).data).toMatchObject({
-      version: '2026-12-08',
-      status: 'published',
-    });
-    expect((await loadLegal('en', 'privacy', '2026-12-17')).data).toMatchObject({
-      version: '2026-12-17',
+  it('serves the published English 2026-12-17 policy and keeps the newest German text a draft', async () => {
+    const published = { version: '2026-12-17', status: 'published', effective: '2026-12-10' };
+    expect((await loadLegal('en', 'privacy')).data).toMatchObject(published);
+    expect((await loadLegal('en', 'privacy', published.version)).data).toMatchObject(published);
+    expect((await loadLegal('de', 'privacy')).data).toMatchObject({
+      version: published.version,
       status: 'draft',
       effective: null,
     });
-    expect((await loadLegal('de', 'privacy')).data).toMatchObject({ version: '2026-12-17', status: 'draft' });
   });
 
   // A German page is the same version as its English page in a second language (web D27):
@@ -117,20 +115,25 @@ describe('legal content', () => {
       expect(files('de').filter((f) => f.startsWith('terms/'))).toEqual([newest]);
     });
 
-    // Terms: only the newest English version. Privacy: the version in force (the newest published
-    // English page) and any newer English draft (web D29), never an older one.
-    it('translate only the current English version of privacy and terms, or a newer privacy draft', () => {
-      const published = (f: string) =>
-        matter(readFileSync(join(LEGAL, 'en', f), 'utf8')).data.status === 'published';
-      for (const doc of ['privacy', 'terms']) {
-        const versions = files('en').filter((f) => f.startsWith(`${doc}/`));
-        versions.sort();
-        const current = doc === 'privacy' ? versions.filter(published).at(-1) : versions.at(-1);
-        for (const f of files('de').filter((g) => g.startsWith(`${doc}/`))) {
-          expect(versions, `de/${f} has no English page`).toContain(f);
-          expect(f >= `${current}`, `de/${f} is older than ${current}`).toBe(true);
-          if (f !== current) expect(published(f), `de/${f} is newer: English must be a draft`).toBe(false);
-        }
+    // Privacy: the version in force (the newest published English page) and any newer English draft
+    // (web D29). A translation of an older version stays only as the unpublished draft it was (D432:
+    // existing version pages remain).
+    it('translate privacy at the version in force or a newer draft; an older one stays an unpublished draft', () => {
+      const published = (f: string) => read('en', f).data.status === 'published';
+      const current = files('en')
+        .filter((f) => f.startsWith('privacy/'))
+        .sort()
+        .filter(published)
+        .at(-1)!;
+      const german = files('de').filter((f) => f.startsWith('privacy/'));
+      expect(german).toContain(current);
+      for (const f of german) {
+        if (f < current)
+          expect(read('de', f).data, `de/${f} is older than ${current}`).toMatchObject({
+            status: 'draft',
+            effective: null,
+          });
+        if (f > current) expect(published(f), `de/${f} is newer: English must be a draft`).toBe(false);
       }
     });
 
@@ -139,13 +142,18 @@ describe('legal content', () => {
     // withdrawal deletes at once, and erasure on request.
     it('de/support agrees with privacy §8 on deletion and withdrawal', () => {
       const support = mdxText(read('de', 'support.mdx').content);
-      const privacy = files('de').find((f) => f.startsWith('privacy/'));
+      const privacy = files('de')
+        .filter((f) => f.startsWith('privacy/'))
+        .sort()
+        .at(-1);
       expect(privacy).toBeDefined();
       const section8 = mdxText(read('de', privacy!).content.split('## 8.')[1].split('## 9.')[0]);
       expect(support).not.toContain('entfernt sofort alles');
       expect(support).not.toMatch(/die Daten bleiben, bis du das Konto löschst/);
+      expect(support).toContain('RYFT-Age-Wochenwerte');
+      expect(section8).toContain('RYFT Age speichert bis zur Kontolöschung einen Wert pro Woche');
+      expect(section8).toContain('Die Werte werden sofort gelöscht, wenn du deine Einwilligung widerrufst');
       for (const phrase of [
-        'RYFT-Age-Wochenwerte',
         'Herzfrequenzzonen-Minuten',
         'werden sofort gelöscht',
         'ohne dein Konto zu löschen',

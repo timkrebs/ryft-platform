@@ -88,7 +88,7 @@
       "lead": "RYFT turns the heart rate, HRV, sleep and workouts your watch or ring already writes to Apple Health into four daily scores, and shows how each one is calculated.",
       "primary": "Join the beta",
       "secondary": "How it works",
-      "facts": ["Hosted in the EU", "No hardware", "No subscription"]
+      "facts": ["Hosted in the EU", "No hardware", "Free beta"]
     },
     "today": {
       "greeting": "Good morning,",
@@ -318,7 +318,7 @@
         },
         {
           "q": "Does RYFT cost anything?",
-          "a": "No. RYFT is free during the beta, and there is no subscription."
+          "a": "The beta is free. RYFT Plus is an optional subscription that unlocks further features. In the TestFlight beta it is free too: a purchase there is a test purchase that costs nothing."
         },
         {
           "q": "Where is my data?",
@@ -347,7 +347,7 @@
         },
         {
           "q": "What happens if I withdraw my consent?",
-          "a": "Export your data under Profile → Export data before withdrawing consent: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them. If you want those, ask support before you withdraw. Uploads and the computation of scores stop at once. What is stored stays until you delete the account, except RYFT Age's weekly values and the heart-zone minutes per day, which are deleted at once. The heart-zone minutes per day include the heart-rate minutes outside sleep of each day, which are deleted at once with them. If you log meals from photos, a withdrawal of either consent (to health data or to logging meals from photos) also deletes the drafts, markers and request records at once. If you want your health data erased after withdrawing without deleting the account, write to support@ryftlab.de: we erase it, the data from Apple Health and what was computed from it, your sex and your weight, within one month.",
+          "a": "Export your data under Profile → Export data before withdrawing consent: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them. If you want those, ask support before you withdraw. Uploads and the computation of scores stop at once. What is stored stays until you delete the account, except what the privacy policy deletes earlier. RYFT Age's weekly values and the heart-zone minutes per day are deleted at once, and the withdrawal also deletes the coach decision log and its outstanding work, and a guardrail period. AI coach notes and their request records go with a withdrawal of either consent (to health data or to the coach note), and so does the meal-photo correction memory with either of its consents. The heart-zone minutes per day include the heart-rate minutes outside sleep of each day, which are deleted at once with them. If you log meals from photos, a withdrawal of either consent (to health data or to logging meals from photos) also deletes the drafts, markers and request records at once. If you want your health data erased after withdrawing without deleting the account, write to support@ryftlab.de: we erase it, the data from Apple Health and what was computed from it, your sex and your weight, within one month.",
           "link": { "href": "/privacy", "label": "Read the retention periods in the privacy policy" }
         },
         {

@@ -877,6 +877,12 @@ The German alias still follows the newest German file and Hosting redirects it t
 file is a draft. Both German privacy permalinks remain available. The live Hosting check continues to
 check the version supplied by deployment, and the platform's publish guard still guards a version bump.
 
+**Amended by platform D432 (2026-12-10).** English 2026-12-17 is published (effective 2026-12-10) and is the
+alias; its German translation stays a draft (counsel's RFT-156), so `/de/privacy` keeps its 301. The German
+2026-12-08 draft, now older than the version in force, remains at its permalink as the unpublished draft it
+was; a German privacy file older than the version in force must stay a draft with no effective date
+(`tests/legal.test.ts`).
+
 ## D30 — Signal Atlas homepage (2026-12-09)
 
 The public homepage uses the approved light design and pixel R. A dedicated Next.js root layout

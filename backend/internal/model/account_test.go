@@ -57,7 +57,7 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	} {
 		t.Run(policy.category, func(t *testing.T) {
 			if !policy.names(policy.first) || !policy.names("2026-12-17") {
-				t.Errorf("the list must include its first naming policy %s and the beta draft", policy.first)
+				t.Errorf("the list must include its first naming policy %s and 2026-12-17", policy.first)
 			}
 			for _, v := range strings.Fields(policy.versions) {
 				if _, err := os.Stat("../../../web/content/legal/en/privacy/" + v + ".mdx"); err != nil {
@@ -73,7 +73,7 @@ func TestSensitivePolicyVersionsMatchPrivacyPages(t *testing.T) {
 	}
 }
 
-// The Strain sex is read from the profile, so a version naming it must name profile body data too. The beta draft is the first naming version.
+// The Strain sex is read from the profile, so a version naming it must name profile body data too. 2026-12-17 is the first naming version.
 func TestSexInStrainPoliciesNameProfileBody(t *testing.T) {
 	for _, version := range strings.Fields(sexInStrainPolicyVersions) {
 		if !NamesProfileBody(version) {
@@ -89,7 +89,7 @@ func TestSexInStrainPoliciesNameProfileBody(t *testing.T) {
 
 // Coaching's sex gate is its own list (D357, D375): naming sex for Strain does not cover resting energy, workout
 // physiology or energy availability. The coaching sex is read from the profile, so a version that names it must name
-// profile body data too. The beta draft is the first naming version.
+// profile body data too. 2026-12-17 is the first naming version.
 func TestSexInCoachingPoliciesNameProfileBody(t *testing.T) {
 	for _, version := range strings.Fields(sexInCoachingPolicyVersions) {
 		if !NamesProfileBody(version) {

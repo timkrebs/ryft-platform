@@ -16,7 +16,7 @@ import (
 	"github.com/timkrebs/ryft/internal/scoring"
 )
 
-const publishedPrivacyPolicy = "2026-12-08"
+const prePilotPolicy = "2026-12-08"
 
 type beforePilotBody struct {
 	*strings.Reader
@@ -81,7 +81,7 @@ func TestPilotWritesRejectWithdrawalAfterAdmission(t *testing.T) {
 }
 
 func TestRetainedN2RDoesNotChangeClosedPilotRecommendations(t *testing.T) {
-	rr := newRecoveryRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = publishedPrivacyPolicy })
+	rr := newRecoveryRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = prePilotPolicy })
 	user := rr.user()
 	rr.flags(nil, []uuid.UUID{user})
 	setTodayFlag(t, rr.st, true, user)
@@ -128,7 +128,7 @@ func TestRetainedN2RDoesNotChangeClosedPilotRecommendations(t *testing.T) {
 }
 
 func TestAPIPolicyRollbackClosesDraftUses(t *testing.T) {
-	rig := newNutritionRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = publishedPrivacyPolicy })
+	rig := newNutritionRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = prePilotPolicy })
 	user := rig.account(true)
 	ctx := t.Context()
 	if err := rig.st.GrantConsent(ctx, user, nutritionPilotPolicy, nil); err != nil {

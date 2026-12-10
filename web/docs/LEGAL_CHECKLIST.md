@@ -151,6 +151,20 @@ the lawyer's items are listed in the PR, not in the text. The version joins
 2026-12-01 (connections unchanged). The German draft moves to 2026-12-08. Before the merge, the smoke account's
 consent moves forward (OPERATIONS.md → `consent_smoke_account.sql`).
 
+**2026-12-17 published 2026-12-10 (D432).** English is published. German remains a draft pending
+counsel’s decision on the binding language (RFT-156). Its alias redirects to the English policy.
+The approved §2 wording in each language is:
+
+- EN: “RYFT is available as a beta through TestFlight: first to a small group of testers, then as a public beta. A feature can be switched on for some accounts before others.”
+- DE: „RYFT ist als Beta über TestFlight verfügbar: zuerst für eine kleine Gruppe von Testerinnen und Testern, danach als öffentliche Beta. Eine Funktion kann für einzelne Konten früher eingeschaltet werden als für andere.“
+
+Two corrections before publication, in both languages: §9 points to §4a (not §10) for the meal-photo drafts and
+request records, and §3 gives the heart-zone minutes to adults "who consented to a version of this policy that
+describes them" (it said "this version"; 2026-12-01 and 2026-12-08 grants count too).
+
+U14 is answered. The connection consent cutoff moves to 2026-12-17 under D259 because health processing
+changes, including what a Garmin connection delivers. All open counsel items carry forward.
+
 **2026-12-17 (D421, web D29): public beta draft, prepared 2026-12-08.** EN and DE have draft permalinks with
 no effective date. `/privacy` and the running consent version stay 2026-12-08. §3 completes F16 (check-in
 bedtime for N2R and check-in readiness for coaching), names GPS, live Bluetooth heart rate, tracker setup,
@@ -179,7 +193,7 @@ Contract checks, implementation checks and counsel's legal judgments stay open w
 | U11 | Open. Trace, auth and support retention and mailbox access. The earlier PostHog facts remain disclosed in §§6–8. |
 | U12 | Open. Support response-time decision. |
 | U13 | Open. App notification of amended terms. |
-| U14 | Open for the publish change. 2026-12-17 does not move the connection cutoff. |
+| U14 | Answered at publication (D432). The connection cutoff moves to 2026-12-17. |
 | U15 | Answered by disclosure in 2026-12-17 §§2, 4c–4e for the planned beta features and the separate note consent. Counsel's C2 questions, advance disclosure and language for Art. 9 consent remain open. |
 | P1 | Open. Support export steps. |
 | P2 | Open. Screenshot alt text. |

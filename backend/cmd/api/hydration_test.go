@@ -532,7 +532,7 @@ func TestHydrationConsentMustNameHydration(t *testing.T) {
 }
 
 func TestHydrationUnknownLogDeleteEligibilityAndCap(t *testing.T) {
-	const policy = "2026-12-08"
+	const policy = "2026-12-17"
 	var h *handler
 	rig := newNutritionRig(t, func(handler *handler) {
 		h = handler

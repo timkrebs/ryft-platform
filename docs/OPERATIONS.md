@@ -181,7 +181,7 @@ Use the admin flag route with `adm` and `API` from **Feature flags** below. Read
 A `PUT` replaces its allow-list. At 0 %, only listed accounts pass. At 100 %, every account passes the flag
 when enabled. Keep `rollout_pct: 0` and use the allow-list until privacy 2026-12-17 is in force and
 `PRIVACY_POLICY_VERSION=2026-12-17` is deployed. Accounts eligible only by percentage need a
-meal-photo grant under a policy that covers public-beta access, starting with 2026-12-17.
+meal-photo grant under a policy that covers public-beta access, starting with 2026-12-17 (in force with D432).
 Use [Going live for the beta](#going-live-for-the-beta) for the public rollout.
 
 ```bash
@@ -4643,7 +4643,7 @@ the flag row and 0085's grant stay. An older API erases nothing at a withdrawal,
 database owner run once after the deploy, and daily until the roll-forward (its first tick
 takes over), the sweep's two statements with the naming versions written out: every version in
 `ryftAgePolicyVersions` (`backend/internal/model/account.go`) of the commit you roll back **from**, today
-`ARRAY['2026-12-01','2026-12-08']::text[]` (an empty list would erase every account's weeks and keys). Each deletes or strips what the sweep would: everything of an account
+`ARRAY['2026-12-01','2026-12-08','2026-12-17']::text[]` (an empty list would erase every account's weeks and keys). Each deletes or strips what the sweep would: everything of an account
 without a birth year or without a current consent that names RYFT Age, and for the others whatever lies before
 1 January of birth year + 19 (the rule `year − birth year ≥ 19`):
 
@@ -4654,7 +4654,7 @@ WITH cut AS (
                 OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
                                               WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
                                               ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
-                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08']::text[]))
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08','2026-12-17']::text[]))
               THEN 'infinity'::date
               ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
   FROM users u)
@@ -4667,7 +4667,7 @@ WITH cut AS (
                 OR NOT EXISTS (SELECT 1 FROM (SELECT policy_version FROM consents c
                                               WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL
                                               ORDER BY c.granted_at DESC, c.id DESC LIMIT 1) cur
-                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08']::text[]))
+                               WHERE cur.policy_version = ANY (ARRAY['2026-12-01','2026-12-08','2026-12-17']::text[]))
               THEN 'infinity'::date
               ELSE make_date(u.birth_year + 19, 1, 1) END AS cutoff
   FROM users u)
@@ -4741,6 +4741,34 @@ page back to a draft. Publish a new version instead.
 
 Every tester consents again before the next sync; the access lines' `code="consent_required"`
 (Logs Explorer, as in **GCP → The beta gate: warn, then on**) show who has not yet.
+
+**Going live with privacy 2026-12-17 (D432).** In this order:
+
+1. Merge and deploy PR #364 (the flag `consent.grants`), PR #365 (the rescore of the heart-zone keys only
+   within 400 days and the Strain sex rechecked at write) PR #366 (sex-adjusted coaching seeds) and PR #367 (migration 0109: evaluation cohorts count only current pilot consents) first, in that order, each with its own
+   deploy, before the policy PR.
+2. Pause consent grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`.
+   With an explicit `"enabled": false`, `POST /v1/me/consent` answers `503` with `Retry-After: 60` and
+   records nothing; withdrawals are never paused. Why: the site ships before the services roll, and the app
+   opens `/privacy` whatever URL the API gives, so in that window a tester would read one version and
+   consent to another.
+3. The English page's `effective` is the merge day (the deploy's Sentry gate compares it with the UTC
+   date, so merge after 01:00 Berlin time on that day). Immediately before the merge, run
+   `scripts/sql/consent_smoke_account.sql` (**Forward**) with `2026-12-17` in the production Supabase SQL
+   editor as `postgres`, and confirm it returns one current grant for that version.
+4. Merge the policy PR with nothing merged in between. The `site` job ships the page. With Sentry on,
+   `deploy.yml` waits for the live policy before rolling api and ingest with the new version.
+5. Keep grants paused until the merge commit’s `deploy.yml` jobs `site` and `deploy` have both succeeded.
+   Under **Feature flags → Pause health-data consent grants for a policy cutover (D432)** (PR #364), follow
+   step 5, **Verify what is live, before reopening**. Reopen only when https://ryftlab.de/privacy and
+   `privacy_policy_version` from `GET /v1/config` both show `2026-12-17` and every api and ingest revision
+   receiving traffic (`status.traffic[]` with `percent > 0`) serves `PRIVACY_POLICY_VERSION=2026-12-17`.
+   A failed or rolled-back deploy keeps grants paused. For a later rollback, pause again first as in #364’s step 7.
+6. Every tester, including the owner, consents again in the app (the sheet opens at the next start).
+7. Run the beta-log checks above and `make smoke-prod`.
+8. After the consents that should count, rescore every account (**Rescoring → Every account on GCP**).
+   A grant starts no rescore, so a consenting account's stored Strain otherwise stays at the midpoint
+   for days scored before the grant (sex in Strain, D310). Run it again later for late consents.
 
 **The gates and their modes** (D87). Two checks, each `off`, `warn` or `on`: `BETA_GATE` in
 `deploy/run/config.env` (a PR, **GCP → The beta gate: warn, then on**); `CONSENT_ENFORCE` is not set

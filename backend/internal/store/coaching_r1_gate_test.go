@@ -92,7 +92,7 @@ func TestCoachingPolicyRollbackKeepsSexNeutral(t *testing.T) {
 	}
 	st.PrivacyPolicyVersion = draft
 	if male := plan("male"); male.EnergyKcal <= neutral.EnergyKcal {
-		t.Error("fixture did not exercise sex weighting when the draft was in force")
+		t.Error("fixture did not exercise sex weighting while 2026-12-17 was in force")
 	}
 }
 

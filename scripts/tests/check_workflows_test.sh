@@ -73,7 +73,7 @@ exec "$POLICY_TEST_TIMEOUT" 3 "$@"
 SH
   cat >"$tmp/sentry-gate/bin/node" <<'SH'
 #!/usr/bin/env bash
-[[ $* == 'web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-08' ]] || exit 3
+[[ $* == 'web/scripts/check-hosting.mjs --base https://ryftlab.de --policy-only --policy-version 2026-12-17' ]] || exit 3
 if [[ ! -e request ]]; then touch request; exit 1; fi
 touch retried
 SH
@@ -84,12 +84,12 @@ SH
   chmod +x "$tmp/sentry-gate/bin/"*
   (
     cd "$tmp/sentry-gate"
-    printf 'SENTRY_ENABLED=off\nPRIVACY_POLICY_VERSION=2026-12-08\n' >deploy/run/config.env
+    printf 'SENTRY_ENABLED=off\nPRIVACY_POLICY_VERSION=2026-12-17\n' >deploy/run/config.env
     PATH="$PWD/bin:$PATH" POLICY_TEST=disabled bash -eo pipefail "$tmp/sentry-policy" && [[ ! -e request && ! -e waited ]]
   ) || fail "SENTRY_ENABLED=off must skip the policy check"
   (
     cd "$tmp/sentry-gate"
-    printf 'SENTRY_ENABLED=on\nPRIVACY_POLICY_VERSION=2026-12-08\n' >deploy/run/config.env
+    printf 'SENTRY_ENABLED=on\nPRIVACY_POLICY_VERSION=2026-12-17\n' >deploy/run/config.env
     PATH="$PWD/bin:$PATH" POLICY_TEST=ready bash -eo pipefail "$tmp/sentry-policy" && [[ -e retried ]]
   ) || fail "SENTRY_ENABLED=on must retry until the matching policy is live"
   rc=0
