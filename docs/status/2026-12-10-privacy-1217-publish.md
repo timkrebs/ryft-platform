@@ -14,3 +14,14 @@
   run `make smoke-prod`. After the consents, rescore every account (**Rescoring → Every account on GCP**)
   so a consenting account's stored Strain follows its profile sex (OPERATIONS → **Going live with privacy
   2026-12-17**).
+
+**Fix round 1 (Codex r1 on PR #363).** The go-live order now starts before the merge: merge and deploy PR #364
+(the flag `consent.grants`), PR #365 (the heart-zone rescore window, the Strain sex recheck) and PR #366
+(sex-adjusted coaching seeds) first. The evaluation-cohort fix (F3) waits for a migration number. Pause grants with
+`adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`, set the smoke
+consent, merge the policy PR, check that the site, api and ingest serve 2026-12-17, then reopen with
+`'{"enabled":true,"rollout_pct":100}'`. Only then do the testers consent. The pause is needed because the site
+ships before the services roll, and the app opens `/privacy` whatever URL the API gives. Until a tester
+consents, an existing meal-photo draft answers `404` and nutrition daily and summary come back unscored.
+The text now names the optional coaching measurements (§4c), says that a TestFlight purchase of RYFT Plus is a
+free test purchase (§4b), and the support pages follow §8 on deletion. German stays a draft.

@@ -29,6 +29,19 @@ analytics gates (D421). The owner would need a new app build before consenting. 
 in `deploy.yml` runs `web/scripts/check-hosting.mjs` and refuses a future effective date.
 If the merge moves to a later day, set the English `effective` to that day before merging.
 
+**Fix round 1 (the head architect's Codex review, 2026-12-10).** Publishing activates code paths that the
+naming lists already admitted, so the text and the code had to agree first. Text, EN and DE: §4c names each
+optional coaching measurement and its use (workout and fluid data for the sweat rate and the after-session
+fluid, sweat sodium, carbohydrates, discomfort and effort, fatigue and a measured resting metabolic rate in
+the low-energy-availability check, a disturbed night only in aggregate checks of at least 10 accounts, and
+the cycle water-weight adjustment only with at least two tracked cycles). §4b says a TestFlight purchase is
+a free Apple sandbox purchase. §§5 and 13 follow. The owner approves this wording. Code, each in its own PR
+ahead of this one: #364 (`consent.grants`, the cutover pause), #365 (the heart-zone keys only within the
+disclosed 400 days, enforced rather than reworded; the Strain sex rechecked under the consent lock) and #366
+(frozen coaching estimates mark sex use, so seeds respect the grant, D375). The evaluation cohorts still
+admit withdrawn accounts (`nutrition.evaluation_cohorts`): the fix is a new migration whose number comes from
+the head architect, and this PR waits for it.
+
 **Language and connections.** German stays a draft pending counsel’s decision about the binding
 language (TODO RFT-156). Its permalink retains the draft banner and `noindex`, and `/de/privacy`
 keeps its 301 to `/privacy`. The text changes health processing, including what a Garmin
@@ -36,15 +49,28 @@ connection delivers (sleep stages and overnight RMSSD; Suunto only through Apple
 `CONNECT_MIN_POLICY_VERSION` moves to 2026-12-17 under D259. The cutoff has no effect
 while ingest serves no provider.
 
-**Rollout.** Give the smoke account consent to 2026-12-17 immediately before the merge. Merge with
-nothing in between. `deploy.yml` ships the site and rolls api and ingest with the new policy.
-Every account consents again in the app.
+**Rollout.** First merge and deploy PR #364 (the flag `consent.grants`), PR #365 (the rescore of the
+heart-zone keys only within 400 days, the Strain sex rechecked at write) and PR #366 (frozen coaching
+estimates mark sex use; seeds respect the grant, D375). Then pause
+grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`. An
+explicit `"enabled": false` makes `POST /v1/me/consent` answer `503` with `Retry-After: 60` and record
+nothing; withdrawals are never paused. The pause is needed because the site ships before the services
+roll, and the app opens `/privacy` whatever URL the API gives, so in that window a tester would read one
+version and consent to another. Give the smoke account consent to 2026-12-17 immediately before the
+merge. Merge with nothing in between. `deploy.yml` ships the site and rolls api and ingest with the new
+policy. When the site, api and ingest all serve 2026-12-17 (the version checks in OPERATIONS), reopen
+grants with `'{"enabled":true,"rollout_pct":100}'`. Then every account consents again in the app.
 
 **What a tester sees.** The app's consent sheet for 2026-12-17 opens at the next start. Until the
 tester consents, `gate.Consented` fails for a 2026-12-08 grant: sync, Train, check-in, RPE, nutrition,
 hydration and meal-photo writes and connection starts answer `403 consent_required`. So does
-`GET /v1/coach/brief` (`coach.BriefGrantValid`), which worked under 2026-12-08. Reads (days, trends, workouts, `/v1/me`, nutrition
-daily and summary, `/v1/age`), every `DELETE` including account deletion, the exports and the
+`GET /v1/coach/brief` (`coach.BriefGrantValid`), which worked under 2026-12-08. Two more things stop until
+the tester consents. An existing meal-photo draft: `GET /v1/nutrition/recognition/{id}` turns a stale
+health grant into `404` (`RecognitionDraft` in `internal/store/nutrition_recognition_drafts.go`, called by
+`getRecognition`), and consenting restores access only while the draft is within its 24-hour lifetime.
+And the meal-quality scores: nutrition daily and summary still answer `200` but unscored (D423, "scores
+under current diary consent"; `nutritionDaily` scores only when `coachingConsent` holds). Reads (days, trends, workouts, `/v1/me`, nutrition
+daily and summary without scores, as above, `/v1/age`), every `DELETE` including account deletion, the exports and the
 decision log keep working. Scoring keeps admitting any grant that is not withdrawn, and the morning
 push has no consent check. No naming list holds 2026-12-08 without 2026-12-17, so no feature is
 lost by consenting: profile body data, RYFT Age, hydration and meal photos name both. An

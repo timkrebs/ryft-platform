@@ -4744,15 +4744,26 @@ Every tester consents again before the next sync; the access lines' `code="conse
 
 **Going live with privacy 2026-12-17 (D432).** In this order:
 
-1. The English page's `effective` is the merge day (the deploy's Sentry gate compares it with the UTC
+1. Merge and deploy PR #364 (the flag `consent.grants`), PR #365 (the rescore of the heart-zone keys only
+   within 400 days and the Strain sex rechecked at write) and PR #366 (sex-adjusted coaching seeds) first, each with its own
+   deploy, before the policy PR.
+2. Pause consent grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`.
+   With an explicit `"enabled": false`, `POST /v1/me/consent` answers `503` with `Retry-After: 60` and
+   records nothing; withdrawals are never paused. Why: the site ships before the services roll, and the app
+   opens `/privacy` whatever URL the API gives, so in that window a tester would read one version and
+   consent to another.
+3. The English page's `effective` is the merge day (the deploy's Sentry gate compares it with the UTC
    date, so merge after 01:00 Berlin time on that day). Immediately before the merge, run
    `scripts/sql/consent_smoke_account.sql` (**Forward**) with `2026-12-17` in the production Supabase SQL
    editor as `postgres`, and confirm it returns one current grant for that version.
-2. Merge the policy PR with nothing merged in between. The `site` job ships the page. With Sentry on,
+4. Merge the policy PR with nothing merged in between. The `site` job ships the page. With Sentry on,
    `deploy.yml` waits for the live policy before rolling api and ingest with the new version.
-3. Every tester, including the owner, consents again in the app (the sheet opens at the next start).
-4. Run the version and beta-log checks above and `make smoke-prod`.
-5. After the consents that should count, rescore every account (**Rescoring → Every account on GCP**).
+5. Run the version checks above (the live `/privacy`, api and ingest each on 2026-12-17). Only when the
+   site, api and ingest all serve 2026-12-17, reopen grants:
+   `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":true,"rollout_pct":100}'`.
+6. Every tester, including the owner, consents again in the app (the sheet opens at the next start).
+7. Run the beta-log checks above and `make smoke-prod`.
+8. After the consents that should count, rescore every account (**Rescoring → Every account on GCP**).
    A grant starts no rescore, so a consenting account's stored Strain otherwise stays at the midpoint
    for days scored before the grant (sex in Strain, D310). Run it again later for late consents.
 

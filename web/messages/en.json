@@ -88,7 +88,7 @@
       "lead": "RYFT turns the heart rate, HRV, sleep and workouts your watch or ring already writes to Apple Health into four daily scores, and shows how each one is calculated.",
       "primary": "Join the beta",
       "secondary": "How it works",
-      "facts": ["Hosted in the EU", "No hardware", "No subscription"]
+      "facts": ["Hosted in the EU", "No hardware", "Free beta"]
     },
     "today": {
       "greeting": "Good morning,",
@@ -318,7 +318,7 @@
         },
         {
           "q": "Does RYFT cost anything?",
-          "a": "No. RYFT is free during the beta, and there is no subscription."
+          "a": "The beta is free. RYFT Plus is an optional subscription that unlocks further features. In the TestFlight beta it is free too: a purchase there is a test purchase that costs nothing."
         },
         {
           "q": "Where is my data?",
