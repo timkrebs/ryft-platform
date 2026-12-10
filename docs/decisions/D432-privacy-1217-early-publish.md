@@ -50,10 +50,14 @@ connection delivers (sleep stages and overnight RMSSD; Suunto only through Apple
 `CONNECT_MIN_POLICY_VERSION` moves to 2026-12-17 under D259. The cutoff has no effect
 while ingest serves no provider.
 
-**Rollout.** First merge and deploy PR #364 (the flag `consent.grants`), PR #365 (the rescore of the
-heart-zone keys only within 400 days, the Strain sex rechecked at write), PR #366 (frozen coaching
-estimates mark sex use; seeds respect the grant, D375) and PR #367 (migration 0109, consent-filtered
-evaluation cohorts), in that order. Then pause
+**Rollout.** Four separate deployments come first, in this order: PR #364 (the flag `consent.grants`), PR #365
+(the rescore of the heart-zone keys only within 400 days, the Strain sex rechecked at write), PR #366 (frozen
+coaching estimates mark sex use; seeds respect the grant, D375) and PR #367 (migration 0109, consent-filtered
+evaluation cohorts). Merge one PR. Wait until its `deploy.yml` run succeeds and its new api revision serves
+100 % of traffic, which is step 1's check in #364's runbook. Only then merge the next PR. After #366, record
+its api revision. That revision is the earliest rollback target for this chain, and step 7 uses it in place of
+`REV364`. After #367 serves, follow #364's runbook: the pause (step 2), the smoke consent and the merge of #363
+(step 3), and the reopen (steps 4 to 6). Pause
 grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`. An
 explicit `"enabled": false` makes `POST /v1/me/consent` answer `503` with `Retry-After: 60` and record
 nothing; withdrawals are never paused. The pause is needed because the site ships before the services
@@ -86,6 +90,23 @@ the profile sex: `training_load` moves at once (computed on read), stored day sc
 they are scored again (a grant starts no rescore). So the go-live order (OPERATIONS → **Going live with
 privacy 2026-12-17**) ends with a rescore of every account after the consents, as D337's did. Without it a
 consenting account's Strain history mixes midpoint and sex-weighted days.
+
+**Residuals at publication.** The leads of #364 to #367 left these gaps open. Each one says what the
+2026-12-17 text promises and what the code does instead.
+- **#365: older heart-zone values are dropped.** A day-401 rescore keeps the stored heart-zone and
+  awake-heart-rate minutes only if model 2026.12.3 or later wrote them. It drops values from older models
+  instead of keeping them. RYFT keeps less than §8 says, not more.
+- **#366: N2R night tags carry no sex-use provenance.** Night scoring stores N2R tags in
+  `nutrition.daily_biometric_baselines.n2r_score_breakdown` (for example `underfueled_high_strain`) without
+  recording whether the sex was used. After a withdrawal or a switch to `unspecified`, the next day's
+  readiness can still read one sex-shaped tag through `readCoachNights`, for about one day. The fix needs
+  provenance on the night breakdown, which is a scoring change.
+- **#367: the operator can difference the evaluation metrics.** The same admin key that reads the metrics also
+  changes the pilot allow-list. So two releases for overlapping cohorts can reveal one tester's
+  contribution. `docs/API.md` no longer calls the metrics anonymized. A control across releases would itself
+  have to store the contributor sets.
+- **German text.** DE 2026-12-17 stays a draft (counsel's RFT-156). German-speaking testers consent to the
+  English version, and `/de/privacy` redirects to it.
 
 Sex as a Strain input (D310, D421) now applies to accounts
 that consent. The owner can reverse that decision only with a new policy version.
