@@ -1530,7 +1530,7 @@ func (s *Store) UpsertDailyScore(ctx context.Context, userID uuid.UUID, row Scor
 	}
 	var skipped bool
 	err = pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		current, err := consentUnderLock(ctx, tx, userID)
+		current, err := currentConsent(ctx, tx, userID)
 		if err != nil {
 			return err
 		}
