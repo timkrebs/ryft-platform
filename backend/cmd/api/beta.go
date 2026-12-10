@@ -67,6 +67,12 @@ func (h *handler) postConsent(w http.ResponseWriter, r *http.Request) {
 	}
 	u := userOf(r)
 	err := h.st.GrantConsentSeen(r.Context(), u.ID, p.PolicyVersion, p.AppVersion, u.ConsentRev)
+	if errors.Is(err, store.ErrConsentGrantsPaused) {
+		httpx.MarkExpectedUnavailable(r)
+		w.Header().Set("Retry-After", "60")
+		httpx.WriteError(w, http.StatusServiceUnavailable, "temporarily unavailable, send the request again")
+		return
+	}
 	if errors.Is(err, store.ErrConsentChanged) {
 		// Another grant or a withdrawal committed after this request read the account (D319): nothing is recorded
 		// and the newer state stays. Not a 204: the consent the user agreed to is not in force. The app shows an

@@ -3,13 +3,17 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/model"
+	"github.com/timkrebs/ryft/internal/store"
 )
 
 func TestBetaGate(t *testing.T) {
@@ -88,6 +92,80 @@ func TestConsentChangedConflict(t *testing.T) {
 	if g, _, _ := st.GetUser(ctx, u.ID); g.Consent == nil || g.Consent.PolicyVersion != "2026-10-20" {
 		t.Fatalf("stored: %+v", g.Consent)
 	}
+}
+
+func TestConsentGrantsCutover(t *testing.T) {
+	ctx := t.Context()
+	pool := testPool(t)
+	st := store.New(pool)
+	h := &handler{st: st, log: slog.Default(), beta: config.Beta{PrivacyPolicyVersion: "2026-12-08"}}
+	const key = "consent.grants"
+	const path = "/v1/me/consent"
+	const body = `{"policy_version":"2026-12-08"}`
+	newUser := func() model.User {
+		t.Helper()
+		u, err := st.EnsureUser(ctx, store.Identity{ID: uuid.New()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u
+	}
+	set := func(body string, want int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPut, "/v1/admin/flags/"+key, strings.NewReader(body))
+		r.SetPathValue("key", key)
+		rec := httptest.NewRecorder()
+		admin{h: h}.putFlag(rec, r)
+		if rec.Code != want {
+			t.Fatalf("PUT flag: %d %s", rec.Code, rec.Body)
+		}
+	}
+	grant := func(u model.User, want int) {
+		t.Helper()
+		rec := call(t, h.postConsent, u, "POST", path, body)
+		if rec.Code != want {
+			t.Fatalf("POST consent: %d %s, want %d", rec.Code, rec.Body, want)
+		}
+		if want == http.StatusServiceUnavailable {
+			var e model.APIError
+			if rec.Header().Get("Retry-After") != "60" || json.Unmarshal(rec.Body.Bytes(), &e) != nil || e.Error != "temporarily unavailable, send the request again" || e.Code != nil {
+				t.Fatalf("paused grant: Retry-After %q, body %s", rec.Header().Get("Retry-After"), rec.Body)
+			}
+		}
+	}
+	rows := func(u model.User, want int) {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, "SELECT count(*) FROM consents WHERE user_id=$1", u.ID).Scan(&n); err != nil || n != want {
+			t.Fatalf("consent rows = %d, want %d, err = %v", n, want, err)
+		}
+	}
+
+	existing, fresh := newUser(), newUser()
+	grant(existing, http.StatusNoContent) // absent row
+	set(`{"enabled":false,"rollout_pct":100,"allow_user_ids":["`+fresh.ID.String()+`"]}`, http.StatusCreated)
+	grant(existing, http.StatusServiceUnavailable)
+	grant(fresh, http.StatusServiceUnavailable)
+	rows(fresh, 0)
+	if rec := call(t, h.deleteConsent, existing, "DELETE", path, ""); rec.Code != http.StatusNoContent {
+		t.Fatalf("withdraw during pause: %d %s", rec.Code, rec.Body)
+	}
+	withdrawn, _, err := st.GetUser(ctx, existing.ID)
+	if err != nil || withdrawn.Consent != nil {
+		t.Fatalf("withdrawal during pause: consent %v, err %v", withdrawn.Consent, err)
+	}
+	set(`{"enabled":true,"rollout_pct":0}`, http.StatusOK)
+	rec := call(t, h.remoteConfig, fresh, "GET", "/v1/config", "")
+	var cfg model.RemoteConfig
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &cfg) != nil {
+		t.Fatalf("GET config: %d %s", rec.Code, rec.Body)
+	}
+	if on, present := cfg.Flags[key]; !present || on {
+		t.Fatalf("config at zero rollout: %v (present %v), want false", on, present)
+	}
+	grant(fresh, http.StatusNoContent) // server grants are independent of the client rollout
+	grant(fresh, http.StatusNoContent)
+	rows(fresh, 1)
 }
 
 func TestConsentAndInviteAPI(t *testing.T) {

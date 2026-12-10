@@ -2815,6 +2815,7 @@ The operator sets flags in the admin routes (`OPERATIONS.md` → Feature flags).
 | --- | --- |
 | `train.enabled`, `sleep.planner` | on (100 %) |
 | `today.redesign`, `push.enabled`, `physiology.card`, `train.import`, `analytics.enabled`, `connect.garmin` | off (enabled, 0 %: on only for allow-listed testers) |
+| `consent.grants` | Absent by default and omitted from `flags`. A configured row is evaluated per account as usual. On the server only an explicit `"enabled": false` pauses health-data consent grants, at any rollout and for every account (D432). |
 | `coach.enabled` | off (enabled, 0 %, an empty allow-list; seeded since migration 0014; D366–D368). Gates **every call to a language model**, `CoachBrief.plus`, `POST /v1/coach/note` and a `granted` AI choice (`POST /v1/me/ai-consent`); not the exports (`GET /v1/coach/notes`) and not a `declined`. It is one of eleven gates (`docs/COACH.md` → The gates) |
 | `nutrition.recognition` | off (enabled, 0 %, an empty allow-list: supports percentage rollout; seeded by D2’s migration, so a server before it omits the key; D370, D412). Gates meal recognition from a photo: `POST /v1/nutrition/recognition/image` (with the diary gate) and a `granted` AI choice for the purpose `meal_photo`; not `GET`, `confirm` or `DELETE` of a draft and not a `declined` |
 | `nutrition.enabled` | off (enabled at 0% with the existing protected pilot allow-list) |
@@ -3027,6 +3028,10 @@ the user's explicit consent to the current privacy policy. `POST` records it:
 ```json
 { "policy_version": "2026-10-20", "app_version": "0.9.0 (41)" }
 ```
+
+During a policy cutover (D432), a valid grant while `consent.grants` is disabled returns `503` with
+`Retry-After: 60` and the standard error body, e.g. `{"error":"temporarily unavailable, send the request again","request_id":"req-123"}`.
+The server records nothing. `DELETE` remains available throughout.
 
 `204`. `422` when `policy_version` is not `GET /v1/config` → `privacy_policy_version`
 (the app showed an outdated text). Repeating it while that version is already the
@@ -9950,6 +9955,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-10 | **Consent grants pause for a policy cutover** (D432). Additive. While the operator disables `consent.grants`, `POST /v1/me/consent` answers `503` with `Retry-After: 60` and records nothing; withdrawals are never paused. Absent, the flag changes nothing. **Swift:** none. |
 | 2026-12-08 | **Gzip sync uploads (D430).** `POST /v1/sync` accepts `Content-Encoding: gzip` and plain JSON. It applies the 32 MiB limit to both the wire and decompressed bodies. Either encoding returns `422` above 25 000 samples or 25 000 sleep segments and `400` for a repeated top-level key. Corrupt gzip returns `400`, and other encodings return `415` with `Accept-Encoding: gzip`. `GET /v1/config` adds `flags["sync.gzip"]`, on by default with an operator override. |
 | 2026-12-08 | **Privacy beta review** (D423). Nutrition daily and summary return the existing meal-quality scores under current diary consent. Pilot writes return the existing `403 consent_required` if the admitting grant changes. New recommendations exclude retained N2R-derived recovery when the pilot is closed. Draft-only processing also requires a serving policy that names the use. **Swift:** existing Nutrition scores, Strain target, brief and `APIErrorCode.consentRequired` shapes. |
 | 2026-12-08 | **Privacy beta consent gates** (D422). Nutrition pilot-only routes and fresh pilot scoring require a current grant to a naming policy. The daily brief requires current consent before reading health inputs. Guardrail delivery and resends check the grant that admitted the alert. Refusals use the existing `403 consent_required` shape. **Swift:** no wire changes. |

@@ -5787,6 +5787,23 @@ allow-list do **not** gate server sends (they gate the app's push prompt), so an
 rollout keeps delivery on. To resume, PUT the row back with `"enabled": true` and its previous rollout and
 allow-list (read it first with `GET /v1/admin/flags`). Deleting the row also permits server delivery.
 
+**Pause health-data consent grants for a policy cutover (D432).** Deploy the API revision that checks
+`consent.grants` and wait for it to serve all API traffic before starting the cutover. Before merging
+#363, pause grants for every account. This PUT creates the flag on first use.
+
+```bash
+adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'
+```
+
+The next grant check reads the committed flag. Withdrawals remain available. Record the smoke account's
+consent to 2026-12-17 as required by the premerge check. The deploy smoke reads that grant.
+Keep grants paused through a failed rollout or rollback. Once the site serves the 2026-12-17 text and
+both API and ingest serve the matching policy on all traffic, reopen grants:
+
+```bash
+adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":true,"rollout_pct":100}'
+```
+
 `analytics.enabled` (D231) ships dark as `train.import` did: the app sends product analytics only while
 it is on, `GET /v1/config` → `analytics` is set (GCP → **PostHog's project key**) and the user opted
 in. Testers first, by the allow-list; `{"enabled": false, "rollout_pct": 100}` is the kill switch.

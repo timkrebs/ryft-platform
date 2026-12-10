@@ -25,6 +25,9 @@ var ErrInvalidCode = errors.New("invalid or used code")
 // 409 consent_changed; the app shows an error on the consent step and the user agrees again.
 var ErrConsentChanged = errors.New("consent changed since the request read the account")
 
+// ErrConsentGrantsPaused is the operator pause during a privacy policy cutover (D432).
+var ErrConsentGrantsPaused = errors.New("consent grants are temporarily paused")
+
 // currentConsentSQL is the one selection of a user's current consent ($1 the user): the newest unrevoked
 // health_processing grant by granted_at, then id. GrantConsentSeen (under lockApply), the sync's and the recovery
 // writes' recheck (requireGrant), the profile gate (requireProfileConsent) and userColumns' subqueries order the
@@ -92,6 +95,7 @@ func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 // GrantConsentSeen is POST /v1/me/consent's grant (D319). seenRev is the account's consent revision the request
 // read with the user row (model.User.ConsentRev; the row is read fresh for every request); policyVersion is the
 // version the serving revision requires, already checked by the handler. Under lockApply:
+//   - the operator has disabled consent.grants: nothing changes, ErrConsentGrantsPaused;
 //   - the current consent already is policyVersion: nothing changes (its granted_at stays), nil;
 //   - the revision is still seenRev: a new row, which becomes current, and the revision moves on. This is also the
 //     grant of an older version than the newest after the services rolled back to the revision that requires it:
@@ -108,6 +112,15 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
 			return err
+		}
+		// Read the live switch after taking the account lock, including for a repeat grant.
+		var paused bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM feature_flags WHERE key=$1 AND NOT enabled)`,
+			model.FlagConsentGrants).Scan(&paused); err != nil {
+			return err
+		}
+		if paused {
+			return ErrConsentGrantsPaused
 		}
 		cur, err := currentConsent(ctx, tx, userID)
 		if err != nil {
