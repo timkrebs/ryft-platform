@@ -305,7 +305,10 @@ func tuneCoaching(ctx context.Context, tx pgx.Tx, user uuid.UUID, date string, n
 
 // CoachingCohorts reads only aggregate metrics exposed by the operator function.
 func (s *Store) CoachingCohorts(ctx context.Context, since string) ([]model.EvaluationCohort, error) {
-	rows, err := s.pool.Query(ctx, `SELECT * FROM nutrition.evaluation_cohorts($1::date)`, since)
+	if !model.NamesNutritionPilot(s.PrivacyPolicyVersion) {
+		return nil, nil
+	}
+	rows, err := s.pool.Query(ctx, `SELECT * FROM nutrition.evaluation_cohorts($1::date,$2)`, since, s.PrivacyPolicyVersion)
 	if err != nil {
 		return nil, err
 	}

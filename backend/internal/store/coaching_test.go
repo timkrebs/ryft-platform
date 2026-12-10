@@ -337,6 +337,11 @@ func TestCoachingReplayAndEvaluationWithAPIRole(t *testing.T) {
 		WHERE user_id=$1 AND workout_source='SUUNTO_FIT' AND adherence?'gi_distress' AND sws_min IS NULL`, athlete); n != 1 {
 		t.Fatalf("evaluation with adherence and unknown next-morning stages: %d", n)
 	}
+	// Keep the athlete eligible so this assertion exercises the ten-account threshold.
+	st.PrivacyPolicyVersion = "2026-12-17"
+	check(st.GrantConsent(ctx, athlete, st.PrivacyPolicyVersion, nil))
+	_, _, err = st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: []uuid.UUID{athlete}})
+	check(err)
 	if cohorts, err := st.CoachingCohorts(ctx, start.Format(time.DateOnly)); err != nil || len(cohorts) != 0 {
 		t.Fatalf("cohort privacy threshold: %+v %v", cohorts, err)
 	}
@@ -588,5 +593,15 @@ func TestCoachingProfileSexRequiresNamingConsent(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCoachingCohortsWithoutPilotPolicySkipsDatabase(t *testing.T) {
+	for _, policy := range []string{"", "2026-12-08"} {
+		st := &Store{PrivacyPolicyVersion: policy}
+		cohorts, err := st.CoachingCohorts(t.Context(), "2026-12-01")
+		if err != nil || len(cohorts) != 0 {
+			t.Fatalf("serving %q: want no cohorts, got %d (%v)", policy, len(cohorts), err)
+		}
 	}
 }

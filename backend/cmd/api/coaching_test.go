@@ -24,6 +24,7 @@ import (
 	"github.com/muktihari/fit/proto"
 
 	"github.com/timkrebs/ryft/internal/energy"
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/periodization"
@@ -689,4 +690,119 @@ func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 	if err := rig.pool.QueryRow(ctx, `SELECT count(*) FROM nutrition.model_evaluation_logs WHERE user_id=$1`, a).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("opt-out leaves evaluation data: %d %v", n, err)
 	}
+}
+
+func TestEvaluationMetricsRechecksPilotBeforeAggregation(t *testing.T) {
+	d := newAdminDB(t)
+	ctx := t.Context()
+	d.st.PrivacyPolicyVersion = nutritionPilotPolicy
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := d.pool.Exec(ctx, query, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var users []uuid.UUID
+	for i := 0; i < 11; i++ {
+		user := uuid.New()
+		users = append(users, user)
+		exec(`INSERT INTO public.users (id) VALUES ($1)`, user)
+		if err := d.st.GrantConsent(ctx, user, nutritionPilotPolicy, nil); err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO nutrition.user_goal_profiles (user_id,settings,goal,active_from)
+			VALUES ($1,'{}','MARATHON',current_date-2)`, user)
+		// The eleventh account has a distinct bias and inverse within-account correlation.
+		bias, slope := 1, 1
+		if i == 10 {
+			bias, slope = 12, -1
+		}
+		exec(`INSERT INTO nutrition.model_evaluation_logs
+			(user_id,day,goal,model_version,workout_source,sport,energy_bias,n2r_score,hrv_delta,
+			 intake_confidence,cycling_power_kcal,confounder_attributed,adherence)
+			SELECT $1,current_date-n,'MARATHON','fixture','MANUAL','running',$2,n,n*$3::integer,
+				1,0,false,'{}' FROM generate_series(0,2) AS days(n)`, user, bias, slope)
+	}
+	// Ten accounts have a weight observation. Removing the outlier hides this metric
+	// even though the ten remaining accounts still form a reportable cohort.
+	exec(`UPDATE nutrition.model_evaluation_logs SET weight_ape=2 WHERE user_id<>$1`, users[0])
+	setFlag := func(enabled bool, pct int, allow []uuid.UUID) {
+		t.Helper()
+		if _, _, err := d.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: enabled,
+			RolloutPct: pct, AllowUserIDs: allow}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(stage string, accounts int, bias, correlation float64) {
+		t.Helper()
+		a := do(d.srv, http.MethodGet, "/v1/admin/evaluation/metrics", testAdminKey, "")
+		var cohorts []model.EvaluationCohort
+		if a.status != http.StatusOK || json.Unmarshal([]byte(a.body), &cohorts) != nil || cohorts == nil {
+			t.Fatalf("%s: want 200 with a JSON array, got status %d", stage, a.status)
+		}
+		if accounts == 0 {
+			if len(cohorts) != 0 {
+				t.Fatalf("%s: want an empty array, got %d cohorts", stage, len(cohorts))
+			}
+			return
+		}
+		if len(cohorts) != 5 {
+			t.Fatalf("%s: want one cohort per dimension, got %d", stage, len(cohorts))
+		}
+		for _, c := range cohorts {
+			if (c.WeightMAPE != nil) != (accounts == 11) {
+				t.Fatalf("%s: incorrect weight metric suppression for %s", stage, c.Dimension)
+			}
+			if c.Accounts != accounts || c.Predictions != 3*accounts ||
+				c.EnergyBias == nil || *c.EnergyBias != bias || c.RecoveryCorrelation == nil ||
+				math.Abs(*c.RecoveryCorrelation-correlation) > 1e-10 {
+				t.Fatalf("%s: incorrect %s cohort counts, energy bias or HRV correlation (%d accounts, %d predictions)", stage, c.Dimension, c.Accounts, c.Predictions)
+			}
+		}
+	}
+	outlier := users[10]
+	setFlag(true, 0, users)
+	check("before withdrawal", 11, 2, 9.0/11)
+	d.st.PrivacyPolicyVersion = publishedPrivacyPolicy
+	check("serving policy no longer names the pilot", 0, 0, 0)
+	d.st.PrivacyPolicyVersion = nutritionPilotPolicy
+	// During rollout an older API revision calls the one-argument form.
+	var legacyCount int
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM nutrition.evaluation_cohorts(current_date-30)`).Scan(&legacyCount); err != nil || legacyCount != 0 {
+		t.Fatalf("caller without a serving policy: want zero cohorts, got %d (%v)", legacyCount, err)
+	}
+	if err := d.st.RevokeConsent(ctx, outlier); err != nil {
+		t.Fatal(err)
+	}
+	check("after withdrawal", 10, 1, 1)
+	setFlag(false, 100, users)
+	check("disabled flag", 0, 0, 0)
+	if err := d.st.DeleteFlag(ctx, model.FlagNutrition); err != nil {
+		t.Fatal(err)
+	}
+	check("absent flag", 0, 0, 0)
+	setFlag(true, 0, users)
+	check("restored flag after withdrawal", 10, 1, 1)
+	if err := d.st.GrantConsent(ctx, outlier, nutritionPilotPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("regranted", 11, 2, 9.0/11)
+	// Two unrevoked grants with the same timestamp: currentConsentSQL picks the higher id.
+	exec(`INSERT INTO public.consents (user_id,kind,policy_version,granted_at)
+		SELECT user_id,kind,$2,granted_at FROM public.consents
+		WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, outlier, publishedPrivacyPolicy)
+	check("current grant to a non-naming version", 10, 1, 1)
+	if err := d.st.GrantConsent(ctx, outlier, nutritionPilotPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	check("current grant to naming version again", 11, 2, 9.0/11)
+	setFlag(true, 0, users[:10])
+	check("removed from allow-list", 10, 1, 1)
+	bucket := flags.Bucket(outlier, model.FlagNutrition)
+	setFlag(true, bucket, users[:10])
+	check("rollout ends at bucket", 10, 1, 1)
+	setFlag(true, bucket+1, users[:10])
+	check("rollout includes bucket", 11, 2, 9.0/11)
+	setFlag(true, 0, users[:9])
+	check("below threshold", 0, 0, 0)
 }
