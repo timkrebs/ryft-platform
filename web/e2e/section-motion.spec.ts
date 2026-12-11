@@ -51,29 +51,54 @@ test('reduced motion presents each section fully visible', async ({ page }) => {
 });
 
 test('section headings and score choices stay fully opaque throughout their entrances', async ({ page }) => {
+  // One rendered frame per sampled scroll position; CI's software renderer is slow.
+  test.setTimeout(120_000);
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto('/');
   const items = page.locator('main :is(h1, h2):visible, .score-switch label, .score-card:visible h3');
   await expect(page.locator('#scores-title')).toBeVisible();
-  expect(await page.locator('.score-switch label').count()).toBe(4);
-  for (const item of await items.all()) {
-    const start = await item.evaluate((el) => scrollY + el.getBoundingClientRect().top - innerHeight);
-    for (const offset of [16, 48, 96]) {
-      await page.evaluate(
-        (top) =>
-          new Promise<void>((done) => {
-            scrollTo({ top, behavior: 'instant' });
-            requestAnimationFrame(() => requestAnimationFrame(() => done()));
-          }),
-        start + offset,
-      );
-      const faded = await item.evaluate((el) => {
-        for (let node: Element | null = el; node; node = node.parentElement) {
-          if (getComputedStyle(node).opacity !== '1') return node.outerHTML.split('>')[0];
-        }
-        return null;
-      });
-      expect(faded, (await item.textContent()) ?? '').toBeNull();
+  await expect(page.locator('.score-switch label:visible')).toHaveCount(4);
+  await expect(page.locator('.score-card:visible h3')).not.toHaveCount(0);
+
+  const positions = await items.evaluateAll((elements) => {
+    const positions = new Set<number>();
+    for (const el of elements) {
+      // The score choices and card enter with the explorer. Measure its untranslated top.
+      const group = el.closest('.scroll-in, .scroll-sequence > *') ?? el;
+      const shift = parseFloat(getComputedStyle(group).translate.split(' ')[1] || '0');
+      const rect = group.getBoundingClientRect();
+      const start = scrollY + rect.top - shift - innerHeight;
+      const offsets = [16, 48, 96];
+      if (el.closest('.score-card')) {
+        // The card also slides in from 20% to 85% of the explorer's entry.
+        const entry = Math.min(rect.height, innerHeight);
+        offsets.push(entry * 0.35, entry * 0.5, entry * 0.7);
+      }
+      for (const offset of offsets) positions.add(Math.max(0, Math.round(start + offset)));
     }
+    return [...positions].sort((a, b) => a - b);
+  });
+  for (const top of positions) {
+    const previousFrame = await page.evaluate((top) => {
+      const frame = Number(document.timeline.currentTime);
+      scrollTo({ top, behavior: 'instant' });
+      return frame;
+    }, top);
+    await expect
+      .poll(
+        () =>
+          items.evaluateAll((elements, frame) => {
+            if (Number(document.timeline.currentTime) <= frame) return 'Waiting for the scroll to render';
+            for (const el of elements) {
+              for (let node: Element | null = el; node; node = node.parentElement) {
+                const opacity = getComputedStyle(node).opacity;
+                if (opacity !== '1') return { text: el.textContent, ancestor: node.tagName, opacity };
+              }
+            }
+            return null;
+          }, previousFrame),
+        { message: `Opacity at scroll position ${top}`, intervals: [16, 32, 50] },
+      )
+      .toBeNull();
   }
 });
