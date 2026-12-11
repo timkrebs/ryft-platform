@@ -13,8 +13,16 @@ import (
 	"github.com/timkrebs/ryft/internal/periodization"
 )
 
+func allowNutritionRollout(t *testing.T, st *Store, users ...uuid.UUID) {
+	t.Helper()
+	if _, _, err := st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: users}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestN2RRecomputeRewritesPastNight(t *testing.T) {
 	st, root, user, unenrolled := nutritionTestStore(t)
+	allowNutritionRollout(t, st, user, unenrolled)
 	ctx := context.Background()
 	const policy = "2026-11-26"
 	now := utc("2026-11-20T23:30:00Z") // 21 November in Berlin.

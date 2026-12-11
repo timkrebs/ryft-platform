@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -27,6 +29,35 @@ func (s *Store) Flags(ctx context.Context) ([]model.FeatureFlag, error) {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.FeatureFlag, error) { return scanFlag(r) })
+}
+
+// lockNutritionRollout holds the row through the account write so an admin update serializes with it.
+func lockNutritionRollout(ctx context.Context, tx pgx.Tx, user uuid.UUID) (bool, error) {
+	flag, err := scanFlag(tx.QueryRow(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key=$1 FOR SHARE`, model.FlagNutrition))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && flags.On(flag, user), err
+}
+
+// EnabledFlags evaluates the requested keys for one account in a single read.
+// A lookup of a missing key returns false.
+func (s *Store) EnabledFlags(ctx context.Context, user uuid.UUID, keys ...string) (map[string]bool, error) {
+	rows, err := s.pool.Query(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key = ANY($1)`, keys)
+	if err != nil {
+		return nil, err
+	}
+	selected, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (model.FeatureFlag, error) { return scanFlag(r) })
+	if err != nil {
+		return nil, err
+	}
+	return flags.Evaluate(selected, user), nil
+}
+
+// StrainTargetEnabled reports whether the account can see DailyScore.strain_target.
+func (s *Store) StrainTargetEnabled(ctx context.Context, user uuid.UUID) (bool, error) {
+	on, err := s.EnabledFlags(ctx, user, model.FlagTodayStrainTarget)
+	return on[model.FlagTodayStrainTarget], err
 }
 
 // DeletedUserIDs returns the input ids with tombstones, in input order.

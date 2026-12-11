@@ -1,10 +1,11 @@
 # One Dockerfile for every binary; pick it with --build-arg SERVICE=ingest|scoring|api|notify|migrate
 # The build stage runs on the build machine and cross-compiles for the target
 # platform, so multi-arch builds (CI: linux/amd64 + linux/arm64) need no emulation.
-# Both base images are pinned by digest (the index, every platform), read off CI's logs on 2026-11-15
-# (golang: Go 1.27 since D229, the `vulns` job's pull and the smoke build of PR #175); the tag stays
-# for Dependabot, the digest decides. go.mod's `toolchain` line names this image's Go.
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine@sha256:eb61c3873c97416fff0116553fff65d67a3549f72e11d9758849a689cdd8b523 AS build
+# Both base images are pinned by digest (the index, every platform): distroless's read off CI's logs on
+# 2026-11-15 (the smoke build of PR #175), golang's on 2026-12-11 (Go 1.27.5 for GO-2026-7037 and
+# GO-2026-7039, the `vulns` job's pull on PR #377); the tag stays for Dependabot, the digest decides.
+# go.mod's `toolchain` line names this image's Go.
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine@sha256:373193bcdbf03ded14f4fce730caddd5fd877bebf719d7829c50a75589e45c8d AS build
 ARG SERVICE
 ARG TARGETOS
 ARG TARGETARCH

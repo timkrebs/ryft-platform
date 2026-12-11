@@ -62,9 +62,13 @@ type coachPushData struct {
 	period            *guardrailPeriod             // nil: none
 	observed          []store.GuardrailObservation // every observation, in order
 	onGuardedStep     func(string)
+	rolloutRead       func() ([]model.FeatureFlag, error)
 }
 
 func (f *coachPushData) Flags(context.Context) ([]model.FeatureFlag, error) {
+	if f.rolloutRead != nil {
+		return f.rolloutRead()
+	}
 	out := []model.FeatureFlag{}
 	for _, name := range []string{model.FlagNutrition, model.FlagTodayRecommendation} {
 		out = append(out, model.FeatureFlag{Key: name, Enabled: true, AllowUserIDs: []uuid.UUID{f.user.ID}})
@@ -83,7 +87,7 @@ func (f *coachPushData) HealthGrantCurrent(_ context.Context, _ uuid.UUID, grant
 }
 
 func (f *coachPushData) HoldGuardedPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken,
-	grant *model.Consent, afterGrant func() error) (func(), bool, error) {
+	grant *model.Consent, afterGrant func() error, checkRollout func([]model.FeatureFlag) error) (func(), bool, error) {
 	current, err := f.HealthGrantCurrent(ctx, user, grant)
 	if err != nil {
 		return nil, false, err
@@ -115,6 +119,15 @@ func (f *coachPushData) HoldGuardedPushBinding(ctx context.Context, user uuid.UU
 		return nil, false, err
 	}
 	step("flag")
+	rollout, readErr := f.Flags(ctx)
+	if readErr != nil {
+		release()
+		return nil, false, store.ErrRolloutRead
+	}
+	if err := checkRollout(rollout); err != nil {
+		release()
+		return nil, false, err
+	}
 	all, err := f.claims.Flags(ctx)
 	if err != nil {
 		release()
@@ -383,5 +396,131 @@ func TestEndOfDayScoredSendsNoPush(t *testing.T) {
 	s, f, ap := coachPushRig(&now)
 	if err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: f.user.ID, Day: now.Format(time.DateOnly), Due: model.CoachDueEndOfDay}}); err != nil || len(ap.sent) != 0 {
 		t.Fatal("end-of-day work must not send a push", err)
+	}
+}
+
+type guardrailFlagStore struct {
+	*coachPushData
+	flags []model.FeatureFlag
+}
+
+func (f *guardrailFlagStore) Flags(context.Context) ([]model.FeatureFlag, error) { return f.flags, nil }
+
+// "nutrition nobody" is the beta's state (owner, 2026-12-10, D433): nutrition.enabled at 0 % with an empty
+// allow-list. The guardrail sends nothing to any account, even one listed for today.recommendation.
+func TestGuardrailRecommendationRollout(t *testing.T) {
+	for _, mode := range []string{"absent", "outside", "nutrition nobody", "listed"} {
+		t.Run(mode, func(t *testing.T) {
+			now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+			s, data, ap := coachPushRig(&now)
+			data.claims.recipient.Prefs.Categories = map[string]bool{model.NotifyMorningScore: false}
+			data.avail[13].State = periodization.AvailabilityRed
+			nutrition := model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, RolloutPct: 100}
+			f := &guardrailFlagStore{data, []model.FeatureFlag{nutrition}}
+			recommendation := model.FeatureFlag{Key: model.FlagTodayRecommendation, Enabled: true, AllowUserIDs: []uuid.UUID{uuid.New()}}
+			if mode == "listed" || mode == "nutrition nobody" {
+				recommendation.AllowUserIDs = []uuid.UUID{data.user.ID}
+			}
+			if mode == "nutrition nobody" {
+				f.flags[0].RolloutPct = 0
+			}
+			if mode != "absent" {
+				f.flags = append(f.flags, recommendation)
+			}
+			s.Coach.St = f
+			day := now.Format(time.DateOnly)
+			event := events.NotifyMessage{Scored: &model.ScoredEvent{UserID: data.user.ID, Day: day}}
+			if err := s.Handle(t.Context(), event); err != nil {
+				t.Fatal(err)
+			}
+			_, claimed := data.claims.claims[key(day, model.NotifyCoachGuardrail)]
+			want := 0
+			if mode == "listed" {
+				want = 1
+			}
+			if claimed != (want == 1) || ap.count(apns.PushAlert) != want || len(data.observed) != want {
+				t.Fatalf("guardrail claim=%t alerts=%d observations=%d", claimed, ap.count(apns.PushAlert), len(data.observed))
+			}
+			if mode != "listed" {
+				// D433: a guardrail skipped while the flag was off wrote no claim, so a redelivery of the same
+				// day's event after the flag is on is its first send, under the claim (class 4: once only).
+				// A further redelivery sends nothing.
+				t.Run("redelivery after enable sends at most once", func(t *testing.T) {
+					recommendation.AllowUserIDs = []uuid.UUID{data.user.ID}
+					f.flags = []model.FeatureFlag{nutrition, recommendation}
+					for range 2 {
+						if err := s.Handle(t.Context(), event); err != nil {
+							t.Fatal(err)
+						}
+					}
+					_, claimed := data.claims.claims[key(day, model.NotifyCoachGuardrail)]
+					if !claimed || ap.count(apns.PushAlert) != 1 {
+						t.Fatalf("guardrail after enable: claim=%t alerts=%d, want one claim and one alert",
+							claimed, ap.count(apns.PushAlert))
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestGuardrailRechecksRolloutAtWrite(t *testing.T) {
+	for _, rollout := range []string{model.FlagNutrition, model.FlagTodayRecommendation, "read error"} {
+		for _, when := range []string{"after claim", "before resend"} {
+			t.Run(rollout+"/"+when, func(t *testing.T) {
+				now := time.Date(2027, 1, 18, 8, 0, 0, 0, time.UTC)
+				s, base, ap := quietNightRig(&now)
+				all, _ := base.Flags(t.Context())
+				closeGate := func() {
+					base.rolloutRead = func() ([]model.FeatureFlag, error) {
+						if rollout == "read error" {
+							return nil, errors.New("unavailable")
+						}
+						fresh := append([]model.FeatureFlag(nil), all...)
+						for i := range fresh {
+							if fresh[i].Key == rollout {
+								fresh[i].AllowUserIDs = nil
+							}
+						}
+						return fresh, nil
+					}
+				}
+				st := &afterGuardrailClaimStore{coachPushData: base}
+				s.CoachStore = st
+				want := 0
+				if when == "after claim" {
+					st.afterClaim = closeGate
+				} else {
+					want = 1
+					s.apns = &expiringSender{fakeAPNs: ap, during: closeGate}
+				}
+				event := events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: now.Format(time.DateOnly)}}
+				err := s.Handle(t.Context(), event)
+				if !st.claimed || guardrailClaims(base.claims) != 0 || len(guardrailAlerts(ap)) != want || base.period != nil {
+					t.Fatalf("claimed=%t writes=%d want=%d period released=%t err=%v", st.claimed, len(guardrailAlerts(ap)), want, base.period == nil, err)
+				}
+				if rollout != "read error" {
+					if err != nil {
+						t.Fatalf("gated delivery: %v", err)
+					}
+					return
+				}
+				if !errors.Is(err, errPushFlagRead) {
+					t.Fatalf("want retryable flag read error, got %v", err)
+				}
+				// Before a resend the first request already reached APNs and was refused
+				// for an expired provider token. Only the recovered delivery is accepted.
+				base.rolloutRead, st.afterClaim, s.apns = nil, nil, ap
+				for range 2 {
+					if err := s.Handle(t.Context(), event); err != nil {
+						t.Fatal(err)
+					}
+				}
+				accepted := base.claims.claims[key(event.Scored.Day, model.NotifyCoachGuardrail)]
+				if accepted != 1 || base.period == nil || len(guardrailAlerts(ap)) != want+1 {
+					t.Fatalf("after redelivery: accepted=%d period=%v total writes=%d", accepted, base.period, len(guardrailAlerts(ap)))
+				}
+			})
+		}
 	}
 }

@@ -122,13 +122,12 @@ func (h *handler) days(w http.ResponseWriter, r *http.Request) {
 }
 
 // withTrainingLoad fills scored rows (oldest first, as DailyScores returns them)
-// from one shared lookback: 27 days before the first row, or 28 while
-// today.recommendation uses the load of the preceding day, through the last
+// from one shared lookback: 27 days before the first row, or 28 when either
+// today.recommendation or today.strain_target is on, through the last
 // (docs/API.md → Training load; SCORING.md → Training load (Fitness); D308).
 // The span follows the rows, not the request, so a wide ?from= reads no more
-// than the scored days need. A fixed number of queries per request: the day
-// values (with each row's hr_workouts), the flag, the workouts (with rating
-// and stored trimp) and the first completed session.
+// than the scored days need. The query count is independent of the number of
+// days: one read for the flags, then range reads for load and the enabled fields.
 //
 // A workout's average-heart-rate load or rating is its fallback (D324), added
 // only when no score row's trimp holds its curve: no row read lists it in
@@ -143,15 +142,13 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		return nil
 	}
 	ctx, user := r.Context(), userOf(r)
-	todayOn, err := h.st.TodayRecommendationEnabled(ctx, user.ID)
+	on, err := h.st.EnabledFlags(ctx, user.ID, model.FlagTodayRecommendation, model.FlagTodayStrainTarget, model.FlagRecoveryCheckin)
 	if err != nil {
-		return err
+		return fmt.Errorf("read training load flags: %w", err)
 	}
-	ratingsOn, err := h.st.RecoveryEnabled(ctx, user.ID)
-	if err != nil {
-		return fmt.Errorf("read training load rating flag: %w", err)
-	}
-	inputs, firstDay, firstSessionDay, err := coach.TrainingLoadInputs(ctx, h.st, user.ID, loc, rows[0].Day, rows[len(rows)-1].Day, todayOn, ratingsOn, scoring.StrainSex(user, h.beta.PrivacyPolicyVersion))
+	todayOn, targetOn := on[model.FlagTodayRecommendation], on[model.FlagTodayStrainTarget]
+	ratingsOn := on[model.FlagRecoveryCheckin]
+	inputs, firstDay, firstSessionDay, err := coach.TrainingLoadInputs(ctx, h.st, user.ID, loc, rows[0].Day, rows[len(rows)-1].Day, todayOn || targetOn, ratingsOn, scoring.StrainSex(user, h.beta.PrivacyPolicyVersion))
 	if err != nil {
 		return err
 	}
@@ -160,7 +157,12 @@ func (h *handler) withTrainingLoad(r *http.Request, loc *time.Location, rows []m
 		rows[i].TrainingLoad = &load
 	}
 	if todayOn {
-		return h.withTodayRecommendation(r, rows, firstDay, ratingsOn, inputs, firstSessionDay)
+		if err := h.withTodayRecommendation(r, rows, firstDay); err != nil {
+			return err
+		}
+	}
+	if targetOn {
+		return h.withStrainTarget(r, rows, todayOn, ratingsOn, inputs, firstSessionDay)
 	}
 	return nil
 }

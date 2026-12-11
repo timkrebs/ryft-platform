@@ -41,7 +41,7 @@ func TestRemoteConfig(t *testing.T) {
 		"coach.enabled": false, "push.enabled": false, "physiology.card": false, "train.import": false,
 		"analytics.enabled": false, model.FlagNutrition: false, model.FlagNutritionDiary: false, "connect.garmin": false,
 		model.FlagRecoveryCheckin: false, model.FlagSyncFitnessTypes: false, "app.structure_v2": false,
-		model.FlagTodayRecommendation: false, model.FlagRyftAge: false, plusFlag: false, model.FlagNutritionRecognition: false,
+		model.FlagTodayRecommendation: false, model.FlagTodayStrainTarget: false, model.FlagRyftAge: false, plusFlag: false, model.FlagNutritionRecognition: false,
 		model.FlagHydration: false, model.FlagNutritionRecognitionMemory: false, model.FlagSyncGzip: true}
 	if c.TTLSec != 21600 || len(c.Flags) != len(want) {
 		t.Fatalf("config %+v", c)
