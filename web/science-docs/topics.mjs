@@ -5,9 +5,9 @@ export const guides = [
     group: 'Foundations',
     title: 'Data sources',
     color: 'blue',
-    lead: 'How Ryft chooses a reading when more than one device records the same part of your day.',
+    lead: 'How ryft chooses a reading when more than one device records the same part of your day.',
     context:
-      'If you wear a watch and carry an iPhone, a walk can appear in both streams. Ryft selects a source for each hour. This lets the phone fill a gap while the watch is charging without counting the same walk twice.',
+      'If you wear a watch and carry an iPhone, a walk can appear in both streams. ryft selects a source for each hour. This lets the phone fill a gap while the watch is charging without counting the same walk twice.',
     question: 'Why is a score missing?',
     answer:
       'Recording time in bed can produce an estimated Sleep value. Recovery needs at least one usable input. Check what your device actually wrote to Apple Health, including whether it recorded heart rate overnight.',
@@ -18,12 +18,12 @@ export const guides = [
     group: 'Foundations',
     title: 'Personal baselines',
     color: 'lilac',
-    lead: 'The reference range Ryft builds from your own recent nights.',
+    lead: 'The reference range ryft builds from your own recent nights.',
     context:
       'Two people can record the same overnight heart rate and see different Recovery results. The comparison depends on each person’s recent average and how much their readings typically vary.',
     question: 'What does “calibrating” mean?',
     answer:
-      'During the first few nights there is little history from which to estimate your usual variation. Ryft temporarily uses typical spreads. As more readings arrive, your own history supplies that context.',
+      'During the first few nights there is little history from which to estimate your usual variation. ryft temporarily uses typical spreads. As more readings arrive, your own history supplies that context.',
     terms: 'Calibration, baseline, z-score, heart rate variability, HRV',
   },
   {
@@ -59,7 +59,7 @@ export const guides = [
     color: 'sand',
     lead: 'How heart-rate reserve and logged strength work contribute to daily load.',
     context:
-      'A steady run and a lifting session leave different records. Ryft integrates cardiovascular load over time and adds muscular load from completed sets before mapping the total to the daily scale.',
+      'A steady run and a lifting session leave different records. ryft integrates cardiovascular load over time and adds muscular load from completed sets before mapping the total to the daily scale.',
     question: 'Why are the last points harder to gain?',
     answer:
       'The daily scale compresses accumulated load. The same extra effort moves the score less near the top than it does near the bottom.',
@@ -70,7 +70,7 @@ export const guides = [
     group: 'Daily scores',
     title: 'Sleep',
     color: 'blue',
-    lead: 'How Ryft finds your main night, estimates sleep need and accounts for naps.',
+    lead: 'How ryft finds your main night, estimates sleep need and accounts for naps.',
     context:
       'Duration and performance answer different questions. Duration describes how much sleep was recorded. Performance compares that amount with the estimated need for that night.',
     question: 'Can two nights of the same length score differently?',
@@ -85,7 +85,7 @@ export const guides = [
     color: 'sand',
     lead: 'How a logged habit is compared with the following morning.',
     context:
-      'For a habit such as late coffee, Ryft groups mornings by what you logged the day before. It compares your own groups and reports the uncertainty around the difference.',
+      'For a habit such as late coffee, ryft groups mornings by what you logged the day before. It compares your own groups and reports the uncertainty around the difference.',
     question: 'Does an observed difference explain the cause?',
     answer:
       'No. Travel, training or a later bedtime can coincide with the habit. Read the result as a pattern worth exploring.',

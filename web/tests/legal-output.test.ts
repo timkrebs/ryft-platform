@@ -1,0 +1,51 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { evaluate } from '@mdx-js/mdx';
+import matter from 'gray-matter';
+import { DomUtils, parseDocument } from 'htmlparser2';
+import { renderToStaticMarkup } from 'react-dom/server';
+import * as runtime from 'react/jsx-runtime';
+import remarkGfm from 'remark-gfm';
+import { describe, expect, it } from 'vitest';
+import { sitePolicyVersion } from '../scripts/lib/policy.mjs';
+
+const root = 'content/legal';
+const documents = readdirSync(root, { recursive: true, encoding: 'utf8' })
+  .filter((name) => name.endsWith('.mdx'))
+  .sort();
+const normalize = (text: string) => text.replace(/\s+/gu, ' ').trim();
+
+describe.skipIf(!existsSync('out/index.html'))('exported legal documents', () => {
+  it.each(documents)('preserves the approved text of %s on every route', async (file) => {
+    const { content, data } = matter(readFileSync(join(root, file), 'utf8'));
+    const [locale, doc, version] = file.slice(0, -4).split('/');
+    const alias = (locale === 'en' ? '' : 'de/') + doc;
+    const routes: string[] = [];
+    if (version || locale === 'de') routes.push(alias + '/' + data.version);
+    const current =
+      locale === 'en' && doc === 'privacy'
+        ? version === sitePolicyVersion('.')
+        : file === documents.filter((name) => name.startsWith(locale + '/' + doc + '/')).at(-1);
+    if (!version || current) routes.push(alias);
+
+    // Compile the source with ordinary Markdown semantics, independently of the site's text transforms.
+    const { default: Source } = await evaluate(content, { ...runtime, remarkPlugins: [remarkGfm] });
+    const expected = normalize(
+      DomUtils.textContent(parseDocument(renderToStaticMarkup(Source({ components: { Todo: 'mark' } })))),
+    );
+
+    for (const route of routes) {
+      const html = parseDocument(readFileSync(join('out', route + '.html'), 'utf8'));
+      const main = DomUtils.findOne((el) => el.name === 'main', html.children)!;
+      const prose = DomUtils.findOne(
+        (el) => el.attribs.class?.split(' ').some((c) => c.endsWith('_prose')) ?? false,
+        main.children,
+      )!;
+      expect(normalize(DomUtils.textContent(prose)), route).toBe(expected);
+      const title = DomUtils.findOne((el) => el.name === 'h1', main.children)!;
+      expect(DomUtils.textContent(title), route).toBe(data.title);
+      const note = data.status === 'draft' ? data.draftNote : version && data.versionNote;
+      if (note) expect(normalize(DomUtils.textContent(main)), route).toContain(normalize(note));
+    }
+  });
+});

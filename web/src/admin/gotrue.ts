@@ -142,7 +142,7 @@ export function createAuthClient(cfg: AuthConfig, deps: AuthDeps = {}) {
     async enrolTotp(token: string, friendlyName: string): Promise<TotpEnrolment> {
       const o = ((await call('POST', '/factors', {
         token,
-        body: { factor_type: 'totp', friendly_name: friendlyName, issuer: 'RYFT admin' },
+        body: { factor_type: 'totp', friendly_name: friendlyName, issuer: 'ryft admin' },
       })) ?? {}) as Record<string, unknown>;
       const t = (typeof o.totp === 'object' && o.totp !== null ? o.totp : {}) as Record<string, unknown>;
       if (typeof o.id !== 'string' || typeof t.secret !== 'string') {

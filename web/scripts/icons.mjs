@@ -11,7 +11,7 @@
 //                                 colour when it isn't
 //   public/site.webmanifest       background and theme colour: the tokens' background
 //   config/app-icon.json          the source's path and SHA-256 (tests/app-icon.test.ts, the drift check)
-// Not the tab icon: public/favicon.svg and public/favicon-32.png are the site's own orbit mark,
+// Not the tab icon: public/favicon.svg and public/favicon-32.png are the site's pixel R,
 // committed files this script never writes (web D23). The output is committed. Run again, with
 // RYFT_APP_DIR at the app's commit in web/.app-ref, when the app's icon or the tokens change; then
 // `npm run og`.

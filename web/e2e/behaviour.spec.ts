@@ -28,7 +28,7 @@ test('the FAQ opens without JavaScript', async ({ browser }) => {
   const context = await browser.newContext({ javaScriptEnabled: false });
   const page = await context.newPage();
   await page.goto('/');
-  await page.getByRole('link', { name: 'FAQ', exact: true }).click();
+  await page.getByRole('contentinfo').getByRole('link', { name: 'FAQ', exact: true }).click();
   await expect(page).toHaveURL(/\/faq$/);
   const first = page.locator('.question-list details').first();
   await first.locator('summary').click();

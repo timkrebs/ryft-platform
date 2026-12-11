@@ -8,7 +8,7 @@ export const metadata = pageMetadata({
   locale: 'en',
   path: '/faq',
   title,
-  description: 'Answers to common questions about Ryft, your wearable and your daily scores.',
+  description: 'Answers to common questions about ryft, your wearable and your daily scores.',
 });
 export default function Page() {
   return (

@@ -362,18 +362,33 @@ describe.skipIf(!built)('built site', () => {
 
   it('renders the bilingual sticker fallback without scripts or referrers', () => {
     const page = readFileSync(join(OUT, 'sticker.html'), 'utf8');
-    expect(page).toContain('This is a RYFT hydration sticker. Open it with the RYFT app on iPhone.');
-    expect(page).toContain('Das ist ein RYFT-Trink-Sticker. Öffne ihn mit der RYFT-App auf dem iPhone.');
+    expect(page).toContain('Hydration stickers are not part of this beta');
+    expect(page).toContain('Trink-Sticker sind nicht Teil dieser Beta');
     expect(page).toContain('lang="de"');
     expect(page).toContain('name="referrer" content="no-referrer"');
     expect(page).toContain('href="/"');
     expect(page).not.toContain('<script');
-    const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim();
-    if (isBetaOpen(process.env.NEXT_PUBLIC_BETA_OPEN, url)) {
-      expect(page).toContain(url!.replaceAll('&', '&amp;'));
-    } else {
-      expect(page).not.toContain('testflight.apple.com');
-    }
+    expect(page).not.toContain('testflight.apple.com');
+  });
+
+  it('discloses the photograph provenance in English and German on /licenses', () => {
+    const page = readFileSync(join(OUT, 'licenses.html'), 'utf8');
+    expect(page).toContain(
+      '>The photographs on this website are generated with AI and show no real people.</p>',
+    );
+    expect(page).toContain(
+      'lang="de">Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen.</p>',
+    );
+  });
+
+  it('labels the hero beta link for the enrollment state', () => {
+    const page = readFileSync(join(OUT, 'index.html'), 'utf8');
+    const hero = page.match(/<section[^>]*aria-labelledby="hero-title"[\s\S]*?<\/section>/)?.[0];
+    const open = isBetaOpen(
+      process.env.NEXT_PUBLIC_BETA_OPEN,
+      process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim(),
+    );
+    expect(hero).toContain('href="/beta">' + (open ? 'Join the beta' : 'Beta details'));
   });
 
   it('lists the app’s and the site’s components with their licences on /licenses', () => {

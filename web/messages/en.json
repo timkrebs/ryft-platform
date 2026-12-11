@@ -1,12 +1,12 @@
 {
   "site": {
-    "name": "RYFT",
+    "name": "ryft",
     "tagline": "Your whole health.",
-    "description": "RYFT turns the heart rate, HRV, sleep and workouts your watch or ring writes to Apple Health into daily scores for Readiness, Recovery, Strain and Sleep. Hosted in the EU."
+    "description": "ryft turns the heart rate, HRV, sleep and workouts your watch or ring writes to Apple Health into daily scores for Readiness, Recovery, Strain and Sleep. Hosted in the EU."
   },
   "a11y": {
     "skip": "Skip to content",
-    "home": "RYFT, home",
+    "home": "ryft, home",
     "mainNav": "Main",
     "footerNav": "Legal and support",
     "sampleData": "Sample data"
@@ -26,12 +26,12 @@
     "science": "Science",
     "beta": "Beta",
     "wellness": "Wellness, not medical advice.",
-    "copyright": "© {year} RYFT",
+    "copyright": "© {year} ryft",
     "noTracking": "No cookies, no analytics, nothing loaded from third parties."
   },
   "styleguide": {
     "title": "Styleguide",
-    "description": "RYFT's web tokens and components, generated from the app."
+    "description": "ryft's web tokens and components, generated from the app."
   },
   "notFound": {
     "title": "Page not found",
@@ -43,7 +43,7 @@
     "redesign": {
       "titleLines": ["Your whole", "health."],
       "heroLabel": "For iPhone · Beta on TestFlight",
-      "heroLead": "RYFT turns the heart rate, sleep, and workouts your watch or ring already tracks into four daily scores. You can see how each one is calculated.",
+      "heroLead": "ryft turns the heart rate, sleep, and workouts your watch or ring already tracks into four daily scores. You can see how each one is calculated.",
       "heroAction": "Explore the scores",
       "facts": ["Works with Apple Health", "Hosted in the EU", "Free during beta"],
       "scoresTitle": ["Four scores.", "One clearer day."],
@@ -74,18 +74,18 @@
       "scienceIntro": "See the inputs, weights, and ranges behind every number. Each stored score records the version of the model that calculated it.",
       "scienceLink": "Read the science",
       "privacyTitle": "Your health data stays in your control.",
-      "privacyIntro": "RYFT hosts its services in Belgium and its database in Frankfurt. You choose what to share and can export your data or delete your account in the app.",
+      "privacyIntro": "ryft hosts its services in Belgium and its database in Frankfurt. You choose what to share and can export your data or delete your account in the app.",
       "faqTitle": "Good to know.",
-      "faqIntro": "What you need to get started with RYFT.",
+      "faqIntro": "What you need to get started with ryft.",
       "betaLabel": "TestFlight beta",
       "betaTitle": "Explore your scores.",
-      "betaIntro": "Try RYFT for iPhone in the free, invite-only beta."
+      "betaIntro": "Try ryft for iPhone in the free, invite-only beta."
     },
-    "title": "RYFT — Your whole health.",
+    "title": "ryft — Your whole health.",
     "hero": {
       "eyebrow": "iPhone · Beta on TestFlight",
       "title": "Your whole health.",
-      "lead": "RYFT turns the heart rate, HRV, sleep and workouts your watch or ring already writes to Apple Health into four daily scores, and shows how each one is calculated.",
+      "lead": "ryft turns the heart rate, HRV, sleep and workouts your watch or ring already writes to Apple Health into four daily scores, and shows how each one is calculated.",
       "primary": "Join the beta",
       "secondary": "How it works",
       "facts": ["Hosted in the EU", "No hardware", "No subscription"]
@@ -110,15 +110,15 @@
     "how": {
       "label": "How it works",
       "title": "From your watch to one number",
-      "intro": "RYFT has no hardware of its own. It works with what you already wear.",
+      "intro": "ryft has no hardware of its own. It works with what you already wear.",
       "steps": [
         {
           "title": "Your watch or ring records",
           "body": "Any watch or ring that writes heart rate and sleep to Apple Health: an Apple Watch, or a Garmin or Oura through their own apps. An iPhone alone counts steps but measures no heart rate."
         },
         {
-          "title": "RYFT reads Apple Health",
-          "body": "Only the data types you allow, and only after you consent. The app syncs when you open it and in the background, encrypted, to RYFT's servers in the EU."
+          "title": "ryft reads Apple Health",
+          "body": "Only the data types you allow, and only after you consent. The app syncs when you open it and in the background, encrypted, to ryft's servers in the EU."
         },
         {
           "title": "Four scores each morning",
@@ -135,7 +135,7 @@
       "inputs": "What goes into it",
       "bands": "Bands",
       "more": "How we calculate it",
-      "disclaimer": "RYFT is a wellness app, not a medical device. Its scores are estimates, not a diagnosis. Talk to a doctor about symptoms.",
+      "disclaimer": "ryft is a wellness app, not a medical device. Its scores are estimates, not a diagnosis. Talk to a doctor about symptoms.",
       "items": {
         "readiness": {
           "name": "Readiness",
@@ -202,8 +202,8 @@
         }
       },
       "shots": {
-        "sleep": "RYFT's Sleep screen in the app: 7 h 48 min total sleep, a bar of deep, light and REM stages with their minutes, sleep quality 82 percent rated good, bedtime 10:50 PM and wake time 7:00 AM.",
-        "strain": "RYFT's Strain screen in the app: a week of daily strain rings, today's strain of 12.4 out of 21, minutes in five heart-rate zones, and a morning run."
+        "sleep": "ryft's Sleep screen in the app: 7 h 48 min total sleep, a bar of deep, light and REM stages with their minutes, sleep quality 82 percent rated good, bedtime 10:50 PM and wake time 7:00 AM.",
+        "strain": "ryft's Strain screen in the app: a week of daily strain rings, today's strain of 12.4 out of 21, minutes in five heart-rate zones, and a morning run."
       }
     },
     "features": {
@@ -212,7 +212,7 @@
       "train": {
         "title": "Train",
         "body": "Plans, sessions and sets, with a rest timer, last time's numbers and your personal records. Every logged session adds its muscular load to the day's strain.",
-        "alt": "A strength session in RYFT: a rest timer at 1:35 before the next set, then bench press, 4 sets of 5 at 80 kilograms, two sets done.",
+        "alt": "A strength session in ryft: a rest timer at 1:35 before the next set, then bench press, 4 sets of 5 at 80 kilograms, two sets done.",
         "sample": {
           "rest": "Rest",
           "time": "1:35",
@@ -229,7 +229,7 @@
       },
       "journal": {
         "title": "Journal",
-        "body": "A short morning sheet about yesterday: alcohol, caffeine, stress, feeling sick. After five days with and five without, RYFT shows how your recovery differed the morning after, with a 90 % interval instead of a guess: an association in your own data, not proof of a cause.",
+        "body": "A short morning sheet about yesterday: alcohol, caffeine, stress, feeling sick. After five days with and five without, ryft shows how your recovery differed the morning after, with a 90 % interval instead of a guess: an association in your own data, not proof of a cause.",
         "behavior": "Alcohol",
         "effect": "Recovery −8.4 points",
         "interval": "90 % interval: −12.1 to −4.6",
@@ -239,7 +239,7 @@
       "insights": {
         "title": "Insights",
         "body": "Plain-language cards when something changes, such as HRV above your baseline or a bedtime drifting later. Trends over 7, 30 and 90 days, always against your own range.",
-        "alt": "RYFT's Insights screen: three cards titled HRV above your baseline, Bedtime drifting later, and Strain outpacing recovery, above the trends.",
+        "alt": "ryft's Insights screen: three cards titled HRV above your baseline, Bedtime drifting later, and Strain outpacing recovery, above the trends.",
         "cards": [
           {
             "word": "Attention",
@@ -261,7 +261,7 @@
     },
     "principles": {
       "label": "Principles",
-      "title": "How RYFT is built",
+      "title": "How ryft is built",
       "items": [
         {
           "title": "Numbers first, AI last",
@@ -277,7 +277,7 @@
         },
         {
           "title": "Your data is yours",
-          "body": "You can export a JSON file of your account, days, workouts and training sessions and what you added by hand before deleting your account in the app. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them. If you want those, ask support before you delete your account. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days."
+          "body": "You can export a JSON file of your account, days, workouts and training sessions and what you added by hand before deleting your account in the app. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and ryft Age's weekly values where the export does not include them. If you want those, ask support before you delete your account. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days."
         },
         {
           "title": "Honest uncertainty",
@@ -291,11 +291,11 @@
       "items": [
         {
           "title": "Hosted in the EU",
-          "body": "The RYFT services run on Google Cloud in Belgium, and the database at Supabase in Frankfurt, Germany. The privacy policy lists every processor."
+          "body": "The ryft services run on Google Cloud in Belgium, and the database at Supabase in Frankfurt, Germany. The privacy policy lists every processor."
         },
         {
           "title": "Health data only with consent",
-          "body": "RYFT asks for your explicit consent before the first upload. You can withdraw it in the app."
+          "body": "ryft asks for your explicit consent before the first upload. You can withdraw it in the app."
         },
         {
           "title": "No ads, analytics only if you agree",
@@ -303,7 +303,7 @@
         },
         {
           "title": "Export and delete",
-          "body": "Use Profile → Export data before deleting your account under Profile → Account: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them. If you want those, ask support before you delete your account. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days."
+          "body": "Use Profile → Export data before deleting your account under Profile → Account: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and ryft Age's weekly values where the export does not include them. If you want those, ask support before you delete your account. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days."
         }
       ],
       "link": "Read the privacy policy"
@@ -313,66 +313,76 @@
       "title": "Questions",
       "items": [
         {
+          "topic": "Getting started",
           "q": "Which devices work?",
-          "a": "Any watch or ring that writes heart rate and sleep to Apple Health, for example an Apple Watch, or a Garmin or Oura through their own apps. You also need an iPhone with iOS 18.6 or later. An iPhone alone counts steps but measures no heart rate, so Strain, Recovery and Readiness stay empty without a watch or ring."
+          "a": "Any watch or ring that writes heart rate and sleep to Apple Health, for example an Apple Watch, or a Garmin or Oura through their own apps. You also need an iPhone with iOS 18.6 or later. An iPhone alone counts steps. To calculate Strain, Recovery and Readiness from heart rate, ryft needs a watch or ring that writes heart rate to Apple Health. A strength session you log in Train gives you Strain from its sets without a watch or ring."
         },
         {
-          "q": "Does RYFT cost anything?",
-          "a": "No. RYFT is free during the beta, and there is no subscription."
+          "topic": "Getting started",
+          "q": "Does ryft cost anything?",
+          "a": "No. ryft is free during the beta, and there is no subscription."
         },
         {
+          "topic": "Privacy and data",
           "q": "Where is my data?",
-          "a": "RYFT's services run on Google Cloud in Belgium, and its database is at Supabase in Frankfurt, Germany. Apple delivers Sign in with Apple and push notifications. The privacy policy lists every processor and what each one receives."
+          "a": "ryft's services run on Google Cloud in Belgium, and its database is at Supabase in Frankfurt, Germany. Apple delivers Sign in with Apple and push notifications. The privacy policy lists every processor and what each one receives."
         },
         {
-          "q": "How long does RYFT need to learn my baseline?",
-          "a": "Recovery compares each night with your own previous 30 days. Until 7 nights exist, RYFT uses population values and marks the day as calibrating. Enter your birth year or your measured maximum heart rate in the app, and Strain is closer from the first day."
+          "topic": "Scores and signals",
+          "q": "How long does ryft need to learn my baseline?",
+          "a": "Recovery compares each night with your own previous 30 days. Until 7 nights exist, ryft uses population values and marks the day as calibrating. Enter your birth year or your measured maximum heart rate in the app, and Strain is closer from the first day."
         },
         {
-          "q": "Is RYFT a medical device?",
-          "a": "No. RYFT is a wellness app. Its scores are estimates, not a diagnosis, and it makes no decisions about you. Ask a doctor about symptoms, or before changing your training if you have a health condition."
+          "topic": "Scores and signals",
+          "q": "Is ryft a medical device?",
+          "a": "No. ryft is a wellness app. Its scores are estimates, not a diagnosis, and it makes no decisions about you. Ask a doctor about symptoms, or before changing your training if you have a health condition."
         },
         {
+          "topic": "Getting started",
           "q": "Is there an Android version?",
-          "a": "No. RYFT reads Apple Health, which exists only on iPhone."
+          "a": "No. ryft reads Apple Health, which exists only on iPhone."
         },
         {
+          "topic": "Scores and signals",
           "q": "What if I wear a watch and a ring?",
-          "a": "That works. When two sources record the same hour, RYFT uses the one with more readings in that hour instead of adding them up. For a night, it uses the source that measured the most sleep."
+          "a": "That works. When two sources record the same hour, ryft uses the one with more readings in that hour instead of adding them up. For a night, it uses the source that measured the most sleep."
         },
         {
+          "topic": "Privacy and data",
           "q": "How do I delete my data?",
-          "a": "Export your data under Profile → Export data before deleting your account: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them. If you want those, ask support before you delete your account. Then go to Profile → Account → Delete account. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days.",
+          "a": "Export your data under Profile → Export data before deleting your account: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and ryft Age's weekly values where the export does not include them. If you want those, ask support before you delete your account. Then go to Profile → Account → Delete account. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days.",
           "link": { "href": "/privacy", "label": "Read the retention periods in the privacy policy" }
         },
         {
+          "topic": "Privacy and data",
           "q": "What happens if I withdraw my consent?",
-          "a": "Export your data under Profile → Export data before withdrawing consent: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them. If you want those, ask support before you withdraw. Uploads and the computation of scores stop at once. What is stored stays until you delete the account, except RYFT Age's weekly values and the heart-zone minutes per day, which are deleted at once. The heart-zone minutes per day include the heart-rate minutes outside sleep of each day, which are deleted at once with them. If you log meals from photos, a withdrawal of either consent (to health data or to logging meals from photos) also deletes the drafts, markers and request records at once. If you want your health data erased after withdrawing without deleting the account, write to support@ryftlab.de: we erase it, the data from Apple Health and what was computed from it, your sex and your weight, within one month.",
+          "a": "Export your data under Profile → Export data before withdrawing consent: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and ryft Age's weekly values where the export does not include them. If you want those, ask support before you withdraw. Uploads and the computation of scores stop at once. What is stored stays until you delete the account, except ryft Age's weekly values and the heart-zone minutes per day, which are deleted at once. The heart-zone minutes per day include the heart-rate minutes outside sleep of each day, which are deleted at once with them. Logging meals from photos is not part of the public beta. If you used it in an earlier test, a withdrawal of either consent (to health data or to logging meals from photos) also deletes the drafts, markers and request records at once. If you want your health data erased after withdrawing without deleting the account, write to support@ryftlab.de: we erase it, the data from Apple Health and what was computed from it, your sex and your weight, within one month.",
           "link": { "href": "/privacy", "label": "Read the retention periods in the privacy policy" }
         },
         {
+          "topic": "Getting started",
           "q": "How do I join?",
           "a": "The beta runs on TestFlight and is invite-only. The beta page explains the steps."
         }
       ]
     },
     "cta": {
-      "title": "Try RYFT in the beta",
+      "title": "Try ryft in the beta",
       "body": "Free, on TestFlight, by invitation.",
       "button": "Join the beta"
     }
   },
   "beta": {
     "title": "Public beta",
-    "description": "Join the RYFT public beta on TestFlight. See what you need, which data reaches Apple Health, and how to send feedback.",
-    "heading": "The RYFT public beta",
+    "description": "Join the ryft public beta on TestFlight. See what you need, which data reaches Apple Health, and how to send feedback.",
+    "heading": "The ryft public beta",
     "preLaunch": {
-      "description": "The RYFT public beta opens on 1 January 2027. See what you will need and which data will reach Apple Health.",
-      "lead": "RYFT’s public beta opens on 1 January 2027. It will be free, places will be limited, and the app will change often. Some parts may not work as described yet.",
+      "description": "The ryft public beta opens on 1 January 2027. See what you will need and which data will reach Apple Health.",
+      "lead": "ryft’s public beta opens on 1 January 2027. It will be free, places will be limited, and the app will change often. Some parts may not work as described yet.",
       "joinTitle": "When it opens",
       "joinBody": "How to join will be on this page on that day. Until then there is nothing to install."
     },
-    "lead": "RYFT’s public beta runs on TestFlight, Apple’s app for testing. It’s free, places are limited, and the app changes often. Some parts may not work as described yet.",
+    "lead": "ryft’s public beta runs on TestFlight, Apple’s app for testing. It’s free, places are limited, and the app changes often. Some parts may not work as described yet.",
     "who": {
       "title": "What you need",
       "items": [
@@ -385,10 +395,10 @@
     "join": {
       "title": "How to join",
       "opens": "The public beta opens on 1 January 2027.",
-      "install": "Install TestFlight from the App Store, then open the RYFT link in TestFlight.",
-      "signIn": "Open RYFT and sign in with Apple or Google.",
-      "allow": "Allow RYFT to access Apple Health and turn on every category.",
-      "consent": "Give your consent in RYFT.",
+      "install": "Install TestFlight from the App Store, then open the ryft link in TestFlight.",
+      "signIn": "Open ryft and sign in with Apple or Google.",
+      "allow": "Allow ryft to access Apple Health and turn on every category.",
+      "consent": "Give your consent in ryft.",
       "testflight": "Open in TestFlight"
     },
     "sources": {
@@ -426,7 +436,7 @@
       "items": [
         "Wear your watch or ring as usual, including at night.",
         "Check the scores against how you feel and tell us when they disagree.",
-        "To send feedback through TestFlight, take a screenshot in RYFT."
+        "To send feedback through TestFlight, take a screenshot in ryft."
       ]
     },
     "support": {
@@ -435,14 +445,14 @@
     },
     "privacy": "The privacy policy describes how beta data is handled.",
     "privacyLink": "Privacy policy",
-    "wellness": "RYFT is a wellness app, not a medical device."
+    "wellness": "ryft is a wellness app, not a medical device."
   },
   "open": {
-    "title": "Open this in RYFT",
-    "body": "This link opens a screen in the RYFT app. You're seeing this page because RYFT isn't installed on this device, or the link was opened outside the iPhone.",
-    "beta": "RYFT is an iPhone app, in beta on TestFlight.",
+    "title": "Open this in ryft",
+    "body": "This link opens a screen in the ryft app. You're seeing this page because ryft isn't installed on this device, or the link was opened outside the iPhone.",
+    "beta": "ryft is an iPhone app, in beta on TestFlight.",
     "testflight": "Open in TestFlight",
-    "about": "About RYFT"
+    "about": "About ryft"
   },
   "science": {
     "title": "Science",
@@ -479,21 +489,21 @@
       "export": {
         "title": "Export your data",
         "items": [
-          "Open RYFT and go to Profile.",
+          "Open ryft and go to Profile.",
           "Tap Export data, below the settings.",
           "Save or share the JSON file it creates.",
-          "The file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request from support@ryftlab.de, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and RYFT Age's weekly values where the export does not include them."
+          "The file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request from support@ryftlab.de, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and ryft Age's weekly values where the export does not include them."
         ]
       },
       "delete": {
         "title": "Delete your account",
         "items": [
-          "Open RYFT and go to Profile. Export your data before deleting your account if you want to keep a copy, and ask support@ryftlab.de for what the export does not hold before you delete your account.",
+          "Open ryft and go to Profile. Export your data before deleting your account if you want to keep a copy, and ask support@ryftlab.de for what the export does not hold before you delete your account.",
           "Under Account, tap Delete account.",
           "Confirm. Deleting your account erases your data from the database at once, except a random account identifier, which is kept in the record of the deletion and in the log of the operator's actions, so that the account cannot reappear and those actions stay traceable. Database backups at Supabase are kept for 7 days. Deleted data leaves them within that time. The encrypted Apple token is kept until Apple confirms the revocation, and the providers' encrypted tokens until they confirm, for at most 30 days."
         ]
       },
-      "alt": "The Account card in RYFT's Profile: buttons for Log out and, in red, Delete account."
+      "alt": "The Account card in ryft's Profile: buttons for Log out and, in red, Delete account."
     },
     "contact": {
       "title": "Write to us",
@@ -502,11 +512,12 @@
   },
   "licenses": {
     "title": "Licences",
-    "description": "The open-source software and the typeface in the RYFT app and on this website, with every licence in full.",
+    "description": "The open-source software and the typeface in the ryft app and on this website, with every licence in full.",
     "label": "Open source",
-    "copyright": "RYFT, the app, this website and their designs: © {year} {holder}. All rights reserved.",
+    "copyright": "ryft, the app, this website and their designs: © {year} {holder}. All rights reserved.",
     "holder": "the provider named in the legal notice",
-    "intro": "RYFT is built on open-source software and the Satoshi typeface. The app shows the same list under Profile → About → Licences.",
+    "photos": "The photographs on this website are generated with AI and show no real people.",
+    "intro": "ryft is built on open-source software and the Satoshi typeface. The app shows the same list under Profile → About → Licences.",
     "app": "In the app",
     "appIntro": "Swift packages at the versions the app pins, and the typeface.",
     "web": "On this website",
@@ -516,17 +527,17 @@
     "noText": "The package ships no separate licence file; it declares {license}. See its source.",
     "count": "{n} components",
     "data": "Data sources",
-    "dataIntro": "The food catalog in the app is compiled from public datasets that RYFT imports in advance.",
+    "dataIntro": "The food catalog in the app is compiled from public datasets that ryft imports in advance.",
     "blsCitation": "Max Rubner-Institut (2025): Bundeslebensmittelschlüssel (BLS), Version 4.0 — Deutsche Nährstoffdatenbank. Karlsruhe.",
     "doi": "DOI:",
     "blsDoi": "10.25826/Data20251217-134202-0",
     "blsDoiUrl": "https://doi.org/10.25826/Data20251217-134202-0",
-    "blsChanges": "RYFT converted a selection of nutrients to its units, added search terms and left out foods that duplicate a curated staple.",
+    "blsChanges": "ryft converted a selection of nutrients to its units, added search terms and left out foods that duplicate a curated staple.",
     "blsLicence": "Licensed under CC BY 4.0:",
     "ccBy4Url": "https://creativecommons.org/licenses/by/4.0/"
   },
   "sticker": {
-    "title": "RYFT hydration sticker",
-    "body": "This is a RYFT hydration sticker. Open it with the RYFT app on iPhone."
+    "title": "ryft hydration sticker",
+    "body": "This is a ryft hydration sticker. Hydration stickers are not part of this beta, so the app can't log this drink yet."
   }
 }

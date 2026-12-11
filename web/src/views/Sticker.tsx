@@ -1,17 +1,15 @@
 import { AtlasLogo } from '@/components/chrome';
 import { ButtonLink } from '@/components/ui';
 import { messages } from '@/lib/i18n';
-import { BETA_OPEN, TESTFLIGHT_URL } from '@/lib/site';
 import styles from './Open.module.css';
 
 export function StickerPage() {
   const { sticker: en, open } = messages('en');
   const de = messages('de').sticker;
-  const testflight = BETA_OPEN ? TESTFLIGHT_URL : null;
 
   return (
     <main id="main" className={styles.main}>
-      <div role="img" aria-label="Ryft">
+      <div role="img" aria-label="ryft">
         <AtlasLogo />
       </div>
       <section className={styles.block} aria-labelledby="sticker-title">
@@ -23,10 +21,7 @@ export function StickerPage() {
         <p>{de.body}</p>
       </section>
       <div className={styles.actions}>
-        {testflight && <ButtonLink href={testflight}>{open.testflight}</ButtonLink>}
-        <ButtonLink href="/" variant={testflight ? 'secondary' : 'primary'}>
-          {open.about}
-        </ButtonLink>
+        <ButtonLink href="/">{open.about}</ButtonLink>
       </div>
     </main>
   );

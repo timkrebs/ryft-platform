@@ -1,17 +1,17 @@
 ---
-title: 'How RYFT calculates its scores'
+title: 'How ryft calculates its scores'
 description: 'Every formula, weight, baseline and band behind Readiness, Recovery, Strain and Sleep, for scoring model 2026.12.3.'
 model: '2026.12.3'
 checked: '2026-12-02'
 ---
 
-This page describes scoring model **2026.12.3**, as documented in the RYFT platform's scoring reference on 2 December 2026. Every score RYFT stores carries the version of the model that computed it, so a number on this page and a number in the app can always be matched up.
+This page describes scoring model **2026.12.3**, as documented in the ryft platform's scoring reference on 2 December 2026. Every score ryft stores carries the version of the model that computed it, so a number on this page and a number in the app can always be matched up.
 
 The constants are starting points. They are pinned by tests, and the beta will tune them; each change gets a new model version (see [Model versions](#versions)).
 
 <h2 id="sources">Before any formula: one reading per source</h2>
 
-A watch, a ring and the iPhone can all write the same kind of data to Apple Health. RYFT never adds overlapping sources together. It picks one:
+A watch, a ring and the iPhone can all write the same kind of data to Apple Health. ryft never adds overlapping sources together. It picks one:
 
 | Data | Decided per | The source that wins |
 | --- | --- | --- |
@@ -81,7 +81,7 @@ Below 25 % of your reserve (sitting, an easy stroll) earns nothing. Each minute 
 
 <Formula tex={String.raw`\text{TRIMP} = \sum_{\text{minutes}} i \cdot a\, e^{b\, i}, \qquad \text{Strain} = 21 \cdot \left(1 - e^{-\text{TRIMP}/80}\right)`} />
 
-The coefficients (a and b) are Banister's 0.64 and 1.92 for male, and 0.86 and 1.67 for female. Your profile's sex counts only once you have agreed to a privacy policy version that names it for strain; no version does yet. Until then, and whenever sex is unspecified, RYFT uses the midpoint of the two for everyone, 0.75 and 1.795: RYFT's own choice, not a published value. The scale (80) was set on the male curve; checking it for the female curve is open. Like a changed maximum heart rate, a changed sex does not rescore past days by itself. Each sample credits up to 5 minutes.
+The coefficients (a and b) are Banister's 0.64 and 1.92 for male, and 0.86 and 1.67 for female. Your profile's sex counts only once you have agreed to a privacy policy version that names it for strain; no version does yet. Until then, and whenever sex is unspecified, ryft uses the midpoint of the two for everyone, 0.75 and 1.795: ryft's own choice, not a published value. The scale (80) was set on the male curve; checking it for the female curve is open. Like a changed maximum heart rate, a changed sex does not rescore past days by itself. Each sample credits up to 5 minutes.
 
 | Day | Male | Female | Midpoint |
 | --- | --- | --- | --- |
@@ -92,7 +92,7 @@ The coefficients (a and b) are Banister's 0.64 and 1.92 for male, and 0.86 and 1
 
 The same integration counts minutes in five zones of heart-rate reserve: 50–60, 60–70, 70–80, 80–90 and 90 % and above. Each workout gets its own strain over its own window.
 
-**Maximum heart rate** is 190 until RYFT knows more. When you enter your birth year it becomes round(208 − 0.7 × age) (Tanaka); you can also set a measured value. A stored maximum never moves by itself, and changing it doesn't rescore past days.
+**Maximum heart rate** is 190 until ryft knows more. When you enter your birth year it becomes round(208 − 0.7 × age) (Tanaka); you can also set a measured value. A stored maximum never moves by itself, and changing it doesn't rescore past days.
 
 **Strength sessions** logged in Train add a muscular load on the same TRIMP scale, before the compression, so a day with only a logged session has a strain, and a day with both gets more than either alone. Per completed set:
 
@@ -153,10 +153,10 @@ The model has a version, year.month.n, currently **2026.12.3**. Scoring writes i
 
 <h2 id="limitations">Limitations</h2>
 
-- RYFT is a wellness app, not a medical device. Its scores are estimates from consumer sensors, not a diagnosis, and they make no decisions about you.
+- ryft is a wellness app, not a medical device. Its scores are estimates from consumer sensors, not a diagnosis, and they make no decisions about you.
 - They are only as good as what your watch or ring writes to Apple Health. Devices measure HRV and sleep stages differently, so switching devices can shift your numbers until your baseline catches up.
 - The first 7 nights use population spreads and are marked calibrating.
 - Until you enter your birth year or a measured maximum, Strain assumes a maximum heart rate of 190, which can over- or understate your load.
 - Data that reaches Apple Health late, for example from a watch that syncs later, is scored with the next sync, so a day's numbers can still change that day.
 - Habit effects are associations in your own data, with an interval, not causes.
-- The weights, curves and bands are RYFT's own starting points, not published reference values.
+- The weights, curves and bands are ryft's own starting points, not published reference values.

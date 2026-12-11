@@ -15,7 +15,11 @@ export default defineConfig({
   },
   projects: [
     { name: 'desktop', use: { ...devices['Desktop Chrome'], viewport: { width: 1280, height: 900 } } },
-    { name: 'webkit', testMatch: '**/atlas-keyboard.spec.ts', use: { ...devices['Desktop Safari'] } },
+    {
+      name: 'webkit',
+      testMatch: ['**/atlas-keyboard.spec.ts', '**/atlas-topic-motion.spec.ts'],
+      use: { ...devices['Desktop Safari'] },
+    },
     { name: 'phone', use: { ...devices['Pixel 7'] } },
   ],
 });
