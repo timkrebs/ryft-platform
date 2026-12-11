@@ -51,7 +51,7 @@ const overview = {
   id: 'overview',
   title: 'Science overview',
   group: 'Get started',
-  lead: 'Explore the signals, baselines and formulas behind your daily Ryft scores.',
+  lead: 'Explore the signals, baselines and formulas behind your daily ryft scores.',
 };
 const index = {
   id: 'topics',
@@ -63,7 +63,7 @@ const pages = [overview, index, ...guides];
 const groups = [...new Set(pages.map((page) => page.group))];
 const logo =
   '<svg viewBox="0 0 4 5" fill="currentColor" aria-hidden="true"><path d="M0 0h3v1H0zM3 1h1v1H3zM1 2h2v1H1zM0 3h1v2H0zM2 3h1v1H2zM3 4h1v1H3z"/></svg>';
-const wordmark = `<a class="wordmark" href="./overview" aria-label="Ryft science documentation home">${logo}<b>ryft</b><span> / </span>Science</a>`;
+const wordmark = `<a class="wordmark" href="./overview" aria-label="ryft science documentation home">${logo}<b>ryft</b><span> / </span>Science</a>`;
 const glyphs = {
   readiness: 'M2 6h2V4h2V2h2v2h2v2h2v2H8v4H6V8H2z',
   recovery: 'M1 6h3l1-3 2 7 2-6 1 2h3v2H9l-2 5-2-6-1 1H1z',
@@ -88,14 +88,14 @@ function nav(current) {
 }
 function layout(page, toc, body) {
   const anchors = toc.map(([id, text]) => `<a href="#${id}">${text}</a>`).join('');
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="white"><title>${escape(page.title)} · RYFT Science</title><meta name="description" content="${escape(page.lead)}"><link rel="canonical" href="${origin}/${page.id}"><link rel="icon" href="./mark.svg" type="image/svg+xml"><link rel="stylesheet" href="./${cssFile}"></head><body>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="white"><title>${escape(page.title)} · ryft Science</title><meta name="description" content="${escape(page.lead)}"><link rel="canonical" href="${origin}/${page.id}"><link rel="icon" href="./mark.svg?v=pixel-r" type="image/svg+xml"><link rel="stylesheet" href="./${cssFile}"></head><body>
   <a class="skip" href="#content">Skip to content</a>
-  <header class="mast"><div>${wordmark}<nav aria-label="Site links"><a class="index-link" href="./topics">Topic index</a><a href="${main}/">Ryft home <span aria-hidden="true">↗</span></a></nav></div></header>
+  <header class="mast"><div>${wordmark}<nav aria-label="Site links"><a class="index-link" href="./topics">Topic index</a><a href="${main}/">ryft home <span aria-hidden="true">↗</span></a></nav></div></header>
   <details class="mobile-nav"><summary>Browse documentation</summary><nav aria-label="Documentation">${nav(page.id)}</nav></details>
-  <div class="layout"><aside class="sidebar"><nav aria-label="Documentation">${nav(page.id)}</nav><a class="help" href="${main}/support">Ryft support ↗</a></aside>
+  <div class="layout"><aside class="sidebar"><nav aria-label="Documentation">${nav(page.id)}</nav><a class="help" href="${main}/support">ryft support ↗</a></aside>
   <main id="content"><p class="crumb"><a href="./overview">Science</a><span>/</span>${page.group}</p>
   <h1>${page.title}</h1><p class="lead">${page.lead}</p>${body}
-  <footer><span>Ryft Science</span><a href="${main}/science">Full scoring reference ↗</a></footer></main>
+  <footer><span>ryft Science</span><a href="${main}/science">Full scoring reference ↗</a></footer></main>
   <aside class="contents"><nav aria-label="On this page"><p>On this page</p>${anchors}</nav></aside></div></body></html>`;
 }
 function heading(id, title) {
@@ -116,8 +116,8 @@ const ovSections = [
   ['interpretation', 'Reading a result'],
 ];
 const ovBody = `<div class="hero-figure">${signalFigure()}<div class="figure-caption"><span>Scoring model</span><a href="./versions">${escape(data.model)} ↗</a></div></div>
-${heading(...ovSections[0])}<p>Ryft starts with readings your devices write to Apple Health. It resolves overlaps, compares overnight signals with your recent history, and combines the available inputs into scores.</p>
-<ol class="path-list"><li><a href="./sources">Choose the source<span>How Ryft handles overlapping devices</span></a></li><li><a href="./baselines">Establish a baseline<span>What changes during calibration</span></a></li></ol>
+${heading(...ovSections[0])}<p>ryft starts with readings your devices write to Apple Health. It resolves overlaps, compares overnight signals with your recent history, and combines the available inputs into scores.</p>
+<ol class="path-list"><li><a href="./sources">Choose the source<span>How ryft handles overlapping devices</span></a></li><li><a href="./baselines">Establish a baseline<span>What changes during calibration</span></a></li></ol>
 ${heading(...ovSections[1])}<div class="cards">${scoreCards()}</div>
 ${heading(...ovSections[2])}<p>When a number looks unusual, start by checking which signals were available. For a change that coincides with a habit, the journal compares groups of mornings and shows how uncertain the difference is.</p><div class="related"><a href="./limitations">Limits of the scores →</a><a href="./journal">Journal insights →</a></div>`;
 const indexGroups = groups
@@ -167,9 +167,9 @@ for (const [i, page] of guides.entries()) {
 await save(cssFile, css);
 await save(
   '404.html',
-  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Page not found · RYFT Science</title><link rel="stylesheet" href="/${cssFile}"></head><body><main class="not-found"><h1>Page not found</h1><p>Browse the <a href="/overview">science overview</a> or the <a href="/topics">topic index</a>.</p></main></body></html>`,
+  `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Page not found · ryft Science</title><link rel="icon" href="/mark.svg?v=pixel-r"><link rel="stylesheet" href="/${cssFile}"></head><body><main class="not-found"><h1>Page not found</h1><p>Browse the <a href="/overview">science overview</a> or the <a href="/topics">topic index</a>.</p></main></body></html>`,
 );
-await save('mark.svg', logo.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" '));
+await save('mark.svg', await readFile(join(root, 'public/favicon.svg'), 'utf8'));
 await save('robots.txt', `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
 await save(
   'sitemap.xml',

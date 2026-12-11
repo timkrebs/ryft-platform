@@ -1,3 +1,4 @@
+import { brandText } from '@/lib/brand';
 import { PageShell } from '@/components/chrome';
 import { ButtonLink, Card, Container, Section } from '@/components/ui';
 import trackerData from '@/content/trackers.json';
@@ -48,7 +49,7 @@ export function BetaPage({ locale }: { locale: Locale }) {
                 {t.join.allow}
                 <ol className={styles.list}>
                   {trackerData.health_access.steps[locale].map((step) => (
-                    <li key={step}>{step}</li>
+                    <li key={step}>{brandText(step)}</li>
                   ))}
                 </ol>
               </li>
@@ -126,7 +127,9 @@ function TrackerSources({ locale }: { locale: Locale }) {
                     <th scope="row">{t.signals[signal]}</th>
                     <td>
                       {t.statuses[tracker.capabilities[signal] as Status]}
-                      {notes[signal] && <span className={styles.signalNote}>{notes[signal][locale]}</span>}
+                      {notes[signal] && (
+                        <span className={styles.signalNote}>{brandText(notes[signal][locale])}</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -137,7 +140,7 @@ function TrackerSources({ locale }: { locale: Locale }) {
                 <h4>{t.limits}</h4>
                 <ul className={styles.list}>
                   {tracker.limits[locale].map((limit) => (
-                    <li key={limit}>{limit}</li>
+                    <li key={limit}>{brandText(limit)}</li>
                   ))}
                 </ul>
               </>

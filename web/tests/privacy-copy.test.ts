@@ -73,7 +73,7 @@ it('the withdrawal answer names the immediate losses in privacy §8 and advises 
     section8('en'),
     /except (RYFT Age's weekly values and the heart-zone minutes per day, which are deleted at once)/,
   );
-  expect(withdrawal.a).toContain(exceptions);
+  expect(withdrawal.a).toContain(exceptions.replace('RYFT', 'ryft'));
   expect(withdrawal.a).toMatch(/uploads and the computation of scores stop at once/i);
   expect(withdrawal.a).toMatch(/what is stored stays until you delete the account/i);
   expect(withdrawal.a).toMatch(/export[^.]+before withdraw/i);
@@ -163,7 +163,7 @@ it.each([
   expect(copy).toContain(held);
   expect(copy).toContain(other);
   expect(copy).toContain('heart-rate minutes outside sleep');
-  expect(copy).toContain("RYFT Age's weekly values");
+  expect(copy).toContain("ryft Age's weekly values");
   expect(copy).toContain('on request');
   if (verb) expect(copy).toMatch(new RegExp(`ask support[^.]*before you ${verb}`));
 });
@@ -183,5 +183,5 @@ it('German support names what the export holds and what is on request, as privac
   expect(copy).toContain(other);
   expect(copy).toContain('auf Anfrage');
   expect(copy).toContain('Herzfrequenzminuten außerhalb des Schlafs');
-  expect(copy).toContain('RYFT-Age-Wochenwerte');
+  expect(copy).toContain('ryft-Age-Wochenwerte');
 });

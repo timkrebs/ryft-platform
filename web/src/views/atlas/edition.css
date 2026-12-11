@@ -1,0 +1,491 @@
+.opening {
+  padding: 0;
+}
+.cover {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  display: grid;
+  align-items: end;
+  min-height: clamp(510px, 44vw, 740px);
+  background: var(--forest);
+  color: var(--paper);
+}
+.track,
+.cover-photos,
+.cover-slide,
+.track img,
+.track::after {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.track {
+  z-index: -1;
+}
+.track img {
+  display: block;
+  object-fit: cover;
+  object-position: center 54%;
+}
+.track::after {
+  content: '';
+  background: linear-gradient(90deg, color-mix(in srgb, var(--ink) 44%, transparent), transparent 77%);
+}
+.cover-slide,
+.cover-pause {
+  display: none;
+}
+@media screen and (prefers-reduced-motion: no-preference) {
+  .cover-slide {
+    display: block;
+    opacity: 0;
+    background: center / cover no-repeat;
+    animation:
+      cover-photo 21s ease-in-out infinite,
+      prepare-cover-photo 1ms step-end forwards;
+  }
+  .cover-slide.swim {
+    --photo: image-set(
+      url('/art/swim-wide.avif') type('image/avif'),
+      url('/art/swim-wide.webp') type('image/webp')
+    );
+    animation-delay: 6s, 2s;
+  }
+  .cover-slide.ride {
+    --photo: image-set(
+      url('/art/ride-wide.avif') type('image/avif'),
+      url('/art/ride-wide.webp') type('image/webp')
+    );
+    animation-delay: 13s, 8s;
+  }
+  @media (max-width: 700px) {
+    .cover-slide.swim {
+      --photo: image-set(
+        url('/art/swim-mobile.avif') type('image/avif'),
+        url('/art/swim-mobile.webp') type('image/webp')
+      );
+    }
+    .cover-slide.ride {
+      --photo: image-set(
+        url('/art/ride-mobile.avif') type('image/avif'),
+        url('/art/ride-mobile.webp') type('image/webp')
+      );
+    }
+  }
+  /* Request each image ahead of its fade, after the opening photograph has painted. */
+  @keyframes prepare-cover-photo {
+    from,
+    to {
+      background-image: var(--photo);
+    }
+  }
+  /* Leave the lower photo opaque until the next one has finished fading in. */
+  @keyframes cover-photo {
+    0%,
+    42.857%,
+    100% {
+      opacity: 0;
+    }
+    4.762%,
+    38.095% {
+      opacity: 1;
+    }
+  }
+  .cover:has(.cover-pause input:checked) .cover-slide {
+    animation-play-state: paused;
+  }
+  .cover-pause {
+    position: absolute;
+    top: clamp(12px, 2vw, 28px);
+    right: clamp(12px, 2vw, 28px);
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    color: var(--paper);
+    background: color-mix(in srgb, var(--ink) 72%, transparent);
+  }
+  .cover-pause input {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .cover-pause:has(:focus-visible) {
+    outline: 2px solid var(--paper);
+    outline-offset: 3px;
+  }
+  .cover-pause .play-symbol,
+  .cover-pause input:checked + svg .pause-symbol {
+    display: none;
+  }
+  .cover-pause input:checked + svg .play-symbol {
+    display: inline;
+  }
+}
+.cover-copy {
+  padding: clamp(36px, 4.6vw, 80px);
+  width: fit-content;
+}
+.cover .tag {
+  color: var(--paper);
+}
+.cover .dot {
+  background: var(--mint);
+}
+.cover h1 {
+  margin: clamp(24px, 3.2vw, 58px) 0 20px;
+  font-size: clamp(64px, 7.6vw, 136px);
+  font-weight: 450;
+  letter-spacing: -0.073em;
+  line-height: 0.94;
+}
+.cover-deck {
+  max-width: 41ch;
+  font-size: clamp(15px, 1.12vw, 20px);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.cover .actions {
+  display: flex;
+  margin-top: clamp(18px, 2vw, 36px);
+}
+.cover .btn {
+  --btn-edge: var(--mint);
+  color: var(--ink);
+  background: var(--btn-edge);
+  border-color: var(--btn-edge);
+  min-height: 46px;
+}
+.cover .btn.light {
+  --btn-edge: var(--paper);
+  background: color-mix(in srgb, var(--ink) 40%, transparent);
+  color: var(--paper);
+}
+.cover .btn:hover {
+  background: var(--paper);
+  color: var(--ink);
+}
+.cover a:focus-visible {
+  outline-color: var(--paper);
+}
+
+.atlas-chapter {
+  padding-block: clamp(32px, 4.6vw, 84px) 24px;
+}
+.chapter-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: clamp(16px, 2vw, 32px);
+}
+.chapter-heading .mono {
+  color: var(--muted);
+}
+.track-seam {
+  position: relative;
+  width: min(calc(100% - 20px), 1800px);
+  height: clamp(32px, 5.5vw, 86px);
+  margin-inline: auto;
+  overflow: hidden;
+  background: linear-gradient(var(--paper), transparent 40% 60%, var(--paper));
+}
+.track-seam svg {
+  width: 100%;
+  height: 100%;
+  stroke: var(--atlas-wireframe);
+  opacity: 0.7;
+}
+.statement {
+  padding-block: clamp(52px, 7vw, 118px);
+}
+.statement p {
+  max-width: 28ch;
+  margin-inline: auto;
+  text-indent: 0;
+  text-wrap: pretty;
+}
+/* The complete photograph opens the detail. The corner control makes the action discoverable. */
+.gallery-frame .enlarge {
+  display: none;
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  justify-items: end;
+  align-items: end;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: zoom-in;
+}
+.enlarge span {
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 22px;
+}
+.gallery-frame:focus-within {
+  outline: 3px solid var(--atlas-focus);
+  outline-offset: 3px;
+}
+.cover-edge {
+  position: absolute;
+  inset: auto 0 -1px;
+  width: 100%;
+  height: clamp(18px, 3.8vw, 64px);
+  pointer-events: none;
+}
+@supports selector(:popover-open) {
+  .gallery-frame .enlarge {
+    display: grid;
+  }
+}
+.gallery-dialog {
+  width: fit-content;
+  max-width: calc(100vw - 28px);
+  max-height: calc(100dvh - 28px);
+  padding: 0;
+  border: 0;
+  background: var(--paper);
+  color: var(--ink);
+  overflow: auto;
+}
+.gallery-dialog::backdrop {
+  background: color-mix(in srgb, var(--ink) 80%, transparent);
+}
+.gallery-dialog > img,
+.gallery-dialog picture img {
+  display: block;
+  width: auto;
+  max-width: min(820px, calc(100vw - 28px));
+  height: auto;
+  max-height: calc(100dvh - 94px);
+  object-fit: contain;
+}
+.dialog-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px 6px 16px;
+  gap: 24px;
+}
+.dialog-bar h3 {
+  font-size: 18px;
+}
+.dialog-bar button {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 24px;
+}
+@media (max-width: 700px) {
+  .cover {
+    min-height: 0;
+    display: block;
+  }
+  .track {
+    position: relative;
+    z-index: 0;
+    display: block;
+    height: clamp(220px, 65vw, 350px);
+    overflow: clip;
+  }
+  .track img {
+    object-position: 55% 43%;
+  }
+  .track::after {
+    background: linear-gradient(0deg, var(--atlas-forest), transparent 33%);
+  }
+  .cover-copy {
+    position: relative;
+    padding: 0 20px 30px;
+  }
+  .cover h1 {
+    margin: 16px 0;
+    font-size: clamp(49px, 11.45vw, 78px);
+  }
+  .cover .actions {
+    margin-top: 22px;
+  }
+  .cover .btn {
+    padding: 10px 12px;
+  }
+  .track-seam {
+    width: calc(100% - 12px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes cover-line-in {
+    from {
+      transform: translate3d(0, 0.35em, 0);
+      opacity: 0.7;
+    }
+  }
+  .cover h1 span {
+    animation: cover-line-in 540ms cubic-bezier(0.16, 0.76, 0.22, 1) backwards;
+  }
+  .cover h1 span + span {
+    animation-delay: 85ms;
+  }
+  .enlarge span {
+    transition: transform 220ms ease;
+  }
+  .enlarge:hover span {
+    transform: scale(1.2);
+  }
+  .gallery-dialog:popover-open {
+    animation: spread-open 220ms ease-out;
+  }
+  .gallery-dialog:popover-open::backdrop {
+    animation: backdrop-in 200ms ease-out;
+  }
+  @keyframes spread-open {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 8px, 0) scale(0.98);
+    }
+  }
+  @keyframes backdrop-in {
+    from {
+      opacity: 0;
+    }
+  }
+  @supports (animation-timeline: view()) and (animation-range: exit 0% exit 100%) {
+    .cover {
+      view-timeline-name: --cover;
+    }
+    .cover-photos {
+      animation: track-drift 1s linear both;
+      animation-timeline: --cover;
+      animation-range: exit 0% exit 100%;
+    }
+    @keyframes track-drift {
+      from {
+        transform: scale(1.035);
+      }
+      to {
+        transform: translate3d(0, 4%, 0) scale(1.11);
+      }
+    }
+    @media (min-width: 701px) {
+      .cover-copy {
+        animation: copy-drift 1s linear both;
+        animation-timeline: --cover;
+        animation-range: exit 0% exit 100%;
+      }
+      @keyframes copy-drift {
+        to {
+          transform: translate3d(0, -12px, 0);
+        }
+      }
+    }
+    .track-seam svg {
+      width: 110%;
+      animation: track-pan 1s linear both;
+      animation-timeline: view();
+    }
+    @keyframes track-pan {
+      to {
+        transform: translateX(-7%);
+      }
+    }
+    .signal-wall .tile:not(.step) {
+      animation: signal-rise 1s ease-out both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 100%;
+    }
+    .signal-wall .tile:nth-child(3n) {
+      animation-range: entry 8% entry 100%;
+    }
+    .signal-wall .tile:nth-child(3n + 1) {
+      animation-range: entry 16% entry 100%;
+    }
+    @keyframes signal-rise {
+      from {
+        transform: translate3d(0, 11px, 0);
+      }
+    }
+  }
+}
+.gallery-dialog {
+  display: none;
+}
+.gallery-dialog:popover-open {
+  display: block;
+}
+
+.floor-shadow {
+  fill: var(--atlas-forest);
+  opacity: 0.14;
+  pointer-events: none;
+}
+
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .block-lift {
+    transition: transform 280ms cubic-bezier(0.2, 0.72, 0.24, 1);
+  }
+  .hover-block:hover > .block-lift {
+    transform: translateY(var(--hover-lift, -18px));
+  }
+  .floor-shadow {
+    transition: opacity 280ms ease;
+  }
+  .hover-block:hover > .floor-shadow {
+    opacity: 0.085;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) and (animation-range: entry 0% entry 100%) {
+    .scene {
+      view-timeline-name: --atlas-entry;
+    }
+    /* The shadow travels with the solid, along the same diagonal as its front edge. */
+    .atlas-block {
+      animation: atlas-slide-in 1s cubic-bezier(0.2, 0.72, 0.24, 1) both;
+      animation-timeline: --atlas-entry;
+      animation-range: entry var(--entry-start, 0%) entry var(--entry-end, 58%);
+    }
+    .entry-role-1 {
+      --entry-start: 7%;
+      --entry-end: 65%;
+    }
+    .entry-role-3 {
+      --entry-start: 14%;
+      --entry-end: 72%;
+    }
+    .entry-role-0 {
+      --entry-start: 21%;
+      --entry-end: 79%;
+    }
+    @keyframes atlas-slide-in {
+      from {
+        transform: translate(-54px, 28.08px);
+        opacity: 0.15;
+      }
+      to {
+        transform: translate(0, 0);
+        opacity: 1;
+      }
+    }
+  }
+}

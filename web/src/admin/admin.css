@@ -23,10 +23,9 @@
   font-size: var(--type-wordmark);
   font-weight: var(--type-wordmark-weight);
   letter-spacing: var(--tracking-wordmark);
-  text-transform: uppercase;
 }
 
-/* A label next to the wordmark: the label's case and tracking, not the wordmark's uppercase. */
+/* A label next to the wordmark: the label's case and tracking, separately from the wordmark. */
 .adm-brand-sub {
   color: var(--text-secondary);
   text-transform: var(--label-transform);

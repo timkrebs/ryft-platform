@@ -7,7 +7,7 @@ import { rootMetadata } from '@/lib/metadata';
 // out/404.html, for every unknown URL (Firebase Hosting serves it on a 404, web D19).
 export const metadata: Metadata = {
   ...rootMetadata('en'),
-  title: { absolute: `${messages('en').notFound.title} · RYFT` },
+  title: { absolute: `${messages('en').notFound.title} · ryft` },
   robots: { index: false, follow: true },
 };
 

@@ -1,4 +1,4 @@
-import { Fragment } from 'react';
+import { Fragment, type ReactNode } from 'react';
 
 export const topics = [
   {
@@ -37,7 +37,12 @@ export const topics = [
     icon: ['00010', '00100', '11111', '01110', '00100'],
   },
 ] as const;
-type Topic = (typeof topics)[number];
+const scoreArtwork = {
+  Readiness: { id: 'readiness', details: ['Recovery', 'Sleep'] },
+  Recovery: topics[1],
+  Strain: topics[2],
+  Sleep: topics[0],
+} as const;
 
 function pixels(rows: readonly string[]) {
   return rows
@@ -86,6 +91,20 @@ export function Lettering() {
     </span>
   );
 }
+const tileWidth = 112;
+const tileDepth = 45;
+const pitch = 0.52;
+
+function floorVertex(column: number, row: number) {
+  const along = column * tileWidth;
+  const across = row * tileDepth;
+  return { x: along - across, y: 330 - (along + across) * pitch };
+}
+
+function footprint(x: number, y: number, width: number, depth: number) {
+  return `M${x} ${y}l${width} ${-width * pitch} ${-depth} ${-depth * pitch} ${-width} ${width * pitch}Z`;
+}
+
 export function ArtDefinitions() {
   const tiles = [];
   // Paint order of the diagonal tiles in the approved illustration.
@@ -108,14 +127,13 @@ export function ArtDefinitions() {
   let tileIndex = 0;
   for (let u = -10; u < 16; u++)
     for (let v = -26; v < 12; v++) {
-      const x = u * 112 - v * 45,
-        y = 330 - (u * 112 + v * 45) * 0.52;
+      const { x, y } = floorVertex(u, v);
       if (x <= -140 || x >= 1550 || y <= -60 || y >= 650) continue;
       tiles.push(
         <path
           key={u + '/' + v}
           className={'tile-shade-' + floorShades[tileIndex++]}
-          d={'M' + x + ' ' + y.toFixed(2) + 'l112 -58.24 -45 -23.4 -112 58.24z'}
+          d={footprint(x, y, tileWidth, tileDepth)}
         />,
       );
     }
@@ -161,6 +179,11 @@ export function ArtDefinitions() {
             <g id={'chart-' + t.id}>{charts[i]}</g>
           </Fragment>
         ))}
+        <path id="motif-readiness" d={pixels(['00100', '10001', '01110', '11111', '00000'])} />
+        <g id="chart-readiness" fill="none" stroke="currentColor" strokeWidth="2.4">
+          <path d="M5 29h90M29 29a21 21 0 0 1 42 0M50 1v4M18 7l5 4M82 7l-5 4M10 19l7 2M90 19l-7 2" />
+          <path d="M18 34h64" opacity=".55" />
+        </g>
         <g id="atlas-ground" strokeWidth=".7">
           {tiles}
         </g>
@@ -181,17 +204,24 @@ type BoxPlacement = readonly [
   d: number,
   h: number,
 ];
-const desktop: BoxPlacement[] = [
-  [2, 975, 190, 1, 156, 42, 58],
-  [1, 533, 247, 1, 156, 42, 62],
-  [3, 1088, 333, 1, 154, 42, 36],
-  [0, 730, 424, 1.21, 166, 43, 141],
+type AtlasPlacement = readonly [
+  role: number,
+  column: number,
+  row: number,
+  lengthInTiles: number,
+  height: number,
 ];
-const phone: BoxPlacement[] = [
-  [2, 285, 147, 0.87, 167, 42, 61],
-  [1, 67, 200, 0.78, 160, 40, 65],
-  [3, 367, 314, 0.8, 153, 43, 35],
-  [0, 195, 389, 0.98, 172, 46, 141],
+const desktop: AtlasPlacement[] = [
+  [2, 6, -9, 1, 58],
+  [1, 3, -4, 1, 62],
+  [3, 5, -12, 1, 36],
+  [0, 2, -10, 2, 141],
+];
+const phone: AtlasPlacement[] = [
+  [2, 4, -4, 1, 61],
+  [1, 2, -3, 1, 65],
+  [3, 3, -10, 1, 35],
+  [0, 1, -10, 2, 141],
 ];
 const feature: BoxPlacement[] = [
   [1, 60, 380, 1.1, 170, 42, 72],
@@ -199,144 +229,230 @@ const feature: BoxPlacement[] = [
   [0, 389, 402, 1.62, 170, 45, 144],
 ];
 
-function Box({
-  placement,
-  topic,
+const readinessLayout: BoxPlacement[] = [
+  [1, 150, 378, 1, 148, 42, 72],
+  [2, 694, 177, 1, 148, 42, 74],
+  [0, 407, 402, 1.4, 192, 51, 144],
+];
+
+function BoxFaces({
+  role,
+  width: w,
+  depth: d,
+  height: h,
+  artId,
   title,
   details,
 }: {
-  placement: BoxPlacement;
-  topic: Topic;
+  role: number;
+  width: number;
+  depth: number;
+  height: number;
+  artId: (typeof topics)[number]['id'] | 'readiness';
   title: string;
   details: readonly string[];
 }) {
-  const [role, x, y, s, w, d, h] = placement;
   return (
-    <g transform={'translate(' + x + ' ' + y + ') scale(' + s + ')'}>
-      <g className={'carton box-role-' + role}>
-        <g transform="matrix(1 .52 0 1 0 0)">
-          <g className="wall">
-            <rect x={-d} y={-h} width={d} height={h} fill="var(--side)" />
-            {role === 0 && (
-              <g transform={'translate(' + (-d + 6) + ' ' + (-h + 10) + ') scale(' + (d - 12) / 7 + ')'}>
-                <rect width="7" height="7" className="icon-bg" />
-                <use href={'#motif-' + topic.id} className="icon-face" transform="translate(1 1)" />
-              </g>
-            )}
-          </g>
+    <g className={'carton box-role-' + role}>
+      <g transform={`matrix(1 ${pitch} 0 1 0 0)`}>
+        <g className="wall">
+          <rect x={-d} y={-h} width={d} height={h} fill="var(--side)" />
+          {role === 0 && (
+            <g transform={'translate(' + (-d + 6) + ' ' + (-h + 10) + ') scale(' + (d - 12) / 7 + ')'}>
+              <rect width="7" height="7" className="icon-bg" />
+              <use href={'#motif-' + artId} className="icon-face" transform="translate(1 1)" />
+            </g>
+          )}
         </g>
-        <g transform="matrix(1 -.52 0 1 0 0)">
-          <g className="wall">
-            <rect y={-h} width={w} height={h} fill="var(--front)" />
-            {role === 0 ? (
-              <>
-                <text x="12" y={-h + 24} className="box-kicker">
-                  RYFT / SIGNAL
-                </text>
-                <text x="12" y={-h + 59} className="box-heading">
-                  {title}
-                </text>
-                <svg
-                  x="12"
-                  y={-h + 70}
-                  width={w - 24}
-                  height={h - 81}
-                  viewBox="0 0 100 36"
-                  preserveAspectRatio="none"
-                >
-                  <use className="chart-face" href={'#chart-' + topic.id} />
-                </svg>
-              </>
-            ) : (
-              <>
-                <text x="8" y={-h + 16} className="box-kicker">
-                  {details[role - 1]}
-                </text>
-                {h < 45 ? (
-                  <path d={'M8 -10h' + w * 0.62 + 'm4 0h8'} stroke="currentColor" opacity=".6" />
-                ) : (
-                  Array.from({ length: 8 }, (_, j) => (
-                    <rect
-                      key={j}
-                      x={8 + (j * (w - 16)) / 8}
-                      y="-18"
-                      width={(w - 24) / 10}
-                      height="8"
-                      fill="currentColor"
-                      opacity={0.35 + (j % 4) * 0.18}
-                    />
-                  ))
-                )}
-              </>
-            )}
-          </g>
-        </g>
-        <g transform={'translate(0 ' + -h + ')'}>
-          <g className={'lid lid-' + h}>
-            <path
-              d={'M0 0l' + w + ' ' + -w * 0.52 + ' ' + -d + ' ' + -d * 0.52 + ' ' + -w + ' ' + w * 0.52 + 'z'}
-              fill="var(--top)"
-            />
-            {role === 0 && (
-              <text transform="matrix(1 -.52 1 .52 -9 -7)" x="8">
+      </g>
+      <g transform={`matrix(1 ${-pitch} 0 1 0 0)`}>
+        <g className="wall">
+          <rect y={-h} width={w} height={h} fill="var(--front)" />
+          {role === 0 ? (
+            <>
+              <text x="12" y={-h + 24} className="box-kicker">
+                <tspan className="signal-wordmark">ryft</tspan> / SIGNAL
+              </text>
+              <text x="12" y={-h + 59} className="box-heading">
                 {title}
               </text>
-            )}
-          </g>
+              <svg
+                x="12"
+                y={-h + 70}
+                width={w - 24}
+                height={h - 81}
+                viewBox="0 0 100 36"
+                preserveAspectRatio="none"
+              >
+                <use className="chart-face" href={'#chart-' + artId} />
+              </svg>
+            </>
+          ) : (
+            <>
+              <text x="8" y={-h + 16} className="box-kicker">
+                {details[role - 1]}
+              </text>
+              {h < 45 ? (
+                <path d={'M8 -10h' + w * 0.62 + 'm4 0h8'} stroke="currentColor" opacity=".6" />
+              ) : (
+                Array.from({ length: 8 }, (_, j) => (
+                  <rect
+                    key={j}
+                    x={8 + (j * (w - 16)) / 8}
+                    y="-18"
+                    width={(w - 24) / 10}
+                    height="8"
+                    fill="currentColor"
+                    opacity={0.35 + (j % 4) * 0.18}
+                  />
+                ))
+              )}
+            </>
+          )}
+        </g>
+      </g>
+      <g transform={'translate(0 ' + -h + ')'}>
+        <g className={'lid lid-' + h}>
+          <path d={footprint(0, 0, w, d)} fill="var(--top)" />
+          {role === 0 && (
+            <text transform="matrix(1 -.52 1 .52 -9 -7)" x="8">
+              {title}
+            </text>
+          )}
         </g>
       </g>
     </g>
   );
 }
+function HoverBlock({
+  width,
+  depth,
+  height,
+  className = '',
+  children,
+}: {
+  width: number;
+  depth: number;
+  height: number;
+  className?: string;
+  children: ReactNode;
+}) {
+  const farY = -width * pitch;
+  const sideY = -depth * pitch;
+  return (
+    <g className={'hover-block ' + className}>
+      <rect
+        className="floor-shadow"
+        transform={`matrix(1 ${-pitch} 1 ${pitch} 0 0)`}
+        x="0"
+        y={-depth}
+        width={width}
+        height={depth + height * 0.14}
+      />
+      {/* The resting silhouette keeps hover stable when the lifted faces move past the pointer. */}
+      <path
+        fill="transparent"
+        d={`M0 0L${width} ${farY}v${-height}l${-depth} ${sideY}l${-width} ${-farY}v${height}Z`}
+      />
+      <g className="block-lift">{children}</g>
+    </g>
+  );
+}
+
 export function Scene({ mobile = false }: { mobile?: boolean }) {
+  // Increasing ground y paints the nearest solid last, independently of topic or viewport.
+  const placements = [...(mobile ? phone : desktop)].sort(
+    (a, b) => floorVertex(a[1], a[2]).y - floorVertex(b[1], b[2]).y,
+  );
   return (
     <svg
       className={'scene ' + (mobile ? 'scene-mobile' : 'scene-wide')}
       viewBox={mobile ? '0 0 520 412' : '0 0 1400 460'}
       aria-hidden="true"
     >
-      {topics.map((topic) => (
-        <g key={topic.id} className={'topic-layer theme-' + topic.id} data-topic={topic.id}>
-          <use href="#atlas-ground" transform={mobile ? 'translate(-230 -15) scale(.8)' : undefined} />
-          {(mobile ? phone : desktop).map((placement) => (
-            <Box
-              key={placement[0]}
-              placement={placement}
-              topic={topic}
-              title={topic.name}
-              details={topic.details}
-            />
-          ))}
-        </g>
-      ))}
+      <g transform={mobile ? 'translate(-230 -15) scale(.8)' : undefined}>
+        <use href="#atlas-ground" />
+        {placements.map(([role, column, row, tiles, height]) => {
+          const { x, y } = floorVertex(column, row);
+          const width = tiles * tileWidth;
+          return (
+            <g key={role} transform={`translate(${x} ${y})`}>
+              <HoverBlock
+                className={'atlas-block entry-role-' + role}
+                width={width}
+                depth={tileDepth}
+                height={height}
+              >
+                {topics.map((topic) => (
+                  <g key={topic.id} className={'topic-layer theme-' + topic.id} data-topic={topic.id}>
+                    <BoxFaces
+                      role={role}
+                      width={width}
+                      depth={tileDepth}
+                      height={height}
+                      artId={topic.id}
+                      title={topic.name}
+                      details={topic.details}
+                    />
+                  </g>
+                ))}
+              </HoverBlock>
+            </g>
+          );
+        })}
+      </g>
     </svg>
   );
 }
-export function ScoreArt({ title, index }: { title: string; index: number }) {
-  const topic = topics[index]!;
+type ScoreName = keyof typeof scoreArtwork;
+
+export function ScoreArt({ names }: { names: readonly ScoreName[] }) {
   return (
     <svg
-      className={'feature-art theme-' + topic.id}
+      className="feature-art"
       viewBox="0 0 960 470"
       preserveAspectRatio="xMidYMid slice"
       aria-hidden="true"
     >
-      <rect width="960" height="470" fill="url(#grid)" />
-      {feature.map((placement) => (
-        <Box
-          key={placement[0]}
-          placement={placement}
-          topic={topic}
-          title={title}
-          details={title === 'Readiness' ? ['Recovery', 'Sleep', 'Daily rhythm'] : topic.details}
+      {names.map((name, i) => (
+        <rect
+          key={name}
+          data-score-layer={i}
+          className={'score-ground theme-' + scoreArtwork[name].id}
+          width="960"
+          height="470"
         />
       ))}
+      <rect width="960" height="470" fill="url(#grid)" />
+      {names.map((title, i) => {
+        const artwork = scoreArtwork[title];
+        const layout = title === 'Readiness' ? readinessLayout : feature;
+        return (
+          <g key={title} className={'score-solids theme-' + artwork.id} data-score-layer={i}>
+            {layout.map(([role, x, y, scale, width, depth, height]) => (
+              <g key={role} transform={`translate(${x} ${y}) scale(${scale})`}>
+                <HoverBlock width={width} depth={depth} height={height}>
+                  <BoxFaces
+                    role={role}
+                    width={width}
+                    depth={depth}
+                    height={height}
+                    artId={artwork.id}
+                    title={title}
+                    details={artwork.details}
+                  />
+                </HoverBlock>
+              </g>
+            ))}
+          </g>
+        );
+      })}
     </svg>
   );
 }
 export function Ribbon() {
   return (
-    <svg className="ribbon" viewBox="0 0 1200 140" aria-hidden="true">
+    <svg className="ribbon scroll-in" viewBox="0 0 1200 140" aria-hidden="true">
       {Array.from({ length: 34 }, (_, i) => {
         const t = i / 33,
           w = 8 + 17 * (1 - Math.cos(Math.PI * t)),

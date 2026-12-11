@@ -362,8 +362,8 @@ describe.skipIf(!built)('built site', () => {
 
   it('renders the bilingual sticker fallback without scripts or referrers', () => {
     const page = readFileSync(join(OUT, 'sticker.html'), 'utf8');
-    expect(page).toContain('This is a RYFT hydration sticker. Open it with the RYFT app on iPhone.');
-    expect(page).toContain('Das ist ein RYFT-Trink-Sticker. Öffne ihn mit der RYFT-App auf dem iPhone.');
+    expect(page).toContain('This is a ryft hydration sticker. Open it with the ryft app on iPhone.');
+    expect(page).toContain('Das ist ein ryft-Trink-Sticker. Öffne ihn mit der ryft-App auf dem iPhone.');
     expect(page).toContain('lang="de"');
     expect(page).toContain('name="referrer" content="no-referrer"');
     expect(page).toContain('href="/"');

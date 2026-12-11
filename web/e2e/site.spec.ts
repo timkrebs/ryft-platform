@@ -17,7 +17,7 @@ for (const path of ALL) {
       expect(res?.status()).toBe(200);
       await expect(page.locator('h1').first()).toBeVisible();
       expect(await page.locator('html').getAttribute('lang')).toBe(path.startsWith('/de/') ? 'de' : 'en');
-      expect(await page.title()).toMatch(/RYFT/);
+      expect(await page.title()).toMatch(/ryft/);
       expect(await page.locator('html').evaluate((e) => getComputedStyle(e).colorScheme)).toBe('light');
 
       const axe = await new AxeBuilder({ page })

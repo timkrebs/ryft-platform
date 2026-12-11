@@ -1,0 +1,151 @@
+/* One document scroller carries the cover into the atlas and then into the score explorer. */
+@media screen and (prefers-reduced-motion: no-preference) {
+  .opening .track {
+    animation: track-open 680ms cubic-bezier(0.16, 0.76, 0.22, 1) backwards;
+  }
+  @keyframes track-open {
+    from {
+      clip-path: inset(0 1.8% 7%);
+    }
+    to {
+      clip-path: inset(0);
+    }
+  }
+  .opening .cover .actions {
+    animation: controls-arrive 420ms ease-out 150ms backwards;
+  }
+  @keyframes controls-arrive {
+    from {
+      translate: 0 8px;
+      opacity: 0.8;
+    }
+  }
+
+  /* A newly selected score or app view introduces the explanation after the illustration. */
+  .score-card .inputs,
+  .app-copy > p {
+    animation: controls-arrive 380ms ease-out 90ms backwards;
+  }
+  .app-copy > .text-link {
+    animation: controls-arrive 380ms ease-out 155ms backwards;
+  }
+  .app-copy > .text-link:focus-visible {
+    animation: none;
+  }
+
+  @supports (animation-timeline: view()) and (animation-range: contain 0px contain 100px) {
+    .landing-story {
+      view-timeline-name: --walkthrough;
+    }
+    .landing-story .hero-field {
+      animation: field-arrive 1s cubic-bezier(0.2, 0.62, 0.25, 1) backwards;
+      animation-timeline: view();
+      animation-range: entry 0% entry 70%;
+    }
+    @keyframes field-arrive {
+      from {
+        translate: 0 24px;
+      }
+      to {
+        translate: 0 0;
+      }
+    }
+    .explorer {
+      view-timeline-name: --score-demo;
+    }
+    .score-card {
+      animation: score-arrive 1s ease-out backwards;
+      animation-timeline: --score-demo;
+      animation-range: entry 20% entry 85%;
+    }
+    .score-card:focus-within {
+      animation: none;
+    }
+    @keyframes score-arrive {
+      from {
+        translate: 0 18px;
+        opacity: 0.65;
+      }
+      to {
+        translate: 0 0;
+        opacity: 1;
+      }
+    }
+
+    @media (max-width: 799px), (max-height: 599px) {
+      .opening .cover-copy:not(:focus-within) {
+        animation: copy-depart 1s linear both;
+        animation-timeline: --cover;
+        animation-range: exit 15% exit 100%;
+      }
+      @keyframes copy-depart {
+        to {
+          translate: 0 -18px;
+          opacity: 0.7;
+        }
+      }
+    }
+
+    /* A shallow photograph stays above the two demonstrations until the app chapter takes over. */
+    @media (min-width: 800px) and (min-height: 600px) {
+      .landing-story {
+        --story-cover: clamp(510px, 44vw, 740px);
+        --story-band: clamp(44px, 4.5vw, 72px);
+        isolation: isolate;
+      }
+      .landing-story .opening {
+        position: sticky;
+        top: calc(var(--story-band) - var(--story-cover));
+        z-index: 3;
+      }
+      .opening .cover {
+        min-height: var(--story-cover);
+      }
+      .opening .cover-copy,
+      .opening .cover-edge {
+        animation: story-lift 1s ease-in both;
+        animation-timeline: --walkthrough;
+        animation-range: contain 0px contain calc(var(--story-cover) - var(--story-band));
+      }
+      .landing-story .opening:focus-within {
+        position: relative;
+        top: auto;
+      }
+      .opening:focus-within .cover-copy {
+        animation: none;
+      }
+      @keyframes story-lift {
+        to {
+          translate: 0 -48px;
+          opacity: 0;
+        }
+      }
+      .opening .cover::after {
+        content: '';
+        position: absolute;
+        inset: auto 0 0;
+        height: 3px;
+        background: var(--atlas-mint);
+        transform-origin: left center;
+        animation: story-progress 1s linear both;
+        animation-timeline: --walkthrough;
+        animation-range: contain 0% contain 100%;
+      }
+      @keyframes story-progress {
+        from {
+          scale: 0 1;
+        }
+        to {
+          scale: 1 1;
+        }
+      }
+      .landing-story :where(#atlas, #scores, h2, label, button, input, .score-card a) {
+        scroll-margin-block-start: calc(var(--story-band) + 10px);
+      }
+      /* scrollIntoView measures the heading before its entrance translation has settled. */
+      .landing-story h2 {
+        scroll-margin-block-start: calc(var(--story-band) + clamp(20px, 3vw, 36px) + 10px);
+      }
+    }
+  }
+}
