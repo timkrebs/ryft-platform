@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -688,5 +689,222 @@ func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 	check(a, http.MethodDelete, "/v1/users/goal-profile", nil, 204, nil)
 	if err := rig.pool.QueryRow(ctx, `SELECT count(*) FROM nutrition.model_evaluation_logs WHERE user_id=$1`, a).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("opt-out leaves evaluation data: %d %v", n, err)
+	}
+}
+
+// D433: keep the profile, current grant and due work identical across cohorts.
+// A different listed account keeps the jobs running for the 0% negative case. "nobody" is the state
+// scripts/beta_flags.py writes (owner, 2026-12-10): the row kept, 0 % and an empty allow-list, so no account at all.
+func TestBetaNutritionJobRollout(t *testing.T) {
+	for _, mode := range []string{"absent", "nobody", "outside", "cleared at claim", "listed"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			var h *handler
+			rig := newNutritionRig(t, useNutritionPilotPolicy, func(handler *handler) { h = handler })
+			user := rig.account()
+			exec := func(query string, args ...any) {
+				t.Helper()
+				if _, err := rig.pool.Exec(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec("UPDATE users SET birth_year=1990, tz='UTC' WHERE id=$1", user)
+			put := func(ids ...uuid.UUID) {
+				t.Helper()
+				_, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: ids})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(user)
+			profile := model.N2RProfile{BodyMassKG: 70, ExpectedBedtime: "23:00"}
+			if r := rig.do(user, http.MethodPut, "/v1/nutrition/n2r/profile", profile); r.Code != http.StatusOK {
+				t.Fatalf("prepare N2R profile: %d", r.Code)
+			}
+			goal := model.GoalProfile{Goal: periodization.CyclingRace, HeightCM: 178}
+			if r := rig.do(user, http.MethodPut, "/v1/users/goal-profile", goal); r.Code != http.StatusOK {
+				t.Fatalf("prepare coaching goal: %d", r.Code)
+			}
+			now := time.Now().UTC()
+			h.coachingClock = func() time.Time { return now }
+			exec("INSERT INTO daily_scores(user_id,day,rhr) VALUES($1,$2::date,55)", user, now.Format(time.DateOnly))
+			exec("INSERT INTO nutrition.wearable_links(provider,provider_user,user_id) VALUES('garmin','fixture',$1)", user)
+			delivery := wearables.Delivery{User: "fixture", RemoteID: "fixture-update"}
+			var fetches atomic.Int32
+			partner := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fetches.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(wearables.Delivery{User: delivery.User, Weights: []wearables.WeighIn{{At: now, Mass: 70}}})
+			}))
+			t.Cleanup(partner.Close)
+			target, err := url.Parse(partner.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.partners.fetch = wearables.Fetchers{"garmin": target}
+			h.partners.transport = partner.Client().Transport
+			h.partners.token = "fixture"
+			if err := rig.st.EnqueueWearable(ctx, "garmin", rig.policy, []wearables.Delivery{delivery}); err != nil {
+				t.Fatal(err)
+			}
+			exec("UPDATE nutrition.wearable_inbox SET due_at=$1", now.Add(-time.Minute))
+			h.partners.secrets = map[string]string{"garmin": "fixture"}
+			wantRows, wantStatus := 0, http.StatusNotFound
+			switch mode {
+			case "absent":
+				if err := rig.st.DeleteFlag(ctx, model.FlagNutrition); err != nil {
+					t.Fatal(err)
+				}
+			case "nobody":
+				put()
+			case "outside":
+				put(rig.account())
+			case "cleared at claim":
+				// Commit the flag change with the lease, before ClaimWearable returns.
+				exec(`CREATE FUNCTION clear_claimed_rollout() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        UPDATE public.feature_flags SET allow_user_ids='{}' WHERE key='nutrition.enabled';
+                        RETURN NEW;
+                    END; $$;
+                    CREATE TRIGGER clear_rollout AFTER UPDATE OF attempts ON nutrition.wearable_inbox
+                    FOR EACH ROW WHEN (NEW.attempts > OLD.attempts) EXECUTE FUNCTION clear_claimed_rollout()`)
+				wantStatus = http.StatusOK // the briefing runs before the worker claims the job
+			case "listed":
+				wantRows, wantStatus = 1, http.StatusOK
+			}
+			checkRows := func(query string) {
+				t.Helper()
+				var n int
+				if err := rig.pool.QueryRow(ctx, query, user).Scan(&n); err != nil || n != wantRows {
+					t.Fatalf("%s: got %d, want %d, error %v", query, n, wantRows, err)
+				}
+			}
+			if r := rig.do(user, http.MethodGet, "/v1/coaching/daily-briefing", nil); r.Code != wantStatus {
+				t.Fatalf("daily briefing: got %d want %d", r.Code, wantStatus)
+			}
+			checkWearables := func() {
+				t.Helper()
+				if err := h.processWearables(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if got := int(fetches.Load()); got != wantRows {
+					t.Fatalf("partner fetches = %d, want %d", got, wantRows)
+				}
+				checkRows("SELECT count(*) FROM nutrition.wearable_weights WHERE user_id=$1")
+			}
+			checkWearables()
+			if err := h.refreshCoaching(ctx); err != nil {
+				t.Fatal(err)
+			}
+			checkRows("SELECT count(*) FROM nutrition.daily_energy_states WHERE user_id=$1")
+
+			const nights = "SELECT count(*) FROM nutrition.daily_biometric_baselines WHERE user_id=$1"
+			if err := h.refreshN2R(ctx); err != nil {
+				t.Fatal(err)
+			}
+			checkRows(nights)
+			if mode == "nobody" {
+				// No account at all: the passes write nothing for any account, not only for this one.
+				var n int
+				err := rig.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM nutrition.wearable_weights)
+					+ (SELECT count(*) FROM nutrition.daily_energy_states)
+					+ (SELECT count(*) FROM nutrition.daily_biometric_baselines)`).Scan(&n)
+				if err != nil || n != 0 {
+					t.Fatalf("nutrition.enabled for nobody wrote %d pilot rows, error %v", n, err)
+				}
+			}
+			if mode != "listed" {
+				// D433: the worker learns the account from its lease, so an excluded account's delivery is leased once
+				// and completed without a partner fetch or a health write (checkWearables above): dropped, never
+				// replayed when the flag is turned on later.
+				t.Run("excluded delivery is dropped, not replayed", func(t *testing.T) {
+					var attempted, completed int
+					err := rig.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE attempts > 0),
+						count(*) FILTER (WHERE completed_at IS NOT NULL)
+						FROM nutrition.wearable_inbox WHERE provider_user='fixture'`).Scan(&attempted, &completed)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if attempted != 1 || completed != 1 {
+						t.Fatalf("excluded inbox delivery: attempted=%d completed=%d", attempted, completed)
+					}
+				})
+				put(user)
+				checkWearables()
+			}
+		})
+	}
+}
+
+func TestWearableInlineRollout(t *testing.T) {
+	for _, mode := range []string{"off at admission", "flag read fails", "listed"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			const secret = "local-webhook-fixture"
+			var h *handler
+			rig := newNutritionRig(t, useNutritionPilotPolicy, func(handler *handler) {
+				h = handler
+				h.partners.secrets = map[string]string{"garmin": secret}
+			})
+			user := rig.account()
+			sql := func(query string, args ...any) {
+				t.Helper()
+				if _, err := rig.pool.Exec(ctx, query, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			set := func(ids ...uuid.UUID) {
+				t.Helper()
+				if _, _, err := rig.st.PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutrition, Enabled: true, AllowUserIDs: ids}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			sql("INSERT INTO nutrition.n2r_profiles(user_id,body_mass_kg,sex) VALUES($1,70,'unspecified')", user)
+			sql("INSERT INTO nutrition.user_goal_profiles(user_id,settings,goal,active_from) VALUES($1,'{}','CYCLING_RACE',current_date)", user)
+			sql("INSERT INTO nutrition.wearable_links(provider,provider_user,user_id) VALUES('garmin','fixture',$1)", user)
+			set(user)
+			wantStatus, wantQueued, wantImported := 200, 1, 1
+			switch mode {
+			case "off at admission":
+				set()
+				wantQueued, wantImported = 0, 0
+			case "flag read fails":
+				sql("ALTER TABLE feature_flags RENAME TO unavailable_flags")
+				wantStatus, wantQueued, wantImported = 503, 0, 0
+			}
+			body := []byte(fmt.Sprintf(`{"bodyComps":[{"userId":"fixture","startTimeInSeconds":%d,"weightInGrams":70000}]}`, time.Now().Unix()))
+			mac := hmac.New(sha256.New, []byte(secret))
+			_, _ = mac.Write(body)
+			req := httptest.NewRequest(http.MethodPost, "/v1/webhooks/garmin", bytes.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-HMAC-SHA256-Signature", hex.EncodeToString(mac.Sum(nil)))
+			resp := httptest.NewRecorder()
+			rig.srv.ServeHTTP(resp, req)
+			if resp.Code != wantStatus {
+				t.Fatalf("admission status %d, want %d", resp.Code, wantStatus)
+			}
+			count := func(query string, want int) {
+				t.Helper()
+				var n int
+				if err := rig.pool.QueryRow(ctx, query).Scan(&n); err != nil || n != want {
+					t.Fatalf("%s: count %d want %d err %v", query, n, want, err)
+				}
+			}
+			count("SELECT count(*) FROM nutrition.wearable_inbox", wantQueued)
+			if mode == "flag read fails" {
+				sql("ALTER TABLE unavailable_flags RENAME TO feature_flags")
+			}
+			set(user)
+			if err := h.processWearables(ctx); err != nil {
+				t.Fatal(err)
+			}
+			count("SELECT count(*) FROM nutrition.wearable_weights", wantImported)
+			count("SELECT count(*) FROM nutrition.wearable_inbox WHERE completed_at IS NOT NULL AND body='{}'::jsonb", wantQueued)
+			set(user)
+			if err := h.processWearables(ctx); err != nil {
+				t.Fatal(err)
+			}
+			count("SELECT count(*) FROM nutrition.wearable_weights", wantImported)
+		})
 	}
 }

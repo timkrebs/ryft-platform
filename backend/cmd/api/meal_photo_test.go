@@ -320,6 +320,7 @@ func TestMealPhotoD2_Gates(t *testing.T) {
 		status      int
 		code, retry string
 	}{
+		{"flag absent", func(r *mealPhotoRig) { r.sql("DELETE FROM feature_flags WHERE key=$1", model.FlagNutritionRecognition) }, 404, "", ""},
 		{"flag off", func(r *mealPhotoRig) { r.flag(model.FlagNutritionRecognition, false, 0, nil) }, 404, "", ""},
 		{"allow list", func(r *mealPhotoRig) { r.flag(model.FlagNutritionRecognition, true, 0, nil) }, 404, "", ""},
 		{"diary", func(r *mealPhotoRig) {
@@ -370,6 +371,15 @@ func TestMealPhotoD2_Gates(t *testing.T) {
 			if tc.status == 429 {
 				if n, _ := strconv.Atoi(res.Header().Get("Retry-After")); n <= 0 {
 					t.Fatal("missing quota reset")
+				}
+			}
+			if tc.name == "allow list" || tc.name == "flag absent" {
+				var rows int
+				err := rig.pool.QueryRow(t.Context(), `SELECT
+                    (SELECT count(*) FROM nutrition_recognition_quota WHERE user_id=$1) +
+                    (SELECT count(*) FROM nutrition_recognition_admissions WHERE user_id=$1)`, rig.user).Scan(&rows)
+				if err != nil || rows != 0 {
+					t.Fatalf("refusal wrote quota or admission rows: %d, error %v", rows, err)
 				}
 			}
 			if rig.recorder.Count() != 0 || rig.photos() != 0 {

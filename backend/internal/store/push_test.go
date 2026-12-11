@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/db"
+	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/testsupport"
 	"github.com/timkrebs/ryft/internal/train"
@@ -445,17 +446,56 @@ func TestGuardedPushBindingKeepsAConnectionForNotify(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	setRollout := func(key string, users ...uuid.UUID) {
+		t.Helper()
+		if _, _, err := st.PutFlag(setup, model.FeatureFlag{Key: key, Enabled: true, AllowUserIDs: users}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setRollout(model.FlagNutrition, user)
+	setRollout(model.FlagTodayRecommendation, user)
+	nutritionOff := errors.New("nutrition rollout off")
+	recommendationOff := errors.New("recommendation rollout off")
+	checkRollout := func(all []model.FeatureFlag) error {
+		if !flags.Enabled(all, model.FlagNutrition, user) {
+			return nutritionOff
+		}
+		if !flags.Enabled(all, model.FlagTodayRecommendation, user) {
+			return recommendationOff
+		}
+		return nil
+	}
 	setPush(true)
-	ctx, cancel := context.WithTimeout(setup, 2*time.Second) // all three calls must finish before the binding timeout
-	defer cancel()
-	releaseSlot, err := ns.PushBindingSlot(ctx)
+	releaseSlot, err := ns.PushBindingSlot(setup)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer releaseSlot()
+	for _, tc := range []struct {
+		key string
+		err error
+	}{{model.FlagNutrition, nutritionOff}, {model.FlagTodayRecommendation, recommendationOff}} {
+		setRollout(tc.key)
+		t.Run(tc.key+"_cleared", func(t *testing.T) {
+			release, enabled, err := ns.HoldGuardedPushBinding(t.Context(), user, loaded, subject.Consent, func() error { return nil }, checkRollout)
+			if release != nil {
+				release()
+				t.Fatal("refused rollout returned a binding hold")
+			}
+			if !errors.Is(err, tc.err) || enabled {
+				t.Fatalf("refused rollout: enabled = %v, err = %v, want %v", enabled, err, tc.err)
+			}
+			if got := ns.pool.Stat().AcquiredConns(); got != 0 {
+				t.Fatalf("refused rollout kept %d connections", got)
+			}
+		})
+		setRollout(tc.key, user)
+	}
+	ctx, cancel := context.WithTimeout(setup, 2*time.Second) // all three calls must finish before the binding timeout
+	defer cancel()
 	acquire := func(ctx context.Context, wantEnabled bool) func() {
 		t.Helper()
-		release, enabled, err := ns.HoldGuardedPushBinding(ctx, user, loaded, subject.Consent, func() error { return nil })
+		release, enabled, err := ns.HoldGuardedPushBinding(ctx, user, loaded, subject.Consent, func() error { return nil }, checkRollout)
 		if release != nil {
 			t.Cleanup(release)
 		}
@@ -544,6 +584,19 @@ func TestGuardedPushBindingKeepsAConnectionForNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 	acquire(flagCtx, true)()
+	t.Run("rollout read error", func(t *testing.T) {
+		if _, err := pool.Exec(t.Context(), `REVOKE SELECT ON feature_flags FROM ryft_notify`); err != nil {
+			t.Fatal(err)
+		}
+		release, _, err := ns.HoldGuardedPushBinding(t.Context(), user, loaded, subject.Consent, func() error { return nil }, checkRollout)
+		if release != nil {
+			release()
+			t.Fatal("failed rollout read returned a binding hold")
+		}
+		if !errors.Is(err, ErrRolloutRead) {
+			t.Fatalf("want ErrRolloutRead, got %v", err)
+		}
+	})
 }
 
 func TestPushBindingSlotCapacity(t *testing.T) {

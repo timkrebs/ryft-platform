@@ -18,7 +18,7 @@ import (
 // CoachStore contains the notification producer's decision writes and period claim.
 type CoachStore interface {
 	coach.DecisionStore
-	HoldGuardedPushBinding(context.Context, uuid.UUID, model.PushToken, *model.Consent, func() error) (func(), bool, error)
+	HoldGuardedPushBinding(context.Context, uuid.UUID, model.PushToken, *model.Consent, func() error, func([]model.FeatureFlag) error) (func(), bool, error)
 	ClaimGuardrail(context.Context, uuid.UUID, string, string, bool, *model.Consent) (bool, error)
 	ObserveGuardrailPeriod(context.Context, uuid.UUID, store.GuardrailObservation, *model.Consent) error
 }

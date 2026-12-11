@@ -4521,10 +4521,10 @@ gcloud run jobs execute n2r-recompute --region=$R --project=$P --wait
 gcloud run jobs delete n2r-recompute --region=$R --project=$P --quiet
 ```
 
-Look for `n2r recomputed` with `user_id` and `nights` for each eligible account, then `n2r recompute done`
-with `accounts`, `nights`, `no_consent`, `failed` and `n2r_version`. An enrolled account without a consent to the
-policy in force is skipped (`n2r recompute skipped, no consent`) and counted in `no_consent`: after a new privacy
-version, run the job again (create, execute, delete) once those accounts have consented. If an account fails, the job exits 1. Retry the execution
+Look for `n2r recompute done` with the aggregate `accounts`, `nights`, `no_consent`, `failed` and
+`n2r_version`. Each account must still be in the rollout when its rebuild transaction starts. An enrolled
+account in the rollout without current consent counts toward `no_consent`. After a new privacy version,
+run the job again (create, execute, delete) once those accounts have consented. If an account fails, the job exits 1. Retry the execution
 before deleting the job. A failed account is rolled back whole; a retry rebuilds it from the same reset and gives
 the same result.
 
@@ -5877,6 +5877,67 @@ doesn't name PostHog (EU Cloud) as a processor, with the purpose and the opt-in,
 doesn't have **Discard client IP data** on. Testers are real people: their events would reach a
 processor the published text doesn't name. A quick look: `curl -s https://ryftlab.de/privacy | grep -c PostHog`
 must not print `0`.
+
+### The beta's flags (RFT-220, D433)
+
+Run the owner script from the repository root after #374 is deployed. In the shell with the
+`adm` helper from **GCP → The beta gate: warn, then on → 1**, load the API's pinned admin key.
+Preview the plan before applying it.
+
+```bash
+export API=https://api.ryftlab.de
+V=$(sed -n 's/.*name: admin-api-key, key: "\([0-9]*\)".*/\1/p' deploy/run/api.yaml)
+ADMIN_API_KEY=$(gcloud secrets versions access "$V" --secret=admin-api-key --project=ryftlab-prod) && export ADMIN_API_KEY
+python3 -I scripts/beta_flags.py
+python3 -I scripts/beta_flags.py --apply
+```
+
+The preview makes only GET requests. It shows every scoped key, including missing rows, and
+lists other keys with their current state. The summary counts the 29 scoped keys. A preview includes lines like these.
+
+```text
+today.strain_target: absent -> enabled=true rollout=100% allow=0  # on for beta
+nutrition.enabled: enabled=true rollout=0% allow=3 -> enabled=true rollout=0% allow=0  # off for every account
+  removes from the allow-list: <user-id-1>, <user-id-2>, <user-id-3>
+activities.manual: absent -> absent  # absent, off, unchanged
+```
+
+`nutrition.enabled` goes to 0 % with an empty allow-list for every account, including the owner's.
+While this rollout is empty, the relay webhook answers 200 and queues nothing, including inline
+measurements. A rollout read failure returns 503. During an active rollout the worker checks the
+account after each claim and drops excluded jobs before fetching. The import transaction checks again
+after a fetch. If the account was removed in the meantime, only the scrubbed lease is committed.
+
+Pass `--policy-in-force YYYY-MM-DD` on both preview and apply when the owner confirms that policy
+is in force. To release `recovery.checkin`, the date must be on or after 2026-12-17 and must have
+arrived on the local calendar. Omitting the argument holds check-in. If `GET /v1/config` is readable,
+its `privacy_policy_version` must match the supplied date. A 401 or 403 leaves the calendar and
+owner checks in effect. Other errors and invalid versions abort before writes.
+Add `--push` after the owner's device test of the five morning cases and `--design-ryft` once
+every screen is done.
+
+Apply prints the path of a private restore file (mode 0600, in `TMPDIR` when set) before its first
+PUT. Each `pending <key>` entry contains the restore command and is flushed to disk before the
+request. A successful PUT records `applied`. A 4xx other than 408, 409 or 429 records
+`refused <key>: <status>`. Other HTTP failures, including 5xx, 408, 409 and 429, record
+`uncertain <key>: <status>`. A timeout or lost connection records `uncertain <key>: connection error`.
+A failed PUT stops subsequent writes. Keep the file and console output private.
+The file can contain original allow-lists, and the console names accounts on the removal lines.
+
+An N2R recompute holds the `nutrition.enabled` row `FOR SHARE` for up to two minutes per account. If the admin PUT times out waiting for that lock, the script records `uncertain` and readback reports a mismatch while the old value is visible. The PUT may still commit. Rerun the dry run to see the final state.
+
+After the last PUT, including a partial apply, the script reads back every non-held scoped key.
+It checks presence, enabled state, percentage and full allow-list membership. A mismatch prints
+the key and the expected and observed states. After readback, both the console and the restore file
+list every key to restore on one line, for example `restore: run the pending entries for: a, b`.
+This includes all applied keys and any uncertain key whose state differs from its original value.
+The summary counts that key as uncertain. If readback shows its old value, the console says so
+and counts it as not applied. When the restore list is empty, the guidance line is omitted.
+Exit 0 means the eligible plan was verified. A failed write, failed readback or mismatch exits 1.
+
+To roll back, run the `pending` commands for the listed keys using the same `API` and `adm` helper.
+If readback failed or a run was interrupted, check live state against the private restore file
+before restoring an uncertain or unfinished write. Run `unset ADMIN_API_KEY` when finished.
 
 ## Push (APNs)
 
