@@ -250,7 +250,7 @@
   height: clamp(18px, 3.8vw, 64px);
   pointer-events: none;
 }
-@supports selector(:popover-open) {
+@supports selector(:open) {
   .gallery-frame .enlarge {
     display: grid;
   }
@@ -337,7 +337,6 @@
   @keyframes cover-line-in {
     from {
       transform: translate3d(0, 0.35em, 0);
-      opacity: 0.7;
     }
   }
   .cover h1 span {
@@ -352,15 +351,14 @@
   .enlarge:hover span {
     transform: scale(1.2);
   }
-  .gallery-dialog:popover-open {
+  .gallery-dialog[open] {
     animation: spread-open 220ms ease-out;
   }
-  .gallery-dialog:popover-open::backdrop {
+  .gallery-dialog[open]::backdrop {
     animation: backdrop-in 200ms ease-out;
   }
   @keyframes spread-open {
     from {
-      opacity: 0;
       transform: translate3d(0, 8px, 0) scale(0.98);
     }
   }
@@ -429,7 +427,7 @@
 .gallery-dialog {
   display: none;
 }
-.gallery-dialog:popover-open {
+.gallery-dialog[open] {
   display: block;
 }
 

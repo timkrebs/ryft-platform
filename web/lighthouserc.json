@@ -33,6 +33,10 @@
           }
         },
         {
+          "matchingUrlPattern": "^http://localhost:8080/$",
+          "assertions": { "color-contrast": ["error", { "minScore": 1, "aggregationMethod": "pessimistic" }] }
+        },
+        {
           "matchingUrlPattern": "^http://localhost:8080/(science|beta|de/beta)?$",
           "assertions": { "categories:seo": ["error", { "minScore": 0.9 }] }
         }

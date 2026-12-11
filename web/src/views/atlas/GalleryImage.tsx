@@ -30,7 +30,12 @@ export function GalleryImage({ name }: { name: GalleryView }) {
   return (
     <figure className="gallery-frame">
       <Capture name={name} />
-      <button className="enlarge" type="button" popoverTarget={id} aria-label={'Enlarge ' + name}>
+      <button
+        className="enlarge"
+        type="button"
+        {...{ commandfor: id, command: 'show-modal' }}
+        aria-label={'Enlarge ' + name}
+      >
         <span aria-hidden="true">⤢</span>
       </button>
     </figure>
@@ -40,14 +45,14 @@ export function GalleryImage({ name }: { name: GalleryView }) {
 export function GalleryDialog({ name }: { name: GalleryView }) {
   const id = 'enlarged-' + name.toLowerCase();
   return (
-    <div popover="auto" className="gallery-dialog" role="dialog" aria-labelledby={id + '-title'} id={id}>
+    <dialog closedby="any" className="gallery-dialog" aria-labelledby={id + '-title'} id={id}>
       <div className="dialog-bar">
         <h3 id={id + '-title'}>{name}</h3>
-        <button type="button" popoverTarget={id} popoverTargetAction="hide" aria-label="Close image">
+        <button type="button" {...{ commandfor: id, command: 'close' }} aria-label="Close image">
           ×
         </button>
       </div>
       <Capture name={name} enlarged />
-    </div>
+    </dialog>
   );
 }

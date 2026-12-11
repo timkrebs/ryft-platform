@@ -63,7 +63,6 @@
   @keyframes atlas-settle {
     from {
       transform: translateY(0.23em);
-      opacity: 0.72;
     }
   }
   .app-cards .app-copy > h3 {
@@ -143,11 +142,9 @@
 
     @keyframes section-arrive {
       from {
-        opacity: 0.38;
         translate: 0 clamp(20px, 3vw, 36px);
       }
       to {
-        opacity: 1;
         translate: 0 0;
       }
     }

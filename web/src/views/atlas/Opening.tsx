@@ -1,3 +1,5 @@
+import { BETA_OPEN } from '@/lib/site';
+
 export function Opening() {
   return (
     <section className="opening sheet" aria-labelledby="hero-title">
@@ -46,7 +48,7 @@ export function Opening() {
           </p>
           <div className="actions">
             <a className="btn" href="/beta">
-              Join the beta <span aria-hidden="true">↗</span>
+              {BETA_OPEN ? 'Join the beta' : 'Beta details'} <span aria-hidden="true">↗</span>
             </a>
             <a className="btn light" href="#scores">
               Explore scores <span aria-hidden="true">↓</span>

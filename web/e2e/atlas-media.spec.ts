@@ -37,3 +37,40 @@ test('the opening photograph and gallery enlargement are usable without scripts'
     await expect(dialog).toBeHidden();
   }
 });
+
+test('keyboard focus stays visible while a gallery image is enlarged', async ({ page }) => {
+  await page.goto('/');
+  const enlarge = page.getByRole('button', { name: 'Enlarge Journal' });
+  for (let i = 0; i < 80 && !(await enlarge.evaluate((el) => el === document.activeElement)); i++) {
+    await page.keyboard.press('Tab');
+  }
+  await expect(enlarge).toBeFocused();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Journal' });
+  const close = dialog.getByRole('button', { name: 'Close image' });
+  await expect(dialog).toBeVisible();
+  if (!(await close.evaluate((el) => el === document.activeElement))) await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
+  for (let i = 0; i < 5; i++) {
+    await page.keyboard.press('Tab');
+    const visible = await page.evaluate(() => {
+      const el = document.activeElement;
+      if (!el || el === document.body) return !!document.querySelector('.gallery-dialog:modal');
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    });
+    expect(visible).toBe(true);
+  }
+  // A native modal can hand Tab to browser chrome between trips through its controls.
+  if (!(await close.evaluate((el) => el === document.activeElement))) await page.keyboard.press('Tab');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(enlarge).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeVisible();
+  if (!(await close.evaluate((el) => el === document.activeElement))) await page.keyboard.press('Tab');
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(enlarge).toBeFocused();
+});

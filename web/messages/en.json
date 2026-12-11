@@ -315,7 +315,7 @@
         {
           "topic": "Getting started",
           "q": "Which devices work?",
-          "a": "Any watch or ring that writes heart rate and sleep to Apple Health, for example an Apple Watch, or a Garmin or Oura through their own apps. You also need an iPhone with iOS 18.6 or later. An iPhone alone counts steps but measures no heart rate, so Strain, Recovery and Readiness stay empty without a watch or ring."
+          "a": "Any watch or ring that writes heart rate and sleep to Apple Health, for example an Apple Watch, or a Garmin or Oura through their own apps. You also need an iPhone with iOS 18.6 or later. An iPhone alone counts steps. To calculate Strain, Recovery and Readiness from heart rate, ryft needs a watch or ring that writes heart rate to Apple Health. A strength session you log in Train gives you Strain from its sets without a watch or ring."
         },
         {
           "topic": "Getting started",
@@ -356,7 +356,7 @@
         {
           "topic": "Privacy and data",
           "q": "What happens if I withdraw my consent?",
-          "a": "Export your data under Profile → Export data before withdrawing consent: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and ryft Age's weekly values where the export does not include them. If you want those, ask support before you withdraw. Uploads and the computation of scores stop at once. What is stored stays until you delete the account, except ryft Age's weekly values and the heart-zone minutes per day, which are deleted at once. The heart-zone minutes per day include the heart-rate minutes outside sleep of each day, which are deleted at once with them. If you log meals from photos, a withdrawal of either consent (to health data or to logging meals from photos) also deletes the drafts, markers and request records at once. If you want your health data erased after withdrawing without deleting the account, write to support@ryftlab.de: we erase it, the data from Apple Health and what was computed from it, your sex and your weight, within one month.",
+          "a": "Export your data under Profile → Export data before withdrawing consent: the JSON file holds your account, days, workouts and training sessions and what you added by hand. Anything else, such as the journal, morning check-ins, the food diary or a connection's data, is available on request, and so are the heart-zone minutes and heart-rate minutes outside sleep of each day and ryft Age's weekly values where the export does not include them. If you want those, ask support before you withdraw. Uploads and the computation of scores stop at once. What is stored stays until you delete the account, except ryft Age's weekly values and the heart-zone minutes per day, which are deleted at once. The heart-zone minutes per day include the heart-rate minutes outside sleep of each day, which are deleted at once with them. Logging meals from photos is not part of the public beta. If you used it in an earlier test, a withdrawal of either consent (to health data or to logging meals from photos) also deletes the drafts, markers and request records at once. If you want your health data erased after withdrawing without deleting the account, write to support@ryftlab.de: we erase it, the data from Apple Health and what was computed from it, your sex and your weight, within one month.",
           "link": { "href": "/privacy", "label": "Read the retention periods in the privacy policy" }
         },
         {
@@ -516,6 +516,7 @@
     "label": "Open source",
     "copyright": "ryft, the app, this website and their designs: © {year} {holder}. All rights reserved.",
     "holder": "the provider named in the legal notice",
+    "photos": "The photographs on this website are generated with AI and show no real people.",
     "intro": "ryft is built on open-source software and the Satoshi typeface. The app shows the same list under Profile → About → Licences.",
     "app": "In the app",
     "appIntro": "Swift packages at the versions the app pins, and the typeface.",
@@ -537,6 +538,6 @@
   },
   "sticker": {
     "title": "ryft hydration sticker",
-    "body": "This is a ryft hydration sticker. Open it with the ryft app on iPhone."
+    "body": "This is a ryft hydration sticker. Hydration stickers are not part of this beta, so the app can't log this drink yet."
   }
 }

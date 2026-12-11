@@ -133,3 +133,20 @@ describe('the pre-launch strings', () => {
     }
   });
 });
+
+it.each(COMBINATIONS)('labels the hero action for %s', async (_name, env, open) => {
+  vi.resetModules();
+  vi.stubEnv('NEXT_PUBLIC_TESTFLIGHT_URL', env.testflight);
+  vi.stubEnv('NEXT_PUBLIC_BETA_OPEN', env.open);
+  const { Opening } = await import('../src/views/atlas/Opening');
+  const html = renderToStaticMarkup(Opening());
+  expect(html).toContain('href="/beta">' + (open ? 'Join the beta' : 'Beta details'));
+});
+
+it('offers only the home link on a sticker even during open enrollment', async () => {
+  vi.resetModules();
+  vi.stubEnv('NEXT_PUBLIC_TESTFLIGHT_URL', URL);
+  vi.stubEnv('NEXT_PUBLIC_BETA_OPEN', '1');
+  const { StickerPage } = await import('../src/views/Sticker');
+  expect(renderToStaticMarkup(StickerPage()).match(/href="[^"]*"/g)).toEqual(['href="/"']);
+});

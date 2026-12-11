@@ -185,3 +185,10 @@ it('German support names what the export holds and what is on request, as privac
   expect(copy).toContain('Herzfrequenzminuten außerhalb des Schlafs');
   expect(copy).toContain('ryft-Age-Wochenwerte');
 });
+
+it('limits photo meal logging to earlier testers and points them to the current retention policy', () => {
+  expect(withdrawal.a).toContain('not part of the public beta');
+  expect(withdrawal.a).not.toContain('If you log meals from photos');
+  expect(withdrawal.a).toContain('either consent (to health data or to logging meals from photos)');
+  expect(withdrawal.link?.href).toBe('/privacy');
+});

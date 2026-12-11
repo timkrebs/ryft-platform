@@ -30,7 +30,7 @@ test('the cover folds, the scene rises, and the cover releases before the app se
     await expect
       .poll(() => page.locator('#scores-title').evaluate((e) => e.getBoundingClientRect().top))
       .toBeGreaterThanOrEqual(bottom);
-    await expect(page.locator('.cover-copy')).toHaveCSS('opacity', '0');
+    await expect(page.locator('.cover-copy')).toHaveCSS('opacity', '1');
   }
   await page.locator('#features').evaluate((e) => e.scrollIntoView({ block: 'start', behavior: 'instant' }));
   await expect(cover).not.toBeInViewport();

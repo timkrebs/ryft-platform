@@ -21,7 +21,7 @@ export async function loadMdx<T>(rel: string): Promise<MdxDocument<T>> {
   const { data, content } = matter(raw);
   const { default: Content } = await evaluate(content, {
     ...runtime,
-    remarkPlugins: [remarkGfm, publicWordmark],
+    remarkPlugins: rel.startsWith('legal/') ? [remarkGfm] : [remarkGfm, publicWordmark],
     development: false,
   });
   return { data: data as T, Content: Content as MdxDocument<T>['Content'] };

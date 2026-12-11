@@ -75,6 +75,20 @@
     animation-duration: 280ms;
     animation-timing-function: cubic-bezier(0.16, 0.76, 0.22, 1);
   }
+  /* Keep the incoming home page and its navigation opaque during document transitions. */
+  html:has(.landing-story)::view-transition-new(root) {
+    animation-name: atlas-home-enter;
+    mix-blend-mode: normal;
+  }
+  html:has(.landing-story)::view-transition-new(atlas-masthead) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  @keyframes atlas-home-enter {
+    from {
+      transform: translate3d(0, 5px, 0);
+    }
+  }
   @keyframes atlas-page-enter {
     from {
       opacity: 0;

@@ -17,7 +17,6 @@
   @keyframes controls-arrive {
     from {
       translate: 0 8px;
-      opacity: 0.8;
     }
   }
 
@@ -64,11 +63,9 @@
     @keyframes score-arrive {
       from {
         translate: 0 18px;
-        opacity: 0.65;
       }
       to {
         translate: 0 0;
-        opacity: 1;
       }
     }
 
@@ -81,7 +78,6 @@
       @keyframes copy-depart {
         to {
           translate: 0 -18px;
-          opacity: 0.7;
         }
       }
     }
@@ -107,6 +103,15 @@
         animation-timeline: --walkthrough;
         animation-range: contain 0px contain calc(var(--story-cover) - var(--story-band));
       }
+      .opening .cover-edge {
+        animation-name: story-edge-lift;
+      }
+      @keyframes story-edge-lift {
+        to {
+          translate: 0 -48px;
+          opacity: 0;
+        }
+      }
       .landing-story .opening:focus-within {
         position: relative;
         top: auto;
@@ -117,7 +122,6 @@
       @keyframes story-lift {
         to {
           translate: 0 -48px;
-          opacity: 0;
         }
       }
       .opening .cover::after {

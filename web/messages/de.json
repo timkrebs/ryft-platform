@@ -131,8 +131,11 @@
     "privacyLink": "Datenschutzerklärung",
     "wellness": "ryft ist eine Wellness-App, kein Medizinprodukt."
   },
+  "licenses": {
+    "photos": "Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen."
+  },
   "sticker": {
     "title": "ryft-Trink-Sticker",
-    "body": "Das ist ein ryft-Trink-Sticker. Öffne ihn mit der ryft-App auf dem iPhone."
+    "body": "Das ist ein ryft-Trink-Sticker. Trink-Sticker sind nicht Teil dieser Beta. Die App kann dieses Getränk deshalb noch nicht erfassen."
   }
 }

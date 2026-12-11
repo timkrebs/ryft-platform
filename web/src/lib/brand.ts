@@ -1,4 +1,4 @@
-/** Display the site's wordmark in text supplied by legal archives and the app. */
+/** Display the site's wordmark in public copy. */
 export function brandText(text: string) {
   return text.replace(/\b(?:RYFT|Ryft)\b/g, 'ryft');
 }
