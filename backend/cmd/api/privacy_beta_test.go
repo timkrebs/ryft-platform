@@ -317,6 +317,7 @@ func TestCoreBetaKeepsProfileStatusAndAge(t *testing.T) {
 	rig := newNutritionRig(t, func(h *handler) { h.beta.PrivacyPolicyVersion = "2026-12-17" })
 	user := rig.account()
 	setTodayFlag(t, rig.st, false, user)
+	setStrainTargetFlag(t, rig.st, user) // #374 (D433): the target has its own per-account gate
 	if _, _, err := rig.st.PutFlag(t.Context(), model.FeatureFlag{Key: model.FlagRyftAge, Enabled: true, AllowUserIDs: []uuid.UUID{user}}); err != nil {
 		t.Fatal(err)
 	}
