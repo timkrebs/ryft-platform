@@ -232,7 +232,7 @@ describe('legal content', () => {
 
 describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
   const en = locale === 'en';
-  const company = 'RYFT Lab UG (haftungsbeschränkt)';
+  const company = 'RYFT Lab UG (haftungsbeschränkt) i. G.';
   const { content: draft } = read(locale, 'privacy/2026-12-17.mdx');
   const section = (body: string, number: number) => body.split(`\n## ${number}. `)[1].split('\n## ')[0];
 
@@ -244,7 +244,6 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
       'Feldwieser Straße 52',
       '83236 Übersee',
       'Tim Krebs',
-      'Amtsgericht Traunstein',
       '+49 151 45053771',
       en
         ? 'The photographs on this website are generated with AI and show no real people.'
@@ -252,7 +251,9 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
     ]) {
       expect(content).toContain(detail);
     }
-    expect(content.match(/TODO\(user\): HRB-Nummer aus dem Registerauszug/g)).toHaveLength(1);
+    expect(content).not.toMatch(/HRB|Handelsregister|Amtsgericht/);
+    expect(content.match(/TODO\(user\)/g) ?? []).toHaveLength(en ? 0 : 1);
+    if (!en) expect(content).toContain('<Todo>TODO(user): Welche Sprachfassung verbindlich ist');
     expect(content).not.toContain(en ? 'on request' : 'auf Anfrage');
   });
 
@@ -311,11 +312,12 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
     }
   });
 
-  it('records both rights in the December 17 change note', () => {
+  it('records the controller and both rights in the December 17 change note', () => {
     const prefix = en ? 'Changed in the version of 2026-12-17' : 'Geändert in der Fassung vom 2026-12-17';
     const note = section(draft, 13)
       .split('\n\n')
       .find((p) => p.startsWith(prefix));
+    expect(note).toContain(company);
     expect(note).toContain('Art. 19');
     expect(note).toContain('Art. 21');
   });
