@@ -264,22 +264,26 @@ func (s *Store) PRsSince(ctx context.Context, userID uuid.UUID, since time.Time)
 // ReplacePRs makes prs the user's records for one exercise: kinds left out are deleted.
 func (s *Store) ReplacePRs(ctx context.Context, userID, exerciseID uuid.UUID, prs []model.PR) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		kinds := make([]string, 0, len(prs))
-		for _, p := range prs {
-			kinds = append(kinds, p.Kind)
-			if _, err := tx.Exec(ctx, `INSERT INTO personal_records (user_id, exercise_id, kind, value, set_id, session_id, achieved_at)
+		return replacePRs(ctx, tx, userID, exerciseID, prs)
+	})
+}
+
+func replacePRs(ctx context.Context, tx pgx.Tx, userID, exerciseID uuid.UUID, prs []model.PR) error {
+	kinds := make([]string, 0, len(prs))
+	for _, p := range prs {
+		kinds = append(kinds, p.Kind)
+		if _, err := tx.Exec(ctx, `INSERT INTO personal_records (user_id, exercise_id, kind, value, set_id, session_id, achieved_at)
 				VALUES ($1,$2,$3,$4,$5,$6,$7)
 				ON CONFLICT (user_id, exercise_id, kind) DO UPDATE SET value=EXCLUDED.value, set_id=EXCLUDED.set_id,
 				  session_id=EXCLUDED.session_id, achieved_at=EXCLUDED.achieved_at, updated_at=now()
 				WHERE (personal_records.value, personal_records.set_id) IS DISTINCT FROM (EXCLUDED.value, EXCLUDED.set_id)`,
-				userID, exerciseID, p.Kind, p.Value, p.SetID, p.SessionID, p.AchievedAt); err != nil {
-				return err
-			}
+			userID, exerciseID, p.Kind, p.Value, p.SetID, p.SessionID, p.AchievedAt); err != nil {
+			return err
 		}
-		_, err := tx.Exec(ctx, `DELETE FROM personal_records WHERE user_id=$1 AND exercise_id=$2 AND NOT (kind = ANY($3))`,
-			userID, exerciseID, kinds)
-		return err
-	})
+	}
+	_, err := tx.Exec(ctx, `DELETE FROM personal_records WHERE user_id=$1 AND exercise_id=$2 AND NOT (kind = ANY($3))`,
+		userID, exerciseID, kinds)
+	return err
 }
 
 // LoggedSet is one completed set with what scoring needs around it.
@@ -296,7 +300,7 @@ type LoggedSet struct {
 // status), that were completed no later than until; oldest first. All of the
 // history: records are all-time.
 func (s *Store) LoggedSets(ctx context.Context, userID uuid.UUID, exerciseIDs []uuid.UUID, until time.Time, also uuid.UUID) ([]LoggedSet, error) {
-	return s.loggedSets(ctx, userID, exerciseIDs, nil, until, also)
+	return loggedSets(ctx, s.pool, userID, exerciseIDs, nil, until, also)
 }
 
 // LoggedSetsSince is LoggedSets without the sets completed at or before since,
@@ -304,11 +308,11 @@ func (s *Store) LoggedSets(ctx context.Context, userID uuid.UUID, exerciseIDs []
 // scoring.E1RMWindow, D135; scoring.E1RMsAsOf applies the same window again),
 // so a session is not measured against years of imported sets it then drops.
 func (s *Store) LoggedSetsSince(ctx context.Context, userID uuid.UUID, exerciseIDs []uuid.UUID, since, until time.Time, also uuid.UUID) ([]LoggedSet, error) {
-	return s.loggedSets(ctx, userID, exerciseIDs, &since, until, also)
+	return loggedSets(ctx, s.pool, userID, exerciseIDs, &since, until, also)
 }
 
-func (s *Store) loggedSets(ctx context.Context, userID uuid.UUID, exerciseIDs []uuid.UUID, since *time.Time, until time.Time, also uuid.UUID) ([]LoggedSet, error) {
-	rows, err := s.pool.Query(ctx, `SELECT s.id, e.exercise_id, s.started_at, s.bodyweight_kg::float8, `+setColumns+`
+func loggedSets(ctx context.Context, q querier, userID uuid.UUID, exerciseIDs []uuid.UUID, since *time.Time, until time.Time, also uuid.UUID) ([]LoggedSet, error) {
+	rows, err := q.Query(ctx, `SELECT s.id, e.exercise_id, s.started_at, s.bodyweight_kg::float8, `+setColumns+`
 		FROM session_sets st
 		JOIN session_exercises e ON e.user_id = st.user_id AND e.id = st.session_exercise_id
 		JOIN sessions s ON s.user_id = e.user_id AND s.id = e.session_id

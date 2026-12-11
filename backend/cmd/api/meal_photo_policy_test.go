@@ -35,9 +35,7 @@ func TestMealPhotoRollout(t *testing.T) {
 	rig := newMealPhotoRig(t, aigatewaytest.RecordedResponse{Body: photoFixture(t, "no_food")})
 	const policy = "2026-12-17"
 	rig.h.beta.PrivacyPolicyVersion = policy
-	rig.h.namesMealPhoto = func(version, route string) bool {
-		return version == policy && route == model.MealPhotoRouteAnthropic
-	}
+	rig.h.namesMealPhoto = nil
 	if err := rig.st.GrantConsent(t.Context(), rig.user, policy, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -60,15 +58,19 @@ func TestMealPhotoRollout(t *testing.T) {
 			})
 			grantStatus, photoStatus := http.StatusNotFound, http.StatusNotFound
 			if tc.allowed {
-				grantStatus, photoStatus = http.StatusNoContent, http.StatusCreated
+				grantStatus, photoStatus = http.StatusUnprocessableEntity, http.StatusForbidden
 			}
 			expectPhotoStatus(t, grant, grantStatus, "")
-			if changed := rig.ai().Revision != rev; changed != tc.allowed {
-				t.Errorf("grant revision changed = %t, want %t", changed, tc.allowed)
+			if rig.ai().Revision != rev {
+				t.Error("refused grant changed the revision")
 			}
 			rig.req.AIConsentRevision = rig.ai().Revision
 			rig.req.ClientRequestID = uuid.New()
-			expectPhotoStatus(t, rig.photo(), photoStatus, "")
+			photoCode := ""
+			if tc.allowed {
+				photoCode = "ai_consent_required"
+			}
+			expectPhotoStatus(t, rig.photo(), photoStatus, photoCode)
 
 			res := rig.do(rig.user, http.MethodGet, "/v1/config", nil)
 			expectPhotoStatus(t, res, http.StatusOK, "")
@@ -81,8 +83,8 @@ func TestMealPhotoRollout(t *testing.T) {
 			}
 		})
 	}
-	if got := rig.recorder.Count(); got != 1 {
-		t.Errorf("provider calls = %d, want 1", got)
+	if got := rig.recorder.Count(); got != 0 {
+		t.Errorf("provider calls = %d, want 0", got)
 	}
 }
 
@@ -240,5 +242,31 @@ func TestMealPhotoDispatchRechecksSandboxTester(t *testing.T) {
 				t.Errorf("counted %d photos, want zero", got)
 			}
 		})
+	}
+}
+
+func TestDraftStopsAllowListedMealPhotoWithPreviousAIGrant(t *testing.T) {
+	rig := mealPhotoPolicyRig(t)
+	rig.h.namesMealPhoto = nil
+	rig.h.beta.PrivacyPolicyVersion = publishedPrivacyPolicy
+	if err := rig.st.GrantConsent(t.Context(), rig.user, publishedPrivacyPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	grant := func(policy string) *httptest.ResponseRecorder {
+		return rig.do(rig.user, http.MethodPost, mealPhotoConsentPath, map[string]string{
+			"purpose": model.AIPurposeMealPhoto, "choice": "granted", "policy_version": policy, "revision": rig.ai().Revision,
+		})
+	}
+	expectPhotoStatus(t, grant(publishedPrivacyPolicy), 204, "")
+	const draft = "2026-12-17"
+	rig.h.beta.PrivacyPolicyVersion = draft
+	if err := rig.st.GrantConsent(t.Context(), rig.user, draft, nil); err != nil {
+		t.Fatal(err)
+	}
+	expectPhotoStatus(t, grant(draft), 422, "")
+	rig.req.AIConsentRevision = rig.ai().Revision
+	expectPhotoStatus(t, rig.photo(), 403, "ai_consent_required")
+	if got := rig.photos(); got != 0 {
+		t.Errorf("charged %d photos", got)
 	}
 }

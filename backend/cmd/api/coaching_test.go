@@ -646,8 +646,8 @@ func TestCoachingWebhookToBriefingAndEvaluation(t *testing.T) {
 	var out model.CoachingBriefing
 	check(a, http.MethodGet, "/v1/coaching/daily-briefing", nil, 200, &out)
 	expected := energy.Workout(wearables.Workout{Provider: wearables.SuuntoFIT, Sport: "cycling", WorkKJ: 725, Start: start, End: start.Add(80 * time.Minute)},
-		// The rig serves 2026-12-17 and the account consents to it, which names sex as a coaching input: the
-		// profile's male takes effect (D357, D423). Serving 2026-12-08 closes the pilot (TestAPIPolicyRollbackClosesDraftUses).
+		// The rig serves the test pilot policy, which useNutritionPilotPolicy also names for sex as a coaching input:
+		// the profile's male takes effect (D357, D423, D433).
 		energy.Physiology{MassKG: 70, RMR: energy.MifflinStJeor(70, 178, 36, "male")}).NetKcal
 	if out.Plan == nil || out.Plan.SessionClass != periodization.Moderate || math.Abs(out.Plan.NetExercise-expected) > .00001 ||
 		out.N2R == nil || out.N2R.Budget.EnergyTarget != out.Plan.EnergyKcal || out.N2R.Budget.CarbTarget != out.Plan.CarbsG {

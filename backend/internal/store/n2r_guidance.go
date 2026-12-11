@@ -31,6 +31,9 @@ func (s *Store) CoachingBriefing(ctx context.Context, user uuid.UUID, now time.T
 }
 
 func (s *Store) coachingBriefing(ctx context.Context, user uuid.UUID, now time.Time, namesStatus func(string) bool, briefing bool) (model.CoachingBriefing, error) {
+	if !s.PilotPolicy.Names(s.PrivacyPolicyVersion) {
+		return model.CoachingBriefing{}, ErrConsentRequired
+	}
 	out := model.CoachingBriefing{Cards: []model.N2RGuidanceCard{}, Readiness: periodization.ReadinessUnknown, Reasons: []string{}}
 	err := s.nutritionTx(ctx, user, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		p, err := readN2RProfile(ctx, tx, user, false)

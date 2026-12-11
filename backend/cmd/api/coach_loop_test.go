@@ -178,12 +178,12 @@ func (v coachVectorRig) freeze(back int, plan model.CoachingPlan, fit periodizat
 func (v coachVectorRig) food(back, amount, carbs int) {
 	v.t.Helper()
 	ctx := v.t.Context()
-	f, err := v.st.CreateCustomFood(ctx, v.user, model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Fixture"})
+	f, err := v.st.CreateCustomFood(ctx, v.user, currentGrant(v.t, v.st, v.user), model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Fixture"})
 	if err != nil {
 		v.t.Fatal(err)
 	}
 	at := v.day.AddDate(0, 0, -back).Add(-2 * time.Hour)
-	m, _, err := v.st.CreateNutritionMeal(ctx, v.user, model.NutritionMealInput{ClientRequestID: uuid.New(), ConsumedAt: at, Timezone: "UTC", MealType: "breakfast", InputMethod: "manual_entry",
+	m, _, err := v.st.CreateNutritionMeal(ctx, v.user, currentGrant(v.t, v.st, v.user), model.NutritionMealInput{ClientRequestID: uuid.New(), ConsumedAt: at, Timezone: "UTC", MealType: "breakfast", InputMethod: "manual_entry",
 		Items: []model.NutritionMealItemInput{{FoodID: f.ID, Quantity: 100, Unit: "g"}}})
 	if err != nil {
 		v.t.Fatal(err)

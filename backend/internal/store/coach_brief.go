@@ -79,9 +79,20 @@ type CoachFuelEvidence struct {
 	Tagged       bool
 }
 
-// NutritionPilotGrant admits a current grant to the policy in force when it names the pilot.
-func NutritionPilotGrant(consent *model.Consent, version string) *model.Consent {
-	if model.NamesNutritionPilot(version) && consent != nil && consent.PolicyVersion == version {
+// PilotPolicy checks whether a policy names the nutrition pilot. Its zero value uses the model's list.
+type PilotPolicy func(string) bool
+
+// Names reports whether the policy version covers pilot processing.
+func (p PilotPolicy) Names(version string) bool {
+	if p == nil {
+		return model.NamesNutritionPilot(version)
+	}
+	return p(version)
+}
+
+// Grant admits a matching current grant only when the serving policy names the pilot.
+func (p PilotPolicy) Grant(consent *model.Consent, version string) *model.Consent {
+	if p.Names(version) && consent != nil && consent.PolicyVersion == version {
 		return consent
 	}
 	return nil
@@ -157,7 +168,7 @@ func liveCoachBriefPlans(ctx context.Context, tx pgx.Tx, user uuid.UUID, day str
 		FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&p.BodyMassKG, &p.SweatRateLPH, &p.SweatSodiumMgL); err != nil {
 		return out, err
 	}
-	namesSex := namedUse(policy, model.NamesSexInCoaching)
+	namesSex := namedUse(policy, coachingNamesSex)
 	if namesSex != nil && namesSex(current.PolicyVersion) {
 		if err := tx.QueryRow(ctx, `SELECT sex FROM nutrition.n2r_profiles WHERE user_id=$1`, user).Scan(&p.Sex); err != nil {
 			return out, err

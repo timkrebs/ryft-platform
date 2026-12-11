@@ -62,6 +62,10 @@ func (h *handler) hydrationAccess(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch {
+			if !h.namesHydration(h.beta.PrivacyPolicyVersion) {
+				h.healthConsentRequired(w, r)
+				return
+			}
 			// D396: a current grant must also name hydration when consent is enforced.
 			if !h.hydrationConsented(user) {
 				user.Consent = nil
@@ -160,12 +164,16 @@ func hydrationByID[O any](read func(context.Context, uuid.UUID, uuid.UUID) (O, e
 	}
 }
 
-func (h *handler) hydrationConsented(user model.User) bool {
+func (h *handler) namesHydration(version string) bool {
 	names := h.hydrationPolicyNames
 	if names == nil {
 		names = model.NamesHydration
 	}
-	return gate.Consented(h.beta, user) && names(user.Consent.PolicyVersion)
+	return names(version)
+}
+
+func (h *handler) hydrationConsented(user model.User) bool {
+	return gate.Consented(h.beta, user) && h.namesHydration(user.Consent.PolicyVersion)
 }
 
 func (h *handler) deleteHydrationLog(w http.ResponseWriter, r *http.Request) {
@@ -340,16 +348,19 @@ func (h *handler) hydrationTotals(ctx context.Context, user model.User, from, to
 	if err != nil {
 		return nil, err
 	}
-	current, err := h.currentWeighIn(ctx, user)
-	if err != nil {
-		return nil, err
-	}
 	var mass *float64
-	if current != nil {
-		mass = &current.KG
+	personalized := h.namesHydration(h.beta.PrivacyPolicyVersion) && h.hydrationConsented(user)
+	if personalized {
+		current, err := h.currentWeighIn(ctx, user)
+		if err != nil {
+			return nil, err
+		}
+		if current != nil {
+			mass = &current.KG
+		}
 	}
 	var sweat []int
-	if store.NutritionPilotGrant(user.Consent, h.beta.PrivacyPolicyVersion) != nil {
+	if personalized && h.st.PilotPolicy.Grant(user.Consent, h.beta.PrivacyPolicyVersion) != nil {
 		all, err := h.st.Flags(ctx)
 		if err != nil {
 			return nil, err

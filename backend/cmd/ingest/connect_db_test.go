@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/connect/fake"
+	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/model"
@@ -32,11 +34,11 @@ func TestHookAndConsumerOnPostgres(t *testing.T) {
 	if _, err := st.EnsureUser(ctx, store.Identity{ID: user, Email: "u@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.GrantConsent(ctx, user, "2026-10-26", nil); err != nil {
+	if err := st.GrantConsent(ctx, user, "2026-12-08", nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version)
-		VALUES ($1, 'fake', 'puid-1', 'connected', '{read_sleep,read_hrv}', '2026-10-26')`, user); err != nil {
+		VALUES ($1, 'fake', 'puid-1', 'connected', '{read_sleep,read_hrv}', '2026-12-08')`, user); err != nil {
 		t.Fatal(err)
 	}
 	reg, err := pushRegistry(config.Connect{Fake: true, FakePushSecret: fakeSecret, Providers: []string{"fake"}})
@@ -44,7 +46,7 @@ func TestHookAndConsumerOnPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	ob := outbox.New(pool, "ingest", nil, log) // no transport: the rows stay for the test to read
-	hook := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-10-26", Consent: config.ModeOn}, "", ob, log)
+	hook := newConnectHook(st, reg, config.Beta{PrivacyPolicyVersion: "2026-12-08", Consent: config.ModeOn}, "", ob, log)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /connect/{provider}/push", hook.push)
 
@@ -116,15 +118,109 @@ func TestHookAndConsumerOnPostgres(t *testing.T) {
 		t.Fatal("last_data_at not set")
 	}
 
-	// Without consent in force the record is dropped, not stored.
-	if _, err := pool.Exec(ctx, `UPDATE consents SET policy_version='2025-01-01'`); err != nil {
-		t.Fatal(err)
-	}
-	body = `{"items":[{"kind":"hrv","record_id":"h-2","user":"puid-1","version":1,"hrv":{"start":"` + night.Format(time.RFC3339) + `","end":"` + night.Format(time.RFC3339) + `","rmssd_ms":50}}]}`
+	// A newer, narrower grant on another connection wins between parse and commit.
+	body = `{"items":[{"kind":"hrv","record_id":"race","user":"puid-1","version":1,"hrv":{"start":"` + night.Format(time.RFC3339) + `","end":"` + night.Format(time.RFC3339) + `","rmssd_ms":50}}]}`
 	if code := push(); code != 200 {
 		t.Fatal(code)
 	}
-	if n := count(`SELECT count(*) FROM provider_inbox WHERE record_id='h-2'`); n != 0 {
-		t.Fatal("stored a record without consent in force")
+	var ev model.InboxReceivedEvent
+	if err := pool.QueryRow(ctx, "SELECT id,user_id,provider,kind,revision FROM provider_inbox WHERE record_id='race'").Scan(&ev.InboxID, &ev.UserID, &ev.Provider, &ev.Kind, &ev.Revision); err != nil {
+		t.Fatal(err)
+	}
+	grantPool, err := pgxpool.NewWithConfig(ctx, pool.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(grantPool.Close)
+	grantStore := store.New(grantPool)
+	afterDirectParse = func() {
+		if err := grantStore.GrantConsent(ctx, user, "2026-12-17", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { afterDirectParse = nil })
+	if err := hook.consume(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	afterDirectParse = nil
+	if count(`SELECT count(*) FROM provider_inbox WHERE record_id='race' AND state='dropped' AND error='no_consent' AND payload IS NULL`) != 1 || count(`SELECT count(*) FROM samples WHERE origin='direct'`) != 1 {
+		t.Fatal("parsed delivery survived cutover")
+	}
+	hook.beta.PrivacyPolicyVersion = "2026-12-17"
+	body = `{"items":[{"kind":"deregistration","record_id":"erase","user":"puid-1","version":1}]}`
+	if code := push(); code != 200 {
+		t.Fatal(code)
+	}
+	if err := pool.QueryRow(ctx, "SELECT id,user_id,provider,kind,revision FROM provider_inbox WHERE record_id='erase'").Scan(&ev.InboxID, &ev.UserID, &ev.Provider, &ev.Kind, &ev.Revision); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := hook.consume(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count(`SELECT count(*) FROM samples WHERE origin='direct'`)+count(`SELECT count(*) FROM sleep_segments WHERE origin='direct'`) != 0 || count(`SELECT count(*) FROM connections WHERE status='revoked'`) != 1 {
+		t.Fatal("verified deregistration did not erase the link data")
+	}
+}
+
+func TestFullInboxStoresAndAppliesDeregistration(t *testing.T) {
+	for _, policy := range []string{"2026-12-08", "2026-12-17"} {
+		t.Run(policy, func(t *testing.T) {
+			pool := testPool(t)
+			ctx := t.Context()
+			st := store.New(pool)
+			rg := newRig(t)
+			rg.hook.st = st
+			rg.hook.beta.PrivacyPolicyVersion = policy
+			rg.hook.minPolicy = policy
+			user := uuid.New()
+			if _, err := st.EnsureUser(ctx, store.Identity{ID: user, Email: "u@example.com"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO connections (user_id, provider, provider_user_id, status, permissions, policy_version)
+				VALUES ($1,'fake','puid-1','connected','{read_hrv}','2026-12-08')`, user); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO samples (user_id,type,start_at,end_at,value,unit,source,origin,vendor)
+				VALUES ($1,'hrv_rmssd',now(),now(),50,'ms','ryft-direct-fake','direct','fake')`, user); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := pool.Exec(ctx, `INSERT INTO provider_inbox (provider,kind,record_id,user_id,payload,payload_sha256)
+				SELECT 'fake','hrv','pending-' || g,$1,'{}',sha256('{}'::bytea) FROM generate_series(1,$2::int) g`, user, store.MaxPendingPerUser); err != nil {
+				t.Fatal(err)
+			}
+			if w := rg.signed(deregistrationPush); w.Code != 200 {
+				t.Fatalf("verified deregistration returned %d", w.Code)
+			}
+			if len(rg.events) != 1 {
+				t.Fatalf("published %d inbox events, want 1", len(rg.events))
+			}
+			ev, err := events.DecodeInboxReceived(rg.events[0].Key, rg.events[0].Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, err := st.InboxRow(ctx, ev.InboxID)
+			if err != nil || row.State != "pending" || row.Kind != "deregistration" || row.RecordID != "erase" || row.UserID != user {
+				t.Fatalf("expected the pending erasure row: %v", err)
+			}
+			for range 2 {
+				if err := rg.hook.consume(ctx, ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var revoked, samples int
+			if err := pool.QueryRow(ctx, `SELECT
+				(SELECT count(*) FROM connections WHERE user_id=$1 AND provider='fake' AND status='revoked' AND status_reason='provider_revoked'),
+				(SELECT count(*) FROM samples WHERE user_id=$1 AND origin='direct')`, user).Scan(&revoked, &samples); err != nil {
+				t.Fatal(err)
+			}
+			if revoked != 1 || samples != 0 {
+				t.Fatalf("revoked links %d, direct samples %d", revoked, samples)
+			}
+		})
 	}
 }

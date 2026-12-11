@@ -20,7 +20,7 @@ import (
 func n2rMealIn(t *testing.T, st *Store, root *pgxpool.Pool, user uuid.UUID, at time.Time, zone, nutrients string) {
 	t.Helper()
 	ctx := context.Background()
-	meal, _, err := st.CreateNutritionMeal(ctx, user, model.NutritionMealInput{
+	meal, _, err := st.CreateNutritionMeal(ctx, user, diaryGrant(t, st, user), model.NutritionMealInput{
 		ClientRequestID: uuid.New(), ConsumedAt: at, Timezone: zone, MealType: "snack", InputMethod: "manual_search",
 		Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 100, Unit: "g"}},
 	})

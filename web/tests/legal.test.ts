@@ -99,6 +99,32 @@ describe('legal content', () => {
     expect((await loadLegal('de', 'privacy')).data).toMatchObject({ version: '2026-12-17', status: 'draft' });
   });
 
+  it.each(locales)('keeps the core beta scope in the %s draft', (locale) => {
+    const { content } = read(locale, 'privacy/2026-12-17.mdx');
+    expect(content).toMatch(/morning check-in|Morgen-Check-in/i);
+    expect(content).toMatch(/athlete status|Athletenstatus/i);
+    expect(content).toMatch(/400 days back|400 Tage rückwirkend/);
+    // The change notes record what earlier versions changed, verbatim; only the text before them is checked.
+    const body = content.split(/^(?:Changed|Geändert) /m)[0];
+    expect(body).not.toMatch(
+      /Anthropic|Garmin|Suunto|GPS|Sticker|Nutrition-to-Recovery|food diary|Ernährungstagebuch/i,
+    );
+  });
+
+  it.each(locales)('describes earlier imports, sync analytics and deletion in the %s draft', (locale) => {
+    const { content } = read(locale, 'privacy/2026-12-17.mdx');
+    expect(content).not.toMatch(/you can import training history|Trainingsverlauf und Pläne kannst du/i);
+    expect(content).not.toMatch(/an import that has not been sent|ein Import, der noch nicht gesendet/i);
+    const analytics = content.split('## 7.')[1].split('## 7a.')[0];
+    expect(analytics).toMatch(
+      /services you connected directly \(none, one, or two or more|Dienste du direkt verbunden hast \(keinen, einen oder zwei oder mehr/,
+    );
+    const retention = content.split('## 8.')[1].split('## 9.')[0];
+    expect(retention).toMatch(/provider account ID|Kontokennung beim Anbieter/);
+    expect(retention).toMatch(/encrypted tokens in a queue|verschlüsselten Token in einer Warteschlange/);
+    expect(retention).toMatch(/retried for up to 30 days|bis zu 30 Tage lang erneut/);
+  });
+
   // A German page is the same version as its English page in a second language (web D27):
   // no new policy version and no new consent, and it never outlives the English version.
   describe('German translations', () => {

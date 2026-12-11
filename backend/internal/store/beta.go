@@ -83,6 +83,41 @@ func namedUse(serving string, names func(string) bool) func(string) bool {
 	return names
 }
 
+// lockNamedGrant serializes a write with grant and withdrawal. A repeatable-read
+// transaction whose snapshot predates a consent revision retries on the user row.
+func lockNamedGrant(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model.Consent, names func(string) bool) error {
+	if grant == nil || !names(grant.PolicyVersion) {
+		return ErrConsentRequired
+	}
+	if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "SELECT consent_rev FROM public.users WHERE id=$1 FOR SHARE", user); err != nil {
+		return err
+	}
+	return checkNamedGrant(ctx, tx, user, grant, names)
+}
+
+// checkNamedGrant also admits an unlocked history read. Writes must use lockNamedGrant.
+func checkNamedGrant(ctx context.Context, q querier, user uuid.UUID, grant *model.Consent, names func(string) bool) error {
+	if grant == nil || !names(grant.PolicyVersion) {
+		return ErrConsentRequired
+	}
+	current, err := currentConsent(ctx, q, user)
+	if err != nil {
+		return err
+	}
+	if !sameGrant(current, grant) || current.PolicyVersion != grant.PolicyVersion {
+		return ErrConsentRequired
+	}
+	return nil
+}
+
+// RequireDiaryGrant checks the admitting food-diary grant inside the write transaction.
+func RequireDiaryGrant(ctx context.Context, tx pgx.Tx, user uuid.UUID, grant *model.Consent) error {
+	return lockNamedGrant(ctx, tx, user, grant, model.NamesFoodDiary)
+}
+
 // GrantConsent records the user's consent to policyVersion and makes it the current one, whatever happened since
 // the caller read the account: GrantConsentSeen without the revision check (tests, fixtures).
 func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string) error {

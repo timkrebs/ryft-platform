@@ -1166,11 +1166,7 @@ func TestRecognitionLegacyHealthConsentTransactions(t *testing.T) {
 func TestRecognitionAdmissionReadsLiveRollout(t *testing.T) {
 	r := recognitionTest(t, true, false)
 	ctx := t.Context()
-	const policy = "2026-12-17"
-	r.policy.NamesMealPhotoAI = func(version, route string) bool {
-		return version == policy && route == model.MealPhotoRouteAnthropic
-	}
-	recognitionOK(t, r.st.GrantAIConsent(ctx, r.user, model.AIPurposeMealPhoto, policy, "test-app", r.state(t, r.user).Revision))
+	r.grant(t, r.user)
 	set := func(enabled bool, pct int, allowed ...uuid.UUID) {
 		t.Helper()
 		_, _, err := New(r.db).PutFlag(ctx, model.FeatureFlag{Key: model.FlagNutritionRecognition,
@@ -1179,10 +1175,13 @@ func TestRecognitionAdmissionReadsLiveRollout(t *testing.T) {
 	}
 	bucket := flags.Bucket(r.user, model.FlagNutritionRecognition)
 	set(true, bucket+1)
+	_, err := r.st.AdmitRecognition(ctx, r.input(t))
+	recognitionError(t, err, ErrAIConsentRequired)
+	set(true, 0, r.user)
 	a := r.admit(t, r.input(t))
 	recognitionOK(t, r.st.RollbackAdmission(ctx, r.user, a.ID))
 	set(true, bucket)
-	_, err := r.st.AdmitRecognition(ctx, r.input(t))
+	_, err = r.st.AdmitRecognition(ctx, r.input(t))
 	recognitionError(t, err, ErrGateClosed)
 	set(false, 100, r.user)
 	_, err = r.st.AdmitRecognition(ctx, r.input(t))

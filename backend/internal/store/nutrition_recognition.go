@@ -60,13 +60,25 @@ type RecognitionPolicy struct {
 }
 
 // AIGranted reports whether state is a grant that covers the route and the account's access.
+// The privacy policy in force must also name the meal photo.
 func (p RecognitionPolicy) AIGranted(state model.AIConsentPurposeState, allowListed bool) bool {
-	names := p.NamesMealPhotoAI
-	if names == nil {
-		names = model.NamesMealPhotoAI
+	return p.grantCovers(state, allowListed) && p.servingNames()
+}
+
+func (p RecognitionPolicy) names() func(version, route string) bool {
+	if p.NamesMealPhotoAI == nil {
+		return model.NamesMealPhotoAI
 	}
+	return p.NamesMealPhotoAI
+}
+
+// servingNames reports whether the policy in force names the meal photo for the route.
+func (p RecognitionPolicy) servingNames() bool { return p.names()(p.HealthVersion, p.ProviderRoute) }
+
+// grantCovers is AIGranted without the policy in force, so that admission can check the health grant between the two.
+func (p RecognitionPolicy) grantCovers(state model.AIConsentPurposeState, allowListed bool) bool {
 	return state.Choice != nil && *state.Choice == "granted" && state.PolicyVersion != nil && state.DecidedAt != nil &&
-		names(*state.PolicyVersion, p.ProviderRoute) && (allowListed || model.NamesMealPhotoPublic(*state.PolicyVersion))
+		p.names()(*state.PolicyVersion, p.ProviderRoute) && (allowListed || model.NamesMealPhotoPublic(*state.PolicyVersion))
 }
 
 // RequireRecognitionHealth checks the current health grant inside the caller's
@@ -166,11 +178,15 @@ func (s *Store) AdmitRecognition(ctx context.Context, in AdmitInput) (Recognitio
 		if ai.Revision != "" && ai.Revision != p.AIConsentRevision {
 			return ErrConsentChanged
 		}
-		if !in.Policy.AIGranted(ai, allowListed) {
+		if !in.Policy.grantCovers(ai, allowListed) {
 			return ErrAIConsentRequired
 		}
 		if err := RequireRecognitionHealth(ctx, tx, in.UserID, in.Policy.HealthVersion); err != nil {
 			return err
+		}
+		// The health grant answers first; a serving policy that does not name the meal photo admits no model call.
+		if !in.Policy.servingNames() {
+			return ErrAIConsentRequired
 		}
 		q, err := readRecognitionQuota(ctx, tx, in.UserID)
 		if err != nil {

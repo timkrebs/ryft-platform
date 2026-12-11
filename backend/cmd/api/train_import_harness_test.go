@@ -34,7 +34,7 @@ import (
 
 const (
 	benchKey    = "train-bench-key-0123456789"
-	benchPolicy = "2026-10-01"
+	benchPolicy = "2026-10-26"
 )
 
 // lockedBuffer is a bytes.Buffer two requests may log to at once.

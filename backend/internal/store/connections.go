@@ -754,6 +754,7 @@ func (s *Store) OldestDeregistration(ctx context.Context) (time.Duration, error)
 // RefreshDue is a connection whose tokens are due for a refresh.
 type RefreshDue struct {
 	UserID                uuid.UUID
+	ConsentID             int64
 	Provider              string
 	ProviderUserID        string
 	AccessEnc, RefreshEnc []byte
@@ -763,33 +764,79 @@ type RefreshDue struct {
 // ClaimRefreshes takes up to limit connected links whose refresh is due, oldest first. A claim pushes refresh_due_at
 // ten minutes ahead, so two instances do not spend one single-use refresh token twice.
 func (s *Store) ClaimRefreshes(ctx context.Context, limit int) ([]RefreshDue, error) {
-	rows, err := s.pool.Query(ctx, `UPDATE connection_tokens t SET refresh_due_at = now() + interval '10 minutes'
-		WHERE (t.user_id, t.provider) IN (SELECT t2.user_id, t2.provider FROM connection_tokens t2
-		    JOIN connections c ON c.user_id=t2.user_id AND c.provider=t2.provider
-		  WHERE t2.refresh_due_at <= now() AND t2.refresh_enc IS NOT NULL AND c.status='connected'
-		  ORDER BY t2.refresh_due_at LIMIT $1 FOR UPDATE OF t2 SKIP LOCKED)
-		RETURNING t.user_id, t.provider,
-		  COALESCE((SELECT c.provider_user_id FROM connections c WHERE c.user_id=t.user_id AND c.provider=t.provider), ''),
-		  t.access_enc, t.refresh_enc, t.refresh_attempts`, limit)
+	rows, err := s.pool.Query(ctx, `WITH due AS (
+			SELECT t.user_id, t.provider, c.provider_user_id, g.id AS consent_id FROM connection_tokens t
+			JOIN connections c USING (user_id, provider)
+			JOIN LATERAL (SELECT id, policy_version FROM consents
+				WHERE user_id=t.user_id AND kind='health_processing' AND revoked_at IS NULL
+				ORDER BY granted_at DESC, id DESC LIMIT 1) g ON g.policy_version = ANY($2::text[])
+			WHERE t.refresh_due_at <= now() AND t.refresh_enc IS NOT NULL AND c.status='connected'
+			ORDER BY t.refresh_due_at LIMIT $1 FOR UPDATE OF t SKIP LOCKED
+		)
+		UPDATE connection_tokens t SET refresh_due_at = now() + interval '10 minutes'
+		FROM due WHERE t.user_id=due.user_id AND t.provider=due.provider
+		RETURNING t.user_id, due.consent_id, t.provider, COALESCE(due.provider_user_id, ''),
+		  t.access_enc, t.refresh_enc, t.refresh_attempts`, limit, model.DirectConnectionPolicyVersions())
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (RefreshDue, error) {
 		var d RefreshDue
-		return d, r.Scan(&d.UserID, &d.Provider, &d.ProviderUserID, &d.AccessEnc, &d.RefreshEnc, &d.Attempts)
+		return d, r.Scan(&d.UserID, &d.ConsentID, &d.Provider, &d.ProviderUserID, &d.AccessEnc, &d.RefreshEnc, &d.Attempts)
 	})
 }
 
-// SaveRefresh stores a refreshed grant's sealed tokens and the next due time (zero: never), if the account's token
-// row still holds claimedRefresh, the sealed refresh token the refresh started from: a compare-and-swap (P2-25), so a
-// relink or a replace that wrote another grant's tokens during the provider's answer is not overwritten with the
-// old grant's. saved is false when the row is gone or holds other tokens (a disconnect, a replace or a relink ran
-// during the refresh): the caller then holds tokens nothing stores (P2-19).
-func (s *Store) SaveRefresh(ctx context.Context, user uuid.UUID, provider string, claimedRefresh, accessEnc, refreshEnc []byte, accessExp, due time.Time) (saved bool, err error) {
-	tag, err := s.pool.Exec(ctx, `UPDATE connection_tokens SET access_enc=$4, refresh_enc=COALESCE($5, refresh_enc), access_expires_at=$6,
-		refresh_due_at=$7, refresh_attempts=0, last_error=NULL, updated_at=now() WHERE user_id=$1 AND provider=$2 AND refresh_enc = $3`,
-		user, provider, claimedRefresh, accessEnc, refreshEnc, nullTime(accessExp), nullTime(due))
-	return tag.RowsAffected() == 1, err
+// RefreshConsentCurrent checks the claim immediately before sending credentials to the provider.
+func (s *Store) RefreshConsentCurrent(ctx context.Context, user uuid.UUID, consentID int64) (bool, error) {
+	return refreshConsentCurrent(ctx, s.pool, user, consentID)
+}
+
+func refreshConsentCurrent(ctx context.Context, q querier, user uuid.UUID, consentID int64) (bool, error) {
+	grant, err := currentConsent(ctx, q, user)
+	return grant != nil && grant.ID == consentID && model.NamesDirectConnections(grant.PolicyVersion), err
+}
+
+// RefreshResult tells the worker how to handle the credentials returned by the provider.
+type RefreshResult string
+
+// Only a token change under the admitting consent needs provider cleanup.
+const (
+	RefreshSaved          RefreshResult = "saved"
+	RefreshTokensChanged  RefreshResult = "tokens_changed"
+	RefreshConsentChanged RefreshResult = "consent_changed"
+)
+
+// SaveRefresh rechecks the claim's grant and compares the sealed refresh token before replacing credentials.
+// GrantConsent and RevokeConsent take lockApply before changing consent. Disconnect, replace and relink take
+// the account apply lock(s) before token rows (confirm takes the provider cap lock first). This save needs only
+// one apply lock, then the token row, and never waits on the provider cap lock.
+func (s *Store) SaveRefresh(ctx context.Context, d RefreshDue, accessEnc, refreshEnc []byte, accessExp, due time.Time) (RefreshResult, error) {
+	var result RefreshResult
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, d.UserID); err != nil {
+			return err
+		}
+		current, err := refreshConsentCurrent(ctx, tx, d.UserID, d.ConsentID)
+		if err != nil {
+			return err
+		}
+		if !current {
+			result = RefreshConsentChanged
+			return nil
+		}
+		tag, err := tx.Exec(ctx, `UPDATE connection_tokens SET access_enc=$4, refresh_enc=COALESCE($5, refresh_enc), access_expires_at=$6,
+			refresh_due_at=$7, refresh_attempts=0, last_error=NULL, updated_at=now() WHERE user_id=$1 AND provider=$2 AND refresh_enc = $3`,
+			d.UserID, d.Provider, d.RefreshEnc, accessEnc, refreshEnc, nullTime(accessExp), nullTime(due))
+		if err != nil {
+			return err
+		}
+		result = RefreshTokensChanged
+		if tag.RowsAffected() == 1 {
+			result = RefreshSaved
+		}
+		return nil
+	})
+	return result, err
 }
 
 // RefreshFailed records a transient failure: the attempt count and when to try again.

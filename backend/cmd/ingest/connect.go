@@ -190,14 +190,29 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind = pushKind(items)
+	named := model.NamesDirectConnections(c.beta.PrivacyPolicyVersion)
+	badDeregistration := false
 	var hook []store.HookItem
 	for _, it := range items {
+		if !named && it.Kind != connect.KindDeregistration {
+			continue
+		}
 		if !boundedItem(it) {
+			badDeregistration = badDeregistration || it.Kind == connect.KindDeregistration
 			counts["bad_item"]++
 			metrics.ConnectPushItems.WithLabelValues(name, labelKind(it.Kind), "bad_item").Inc()
 			continue
 		}
+		// The verified item header identifies the link. Cleanup needs no health payload.
+		if it.Kind == connect.KindDeregistration {
+			it.Payload = []byte("{}")
+		}
 		hook = append(hook, store.HookItem{Kind: it.Kind, RecordID: it.RecordID, ProviderUserID: it.ProviderUserID, Version: it.Version, Payload: it.Payload})
+	}
+	if !named && len(hook) == 0 && !badDeregistration {
+		outcome = "rejected"
+		httpx.NotFound(w, r)
+		return
 	}
 	reqID := ""
 	if f := httpx.Info(ctx); f != nil {
@@ -217,11 +232,21 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "temporarily unavailable, send the push again")
 		return
 	}
-	fresh := false
+	fresh, retryDeregistration := false, false
 	for i, o := range outs {
 		counts[string(o)]++
 		metrics.ConnectPushItems.WithLabelValues(name, labelKind(hook[i].Kind), string(o)).Inc()
 		fresh = fresh || o == store.HookStored || o == store.HookUpdated
+		if hook[i].Kind == connect.KindDeregistration {
+			switch o {
+			case store.HookStored, store.HookUpdated, store.HookDuplicate, store.HookStale, store.HookUnknownUser:
+				// Recorded already, or there is no live link to erase.
+			case store.HookBadItem:
+				badDeregistration = true // a permanent data error
+			default:
+				retryDeregistration = true
+			}
+		}
 		if o == store.HookCollision {
 			// The adapter's record ids are not unique across users: its bug. Provider and kind only.
 			c.log.ErrorContext(ctx, "connect record id collision", "provider", name, "kind", hook[i].Kind)
@@ -229,6 +254,16 @@ func (c *connectHook) push(w http.ResponseWriter, r *http.Request) {
 	}
 	if fresh {
 		c.flush(ctx) // before the answer: nothing runs after it (D219)
+	}
+	if retryDeregistration {
+		w.Header().Set("Retry-After", "30")
+		httpx.WriteError(w, http.StatusServiceUnavailable, "temporarily unavailable, send the push again")
+		return
+	}
+	if badDeregistration {
+		outcome = "bad_body"
+		httpx.WriteError(w, http.StatusBadRequest, "bad deregistration item")
+		return
 	}
 	outcome = "accepted"
 	w.WriteHeader(http.StatusOK)
@@ -273,6 +308,9 @@ const (
 	pastWindowDirect  = pastWindow
 )
 
+// afterDirectParse is set only by the transaction cutover test.
+var afterDirectParse func()
+
 // consume is the handler of inbox.received (design 7.3). Every outcome but a transient error acks the message; a
 // transient error (the database) returns it, the row stays pending, and Pub/Sub delivers again. It is idempotent
 // (D100): a row no longer pending is acked untouched.
@@ -306,7 +344,7 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 	}
 	// Consent, whatever CONSENT_ENFORCE says: health data from a source the user never agreed to is not stored
 	// (D257, GDPR Art. 9). Consent to the cutoff version or a later one counts, a withdrawn one never does (D259).
-	if !c.consented(user) {
+	if row.Kind != connect.KindDeregistration && !c.consented(user) {
 		return c.finish(ctx, row, "dropped", "no_consent")
 	}
 	ps, ok := c.reg.Get(row.Provider)
@@ -338,6 +376,9 @@ func (c *connectHook) consume(ctx context.Context, ev model.InboxReceivedEvent) 
 		}
 		r.Emit = emit(model.ReasonConnect)
 		r.Also = c.alsoPending(ctx, row, ps, loc)
+		if afterDirectParse != nil {
+			afterDirectParse()
+		}
 		res, err := c.st.ApplyDirect(ctx, r)
 		if err != nil && len(r.Also) > 0 && ctx.Err() == nil {
 			// A record among the others may be what failed: this row on its own, so it is not failed with it.
@@ -402,10 +443,11 @@ func (c *connectHook) alsoPending(ctx context.Context, row store.InboxItem, ps c
 	return out
 }
 
-// consented says whether the account's current consent (the user row's: the latest not withdrawn) is to the cutoff
-// policy version or a later one. Versions are YYYY-MM-DD dates, so the text order is the date order.
+// Both the serving policy and the latest unrevoked grant must name direct connections.
+// The grant must also meet the configured cutoff. YYYY-MM-DD versions sort in date order.
 func (c *connectHook) consented(u model.User) bool {
-	return u.Consent != nil && u.Consent.PolicyVersion >= c.minPolicy
+	return model.NamesDirectConnections(c.beta.PrivacyPolicyVersion) && u.Consent != nil &&
+		model.NamesDirectConnections(u.Consent.PolicyVersion) && u.Consent.PolicyVersion >= c.minPolicy
 }
 
 // screenRecord is a sync's screen for a parsed record: known stages and types, the window, and a bounded span and

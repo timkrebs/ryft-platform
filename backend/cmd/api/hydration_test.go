@@ -228,7 +228,7 @@ func TestHydrationDateQuery(t *testing.T) {
 }
 
 func TestHydrationCurrentWeightAndSweat(t *testing.T) {
-	rig := newNutritionRig(t, useNutritionPilotPolicy)
+	rig := newNutritionRig(t, useNutritionPilotPolicy, func(h *handler) { h.hydrationPolicyNames = func(v string) bool { return v == nutritionPilotPolicy } })
 	user := rig.account()
 	ctx := t.Context()
 	for _, key := range []string{model.FlagHydration, model.FlagNutrition} {
@@ -244,24 +244,24 @@ func TestHydrationCurrentWeightAndSweat(t *testing.T) {
 		uuid.New(), user, day, day.Add(48*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	read := func(sweat int, source string) {
+	read := func(sweat int, source string, weight bool) {
 		t.Helper()
 		response := rig.do(user, "GET", "/v1/hydration/daily?date="+day.Format(time.DateOnly), nil)
 		var out model.HydrationDay
 		if err := json.Unmarshal(response.Body.Bytes(), &out); response.Code != 200 || err != nil ||
-			out.Goal.BodyMassKG == nil || *out.Goal.BodyMassKG != 70 || out.Goal.SweatML != sweat || out.Goal.SweatSource != source {
+			(out.Goal.BodyMassKG != nil) != weight || (weight && *out.Goal.BodyMassKG != 70) || out.Goal.SweatML != sweat || out.Goal.SweatSource != source {
 			t.Fatalf("goal: %d %s", response.Code, response.Body)
 		}
 	}
-	read(0, "none")
+	read(0, "none", true)
 	if _, err := rig.st.PutN2RProfile(ctx, user, nil, model.N2RProfile{BodyMassKG: 80}); err != nil {
 		t.Fatal(err)
 	}
-	read(640, "n2r")
+	read(640, "n2r", true)
 	if err := rig.st.RevokeConsent(ctx, user); err != nil {
 		t.Fatal(err)
 	}
-	read(0, "none")
+	read(0, "none", false)
 }
 
 // Codex r1 finding 1
@@ -505,15 +505,13 @@ func TestHydrationConsentMustNameHydration(t *testing.T) {
 					t.Errorf("%s %s: got %d, want %d", method, path, w.Code, status)
 				}
 			}
-			if mode != config.ModeOff {
-				check("PUT", tagPath, tag, 403)
-				check("POST", tagPath+"/restore", replacement, 403)
-				check("POST", logs, log, 403)
-				check("PATCH", logPath, `{"revision":1}`, 403)
-				h.beta.PrivacyPolicyVersion = namingPolicy
-				if err := rig.st.GrantConsent(ctx, user, namingPolicy, nil); err != nil {
-					t.Fatal(err)
-				}
+			check("PUT", tagPath, tag, 403)
+			check("POST", tagPath+"/restore", replacement, 403)
+			check("POST", logs, log, 403)
+			check("PATCH", logPath, `{"revision":1}`, 403)
+			h.beta.PrivacyPolicyVersion = namingPolicy
+			if err := rig.st.GrantConsent(ctx, user, namingPolicy, nil); err != nil {
+				t.Fatal(err)
 			}
 			check("PUT", tagPath, tag, 201)
 			check("DELETE", tagPath+"?revision=1", "", 204)

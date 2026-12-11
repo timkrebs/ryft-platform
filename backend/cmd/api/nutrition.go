@@ -111,25 +111,37 @@ func (h *handler) nutritionRoutes(mux *http.ServeMux) {
 	erasure := func(path string, fn http.HandlerFunc) {
 		mux.HandleFunc("DELETE "+nutritionPrefix+path, fn)
 	}
+	diaryWrite := func(fn http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			user := userOf(r)
+			if !model.NamesFoodDiary(h.beta.PrivacyPolicyVersion) || user.Consent == nil || !model.NamesFoodDiary(user.Consent.PolicyVersion) {
+				h.healthConsentRequired(w, r)
+				return
+			}
+			if gate.Consent(w, r, h.writeConsentBeta(), user, "api") {
+				fn(w, r)
+			}
+		}
+	}
 	register("POST", "/foods/search", nutritionBody(http.StatusOK, h.searchNutritionFoods))
 	register("POST", "/foods/barcode", nutritionBody(http.StatusOK, h.nutritionBarcode))
 	register("GET", "/foods/{id}", h.nutritionFoodDetail)
 	register("GET", "/foods/{id}/portions", nutritionByID(h.st.FoodPortions))
-	register("PUT", "/foods/{id}/favorite", h.nutritionFoodFavorite(h.st.PutFoodFavorite))
-	erasure("/foods/{id}/favorite", h.nutritionFoodFavorite(h.st.DeleteFoodFavorite))
-	register("POST", "/foods/custom", nutritionBody(http.StatusOK, h.st.CreateCustomFood))
-	advanced("POST", "/foods/submissions", nutritionBody(http.StatusOK, h.st.SubmitFood))
-	register("POST", "/meals", h.createNutritionMeal)
+	register("PUT", "/foods/{id}/favorite", diaryWrite(h.nutritionFoodFavorite))
+	erasure("/foods/{id}/favorite", h.nutritionFoodFavorite)
+	register("POST", "/foods/custom", diaryWrite(diaryBody(h, h.st.CreateCustomFood)))
+	advanced("POST", "/foods/submissions", diaryWrite(diaryBody(h, h.st.SubmitFood)))
+	register("POST", "/meals", diaryWrite(h.createNutritionMeal))
 	register("GET", "/meals", h.listNutritionMeals)
 	register("GET", "/meals/{id}", nutritionByID(h.st.NutritionMeal))
-	register("PATCH", "/meals/{id}", h.patchNutritionMeal)
+	register("PATCH", "/meals/{id}", diaryWrite(h.patchNutritionMeal))
 	erasure("/meals/{id}", h.deleteNutritionMeal)
 	register("GET", "/daily", h.dailyNutrition)
 	register("GET", "/summary", h.dailyNutrition)
 	advanced("PUT", "/glucose", h.putNutritionGlucose)
 	erasure("/glucose", h.deleteNutritionGlucose)
 	register("GET", "/goals", h.nutritionGoals)
-	register("PUT", "/goals", nutritionBody(http.StatusOK, h.st.PutNutritionGoals))
+	register("PUT", "/goals", diaryWrite(diaryBody(h, h.st.PutNutritionGoals)))
 	advanced("GET", "/n2r/profile", h.getN2RProfile)
 	advanced("PUT", "/n2r/profile", h.putN2RProfile)
 	erasure("/n2r/profile", h.deleteN2RProfile)
@@ -160,26 +172,10 @@ func (h *handler) nutritionAccess(advancedOnly bool, fn http.HandlerFunc) http.H
 			httpx.NotFound(w, r)
 			return
 		}
-		grant := store.NutritionPilotGrant(user.Consent, h.beta.PrivacyPolicyVersion)
+		grant := h.st.PilotPolicy.Grant(user.Consent, h.beta.PrivacyPolicyVersion)
 		if advancedOnly && grant == nil {
 			h.healthConsentRequired(w, r)
 			return
-		}
-		if !advancedOnly {
-			switch r.Method {
-			case http.MethodPost, http.MethodPut, http.MethodPatch:
-				switch r.URL.Path {
-				case nutritionPrefix + "/foods/search", nutritionPrefix + "/foods/barcode":
-				default:
-					consent := h.beta
-					if consent.Consent == config.ModeWarn {
-						consent.Consent = config.ModeOn
-					}
-					if !gate.Consent(w, r, consent, user, "api") {
-						return
-					}
-				}
-			}
 		}
 		if pilot && grant != nil {
 			r = r.WithContext(context.WithValue(r.Context(), nutritionPilotGrantKey{}, grant))
@@ -222,6 +218,19 @@ func nutritionBody[I, O any](status int, fn func(context.Context, uuid.UUID, I) 
 	}
 }
 
+func diaryBody[I, O any](h *handler, write func(context.Context, uuid.UUID, *model.Consent, I) (O, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in I
+		if err := httpx.ReadSingleJSON(w, r, &in, httpx.MaxBodyDefault); err != nil {
+			httpx.WriteDecodeError(w, err)
+			return
+		}
+		u := userOf(r)
+		out, err := write(r.Context(), u.ID, u.Consent, in)
+		h.nutritionWriteAnswer(w, r, http.StatusOK, out, err)
+	}
+}
+
 func nutritionByID[O any](fn func(context.Context, uuid.UUID, uuid.UUID) (O, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, err := uuid.Parse(r.PathValue("id"))
@@ -240,15 +249,19 @@ func (h *handler) nutritionFoodDetail(w http.ResponseWriter, r *http.Request) {
 	})(w, r)
 }
 
-func (h *handler) nutritionFoodFavorite(write func(context.Context, uuid.UUID, uuid.UUID) error) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.PathValue("id"))
-		if err != nil || id == uuid.Nil {
-			httpx.NotFound(w, r)
-			return
-		}
-		nutritionAnswer(w, r, http.StatusNoContent, nil, write(r.Context(), userOf(r).ID, id))
+func (h *handler) nutritionFoodFavorite(w http.ResponseWriter, r *http.Request) {
+	id, err := uuid.Parse(r.PathValue("id"))
+	if err != nil || id == uuid.Nil {
+		httpx.NotFound(w, r)
+		return
 	}
+	u := userOf(r)
+	if r.Method == http.MethodDelete {
+		err = h.st.DeleteFoodFavorite(r.Context(), u.ID, id)
+	} else {
+		err = h.st.PutFoodFavorite(r.Context(), u.ID, id, u.Consent)
+	}
+	h.nutritionWriteAnswer(w, r, http.StatusNoContent, nil, err)
 }
 
 func (h *handler) searchNutritionFoods(ctx context.Context, user uuid.UUID, in model.FoodSearch) (model.FoodSearchPage, error) {
@@ -280,12 +293,12 @@ func (h *handler) createNutritionMeal(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteDecodeError(w, err)
 		return
 	}
-	out, created, err := h.st.CreateNutritionMeal(r.Context(), userOf(r).ID, in)
+	out, created, err := h.st.CreateNutritionMeal(r.Context(), userOf(r).ID, userOf(r).Consent, in)
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
 	}
-	nutritionAnswer(w, r, status, out, err)
+	h.nutritionWriteAnswer(w, r, status, out, err)
 }
 
 func (h *handler) listNutritionMeals(w http.ResponseWriter, r *http.Request) {
@@ -316,8 +329,8 @@ func (h *handler) patchNutritionMeal(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteDecodeError(w, err)
 		return
 	}
-	out, err := h.st.PatchNutritionMeal(r.Context(), userOf(r).ID, id, in)
-	nutritionAnswer(w, r, http.StatusOK, out, err)
+	out, err := h.st.PatchNutritionMeal(r.Context(), userOf(r).ID, id, userOf(r).Consent, in)
+	h.nutritionWriteAnswer(w, r, http.StatusOK, out, err)
 }
 
 func (h *handler) deleteNutritionMeal(w http.ResponseWriter, r *http.Request) {
@@ -375,7 +388,7 @@ func (h *handler) putN2RProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out, err := h.st.PutN2RProfile(r.Context(), userOf(r).ID, admittedPilotGrant(r), in)
-	h.pilotWriteAnswer(w, r, http.StatusOK, out, err)
+	h.nutritionWriteAnswer(w, r, http.StatusOK, out, err)
 }
 
 func (h *handler) deleteN2RProfile(w http.ResponseWriter, r *http.Request) {
@@ -389,7 +402,7 @@ func (h *handler) currentN2RGuidance(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) refreshN2R(ctx context.Context) error {
-	if !model.NamesNutritionPilot(h.beta.PrivacyPolicyVersion) {
+	if !h.st.PilotPolicy.Names(h.beta.PrivacyPolicyVersion) {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
@@ -430,12 +443,17 @@ func (h *handler) putNutritionGlucose(w http.ResponseWriter, r *http.Request) {
 	}
 	user := userOf(r)
 	err := h.st.PutNutritionGlucose(r.Context(), user.ID, admittedPilotGrant(r), in.Samples)
-	h.pilotWriteAnswer(w, r, http.StatusNoContent, nil, err)
+	h.nutritionWriteAnswer(w, r, http.StatusNoContent, nil, err)
 }
 
-func (h *handler) pilotWriteAnswer(w http.ResponseWriter, r *http.Request, status int, out any, err error) {
+func (h *handler) nutritionWriteAnswer(w http.ResponseWriter, r *http.Request, status int, out any, err error) {
 	if errors.Is(err, store.ErrHealthKitConsentChanged) || errors.Is(err, store.ErrConsentRequired) {
 		h.healthConsentRequired(w, r)
+		return
+	}
+	var pgErr interface{ SQLState() string }
+	if errors.As(err, &pgErr) && pgErr.SQLState() == "40001" {
+		writeRetryableUnavailable(w, r, errors.New("nutrition write serialization failure"), retryDatabaseMessage)
 		return
 	}
 	nutritionAnswer(w, r, status, out, err)

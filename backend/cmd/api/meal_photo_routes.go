@@ -10,7 +10,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/flags"
 	"github.com/timkrebs/ryft/internal/gate"
 	"github.com/timkrebs/ryft/internal/httpx"
@@ -148,6 +147,11 @@ func (h *handler) confirmRecognition(w http.ResponseWriter, r *http.Request) {
 		httpx.NotFound(w, r)
 		return
 	}
+	// Saving a meal is a diary write: the policy in force must name the diary (D433).
+	if !model.NamesFoodDiary(h.beta.PrivacyPolicyVersion) || !gate.Consented(h.beta, u) {
+		h.healthConsentRequired(w, r)
+		return
+	}
 	id, ok := recognitionID(w, r)
 	if !ok {
 		return
@@ -161,11 +165,8 @@ func (h *handler) confirmRecognition(w http.ResponseWriter, r *http.Request) {
 		h.photoError(w, r, nutrition.ErrInvalid)
 		return
 	}
-	var health func(pgx.Tx) error
-	if h.beta.Consent == config.ModeOn || h.beta.Consent == config.ModeWarn {
-		health = func(tx pgx.Tx) error {
-			return store.RequireRecognitionHealth(ctx, tx, u.ID, h.beta.PrivacyPolicyVersion)
-		}
+	health := func(tx pgx.Tx) error {
+		return store.RequireDiaryGrant(ctx, tx, u.ID, u.Consent)
 	}
 	policy := h.photoPolicy()
 	meal, created, err := h.st.ConfirmRecognitionItems(ctx, u.ID, id, body, time.Now(), health, &policy)

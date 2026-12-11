@@ -56,7 +56,7 @@ func TestBetaFlagsKeepWithdrawalAndErasure(t *testing.T) {
 			assertCount(1, aiConsent, "declined")
 
 			energy := 200.
-			food, err := rig.st.CreateCustomFood(ctx, user, model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Erasure fixture",
+			food, err := rig.st.CreateCustomFood(ctx, user, currentGrant(t, rig.st, user), model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Erasure fixture",
 				Nutrients: []model.FoodNutrientWrite{{Code: "energy_kcal", Amount: &energy, Unit: "kcal", ReferenceAmount: 100, ReferenceUnit: "g"}}})
 			if err != nil {
 				t.Fatal(err)
@@ -80,7 +80,7 @@ func TestBetaFlagsKeepWithdrawalAndErasure(t *testing.T) {
 
 			seedMeal := func() uuid.UUID {
 				t.Helper()
-				meal, _, err := rig.st.CreateNutritionMeal(ctx, user, model.NutritionMealInput{ClientRequestID: uuid.New(),
+				meal, _, err := rig.st.CreateNutritionMeal(ctx, user, currentGrant(t, rig.st, user), model.NutritionMealInput{ClientRequestID: uuid.New(),
 					ConsumedAt: time.Now().UTC().Truncate(time.Second), Timezone: "UTC", MealType: "snack", InputMethod: "manual_entry",
 					Items: []model.NutritionMealItemInput{{FoodID: food.ID, Quantity: 100, Unit: "g"}}})
 				if err != nil {
@@ -92,7 +92,7 @@ func TestBetaFlagsKeepWithdrawalAndErasure(t *testing.T) {
 			meal := seedMeal()
 			erase(nutritionPrefix+"/meals/"+meal.String(), mealRows, meal)
 
-			if err := rig.st.PutFoodFavorite(ctx, user, food.ID); err != nil {
+			if err := rig.st.PutFoodFavorite(ctx, user, food.ID, currentGrant(t, rig.st, user)); err != nil {
 				t.Fatal(err)
 			}
 			erase(nutritionPrefix+"/foods/"+food.ID.String()+"/favorite", "SELECT count(*) FROM nutrition.food_favorites WHERE user_id=$1 AND food_id=$2", food.ID)

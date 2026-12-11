@@ -102,7 +102,7 @@ func coachBriefUnavailable(w http.ResponseWriter, r *http.Request, err error) {
 
 func (h *handler) coach() coach.Coach {
 	return coach.Coach{St: h.st, Policy: coach.Policy{
-		Version: h.beta.PrivacyPolicyVersion, NamesStatus: h.statusPolicy(), NamesLog: h.st.CoachDecisionNames,
+		Version: h.beta.PrivacyPolicyVersion, Pilot: h.st.PilotPolicy, NamesStatus: h.statusPolicy(), NamesLog: h.st.CoachDecisionNames,
 	}, Now: h.coachingNow}
 }
 

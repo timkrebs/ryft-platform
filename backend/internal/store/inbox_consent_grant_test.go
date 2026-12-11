@@ -173,7 +173,7 @@ func TestInboxRevisionSurvivesPolicyUpgrade(t *testing.T) {
 	u := newAccount(t, st)
 	connectAs(t, st, u, "p1")
 	id := admitSleep(t, st, pool, "n1")
-	if err := st.GrantConsent(ctx, u, "2026-11-28", nil); err != nil {
+	if err := st.GrantConsent(ctx, u, "2026-12-08", nil); err != nil {
 		t.Fatal(err)
 	}
 	if out := applySleep(t, st, u, id, "n1"); out != DirectApplied {
@@ -210,6 +210,44 @@ func TestInboxRowWithoutGrantKeepsTheTimeRule(t *testing.T) {
 			}
 			if out := applySleep(t, st, u, id, "n1"); out != want {
 				t.Fatalf("a row without a grant id, %s: %q, want %q", scenario, out, want)
+			}
+		})
+	}
+}
+
+func TestInboxRollbackChecksAdmittingPolicy(t *testing.T) {
+	for _, admission := range []string{"2026-12-17", "2026-12-08"} {
+		t.Run(admission, func(t *testing.T) {
+			st, pool := testStore(t)
+			ctx := t.Context()
+			u := newAccount(t, st)
+			connectAs(t, st, u, "p1")
+			if err := st.GrantConsent(ctx, u, admission, nil); err != nil {
+				t.Fatal(err)
+			}
+			// Model an older ingest replica writing the current grant id even under the narrower policy.
+			var id int64
+			if err := pool.QueryRow(ctx, `INSERT INTO provider_inbox
+				(provider, kind, record_id, user_id, payload, payload_sha256, consent_id)
+				SELECT 'fake','sleep','rollback',$1,'{}',sha256('{}'::bytea),id FROM (`+currentConsentSQL+`) g
+				RETURNING id`, u).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.GrantConsent(ctx, u, "2026-12-08", nil); err != nil {
+				t.Fatal(err)
+			}
+			want, wantState, wantCode, wantSegments := DirectApplied, "processed", "", 1
+			if admission == "2026-12-17" {
+				want, wantState, wantCode, wantSegments = DirectNoConsent, "dropped", "no_consent", 0
+			}
+			if got := applySleep(t, st, u, id, "rollback"); got != want {
+				t.Fatalf("apply outcome %q, want %q", got, want)
+			}
+			if state, code, payload := inboxEnd(t, pool, id); state != wantState || code != wantCode || payload {
+				t.Fatalf("inbox state=%q error=%q payload=%v", state, code, payload)
+			}
+			if n := countRows(t, pool, `SELECT count(*) FROM sleep_segments WHERE user_id=$1 AND origin='direct'`, u); n != wantSegments {
+				t.Fatalf("direct segments %d, want %d", n, wantSegments)
 			}
 		})
 	}

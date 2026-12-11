@@ -16,7 +16,7 @@ const maxGlucoseBatch = 500
 
 // PutNutritionGlucose stores a batch atomically, keyed by account and normalized timestamp.
 func (s *Store) PutNutritionGlucose(ctx context.Context, user uuid.UUID, grant *model.Consent, samples []model.NutritionGlucoseSample) error {
-	if grant == nil || !model.NamesNutritionPilot(grant.PolicyVersion) {
+	if grant == nil || !s.PilotPolicy.Names(grant.PolicyVersion) {
 		return ErrConsentRequired
 	}
 	if len(samples) == 0 || len(samples) > maxGlucoseBatch {
