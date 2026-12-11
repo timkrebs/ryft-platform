@@ -85,6 +85,7 @@ func TestRetainedN2RDoesNotChangeClosedPilotRecommendations(t *testing.T) {
 	user := rr.user()
 	rr.flags(nil, []uuid.UUID{user})
 	setTodayFlag(t, rr.st, true, user)
+	setStrainTargetFlag(t, rr.st, user)
 	day := rr.now.Format(time.DateOnly)
 	var original model.RecoveryCheckin
 	rr.call(user, http.MethodPut, checkins+day, night(day, 6, 6), http.StatusOK, &original)

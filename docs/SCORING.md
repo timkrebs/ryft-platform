@@ -1345,7 +1345,7 @@ older 21 days give chronic 40.6 / 4 = 10.15 → **10.2**, band 8.2–13.3, ratio
 
 ## Strain target (M3; D331, served behind the flag)
 
-`DailyScore.strain_target` for day D (API.md → **Today: strain target, sleep regularity, status**). A pure function
+`DailyScore.strain_target` is served for day D while `today.strain_target` is on for the account (D433, API.md → **Today: strain target, sleep regularity, status**). A pure function
 of D's recovery and the `training_load` of **D − 1**, computed on read; no stored number moves and the model
 version stays. It reuses the Fitness load (above) instead of a second load model: no 42-day/7-day
 fitness-fatigue model (D331 says why).
