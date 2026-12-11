@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 
 test.use({ javaScriptEnabled: false, reducedMotion: 'reduce' });
 
@@ -13,7 +13,7 @@ test('each app view shows its local media with reduced motion and no scripting',
     await expect
       .poll(() => image.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
       .toBe(true);
-    await expect(page.locator('.app-cards:visible .gallery-frame > :is(img, picture)')).toHaveCSS(
+    await expect(page.locator('.app-cards:visible .gallery-frame a > :is(img, picture)')).toHaveCSS(
       'animation-name',
       'none',
     );
@@ -36,6 +36,71 @@ test('the opening photograph and gallery enlargement are usable without scripts'
     await dialog.getByRole('button', { name: 'Close image' }).click();
     await expect(dialog).toBeHidden();
   }
+});
+
+async function checkFullSizeLinks(page: Page, fallback: boolean) {
+  // Serve the test stylesheet from the same origin to honour the site's style-src policy.
+  const sheet = '/test/gallery-fallback.css';
+  if (fallback) {
+    await page.route(sheet, (route) =>
+      route.fulfill({
+        contentType: 'text/css',
+        body: '.gallery-frame .enlarge { display: none !important }',
+      }),
+    );
+  }
+  for (const [view, path] of [
+    ['Journal', '/art/journal.webp'],
+    ['Training', '/screenshots/train-session-dark.png'],
+    ['Insights', '/screenshots/insights-cards-dark.png'],
+  ]) {
+    await page.goto('/#features');
+    if (fallback) await page.addStyleTag({ url: sheet });
+    await page.getByRole('group', { name: 'Explore app views' }).getByText(view, { exact: true }).click();
+    const frame = page.locator('.app-cards:visible .gallery-frame');
+    const enlarge = frame.locator('.enlarge');
+    if (fallback) await expect(enlarge).toBeHidden();
+    else await expect(enlarge).toBeVisible();
+
+    const link = frame.getByRole('link');
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute('href', path);
+    expect(await link.getAttribute('target')).toBeNull();
+    const alt = await link.locator('img').getAttribute('alt');
+    expect(alt).toBeTruthy();
+    await expect(link).toHaveAccessibleName(`${alt} (full-size image)`);
+    const bounds = await link.boundingBox();
+    expect(bounds?.width).toBeGreaterThanOrEqual(44);
+    expect(bounds?.height).toBeGreaterThanOrEqual(44);
+    await link.focus();
+    await expect(link).toBeFocused();
+    const [response] = await Promise.all([
+      page.waitForResponse(
+        (response) => response.request().isNavigationRequest() && new URL(response.url()).pathname === path,
+      ),
+      page.keyboard.press('Enter'),
+    ]);
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toMatch(/^image\//);
+    await expect(page).toHaveURL(new URL(path, response.url()).href);
+  }
+}
+
+test.describe('full-size gallery links', () => {
+  test.use({ javaScriptEnabled: false });
+
+  test('gallery image links open in the same tab with commandfor', async ({ page }) => {
+    await checkFullSizeLinks(page, false);
+  });
+});
+
+test.describe('a browser without commandfor', () => {
+  // Let addStyleTag receive its load event. Hosting still blocks public page scripts via CSP.
+  test.use({ javaScriptEnabled: true });
+
+  test('gallery image links open in the same tab without commandfor', async ({ page }) => {
+    await checkFullSizeLinks(page, true);
+  });
 });
 
 test('keyboard focus stays visible while a gallery image is enlarged', async ({ page }) => {

@@ -1,13 +1,19 @@
-import { Screenshot } from '@/components/Screenshot';
+import { Screenshot, screenshotPath, type ShotId } from '@/components/Screenshot';
 
 export type GalleryView = 'Journal' | 'Training' | 'Insights';
+
+const journalPath = '/art/journal.webp';
+const shotIds = { Training: 'train-session', Insights: 'insights-cards' } satisfies Record<
+  Exclude<GalleryView, 'Journal'>,
+  ShotId
+>;
 
 function Capture({ name, enlarged = false }: { name: GalleryView; enlarged?: boolean }) {
   if (name === 'Journal') {
     return (
       // eslint-disable-next-line @next/next/no-img-element -- Pre-encoded local WebP in a static export.
       <img
-        src="/art/journal.webp"
+        src={journalPath}
         alt="An open graph-paper notebook and a coffee in morning light."
         width={880}
         height={880}
@@ -18,7 +24,7 @@ function Capture({ name, enlarged = false }: { name: GalleryView; enlarged?: boo
   }
   return (
     <Screenshot
-      id={name === 'Training' ? 'train-session' : 'insights-cards'}
+      id={shotIds[name]}
       alt={name === 'Training' ? 'A strength session in the ryft app.' : 'Insight cards in the ryft app.'}
       sizes={enlarged ? '(max-width: 760px) 90vw, 600px' : '(max-width: 760px) 76vw, 29vw'}
     />
@@ -29,7 +35,10 @@ export function GalleryImage({ name }: { name: GalleryView }) {
   const id = 'enlarged-' + name.toLowerCase();
   return (
     <figure className="gallery-frame">
-      <Capture name={name} />
+      <a href={name === 'Journal' ? journalPath : screenshotPath(shotIds[name])}>
+        <Capture name={name} />
+        <span className="visually-hidden"> (full-size image)</span>
+      </a>
       <button
         className="enlarge"
         type="button"

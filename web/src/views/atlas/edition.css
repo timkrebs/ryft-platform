@@ -214,7 +214,8 @@
   text-indent: 0;
   text-wrap: pretty;
 }
-/* The complete photograph opens the detail. The corner control makes the action discoverable. */
+/* The complete photograph opens the detail. The corner control makes the action discoverable.
+   Where the gate below is false, the image's own link to the full-size file is the control. */
 .gallery-frame .enlarge {
   display: none;
   position: absolute;
@@ -250,7 +251,8 @@
   height: clamp(18px, 3.8vw, 64px);
   pointer-events: none;
 }
-@supports selector(:open) {
+/* Together these features require Chrome 135, Firefox ~148 or Safari 26.5, all with commandfor. */
+@supports selector(:open) and (clip-path: shape(from 0 0, line to 100% 0, line to 100% 100%, close)) {
   .gallery-frame .enlarge {
     display: grid;
   }

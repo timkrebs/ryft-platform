@@ -1,3 +1,5 @@
+@import '../../styles/visually-hidden.css';
+
 /* The isometric field sets the visual language for the editorial spreads below. */
 
 .gallery-frame {
@@ -10,7 +12,14 @@
   background: var(--dots), var(--atlas-floor-sand);
 }
 
-.gallery-frame > img {
+.gallery-frame > a {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.gallery-frame > a > img {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -109,7 +118,7 @@
         transform: scaleY(0);
       }
     }
-    .gallery-frame > img,
+    .gallery-frame > a > img,
     .gallery-frame picture {
       animation: photo-travel 1s linear both;
       animation-timeline: --gallery;

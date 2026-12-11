@@ -1,3 +1,5 @@
+@import './visually-hidden.css';
+
 /* Global styles. Every colour, radius, size and duration is a token from tokens.css
    (generated from the app); this file only decides where they go. */
 
@@ -140,18 +142,6 @@ hr {
 
 [hidden] {
   display: none !important;
-}
-
-.visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: -1px;
-  padding: 0;
-  overflow: hidden;
-  clip: rect(0 0 0 0);
-  white-space: nowrap;
-  border: 0;
 }
 
 .skip-link {

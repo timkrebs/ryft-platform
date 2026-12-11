@@ -4,6 +4,10 @@ import styles from './Screenshot.module.css';
 
 export type ShotId = keyof typeof shots;
 
+export function screenshotPath(id: ShotId) {
+  return `/screenshots/${id}-dark.png`;
+}
+
 type Props = {
   id: ShotId;
   /** What the screenshot shows, for screen readers. */
@@ -25,7 +29,7 @@ export function Screenshot({ id, alt, sizes, priority = false, className }: Prop
   // next/image for the <img> attributes (dimensions, loading, decoding, priority); the
   // sizes are pre-generated, so it runs unoptimized. Its inline style is dropped (CSP).
   const { props } = getImageProps({
-    src: `/screenshots/${id}-dark.png`,
+    src: screenshotPath(id),
     width: shot.width,
     height: shot.height,
     alt,

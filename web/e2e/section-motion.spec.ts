@@ -102,3 +102,52 @@ test('section headings and score choices stay fully opaque throughout their entr
       .toBeNull();
   }
 });
+
+test('hero title and actions stay fully opaque mid-entrance', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.goto('/');
+  const { titleAnimated, actionsAnimated, result } = await page.evaluate(() => {
+    // Restart the cover's CSS animations even if the page took longer to load than the entrance.
+    const cover = document.querySelector<HTMLElement>('.opening .cover')!;
+    cover.style.display = 'none';
+    void cover.offsetHeight;
+    cover.style.removeProperty('display');
+
+    const targets = document.querySelectorAll(
+      '.cover h1 span, .opening .cover .actions, .opening .cover .actions > *',
+    );
+    const nodes = new Set<Element>();
+    for (const target of targets) {
+      for (let node: Element | null = target; node; node = node.parentElement) nodes.add(node);
+    }
+    let titleAnimated = false;
+    let actionsAnimated = false;
+    for (const node of nodes) {
+      for (const animation of node.getAnimations()) {
+        titleAnimated ||= node.matches('.cover h1 span');
+        actionsAnimated ||= node.matches('.opening .cover .actions');
+        animation.pause();
+        if (animation.timeline instanceof DocumentTimeline) {
+          const timing = animation.effect!.getComputedTiming();
+          animation.currentTime = Number(timing.delay) + 0.4 * Number(timing.activeDuration);
+        } else {
+          animation.currentTime = CSS.percent(40);
+        }
+      }
+    }
+    for (const node of nodes) {
+      const opacity = getComputedStyle(node).opacity;
+      if (Number(opacity) < 1) {
+        return {
+          titleAnimated,
+          actionsAnimated,
+          result: { element: [node.tagName, ...node.classList].join('.'), opacity },
+        };
+      }
+    }
+    return { titleAnimated, actionsAnimated, result: null };
+  });
+  expect(titleAnimated, 'title span animation').toBe(true);
+  expect(actionsAnimated, 'actions animation').toBe(true);
+  expect(result).toBeNull();
+});
