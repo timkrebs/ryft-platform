@@ -229,3 +229,94 @@ describe('legal content', () => {
     }
   }
 });
+
+describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
+  const en = locale === 'en';
+  const company = 'RYFT Lab UG (haftungsbeschränkt)';
+  const { content: draft } = read(locale, 'privacy/2026-12-17.mdx');
+  const section = (body: string, number: number) => body.split(`\n## ${number}. `)[1].split('\n## ')[0];
+
+  it('identifies the provider and credits the photographs in the December 11 imprint', () => {
+    const { content, data } = read(locale, 'impressum.mdx');
+    expect(data.version).toBe('2026-12-11');
+    for (const detail of [
+      company,
+      'Feldwieser Straße 52',
+      '83236 Übersee',
+      'Tim Krebs',
+      'Amtsgericht Traunstein',
+      '+49 151 45053771',
+      en
+        ? 'The photographs on this website are generated with AI and show no real people.'
+        : 'Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen.',
+    ]) {
+      expect(content).toContain(detail);
+    }
+    expect(content.match(/TODO\(user\): HRB-Nummer aus dem Registerauszug/g)).toHaveLength(1);
+    expect(content).not.toContain(en ? 'on request' : 'auf Anfrage');
+  });
+
+  it('names the controller and discloses the absence of a data protection officer', () => {
+    const controller = section(draft, 1);
+    expect(controller).toContain(company);
+    expect(controller).toContain(
+      en ? 'Data protection officer: none is designated.' : 'Ein Datenschutzbeauftragter ist nicht benannt.',
+    );
+  });
+
+  it('keeps the December 8 controller reference pointing to the imprint', () => {
+    const { content } = read(locale, 'privacy/2026-12-08.mdx');
+    expect(section(content, 1)).toContain('impressum');
+    expect(content).not.toContain('RYFT Lab UG');
+  });
+
+  const bullets = section(draft, 6)
+    .split('\n')
+    .filter((line) => line.startsWith('- '));
+  const signIn = en ? 'Google, for Sign in with Google:' : 'Google für „Mit Google anmelden“:';
+  it.each(['Google Cloud', 'Firebase Hosting', signIn, 'Microsoft', 'Apple:'])(
+    'describes the US transfer and adequacy decision for %s',
+    (provider) => {
+      const bullet = bullets.find((line) => line.includes(`**${provider}**`));
+      expect(bullet).toContain('USA');
+      expect(bullet).toContain('Data Privacy Framework');
+      expect(bullet).toContain('Art. 45');
+      if (provider === 'Firebase Hosting' || provider === 'Microsoft') {
+        expect(bullet).toContain(en ? "on RYFT's behalf" : 'in RYFTs Auftrag');
+      }
+      if (provider === signIn || provider === 'Apple:') {
+        const recipient = provider === signIn ? 'Google' : 'Apple';
+        expect(bullet).toContain(en ? `transfer to ${recipient}` : `Übermittlung an ${recipient}`);
+        const positiveClaim = en
+          ? /(?<!not )(?<!not processing )on RYFT's behalf/i
+          : /(?<!nicht )(?<!keine Verarbeitung )im Auftrag von RYFT|in RYFTs Auftrag/i;
+        expect(bullet).not.toMatch(positiveClaim);
+      }
+    },
+  );
+
+  it('highlights the right to object and identifies the supervisory authority', () => {
+    const rights = section(draft, 9);
+    const objection = rights.split('\n\n').find((p) => p.startsWith('**') && p.includes('Art. 21'));
+    expect(objection).toMatch(/\*\*$/);
+    expect(objection).toContain('Art. 6');
+    expect(objection).toContain(en ? 'direct marketing' : 'Direktwerbung');
+    for (const phrase of [
+      'BayLDA',
+      'Promenade 18, 91522 Ansbach',
+      'Art. 19',
+      en ? 'where you live or work' : 'in dem du lebst oder arbeitest',
+    ]) {
+      expect(rights).toContain(phrase);
+    }
+  });
+
+  it('records both rights in the December 17 change note', () => {
+    const prefix = en ? 'Changed in the version of 2026-12-17' : 'Geändert in der Fassung vom 2026-12-17';
+    const note = section(draft, 13)
+      .split('\n\n')
+      .find((p) => p.startsWith(prefix));
+    expect(note).toContain('Art. 19');
+    expect(note).toContain('Art. 21');
+  });
+});
