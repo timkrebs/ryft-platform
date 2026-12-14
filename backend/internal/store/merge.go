@@ -231,14 +231,12 @@ func (m merger) moveStatusPeriods(namesStatus func(string) bool) (MergeTable, er
 
 // columns lists a table's columns in order, for copies that change user_id.
 func (m merger) columns(table string) ([]string, error) {
-	quoted, err := quoteTable(table)
-	if err != nil {
+	if _, err := quoteTable(table); err != nil {
 		return nil, err
 	}
-	// The name stays a bound parameter; regclass parses the quoted form and
-	// resolves it through search_path, like the statements that use it.
+	// The name stays a bound parameter; regclass parses the quoted public.table form.
 	rows, err := m.tx.Query(m.ctx, `SELECT attname::text FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0
-		AND NOT attisdropped ORDER BY attnum`, quoted)
+		AND NOT attisdropped ORDER BY attnum`, pgx.Identifier{"public", table}.Sanitize())
 	if err != nil {
 		return nil, fmt.Errorf("columns of %s: %w", table, err)
 	}
