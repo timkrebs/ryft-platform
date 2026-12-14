@@ -106,10 +106,15 @@ func visibleExercises(ctx context.Context, q querier, userID uuid.UUID, ids []uu
 }
 
 // owner reads who owns an exercise or plan row: (nil, true) for a built-in,
-// (&id, true) for a user's, (nil, false) when there is none.
+// (&id, true) for a user's, (nil, false) when there is none. table must be in
+// dynamicTables; any other name is an error before a query runs.
 func owner(ctx context.Context, tx pgx.Tx, table string, id uuid.UUID) (*uuid.UUID, bool, error) {
+	quoted, err := quoteTable(table)
+	if err != nil {
+		return nil, false, err
+	}
 	var u *uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT user_id FROM `+table+` WHERE id = $1 FOR UPDATE`, id).Scan(&u)
+	err = tx.QueryRow(ctx, `SELECT user_id FROM `+quoted+` WHERE id = $1 FOR UPDATE`, id).Scan(&u)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, false, nil
 	}
