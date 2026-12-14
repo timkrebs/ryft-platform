@@ -1,8 +1,9 @@
 import temml from 'temml';
 
 // Every option is spelled out, so the safe ones stay set when temml's defaults change.
-// trust: false refuses the commands that write HTML attributes (\class, \id, \style, \data,
-// \includegraphics); strict: true also refuses the commands outside standard LaTeX.
+// trust: false refuses the commands that write arbitrary attributes (\class, \id, \style, \data,
+// \includegraphics); strict: true also refuses the commands outside standard LaTeX. \label,
+// \tag and \ref remain: they write sanitised ids and in-page #links only.
 const options = Object.freeze({
   displayMode: true,
   annotate: true,

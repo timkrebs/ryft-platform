@@ -6,8 +6,8 @@ import { renderFormula } from '../src/lib/mathml.mjs';
 
 // renderFormula's output goes into the page unescaped (dangerouslySetInnerHTML). Its input is
 // the TeX of the science content, written in the repository and rendered at build time. These
-// tests pin both halves: whatever TeX it gets yields MathML only, and only the content files
-// feed it.
+// tests pin both halves: whatever TeX it gets yields inert MathML (no script, no event handler,
+// no link off the page), and only the content files feed it.
 
 const literal = /<Formula\s+tex=\{String\.raw`([^`]*)`\}\s*\/>/g;
 const sciences = readdirSync('content/science').filter((file) => file.endsWith('.mdx'));
@@ -23,16 +23,36 @@ function tryRender(tex: string): string | null {
   }
 }
 
-// Every element is MathML, and no attribute can run code or load anything. The TeX source is
-// echoed as text in the annotation, where it is escaped: the checks read tags, not text.
+// Every element is MathML (or the in-page link \ref writes), and no attribute can run code or
+// load anything. The TeX source is echoed as text in the annotation, where it is escaped: the
+// checks read tags, not text. A tag runs to the first `>` outside quotes; an attribute is any
+// name before `=`, with or without whitespace or `/` in front of it.
+const tags = /<\/?([^\s/>"'=]+)((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+const attributes = /([^\s/>"'=]+)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/g;
 function expectInertMathML(html: string) {
   expect(html).not.toMatch(/<script/i);
-  for (const [tag, name, attrs] of html.matchAll(/<\/?([\w:-]+)([^>]*)>/g)) {
-    expect(name, tag).toMatch(/^(?:m[a-z]+|semantics|annotation(?:-xml)?)$/);
-    expect(attrs, tag).not.toMatch(/javascript:/i);
-    expect(attrs, tag).not.toMatch(/(?:^|\s)(?:on[\w-]*|href|xlink:href|src|style)\s*=/i);
+  for (const [tag, name, attrs] of html.matchAll(tags)) {
+    expect(name, tag).toMatch(/^(?:m[a-z]+|semantics|annotation|a)$/);
+    expect(name, tag).not.toMatch(/^(?:maction|mglyph)$/);
+    for (const [, attr, value] of attrs.matchAll(attributes)) {
+      expect(attr, tag).not.toMatch(/^(?:on.*|src|style|xlink:href|formaction|action)$/i);
+      expect(value, tag).not.toMatch(/javascript:|data:|vbscript:/i);
+      if (/^href$/i.test(attr)) expect(value, tag).toMatch(/^["']?#/);
+    }
   }
 }
+
+it.each([
+  '<mi/onclick=alert(1)>x</mi>',
+  '<mi title=">" ONCLICK="alert(1)">x</mi>',
+  '<a href="javascript:alert(1)">x</a>',
+  '<a href="https://example.com">x</a>',
+  '<mglyph src="x"/>',
+  '<img src=x>',
+  '<script>alert(1)</script>',
+])('the inert check rejects %s', (html) => {
+  expect(() => expectInertMathML(html)).toThrow();
+});
 
 describe('renderFormula with hostile TeX', () => {
   const hostile = [
@@ -49,6 +69,8 @@ describe('renderFormula with hostile TeX', () => {
     String.raw`\text{<img src=x onerror=alert(1)>}`,
     String.raw`\text{" onerror="alert(1)}`,
     String.raw`\mathrm{</math><script>alert(1)</script>}`,
+    String.raw`x \label{javascript:alert(1)} \ref{javascript:alert(1)}`,
+    String.raw`x \tag{" onclick="alert(1)} \eqref{x" onclick="alert(1)}`,
   ];
 
   it.each(hostile)('throws or renders inert MathML for %s', (tex) => {
@@ -86,20 +108,23 @@ describe('the science formulas', () => {
     ).toBe('749429dc9660def309ec69a2e9137dce12927720196d8804056f786603740763');
   });
 
+  const sources = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true, recursive: true })
+      .filter((entry) => entry.isFile() && /\.(?:[cm]?[jt]sx?|mdx?)$/.test(entry.name))
+      .map((entry) => join(entry.parentPath, entry.name));
+
   it('come from string literals in the content files only', () => {
-    for (const file of sciences) {
-      const mdx = readFileSync(join('content/science', file), 'utf8');
+    for (const file of sources('content')) {
+      const mdx = readFileSync(file, 'utf8');
       expect(mdx.match(/<Formula\b/g)?.length ?? 0, file).toBe([...mdx.matchAll(literal)].length);
     }
   });
 
   it('has no callers beyond the two content renderers', () => {
-    const callers = (dir: string): string[] =>
-      readdirSync(dir, { withFileTypes: true, recursive: true })
-        .filter((entry) => entry.isFile() && /\.(?:[cm]?[jt]sx?|mdx)$/.test(entry.name))
-        .map((entry) => join(entry.parentPath, entry.name))
-        .filter((file) => /renderFormula|mathml\.mjs/.test(readFileSync(file, 'utf8')));
-    expect([...callers('src'), ...callers('scripts')].sort()).toEqual([
+    const callers = ['src', 'scripts', 'science-docs', 'content']
+      .flatMap(sources)
+      .filter((file) => /renderFormula|lib\/mathml/.test(readFileSync(file, 'utf8')));
+    expect(callers.sort()).toEqual([
       'scripts/science-docs.mjs',
       'src/components/prose.tsx',
       'src/lib/mathml.mjs',
