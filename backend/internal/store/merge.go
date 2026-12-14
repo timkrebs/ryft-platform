@@ -150,7 +150,11 @@ func (s *Store) mergeUsers(ctx context.Context, from, to uuid.UUID, dryRun bool,
 func lockFromRows(ctx context.Context, tx pgx.Tx, from uuid.UUID) error {
 	// Parents before children, as the saves take them.
 	for _, table := range []string{"sessions", "session_exercises", "session_sets", "journal_days", "journal_entries"} {
-		if _, err := tx.Exec(ctx, `SELECT 1 FROM `+table+` WHERE user_id = $1 FOR UPDATE`, from); err != nil {
+		quoted, err := quoteTable(table)
+		if err != nil {
+			return fmt.Errorf("lock %s: %w", table, err)
+		}
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM `+quoted+` WHERE user_id = $1 FOR UPDATE`, from); err != nil {
 			return fmt.Errorf("lock %s: %w", table, err)
 		}
 	}
@@ -189,14 +193,19 @@ func (m merger) exec(q string, args ...any) (int64, error) {
 }
 
 // move updates from's rows to to where keep (a condition on the row s) holds,
-// and counts the rest as dropped.
+// and counts the rest as dropped. table must be in dynamicTables. keep is a
+// trusted SQL fragment from code, with $n placeholders; never pass request data.
 func (m merger) move(table, keep, rule string) (MergeTable, error) {
 	t := MergeTable{Table: table, Rule: rule}
-	total, err := m.count(`SELECT count(*) FROM `+table+` WHERE user_id = $1`, m.from)
+	quoted, err := quoteTable(table)
+	if err != nil {
+		return t, err
+	}
+	total, err := m.count(`SELECT count(*) FROM `+quoted+` WHERE user_id = $1`, m.from)
 	if err != nil {
 		return t, fmt.Errorf("%s: %w", table, err)
 	}
-	if t.Moved, err = m.exec(`UPDATE `+table+` s SET user_id = $2 WHERE s.user_id = $1 AND `+keep, m.from, m.to); err != nil {
+	if t.Moved, err = m.exec(`UPDATE `+quoted+` s SET user_id = $2 WHERE s.user_id = $1 AND `+keep, m.from, m.to); err != nil {
 		return t, fmt.Errorf("%s: %w", table, err)
 	}
 	t.Dropped = total - t.Moved
@@ -222,8 +231,14 @@ func (m merger) moveStatusPeriods(namesStatus func(string) bool) (MergeTable, er
 
 // columns lists a table's columns in order, for copies that change user_id.
 func (m merger) columns(table string) ([]string, error) {
+	quoted, err := quoteTable(table)
+	if err != nil {
+		return nil, err
+	}
+	// The name stays a bound parameter; regclass parses the quoted form and
+	// resolves it through search_path, like the statements that use it.
 	rows, err := m.tx.Query(m.ctx, `SELECT attname::text FROM pg_attribute WHERE attrelid = $1::regclass AND attnum > 0
-		AND NOT attisdropped ORDER BY attnum`, "public."+table)
+		AND NOT attisdropped ORDER BY attnum`, quoted)
 	if err != nil {
 		return nil, fmt.Errorf("columns of %s: %w", table, err)
 	}
@@ -237,21 +252,28 @@ func (m merger) columns(table string) ([]string, error) {
 // copyRows inserts copies of from's rows (where where holds on s) as to's.
 // Used where children reference a parent by (user_id, id): a parent's user_id
 // cannot change under its children, so both are copied and from's originals go
-// with the account.
+// with the account. table must be in dynamicTables. where is a trusted SQL
+// fragment from code, with $n placeholders; never pass request data.
 func (m merger) copyRows(table, where string, args ...any) (int64, error) {
+	quoted, err := quoteTable(table)
+	if err != nil {
+		return 0, err
+	}
 	cols, err := m.columns(table)
 	if err != nil {
 		return 0, err
 	}
+	insert := make([]string, len(cols))
 	sel := make([]string, len(cols))
 	for k, c := range cols {
-		sel[k] = "s." + c
+		insert[k] = quoteIdent(c)
+		sel[k] = "s." + quoteIdent(c)
 		if c == "user_id" {
 			sel[k] = "$2::uuid"
 		}
 	}
-	return m.exec(`INSERT INTO `+table+` (`+strings.Join(cols, ", ")+`) SELECT `+strings.Join(sel, ", ")+
-		` FROM `+table+` s WHERE s.user_id = $1 AND `+where, append([]any{m.from, m.to}, args...)...)
+	return m.exec(`INSERT INTO `+quoted+` (`+strings.Join(insert, ", ")+`) SELECT `+strings.Join(sel, ", ")+
+		` FROM `+quoted+` s WHERE s.user_id = $1 AND `+where, append([]any{m.from, m.to}, args...)...)
 }
 
 // ids collects one uuid column of from's rows, before a copy changes the picture.
@@ -298,7 +320,7 @@ func (m merger) run(res *MergeResult, namesStatus, namesLog func(string) bool) e
 		"nutrition_recognition_drafts", "nutrition_recognition_quota", "nutrition_recognition_usage", "nutrition_recognition_memory",
 		"nutrition_recognition_correction_contributors",
 	} {
-		n, err := m.count(`SELECT count(*) FROM `+table+` WHERE user_id=$1`, m.from)
+		n, err := m.count(`SELECT count(*) FROM `+quoteIdent(table)+` WHERE user_id=$1`, m.from)
 		if err != nil {
 			return err
 		}
@@ -321,7 +343,7 @@ func (m merger) run(res *MergeResult, namesStatus, namesLog func(string) bool) e
 	// destination row or marker of the same kind wins. An id can be folded
 	// first and explicitly deleted later, so preserve both marker kinds.
 	for _, table := range []string{"workout_folds", "workout_deletions"} {
-		if err := add(m.move(table, `NOT EXISTS (SELECT 1 FROM `+table+` t WHERE t.user_id = $2 AND t.id = s.id)
+		if err := add(m.move(table, `NOT EXISTS (SELECT 1 FROM `+quoteIdent(table)+` t WHERE t.user_id = $2 AND t.id = s.id)
 			AND NOT EXISTS (SELECT 1 FROM workouts t WHERE t.user_id = $2 AND t.id = s.id)`,
 			"same workout id: destination workout or matching marker kept")); err != nil {
 			return err
@@ -394,7 +416,7 @@ func (m merger) run(res *MergeResult, namesStatus, namesLog func(string) bool) e
 	// account, deleted, never moved. A token minted for from names from and is refused for to; the app
 	// attests again under to.
 	for _, table := range []string{"app_attest_keys", "app_attest_challenges"} {
-		n, err := m.exec(`DELETE FROM `+table+` WHERE user_id = $1`, m.from)
+		n, err := m.exec(`DELETE FROM `+quoteIdent(table)+` WHERE user_id = $1`, m.from)
 		if err != nil {
 			return fmt.Errorf("%s: %w", table, err)
 		}
@@ -641,7 +663,7 @@ func (m merger) moveCoachLog(result *MergeResult, namesLog func(string) bool) er
 	result.Tables = append(result.Tables, MergeTable{Table: "coach_decisions", Moved: moved, Dropped: total - moved,
 		Rule: "destination consent required; same day: destination kept"})
 	for _, table := range []string{"coach_decision_pending", "coach_decision_due"} {
-		n, err := m.exec("DELETE FROM "+table+" WHERE user_id=$1", m.from)
+		n, err := m.exec("DELETE FROM "+quoteIdent(table)+" WHERE user_id=$1", m.from)
 		if err != nil {
 			return err
 		}
