@@ -10,6 +10,11 @@
       "nullable": true,
       "type": "string"
     },
+    "goal_detail": {
+      "description": "absent keeps, null clears",
+      "nullable": true,
+      "type": "string"
+    },
     "max_hr": {
       "nullable": true,
       "type": "integer"
