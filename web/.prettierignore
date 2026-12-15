@@ -13,6 +13,8 @@ playwright-report
 .lighthouseci
 .cache
 CLAUDE_PROMPT.md
+# Design packages are committed as delivered (web D33)
+docs/work
 *.md
 *.mdx
 src/styles/swatches.css
