@@ -917,3 +917,59 @@ A push skips the site deploy when `web/` is unchanged. The docs site's previous 
 unlinked and no longer checked live; to take it down the owner runs
 `firebase hosting:disable --site ryftlab-docs --project ryftlab-site` (the next deploy with the switch on
 puts it back).
+
+## D33 — The site in the Direction design (2026-12-15; replaces D30 and D31 at the switch)
+
+The owner asked on 2026-12-15 for the whole public site to be rebuilt in the Direction design of the new app,
+with the motion the owner approved. The spec is the package in `docs/work/2026-12-15-direction-web/`
+(`owner-prompt.md` is the owner's text, `handover.md` the design handover, `copy-landing.md` the landing copy,
+`reference/` the target pages at 1440 and 390 wide, `images/` the app pictures, `wordmark.svg`, `icons.json`).
+The Figma file is `MAChpyOXAIV6loMbRtzZx4`, page `RYFT · Direction · Web`; it is read, never written.
+
+**What it replaces.** At the switch (the last PR, after the owner's explicit go) the Direction pages replace
+the Signal Atlas homepage (D30) and the public document layout (D31). Until then D30 and D31 stay in force for
+the live paths, and so do the "Homepage" section and the "public pages use the shared fixed paper palette"
+sentence of `web/CLAUDE.md`; the switch PR rewrites both. `/admin` is not part of this design and does not change.
+
+**The owner's four decisions.**
+1. **The name** is "RYFT" in capitals in every public string, title, description, social image and manifest,
+   with the app's wordmark (`wordmark.svg`) in place of the lower-case name and the pixel R. Code identifiers,
+   URLs, file names and the brand denylist do not change.
+2. **App pictures** are the images in `images/` (Today, Sleep, Health, the Train card), not HTML rebuilds.
+   The Journal panel, the Trends panel, the score rings and every bar are HTML and SVG, because they animate.
+3. **The whole site moves together.** The old site stays live until the switch.
+4. **Motion** is the choreography in `handover.md` → Motion, as in the two scroll films, in CSS only.
+
+**The preview path.** The site had no way to stage unreleased pages (`scripts/preview.mjs` is a local server
+for `out/`, not a staging path), so the new pages are built under `/preview/…` until the switch: `noindex`,
+absent from the sitemap and from `robots.txt`, linked from nowhere but each other, served under the same
+marketing CSP (`script-src 'none'`), and covered by the same brand, link, Lighthouse and no-script checks as
+the live pages. A merge deploys them, so they are reachable by URL before the switch; they carry nothing that
+is not public already (the site's own copy, sample data, the legal texts in force). The switch moves the routes
+to the real paths and removes `/preview/`.
+
+**The web type scale.** `handover.md` → Tokens and type (Display, H2, H3, Score, Lead, Body, Button and the
+others, at desktop and mobile sizes) has no counterpart in the app: the app's type scale is for a phone. It
+lives in one hand-written web file, next to the generated tokens, and nowhere else. That file holds sizes,
+line heights, weights and tracking only: no colour, and no label's case or tracking that the app does define.
+This amends the "type scale" part of `web/CLAUDE.md`'s rule "Tokens come from the app" for the Direction pages.
+
+**Colours come from the app.** The Direction colours are the app's `Ryft/Direction/Design/` on the app's main.
+The pin in `web/.app-ref` predates that folder: the pin moves in its own PR, then `scripts/tokens.mjs`
+generates the Direction values next to the existing ones. No colour is typed by hand.
+
+**Typeface.** The new pages use the system font stack and add no font file (the app's Direction layer uses the
+system typeface; Figma shows Inter as a stand-in). Satoshi stays until the switch; the switch PR lists what its
+removal changes (the font script, the licences page, the tests) and asks the owner first.
+
+**Order.** One PR per step, each green before the next: this decision and the package; the pin, then the
+tokens; the shell and parts; the landing page still, then its motion; Beta; Science; the documents and Support;
+FAQ, Open in RYFT, Sticker and the 404 page; the switch.
+
+**Open, for the owner before the motion step.** The site's motion tokens come from the app (`--motion-quick`
+250 ms, `--motion-standard` 400 ms, `--motion-slow` 600 ms), while the films use 0.5 to 1.2 s and one easing
+curve (`handover.md` → Open points, 2). Either the app gains these values, or the scroll-driven ranges carry
+the film's timings (a scroll range has no duration; only the load animations in the hero have one).
+
+Would change if the owner drops a step, moves the switch, or the app's Direction design moves (the pin and
+the tokens move together, in their own PR).
