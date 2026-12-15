@@ -1034,3 +1034,42 @@ one mobile value for the three body sizes (15 / 22) is read as all three.
 
 Would change if the app adds a Direction type scale or colour sets (then both are generated), or the handover
 names another tint.
+
+## D36 — The Direction shell and parts, on `/preview/parts` (2026-12-15; D33 step 3)
+
+**The page.** `/preview/parts` shows the navigation, the footer, the wordmark, the 61 icons with their names, the
+buttons, pills, cards (radius 32, 28, 24), icon tiles, the page header, the "On this page" card and table cards.
+`/preview/` itself is left for the landing step. The parts are server components in `src/components/direction/`
+(`Shell.tsx`, `Parts.tsx`, `Icon.tsx`, `Wordmark.tsx`) with one stylesheet, `src/styles/direction.css`.
+
+**The route group.** `src/app/(direction)/` has its own root layout (like `(atlas)`, D30): the system font stack,
+`tokens.css`, `direction-type.css`, one light theme, and the skip link to `#main` for every preview page (each
+page's `main` carries that id). The browser's `theme-color` is the generated Cloud. No font file is loaded.
+
+**Kept out of the index (D33's staging rule).** Each preview page sets `noindex` through `pageMetadata` (as
+`/styleguide` does). `sitemap.ts` doesn't list it, and `robots.txt` is unchanged: a `Disallow: /preview/` line
+would announce the path. No `X-Robots-Tag` rule was added to `hosting.mjs`, so the marketing CSP rule is still the
+only header rule that matches `/preview/parts` (web D19). The preview links out to live pages (`/science`, `/beta`,
+`/#how`, the documents), and no page outside `/preview/` links in. `npm run links` and Lighthouse take
+`/preview/parts` as an extra entry, because the crawl starts at `/` and would never reach it; the no-script check
+(the postbuild and `tests/output.test.ts`) covers every built page already.
+
+**The icons and the wordmark** are copied into `src/components/direction/` (`icons.json` as is, kept out of
+Prettier; the wordmark's paths in `wordmark-paths.ts`), and `tests/direction-shell.test.ts` fails when they
+differ from the package. They draw in `currentColor`: neither file carries a colour.
+
+**Values the handover leaves open.** One breakpoint, 960px: below it the 390 frames, from it the 1440 frames
+(the in-between widths reflow; the landing step shows 768 and 1024). The type values D35 left absent are set in
+`direction-type.css`, in its own block: weights and tracking from the nearest drawn style (page title as H2, 600,
+−2.5 %), and line heights between 1.27 and 1.47 times the size, tighter for the larger styles, as the drawn
+styles run (Lead 1.5, H2 1.07). This amends D35's "absent, not guessed" for those values only.
+
+**The glass bar.** Solid Pure with a Hairline ring by default; inside `@supports (backdrop-filter)` it becomes
+Pure at 70 % opacity on its own layer, blurred. That opacity is a number, not a new colour. The test holds Carbon
+text on that layer above 4.5:1 over Carbon, the darkest thing that can scroll under it.
+
+**Accessibility.** Text is Carbon or Muted on Pure and Cloud, Pure on Carbon; never Volt, Recovery, Sleep or
+Strain. Every link, button and summary has a `:focus-visible` outline. The mobile "On this page" row is a native
+`details`. No motion in this step.
+
+Would change if the handover draws the in-between widths, or the landing step needs a second breakpoint.
