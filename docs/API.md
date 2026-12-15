@@ -10,7 +10,7 @@ wire types (`../app/Ryft/Networking/Models.swift`) mirror the shapes below and
 query parameters, new response fields. A field is never renamed, removed or
 retyped without moving to `/v2`. Clients must ignore response fields they do not
 know. Response enums are **closed** in v1 — `state`, `quality_label`, sleep `stage`,
-`severity`, `calibrating_reason` will not gain values without `/v2`, so they can be decoded as Swift enums;
+`severity`, `calibrating_reason`, `recovery_missing` will not gain values without `/v2`, so they can be decoded as Swift enums;
 so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The actor) and `BetaInvite.status`
 (`open`, `used`, `expired`, `revoked`, Admin routes → Invites for a person).
 `Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed. In the daily brief (`GET /v1/coach/brief`, not served yet) and the decision log (`GET /v1/coach/decisions`) **every string enum is open**, `confidence.*` and `quality` included (unlike RYFT Age's): `stance`, `setup.state`, `setup.missing`, `train.shift`, `fuel.deficit`, `deficit_reason`, `deficit_signals`, `session_class`, `session_class_source`, `delta.reason`, `reasons[].code`, `pillar`, `unit` and `quality`, `confidence.overall` and the three pillars, a guardrail's `code` and `changed`, a step's `code`, `yesterday.stance` and `effect`, and `outcome.athlete_status`; the coach note's (D366, not served yet) `note_state`, `unavailable_reason`, `kind`, `language`, `stance`, `generated_by`, a segment's `unit` and `reasons[].source` are open too. The AI choice (D367) is open in `User.ai_consent.choice` and **closed** in the request `AIConsentPost.choice`, as is `CoachNotePost.language`. In meal recognition from a photo (D370–D374, not served yet) the draft's `state`, `failure_reason` and `generated_by`, an item's `kind`, `unit`, `recognition_confidence` and `portion_confidence`, a candidate's `match_confidence` and `match_basis`, and, with the AI consent per purpose (D372), the keys of `User.ai_consents` and each one's `choice` are **open**; the request enums `NutritionRecognitionImagePost.input_method` (`photo_capture`, `photo_import`) and `meal_type`, `AIConsentPost.purpose` (`coach`, `meal_photo`) and a confirm item's `unit` (`g`, `ml`, `portion`, `serving`) are **closed**.
@@ -3497,6 +3497,17 @@ day (the `readiness` row), with no sleep-performance term.
   "state": "calibrating" }
 ```
 
+A day without a night of data from the device (no sleep record of the night, no overnight HRV and no overnight
+breathing rate) has no Recovery and no Readiness, whatever resting heart rate the day has (D434, model 2026.12.4).
+A resting heart rate alone is not a night: some sources write it for the whole day, waking hours included. The day
+names the reason in `recovery_missing`; its strain, steps, energy and `rhr` are as on any day.
+
+<!-- type: model.DailyScore shape -->
+```json
+{ "day": "2026-12-15", "recovery": null, "readiness": null, "state": "calibrating", "recovery_missing": "no_night",
+  "rhr": 58.0, "strain": 9.8, "steps": 8420, "sleep_actual_min": null, "hrv_ms": null, "resp_rate": null }
+```
+
 `DailyScore`:
 
 | Field | Type | Notes |
@@ -3505,6 +3516,7 @@ day (the `readiness` row), with no sleep-performance term.
 | `readiness` | int? | 1–100. Today's headline: `round(0.6·recovery + 0.4·sleep_performance)` minus up to 10 points when yesterday's strain was > 14 on a recovery < 50. `null` when there is no recovery. |
 | `state` | string | `balanced` (readiness ≥ 67), `strained` (34–66), `depleted` (< 34), `calibrating` (fewer than 7 nights of baseline, or no readiness). |
 | `recovery` | int? | 1–100. ≥ 67 green, 34–66 yellow, < 34 red. |
+| `recovery_missing` | string? | Why `recovery` (and so `readiness`) is `null`. Closed enum in v1, one value: `no_night`, the day has no night of data from the device (no sleep record of the night, no overnight HRV, no overnight breathing rate; a resting heart rate alone is not a night, D434). **Absent** (read `null` the same) when `recovery` is present, on a day without a known reason (a night whose signals give no recovery), on a day never scored, and on rows scored before model 2026.12.4 until they are rescored. An app that ignores it shows its existing no-score state. On today the reason can go away once the night syncs: read it with `scoring_state`. Also in `details.no_night` (`true`, present only then). |
 | `strain` | number? | 0–21, one decimal: heart-rate load plus the muscular load of completed strength sessions (`SCORING.md` → Strength). `null` when there was neither heart-rate data nor such a session that day. The heart-rate load uses the midpoint coefficients (0.75 / 1.795) whatever `sex` says: the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (D343). When a later version names that use, the sex counts for accounts whose current consent is to such a version, after a rescore. Then a change of `sex` (or of that consent) re-scores nothing by itself: the app sends `POST /v1/recompute`, as after a max-HR change (`PATCH /v1/me`). |
 | `steps` | int? | Steps that day (local day), counting each hour from one device only (`SCORING.md`). `null` when no step samples arrived; days scored before this field existed stay `null` until rescored. |
 | `active_kcal` | int? | Active energy that day in whole kcal, de-duplicated the same way. `null` without samples. |
@@ -3523,7 +3535,7 @@ day (the `readiness` row), with no sleep-performance term.
 | `sleep_estimated` | bool? | `true` when `sleep_actual_min` is estimated from time in bed alone (90 % of it). **Omitted otherwise, never `false` and never `null`**: read an absent key as a measured night (or no night). Also absent on rows scored before model 2026.12.3 until they are rescored. |
 | `sleep_debt_min` | int? | Decayed shortfall of the 7 calendar nights before last night. A night without data contributes 0. |
 | `hrv_ms` | number? | Overnight mean SDNN, ms; RMSSD instead on a day whose `coverage.hrv_metric` is `rmssd` (Connections, from the platform PR `connect/scoring`). Never compare values of different metrics. |
-| `rhr` | number? | Resting HR, bpm: the latest positive reading of the day, or the previous day's value when the day has none (then `details.rhr_carried` is `true`). |
+| `rhr` | number? | Resting HR, bpm: the latest positive reading of the day, or the previous day's value when the day has none (then `details.rhr_carried` is `true`; from model 2026.12.4 such a carried value is shown but does not count in the next days' `rhr_baseline`, `baseline_rhr_days` or the window of `calibrating_reason`, D434). |
 | `resp_rate` | number? | Overnight breaths/min. |
 | `spo2` | number? | Overnight mean, percent. For overnight source selection, see below. |
 | `hrv_baseline_ms` | number? | The 30-day HRV baseline `hrv_ms` was scored against: geometric mean from the 30 calendar days before `day`. In the same metric as `hrv_ms`, from days of that metric only (`coverage.hrv_metric`). |
@@ -9984,6 +9996,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-15 | **No recovery without a night (D434, model 2026.12.4).** `DailyScore` adds optional `recovery_missing` (closed enum in v1: `no_night`), present only when `recovery` is `null` because the day has no night of data from the device: no sleep record of the night, no overnight HRV and no overnight breathing rate. **Behaviour:** such a day now has `recovery: null`, `readiness: null` and `state: "calibrating"`, even with a resting heart rate (before, a daytime resting heart rate could score it alone). A night with sleep but without HRV scores as before. A resting HR carried from the previous day (`details.rhr_carried`) no longer counts in the following days' `rhr_baseline`, `baseline_rhr_days` and `calibrating_reason`'s window. `details` adds `no_night: true` on such a day. Numbers move after the rescore. **The app:** an app that ignores the field shows its existing no-score state. **Swift:** `DailyScore.recoveryMissing: RecoveryMissing?`, `enum RecoveryMissing: String, Decodable { case noNight = "no_night" }`. |
 | 2026-12-10 | Meal creation and editing return `503` with `Retry-After: 5` when concurrent updates exhaust the write retries. Swift uses the existing retry response and error shape. |
 | 2026-12-10 | **Training file import (D433).** `POST /v1/train/import` returns the existing `403 consent_required` when either policy omits file imports or the admitting grant changes before an item is written. Swift uses the existing `APIErrorCode.consentRequired`. |
 | 2026-12-10 | **Privacy 2026-12-17 narrowed to the beta's scope** (D433; RFT-220). The draft no longer covers the daily coach brief or decision log, AI coach notes and weekly reviews, meal photos and correction memory, the nutrition pilot (glucose and weight imports, coaching and its use of sex), the food diary, hydration and stickers, GPS and live heart rate, or direct wearable connections. Profile body data, athlete status, RYFT Age and sex for Strain remain covered. A meal-photo grant under the draft returns `422`; image admission returns `403 ai_consent_required` even with a retained 2026-12-08 AI grant. Pilot, diary and hydration writes return `403 consent_required`, including meal-photo confirmation. Stored diary days, owner exports, meal deletion, connection state and disconnection remain available under their existing access rules. The published version remains 2026-12-08. **Swift:** existing request, response and error shapes. |

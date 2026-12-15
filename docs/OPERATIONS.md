@@ -4409,7 +4409,9 @@ minute), as in **Upgrading** below. `scripts/rescore_all.sh` runs `scoring resco
 only (the cluster is gone, D246). Locally: `RESCORE_LOCAL=1 scripts/rescore_all.sh 30` (each user's
 last 30 days, oldest first; the log shows `user rescored … n of N`, then `rescore done`).
 
-Model 2026.12.3 needs the same one-off 455-day rescore after deploy as 2026.12.2.
+Model 2026.12.3 needs the same one-off 455-day rescore after deploy as 2026.12.2. So does model 2026.12.4 (D434: no
+recovery without a night, carried resting HR out of the baseline); until it has run, older days keep their recovery
+and the next sync's days are scored under the new rule against baselines the rescore has not moved yet.
 
 **The learned sleep base goes first (D340).** Before an account's range, the job reconciles its learned sleep base
 with the current learner (`scoring.ReconcileLearnedBase`, no migration): it rescores the learner's 31 dates through

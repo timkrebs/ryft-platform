@@ -78,6 +78,9 @@ type overnight struct {
 	rhrCarried           bool
 }
 
+// hasNight: the day has a night of data from the user's device (HasNight).
+func (n overnight) hasNight() bool { return HasNight(n.sleep, n.hrv, n.resp) }
+
 // loadNight reads the sleep ending in yesterday's and today's sleep windows,
 // the HRV, respiratory rate and SpO2 around the night (overnightWindow), and
 // the day's last resting HR or its carry from yesterday.
@@ -164,7 +167,10 @@ func baselines(hist []store.History, sleep SleepTotals, d time.Time) baselineSet
 		if h.HRV != nil && *h.HRV > 0 {
 			b.lnHRV = append(b.lnHRV, math.Log(*h.HRV))
 		}
-		if h.RHR != nil && *h.RHR > 0 {
+		// A resting HR carried from the day before (details.rhr_carried) is that
+		// day's again: it is shown, but it is not a second night of the baseline
+		// (D434). HasData leaves it out of the window likewise.
+		if h.RHR != nil && *h.RHR > 0 && !h.RHRCarried {
 			b.rhrs = append(b.rhrs, *h.RHR)
 		}
 		if h.RespRate != nil && *h.RespRate > 0 {
@@ -215,7 +221,13 @@ func measuredSleepPerformance(sleep SleepTotals, performance *int) *int {
 }
 
 // recoveryOf scores the night's signals against their baselines (Recovery).
+// A day without a night (HasNight) has no recovery, so no readiness either:
+// Score 0, no components, whatever resting HR the day has (D434). Calibrating
+// still follows the baselines, as it does for any day.
 func recoveryOf(n overnight, b baselineSet, sleepPerf *int) RecoveryResult {
+	if !n.hasNight() {
+		return Recovery(RecoveryInputs{LnHRVBase: b.lnHRVBase, RHRBase: b.rhrBase, RespBase: b.respBase})
+	}
 	return Recovery(RecoveryInputs{
 		HRVms: n.hrv, RHR: n.rhr, RespRate: n.resp,
 		LnHRVBase:        b.lnHRVBase,
@@ -512,6 +524,9 @@ func dayDetails(p dayScore, penalty int) map[string]any {
 	}
 	if p.night.rhrCarried {
 		details["rhr_carried"] = true
+	}
+	if !p.night.hasNight() {
+		details[noNightKey] = true // read back as recovery_missing "no_night" (D434)
 	}
 	if sleep.InBedOnly {
 		details["sleep_in_bed_only"] = true
