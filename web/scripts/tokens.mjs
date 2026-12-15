@@ -9,6 +9,11 @@
 //   ../../app/Ryft/Design/Card.swift            → the card's padding (CardSpec.padding)
 //   ../../app/Ryft/Design/GlowTile.swift        → the glow tile's ellipse and stops (GlowTileSpec, the
 //                                                  `panel` kind: the one the app draws on wide tiles)
+//   ../../app/Ryft/Direction/Design/DirectionColor.swift → the Direction colours (web D33 step 2b,
+//                                                  read by scripts/lib/direction-colors.mjs) and the
+//                                                  tints the web handover names (DIRECTION_TINTS).
+//                                                  Prefixed `direction-`, light only, unused until
+//                                                  the switch; the palette above stays as it is.
 // Writes src/styles/tokens.css (custom properties; dark-only like the app, web D20, so a light
 // block appears only if a colour set has a light value of its own), src/styles/tokens.json (the
 // same values for scripts; every colour as {light, dark}, equal when the set has one value) and
@@ -17,13 +22,15 @@
 //   node scripts/tokens.mjs          regenerate
 //   node scripts/tokens.mjs --check  exit 1 when the committed files differ (CI)
 //
-// RYFT_APP_DIR overrides ../../app. CI checks the app out at the commit in web/.app-ref (platform
+// --app <dir> (or RYFT_APP_DIR) overrides ../../app. CI checks the app out at the commit in web/.app-ref (platform
 // D234) and runs --check there, so regenerate from a checkout at that commit.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { appDir } from './lib/app-icon.mjs';
+import { DIRECTION_COLOR_FILE, directionColors } from './lib/direction-colors.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
-const APP = resolve(ROOT, process.env.RYFT_APP_DIR ?? '../../app');
+const APP = appDir();
 const CSS_OUT = join(ROOT, 'src/styles/tokens.css');
 const JSON_OUT = join(ROOT, 'src/styles/tokens.json');
 const SWATCHES_OUT = join(ROOT, 'src/styles/swatches.css');
@@ -40,9 +47,9 @@ if (!existsSync(join(APP, 'Ryft/Assets.xcassets'))) {
 }
 
 const tokens = {
-  source:
-    'app/Ryft at the commit in web/.app-ref (Assets.xcassets, Design/Theme.swift, Design/Typography.swift, Design/RyftHeader.swift, Design/Card.swift, Design/GlowTile.swift)',
+  source: `app/Ryft at the commit in web/.app-ref (Assets.xcassets, Design/Theme.swift, Design/Typography.swift, Design/RyftHeader.swift, Design/Card.swift, Design/GlowTile.swift, ${DIRECTION_COLOR_FILE.replace('Ryft/', '')})`,
   colors: readColors(join(APP, 'Ryft/Assets.xcassets')),
+  direction: readDirection(directionColors(APP)),
   metrics: readMetrics(
     readFileSync(join(APP, 'Ryft/Design/Theme.swift'), 'utf8'),
     readFileSync(join(APP, 'Ryft/Design/Card.swift'), 'utf8'),
@@ -75,11 +82,13 @@ if (check) {
     console.error('Run `npm run tokens` and commit the result.');
     process.exit(1);
   }
-  console.log(`tokens: up to date (${Object.keys(tokens.colors).length} colours).`);
+  console.log(
+    `tokens: up to date (${Object.keys(tokens.colors).length} colours, ${directionCount(tokens)} Direction).`,
+  );
 } else {
   for (const [path, content] of outputs) writeFileSync(path, content);
   console.log(
-    `tokens: wrote ${Object.keys(tokens.colors).length} colours to src/styles/{tokens.css,tokens.json,swatches.css}.`,
+    `tokens: wrote ${Object.keys(tokens.colors).length} colours and ${directionCount(tokens)} Direction colours to src/styles/{tokens.css,tokens.json,swatches.css}.`,
   );
 }
 
@@ -141,6 +150,37 @@ function channel(raw, where) {
 function rgb(r, g, b, alpha) {
   if (alpha >= 1) return `#${[r, g, b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
   return `rgb(${r} ${g} ${b} / ${+alpha.toFixed(3)})`;
+}
+
+// --- Direction (web D33) -----------------------------------------------------------------
+
+// The tints web/docs/work/2026-12-15-direction-web/handover.md names, as opacity in percent over the
+// token: icon tiles are "Volt at 50 %". The colour comes from the app; only the opacity is the web's.
+const DIRECTION_TINTS = { volt: [50] };
+
+/** `{ colors: { cloud: '#f2f2f4', … }, tints: { 'volt-50': 'rgb(209 250 56 / 0.5)' } }`, light only. */
+function readDirection(colors) {
+  const tints = {};
+  for (const [name, opacities] of Object.entries(DIRECTION_TINTS)) {
+    if (!colors[name]) throw new Error(`tokens: DirectionColor.swift has no ${name} for its tint`);
+    const n = Number.parseInt(colors[name].slice(1), 16);
+    for (const pct of opacities) {
+      tints[`${name}-${pct}`] = rgb((n >> 16) & 255, (n >> 8) & 255, n & 255, pct / 100);
+    }
+  }
+  return { colors, tints };
+}
+
+/** Every Direction token as [`direction-<name>`, value]: the colours, then the tints. */
+function directionEntries({ direction }) {
+  return [...Object.entries(direction.colors), ...Object.entries(direction.tints)].map(([n, v]) => [
+    `direction-${n}`,
+    v,
+  ]);
+}
+
+function directionCount(tokens) {
+  return directionEntries(tokens).length;
 }
 
 // --- shapes, motion, type -------------------------------------------------------------
@@ -320,7 +360,8 @@ function kebab(name) {
 
 // --- output ----------------------------------------------------------------------------
 
-function renderCss({ colors, metrics, motion, type, glow }) {
+function renderCss(tokens) {
+  const { colors, metrics, motion, type, glow } = tokens;
   const names = Object.keys(colors);
   const flipping = names.filter((n) => colors[n].light !== colors[n].dark);
   const lines = [
@@ -352,6 +393,9 @@ function renderCss({ colors, metrics, motion, type, glow }) {
     `  --tracking-label: ${type.labelTrackingEm}em;`,
     `  --label-transform: ${type.labelTransform};`,
     `  --tracking-wordmark: ${type.wordmarkTrackingEm}em;`,
+    '',
+    // The Direction colours (web D33): light only, used by no page until the switch.
+    ...directionEntries(tokens).map(([n, v]) => `  --${n}: ${v};`),
     '}',
     '',
     // Only if a colour set has a light value of its own again (not since Nocturne).
@@ -370,10 +414,11 @@ function renderCss({ colors, metrics, motion, type, glow }) {
   return lines.join('\n');
 }
 
-function renderSwatches({ colors }) {
+function renderSwatches(tokens) {
+  const names = [...Object.keys(tokens.colors), ...directionEntries(tokens).map(([n]) => n)];
   return [
     '/* Generated by scripts/tokens.mjs: one class per colour token, for /styleguide. */',
-    ...Object.keys(colors).map((n) => `.swatch-${n} {\n  background: var(--${n});\n}`),
+    ...names.map((n) => `.swatch-${n} {\n  background: var(--${n});\n}`),
     '',
   ].join('\n');
 }
