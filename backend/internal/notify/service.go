@@ -800,7 +800,8 @@ func (s *Service) CheckMorning(ctx context.Context) error {
 		uctx := logx.WithFields(ctx, &f)
 		if err := s.noNight(uctx, &c.Recipient, c.Day); err != nil && !errors.Is(err, errPushFlagRead) &&
 			!errors.Is(err, errPushBindingDeferred) {
-			s.Log.ErrorContext(uctx, "morning without a night", "err", err)
+			// Only a day without a night gets here: the line names no account (second Codex review on #386).
+			s.Log.ErrorContext(logx.WithoutFields(ctx), "morning check", "err", err)
 		}
 	}
 	return nil

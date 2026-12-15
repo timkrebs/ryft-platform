@@ -214,6 +214,25 @@ func TestClaimActivityFollowsTheChainAsNotify(t *testing.T) {
 		t.Fatal("a hidden duplicate is claimed")
 	}
 
+	// A sync holding the account's lock: the claim gives up after PushBindingLockWait, writes nothing, and the
+	// event is retried; it does not hold notify's connection (second Codex review of #386).
+	busy := workout("com.apple.health")
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(ctx, lockApply, a); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	if ok, err := ns.ClaimActivity(ctx, a, day, busy); ok || !errors.Is(err, ErrPushBindingBusy) || time.Since(started) > PushBindingLockWait+2*time.Second {
+		t.Fatalf("busy: %v %v after %s", ok, err, time.Since(started))
+	}
+	_ = holder.Rollback(ctx)
+	if !claim(busy) {
+		t.Fatal("claimed once the lock is free")
+	}
+
 	// Withdrawn: nothing is claimed.
 	other := workout("com.apple.health")
 	if _, err := pool.Exec(ctx, `UPDATE consents SET revoked_at=now() WHERE user_id=$1`, a); err != nil {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/timkrebs/ryft/internal/apns"
 	"github.com/timkrebs/ryft/internal/events"
+	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
 )
@@ -416,6 +417,21 @@ func TestHealthPushesCheckConsentAtTheSend(t *testing.T) {
 				t.Fatalf("%s/%d: the grant replayed it (%d)", name, withdrawAt, got)
 			}
 		}
+	}
+}
+
+// Second Codex review of #386 (class 8): only a day without a night reaches the morning check's error line, so the
+// line names no account, through the production context handler.
+func TestMorningCheckErrorLineNamesNoAccount(t *testing.T) {
+	var logs strings.Builder
+	s, st, ap := service(time.Date(2026, 12, 15, 11, 0, 0, 0, berlin), model.NotificationPrefs{})
+	s.Log = logx.NewWriter(&logs, "notify", slog.LevelInfo)
+	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: "2026-12-15"}}
+	ap.down = true
+	_ = s.CheckMorning(t.Context())
+	if !strings.Contains(logs.String(), `"morning check"`) || strings.Contains(logs.String(), st.recipient.ID.String()) ||
+		strings.Contains(logs.String(), "night") {
+		t.Fatalf("logs: %s", logs.String())
 	}
 }
 

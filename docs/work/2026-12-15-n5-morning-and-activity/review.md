@@ -29,3 +29,15 @@ Verdict: needs-attention. Fix round 1 covers classes 1, 3 and 4, defects and cop
 | C9 | med | 6/10 | Quiet hours ending 20:50 leave no tick; a late tick's frozen time. | new | Residual (15-minute tick granularity). |
 | C10 | med | 3/6 | A renewed binding after the read settles the whole activity batch with no send. | new | Fixed: the batch stops and gives the claim back. Test: `TestActivityBatchStopsWithoutDevices`. |
 | Perf | | | `NoNightCandidates` index | | No index at today's size; 0112 not used (D435 → Index). |
+
+## Codex adversarial review, round 2 (the fix only, `--base 0a2b6dbd`, on ebc6d0be)
+
+Verdict: needs-attention. Fixed only a defect the fix introduced or a privacy issue; no third round.
+
+| # | Sev | Class | Finding | Outcome |
+| --- | --- | --- | --- | --- |
+| S1 | high | 4 | An announced workout A, then marked a duplicate of B, then folded by a same-source rewrite into A′: B→A is lost with A's row, and B is claimable until scoring re-marks A′. | Residual: the chain model predates the fix; closing it means the fold keeps `duplicate_of` (ingest). Scoring re-marks duplicates before it publishes the refresh, so the window is a refresh already queued. |
+| S2 | med | 3/6 | The new release after "no device left" swallows a failed delete; the claim stays. | Residual: the same pattern as every release in `deliverClaimed`. |
+| S3 | med | 6 | `ClaimActivity` waits on lockApply with no timeout and can hold notify's connections. | Fixed: `lock_timeout` = `PushBindingLockWait`, `ErrPushBindingBusy`, nothing written, the event is retried. Test in `store.TestClaimActivityFollowsTheChainAsNotify`. |
+| S4 | med | 4/6 | A day emptied between the tick's read and its claim still sends "Your day is in". | Residual: seconds-wide window inside one tick. |
+| S5 | med | 8 | The morning check's error line carries `user_id`, and only no-night days reach it. | Fixed: "morning check", without the account's fields. Test: `TestMorningCheckErrorLineNamesNoAccount`. |

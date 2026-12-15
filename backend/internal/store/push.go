@@ -302,7 +302,15 @@ const activityChainSQL = `edges(parent, child) AS (
 // activity, and a second handler that claimed the other id first must win. false: not claimed.
 func (s *Store) ClaimActivity(ctx context.Context, user uuid.UUID, day string, workout uuid.UUID) (claimed bool, err error) {
 	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		// A sync or fold holding the account's lock must not hold notify's few connections: after
+		// PushBindingLockWait the claim gives up (ErrPushBindingBusy, nothing written) and the event is retried.
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '`+PushBindingLockWait.String()+`'`); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+			if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+				return ErrPushBindingBusy
+			}
 			return err
 		}
 		tag, err := tx.Exec(ctx, `WITH RECURSIVE w AS (
