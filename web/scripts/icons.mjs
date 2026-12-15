@@ -1,16 +1,16 @@
 #!/usr/bin/env node
-// The touch and manifest icons from the app's icon (M1, web D22): the largest PNG of the app's
-// AppIcon set (scripts/lib/app-icon.mjs; 1024 × 1024 at the pin), scaled down with Lanczos. The app
-// draws that raster itself (its scripts/icon-spec.swift and render-icon.swift: "RYFT" in Satoshi
-// Light on the Background tile) and has no vector of it, so the raster is the source: the site
-// doesn't redraw the word.
+// The touch and manifest icons from the app's icon (web D22, D34): the largest PNG of the app's
+// AppIcon set (scripts/lib/app-icon.mjs; 1024 × 1024 at the pin), scaled down with Lanczos. Since
+// app #234 that raster is the Figma export of the RYFT wordmark in Carbon on a Volt tile; the site
+// doesn't redraw it. The tile must be one colour, the app's Direction `volt`, read from the app's
+// DirectionColor.swift (scripts/lib/direction-colors.mjs, D34): never a hex typed here.
 //   public/apple-touch-icon.png   180 × 180, full bleed (iOS rounds the corners)
 //   public/icon-{192,512}.png     full bleed
 //   public/icon-maskable-512.png  the word's ink inside the 80 % safe circle: the full-bleed icon
 //                                 when it already is (measured and printed), padded with the tile
 //                                 colour when it isn't
-//   public/site.webmanifest       background and theme colour: the tokens' background
-//   config/app-icon.json          the source's path and SHA-256 (tests/app-icon.test.ts, the drift check)
+//   public/site.webmanifest       background and theme colour: the tokens' background (D34 keeps it)
+//   config/app-icon.json          the source's path, SHA-256 and tile (tests/app-icon.test.ts, the drift check)
 // Not the tab icon: public/favicon.svg and public/favicon-32.png are the site's pixel R,
 // committed files this script never writes (web D23). The output is committed. Run again, with
 // RYFT_APP_DIR at the app's commit in web/.app-ref, when the app's icon or the tokens change; then
@@ -18,7 +18,8 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
-import { appIconOrExit, writeRecord } from './lib/app-icon.mjs';
+import { appIconOrExit, TILE_COLOR, tileProblem, writeRecord } from './lib/app-icon.mjs';
+import { directionColors } from './lib/direction-colors.mjs';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const PUBLIC = join(ROOT, 'public');
@@ -29,6 +30,12 @@ const background = tokens.colors.background.dark;
 const SAFE_RADIUS = 0.4;
 
 const icon = appIconOrExit('icons');
+let colors;
+try {
+  colors = directionColors();
+} catch (error) {
+  fail(error.message.replace(/^direction-colors: /, ''));
+}
 const meta = await sharp(icon.bytes).metadata();
 const { isOpaque } = await sharp(icon.bytes).stats();
 const side = meta.width;
@@ -59,19 +66,16 @@ if (x1 <= x0 || x0 === 0 || y0 === 0 || x1 === side || y1 === side) {
   fail(`no ink, or ink at the tile's edge (${x0}..${x1} × ${y0}..${y1}): the tile isn't one colour.`);
 }
 const hex = `#${tile.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
-// The tile is the app's Background, so it equals the tokens' background (D22). Another colour means
-// the icon's design or the tokens moved without the other: the user's call, not this script's.
-if (hex !== background.toLowerCase()) {
-  fail(
-    `the tile is ${hex}, the tokens' background ${background}: run make web-tokens at the same pin, or ask.`,
-  );
-}
+// The tile is the app's Direction volt (D34; D22 had it equal the tokens' background). Another
+// colour means the icon or the app's colours moved without the other: the owner's call.
+const problem = tileProblem(hex, colors);
+if (problem) fail(problem);
 const centre = side / 2;
 const corners = [x0, x1].flatMap((x) => [y0, y1].map((y) => Math.hypot(x - centre, y - centre)));
 const farthest = Math.max(...corners);
 const safe = SAFE_RADIUS * side;
 console.log(
-  `icons: tile ${hex} (the tokens' background ${background}); ink x ${x0}..${x1}, y ${y0}..${y1} (${x1 - x0} × ${y1 - y0} px).`,
+  `icons: tile ${hex} (the app's ${TILE_COLOR}); ink x ${x0}..${x1}, y ${y0}..${y1} (${x1 - x0} × ${y1 - y0} px).`,
 );
 console.log(
   `icons: maskable: the ink's farthest corner is ${farthest.toFixed(1)} px from the centre (${((farthest / side) * 100).toFixed(1)} % of the side); the safe circle's radius is ${safe.toFixed(1)} px (40 %).`,
@@ -125,7 +129,7 @@ const manifest = {
   ],
 };
 writeFileSync(join(PUBLIC, 'site.webmanifest'), `${JSON.stringify(manifest, null, 2)}\n`);
-writeRecord({ path: icon.path, sha256: icon.sha256 });
+writeRecord({ path: icon.path, sha256: icon.sha256, tile: hex });
 console.log(
   `icons: ${outputs.map(([name]) => name).join(', ')}, site.webmanifest in public/; config/app-icon.json.`,
 );
