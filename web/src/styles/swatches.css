@@ -23,6 +23,54 @@
 .swatch-recovery {
   background: var(--recovery);
 }
+.swatch-ryft-forest {
+  background: var(--ryft-forest);
+}
+.swatch-ryft-ink {
+  background: var(--ryft-ink);
+}
+.swatch-ryft-line {
+  background: var(--ryft-line);
+}
+.swatch-ryft-muted {
+  background: var(--ryft-muted);
+}
+.swatch-ryft-nutrition-primary {
+  background: var(--ryft-nutrition-primary);
+}
+.swatch-ryft-nutrition-tint {
+  background: var(--ryft-nutrition-tint);
+}
+.swatch-ryft-panel {
+  background: var(--ryft-panel);
+}
+.swatch-ryft-paper {
+  background: var(--ryft-paper);
+}
+.swatch-ryft-recovery-primary {
+  background: var(--ryft-recovery-primary);
+}
+.swatch-ryft-recovery-tint {
+  background: var(--ryft-recovery-tint);
+}
+.swatch-ryft-sleep-primary {
+  background: var(--ryft-sleep-primary);
+}
+.swatch-ryft-sleep-tint {
+  background: var(--ryft-sleep-tint);
+}
+.swatch-ryft-strain-primary {
+  background: var(--ryft-strain-primary);
+}
+.swatch-ryft-strain-tint {
+  background: var(--ryft-strain-tint);
+}
+.swatch-ryft-workouts-primary {
+  background: var(--ryft-workouts-primary);
+}
+.swatch-ryft-workouts-tint {
+  background: var(--ryft-workouts-tint);
+}
 .swatch-separator {
   background: var(--separator);
 }
