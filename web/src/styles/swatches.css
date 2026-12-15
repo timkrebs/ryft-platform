@@ -95,3 +95,36 @@
 .swatch-warning {
   background: var(--warning);
 }
+.swatch-direction-cloud {
+  background: var(--direction-cloud);
+}
+.swatch-direction-pure {
+  background: var(--direction-pure);
+}
+.swatch-direction-carbon {
+  background: var(--direction-carbon);
+}
+.swatch-direction-volt {
+  background: var(--direction-volt);
+}
+.swatch-direction-recovery {
+  background: var(--direction-recovery);
+}
+.swatch-direction-sleep {
+  background: var(--direction-sleep);
+}
+.swatch-direction-strain {
+  background: var(--direction-strain);
+}
+.swatch-direction-muted {
+  background: var(--direction-muted);
+}
+.swatch-direction-hairline {
+  background: var(--direction-hairline);
+}
+.swatch-direction-inactive {
+  background: var(--direction-inactive);
+}
+.swatch-direction-volt-50 {
+  background: var(--direction-volt-50);
+}

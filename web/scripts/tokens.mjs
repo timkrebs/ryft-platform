@@ -36,6 +36,10 @@ const JSON_OUT = join(ROOT, 'src/styles/tokens.json');
 const SWATCHES_OUT = join(ROOT, 'src/styles/swatches.css');
 const check = process.argv.includes('--check');
 
+// The Direction tints web/docs/work/2026-12-15-direction-web/handover.md names, as opacity in percent
+// over the token: icon tiles are "Volt at 50 %". The colour comes from the app; only the opacity is the web's.
+const DIRECTION_TINTS = { volt: [50] };
+
 const missing = ['Ryft/Assets.xcassets', DIRECTION_COLOR_FILE].find((f) => !existsSync(join(APP, f)));
 if (missing) {
   const message = `tokens: ${APP}/${missing} not found (pass --app <dir> or set RYFT_APP_DIR).`;
@@ -154,10 +158,6 @@ function rgb(r, g, b, alpha) {
 }
 
 // --- Direction (web D33) -----------------------------------------------------------------
-
-// The tints web/docs/work/2026-12-15-direction-web/handover.md names, as opacity in percent over the
-// token: icon tiles are "Volt at 50 %". The colour comes from the app; only the opacity is the web's.
-const DIRECTION_TINTS = { volt: [50] };
 
 /** `{ colors: { cloud: '#f2f2f4', … }, tints: { 'volt-50': 'rgb(209 250 56 / 0.5)' } }`, light only. */
 function readDirection(colors) {

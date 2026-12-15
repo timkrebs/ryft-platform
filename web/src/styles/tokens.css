@@ -92,4 +92,16 @@
   --tracking-label: 0em;
   --label-transform: none;
   --tracking-wordmark: 0.32em;
+
+  --direction-cloud: #f2f2f4;
+  --direction-pure: #ffffff;
+  --direction-carbon: #151515;
+  --direction-volt: #d1fa38;
+  --direction-recovery: #24a567;
+  --direction-sleep: #7862e9;
+  --direction-strain: #ff6334;
+  --direction-muted: #6c6c73;
+  --direction-hairline: #e4e4e8;
+  --direction-inactive: #c9c9cf;
+  --direction-volt-50: rgb(209 250 56 / 0.5);
 }
