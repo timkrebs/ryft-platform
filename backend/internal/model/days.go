@@ -20,12 +20,20 @@ const (
 	CalibratingNoRHR        = "no_rhr"        // 7+ days with data in the window, no resting HR there or that day
 )
 
+// Why a day has no recovery: DailyScore.recovery_missing, a closed enum (D434; the rule is scoring.HasNight).
+const (
+	RecoveryMissingNoNight = "no_night" // no sleep, overnight HRV or overnight breathing rate from the device
+)
+
 // DailyScore is what the app renders on the Today / Trends screens.
 type DailyScore struct {
-	Day              string   `json:"day"`       // YYYY-MM-DD
-	Readiness        *int     `json:"readiness"` // 1..100, the Today headline
-	State            string   `json:"state"`     // State* constant
-	Recovery         *int     `json:"recovery"`
+	Day       string `json:"day"`       // YYYY-MM-DD
+	Readiness *int   `json:"readiness"` // 1..100, the Today headline
+	State     string `json:"state"`     // State* constant
+	Recovery  *int   `json:"recovery"`
+	// Why recovery (and readiness) is null: RecoveryMissing*; absent when recovery is present or no reason is
+	// known (D434). Set by the store on read from details.no_night.
+	RecoveryMissing  *string  `json:"recovery_missing,omitempty"`
 	WearableNight    bool     `json:"-"` // store.wearableNightSQL, for the strain target
 	Strain           *float64 `json:"strain"`
 	Steps            *int     `json:"steps"`        // day total, null without step samples

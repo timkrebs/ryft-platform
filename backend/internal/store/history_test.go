@@ -63,6 +63,22 @@ func TestScoreHistoryHasData(t *testing.T) {
 	if dataIn("") || !dataIn("rhr") {
 		t.Error("in-bed-only sleep should count only when another input is present")
 	}
+	// A resting HR carried from the day before is that day's reading: alone it is no data (D434), and the history
+	// marks it so the baseline leaves it out.
+	if _, err := pool.Exec(ctx, `UPDATE daily_scores SET sleep_actual_min = NULL,
+		details = '{"rhr_carried":true}' WHERE user_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if dataIn("rhr") || !dataIn("strain") {
+		t.Error("a carried resting HR alone should not count as data")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE daily_scores SET rhr = 53 WHERE user_id = $1`, id); err != nil {
+		t.Fatal(err)
+	}
+	h, err := st.ScoreHistory(ctx, id, "2026-10-02", 30)
+	if err != nil || len(h) != 1 || !h[0].RHRCarried || h[0].RHR == nil {
+		t.Errorf("ScoreHistory should read the carried mark with the resting HR: %+v %v", h, err)
+	}
 }
 
 // Every History field is a history input (UpsertDailyScore compares its
@@ -79,8 +95,11 @@ func TestHistoryInputsCoverHistory(t *testing.T) {
 		// or by presence ("col IS NULL": the steps a day gains with every sync
 		// change no later day), or a day gaining only that would move W without a
 		// re-score of the days after it.
-		"HasData":        {"sleep_actual_min", sleepInBedOnlyInput},
+		"HasData":        {"sleep_actual_min", sleepInBedOnlyInput, rhrCarriedInput},
 		"SleepInBedOnly": {sleepInBedOnlyInput},
+		// A carried resting HR is not a baseline night (D434): a day turning from
+		// carried to measured with the same value moves the baseline's N.
+		"RHRCarried": {rhrCarriedInput},
 	}
 	for _, c := range dataColumns {
 		switch {

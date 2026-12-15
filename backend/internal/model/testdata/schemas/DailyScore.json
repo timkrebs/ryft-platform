@@ -85,6 +85,10 @@
       "nullable": true,
       "type": "integer"
     },
+    "recovery_missing": {
+      "nullable": true,
+      "type": "string"
+    },
     "resp_rate": {
       "nullable": true,
       "type": "number"

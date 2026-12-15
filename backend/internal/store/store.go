@@ -1218,6 +1218,7 @@ type History struct {
 	Day            string
 	HRV            *float64
 	RHR            *float64
+	RHRCarried     bool // RHR is the day before's again (details.rhr_carried): not a baseline night, not HasData (D434)
 	RespRate       *float64
 	Strain         *float64
 	SleepNeedMin   *int
@@ -1248,8 +1249,25 @@ var dataColumns = []string{"hrv_ms", "rhr", "resp_rate", "strain", "steps", "act
 const sleepInBedOnlyInput = "details->>'sleep_in_bed_only'"
 const sleepInBedOnlySQL = "COALESCE(" + sleepInBedOnlyInput + " = 'true', false)"
 
-var hasData = "num_nonnulls(" + strings.Join(dataColumns, ", ") + ", CASE WHEN NOT " +
-	sleepInBedOnlySQL + " THEN sleep_actual_min END) > 0"
+// rhrCarriedInput marks a resting HR carried from the day before (scoring's
+// dayDetails): the day shows it, but it is the day before's reading, so it is
+// neither a night of the resting-HR baseline nor data for HasData (D434).
+const rhrCarriedInput = "details->>'rhr_carried'"
+const rhrCarriedSQL = "COALESCE(" + rhrCarriedInput + " = 'true', false)"
+
+// hasData is HasData's SQL: one of dataColumns set, a carried resting HR not
+// counting, or a measured night's sleep.
+var hasData = func() string {
+	cols := make([]string, len(dataColumns))
+	for i, c := range dataColumns {
+		cols[i] = c
+		if c == "rhr" {
+			cols[i] = "CASE WHEN NOT " + rhrCarriedSQL + " THEN rhr END"
+		}
+	}
+	return "num_nonnulls(" + strings.Join(cols, ", ") + ", CASE WHEN NOT " +
+		sleepInBedOnlySQL + " THEN sleep_actual_min END) > 0"
+}()
 
 // ScoreHistory returns stored rows in [day - n, day) by calendar date, newest first (D341).
 func (s *Store) ScoreHistory(ctx context.Context, userID uuid.UUID, day string, n int) ([]History, error) {
@@ -1261,7 +1279,7 @@ func scoreHistory(ctx context.Context, q querier, userID uuid.UUID, day string, 
 	rows, err := q.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD'), hrv_ms, rhr, resp_rate, strain, sleep_need_min, sleep_actual_min,
 		recovery, nap_min, sleep_start, sleep_end,
 		CASE WHEN in_bed_min > 0 THEN round(100.0 * least(sleep_actual_min, in_bed_min) / in_bed_min)::int END,
-		`+hasData+`, `+sleepInBedOnlySQL+`
+		`+hasData+`, `+sleepInBedOnlySQL+`, `+rhrCarriedSQL+`
 		FROM daily_scores WHERE user_id=$1 AND day >= $2::date - $3::int AND day < $2::date ORDER BY day DESC`, userID, day, n)
 	if err != nil {
 		return nil, err
@@ -1269,7 +1287,7 @@ func scoreHistory(ctx context.Context, q querier, userID uuid.UUID, day string, 
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (History, error) {
 		var h History
 		err := r.Scan(&h.Day, &h.HRV, &h.RHR, &h.RespRate, &h.Strain, &h.SleepNeedMin, &h.SleepActualMin,
-			&h.Recovery, &h.NapMin, &h.SleepStart, &h.SleepEnd, &h.Efficiency, &h.HasData, &h.SleepInBedOnly)
+			&h.Recovery, &h.NapMin, &h.SleepStart, &h.SleepEnd, &h.Efficiency, &h.HasData, &h.SleepInBedOnly, &h.RHRCarried)
 		return h, err
 	})
 }
@@ -1356,7 +1374,8 @@ type ScoreWrite struct {
 // (HasData needs no more: the steps a day gains with every sync change no
 // later day). Constants only; the comparison below is built from them once.
 var historyInputs = []string{"hrv_ms", "rhr", "resp_rate", "strain", "sleep_need_min", "sleep_actual_min",
-	"sleep_start", "sleep_end", "nap_min", "steps IS NULL", "active_kcal IS NULL", "resting_kcal IS NULL", sleepInBedOnlyInput}
+	"sleep_start", "sleep_end", "nap_min", "steps IS NULL", "active_kcal IS NULL", "resting_kcal IS NULL", sleepInBedOnlyInput,
+	rhrCarriedInput}
 
 var (
 	historyColumns   = strings.Join(inputColumns(historyInputs), ", ")
@@ -1610,7 +1629,7 @@ func (s *Store) BehindHistoryDays(ctx context.Context, userID uuid.UUID, from st
 	rows, err := s.pool.Query(ctx, `SELECT to_char(day,'YYYY-MM-DD') FROM (
 		  SELECT day, baseline_days, hrv_baseline_ms, rhr_baseline, baseline_hrv_days, baseline_rhr_days,
 		    count(*) FILTER (WHERE hrv_ms > 0) OVER w AS n_hrv,
-		    count(*) FILTER (WHERE rhr > 0) OVER w AS n_rhr
+		    count(*) FILTER (WHERE rhr > 0 AND NOT `+rhrCarriedSQL+`) OVER w AS n_rhr
 		  FROM daily_scores WHERE user_id=$1 AND day >= $2::date - $3::int
 		  WINDOW w AS (ORDER BY day - DATE '0001-01-01' RANGE BETWEEN $3::int PRECEDING AND 1 PRECEDING)
 		) h
@@ -1725,11 +1744,24 @@ func (s *Store) DailyScores(ctx context.Context, userID uuid.UUID, from, to stri
 			_ = json.Unmarshal(details, &d.Details)
 		}
 		d.SleepEstimated, _ = d.Details["sleep_in_bed_only"].(bool)
+		d.RecoveryMissing = recoveryMissing(d.Recovery, d.Details)
 		if d.Details == nil {
 			d.Details = map[string]any{}
 		}
 		return d, nil
 	})
+}
+
+// recoveryMissing is DailyScore.recovery_missing: "no_night" for a row scoring
+// stored without a night (details.no_night), only while the row has no
+// recovery. A row an older image wrote again has no key, and a row with a
+// recovery never names a reason for its absence (D434).
+func recoveryMissing(recovery *int, details map[string]any) *string {
+	if noNight, _ := details["no_night"].(bool); !noNight || recovery != nil {
+		return nil
+	}
+	reason := model.RecoveryMissingNoNight
+	return &reason
 }
 
 // knownCalibration keeps a row's baseline_hrv_days, baseline_rhr_days and

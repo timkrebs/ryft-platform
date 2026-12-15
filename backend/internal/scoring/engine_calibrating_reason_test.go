@@ -364,12 +364,12 @@ func TestEngineCalibratingReasonFollowsTheRescore(t *testing.T) {
 }
 
 // The safety net sees a stale count behind baseline_days: HRV every night, a
-// resting HR on 4 mornings only (09-15 .. 09-18; 09-19 takes 09-18's), so
-// baseline_days is the resting-HR count and does not move when the HRV count
-// does. 10-10 is scored when 09-01..09-20 are stored; its window is the 30
-// calendar days before it (D341), 09-10..10-09, so it holds 11 of them (H 11,
-// R 5). Then the days between are scored without the re-score after them (a
-// lost cascade): 10-10's window now has H 30, R 5. Neither baseline_days nor a
+// resting HR on 4 mornings only (09-15 .. 09-18; 09-19 shows 09-18's, carried,
+// which no baseline counts, D434), so baseline_days is the resting-HR count and
+// does not move when the HRV count does. 10-10 is scored when 09-01..09-20 are
+// stored; its window is the 30 calendar days before it (D341), 09-10..10-09, so
+// it holds 11 of them (H 11, R 4). Then the days between are scored without the
+// re-score after them (a lost cascade): 10-10's window now has H 30, R 4. Neither baseline_days nor a
 // missing baseline shows it; baseline_hrv_days 11 < 30 does, and once
 // re-scored it is not picked again.
 func TestEngineRescoreBehindSeesAStaleCount(t *testing.T) {
@@ -397,7 +397,7 @@ func TestEngineRescoreBehindSeesAStaleCount(t *testing.T) {
 		}
 	}
 	if got := calibOf(t, scoresByDay(t, st, user, "2026-10-10", "2026-10-10")["2026-10-10"]); got !=
-		(calib{5, 11, 5, true, model.CalibratingShortHistory}) {
+		(calib{4, 11, 4, true, model.CalibratingShortHistory}) {
 		t.Fatalf("10-10 before the safety net: %+v", got)
 	}
 	behind, err := st.BehindHistoryDays(ctx, user, "2026-09-01", baselineDays, 50)
@@ -408,7 +408,7 @@ func TestEngineRescoreBehindSeesAStaleCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := calibOf(t, scoresByDay(t, st, user, "2026-10-10", "2026-10-10")["2026-10-10"]); got !=
-		(calib{5, 30, 5, true, model.CalibratingShortHistory}) {
+		(calib{4, 30, 4, true, model.CalibratingShortHistory}) {
 		t.Fatalf("10-10 after the safety net: %+v", got)
 	}
 	if again, _ := st.BehindHistoryDays(ctx, user, "2026-09-01", baselineDays, 50); len(again) != 0 {
