@@ -904,9 +904,13 @@ RYFT scores Recovery, and with it Readiness, from the night. A day **has a night
 any one of these (`scoring.HasNight`, a pure function of what `loadNight` already reads):
 
 - a sleep segment of the day's night (`SplitDay`: a segment ending in the day's sleep window, from the one source
-  picked for the night), staged, asleep or only in bed;
+  picked for the night) of any stage, awake and in bed included (`details.sleep_start` is set exactly then);
 - an overnight HRV (`overnightWindow`: the night as slept, or the night window without a sleep record);
 - an overnight respiratory rate (the same window).
+
+A known limit: without a sleep record that window is 20:00 to 13:00, so an HRV read in the evening or the morning
+still makes a night (a watch charged overnight but worn in the evening). A core window for such nights is a
+follow-up (D434).
 
 A day without a night has **no recovery and no readiness** (`null`, `state` `calibrating`), whatever resting HR the
 day has, and says why: `details.no_night`, served as `recovery_missing: "no_night"` (API.md → `DailyScore`). Strain,
@@ -928,7 +932,8 @@ That value is the day before's reading again, so from model 2026.12.4 it no long
 resting-HR baseline: not in its mean or SD, not in `R` (`baseline_rhr_days`), and not in `W` (`store.History.HasData`
 leaves a carried `rhr` out). Counted, one reading entered the baseline twice and a gap in wear looked like a night.
 The 15-minute pass's behind-history check (`store.BehindHistoryDays`) counts resting-HR nights the same way, so it
-does not take a carried day for a missing one.
+does not take a carried day for a missing one. For `calibrating_reason`, a carried resting HR is not the day's own
+signal either (`DayRHR`).
 
 ## Calibrating and its reason
 

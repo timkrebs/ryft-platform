@@ -26,6 +26,16 @@ history input, so a day turning from carried to measured with the same value res
 brief scoped the baseline change to carried values, and leaving every no-night day out would move the baselines of
 users who wear a watch by day only. Revisit if the rescore shows daytime values skewing baselines.
 
+**Known limit.** Without a sleep record the overnight window is the whole night window (20:00 to 13:00), so an HRV
+or breathing rate read there in the evening or the morning still makes a night, for example for a watch charged
+overnight but worn in the evening. The brief defines the rule from what the scorer reads today; a core window for
+nights without a sleep record is a product follow-up, not part of this change.
+
+The day's own calibration signal follows the same rule: a carried resting HR is not the day's `DayRHR`
+(`calibration`), so a day that only carries one stays `no_rhr` where its window has none.
+
 **Rollout.** Bump to 2026.12.4 with its changelog entry; after the deploy the one-off 455-day rescore job
 (OPERATIONS.md → Rescoring → Every account on GCP). A rollback to 2026.12.3 rescoring a day writes it without the
-key, so the field disappears with the recovery coming back; nothing else to undo.
+key, so the field disappears with the recovery coming back; nothing else to undo. After a roll-forward from such a
+rollback, run the rescore again: rows the older image rewrote can store a `baseline_rhr_days` above the new count,
+which `BehindHistoryDays` (it looks for counts too low) does not pick up.

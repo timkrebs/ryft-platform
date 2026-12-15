@@ -1,8 +1,10 @@
 package store
 
 import (
-	"strings"
+	"context"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/timkrebs/ryft/internal/model"
 )
@@ -32,14 +34,44 @@ func TestRecoveryMissing(t *testing.T) {
 	}
 }
 
-// The baseline queries leave a carried resting HR out: ScoreHistory's HasData
-// and BehindHistoryDays' resting-HR count, so the 15-minute pass does not take
-// a carried day for a missing night and rescore forever (D434).
-func TestCarriedRestingHRLeftOutOfCounts(t *testing.T) {
-	if !strings.Contains(hasData, "CASE WHEN NOT "+rhrCarriedSQL+" THEN rhr END") {
-		t.Errorf("hasData counts a carried resting HR: %s", hasData)
+// BehindHistoryDays counts resting-HR nights as scoring does, without carried
+// ones: a day whose stored baseline_rhr_days left a carried day out is not
+// behind its history, so the 15-minute pass does not rescore it on every tick
+// (D434). Counting the carried day, as before, picks both later days. Needs
+// RYFT_TEST_POSTGRES_URL.
+func TestBehindHistoryDaysLeavesCarriedRHROut(t *testing.T) {
+	st, pool := testStore(t)
+	ctx := context.Background()
+	id := uuid.New()
+	if _, err := st.EnsureUser(ctx, Identity{ID: id}); err != nil {
+		t.Fatal(err)
 	}
-	if strings.Contains(hasData, ", rhr,") || strings.HasPrefix(hasData, "num_nonnulls(rhr") {
-		t.Errorf("hasData still counts rhr bare: %s", hasData)
+	// Day 1 measured, day 2 carries day 1's value, day 3 scored against day 1 only.
+	for _, r := range []struct {
+		day, details   string
+		rhrDays        int
+		rhrBaselineSet bool
+	}{
+		{"2026-12-01", `{}`, 0, false},
+		{"2026-12-02", `{"rhr_carried":true}`, 1, true},
+		{"2026-12-03", `{}`, 1, true},
+	} {
+		var base *float64
+		if r.rhrBaselineSet {
+			v := 50.0
+			base = &v
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, rhr, rhr_baseline, baseline_days,
+			baseline_hrv_days, baseline_rhr_days, details) VALUES ($1, $2::date, 50, $3, 0, 0, $4, $5::jsonb)`,
+			id, r.day, base, r.rhrDays, r.details); err != nil {
+			t.Fatal(err)
+		}
+	}
+	days, err := st.BehindHistoryDays(ctx, id, "2026-12-01", 30, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(days) != 0 {
+		t.Errorf("BehindHistoryDays %v: a carried resting HR counted as a night", days)
 	}
 }

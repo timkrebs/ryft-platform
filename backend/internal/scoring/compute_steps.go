@@ -564,7 +564,8 @@ func sleepNight(day string, sleep SleepTotals, perf *int) store.SleepNight {
 func calibration(n overnight, b baselineSet) (hrvDays, rhrDays int, reason *string) {
 	hrvDays, rhrDays = b.lnHRVBase.N, b.rhrBase.N
 	if r := CalibratingReason(Calibration{Window: b.window, HRVDays: hrvDays, RHRDays: rhrDays,
-		DayHRV: n.hrv != nil && *n.hrv > 0, DayRHR: n.rhr != nil && *n.rhr > 0}); r != "" {
+		// A carried resting HR is the day before's, not the day's own signal (D434).
+		DayHRV: n.hrv != nil && *n.hrv > 0, DayRHR: n.rhr != nil && *n.rhr > 0 && !n.rhrCarried}); r != "" {
 		reason = &r
 	}
 	return hrvDays, rhrDays, reason

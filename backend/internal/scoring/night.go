@@ -8,9 +8,10 @@ const noNightKey = "no_night"
 // HasNight reports whether a day has a night of data from the user's device,
 // from what loadNight read for it. Any one of these is enough:
 //   - a sleep segment of the day's night (SplitDay: a segment ending in the
-//     day's sleep window, the one source picked for it), staged, asleep or
-//     only in bed;
-//   - an overnight HRV (in overnightWindow);
+//     day's sleep window, the one source picked for it) of any stage, awake
+//     and in bed included (details.sleep_start is set exactly then);
+//   - an overnight HRV (in overnightWindow: without a sleep record that is
+//     the whole night window, 20:00 to 13:00, a known limit, D434);
 //   - an overnight respiratory rate (likewise).
 //
 // A resting HR is none of them: a watch or a phone app writes a day's resting

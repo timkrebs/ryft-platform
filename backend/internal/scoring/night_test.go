@@ -118,6 +118,21 @@ func TestNightRuleLeavesNightsUnchanged(t *testing.T) {
 	}
 }
 
+// A carried resting HR is not the day's own signal for calibrating_reason
+// either: a window of 10 days with data and no resting HR stays no_rhr on a
+// day that only carries one (D434), and a measured one is a new signal.
+func TestCarriedRestingHRIsNotTheDaysSignal(t *testing.T) {
+	b := baselineSet{lnHRVBase: Baseline{Mean: math.Log(60), SD: 0.15, N: 10}, window: 10}
+	n := overnight{hrv: ptrTo(60.0), rhr: ptrTo(52.0), rhrCarried: true}
+	if _, _, reason := calibration(n, b); reason == nil || *reason != model.CalibratingNoRHR {
+		t.Errorf("carried: reason %v, want %s", reason, model.CalibratingNoRHR)
+	}
+	n.rhrCarried = false
+	if _, _, reason := calibration(n, b); reason == nil || *reason != model.CalibratingShortHistory {
+		t.Errorf("measured: reason %v, want %s", reason, model.CalibratingShortHistory)
+	}
+}
+
 // A resting HR carried from the day before is shown on its day but is not a
 // night of the baseline: it moves neither the baseline's mean nor its N, nor
 // the window W (D434).

@@ -1,11 +1,12 @@
 -- D434: how many recent days were scored with a recovery although they had no night, and how many
 -- carry a resting HR from the day before. Read-only, aggregates only: no user id, no day, no value.
 -- Run it as the owner against production (a read-only role is enough), before the 2026.12.4 rescore,
--- and again after it (the first row should then be 0 for rows of model 2026.12.4).
+-- and again after it: then days_scored_without_night counts only rows not rescored yet, and
+-- rescored_days_marked_no_night the days the new model left without a recovery.
 --
--- "No night" as scoring.HasNight reads it from the stored row: no sleep of the night (sleep_start is set
--- for every night with sleep, in-bed-only nights included), no overnight HRV and no overnight
--- breathing rate.
+-- "No night" as scoring.HasNight reads it from the stored row: no sleep segment of the night
+-- (details.sleep_start is set exactly when there is one, awake or in-bed-only included), no
+-- overnight HRV and no overnight breathing rate.
 BEGIN TRANSACTION READ ONLY;
 
 SELECT
@@ -19,7 +20,7 @@ SELECT
   count(DISTINCT user_id)                                                       AS accounts_in_window
 FROM (
   SELECT user_id, recovery, model_version,
-         sleep_start IS NULL AND COALESCE(hrv_ms, 0) <= 0 AND COALESCE(resp_rate, 0) <= 0 AS no_night,
+         details->>'sleep_start' IS NULL AND COALESCE(hrv_ms, 0) <= 0 AND COALESCE(resp_rate, 0) <= 0 AS no_night,
          COALESCE(details->>'rhr_carried' = 'true', false)                                AS rhr_carried,
          COALESCE(details->>'no_night' = 'true', false)                                   AS no_night_key
   FROM daily_scores
