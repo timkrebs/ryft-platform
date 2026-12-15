@@ -52,7 +52,7 @@ it('requires the restrictive directives in the docs Hosting policy', () => {
 });
 
 function expectRescoreAdvice(copy: string) {
-  expect(copy).toContain('2026.12.3');
+  expect(copy).toContain('2026.12.4');
   expect(copy).toContain('455 days for accounts with current consent to health-data processing');
   expect(copy).not.toMatch(/every account/i);
   expect(copy).toMatch(/compare (?:the |their )?stored model versions/i);
