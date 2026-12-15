@@ -2068,7 +2068,8 @@ Wrong JSON types return `400`, as for `goal`. Omit `goal_detail` to leave it to 
 
 - A `goal_detail` value sets the detail and its mapped `goal` together. An explicit `null` clears both.
 - If the body includes both keys, `goal` must match the mapped goal of `goal_detail`, or both must be `null`.
-  A mismatch returns `422` with `goal does not match goal_detail`. A refused request writes nothing.
+  A mismatch returns `422` with `goal does not match goal_detail`. A refused request applies none of the
+  body's fields.
 - When the body includes only `goal` of the two, the update keeps any stored detail compatible with the new
   goal and clears any other stored detail. The response then serves the compatible detail or the goal's default.
 - Like `goal`, `goal_detail` needs no consent. The existing consent rule still refuses the entire body if it
