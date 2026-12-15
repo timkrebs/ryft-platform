@@ -583,7 +583,8 @@ composition was the old mark. If the user wants the word alone in the header, th
 Would change if the app ships a vector of the icon (the site would take it instead of the raster) or
 its header drops the mark (then the site's header follows, in its own PR).
 
-_D23 amends D22 for the tab icon (`favicon.svg`, `favicon-32.png`); the rest of D22 stands._
+_D23 amends D22 for the tab icon (`favicon.svg`, `favicon-32.png`); the rest of D22 stands. D34 amends its tile
+check (the app's `volt`, no longer the tokens' background)._
 
 ## D23 — The tab icon goes back to the site's mark (2026-11-18; amends D22)
 
@@ -973,3 +974,34 @@ the film's timings (a scroll range has no duration; only the load animations in 
 
 Would change if the owner drops a step, moves the switch, or the app's Direction design moves (the pin and
 the tokens move together, in their own PR).
+
+## D34 — The touch icons take the app's Volt icon; the tile is checked against the app's `volt` (2026-12-15; amends D22)
+
+The pin to app `903cc9a` (D33's step 2a, #388) brings the app's new icon (app #234): the RYFT wordmark in Carbon
+`#151515` on a Volt `#d1fa38` tile, the Figma export `docs/work/2026-12-12-direction-ui/figma/app-icon/default-1024.png`,
+pinned by the app's `AppIconTests`. The owner decided on 2026-12-15 to take it now (#388, option A), so the live
+apple-touch icon, the manifest icons and the OG card change with this merge, before D33's switch. The tab icon
+stays the site's mark (D23).
+
+**The check, not the icon, changes.** D22 had `scripts/icons.mjs` require the tile to equal the tokens' background,
+because the old icon's tile was the app's `Background` colour set. The new tile is Volt, a Direction colour, so
+that check fails by design. The tile must still be one colour (the ink and edge checks stand), and that colour must
+be the app's `DirectionColorToken.volt`, read from `Ryft/Direction/Design/DirectionColor.swift` (the only file
+where the app spells a Direction colour as a literal) by `scripts/lib/direction-colors.mjs`. No hex is typed in
+the site. `tileProblem()` in `scripts/lib/app-icon.mjs` holds the rule, and `tests/app-icon.test.ts` proves that the
+old background, white and a one-step near miss fail.
+
+**Why a parser and not a token yet.** The Direction colours aren't colour sets, so `scripts/tokens.mjs` doesn't
+produce them at this pin. Teaching it now means regenerating `tokens.{css,json}` and `swatches.css`, which is step
+2b. The parser is the smaller change, and step 2b's `tokens.mjs` reuses it, so the tile and the token can't come
+from two readings of the app.
+
+- **The record.** `config/app-icon.json` gains `tile`, the colour `icons.mjs` measured. The test checks that the
+  four committed icons' corner pixel is that colour (the maskable one too: full bleed, or padded with the tile
+  colour, as before), and, with the app present, that it is the app's `volt`.
+- **The manifest keeps the tokens' background** for `background_color` and `theme_color`. D33 doesn't move them, and
+  the live pages are still Nocturne until the switch. The switch PR decides them again with the Direction tokens.
+- **The OG card** is redrawn from the same icon by `npm run og`, unchanged in method.
+
+Would change if the app's icon moves off Volt (the check names another Direction colour, by the owner's
+decision), or the app makes Volt a colour set (then the tile is checked against the generated token).

@@ -2,16 +2,28 @@
   "$comment": "Snapshot of ../../app Package.resolved pins. Refresh: npm run licenses -- --sync",
   "pins": [
     {
+      "identity": "posthog-ios",
+      "location": "https://github.com/PostHog/posthog-ios",
+      "version": "3.98.2",
+      "revision": "a4deb7222130189d7cab89682fd3475ee0ed6e2d"
+    },
+    {
+      "identity": "sentry-cocoa",
+      "location": "https://github.com/getsentry/sentry-cocoa",
+      "version": "9.36.1",
+      "revision": "344d969872e431ccb9c5b4fc1d02fe6933436e9f"
+    },
+    {
       "identity": "supabase-swift",
       "location": "https://github.com/supabase/supabase-swift",
-      "version": "2.55.6",
-      "revision": "63fa5a8c650fad12a14543186024bd3214a65d9c"
+      "version": "2.55.8",
+      "revision": "b6940fd0ca8ea5606e05ea47742638c60e0447b8"
     },
     {
       "identity": "swift-asn1",
       "location": "https://github.com/apple/swift-asn1.git",
-      "version": "1.7.3",
-      "revision": "3b6410f7dee09eb33cdd26260c5fd47fda19b0e2"
+      "version": "1.7.6",
+      "revision": "811e7af3a1829600a9bc34e03ff70d2e849c28c7"
     },
     {
       "identity": "swift-clocks",
