@@ -591,7 +591,7 @@ type writeGate struct {
 func (s *Service) bindingSkipped(ctx context.Context, category string, t model.PushToken, err error) bool {
 	if errors.Is(err, errBindingChanged) {
 		if category != model.NotifyCoachGuardrail { // the guardrail leaves no line next to a user (D361)
-			s.Log.InfoContext(ctx, "push binding changed", "category", category, "device_id", t.DeviceID)
+			s.Log.InfoContext(ctx, "push binding changed", "category", categoryLabel(category), "device_id", t.DeviceID)
 		}
 		return true
 	}

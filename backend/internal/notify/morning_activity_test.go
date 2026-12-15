@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -255,6 +256,17 @@ func TestActivityPushOncePerWorkout(t *testing.T) {
 	}
 	if got := categoryLabel(store.ActivityClaim(run.ID)); got != model.NotifyActivityScored {
 		t.Fatalf("the metric label names no workout: %s", got)
+	}
+
+	// No log line names the workout, also when an install was handed off (review R1 on #386).
+	var logs strings.Builder
+	s2, st2, _ := service(now, model.NotificationPrefs{})
+	s2.Log = slog.New(slog.NewJSONHandler(&logs, nil))
+	st2.activities = []store.ScoredActivity{run}
+	st2.move(tokens[0].Token)
+	_ = s2.Handle(t.Context(), refreshEvent(st2.recipient.ID, model.ReasonSync))
+	if !strings.Contains(logs.String(), "push binding changed") || strings.Contains(logs.String(), run.ID.String()) {
+		t.Fatalf("logs: %s", logs.String())
 	}
 	// A second workout gets its own alert.
 	st.activities = append(st.activities, store.ScoredActivity{ID: uuid.New(), StartAt: now.Add(-time.Hour), Strain: 4})
