@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { appDir } from '../scripts/lib/app-icon.mjs';
@@ -36,7 +36,9 @@ describe('the Direction colours', () => {
   it('are light-only opaque hex values, with the tint the handover names', () => {
     expect(Object.keys(colors).length).toBeGreaterThan(0);
     for (const [name, value] of Object.entries(colors)) expect(value, name).toMatch(/^#[0-9a-f]{6}$/);
-    expect(tokens.direction.tints).toEqual({ 'volt-50': expect.stringMatching(/ \/ 0\.5\)$/) });
+    const volt = Number.parseInt(colors.volt.slice(1), 16);
+    const rgb = [(volt >> 16) & 255, (volt >> 8) & 255, volt & 255].join(' ');
+    expect(tokens.direction.tints).toEqual({ 'volt-50': `rgb(${rgb} / 0.5)` });
   });
 
   for (const fg of text) {
@@ -47,31 +49,30 @@ describe('the Direction colours', () => {
     }
   }
 
+  // The page steps set text only in `text`; this list is the contract they read. The owner's three stay
+  // out of it, and the reason is pinned: each falls under 4.5:1 on a ground.
   it('keep Volt, Recovery and Strain out of the text colours', () => {
     for (const name of neverText) {
-      expect(colors[name], name).toBeDefined();
       expect(text, `${name} is never text on ${grounds.join(' or ')}`).not.toContain(name);
+      expect(Math.min(...grounds.map((bg) => contrast(name, bg))), name).toBeLessThan(4.5);
     }
   });
 });
 
 describe('the Direction tokens match the app', () => {
   // The environment only: never the test runner's own argv. In CI the app is checked out at web/.app-ref.
+  // A missing app skips outside CI; a file the parser can't read always fails.
   const dir = appDir(process.env, []);
-  let app: Record<string, string> | undefined;
-  try {
-    app = directionColors(dir);
-  } catch (error) {
-    if (process.env.CI) {
-      it('finds the app’s Direction colours', () => {
-        throw error;
-      });
-      return;
-    }
+  const present = existsSync(join(dir, DIRECTION_COLOR_FILE));
+  if (!present && process.env.CI) {
+    it('finds the app’s Direction colours', () => {
+      throw new Error(`${join(dir, DIRECTION_COLOR_FILE)} not found (set RYFT_APP_DIR).`);
+    });
+    return;
   }
-  it.skipIf(!app)(`equal ${DIRECTION_COLOR_FILE} at the pin`, () => {
+  it.skipIf(!present)(`equal ${DIRECTION_COLOR_FILE} at the pin`, () => {
     const fix = 'run `npm run tokens -- --app <the app at web/.app-ref>`';
-    expect(colors, fix).toEqual(app);
+    expect(colors, fix).toEqual(directionColors(dir));
   });
 });
 

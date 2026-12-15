@@ -19,11 +19,11 @@
 // same values for scripts; every colour as {light, dark}, equal when the set has one value) and
 // src/styles/swatches.css (one class per colour, for /styleguide without inline styles).
 //
-//   node scripts/tokens.mjs          regenerate
-//   node scripts/tokens.mjs --check  exit 1 when the committed files differ (CI)
+//   node scripts/tokens.mjs [--app <dir>]          regenerate
+//   node scripts/tokens.mjs [--app <dir>] --check  exit 1 when the committed files differ (CI)
 //
-// --app <dir> (or RYFT_APP_DIR) overrides ../../app. CI checks the app out at the commit in web/.app-ref (platform
-// D234) and runs --check there, so regenerate from a checkout at that commit.
+// --app <dir> (or RYFT_APP_DIR) overrides ../../app. CI checks the app out at the commit in
+// web/.app-ref (platform D234) and runs --check there, so regenerate from a checkout at that commit.
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { appDir } from './lib/app-icon.mjs';
@@ -36,8 +36,9 @@ const JSON_OUT = join(ROOT, 'src/styles/tokens.json');
 const SWATCHES_OUT = join(ROOT, 'src/styles/swatches.css');
 const check = process.argv.includes('--check');
 
-if (!existsSync(join(APP, 'Ryft/Assets.xcassets'))) {
-  const message = `tokens: ${APP}/Ryft/Assets.xcassets not found (set RYFT_APP_DIR).`;
+const missing = ['Ryft/Assets.xcassets', DIRECTION_COLOR_FILE].find((f) => !existsSync(join(APP, f)));
+if (missing) {
+  const message = `tokens: ${APP}/${missing} not found (pass --app <dir> or set RYFT_APP_DIR).`;
   if (check && !process.env.CI) {
     console.warn(`${message} Skipping the drift check outside CI.`);
     process.exit(0);

@@ -1020,8 +1020,10 @@ app's shadow ink (`shadowInkHex`) is not a token: the web handover names no shad
 
 **Contrast.** `tests/direction.test.ts` holds the text tokens (carbon, muted) to 4.5:1 on Pure and Cloud, and the
 owner's rule: Volt, Recovery and Strain are never text on Pure or Cloud, so the test fails if one of them joins
-the text list. It also fails when the generated values differ from the app (with the app present; in CI it is
-at the pin), alongside `tokens:check`.
+the text list, and it pins why (each is under 4.5:1 on a ground). The list is a contract, not a scan: no page
+uses the tokens yet, so the page steps set text only in its colours, and a page-level check comes with the first
+page. The test also fails when the generated values differ from the app (with the app present; in CI it is at
+the pin), alongside `tokens:check`; a missing app skips outside CI, a file the parser can't read always fails.
 
 **Type.** The web type scale has no counterpart in the app (D33): it lives in `src/styles/direction-type.css` only,
 typed from `handover.md` → Tokens and type and → Subpages, as `--direction-type-*` with a desktop and a `-mobile`
