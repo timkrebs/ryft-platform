@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -106,8 +107,10 @@ func TestNoNightCandidatesAsNotify(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, recovery, details) VALUES
-		($1, '2026-12-15', NULL, '{"no_night": true}'), ($2, '2026-12-15', 70, '{}'), ($2, '2026-12-14', NULL, '{}')`, a, b); err != nil {
+	// b's today is an empty day a range rescore stored (no_night, no data): "Your day is in" would be false.
+	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, recovery, details, steps) VALUES
+		($1, '2026-12-15', NULL, '{"no_night": true}', 4200), ($2, '2026-12-15', NULL, '{"no_night": true, "workouts": 0}', 0),
+		($2, '2026-12-14', NULL, '{}', 900)`, a, b); err != nil {
 		t.Fatal(err)
 	}
 	got, err := ns.NoNightCandidates(ctx, now)
@@ -115,12 +118,150 @@ func TestNoNightCandidatesAsNotify(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(got) != 1 || got[0].ID != a || got[0].Day != "2026-12-15" || len(got[0].Tokens) != 1 || got[0].Tokens[0].Locale != "de" {
-		t.Fatalf("only a's no-night day: %+v", got)
+		t.Fatalf("only a's no-night day with data: %+v", got)
+	}
+	// A workout alone is day data too.
+	if _, err := pool.Exec(ctx, `UPDATE daily_scores SET details='{"no_night": true, "workouts": 1}' WHERE user_id=$1 AND day='2026-12-15'`, b); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := ns.NoNightCandidates(ctx, now); err != nil || len(got) != 2 {
+		t.Fatalf("a workout is day data: %+v %v", got, err)
 	}
 	if ok, err := ns.ClaimNotification(ctx, a, "2026-12-15", model.NotifyMorningScore); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if got, err := ns.NoNightCandidates(ctx, now); err != nil || len(got) != 0 {
+	if got, err := ns.NoNightCandidates(ctx, now); err != nil || len(got) != 1 || got[0].ID != b {
 		t.Fatalf("claimed: %+v %v", got, err)
 	}
+}
+
+// D435, review of #386: the claim, not the list, decides. A fold or a duplicate marking that commits between
+// ScoredActivities and the claim makes two ids one activity; whichever id is claimed first, the other is refused.
+func TestClaimActivityFollowsTheChainAsNotify(t *testing.T) {
+	_, pool, a, _ := pushAccounts(t)
+	ctx := context.Background()
+	ns := asNotify(t, pool)
+	now := time.Now().UTC()
+	if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version) VALUES ($1, 'health_processing', '2026-12-01')`, a); err != nil {
+		t.Fatal(err)
+	}
+	nine := 9.4
+	workout := func(source string) uuid.UUID {
+		id := uuid.New()
+		if _, err := pool.Exec(ctx, `INSERT INTO workouts (id, user_id, activity, start_at, end_at, source, strain)
+			VALUES ($1, $2, 'running', $3, $4, $5, $6)`, id, a, now.Add(-2*time.Hour), now.Add(-time.Hour), source, &nine); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	day := now.Format(time.DateOnly)
+	fold := func(removed, kept uuid.UUID) {
+		if _, err := pool.Exec(ctx, `INSERT INTO workout_folds (user_id, id, kept_id) VALUES ($1, $2, $3)`, a, removed, kept); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM workouts WHERE user_id=$1 AND id=$2`, a, removed); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claim := func(id uuid.UUID) bool {
+		ok, err := ns.ClaimActivity(ctx, a, day, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+
+	// Handler 1 listed old, a sync folds old into fresh, handler 2 lists fresh: old is gone, fresh is claimed once.
+	old := workout("com.apple.health")
+	fresh := workout("com.apple.health")
+	fold(old, fresh)
+	if claim(old) {
+		t.Fatal("a folded-away copy is claimed")
+	}
+	if !claim(fresh) || claim(fresh) {
+		t.Fatal("the kept copy is claimed exactly once")
+	}
+
+	// Handler 1 claimed old2 first; a fold then keeps fresh2: handler 2's claim of fresh2 is refused.
+	old2 := workout("com.apple.health")
+	fresh2 := workout("com.apple.health")
+	if !claim(old2) {
+		t.Fatal("old2")
+	}
+	fold(old2, fresh2)
+	if claim(fresh2) {
+		t.Fatal("the fold's kept copy of a claimed workout is claimed again")
+	}
+
+	// Cross-source: garmin claimed, then marked a duplicate of watch: watch is refused; and a hidden duplicate is
+	// never claimed itself.
+	garmin := workout("garmin")
+	watch := workout("com.apple.health")
+	if !claim(garmin) {
+		t.Fatal("garmin")
+	}
+	if _, err := pool.Exec(ctx, `UPDATE workouts SET duplicate_of=$3 WHERE user_id=$1 AND id=$2`, a, garmin, watch); err != nil {
+		t.Fatal(err)
+	}
+	if claim(watch) {
+		t.Fatal("the new primary of a claimed duplicate is claimed")
+	}
+	hidden := workout("garmin")
+	if _, err := pool.Exec(ctx, `UPDATE workouts SET duplicate_of=$3 WHERE user_id=$1 AND id=$2`, a, hidden, watch); err != nil {
+		t.Fatal(err)
+	}
+	if claim(hidden) {
+		t.Fatal("a hidden duplicate is claimed")
+	}
+
+	// Withdrawn: nothing is claimed.
+	other := workout("com.apple.health")
+	if _, err := pool.Exec(ctx, `UPDATE consents SET revoked_at=now() WHERE user_id=$1`, a); err != nil {
+		t.Fatal(err)
+	}
+	if claim(other) {
+		t.Fatal("claimed without consent")
+	}
+}
+
+// D435, review of #386 (class 1): the consent is checked at the send, under the withdrawal's lock. A withdrawal
+// committed before the hold refuses it; one that comes during the hold waits until the hold (APNs) is done.
+func TestHoldHealthPushBindingAsNotify(t *testing.T) {
+	st, pool, a, _ := pushAccounts(t)
+	ctx := context.Background()
+	ns := asNotify(t, pool)
+	if err := st.GrantConsent(ctx, a, "2026-12-01", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RegisterPushToken(ctx, a, uuid.New(), model.PushRegistration{Token: hexToken(a), Env: "sandbox", Locale: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := ns.Recipient(ctx, a)
+	if err != nil || len(r.Tokens) != 1 {
+		t.Fatal(r, err)
+	}
+	release, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	revoked := make(chan error, 1)
+	go func() { revoked <- st.RevokeConsent(ctx, a) }()
+	select {
+	case err := <-revoked:
+		t.Fatalf("the withdrawal did not wait for the send in flight: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	if err := <-revoked; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ns.HoldHealthPushBinding(ctx, a, r.Tokens[0]); !errors.Is(err, ErrConsentRequired) {
+		t.Fatalf("after the withdrawal: %v", err)
+	}
+	// The plain hold (no health data) is unaffected.
+	release, err = ns.HoldPushBinding(ctx, a, r.Tokens[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	release()
 }

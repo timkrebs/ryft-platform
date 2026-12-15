@@ -40,8 +40,26 @@ claim: a copy that replaces an announced workout is the same activity. Each work
 toggle is off or during quiet hours is settled with a claim and no send, so it is never announced later (a session in
 quiet hours is dropped the same way). Owner-reversible: a toggle of its own is an additive category later.
 
-**Consent.** Both reads require a current `health_processing` consent at read time, right before the claim and the
-send, so a withdrawal stops a push that was not yet claimed.
+**Consent.** Both reads require a current `health_processing` consent, and so does every send (review of #386,
+class 1): a `MORNING_SCORE` (both the scored event's and the check's) and an `ACTIVITY_SCORED` push holds its device
+binding in a transaction that first takes `lockApply`, the lock `RevokeConsent` takes, and requires a current consent
+under it (`store.HoldHealthPushBinding`), for each device and each resend, until APNs answers. A withdrawal that
+committed first stops the push before the next device; one that comes later waits for that answer (as for the coach
+guardrail, D424). The claim stays, so a later grant does not replay the refused push. This closes the same gap the
+scored morning push had on `main` before. `SESSION_SCORED` and `PR` keep the plain hold (a residual).
+
+**Once per activity, also in a race.** The list is a hint; the claim decides. `store.ClaimActivity` writes a workout's
+claim under `lockApply` (the lock of the fold, `SetWorkoutDuplicates` and the withdrawal) only while the workout is
+still the kept copy with a current consent and nothing in its chain holds a claim, so a fold or a duplicate marking
+between two handlers' lists leaves one alert. When every device's binding changed after the read, the batch stops and
+gives the claim back, and the next event's fresh read announces it.
+
+**An empty day is not "in".** A range rescore also stores an empty day (no night, so `no_night`). The check requires
+day data: steps, heart-rate minutes, active energy or a workout.
+
+**Index.** None at today's size: the check runs once per 15-minute tick over three days of `daily_scores` (a seq scan
+of a beta-sized table) and filters by the primary keys of `push_tokens`, `consents` and `notifications_sent`. A
+day-leading partial index (`daily_scores (day) WHERE recovery IS NULL`) is the step when the table nears a million rows.
 
 **Not done.** No new flag; no scoring change (the morning event stays "first recovery"); the app must ship the four
 keys and the `ACTIVITY_SCORED` category before `push.enabled` goes on.

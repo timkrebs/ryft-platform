@@ -19,7 +19,9 @@ package store
 //	                        n2r-recompute (RecomputeN2RNights, one account's whole rebuild); the
 //	                        coach's writers, which re-read the grant and the flag under it: EnqueueCoachDue,
 //	                        WriteCoachDecision and WriteCoachOutcome (finishCoachPending), and notify's
-//	                        ClaimGuardrail (D361); and the account merge, for both accounts, after lockUser (D302)
+//	                        ClaimGuardrail (D361); notify's ClaimActivity and the hold of each health push
+//	                        (HoldHealthPushBinding, then the binding row, until APNs answers; D435); and the
+//	                        account merge, for both accounts, after lockUser (D302)
 //	7419006  relayLock        the outbox relay, per publisher (internal/events/outbox; every
 //	                        drain of a Flush or a Sweep, so one publisher's rows go out in
 //	                        id order across instances, D101, D219)

@@ -196,7 +196,9 @@ type NoNightCandidate struct {
 
 // NoNightCandidates are the accounts with a push token, a current health consent and a stored
 // day from now's UTC date minus one to plus one (every zone's local today) whose recovery is
-// null with details.no_night, and no MORNING_SCORE claim for it. The caller keeps the row
+// null with details.no_night, some day data (steps, heart-rate minutes, active energy or a workout: a
+// range rescore also stores an empty day, and "Your day is in" would be false for it), and no
+// MORNING_SCORE claim for it. The caller keeps the row
 // whose day is the account's local today.
 func (s *Store) NoNightCandidates(ctx context.Context, now time.Time) ([]NoNightCandidate, error) {
 	rows, err := s.pool.Query(ctx, `SELECT u.id, u.tz, u.notify_categories,
@@ -204,6 +206,8 @@ func (s *Store) NoNightCandidates(ctx context.Context, now time.Time) ([]NoNight
 		FROM users u JOIN daily_scores d ON d.user_id = u.id
 		WHERE d.day BETWEEN ($1::timestamptz AT TIME ZONE 'UTC')::date - 1 AND ($1::timestamptz AT TIME ZONE 'UTC')::date + 1
 		  AND d.recovery IS NULL AND (d.details->>'no_night')::boolean IS TRUE
+		  AND (COALESCE(d.steps, 0) > 0 OR COALESCE(d.hr_min, 0) > 0 OR COALESCE(d.active_kcal, 0) > 0
+		    OR COALESCE((d.details->>'workouts')::int, 0) > 0)
 		  AND EXISTS (SELECT 1 FROM push_tokens p WHERE p.user_id = u.id)
 		  AND EXISTS (SELECT 1 FROM consents c WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL)
 		  AND NOT EXISTS (SELECT 1 FROM notifications_sent n WHERE n.user_id = u.id AND n.day = d.day AND n.category = $2)
@@ -256,19 +260,8 @@ type ScoredActivity struct {
 func (s *Store) ScoredActivities(ctx context.Context, user uuid.UUID, since time.Time) ([]ScoredActivity, error) {
 	rows, err := s.pool.Query(ctx, `WITH RECURSIVE w AS (
 		SELECT id, start_at, strain FROM workouts
-		WHERE user_id = $1 AND end_at >= $2 AND strain IS NOT NULL AND duplicate_of IS NULL
-		  AND session_id IS NULL AND source <> $3
-		  AND EXISTS (SELECT 1 FROM consents c WHERE c.user_id = $1 AND c.kind = 'health_processing' AND c.revoked_at IS NULL)
-	), edges(parent, child) AS (
-		SELECT kept_id, id FROM workout_folds WHERE user_id = $1
-		UNION ALL
-		SELECT duplicate_of, id FROM workouts WHERE user_id = $1 AND duplicate_of IS NOT NULL
-	), chain(kept, id, path) AS (
-		SELECT w.id, w.id, ARRAY[w.id] FROM w
-		UNION ALL
-		SELECT c.kept, e.child, c.path || e.child FROM chain c JOIN edges e ON e.parent = c.id
-		WHERE cardinality(c.path) <= 64 AND NOT (e.child = ANY(c.path))
-	)
+		WHERE user_id = $1 AND end_at >= $2 AND `+announceableWorkout+`
+	), `+activityChainSQL+`
 	SELECT w.id, w.start_at, w.strain FROM w
 	WHERE NOT EXISTS (SELECT 1 FROM chain c JOIN notifications_sent n
 		ON n.user_id = $1 AND n.category = $4 || ':' || c.id::text WHERE c.kept = w.id)
@@ -280,6 +273,76 @@ func (s *Store) ScoredActivities(ctx context.Context, user uuid.UUID, since time
 		var a ScoredActivity
 		err := r.Scan(&a.ID, &a.StartAt, &a.Strain)
 		return a, err
+	})
+}
+
+// announceableWorkout is the workouts row ScoredActivities lists and ClaimActivity claims ($1 the user,
+// $3 model.SessionSource): scored, the kept copy of its activity, not a strength session's, under a
+// current health consent.
+const announceableWorkout = `strain IS NOT NULL AND duplicate_of IS NULL AND session_id IS NULL AND source <> $3
+	AND EXISTS (SELECT 1 FROM consents c WHERE c.user_id = $1 AND c.kind = 'health_processing' AND c.revoked_at IS NULL)`
+
+// activityChainSQL follows each row of w through its fold chain (workout_folds, kept → removed) and its
+// hidden duplicates (duplicate_of): chain.kept is the w row, chain.id every copy of the same activity.
+const activityChainSQL = `edges(parent, child) AS (
+		SELECT kept_id, id FROM workout_folds WHERE user_id = $1
+		UNION ALL
+		SELECT duplicate_of, id FROM workouts WHERE user_id = $1 AND duplicate_of IS NOT NULL
+	), chain(kept, id, path) AS (
+		SELECT w.id, w.id, ARRAY[w.id] FROM w
+		UNION ALL
+		SELECT c.kept, e.child, c.path || e.child FROM chain c JOIN edges e ON e.parent = c.id
+		WHERE cardinality(c.path) <= 64 AND NOT (e.child = ANY(c.path))
+	)`
+
+// ClaimActivity writes workout's ACTIVITY_SCORED claim for day (D435) under lockApply, the lock the fold
+// (upsertWorkouts' fold), SetWorkoutDuplicates and RevokeConsent writers take, and only while workout is
+// still announceable and no copy in its chain holds a claim. The list ScoredActivities returned may be
+// stale by then: a fold or a duplicate marking that commits in between makes two workout ids one
+// activity, and a second handler that claimed the other id first must win. false: not claimed.
+func (s *Store) ClaimActivity(ctx context.Context, user uuid.UUID, day string, workout uuid.UUID) (claimed bool, err error) {
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `WITH RECURSIVE w AS (
+			SELECT id FROM workouts WHERE user_id = $1 AND id = $2 AND `+announceableWorkout+`
+		), `+activityChainSQL+`
+		INSERT INTO notifications_sent (user_id, day, category)
+		SELECT $1::uuid, $5::date, $4::text || ':' || w.id::text FROM w
+		WHERE NOT EXISTS (SELECT 1 FROM chain c JOIN notifications_sent n
+			ON n.user_id = $1 AND n.category = $4 || ':' || c.id::text WHERE c.kept = w.id)
+		ON CONFLICT DO NOTHING`, user, workout, model.SessionSource, model.NotifyActivityScored, day)
+		claimed = err == nil && tag.RowsAffected() == 1
+		return err
+	})
+	return claimed, err
+}
+
+// HoldHealthPushBinding is HoldPushBinding for a push that discloses health data (MORNING_SCORE,
+// ACTIVITY_SCORED, D435). In the same transaction it first takes lockApply, the lock RevokeConsent takes,
+// and requires a current health_processing consent under it: a withdrawal committed before the check
+// stops the send (ErrConsentRequired), one that comes later waits until APNs answered. The caller asks
+// again for each device and each resend. A busy lock is ErrPushBindingBusy, as for the binding row.
+func (s *Store) HoldHealthPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (func(), error) {
+	return s.holdPushBindingTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '`+PushBindingLockWait.String()+`'`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
+			if pgErr := (*pgconn.PgError)(nil); errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+				return ErrPushBindingBusy
+			}
+			return err
+		}
+		current, err := currentConsent(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			return ErrConsentRequired
+		}
+		return lockPushBinding(ctx, tx, userID, token)
 	})
 }
 

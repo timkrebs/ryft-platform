@@ -30,6 +30,8 @@ type Store interface {
 	MorningScore(ctx context.Context, userID uuid.UUID, day string) (store.Morning, error)
 	SessionNotice(ctx context.Context, userID, sessionID uuid.UUID) (store.SessionNotice, error)
 	StaleCandidates(ctx context.Context, now time.Time) ([]store.Recipient, error)
+	HoldHealthPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (func(), error)
+	ClaimActivity(ctx context.Context, userID uuid.UUID, day string, workout uuid.UUID) (bool, error)
 	NoNightCandidates(ctx context.Context, now time.Time) ([]store.NoNightCandidate, error)
 	ScoredActivities(ctx context.Context, userID uuid.UUID, since time.Time) ([]store.ScoredActivity, error)
 	ClaimNotification(ctx context.Context, userID uuid.UUID, day, category string) (bool, error)
@@ -103,6 +105,13 @@ const dayLayout = "2006-01-02"
 
 func count(category, result string) {
 	metrics.PushNotifications.WithLabelValues(categoryLabel(category), result).Inc()
+}
+
+// carriesHealthData is a push whose text or category discloses health data: a morning score (or the day
+// without a night) and a scored workout's strain. Each of its sends, and each resend, requires the
+// health_processing consent in force at that moment (store.HoldHealthPushBinding, D435).
+func carriesHealthData(category string) bool {
+	return category == model.NotifyMorningScore || strings.HasPrefix(category, model.NotifyActivityScored)
 }
 
 func categoryLabel(category string) string {
@@ -418,8 +427,16 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			if pushErr != nil {
 				return pushErr
 			}
+			hold := s.St.HoldPushBinding
+			if carriesHealthData(category) {
+				hold = s.St.HoldHealthPushBinding // the consent in force at the write, under the withdrawal's lock
+			}
 			var err error
-			release, err = s.St.HoldPushBinding(ctx, r.ID, t)
+			release, err = hold(ctx, r.ID, t)
+			if errors.Is(err, store.ErrConsentRequired) {
+				count(category, "consent")
+				return err // sendAll stops the delivery and leaves the claim: a later grant does not replay it
+			}
 			return pushBindingError(err)
 		}
 		var beforeWrite func(context.Context) (func(), error)
@@ -704,17 +721,29 @@ func (s *Service) activities(ctx context.Context, ev model.RefreshEvent) error {
 	}
 	var errs []error
 	for _, a := range list {
+		if len(r.Tokens) == 0 {
+			// Every device's binding changed since the read (a renewed registration, another account's
+			// sign-in): the rest stay unclaimed for the next event's fresh read, not settled with no send.
+			break
+		}
 		day, claim := a.StartAt.In(r.Loc).Format(dayLayout), store.ActivityClaim(a.ID)
+		// The claim re-checks, under the lock the fold and duplicate writers take, that this workout is still
+		// the kept copy and that nothing in its chain is claimed: one activity, one claim, in any order.
+		claimed, err := s.St.ClaimActivity(ctx, r.ID, day, a.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !claimed {
+			count(model.NotifyActivityScored, "duplicate")
+			continue
+		}
 		if settle != "" {
-			if _, err := s.St.ClaimNotification(ctx, r.ID, day, claim); err != nil {
-				errs = append(errs, err)
-				continue
-			}
 			count(model.NotifyActivityScored, settle)
 			continue
 		}
 		strain := a.Strain
-		err := s.deliver(ctx, &r, claim, day, apns.PushAlert, func(lang string) ([]byte, string, time.Time) {
+		err = s.deliverClaimed(ctx, &r, claim, day, apns.PushAlert, nil, func(lang string) ([]byte, string, time.Time) {
 			m := Activity(day, strain, now, lang)
 			return m.Payload(), m.Category + "-" + a.ID.String()[:8], m.Expiration()
 		})
@@ -723,6 +752,14 @@ func (s *Service) activities(ctx context.Context, ev model.RefreshEvent) error {
 		}
 		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if len(r.Tokens) == 0 {
+			// No device is left (a device that took the push stays in r.Tokens), so nobody was alerted:
+			// the claim goes back and the next event, with the renewed binding, sends it.
+			if err := s.St.ReleaseNotification(ctx, r.ID, day, claim); err != nil {
+				s.pushError(ctx, model.NotifyActivityScored, "release claim", err)
+			}
 		}
 	}
 	return errors.Join(errs...)

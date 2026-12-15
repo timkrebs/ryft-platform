@@ -48,6 +48,50 @@ func (f *fakeStore) ScoredActivities(context.Context, uuid.UUID, time.Time) ([]s
 	return out, nil
 }
 
+// ClaimActivity is the fake's atomic claim: the store's chain check is pinned in
+// store.TestClaimActivityFollowsTheChainAsNotify; here a workout in f.folded is no longer claimable.
+func (f *fakeStore) ClaimActivity(ctx context.Context, user uuid.UUID, day string, workout uuid.UUID) (bool, error) {
+	f.mu.Lock()
+	folded := f.folded[workout]
+	f.mu.Unlock()
+	if folded {
+		return false, nil
+	}
+	return f.ClaimNotification(ctx, user, day, store.ActivityClaim(workout))
+}
+
+// HoldHealthPushBinding is HoldPushBinding plus the consent at the write: from the f.withdrawAt-th health
+// hold on the consent is withdrawn (store.TestHoldHealthPushBindingAsNotify pins the lock).
+func (f *fakeStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
+	if f.withdrawn() {
+		return nil, store.ErrConsentRequired
+	}
+	return f.HoldPushBinding(ctx, user, token)
+}
+
+// withdrawn counts one health hold and reports whether the consent is gone by now.
+func (f *fakeStore) withdrawn() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.healthHolds++
+	return f.withdrawAt > 0 && f.healthHolds >= f.withdrawAt
+}
+
+// The wrapping fakes take their own binding hold after the same consent check.
+func (f *recordingBindingStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
+	if f.withdrawn() {
+		return nil, store.ErrConsentRequired
+	}
+	return f.HoldPushBinding(ctx, user, token)
+}
+
+func (f *accountPushStore) HoldHealthPushBinding(ctx context.Context, user uuid.UUID, token model.PushToken) (func(), error) {
+	if f.withdrawn() {
+		return nil, store.ErrConsentRequired
+	}
+	return f.HoldPushBinding(ctx, user, token)
+}
+
 type alert struct {
 	TitleKey  string   `json:"title-loc-key"`
 	TitleArgs []string `json:"title-loc-args"`
@@ -327,5 +371,91 @@ func TestActivityPushRetryAndGates(t *testing.T) {
 	_ = s.Handle(t.Context(), refreshEvent(st.recipient.ID, model.ReasonSync))
 	if len(ap.sent) != 0 || len(st.claims) != 0 {
 		t.Fatalf("kill switch: %d sent, claims %v", len(ap.sent), st.claims)
+	}
+}
+
+// Review of #386, class 1: the consent in force when the push goes, not when the candidates were read. A withdrawal
+// after the read stops all three morning and activity paths before the first device, and between two devices; the
+// claim stays, so a later grant does not replay what was refused.
+func TestHealthPushesCheckConsentAtTheSend(t *testing.T) {
+	day := "2026-12-15"
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, berlin)
+	rec, ready := 71, 69
+	run := store.ScoredActivity{ID: uuid.New(), StartAt: at.Add(-2 * time.Hour), Strain: 9}
+	paths := map[string]func(*Service, *fakeStore) error{
+		"no-night check": func(s *Service, st *fakeStore) error {
+			st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
+			st.morning = store.Morning{}
+			return s.CheckMorning(t.Context())
+		},
+		"scored morning": func(s *Service, st *fakeStore) error {
+			st.morning = store.Morning{Recovery: &rec, Readiness: &ready, State: model.StateBalanced}
+			return s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: st.recipient.ID, Day: day}})
+		},
+		"activity": func(s *Service, st *fakeStore) error {
+			st.activities = []store.ScoredActivity{run}
+			return s.Handle(t.Context(), refreshEvent(st.recipient.ID, model.ReasonSync))
+		},
+	}
+	for name, send := range paths {
+		for _, withdrawAt := range []int{1, 2} { // before the first device; between the two
+			s, st, ap := service(at, model.NotificationPrefs{})
+			st.withdrawAt = withdrawAt
+			if err := send(s, st); err != nil {
+				t.Fatalf("%s/%d: %v", name, withdrawAt, err)
+			}
+			if got := len(alertsOf(t, ap)); got != withdrawAt-1 {
+				t.Fatalf("%s/%d: %d alerts after the withdrawal", name, withdrawAt, got)
+			}
+			if len(st.claims) == 0 {
+				t.Fatalf("%s/%d: the claim stays", name, withdrawAt)
+			}
+			st.withdrawAt = 0 // a later grant
+			_ = send(s, st)
+			if got := len(alertsOf(t, ap)); got != withdrawAt-1 {
+				t.Fatalf("%s/%d: the grant replayed it (%d)", name, withdrawAt, got)
+			}
+		}
+	}
+}
+
+// Review of #386, class 4: a fold that lands between the list and the claim does not make a second alert.
+func TestActivityClaimRefusedAfterAFold(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, berlin)
+	s, st, ap := service(now, model.NotificationPrefs{})
+	old, kept := uuid.New(), uuid.New()
+	st.activities = []store.ScoredActivity{{ID: old, StartAt: now.Add(-time.Hour), Strain: 8}, {ID: kept, StartAt: now.Add(-time.Hour), Strain: 8}}
+	st.folded = map[uuid.UUID]bool{old: true} // listed by a handler before the sync folded it into kept
+	if err := s.Handle(t.Context(), refreshEvent(st.recipient.ID, model.ReasonSync)); err != nil {
+		t.Fatal(err)
+	}
+	if len(alertsOf(t, ap)) != 2 { // one per device, for kept only
+		t.Fatalf("%d alerts", len(alertsOf(t, ap)))
+	}
+}
+
+// Review of #386, classes 3 and 6: when every device's binding changed after the read, nothing is settled without
+// a send; the next event, with the renewed binding, announces each workout once.
+func TestActivityBatchStopsWithoutDevices(t *testing.T) {
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, berlin)
+	s, st, ap := service(now, model.NotificationPrefs{})
+	first, second := uuid.New(), uuid.New()
+	st.activities = []store.ScoredActivity{{ID: first, StartAt: now.Add(-2 * time.Hour), Strain: 8}, {ID: second, StartAt: now.Add(-time.Hour), Strain: 5}}
+	for _, tok := range st.recipient.Tokens {
+		st.move(tok.Token)
+	}
+	if err := s.Handle(t.Context(), refreshEvent(st.recipient.ID, model.ReasonSync)); err != nil {
+		t.Fatal(err)
+	}
+	if len(ap.sent) != 0 || len(st.claims) != 0 {
+		t.Fatalf("nothing sent, nothing settled: %d sent, claims %v", len(ap.sent), st.claims)
+	}
+	st.mu.Lock()
+	st.moved = nil // the renewed registration, read fresh by the next event
+	st.mu.Unlock()
+	_ = s.Handle(t.Context(), refreshEvent(st.recipient.ID, model.ReasonSync))
+	_ = s.Handle(t.Context(), refreshEvent(st.recipient.ID, model.ReasonSync))
+	if len(alertsOf(t, ap)) != 4 {
+		t.Fatalf("each workout once per device: %d", len(alertsOf(t, ap)))
 	}
 }

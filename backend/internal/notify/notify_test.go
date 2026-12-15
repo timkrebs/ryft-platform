@@ -180,6 +180,10 @@ type fakeStore struct {
 
 	noNight    []store.NoNightCandidate // the morning check's candidates (D435)
 	activities []store.ScoredActivity   // the workouts ScoredActivities lists while unclaimed
+	folded     map[uuid.UUID]bool       // workouts a fold or a duplicate marking took after the list (ClaimActivity refuses)
+
+	healthHolds int // HoldHealthPushBinding calls
+	withdrawAt  int // > 0: the consent is withdrawn from this health hold on
 
 	claims    map[string]int // day/category → devices
 	dropped   []pushBinding
