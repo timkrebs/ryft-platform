@@ -116,7 +116,7 @@ func TestCatalog(t *testing.T) {
 		Session("d", "s", "t", 1, 0, now, "en"), Session("d", "s", "", 1, 1, now, "en"), Session("d", "s", "t", 1, 2, now, "en"),
 		Record("d", "s", "x", model.PRE1RM, 1, now, "en"), Record("d", "s", "x", model.PRMaxWeight, 1, now, "en"),
 		Record("d", "s", "x", model.PRMaxReps, 1, now, "en"), Record("d", "s", "x", model.PRMaxVolume, 1, now, "en"),
-		Stale("d", 21, now)} {
+		Stale("d", 21, now), NoNight("2026-12-15", berlin), Activity("d", 9.5, now, "en")} {
 		for _, k := range []struct {
 			key  string
 			args []string
@@ -177,6 +177,10 @@ type fakeStore struct {
 	morning   store.Morning
 	session   store.SessionNotice
 	stale     []store.Recipient
+
+	noNight    []store.NoNightCandidate // the morning check's candidates (D435)
+	activities []store.ScoredActivity   // the workouts ScoredActivities lists while unclaimed
+
 	claims    map[string]int // day/category → devices
 	dropped   []pushBinding
 	dropSince []time.Time // the APNs invalidation time passed with each drop
