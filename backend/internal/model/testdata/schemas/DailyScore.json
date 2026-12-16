@@ -45,6 +45,13 @@
       "nullable": true,
       "type": "object"
     },
+    "drivers": {
+      "items": {
+        "$ref": "Driver"
+      },
+      "nullable": true,
+      "type": "array"
+    },
     "energy": {
       "$ref": "DayEnergy",
       "nullable": true

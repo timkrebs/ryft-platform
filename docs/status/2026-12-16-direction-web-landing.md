@@ -1,7 +1,7 @@
 ## The site in the Direction design: the landing page, still (2026-12-16, web D33 step 4)
 
-- **PR.** Branch `web/direction-landing`, stacked on #408 (`web/direction-shell`), which is stacked on #389; it merges
-  after #408.
+- **PR.** Branch `web/direction-landing`, base `main` (#389 and #408 are merged; the branch started on #408's head
+  and merged `origin/main` after it).
 - **Done.** `/preview` is the whole landing page without motion: navigation, hero (Today in front and Sleep behind
   from 1180 px, one screen cut at the bottom below), four scores (ring, range, sample value, what it measures, inputs
   with weights, "How we calculate it" to its `/science` anchor; a CSS scroll-snap row below 640 px, a labelled

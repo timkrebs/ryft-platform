@@ -1,7 +1,8 @@
 # Direction web, step 4: the landing page, still, on the preview path
 
 Branch `web/direction-landing`, stacked on #408 (`web/direction-shell`, head `42c05092`), which is stacked on #389
-(`web/direction-tokens`, head `c254d6ec`). Neither is merged on 2026-12-16, so this PR merges after #408.
+(`web/direction-tokens`, head `c254d6ec`). Both merged later on 2026-12-16, and the branch merged `origin/main`;
+the PR's base is `main`.
 Brief: package W, RFT-236; the owner's order of work, step "Landing page, still".
 
 ## Ticket (web-engineer)
