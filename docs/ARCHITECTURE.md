@@ -269,7 +269,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/mealphoto` | prepares meal images and validates model answers in memory. | none | 4 files |
 | `internal/metrics` | owns every Prometheus metric the services export, declared in one place, and serves them on /metrics or pushes them by OTLP. | none | 1 file |
 | `internal/model` | owns the wire types of docs/API.md, the event payloads the services exchange, and the error code constants. | none | 13 files |
-| `internal/notify` | decides what RYFT pushes, to whom and when. | apns, coach, config, events, flags, localday, logx, metrics, model, store | 10 files |
+| `internal/notify` | decides what RYFT pushes, to whom and when. | apns, coach, config, events, flags, localday, logx, metrics, model, store | 11 files |
 | `internal/nutrition` | validates catalog and meal inputs and computes food nutrient snapshots. | model | 4 files |
 | `internal/nutrition/importer` | streams and validates versioned food datasets for the Nutrition catalog. | model, nutrition | 1 file |
 | `internal/nutrition/score` | computes nutrition quality, glucose impact, contextual recovery and guidance from timestamped inputs. | model | 7 files |
@@ -283,7 +283,7 @@ import rules between packages are `backend/internal/arch_test.go`.
 | `internal/scoring/workoutdup` | owns the two rules that make one activity one workout: the same-source fold and the cross-source duplicate mark. | model | 1 file |
 | `internal/sealed` | encrypts the few secrets the platform stores (Apple refresh tokens, direct connections' tokens and PKCE verifiers) with AES-256-GCM. | none | 1 file |
 | `internal/smoke` | owns the Go end-to-end smoke against a running stack. | model | 1 file |
-| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, goals, hydration, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, storekit, train, wearables | 93 files (Postgres) |
+| `internal/store` | owns every SQL statement against the domain tables; the services reach Postgres only through its methods (db owns the schema, outbox its table). | behavior, connect, energy, evaluation, events, events/outbox, flags, goals, hydration, localday, logx, metrics, model, nutrition, nutrition/score, periodization, ryftage, scoring/workoutdup, storekit, train, wearables | 94 files (Postgres) |
 | `internal/storekit` | verifies Apple's signed purchase data against the pinned App Store root. | none | 2 files |
 | `internal/storekit/storekittest` | creates ephemeral chains for signed-data tests. | none | 1 file |
 | `internal/testsupport` | holds the helpers the Postgres-backed tests of several packages share. | none | via cmd/api, cmd/ingest, db, events/outbox, store |
