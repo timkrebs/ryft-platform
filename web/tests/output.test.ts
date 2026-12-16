@@ -263,14 +263,14 @@ describe.skipIf(!built)('built site', () => {
     }
   });
 
-  // D440: English 2026-12-17 is in force from 17 December 2026; 2026-12-08 stays at its permalink.
+  // D440: English 2026-12-17 is in force from 16 December 2026; 2026-12-08 stays at its permalink.
   it('publishes the English privacy alias and permalink and preserves the archived version', () => {
     const alias = readFileSync(join(OUT, 'privacy.html'), 'utf8');
     const current = readFileSync(join(OUT, 'privacy/2026-12-17.html'), 'utf8');
     const archived = readFileSync(join(OUT, 'privacy/2026-12-08.html'), 'utf8');
     for (const page of [alias, current]) {
       expect(page).toContain('Version 2026-12-17');
-      expect(page).toContain('In force since 17 December 2026');
+      expect(page).toContain('In force since 16 December 2026');
       expect(page).toContain('the app asks for your consent to this version');
       expect(page).not.toContain('id="draft-title"');
       expect(page).not.toContain('noindex');

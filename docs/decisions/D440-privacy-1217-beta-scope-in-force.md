@@ -5,7 +5,7 @@ scope by #376 (D433) and extended by #381. He approved the English text for publ
 stays a draft (counsel, RFT-156). Scope row 4 (the morning check-in) and the launch plan's §9.4 need it before G4.
 
 - **Mechanics only.** No word of any legal or privacy text changes. English 2026-12-17 gets `status: published`,
-  `effective: '2026-12-17'` and the `versionNote` every published version carries, and becomes `/privacy`.
+  `effective: '2026-12-16'` and the `versionNote` every published version carries, and becomes `/privacy`.
   `privacy-versions.json` lists it. `PRIVACY_POLICY_VERSION=2026-12-17` in `deploy/run/config.env` and in
   both compose copies. 2026-12-08 and every older page stay at their permalinks. German keeps its draft banner,
   `noindex` and the 301 from `/de/privacy`.
@@ -14,8 +14,11 @@ stays a draft (counsel, RFT-156). Scope row 4 (the morning check-in) and the lau
   names the further deletions at withdrawal (correction memory, weekly correction counts, coach decisions,
   pending decisions, guardrail periods and their notification records). The other copy already agreed with
   text A; only the tests' patterns moved to text A's sentences. The owner's merge is his final approval.
-- **Effective date.** The owner merges after 01:00 Berlin time on 17 December 2026: the Sentry policy gate
-  compares `effective` with the UTC date, so an earlier merge blocks the service rollout until midnight UTC.
+- **Effective date.** The owner chose on 2026-12-16 ("B") to go live the same day: `effective` is 2026-12-16,
+  while the version ID stays 2026-12-17 (an ID, not a date the text takes effect). The Sentry policy gate
+  (`web/scripts/check-hosting.mjs`, run by `deploy.yml` before the rollout) reads the live page's "In force
+  since" date and requires it to be no later than the UTC date; it never compares it with the version. So the
+  merge may happen any time on 16 December, and on the 17th unchanged. Nothing else reads `effective`.
 - **Naming lists unchanged.** D433 already cut the lists to text A. Named, so a 2026-12-17 grant opens them:
   profile body, athlete status, RYFT Age with the heart-zone minutes, sex in Strain. The check-in and RPE need
   a current grant only (`recovery.checkin` stays a flag; `beta_flags.py --policy-in-force 2026-12-17`). Not

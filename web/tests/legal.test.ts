@@ -86,9 +86,10 @@ describe('legal content', () => {
     );
   });
 
-  // D440: English 2026-12-17 (the beta-scope text) is in force from 17 December 2026; German stays a draft.
+  // D440: English 2026-12-17 (the beta-scope text) is in force from 16 December 2026 (the owner moved the
+  // effective day forward; the version ID stays); German stays a draft.
   it('serves the published English 2026-12-17 policy and keeps the German one a draft', async () => {
-    const published = { version: '2026-12-17', status: 'published', effective: '2026-12-17' };
+    const published = { version: '2026-12-17', status: 'published', effective: '2026-12-16' };
     expect((await loadLegal('en', 'privacy')).data).toMatchObject(published);
     expect((await loadLegal('en', 'privacy', published.version)).data).toMatchObject(published);
     expect((await loadLegal('en', 'privacy', '2026-12-08')).data).toMatchObject({

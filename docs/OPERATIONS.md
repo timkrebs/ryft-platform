@@ -4753,8 +4753,9 @@ Every tester consents again before the next sync; the access lines' `code="conse
 2. Pause grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`
    (`POST /v1/me/consent` then answers `503`, `Retry-After: 60`; withdrawals are never paused). Reason: the
    site ships before api and ingest roll, and the app opens `/privacy` whatever version the API names.
-3. After 01:00 Berlin time on 17 December 2026 (the page's `effective` date; the Sentry gate compares it with
-   the UTC date): `scripts/sql/consent_smoke_account.sql` (**Forward**) with `2026-12-17` in the production
+3. On or after 16 December 2026, any time of day (the page's `effective` date; the Sentry gate requires it to be
+   no later than the UTC date, which it is from 01:00 Berlin time on the 16th):
+   `scripts/sql/consent_smoke_account.sql` (**Forward**) with `2026-12-17` in the production
    Supabase SQL editor as `postgres`; expect one current grant for that version.
 4. Merge the D440 PR with nothing merged in between. The `site` job ships `/privacy` = 2026-12-17; with
    Sentry on, `deploy` waits for it and then rolls the services with `PRIVACY_POLICY_VERSION=2026-12-17`.
