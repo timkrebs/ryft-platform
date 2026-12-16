@@ -3337,6 +3337,8 @@ dropped whole. `GET` and `DELETE` are outside the beta gate. The app's data expo
   "today": { "day": "2026-10-21", "state": "pending", "scored_at": null, "model_version": "2026.10.1" },
   "pending_days": ["2026-10-21"], "expected_within_sec": 20, "resync_requested_at": null,
   "freshness": "scores_pending", "scores_pending_since": "2026-10-21T06:58:12Z",
+  "import_coverage": { "from": "2026-09-20", "to": "2026-10-21", "sleep_nights": 22,
+                       "workouts": 18, "heart_rate_days": 28, "complete": false },
   "sources": [ { "source": "healthkit", "last_sync_at": "2026-10-21T06:58:12Z", "status": "ok", "reason": null } ] }
 ```
 
@@ -3354,9 +3356,64 @@ dropped whole. `GET` and `DELETE` are outside the beta gate. The app's data expo
 | `expected_within_sec` | int | As in `SyncResponse.scoring`: when to look again (or wait for the silent refresh push). |
 | `resync_requested_at` | timestamp? | Set by the operator when the server is missing data (`scripts/user.sh --resync-hint`): if it is newer than the app's last full re-sync, run one (re-read the HealthKit window without anchors). `null` otherwise. |
 | `sources`, `freshness`, `scores_pending_since` | | D297, D301: **The sync button** below. |
+| `import_coverage` | `ImportCoverage` or `null` | The account's counts for the last 400 local days. `null` until the first accepted upload. |
 
 Cheap to call (cached 10 s per user). After a sync, poll it every `expected_within_sec`
 until `pending_days` is empty, or wait for the silent refresh push (Push).
+
+#### What the first import brought: import_coverage (D438)
+
+Coverage describes the account's data across 400 calendar days in its timezone, from today minus 399 days
+through today, both included. It follows the 400-day import window of `POST /v1/sync`. Counts can grow with later
+uploads as data arrives and scoring finishes, and the window rolls forward each day.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `from`, `to` | day or `null` | The earliest and latest local days that contribute to any of the counts. Both are `null` when all counts are zero. |
+| `sleep_nights` | int | Distinct wake days whose stored score has positive `sleep_actual_min`. A day with only naps contributes zero nights. |
+| `workouts` | int | Workouts that start in the window and have no `duplicate_of`. Cross-source copies count once. Folded and explicitly deleted copies are already removed from storage. |
+| `heart_rate_days` | int | Distinct local start days with at least one `heart_rate` sample between 25 and 250 bpm, inclusive. |
+| `complete` | bool | `true` when `pending_days` is empty, no listed source is `pending`, and scoring can proceed. It stays `false` when the consent gate is `on` and the account has no consent at all, even after scoring closes its queue. A grant to an older policy version still lets scoring run (D301), so it does not hold `complete` back. |
+
+The field is `null` while every device has a `null` `last_sync_at`. After an accepted upload it is an object,
+even if the upload brought nothing countable. An older server omits the key. Decode it as optional and keep
+showing the newest receipts from `latest` when talking to an older server.
+
+`complete` describes only what the server stored and scored. The app tracks uploads in flight and failed uploads
+on the phone, as in sync-button rules 1 and 2. A failed upload may leave some records stored until the app sends
+it again.
+
+Like `freshness`, `complete` can show `true` for one cache period before a queued day appears in the rare case that
+a provider delivery is applied between the route's reads. Direct connections are dark in the beta. The answer is
+cached for 10 seconds per account. After an upload, wait at least
+`max(expected_within_sec, 10)` seconds before reading this route, as for the sync button.
+
+The first example above shows an import still being scored. `pending_days` contains the unscored day,
+`import_coverage.complete` is `false`, and the counts reflect what is available so far.
+
+Before the first upload:
+
+<!-- type: model.SyncStatus -->
+```json
+{ "gate": null, "last_sync_at": null, "last_sync_device": null, "latest": {},
+  "today": { "day": "2026-10-21", "state": "stale", "scored_at": null, "model_version": "2026.10.1" },
+  "pending_days": [], "expected_within_sec": 30, "resync_requested_at": null,
+  "freshness": "current", "scores_pending_since": null,
+  "sources": [ { "source": "healthkit", "last_sync_at": null, "status": "ok", "reason": null } ],
+  "import_coverage": null }
+```
+
+After the first upload brought nothing countable:
+
+<!-- type: model.SyncStatus -->
+```json
+{ "gate": null, "last_sync_at": "2026-10-21T06:58:12Z", "last_sync_device": "iPhone", "latest": {},
+  "today": { "day": "2026-10-21", "state": "stale", "scored_at": null, "model_version": "2026.10.1" },
+  "pending_days": [], "expected_within_sec": 30, "resync_requested_at": null,
+  "freshness": "current", "scores_pending_since": null,
+  "sources": [ { "source": "healthkit", "last_sync_at": "2026-10-21T06:58:12Z", "status": "ok", "reason": null } ],
+  "import_coverage": { "from": null, "to": null, "sleep_nights": 0, "workouts": 0, "heart_rate_days": 0, "complete": true } }
+```
 
 #### The sync button: `sources`, `freshness`, `scores_pending_since` (D297, D301)
 
@@ -9232,6 +9289,15 @@ struct TodayState: Codable {
     let modelVersion: String
 }
 
+struct ImportCoverage: Codable {
+    let from: String?
+    let to: String?
+    let sleepNights: Int
+    let workouts: Int
+    let heartRateDays: Int
+    let complete: Bool
+}
+
 struct SyncStatus: Codable {    // GET /v1/me/sync
     let gate: APIErrorCode?
     let lastSyncAt: Date?
@@ -9244,6 +9310,7 @@ struct SyncStatus: Codable {    // GET /v1/me/sync
     var sources: [SyncSource]? = nil           // D297, not served yet: absent until then
     var freshness: SyncFreshness? = nil        // absent: .scoresPending if pendingDays holds a day of the last 30
     var scoresPendingSince: Date? = nil
+    let importCoverage: ImportCoverage?
 }
 
 enum SyncFreshness: String, Codable { case current; case scoresPending = "scores_pending" }   // closed
@@ -10115,6 +10182,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-16 | **Import coverage (D438). Additive.** `GET /v1/me/sync` adds `import_coverage`, the account's sleep nights, workouts and heart-rate days across the last 400 local days, with the first and last covered dates and a completion flag. `complete` follows scoring admission, which accepts unrevoked grants to older policies. The field is `null` until the first upload. Older servers omit it. **Swift** adds `ImportCoverage` and optional `SyncStatus.importCoverage`. |
 | 2026-12-16 | **The flag `app.design_direction`** (D439, migration 0115). Additive; no field renamed or removed. `GET /v1/config` `flags` gains the key, seeded off (enabled, 0 %, an empty allow-list): the app's switch for RYFT · Direction and its kill switch. No endpoint checks it. A server before 0115 omits the key; treat it as off. **Swift:** none (`RemoteConfig.flags` is a dictionary). |
 | 2026-12-16 | **Usual range per driver (D437, `days/driver-usual-ranges`). Additive.** `GET /v1/days/{day}` adds optional `score.drivers`. Each available value can carry a range from its own prior 30 days and a position relative to the displayed bounds. An absent key falls back to baseline differences. **Swift** adds `DayDriver`, `DriverUsual`, `DriverPosition` and `DailyScore.drivers`. |
 | 2026-12-15 | **The morning push without Recovery, and one push per scored activity (D435, migration 0111; RFT-116).** Push only, no route or JSON field changes. A day with `recovery_missing: "no_night"` gets its `MORNING_SCORE` alert from 10:00 local with the new keys `MORNING_NO_NIGHT_TITLE` and `MORNING_NO_NIGHT_BODY` (no arguments), once a day like any morning alert. New alert category `ACTIVITY_SCORED` with `ACTIVITY_SCORED_TITLE` and `ACTIVITY_SCORED_BODY` (strain), one per scored workout, gated by the `SESSION_SCORED` toggle; `User.notifications.categories` and `PATCH /v1/me/notifications` keep their four keys. Example payload: `{"aps": {"alert": {"title-loc-key": "ACTIVITY_SCORED_TITLE", "title-loc-args": [], "loc-key": "ACTIVITY_SCORED_BODY", "loc-args": ["9.5"]}, "sound": "default", "category": "ACTIVITY_SCORED", "thread-id": "ACTIVITY_SCORED", "mutable-content": 1}, "ryft": {"category": "ACTIVITY_SCORED", "day": "2026-12-15", "url": "https://ryftlab.de/day/2026-12-15", "account": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01"}}`. **App:** ship the four keys in `Localizable.xcstrings` and register `ACTIVITY_SCORED` as a notification category that opens `ryft.url` before `push.enabled` goes on; an older app shows the raw key. **Swift:** no model changes. |

@@ -11,6 +11,10 @@
       "nullable": true,
       "type": "string"
     },
+    "import_coverage": {
+      "$ref": "ImportCoverage",
+      "nullable": true
+    },
     "last_sync_at": {
       "format": "date-time",
       "nullable": true,
@@ -60,6 +64,7 @@
     "expected_within_sec",
     "freshness",
     "gate",
+    "import_coverage",
     "last_sync_at",
     "last_sync_device",
     "latest",

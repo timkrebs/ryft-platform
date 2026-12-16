@@ -88,6 +88,12 @@ if [ "$AUTH_MODE" = apikey ]; then
     echo "→ athlete status flag and consent gates (throwaway account)"
     STATUS_KEY="${API_KEY%%:*}:$(python3 -c 'import uuid; print(uuid.uuid4())')"
     trap 'curl -sS -o /dev/null -X DELETE "$API_URL/v1/me" -H "Authorization: Bearer $STATUS_KEY" || true' EXIT
+    curl -fsS "$API_URL/v1/me/sync" -H "Authorization: Bearer $STATUS_KEY" |
+      python3 -c '
+import json, sys
+if json.load(sys.stdin)["import_coverage"] is not None:
+    sys.exit("GET /v1/me/sync: import coverage must be null before the first sync")
+'
     put_status() {
       curl -sS -o /dev/null -w '%{http_code}' -X PUT "$API_URL/v1/me/status" -H "Authorization: Bearer $STATUS_KEY" \
         -H 'Content-Type: application/json' -d "$1"

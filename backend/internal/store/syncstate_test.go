@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -9,6 +10,103 @@ import (
 
 	"github.com/timkrebs/ryft/internal/model"
 )
+
+func TestImportCoverageDateRange(t *testing.T) {
+	loc := time.FixedZone("UTC-05", -5*60*60)
+	firstDay := time.Date(2024, time.October, 31, 0, 0, 0, 0, time.UTC)
+	sleepDay := time.Date(2024, time.November, 1, 0, 0, 0, 0, time.UTC)
+	firstWorkout := time.Date(2024, time.November, 2, 3, 0, 0, 0, time.UTC)
+	lastWorkout := time.Date(2024, time.November, 3, 5, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name      string
+		endpoints importCoverageEndpoints
+		from, to  *string
+	}{
+		{name: "empty"},
+		{name: "sleep dates are civil dates",
+			endpoints: importCoverageEndpoints{firstSleep: &sleepDay, lastSleep: &sleepDay},
+			from:      ptr("2024-11-01"), to: ptr("2024-11-01")},
+		{name: "workouts use the local date of the instant",
+			endpoints: importCoverageEndpoints{firstWorkout: &firstWorkout, lastWorkout: &lastWorkout},
+			from:      ptr("2024-11-01"), to: ptr("2024-11-03")},
+		{name: "heart rate uses one-based civil date offsets",
+			endpoints: importCoverageEndpoints{firstHeartRate: ptr(1), lastHeartRate: ptr(3)},
+			from:      ptr("2024-10-31"), to: ptr("2024-11-02")},
+		{name: "take extremes across sources",
+			endpoints: importCoverageEndpoints{
+				firstSleep: &sleepDay, lastSleep: &sleepDay,
+				firstWorkout: &firstWorkout, lastWorkout: &lastWorkout,
+				firstHeartRate: ptr(1), lastHeartRate: ptr(3),
+			},
+			from: ptr("2024-10-31"), to: ptr("2024-11-03")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			from, to := tc.endpoints.dateRange(firstDay, loc)
+			if !reflect.DeepEqual(from, tc.from) || !reflect.DeepEqual(to, tc.to) {
+				day := func(p *string) string {
+					if p == nil {
+						return "null"
+					}
+					return *p
+				}
+				t.Fatalf("range = %s to %s, want %s to %s", day(from), day(to), day(tc.from), day(tc.to))
+			}
+		})
+	}
+}
+
+func TestImportCoverageOfRepeatedMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Havana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// At 05:00 UTC, the end of the first midnight hour falls back to 00:00.
+	transition := time.Date(2024, time.November, 3, 5, 0, 0, 0, time.UTC)
+	before, after := transition.Add(-time.Second).In(loc), transition.In(loc)
+	_, beforeOffset := before.Zone()
+	_, afterOffset := after.Zone()
+	if before.Format(time.DateTime) != "2024-11-03 00:59:59" || beforeOffset != -4*60*60 ||
+		after.Format(time.DateTime) != "2024-11-03 00:00:00" || afterOffset != -5*60*60 {
+		t.Skip("loaded America/Havana tzdata disagrees with the repeated midnight on 2024-11-03")
+	}
+
+	st, pool := testStore(t)
+	ctx := t.Context()
+	u := newBareAccount(t, st)
+	const today = "2024-11-04"
+	firstDay := time.Date(2023, time.October, 2, 0, 0, 0, 0, loc) // today minus 399 civil days
+	tomorrow := time.Date(2024, time.November, 5, 0, 0, 0, 0, loc)
+	seed := func(at time.Time) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `INSERT INTO samples (user_id, type, start_at, end_at, value)
+			VALUES ($1, 'heart_rate', $2, $2, 70)`, u, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `INSERT INTO workouts (id, user_id, start_at, end_at, activity, source)
+			VALUES ($1, $2, $3, $4, 'running', 'test')`, uuid.New(), u, at, at.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(wantDay string, wantWorkouts int) {
+		t.Helper()
+		got, err := st.ImportCoverageOf(ctx, u, loc, today)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := model.ImportCoverage{From: &wantDay, To: &wantDay, Workouts: wantWorkouts, HeartRateDays: 1}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("coverage = %+v, want %d workouts and one heart-rate day on %s", got, wantWorkouts, wantDay)
+		}
+	}
+	seed(firstDay.Add(-time.Second))
+	seed(tomorrow)
+	firstMidnight := transition.Add(-30 * time.Minute)
+	secondMidnight := transition.Add(30 * time.Minute)
+	seed(firstMidnight)
+	check(firstMidnight.In(loc).Format(time.DateOnly), 1)
+	seed(secondMidnight)
+	check(secondMidnight.In(loc).Format(time.DateOnly), 2)
+}
 
 func TestScoreQueueAndSyncState(t *testing.T) {
 	st, pool := testStore(t)
