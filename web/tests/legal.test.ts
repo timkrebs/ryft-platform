@@ -275,6 +275,17 @@ describe.each(locales)('%s imprint and privacy disclosures', (locale) => {
     );
   });
 
+  // The owner's wording of 2026-12-16 (option 1): §2 names the beta without a date.
+  it('describes the TestFlight beta in section 2 without a launch date', () => {
+    const intro = section(draft, 2);
+    expect(intro).toContain(
+      en
+        ? 'RYFT is available as a beta through TestFlight: first to a small group of testers, then as a public beta.'
+        : 'RYFT ist als Beta über TestFlight verfügbar: zuerst für eine kleine Gruppe von Testerinnen und Testern, danach als öffentliche Beta.',
+    );
+    expect(intro).not.toMatch(en ? /January 2027|planned for/ : /Januar 2027|geplant/);
+  });
+
   it('keeps the December 8 controller reference pointing to the imprint', () => {
     const { content } = read(locale, 'privacy/2026-12-08.mdx');
     expect(section(content, 1)).toContain('impressum');
