@@ -2864,6 +2864,7 @@ The operator sets flags in the admin routes (`OPERATIONS.md` → Feature flags).
 | --- | --- |
 | `train.enabled`, `sleep.planner` | on (100 %) |
 | `today.redesign`, `push.enabled`, `physiology.card`, `train.import`, `analytics.enabled`, `connect.garmin` | off (enabled, 0 %: on only for allow-listed testers) |
+| `consent.grants` | Absent by default and omitted from `flags`. A configured row is evaluated per account as usual. On the server only an explicit `"enabled": false` pauses the two consent grants, `POST /v1/me/consent` and a `granted` `POST /v1/me/ai-consent` (`meal_photo`), at any rollout and for every account: both answer `503` with `Retry-After: 60` and record nothing. Withdrawals (`DELETE /v1/me/consent`, a `declined`) are never paused (D432). |
 | `coach.enabled` | off (enabled, 0 %, an empty allow-list; seeded since migration 0014; D366–D368). Gates **every call to a language model**, `CoachBrief.plus`, `POST /v1/coach/note` and a `granted` AI choice (`POST /v1/me/ai-consent`); not the exports (`GET /v1/coach/notes`) and not a `declined`. It is one of eleven gates (`docs/COACH.md` → The gates) |
 | `nutrition.recognition` | off (enabled, 0 %, an empty allow-list: supports percentage rollout; seeded by D2’s migration, so a server before it omits the key; D370, D412). Gates meal recognition from a photo: `POST /v1/nutrition/recognition/image` (with the diary gate) and a `granted` AI choice for the purpose `meal_photo`; not `GET`, `confirm` or `DELETE` of a draft and not a `declined` |
 | `nutrition.enabled` | off (enabled at 0% with the existing protected pilot allow-list) |
@@ -2964,6 +2965,8 @@ bundle ID as topic. **Until the APNs key is configured** (Apple Developer Progra
 | Category | Sent when | Title · body keys (arguments) | Opens (`ryft.url`) |
 | --- | --- | --- | --- |
 | `MORNING_SCORE` | Today's day is **final** (`score.coverage.status`) with a recovery and a night's sleep for the first time: not on a provisional scoring (a 03:00 sync of half a night sends nothing), but when the night is complete or at 10:00 local, whichever comes first; if sleep only arrives after the 10:00 ceiling, when it does. Once a day; during quiet hours it waits until they end, the score as it is then. | `MORNING_SCORE_TITLE` (recovery `82%`) · `MORNING_SCORE_BODY_BALANCED`, `_STRAINED`, `_DEPLETED` or `_CALIBRATING` by `state` (readiness); **while the daily brief is served** the body is `MORNING_SCORE_BODY_BRIEF`, one key for every stance, no argument (**The morning notification with the brief** below) | `https://ryftlab.de/day/<day>` |
+| `MORNING_SCORE`, a day without a night (D435) | Today is stored with `recovery: null` and `recovery_missing: "no_night"` (D434), and no `MORNING_SCORE` went out today: from 10:00 to 21:00 local, not during quiet hours (it goes once they end, if still before 21:00). **The same category, the same once-a-day claim:** a night that syncs later scores the day and refreshes the app silently, but sends no second alert. Off with the `MORNING_SCORE` toggle. | `MORNING_NO_NIGHT_TITLE` · `MORNING_NO_NIGHT_BODY`, **no arguments and no number** | `https://ryftlab.de/day/<day>` |
+| `ACTIVITY_SCORED` (D435) | A workout from Apple Health or a connected provider has its strain (scoring has run after a sync), within 12 h of its end: **one per workout, once**. A copy that replaced an announced workout (a fold, or a cross-source duplicate shown under another) is not announced again. Not for a strength session (`SESSION_SCORED`), an import or a disconnect. **Not a toggle of its own:** the `SESSION_SCORED` toggle turns it off. A workout scored while that toggle is off or during quiet hours is never announced later. | `ACTIVITY_SCORED_TITLE` · `ACTIVITY_SCORED_BODY` (strain) | `https://ryftlab.de/day/<day of the workout's start>` |
 | `SESSION_SCORED` | A completed strength session has its load (scoring has run), within 12 h of its end. The first one each day; not during quiet hours. | `SESSION_SCORED_TITLE` (session title) or `SESSION_SCORED_TITLE_UNTITLED` · `SESSION_SCORED_BODY` (strain), `_PR` (strain) or `_PRS` (strain, number of records) | `https://ryftlab.de/train/session/<id>` |
 | `PR` | Instead of `SESSION_SCORED` when that category is off and the session set a record. | `PR_TITLE` (exercise name) · `PR_BODY_E1RM`, `_MAX_WEIGHT`, `_MAX_REPS` or `_MAX_VOLUME` (value) | `https://ryftlab.de/train/session/<id>` |
 | `SYNC_STALE` | No heart-rate or step sample for 20 hours (users with data in the last 7 days), once a day between 09:00 and 21:00 local, not during quiet hours. | `SYNC_STALE_TITLE` · `SYNC_STALE_BODY` (hours) | — |
@@ -3019,6 +3022,10 @@ The keys, as the app ships them in `Localizable.xcstrings` (`%@` and positional
 | `MORNING_SCORE_BODY_DEPLETED` | Readiness %@. Take it easy today and protect tonight's sleep. | Bereitschaft %@. Geh es heute ruhig an und schütze deinen Schlaf. |
 | `MORNING_SCORE_BODY_STRAINED` | Readiness %@. Keep the load moderate today. | Bereitschaft %@. Belaste dich heute moderat. |
 | `MORNING_SCORE_TITLE` | Recovery %@ | Erholung %@ |
+| `MORNING_NO_NIGHT_TITLE` | Your day is in | Dein Tag ist da |
+| `MORNING_NO_NIGHT_BODY` | No night data yet, so no Recovery for now. | Noch keine Nachtdaten, daher vorerst keine Erholung. |
+| `ACTIVITY_SCORED_TITLE` | Activity scored | Aktivität ausgewertet |
+| `ACTIVITY_SCORED_BODY` | Strain %@. | Belastung %@. |
 | `PR_BODY_E1RM` | Estimated one-rep max %@ kg. | Geschätztes 1RM %@ kg. |
 | `PR_BODY_MAX_REPS` | %@ reps in one set, your most yet. | %@ Wiederholungen in einem Satz, so viele wie nie. |
 | `PR_BODY_MAX_VOLUME` | %@ kg in one set (reps × kg), your best yet. | %@ kg in einem Satz (Wdh. × kg), dein Bestwert. |
@@ -3081,6 +3088,10 @@ the user's explicit consent to the current privacy policy. `POST` records it:
 { "policy_version": "2026-10-20", "app_version": "0.9.0 (41)" }
 ```
 
+During a policy cutover (D432), a valid grant while `consent.grants` is disabled returns `503` with
+`Retry-After: 60` and the standard error body, e.g. `{"error":"temporarily unavailable, send the request again","request_id":"req-123"}`.
+The server records nothing. `DELETE` remains available throughout.
+
 `204`. `422` when `policy_version` is not `GET /v1/config` → `privacy_policy_version`
 (the app showed an outdated text). Repeating it while that version is already the
 newest grant keeps the first `granted_at`; a grant of any other version, also an older
@@ -3100,6 +3111,14 @@ enabled flag's allow-list or rollout and a published privacy version in force th
 Direct Anthropic and Google Cloud Vertex AI are separate routes. An existing
 grant for the previous route ceases to authorize recognition when the route changes. A photo request that reaches
 the AI consent gate then receives `403 ai_consent_required`, and the app shows the meal photo consent screen.
+
+During a privacy policy cutover (D432) the operator can pause new grants: while the flag `consent.grants` is
+explicitly disabled, a `granted` for `meal_photo` answers `503` with `Retry-After: 60` and the standard error body,
+e.g. `{"error":"temporarily unavailable, send the request again","request_id":"req-123"}`, the same answer as
+`POST /v1/me/consent`. The server records nothing: the account's choice and its `revision` stay as they were. The
+request's own checks (`404` without the recognition flag, `422 invalid AI consent grant` for the body, the age or
+the policy version) answer first; once those pass, the pause comes before every other answer of the grant. A `declined` is never
+paused: it is the withdrawal, it is recorded and the recognition data is erased as usual.
 
 The coach contract below describes C2.
 
@@ -3331,6 +3350,8 @@ dropped whole. `GET` and `DELETE` are outside the beta gate. The app's data expo
   "today": { "day": "2026-10-21", "state": "pending", "scored_at": null, "model_version": "2026.10.1" },
   "pending_days": ["2026-10-21"], "expected_within_sec": 20, "resync_requested_at": null,
   "freshness": "scores_pending", "scores_pending_since": "2026-10-21T06:58:12Z",
+  "import_coverage": { "from": "2026-09-20", "to": "2026-10-21", "sleep_nights": 22,
+                       "workouts": 18, "heart_rate_days": 28, "complete": false },
   "sources": [ { "source": "healthkit", "last_sync_at": "2026-10-21T06:58:12Z", "status": "ok", "reason": null } ] }
 ```
 
@@ -3348,9 +3369,64 @@ dropped whole. `GET` and `DELETE` are outside the beta gate. The app's data expo
 | `expected_within_sec` | int | As in `SyncResponse.scoring`: when to look again (or wait for the silent refresh push). |
 | `resync_requested_at` | timestamp? | Set by the operator when the server is missing data (`scripts/user.sh --resync-hint`): if it is newer than the app's last full re-sync, run one (re-read the HealthKit window without anchors). `null` otherwise. |
 | `sources`, `freshness`, `scores_pending_since` | | D297, D301: **The sync button** below. |
+| `import_coverage` | `ImportCoverage` or `null` | The account's counts for the last 400 local days. `null` until the first accepted upload. |
 
 Cheap to call (cached 10 s per user). After a sync, poll it every `expected_within_sec`
 until `pending_days` is empty, or wait for the silent refresh push (Push).
+
+#### What the first import brought: import_coverage (D438)
+
+Coverage describes the account's data across 400 calendar days in its timezone, from today minus 399 days
+through today, both included. It follows the 400-day import window of `POST /v1/sync`. Counts can grow with later
+uploads as data arrives and scoring finishes, and the window rolls forward each day.
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `from`, `to` | day or `null` | The earliest and latest local days that contribute to any of the counts. Both are `null` when all counts are zero. |
+| `sleep_nights` | int | Distinct wake days whose stored score has positive `sleep_actual_min`. A day with only naps contributes zero nights. |
+| `workouts` | int | Workouts that start in the window and have no `duplicate_of`. Cross-source copies count once. Folded and explicitly deleted copies are already removed from storage. |
+| `heart_rate_days` | int | Distinct local start days with at least one `heart_rate` sample between 25 and 250 bpm, inclusive. |
+| `complete` | bool | `true` when `pending_days` is empty, no listed source is `pending`, and scoring can proceed. It stays `false` when the consent gate is `on` and the account has no consent at all, even after scoring closes its queue. A grant to an older policy version still lets scoring run (D301), so it does not hold `complete` back. |
+
+The field is `null` while every device has a `null` `last_sync_at`. After an accepted upload it is an object,
+even if the upload brought nothing countable. An older server omits the key. Decode it as optional and keep
+showing the newest receipts from `latest` when talking to an older server.
+
+`complete` describes only what the server stored and scored. The app tracks uploads in flight and failed uploads
+on the phone, as in sync-button rules 1 and 2. A failed upload may leave some records stored until the app sends
+it again.
+
+Like `freshness`, `complete` can show `true` for one cache period before a queued day appears in the rare case that
+a provider delivery is applied between the route's reads. Direct connections are dark in the beta. The answer is
+cached for 10 seconds per account. After an upload, wait at least
+`max(expected_within_sec, 10)` seconds before reading this route, as for the sync button.
+
+The first example above shows an import still being scored. `pending_days` contains the unscored day,
+`import_coverage.complete` is `false`, and the counts reflect what is available so far.
+
+Before the first upload:
+
+<!-- type: model.SyncStatus -->
+```json
+{ "gate": null, "last_sync_at": null, "last_sync_device": null, "latest": {},
+  "today": { "day": "2026-10-21", "state": "stale", "scored_at": null, "model_version": "2026.10.1" },
+  "pending_days": [], "expected_within_sec": 30, "resync_requested_at": null,
+  "freshness": "current", "scores_pending_since": null,
+  "sources": [ { "source": "healthkit", "last_sync_at": null, "status": "ok", "reason": null } ],
+  "import_coverage": null }
+```
+
+After the first upload brought nothing countable:
+
+<!-- type: model.SyncStatus -->
+```json
+{ "gate": null, "last_sync_at": "2026-10-21T06:58:12Z", "last_sync_device": "iPhone", "latest": {},
+  "today": { "day": "2026-10-21", "state": "stale", "scored_at": null, "model_version": "2026.10.1" },
+  "pending_days": [], "expected_within_sec": 30, "resync_requested_at": null,
+  "freshness": "current", "scores_pending_since": null,
+  "sources": [ { "source": "healthkit", "last_sync_at": "2026-10-21T06:58:12Z", "status": "ok", "reason": null } ],
+  "import_coverage": { "from": null, "to": null, "sleep_nights": 0, "workouts": 0, "heart_rate_days": 0, "complete": true } }
+```
 
 #### The sync button: `sources`, `freshness`, `scores_pending_since` (D297, D301)
 
@@ -9226,6 +9302,15 @@ struct TodayState: Codable {
     let modelVersion: String
 }
 
+struct ImportCoverage: Codable {
+    let from: String?
+    let to: String?
+    let sleepNights: Int
+    let workouts: Int
+    let heartRateDays: Int
+    let complete: Bool
+}
+
 struct SyncStatus: Codable {    // GET /v1/me/sync
     let gate: APIErrorCode?
     let lastSyncAt: Date?
@@ -9238,6 +9323,7 @@ struct SyncStatus: Codable {    // GET /v1/me/sync
     var sources: [SyncSource]? = nil           // D297, not served yet: absent until then
     var freshness: SyncFreshness? = nil        // absent: .scoresPending if pendingDays holds a day of the last 30
     var scoresPendingSince: Date? = nil
+    let importCoverage: ImportCoverage?
 }
 
 enum SyncFreshness: String, Codable { case current; case scoresPending = "scores_pending" }   // closed
@@ -10109,14 +10195,17 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-16 | **Import coverage (D438). Additive.** `GET /v1/me/sync` adds `import_coverage`, the account's sleep nights, workouts and heart-rate days across the last 400 local days, with the first and last covered dates and a completion flag. `complete` follows scoring admission, which accepts unrevoked grants to older policies. The field is `null` until the first upload. Older servers omit it. **Swift** adds `ImportCoverage` and optional `SyncStatus.importCoverage`. |
 | 2026-12-16 | **The flag `app.design_direction`** (D439, migration 0115). Additive; no field renamed or removed. `GET /v1/config` `flags` gains the key, seeded off (enabled, 0 %, an empty allow-list): the app's switch for RYFT · Direction and its kill switch. No endpoint checks it. A server before 0115 omits the key; treat it as off. **Swift:** none (`RemoteConfig.flags` is a dictionary). |
 | 2026-12-16 | **Usual range per driver (D437, `days/driver-usual-ranges`). Additive.** `GET /v1/days/{day}` adds optional `score.drivers`. Each available value can carry a range from its own prior 30 days and a position relative to the displayed bounds. An absent key falls back to baseline differences. **Swift** adds `DayDriver`, `DriverUsual`, `DriverPosition` and `DailyScore.drivers`. |
+| 2026-12-15 | **The morning push without Recovery, and one push per scored activity (D435, migration 0111; RFT-116).** Push only, no route or JSON field changes. A day with `recovery_missing: "no_night"` gets its `MORNING_SCORE` alert from 10:00 local with the new keys `MORNING_NO_NIGHT_TITLE` and `MORNING_NO_NIGHT_BODY` (no arguments), once a day like any morning alert. New alert category `ACTIVITY_SCORED` with `ACTIVITY_SCORED_TITLE` and `ACTIVITY_SCORED_BODY` (strain), one per scored workout, gated by the `SESSION_SCORED` toggle; `User.notifications.categories` and `PATCH /v1/me/notifications` keep their four keys. Example payload: `{"aps": {"alert": {"title-loc-key": "ACTIVITY_SCORED_TITLE", "title-loc-args": [], "loc-key": "ACTIVITY_SCORED_BODY", "loc-args": ["9.5"]}, "sound": "default", "category": "ACTIVITY_SCORED", "thread-id": "ACTIVITY_SCORED", "mutable-content": 1}, "ryft": {"category": "ACTIVITY_SCORED", "day": "2026-12-15", "url": "https://ryftlab.de/day/2026-12-15", "account": "0f3c9a52-6a1e-4d0b-9c61-6d3f0a1b2c01"}}`. **App:** ship the four keys in `Localizable.xcstrings` and register `ACTIVITY_SCORED` as a notification category that opens `ryft.url` before `push.enabled` goes on; an older app shows the raw key. **Swift:** no model changes. |
 | 2026-12-15 | **No recovery without a night (D434, model 2026.12.4).** `DailyScore` adds optional `recovery_missing` (closed enum in v1: `no_night`), present only when `recovery` is `null` because the day has no night of data from the device: no sleep record of the night, no overnight HRV and no overnight breathing rate. **Behaviour:** such a day now has `recovery: null`, `readiness: null` and `state: "calibrating"`, even with a resting heart rate (before, a daytime resting heart rate could score it alone). A night with sleep but without HRV scores as before. A resting HR carried from the previous day (`details.rhr_carried`) no longer counts in the following days' `rhr_baseline`, `baseline_rhr_days` and `calibrating_reason`'s window. `details` adds `no_night: true` on such a day. Numbers move after the rescore. **The app:** an app that ignores the field shows its existing no-score state. **Swift:** `DailyScore.recoveryMissing: RecoveryMissing?`, `enum RecoveryMissing: String, Decodable { case noNight = "no_night" }`. |
 | 2026-12-15 | **Goal detail and focus metrics (D436).** `GET` and `PATCH /v1/me` always serve `goal_detail` (nullable, open) and ordered `focus_metrics` (array with open entries). `PATCH` accepts the five documented details or `null` and updates the paired `goal` atomically. Send `goal_detail` only when the last `GET /v1/me` had the key. Swift adds `User.goalDetail: String?`, `User.focusMetrics: [String]?` and `UserPatch.goalDetail: String??`. |
 | 2026-12-10 | Meal creation and editing return `503` with `Retry-After: 5` when concurrent updates exhaust the write retries. Swift uses the existing retry response and error shape. |
 | 2026-12-10 | **Training file import (D433).** `POST /v1/train/import` returns the existing `403 consent_required` when either policy omits file imports or the admitting grant changes before an item is written. Swift uses the existing `APIErrorCode.consentRequired`. |
 | 2026-12-10 | **Privacy 2026-12-17 narrowed to the beta's scope** (D433; RFT-220). The draft no longer covers the daily coach brief or decision log, AI coach notes and weekly reviews, meal photos and correction memory, the nutrition pilot (glucose and weight imports, coaching and its use of sex), the food diary, hydration and stickers, GPS and live heart rate, or direct wearable connections. Profile body data, athlete status, RYFT Age and sex for Strain remain covered. A meal-photo grant under the draft returns `422`; image admission returns `403 ai_consent_required` even with a retained 2026-12-08 AI grant. Pilot, diary and hydration writes return `403 consent_required`, including meal-photo confirmation. Stored diary days, owner exports, meal deletion, connection state and disconnection remain available under their existing access rules. The published version remains 2026-12-08. **Swift:** existing request, response and error shapes. |
 | 2026-12-10 | **The strain target on its own gate** (D433, migration 0110; RFT-220). Both day routes serve `DailyScore.strain_target` under the per-account `today.strain_target` flag. Migration 0110 seeds it at 0 % with an empty allow-list. A missing key is off. Sleep regularity, social jetlag and athlete status still use `today.recommendation`. A stored status period other than normal, under a consent that names it, hides the target whatever `today.recommendation` says; with that flag off the day carries `athlete_status: null` and `strain_target: null` (the status section and **When it is `null`**). Swift continues to decode the optional target and show the fixed band for `null`. |
+| 2026-12-10 | **Consent grants pause for a policy cutover** (D432). Additive. While the operator disables `consent.grants`, `POST /v1/me/consent` and a `granted` `POST /v1/me/ai-consent` (`meal_photo`) answer `503` with `Retry-After: 60` and record nothing; withdrawals (`DELETE /v1/me/consent`, a `declined` choice) are never paused. Absent, the flag changes nothing. **Swift:** none. |
 | 2026-12-08 | **Gzip sync uploads (D430).** `POST /v1/sync` accepts `Content-Encoding: gzip` and plain JSON. It applies the 32 MiB limit to both the wire and decompressed bodies. Either encoding returns `422` above 25 000 samples or 25 000 sleep segments and `400` for a repeated top-level key. Corrupt gzip returns `400`, and other encodings return `415` with `Accept-Encoding: gzip`. `GET /v1/config` adds `flags["sync.gzip"]`, on by default with an operator override. |
 | 2026-12-08 | **Privacy beta review** (D423). Nutrition daily and summary return the existing meal-quality scores under current diary consent. Pilot writes return the existing `403 consent_required` if the admitting grant changes. New recommendations exclude retained N2R-derived recovery when the pilot is closed. Draft-only processing also requires a serving policy that names the use. **Swift:** existing Nutrition scores, Strain target, brief and `APIErrorCode.consentRequired` shapes. |
 | 2026-12-08 | **Privacy beta consent gates** (D422). Nutrition pilot-only routes and fresh pilot scoring require a current grant to a naming policy. The daily brief requires current consent before reading health inputs. Guardrail delivery and resends check the grant that admitted the alert. Refusals use the existing `403 consent_required` shape. **Swift:** no wire changes. |

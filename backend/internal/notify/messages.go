@@ -58,7 +58,7 @@ func (m Message) Payload() []byte {
 // (SYNC_STALE) keeps m.Expires.
 func (m Message) Expiration() time.Time {
 	switch m.Category {
-	case model.NotifyMorningScore, model.NotifySessionScored, model.NotifyPR, model.NotifyCoachGuardrail:
+	case model.NotifyMorningScore, model.NotifySessionScored, model.NotifyPR, model.NotifyCoachGuardrail, model.NotifyActivityScored:
 		return apns.Immediately
 	}
 	return m.Expires
@@ -154,6 +154,23 @@ func Morning(day string, recovery int, readiness *int, state string, loc *time.L
 		URL: site + "/day/" + day, Expires: end}
 }
 
+// NoNight is MORNING_SCORE for a day without a night (D434, D435): the day is in, and it says why there is
+// no Recovery, with no number. "Yet": a night that syncs later still scores the day, without a second alert.
+func NoNight(day string, loc *time.Location) Message {
+	date, _ := time.Parse(time.DateOnly, day)
+	end := localday.DayStartIn(date.Year(), date.Month(), date.Day()+1, loc)
+	return Message{Category: model.NotifyMorningScore, Day: day,
+		TitleKey: "MORNING_NO_NIGHT_TITLE", BodyKey: "MORNING_NO_NIGHT_BODY",
+		URL: site + "/day/" + day, Expires: end}
+}
+
+// Activity is ACTIVITY_SCORED: one scored workout and its strain (D435). It opens the workout's day.
+func Activity(day string, strain float64, now time.Time, lang string) Message {
+	return Message{Category: model.NotifyActivityScored, Day: day, TitleKey: "ACTIVITY_SCORED_TITLE",
+		BodyKey: "ACTIVITY_SCORED_BODY", BodyArgs: []string{decimal(strain, lang)},
+		URL: site + "/day/" + day, Expires: now.Add(12 * time.Hour)}
+}
+
 // Guardrail announces a change without projecting any part of the brief. It is
 // deliver-now-or-never (Expiration): its category alone is the inference.
 func Guardrail(day string) Message {
@@ -207,6 +224,10 @@ var Catalog = map[string][2]string{
 	"COACH_GUARDRAIL_TITLE":          {"Today's plan has changed", "Dein Plan für heute hat sich geändert"},
 	"COACH_GUARDRAIL_BODY":           {"Open RYFT to see what changed and why.", "Öffne RYFT, um zu sehen, was sich geändert hat und warum."},
 	"MORNING_SCORE_TITLE":            {"Recovery %@", "Erholung %@"},
+	"MORNING_NO_NIGHT_TITLE":         {"Your day is in", "Dein Tag ist da"},
+	"MORNING_NO_NIGHT_BODY":          {"No night data yet, so no Recovery for now.", "Noch keine Nachtdaten, daher vorerst keine Erholung."},
+	"ACTIVITY_SCORED_TITLE":          {"Activity scored", "Aktivität ausgewertet"},
+	"ACTIVITY_SCORED_BODY":           {"Strain %@.", "Belastung %@."},
 	"MORNING_SCORE_BODY_BALANCED":    {"Readiness %@. You're ready to perform: a good day to push.", "Bereitschaft %@. Du bist bereit: ein guter Tag für hohe Belastung."},
 	"MORNING_SCORE_BODY_STRAINED":    {"Readiness %@. Keep the load moderate today.", "Bereitschaft %@. Belaste dich heute moderat."},
 	"MORNING_SCORE_BODY_DEPLETED":    {"Readiness %@. Take it easy today and protect tonight's sleep.", "Bereitschaft %@. Geh es heute ruhig an und schütze deinen Schlaf."},
