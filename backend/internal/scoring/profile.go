@@ -37,6 +37,16 @@ func StrainSex(u model.User, servingPolicy string) *string {
 	return strainSexUnder(u, model.NamesSexInStrain)
 }
 
+// strainSexForScore keeps the admitting grant with the coefficient choice until persistence.
+// An unspecified or absent sex uses the same midpoint as a closed policy gate.
+func strainSexForScore(u model.User, servingPolicy string) (*string, *model.Consent) {
+	sex := StrainSex(u, servingPolicy)
+	if sex != nil && (*sex == "male" || *sex == "female") {
+		return sex, u.Consent
+	}
+	return nil, nil
+}
+
 // strainSexUnder is StrainSex with the naming list injected, so the open path stays under test.
 func strainSexUnder(u model.User, names func(string) bool) *string {
 	if u.Consent == nil || !names(u.Consent.PolicyVersion) {
