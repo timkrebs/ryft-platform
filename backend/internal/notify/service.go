@@ -36,6 +36,7 @@ type Store interface {
 	ScoredActivities(ctx context.Context, userID uuid.UUID, since time.Time) ([]store.ScoredActivity, error)
 	ClaimNotification(ctx context.Context, userID uuid.UUID, day, category string) (bool, error)
 	ReleaseNotification(ctx context.Context, userID uuid.UUID, day, category string) error
+	NotificationUndelivered(ctx context.Context, userID uuid.UUID, day, category string) error
 	NotificationSent(ctx context.Context, userID uuid.UUID, day, category string, devices int) error
 	DropPushToken(ctx context.Context, userID uuid.UUID, token model.PushToken, invalidSince time.Time) (bool, error)
 	PushBindingSlot(ctx context.Context) (release func(), err error)
@@ -58,6 +59,18 @@ type Service struct {
 
 	refreshMu   sync.Mutex
 	lastRefresh map[refreshKey]time.Time
+
+	givebackMu sync.Mutex
+	givebacks  map[giveback]struct{} // claims whose give-back failed; the next tick tries again
+}
+
+// giveback is a claim that reached no device and goes back: deleted (ReleaseNotification), or for
+// MORNING_SCORE kept as undelivered (NotificationUndelivered) so that whoever comes next takes it over.
+type giveback struct {
+	user        uuid.UUID
+	day         string
+	category    string
+	undelivered bool
 }
 
 type refreshKey struct {
@@ -108,10 +121,12 @@ func count(category, result string) {
 }
 
 // carriesHealthData is a push whose text or category discloses health data: a morning score (or the day
-// without a night) and a scored workout's strain. Each of its sends, and each resend, requires the
-// health_processing consent in force at that moment (store.HoldHealthPushBinding, D435).
+// without a night), a scored workout's strain, and a session's strain and records (SESSION_SCORED, PR).
+// Each of its sends, and each resend, requires the health_processing consent in force at that moment
+// (store.HoldHealthPushBinding, D435): a withdrawal after the event was read stops it, not only one before.
 func carriesHealthData(category string) bool {
-	return category == model.NotifyMorningScore || strings.HasPrefix(category, model.NotifyActivityScored)
+	return category == model.NotifyMorningScore || strings.HasPrefix(category, model.NotifyActivityScored) ||
+		category == model.NotifySessionScored || category == model.NotifyPR
 }
 
 func categoryLabel(category string) string {
@@ -300,8 +315,8 @@ func (s *Service) CheckStale(ctx context.Context) error {
 
 // deliver claims (user, day, category) and sends to every device, built per
 // device language. Tokens APNs reports as gone are dropped. When no device was
-// reached because APNs could not be reached, the claim is released and the
-// error returned, so the event is retried.
+// reached because APNs could not be reached, the claim is given back (released,
+// or for MORNING_SCORE kept undelivered) and the error returned, so the event is retried.
 func (s *Service) deliver(ctx context.Context, r *store.Recipient, category, day, pushType string,
 	build func(lang string) (payload []byte, collapse string, expires time.Time)) error {
 	if s.apns == nil {
@@ -333,11 +348,11 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 		return nil
 	}
 	// Release on a send error, including a failed payload stamp, when nothing was delivered.
-	// A final APNs refusal alone keeps the claim, including for guardrails (D361).
+	// A final APNs refusal alone keeps the claim, including for guardrails (D361). A morning
+	// alert stays claimed as undelivered: a scored event may have given way to this claim, and
+	// the next morning check or event takes it over (store.NotificationUndelivered).
 	if accepted == 0 && lastErr != nil {
-		if err := s.St.ReleaseNotification(ctx, r.ID, day, category); err != nil {
-			s.pushError(ctx, category, "release claim", err)
-		}
+		s.giveBack(ctx, giveback{user: r.ID, day: day, category: category, undelivered: category == model.NotifyMorningScore})
 		if errors.Is(lastErr, store.ErrPushBindingDeferred) {
 			count(category, "binding_deferred")
 			return errPushBindingDeferred
@@ -347,10 +362,8 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 	}
 	if held && lastErr == nil {
 		// A gate stopped delivery without reaching any device: the claim goes back with
-		// what it opened. The gate counted it; a failed release is not retried, as after the claim's check.
-		if err := s.St.ReleaseNotification(ctx, r.ID, day, category); err != nil {
-			s.pushError(ctx, category, "release claim", err)
-		}
+		// what it opened. The gate counted it; a failed release is retried by the next tick.
+		s.giveBack(ctx, giveback{user: r.ID, day: day, category: category})
 		return nil
 	}
 	if err := s.St.NotificationSent(ctx, r.ID, day, category, accepted); err != nil {
@@ -757,9 +770,7 @@ func (s *Service) activities(ctx context.Context, ev model.RefreshEvent) error {
 		if len(r.Tokens) == 0 {
 			// No device is left (a device that took the push stays in r.Tokens), so nobody was alerted:
 			// the claim goes back and the next event, with the renewed binding, sends it.
-			if err := s.St.ReleaseNotification(ctx, r.ID, day, claim); err != nil {
-				s.pushError(ctx, model.NotifyActivityScored, "release claim", err)
-			}
+			s.giveBack(ctx, giveback{user: r.ID, day: day, category: claim})
 		}
 	}
 	return errors.Join(errs...)
@@ -769,12 +780,15 @@ func (s *Service) activities(ctx context.Context, ev model.RefreshEvent) error {
 // with NoNight, once per local day, from NoNightFromHour to StaleToHour local, outside quiet hours
 // (a later tick sends it once they end), under the MORNING_SCORE claim the morning event uses, so
 // the day gets one morning alert either way. If the night arrived between the read and the claim,
-// it sends the scored morning instead. It does nothing without APNs, and stops between two users
+// it sends the scored morning instead. A morning alert a failed send left undelivered is listed
+// again and sent by a later tick, scored if the night arrived meanwhile. It first gives back the
+// claims whose give-back failed earlier. It does nothing without APNs, and stops between two users
 // when ctx ends.
 func (s *Service) CheckMorning(ctx context.Context) error {
 	if s.apns == nil {
 		return nil
 	}
+	s.retryGivebacks(ctx)
 	now := s.Now()
 	cands, err := s.St.NoNightCandidates(ctx, now)
 	if err != nil {
@@ -816,11 +830,14 @@ func (s *Service) noNight(ctx context.Context, r *store.Recipient, day string) e
 		count(model.NotifyMorningScore, "duplicate")
 		return nil
 	}
-	score, err := s.St.MorningScore(ctx, r.ID, day) // the score as it is at send time
+	// The day as it is now the claim is held, not as the candidates' read saw it: the text must match it.
+	score, err := s.St.MorningScore(ctx, r.ID, day)
+	if err == nil && score.Recovery == nil && !score.NoNight {
+		err = store.ErrNotFound // emptied since the read (a range rescore): "Your day is in" would be false
+	}
 	if err != nil {
-		if rerr := s.St.ReleaseNotification(ctx, r.ID, day, model.NotifyMorningScore); rerr != nil {
-			s.pushError(ctx, model.NotifyMorningScore, "release claim", rerr)
-		}
+		// Undelivered, not deleted: a later tick sends it if the day gets its data or its night back.
+		s.giveBack(ctx, giveback{user: r.ID, day: day, category: model.NotifyMorningScore, undelivered: true})
 		if errors.Is(err, store.ErrNotFound) {
 			count(model.NotifyMorningScore, "stale")
 			return nil
@@ -882,6 +899,52 @@ func (s *Service) silentRefresh(ctx context.Context, ev model.RefreshEvent) erro
 	}
 	count(Refresh, "failed")
 	return lastErr
+}
+
+// giveBack returns a claim nothing reached a device for. A failed give-back is logged with the category
+// alone (no account, day or workout on the line) and kept for the next tick (retryGivebacks), so a
+// database blip does not leave the claim to block the alert for the day. Notify runs one instance; a
+// restart before the next tick loses the retry, and the log line is then what is left of it.
+func (s *Service) giveBack(ctx context.Context, g giveback) {
+	if err := s.applyGiveback(ctx, g); err != nil {
+		s.Log.WarnContext(logx.WithoutFields(ctx), "release claim", "category", categoryLabel(g.category), "err", err)
+		s.givebackMu.Lock()
+		if s.givebacks == nil {
+			s.givebacks = make(map[giveback]struct{})
+		}
+		s.givebacks[g] = struct{}{}
+		s.givebackMu.Unlock()
+	}
+}
+
+func (s *Service) applyGiveback(ctx context.Context, g giveback) error {
+	if g.undelivered {
+		return s.St.NotificationUndelivered(ctx, g.user, g.day, g.category)
+	}
+	return s.St.ReleaseNotification(ctx, g.user, g.day, g.category)
+}
+
+// retryGivebacks tries the failed give-backs again, each once per tick, before the tick reads its
+// candidates. Nobody else can have taken such a claim meanwhile: it was held, not undelivered.
+func (s *Service) retryGivebacks(ctx context.Context) {
+	s.givebackMu.Lock()
+	pending := make([]giveback, 0, len(s.givebacks))
+	for g := range s.givebacks {
+		pending = append(pending, g)
+	}
+	s.givebackMu.Unlock()
+	for _, g := range pending {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := s.applyGiveback(ctx, g); err != nil {
+			s.Log.WarnContext(logx.WithoutFields(ctx), "release claim", "category", categoryLabel(g.category), "err", err)
+			continue
+		}
+		s.givebackMu.Lock()
+		delete(s.givebacks, g)
+		s.givebackMu.Unlock()
+	}
 }
 
 func (s *Service) pushError(ctx context.Context, category, message string, err error) {

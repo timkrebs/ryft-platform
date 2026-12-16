@@ -46,7 +46,7 @@ binding in a transaction that first takes `lockApply`, the lock `RevokeConsent` 
 under it (`store.HoldHealthPushBinding`), for each device and each resend, until APNs answers. A withdrawal that
 committed first stops the push before the next device; one that comes later waits for that answer (as for the coach
 guardrail, D424). The claim stays, so a later grant does not replay the refused push. This closes the same gap the
-scored morning push had on `main` before. `SESSION_SCORED` and `PR` keep the plain hold (a residual).
+scored morning push had on `main` before. `SESSION_SCORED` and `PR` kept the plain hold until the hardening below.
 
 **Once per activity, also in a race.** The list is a hint; the claim decides. `store.ClaimActivity` writes a workout's
 claim under `lockApply` (the lock of the fold, `SetWorkoutDuplicates` and the withdrawal) only while the workout is
@@ -57,6 +57,27 @@ gives the claim back, and the next event's fresh read announces it.
 **An empty day is not "in".** A range rescore also stores an empty day (no night, so `no_night`). The check requires
 day data: steps, heart-rate minutes, active energy or a workout.
 
+**Hardening (2026-12-17, before the testers get push).** Four residuals of #386 closed, no migration, no new number:
+- *A failed send leaves the morning alert to the next sender* (C6). A `MORNING_SCORE` claim whose send reached no
+  device is no longer deleted: it stays with `devices = -1`, *undelivered* (`store.NotificationUndelivered`; a claim
+  is written with 0 and settled with the count APNs accepted, so no other row has -1). `ClaimNotification` takes an
+  undelivered claim over (of two takers one wins); a held or settled claim is never taken over, so a send in flight
+  is never repeated. `NoNightCandidates` lists an undelivered day again even after its night arrived, so a scored
+  event that met the morning check's claim and gave way still gets its alert: the next tick (or the day's next scored
+  event) sends the scored morning, once. A gate's hold (push flag off) still deletes the claim, as before.
+- *The day is re-read under the claim* (S4). `MorningScore` reports `NoNight` (no night, with day data); a day emptied
+  between the check's read and its claim sends nothing (`stale`) and stays undelivered for a later tick.
+- *Consent at the send for sessions* (class 1). `SESSION_SCORED` and `PR` take `HoldHealthPushBinding` too: a
+  withdrawal after the event was read stops the push before the next device; the event is not failed (no retry
+  storm) and the claim stays, so a later grant does not replay it.
+- *A failed give-back is retried* (S2). A release or undelivered mark that fails is logged as `release claim` with
+  the category alone (no account, request or day: class 8) and tried again at the start of the next morning check.
+  Notify runs one instance at `minScale` 0, so a restart before that tick loses the retry; the line remains.
+
+Left as residuals: the duplicate-then-folded workout (S1) needs the fold to keep `duplicate_of` (ingest, another code
+path); quiet hours that end in the last tick period before 21:00 (C9) need the tick period as a number in notify,
+which is the head architect's to give (and an in-memory "previous tick" does not survive `minScale` 0).
+
 **Index.** None at today's size: the check runs once per 15-minute tick over three days of `daily_scores` (a seq scan
 of a beta-sized table) and filters by the primary keys of `push_tokens`, `consents` and `notifications_sent`. A
 day-leading partial index (`daily_scores (day) WHERE recovery IS NULL`) is the step when the table nears a million rows.
@@ -65,4 +86,6 @@ day-leading partial index (`daily_scores (day) WHERE recovery IS NULL`) is the s
 keys and the `ACTIVITY_SCORED` category before `push.enabled` goes on.
 
 **Rollback.** Re-pin the old notify image: the morning check and the activity push stop; migration 0111's grant
-stays unused. Claims already written stay and mean nothing to the old image.
+stays unused. Claims already written stay and mean nothing to the old image. After the hardening, an older notify
+image treats an undelivered (`devices = -1`) claim as sent: that day's morning alert is not retried, nothing is sent
+twice.

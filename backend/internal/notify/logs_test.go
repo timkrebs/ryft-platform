@@ -28,7 +28,7 @@ var notifyLogKeys = logcheck.Lines{
 	"apns refused": {"category": categories, "status": logcheck.IntBetween(100, 599),
 		"reason": logcheck.Pattern(apnsReason), "device_id": logcheck.UUID},
 	"sync stale":            {"err": logcheck.Text(256)},
-	"release claim":         {"err": logcheck.Text(256)},
+	"release claim":         {"category": categories, "err": logcheck.Text(256)}, // no account: see accountFree
 	"record send":           {"err": logcheck.Text(256)},
 	"record push delivered": {"err": logcheck.Text(256)},
 	"drop push token":       {"err": logcheck.Text(256)},
@@ -36,6 +36,10 @@ var notifyLogKeys = logcheck.Lines{
 	"push binding changed":  {"category": categories, "device_id": logcheck.UUID},
 	"check push binding":    {"err": logcheck.Text(256)},
 }
+
+// accountFree are the lines that carry no user, request or day: a failed give-back is retried by the
+// next tick, and its line says only which category (the brief of 2026-12-17, class 8).
+var accountFree = map[string]bool{"release claim": true}
 
 var (
 	notifyStandardKeys = logcheck.Standard("notify")
@@ -82,6 +86,12 @@ func (s *logStore) ReleaseNotification(ctx context.Context, u uuid.UUID, day, ca
 		return errDB
 	}
 	return s.fakeStore.ReleaseNotification(ctx, u, day, category)
+}
+func (s *logStore) NotificationUndelivered(ctx context.Context, u uuid.UUID, day, category string) error {
+	if s.failRelease {
+		return errDB
+	}
+	return s.fakeStore.NotificationUndelivered(ctx, u, day, category)
 }
 
 // logAPNs refuses the tokens in refuse with a non-final 403.
@@ -176,10 +186,17 @@ func TestNotifyLogsNoHealthValuesOrTokens(t *testing.T) {
 	for _, p := range problems {
 		t.Error(p)
 	}
-	// whose it is stays on every line, from the context
+	// whose it is stays on every line, from the context, except on the lines that name no account (class 8)
 	for msg, recs := range lines {
 		for _, r := range recs {
-			if _, ok := r["user_id"].(string); !ok {
+			_, ok := r["user_id"].(string)
+			if accountFree[msg] {
+				if ok || r["request_id"] != nil || r["day"] != nil {
+					t.Errorf("%q names the account or its day: %v", msg, r)
+				}
+				continue
+			}
+			if !ok {
 				t.Errorf("%q has no user_id: %v", msg, r)
 			}
 		}

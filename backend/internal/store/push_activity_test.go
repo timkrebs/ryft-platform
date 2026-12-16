@@ -135,6 +135,97 @@ func TestNoNightCandidatesAsNotify(t *testing.T) {
 	}
 }
 
+// Residuals of #386 (C6, S4), as ryft_notify: a MORNING_SCORE claim a failed send gave back undelivered is
+// listed again, also after the night arrived, and taken over once; a held or settled claim is never taken
+// over. MorningScore says whether the day is still a day without a night with data.
+func TestUndeliveredMorningClaimAsNotify(t *testing.T) {
+	st, pool, a, b := pushAccounts(t)
+	ctx := context.Background()
+	ns := asNotify(t, pool)
+	now := time.Date(2026, 12, 15, 10, 30, 0, 0, time.UTC)
+	day := "2026-12-15"
+	for _, u := range []uuid.UUID{a, b} {
+		if _, err := pool.Exec(ctx, `INSERT INTO consents (user_id, kind, policy_version) VALUES ($1, 'health_processing', '2026-12-01')`, u); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RegisterPushToken(ctx, u, uuid.New(), model.PushRegistration{Token: hexToken(u), Env: "sandbox", Locale: "en"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// b's day has its night and no claim: the scored event's, not the check's.
+	if _, err := pool.Exec(ctx, `INSERT INTO daily_scores (user_id, day, recovery, details, steps) VALUES
+		($1, $3, NULL, '{"no_night": true}', 4200), ($2, $3, 64, '{}', 3000)`, a, b, day); err != nil {
+		t.Fatal(err)
+	}
+	ids := func() []uuid.UUID {
+		t.Helper()
+		got, err := ns.NoNightCandidates(ctx, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []uuid.UUID
+		for _, c := range got {
+			out = append(out, c.ID)
+		}
+		return out
+	}
+	if m, err := ns.MorningScore(ctx, a, day); err != nil || !m.NoNight || m.Recovery != nil {
+		t.Fatalf("a day without a night, with data: %+v %v", m, err)
+	}
+	if m, err := ns.MorningScore(ctx, b, day); err != nil || m.NoNight {
+		t.Fatalf("a scored day is not a day without a night: %+v %v", m, err)
+	}
+	if got := ids(); len(got) != 1 || got[0] != a {
+		t.Fatalf("only a: %v", got)
+	}
+
+	if ok, err := ns.ClaimNotification(ctx, a, day, model.NotifyMorningScore); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if got := ids(); len(got) != 0 {
+		t.Fatalf("a held claim is nobody else's: %v", got)
+	}
+	if ok, err := ns.ClaimNotification(ctx, a, day, model.NotifyMorningScore); err != nil || ok {
+		t.Fatalf("a held claim is not taken over: %v %v", ok, err)
+	}
+	// The send failed while the night synced: the day is listed again with its night.
+	if err := ns.NotificationUndelivered(ctx, a, day, model.NotifyMorningScore); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE daily_scores SET recovery=71, details='{}' WHERE user_id=$1 AND day=$2`, a, day); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(); len(got) != 1 || got[0] != a {
+		t.Fatalf("the undelivered alert is listed after the night arrived: %v", got)
+	}
+	if ok, err := ns.ClaimNotification(ctx, a, day, model.NotifyMorningScore); err != nil || !ok {
+		t.Fatalf("an undelivered claim is taken over: %v %v", ok, err)
+	}
+	if ok, err := ns.ClaimNotification(ctx, a, day, model.NotifyMorningScore); err != nil || ok {
+		t.Fatalf("by one taker: %v %v", ok, err)
+	}
+	if err := ns.NotificationSent(ctx, a, day, model.NotifyMorningScore, 2); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(); len(got) != 0 {
+		t.Fatalf("a settled claim is not listed: %v", got)
+	}
+
+	// A day a range rescore emptied: MorningScore says so, and an undelivered claim for it is not listed.
+	if _, err := pool.Exec(ctx, `UPDATE daily_scores SET recovery=NULL, details='{"no_night": true}', steps=0 WHERE user_id=$1 AND day=$2`, a, day); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := ns.MorningScore(ctx, a, day); err != nil || m.NoNight {
+		t.Fatalf("an emptied day is no day without a night: %+v %v", m, err)
+	}
+	if err := ns.NotificationUndelivered(ctx, a, day, model.NotifyMorningScore); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(); len(got) != 0 {
+		t.Fatalf("an emptied day is not listed: %v", got)
+	}
+}
+
 // D435, review of #386: the claim, not the list, decides. A fold or a duplicate marking that commits between
 // ScoredActivities and the claim makes two ids one activity; whichever id is claimed first, the other is refused.
 func TestClaimActivityFollowsTheChainAsNotify(t *testing.T) {

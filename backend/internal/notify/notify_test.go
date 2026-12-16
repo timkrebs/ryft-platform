@@ -178,12 +178,16 @@ type fakeStore struct {
 	session   store.SessionNotice
 	stale     []store.Recipient
 
-	noNight    []store.NoNightCandidate // the morning check's candidates (D435)
-	activities []store.ScoredActivity   // the workouts ScoredActivities lists while unclaimed
-	folded     map[uuid.UUID]bool       // workouts a fold or a duplicate marking took after the list (ClaimActivity refuses)
+	noNight      []store.NoNightCandidate // the morning check's candidates (D435)
+	nightArrived bool                     // the day's night is in: an unclaimed day is no candidate any more
+	activities   []store.ScoredActivity   // the workouts ScoredActivities lists while unclaimed
+	folded       map[uuid.UUID]bool       // workouts a fold or a duplicate marking took after the list (ClaimActivity refuses)
 
 	healthHolds int // HoldHealthPushBinding calls
 	withdrawAt  int // > 0: the consent is withdrawn from this health hold on
+
+	undelivered map[string]bool // claims a failed send gave back undelivered (store.NotificationUndelivered)
+	releaseErr  error           // ReleaseNotification and NotificationUndelivered fail
 
 	claims    map[string]int // day/category → devices
 	dropped   []pushBinding
@@ -233,23 +237,56 @@ func (f *fakeStore) SessionNotice(context.Context, uuid.UUID, uuid.UUID) (store.
 func (f *fakeStore) StaleCandidates(context.Context, time.Time) ([]store.Recipient, error) {
 	return f.stale, nil
 }
+
+// ClaimNotification claims, or takes over a claim a failed send left undelivered (store.ClaimNotification).
 func (f *fakeStore) ClaimNotification(_ context.Context, _ uuid.UUID, day, category string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if _, ok := f.claims[key(day, category)]; ok {
+	if _, ok := f.claims[key(day, category)]; ok && !f.undelivered[key(day, category)] {
 		return false, nil
 	}
+	delete(f.undelivered, key(day, category))
 	f.claims[key(day, category)] = -1
 	return true, nil
 }
 func (f *fakeStore) ReleaseNotification(_ context.Context, _ uuid.UUID, day, category string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.releaseErr != nil {
+		return f.releaseErr
+	}
 	delete(f.claims, key(day, category))
 	if f.onRelease != nil {
 		f.onRelease(day, category)
 	}
 	return nil
+}
+func (f *fakeStore) NotificationUndelivered(_ context.Context, _ uuid.UUID, day, category string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.releaseErr != nil {
+		return f.releaseErr
+	}
+	if _, ok := f.claims[key(day, category)]; ok {
+		if f.undelivered == nil {
+			f.undelivered = map[string]bool{}
+		}
+		f.undelivered[key(day, category)] = true
+	}
+	return nil
+}
+
+// held is the claims a sender holds or settled: an undelivered one is anybody's to take.
+func (f *fakeStore) held() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := map[string]int{}
+	for k, v := range f.claims {
+		if !f.undelivered[k] {
+			out[k] = v
+		}
+	}
+	return out
 }
 func (f *fakeStore) NotificationSent(_ context.Context, _ uuid.UUID, day, category string, devices int) error {
 	f.mu.Lock()
@@ -763,7 +800,7 @@ func TestMorningBindingDeferralRetriesWithoutRepeatingRefresh(t *testing.T) {
 			requireBindingDeferred(t, s.Handle(t.Context(), ev))
 			_, throttled := s.lastRefresh[refreshKey{user: st.recipient.ID}]
 			_, refreshed := st.claims[key(day, Refresh)]
-			_, alerted := st.claims[key(day, model.NotifyMorningScore)]
+			_, alerted := st.held()[key(day, model.NotifyMorningScore)] // given back undelivered: the retry takes it over
 			if throttled != deferAlert || refreshed != deferAlert || alerted || ap.count(apns.PushAlert) != 0 {
 				t.Fatal("deferral left the wrong refresh window or claims, or sent the alert")
 			}

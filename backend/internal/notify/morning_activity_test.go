@@ -24,7 +24,9 @@ func (f *fakeStore) NoNightCandidates(context.Context, time.Time) ([]store.NoNig
 	defer f.mu.Unlock()
 	var out []store.NoNightCandidate
 	for _, c := range f.noNight {
-		if _, claimed := f.claims[key(c.Day, model.NotifyMorningScore)]; !claimed {
+		k := key(c.Day, model.NotifyMorningScore)
+		// As the store: a day without a claim while it has no night, or a claim given back undelivered.
+		if _, claimed := f.claims[k]; (!claimed && !f.nightArrived) || f.undelivered[k] {
 			out = append(out, c)
 		}
 	}
@@ -155,7 +157,7 @@ func TestMorningFiveCases(t *testing.T) {
 	t.Run("3 no night", func(t *testing.T) {
 		s, st, ap := service(at(9, 59), model.NotificationPrefs{})
 		st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-		st.morning = store.Morning{}
+		st.morning = store.Morning{NoNight: true}
 		if err := s.CheckMorning(t.Context()); err != nil || len(ap.sent) != 0 {
 			t.Fatalf("before 10:00 the night may still sync: %v %d", err, len(ap.sent))
 		}
@@ -177,7 +179,7 @@ func TestMorningFiveCases(t *testing.T) {
 	t.Run("4 the night arrives late", func(t *testing.T) {
 		s, st, ap := service(at(10, 5), model.NotificationPrefs{})
 		st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-		st.morning = store.Morning{}
+		st.morning = store.Morning{NoNight: true}
 		if err := s.CheckMorning(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -212,7 +214,7 @@ func TestMorningFiveCases(t *testing.T) {
 		// A first day without a night is case 3: no number, whatever calibration says.
 		s, st, ap2 := service(at(11, 0), model.NotificationPrefs{})
 		st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-		st.morning = store.Morning{State: model.StateCalibrating}
+		st.morning = store.Morning{State: model.StateCalibrating, NoNight: true}
 		if err := s.CheckMorning(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -229,17 +231,17 @@ func TestMorningCheckQuietMutedAndRetry(t *testing.T) {
 	at := func(h, m int) time.Time { return time.Date(2026, 12, 15, h, m, 0, 0, berlin) }
 	s, st, ap := service(at(10, 30), model.NotificationPrefs{QuietHours: &model.QuietHours{From: "22:00", To: "11:00"}})
 	st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-	st.morning = store.Morning{}
+	st.morning = store.Morning{NoNight: true}
 	_ = s.CheckMorning(t.Context())
 	if len(ap.sent) != 0 || len(st.claims) != 0 {
 		t.Fatal("quiet hours: nothing sent, nothing claimed")
 	}
-	// APNs down after quiet hours: the claim goes back and the next tick sends it, once.
+	// APNs down after quiet hours: the claim goes back undelivered and the next tick sends it, once.
 	s.Now = func() time.Time { return at(11, 0) }
 	ap.down = true
 	_ = s.CheckMorning(t.Context())
-	if len(st.claims) != 0 {
-		t.Fatalf("an undelivered claim is released: %v", st.claims)
+	if len(st.held()) != 0 || !st.undelivered[key(day, model.NotifyMorningScore)] {
+		t.Fatalf("an undelivered claim is given back: %v %v", st.claims, st.undelivered)
 	}
 	ap.down = false
 	_ = s.CheckMorning(t.Context())
@@ -386,7 +388,7 @@ func TestHealthPushesCheckConsentAtTheSend(t *testing.T) {
 	paths := map[string]func(*Service, *fakeStore) error{
 		"no-night check": func(s *Service, st *fakeStore) error {
 			st.noNight = []store.NoNightCandidate{{Recipient: st.recipient, Day: day}}
-			st.morning = store.Morning{}
+			st.morning = store.Morning{NoNight: true}
 			return s.CheckMorning(t.Context())
 		},
 		"scored morning": func(s *Service, st *fakeStore) error {

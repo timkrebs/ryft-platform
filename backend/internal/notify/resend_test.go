@@ -125,8 +125,8 @@ func TestExpiredProviderTokenResendSkipsAnUnreadableBinding(t *testing.T) {
 	if n := len(f.payloads("aaaa")); n != 1 {
 		t.Fatalf("the alert went %d times, want 1 (no resend)", n)
 	}
-	if _, ok := st.claims[key("2026-10-19", model.NotifyMorningScore)]; ok {
-		t.Fatalf("the claim is released: %v", st.claims)
+	if _, ok := st.held()[key("2026-10-19", model.NotifyMorningScore)]; ok {
+		t.Fatalf("the claim is given back: %v", st.claims)
 	}
 }
 

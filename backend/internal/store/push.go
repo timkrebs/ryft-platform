@@ -188,30 +188,39 @@ func (s *Store) pushTokens(ctx context.Context, userID uuid.UUID) ([]model.PushT
 }
 
 // NoNightCandidate is an account whose day has no Recovery because it had no night (D434), and
-// no MORNING_SCORE claim for that day yet (D435).
+// no MORNING_SCORE claim for that day yet (D435), or whose morning alert a failed send left undelivered.
 type NoNightCandidate struct {
 	Recipient
 	Day string
 }
 
+// dayWithoutNight is a daily_scores row d whose recovery is null with details.no_night and some day
+// data (steps, heart-rate minutes, active energy or a workout): a range rescore also stores an empty
+// day, and "Your day is in" would be false for it.
+const dayWithoutNight = `(d.recovery IS NULL AND (d.details->>'no_night')::boolean IS TRUE
+	AND (COALESCE(d.steps, 0) > 0 OR COALESCE(d.hr_min, 0) > 0 OR COALESCE(d.active_kcal, 0) > 0
+	  OR COALESCE((d.details->>'workouts')::int, 0) > 0))`
+
 // NoNightCandidates are the accounts with a push token, a current health consent and a stored
-// day from now's UTC date minus one to plus one (every zone's local today) whose recovery is
-// null with details.no_night, some day data (steps, heart-rate minutes, active energy or a workout: a
-// range rescore also stores an empty day, and "Your day is in" would be false for it), and no
-// MORNING_SCORE claim for it. The caller keeps the row
-// whose day is the account's local today.
+// day from now's UTC date minus one to plus one (every zone's local today) that is either a day
+// without a night (dayWithoutNight) with no MORNING_SCORE claim, or a day whose MORNING_SCORE claim
+// a failed send left undelivered (NotificationUndelivered) and that has a night or is still a day
+// without one. The second kind is the alert a scored event gave way to while the morning check held
+// the claim: the night may have arrived since, and the check then sends the scored morning. The
+// caller keeps the row whose day is the account's local today.
 func (s *Store) NoNightCandidates(ctx context.Context, now time.Time) ([]NoNightCandidate, error) {
 	rows, err := s.pool.Query(ctx, `SELECT u.id, u.tz, u.notify_categories,
 		to_char(u.quiet_from, 'HH24:MI'), to_char(u.quiet_to, 'HH24:MI'), NULL::timestamptz, to_char(d.day, 'YYYY-MM-DD')
 		FROM users u JOIN daily_scores d ON d.user_id = u.id
 		WHERE d.day BETWEEN ($1::timestamptz AT TIME ZONE 'UTC')::date - 1 AND ($1::timestamptz AT TIME ZONE 'UTC')::date + 1
-		  AND d.recovery IS NULL AND (d.details->>'no_night')::boolean IS TRUE
-		  AND (COALESCE(d.steps, 0) > 0 OR COALESCE(d.hr_min, 0) > 0 OR COALESCE(d.active_kcal, 0) > 0
-		    OR COALESCE((d.details->>'workouts')::int, 0) > 0)
 		  AND EXISTS (SELECT 1 FROM push_tokens p WHERE p.user_id = u.id)
 		  AND EXISTS (SELECT 1 FROM consents c WHERE c.user_id = u.id AND c.kind = 'health_processing' AND c.revoked_at IS NULL)
-		  AND NOT EXISTS (SELECT 1 FROM notifications_sent n WHERE n.user_id = u.id AND n.day = d.day AND n.category = $2)
-		ORDER BY u.id, d.day`, now, model.NotifyMorningScore)
+		  AND ((`+dayWithoutNight+`
+		      AND NOT EXISTS (SELECT 1 FROM notifications_sent n WHERE n.user_id = u.id AND n.day = d.day AND n.category = $2))
+		    OR ((d.recovery IS NOT NULL OR `+dayWithoutNight+`)
+		      AND EXISTS (SELECT 1 FROM notifications_sent n WHERE n.user_id = u.id AND n.day = d.day AND n.category = $2
+		        AND n.devices = $3)))
+		ORDER BY u.id, d.day`, now, model.NotifyMorningScore, undeliveredDevices)
 	if err != nil {
 		return nil, err
 	}
@@ -378,12 +387,30 @@ func (s *Store) StaleCandidates(ctx context.Context, now time.Time) ([]Recipient
 	return out, nil
 }
 
+// undeliveredDevices is notifications_sent.devices of a claim whose send reached no device
+// (NotificationUndelivered). A claim is written with 0 and settled with the count APNs accepted, so
+// no other row has it.
+const undeliveredDevices = -1
+
 // ClaimNotification reserves the user's one notification of category for day;
-// false when it was claimed before (sent, or being sent by another delivery).
+// false when it was claimed before (sent, or being sent by another delivery). A
+// claim a failed send left undelivered (NotificationUndelivered) is taken over:
+// nobody is sending it, and nothing reached a device. Of two takers one wins.
 func (s *Store) ClaimNotification(ctx context.Context, userID uuid.UUID, day, category string) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `INSERT INTO notifications_sent (user_id, day, category) VALUES ($1, $2::date, $3)
-		ON CONFLICT DO NOTHING`, userID, day, category)
+		ON CONFLICT (user_id, day, category) DO UPDATE SET devices = 0, sent_at = now()
+		WHERE notifications_sent.devices = $4`, userID, day, category, undeliveredDevices)
 	return err == nil && tag.RowsAffected() == 1, err
+}
+
+// NotificationUndelivered gives a MORNING_SCORE claim back without deleting it: the send reached no
+// device. The next ClaimNotification takes it over, and the morning check lists the day again
+// (NoNightCandidates) even when its night arrived meanwhile, so a scored event that met the claim
+// while it was held, and gave way, still gets its alert once.
+func (s *Store) NotificationUndelivered(ctx context.Context, userID uuid.UUID, day, category string) error {
+	_, err := s.pool.Exec(ctx, `UPDATE notifications_sent SET devices = $4
+		WHERE user_id=$1 AND day=$2::date AND category=$3`, userID, day, category, undeliveredDevices)
+	return err
 }
 
 // ReleaseNotification gives a claim back when nothing reached a device, so a
@@ -637,14 +664,18 @@ type Morning struct {
 	Recovery  *int
 	Readiness *int
 	State     string
+	// NoNight: the day has no night and some day data (dayWithoutNight), what "Your day is in" says (D435).
+	// False for a day a range rescore emptied after the morning check read it.
+	NoNight bool
 }
 
 // MorningScore reads day's score at send time (not the event's copy, which a
 // deferral may have outdated); ErrNotFound when the day has no score.
 func (s *Store) MorningScore(ctx context.Context, userID uuid.UUID, day string) (Morning, error) {
 	var m Morning
-	err := s.pool.QueryRow(ctx, `SELECT recovery, readiness, state FROM daily_scores WHERE user_id=$1 AND day=$2::date`,
-		userID, day).Scan(&m.Recovery, &m.Readiness, &m.State)
+	err := s.pool.QueryRow(ctx, `SELECT d.recovery, d.readiness, d.state, `+dayWithoutNight+` FROM daily_scores d
+		WHERE d.user_id=$1 AND d.day=$2::date`,
+		userID, day).Scan(&m.Recovery, &m.Readiness, &m.State, &m.NoNight)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, ErrNotFound
 	}
