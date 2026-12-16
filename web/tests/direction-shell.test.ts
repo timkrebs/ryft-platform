@@ -367,13 +367,13 @@ describe.skipIf(!built)('the built /preview/parts', () => {
     }
   });
 
-  it('links only to live public pages or to itself', () => {
-    const live = ['/', '/science', '/beta', '/support', '/faq'];
-    live.push('/privacy', '/terms', '/licenses', '/impressum');
+  it('links to public pages, the Science preview and its own sections', () => {
+    const destinations = ['/', '/science', '/preview/science', '/beta', '/support', '/faq'];
+    destinations.push('/privacy', '/terms', '/licenses', '/impressum');
     for (const [, href] of page().matchAll(/<a[^>]+href="([^"]+)"/g)) {
       const path = href!.split('#')[0] || '/preview/parts';
       if (href!.startsWith('#') || path === '/preview/parts') continue;
-      expect(live, href).toContain(path);
+      expect(destinations, href).toContain(path);
     }
   });
 

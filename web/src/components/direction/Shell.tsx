@@ -7,10 +7,10 @@ import { Wordmark } from './Wordmark';
 // The shell of the Direction pages (web D33 step 3, D36): skip link, glass navigation, footer. Server
 // components, no script. German links follow the live site's publication rules (web D27).
 
-/** The public pages the navigation and footer point to. They are live pages; the preview links out, never in. */
+/** Destinations for the Direction preview navigation and footer, used only under /preview. */
 const PATHS = {
   how: '/#how',
-  science: '/science',
+  science: '/preview/science',
   beta: '/beta',
   support: '/support',
   faq: '/faq',
