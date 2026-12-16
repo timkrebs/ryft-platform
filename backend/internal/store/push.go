@@ -278,6 +278,8 @@ var (
 	ErrPushBindingDeferred = errors.New("push binding deferred")
 	// ErrPushFlagRead means the guarded attempt could not read the live flag.
 	ErrPushFlagRead = errors.New("push flag unavailable")
+	// ErrRolloutRead means the guarded attempt could not read the account's rollout flags.
+	ErrRolloutRead = errors.New("rollout flags unavailable")
 )
 
 var pushBindingSlots = struct {
@@ -327,10 +329,11 @@ func (s *Store) HoldPushBinding(ctx context.Context, userID uuid.UUID, token mod
 }
 
 // HoldGuardedPushBinding checks the grant, exact binding and live push flag in one transaction (D424).
-// afterGrant checks the time window under the grant lock before the row hold.
+// afterGrant checks the time window before the row hold. checkRollout evaluates fresh account flags under
+// both holds and must refuse absent flags. A failed rollout read returns ErrRolloutRead.
 // The caller holds a slot and releases the transaction when APNs answers or before another attempt.
 func (s *Store) HoldGuardedPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken,
-	grant *model.Consent, afterGrant func() error) (release func(), pushEnabled bool, err error) {
+	grant *model.Consent, afterGrant func() error, checkRollout func([]model.FeatureFlag) error) (release func(), pushEnabled bool, err error) {
 	if grant == nil {
 		return nil, false, ErrConsentRequired
 	}
@@ -347,7 +350,20 @@ func (s *Store) HoldGuardedPushBinding(ctx context.Context, userID uuid.UUID, to
 		if err := lockPushBinding(ctx, tx, userID, token); err != nil {
 			return err
 		}
-		err := tx.QueryRow(ctx, `SELECT enabled FROM feature_flags WHERE key=$1`, model.FlagPushEnabled).Scan(&pushEnabled)
+		// Use the held connection: an observer waiting for this grant may occupy the other pool slot.
+		rows, err := tx.Query(ctx, `SELECT `+flagColumns+` FROM feature_flags WHERE key IN ($1,$2)`,
+			model.FlagNutrition, model.FlagTodayRecommendation)
+		if err != nil {
+			return ErrRolloutRead
+		}
+		rollout, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.FeatureFlag, error) { return scanFlag(row) })
+		if err != nil {
+			return ErrRolloutRead
+		}
+		if err := checkRollout(rollout); err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `SELECT enabled FROM feature_flags WHERE key=$1`, model.FlagPushEnabled).Scan(&pushEnabled)
 		if errors.Is(err, pgx.ErrNoRows) {
 			pushEnabled = true // only an explicit off switch stops a send (D416)
 		} else if err != nil {

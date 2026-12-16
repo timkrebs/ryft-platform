@@ -1,11 +1,11 @@
 {
   "site": {
     "tagline": "Deine ganze Gesundheit.",
-    "description": "RYFT macht aus Herzfrequenz, HRV, Schlaf und Trainings, die deine Uhr oder dein Ring in Apple Health schreibt, tägliche Werte für Bereitschaft, Erholung, Belastung und Schlaf. Gehostet in der EU."
+    "description": "ryft macht aus Herzfrequenz, HRV, Schlaf und Trainings, die deine Uhr oder dein Ring in Apple Health schreibt, tägliche Werte für Bereitschaft, Erholung, Belastung und Schlaf. Gehostet in der EU."
   },
   "a11y": {
     "skip": "Zum Inhalt springen",
-    "home": "RYFT, Startseite",
+    "home": "ryft, Startseite",
     "mainNav": "Hauptnavigation",
     "footerNav": "Rechtliches und Support"
   },
@@ -21,7 +21,7 @@
     "licenses": "Lizenzen",
     "impressum": "Impressum",
     "wellness": "Wellness, keine medizinische Beratung.",
-    "copyright": "© {year} RYFT",
+    "copyright": "© {year} ryft",
     "noTracking": "Keine Cookies, keine Analyse, nichts von Drittanbietern."
   },
   "legal": {
@@ -36,16 +36,16 @@
       "export": {
         "title": "Daten exportieren",
         "items": [
-          "Öffne RYFT und geh zu Profil.",
+          "Öffne ryft und geh zu Profil.",
           "Tippe unterhalb der Einstellungen auf „Daten exportieren“.",
           "Sichere oder teile die JSON-Datei, die dabei entsteht.",
-          "Der Export ist eine JSON-Datei mit deinem Konto, deinen Tagen, Workouts und Trainingseinheiten sowie deinen manuellen Eingaben. Alles Weitere, etwa das Tagebuch, Morgen-Check-ins, das Ernährungstagebuch oder Daten aus einer Verbindung, erhältst du auf Anfrage bei support@ryftlab.de, ebenso die täglichen Herzfrequenzzonen-Minuten und Herzfrequenzminuten außerhalb des Schlafs sowie die RYFT-Age-Wochenwerte, soweit der Export sie nicht enthält."
+          "Der Export ist eine JSON-Datei mit deinem Konto, deinen Tagen, Workouts und Trainingseinheiten sowie deinen manuellen Eingaben. Alles Weitere, etwa das Tagebuch, Morgen-Check-ins, das Ernährungstagebuch oder Daten aus einer Verbindung, erhältst du auf Anfrage bei support@ryftlab.de, ebenso die täglichen Herzfrequenzzonen-Minuten und Herzfrequenzminuten außerhalb des Schlafs sowie die ryft-Age-Wochenwerte, soweit der Export sie nicht enthält."
         ]
       },
       "delete": {
         "title": "Konto löschen",
         "items": [
-          "Öffne RYFT und geh zu Profil. Wenn du eine Kopie behalten möchtest, exportiere deine Daten, bevor du dein Konto löschst. Was der Export nicht enthält, fordere vorher bei support@ryftlab.de an.",
+          "Öffne ryft und geh zu Profil. Wenn du eine Kopie behalten möchtest, exportiere deine Daten, bevor du dein Konto löschst. Was der Export nicht enthält, fordere vorher bei support@ryftlab.de an.",
           "Tippe unter Konto auf Konto löschen.",
           "Bestätige die Löschung. Dadurch werden deine Daten sofort aus der Datenbank entfernt, bis auf eine zufällige Kontokennung: Sie bleibt in der Aufzeichnung der Löschung und im Protokoll der Aktionen des Betreibers erhalten, damit das Konto nicht wieder auftauchen kann und diese Aktionen nachvollziehbar bleiben. Datenbank-Sicherungen bei Supabase werden 7 Tage aufbewahrt. Gelöschte Daten verschwinden in dieser Zeit auch aus ihnen. Das verschlüsselte Apple-Token bleibt gespeichert, bis Apple den Widerruf bestätigt, und die verschlüsselten Token der Anbieter, bis sie ihn bestätigen, höchstens 30 Tage."
         ]
@@ -58,15 +58,15 @@
   },
   "beta": {
     "title": "Öffentliche Beta",
-    "description": "Teste die öffentliche RYFT-Beta über TestFlight. Hier erfährst du, was du brauchst, welche Daten in Apple Health ankommen und wie du Feedback sendest.",
-    "heading": "Die öffentliche RYFT-Beta",
+    "description": "Teste die öffentliche ryft-Beta über TestFlight. Hier erfährst du, was du brauchst, welche Daten in Apple Health ankommen und wie du Feedback sendest.",
+    "heading": "Die öffentliche ryft-Beta",
     "preLaunch": {
-      "description": "Die öffentliche RYFT-Beta startet am 1. Januar 2027. Hier erfährst du, was du brauchst und welche Daten in Apple Health ankommen werden.",
-      "lead": "Die öffentliche RYFT-Beta startet am 1. Januar 2027. Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig. Manche Teile funktionieren möglicherweise noch nicht wie beschrieben.",
+      "description": "Die öffentliche ryft-Beta startet am 1. Januar 2027. Hier erfährst du, was du brauchst und welche Daten in Apple Health ankommen werden.",
+      "lead": "Die öffentliche ryft-Beta startet am 1. Januar 2027. Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig. Manche Teile funktionieren möglicherweise noch nicht wie beschrieben.",
       "joinTitle": "Wann es losgeht",
       "joinBody": "Wie du mitmachst, steht an diesem Tag auf dieser Seite. Bis dahin gibt es nichts zu installieren."
     },
-    "lead": "Die öffentliche RYFT-Beta läuft über TestFlight, Apples App zum Testen. Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig. Manche Teile funktionieren möglicherweise noch nicht wie beschrieben.",
+    "lead": "Die öffentliche ryft-Beta läuft über TestFlight, Apples App zum Testen. Die Teilnahme ist kostenlos, die Plätze sind begrenzt und die App ändert sich häufig. Manche Teile funktionieren möglicherweise noch nicht wie beschrieben.",
     "who": {
       "title": "Was du brauchst",
       "items": [
@@ -79,10 +79,10 @@
     "join": {
       "title": "So machst du mit",
       "opens": "Die öffentliche Beta startet am 1. Januar 2027.",
-      "install": "Installiere TestFlight aus dem App Store und öffne dann den RYFT-Link in TestFlight.",
-      "signIn": "Öffne RYFT und melde dich mit Apple oder Google an.",
-      "allow": "Erlaube RYFT den Zugriff auf Apple Health und aktiviere alle Kategorien.",
-      "consent": "Erteile deine Einwilligung in RYFT.",
+      "install": "Installiere TestFlight aus dem App Store und öffne dann den ryft-Link in TestFlight.",
+      "signIn": "Öffne ryft und melde dich mit Apple oder Google an.",
+      "allow": "Erlaube ryft den Zugriff auf Apple Health und aktiviere alle Kategorien.",
+      "consent": "Erteile deine Einwilligung in ryft.",
       "testflight": "In TestFlight öffnen"
     },
     "sources": {
@@ -113,14 +113,14 @@
         "workouts": "Trainings",
         "steps": "Schritte"
       },
-      "recovery": "Für die Erholung vergleicht RYFT deine nächtliche HRV und deinen Ruhepuls mit deinen persönlichen Vergleichswerten. Wenn deine Datenquelle keine HRV an Apple Health sendet, wie bei Garmin und Oura, bleibt die Erholung in der Kalibrierung. Warten allein hilft nicht. Damit die Kalibrierung enden kann, muss eine Quelle HRV in Apple Health schreiben."
+      "recovery": "Für die Erholung vergleicht ryft deine nächtliche HRV und deinen Ruhepuls mit deinen persönlichen Vergleichswerten. Wenn deine Datenquelle keine HRV an Apple Health sendet, wie bei Garmin und Oura, bleibt die Erholung in der Kalibrierung. Warten allein hilft nicht. Damit die Kalibrierung enden kann, muss eine Quelle HRV in Apple Health schreiben."
     },
     "testers": {
       "title": "Was du beim Testen machst",
       "items": [
         "Trage deine Uhr oder deinen Ring wie gewohnt, auch nachts.",
         "Vergleiche die Werte damit, wie du dich fühlst, und sag uns Bescheid, wenn sie nicht zusammenpassen.",
-        "Für Feedback über TestFlight machst du in RYFT einen Screenshot."
+        "Für Feedback über TestFlight machst du in ryft einen Screenshot."
       ]
     },
     "support": {
@@ -129,10 +129,13 @@
     },
     "privacy": "In der Datenschutzerklärung steht, wie wir die Daten aus der Beta verarbeiten.",
     "privacyLink": "Datenschutzerklärung",
-    "wellness": "RYFT ist eine Wellness-App, kein Medizinprodukt."
+    "wellness": "ryft ist eine Wellness-App, kein Medizinprodukt."
+  },
+  "licenses": {
+    "photos": "Die Fotos auf dieser Website sind mit KI erzeugt und zeigen keine realen Personen."
   },
   "sticker": {
-    "title": "RYFT-Trink-Sticker",
-    "body": "Das ist ein RYFT-Trink-Sticker. Öffne ihn mit der RYFT-App auf dem iPhone."
+    "title": "ryft-Trink-Sticker",
+    "body": "Das ist ein ryft-Trink-Sticker. Trink-Sticker sind nicht Teil dieser Beta. Die App kann dieses Getränk deshalb noch nicht erfassen."
   }
 }

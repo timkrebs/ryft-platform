@@ -1,17 +1,17 @@
 ---
-title: 'How RYFT calculates its scores'
-description: 'Every formula, weight, baseline and band behind Readiness, Recovery, Strain and Sleep, for scoring model 2026.12.3.'
-model: '2026.12.3'
-checked: '2026-12-02'
+title: 'How ryft calculates its scores'
+description: 'Every formula, weight, baseline and band behind Readiness, Recovery, Strain and Sleep, for scoring model 2026.12.4.'
+model: '2026.12.4'
+checked: '2026-12-15'
 ---
 
-This page describes scoring model **2026.12.3**, as documented in the RYFT platform's scoring reference on 2 December 2026. Every score RYFT stores carries the version of the model that computed it, so a number on this page and a number in the app can always be matched up.
+This page describes scoring model **2026.12.4**, as documented in the ryft platform's scoring reference on 15 December 2026. Every score ryft stores carries the version of the model that computed it, so a number on this page and a number in the app can always be matched up.
 
 The constants are starting points. They are pinned by tests, and the beta will tune them; each change gets a new model version (see [Model versions](#versions)).
 
 <h2 id="sources">Before any formula: one reading per source</h2>
 
-A watch, a ring and the iPhone can all write the same kind of data to Apple Health. RYFT never adds overlapping sources together. It picks one:
+A watch, a ring and the iPhone can all write the same kind of data to Apple Health. ryft never adds overlapping sources together. It picks one:
 
 | Data | Decided per | The source that wins |
 | --- | --- | --- |
@@ -25,6 +25,8 @@ When a watch and a second tracker record the same workout, it is shown once, and
 HRV, respiratory rate and blood oxygen each use one source per night. When the source that tracked your sleep has readings of that type, the average uses only those readings. Otherwise the source with the most readings of that type supplies the average, with ties settled by source name. Resting heart rate uses the latest available reading from that day or the previous day.
 
 If your phone records only time in bed, Sleep is estimated and that estimate does not count toward Recovery and Readiness. They use whatever HRV, resting heart rate and respiratory rate you have, and stay empty only when none of these exists. An info card explains which scores a heart-rate source can help fill.
+
+Recovery and Readiness come from the night. A day has a night when your device recorded any sleep for it, an overnight HRV or an overnight respiratory rate. Without one, both stay empty, even if a resting heart rate arrived for that day: some sources write one daily value that can come from your waking hours, and it cannot stand in for a night. Strain and Sleep need are scored as on any day. When a day shows the previous day's resting heart rate because it has none of its own, that value does not count a second time in your resting-heart-rate baseline.
 
 <h2 id="baselines">Baselines and calibration</h2>
 
@@ -81,7 +83,7 @@ Below 25 % of your reserve (sitting, an easy stroll) earns nothing. Each minute 
 
 <Formula tex={String.raw`\text{TRIMP} = \sum_{\text{minutes}} i \cdot a\, e^{b\, i}, \qquad \text{Strain} = 21 \cdot \left(1 - e^{-\text{TRIMP}/80}\right)`} />
 
-The coefficients (a and b) are Banister's 0.64 and 1.92 for male, and 0.86 and 1.67 for female. Your profile's sex counts only once you have agreed to a privacy policy version that names it for strain; no version does yet. Until then, and whenever sex is unspecified, RYFT uses the midpoint of the two for everyone, 0.75 and 1.795: RYFT's own choice, not a published value. The scale (80) was set on the male curve; checking it for the female curve is open. Like a changed maximum heart rate, a changed sex does not rescore past days by itself. Each sample credits up to 5 minutes.
+The coefficients (a and b) are Banister's 0.64 and 1.92 for male, and 0.86 and 1.67 for female. Your profile's sex counts only once you have agreed to a privacy policy version that names it for strain; no version does yet. Until then, and whenever sex is unspecified, ryft uses the midpoint of the two for everyone, 0.75 and 1.795: ryft's own choice, not a published value. The scale (80) was set on the male curve; checking it for the female curve is open. Like a changed maximum heart rate, a changed sex does not rescore past days by itself. Each sample credits up to 5 minutes.
 
 | Day | Male | Female | Midpoint |
 | --- | --- | --- | --- |
@@ -92,7 +94,7 @@ The coefficients (a and b) are Banister's 0.64 and 1.92 for male, and 0.86 and 1
 
 The same integration counts minutes in five zones of heart-rate reserve: 50–60, 60–70, 70–80, 80–90 and 90 % and above. Each workout gets its own strain over its own window.
 
-**Maximum heart rate** is 190 until RYFT knows more. When you enter your birth year it becomes round(208 − 0.7 × age) (Tanaka); you can also set a measured value. A stored maximum never moves by itself, and changing it doesn't rescore past days.
+**Maximum heart rate** is 190 until ryft knows more. When you enter your birth year it becomes round(208 − 0.7 × age) (Tanaka); you can also set a measured value. A stored maximum never moves by itself, and changing it doesn't rescore past days.
 
 **Strength sessions** logged in Train add a muscular load on the same TRIMP scale, before the compression, so a day with only a logged session has a strain, and a day with both gets more than either alone. Per completed set:
 
@@ -144,19 +146,19 @@ A habit unlocks with at least **5 days with and 5 without** a scored recovery. T
 
 <h2 id="versions">Model versions: no silent changes</h2>
 
-The model has a version, year.month.n, currently **2026.12.3**. Scoring writes it on every daily score and every workout it puts a load on.
+The model has a version, year.month.n, currently **2026.12.4**. Scoring writes it on every daily score and every workout it puts a load on.
 
 - **The bump rule:** any change that moves a stored number (a formula, a constant, a source rule, a new input) gets a new version in the same change, with a changelog entry in English and German that lists the metrics it moves. A refactor that keeps every number does not.
-- After model 2026.12.3 is deployed, a separate one-off job rescores the last 455 days for accounts with current consent to health-data processing. Until the job reaches a day, its score keeps the model version that computed it. Days outside that range keep their stored version. Compare the stored model versions before comparing historical scores.
+- After model 2026.12.4 is deployed, a separate one-off job rescores the last 455 days for accounts with current consent to health-data processing. Until the job reaches a day, its score keeps the model version that computed it. Days outside that range keep their stored version. Compare the stored model versions before comparing historical scores.
 - The platform serves the version with its changelog, so the app can say why a number moved.
 - Scores computed before 20 October 2026 carry no version until they are scored again.
 
 <h2 id="limitations">Limitations</h2>
 
-- RYFT is a wellness app, not a medical device. Its scores are estimates from consumer sensors, not a diagnosis, and they make no decisions about you.
+- ryft is a wellness app, not a medical device. Its scores are estimates from consumer sensors, not a diagnosis, and they make no decisions about you.
 - They are only as good as what your watch or ring writes to Apple Health. Devices measure HRV and sleep stages differently, so switching devices can shift your numbers until your baseline catches up.
 - The first 7 nights use population spreads and are marked calibrating.
 - Until you enter your birth year or a measured maximum, Strain assumes a maximum heart rate of 190, which can over- or understate your load.
 - Data that reaches Apple Health late, for example from a watch that syncs later, is scored with the next sync, so a day's numbers can still change that day.
 - Habit effects are associations in your own data, with an interval, not causes.
-- The weights, curves and bands are RYFT's own starting points, not published reference values.
+- The weights, curves and bands are ryft's own starting points, not published reference values.

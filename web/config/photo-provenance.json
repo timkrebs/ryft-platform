@@ -1,0 +1,45 @@
+{
+  "runner": {
+    "generatedWith": "OpenAI's image model through Codex",
+    "commissionedFor": "Tim Krebs, site operator",
+    "depictsRealPeople": false,
+    "ownerStatement": "KI-generiert mit Codex",
+    "statementDate": "2026-12-11",
+    "addedDate": "2026-12-11",
+    "files": [
+      "run-medium.avif",
+      "run-medium.webp",
+      "run-portrait.avif",
+      "run-portrait.webp",
+      "run-wide.avif",
+      "run-wide.webp"
+    ]
+  },
+  "swimmer": {
+    "generatedWith": "OpenAI's image model through Codex",
+    "commissionedFor": "Tim Krebs, site operator",
+    "depictsRealPeople": false,
+    "ownerStatement": "KI-generiert mit Codex",
+    "statementDate": "2026-12-11",
+    "addedDate": "2026-12-11",
+    "files": ["swim-mobile.avif", "swim-mobile.webp", "swim-wide.avif", "swim-wide.webp"]
+  },
+  "cyclist": {
+    "generatedWith": "OpenAI's image model through Codex",
+    "commissionedFor": "Tim Krebs, site operator",
+    "depictsRealPeople": false,
+    "ownerStatement": "KI-generiert mit Codex",
+    "statementDate": "2026-12-11",
+    "addedDate": "2026-12-11",
+    "files": ["ride-mobile.avif", "ride-mobile.webp", "ride-wide.avif", "ride-wide.webp"]
+  },
+  "journal": {
+    "generatedWith": "OpenAI's image model through Codex",
+    "commissionedFor": "Tim Krebs, site operator",
+    "depictsRealPeople": false,
+    "ownerStatement": "KI-generiert mit Codex",
+    "statementDate": "2026-12-11",
+    "addedDate": "2026-12-11",
+    "files": ["journal.webp"]
+  }
+}

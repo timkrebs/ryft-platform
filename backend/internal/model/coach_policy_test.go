@@ -3,8 +3,8 @@ package model
 import "testing"
 
 func TestNamesCoachDecisions(t *testing.T) {
-	if !NamesCoachDecisions("2026-12-17") || NamesCoachDecisions("2026-12-08") || NamesCoachDecisions("") {
-		t.Fatal("the beta draft is the first policy to name the decision log")
+	if NamesCoachDecisions("2026-12-17") || NamesCoachDecisions("2026-12-08") || NamesCoachDecisions("") {
+		t.Fatal("neither policy names the decision log")
 	}
 }
 

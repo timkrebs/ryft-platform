@@ -52,7 +52,7 @@ func TestGuardrailQuietHoursBeginDuringBriefRead(t *testing.T) {
 	}
 	base.avail[13].State = periodization.AvailabilityRed
 	f := &quietClockStore{coachPushData: base, now: &now, advanceTo: time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC)}
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: pushPolicy(), Now: s.Now}
 	s.CoachStore = f
 
 	err := s.Handle(t.Context(), events.NotifyMessage{Scored: &model.ScoredEvent{UserID: base.user.ID, Day: "2027-01-18"}})
@@ -92,7 +92,7 @@ func TestGuardrailQuietHoursBeginBetweenClaimAndSend(t *testing.T) {
 	}
 	base.avail[13].State = periodization.AvailabilityRed
 	f := &quietAfterClaimStore{coachPushData: base, now: &now, advanceTo: time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC)}
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: pushPolicy(), Now: s.Now}
 	s.CoachStore = f
 	handle := func(day string) {
 		t.Helper()
@@ -335,7 +335,7 @@ func TestGuardrailFailedReleaseDoesNotFailTheEvent(t *testing.T) {
 	}
 	base.avail[13].State = periodization.AvailabilityRed
 	f := &quietAfterClaimStore{coachPushData: base, now: &now, advanceTo: time.Date(2027, 1, 18, 22, 0, 1, 0, time.UTC)}
-	s.Coach = &coach.Coach{St: f, Policy: coach.Policy{Version: coachPushPolicy}, Now: s.Now}
+	s.Coach = &coach.Coach{St: f, Policy: pushPolicy(), Now: s.Now}
 	s.CoachStore = f
 	s.St = failingRelease{base.claims}
 

@@ -79,6 +79,11 @@ func (s *Store) ApplyWearable(ctx context.Context, j WearableJob, data wearables
 		if err != nil || !completed || !consented {
 			return err
 		}
+		// A fetch can outlive the rollout. An excluded account commits only the scrubbed lease.
+		enabled, err := lockNutritionRollout(ctx, tx, j.User)
+		if err != nil || !enabled {
+			return err
+		}
 		for _, w := range data.Workouts {
 			if !w.Valid() || !validWearableTime(w.Start, now) {
 				continue

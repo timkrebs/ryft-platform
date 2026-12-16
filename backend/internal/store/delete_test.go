@@ -176,7 +176,7 @@ func seedUser(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) {
 func seedConnection(t *testing.T, st *Store, pool *pgxpool.Pool, id uuid.UUID) {
 	t.Helper()
 	ctx := context.Background()
-	if err := st.GrantConsent(ctx, id, "2026-10-26", nil); err != nil {
+	if err := st.GrantConsent(ctx, id, "2026-12-01", nil); err != nil {
 		t.Fatal(err)
 	}
 	connectAs(t, st, id, "seed-"+id.String()[:8])
@@ -198,7 +198,7 @@ func seedImport(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) {
 	x := imported(pull, time.Now().UTC().Add(-48*time.Hour).Truncate(time.Second), 0)
 	x.Exercises[0].Sets[0].WeightKG, x.Exercises[0].Sets[0].AssistKG = nil, ptr(25.0)
 	window := DayWindow{From: localDay(x.StartedAt.AddDate(0, 0, -30), time.UTC), To: localDay(time.Now().UTC(), time.UTC)}
-	if out, err := st.ImportSession(ctx, id, "alpha_progression", x, time.UTC, window); err != nil || out.Status != ImportCreated {
+	if out, err := st.ImportSession(ctx, id, currentGrant(t, st, id), "alpha_progression", x, time.UTC, window); err != nil || out.Status != ImportCreated {
 		t.Fatalf("import: %+v %v", out, err)
 	}
 	if err := st.ReplacePRs(ctx, id, pull, []model.PR{{ExerciseID: pull, Kind: model.PRMaxReps, Value: 5, SetID: x.Exercises[0].Sets[0].ID,
@@ -209,7 +209,7 @@ func seedImport(t *testing.T, pool *pgxpool.Pool, id uuid.UUID) {
 	for i := range p.Days {
 		p.Days[i].Exercises[0].ExerciseID = pull // the built-ins are not seeded here
 	}
-	if out, err := st.ImportPlan(ctx, id, p); err != nil || out.Status != ImportCreated {
+	if out, err := st.ImportPlan(ctx, id, currentGrant(t, st, id), p); err != nil || out.Status != ImportCreated {
 		t.Fatalf("import plan: %+v %v", out, err)
 	}
 	if _, ok, err := st.AcquireImportLease(ctx, id, ImportLeaseTTL); err != nil || !ok {

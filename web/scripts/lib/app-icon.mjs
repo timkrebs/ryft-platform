@@ -74,18 +74,37 @@ export function sha256(bytes) {
   return createHash('sha256').update(bytes).digest('hex');
 }
 
-/** config/app-icon.json: `path` and `sha256` from icons.mjs, `ogSha256` from og.mjs. */
+/** The Direction colour the icon's tile is (web D34; it was the tokens' background under D22). */
+export const TILE_COLOR = 'volt';
+
+/**
+ * Why the icon's tile (`#rrggbb`, its top-left pixel) is not the app's tile colour, or null when it
+ * is. `colors` are the app's Direction colours (scripts/lib/direction-colors.mjs): the expected value
+ * is generated from the app's source, never typed here. Another colour means the icon or the app's
+ * colours moved without the other: the owner's call, not the script's.
+ * @param {string} tile
+ * @param {Record<string, string>} colors
+ */
+export function tileProblem(tile, colors) {
+  const expected = colors[TILE_COLOR];
+  if (!expected) return `the app's Direction colours have no ${TILE_COLOR}.`;
+  if (tile.toLowerCase() === expected.toLowerCase()) return null;
+  return `the tile is ${tile.toLowerCase()}, the app's ${TILE_COLOR} ${expected.toLowerCase()}: the icon and the app's colours disagree; ask.`;
+}
+
+/** config/app-icon.json: `path`, `sha256` and `tile` from icons.mjs, `ogSha256` from og.mjs. */
 export function readRecord() {
   return existsSync(RECORD_PATH) ? JSON.parse(readFileSync(RECORD_PATH, 'utf8')) : {};
 }
 
 export function writeRecord(fields) {
-  const { path, sha256: hash, ogSha256 } = { ...readRecord(), ...fields };
+  const { path, sha256: hash, tile, ogSha256 } = { ...readRecord(), ...fields };
   const record = {
     $comment:
-      'The app icon (web D22) the committed touch and manifest icons (npm run icons: path, sha256) and the OG card (npm run og: ogSha256) were drawn from; the tab icon is not (web D23). tests/app-icon.test.ts fails when the app at web/.app-ref has another.',
+      'The app icon (web D22, D34) the committed touch and manifest icons (npm run icons: path, sha256, tile) and the OG card (npm run og: ogSha256) were drawn from; the tab icon is not (web D23). tests/app-icon.test.ts fails when the app at web/.app-ref has another, or another tile colour.',
     path,
     sha256: hash,
+    tile,
     ogSha256,
   };
   writeFileSync(RECORD_PATH, `${JSON.stringify(record, null, 2)}\n`);

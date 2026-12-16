@@ -11,10 +11,11 @@ import (
 	"github.com/timkrebs/ryft/internal/model"
 )
 
-const nutritionPilotPolicy = "2026-12-17"
+const nutritionPilotPolicy = "test-pilot-policy"
 
 func grantNutritionPilot(t *testing.T, e *delEnv, user model.User) model.User {
 	t.Helper()
+	e.st.PilotPolicy = func(v string) bool { return v == nutritionPilotPolicy }
 	if err := e.st.GrantConsent(t.Context(), user.ID, nutritionPilotPolicy, nil); err != nil {
 		t.Fatal(err)
 	}

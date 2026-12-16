@@ -10,7 +10,8 @@
         "http://localhost:8080/de/privacy/2026-12-08",
         "http://localhost:8080/privacy/2026-12-17",
         "http://localhost:8080/de/privacy/2026-12-17",
-        "http://localhost:8080/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33"
+        "http://localhost:8080/h/3f6c1a52-8a9e-4c1b-9d0e-2b7a4f1e9c33",
+        "http://localhost:8080/preview/parts"
       ],
       "numberOfRuns": 3,
       "settings": {
@@ -31,6 +32,10 @@
             "categories:accessibility": ["error", { "minScore": 0.95 }],
             "categories:best-practices": ["warn", { "minScore": 0.95 }]
           }
+        },
+        {
+          "matchingUrlPattern": "^http://localhost:8080/$",
+          "assertions": { "color-contrast": ["error", { "minScore": 1, "aggregationMethod": "pessimistic" }] }
         },
         {
           "matchingUrlPattern": "^http://localhost:8080/(science|beta|de/beta)?$",

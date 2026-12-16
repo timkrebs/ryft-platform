@@ -45,6 +45,13 @@
       "nullable": true,
       "type": "object"
     },
+    "drivers": {
+      "items": {
+        "$ref": "Driver"
+      },
+      "nullable": true,
+      "type": "array"
+    },
     "energy": {
       "$ref": "DayEnergy",
       "nullable": true
@@ -84,6 +91,10 @@
     "recovery": {
       "nullable": true,
       "type": "integer"
+    },
+    "recovery_missing": {
+      "nullable": true,
+      "type": "string"
     },
     "resp_rate": {
       "nullable": true,

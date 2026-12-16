@@ -287,7 +287,7 @@ func registryUnits(ctx context.Context, tx pgx.Tx) (map[string]string, error) {
 }
 
 // CreateCustomFood creates or replays an owner-private catalog record.
-func (s *Store) CreateCustomFood(ctx context.Context, user uuid.UUID, in model.FoodCustomInput) (model.FoodDetail, error) {
+func (s *Store) CreateCustomFood(ctx context.Context, user uuid.UUID, grant *model.Consent, in model.FoodCustomInput) (model.FoodDetail, error) {
 	var out model.FoodDetail
 	if in.ClientRequestID == uuid.Nil || !nutrition.Text(in.Name, 200) || nutrition.Normalize(in.Name) == "" ||
 		!nutrition.ValidQualityProfile(in.QualityProfile) || !nutrition.Text(in.Brand, 160) || len(in.Names) > 20 || len(in.Portions) > 25 || len(in.Nutrients) > 120 {
@@ -300,6 +300,9 @@ func (s *Store) CreateCustomFood(ctx context.Context, user uuid.UUID, in model.F
 	}
 	id := uuid.NewSHA1(privateFoodNamespace, []byte(user.String()+":"+in.ClientRequestID.String()))
 	err = s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
 		record, err := customRecord(ctx, tx, id, in)
 		if err != nil {
 			return err
@@ -458,12 +461,15 @@ func queueCatalogChildren(batch *pgx.Batch, foodID, sourceID uuid.UUID, r nutrit
 }
 
 // SubmitFood records a private draft or advances it to submitted.
-func (s *Store) SubmitFood(ctx context.Context, user uuid.UUID, in model.FoodSubmissionInput) (model.FoodSubmission, error) {
+func (s *Store) SubmitFood(ctx context.Context, user uuid.UUID, grant *model.Consent, in model.FoodSubmissionInput) (model.FoodSubmission, error) {
 	var out model.FoodSubmission
 	if in.FoodID == uuid.Nil || !slices.Contains([]string{"draft", "submitted"}, in.Status) {
 		return out, nutrition.ErrInvalid
 	}
 	err := s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
+		if err := RequireDiaryGrant(ctx, tx, user, grant); err != nil {
+			return err
+		}
 		var ok bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM nutrition.foods WHERE id=$1 AND owner_user_id=$2 AND status='active')`,
 			in.FoodID, user).Scan(&ok); err != nil {

@@ -8,7 +8,10 @@ import { germanHref } from '@/lib/i18n';
 import { Todo } from './ui';
 import styles from './prose.module.css';
 
-/** A display formula. MathML is native in current browsers and read by screen readers. */
+/**
+ * A display formula. MathML is native in current browsers and read by screen readers.
+ * `tex` is a string literal in a content file, rendered at build time (see renderFormula).
+ */
 export function Formula({ tex }: { tex: string }) {
   const mathml = renderFormula(tex);
   // Wide formulas scroll sideways inside their box, which must then be reachable by keyboard.

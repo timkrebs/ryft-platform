@@ -150,10 +150,10 @@ test.describe('routes the app depends on', () => {
     '/invite/RYFT7Q2K',
     '/auth/callback',
   ]) {
-    test(`${path} shows "Open this in RYFT"`, async ({ request }) => {
+    test(`${path} shows "Open this in ryft"`, async ({ request }) => {
       const res = await request.get(path, { maxRedirects: 0 });
       expect(res.status()).toBe(200);
-      expect(await res.text()).toContain('Open this in RYFT');
+      expect(await res.text()).toContain('Open this in ryft');
       expect(res.headers()['cache-control']).toBe('no-store');
     });
   }
@@ -164,15 +164,15 @@ test.describe('routes the app depends on', () => {
     expect(res?.status()).toBe(200);
     expect(res?.headers()['cache-control']).toBe('no-store');
     expect(res?.headers()['referrer-policy']).toBe('no-referrer');
-    await expect(page.getByText('This is a RYFT hydration sticker.', { exact: false })).toBeVisible();
-    await expect(page.locator('[lang="de"]')).toContainText('Das ist ein RYFT-Trink-Sticker.');
+    await expect(page.getByText('This is a ryft hydration sticker.', { exact: false })).toBeVisible();
+    await expect(page.locator('[lang="de"]')).toContainText('Das ist ein ryft-Trink-Sticker.');
     expect(await page.locator('script').count()).toBe(0);
     expect(await page.content()).not.toContain(id);
   });
 
   test('an auth callback with tokens runs no script that reads them', async ({ page }) => {
     await page.goto('/auth/callback?code=abc#access_token=secret&refresh_token=secret');
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Open this in RYFT');
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Open this in ryft');
     // No script at all (web D20), so nothing on the page can read them.
     expect(await page.locator('script').count()).toBe(0);
     expect(await page.locator('a[href*="secret"]').count()).toBe(0);

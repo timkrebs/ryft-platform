@@ -31,6 +31,7 @@ function lhr({ lcp = 900, cls = 0, tbt = 0, performance = 1 }: Run) {
   return {
     finalUrl: 'http://localhost:8080/',
     audits: {
+      'color-contrast': { score: 1 },
       'first-contentful-paint': { score: 1, numericValue: 900 },
       interactive: { score: 1, numericValue: 900 },
       'largest-contentful-paint': { score: 1, numericValue: lcp },
@@ -68,6 +69,10 @@ describe('lighthouserc.json', () => {
           'categories:accessibility': ['error', { minScore: 0.95 }],
           'categories:best-practices': ['warn', { minScore: 0.95 }],
         },
+      },
+      {
+        matchingUrlPattern: '^http://localhost:8080/$',
+        assertions: { 'color-contrast': ['error', { minScore: 1, aggregationMethod: 'pessimistic' }] },
       },
       {
         matchingUrlPattern: '^http://localhost:8080/(science|beta|de/beta)?$',

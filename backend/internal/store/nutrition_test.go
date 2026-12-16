@@ -20,6 +20,18 @@ import (
 
 var fixtureApple = uuid.MustParse("a7e40c6e-bfb4-47eb-ad64-aea61136db01")
 
+// Seed a naming grant for fixture accounts that have not yet made a consent choice.
+func diaryGrant(t *testing.T, st *Store, user uuid.UUID) *model.Consent {
+	t.Helper()
+	if g := currentGrant(t, st, user); g != nil {
+		return g
+	}
+	if err := st.GrantConsent(t.Context(), user, "2026-11-26", nil); err != nil {
+		t.Fatal(err)
+	}
+	return currentGrant(t, st, user)
+}
+
 func nutritionTestStore(t *testing.T) (*Store, *pgxpool.Pool, uuid.UUID, uuid.UUID) {
 	t.Helper()
 	_, root := testStore(t)
@@ -57,6 +69,11 @@ func nutritionTestStore(t *testing.T) (*Store, *pgxpool.Pool, uuid.UUID, uuid.UU
 		}
 	}
 	return st, root, a, b
+}
+
+func serveTestPilot(st *Store, version string) {
+	st.PrivacyPolicyVersion = version
+	st.PilotPolicy = func(v string) bool { return v == version }
 }
 
 func TestNutritionBilingualCatalogSearch(t *testing.T) {
@@ -125,16 +142,16 @@ func TestNutritionCatalogPrivacyAndSearch(t *testing.T) {
 	custom := model.FoodCustomInput{ClientRequestID: key, Name: "Private Müsli", Brand: "Hafer Test", Nutrients: []model.FoodNutrientWrite{
 		{Code: "fat", Amount: &zero, Unit: "g", ReferenceAmount: 100, ReferenceUnit: "g"},
 	}}
-	food, err := st.CreateCustomFood(ctx, a, custom)
+	food, err := st.CreateCustomFood(ctx, a, diaryGrant(t, st, a), custom)
 	if err != nil || food.Name != custom.Name || len(food.Nutrients) != 1 || food.Nutrients[0].Amount != 0 {
 		t.Fatalf("create custom: %+v, %v", food, err)
 	}
-	same, err := st.CreateCustomFood(ctx, a, custom)
+	same, err := st.CreateCustomFood(ctx, a, diaryGrant(t, st, a), custom)
 	if err != nil || same.ID != food.ID {
 		t.Fatalf("retry: %+v %v", same, err)
 	}
 	custom.Name = "Conflicting same key"
-	if _, err := st.CreateCustomFood(ctx, a, custom); !errors.Is(err, ErrNutritionConflict) {
+	if _, err := st.CreateCustomFood(ctx, a, diaryGrant(t, st, a), custom); !errors.Is(err, ErrNutritionConflict) {
 		t.Fatal(err)
 	}
 	if _, err := st.Food(ctx, b, food.ID); !errors.Is(err, ErrNotFound) {
@@ -149,14 +166,14 @@ func TestNutritionCatalogPrivacyAndSearch(t *testing.T) {
 	if page, err := st.SearchFoods(ctx, b, model.FoodSearch{Query: "Private Müsli"}); err != nil || len(page.Foods) != 0 {
 		t.Fatalf("privacy leak: %+v %v", page, err)
 	}
-	if _, err := st.SubmitFood(ctx, b, model.FoodSubmissionInput{FoodID: food.ID, Status: "draft"}); !errors.Is(err, ErrNotFound) {
+	if _, err := st.SubmitFood(ctx, b, diaryGrant(t, st, b), model.FoodSubmissionInput{FoodID: food.ID, Status: "draft"}); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	if _, err := st.SubmitFood(ctx, a, model.FoodSubmissionInput{FoodID: food.ID, Status: "approved"}); !errors.Is(err, nutrition.ErrInvalid) {
+	if _, err := st.SubmitFood(ctx, a, diaryGrant(t, st, a), model.FoodSubmissionInput{FoodID: food.ID, Status: "approved"}); !errors.Is(err, nutrition.ErrInvalid) {
 		t.Fatal(err)
 	}
 	for _, status := range []string{"draft", "submitted", "submitted"} {
-		row, err := st.SubmitFood(ctx, a, model.FoodSubmissionInput{FoodID: food.ID, Status: status})
+		row, err := st.SubmitFood(ctx, a, diaryGrant(t, st, a), model.FoodSubmissionInput{FoodID: food.ID, Status: status})
 		if err != nil || row.Status != status {
 			t.Fatalf("submit %s: %+v %v", status, row, err)
 		}
@@ -257,7 +274,7 @@ func TestNutritionMealLifecycleAndGoals(t *testing.T) {
 	bad := in
 	bad.Items = append([]model.NutritionMealItemInput{}, in.Items...)
 	bad.Items[1].FoodID = uuid.New()
-	if _, _, err := st.CreateNutritionMeal(ctx, a, bad); !errors.Is(err, ErrNotFound) {
+	if _, _, err := st.CreateNutritionMeal(ctx, a, diaryGrant(t, st, a), bad); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 	// The failed item's transaction left neither the meal nor its request key.
@@ -270,7 +287,7 @@ func TestNutritionMealLifecycleAndGoals(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 2 {
 		wg.Go(func() {
-			m, new, err := st.CreateNutritionMeal(ctx, a, in)
+			m, new, err := st.CreateNutritionMeal(ctx, a, diaryGrant(t, st, a), in)
 			ch <- created{m, new, err}
 		})
 	}
@@ -296,7 +313,7 @@ func TestNutritionMealLifecycleAndGoals(t *testing.T) {
 	if _, err := st.NutritionMeal(ctx, b, first.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
-	if _, err := st.PatchNutritionMeal(ctx, b, first.ID, model.NutritionMealPatch{Revision: 1}); !errors.Is(err, ErrNotFound) {
+	if _, err := st.PatchNutritionMeal(ctx, b, first.ID, diaryGrant(t, st, b), model.NutritionMealPatch{Revision: 1}); !errors.Is(err, ErrNotFound) {
 		t.Fatal(err)
 	}
 	if err := st.DeleteNutritionMeal(ctx, b, first.ID); err != nil {
@@ -327,11 +344,11 @@ func TestNutritionMealLifecycleAndGoals(t *testing.T) {
 	}
 	zone := "UTC"
 	keep := []model.NutritionMealItemInput{{ItemID: &first.Items[0].ID}}
-	updated, err := st.PatchNutritionMeal(ctx, a, first.ID, model.NutritionMealPatch{Revision: 1, Timezone: &zone, Items: &keep})
+	updated, err := st.PatchNutritionMeal(ctx, a, first.ID, diaryGrant(t, st, a), model.NutritionMealPatch{Revision: 1, Timezone: &zone, Items: &keep})
 	if err != nil || updated.Revision != 2 || updated.LocalDate != "2026-10-24" || updated.Items[0].Nutrients["energy_kcal"].Amount != 78 {
 		t.Fatalf("patch changed historical value: %+v %v", updated, err)
 	}
-	if _, err := st.PatchNutritionMeal(ctx, a, first.ID, model.NutritionMealPatch{Revision: 1}); !errors.Is(err, ErrNutritionConflict) {
+	if _, err := st.PatchNutritionMeal(ctx, a, first.ID, diaryGrant(t, st, a), model.NutritionMealPatch{Revision: 1}); !errors.Is(err, ErrNutritionConflict) {
 		t.Fatal(err)
 	}
 	days, err = st.NutritionDaily(ctx, a, "2026-10-24", "2026-10-25", false)
@@ -339,14 +356,14 @@ func TestNutritionMealLifecycleAndGoals(t *testing.T) {
 		t.Fatalf("move summary: %+v %v", days, err)
 	}
 	recompute := in.Items[:1]
-	updated, err = st.PatchNutritionMeal(ctx, a, first.ID, model.NutritionMealPatch{Revision: 2, Items: &recompute})
+	updated, err = st.PatchNutritionMeal(ctx, a, first.ID, diaryGrant(t, st, a), model.NutritionMealPatch{Revision: 2, Items: &recompute})
 	if err != nil || updated.Items[0].Nutrients["energy_kcal"].Amount != 105 {
 		t.Fatalf("explicit recalc: %+v %v", updated, err)
 	}
 	if err := st.DeleteNutritionMeal(ctx, a, first.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := st.CreateNutritionMeal(ctx, a, in); !errors.Is(err, ErrNutritionConflict) {
+	if _, _, err := st.CreateNutritionMeal(ctx, a, diaryGrant(t, st, a), in); !errors.Is(err, ErrNutritionConflict) {
 		t.Fatal(err)
 	}
 	days, err = st.NutritionDaily(ctx, a, "2026-10-24", "2026-10-25", false)
@@ -355,7 +372,7 @@ func TestNutritionMealLifecycleAndGoals(t *testing.T) {
 	}
 	targets := model.NutritionGoalInput{Targets: map[string]float64{"protein": 80, "water": 2000}}
 	for range 2 {
-		g, err := st.PutNutritionGoals(ctx, a, targets)
+		g, err := st.PutNutritionGoals(ctx, a, diaryGrant(t, st, a), targets)
 		if err != nil || g.Revision != 1 || g.Targets["protein"] != 80 {
 			t.Fatalf("goal: %+v %v", g, err)
 		}
@@ -447,10 +464,11 @@ func TestNutritionImportIdempotencyAndRollback(t *testing.T) {
 func TestNutritionDailyWithoutConsentSkipsScoreInputs(t *testing.T) {
 	ctx := context.Background()
 	st, root, owner, _ := nutritionTestStore(t)
-	const policy = "2026-12-17"
+	const policy = "test-pilot-policy"
+	st.PilotPolicy = func(v string) bool { return v == policy }
 	const day = "2026-11-24"
 	at := time.Date(2026, 11, 24, 12, 0, 0, 0, time.UTC)
-	if _, _, err := st.CreateNutritionMeal(ctx, owner, model.NutritionMealInput{
+	if _, _, err := st.CreateNutritionMeal(ctx, owner, diaryGrant(t, st, owner), model.NutritionMealInput{
 		ClientRequestID: uuid.New(), ConsumedAt: at, Timezone: "UTC", MealType: "lunch", InputMethod: "manual_search",
 		Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 150, Unit: "g"}},
 	}); err != nil {
@@ -489,7 +507,9 @@ func TestNutritionDailyWithoutConsentSkipsScoreInputs(t *testing.T) {
 func TestNutritionGlucoseExecModeAndAccountDeletion(t *testing.T) {
 	ctx := context.Background()
 	st, root, a, b := nutritionTestStore(t)
-	if err := st.GrantConsent(ctx, a, "2026-12-17", nil); err != nil {
+	const policy = "test-pilot-policy"
+	st.PilotPolicy = func(v string) bool { return v == policy }
+	if err := st.GrantConsent(ctx, a, policy, nil); err != nil {
 		t.Fatal(err)
 	}
 	account, _, grantErr := st.GetUser(ctx, a)

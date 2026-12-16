@@ -21,12 +21,12 @@ func TestOwnerMealExportAfterWithdrawalAndFlagDisable(t *testing.T) {
 	seed := func(user, request uuid.UUID, name string) model.NutritionMeal {
 		t.Helper()
 		energy := 200.
-		food, err := rg.st.CreateCustomFood(ctx, user, model.FoodCustomInput{ClientRequestID: uuid.New(), Name: name,
+		food, err := rg.st.CreateCustomFood(ctx, user, currentGrant(t, rg.st, user), model.FoodCustomInput{ClientRequestID: uuid.New(), Name: name,
 			Nutrients: []model.FoodNutrientWrite{{Code: "energy_kcal", Amount: &energy, Unit: "kcal", ReferenceAmount: 100, ReferenceUnit: "g"}}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		meal, _, err := rg.st.CreateNutritionMeal(ctx, user, model.NutritionMealInput{
+		meal, _, err := rg.st.CreateNutritionMeal(ctx, user, currentGrant(t, rg.st, user), model.NutritionMealInput{
 			ClientRequestID: request, ConsumedAt: at, Timezone: "UTC", MealType: "snack", InputMethod: "manual_entry",
 			Items: []model.NutritionMealItemInput{{FoodID: food.ID, Quantity: 100, Unit: "g"}},
 		})

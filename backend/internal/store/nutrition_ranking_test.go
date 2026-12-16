@@ -96,7 +96,7 @@ func TestNutritionRankingGroupsAndVariants(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, id := range ids {
-			if err := st.PutFoodFavorite(ctx, user, id); err != nil {
+			if err := st.PutFoodFavorite(ctx, user, id, diaryGrant(t, st, user)); err != nil {
 				t.Fatal(err)
 			}
 		}

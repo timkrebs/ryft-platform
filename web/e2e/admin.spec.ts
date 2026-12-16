@@ -578,8 +578,8 @@ test.describe('invites', () => {
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(code);
     await card.getByRole('button', { name: 'Share' }).click();
     expect(await page.evaluate(() => (window as unknown as { __shared: unknown }).__shared)).toEqual({
-      title: 'RYFT beta invite',
-      text: `Your RYFT invite code: ${code}`,
+      title: 'ryft beta invite',
+      text: `Your ryft invite code: ${code}`,
       url: `https://ryftlab.de/invite/${code}`,
     });
 

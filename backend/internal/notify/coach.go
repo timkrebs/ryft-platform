@@ -18,7 +18,7 @@ import (
 // CoachStore contains the notification producer's decision writes and period claim.
 type CoachStore interface {
 	coach.DecisionStore
-	HoldGuardedPushBinding(context.Context, uuid.UUID, model.PushToken, *model.Consent, func() error) (func(), bool, error)
+	HoldGuardedPushBinding(context.Context, uuid.UUID, model.PushToken, *model.Consent, func() error, func([]model.FeatureFlag) error) (func(), bool, error)
 	ClaimGuardrail(context.Context, uuid.UUID, string, string, bool, *model.Consent) (bool, error)
 	ObserveGuardrailPeriod(context.Context, uuid.UUID, store.GuardrailObservation, *model.Consent) error
 }
@@ -37,7 +37,7 @@ func (s *Service) scored(ctx context.Context, ev model.ScoredEvent) error {
 	if ev.Due == model.CoachDueEndOfDay {
 		return s.drainCoach(ctx, ev, all)
 	}
-	served := flags.Enabled(all, model.FlagTodayRecommendation, ev.UserID)
+	served := model.NamesCoachBrief(s.Coach.Policy.Version) && flags.Enabled(all, model.FlagTodayRecommendation, ev.UserID)
 	// Send the morning alert before doing any brief read or decision work.
 	morningErr := s.morning(ctx, ev, served)
 	drainErr := s.drainCoach(ctx, ev, all)
@@ -91,7 +91,7 @@ func (s *Service) guardrailDelivery(ctx context.Context, ev model.ScoredEvent, a
 	if err != nil {
 		return err
 	}
-	if store.NutritionPilotGrant(subject.Consent, s.Coach.Policy.Version) == nil {
+	if s.Coach.Policy.Pilot.Grant(subject.Consent, s.Coach.Policy.Version) == nil {
 		return nil
 	}
 	loc, err := coach.Location(subject.TZ)

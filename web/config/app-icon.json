@@ -1,6 +1,7 @@
 {
-  "$comment": "The app icon (web D22) the committed touch and manifest icons (npm run icons: path, sha256) and the OG card (npm run og: ogSha256) were drawn from; the tab icon is not (web D23). tests/app-icon.test.ts fails when the app at web/.app-ref has another.",
+  "$comment": "The app icon (web D22, D34) the committed touch and manifest icons (npm run icons: path, sha256, tile) and the OG card (npm run og: ogSha256) were drawn from; the tab icon is not (web D23). tests/app-icon.test.ts fails when the app at web/.app-ref has another, or another tile colour.",
   "path": "Ryft/Assets.xcassets/AppIcon.appiconset/AppIcon-Light.png",
-  "sha256": "dffc372e95a12587dcd6cfd1298b9ea3d6349dedc7b42d32df661b9a2ce10580",
-  "ogSha256": "dffc372e95a12587dcd6cfd1298b9ea3d6349dedc7b42d32df661b9a2ce10580"
+  "sha256": "753b67f9063865457421a294b58b965520bf7340a9401c63a19791d6d582ad93",
+  "tile": "#d1fa38",
+  "ogSha256": "753b67f9063865457421a294b58b965520bf7340a9401c63a19791d6d582ad93"
 }

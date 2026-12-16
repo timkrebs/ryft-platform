@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -253,11 +254,43 @@ func (s *Store) MarkPlusNotFound(ctx context.Context, id string, now time.Time) 
 
 // PlusPendingLinks lists support links that still need Apple’s confirmation.
 func (s *Store) PlusPendingLinks(ctx context.Context) ([]PlusLink, error) {
-	return plusLinks(ctx, s.pool, `WHERE state='pending' ORDER BY created_at,original_id`)
+	return plusLinks(ctx, s.pool, plusLinksPending)
 }
 
-func plusLinks(ctx context.Context, db plusReader, filter string, args ...any) ([]PlusLink, error) {
-	rows, err := db.Query(ctx, `SELECT original_id,user_id,state,created_at,updated_at FROM plus_links `+filter, args...)
+// plusLinkFilter picks one of the fixed WHERE/ORDER BY clauses of plusLinks.
+type plusLinkFilter int
+
+const (
+	// plusLinksPending: every link that waits for Apple's confirmation.
+	plusLinksPending plusLinkFilter = iota + 1
+	// plusLinksOpenForUser: one user's links that are not done (args: the user id).
+	plusLinksOpenForUser
+)
+
+const (
+	plusLinksPendingSQL     = `WHERE state='pending' ORDER BY created_at,original_id`
+	plusLinksOpenForUserSQL = `WHERE user_id=$1 AND state<>'done' ORDER BY created_at DESC,original_id`
+)
+
+// sql returns the clause for f; unknown values have none.
+func (f plusLinkFilter) sql() (string, bool) {
+	switch f {
+	case plusLinksPending:
+		return plusLinksPendingSQL, true
+	case plusLinksOpenForUser:
+		return plusLinksOpenForUserSQL, true
+	}
+	return "", false
+}
+
+// plusLinks reads plus_links rows under one of the fixed filters; args bind the
+// filter's $n placeholders.
+func plusLinks(ctx context.Context, db plusReader, filter plusLinkFilter, args ...any) ([]PlusLink, error) {
+	clause, ok := filter.sql()
+	if !ok {
+		return nil, fmt.Errorf("store: unknown plus links filter %d", int(filter))
+	}
+	rows, err := db.Query(ctx, `SELECT original_id,user_id,state,created_at,updated_at FROM plus_links `+clause, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +345,7 @@ func (s *Store) PlusAdminHistory(ctx context.Context, user uuid.UUID) ([]PlusGra
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	links, err := plusLinks(ctx, s.pool, `WHERE user_id=$1 AND state<>'done' ORDER BY created_at DESC,original_id`, user)
+	links, err := plusLinks(ctx, s.pool, plusLinksOpenForUser, user)
 	if err != nil {
 		return nil, nil, nil, err
 	}

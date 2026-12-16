@@ -13,8 +13,8 @@ export function rootMetadata(locale: Locale): Metadata {
     // The tab icon is the site's own mark (web D23); the touch icon is the app's (web D22).
     icons: {
       icon: [
-        { url: '/favicon.svg', type: 'image/svg+xml' },
-        { url: '/favicon-32.png', sizes: '32x32', type: 'image/png' },
+        { url: '/favicon.svg?v=pixel-r', type: 'image/svg+xml' },
+        { url: '/favicon-32.png?v=pixel-r', sizes: '32x32', type: 'image/png' },
       ],
       apple: [{ url: '/apple-touch-icon.png', sizes: '180x180' }],
     },

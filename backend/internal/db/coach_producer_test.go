@@ -16,9 +16,15 @@ import (
 )
 
 func TestCoachProducerAsNotifyRole(t *testing.T) {
+	for _, policy := range []string{"2026-11-26", "2026-12-17"} {
+		t.Run(policy, func(t *testing.T) { testCoachProducerPolicy(t, policy) })
+	}
+}
+
+func testCoachProducerPolicy(t *testing.T, policy string) {
 	root := freshDB(t, false)
 	ctx := t.Context()
-	const policy = "2026-12-17"
+	const fixture = "2026-11-26"
 	if err := Migrate(ctx, root, quiet); err != nil {
 		t.Fatal(err)
 	}
@@ -40,6 +46,10 @@ func TestCoachProducerAsNotifyRole(t *testing.T) {
 		t.Cleanup(pool.Close)
 		st := store.New(pool)
 		st.PrivacyPolicyVersion = policy
+		if policy == fixture {
+			st.PilotPolicy = func(version string) bool { return version == fixture }
+			st.CoachLogNames = func(version string) bool { return version == fixture }
+		}
 		return st, pool
 	}
 	api, _ := roleStore("ryft_api")
@@ -77,7 +87,7 @@ func TestCoachProducerAsNotifyRole(t *testing.T) {
 		t.Fatal(err)
 	}
 	producer := coach.Coach{St: notify, Now: func() time.Time { return now },
-		Policy: coach.Policy{Version: policy, NamesStatus: notify.CoachDecisionNames, NamesLog: notify.CoachDecisionNames}}
+		Policy: coach.Policy{Version: policy, Pilot: notify.PilotPolicy, NamesStatus: notify.CoachDecisionNames, NamesLog: notify.CoachDecisionNames}}
 	subject, err := notify.CoachSubject(ctx, user)
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +95,20 @@ func TestCoachProducerAsNotifyRole(t *testing.T) {
 	all, err := notify.Flags(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if policy != fixture {
+		if err := producer.Drain(ctx, notify, user, day, all); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := api.CoachDecisions(ctx, user, day, day)
+		if err != nil || len(rows) != 0 {
+			t.Fatalf("draft decision rows: %d, error %v", len(rows), err)
+		}
+		var pending int
+		if err := root.QueryRow(ctx, `SELECT count(*) FROM coach_decision_pending WHERE user_id=$1`, user).Scan(&pending); err != nil || pending != 0 {
+			t.Fatalf("draft pending rows: %d, error %v", pending, err)
+		}
+		return
 	}
 	result, err := producer.Day(ctx, subject, all, day, true)
 	if err != nil || result.Brief.Fuel == nil {

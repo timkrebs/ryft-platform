@@ -1,0 +1,161 @@
+@import '../../styles/visually-hidden.css';
+
+/* The isometric field sets the visual language for the editorial spreads below. */
+
+.gallery-frame {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  display: grid;
+  place-items: center;
+  height: clamp(300px, 30vw, 460px);
+  background: var(--dots), var(--atlas-floor-sand);
+}
+
+.gallery-frame > a {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+
+.gallery-frame > a > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.gallery-frame picture {
+  width: min(81%, 340px, clamp(216px, 21vw, 330px));
+  display: block;
+  margin-block: 22px;
+  overflow: hidden;
+  border-radius: 8px;
+  box-shadow: 6px 12px 0 color-mix(in srgb, var(--ink) 9%, transparent);
+}
+
+[data-view-panel='2'] .gallery-frame {
+  background-color: var(--atlas-editorial-lilac);
+}
+
+.reading-cover {
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 1.89;
+  margin-bottom: 12px;
+  color: var(--atlas-forest);
+}
+.reading-cover svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.reading-cover .caption {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  padding: 5px 9px;
+  background: var(--paper);
+  color: var(--ink);
+  line-height: 1.2;
+}
+.reading-grid a:nth-child(2) .reading-cover {
+  color: var(--atlas-workouts-front);
+}
+.reading-grid a:nth-child(3) .reading-cover {
+  color: var(--atlas-strain-front);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes atlas-settle {
+    from {
+      transform: translateY(0.23em);
+    }
+  }
+  .app-cards .app-copy > h3 {
+    animation: atlas-settle 440ms cubic-bezier(0.16, 0.76, 0.22, 1) backwards;
+  }
+  .reading-cover .cover-object {
+    transition: transform 360ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+  @media (hover: hover) {
+    .reading-grid a:hover .cover-object {
+      transform: translateY(-4px);
+    }
+  }
+
+  @supports (animation-timeline: view()) and (animation-range: entry 0% exit 100%) {
+    @keyframes photo-travel {
+      from {
+        transform: translate3d(0, -2%, 0) scale(1.075);
+      }
+      to {
+        transform: translate3d(0, 2%, 0) scale(1.075);
+      }
+    }
+    .gallery-frame {
+      view-timeline-name: --gallery;
+    }
+    /* The paper mask lifts as the leading edge of the spread enters the viewport. */
+    .gallery-frame::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background: var(--paper);
+      transform-origin: center top;
+      animation: gallery-unmask 1s ease-out both;
+      animation-timeline: --gallery;
+      animation-range: entry 0% entry 75%;
+    }
+    @keyframes gallery-unmask {
+      from {
+        transform: scaleY(0.26);
+      }
+      to {
+        transform: scaleY(0);
+      }
+    }
+    .gallery-frame > a > img,
+    .gallery-frame picture {
+      animation: photo-travel 1s linear both;
+      animation-timeline: --gallery;
+      animation-range: entry 0% exit 100%;
+    }
+  }
+}
+
+@media screen and (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view(block)) and (animation-range: entry 0px cover 160px) {
+    /* Use the same scroll distance for a short heading and a full-height photograph. */
+    :is(.scroll-in, .scroll-sequence > *):not(:focus-visible):not(:has(:focus-visible)) {
+      animation: section-arrive 1s cubic-bezier(0.2, 0.62, 0.25, 1) backwards;
+      animation-timeline: view(block);
+      animation-range: entry var(--entrance-lag, 0px) cover
+        calc(clamp(104px, 17vh, 156px) + var(--entrance-lag, 0px));
+    }
+
+    @media (min-width: 761px) {
+      .scroll-sequence > :nth-child(2) {
+        --entrance-lag: 18px;
+      }
+      .scroll-sequence > :nth-child(3) {
+        --entrance-lag: 36px;
+      }
+      .scroll-sequence > :nth-child(n + 4) {
+        --entrance-lag: 54px;
+      }
+    }
+
+    @keyframes section-arrive {
+      from {
+        translate: 0 clamp(20px, 3vw, 36px);
+      }
+      to {
+        translate: 0 0;
+      }
+    }
+  }
+}

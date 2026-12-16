@@ -5,17 +5,16 @@ import "testing"
 // Privacy 2026-12-08 is the first version that names meal photo processing (D389), on the direct Anthropic route only.
 // Every earlier version, and any unlisted version, must stay closed on every route.
 func TestNamesMealPhotoAIOnlyNamingVersions(t *testing.T) {
-	for _, version := range []string{"", "2026-10-20", "2026-11-28", "2026-12-01", "test-policy", "2026-12-08 "} {
+	for _, version := range []string{"", "2026-10-20", "2026-11-28", "2026-12-01", "test-policy", "2026-12-17", "2026-12-08 "} {
 		for _, route := range []string{MealPhotoRouteAnthropic, MealPhotoRouteVertex} {
 			if NamesMealPhotoAI(version, route) {
 				t.Fatalf("meal photo processing accepted policy %q for %q, which does not name it", version, route)
 			}
 		}
 	}
-	for _, version := range []string{"2026-12-08", "2026-12-17"} {
-		if !NamesMealPhotoAI(version, MealPhotoRouteAnthropic) || NamesMealPhotoAI(version, MealPhotoRouteVertex) {
-			t.Errorf("privacy %s names only the direct Anthropic route", version)
-		}
+	const published = "2026-12-08"
+	if !NamesMealPhotoAI(published, MealPhotoRouteAnthropic) || NamesMealPhotoAI(published, MealPhotoRouteVertex) {
+		t.Errorf("privacy %s names only the direct Anthropic route", published)
 	}
 }
 

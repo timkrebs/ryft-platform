@@ -54,7 +54,7 @@ func r1Account(t *testing.T, tz, expectedBedtime string) (*Store, *pgxpool.Pool,
 	t.Helper()
 	st, root, user, _ := nutritionTestStore(t)
 	ctx := context.Background()
-	const policy = "2026-10-01"
+	const policy = "2026-11-26"
 	if _, err := root.Exec(ctx, "UPDATE users SET tz=$2 WHERE id=$1", user, tz); err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +241,7 @@ func r1StartRecompute(st *Store, user uuid.UUID, now time.Time, policy string) <
 // The rebuild takes the account's apply lock (the lock GrantConsent and RevokeConsent take) before anything else.
 func TestR1RecomputeWaitsForAccountApplyLock(t *testing.T) {
 	st, root, user, policy := r1Account(t, "UTC", "23:00")
+	allowNutritionRollout(t, st, user)
 	ctx := context.Background()
 	seedN2RRecoveryDays(t, root, user, "2026-11-05", 16, "2026-11-15")
 	held, err := root.Begin(ctx)
@@ -270,6 +271,7 @@ func TestR1RecomputeWaitsForAccountApplyLock(t *testing.T) {
 // replays every night.
 func TestR1GrantWaitsForRebuild(t *testing.T) {
 	st, root, user, policy := r1Account(t, "UTC", "23:00")
+	allowNutritionRollout(t, st, user)
 	ctx := context.Background()
 	seedN2RRecoveryDays(t, root, user, "2026-11-05", 16, "2026-11-15")
 	held, err := root.Begin(ctx)
@@ -347,7 +349,7 @@ func r1SantiagoNight(t *testing.T, mealZone string) {
 	ctx := context.Background()
 	// Eight calm days, 5 September raised: the 6th's baseline is the seven days before it, its own value 50.
 	seedN2RRecoveryDays(t, root, user, "2026-08-28", 10, "2026-09-05")
-	meal, _, err := st.CreateNutritionMeal(ctx, user, model.NutritionMealInput{
+	meal, _, err := st.CreateNutritionMeal(ctx, user, diaryGrant(t, st, user), model.NutritionMealInput{
 		ClientRequestID: uuid.New(), ConsumedAt: utc("2026-09-06T00:00:00Z"), Timezone: mealZone, MealType: "snack", InputMethod: "manual_search",
 		Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 100, Unit: "g"}},
 	}) // 20:00 on the 5th in Santiago, three hours before the expected bedtime

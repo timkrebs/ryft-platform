@@ -173,14 +173,14 @@ func TestDeleteUserLeavesNoUserKeyedRow(t *testing.T) {
 	seedUser(t, st, pool, b)
 	for _, user := range []uuid.UUID{a, b} {
 		// A private food gives the meal and favorite a catalog entry without loading fixtures.
-		food, err := st.CreateCustomFood(ctx, user, model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Test apple"})
+		food, err := st.CreateCustomFood(ctx, user, diaryGrant(t, st, user), model.FoodCustomInput{ClientRequestID: uuid.New(), Name: "Test apple"})
 		if err != nil {
 			t.Fatalf("seed private food for %s: %v", user, err)
 		}
-		if err := st.PutFoodFavorite(ctx, user, food.ID); err != nil {
+		if err := st.PutFoodFavorite(ctx, user, food.ID, diaryGrant(t, st, user)); err != nil {
 			t.Fatalf("seed food favorite for %s: %v", user, err)
 		}
-		_, created, err := st.CreateNutritionMeal(ctx, user, model.NutritionMealInput{
+		_, created, err := st.CreateNutritionMeal(ctx, user, diaryGrant(t, st, user), model.NutritionMealInput{
 			ClientRequestID: uuid.New(), ConsumedAt: time.Now(), Timezone: "UTC", MealType: "snack", InputMethod: "manual_entry",
 			Items: []model.NutritionMealItemInput{{FoodID: food.ID, Quantity: 100, Unit: "g"}},
 		})

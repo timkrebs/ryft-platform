@@ -381,7 +381,7 @@ func TestTrainImportResumesAnInterruptedRequest(t *testing.T) {
 	first, second := done(daysAgo(30), squatID, 100), done(daysAgo(25), squatID, 105)
 	ctx := context.Background()
 	from, to := train.ImportWindow(time.Now(), time.UTC)
-	out, err := b.st.ImportSession(ctx, user, model.ImportSourceAlphaProgression, first.ToSession(), time.UTC, store.DayWindow{From: from, To: to})
+	out, err := b.st.ImportSession(ctx, user, currentGrant(t, b.st, user), model.ImportSourceAlphaProgression, first.ToSession(), time.UTC, store.DayWindow{From: from, To: to})
 	if err != nil || out.Status != store.ImportCreated {
 		t.Fatalf("the interrupted attempt's one item: %+v %v", out, err)
 	}
@@ -492,7 +492,7 @@ func TestTrainImportGates(t *testing.T) {
 		// On this route warn is on (S3): no app build without the consent screen calls it.
 		{"consent warn acts as on", config.Beta{Gate: config.ModeOff, Consent: config.ModeWarn, PrivacyPolicyVersion: benchPolicy}, false,
 			http.StatusForbidden, model.CodeConsentRequired, ""},
-		{"consent off", config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: benchPolicy}, false, http.StatusOK, "", ""},
+		{"consent off", config.Beta{Gate: config.ModeOff, Consent: config.ModeOff, PrivacyPolicyVersion: benchPolicy}, false, http.StatusForbidden, model.CodeConsentRequired, ""},
 		{"invite on", config.Beta{Gate: config.ModeOn, Consent: config.ModeOn, PrivacyPolicyVersion: benchPolicy}, true,
 			http.StatusForbidden, model.CodeInviteRequired, ""},
 		{"invite warn", config.Beta{Gate: config.ModeWarn, Consent: config.ModeOn, PrivacyPolicyVersion: benchPolicy}, true,
@@ -752,5 +752,164 @@ func TestTrainImportLogsCountsOnly(t *testing.T) {
 	if len(imp) != 1 || imp[0]["source"] != nil || imp[0]["result"] != "ok" || imp[0]["plans"] != 1.0 ||
 		imp[0]["sessions"] != 2.0 || imp[0]["created"] != 2.0 || imp[0]["rejected"] != 1.0 || imp[0]["days"] != 1.0 {
 		t.Fatalf("one line with the counts: %v", imp)
+	}
+}
+
+func TestTrainImportPolicyCutover(t *testing.T) {
+	for _, version := range []string{"2026-12-08", "2026-12-17"} {
+		t.Run(version, func(t *testing.T) {
+			beta := defaultBeta()
+			beta.PrivacyPolicyVersion = version
+			b := newBench(t, beta)
+			user, token := b.user("UTC", false)
+			if err := b.st.GrantConsent(t.Context(), user, version, nil); err != nil {
+				t.Fatal(err)
+			}
+			res := b.call(token, "POST", "/v1/train/import", request(nil, done(daysAgo(2), squatID, 100)))
+			n := b.count("SELECT count(*) FROM sessions WHERE user_id=$1", user)
+			if version == "2026-12-08" {
+				if res.Code != 200 || n != 1 {
+					t.Fatalf("import: HTTP %d, rows %d", res.Code, n)
+				}
+			} else if res.Code != 403 || errorCode(t, res.Body.Bytes()) != model.CodeConsentRequired || n != 0 {
+				t.Fatalf("import: HTTP %d, rows %d", res.Code, n)
+			}
+		})
+	}
+}
+
+func TestTrainImportRejectsGrantChangeDuringDecode(t *testing.T) {
+	beta := defaultBeta()
+	beta.PrivacyPolicyVersion = publishedPrivacyPolicy
+	b := newBench(t, beta)
+	for _, withPlan := range []bool{false, true} {
+		user, token := b.user("UTC", false)
+		if err := b.st.GrantConsent(t.Context(), user, publishedPrivacyPolicy, nil); err != nil {
+			t.Fatal(err)
+		}
+		in := request(nil, done(daysAgo(2), squatID, 100))
+		if withPlan {
+			in = request([]model.Plan{twoDayPlan()})
+		}
+		data, err := json.Marshal(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := &beforePilotBody{Reader: strings.NewReader(string(data)), before: func() {
+			if err := b.st.GrantConsent(t.Context(), user, "2026-12-17", nil); err != nil {
+				t.Fatal(err)
+			}
+		}}
+		req := httptest.NewRequest(http.MethodPost, "/v1/train/import", body)
+		req.Header.Set("Authorization", "Bearer "+token)
+		res := httptest.NewRecorder()
+		b.srv.ServeHTTP(res, req)
+		if body.before != nil || res.Code != 403 || errorCode(t, res.Body.Bytes()) != model.CodeConsentRequired {
+			t.Fatalf("stale import, plan=%v: HTTP %d", withPlan, res.Code)
+		}
+		if b.count("SELECT count(*) FROM sessions WHERE user_id=$1", user)+b.count("SELECT count(*) FROM plans WHERE user_id=$1", user) != 0 || len(b.outbox(user)) != 0 {
+			t.Fatal("stale import persisted data or announced work")
+		}
+	}
+}
+
+func TestUnnamedImportPolicyRefusesBeforeBodyOrFlags(t *testing.T) {
+	for _, tc := range []struct{ serving, grant string }{{"2026-12-17", "2026-12-17"}, {"2026-12-17", publishedPrivacyPolicy}, {publishedPrivacyPolicy, "2026-12-17"}} {
+		h := &handler{beta: config.Beta{Consent: config.ModeOff, PrivacyPolicyVersion: tc.serving}}
+		req := httptest.NewRequest(http.MethodPost, "/v1/train/import", nil)
+		user := model.User{Consent: &model.Consent{PolicyVersion: tc.grant}}
+		res := httptest.NewRecorder()
+		if h.importGates(&importCall{w: res, r: req, user: user}) || res.Code != 403 || errorCode(t, res.Body.Bytes()) != model.CodeConsentRequired {
+			t.Fatal("import admitted without coverage")
+		}
+	}
+}
+
+func TestTrainImportResumesAfterWithdrawal(t *testing.T) {
+	b := newBench(t, defaultBeta())
+	user, token := b.user("UTC", true)
+	ctx := t.Context()
+	var sessions []model.ImportSession
+	var days []string
+	for n := 4; n > 0; n-- {
+		s := done(daysAgo(n), squatID, 100)
+		sessions = append(sessions, s)
+		days = append(days, day(s.StartedAt))
+	}
+	body := request(nil, sessions...)
+	committed := 0
+	afterImportSession = func() {
+		committed++
+		if committed == 3 {
+			if err := b.st.RevokeConsent(ctx, user); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	t.Cleanup(func() { afterImportSession = nil })
+	res := b.call(token, http.MethodPost, "/v1/train/import", body)
+	afterImportSession = nil
+	if res.Code != http.StatusForbidden || errorCode(t, res.Body.Bytes()) != model.CodeConsentRequired {
+		t.Fatalf("interrupted import: %d %s", res.Code, res.Body)
+	}
+	if committed != 3 || b.count("SELECT count(*) FROM sessions WHERE user_id=$1", user) != 3 ||
+		!slices.Equal(b.pending(user), days[:3]) || len(b.outbox(user)) != 0 {
+		t.Fatal("only the three admitted sessions and their queue rows should have committed")
+	}
+
+	// Scoring closes the unscored days while consent is absent. Its daily cleanup
+	// can prune closed rows before the client gets a chance to resend.
+	if closed, err := b.st.CloseQueue(ctx, user, store.QueueClosedNoConsent, time.Now().Add(time.Minute)); err != nil || closed != 3 {
+		t.Fatalf("closed %d pending days: %v", closed, err)
+	}
+	if _, err := b.pool.Exec(ctx, "UPDATE score_queue SET scored_at=now()-interval '2 days' WHERE user_id=$1 AND day IN ($2::date,$3::date)", user, days[0], days[2]); err != nil {
+		t.Fatal(err)
+	}
+	// A score from before the import cannot cover the pruned session.
+	if _, err := b.pool.Exec(ctx, "INSERT INTO daily_scores(user_id, day, computed_at) VALUES ($1,$2::date,now()-interval '3 days')", user, days[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.st.PruneScoreQueue(ctx); err != nil {
+		t.Fatal(err)
+	}
+	res = b.call(token, http.MethodPost, "/v1/train/import", body)
+	if res.Code != http.StatusForbidden || len(b.pending(user)) != 0 || len(b.outbox(user)) != 0 {
+		t.Fatal("a resend without consent must leave the days closed")
+	}
+	if err := b.st.GrantConsent(ctx, user, benchPolicy, nil); err != nil {
+		t.Fatal(err)
+	}
+	out := b.imports(token, body)
+	if !slices.Equal(statuses(out), []string{"session unchanged", "session unchanged", "session unchanged", "session created"}) ||
+		!slices.Equal(b.pending(user), days) || !slices.Equal(out.DaysTouched, days) {
+		t.Fatalf("resent import: %+v, pending %v", out, b.pending(user))
+	}
+	if evs := b.outbox(user); len(evs) != 1 || !slices.Equal(evs[0].Days, days) {
+		t.Fatalf("expected one event for all resumed days: %+v", evs)
+	}
+}
+
+func TestTrainImportWithdrawalBeforeRecordWrite(t *testing.T) {
+	b := newBench(t, defaultBeta())
+	user, token := b.user("UTC", true)
+	var withdrew bool
+	afterImportRecordsCompute = func() {
+		// With the former lock around compute, withdrawal on this second
+		// connection times out rather than committing.
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		if err := b.st.RevokeConsent(ctx, user); err != nil {
+			t.Fatal(err)
+		}
+		withdrew = true
+	}
+	t.Cleanup(func() { afterImportRecordsCompute = nil })
+	res := b.call(token, http.MethodPost, "/v1/train/import", request(nil, done(daysAgo(2), squatID, 100)))
+	if !withdrew || res.Code != http.StatusForbidden || errorCode(t, res.Body.Bytes()) != model.CodeConsentRequired {
+		t.Fatalf("withdrawal before replacing records: %d %s", res.Code, res.Body)
+	}
+	if b.count("SELECT count(*) FROM sessions WHERE user_id=$1", user) != 1 ||
+		b.count("SELECT count(*) FROM personal_records WHERE user_id=$1", user) != 0 {
+		t.Fatal("the admitted session should remain, with no records written after withdrawal")
 	}
 }

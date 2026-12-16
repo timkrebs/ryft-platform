@@ -79,7 +79,7 @@ func TestReadCoachBriefNutritionServesTheSamePlan(t *testing.T) {
 func TestReadCoachBriefNutritionDiaryOnly(t *testing.T) {
 	st, _, user, _ := nutritionTestStore(t)
 	ctx := t.Context()
-	const policy = "2026-10-26"
+	const policy = "2026-11-26"
 	if err := st.GrantConsent(ctx, user, policy, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestReadCoachBriefNutritionDiaryOnly(t *testing.T) {
 		t.Fatalf("account lookup: %v", err)
 	}
 	now := utc("2026-11-20T10:00:00Z")
-	_, _, err = st.CreateNutritionMeal(ctx, user, model.NutritionMealInput{
+	_, _, err = st.CreateNutritionMeal(ctx, user, diaryGrant(t, st, user), model.NutritionMealInput{
 		ClientRequestID: uuid.New(), ConsumedAt: now.Add(-24 * time.Hour), Timezone: "UTC", MealType: "lunch", InputMethod: "manual_search",
 		Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 200, Unit: "g"}},
 	})

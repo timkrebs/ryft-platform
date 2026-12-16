@@ -25,7 +25,7 @@ import (
 func TestFrozenPlanDoesNotOutliveTheKillSwitch(t *testing.T) {
 	st, root, a, b := nutritionTestStore(t)
 	ctx := context.Background()
-	const policy = "2026-10-26"
+	const policy = "2026-11-26"
 	const dDay, wDay = "2026-11-20", "2026-11-21"
 	capturedAt := utc(dDay + "T20:00:00Z")
 	later := utc(wDay + "T10:00:00Z")
@@ -54,7 +54,7 @@ func TestFrozenPlanDoesNotOutliveTheKillSwitch(t *testing.T) {
 		// The morning after D has a resting heart rate (no HRV), so the stored night of W exists.
 		exec(`INSERT INTO daily_scores(user_id,day,rhr) VALUES($1,$2::date,55)`, u, wDay)
 		// A complete lunch on D (200 g carbohydrate), so the evaluation of D has an adherence.
-		meal, _, err := st.CreateNutritionMeal(ctx, u, model.NutritionMealInput{
+		meal, _, err := st.CreateNutritionMeal(ctx, u, diaryGrant(t, st, u), model.NutritionMealInput{
 			ClientRequestID: uuid.New(), ConsumedAt: utc(dDay + "T12:00:00Z"), Timezone: "UTC", MealType: "lunch", InputMethod: "manual_search",
 			Items: []model.NutritionMealItemInput{{FoodID: fixtureApple, Quantity: 200, Unit: "g"}},
 		})

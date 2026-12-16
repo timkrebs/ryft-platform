@@ -100,9 +100,9 @@ func (s *Store) RefreshN2RNights(ctx context.Context, now time.Time, policy stri
 	return result
 }
 
-// RecomputeN2RNights rebuilds the account's last days of local time, oldest first, in ONE transaction. The caller
-// applies the Nutrition rollout gate. The transaction first resets what the tick learned (the calibrated half-life,
-// its watermark, and pairs in the rebuild window or with unverified provenance), then refreshes each daily-score
+// RecomputeN2RNights rebuilds the account's last days of local time, oldest first, in ONE transaction. It locks the
+// Nutrition rollout row through commit and skips excluded accounts. It resets the calibrated half-life, its
+// watermark, and pairs in the rebuild window or with unverified provenance, then refreshes each daily-score
 // wake date with tuning. Verified pairs outside the window can still tune within the lookback (D354).
 // The account's apply lock (lockApply, the one GrantConsent and RevokeConsent take) is the first statement and is
 // held to the commit, so no grant or withdrawal commits between the consent gate and the last night: a grant of a
@@ -111,16 +111,19 @@ func (s *Store) RefreshN2RNights(ctx context.Context, now time.Time, policy stri
 // waits and then sees the finished account, and a failure rolls the whole account back for a rerun, which gives
 // the same result (D347). A night that finds the consent or the profile gone anyway is an error, not a skip: the
 // rebuild commits all of its nights or none.
-// enrolled says the account has an N2R profile (an account without one has nothing to recompute); eligible says it
-// also has a consent to policy, so its nights were refreshed.
+// Within the rollout, enrolled indicates an existing profile and eligible indicates current consent to policy.
 func (s *Store) RecomputeN2RNights(ctx context.Context, user uuid.UUID, days int, now time.Time, policy string) (nights int, enrolled, eligible bool, err error) {
 	err = s.nutritionTx(ctx, user, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		nights = 0
 		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
 			return err
 		}
+		enabled, err := lockNutritionRollout(ctx, tx, user)
+		if err != nil || !enabled {
+			return err
+		}
 		var zone string
-		err := tx.QueryRow(ctx, `SELECT u.tz FROM users u
+		err = tx.QueryRow(ctx, `SELECT u.tz FROM users u
 			JOIN nutrition.n2r_profiles p ON p.user_id=u.id WHERE u.id=$1`, user).Scan(&zone)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil

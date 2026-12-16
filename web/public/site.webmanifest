@@ -1,6 +1,6 @@
 {
-  "name": "RYFT",
-  "short_name": "RYFT",
+  "name": "ryft",
+  "short_name": "ryft",
   "description": "Your whole health.",
   "start_url": "/",
   "scope": "/",

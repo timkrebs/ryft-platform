@@ -1,0 +1,123 @@
+/* Shared by both public layouts so full-document navigation can crossfade. */
+@media screen and (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
+  ::view-transition-group(root) {
+    animation-duration: 210ms;
+  }
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
+    animation-duration: 210ms;
+    animation-timing-function: ease-in-out;
+  }
+  html {
+    scroll-behavior: smooth;
+  }
+  :is(.btn, .portal-beta) {
+    transition:
+      transform 180ms ease-out,
+      background-color 200ms,
+      box-shadow 200ms;
+  }
+  :is(.btn, .portal-beta) span,
+  .choice-list label::after {
+    transition: transform 180ms ease-out;
+  }
+  @media (hover: hover) {
+    :is(.btn, .portal-beta):hover {
+      transform: translateY(-2px);
+      box-shadow: 0 4px 0 color-mix(in srgb, var(--atlas-ink) 14%, transparent);
+    }
+    :is(.btn, .portal-beta):hover span {
+      transform: translateX(2px);
+    }
+    .choice-list label:hover::after {
+      transform: scale(1.35);
+    }
+  }
+  :is(.btn, .portal-beta):active {
+    transform: translateY(1px);
+    box-shadow: none;
+  }
+}
+
+/* Native cursor hot spots have no render-loop latency and leave touch and text selection alone. */
+@media (hover: hover) and (pointer: fine) and (forced-colors: none) and (prefers-reduced-motion: no-preference) {
+  body {
+    cursor:
+      url('/art/atlas-pointer.svg') 16 16,
+      auto;
+  }
+  :is(.cover, .scene, .gallery-frame) {
+    cursor:
+      url('/art/atlas-reticle.svg') 16 16,
+      auto;
+  }
+  body :is(a[href], summary, button, label, input[type='radio'], input[type='checkbox']) {
+    cursor:
+      url('/art/atlas-action.svg') 16 16,
+      pointer;
+  }
+  body .gallery-frame .enlarge {
+    cursor:
+      url('/art/atlas-zoom.svg') 16 16,
+      zoom-in;
+  }
+}
+@media screen and (prefers-reduced-motion: no-preference) {
+  header.sheet,
+  .portal-header {
+    view-transition-name: atlas-masthead;
+  }
+  ::view-transition-new(root) {
+    animation-name: atlas-page-enter;
+    animation-duration: 280ms;
+    animation-timing-function: cubic-bezier(0.16, 0.76, 0.22, 1);
+  }
+  /* Keep the incoming home page and its navigation opaque during document transitions. */
+  html:has(.landing-story)::view-transition-new(root) {
+    animation-name: atlas-home-enter;
+    mix-blend-mode: normal;
+  }
+  html:has(.landing-story)::view-transition-new(atlas-masthead) {
+    animation: none;
+    mix-blend-mode: normal;
+  }
+  @keyframes atlas-home-enter {
+    from {
+      transform: translate3d(0, 5px, 0);
+    }
+  }
+  @keyframes atlas-page-enter {
+    from {
+      opacity: 0;
+      transform: translate3d(0, 5px, 0);
+    }
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  :is(.btn, .portal-beta) {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+  }
+  :is(.btn, .portal-beta)::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: linear-gradient(
+      105deg,
+      transparent 30%,
+      color-mix(in srgb, currentColor 13%, transparent),
+      transparent 70%
+    );
+    transform: translateX(-110%);
+  }
+  :is(.btn, .portal-beta):hover::before {
+    transform: translateX(110%);
+    transition: transform 470ms cubic-bezier(0.2, 0.7, 0.2, 1);
+  }
+}

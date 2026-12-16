@@ -7,7 +7,7 @@ func TestNamesMealPhotoPublic(t *testing.T) {
 		version string
 		want    bool
 	}{
-		{"2026-12-17", true},
+		{"2026-12-17", false},
 		{"2026-12-08", false},
 		{"2026-12-18", false},
 		{"", false},

@@ -6,6 +6,7 @@ import '@/styles/nocturne.css';
 import '@/styles/globals.css';
 import '@/styles/atlas-palette.css';
 import '@/styles/atlas-brand.css';
+import '@/styles/public-motion.css';
 import '@/styles/portal.css';
 
 export function RootDocument({ locale, children }: { locale: Locale; children: ReactNode }) {

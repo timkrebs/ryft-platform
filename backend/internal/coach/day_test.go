@@ -17,7 +17,7 @@ import (
 const (
 	testToday     = "2027-01-18"
 	testYesterday = "2027-01-17"
-	testVersion   = "2026-12-17"
+	testVersion   = "2026-11-26"
 )
 
 var testUser = uuid.MustParse("00000000-0000-4000-8000-000000000001")
@@ -48,7 +48,7 @@ func dayFixture() (Coach, *fakeStore) {
 	now := time.Date(2027, 1, 18, 7, 0, 0, 0, time.UTC)
 	c := Coach{
 		St:     st,
-		Policy: Policy{Version: testVersion, NamesStatus: versionIs(testVersion), NamesLog: versionIs(testVersion)},
+		Policy: Policy{Version: testVersion, Pilot: versionIs(testVersion), NamesStatus: versionIs(testVersion), NamesLog: versionIs(testVersion)},
 		Now:    fixedNow(now),
 	}
 	return c, st

@@ -298,7 +298,7 @@ func (h *handler) sync(w http.ResponseWriter, r *http.Request) {
 			names = model.NamesProfileBody
 		}
 		fitness = on && user.Consent != nil && names(user.Consent.PolicyVersion)
-		if store.NutritionPilotGrant(user.Consent, h.beta.PrivacyPolicyVersion) != nil &&
+		if h.st.PilotPolicy.Grant(user.Consent, h.beta.PrivacyPolicyVersion) != nil &&
 			hasSampleStream(req, func(typ string) bool { return typ == model.SampleBodyMass }) {
 			pilot, err = h.st.HealthKitBodyMassAllowed(ctx, userID)
 			if err != nil {

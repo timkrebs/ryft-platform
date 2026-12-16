@@ -10,10 +10,10 @@ wire types (`../app/Ryft/Networking/Models.swift`) mirror the shapes below and
 query parameters, new response fields. A field is never renamed, removed or
 retyped without moving to `/v2`. Clients must ignore response fields they do not
 know. Response enums are **closed** in v1 — `state`, `quality_label`, sleep `stage`,
-`severity`, `calibrating_reason` will not gain values without `/v2`, so they can be decoded as Swift enums;
+`severity`, `calibrating_reason`, `recovery_missing` will not gain values without `/v2`, so they can be decoded as Swift enums;
 so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The actor) and `BetaInvite.status`
 (`open`, `used`, `expired`, `revoked`, Admin routes → Invites for a person).
-`Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed. In the daily brief (`GET /v1/coach/brief`, not served yet) and the decision log (`GET /v1/coach/decisions`) **every string enum is open**, `confidence.*` and `quality` included (unlike RYFT Age's): `stance`, `setup.state`, `setup.missing`, `train.shift`, `fuel.deficit`, `deficit_reason`, `deficit_signals`, `session_class`, `session_class_source`, `delta.reason`, `reasons[].code`, `pillar`, `unit` and `quality`, `confidence.overall` and the three pillars, a guardrail's `code` and `changed`, a step's `code`, `yesterday.stance` and `effect`, and `outcome.athlete_status`; the coach note's (D366, not served yet) `note_state`, `unavailable_reason`, `kind`, `language`, `stance`, `generated_by`, a segment's `unit` and `reasons[].source` are open too. The AI choice (D367) is open in `User.ai_consent.choice` and **closed** in the request `AIConsentPost.choice`, as is `CoachNotePost.language`. In meal recognition from a photo (D370–D374, not served yet) the draft's `state`, `failure_reason` and `generated_by`, an item's `kind`, `unit`, `recognition_confidence` and `portion_confidence`, a candidate's `match_confidence` and `match_basis`, and, with the AI consent per purpose (D372), the keys of `User.ai_consents` and each one's `choice` are **open**; the request enums `NutritionRecognitionImagePost.input_method` (`photo_capture`, `photo_import`) and `meal_type`, `AIConsentPost.purpose` (`coach`, `meal_photo`) and a confirm item's `unit` (`g`, `ml`, `portion`, `serving`) are **closed**.
+`Insight.id`, `Insight.metric`, `Workout.activity`, `User.goal`, `User.goal_detail` and the entries in `User.focus_metrics` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed. In the daily brief (`GET /v1/coach/brief`, not served yet) and the decision log (`GET /v1/coach/decisions`) **every string enum is open**, `confidence.*` and `quality` included (unlike RYFT Age's): `stance`, `setup.state`, `setup.missing`, `train.shift`, `fuel.deficit`, `deficit_reason`, `deficit_signals`, `session_class`, `session_class_source`, `delta.reason`, `reasons[].code`, `pillar`, `unit` and `quality`, `confidence.overall` and the three pillars, a guardrail's `code` and `changed`, a step's `code`, `yesterday.stance` and `effect`, and `outcome.athlete_status`; the coach note's (D366, not served yet) `note_state`, `unavailable_reason`, `kind`, `language`, `stance`, `generated_by`, a segment's `unit` and `reasons[].source` are open too. The AI choice (D367) is open in `User.ai_consent.choice` and **closed** in the request `AIConsentPost.choice`, as is `CoachNotePost.language`. In meal recognition from a photo (D370–D374, not served yet) the draft's `state`, `failure_reason` and `generated_by`, an item's `kind`, `unit`, `recognition_confidence` and `portion_confidence`, a candidate's `match_confidence` and `match_basis`, and, with the AI consent per purpose (D372), the keys of `User.ai_consents` and each one's `choice` are **open**; the request enums `NutritionRecognitionImagePost.input_method` (`photo_capture`, `photo_import`) and `meal_type`, `AIConsentPost.purpose` (`coach`, `meal_photo`) and a confirm item's `unit` (`g`, `ml`, `portion`, `serving`) are **closed**.
 
 ## Screens → endpoints
 
@@ -28,7 +28,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Sleep — Planner | three bedtimes for a wake time, the need behind them | `GET /v1/sleep/plan?wake=07:00` |
 | Strain | day strain, zones, TRIMP, steps, active kcal, activities (a workout two sources recorded is listed once, `also_recorded_by`) | `GET /v1/days/{day}` → `score.strain`, `strain`, `workouts` |
 | Strain — workout | HR curve, zones, avg/max HR, TRIMP, strain | `GET /v1/workouts/{id}` |
-| Today — strain target (M3; D331, served behind the flag) | today's recommended strain range from today's recovery and the training load up to yesterday, why, and the sleep regularity and social jetlag beside it | `GET /v1/days/{day}` → `score.strain_target`, `score.sleep_regularity`, `score.social_jetlag_min`, `score.athlete_status`; `GET /v1/days?from&to` per day (**Today: strain target, sleep regularity, status** under `GET /v1/days`); behind `flags["today.recommendation"]` |
+| Today — strain target (M3, D331, D433) | today's recommended strain range from today's recovery and the training load up to yesterday, why, and the sleep regularity and social jetlag beside it | `GET /v1/days/{day}` → `score.strain_target`, `score.sleep_regularity`, `score.social_jetlag_min`, `score.athlete_status`; `GET /v1/days?from&to` per day (**Today: strain target, sleep regularity, status** under `GET /v1/days`). The target uses `flags["today.strain_target"]`. The other three fields use `flags["today.recommendation"]` |
 | Today / Profile — status switch (D332, served behind the flag) | normal, sick, injured, travelling, on a break, with an optional end date; anything but normal hides the strain target, marks the days in Trends, and `sick` is the Nutrition sick mode | `GET`/`PUT`/`DELETE /v1/me/status`; `DailyScore.athlete_status`; `Trend.status_periods`; behind `flags["today.recommendation"]` |
 | Today — the daily brief (D358–D361, served behind the flag) | the stance (build, hold, ease, recover, paused), today's strain range, the fuel plan and what changed since yesterday, tonight's sleep window, the Why sheet (the reasons with their numbers and how sure the brief is), calibration progress, how yesterday went against it, up to two things to do; the app writes every sentence | `GET /v1/coach/brief[?day=]` (**Coach — the daily brief** below); behind `flags["today.recommendation"]`; a `404` without a `code` hides it; the notification: **Push notifications** → *The morning notification with the brief* |
 | Profile — Privacy: the coach's decision log (D361) | what each brief said and what the day turned out to be, as history and as the data export; deleted with a withdrawal and with the account | `GET /v1/coach/decisions?from&to` (**The decision log** below); whatever the flag, outside the beta gate; rows exist only under a consent to a version that names the log |
@@ -48,7 +48,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Onboarding — invite | redeem the beta invite code | `POST /v1/me/invite`, `User.beta_access` |
 | Onboarding — consent; Profile → Privacy | agree to (or withdraw) health-data processing for the current policy | `GET /v1/config` → `privacy_policy_*`, `POST`/`DELETE /v1/me/consent`, `User.consent` |
 | Onboarding — about you | birth year, max HR | `PATCH /v1/me` (`birth_year`, `max_hr`, `max_hr_manual`) |
-| Onboarding — goal step; Profile sheet (D304, D306) | the goal (or "decide later"), sex (or "prefer not to say"), weight and where it came from | `GET`/`PATCH /v1/me` → `goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at` (**Goal, sex and weight** under `GET /v1/me`); `PATCH` only when the last `GET /v1/me` had the key `goal`; setting `sex` or `weight_kg` needs consent to a policy version that names them (`403 consent_required`); clearing them to `null` does not (D316) |
+| Onboarding — goal step; Profile sheet; My Focus (D304, D306, D436) | goal choice (or "decide later"), focus based on that choice, sex (or "prefer not to say"), weight and its source | `GET`/`PATCH /v1/me` → `goal`, `goal_detail`, `focus_metrics`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at` (**Goal, sex and weight** under `GET /v1/me`). Send `goal_detail` only when the last `GET /v1/me` had the key `goal_detail`. Send `goal`, `sex` and `weight_kg` only when it had the key `goal`. Setting `sex` or `weight_kg` to a value requires consent to a policy version that names them (`403 consent_required`). Clearing them needs no consent (D316). |
 | Profile — Data sources; tracker setup | which apps and devices send what, and how much of it in the last 7 days (a source without HRV shows `hrv_sdnn: 0`), and whether it arrives through Apple Health or a direct connection | `User.sources` (`kinds`, `samples_7d`, `origin`) |
 | Devices & sync — Connect (a direct connection; D257, not served yet) | which providers can be connected and whether there is room, the data card, the provider's sign-in sheet, connected / reconnect / removed at the provider, when data last arrived, Disconnect (and what it deletes) | `GET /v1/me/connections`, `POST /v1/me/connections/{provider}/start`, the redirect `ryft://connect/{provider}?status=…` from `GET /v1/connect/{provider}/callback`, `POST /v1/me/connections/{provider}/confirm`, `DELETE /v1/me/connections/{provider}` (**Connections** below) |
 | Onboarding — tracker setup: the first setup card for a tracker with a direct connection | offer the connection first when the provider is in `available`, else the Apple Health setup as today | `GET /v1/me/connections` → `available`, then the Connect flow above; `GET /v1/config` → `flags["connect.<provider>"]` |
@@ -653,6 +653,10 @@ the keys and challenges. No receipt, no device model, no address.
 
 The `/v1/nutrition` contract covers food search, barcode lookup, portions, owner-private custom foods and submissions, meal logging, daily summaries and user-configured goals. Meals, food lookup, custom foods and daily totals require either `nutrition.diary_enabled` or the existing protected pilot's `nutrition.enabled`. Submissions, CGM upload, contextual scoring and training-to-nutrition coaching require the protected pilot. Pilot reads and writes require the rollout flag and a current grant to the policy in force that names the pilot (D422). Pilot-only routes answer `404` when the flag is off and the existing `403 consent_required` when the grant is missing or the policy does not name the pilot. CGM upload checks the same grant again in the write transaction. Both flags default dark for new accounts. Nutrition data writes use current consent under `CONSENT_ENFORCE=on` or `warn`. Authenticated owner erasure routes continue to work when these flags are off. [Nutrition endpoints and wire examples](architecture/nutrition/04-api-contracts.md)
 
+Meal creation (`POST /v1/nutrition/meals`) and editing (`PATCH /v1/nutrition/meals/{id}`) return
+`503` with `Retry-After: 5` if concurrent updates exhaust the transaction retries. Retry the same
+request after the indicated delay. The response uses the existing [error body](#errors).
+
 With consent to the serving policy, the diary returns meal-based Nutrition quality scores when sufficient
 food data is available. Glucose, Nutrition-to-Recovery and pilot timing inputs require the pilot flag and
 a current naming grant. The N2R profile, coaching goal and coaching feedback writes recheck the admitting
@@ -1053,10 +1057,10 @@ route returns `409 consent_changed` at either dispatch check. Both refusals send
 and release the spend reservation. Draft storage also requires the grant to cover the configured route.
 
 An account eligible only through the percentage rollout needs a `meal_photo` grant under a version listed
-in `model.NamesMealPhotoPublic` (D420), starting with privacy 2026-12-17. This applies at row 7 and again
+in `model.NamesMealPhotoPublic` (D420). No version currently names that access. This applies at row 7 and again
 at admission (`403 ai_consent_required`) and at both dispatch checks (`409 consent_changed`, with the daily
 count refunded and the reservation released). An allow-listed account may still use a 2026-12-08 grant
-that covers the configured route. Deploy privacy 2026-12-17 in force before opening the percentage rollout.
+that covers the configured route while the health policy in force also names that route. The 2026-12-17 draft covers neither access path (D433).
 
 Why the gates come first: reading and decoding an image before knowing that the account may send one would decode untrusted images for every account and would tell a dark feature's existence to anyone with a token. **This is the owner's call to reverse** (D370: the build brief listed size and type first); the contract above is what D2 builds unless it is reversed. **A replay is recognised before the quota and the image** (row 11), so a request sent again after a lost connection gets its draft even after the account's last photo of the day; it still needs the gates of rows 1–7 (a replay after a withdrawal finds no draft anyway: the withdrawal deleted it). **A request whose `ai_consent_revision` is stale is never admitted** (row 11a, after the replay check): a resend from before a withdrawal and a new grant of either consent, also after the 7-day clean-up has removed its draft, gets `409 consent_changed` and sends nothing, so a photo is never uploaded again without the user's action.
 
@@ -1784,7 +1788,8 @@ and send the same pages again once that is resolved.
   "ai_consents": { "meal_photo": { "choice": null, "policy_version": null, "decided_at": null, "revision": "Yq3v9TzKmP2w" } },
   "recognition_memory": {"enabled": true, "applies": false},
   "birth_year": 1990, "max_hr_source": "estimated", "account_hint": null,
-  "goal": null, "sex": null, "weight_kg": null, "weight_source": null, "weight_measured_at": null,
+  "goal": "performance", "goal_detail": "event", "focus_metrics": ["hrv", "rhr", "sleep"],
+  "sex": null, "weight_kg": null, "weight_source": null, "weight_measured_at": null,
   "sources": [ { "name": "Tim's Apple Watch", "bundle_id": "com.apple.health.81E2…", "kinds": ["energy", "hr", "hrv", "resp", "sleep", "spo2", "workout"], "last_seen": "2026-10-20T06:58:00Z",
                  "samples_7d": { "heart_rate": 9800, "hrv_sdnn": 41, "resting_hr": 7, "respiratory_rate": 212, "spo2": 160, "vo2max": 1, "active_energy": 1893, "steps": 0 } },
                { "name": "Tim's iPhone", "bundle_id": "com.apple.health.3F0A…", "kinds": ["steps"], "last_seen": "2026-10-20T08:40:00Z",
@@ -1820,6 +1825,8 @@ The user is created on the first authenticated request with `tz = Europe/Berlin`
 | `notifications` | `NotificationPrefs` | Push preferences: every category (`MORNING_SCORE`, `SESSION_SCORED`, `PR`, `SYNC_STALE`) with whether it is on (default on), and `quiet_hours` (`{from, to}`, local `HH:MM`, or `null`). Change with `PATCH /v1/me/notifications`. |
 | `account_hint` | `AccountHint?` | Set when this account has no data yet and the device in `X-RYFT-Device-ID` synced **another** account in the last 30 days: probably the same person signed in another way (Apple vs. email). `{"kind": "other_account_on_device", "other_provider": "email", "other_last_sync": "2026-10-20T06:58:00Z"}`: `kind` closed enum (one value so far), `other_provider` string? (`apple`, `email`), `other_last_sync` timestamp. Never an id or an email. Offer "sign in with email instead" and the support contact; the operator can merge accounts. `null` otherwise. |
 | `goal` | string? | Served since D306. The app-wide goal: `health`, `endurance`, `strength`, `body_composition`, `performance`. `null` = not chosen, or "decide later" (the default). **Open** enum in responses: a later version may add a value, so show an unknown one like `null`. `PATCH` accepts only the five or `null`. See **Goal, sex and weight** below. |
+| `goal_detail` | string? | The onboarding choice served from D436. Always present, including when `null`. **Open** in responses. Show an unknown value like `null`. See the table below for choices and defaults. |
+| `focus_metrics` | `[string]` | Ordered focus metrics from the served detail. Always present from D436. `[]` means no goal-based focus. Entries are **open**. |
 | `sex` | string? | Served since D306. `female`, `male`, `unspecified` (the user chose not to say); `null` = never asked. **Closed** enum. `PATCH` accepts the three or `null`. |
 | `weight_kg` | number? | Served since D306. Body weight in kg, one decimal, 25–350. `null` until there is a weigh-in. |
 | `weight_source` | string? | Served since D306. Where `weight_kg` comes from: `manual` (set with `PATCH`) or `healthkit` (a `body_mass` sample). **Closed** enum. `null` exactly when `weight_kg` is. |
@@ -1859,9 +1866,9 @@ estimate is the median minutes asleep of the qualifying nights, clamped to 360�
 the source is `manual`, `sleep_base_min` takes the estimate when it changes, and the last
 seven days are rescored with it.
 
-#### Goal, sex and weight (D304, D306)
+#### Goal, sex and weight (D304, D306, D436)
 
-Five fields on `User`, all `null` by default, added for the app's goal step, its Profile sheet, the Fitness
+D306 added five fields on `User`, all `null` by default, for the app's goal step, its Profile sheet, the Fitness
 tab and net energy. **Absent from a server before the implementing change: decode all five as optional.**
 Old builds ignore them. **From the implementing server on, the key `goal` is always present** (`null` or a
 value), as are the other four, so **the key `goal` in the last `GET /v1/me` is how the app knows the server
@@ -1880,6 +1887,22 @@ has these fields**: a server before it omits the key, and a decoded `nil` cannot
 - **`goal`** is **open** in responses (`User.goal`'s value set may grow within v1: show a value you do
   not know like `null`, and never send it back); `PATCH` accepts exactly the five values or `null`, else `422`.
   `null` is "not chosen" and is what "decide later" sends.
+- **`goal_detail` and `focus_metrics` (D436).** The API serves a stored detail when it matches the stored
+  goal. Otherwise it serves the default detail for that goal, including on rows from before migration 0113.
+  The defaults are `get_fitter` for `endurance`, `strength` for `strength`, `event` for `performance`,
+  and `health` for `health`. For `body_composition` or a `null` goal, it serves `goal_detail: null`
+  and `focus_metrics: []`. The app shows the first metric it recognizes with "Based on your goals".
+  With an empty list or no recognized metric, it shows HRV and omits that line.
+
+  | `goal_detail` | `goal` | Ordered `focus_metrics` |
+  | --- | --- | --- |
+  | `get_fitter` | `endurance` | `["rhr", "hrv"]` |
+  | `strength` | `strength` | `["hrv", "sleep"]` |
+  | `event` | `performance` | `["hrv", "rhr", "sleep"]` |
+  | `sleep_recovery` | `health` | `["sleep", "hrv"]` |
+  | `health` | `health` | `["rhr", "hrv", "spo2"]` |
+  | `null` | — | `[]` |
+
 - **`sex`** is **closed**: `female`, `male`, `unspecified` or `null`. `unspecified` is an answer ("prefer not to
   say"); `null` means the user was never asked. `PATCH` accepts the three or `null`, else `422`.
 - **Weight.** `weight_kg` is a number with one decimal. `PATCH` accepts 25–350 (`422` outside) and records a
@@ -2037,6 +2060,32 @@ privacy version will): until the build that ships with it, send `goal` in a body
 already equals `GET /v1/config` → `privacy_policy_version` means that version does not name them: do not show
 the consent screen again or re-send; keep the values on the device. A `weight_kg` sets `weight_source` to `manual` and `weight_measured_at` to the request's time; `weight_source`
 and `weight_measured_at` are not accepted in the body (unknown fields are `400`).
+
+**D436.** Send `goal_detail` only when the last `GET /v1/me` had the key `goal_detail`, even if its value was
+`null`. Earlier servers return `400` for the unknown field and apply nothing. The five strings in **Goal, sex
+and weight** above are the closed request set. Any other string returns `422` with `invalid goal_detail`.
+Wrong JSON types return `400`, as for `goal`. Omit `goal_detail` to leave it to the goal-only rule below.
+
+- A `goal_detail` value sets the detail and its mapped `goal` together. An explicit `null` clears both.
+- If the body includes both keys, `goal` must match the mapped goal of `goal_detail`, or both must be `null`.
+  A mismatch returns `422` with `goal does not match goal_detail`. A refused request applies none of the
+  body's fields.
+- When the body includes only `goal` of the two, the update keeps any stored detail compatible with the new
+  goal and clears any other stored detail. The response then serves the compatible detail or the goal's default.
+- Like `goal`, `goal_detail` needs no consent. The existing consent rule still refuses the entire body if it
+  also sets `sex` or `weight_kg` to a value without the required consent. `focus_metrics` is read-only.
+  Profile updates use last-writer-wins and have no revision.
+
+<!-- type: model.UserPatch -->
+```json
+{ "goal_detail": "event" }
+```
+
+<!-- type: model.UserPatch -->
+```json
+{ "goal_detail": null }
+```
+
 Returns the updated `User`, including the same `ai_consents` projection as `GET /v1/me`. `422` on an unknown zone, an out-of-range value,
 `sleep_base_min` together with `sleep_base_manual: false`, or `max_hr` together with
 `max_hr_manual: false` (and, from D304, an unknown `goal` or `sex`, or a `weight_kg` outside 25–350); `500` if the update itself fails. Changing a setting does **not** rescore history; follow with
@@ -2045,13 +2094,13 @@ The example assumes the account has consented to a policy version that covers se
 
 <!-- type: model.UserPatch -->
 ```json
-{ "goal": "strength", "sex": "female", "weight_kg": 64.5 }
+{ "goal": "strength", "goal_detail": "strength", "sex": "female", "weight_kg": 64.5 }
 ```
 
 <!-- type: model.User shape -->
 ```json
-{ …, "goal": "strength", "sex": "female",
-  "weight_kg": 64.5, "weight_source": "manual", "weight_measured_at": "2026-11-27T08:15:03Z", … }
+{ "goal": "strength", "goal_detail": "strength", "focus_metrics": ["hrv", "sleep"],
+  "sex": "female", "weight_kg": 64.5, "weight_source": "manual", "weight_measured_at": "2026-11-27T08:15:03Z" }
 ```
 
 With the recognition memory flag on, the following `UserPatch` turns off learning and erases the account's
@@ -2821,7 +2870,9 @@ The operator sets flags in the admin routes (`OPERATIONS.md` → Feature flags).
 | `nutrition.diary_enabled` | off (disabled at 0% until the diary cohort is authorized) |
 | `recovery.checkin` | off (enabled, 0 %: on only for allow-listed testers, and only after a published privacy version names the check-in; no percentage rollout without a new decision; served from 2026-11-27, D295) |
 | `app.structure_v2` | off (enabled, 0 %, an empty allow-list: on only for allow-listed testers; from 2026-11-28, D314) |
-| `today.recommendation` | off (enabled, 0 %, an empty allow-list; D331, D332). The strain target, sleep regularity, social jetlag, the status switch and the Nutrition sick mode; the status itself needs a privacy version that names it. Later also the daily brief (D358), so it **stays allow-list-only until the January privacy version is live** (the owner's decision of 2026-12-03) |
+| `today.recommendation` | off (enabled, 0 %, an empty allow-list; D331, D332). The strain target moved to `today.strain_target` (D433). This flag gates sleep regularity, social jetlag, the status switch and the Nutrition sick mode; the status itself needs a privacy version that names it. Later also the daily brief (D358), so it **stays allow-list-only until the January privacy version is live** (the owner's decision of 2026-12-03) |
+| `today.strain_target` | off (enabled, 0 %, an empty allow-list; D433, migration 0110). Gates `DailyScore.strain_target` alone. A server before 0110 omits the key. Treat it as off. |
+| `app.design_direction` | off (enabled, 0 %, an empty allow-list; D439, migration 0115). The app's switch for RYFT · Direction. A server before 0115 omits the key. Treat it as off. |
 | `age.enabled` | off (enabled, 0 %, an empty allow-list; D336, migration 0084; not served yet). RYFT Age (`GET /v1/age`): an age in years from the last 91 days; it needs a privacy version that names RYFT Age |
 | `hydration.enabled` | off (enabled, 0 %, an empty allow-list; D390, migration 0104; not served yet). Hydration sticker setup, logging, sync and daily totals with the guide value |
 | `plus.enabled` | off (enabled, 0 %, an empty allow-list; D362; not served yet: the implementing PR's migration seeds it). The RYFT Plus purchase surface and the two purchase routes |
@@ -2852,6 +2903,8 @@ hydration reads and writes answer `404` without a `code`. Tag and log erasure an
 available under their own gates. Hide the feature and preserve local data. Hydration is free and has no age gate.
 
 `app.structure_v2` (D314; migration 0072) is the app's switch for its new structure (app #155: the new tabs, Profile behind the avatar, Quick log). No endpoint checks it, and every route answers the same whatever its value; the app shows the new structure only while it is `true` in its last answer, and the old one when it is `false` or absent (a server before 2026-11-28). Turning it off returns the app to the old structure at its next config (within `ttl_sec`) and deletes nothing.
+
+`app.design_direction` (D439; migration 0115) is the app's switch for RYFT · Direction, and its kill switch. No endpoint checks it, and every route answers the same whatever its value; the app shows RYFT · Direction only while it is `true` in its last answer, and the current design when it is `false` or absent (a server before migration 0115). Turning it off returns the app to the current design at its next config load (within `ttl_sec`) and deletes nothing.
 
 `train.import` is the switch for the training import (`POST /v1/train/import`): the app shows the import only while it is on, and the endpoint checks it too, so an account it is off for gets `403 import_not_enabled` whatever the app does. It shipped dark (enabled, 0 %: testers by the allow-list); since 2026-11-22 it is on for every account (100 %, D250), so `403 import_not_enabled` means the operator has turned it off again.
 
@@ -3104,8 +3157,8 @@ The two rows are the `coach` purpose's (the default). **The purpose `meal_photo`
   It returns `409 consent_changed` when `revision` is stale at the write. Otherwise it returns `204` and
   updates `ai_consents.meal_photo` to a `granted` choice with a new `revision`. The update applies to `meal_photo` alone.
 - **Percentage rollout (D420).** If the account passes `nutrition.recognition` only through its percentage,
-  the version in force must also be listed in `model.NamesMealPhotoPublic` (starting with 2026-12-17).
-  An earlier version gives `422` with `invalid AI consent grant`. The 2026-12-08 version remains
+  the version in force must also be listed in `model.NamesMealPhotoPublic` (currently empty).
+  An unlisted version gives `422` with `invalid AI consent grant`. The 2026-12-08 version remains
   valid for allow-listed accounts while it is in force and the configured route is covered.
 - **`declined`:** a withdrawal after a `granted`. **The server makes no photo call for the account from then on** (the gateway checks the choice again at dispatch, D368's bound-at-dispatch rule) **and deletes every recognition draft of the account in the same transaction** (`GET /v1/nutrition/recognition/{id}` is then `404`). **A photo request already in flight stores nothing:** the draft is stored only under the account's lock and only while the request's admission row and both admitting grants (the `meal_photo` AI grant and the health-data grant) are still current; otherwise nothing is stored, the call still counts against the quota, and that request is answered `403 ai_consent_required` (`403 consent_required` for the health-data grant). **The photo request names the revision it was taken under** (`NutritionRecognitionImagePost.ai_consent_revision`, the `meal_photo` revision the app read): every choice for this purpose replaces it, so a request from before a withdrawal and a new grant answers `409 consent_changed` and sends nothing. The coach's notes and the coach choice are untouched, and a `declined` for `coach` leaves the photo choice and the drafts untouched.
 - **A withdrawal of the health-data consent** (`DELETE /v1/me/consent`) also deletes every recognition draft (and a request in flight stores nothing, as above), and leaves **both** AI choices as they were (as it leaves `ai_consent`, D367), **but replaces `ai_consents.meal_photo.revision`** (Codex r1 on #334, H2; the `choice` stays, `ai_consent_revision` and `ai_consents.coach` do not change; **a grant of the health-data consent replaces it too**): a photo request carries the revision it was taken under, so one from before the withdrawal can never be admitted again, and a `granted` screen for `meal_photo` that was read before it gets `409 consent_changed` and reads `GET /v1/me` again, as after any other choice.
@@ -3192,9 +3245,14 @@ older than the implementation answers every route here `404` without a `code` (a
 
 **Stored periods count only while both hold:** the flag is on for the account **and** its current consent is to a
 policy version that names the status. Otherwise (the flag off, consent withdrawn, or consent to a version that does
-not name it) they count nowhere: `DailyScore.athlete_status` is `null`, the strain target is not hidden for them,
-`Trend.status_periods` is `[]` and the coaching plan ignores `sick`. `GET /v1/me/status` still lists them, and
-`PUT normal` and `DELETE` still remove them.
+not name it) they count nowhere: `DailyScore.athlete_status` is `null`, `Trend.status_periods` is `[]` and the
+coaching plan ignores `sick`. `GET /v1/me/status` still lists them, and `PUT normal` and `DELETE` still remove them.
+
+**One exception: the strain target (D433).** A stored period other than normal, under a current consent to a policy
+version that names the status, hides `DailyScore.strain_target` on its days **whatever `today.recommendation` says**.
+With that flag off, the day carries `strain_target: null` **and** `athlete_status: null`: the period is not shown,
+but it still withholds the target, so switching the coach off never shows a target on a day the user marked as
+sick, injured, travelling or on a break. Without such a consent the period hides nothing.
 
 The status is kept as **periods**: `from` and `until` are local days (`users.tz`), both inclusive; `until: null`
 means "until I change it". A period whose `until` has passed ends by itself: the next day is normal, with no request.
@@ -3487,6 +3545,17 @@ day (the `readiness` row), with no sleep-performance term.
   "state": "calibrating" }
 ```
 
+A day without a night of data from the device (no sleep record of the night, no overnight HRV and no overnight
+breathing rate) has no Recovery and no Readiness, whatever resting heart rate the day has (D434, model 2026.12.4).
+A resting heart rate alone is not a night: some sources write it for the whole day, waking hours included. The day
+names the reason in `recovery_missing`; its strain, steps, energy and `rhr` are as on any day.
+
+<!-- type: model.DailyScore shape -->
+```json
+{ "day": "2026-12-15", "recovery": null, "readiness": null, "state": "calibrating", "recovery_missing": "no_night",
+  "rhr": 58.0, "strain": 9.8, "steps": 8420, "sleep_actual_min": null, "hrv_ms": null, "resp_rate": null }
+```
+
 `DailyScore`:
 
 | Field | Type | Notes |
@@ -3495,6 +3564,7 @@ day (the `readiness` row), with no sleep-performance term.
 | `readiness` | int? | 1–100. Today's headline: `round(0.6·recovery + 0.4·sleep_performance)` minus up to 10 points when yesterday's strain was > 14 on a recovery < 50. `null` when there is no recovery. |
 | `state` | string | `balanced` (readiness ≥ 67), `strained` (34–66), `depleted` (< 34), `calibrating` (fewer than 7 nights of baseline, or no readiness). |
 | `recovery` | int? | 1–100. ≥ 67 green, 34–66 yellow, < 34 red. |
+| `recovery_missing` | string? | Why `recovery` (and so `readiness`) is `null`. Closed enum in v1, one value: `no_night`, the day has no night of data from the device (no sleep record of the night, no overnight HRV, no overnight breathing rate; a resting heart rate alone is not a night, D434). **Absent** (read `null` the same) when `recovery` is present, on a day without a known reason (a night whose signals give no recovery), on a day never scored, and on rows scored before model 2026.12.4 until they are rescored. An app that ignores it shows its existing no-score state. On today the reason can go away once the night syncs: read it with `scoring_state`. Also in `details.no_night` (`true`, present only then). |
 | `strain` | number? | 0–21, one decimal: heart-rate load plus the muscular load of completed strength sessions (`SCORING.md` → Strength). `null` when there was neither heart-rate data nor such a session that day. The heart-rate load uses the midpoint coefficients (0.75 / 1.795) whatever `sex` says: the profile `sex` counts only under a privacy-policy version that names sex for Strain, and no version does today (D343). When a later version names that use, the sex counts for accounts whose current consent is to such a version, after a rescore. Then a change of `sex` (or of that consent) re-scores nothing by itself: the app sends `POST /v1/recompute`, as after a max-HR change (`PATCH /v1/me`). |
 | `steps` | int? | Steps that day (local day), counting each hour from one device only (`SCORING.md`). `null` when no step samples arrived; days scored before this field existed stay `null` until rescored. |
 | `active_kcal` | int? | Active energy that day in whole kcal, de-duplicated the same way. `null` without samples. |
@@ -3513,7 +3583,7 @@ day (the `readiness` row), with no sleep-performance term.
 | `sleep_estimated` | bool? | `true` when `sleep_actual_min` is estimated from time in bed alone (90 % of it). **Omitted otherwise, never `false` and never `null`**: read an absent key as a measured night (or no night). Also absent on rows scored before model 2026.12.3 until they are rescored. |
 | `sleep_debt_min` | int? | Decayed shortfall of the 7 calendar nights before last night. A night without data contributes 0. |
 | `hrv_ms` | number? | Overnight mean SDNN, ms; RMSSD instead on a day whose `coverage.hrv_metric` is `rmssd` (Connections, from the platform PR `connect/scoring`). Never compare values of different metrics. |
-| `rhr` | number? | Resting HR, bpm: the latest positive reading of the day, or the previous day's value when the day has none (then `details.rhr_carried` is `true`). |
+| `rhr` | number? | Resting HR, bpm: the latest positive reading of the day, or the previous day's value when the day has none (then `details.rhr_carried` is `true`; from model 2026.12.4 such a carried value is shown but does not count in the next days' `rhr_baseline`, `baseline_rhr_days` or the window of `calibrating_reason`, D434). |
 | `resp_rate` | number? | Overnight breaths/min. |
 | `spo2` | number? | Overnight mean, percent. For overnight source selection, see below. |
 | `hrv_baseline_ms` | number? | The 30-day HRV baseline `hrv_ms` was scored against: geometric mean from the 30 calendar days before `day`. In the same metric as `hrv_ms`, from days of that metric only (`coverage.hrv_metric`). |
@@ -3531,8 +3601,9 @@ day (the `readiness` row), with no sleep-performance term.
 | `computed_at` | timestamp | When the row was last scored. |
 | `model_version` | string? | The scoring model that computed it (`GET /v1/model`), e.g. `2026.10.1`; `null` for rows scored before versions existed, until they are rescored. A row whose version differs from `GET /v1/model` → `current` will move when it is rescored. |
 | `training_load` | `TrainingLoad?` | D304, D308. Cardio and muscular load over the last 7 days against the last 28, with the optimal band. Computed on read for every scored day, including today so far. `null` on the never-scored placeholder of `GET /v1/days/{day}`. See **Training load** below. Not `CoachingBriefing.training_load`. |
+| `drivers` | `[Driver]?` | D437. Personal usual ranges, on `GET /v1/days/{day}` only. Absent on the list route and when the optional driver read fails. Treat an absent key like an older server and fall back to the baseline differences. `[]` when no driver applies, including on the never-scored placeholder. |
 | `energy` | `DayEnergy?` | D304, D310. Intake, active and resting energy and the day's net balance (see **Net energy** below). **Assembled on read.** |
-| `strain_target` | `StrainTarget?` | D331, served behind the flag. Today's recommended strain range (0–21) from the day's recovery and the training load up to the day before. **Computed on read.** `null` while `flags["today.recommendation"]` is off for the account, without a recovery, on a wearable day calibrating with `short_history` or a null reason, and on a day whose `athlete_status` is not `null`. **Today: strain target, sleep regularity, status** below. |
+| `strain_target` | `StrainTarget?` | D331, served behind the flag. Today's recommended strain range (0–21) from the day's recovery and the training load up to the day before. **Computed on read.** `null` while `flags["today.strain_target"]` is off for the account, without a recovery, on a wearable day calibrating with `short_history` or a null reason, and on a day whose `athlete_status` is not `null`. A stored status other than normal (under a consent that names it) hides the target whatever `today.recommendation` says; with that flag off, `athlete_status` itself stays `null` (D433). **Today: strain target, sleep regularity, status** below. |
 | `sleep_regularity` | int? | D331, served behind the flag. 0–100: how alike the main sleep windows of the last 8 nights were, compared each night with the night before (an approximation of the Sleep Regularity Index). Needs 4 such pairs. Not `sleep_consistency`. `null` while the flag is off. |
 | `social_jetlag_min` | int? | D331, served behind the flag. Minutes between the sleep midpoint of weekend nights (waking on Saturday or Sunday) and that of weekday nights, over the 28 nights ending on `day`. Needs 2 weekend and 5 weekday nights. `null` while the flag is off. |
 | `athlete_status` | string? | D332, served behind the flag. The status the user set for `day` (`sick`, `injured`, `travelling`, `on_break`; **open**: show an unknown value like `on_break`), `null` for normal. Set with `PUT /v1/me/status`. `null` while the flag is off or the current consent version does not name the status. Not `state`, `scoring_state` or `coverage.status`. |
@@ -3826,15 +3897,14 @@ The adult resting estimate and its pro-rating for today are defined in [Net ener
 
 `vo2max` was synced and counted in `samples_7d` before, and is read here for the first time, and only for an account whose current consent covers the Fitness types.
 
-#### Today: strain target, sleep regularity, status (M3; D331, D332, served behind the flag)
+#### Today: strain target, sleep regularity, status (M3, D331, D332, D433)
 
 Four optional `DailyScore` fields on the existing reads, `GET /v1/days?from&to` and `GET /v1/days/{day}` (`score`):
 `strain_target`, `sleep_regularity`, `social_jetlag_min` and `athlete_status`. All four are **computed on read** from stored
-days (no stored score changes, no model bump) and are served only while `GET /v1/config` →
-`flags["today.recommendation"]` is `true` for the account (enabled at 0 %: allow-listed testers only). While it is
-off, and on a server that does not have them, all four are `null` or absent: decode each as optional, and with
-`null` show what the app shows today (the fixed moderate band 10–14, labelled as a band, never "target"). They are
-served for every returned day, past days included, so the Strain tab can show yesterday's target against yesterday's
+days. The day routes include a target while `flags["today.strain_target"]` is true for the account and serve the other
+three while `flags["today.recommendation"]` is true. Read both flags from `GET /v1/config`. Each field is `null`
+while its flag is off and may be absent on older servers. Decode each as optional. For a `null` target, show the
+fixed moderate band 10–14, labelled as a band. The fields are served for every returned day, past days included, so the Strain tab can show yesterday's target against yesterday's
 strain.
 
 <!-- type: model.DayDetail shape -->
@@ -3843,6 +3913,23 @@ strain.
     "strain_target": { "min": 9.7, "max": 13.7, "recovery": 72, "recovery_source": "wearable",
                        "form": -210, "form_state": "fatigued", "reasons": ["recovery_high", "load_above_usual"] },
     "sleep_regularity": 83, "social_jetlag_min": 90, "athlete_status": null, … }, … }
+```
+
+With the target on and the coach off, `GET /v1/config` includes these flags.
+
+<!-- type: model.RemoteConfig shape -->
+```json
+{ "flags": { "today.strain_target": true, "today.recommendation": false } }
+```
+
+The corresponding `GET /v1/days/2026-12-01` score includes the target.
+
+<!-- type: model.DayDetail shape -->
+```json
+{ "score": { "day": "2026-12-01",
+    "strain_target": { "min": 9.7, "max": 13.7, "recovery": 72, "recovery_source": "wearable",
+                       "form": -210, "form_state": "fatigued", "reasons": ["recovery_high", "load_above_usual"] },
+    "sleep_regularity": null, "social_jetlag_min": null, "athlete_status": null } }
 ```
 
 A day with a status: no target, the other two as usual.
@@ -3866,12 +3953,15 @@ A day with a status: no target, the other two as usual.
 | `form_state` | string? | `fresh`, `neutral` or `fatigued` (**closed**), from the combined loads against the `training_load` band (below). `null` exactly when `form` is. |
 | `reasons` | `[string]` | Why the range is where it is, recovery first: `recovery_high` (≥ 67), `recovery_medium` (34–66), `recovery_low` (< 34); then `load_above_usual` (`form_state` `fatigued`), `load_below_usual` (`fresh` with `recovery_high`: the range moved up). **Open**: ignore a value you don't know. |
 
-**When it is `null`:** the flag is off for the account; the day has neither a wearable night (asleep stages or
+**When it is `null`:** `today.strain_target` is off for the account; the day has neither a wearable night (asleep stages or
 HRV readings in the sleep window, and a non-null `DailyScore.recovery`: **Recovery without a watch**, *The wearable
 night*; a night recorded only as time in bed is not one, even though it now reports an estimated Sleep) nor,
 while `recovery.checkin` is on, a current check-in; the recovery is a wearable one on a day that is `calibrating`
-with `calibrating_reason` `short_history` or `null` (fewer than 7 nights of baseline, or a reason not known); or the
-day has an `athlete_status`. `no_hrv` and `no_rhr` do not withhold it: waiting does not end them, and a check-in
+with `calibrating_reason` `short_history` or `null` (fewer than 7 nights of baseline, or a reason not known); or a
+**stored** status period other than normal covers the day under a current consent that names the status, whatever
+`today.recommendation` says (D433). The response shows that period as `athlete_status` only while
+`today.recommendation` is on; with it off, `athlete_status` is `null` and the target is `null` all the same, so don't
+infer from `athlete_status: null` that a target is due. `no_hrv` and `no_rhr` do not withhold it: waiting does not end them, and a check-in
 recovery is used whatever the day's `calibrating` (a phone-only account is always calibrating). Then the app shows
 the fixed band, labelled as a band.
 
@@ -3934,7 +4024,7 @@ with a status has no `strain_target`. Trends mark the same days from `Trend.stat
 
 A day that has not been scored yet returns `200` with a `score` whose numbers are
 all `null`, `state: "calibrating"`, `calibrating: false`, `computed_at:
-"0001-01-01T00:00:00Z"`, `coverage: null`, and `sleep: null`, `strain: null`, `workouts: []`. `400` on a
+"0001-01-01T00:00:00Z"`, `coverage: null`, `drivers: []`, and `sleep: null`, `strain: null`, `workouts: []`. `400` on a
 malformed day. `sleep` is `null` when no sleep was recorded for the night ending on
 `day` (also for days scored before the platform upgrade until they are recomputed).
 
@@ -4028,6 +4118,48 @@ freshness at about 40 right after it. The other 13 entries have the same shape a
 ```
 
 The **training load** of this day, and the net energy, are on `score` (`GET /v1/days` → **Fitness fields**).
+
+#### Usual range per driver (D437)
+
+<!-- type: model.DayDetail shape -->
+```json
+{
+  "score": {
+    "day": "2026-12-16",
+    "drivers": [
+      { "metric": "hrv", "value": 68, "unit": "ms", "usual": { "low": 52, "high": 71, "days": 27 }, "position": "within" },
+      { "metric": "rhr", "value": 53, "unit": "bpm", "usual": { "low": 50, "high": 55, "days": 29 }, "position": "within" },
+      { "metric": "sleep_performance", "value": 91, "unit": "percent", "usual": { "low": 78, "high": 92, "days": 28 }, "position": "within" },
+      { "metric": "strain_previous_day", "value": 13.4, "unit": "strain", "usual": { "low": 8.1, "high": 14.0, "days": 30 }, "position": "within" },
+      { "metric": "resp_rate", "value": 14.2, "unit": "per_min", "usual": null, "position": null }
+    ]
+  },
+  "sleep": null,
+  "strain": null,
+  "workouts": []
+}
+```
+
+`Driver`
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `metric` | string | **Open**, ignore unknown values. Current metrics are listed in the served order in the example. Drivers with missing or invalid values are omitted. |
+| `value` | number | The day's stored value, or the previous day's for `strain_previous_day`. Rounded to whole numbers for HRV, resting HR and sleep performance, and to one decimal for strain and respiratory rate. |
+| `unit` | string | **Open**. Current units are `ms`, `bpm`, `percent`, `strain` and `per_min`, respectively. |
+| `usual` | `DriverUsual?` | Personal range from the 30 calendar days before the value's own day. `null` with fewer than 14 usable days. Always present. |
+| `position` | string? | **Closed** in v1. `below`, `within` or `above` compares the displayed value with the displayed range, inclusive at both bounds. `null` when `usual` is `null`. Always present. This comparison conveys no attribution or effect on the score. |
+
+`DriverUsual`
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `low` | number | 20th percentile, rounded like `value`. |
+| `high` | number | 80th percentile, rounded like `value`. |
+| `days` | int | Number of usable days included, from 14 to 30. |
+
+The server reads up to 32 stored score rows for the authenticated account in one optional query on scored day
+detail requests. See [Usual range per driver](SCORING.md#usual-range-per-driver-d437) for the calculation.
 
 ### `GET /v1/sleep?range=week|month&to=YYYY-MM-DD` — Week / Month tabs
 
@@ -5264,7 +5396,7 @@ content-type: application/json
 
 **What the app does.**
 
-- Offer the brief only while `flags["today.recommendation"]` is `true` in the last `GET /v1/config`, and treat a `404` without a `code` as "off": hide it, drop nothing local, keep showing the fixed band and the plain Today as today.
+- Offer the brief only while `flags["today.recommendation"]` is `true` in the last `GET /v1/config`, and treat a `404` without a `code` as "off": hide it, drop nothing local, keep showing the day’s strain target or the fixed band when the target is `null`.
 - Decode every field as optional and every enum as an open string (the mirror's structs); never fail the screen on an unknown value.
 - Build the card, the Why sheet and the notifications from the nine examples above before the server serves it (A4). Write every sentence in the app: the server sends none.
 - Show the strain range as served, as "a suggested range" (never "target you must keep to", never that exceeding it is unsafe); never compute, shift or round a figure.
@@ -5961,6 +6093,10 @@ Auth as every `/v1/*` route, plus: the **beta invite gate** (`403 invite_require
 because every app build that calls it has the consent screen, so an import without consent is
 always `403 consent_required`. Then the feature flag `train.import` (`GET /v1/config`): off for
 the account, `403 import_not_enabled`. All of it is checked before anything in the body is read.
+
+Both the serving policy and the account’s current health grant must name training file imports.
+Otherwise the route answers `403 consent_required`, including under 2026-12-17. Each item
+rechecks the admitting grant before writing. Items already committed under that grant are retained.
 
 Body up to **1 MiB** (`413`), `Content-Type: application/json`. Request `TrainImportRequest`:
 
@@ -7741,6 +7877,22 @@ struct ScoreCoverage: Codable {   // DailyScore.coverage; may gain fields, ignor
     let hrvMetric: HRVMetric?          // Connections: null without HRV; absent with an hrvMs = .sdnn
 }
 
+enum DriverPosition: String, Codable { case below, within, above }
+
+struct DriverUsual: Codable {
+    let low: Double
+    let high: Double
+    let days: Int
+}
+
+struct DayDriver: Codable {
+    let metric: String
+    let value: Double
+    let unit: String
+    let usual: DriverUsual?
+    let position: DriverPosition?
+}
+
 struct DailyScore: Codable, Identifiable {
     let day: String
     let readiness: Int?
@@ -7778,6 +7930,7 @@ struct DailyScore: Codable, Identifiable {
     let modelVersion: String?
     let scoringState: ScoringState
     let coverage: ScoreCoverage?      // null: never scored, or scored before 2026-10-31 (read as final)
+    var drivers: [DayDriver]? = nil   // D437: day detail only; nil falls back to baseline differences
     var trainingLoad: TrainingLoad? = nil   // D308: computed on read; null on a never-scored day
     // Remaining D304 fields: not served yet
     var energy: DayEnergy? = nil            // assembled on read
@@ -7785,8 +7938,9 @@ struct DailyScore: Codable, Identifiable {
     var vo2maxDelta7D: Double? = nil        // wire key vo2max_delta_7d: .convertFromSnakeCase yields vo2maxDelta7D (capital D)
     var hrrBpm: Double? = nil
     var activeMin: Int? = nil
-    // M3 (D331, D332): served behind the flag; null while flags["today.recommendation"] is off
+    // D433: strainTarget is null while flags["today.strain_target"] is off
     var strainTarget: StrainTarget? = nil
+    // M3 (D331, D332): the next three fields use flags["today.recommendation"]
     var sleepRegularity: Int? = nil         // 0–100; not sleepConsistency
     var socialJetlagMin: Int? = nil
     var athleteStatus: String? = nil        // open: sick, injured, travelling, on_break; null = normal
@@ -8971,6 +9125,10 @@ struct User: Codable {
     let accountHint: AccountHint?
     // D304, served from D306: absent from a server before it, null until set
     var goal: UserGoal? = nil             // open: an unknown value decodes (isKnown == false); show it like nil
+    var goalDetail: String? = nil         // open, show unknown values like nil
+    var focusMetrics: [String]? = nil     // open entries, [] means no goal-based focus
+    // Send goalDetail only when the last GET /v1/me had the key. With .convertFromSnakeCase,
+    // a keyed presence probe checks .contains(.goalDetail), even when the value is null.
     var sex: Sex? = nil                   // closed
     var weightKg: Double? = nil           // 25–350, one decimal
     var weightSource: WeightSource? = nil // closed; nil exactly when weightKg is
@@ -9328,6 +9486,7 @@ struct UserPatch: Codable {   // PATCH /v1/me, every field optional
     // value also need the consent to a policy version that names them: else 403 consent_required, whole request refused.
     // .some(nil) (a clear) needs no consent (D316).
     var goal: UserGoal??            // not gated by consent
+    var goalDetail: String??        // omit, clear both with .some(nil), or set the mapped goal
     var sex: Sex??
     var weightKg: Double??          // 25–350; .some(nil) clears the manual weigh-in only
     var recognitionMemory: RecognitionMemoryPatch?
@@ -9950,14 +10109,22 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 
 | Date | Change |
 | --- | --- |
+| 2026-12-16 | **The flag `app.design_direction`** (D439, migration 0115). Additive; no field renamed or removed. `GET /v1/config` `flags` gains the key, seeded off (enabled, 0 %, an empty allow-list): the app's switch for RYFT · Direction and its kill switch. No endpoint checks it. A server before 0115 omits the key; treat it as off. **Swift:** none (`RemoteConfig.flags` is a dictionary). |
+| 2026-12-16 | **Usual range per driver (D437, `days/driver-usual-ranges`). Additive.** `GET /v1/days/{day}` adds optional `score.drivers`. Each available value can carry a range from its own prior 30 days and a position relative to the displayed bounds. An absent key falls back to baseline differences. **Swift** adds `DayDriver`, `DriverUsual`, `DriverPosition` and `DailyScore.drivers`. |
+| 2026-12-15 | **No recovery without a night (D434, model 2026.12.4).** `DailyScore` adds optional `recovery_missing` (closed enum in v1: `no_night`), present only when `recovery` is `null` because the day has no night of data from the device: no sleep record of the night, no overnight HRV and no overnight breathing rate. **Behaviour:** such a day now has `recovery: null`, `readiness: null` and `state: "calibrating"`, even with a resting heart rate (before, a daytime resting heart rate could score it alone). A night with sleep but without HRV scores as before. A resting HR carried from the previous day (`details.rhr_carried`) no longer counts in the following days' `rhr_baseline`, `baseline_rhr_days` and `calibrating_reason`'s window. `details` adds `no_night: true` on such a day. Numbers move after the rescore. **The app:** an app that ignores the field shows its existing no-score state. **Swift:** `DailyScore.recoveryMissing: RecoveryMissing?`, `enum RecoveryMissing: String, Decodable { case noNight = "no_night" }`. |
+| 2026-12-15 | **Goal detail and focus metrics (D436).** `GET` and `PATCH /v1/me` always serve `goal_detail` (nullable, open) and ordered `focus_metrics` (array with open entries). `PATCH` accepts the five documented details or `null` and updates the paired `goal` atomically. Send `goal_detail` only when the last `GET /v1/me` had the key. Swift adds `User.goalDetail: String?`, `User.focusMetrics: [String]?` and `UserPatch.goalDetail: String??`. |
+| 2026-12-10 | Meal creation and editing return `503` with `Retry-After: 5` when concurrent updates exhaust the write retries. Swift uses the existing retry response and error shape. |
+| 2026-12-10 | **Training file import (D433).** `POST /v1/train/import` returns the existing `403 consent_required` when either policy omits file imports or the admitting grant changes before an item is written. Swift uses the existing `APIErrorCode.consentRequired`. |
+| 2026-12-10 | **Privacy 2026-12-17 narrowed to the beta's scope** (D433; RFT-220). The draft no longer covers the daily coach brief or decision log, AI coach notes and weekly reviews, meal photos and correction memory, the nutrition pilot (glucose and weight imports, coaching and its use of sex), the food diary, hydration and stickers, GPS and live heart rate, or direct wearable connections. Profile body data, athlete status, RYFT Age and sex for Strain remain covered. A meal-photo grant under the draft returns `422`; image admission returns `403 ai_consent_required` even with a retained 2026-12-08 AI grant. Pilot, diary and hydration writes return `403 consent_required`, including meal-photo confirmation. Stored diary days, owner exports, meal deletion, connection state and disconnection remain available under their existing access rules. The published version remains 2026-12-08. **Swift:** existing request, response and error shapes. |
+| 2026-12-10 | **The strain target on its own gate** (D433, migration 0110; RFT-220). Both day routes serve `DailyScore.strain_target` under the per-account `today.strain_target` flag. Migration 0110 seeds it at 0 % with an empty allow-list. A missing key is off. Sleep regularity, social jetlag and athlete status still use `today.recommendation`. A stored status period other than normal, under a consent that names it, hides the target whatever `today.recommendation` says; with that flag off the day carries `athlete_status: null` and `strain_target: null` (the status section and **When it is `null`**). Swift continues to decode the optional target and show the fixed band for `null`. |
 | 2026-12-10 | (D432) Scoring admits `heart_zone_minutes` and `hr_minutes_awake` from local today back through today minus 400 calendar days, inclusive. Older rescored days keep previously stored values while eligible. With consent enforcement on, a withdrawal or replacement of the admitting grant before persistence skips the daily score and its workout loads together, including midpoint Strain. Sex-weighted Strain rechecks its grant in every mode. **Swift:** none. |
 | 2026-12-08 | **Gzip sync uploads (D430).** `POST /v1/sync` accepts `Content-Encoding: gzip` and plain JSON. It applies the 32 MiB limit to both the wire and decompressed bodies. Either encoding returns `422` above 25 000 samples or 25 000 sleep segments and `400` for a repeated top-level key. Corrupt gzip returns `400`, and other encodings return `415` with `Accept-Encoding: gzip`. `GET /v1/config` adds `flags["sync.gzip"]`, on by default with an operator override. |
 | 2026-12-08 | **Privacy beta review** (D423). Nutrition daily and summary return the existing meal-quality scores under current diary consent. Pilot writes return the existing `403 consent_required` if the admitting grant changes. New recommendations exclude retained N2R-derived recovery when the pilot is closed. Draft-only processing also requires a serving policy that names the use. **Swift:** existing Nutrition scores, Strain target, brief and `APIErrorCode.consentRequired` shapes. |
 | 2026-12-08 | **Privacy beta consent gates** (D422). Nutrition pilot-only routes and fresh pilot scoring require a current grant to a naming policy. The daily brief requires current consent before reading health inputs. Guardrail delivery and resends check the grant that admitted the alert. Refusals use the existing `403 consent_required` shape. **Swift:** no wire changes. |
-| 2026-12-08 | **Privacy 2026-12-17 drafted, not in force** (D421). No field, route or API behavior changes. `profileBodyPolicyVersions`, `athleteStatusPolicyVersions`, `coachDecisionPolicyVersions`, `ryftAgePolicyVersions`, `sexInStrainPolicyVersions`, `sexInCoachingPolicyVersions`, `mealPhotoAIPolicies` (direct Anthropic), `hydrationPolicyVersions` and the matching `HYDRATION_POLICIES` smoke allow-list name the draft. `GET /v1/config` → `privacy_policy_version` stays `2026-12-08`. **Swift:** no wire changes. |
+| 2026-12-08 | **Privacy 2026-12-17 drafted, not in force** (D421). No field, route or API behavior changes. `profileBodyPolicyVersions`, `athleteStatusPolicyVersions`, `coachDecisionPolicyVersions`, `ryftAgePolicyVersions`, `sexInStrainPolicyVersions`, `sexInCoachingPolicyVersions`, `mealPhotoAIPolicies` (direct Anthropic), `hydrationPolicyVersions` and the matching `HYDRATION_POLICIES` smoke allow-list named the original draft. D433 supersedes its scope. `GET /v1/config` → `privacy_policy_version` stays `2026-12-08`. **Swift:** no wire changes. |
 | 2026-12-08 | **Push payloads carry ryft.account (D429).** Additive. Every APNs payload, alert or silent, gains `ryft.account` in every category. It carries the recipient's user id, the `id` of `GET /v1/me`. No field is renamed or removed. The app compares it with the signed-in account and ignores a notification for another account or routes its tap to Today. **Swift:** none on the wire types (payloads are `userInfo`). |
 | 2026-12-08 | **Workout copies and deletion replay (RFT-216, D425–D427).** Sync and backfill fold only groups whose members all match the same-source rewrite fingerprint. `POST /v1/sync` counts re-uploads of folded or explicitly deleted workout ids in `ignored.workouts.duplicate` and queues no days for those records. The kept id stays stable on replay. Swift uses the existing `IgnoredCounts.duplicate`. |
-| 2026-12-08 | **Privacy for the meal-photo percentage rollout (D420).** Accounts eligible only through `nutrition.recognition`'s percentage need a public-beta meal-photo grant, starting with privacy 2026-12-17 in force. The existing responses are `422` on an invalid grant, `403 ai_consent_required` at admission, and `409 consent_changed` at claim or final check. Allow-listed accounts can use grants under 2026-12-08 that name the configured route. Swift clients submit the grant in `AIConsentPost` and the photo in `NutritionRecognitionImagePost`. |
+| 2026-12-08 | **Privacy for the meal-photo percentage rollout (D420).** Accounts eligible only through `nutrition.recognition`'s percentage need a public-beta meal-photo grant, which requires a policy explicitly naming public access. D433 removed that use from the unpublished draft. The existing responses are `422` on an invalid grant, `403 ai_consent_required` at admission, and `409 consent_changed` at claim or final check. Allow-listed accounts can use grants under 2026-12-08 that name the configured route. Swift clients submit the grant in `AIConsentPost` and the photo in `NutritionRecognitionImagePost`. |
 | 2026-12-08 | **Server push kill switch (D416).** While the operator has `push.enabled` disabled (`"enabled": false`), the server sends no push at all (alerts, the coach guardrail, the silent refresh), to any account. The key's value in `GET /v1/config` → `flags` keeps its meaning and its rollout (the app's push prompt); an enabled row at any rollout leaves server delivery as it was. No shape change; Swift: none. |
 | 2026-12-08 | **Plus and meal photos in the beta (D412–D414).** `GET /v1/config` evaluates `nutrition.recognition` by rollout and allow-list. The admin flag route accepts 0–100 %, and the photo admission, claim and final check use the live flag. The beta server accepts verified sandbox purchases for every account under the existing purchase rules. An active TestFlight purchase reports `plus.active: true` and `plus.environment: "sandbox"`. The offered monthly and yearly product IDs are in `plus.product_ids`. Sandbox testers for `allowlist` mode are managed through the new admin list, PUT and DELETE routes. App shapes and their Swift mirror are unchanged. `nutrition.recognition_memory` stays allow-list-only. |
 | 2026-12-08 | **Recognition memory access and disclosure (D404–D407, D409). Additive.** Both exports include open-week correction contributions until erasure or finalization. The account's first nutrition-export page adds `recognition_correction_contributions`. The operator export adds `correction_contributions`. Correction reporting requires 20 distinct contributing accounts in a week and at least 5 accounts on each side of a cell's count. Draft persistence rechecks rollout and uses the ordinary catalog ranking if access is lost or the admission revision is stale. **Swift:** `RecognitionCorrectionContribution` and optional `NutritionMealExportPage.recognitionCorrectionContributions`. |
