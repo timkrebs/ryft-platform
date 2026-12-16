@@ -54,8 +54,8 @@ const COMBINATIONS: [string, Env, boolean][] = [
 ];
 
 describe.each([
-  ['en', en.beta, '1 January 2027', 'Open in TestFlight', 'Apple or Google'],
-  ['de', de.beta, '1. Januar 2027', 'In TestFlight öffnen', 'Apple oder Google'],
+  ['en', en.beta, 'January 2027', 'Open in TestFlight', 'Apple or Google'],
+  ['de', de.beta, 'Januar 2027', 'In TestFlight öffnen', 'Apple oder Google'],
 ] as const)('the %s beta page', (locale, t, date, button, signIn) => {
   it.each(COMBINATIONS)('with %s', async (_name, env, open) => {
     const { html, description } = await build(locale, env);

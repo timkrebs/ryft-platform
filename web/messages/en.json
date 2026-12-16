@@ -44,7 +44,7 @@
     "inputsAndWeights": "Inputs and weights",
     "journalWith": "With",
     "journalWithout": "Without",
-    "betaOpens": "Public beta · opens 1 January 2027",
+    "betaOpens": "Public beta · opens January 2027",
     "betaDetails": "Beta details",
     "betaLeadSoon": "It will be free, places will be limited, and the app will change often.",
     "howBodies": [
@@ -408,10 +408,10 @@
     "description": "Join the ryft public beta on TestFlight. See what you need, which data reaches Apple Health, and how to send feedback.",
     "heading": "The ryft public beta",
     "preLaunch": {
-      "description": "The ryft public beta opens on 1 January 2027. See what you will need and which data will reach Apple Health.",
-      "lead": "ryft’s public beta opens on 1 January 2027. It will be free, places will be limited, and the app will change often. Some parts may not work as described yet.",
+      "description": "The ryft public beta opens in January 2027. See what you will need and which data will reach Apple Health.",
+      "lead": "ryft’s public beta opens in January 2027. It will be free, places will be limited, and the app will change often. Some parts may not work as described yet.",
       "joinTitle": "When it opens",
-      "joinBody": "How to join will be on this page on that day. Until then there is nothing to install."
+      "joinBody": "How to join will be on this page when it opens. Until then there is nothing to install."
     },
     "lead": "ryft’s public beta runs on TestFlight, Apple’s app for testing. It’s free, places are limited, and the app changes often. Some parts may not work as described yet.",
     "who": {
@@ -425,7 +425,7 @@
     },
     "join": {
       "title": "How to join",
-      "opens": "The public beta opens on 1 January 2027.",
+      "opens": "The public beta opens in January 2027.",
       "install": "Install TestFlight from the App Store, then open the ryft link in TestFlight.",
       "signIn": "Open ryft and sign in with Apple or Google.",
       "allow": "Allow ryft to access Apple Health and turn on every category.",

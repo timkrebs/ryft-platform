@@ -990,6 +990,17 @@ the film's timings (a scroll range has no duration; only the load animations in 
 5. *Both guards hold the load entrances too*, so an engine without scroll timelines shows a still hero, as the
    owner's rule asks of every start state.
 
+**Settled in step 6 (2026-12-16, by the lead under the owner's rule D9).**
+The Direction previews use the live Beta build-time switch from web D27. The launch state requires both
+`BETA_OPEN=1` and a configured `TESTFLIGHT_URL`. The before state shows the Support button and a single
+“When it opens” card. The public Beta copy and preview landing label say January 2027, after the owner
+moved the launch to 12 January, and "how to join will be on this page on that day" became "when it opens"
+(no day to point to any more; live `/beta` and `/de/beta` change with it). The switch on without a link keeps the
+before state, body and description alike: no button, no steps, no dead link. The dated statement in the privacy policy stays with the owner and legal
+review. A second Direction root layout serves `/preview/de/beta` with `lang="de"` and the German skip
+link. The Direction shell uses the existing locale link rules and translates the shell labels the German
+page needs. Both previews follow D33's staging rules.
+
 Would change if the owner drops a step, moves the switch, or the app's Direction design moves (the pin and
 the tokens move together, in their own PR).
 

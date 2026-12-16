@@ -15,7 +15,7 @@ describe('UI strings', () => {
   const enKeys = new Map(leaves(en));
 
   it('matches the English keys and placeholders used by the German pages', () => {
-    const shared = ['a11y', 'site', 'nav', 'footer', 'legal', 'beta', 'sticker'];
+    const shared = ['a11y', 'site', 'nav', 'footer', 'legal', 'beta', 'sticker', 'direction'];
     const englishOnly = new Set([
       'a11y.sampleData',
       'site.name',
@@ -29,10 +29,14 @@ describe('UI strings', () => {
       'legal.archived',
       'legal.toCurrent',
       'legal.steps.alt',
+      'direction.onThisPage',
     ]);
     const expected = new Map(
       [...enKeys].filter(
-        ([key]) => key === 'licenses.photos' || (shared.includes(key.split('.')[0]) && !englishOnly.has(key)),
+        ([key]) =>
+          key === 'licenses.photos' ||
+          key === 'landing.betaOpens' ||
+          (shared.includes(key.split('.')[0]) && !englishOnly.has(key)),
       ),
     );
     const placeholders = (value: string) => [...value.matchAll(/\{(\w+)\}/g)].map(([, key]) => key).sort();

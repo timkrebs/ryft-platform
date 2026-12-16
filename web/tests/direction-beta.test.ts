@@ -1,0 +1,253 @@
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DomUtils, parseDocument } from 'htmlparser2';
+import { createElement, Fragment } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import de from '../messages/de.json';
+import en from '../messages/en.json';
+import { DirectionBeta, directionBetaMetadata } from '../src/components/direction/Beta';
+import { SkipLink } from '../src/components/direction/Shell';
+import trackers from '../src/content/trackers.json';
+import { localePath } from '../src/lib/i18n';
+import { BUILD_YEAR, isBetaOpen } from '../src/lib/site';
+
+const URL = 'https://testflight.apple.com/join/Example?one=1&two=2';
+const locales = [
+  { locale: 'en', copy: en, date: 'January 2027', path: 'preview/beta' },
+  { locale: 'de', copy: de, date: 'Januar 2027', path: 'preview/de/beta' },
+] as const;
+const publicCopy = (text: string) => text.replace(/\bryft\b/gi, 'RYFT');
+
+function links(doc: ReturnType<typeof parseDocument>) {
+  return DomUtils.getElementsByTagName('a', doc.children).map((a) => a.attribs.href);
+}
+
+function expectState(
+  doc: ReturnType<typeof parseDocument>,
+  locale: 'en' | 'de',
+  t: (typeof locales)[number]['copy'],
+  date: string,
+  open: boolean,
+  url: string | null,
+) {
+  const page = DomUtils.textContent(doc);
+  const join = DomUtils.getElementById('join', doc.children)!;
+  const lists = DomUtils.getElementsByTagName('ol', join.children);
+  const steps = [t.beta.join.install, t.beta.join.signIn, t.beta.join.allow, t.beta.join.consent];
+
+  expect(page).toContain(publicCopy(t.beta.heading));
+  expect(links(doc).filter((href) => href === url)).toHaveLength(open ? 1 : 0);
+  if (open) {
+    expect(page).not.toContain(date);
+    expect(page).toContain(t.beta.join.testflight);
+    expect(page).toContain(publicCopy(t.beta.lead));
+    expect(DomUtils.textContent(join)).toContain(t.beta.join.title);
+    expect(lists).toHaveLength(2);
+    const stepItems = lists[0].children.filter((node) => node.type === 'tag');
+    expect(stepItems).toHaveLength(4);
+    steps.forEach((step, index) => {
+      expect(DomUtils.textContent(stepItems[index])).toContain(publicCopy(step));
+    });
+    expect(lists[1].children.filter((node) => node.type === 'tag').map(DomUtils.textContent)).toEqual(
+      trackers.health_access.steps[locale].map(publicCopy),
+    );
+  } else {
+    expect(lists).toEqual([]);
+    expect(links(doc).some((href) => href?.includes('testflight.apple.com'))).toBe(false);
+    expect(page).toContain(date);
+    expect(page).not.toMatch(/\b1(?:\. Januar| January) 2027/);
+    expect(page).toContain(t.landing.betaOpens);
+    expect(page).toContain(publicCopy(t.beta.preLaunch.lead));
+    expect(page).not.toContain(t.beta.join.testflight);
+    for (const copy of [t.beta.preLaunch.joinTitle, t.beta.join.opens, t.beta.preLaunch.joinBody]) {
+      expect(DomUtils.textContent(join)).toContain(copy);
+    }
+    for (const step of steps) expect(page).not.toContain(publicCopy(step));
+  }
+}
+
+describe.each(locales)('Direction Beta in $locale', ({ locale, copy: t, date }) => {
+  it.each([false, true])('renders the complete localized page with open=%s', (open) => {
+    const doc = parseDocument(
+      renderToStaticMarkup(
+        createElement(
+          Fragment,
+          null,
+          createElement(SkipLink, { locale }),
+          createElement(DirectionBeta, { locale, open, testflightUrl: URL }),
+        ),
+      ),
+    );
+    expectState(doc, locale, t, date, open, URL);
+    const page = DomUtils.textContent(doc);
+    expect(page).not.toMatch(/\bryft\b/);
+    const sourceCopy = t.beta.sources;
+    const fieldset = DomUtils.getElementsByTagName('fieldset', doc.children)[0];
+    expect(DomUtils.textContent(DomUtils.getElementsByTagName('legend', fieldset.children)[0])).toBe(
+      sourceCopy.title,
+    );
+    expect(DomUtils.getElementsByTagName('form', doc.children)).toEqual([]);
+    const inputs = DomUtils.getElementsByTagName('input', fieldset.children);
+    expect(inputs.map((input) => input.attribs.value)).toEqual(
+      trackers.trackers.map((tracker) => tracker.id),
+    );
+    expect(
+      inputs.every(
+        (input) => input.attribs.type === 'radio' && input.attribs.name === inputs[0].attribs.name,
+      ),
+    ).toBe(true);
+    expect(inputs.filter((input) => 'checked' in input.attribs)).toEqual([inputs[0]]);
+    trackers.trackers.forEach((tracker, index) => {
+      const radio = inputs[index];
+      const label = DomUtils.getElementsByTagName('label', fieldset.children).find(
+        (label) => label.attribs.for === radio.attribs.id,
+      );
+      expect(DomUtils.textContent(label!)).toBe(publicCopy(tracker.name));
+      const panel = DomUtils.getElementById(radio.attribs['aria-controls'], fieldset.children)!;
+      expect(DomUtils.textContent(panel)).toContain(
+        sourceCopy.forms[tracker.form as keyof typeof sourceCopy.forms],
+      );
+      const table = DomUtils.getElementsByTagName('table', panel.children)[0];
+      expect(DomUtils.textContent(DomUtils.getElementsByTagName('caption', table.children)[0])).toBe(
+        sourceCopy.caption.replace('{name}', publicCopy(tracker.name)),
+      );
+      const rows = DomUtils.getElementsByTagName('tr', table.children);
+      expect(rows).toHaveLength(Object.keys(sourceCopy.signals).length + 1);
+      expect(rows[0].children.filter((node) => node.type === 'tag').map(DomUtils.textContent)).toEqual([
+        sourceCopy.signal,
+        sourceCopy.availability,
+      ]);
+      const notes: Partial<Record<string, Record<'en' | 'de', string>>> = tracker.capability_notes;
+      Object.entries(sourceCopy.signals).forEach(([key, signal], index) => {
+        const [heading, value] = rows[index + 1].children.filter((node) => node.type === 'tag');
+        expect(DomUtils.textContent(heading)).toBe(signal);
+        const status = tracker.capabilities[
+          key as keyof typeof tracker.capabilities
+        ] as keyof typeof sourceCopy.statuses;
+        expect(DomUtils.textContent(value)).toContain(sourceCopy.statuses[status]);
+        if (notes[key]) expect(DomUtils.textContent(value)).toContain(publicCopy(notes[key][locale]));
+      });
+      for (const limit of tracker.limits[locale])
+        expect(DomUtils.textContent(panel)).toContain(publicCopy(limit));
+    });
+
+    for (const copy of [
+      t.a11y.skip,
+      t.direction.join,
+      t.direction.product,
+      t.direction.help,
+      t.direction.legal,
+      t.direction.faq,
+      t.direction.copyright.replace('{year}', String(BUILD_YEAR)),
+      t.site.tagline,
+      t.footer.noTracking,
+      t.beta.who.title,
+      ...t.beta.who.items,
+      sourceCopy.recovery,
+      t.beta.testers.title,
+      ...t.beta.testers.items,
+      t.beta.support.title,
+      t.beta.support.page,
+      t.beta.privacy,
+      t.beta.privacyLink,
+      t.beta.wellness,
+    ])
+      expect(page).toContain(publicCopy(copy));
+
+    const hrefs = links(doc);
+    for (const path of [
+      '/beta',
+      '/support',
+      '/privacy',
+      '/terms',
+      '/impressum',
+      '/science',
+      '/faq',
+      '/licenses',
+    ]) {
+      expect(hrefs).toContain(localePath(locale, path));
+    }
+    expect(hrefs).toContain('/preview');
+    expect(hrefs.some((href) => href.startsWith('mailto:') && !href.includes('?'))).toBe(true);
+    if (locale === 'de') {
+      for (const copy of [
+        en.beta.heading,
+        en.beta.preLaunch.lead,
+        en.beta.join.title,
+        en.beta.lead,
+        en.beta.sources.title,
+        en.beta.testers.title,
+      ]) {
+        expect(page).not.toContain(publicCopy(copy));
+      }
+    }
+  });
+
+  it('keeps the before state, body and description, when the switch is on but no link exists', () => {
+    const doc = parseDocument(
+      renderToStaticMarkup(createElement(DirectionBeta, { locale, open: true, testflightUrl: null })),
+    );
+    expectState(doc, locale, t, date, false, null);
+    expect(directionBetaMetadata(locale, true, null).description).toBe(
+      publicCopy(t.beta.preLaunch.description),
+    );
+    expect(directionBetaMetadata(locale, true, URL).description).toBe(publicCopy(t.beta.description));
+    expect(directionBetaMetadata(locale, false, URL).description).toBe(
+      publicCopy(t.beta.preLaunch.description),
+    );
+  });
+});
+
+it.each([
+  [undefined, undefined, false],
+  ['unknown', URL, false],
+  ['1', null, false],
+  ['0', URL, false],
+  ['1', URL, true],
+] as const)('uses the live switch (%s, %s → %s)', (flag, url, open) => {
+  expect(isBetaOpen(flag, url)).toBe(open);
+});
+
+const OUT = 'out';
+const built = existsSync(join(OUT, 'index.html'));
+if (!built && process.env.REQUIRE_OUT) throw new Error('out/ is missing: run `npm run build` first');
+
+describe.skipIf(!built)('built Direction Beta', () => {
+  it.each(locales)(
+    'exports /$path as localized, noindex, script-free HTML with the configured state',
+    ({ locale, copy, date, path }) => {
+      const doc = parseDocument(readFileSync(join(OUT, `${path}.html`), 'utf8'));
+      expect(DomUtils.getElementsByTagName('html', doc.children)[0].attribs.lang).toBe(locale);
+      const meta = DomUtils.getElementsByTagName('meta', doc.children);
+      expect(meta.find((tag) => tag.attribs.name === 'robots')?.attribs.content).toContain('noindex');
+      expect(DomUtils.textContent(DomUtils.getElementsByTagName('title', doc.children)[0])).toContain('RYFT');
+      expect(DomUtils.getElementsByTagName('script', doc.children)).toEqual([]);
+      const url = process.env.NEXT_PUBLIC_TESTFLIGHT_URL?.trim() || null;
+      const open = isBetaOpen(process.env.NEXT_PUBLIC_BETA_OPEN, url);
+      expect(meta.find((tag) => tag.attribs.name === 'description')?.attribs.content).toBe(
+        publicCopy(open ? copy.beta.description : copy.beta.preLaunch.description),
+      );
+      expectState(doc, locale, copy, date, open, url);
+      for (const link of DomUtils.getElementsByTagName('link', doc.children)) {
+        if (['alternate', 'canonical'].includes(link.attribs.rel))
+          expect(link.attribs.href).toContain('/preview/');
+      }
+    },
+  );
+
+  it('keeps both preview paths out of discovery files and links from public pages', () => {
+    const previewPaths = /\/preview\/(?:de\/)?beta\b/;
+    for (const name of ['sitemap.xml', 'robots.txt']) {
+      expect(readFileSync(join(OUT, name), 'utf8')).not.toMatch(previewPaths);
+    }
+    for (const name of readdirSync(OUT, { recursive: true, encoding: 'utf8' })) {
+      if (!name.endsWith('.html') || name.startsWith('preview/')) continue;
+      const doc = parseDocument(readFileSync(join(OUT, name), 'utf8'));
+      expect(
+        links(doc).filter((href) => previewPaths.test(href)),
+        name,
+      ).toEqual([]);
+    }
+  });
+});

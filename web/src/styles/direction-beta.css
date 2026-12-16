@@ -1,0 +1,360 @@
+/* Beta preview (web D33, step 6). Shared Direction parts supply the palette, type and card radii. */
+.db-page {
+  --db-section-gap: 72px;
+}
+
+.db-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--db-section-gap);
+  padding-top: 40px;
+  /* Long German compounds hyphenate by the page's lang instead of breaking at any letter. */
+  overflow-wrap: break-word;
+  hyphens: auto;
+}
+
+.db-page .dx-footer {
+  margin-top: var(--db-section-gap);
+}
+
+.db-page .dx-nav .dx-button {
+  min-height: 44px;
+}
+
+.db-hero,
+.db-resources {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dx-gap-card);
+}
+
+.db-hero {
+  align-items: start;
+  gap: 32px var(--dx-gap-card);
+}
+
+.db-hero .dx-page-header {
+  padding: 0;
+}
+
+.db-hero .dx-page-title {
+  text-wrap: wrap;
+}
+
+.db-actions {
+  width: 100%;
+  margin-top: 12px;
+}
+
+.db-actions .dx-button {
+  min-width: 0;
+  white-space: normal;
+  text-align: center;
+}
+
+@media (width < 640px) {
+  .db-actions .dx-button {
+    width: 100%;
+  }
+}
+
+.db-needs ul {
+  display: grid;
+  gap: 14px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.db-needs li {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+
+.db-check {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--direction-volt-50);
+}
+
+.db-check svg {
+  width: 16px;
+  height: 16px;
+}
+
+.db-section {
+  gap: 20px;
+}
+
+.db-steps,
+.db-testers {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.db-tile-card {
+  padding: 24px;
+}
+
+.db-step-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--direction-muted);
+  font-size: var(--direction-type-caption-size);
+  line-height: var(--direction-type-caption-line);
+}
+
+.db-step-top > :last-child {
+  padding-top: 17px;
+}
+
+.db-health-steps {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding-inline-start: 1.3em;
+  font-size: var(--dx-body-small-size);
+  line-height: var(--dx-body-small-line);
+}
+
+.db-before p + p {
+  margin-top: 8px;
+}
+
+.db-fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.db-option label {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: var(--direction-cloud);
+  color: var(--direction-carbon);
+  font-size: var(--direction-type-label-size);
+  line-height: var(--direction-type-label-line);
+  font-weight: var(--direction-type-label-weight);
+  cursor: pointer;
+}
+
+.direction .db-option input:focus-visible,
+.direction .db-option input:focus-visible + label {
+  outline: 3px solid var(--direction-carbon);
+  outline-offset: 3px;
+}
+
+/* Place the labels in wrapping rows above the selected panel. Reading order still works without CSS,
+   and browsers without :has() keep the native inputs and every panel. */
+@supports selector(:has(*)) {
+  .db-picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .db-choice {
+    display: contents;
+  }
+
+  .db-option {
+    position: relative;
+  }
+
+  .db-option input {
+    position: absolute;
+    inset: 0;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  .db-option:has(input:checked) label {
+    background: var(--direction-carbon);
+    color: var(--direction-pure);
+  }
+
+  .db-panel {
+    display: none;
+    order: 1;
+    flex-basis: 100%;
+    min-width: 0;
+  }
+
+  .db-choice:has(> .db-option input:checked) > .db-panel {
+    display: block;
+  }
+}
+
+.db-form {
+  margin: 12px 0 0;
+  color: var(--direction-muted);
+  font-size: var(--direction-type-label-size);
+  line-height: var(--direction-type-label-line);
+}
+
+.db-panel-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px 44px;
+  margin-top: 8px;
+  align-items: start;
+}
+
+.db-panel .dx-table {
+  min-width: 0;
+  table-layout: fixed;
+}
+
+.db-panel .dx-table th,
+.db-panel .dx-table td {
+  padding: 10px 12px 10px 0;
+}
+
+.db-panel .dx-table th:first-child {
+  width: 56%;
+}
+
+.db-panel .dx-table :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+.db-status {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.db-dot-muted {
+  background: var(--direction-muted);
+}
+
+.db-dot-inactive {
+  background: var(--direction-inactive);
+}
+
+.db-signal-note,
+.db-limits {
+  color: var(--direction-muted);
+  font-size: var(--dx-body-small-size);
+  line-height: var(--dx-body-small-line);
+}
+
+.db-signal-note {
+  display: block;
+  margin-top: 4px;
+}
+
+.db-limits h4 {
+  margin: 10px 0 12px;
+  font-size: var(--direction-type-label-size);
+  line-height: var(--direction-type-label-line);
+  font-weight: var(--direction-type-label-weight);
+}
+
+.db-limits ul {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding-inline-start: 1.15em;
+}
+
+.db-recovery {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 20px 0 0;
+  padding: 16px;
+  border-radius: var(--dx-radius-sm);
+  background: var(--direction-cloud);
+  font-size: var(--dx-body-small-size);
+  line-height: var(--dx-body-small-line);
+}
+
+.db-recovery svg {
+  flex: none;
+}
+
+.db-end {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dx-gap-card);
+}
+
+.db-link {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 44px;
+  font-size: var(--direction-type-link-size);
+  line-height: var(--direction-type-link-line);
+  font-weight: var(--direction-type-link-weight);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.db-link svg {
+  flex: none;
+}
+
+.db-wellness {
+  margin: 0;
+  color: var(--direction-muted);
+  font-size: var(--direction-type-caption-size);
+  line-height: var(--direction-type-caption-line);
+}
+
+@media (min-width: 640px) {
+  .db-steps,
+  .db-testers,
+  .db-resources {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 960px) {
+  .db-page {
+    --db-section-gap: 96px;
+  }
+
+  .db-main {
+    padding-top: 80px;
+  }
+
+  .db-hero,
+  .db-panel-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .db-needs,
+  .db-sources {
+    padding: 36px;
+  }
+
+  .db-tile-card {
+    padding: 28px;
+  }
+
+  .db-testers {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1180px) {
+  .db-steps {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
