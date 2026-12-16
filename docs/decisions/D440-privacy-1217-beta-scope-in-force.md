@@ -9,6 +9,11 @@ stays a draft (counsel, RFT-156). Scope row 4 (the morning check-in) and the lau
   `privacy-versions.json` lists it. `PRIVACY_POLICY_VERSION=2026-12-17` in `deploy/run/config.env` and in
   both compose copies. 2026-12-08 and every older page stay at their permalinks. German keeps its draft banner,
   `noindex` and the 301 from `/de/privacy`.
+- **Site copy (the owner's option A, 2026-12-16).** The homepage answer "What happens if I withdraw my consent?"
+  follows text A §8: what is stored stays "except what the privacy policy deletes earlier", and one sentence
+  names the further deletions at withdrawal (correction memory, weekly correction counts, coach decisions,
+  pending decisions, guardrail periods and their notification records). The other copy already agreed with
+  text A; only the tests' patterns moved to text A's sentences. The owner's merge is his final approval.
 - **Effective date.** The owner merges after 01:00 Berlin time on 17 December 2026: the Sentry policy gate
   compares `effective` with the UTC date, so an earlier merge blocks the service rollout until midnight UTC.
 - **Naming lists unchanged.** D433 already cut the lists to text A. Named, so a 2026-12-17 grant opens them:
