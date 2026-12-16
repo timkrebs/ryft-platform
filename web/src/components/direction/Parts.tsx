@@ -89,18 +89,20 @@ export function IconTile({ name }: { name: IconName }) {
 /** A small pill, the page title (64 / 68, mobile 44 / 46), then an optional lead and action. */
 export function PageHeader({
   pill,
+  dot,
   title,
   lead,
   children,
 }: {
   pill: string;
+  dot?: DotColor;
   title: string;
   lead?: string;
   children?: ReactNode;
 }) {
   return (
     <div className="dx-page-header">
-      <Pill>{pill}</Pill>
+      <Pill dot={dot}>{pill}</Pill>
       <h1 className="dx-page-title">{title}</h1>
       {lead && <p className="dx-lead">{lead}</p>}
       {children}
@@ -152,33 +154,48 @@ export function OnThisPage({ label, items }: { label: string; items: TocItem[] }
 }
 
 /** A real table in a Pure card, hairlines between the rows; the first cell of a row is its header. */
-export function TableCard({ caption, head, rows }: { caption: string; head: string[]; rows: string[][] }) {
+export function TableCard({
+  caption,
+  head,
+  rows,
+  scroll = true,
+}: {
+  caption: string;
+  head: string[];
+  rows: [string, ...ReactNode[]][];
+  /** Tables whose columns wrap within the card need no scroll region or tab stop. */
+  scroll?: boolean;
+}) {
+  const table = (
+    <table className="dx-table">
+      <caption className="visually-hidden">{caption}</caption>
+      <thead>
+        <tr>
+          {head.map((cell) => (
+            <th scope="col" key={cell}>
+              {cell}
+            </th>
+          ))}
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(([first, ...rest]) => (
+          <tr key={first}>
+            <th scope="row">{first}</th>
+            {rest.map((cell, index) => (
+              <td key={index}>{cell}</td>
+            ))}
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+  if (!scroll) return table;
   return (
     <div className="dx-table-card">
       {/* A scroll area needs a tab stop, so a keyboard can reach the columns that scroll off on mobile. */}
       <div className="dx-table-scroll" role="region" aria-label={caption} tabIndex={0}>
-        <table className="dx-table">
-          <caption className="visually-hidden">{caption}</caption>
-          <thead>
-            <tr>
-              {head.map((cell) => (
-                <th scope="col" key={cell}>
-                  {cell}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map(([first, ...rest]) => (
-              <tr key={first}>
-                <th scope="row">{first}</th>
-                {rest.map((cell) => (
-                  <td key={cell}>{cell}</td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        {table}
       </div>
     </div>
   );

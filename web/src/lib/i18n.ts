@@ -11,6 +11,8 @@ type GermanMessages = Pick<Messages, 'beta' | 'sticker'> & {
   site: Pick<Messages['site'], 'tagline' | 'description'>;
   a11y: Pick<Messages['a11y'], 'skip' | 'home' | 'mainNav' | 'footerNav'>;
   nav: Pick<Messages['nav'], 'how' | 'science' | 'beta'>;
+  landing: Pick<Messages['landing'], 'betaOpens'>;
+  direction: Omit<Messages['direction'], 'onThisPage'>;
   footer: Omit<Messages['footer'], 'science' | 'beta'>;
   legal: Omit<
     Messages['legal'],

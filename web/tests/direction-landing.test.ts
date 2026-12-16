@@ -392,8 +392,8 @@ describe('the copy', () => {
     );
     // The beta: /beta's own sentence before the launch, and its date.
     expect(t.beta.preLaunch.lead).toContain(l.betaLeadSoon);
-    expect(t.beta.preLaunch.lead).toContain('1 January 2027');
-    expect(l.betaOpens).toBe(`${t.beta.title} · opens 1 January 2027`);
+    expect(t.beta.preLaunch.lead).toContain('January 2027');
+    expect(l.betaOpens).toBe(`${t.beta.title} · opens January 2027`);
     // The five FAQ questions are the site's list's, in capitals for the name.
     for (const q of FAQ_QUESTIONS) expect(t.home.faq.items.map((i) => brand(i.q))).toContain(q);
     expect(FAQ_QUESTIONS).toHaveLength(5);
@@ -617,16 +617,16 @@ describe.skipIf(!built)('the built /preview', () => {
     for (const bar of p.match(/<div class="dl-bar(?: dl-bar-dark)?"[^>]*>/g)!) yes(bar, /aria-hidden="true"/);
   });
 
-  it('writes the name in capitals and follows /beta before and after 1 January 2027', () => {
+  it('writes the name in capitals and follows /beta in both enrollment states', () => {
     no(text(), /\bryft\b/);
     yes(text(), 'RYFT');
     const p = page();
     if (BETA_OPEN) {
       yes(p, 'Public beta');
-      no(p, 'opens 1 January 2027');
+      no(p, 'opens January 2027');
       yes(p, 'How to join');
     } else {
-      yes(p, 'Public beta · opens 1 January 2027');
+      yes(p, 'Public beta · opens January 2027');
       yes(p, 'It will be free, places will be limited, and the app will change often.');
       yes(p, 'Beta details');
       no(p, 'Places are limited.');

@@ -315,7 +315,7 @@ describe.skipIf(!built)('built site', () => {
     for (const [path, date, button, signIn, privacy, description] of [
       [
         'beta',
-        '1 January 2027',
+        'January 2027',
         'Open in TestFlight',
         'Apple or Google',
         '/privacy',
@@ -324,7 +324,7 @@ describe.skipIf(!built)('built site', () => {
       // The German privacy text is linked once published; until then the English page is.
       [
         'de/beta',
-        '1. Januar 2027',
+        'Januar 2027',
         'In TestFlight öffnen',
         'Apple oder Google',
         germanPublished.includes('/privacy') ? '/de/privacy' : '/privacy',
