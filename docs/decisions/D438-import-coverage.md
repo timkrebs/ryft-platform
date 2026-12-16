@@ -25,6 +25,9 @@ a provider delivery is applied between the route's reads. Direct connections are
 One statement reads up to 400 score rows by primary key, workouts in the indexed time range, and probes the
 samples index once per day for the first usable heart-rate sample. Go computes the bounds with `localday.DayStartIn`
 so the workout range and daily probes start at the first instant of each local day, including dates with skipped
-or repeated midnights. The target is a read of about 10 ms or less, with the existing 10-second route cache.
+or repeated midnights. The statement returns counts and the first and last sleep dates, workout instants and
+heart-rate probe positions. Go labels the workout instants and probe positions on the same calendar as the bounds,
+so differing Postgres timezone rules cannot change the response. Stored sleep dates are used directly.
+The target is a read of about 10 ms or less, with the existing 10-second route cache.
 That cost fits a live read without a cache table. The existing API grants cover the read. No migration or
 scoring model bump is required.

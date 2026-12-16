@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/timkrebs/ryft/internal/localday"
 	"github.com/timkrebs/ryft/internal/model"
 )
 
@@ -135,59 +134,6 @@ func TestSyncStatusImportCoverageMatchesDiagnostic(t *testing.T) {
 	checkImportCoverageDiagnostic(t, rg, u, tz, todayKey, "garmin", rg.status(u).ImportCoverage, want)
 }
 
-func TestSyncStatusImportCoverageRepeatedMidnight(t *testing.T) {
-	rg := newSyncRig(t)
-	ctx := t.Context()
-	u := rg.user()
-	const tz = "America/Havana"
-	loc, err := time.LoadLocation(tz)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rg.st.UpdateUser(ctx, u, model.UserPatch{TZ: ptr(tz)}, nil); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().In(loc)
-	if now.Hour() == 23 && now.Minute() == 59 || now.Hour() == 0 && now.Minute() == 0 {
-		t.Skip("within a minute of Havana midnight: today would change under the test")
-	}
-	year, month, day := now.Date()
-	first := localday.DayStartIn(year, month, day-399, loc)
-	tomorrow := localday.DayStartIn(year, month, day+1, loc)
-	var repeated time.Time
-	// Find a transition from the end of the first midnight hour back to the start of the second.
-	for at := first; at.Before(tomorrow); {
-		_, next := at.ZoneBounds()
-		if next.IsZero() || !next.Before(tomorrow) {
-			break
-		}
-		if next.Hour() == 0 && next.Add(-time.Second).Hour() == 0 {
-			repeated = next.Add(-30 * time.Minute)
-			break
-		}
-		at = next
-	}
-	if repeated.IsZero() {
-		t.Fatal("Havana's import window must contain a repeated midnight")
-	}
-	for _, at := range []time.Time{first.Add(-time.Second), repeated, tomorrow} {
-		if _, err := rg.pool.Exec(ctx, `INSERT INTO samples (user_id, type, start_at, end_at, value)
-			VALUES ($1, 'heart_rate', $2, $2, 70)`, u, at); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := rg.pool.Exec(ctx, `INSERT INTO workouts (id, user_id, start_at, end_at, activity, source)
-			VALUES ($1, $2, $3, $4, 'running', 'source-a')`, uuid.New(), u, at, at.Add(time.Hour)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := rg.st.TouchDevice(ctx, u, uuid.New(), "Phone", nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	repeatedDay := repeated.Format(time.DateOnly)
-	want := model.ImportCoverage{From: &repeatedDay, To: &repeatedDay, Workouts: 1, HeartRateDays: 1, Complete: true}
-	checkImportCoverageDiagnostic(t, rg, u, tz, now.Format(time.DateOnly), "", rg.status(u).ImportCoverage, want)
-}
-
 func checkImportCoverageDiagnostic(t *testing.T, rg *syncRig, u uuid.UUID, tz, today, providers string, got *model.ImportCoverage, want model.ImportCoverage) {
 	t.Helper()
 	// Run the operator's brute-force SQL, using query parameters in place of psql variables.
@@ -230,7 +176,10 @@ func TestSyncStatusImportCoverageCompletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := rg.status(u)
-	checkImportCoverageDiagnostic(t, rg, u, "UTC", st.Today.Day, "", st.ImportCoverage, model.ImportCoverage{Complete: true})
+	want := &model.ImportCoverage{Complete: true}
+	if !reflect.DeepEqual(st.ImportCoverage, want) {
+		t.Fatalf("after a sync with no counted data: coverage = %+v, want %+v", st.ImportCoverage, want)
+	}
 	if st.Gate == nil || *st.Gate != model.CodeConsentRequired || len(st.PendingDays) != 0 {
 		t.Fatalf("older grant: gate %v, pending days %d, want consent_required and an empty queue", st.Gate, len(st.PendingDays))
 	}

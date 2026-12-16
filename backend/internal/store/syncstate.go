@@ -5,7 +5,6 @@ import (
 	"errors"
 	"math"
 	"slices"
-
 	"time"
 
 	"github.com/google/uuid"
@@ -192,6 +191,36 @@ const (
 	maxImportHeartRate float64 = 250
 )
 
+type importCoverageEndpoints struct {
+	firstSleep, lastSleep         *time.Time // stored civil dates
+	firstWorkout, lastWorkout     *time.Time // start instants
+	firstHeartRate, lastHeartRate *int       // one-based day probe positions
+}
+
+func (e importCoverageEndpoints) dateRange(firstDay time.Time, loc *time.Location) (from, to *string) {
+	days := make([]string, 0, 6)
+	for _, day := range []*time.Time{e.firstSleep, e.lastSleep} {
+		if day != nil {
+			days = append(days, day.Format(time.DateOnly))
+		}
+	}
+	for _, start := range []*time.Time{e.firstWorkout, e.lastWorkout} {
+		if start != nil {
+			days = append(days, start.In(loc).Format(time.DateOnly))
+		}
+	}
+	for _, position := range []*int{e.firstHeartRate, e.lastHeartRate} {
+		if position != nil {
+			days = append(days, firstDay.AddDate(0, 0, *position-1).Format(time.DateOnly))
+		}
+	}
+	if len(days) == 0 {
+		return nil, nil
+	}
+	first, last := slices.Min(days), slices.Max(days)
+	return &first, &last
+}
+
 // ImportCoverageOf reads coverage in one statement: at most 400 daily_scores rows by primary key,
 // the workouts of those 400 days via workouts_user_start, and at most 400 probes of samples_user_type_start.
 // The scalar subquery keeps each heart-rate EXISTS probe tied to a single pair of local day starts.
@@ -207,34 +236,41 @@ func (s *Store) ImportCoverageOf(ctx context.Context, userID uuid.UUID, loc *tim
 	for i := range bounds {
 		bounds[i] = localday.DayStartIn(year, month, day+i, loc)
 	}
-	err = s.pool.QueryRow(ctx, `WITH covered_days AS (
-		SELECT ds.day, 'sleep' AS kind
+	var endpoints importCoverageEndpoints
+	err = s.pool.QueryRow(ctx, `WITH sleep_coverage AS (
+		SELECT count(*) AS nights, min(ds.day) AS first_day, max(ds.day) AS last_day
 		FROM daily_scores ds
-		WHERE ds.user_id = $1 AND ds.day BETWEEN $3::date AND $4::date
+		WHERE ds.user_id = $1 AND ds.day BETWEEN $2::date AND $3::date
 		  AND ds.sleep_actual_min IS NOT NULL AND ds.sleep_actual_min > 0
-		UNION ALL
-		SELECT (w.start_at AT TIME ZONE $2::text)::date, 'workout'
+	), workout_coverage AS (
+		SELECT count(*) AS workouts, min(w.start_at) AS first_start, max(w.start_at) AS last_start
 		FROM workouts w
 		WHERE w.user_id = $1 AND w.duplicate_of IS NULL
-		  AND w.start_at >= ($5::timestamptz[])[1]
-		  AND w.start_at < ($6::timestamptz[])[cardinality($6::timestamptz[])]
-		UNION ALL
-		SELECT $3::date + (d.ordinality - 1)::int, 'heart_rate'
-		FROM unnest($5::timestamptz[], $6::timestamptz[]) WITH ORDINALITY AS d(lo, hi, ordinality)
+		  AND w.start_at >= ($4::timestamptz[])[1]
+		  AND w.start_at < ($5::timestamptz[])[cardinality($5::timestamptz[])]
+	), heart_rate_coverage AS (
+		SELECT count(*) AS days, min(d.ordinality) AS first_position, max(d.ordinality) AS last_position
+		FROM unnest($4::timestamptz[], $5::timestamptz[]) WITH ORDINALITY AS d(lo, hi, ordinality)
 		WHERE (SELECT EXISTS (
 			SELECT 1 FROM samples s
 			WHERE s.user_id = $1 AND s.type = 'heart_rate'
 			  AND s.start_at >= d.lo AND s.start_at < d.hi
-			  AND s.value BETWEEN $7 AND $8
+			  AND s.value BETWEEN $6 AND $7
 		))
 	)
-	SELECT to_char(min(day), 'YYYY-MM-DD'), to_char(max(day), 'YYYY-MM-DD'),
-	       count(*) FILTER (WHERE kind = 'sleep'), count(*) FILTER (WHERE kind = 'workout'),
-	       count(*) FILTER (WHERE kind = 'heart_rate')
-	FROM covered_days`, userID, loc.String(), firstDay.Format(time.DateOnly), today, bounds[:importCoverageDays], bounds[1:],
+	SELECT s.nights, s.first_day, s.last_day, w.workouts, w.first_start, w.last_start,
+	       h.days, h.first_position, h.last_position
+	FROM sleep_coverage s CROSS JOIN workout_coverage w CROSS JOIN heart_rate_coverage h`,
+		userID, firstDay.Format(time.DateOnly), today, bounds[:importCoverageDays], bounds[1:],
 		minImportHeartRate, maxImportHeartRate).
-		Scan(&coverage.From, &coverage.To, &coverage.SleepNights, &coverage.Workouts, &coverage.HeartRateDays)
-	return coverage, err
+		Scan(&coverage.SleepNights, &endpoints.firstSleep, &endpoints.lastSleep,
+			&coverage.Workouts, &endpoints.firstWorkout, &endpoints.lastWorkout,
+			&coverage.HeartRateDays, &endpoints.firstHeartRate, &endpoints.lastHeartRate)
+	if err != nil {
+		return model.ImportCoverage{}, err
+	}
+	coverage.From, coverage.To = endpoints.dateRange(firstDay, loc)
+	return coverage, nil
 }
 
 // SyncConnection is one of a user's connections that GET /v1/me/sync may list: Status is "connected" or
