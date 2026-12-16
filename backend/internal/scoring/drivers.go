@@ -93,8 +93,8 @@ func driverNumber[T int | float64](value *T) float64 {
 
 func usualDriver(metric, unit string, value, scale float64, window []float64) model.Driver {
 	round := func(v float64) float64 {
-		// Snap away floating-point noise around exact half ties before display rounding.
-		return math.Round(math.Round(v*scale*1e6)/1e6) / scale
+		// Offset floating-point noise at half ties.
+		return math.Round(v*scale*(1+1e-12)) / scale
 	}
 	driver := model.Driver{Metric: metric, Unit: unit, Value: round(value)}
 	if len(window) < DriverMinimumDays {

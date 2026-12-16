@@ -1,6 +1,7 @@
 package scoring
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
@@ -57,6 +58,25 @@ func TestDriversRoundInterpolatedHalfAwayFromZero(t *testing.T) {
 		Metric: "hrv", Value: 127, Unit: "ms",
 		Usual: &model.DriverUsual{Low: 128, High: 130, Days: 15}, Position: ptrTo("below"),
 	}})
+}
+
+func TestDriversRoundGenuineSubHalfDown(t *testing.T) {
+	rows := []store.DriverDay{{Day: driverTestDay, HRV: ptrTo(127.4999999), HRVMetric: "sdnn"}}
+	checkDrivers(t, rows, []model.Driver{{Metric: "hrv", Value: 127, Unit: "ms"}})
+}
+
+func TestDriversLargeFiniteValueMarshals(t *testing.T) {
+	rows := []store.DriverDay{{Day: driverTestDay, RespRate: ptrTo(1e303)}}
+	drivers := Drivers(driverTestDay, rows)
+	if len(drivers) != 1 {
+		t.Fatalf("got %d drivers, want 1", len(drivers))
+	}
+	if value := drivers[0].Value; math.IsInf(value, 0) || math.IsNaN(value) {
+		t.Errorf("driver value = %v, want finite", value)
+	}
+	if _, err := json.Marshal(drivers); err != nil {
+		t.Errorf("marshal drivers: %v", err)
+	}
 }
 
 func TestDriversMinimumHistoryAndCalendarWindow(t *testing.T) {
