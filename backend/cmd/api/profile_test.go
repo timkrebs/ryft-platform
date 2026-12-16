@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -77,6 +78,7 @@ func TestProfilePatchValidation(t *testing.T) {
 		{"weight overflow", `{"weight_kg":1e400}`, 400},
 		{"sex number", `{"sex":1}`, 400},
 		{"goal object", `{"goal":{}}`, 400},
+		{"goal number", `{"goal":5}`, 400},
 		{"read-only source", `{"weight_source":"manual"}`, 400},
 		{"read-only time", `{"weight_measured_at":null}`, 400},
 		{"sex requires consent", `{"sex":"female"}`, 403},
@@ -100,12 +102,12 @@ func TestProfilePatchValidation(t *testing.T) {
 
 func TestProfileErrKeepsNoValue(t *testing.T) {
 	pg := &pgconn.PgError{Code: "23514", ConstraintName: "users_weight_manual_kg_check",
-		Message: "new row violates check constraint", Detail: "Failing row contains (64.5, female)."}
+		Message: "new row violates check constraint", Detail: "Failing row contains (test-account-id, 64.5, female, sleep_recovery)."}
 	got := profileErr(fmt.Errorf("update: %w", pg)).Error()
 	if !strings.Contains(got, "23514") || !strings.Contains(got, "users_weight_manual_kg_check") {
 		t.Errorf("lost the diagnosis: %s", got)
 	}
-	for _, leak := range []string{"64.5", "female", "Failing row"} {
+	for _, leak := range []string{"test-account-id", "64.5", "female", "sleep_recovery", "Failing row"} {
 		if strings.Contains(got, leak) {
 			t.Errorf("logs %q: %s", leak, got)
 		}
@@ -323,9 +325,105 @@ func TestProfileWriteRefusesWithdrawnConsent(t *testing.T) {
 		return version == nutritionPolicy
 	})
 	user = rig.account()
-	got := profileResponse(t, rig, user, http.MethodPatch, `{"goal":"strength","sex":"female","weight_kg":64.5,"tz":"UTC"}`, 403)
+	got := profileResponse(t, rig, user, http.MethodPatch, `{"goal_detail":"strength","sex":"female","weight_kg":64.5,"tz":"UTC"}`, 403)
 	assertProfileFields(t, got, map[string]any{"code": model.CodeConsentRequired})
 	got = profileResponse(t, rig, user, http.MethodGet, "", 200)
-	assertProfileFields(t, got, map[string]any{"goal": nil, "sex": nil, "tz": "Europe/Berlin"})
+	assertProfileFields(t, got, map[string]any{"goal": nil, "goal_detail": nil, "sex": nil, "tz": "Europe/Berlin"})
 	assertProfileWeight(t, got, 0, "", time.Time{})
+}
+
+func goalDetailRefusals() []struct {
+	name, body, message string
+	status              int
+} {
+	return []struct {
+		name, body, message string
+		status              int
+	}{
+		{"case", `{"goal_detail":"Event","tz":"UTC"}`, "invalid goal_detail", 422},
+		{"unknown", `{"goal_detail":"marathon","tz":"UTC"}`, "invalid goal_detail", 422},
+		{"empty", `{"goal_detail":"","tz":"UTC"}`, "invalid goal_detail", 422},
+		{"NUL", `{"goal_detail":"event\u0000","tz":"UTC"}`, "invalid goal_detail", 422},
+		{"number", `{"goal_detail":5,"tz":"UTC"}`, "bad json: invalid profile field value", 400},
+		{"object", `{"goal_detail":{},"tz":"UTC"}`, "bad json: invalid profile field value", 400},
+		{"mismatch", `{"goal":"health","goal_detail":"event","tz":"UTC"}`, "goal does not match goal_detail", 422},
+		{"null goal", `{"goal":null,"goal_detail":"event","tz":"UTC"}`, "goal does not match goal_detail", 422},
+		{"null detail", `{"goal":"health","goal_detail":null,"tz":"UTC"}`, "goal does not match goal_detail", 422},
+	}
+}
+
+func TestProfileGoalDetailValidation(t *testing.T) {
+	h := &handler{}
+	for _, tt := range goalDetailRefusals() {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPatch, profilePath, strings.NewReader(tt.body))
+			resp := httptest.NewRecorder()
+			h.patchMe(resp, r.WithContext(auth.WithUser(r.Context(), model.User{})))
+			if resp.Code != tt.status {
+				t.Fatalf("got %d, want %d: %s", resp.Code, tt.status, resp.Body)
+			}
+			var got map[string]any
+			if err := json.Unmarshal(resp.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			assertProfileFields(t, got, map[string]any{"error": tt.message})
+		})
+	}
+}
+
+func TestProfileGoalDetailRoundTrip(t *testing.T) {
+	rig := newProfileRig(t, time.Now(), nil)
+	user, other := rig.account(true), rig.account(true)
+	check := func(t *testing.T, got map[string]any, goal, detail any, focus []any) {
+		t.Helper()
+		assertProfileFields(t, got, map[string]any{"goal": goal, "goal_detail": detail})
+		if !reflect.DeepEqual(got["focus_metrics"], focus) {
+			t.Errorf("focus_metrics = %#v, want %#v", got["focus_metrics"], focus)
+		}
+	}
+	for _, tt := range []struct {
+		body         string
+		goal, detail any
+		focus        []any
+	}{
+		{`{"goal_detail":"get_fitter"}`, "endurance", "get_fitter", []any{"rhr", "hrv"}},
+		{`{"goal_detail":"strength"}`, "strength", "strength", []any{"hrv", "sleep"}},
+		{`{"goal":"performance","goal_detail":"event"}`, "performance", "event", []any{"hrv", "rhr", "sleep"}},
+		{`{"goal_detail":"health"}`, "health", "health", []any{"rhr", "hrv", "spo2"}},
+		{`{"goal_detail":"sleep_recovery"}`, "health", "sleep_recovery", []any{"sleep", "hrv"}},
+		{`{"goal":null,"goal_detail":null}`, nil, nil, []any{}},
+	} {
+		t.Run(tt.body, func(t *testing.T) {
+			check(t, profileResponse(t, rig, user, http.MethodPatch, tt.body, 200), tt.goal, tt.detail, tt.focus)
+			check(t, profileResponse(t, rig, user, http.MethodGet, "", 200), tt.goal, tt.detail, tt.focus)
+			check(t, profileResponse(t, rig, other, http.MethodGet, "", 200), nil, nil, []any{})
+		})
+	}
+}
+
+func TestProfileGoalDetailRefusalLeavesProfile(t *testing.T) {
+	rig := newProfileRig(t, time.Now(), nil)
+	user := rig.account(true)
+	profileResponse(t, rig, user, http.MethodPatch, `{"goal_detail":"sleep_recovery"}`, 200)
+	check := func(t *testing.T) {
+		t.Helper()
+		got := profileResponse(t, rig, user, http.MethodGet, "", 200)
+		assertProfileFields(t, got, map[string]any{"goal": "health", "goal_detail": "sleep_recovery",
+			"tz": "Europe/Berlin", "sex": nil, "weight_kg": nil})
+	}
+	for _, tt := range goalDetailRefusals() {
+		t.Run(tt.name, func(t *testing.T) {
+			got := profileResponse(t, rig, user, http.MethodPatch, tt.body, tt.status)
+			assertProfileFields(t, got, map[string]any{"error": tt.message})
+			check(t)
+		})
+	}
+	for _, body := range []string{
+		`{"goal_detail":"event","sex":"female","tz":"UTC"}`,
+		`{"goal_detail":"event","weight_kg":64.5,"tz":"UTC"}`,
+	} {
+		got := profileResponse(t, rig, user, http.MethodPatch, body, 403)
+		assertProfileFields(t, got, map[string]any{"code": model.CodeConsentRequired})
+		check(t)
+	}
 }

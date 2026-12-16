@@ -13,7 +13,7 @@ know. Response enums are **closed** in v1 — `state`, `quality_label`, sleep `s
 `severity`, `calibrating_reason`, `recovery_missing` will not gain values without `/v2`, so they can be decoded as Swift enums;
 so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The actor) and `BetaInvite.status`
 (`open`, `used`, `expired`, `revoked`, Admin routes → Invites for a person).
-`Insight.id`, `Insight.metric`, `Workout.activity` and `User.goal` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed. In the daily brief (`GET /v1/coach/brief`, not served yet) and the decision log (`GET /v1/coach/decisions`) **every string enum is open**, `confidence.*` and `quality` included (unlike RYFT Age's): `stance`, `setup.state`, `setup.missing`, `train.shift`, `fuel.deficit`, `deficit_reason`, `deficit_signals`, `session_class`, `session_class_source`, `delta.reason`, `reasons[].code`, `pillar`, `unit` and `quality`, `confidence.overall` and the three pillars, a guardrail's `code` and `changed`, a step's `code`, `yesterday.stance` and `effect`, and `outcome.athlete_status`; the coach note's (D366, not served yet) `note_state`, `unavailable_reason`, `kind`, `language`, `stance`, `generated_by`, a segment's `unit` and `reasons[].source` are open too. The AI choice (D367) is open in `User.ai_consent.choice` and **closed** in the request `AIConsentPost.choice`, as is `CoachNotePost.language`. In meal recognition from a photo (D370–D374, not served yet) the draft's `state`, `failure_reason` and `generated_by`, an item's `kind`, `unit`, `recognition_confidence` and `portion_confidence`, a candidate's `match_confidence` and `match_basis`, and, with the AI consent per purpose (D372), the keys of `User.ai_consents` and each one's `choice` are **open**; the request enums `NutritionRecognitionImagePost.input_method` (`photo_capture`, `photo_import`) and `meal_type`, `AIConsentPost.purpose` (`coach`, `meal_photo`) and a confirm item's `unit` (`g`, `ml`, `portion`, `serving`) are **closed**.
+`Insight.id`, `Insight.metric`, `Workout.activity`, `User.goal`, `User.goal_detail` and the entries in `User.focus_metrics` are **open** strings. In RYFT Age (`GET /v1/age`, not served yet) `status`, `locked.reason`, `input`, `source`, `needs` and `unit` are open; `confidence`, `state` and `quality` are closed. In the daily brief (`GET /v1/coach/brief`, not served yet) and the decision log (`GET /v1/coach/decisions`) **every string enum is open**, `confidence.*` and `quality` included (unlike RYFT Age's): `stance`, `setup.state`, `setup.missing`, `train.shift`, `fuel.deficit`, `deficit_reason`, `deficit_signals`, `session_class`, `session_class_source`, `delta.reason`, `reasons[].code`, `pillar`, `unit` and `quality`, `confidence.overall` and the three pillars, a guardrail's `code` and `changed`, a step's `code`, `yesterday.stance` and `effect`, and `outcome.athlete_status`; the coach note's (D366, not served yet) `note_state`, `unavailable_reason`, `kind`, `language`, `stance`, `generated_by`, a segment's `unit` and `reasons[].source` are open too. The AI choice (D367) is open in `User.ai_consent.choice` and **closed** in the request `AIConsentPost.choice`, as is `CoachNotePost.language`. In meal recognition from a photo (D370–D374, not served yet) the draft's `state`, `failure_reason` and `generated_by`, an item's `kind`, `unit`, `recognition_confidence` and `portion_confidence`, a candidate's `match_confidence` and `match_basis`, and, with the AI consent per purpose (D372), the keys of `User.ai_consents` and each one's `choice` are **open**; the request enums `NutritionRecognitionImagePost.input_method` (`photo_capture`, `photo_import`) and `meal_type`, `AIConsentPost.purpose` (`coach`, `meal_photo`) and a confirm item's `unit` (`g`, `ml`, `portion`, `serving`) are **closed**.
 
 ## Screens → endpoints
 
@@ -48,7 +48,7 @@ so are the operator routes' `actor.kind` (`key` or `user`, Admin routes → The 
 | Onboarding — invite | redeem the beta invite code | `POST /v1/me/invite`, `User.beta_access` |
 | Onboarding — consent; Profile → Privacy | agree to (or withdraw) health-data processing for the current policy | `GET /v1/config` → `privacy_policy_*`, `POST`/`DELETE /v1/me/consent`, `User.consent` |
 | Onboarding — about you | birth year, max HR | `PATCH /v1/me` (`birth_year`, `max_hr`, `max_hr_manual`) |
-| Onboarding — goal step; Profile sheet (D304, D306) | the goal (or "decide later"), sex (or "prefer not to say"), weight and where it came from | `GET`/`PATCH /v1/me` → `goal`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at` (**Goal, sex and weight** under `GET /v1/me`); `PATCH` only when the last `GET /v1/me` had the key `goal`; setting `sex` or `weight_kg` needs consent to a policy version that names them (`403 consent_required`); clearing them to `null` does not (D316) |
+| Onboarding — goal step; Profile sheet; My Focus (D304, D306, D436) | goal choice (or "decide later"), focus based on that choice, sex (or "prefer not to say"), weight and its source | `GET`/`PATCH /v1/me` → `goal`, `goal_detail`, `focus_metrics`, `sex`, `weight_kg`, `weight_source`, `weight_measured_at` (**Goal, sex and weight** under `GET /v1/me`). Send `goal_detail` only when the last `GET /v1/me` had the key `goal_detail`. Send `goal`, `sex` and `weight_kg` only when it had the key `goal`. Setting `sex` or `weight_kg` to a value requires consent to a policy version that names them (`403 consent_required`). Clearing them needs no consent (D316). |
 | Profile — Data sources; tracker setup | which apps and devices send what, and how much of it in the last 7 days (a source without HRV shows `hrv_sdnn: 0`), and whether it arrives through Apple Health or a direct connection | `User.sources` (`kinds`, `samples_7d`, `origin`) |
 | Devices & sync — Connect (a direct connection; D257, not served yet) | which providers can be connected and whether there is room, the data card, the provider's sign-in sheet, connected / reconnect / removed at the provider, when data last arrived, Disconnect (and what it deletes) | `GET /v1/me/connections`, `POST /v1/me/connections/{provider}/start`, the redirect `ryft://connect/{provider}?status=…` from `GET /v1/connect/{provider}/callback`, `POST /v1/me/connections/{provider}/confirm`, `DELETE /v1/me/connections/{provider}` (**Connections** below) |
 | Onboarding — tracker setup: the first setup card for a tracker with a direct connection | offer the connection first when the provider is in `available`, else the Apple Health setup as today | `GET /v1/me/connections` → `available`, then the Connect flow above; `GET /v1/config` → `flags["connect.<provider>"]` |
@@ -1788,7 +1788,8 @@ and send the same pages again once that is resolved.
   "ai_consents": { "meal_photo": { "choice": null, "policy_version": null, "decided_at": null, "revision": "Yq3v9TzKmP2w" } },
   "recognition_memory": {"enabled": true, "applies": false},
   "birth_year": 1990, "max_hr_source": "estimated", "account_hint": null,
-  "goal": null, "sex": null, "weight_kg": null, "weight_source": null, "weight_measured_at": null,
+  "goal": "performance", "goal_detail": "event", "focus_metrics": ["hrv", "rhr", "sleep"],
+  "sex": null, "weight_kg": null, "weight_source": null, "weight_measured_at": null,
   "sources": [ { "name": "Tim's Apple Watch", "bundle_id": "com.apple.health.81E2…", "kinds": ["energy", "hr", "hrv", "resp", "sleep", "spo2", "workout"], "last_seen": "2026-10-20T06:58:00Z",
                  "samples_7d": { "heart_rate": 9800, "hrv_sdnn": 41, "resting_hr": 7, "respiratory_rate": 212, "spo2": 160, "vo2max": 1, "active_energy": 1893, "steps": 0 } },
                { "name": "Tim's iPhone", "bundle_id": "com.apple.health.3F0A…", "kinds": ["steps"], "last_seen": "2026-10-20T08:40:00Z",
@@ -1824,6 +1825,8 @@ The user is created on the first authenticated request with `tz = Europe/Berlin`
 | `notifications` | `NotificationPrefs` | Push preferences: every category (`MORNING_SCORE`, `SESSION_SCORED`, `PR`, `SYNC_STALE`) with whether it is on (default on), and `quiet_hours` (`{from, to}`, local `HH:MM`, or `null`). Change with `PATCH /v1/me/notifications`. |
 | `account_hint` | `AccountHint?` | Set when this account has no data yet and the device in `X-RYFT-Device-ID` synced **another** account in the last 30 days: probably the same person signed in another way (Apple vs. email). `{"kind": "other_account_on_device", "other_provider": "email", "other_last_sync": "2026-10-20T06:58:00Z"}`: `kind` closed enum (one value so far), `other_provider` string? (`apple`, `email`), `other_last_sync` timestamp. Never an id or an email. Offer "sign in with email instead" and the support contact; the operator can merge accounts. `null` otherwise. |
 | `goal` | string? | Served since D306. The app-wide goal: `health`, `endurance`, `strength`, `body_composition`, `performance`. `null` = not chosen, or "decide later" (the default). **Open** enum in responses: a later version may add a value, so show an unknown one like `null`. `PATCH` accepts only the five or `null`. See **Goal, sex and weight** below. |
+| `goal_detail` | string? | The onboarding choice served from D436. Always present, including when `null`. **Open** in responses. Show an unknown value like `null`. See the table below for choices and defaults. |
+| `focus_metrics` | `[string]` | Ordered focus metrics from the served detail. Always present from D436. `[]` means no goal-based focus. Entries are **open**. |
 | `sex` | string? | Served since D306. `female`, `male`, `unspecified` (the user chose not to say); `null` = never asked. **Closed** enum. `PATCH` accepts the three or `null`. |
 | `weight_kg` | number? | Served since D306. Body weight in kg, one decimal, 25–350. `null` until there is a weigh-in. |
 | `weight_source` | string? | Served since D306. Where `weight_kg` comes from: `manual` (set with `PATCH`) or `healthkit` (a `body_mass` sample). **Closed** enum. `null` exactly when `weight_kg` is. |
@@ -1863,9 +1866,9 @@ estimate is the median minutes asleep of the qualifying nights, clamped to 360�
 the source is `manual`, `sleep_base_min` takes the estimate when it changes, and the last
 seven days are rescored with it.
 
-#### Goal, sex and weight (D304, D306)
+#### Goal, sex and weight (D304, D306, D436)
 
-Five fields on `User`, all `null` by default, added for the app's goal step, its Profile sheet, the Fitness
+D306 added five fields on `User`, all `null` by default, for the app's goal step, its Profile sheet, the Fitness
 tab and net energy. **Absent from a server before the implementing change: decode all five as optional.**
 Old builds ignore them. **From the implementing server on, the key `goal` is always present** (`null` or a
 value), as are the other four, so **the key `goal` in the last `GET /v1/me` is how the app knows the server
@@ -1884,6 +1887,22 @@ has these fields**: a server before it omits the key, and a decoded `nil` cannot
 - **`goal`** is **open** in responses (`User.goal`'s value set may grow within v1: show a value you do
   not know like `null`, and never send it back); `PATCH` accepts exactly the five values or `null`, else `422`.
   `null` is "not chosen" and is what "decide later" sends.
+- **`goal_detail` and `focus_metrics` (D436).** The API serves a stored detail when it matches the stored
+  goal. Otherwise it serves the default detail for that goal, including on rows from before migration 0113.
+  The defaults are `get_fitter` for `endurance`, `strength` for `strength`, `event` for `performance`,
+  and `health` for `health`. For `body_composition` or a `null` goal, it serves `goal_detail: null`
+  and `focus_metrics: []`. The app shows the first metric it recognizes with "Based on your goals".
+  With an empty list or no recognized metric, it shows HRV and omits that line.
+
+  | `goal_detail` | `goal` | Ordered `focus_metrics` |
+  | --- | --- | --- |
+  | `get_fitter` | `endurance` | `["rhr", "hrv"]` |
+  | `strength` | `strength` | `["hrv", "sleep"]` |
+  | `event` | `performance` | `["hrv", "rhr", "sleep"]` |
+  | `sleep_recovery` | `health` | `["sleep", "hrv"]` |
+  | `health` | `health` | `["rhr", "hrv", "spo2"]` |
+  | `null` | — | `[]` |
+
 - **`sex`** is **closed**: `female`, `male`, `unspecified` or `null`. `unspecified` is an answer ("prefer not to
   say"); `null` means the user was never asked. `PATCH` accepts the three or `null`, else `422`.
 - **Weight.** `weight_kg` is a number with one decimal. `PATCH` accepts 25–350 (`422` outside) and records a
@@ -2041,6 +2060,32 @@ privacy version will): until the build that ships with it, send `goal` in a body
 already equals `GET /v1/config` → `privacy_policy_version` means that version does not name them: do not show
 the consent screen again or re-send; keep the values on the device. A `weight_kg` sets `weight_source` to `manual` and `weight_measured_at` to the request's time; `weight_source`
 and `weight_measured_at` are not accepted in the body (unknown fields are `400`).
+
+**D436.** Send `goal_detail` only when the last `GET /v1/me` had the key `goal_detail`, even if its value was
+`null`. Earlier servers return `400` for the unknown field and apply nothing. The five strings in **Goal, sex
+and weight** above are the closed request set. Any other string returns `422` with `invalid goal_detail`.
+Wrong JSON types return `400`, as for `goal`. Omit `goal_detail` to leave it to the goal-only rule below.
+
+- A `goal_detail` value sets the detail and its mapped `goal` together. An explicit `null` clears both.
+- If the body includes both keys, `goal` must match the mapped goal of `goal_detail`, or both must be `null`.
+  A mismatch returns `422` with `goal does not match goal_detail`. A refused request applies none of the
+  body's fields.
+- When the body includes only `goal` of the two, the update keeps any stored detail compatible with the new
+  goal and clears any other stored detail. The response then serves the compatible detail or the goal's default.
+- Like `goal`, `goal_detail` needs no consent. The existing consent rule still refuses the entire body if it
+  also sets `sex` or `weight_kg` to a value without the required consent. `focus_metrics` is read-only.
+  Profile updates use last-writer-wins and have no revision.
+
+<!-- type: model.UserPatch -->
+```json
+{ "goal_detail": "event" }
+```
+
+<!-- type: model.UserPatch -->
+```json
+{ "goal_detail": null }
+```
+
 Returns the updated `User`, including the same `ai_consents` projection as `GET /v1/me`. `422` on an unknown zone, an out-of-range value,
 `sleep_base_min` together with `sleep_base_manual: false`, or `max_hr` together with
 `max_hr_manual: false` (and, from D304, an unknown `goal` or `sex`, or a `weight_kg` outside 25–350); `500` if the update itself fails. Changing a setting does **not** rescore history; follow with
@@ -2049,13 +2094,13 @@ The example assumes the account has consented to a policy version that covers se
 
 <!-- type: model.UserPatch -->
 ```json
-{ "goal": "strength", "sex": "female", "weight_kg": 64.5 }
+{ "goal": "strength", "goal_detail": "strength", "sex": "female", "weight_kg": 64.5 }
 ```
 
 <!-- type: model.User shape -->
 ```json
-{ …, "goal": "strength", "sex": "female",
-  "weight_kg": 64.5, "weight_source": "manual", "weight_measured_at": "2026-11-27T08:15:03Z", … }
+{ "goal": "strength", "goal_detail": "strength", "focus_metrics": ["hrv", "sleep"],
+  "sex": "female", "weight_kg": 64.5, "weight_source": "manual", "weight_measured_at": "2026-11-27T08:15:03Z" }
 ```
 
 With the recognition memory flag on, the following `UserPatch` turns off learning and erases the account's
@@ -9017,6 +9062,10 @@ struct User: Codable {
     let accountHint: AccountHint?
     // D304, served from D306: absent from a server before it, null until set
     var goal: UserGoal? = nil             // open: an unknown value decodes (isKnown == false); show it like nil
+    var goalDetail: String? = nil         // open, show unknown values like nil
+    var focusMetrics: [String]? = nil     // open entries, [] means no goal-based focus
+    // Send goalDetail only when the last GET /v1/me had the key. With .convertFromSnakeCase,
+    // a keyed presence probe checks .contains(.goalDetail), even when the value is null.
     var sex: Sex? = nil                   // closed
     var weightKg: Double? = nil           // 25–350, one decimal
     var weightSource: WeightSource? = nil // closed; nil exactly when weightKg is
@@ -9374,6 +9423,7 @@ struct UserPatch: Codable {   // PATCH /v1/me, every field optional
     // value also need the consent to a policy version that names them: else 403 consent_required, whole request refused.
     // .some(nil) (a clear) needs no consent (D316).
     var goal: UserGoal??            // not gated by consent
+    var goalDetail: String??        // omit, clear both with .some(nil), or set the mapped goal
     var sex: Sex??
     var weightKg: Double??          // 25–350; .some(nil) clears the manual weigh-in only
     var recognitionMemory: RecognitionMemoryPatch?
@@ -9997,6 +10047,7 @@ extension APIErrorBody {   // lenient code: an unknown string is nil, not a thro
 | Date | Change |
 | --- | --- |
 | 2026-12-15 | **No recovery without a night (D434, model 2026.12.4).** `DailyScore` adds optional `recovery_missing` (closed enum in v1: `no_night`), present only when `recovery` is `null` because the day has no night of data from the device: no sleep record of the night, no overnight HRV and no overnight breathing rate. **Behaviour:** such a day now has `recovery: null`, `readiness: null` and `state: "calibrating"`, even with a resting heart rate (before, a daytime resting heart rate could score it alone). A night with sleep but without HRV scores as before. A resting HR carried from the previous day (`details.rhr_carried`) no longer counts in the following days' `rhr_baseline`, `baseline_rhr_days` and `calibrating_reason`'s window. `details` adds `no_night: true` on such a day. Numbers move after the rescore. **The app:** an app that ignores the field shows its existing no-score state. **Swift:** `DailyScore.recoveryMissing: RecoveryMissing?`, `enum RecoveryMissing: String, Decodable { case noNight = "no_night" }`. |
+| 2026-12-15 | **Goal detail and focus metrics (D436).** `GET` and `PATCH /v1/me` always serve `goal_detail` (nullable, open) and ordered `focus_metrics` (array with open entries). `PATCH` accepts the five documented details or `null` and updates the paired `goal` atomically. Send `goal_detail` only when the last `GET /v1/me` had the key. Swift adds `User.goalDetail: String?`, `User.focusMetrics: [String]?` and `UserPatch.goalDetail: String??`. |
 | 2026-12-10 | Meal creation and editing return `503` with `Retry-After: 5` when concurrent updates exhaust the write retries. Swift uses the existing retry response and error shape. |
 | 2026-12-10 | **Training file import (D433).** `POST /v1/train/import` returns the existing `403 consent_required` when either policy omits file imports or the admitting grant changes before an item is written. Swift uses the existing `APIErrorCode.consentRequired`. |
 | 2026-12-10 | **Privacy 2026-12-17 narrowed to the beta's scope** (D433; RFT-220). The draft no longer covers the daily coach brief or decision log, AI coach notes and weekly reviews, meal photos and correction memory, the nutrition pilot (glucose and weight imports, coaching and its use of sex), the food diary, hydration and stickers, GPS and live heart rate, or direct wearable connections. Profile body data, athlete status, RYFT Age and sex for Strain remain covered. A meal-photo grant under the draft returns `422`; image admission returns `403 ai_consent_required` even with a retained 2026-12-08 AI grant. Pilot, diary and hydration writes return `403 consent_required`, including meal-photo confirmation. Stored diary days, owner exports, meal deletion, connection state and disconnection remain available under their existing access rules. The published version remains 2026-12-08. **Swift:** existing request, response and error shapes. |

@@ -35,7 +35,18 @@
       "nullable": true,
       "type": "string"
     },
+    "focus_metrics": {
+      "items": {
+        "type": "string"
+      },
+      "nullable": true,
+      "type": "array"
+    },
     "goal": {
+      "nullable": true,
+      "type": "string"
+    },
+    "goal_detail": {
       "nullable": true,
       "type": "string"
     },
@@ -119,7 +130,9 @@
     "birth_year",
     "consent",
     "email",
+    "focus_metrics",
     "goal",
+    "goal_detail",
     "id",
     "max_hr",
     "max_hr_source",

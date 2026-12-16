@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/timkrebs/ryft/internal/connect"
+	"github.com/timkrebs/ryft/internal/goals"
 	"github.com/timkrebs/ryft/internal/logx"
 	"github.com/timkrebs/ryft/internal/metrics"
 	"github.com/timkrebs/ryft/internal/model"
@@ -62,7 +63,7 @@ const userColumns = `id, name, email, provider, tz, max_hr, sleep_base_min, slee
 	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
 	(SELECT c.granted_at FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
 	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
-	birth_year, max_hr_source, goal, sex, weight_manual_kg::double precision, weight_manual_at,
+	birth_year, max_hr_source, goal, goal_detail, sex, weight_manual_kg::double precision, weight_manual_at,
 	(SELECT c.id FROM consents c WHERE c.user_id = users.id AND c.kind = 'health_processing'
 	   AND c.revoked_at IS NULL ORDER BY c.granted_at DESC, c.id DESC LIMIT 1),
 	consent_rev`
@@ -76,7 +77,9 @@ func scanUser(row pgx.Row, extra ...any) (model.User, error) {
 	err := row.Scan(append([]any{&u.ID, &u.Name, &u.Email, &u.Provider, &u.TZ, &u.MaxHR, &u.SleepBaseMin,
 		&u.SleepBaseSource, &u.SleepBaseLearnedMin, &u.SleepBaseLearnedAt, &cats, &from, &to,
 		&u.BetaAccess, &consent, &consentAt, &u.BirthYear, &u.MaxHRSource,
-		&u.Goal, &u.Sex, &u.WeightManualKG, &u.WeightManualAt, &consentID, &u.ConsentRev}, extra...)...)
+		&u.Goal, &u.GoalDetail, &u.Sex, &u.WeightManualKG, &u.WeightManualAt, &consentID, &u.ConsentRev}, extra...)...)
+	u.GoalDetail = goals.Served(u.Goal, u.GoalDetail)
+	u.FocusMetrics = goals.Focus(u.GoalDetail)
 	u.Notifications = prefsOf(cats, from, to)
 	if consent != nil && consentAt != nil && consentID != nil {
 		u.Consent = &model.Consent{PolicyVersion: *consent, GrantedAt: consentAt.UTC(), ID: *consentID}
@@ -429,6 +432,17 @@ func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatc
 			return model.User{}, errors.New("invalid tz: not an IANA time zone name")
 		}
 	}
+	goal, setGoal := p.Goal.Value, p.Goal.Set
+	var compatibleDetails []string
+	if p.GoalDetail.Set {
+		mapped, err := goals.GoalForDetail(p.GoalDetail.Value, goal, setGoal)
+		if err != nil {
+			return model.User{}, err
+		}
+		goal, setGoal = mapped, true
+	} else if setGoal {
+		compatibleDetails = goals.CompatibleDetails(goal)
+	}
 	manual := p.SleepBaseManual
 	if p.SleepBaseMin != nil {
 		t := true
@@ -439,6 +453,7 @@ func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatc
 		at := requestTime.UTC().Truncate(time.Second)
 		measuredAt = &at
 	}
+	// D436: evaluate compatibility against the row this UPDATE locks, after any concurrent write.
 	update := func(q querier) (model.User, error) {
 		u, err := scanUser(q.QueryRow(ctx, `UPDATE users SET
 		tz = COALESCE($2, tz),
@@ -468,13 +483,18 @@ func (s *Store) UpdateUserAt(ctx context.Context, id uuid.UUID, p model.UserPatc
 		  WHEN $5 = false THEN 'default'
 		  ELSE sleep_base_source END,
 		goal = CASE WHEN $11::boolean THEN $12::text ELSE goal END,
+		goal_detail = CASE
+		  WHEN $19::boolean THEN $20::text
+		  WHEN $11::boolean THEN CASE WHEN goal_detail = ANY($21::text[]) THEN goal_detail END
+		  ELSE goal_detail END,
 		sex = CASE WHEN $13::boolean THEN $14::text ELSE sex END,
 		weight_manual_kg = CASE WHEN $15::boolean THEN $16::double precision::numeric ELSE weight_manual_kg END,
 		weight_manual_at = CASE WHEN $15::boolean THEN $17::timestamptz ELSE weight_manual_at END,
 		recognition_memory_enabled = COALESCE($18, recognition_memory_enabled)
 		WHERE id=$1 RETURNING `+userColumns, id, p.TZ, p.MaxHR, p.SleepBaseMin, manual, defaultSleepBase,
 			p.MaxHRManual, p.BirthYear, maxHREstimate, defaultMaxHR,
-			p.Goal.Set, p.Goal.Value, p.Sex.Set, p.Sex.Value, p.WeightKG.Set, p.WeightKG.Value, measuredAt, p.RecognitionMemory.Enabled))
+			setGoal, goal, p.Sex.Set, p.Sex.Value, p.WeightKG.Set, p.WeightKG.Value, measuredAt, p.RecognitionMemory.Enabled,
+			p.GoalDetail.Set, p.GoalDetail.Value, compatibleDetails))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return u, ErrNotFound
 		}
