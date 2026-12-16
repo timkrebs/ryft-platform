@@ -61,6 +61,8 @@
 #      'true' (no top-level ||), and no other job of deploy.yml names `firebase ... deploy`;
 #   8. only ci.yml defines a job with the id or name `ci-ok`: deploy.yml reads the ci-ok job of
 #      ci.yml's own run, and another job of that name would read as that check.
+#   9. ci.yml's secrets job has at least one Docker run, create or pull command, each naming a
+#      digest-pinned Gitleaks image from ghcr.io, and names no Docker Hub reference.
 # Comments are gone after parsing. Without yq it fails (exit 2): a check that cannot read the
 # files must not pass them. Usage: scripts/check_workflows.sh [workflow-dir]  (default .github/workflows)
 set -euo pipefail
@@ -351,6 +353,21 @@ def job_steps(job):
 
 def step_label(n, s):
     return f"step {n}" + (f" ({s['name']})" if isinstance(s, dict) and isinstance(s.get("name"), str) else "")
+
+# 9. ci.yml's Gitleaks image
+if is_ci:
+    tag = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
+    pinned = re.compile(rf"""(?<![^\s'"])ghcr\.io/gitleaks/gitleaks:{tag}@sha256:[0-9a-fA-F]{{64}}(?![^\s'"])""")
+    docker_commands = re.compile(
+        r"\bdocker[ \t]+(?:(?:container|image)[ \t]+)?(?:run|create|pull)(?=[ \t\n;&|#]|$)([^\n;&|#]*)"
+    )
+    runs = "\n".join(
+        step["run"].replace("\\\n", " ") for step in job_steps(jobs.get("secrets")) or []
+        if isinstance(step.get("run"), str)
+    )
+    commands = docker_commands.findall(runs)
+    if re.search(r"docker\.io|zricethezav", runs, re.I) or not commands or not all(pinned.search(args) for args in commands):
+        fail("ci.yml's secrets job must name only a digest-pinned ghcr.io/gitleaks/gitleaks image in its scan step")
 
 if is_deploy:
     on = wf.get("on")

@@ -1393,6 +1393,26 @@ else
   fail "ci.yml has no line 'version: $lint_v', the Makefile's GOLANGCI_LINT_VERSION (the test is stale)"
 fi
 
+# The secrets job's Docker commands need a digest-pinned GHCR image.
+gitleaks_rule="ci.yml's secrets job must name only a digest-pinned ghcr.io/gitleaks/gitleaks image"
+gitleaks_swap() {
+  fresh
+  if awk -v image="$2" '
+      sub(/(ghcr\.io\/gitleaks\/gitleaks|zricethezav\/gitleaks):[^[:space:]]+/, image) { hit = 1 }
+      { print } END { exit !hit }' "$d/ci.yml" > "$d/ci.new"; then
+    mv "$d/ci.new" "$d/ci.yml"; run
+    expect_fail "$1" "$gitleaks_rule"
+  else
+    fail "could not replace the gitleaks image in ci.yml"
+  fi
+}
+gitleaks_swap "gitleaks from Docker Hub" \
+  'zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f'
+gitleaks_swap "gitleaks without a digest" 'ghcr.io/gitleaks/gitleaks:v8.30.1'
+fresh
+yq -i '(.jobs.secrets.steps[] | select(.name == "gitleaks") | .run) += "\ndocker pull alpine\n"' "$d/ci.yml"
+run; expect_fail "a second image alongside the pinned gitleaks image" "$gitleaks_rule"
+
 if [ "$failures" -gt 0 ]; then
   echo "✗ check_workflows_test: $failures case(s) failed" >&2
   exit 1
