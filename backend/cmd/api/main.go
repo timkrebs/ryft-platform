@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/timkrebs/ryft/internal/aigateway"
@@ -22,6 +23,7 @@ import (
 	"github.com/timkrebs/ryft/internal/events"
 	"github.com/timkrebs/ryft/internal/events/outbox"
 	"github.com/timkrebs/ryft/internal/flags"
+	"github.com/timkrebs/ryft/internal/goals"
 	"github.com/timkrebs/ryft/internal/httpx"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/ratelimit"
@@ -532,6 +534,9 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) serveUser(w http.ResponseWriter, r *http.Request, u model.User) {
+	// D436: the served detail and its focus list (never null), whoever loaded the row; idempotent after scanUser.
+	u.GoalDetail = goals.Served(u.Goal, u.GoalDetail)
+	u.FocusMetrics = goals.Focus(u.GoalDetail)
 	choices, err := h.st.AIConsents(r.Context(), u.ID)
 	if err != nil {
 		httpx.Fail(w, r, err)
@@ -598,6 +603,10 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 	}
 	var p model.UserPatch
 	if err := httpx.ReadJSON(w, r, &p, httpx.MaxBodyDefault); err != nil {
+		if errors.Is(err, httpx.ErrNUL) && p.GoalDetail.Value != nil && strings.ContainsRune(*p.GoalDetail.Value, 0) {
+			httpx.WriteError(w, 422, "invalid goal_detail")
+			return
+		}
 		httpx.WriteDecodeError(w, err)
 		return
 	}
@@ -634,7 +643,12 @@ func (h *handler) patchMe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if p.Goal.Value != nil && !scoring.ValidGoal(*p.Goal.Value) {
+	if p.GoalDetail.Set {
+		if _, err := goals.GoalForDetail(p.GoalDetail.Value, p.Goal.Value, p.Goal.Set); err != nil {
+			httpx.WriteError(w, 422, err.Error())
+			return
+		}
+	} else if p.Goal.Value != nil && !scoring.ValidGoal(*p.Goal.Value) {
 		httpx.WriteError(w, 422, "invalid goal")
 		return
 	}
