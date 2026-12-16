@@ -391,14 +391,14 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Score.ScoringState = states[0].ScoringState
 	if len(scores) > 0 {
-		// The optional net energy and driver reads run after every required read of the route.
+		// The optional net energy and driver history reads run after every required read of the route.
 		energy := []model.DailyScore{out.Score}
 		if err := h.withDayEnergy(ctx, user, day, day, now, energy); err != nil {
 			httpx.Fail(w, r, err)
 			return
 		}
 		out.Score.Energy = energy[0].Energy
-		out.Score.Drivers = h.dayDrivers(r, day)
+		out.Score.Drivers = h.dayDrivers(r, out.Score)
 	} else {
 		drivers := []model.Driver{}
 		out.Score.Drivers = &drivers
@@ -406,10 +406,11 @@ func (h *handler) day(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, 200, out)
 }
 
-func (h *handler) dayDrivers(r *http.Request, day string) *[]model.Driver {
+// dayDrivers combines the served day's values with an optional read of driver history and HRV metric.
+func (h *handler) dayDrivers(r *http.Request, score model.DailyScore) *[]model.Driver {
 	ctx, cancel := context.WithTimeout(r.Context(), optionalReadTimeout)
 	defer cancel()
-	rows, err := h.st.DriverDays(ctx, userOf(r).ID, day)
+	rows, err := h.st.DriverDays(ctx, userOf(r).ID, score.Day)
 	if err != nil || ctx.Err() != nil {
 		reason := "read_error"
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -418,8 +419,32 @@ func (h *handler) dayDrivers(r *http.Request, day string) *[]model.Driver {
 		h.log.Warn("drivers unavailable", "reason", reason)
 		return nil
 	}
-	drivers := scoring.Drivers(day, rows)
+	drivers := scoring.Drivers(score.Day, driverRowsWithServedScore(score, rows))
 	return &drivers
+}
+
+// driverRowsWithServedScore uses the served values and eligibility flags for the requested day.
+func driverRowsWithServedScore(score model.DailyScore, rows []store.DriverDay) []store.DriverDay {
+	current := store.DriverDay{
+		Day:              score.Day,
+		HRV:              score.HRVms,
+		HRVMetric:        "sdnn",
+		RHR:              score.RHR,
+		RHRCarried:       score.Details["rhr_carried"] == true,
+		SleepPerformance: score.SleepPerformance,
+		SleepInBedOnly:   score.Details["sleep_in_bed_only"] == true,
+		Strain:           score.Strain,
+		RespRate:         score.RespRate,
+	}
+	rows = slices.Clone(rows)
+	for i, row := range rows {
+		if row.Day == score.Day {
+			current.HRVMetric = row.HRVMetric
+			rows[i] = current
+			return rows
+		}
+	}
+	return append(rows, current)
 }
 
 // sleepPlan is the Sleep Planner: bedtimes for a wake time, from tonight's need.

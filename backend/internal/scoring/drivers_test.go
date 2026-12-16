@@ -47,6 +47,18 @@ func TestDriverPercentileType7(t *testing.T) {
 	}
 }
 
+func TestDriversRoundInterpolatedHalfAwayFromZero(t *testing.T) {
+	rows := []store.DriverDay{{Day: driverTestDay, HRV: ptrTo(127.0), HRVMetric: "sdnn"}}
+	values := []float64{124.7, 124.7, 124.7, 128.2, 130, 130, 130, 130, 130, 130, 130, 130, 130, 130, 130}
+	for i, value := range values {
+		rows = append(rows, store.DriverDay{Day: fmt.Sprintf("2026-12-%02d", i+1), HRV: ptrTo(value), HRVMetric: "sdnn"})
+	}
+	checkDrivers(t, rows, []model.Driver{{
+		Metric: "hrv", Value: 127, Unit: "ms",
+		Usual: &model.DriverUsual{Low: 128, High: 130, Days: 15}, Position: ptrTo("below"),
+	}})
+}
+
 func TestDriversMinimumHistoryAndCalendarWindow(t *testing.T) {
 	rows := []store.DriverDay{
 		{Day: driverTestDay, RespRate: ptrTo(14.2)},

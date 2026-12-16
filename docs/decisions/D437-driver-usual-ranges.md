@@ -12,6 +12,7 @@ metrics, reading legacy rows as SDNN. Exclude carried resting HR from the day's 
 Keep in-bed-only nights out of the sleep performance history and allow the current estimate. Classify relative
 to the rounded bounds, with equality within the range.
 
-The day-detail route reads at most 32 `daily_scores` rows for the caller in one optional query. An error or
-deadline omits `score.drivers` while preserving the 200 response. A never-scored placeholder returns an empty
-array, and the list route omits the field. The model version and stored scores stay as they are.
+The day-detail route reads at most 32 `daily_scores` rows for the caller in one optional query. The requested day's
+driver values and eligibility flags come from the score served in the same response. An error or deadline omits
+`score.drivers` while preserving the 200 response. A never-scored placeholder returns an empty array, and the list
+route omits the field. The model version and stored scores stay as they are.

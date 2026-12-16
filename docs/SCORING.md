@@ -943,6 +943,8 @@ through day − 1). Previous-day strain uses the stored value from day − 1 and
 through day − 2). A missing or invalid current value omits the driver. HRV, resting HR and respiratory rate need
 a positive value. Sleep performance and strain also accept zero.
 
+The requested day's driver values and eligibility flags come from the score served in the same response.
+
 The usual range runs from the 20th to the 80th percentile of the usable values. Sort them and linearly interpolate
 at ranks `(n − 1) × 0.2` and `(n − 1) × 0.8` from zero (Hyndman–Fan type 7). The middle 60% is robust to a single
 sick night or a long-haul flight and needs no normality assumption for bounded or skewed measures like sleep
