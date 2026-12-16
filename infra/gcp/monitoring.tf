@@ -76,7 +76,7 @@ resource "google_logging_metric" "ticks" {
 }
 
 # The services' ERROR lines, panics included (msg panic, D224's severity), per service: a dashboard
-# panel, no policy (the cap, D236, D244).
+# panel only under the eight-condition cap (D441).
 resource "google_logging_metric" "errors" {
   project     = var.project_id
   name        = "ryft_errors"
@@ -172,9 +172,9 @@ resource "google_logging_metric" "notices" {
 # with Retry-After before the body is read, timeout: the body did not arrive within 10 s, a 408, nothing
 # stored). The per-item counts on the line stay in the log
 # (the Prometheus counter ryft_connect_push_items_total has them by kind, served locally only). No user
-# id, record id, address or body is on the line. A dashboard (RYFT · Connections), no policy (the cap,
-# D244): a provider secret rotated under us shows here at once as rejected, and as the notice connect
-# no data within 36 h.
+# id, record id, address or body is on the line. This metric is used on the RYFT · Connections
+# dashboard under the eight-condition cap (D441). A provider secret rotated under us shows here at
+# once as rejected, and as the notice connect no data within 36 h.
 resource "google_logging_metric" "connect_pushes" {
   project     = var.project_id
   name        = "ryft_connect_pushes"
@@ -213,6 +213,31 @@ resource "google_logging_metric" "connect_pushes" {
     "provider" = "EXTRACT(jsonPayload.provider)"
     "kind"     = "EXTRACT(jsonPayload.kind)"
     "outcome"  = "EXTRACT(jsonPayload.outcome)"
+  }
+}
+
+# D441: only the APNs HTTP status is extracted from notify's refusal lines.
+resource "google_logging_metric" "apns_refusals" {
+  project     = var.project_id
+  name        = "ryft_apns_refusals"
+  description = "Notify's APNs refusals by HTTP status (D441)"
+  filter      = "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"notify\" AND jsonPayload.message=\"apns refused\""
+
+  metric_descriptor {
+    metric_kind  = "DELTA"
+    value_type   = "INT64"
+    unit         = "1"
+    display_name = "RYFT APNs refusals"
+
+    labels {
+      key         = "status"
+      value_type  = "STRING"
+      description = "HTTP status returned by APNs"
+    }
+  }
+
+  label_extractors = {
+    status = "EXTRACT(jsonPayload.status)"
   }
 }
 

@@ -1,4 +1,4 @@
-# Cloud Monitoring (D236, D237, D244): the alerting gate, the app channel by id, the cap of six
+# Cloud Monitoring (D236, D237, D244, D441): the alerting gate, the app channel by id, the cap of eight
 # conditions, the uptime checks, the log-based metrics and the dashboard, and that Grafana is gone. Plan-only,
 # mocked: this machine has real gcloud credentials, and a real provider here could create what it
 # tests. Every channel in these runs is in the fake project fake-for-tests; the real app channel is a
@@ -82,7 +82,7 @@ run "alerting_off_while_the_app_channel_is_unset" {
       length(google_monitoring_alert_policy.promql) == 0 &&
       length(google_monitoring_alert_policy.notices) == 0
     )
-    error_message = "gate off (alert_app_channel null): no channel is read and no alert policy exists, the notices policy neither"
+    error_message = "gate off (alert_app_channel null): no channel is read and no alert policy exists, including notify failing and instances at the limit"
   }
 
   # What costs nothing does not wait for the gate.
@@ -96,16 +96,16 @@ run "alerting_off_while_the_app_channel_is_unset" {
       jsondecode(google_monitoring_dashboard.overview.dashboard_json).displayName == "RYFT · Overview" &&
       jsondecode(google_monitoring_dashboard.connections.dashboard_json).displayName == "RYFT · Connections"
     )
-    error_message = "gate off: the five uptime checks, the four log-based metrics (ryft_notices and ryft_connect_pushes too) and both dashboards exist anyway"
+    error_message = "gate off: the five uptime checks, the existing log-based metrics and both dashboards exist anyway"
   }
 
   assert {
     condition = (
       output.monitoring.alerting == false && length(output.monitoring.policies) == 0 &&
-      output.monitoring.log_metrics == tolist(["ryft_connect_pushes", "ryft_errors", "ryft_notices", "ryft_ticks"]) &&
+      output.monitoring.log_metrics == tolist(["ryft_apns_refusals", "ryft_connect_pushes", "ryft_errors", "ryft_notices", "ryft_ticks"]) &&
       output.monitoring.dashboard == "RYFT · Overview" && output.monitoring.connections_dashboard == "RYFT · Connections"
     )
-    error_message = "the monitoring output says alerting is off, lists no policy, the four log-based metrics and both dashboards"
+    error_message = "the monitoring output says alerting is off, lists no policy, the five log-based metrics and both dashboards"
   }
 }
 
@@ -128,7 +128,7 @@ run "alerting_on_once_the_app_channel_is_set" {
     error_message = "gate on: the email channel ryft-timkrebs is read, in ryftlab-prod, and no other channel (the app's is an id)"
   }
 
-  # The five operational policies route to both channels. The notices policy uses the existing email (D281).
+  # The seven operational policies route to both channels. The notices policy uses the existing email (D281).
   assert {
     condition = alltrue([
       for p in concat(google_monitoring_alert_policy.uptime, values(google_monitoring_alert_policy.promql)) :
@@ -151,10 +151,10 @@ run "alerting_on_once_the_app_channel_is_set" {
   assert {
     condition = (
       length(google_monitoring_alert_policy.uptime) == 1 &&
-      toset(keys(google_monitoring_alert_policy.promql)) == toset(["http-5xx", "dead-letters", "push-backlog", "tick-missing"]) &&
+      toset(keys(google_monitoring_alert_policy.promql)) == toset(["http-5xx", "dead-letters", "push-backlog", "tick-missing", "notify-failing", "instances-at-limit"]) &&
       length(google_monitoring_alert_policy.notices) == 1
     )
-    error_message = "gate on, ticking: the uptime policy, the four PromQL policies and the notices policy"
+    error_message = "gate on, ticking: the uptime policy, the six PromQL policies and the notices policy"
   }
 
   assert {
@@ -173,19 +173,16 @@ run "alerting_on_once_the_app_channel_is_set" {
   assert {
     condition = (
       output.monitoring.alerting == true &&
-      length(output.monitoring.policies) == 6 &&
-      length(distinct(output.monitoring.policies)) == 6 &&
+      length(output.monitoring.policies) == 8 &&
+      length(distinct(output.monitoring.policies)) == 8 &&
       contains(output.monitoring.policies, "RYFT · Notices: feedback, admin access, connections")
     )
-    error_message = "the monitoring output lists the six policies, each its own name, the notices policy among them"
+    error_message = "the monitoring output lists the eight policies, each its own name, the notices policy among them"
   }
 }
 
-# The price is per condition (D236 -> Cost, D244 -> The price): six at most, with everything on, in three
-# resource blocks. Five until the user's decision of 2026-11-19 (D244): feedback and admin access had no
-# alert since D236, and the sixth is the notices policy. A seventh is a decision again, not a line: the
-# direct connections' four notices joined the sixth instead (D257).
-run "six_conditions_at_most" {
+# D441 sets the beta cap at eight conditions. D236 and D244 track the cost per condition.
+run "eight_conditions_at_most" {
   command = plan
 
   variables {
@@ -197,8 +194,8 @@ run "six_conditions_at_most" {
   assert {
     condition = length(flatten([
       for p in concat(google_monitoring_alert_policy.uptime, google_monitoring_alert_policy.notices, values(google_monitoring_alert_policy.promql)) : p.conditions
-    ])) == 6
-    error_message = "six conditions with every gate open, never more: the sixth was the user's decision (D244), a seventh is a decision too, not a line"
+    ])) == 8
+    error_message = "eight conditions with every gate open, the cap set by D441"
   }
 
   assert {
@@ -285,13 +282,72 @@ run "the_conditions" {
   assert {
     condition = alltrue([
       for c in google_monitoring_alert_policy.promql["push-backlog"].conditions[0].condition_prometheus_query_language : (
-        strcontains(c.query, "subscription_oldest_unacked_message_age{") &&
-        strcontains(c.query, "subscription_id=~\"api-plus-changed|ingest-inbox-received|notify-refresh|notify-scored|notify-session-scored|notify-wait|scoring-ingested|scoring-session-completed\"") &&
-        !strcontains(c.query, "tick-") && !strcontains(c.query, "-hold") &&
-        endswith(c.query, "> 900")
+        length(regexall("max by \\(subscription_id\\) \\(pubsub_googleapis_com:subscription_oldest_unacked_message_age", c.query)) == 2 &&
+        {
+          for match in regexall("(?m)subscription_id=~\"([^\"]+)\"\\}\\) > ([0-9]+)$", c.query) :
+          match[1] => toset(split("|", match[0]))
+          } == {
+          "300" = toset([for k, s in var.pubsub_push_subscriptions : k if s.dead_letter_topic != "" && s.service == "scoring"])
+          "900" = toset([for k, s in var.pubsub_push_subscriptions : k if s.dead_letter_topic != "" && s.service != "scoring"])
+        } &&
+        strcontains(c.query, "or ") && c.duration == "300s"
       )
     ])
-    error_message = "condition 5: an event subscription's oldest unacked event over 900 s; no tick, no hold"
+    error_message = "condition 5: the oldest unacked event over 300 s for scoring and 900 s for other event subscriptions, held 300 s"
+  }
+
+  # 7: one condition combines APNs refusals and notify's request failures.
+  assert {
+    condition = try(
+      google_monitoring_alert_policy.promql["notify-failing"].display_name == "RYFT · Notify failing" &&
+      google_monitoring_alert_policy.promql["notify-failing"].severity == "CRITICAL" &&
+      alltrue([
+        for c in google_monitoring_alert_policy.promql["notify-failing"].conditions[0].condition_prometheus_query_language : (
+          c.query == "sum(increase(logging_googleapis_com:user_ryft_apns_refusals{${local.run}, status=~\"403|429|5..\"}[30m])) >= 3\nor sum(increase(run_googleapis_com:request_count{${local.run}, service_name=\"notify\", response_code_class=\"5xx\"}[10m])) >= 3" &&
+          c.duration == "0s" && c.disable_metric_validation
+        )
+      ]), false
+    )
+    error_message = "condition 7: three APNs 403, 429 or 5xx refusals in 30 minutes or three notify 5xx responses in 10 minutes"
+  }
+
+  # 8: the templates own the scale limits. Strip the renderer's standalone secret-environment
+  # placeholder so the templates parse as YAML. Reading by local.services also checks map coverage.
+  assert {
+    condition = try(tomap(local.service_max_scale) == tomap({
+      for service in local.services : service => tonumber(yamldecode(
+        replace(file("${path.module}/../../deploy/run/${service}.yaml"), "$${SENTRY_SECRET_ENV}", "")
+      ).spec.template.metadata.annotations["autoscaling.knative.dev/maxScale"])
+    }), false)
+    error_message = "condition 8: the scale map must match the maxScale annotation in every service template"
+  }
+
+  assert {
+    condition = try(
+      google_monitoring_alert_policy.promql["instances-at-limit"].display_name == "RYFT · Instances at the limit" &&
+      google_monitoring_alert_policy.promql["instances-at-limit"].severity == "WARNING" &&
+      alltrue([
+        for c in google_monitoring_alert_policy.promql["instances-at-limit"].conditions[0].condition_prometheus_query_language : (
+          c.duration == "900s" && !c.disable_metric_validation &&
+          length(regexall("or ", c.query)) == length(local.services) - 1 &&
+          {
+            for match in regexall("sum by \\(service_name\\) \\(run_googleapis_com:container_instance_count\\{${local.run}, service_name=\"([^\"]+)\", state=\"active\"\\}\\) >= ([1-9][0-9]*)(?:\n|$)", c.query) :
+            match[0] => tonumber(match[1])
+          } == local.service_max_scale
+        )
+      ]), false
+    )
+    error_message = "condition 8: each service's active instance count must meet its scale limit for 900 s"
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, p in google_monitoring_alert_policy.promql : [
+        for d in p.documentation :
+        length(regexall("(?i)device_id|user_id|account_id|health.value|reason|category|dsn|\\$\\{log\\.", d.content)) == 0
+      ] if contains(["notify-failing", "instances-at-limit"], k)
+    ]))
+    error_message = "the beta alert text uses operational counts and omits personal fields, secrets and log substitutions"
   }
 
   # 6 (D244): a classic threshold, not PromQL (one feedback is one point of a sparse DELTA counter). Any
@@ -345,7 +401,8 @@ run "the_conditions" {
   }
 }
 
-# The stop line pauses the tick and closes api and ingest to everyone: neither has anything to alert on.
+# The stop line pauses the tick and closes public routes. Pub/Sub can still drain work, so both
+# beta policies stay available to report notify failures or sustained instance usage.
 run "the_stop_line_drops_the_tick_policy_and_the_service_checks" {
   command = plan
 
@@ -357,12 +414,12 @@ run "the_stop_line_drops_the_tick_policy_and_the_service_checks" {
 
   assert {
     condition = (
-      toset(keys(google_monitoring_alert_policy.promql)) == toset(["http-5xx", "dead-letters", "push-backlog"]) &&
+      toset(keys(google_monitoring_alert_policy.promql)) == toset(["http-5xx", "dead-letters", "push-backlog", "notify-failing", "instances-at-limit"]) &&
       length(google_monitoring_alert_policy.uptime) == 1 &&
       length(google_monitoring_alert_policy.notices) == 1 &&
-      length(output.monitoring.policies) == 5
+      length(output.monitoring.policies) == 7
     )
-    error_message = "the stop line: no tick-missing policy (the tick is paused), the other five stay, the notices policy among them"
+    error_message = "the stop line: the tick pauses and the other seven policies stay, including both beta policies for internal work"
   }
 
   assert {
@@ -574,6 +631,17 @@ run "the_uptime_checks" {
 # Labels hold closed sets only: never an IP, a user id, an email or a message id.
 run "the_log_based_metrics" {
   command = plan
+
+  assert {
+    condition = try(
+      google_logging_metric.apns_refusals.name == "ryft_apns_refusals" &&
+      google_logging_metric.apns_refusals.filter == "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"notify\" AND jsonPayload.message=\"apns refused\"" &&
+      google_logging_metric.apns_refusals.label_extractors == tomap({ status = "EXTRACT(jsonPayload.status)" }) &&
+      [for d in google_logging_metric.apns_refusals.metric_descriptor : [d.metric_kind, d.value_type]] == [["DELTA", "INT64"]] &&
+      [for l in google_logging_metric.apns_refusals.metric_descriptor[0].labels : [l.key, l.value_type]] == [["status", "STRING"]], false
+    )
+    error_message = "ryft_apns_refusals counts notify's apns refused lines and extracts status as its only label"
+  }
 
   assert {
     condition = (
