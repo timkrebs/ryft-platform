@@ -1,7 +1,8 @@
 ## The site in the Direction design: the Beta page (2026-12-16, web D33 step 6)
 
-- **PR.** Branch `web/direction-beta`, stacked on #415 (`web/direction-motion`, 2f707693), which is green and not
-  yet merged. The plan, the review and the lead's decisions are in `docs/work/2026-12-16-direction-beta/`.
+- **PR.** Branch `web/direction-beta`, base `main`. It was built on #415's head (2f707693), and #415 was merged
+  during the run (25fdca4e), so main was merged in: the diff against main is only this step. The plan, the review
+  and the lead's decisions are in `docs/work/2026-12-16-direction-beta/`.
 - **Done.** `/preview/beta` and `/preview/de/beta` in the Direction design, noindex, absent from the sitemap and
   robots.txt, linked from no page outside `/preview/`, no script, the marketing CSP unchanged.
   - **Two states, the live page's switch.** The launch state needs both repository variables, `BETA_OPEN=1` and
@@ -33,7 +34,7 @@
     for the owner and the lawyer.
   - "Just my iPhone" (a tracker name in `trackers.json`) is English on the German pages, as on live `/de/beta`.
   - The open state has no browser run. CI builds with the repository variables, which are unset.
-- **Next.** Step 7, Science, after the owner merges #415 and this PR. The owner sets the link on 11 January 2027 and
+- **Next.** Step 7, Science, after the owner merges this PR. The owner sets the link on 11 January 2027 and
   the switch on 12 January (below).
 - **Deploy.** A merge deploys the site through `deploy.yml`'s `site` job (when `SITE_DEPLOY` is on). The previews
   are new, and the live `/beta` and `/de/beta` change their date wording. No service changes.
