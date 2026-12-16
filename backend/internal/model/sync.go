@@ -320,6 +320,16 @@ type SyncSource struct {
 	Reason     *string    `json:"reason"`
 }
 
+// ImportCoverage counts the account's data within the 400 local days ending today (D438).
+type ImportCoverage struct {
+	From          *string `json:"from"`
+	To            *string `json:"to"`
+	SleepNights   int     `json:"sleep_nights"`
+	Workouts      int     `json:"workouts"`
+	HeartRateDays int     `json:"heart_rate_days"`
+	Complete      bool    `json:"complete"`
+}
+
 // SyncStatus is GET /v1/me/sync.
 type SyncStatus struct {
 	Gate              *string              `json:"gate"`
@@ -331,9 +341,10 @@ type SyncStatus struct {
 	ExpectedWithinSec int                  `json:"expected_within_sec"`
 	ResyncRequestedAt *time.Time           `json:"resync_requested_at"`
 	// D297: the sync button. Sources is never null (healthkit at least), ScoresPendingSince is null while current.
-	Sources            []SyncSource `json:"sources"`
-	Freshness          string       `json:"freshness"`
-	ScoresPendingSince *time.Time   `json:"scores_pending_since"`
+	Sources            []SyncSource    `json:"sources"`
+	Freshness          string          `json:"freshness"`
+	ScoresPendingSince *time.Time      `json:"scores_pending_since"`
+	ImportCoverage     *ImportCoverage `json:"import_coverage"` // null before the first upload (D438)
 }
 
 // RecomputeRequest is POST /v1/recompute: the range of local days (YYYY-MM-DD) to score

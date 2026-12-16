@@ -1,0 +1,35 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "complete": {
+      "type": "boolean"
+    },
+    "from": {
+      "nullable": true,
+      "type": "string"
+    },
+    "heart_rate_days": {
+      "type": "integer"
+    },
+    "sleep_nights": {
+      "type": "integer"
+    },
+    "to": {
+      "nullable": true,
+      "type": "string"
+    },
+    "workouts": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "complete",
+    "from",
+    "heart_rate_days",
+    "sleep_nights",
+    "to",
+    "workouts"
+  ],
+  "title": "ImportCoverage",
+  "type": "object"
+}

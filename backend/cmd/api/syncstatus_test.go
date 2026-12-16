@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/timkrebs/ryft/internal/config"
 	"github.com/timkrebs/ryft/internal/model"
 	"github.com/timkrebs/ryft/internal/store"
@@ -47,5 +49,46 @@ func TestGateFor(t *testing.T) {
 	h.beta = config.Beta{Gate: config.ModeOff, Consent: config.ModeOff}
 	if g := h.gateFor(model.User{}); g != nil {
 		t.Fatalf("both off: %v", *g)
+	}
+}
+
+func TestImportComplete(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		pending       []string
+		sources       []model.SyncSource
+		consentBlocks bool
+		want          bool
+	}{
+		{name: "nothing pending", want: true},
+		{name: "old unscored day", pending: []string{"2025-12-01"}},
+		{name: "provider delivery", sources: []model.SyncSource{{Status: model.SyncSourceOK}, {Status: model.SyncSourcePending}}},
+		{name: "provider error does not block scoring", sources: []model.SyncSource{{Status: model.SyncSourceError}}, want: true},
+		{name: "consent blocks with an empty queue", consentBlocks: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := importComplete(store.SyncState{Pending: tc.pending}, tc.sources, tc.consentBlocks); got != tc.want {
+				t.Errorf("complete = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSyncStatusCacheConsentAndExpiry(t *testing.T) {
+	c := syncCache{entries: map[uuid.UUID]syncEntry{}}
+	u := uuid.New()
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	c.put(u, syncEntry{at: now, status: model.SyncStatus{ImportCoverage: &model.ImportCoverage{Complete: true}}})
+	if got, ok := c.get(u, now.Add(9*time.Second), false); !ok || got.ImportCoverage == nil || !got.ImportCoverage.Complete {
+		t.Fatal("coverage must be cached for the same account and consent state")
+	}
+	if _, ok := c.get(u, now, true); ok {
+		t.Error("an answer from before consent was withdrawn must miss the cache")
+	}
+	if _, ok := c.get(uuid.New(), now, false); ok {
+		t.Error("another account must miss the cache")
+	}
+	if _, ok := c.get(u, now.Add(10*time.Second), false); ok {
+		t.Error("the answer must expire after 10 seconds")
 	}
 }
