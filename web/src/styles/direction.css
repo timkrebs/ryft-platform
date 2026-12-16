@@ -1,0 +1,768 @@
+/*
+ * The Direction shell and parts (web D33 step 3, D36): navigation, footer, buttons, pills, cards, icon tiles,
+ * page header, "On this page" card and table cards, for the preview pages under /preview/.
+ *
+ * Rules (tests/direction-shell.test.ts pins them):
+ *  - Colours are `var(--direction-*)` only (tokens.css, generated from the app): no hex, rgb, hsl or named
+ *    colour here. Volt, Recovery, Sleep and Strain are fills and dots, never text; text is Carbon or Muted
+ *    (Pure on Carbon).
+ *  - Type is `var(--direction-type-*)` only (direction-type.css). The `--dx-*` names below only pick the
+ *    desktop or the mobile value of one of those at the breakpoint.
+ *  - One breakpoint, 960px: below it the mobile frames (390), from it the desktop frames (1440).
+ *  - The radii, gaps and widths are the handover's numbers (Tokens and type, Subpages → Shared parts).
+ *  - No motion: nothing moves, nothing is hidden for an animation. Every link, button and summary has a
+ *    visible :focus-visible outline.
+ */
+
+.direction {
+  color-scheme: light;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  scroll-padding-top: 7rem;
+
+  /* Mobile values (390 wide frames). */
+  --dx-margin: 16px;
+  --dx-gap-section: 80px;
+  --dx-gap-card: 12px;
+  --dx-radius-lg: 28px;
+  --dx-radius-md: 24px;
+  --dx-radius-sm: 20px;
+  --dx-card-pad: 24px;
+  --dx-nav-top: 12px;
+  --dx-nav-height: 56px;
+  --dx-page-title-size: var(--direction-type-page-title-size-mobile);
+  --dx-page-title-line: var(--direction-type-page-title-line-mobile);
+  --dx-section-title-size: var(--direction-type-section-title-size-mobile);
+  --dx-section-title-line: var(--direction-type-section-title-line-mobile);
+  --dx-card-title-size: var(--direction-type-card-title-size-mobile);
+  --dx-card-title-line: var(--direction-type-card-title-line-mobile);
+  --dx-lead-size: var(--direction-type-lead-size-mobile);
+  --dx-lead-line: var(--direction-type-lead-line-mobile);
+  --dx-body-size: var(--direction-type-body-size-mobile);
+  --dx-body-line: var(--direction-type-body-line-mobile);
+  --dx-body-small-size: var(--direction-type-body-small-size-mobile);
+  --dx-body-small-line: var(--direction-type-body-small-line-mobile);
+}
+
+@media (min-width: 960px) {
+  .direction {
+    /* Desktop values (1440 wide frames). */
+    --dx-margin: 40px;
+    --dx-gap-section: 128px;
+    --dx-gap-card: 20px;
+    --dx-radius-lg: 32px;
+    --dx-radius-md: 28px;
+    --dx-radius-sm: 24px;
+    --dx-card-pad: 32px;
+    --dx-nav-top: 24px;
+    --dx-nav-height: 64px;
+    --dx-page-title-size: var(--direction-type-page-title-size);
+    --dx-page-title-line: var(--direction-type-page-title-line);
+    --dx-section-title-size: var(--direction-type-section-title-size);
+    --dx-section-title-line: var(--direction-type-section-title-line);
+    --dx-card-title-size: var(--direction-type-card-title-size);
+    --dx-card-title-line: var(--direction-type-card-title-line);
+    --dx-lead-size: var(--direction-type-lead-size);
+    --dx-lead-line: var(--direction-type-lead-line);
+    --dx-body-size: var(--direction-type-body-size);
+    --dx-body-line: var(--direction-type-body-line);
+    --dx-body-small-size: var(--direction-type-body-small-size);
+    --dx-body-small-line: var(--direction-type-body-small-line);
+  }
+}
+
+.direction *,
+.direction *::before,
+.direction *::after {
+  box-sizing: border-box;
+}
+
+.direction body {
+  margin: 0;
+  min-height: 100vh;
+  background: var(--direction-cloud);
+  color: var(--direction-carbon);
+  font-family: var(--direction-type-family);
+  font-size: var(--dx-body-size);
+  line-height: var(--dx-body-line);
+  font-weight: var(--direction-type-body-weight);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.direction a {
+  color: inherit;
+}
+
+/* Focus: one visible outline for every link, button and summary (and a scroll region with a tab stop). */
+.direction :is(a, button, summary, [tabindex]):focus-visible {
+  outline: 3px solid var(--direction-carbon);
+  outline-offset: 3px;
+}
+
+/* Layout: the content is 1200 wide with 120 margins at 1440 (358 with 16 at 390). */
+.dx-container {
+  width: min(100% - 2 * var(--dx-margin), 1200px);
+  margin-inline: auto;
+}
+
+.dx-skip {
+  position: absolute;
+  left: var(--dx-margin);
+  top: var(--dx-margin);
+  z-index: 30;
+  padding: 12px 20px;
+  border-radius: 999px;
+  background: var(--direction-carbon);
+  color: var(--direction-pure);
+  font-size: var(--direction-type-link-size);
+  line-height: var(--direction-type-link-line);
+  font-weight: var(--direction-type-link-weight);
+  text-decoration: none;
+  transform: translateY(-200%);
+}
+
+/* `.direction a` would win over `.dx-skip` alone. */
+.direction .dx-skip {
+  color: var(--direction-pure);
+}
+
+.direction .dx-skip:focus-visible {
+  transform: none;
+  outline: 2px solid var(--direction-pure);
+  outline-offset: -5px;
+}
+
+/* Navigation: a glass bar, sticky. The fallback (no backdrop-filter) is solid Pure. */
+.dx-nav-wrap {
+  position: sticky;
+  top: var(--dx-nav-top);
+  z-index: 20;
+  margin-top: var(--dx-nav-top);
+}
+
+.dx-nav {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: var(--dx-nav-height);
+  padding-inline: 20px 8px;
+  border-radius: var(--dx-radius-lg);
+  background: var(--direction-pure);
+  box-shadow: 0 0 0 1px var(--direction-hairline);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .dx-nav {
+    background: transparent;
+    -webkit-backdrop-filter: blur(20px);
+    backdrop-filter: blur(20px);
+    isolation: isolate;
+  }
+
+  /* The tint is Pure at 70 % opacity on its own layer: the glass, with no new colour. */
+  .dx-nav::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    background: var(--direction-pure);
+    opacity: 0.7;
+  }
+}
+
+.dx-nav-home {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  border-radius: 8px;
+  color: var(--direction-carbon);
+}
+
+.dx-nav-mark {
+  display: block;
+  width: 61px;
+  height: auto;
+}
+
+.dx-nav-links {
+  display: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dx-nav-links a {
+  display: inline-block;
+  padding: 10px 16px;
+  border-radius: 999px;
+  color: var(--direction-carbon);
+  font-size: var(--direction-type-link-size);
+  line-height: var(--direction-type-link-line);
+  font-weight: var(--direction-type-link-weight);
+  text-decoration: none;
+}
+
+.dx-nav-links a:hover,
+.dx-footer a:hover,
+.dx-toc a:hover,
+.dx-button:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+@media (min-width: 960px) {
+  .dx-nav {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    padding-inline: 28px 10px;
+  }
+
+  .dx-nav-mark {
+    width: 73px;
+  }
+
+  .dx-nav-links {
+    display: flex;
+    gap: 8px;
+  }
+
+  .dx-nav .dx-button {
+    justify-self: end;
+  }
+}
+
+/* Buttons: links that look like buttons. Primary is Volt with Carbon text. */
+.dx-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 60px;
+  padding-inline: 32px;
+  border: 0;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: var(--direction-type-button-size);
+  line-height: var(--direction-type-button-line);
+  font-weight: var(--direction-type-button-weight);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.dx-button-small {
+  height: 40px;
+  padding-inline: 20px;
+  font-size: var(--direction-type-button-small-size);
+}
+
+@media (min-width: 960px) {
+  .dx-button-small {
+    height: 44px;
+    padding-inline: 22px;
+  }
+}
+
+.direction .dx-button-primary {
+  background: var(--direction-volt);
+  color: var(--direction-carbon);
+}
+
+.direction .dx-button-secondary {
+  background: var(--direction-pure);
+  color: var(--direction-carbon);
+  box-shadow: 0 0 0 1px var(--direction-hairline);
+}
+
+.direction .dx-button-dark {
+  background: var(--direction-carbon);
+  color: var(--direction-pure);
+}
+
+/* Pills and dots. A dot is a mark (Volt, Recovery, Sleep, Strain), never text. */
+.dx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  padding-inline: 14px;
+  border-radius: 999px;
+  background: var(--direction-pure);
+  color: var(--direction-carbon);
+  font-size: var(--direction-type-label-size);
+  line-height: var(--direction-type-label-line);
+  font-weight: var(--direction-type-label-weight);
+}
+
+.dx-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.dx-dot-volt {
+  background: var(--direction-volt);
+}
+
+.dx-dot-recovery {
+  background: var(--direction-recovery);
+}
+
+.dx-dot-sleep {
+  background: var(--direction-sleep);
+}
+
+.dx-dot-strain {
+  background: var(--direction-strain);
+}
+
+/* Cards: Pure, radius 32 / 28 / 24 (mobile 28 / 24 / 20). One Volt card per page at most. */
+.dx-card {
+  margin: 0;
+  padding: var(--dx-card-pad);
+  border-radius: var(--dx-radius-lg);
+  background: var(--direction-pure);
+  color: var(--direction-carbon);
+}
+
+.dx-card-md {
+  border-radius: var(--dx-radius-md);
+}
+
+.dx-card-sm {
+  border-radius: var(--dx-radius-sm);
+}
+
+.dx-card-volt {
+  background: var(--direction-volt);
+}
+
+.dx-card-title {
+  margin: 0 0 8px;
+  font-size: var(--dx-card-title-size);
+  line-height: var(--dx-card-title-line);
+  font-weight: var(--direction-type-card-title-weight);
+}
+
+.dx-card-text {
+  margin: 0;
+  color: var(--direction-muted);
+  font-size: var(--dx-body-small-size);
+  line-height: var(--dx-body-small-line);
+}
+
+.dx-card-volt .dx-card-text {
+  color: var(--direction-carbon);
+}
+
+.dx-card-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--dx-gap-card);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 960px) {
+  .dx-card-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* Icon tiles: 52, radius 16, Volt at 50 %. */
+.dx-tile {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 16px;
+  background: var(--direction-volt-50);
+  color: var(--direction-carbon);
+  margin-bottom: 20px;
+}
+
+/* Page header: a small pill, the title (64 / 68, mobile 44 / 46) and an optional lead and action. */
+.dx-page-header {
+  display: grid;
+  justify-items: start;
+  gap: 20px;
+  padding-block: 56px 48px;
+}
+
+.dx-page-title {
+  margin: 0;
+  max-width: 14em;
+  font-size: var(--dx-page-title-size);
+  line-height: var(--dx-page-title-line);
+  font-weight: var(--direction-type-page-title-weight);
+  letter-spacing: var(--direction-type-page-title-tracking);
+  text-wrap: balance;
+}
+
+.dx-lead {
+  margin: 0;
+  max-width: 40em;
+  color: var(--direction-muted);
+  font-size: var(--dx-lead-size);
+  line-height: var(--dx-lead-line);
+  font-weight: var(--direction-type-lead-weight);
+}
+
+@media (min-width: 960px) {
+  .dx-page-header {
+    padding-block: 80px 56px;
+  }
+}
+
+/* A document body: the "On this page" card (280 wide on desktop) beside the sections. */
+.dx-doc {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+@media (min-width: 960px) {
+  .dx-doc {
+    grid-template-columns: 280px minmax(0, 1fr);
+    gap: 60px;
+  }
+}
+
+/* The columns are minmax(0, 1fr), not the implicit auto: a wide table would otherwise widen the page. */
+.dx-sections {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--dx-gap-section);
+  min-width: 0;
+}
+
+.dx-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  justify-items: start;
+  min-width: 0;
+}
+
+.dx-section > * {
+  max-width: 100%;
+}
+
+.dx-section-title {
+  margin: 0;
+  font-size: var(--dx-section-title-size);
+  line-height: var(--dx-section-title-line);
+  font-weight: var(--direction-type-section-title-weight);
+  letter-spacing: var(--direction-type-section-title-tracking);
+}
+
+.dx-body {
+  margin: 0;
+  max-width: 44em;
+  font-size: var(--dx-body-size);
+  line-height: var(--dx-body-line);
+}
+
+.dx-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.dx-wide {
+  width: 100%;
+}
+
+.dx-card .dx-row {
+  margin-top: 20px;
+}
+
+.dx-card .dx-row-wordmarks {
+  gap: 48px;
+  margin-top: 0;
+}
+
+.dx-mark-sm {
+  width: 88px;
+  height: auto;
+}
+
+.dx-mark-lg {
+  width: 176px;
+  height: auto;
+}
+
+/* "On this page": the card on desktop, a closed row (details) on mobile. Both hold the same links. */
+.dx-toc,
+.dx-toc-row {
+  background: var(--direction-pure);
+  border-radius: var(--dx-radius-lg);
+}
+
+.dx-toc {
+  display: none;
+  padding: 24px;
+}
+
+.dx-toc-title {
+  margin: 0 0 12px;
+  color: var(--direction-muted);
+  font-size: var(--direction-type-label-size);
+  line-height: var(--direction-type-label-line);
+  font-weight: var(--direction-type-label-weight);
+}
+
+.dx-toc-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dx-toc-list a {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 28px;
+  padding-block: 4px;
+  color: var(--direction-muted);
+  font-size: var(--direction-type-label-size);
+  line-height: var(--direction-type-label-line);
+  font-weight: var(--direction-type-label-weight);
+  text-decoration: none;
+}
+
+.dx-toc-list a[aria-current] {
+  color: var(--direction-carbon);
+}
+
+.dx-toc-list .dx-dot {
+  margin-top: 6px;
+}
+
+.dx-toc-row summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 56px;
+  padding-inline: 20px;
+  border-radius: var(--dx-radius-lg);
+  font-size: var(--direction-type-label-size);
+  line-height: var(--direction-type-label-line);
+  font-weight: var(--direction-type-label-weight);
+  list-style: none;
+  cursor: pointer;
+}
+
+.dx-toc-row summary::-webkit-details-marker {
+  display: none;
+}
+
+.dx-toc-row[open] summary .dx-chevron {
+  transform: rotate(180deg);
+}
+
+.dx-toc-row .dx-toc-list {
+  padding: 0 20px 16px;
+}
+
+@media (min-width: 960px) {
+  .dx-toc {
+    display: block;
+  }
+
+  .dx-toc-row {
+    display: none;
+  }
+}
+
+/* Table cards: a real table in a Pure card, hairlines between the rows. It scrolls sideways on mobile. */
+.dx-table-card {
+  width: 100%;
+  padding: 8px var(--dx-card-pad) 16px;
+  border-radius: var(--dx-radius-lg);
+  background: var(--direction-pure);
+}
+
+.dx-table-scroll {
+  overflow-x: auto;
+}
+
+.dx-table {
+  width: 100%;
+  min-width: 440px;
+  border-collapse: collapse;
+  font-size: var(--dx-body-small-size);
+  line-height: var(--dx-body-small-line);
+  text-align: left;
+}
+
+.dx-table th,
+.dx-table td {
+  padding: 14px 16px 14px 0;
+  text-align: left;
+  vertical-align: top;
+}
+
+.dx-table thead th {
+  padding-block: 20px 12px;
+  border-bottom: 1px solid var(--direction-hairline);
+  color: var(--direction-muted);
+  font-size: var(--direction-type-label-size);
+  line-height: var(--direction-type-label-line);
+  font-weight: var(--direction-type-label-weight);
+}
+
+.dx-table tbody tr + tr > * {
+  border-top: 1px solid var(--direction-hairline);
+}
+
+.dx-table tbody th {
+  font-weight: var(--direction-type-card-title-weight);
+}
+
+/* The icon set on the preview page. */
+.dx-icon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 12px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dx-icon-grid li {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  padding-block: 8px;
+  text-align: center;
+}
+
+.dx-icon-name {
+  color: var(--direction-muted);
+  font-size: var(--direction-type-caption-size);
+  line-height: var(--direction-type-caption-line);
+  font-weight: var(--direction-type-caption-weight);
+  overflow-wrap: anywhere;
+}
+
+/* Footer: the wordmark and the line, three link groups, three legal lines. */
+.dx-footer {
+  margin-top: var(--dx-gap-section);
+  padding-bottom: 32px;
+}
+
+.dx-footer-top {
+  display: grid;
+  gap: 40px;
+}
+
+.dx-footer-mark {
+  display: block;
+  width: 88px;
+  height: auto;
+  color: var(--direction-carbon);
+}
+
+.dx-footer-tagline {
+  margin: 8px 0 0;
+  color: var(--direction-muted);
+  font-size: var(--dx-body-small-size);
+  line-height: var(--dx-body-small-line);
+}
+
+.dx-footer-groups {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px 16px;
+}
+
+.dx-footer-group:nth-child(3) {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
+.dx-footer-heading {
+  margin: 0 0 8px;
+  color: var(--direction-muted);
+  font-size: var(--direction-type-label-size);
+  line-height: var(--direction-type-label-line);
+  font-weight: var(--direction-type-label-weight);
+}
+
+.dx-footer-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dx-footer-list a {
+  display: inline-block;
+  padding-block: 5px;
+  color: var(--direction-carbon);
+  font-size: var(--dx-body-small-size);
+  line-height: var(--dx-body-small-line);
+  text-decoration: none;
+}
+
+.dx-footer-legal {
+  display: grid;
+  gap: 4px;
+  margin-top: 48px;
+  padding-top: 24px;
+  border-top: 1px solid var(--direction-hairline);
+}
+
+.dx-footer-legal p {
+  margin: 0;
+  color: var(--direction-muted);
+  font-size: var(--direction-type-caption-size);
+  line-height: var(--direction-type-caption-line);
+  font-weight: var(--direction-type-caption-weight);
+}
+
+.dx-footer-legal p:first-child {
+  order: 3;
+  margin-top: 4px;
+}
+
+@media (min-width: 960px) {
+  .dx-footer-top {
+    grid-template-columns: minmax(120px, 500px) minmax(0, 1fr);
+  }
+
+  .dx-footer-groups {
+    grid-template-columns: repeat(2, minmax(0, 220px)) minmax(0, 1fr);
+    gap: 16px;
+  }
+
+  .dx-footer-group:nth-child(3) {
+    grid-column: auto;
+    grid-row: auto;
+  }
+
+  .dx-footer-legal {
+    grid-template-columns: minmax(120px, 500px) minmax(0, 1fr) auto;
+    gap: 16px;
+    margin-top: 64px;
+  }
+
+  .dx-footer-legal p:first-child {
+    order: 0;
+    margin-top: 0;
+  }
+
+  .dx-footer-legal p:last-child {
+    text-align: right;
+  }
+}

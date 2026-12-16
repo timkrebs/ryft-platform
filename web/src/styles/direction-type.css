@@ -9,7 +9,8 @@
  * Sizes and line heights are px at 1440 (desktop) and 390 (mobile) wide frames. Tracking is in em (the
  * handover's per cent of the size). Where the handover gives no line height or weight, the property is
  * left out rather than guessed; the step that builds a page decides it there.
- * Used by no page until the switch: the old site stays live (handover, owner's decision 3).
+ * Used by no live page until the switch (the old site stays live, handover, owner's decision 3): only
+ * the preview pages under /preview/ read it.
  */
 :root {
   /* Display: 96 / 96 Semibold, −3.5 % · mobile 52 / 54 */
@@ -96,4 +97,24 @@
   --direction-type-label-size: 14px;
   --direction-type-label-weight: 500;
   --direction-type-caption-size: 13px;
+
+  /*
+   * What the handover leaves out and the shell step (web D36) decides, only for the styles it uses.
+   * The family is the system stack (D33: no font file); the weights and tracking follow the nearest
+   * drawn style (the page title is the H2's 600 and −2.5 %); the line heights are 1.27 to 1.47 times
+   * the size, rounded to the pixel, tighter for the larger styles as the drawn ones are.
+   */
+  --direction-type-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --direction-type-page-title-weight: 600;
+  --direction-type-page-title-tracking: -0.025em;
+  --direction-type-section-title-weight: 600;
+  --direction-type-section-title-tracking: -0.02em;
+  --direction-type-card-title-line: 28px;
+  --direction-type-card-title-line-mobile: 26px;
+  --direction-type-body-weight: 400;
+  --direction-type-button-line: 24px;
+  --direction-type-link-line: 22px;
+  --direction-type-label-line: 20px;
+  --direction-type-caption-weight: 400;
+  --direction-type-caption-line: 18px;
 }
