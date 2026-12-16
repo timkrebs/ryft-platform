@@ -8,7 +8,9 @@
   full allow-lists and absent rows, even after partial failure. A write or verification failure exits 1.
 - **Done.** A 5xx, 408, 409, 429 or connection error records an uncertain PUT. Readback lists applied keys and uncertain keys with changed values for restore.
 - **Done.** A guardrail rollout read error before an APNs write or resend releases an undelivered claim and its period so the same event can retry.
-- **Done.** Check-in requires an explicit in-force date on or after 2026-12-17 that has arrived and matches a readable deployed version. A config 401 or 403 leaves the owner and calendar checks in effect.
+- **Done.** Check-in requires explicit confirmation of privacy version 2026-12-17 or later. Its effective date
+  must have arrived and any readable deployed version must match. A config 401 or 403 reports that the
+  deployed-policy check was skipped.
 - **Done.** The empty nutrition rollout covers every account, including the owner's. The webhook acknowledges
   deliveries without queuing inline measurements or fetch requests while the rollout is empty. A failed
   flag read returns 503. Workers check each claimed account before fetching or importing and complete excluded
