@@ -89,6 +89,13 @@ func CivilDate(local time.Time) time.Time {
 	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
 }
 
+// WithinHeartZoneWindow admits today and the preceding 400 local calendar dates (D432).
+// day and today supply their calendar fields in the account's zone.
+func WithinHeartZoneWindow(day, today time.Time) bool {
+	d, end := CivilDate(day), CivilDate(today)
+	return !d.Before(end.AddDate(0, 0, -400)) && !d.After(end)
+}
+
 // ClosedWeek returns the latest Sunday ending on or before the finished local day.
 func ClosedWeek(end time.Time) time.Time {
 	return end.AddDate(0, 0, -int(end.Weekday()))

@@ -186,7 +186,7 @@ func (e *Engine) walk(ctx context.Context, userID uuid.UUID, loc *time.Location,
 		}
 	}
 	asked = slices.Compact(slices.Sorted(slices.Values(asked)))
-	today := time.Now().In(loc).Format(dayLayout)
+	today := e.st.ScoringNow().In(loc).Format(dayLayout)
 	if through != "" {
 		today = min(today, through)
 	}
@@ -321,8 +321,8 @@ func (e *Engine) computeDay(ctx context.Context, userID uuid.UUID, day string) (
 }
 
 // scoreSteps is computeDay up to the row: every step but persist, so the day as UpsertDailyScore receives it, before
-// the store's own gates (TestEngineHeartZoneWiring). The strain step's workout writes (duplicate marks, loads) happen
-// here too.
+// the store's own gates (TestEngineHeartZoneWiring). Duplicate marks and strength-session links happen here.
+// Workout loads travel with the day to persist.
 func (e *Engine) scoreSteps(ctx context.Context, userID uuid.UUID, day string) (dayScore, error) {
 	user, loc, err := e.admitted(ctx, userID)
 	if err != nil {
@@ -333,6 +333,9 @@ func (e *Engine) scoreSteps(ctx context.Context, userID uuid.UUID, day string) (
 		return dayScore{}, fmt.Errorf("bad day %q: %w", day, err)
 	}
 	p := dayScore{day: day, loc: loc}
+	if e.consent == config.ModeOn {
+		p.admissionGrant = user.Consent
+	}
 	if p.night, err = e.loadNight(ctx, userID, d); err != nil {
 		return p, err
 	}
@@ -344,8 +347,10 @@ func (e *Engine) scoreSteps(ctx context.Context, userID uuid.UUID, day string) (
 	p.sleep = sleepNeed(user.SleepBaseMin, hist, p.base, p.night, d)
 	p.rec = recoveryOf(p.night, p.base, p.sleep.performance)
 	p.activeGrant = activeGrant(user)
-	p.heartZoneGrant = heartZoneGrant(user, d)
-	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), StrainSex(user, e.st.PrivacyPolicyVersion), &p); err != nil {
+	p.heartZoneGrant, p.heartZoneKeep = heartZoneGrants(user, d, e.st.ScoringNow().In(loc))
+	var sex *string
+	sex, p.strainSexGrant = strainSexForScore(user, e.st.PrivacyPolicyVersion)
+	if p.strain, err = e.strain(ctx, userID, day, d, strainRHR(p.night.rhr, p.base), float64(user.MaxHR), sex, &p); err != nil {
 		return p, err
 	}
 	// Resting energy only under a consent that names it; persist stores it only while that grant is current.

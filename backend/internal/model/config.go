@@ -14,6 +14,9 @@ const FlagTrainImport = "train.import"
 // server's push kill switch (D416).
 const FlagPushEnabled = "push.enabled"
 
+// FlagConsentGrants pauses health-data consent grants only when the row is explicitly disabled (D432).
+const FlagConsentGrants = "consent.grants"
+
 // FlagSyncGzip tells the app whether to send gzipped sync pages (D430).
 const FlagSyncGzip = "sync.gzip"
 

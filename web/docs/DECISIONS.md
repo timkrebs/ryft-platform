@@ -967,10 +967,28 @@ removal changes (the font script, the licences page, the tests) and asks the own
 tokens; the shell and parts; the landing page still, then its motion; Beta; Science; the documents and Support;
 FAQ, Open in RYFT, Sticker and the 404 page; the switch.
 
-**Open, for the owner before the motion step.** The site's motion tokens come from the app (`--motion-quick`
+**Open, for the owner before the motion step.** (Settled below.) The site's motion tokens come from the app (`--motion-quick`
 250 ms, `--motion-standard` 400 ms, `--motion-slow` 600 ms), while the films use 0.5 to 1.2 s and one easing
 curve (`handover.md` → Open points, 2). Either the app gains these values, or the scroll-driven ranges carry
 the film's timings (a scroll range has no duration; only the load animations in the hero have one).
+
+**Settled in step 5 (2026-12-16, by the lead under the owner's rule D9).**
+1. *The film's values live in one hand-written web file*, `src/styles/direction-motion.css` (durations, distances,
+   the move curve `cubic-bezier(0.16, 1, 0.3, 1)` and ease-out-back), next to `direction-type.css`. The generated
+   `--motion-quick/standard/slow` (250/400/600 ms) keep their job, the transitions of controls. Why: only the
+   hero's load entrances have a duration at all (everything else is scroll-driven, where a duration becomes a
+   length of scroll); squeezing the hero's 1.0–1.4 s into 600 ms would no longer be the film the owner approved
+   (decision 4 above); the app has no token for a web page's entrance, the same reason the web type scale is
+   web-only; and asking the app for tokens it would never use couples two repositories for nothing.
+2. *1 s of film is 200 px of scroll.* The desktop film scrolls about 236 px a second, in stages; 200 keeps every
+   range short enough that nothing waits half-faded on screen, and turns the film's 90 ms stagger into the 18 px
+   the site's existing scroll entrances already use. A range starts where the film starts an element, 100 px
+   inside the window (bars 150 px), plus its stagger.
+3. *No blur.* The film sharpens headline words from a blur; the owner's rule moves only transform and opacity (with
+   `stroke-dashoffset` named for rings and the trend line), so the words rise and fade without it.
+4. *Bars keep their drawn width* and scale from the left over it, so they rest at exactly the step-4 shape.
+5. *Both guards hold the load entrances too*, so an engine without scroll timelines shows a still hero, as the
+   owner's rule asks of every start state.
 
 Would change if the owner drops a step, moves the switch, or the app's Direction design moves (the pin and
 the tokens move together, in their own PR).

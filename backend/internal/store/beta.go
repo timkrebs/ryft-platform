@@ -25,6 +25,9 @@ var ErrInvalidCode = errors.New("invalid or used code")
 // 409 consent_changed; the app shows an error on the consent step and the user agrees again.
 var ErrConsentChanged = errors.New("consent changed since the request read the account")
 
+// ErrConsentGrantsPaused is the operator pause during a privacy policy cutover (D432).
+var ErrConsentGrantsPaused = errors.New("consent grants are temporarily paused")
+
 // currentConsentSQL is the one selection of a user's current consent ($1 the user): the newest unrevoked
 // health_processing grant by granted_at, then id. GrantConsentSeen (under lockApply), the sync's and the recovery
 // writes' recheck (requireGrant), the profile gate (requireProfileConsent) and userColumns' subqueries order the
@@ -126,7 +129,9 @@ func (s *Store) GrantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 
 // GrantConsentSeen is POST /v1/me/consent's grant (D319). seenRev is the account's consent revision the request
 // read with the user row (model.User.ConsentRev; the row is read fresh for every request); policyVersion is the
-// version the serving revision requires, already checked by the handler. Under lockApply:
+// version the serving revision requires, already checked by the handler. The grant checks consent.grants under
+// its shared lock. A paused grant returns ErrConsentGrantsPaused before taking lockApply. An admitted grant
+// takes lockApply and keeps both locks through commit:
 //   - the current consent already is policyVersion: nothing changes (its granted_at stays), nil;
 //   - the revision is still seenRev: a new row, which becomes current, and the revision moves on. This is also the
 //     grant of an older version than the newest after the services rolled back to the revision that requires it:
@@ -139,11 +144,45 @@ func (s *Store) GrantConsentSeen(ctx context.Context, userID uuid.UUID, policyVe
 	return s.grantConsent(ctx, userID, policyVersion, appVersion, seenRev, true)
 }
 
-func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string, seenRev int64, check bool) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
+// afterConsentGrantsCheck runs in tests once an admitted grant holds both the shared pause lock and lockApply.
+var afterConsentGrantsCheck func()
+
+// consentGrantsOpen takes the shared consent-grants lock before lockApply (D432). Its separate flag read under
+// Read Committed sees any PUT or DELETE that committed while the grant waited for the shared lock.
+// Only an explicit enabled=false row pauses; an absent row, an enabled row and any rollout let the grant through.
+// The lock stays held until the transaction ends, so a pause that returned cannot interleave with this grant.
+func consentGrantsOpen(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, lockConsentGrantsShared, model.FlagConsentGrants); err != nil {
+		return err
+	}
+	var paused bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM feature_flags WHERE key=$1 AND NOT enabled)`,
+		model.FlagConsentGrants).Scan(&paused); err != nil {
+		return err
+	}
+	if paused {
+		return ErrConsentGrantsPaused
+	}
+	return nil
+}
+
+func (s *Store) withGrantLocks(ctx context.Context, user uuid.UUID, fn func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if err := consentGrantsOpen(ctx, tx); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, lockApply, user); err != nil {
+			return err
+		}
+		if afterConsentGrantsCheck != nil {
+			afterConsentGrantsCheck()
+		}
+		return fn(tx)
+	})
+}
+
+func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersion string, appVersion *string, seenRev int64, check bool) error {
+	return s.withGrantLocks(ctx, userID, func(tx pgx.Tx) error {
 		cur, err := currentConsent(ctx, tx, userID)
 		if err != nil {
 			return err
@@ -179,40 +218,44 @@ func (s *Store) grantConsent(ctx context.Context, userID uuid.UUID, policyVersio
 // a grant read before this withdrawal is refused (D319).
 func (s *Store) RevokeConsent(ctx context.Context, userID uuid.UUID) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
-			return err
-		}
-		revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
-			WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
-		if err != nil {
-			return err
-		}
-		// D336: the weekly RYFT Age rows and the two per-day heart-zone keys are derived data that a 403 would hide
-		// from the user, so a withdrawal erases them in the same transaction (the two exceptions to "a withdrawal
-		// deletes nothing").
-		if err := eraseRyftAge(ctx, tx, userID); err != nil {
-			return err
-		}
-		for _, query := range []string{
-			`DELETE FROM coach_decisions WHERE user_id=$1`,
-			`DELETE FROM coach_decision_pending WHERE user_id=$1`,
-			`DELETE FROM notifications_sent WHERE user_id=$1 AND category='COACH_GUARDRAIL'`,
-			`DELETE FROM coach_guardrail_periods WHERE user_id=$1`, // the period's state goes with its claim (D380)
-		} {
-			if _, err := tx.Exec(ctx, query, userID); err != nil {
-				return statusStoreError{err}
-			}
-		}
-		if _, err := tx.Exec(ctx, bumpConsentRev, userID); err != nil {
-			return err
-		}
-		// With no grant to update, the withdrawal trigger cannot erase a
-		// legacy draft that survived an earlier withdrawal.
-		if revoked.RowsAffected() == 0 {
-			return eraseRecognition(ctx, tx, userID)
-		}
-		return nil
+		return revokeConsent(ctx, tx, userID)
 	})
+}
+
+func revokeConsent(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error {
+	if _, err := tx.Exec(ctx, lockApply, userID); err != nil {
+		return err
+	}
+	revoked, err := tx.Exec(ctx, `UPDATE consents SET revoked_at = (`+consentEventAtSQL+`)
+		WHERE user_id=$1 AND kind='health_processing' AND revoked_at IS NULL`, userID)
+	if err != nil {
+		return err
+	}
+	// D336: the weekly RYFT Age rows and the two per-day heart-zone keys are derived data that a 403 would hide
+	// from the user, so a withdrawal erases them in the same transaction (the two exceptions to "a withdrawal
+	// deletes nothing").
+	if err := eraseRyftAge(ctx, tx, userID); err != nil {
+		return err
+	}
+	for _, query := range []string{
+		`DELETE FROM coach_decisions WHERE user_id=$1`,
+		`DELETE FROM coach_decision_pending WHERE user_id=$1`,
+		`DELETE FROM notifications_sent WHERE user_id=$1 AND category='COACH_GUARDRAIL'`,
+		`DELETE FROM coach_guardrail_periods WHERE user_id=$1`, // the period's state goes with its claim (D380)
+	} {
+		if _, err := tx.Exec(ctx, query, userID); err != nil {
+			return statusStoreError{err}
+		}
+	}
+	if _, err := tx.Exec(ctx, bumpConsentRev, userID); err != nil {
+		return err
+	}
+	// With no grant to update, the withdrawal trigger cannot erase a
+	// legacy draft that survived an earlier withdrawal.
+	if revoked.RowsAffected() == 0 {
+		return eraseRecognition(ctx, tx, userID)
+	}
+	return nil
 }
 
 // inviteAlphabet has no 0/O, 1/I/L: codes are read aloud and typed on a phone.

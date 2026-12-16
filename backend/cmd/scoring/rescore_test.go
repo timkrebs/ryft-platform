@@ -387,3 +387,60 @@ func TestRescoreRetryAfterTheBaseWriteEndsLikeOneRun(t *testing.T) {
 	}
 	sameLearnedState(t, "retry after the base write", learnedStateOf(t, pool, interrupted), want)
 }
+
+func TestRescore455DaysBoundsOnlyHeartZoneKeys(t *testing.T) {
+	st, engine, user, _ := scoringStoreAndPool(t)
+	ctx := t.Context()
+	loc, err := time.LoadLocation("Europe/Berlin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 9, 23, 45, 0, 0, time.UTC)
+	st.ScoringNow = func() time.Time { return now }
+	today := now.In(loc)
+	tz, birth, maxHR := loc.String(), 1990, 190
+	if _, err := st.UpdateUser(ctx, user, model.UserPatch{TZ: &tz, BirthYear: &birth}, &maxHR); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.GrantConsent(ctx, user, "2026-12-01", nil); err != nil {
+		t.Fatal(err)
+	}
+	var samples []model.Sample
+	for i := range ryftage.RescoreDays {
+		at := today.AddDate(0, 0, -i)
+		for _, t := range []time.Time{at, at.Add(time.Minute)} {
+			samples = append(samples, model.Sample{Type: model.SampleHeartRate, Start: t, End: t, Value: 155, Unit: "count/min", Source: "watch"})
+		}
+	}
+	if _, err := st.UpsertSamples(ctx, user, samples); err != nil {
+		t.Fatal(err)
+	}
+	// Populate just day 401 while it is still day 400. The full job must retain it
+	// while leaving other older dates without a measurement.
+	retained := today.AddDate(0, 0, -401).Format(time.DateOnly)
+	now = now.AddDate(0, 0, -1)
+	if err := engine.ComputeDay(ctx, user, retained); err != nil {
+		t.Fatal(err)
+	}
+	now = now.AddDate(0, 0, 1)
+	chunks := rescoreChunks(today, ryftage.RescoreDays)
+	if err := scoreChunks(ctx, engine, user, chunks); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := st.DailyScores(ctx, user, chunks[0].from, today.Format(time.DateOnly))
+	if err != nil || len(rows) != 455 {
+		t.Fatalf("scored %d days, want 455: %v", len(rows), err)
+	}
+	first := today.AddDate(0, 0, -400).Format(time.DateOnly)
+	for _, row := range rows {
+		if row.Strain == nil || *row.Strain <= 0 {
+			t.Fatalf("missing ordinary Strain on %s", row.Day)
+		}
+		for _, key := range []string{"heart_zone_minutes", "hr_minutes_awake"} {
+			value, present := row.Details[key]
+			if present != (row.Day >= first || row.Day == retained) || present && value == float64(0) {
+				t.Fatalf("%s on %s: %v (present %t)", key, row.Day, value, present)
+			}
+		}
+	}
+}

@@ -5,8 +5,9 @@ import { DirectionFooter, DirectionNav } from '@/components/direction/Shell';
 import { messages } from '@/lib/i18n';
 import { pageMetadata } from '@/lib/metadata';
 import '@/styles/direction-landing.css';
+import '@/styles/direction-motion.css';
 
-// The new landing page, still (web D33 step 4), at /preview until the switch, when it becomes `/`. noindex by
+// The Direction landing page (web D33 steps 4–5), at /preview until the switch, when it becomes `/`. noindex by
 // meta tag like /preview/parts, not in the sitemap or robots.txt, linked from no page outside /preview/. English
 // only (web D27 keeps the home page English). The copy is the site's own with the name in capitals.
 const t = messages('en');
