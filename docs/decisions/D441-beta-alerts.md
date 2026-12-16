@@ -14,6 +14,9 @@
   three notify Cloud Run 5xx responses in 10 minutes. APNs 400 and 410 are excluded. The counter
   extracts only the APNs HTTP status from the existing log line. The alert text excludes
   account and device identifiers, health values and log field substitutions.
+  As with the 5xx policy in D236, Cloud Run's `request_count` excludes requests that never reach
+  a container (for example, when no instance is available), so those pushes stay unacked and
+  sustained failures can surface in the backlog (condition 5) or the instance alert (condition 8).
 - **Instances at the limit (8, warning).** Alert when a service's active instances reach or exceed
   its template's `maxScale` for 15 minutes. Terraform pins the four thresholds, and a test checks
   them against the YAML annotations. Scoring and notify have `maxScale` 1 with CPU throttling, so

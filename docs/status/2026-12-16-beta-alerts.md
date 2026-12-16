@@ -1,6 +1,6 @@
 ## Alerts for the beta (2026-12-16, D441)
 
-- **PR.** `infra: alerts for the beta (D441)`, branch `infra/beta-alerts`, prepared locally.
+- **PR.** #417, `infra: alerts for the beta (D441)`, branch `infra/beta-alerts`.
 - **Done.** The scoring backlog threshold is 300 seconds, and the other event subscriptions stay
   at 900 seconds. Notify failures and sustained active instance limits use both channels.
   The alerting cap is eight, and the two new policies monitor internal work under the stop line.
@@ -10,9 +10,9 @@
   a changed value, a missing annotation and a service missing from the map.
 - **Checked.** `terraform validate` and `terraform test` (99 passed), `make lint`, `go vet`, `go test`
   and `make cloudrun-check` passed locally. `make smoke` runs in CI (no container runtime here).
-- **Open.** The owner's targeted apply below, then OPERATIONS 14b.1 (the test notification reaches the
-  phone). After the apply, check that `ryft_apns_refusals` shows points once notify refuses a push and
-  that the two new policies evaluate without errors (Monitoring → Alerting).
+- **Open.** The owner's targeted apply below, then OPERATIONS 14b.1 (PR docs/beta-ops), where the test
+  notification is sent to the phone. After the apply, check that `ryft_apns_refusals` shows points
+  once notify refuses a push and that the two new policies evaluate without errors (Monitoring → Alerting).
 - **Deploy.** After merge, the owner runs the targeted plan from the repository root.
 
   ```bash
@@ -35,7 +35,35 @@
   ```bash
   terraform -chdir=infra/gcp apply beta-alerts.tfplan
   rm infra/gcp/beta-alerts.tfplan
-  terraform -chdir=infra/gcp output monitoring
+  ```
+
+  Verify the policies and log metric directly in Cloud Monitoring and Cloud Logging. The targeted
+  apply can leave Terraform outputs that depend on untargeted resources stale.
+
+  ```bash
+  gcloud alpha monitoring policies list --project=ryftlab-prod --format='value(displayName)' | sort
+  gcloud logging metrics describe ryft_apns_refusals --project=ryftlab-prod \
+    --format='value(name,labelExtractors)'
+  ```
+
+  With alerting on and the tick running, expect these eight policy names. Under the stop line,
+  expect seven, with `RYFT · Tick missing` absent.
+
+  ```text
+  RYFT · 5xx over 2 % (api, ingest)
+  RYFT · Dead letters held
+  RYFT · Event backlog over 5 minutes (scoring) or 15 minutes (others)
+  RYFT · Instances at the limit
+  RYFT · Notices: feedback, admin access, connections
+  RYFT · Notify failing
+  RYFT · Tick missing
+  RYFT · Uptime check failing
+  ```
+
+  `ryft_apns_refusals` should show only the `status` label extractor. Then run the targeted re-plan
+  and expect "No changes".
+
+  ```bash
   terraform -chdir=infra/gcp plan \
     -target='google_logging_metric.apns_refusals' \
     -target='google_monitoring_alert_policy.promql["notify-failing"]' \
