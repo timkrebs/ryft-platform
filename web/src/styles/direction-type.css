@@ -117,4 +117,19 @@
   --direction-type-label-line: 20px;
   --direction-type-caption-weight: 400;
   --direction-type-caption-line: 18px;
+
+  /*
+   * The landing step (web D33 step 4) sets the rest of what the handover leaves open, for the styles the
+   * landing page uses: H3 and Score line heights, and the weight and tracking of the H2 on dark and of the
+   * call to action (the nearest drawn style, H2: 600, −2.5 %). H3 is 1.2 times its size, Score has 1:1 as
+   * the drawn number does.
+   */
+  --direction-type-h3-line: 34px;
+  --direction-type-h3-line-mobile: 30px;
+  --direction-type-score-line: 72px;
+  --direction-type-score-line-mobile: 72px;
+  --direction-type-h2-dark-weight: 600;
+  --direction-type-h2-dark-tracking: -0.025em;
+  --direction-type-cta-weight: 600;
+  --direction-type-cta-tracking: -0.025em;
 }

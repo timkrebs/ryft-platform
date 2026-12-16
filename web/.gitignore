@@ -14,6 +14,8 @@ src/fonts/FFL.txt
 # generated at build time (firebase.json carries the build's script hashes)
 src/generated/
 firebase.json
+# the Direction app pictures (prebuild: scripts/direction-images.mjs from docs/work/2026-12-15-direction-web/images)
+/public/direction/
 /firebase.docs.json
 
 # firebase-tools: the deploy's cache and the emulators' logs

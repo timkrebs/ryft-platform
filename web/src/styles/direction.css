@@ -736,13 +736,18 @@
   margin-top: 4px;
 }
 
+/*
+ * From 960px the link groups get their 220 each (700 with the gaps) and the wordmark column the rest: 500 at
+ * 1200 content width, where the design draws them, and nothing squeezed in between (the groups never shrink
+ * below the room their links need). The legal lines wrap instead of sharing columns.
+ */
 @media (min-width: 960px) {
   .dx-footer-top {
-    grid-template-columns: minmax(120px, 500px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 700px);
   }
 
   .dx-footer-groups {
-    grid-template-columns: repeat(2, minmax(0, 220px)) minmax(0, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 220px));
     gap: 16px;
   }
 
@@ -752,17 +757,15 @@
   }
 
   .dx-footer-legal {
-    grid-template-columns: minmax(120px, 500px) minmax(0, 1fr) auto;
-    gap: 16px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 4px 32px;
     margin-top: 64px;
   }
 
   .dx-footer-legal p:first-child {
     order: 0;
     margin-top: 0;
-  }
-
-  .dx-footer-legal p:last-child {
-    text-align: right;
   }
 }

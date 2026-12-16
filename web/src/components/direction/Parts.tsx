@@ -29,10 +29,21 @@ export function Button({ href, children, variant = 'primary', small, arrow }: Bu
 
 export type DotColor = 'volt' | 'recovery' | 'sleep' | 'strain';
 
-/** A small pill; the optional dot is a mark (never text) and says nothing the label does not. */
-export function Pill({ children, dot }: { children: ReactNode; dot?: DotColor }) {
+/**
+ * A small pill; the optional dot is a mark (never text) and says nothing the label does not. `dark` is the
+ * Carbon pill on a Volt card.
+ */
+export function Pill({
+  children,
+  dot,
+  tone,
+}: {
+  children: ReactNode;
+  dot?: DotColor;
+  tone?: 'default' | 'dark';
+}) {
   return (
-    <span className="dx-pill">
+    <span className={cx('dx-pill', tone === 'dark' && 'dx-pill-dark')}>
       {dot && <span className={cx('dx-dot', `dx-dot-${dot}`)} aria-hidden="true" />}
       {children}
     </span>
