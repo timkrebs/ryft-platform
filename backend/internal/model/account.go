@@ -88,12 +88,10 @@ const (
 // FlagSyncFitnessTypes controls access to the additional Fitness sample types.
 const FlagSyncFitnessTypes = "sync.fitness_types"
 
-// The 2026-12-17 draft was narrowed for the beta's scope before publication (D433).
-// It is absent from web/content/legal/privacy-versions.json. In cmd/api/beta.go,
-// postConsent refuses a version other than the one in force before GrantConsentSeen,
-// so removing this unpublished draft from a naming list revokes no grant.
+// The 2026-12-17 privacy text was narrowed to the beta's scope before publication
+// (D433) and is in force with D440. The naming lists below match that text.
 
-// Training file import is described from October 26 until the narrowed beta draft.
+// Training file import is described from October 26 until the narrowed beta text.
 const trainImportPolicyVersions = "2026-10-26 2026-11-26 2026-11-28 2026-12-01 2026-12-08"
 
 // NamesTrainImport reports whether the policy covers imports from training export files.
@@ -166,7 +164,7 @@ func NamesProfileBody(version string) bool {
 }
 
 // Space-separated policy versions whose text names athlete status (D332).
-// The draft retains athlete status in the narrower beta scope (D421, D433).
+// The 2026-12-17 text retains athlete status in the narrower beta scope (D433, D440).
 // Every later privacy policy PR must add its version here too: a missing version
 // closes the status gate for every account consenting to it.
 const athleteStatusPolicyVersions = "2026-12-17"
@@ -228,7 +226,7 @@ func NamesRyftAge(version string) bool {
 }
 
 // Space-separated policy versions whose text names sex among the inputs to Strain (the heart-rate weighting and the
-// rated-workout load), a purpose of its own under Art. 9(2)(a). The draft retains this use (D433).
+// rated-workout load), a purpose of its own under Art. 9(2)(a). The 2026-12-17 text retains this use (D433, D440).
 // Add each later naming version with its text: a missing version
 // scores Strain at the midpoint for every account consenting to it (D310).
 const sexInStrainPolicyVersions = "2026-12-17"

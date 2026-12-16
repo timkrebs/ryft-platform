@@ -4744,6 +4744,41 @@ page back to a draft. Publish a new version instead.
 Every tester consents again before the next sync; the access lines' `code="consent_required"`
 (Logs Explorer, as in **GCP → The beta gate: warn, then on**) show who has not yet.
 
+**Going live with privacy 2026-12-17, the beta-scope text (D440).** In this order:
+
+1. Merge PR #364 (the `consent.grants` pause) and let its `deploy.yml` run finish green. Then merge PR #365
+   (heart-zone minutes only within the disclosed 400 days; the Strain sex rechecked at write) and let its
+   run finish. #366, #367 and #363 are not on this path.
+2. Pause grants: `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":false,"rollout_pct":100}'`
+   (`POST /v1/me/consent` then answers `503`, `Retry-After: 60`; withdrawals are never paused). Reason: the
+   site ships before api and ingest roll, and the app opens `/privacy` whatever version the API names.
+3. After 01:00 Berlin time on 17 December 2026 (the page's `effective` date; the Sentry gate compares it with
+   the UTC date): `scripts/sql/consent_smoke_account.sql` (**Forward**) with `2026-12-17` in the production
+   Supabase SQL editor as `postgres`; expect one current grant for that version.
+4. Merge the D440 PR with nothing merged in between. The `site` job ships `/privacy` = 2026-12-17; with
+   Sentry on, `deploy` waits for it and then rolls the services with `PRIVACY_POLICY_VERSION=2026-12-17`.
+5. Keep grants paused until both jobs of that run succeeded, then check:
+   `curl -s https://ryftlab.de/privacy | grep -o 'Version 2026-12-1[0-9]' | head -1`,
+   `curl -s "$API/v1/config" -H "Authorization: Bearer $TOKEN" | jq -r .privacy_policy_version`, and for `api` and
+   `ingest` that every revision with traffic serves the version (`gcloud run services describe <svc>
+   --region=europe-west1 --project=ryftlab-prod --format=json | jq '.status.traffic'`, then the revision's
+   `PRIVACY_POLICY_VERSION`). All three say `2026-12-17` → reopen:
+   `adm -X PUT "$API/v1/admin/flags/consent.grants" -d '{"enabled":true,"rollout_pct":100}'`. A failed or
+   rolled-back run keeps grants paused (PR #364's runbook, step 7).
+6. Consent in the app (the sheet opens at the next start), then `make smoke-prod`.
+7. Rescore every account (**Rescoring → Every account on GCP**): a grant starts no rescore, and sex counts in
+   Strain only from a 2026-12-17 grant (D310), so stored Strain stays at the midpoint until then. Run it again
+   later for late consents.
+8. The check-in: `python3 -I scripts/beta_flags.py --policy-in-force 2026-12-17`, then the same with `--apply`
+   (**The beta's flags**).
+
+What 2026-12-17 opens and closes: the naming lists in `backend/internal/model` (pinned by
+`policy_in_force_test.go`). Named: profile body, athlete status (stored statuses; setting one stays behind
+`today.recommendation`), RYFT Age and the heart-zone minutes, sex in Strain; the check-in and RPE need a
+current grant only. Not named, so closed for a 2026-12-17 grant: training import, the food diary, hydration,
+meal photos, direct connections, the coach brief, the decision log, the nutrition pilot and sex in coaching.
+Data stored under 2026-12-08 stays; reads, exports and every `DELETE` keep working.
+
 **The gates and their modes** (D87). Two checks, each `off`, `warn` or `on`: `BETA_GATE` in
 `deploy/run/config.env` (a PR, **GCP → The beta gate: warn, then on**); `CONSENT_ENFORCE` is not set
 there, so the services' default, `on`, holds:

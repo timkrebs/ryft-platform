@@ -86,17 +86,20 @@ describe('legal content', () => {
     );
   });
 
-  it('keeps the English privacy alias on 2026-12-08 while 2026-12-17 is a draft', async () => {
-    expect((await loadLegal('en', 'privacy')).data).toMatchObject({
+  // D440: English 2026-12-17 (the beta-scope text) is in force from 17 December 2026; German stays a draft.
+  it('serves the published English 2026-12-17 policy and keeps the German one a draft', async () => {
+    const published = { version: '2026-12-17', status: 'published', effective: '2026-12-17' };
+    expect((await loadLegal('en', 'privacy')).data).toMatchObject(published);
+    expect((await loadLegal('en', 'privacy', published.version)).data).toMatchObject(published);
+    expect((await loadLegal('en', 'privacy', '2026-12-08')).data).toMatchObject({
       version: '2026-12-08',
       status: 'published',
     });
-    expect((await loadLegal('en', 'privacy', '2026-12-17')).data).toMatchObject({
-      version: '2026-12-17',
+    expect((await loadLegal('de', 'privacy')).data).toMatchObject({
+      version: published.version,
       status: 'draft',
       effective: null,
     });
-    expect((await loadLegal('de', 'privacy')).data).toMatchObject({ version: '2026-12-17', status: 'draft' });
   });
 
   it.each(locales)('keeps the core beta scope in the %s draft', (locale) => {
@@ -144,8 +147,9 @@ describe('legal content', () => {
     });
 
     // Terms: only the newest English version. Privacy: the version in force (the newest published
-    // English page) and any newer English draft (web D29), never an older one.
-    it('translate only the current English version of privacy and terms, or a newer privacy draft', () => {
+    // English page) and any newer English draft (web D29). A translation of an older privacy version
+    // stays only as the unpublished draft it was (D440: existing version pages remain).
+    it('translate privacy at the version in force or a newer draft; an older one stays an unpublished draft', () => {
       const published = (f: string) =>
         matter(readFileSync(join(LEGAL, 'en', f), 'utf8')).data.status === 'published';
       for (const doc of ['privacy', 'terms']) {
@@ -154,8 +158,14 @@ describe('legal content', () => {
         const current = doc === 'privacy' ? versions.filter(published).at(-1) : versions.at(-1);
         for (const f of files('de').filter((g) => g.startsWith(`${doc}/`))) {
           expect(versions, `de/${f} has no English page`).toContain(f);
-          expect(f >= `${current}`, `de/${f} is older than ${current}`).toBe(true);
-          if (f !== current) expect(published(f), `de/${f} is newer: English must be a draft`).toBe(false);
+          if (f < `${current}`) {
+            expect(doc, `de/${f} is older than ${current}`).toBe('privacy');
+            expect(read('de', f).data, `de/${f} is older than ${current}`).toMatchObject({
+              status: 'draft',
+              effective: null,
+            });
+          }
+          if (f > `${current}`) expect(published(f), `de/${f} is newer: English must be a draft`).toBe(false);
         }
       }
     });

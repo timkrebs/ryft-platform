@@ -179,7 +179,7 @@ Contract checks, implementation checks and counsel's legal judgments stay open w
 | U11 | Open. Trace, auth and support retention and mailbox access. The earlier PostHog facts remain disclosed in §§6–8. |
 | U12 | Open. Support response-time decision. |
 | U13 | Open. App notification of amended terms. |
-| U14 | Open for the publish change. 2026-12-17 does not move the connection cutoff. |
+| U14 | Answered at publication (D440): the cutoff stays 2026-12-01. 2026-12-17 names no direct connection, so ingest refuses every push while it is in force. |
 | U15 | Answered by disclosure in 2026-12-17 §§2, 4c–4e for the planned beta features and the separate note consent. Counsel's C2 questions, advance disclosure and language for Art. 9 consent remain open. |
 | P1 | Open. Support export steps. |
 | P2 | Open. Screenshot alt text. |

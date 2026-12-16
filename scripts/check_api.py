@@ -6,7 +6,7 @@ on the first broken promise.
 
   API_URL=http://localhost:8082 API_KEY=... check_api.py YYYY-MM-DD(today)
 """
-import json, os, sys, time, urllib.error, urllib.request, uuid
+import json, os, re, sys, time, urllib.error, urllib.request, uuid
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -14,7 +14,8 @@ API = os.environ.get("API_URL", "http://localhost:8082")
 INGEST = os.environ.get("INGEST_URL", "http://localhost:8081")
 KEY = os.environ.get("API_KEY", "dev-api-key-change-me")
 TODAY = sys.argv[1]  # the last synthetic day: UTC's date (scripts/lib/smoke_days.py)
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib"))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "lib"))
 from smoke_days import user_today  # noqa: E402
 
 
@@ -864,9 +865,16 @@ else:
 raw("DELETE", "/v1/me", key=KEY_R)
 
 # ---- hydration sticker, replay and erasure (D390) ------------------------------
-# The privacy versions that name hydration: keep equal to hydrationPolicyVersions in
-# backend/internal/model/hydration.go (D396).
-HYDRATION_POLICIES = {"2026-12-08"}
+def policy_versions(filename, constant):
+    path = os.path.join(HERE, "..", "backend", "internal", "model", filename)
+    with open(path, encoding="utf-8") as source:
+        match = re.search(rf'^const {constant} = "([^"]*)"$', source.read(), re.M)
+    if match is None:
+        fail(f"cannot read {constant} from backend/internal/model/{filename}")
+    return set(match.group(1).split())
+
+
+HYDRATION_POLICIES = policy_versions("hydration.go", "hydrationPolicyVersions")
 
 
 class SkipHydration(Exception):
@@ -956,6 +964,13 @@ ok(f"workout across midnight: {sum(wk['zone_min'])} zone minutes of 80, strain {
 # import's own rate budget is 5, then one every 5 s); the days are scored; no SESSION_SCORED
 # or PR push follows (notify's counters), only the silent refresh. Before the Train checks
 # below, so that no completed session's push lands in the window.
+TRAIN_IMPORT_POLICIES = policy_versions("account.go", "trainImportPolicyVersions")
+
+
+class SkipTrainImport(Exception):
+    """The policy in force does not name training import: only the refusal is checked."""
+
+
 def metric_sum(prefixes):
     """The sum of notify's series that start with one of prefixes; None without its /metrics."""
     if not METRICS:
@@ -992,6 +1007,11 @@ if os.environ.get("AUTH_MODE", "apikey") == "apikey" and ADMIN:
         consent(KEY_I)
         consent(KEY_J)
         status, _, body = raw("POST", "/v1/train/import", empty, key=KEY_I)
+        if POLICY not in TRAIN_IMPORT_POLICIES:
+            check(status == 403 and isinstance(body, dict) and body.get("code") == "consent_required",
+                  f"training import under policy {POLICY}: {status}, want 403 consent_required")
+            ok(f"training import refused under policy {POLICY}, which does not name it (D433, D440)")
+            raise SkipTrainImport
         check(status == 403 and body.get("code") == "import_not_enabled" and body.get("request_id"),
               f"an import while train.import is off for the account: {status} {body}")
         status, _, f = raw("PUT", "/v1/admin/flags/train.import",
@@ -1128,6 +1148,8 @@ if os.environ.get("AUTH_MODE", "apikey") == "apikey" and ADMIN:
             ok("training import: no SESSION_SCORED or PR push, the silent refresh only")
         else:
             print("- import pushes not checked (needs NOTIFY_METRICS_URL)")
+    except SkipTrainImport:
+        pass
     finally:
         # Also after a failed check (fail() exits through here): the flag as it was, the accounts gone.
         if flag0 is None:
