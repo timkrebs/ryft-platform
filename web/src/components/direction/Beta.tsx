@@ -11,7 +11,8 @@ import { Button, Card, CardTitle, IconTile, PageHeader, TableCard } from './Part
 import { DirectionFooter, DirectionNav } from './Shell';
 
 /** The TestFlight link when the beta is open and the link exists; otherwise null (the before state). */
-const joinLink = (open: boolean, testflightUrl: string | null) => (open && testflightUrl ? testflightUrl : null);
+const joinLink = (open: boolean, testflightUrl: string | null) =>
+  open && testflightUrl ? testflightUrl : null;
 
 export function directionBetaMetadata(locale: Locale, open: boolean, testflightUrl: string | null): Metadata {
   const t = messages(locale).beta;
