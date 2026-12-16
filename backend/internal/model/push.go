@@ -18,6 +18,10 @@ const (
 	NotifySyncStale     = "SYNC_STALE"
 )
 
+// NotifyActivityScored is the alert for one scored HealthKit or provider workout (D435). It is not a
+// preference of its own: the SESSION_SCORED toggle ("workouts") gates it, so NotifyCategories is unchanged.
+const NotifyActivityScored = "ACTIVITY_SCORED"
+
 // NotifyCoachGuardrail is the coach plan change notification category.
 const NotifyCoachGuardrail = "COACH_GUARDRAIL"
 

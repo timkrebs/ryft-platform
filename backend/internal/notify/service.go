@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +30,10 @@ type Store interface {
 	MorningScore(ctx context.Context, userID uuid.UUID, day string) (store.Morning, error)
 	SessionNotice(ctx context.Context, userID, sessionID uuid.UUID) (store.SessionNotice, error)
 	StaleCandidates(ctx context.Context, now time.Time) ([]store.Recipient, error)
+	HoldHealthPushBinding(ctx context.Context, userID uuid.UUID, token model.PushToken) (func(), error)
+	ClaimActivity(ctx context.Context, userID uuid.UUID, day string, workout uuid.UUID) (bool, error)
+	NoNightCandidates(ctx context.Context, now time.Time) ([]store.NoNightCandidate, error)
+	ScoredActivities(ctx context.Context, userID uuid.UUID, since time.Time) ([]store.ScoredActivity, error)
 	ClaimNotification(ctx context.Context, userID uuid.UUID, day, category string) (bool, error)
 	ReleaseNotification(ctx context.Context, userID uuid.UUID, day, category string) error
 	NotificationSent(ctx context.Context, userID uuid.UUID, day, category string, devices int) error
@@ -88,6 +93,10 @@ const (
 	// one that ended longer ago (an offline queue replayed days later) is
 	// scored, not announced.
 	SessionFresh = 12 * time.Hour
+	// NoNightFromHour is the first local hour (inclusive) the morning check sends MORNING_SCORE for a
+	// day without a night (D435): the 10:00 ceiling at which a day turns final (docs/API.md → Push), so a
+	// night that is still syncing in the early morning gets its own alert first. StaleToHour ends it.
+	NoNightFromHour = 10
 	// PushBindingRetryAfter is the wait-box delay for a delivery that could not get a binding slot.
 	PushBindingRetryAfter = time.Minute
 )
@@ -98,9 +107,19 @@ func count(category, result string) {
 	metrics.PushNotifications.WithLabelValues(categoryLabel(category), result).Inc()
 }
 
+// carriesHealthData is a push whose text or category discloses health data: a morning score (or the day
+// without a night) and a scored workout's strain. Each of its sends, and each resend, requires the
+// health_processing consent in force at that moment (store.HoldHealthPushBinding, D435).
+func carriesHealthData(category string) bool {
+	return category == model.NotifyMorningScore || strings.HasPrefix(category, model.NotifyActivityScored)
+}
+
 func categoryLabel(category string) string {
 	if category == model.NotifyCoachGuardrail {
 		return "coach"
+	}
+	if strings.HasPrefix(category, model.NotifyActivityScored) {
+		return model.NotifyActivityScored // the claim names the workout; the label and the log line do not
 	}
 	return category
 }
@@ -343,7 +362,7 @@ func (s *Service) deliverClaimed(ctx context.Context, r *store.Recipient, catego
 	}
 	count(category, result)
 	if category != model.NotifyCoachGuardrail { // a guardrail push is counted, never logged next to a user (D361)
-		s.Log.InfoContext(ctx, "push", "category", category, "day", day, "devices", accepted, "of", len(r.Tokens))
+		s.Log.InfoContext(ctx, "push", "category", categoryLabel(category), "day", day, "devices", accepted, "of", len(r.Tokens))
 	}
 	return nil
 }
@@ -408,8 +427,16 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 			if pushErr != nil {
 				return pushErr
 			}
+			hold := s.St.HoldPushBinding
+			if carriesHealthData(category) {
+				hold = s.St.HoldHealthPushBinding // the consent in force at the write, under the withdrawal's lock
+			}
 			var err error
-			release, err = s.St.HoldPushBinding(ctx, r.ID, t)
+			release, err = hold(ctx, r.ID, t)
+			if errors.Is(err, store.ErrConsentRequired) {
+				count(category, "consent")
+				return err // sendAll stops the delivery and leaves the claim: a later grant does not replay it
+			}
 			return pushBindingError(err)
 		}
 		var beforeWrite func(context.Context) (func(), error)
@@ -515,7 +542,7 @@ func (s *Service) sendAll(ctx context.Context, r *store.Recipient, category, pus
 					lastErr = errors.New("APNs could not take the coach push")
 				}
 			} else {
-				s.Log.WarnContext(ctx, "apns refused", "category", category, "status", res.Status, "reason", res.Reason, "device_id", t.DeviceID)
+				s.Log.WarnContext(ctx, "apns refused", "category", categoryLabel(category), "status", res.Status, "reason", res.Reason, "device_id", t.DeviceID)
 				if retryServerErrors && (res.Status == http.StatusTooManyRequests || res.Status >= http.StatusInternalServerError) && lastErr == nil {
 					lastErr = errRefreshAPNsUnavailable
 				}
@@ -581,7 +608,7 @@ type writeGate struct {
 func (s *Service) bindingSkipped(ctx context.Context, category string, t model.PushToken, err error) bool {
 	if errors.Is(err, errBindingChanged) {
 		if category != model.NotifyCoachGuardrail { // the guardrail leaves no line next to a user (D361)
-			s.Log.InfoContext(ctx, "push binding changed", "category", category, "device_id", t.DeviceID)
+			s.Log.InfoContext(ctx, "push binding changed", "category", categoryLabel(category), "device_id", t.DeviceID)
 		}
 		return true
 	}
@@ -650,11 +677,170 @@ func (s *Service) refreshed(user uuid.UUID, now time.Time, provider bool) bool {
 	return false
 }
 
-// refresh sends a silent push after scoring finishes the ingested event's days.
+// refresh is what follows scoring an ingested event's days: the silent push, then
+// ACTIVITY_SCORED for the workouts the event scored (D435). A retry of the event
+// meets the silent push's window and the activities' claims, so neither repeats.
+func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
+	silentErr := s.silentRefresh(ctx, ev)
+	activityErr := s.activities(ctx, ev)
+	for _, err := range []error{activityErr, silentErr} {
+		if _, deferred := events.Deferred(err); deferred {
+			return err
+		}
+	}
+	return errors.Join(silentErr, activityErr)
+}
+
+// activities sends one ACTIVITY_SCORED per scored workout, once (D435). Only a sync's or a direct
+// connection record's event announces: an import or a disconnect is history. A workout that ended
+// more than SessionFresh ago is scored, not announced, as for a session. Each workout has its own
+// claim in notifications_sent (store.ActivityClaim), taken before the send. The SESSION_SCORED
+// preference gates it. A muted or quiet-hours workout is settled with a claim and no send, so it is
+// not announced later, as a session in quiet hours is not.
+func (s *Service) activities(ctx context.Context, ev model.RefreshEvent) error {
+	if ev.Reason != model.ReasonSync && ev.Reason != model.ReasonConnect {
+		return nil
+	}
+	if s.apns == nil {
+		return nil
+	}
+	now := s.Now()
+	list, err := s.St.ScoredActivities(ctx, ev.UserID, now.Add(-SessionFresh))
+	if err != nil || len(list) == 0 {
+		return err
+	}
+	r, ok, err := s.recipient(ctx, ev.UserID, model.NotifyActivityScored)
+	if !ok {
+		return err
+	}
+	settle := ""
+	if !Allowed(r.Prefs, model.NotifySessionScored) {
+		settle = "muted"
+	} else if _, quiet := QuietUntil(r.Prefs, now.In(r.Loc)); quiet {
+		settle = "quiet"
+	}
+	var errs []error
+	for _, a := range list {
+		if len(r.Tokens) == 0 {
+			// Every device's binding changed since the read (a renewed registration, another account's
+			// sign-in): the rest stay unclaimed for the next event's fresh read, not settled with no send.
+			break
+		}
+		day, claim := a.StartAt.In(r.Loc).Format(dayLayout), store.ActivityClaim(a.ID)
+		// The claim re-checks, under the lock the fold and duplicate writers take, that this workout is still
+		// the kept copy and that nothing in its chain is claimed: one activity, one claim, in any order.
+		claimed, err := s.St.ClaimActivity(ctx, r.ID, day, a.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !claimed {
+			count(model.NotifyActivityScored, "duplicate")
+			continue
+		}
+		if settle != "" {
+			count(model.NotifyActivityScored, settle)
+			continue
+		}
+		strain := a.Strain
+		err = s.deliverClaimed(ctx, &r, claim, day, apns.PushAlert, nil, func(lang string) ([]byte, string, time.Time) {
+			m := Activity(day, strain, now, lang)
+			return m.Payload(), m.Category + "-" + a.ID.String()[:8], m.Expiration()
+		})
+		if _, deferred := events.Deferred(err); deferred {
+			return err // the wait box brings the event back; the claims already settled stay
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if len(r.Tokens) == 0 {
+			// No device is left (a device that took the push stays in r.Tokens), so nobody was alerted:
+			// the claim goes back and the next event, with the renewed binding, sends it.
+			if err := s.St.ReleaseNotification(ctx, r.ID, day, claim); err != nil {
+				s.pushError(ctx, model.NotifyActivityScored, "release claim", err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// CheckMorning sends the morning notification of a day without a night (D434, D435): MORNING_SCORE
+// with NoNight, once per local day, from NoNightFromHour to StaleToHour local, outside quiet hours
+// (a later tick sends it once they end), under the MORNING_SCORE claim the morning event uses, so
+// the day gets one morning alert either way. If the night arrived between the read and the claim,
+// it sends the scored morning instead. It does nothing without APNs, and stops between two users
+// when ctx ends.
+func (s *Service) CheckMorning(ctx context.Context) error {
+	if s.apns == nil {
+		return nil
+	}
+	now := s.Now()
+	cands, err := s.St.NoNightCandidates(ctx, now)
+	if err != nil {
+		return err
+	}
+	for _, c := range cands {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		local := now.In(c.Loc)
+		if local.Format(dayLayout) != c.Day || local.Hour() < NoNightFromHour || local.Hour() >= StaleToHour ||
+			len(c.Tokens) == 0 || !Allowed(c.Prefs, model.NotifyMorningScore) {
+			continue
+		}
+		if _, quiet := QuietUntil(c.Prefs, local); quiet {
+			continue
+		}
+		f := logx.Fields{}
+		if old := logx.FieldsFrom(ctx); old != nil {
+			f = *old
+		}
+		f.UserID = c.ID.String()
+		uctx := logx.WithFields(ctx, &f)
+		if err := s.noNight(uctx, &c.Recipient, c.Day); err != nil && !errors.Is(err, errPushFlagRead) &&
+			!errors.Is(err, errPushBindingDeferred) {
+			// Only a day without a night gets here: the line names no account (second Codex review on #386).
+			s.Log.ErrorContext(logx.WithoutFields(ctx), "morning check", "err", err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) noNight(ctx context.Context, r *store.Recipient, day string) error {
+	claimed, err := s.St.ClaimNotification(ctx, r.ID, day, model.NotifyMorningScore)
+	if err != nil {
+		return err
+	}
+	if !claimed {
+		count(model.NotifyMorningScore, "duplicate")
+		return nil
+	}
+	score, err := s.St.MorningScore(ctx, r.ID, day) // the score as it is at send time
+	if err != nil {
+		if rerr := s.St.ReleaseNotification(ctx, r.ID, day, model.NotifyMorningScore); rerr != nil {
+			s.pushError(ctx, model.NotifyMorningScore, "release claim", rerr)
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			count(model.NotifyMorningScore, "stale")
+			return nil
+		}
+		return err
+	}
+	return s.deliverClaimed(ctx, r, model.NotifyMorningScore, day, apns.PushAlert, nil, func(lang string) ([]byte, string, time.Time) {
+		m := NoNight(day, r.Loc)
+		if score.Recovery != nil {
+			m = Morning(day, *score.Recovery, score.Readiness, score.State, r.Loc, lang, false)
+		}
+		return m.Payload(), m.Category + "-" + day, m.Expiration()
+	})
+}
+
+// silentRefresh sends a silent push after scoring finishes the ingested event's days.
 // Connect and disconnect use the provider window and check both windows. Sync,
 // import and other reasons check only the user window, shared with the morning
 // refresh. APNs collapses these pushes per day.
-func (s *Service) refresh(ctx context.Context, ev model.RefreshEvent) error {
+func (s *Service) silentRefresh(ctx context.Context, ev model.RefreshEvent) error {
 	if s.apns == nil {
 		count(Refresh, "unconfigured")
 		return nil

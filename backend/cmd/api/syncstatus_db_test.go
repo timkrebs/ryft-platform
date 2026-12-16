@@ -71,7 +71,7 @@ func (s *syncRig) status(u uuid.UUID) model.SyncStatus {
 	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
 		s.t.Fatalf("%v: %s", err, w.Body)
 	}
-	for _, k := range []string{"gate", "sources", "freshness", "scores_pending_since", "pending_days"} {
+	for _, k := range []string{"gate", "sources", "freshness", "scores_pending_since", "pending_days", "import_coverage"} {
 		if _, ok := raw[k]; !ok {
 			s.t.Fatalf("no %q in %s", k, w.Body)
 		}
@@ -79,6 +79,17 @@ func (s *syncRig) status(u uuid.UUID) model.SyncStatus {
 	for _, k := range []string{"sources", "pending_days"} {
 		if string(raw[k]) == "null" {
 			s.t.Fatalf("%s is null: %s", k, w.Body)
+		}
+	}
+	if string(raw["import_coverage"]) != "null" {
+		var coverage map[string]json.RawMessage
+		if err := json.Unmarshal(raw["import_coverage"], &coverage); err != nil {
+			s.t.Fatal(err)
+		}
+		for _, k := range []string{"from", "to", "sleep_nights", "workouts", "heart_rate_days", "complete"} {
+			if _, ok := coverage[k]; !ok {
+				s.t.Fatalf("no %q in import_coverage: %s", k, raw["import_coverage"])
+			}
 		}
 	}
 	var src []map[string]json.RawMessage

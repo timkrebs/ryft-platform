@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -91,37 +92,43 @@ type syncCache struct {
 }
 
 type syncEntry struct {
-	at     time.Time
-	status model.SyncStatus
+	at                  time.Time
+	status              model.SyncStatus
+	consentBlocks       bool
+	uploadConsentBlocks bool
 }
 
 var syncStatuses = &syncCache{entries: map[uuid.UUID]syncEntry{}}
 
-func (c *syncCache) get(id uuid.UUID, now time.Time) (model.SyncStatus, bool) {
+func (c *syncCache) get(id uuid.UUID, now time.Time, consentBlocks, uploadConsentBlocks bool) (model.SyncStatus, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[id]
-	return e.status, ok && now.Sub(e.at) < syncCacheFor
+	return e.status, ok && e.consentBlocks == consentBlocks && e.uploadConsentBlocks == uploadConsentBlocks &&
+		now.Sub(e.at) < syncCacheFor
 }
 
-func (c *syncCache) put(id uuid.UUID, now time.Time, s model.SyncStatus) {
+func (c *syncCache) put(id uuid.UUID, e syncEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(c.entries) > 10_000 {
 		clear(c.entries)
 	}
-	c.entries[id] = syncEntry{at: now, status: s}
+	c.entries[id] = e
 }
 
 // syncStatus is GET /v1/me/sync (D91).
 func (h *handler) syncStatus(w http.ResponseWriter, r *http.Request) {
 	u := userOf(r)
 	now := time.Now()
-	if s, ok := syncStatuses.get(u.ID, now); ok {
+	// Auth reads consent on every request. The cached answer carries both scoring and upload status.
+	consentBlocks := h.importConsentBlocks(u)
+	uploadConsentBlocks := h.beta.Consent == config.ModeOn && !gate.Consented(h.beta, u)
+	if s, ok := syncStatuses.get(u.ID, now, consentBlocks, uploadConsentBlocks); ok {
 		httpx.WriteJSON(w, 200, s)
 		return
 	}
-	today, _, err := h.localToday(r)
+	today, loc, err := h.localToday(r)
 	if err != nil {
 		httpx.Fail(w, r, err)
 		return
@@ -142,6 +149,16 @@ func (h *handler) syncStatus(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, r, err)
 		return
 	}
+	var importCoverage *model.ImportCoverage
+	if st.LastSyncAt != nil {
+		coverage, err := h.st.ImportCoverageOf(ctx, u.ID, loc, today)
+		if err != nil {
+			httpx.Fail(w, r, err)
+			return
+		}
+		coverage.Complete = importComplete(st, sources, consentBlocks)
+		importCoverage = &coverage
+	}
 	pending, since := syncFreshness(st.Queued, today, now)
 	if srcSince != nil {
 		pending = true
@@ -159,9 +176,20 @@ func (h *handler) syncStatus(w http.ResponseWriter, r *http.Request) {
 		Today: model.TodayState{Day: today, State: todayState(st, today, now), ScoredAt: utc(st.TodayScoredAt),
 			ModelVersion: scoring.ModelVersion},
 		PendingDays: st.Pending, ExpectedWithinSec: expected, ResyncRequestedAt: utc(st.ResyncAt),
-		Sources: sources, Freshness: freshness, ScoresPendingSince: since}
-	syncStatuses.put(u.ID, now, s)
+		Sources: sources, Freshness: freshness, ScoresPendingSince: since, ImportCoverage: importCoverage}
+	syncStatuses.put(u.ID, syncEntry{at: now, status: s, consentBlocks: consentBlocks, uploadConsentBlocks: uploadConsentBlocks})
 	httpx.WriteJSON(w, 200, s)
+}
+
+// importConsentBlocks mirrors scoring.Engine.Admits: any unrevoked grant admits scoring (D301).
+func (h *handler) importConsentBlocks(u model.User) bool {
+	return h.beta.Consent == config.ModeOn && u.Consent == nil
+}
+
+func importComplete(st store.SyncState, sources []model.SyncSource, consentBlocks bool) bool {
+	return !consentBlocks && len(st.Pending) == 0 && !slices.ContainsFunc(sources, func(source model.SyncSource) bool {
+		return source.Status == model.SyncSourcePending
+	})
 }
 
 // Window of the sync status's pending days (D297): scoring a past day rescores the 30 calendar days after it (the

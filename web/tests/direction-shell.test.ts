@@ -315,7 +315,8 @@ function* files(dir: string): Generator<string> {
 describe.skipIf(!built)('the built /preview/parts', () => {
   const page = () => readFileSync(join(OUT, 'preview', 'parts.html'), 'utf8');
   const html = built ? [...files(OUT)].filter((f) => f.endsWith('.html')) : [];
-  const others = () => html.filter((f) => !relative(OUT, f).startsWith('preview/'));
+  // Every page that is not a preview page (`preview.html`, the landing page, and `preview/…`).
+  const others = () => html.filter((f) => !/^preview[./]/.test(relative(OUT, f)));
 
   it('is noindex by meta tag, English, with the skip link, one h1 and the wordmark named RYFT', () => {
     const p = page();

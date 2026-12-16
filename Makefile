@@ -224,6 +224,12 @@ web-hosting: web-build
 web-tokens:
 	cd web && npm run tokens
 
+# The Direction landing page's app pictures: AVIF and WebP in web/public/direction/ from the owner's exports in
+# web/docs/work/2026-12-15-direction-web/images/. The build makes them too (prebuild, --if-missing); this forces it.
+.PHONY: web-direction-images
+web-direction-images:
+	cd web && npm run direction-images
+
 # The brand guard on staged web/ files (pre-commit) and on every commit message (commit-msg).
 hooks:
 	git config core.hooksPath .githooks
