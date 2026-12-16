@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import matter from 'gray-matter';
+import { parse } from 'postcss';
 import { describe, expect, it } from 'vitest';
 import adminConfig from '../config/admin.json';
 import en from '../messages/en.json';
@@ -449,6 +450,10 @@ describe.skipIf(!built)('the built /preview', () => {
     yes(p, /<a class="dx-skip" href="#main">Skip to content<\/a>/);
     yes(p, '<main id="main"');
     expect(p.match(/<h1[\s>]/g)).toHaveLength(1);
+    const heading = /<h1\b[^>]*>([\s\S]*?)<\/h1>/.exec(p)?.[1] ?? '';
+    expect(heading.match(/class="dl-word"/g)).toHaveLength(3);
+    expect(heading.replace(/<[^>]+>/g, '')).toBe(en.home.redesign.titleLines.join(' '));
+    no(heading, /aria-hidden/);
     // Sections are h2, cards h3: no heading level is skipped.
     expect(p.match(/<h2[\s>]/g)!.length).toBeGreaterThanOrEqual(7);
     expect(p.match(/<h3[\s>]/g)!.length).toBeGreaterThanOrEqual(12);
@@ -459,7 +464,7 @@ describe.skipIf(!built)('the built /preview', () => {
     const p = page();
     no(p, /<script\b/i);
     no(p, /<style\b|<form\b|<input\b|<iframe\b|<button\b/i);
-    no(p, /\sstyle="/);
+    no(p, /\sstyle\s*=/i);
     for (const [, url] of p.matchAll(/\s(?:src|href|action|srcset)="(https?:\/\/[^"]+)"/gi)) {
       expect(url, 'external reference').toMatch(/^https:\/\/ryftlab\.de\//);
     }
@@ -467,6 +472,24 @@ describe.skipIf(!built)('the built /preview', () => {
     for (const [hint] of p.matchAll(/<link[^>]+(?:preconnect|dns-prefetch)[^>]*>/g)) {
       expect(hint, 'resource hint').toMatch(/href="\/"/);
     }
+  });
+
+  it('ships clipping fallbacks for engines without overflow: clip', () => {
+    const clipped = new Set<string>();
+    for (const [, href] of page().matchAll(/<link rel="stylesheet" href="(\/[^"]+\.css)"/g)) {
+      const css = parse(readFileSync(join(OUT, href!), 'utf8'));
+      css.walkAtRules('supports', (feature) => {
+        if (!/^not\s*\(\s*overflow\s*:\s*clip\s*\)$/.test(feature.params)) return;
+        feature.walkRules((rule) => {
+          rule.walkDecls('overflow', ({ value }) => {
+            if (value === 'hidden') for (const selector of rule.selectors) clipped.add(selector);
+          });
+        });
+      });
+    }
+    expect([...clipped]).toEqual(
+      expect.arrayContaining(['.dl-stage', '.dl-bar', '.dx-card.dl-beta', '.dl-beta-art']),
+    );
   });
 
   it('is not in the sitemap or robots.txt, and no live page links to it', () => {

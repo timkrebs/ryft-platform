@@ -28,6 +28,7 @@ HTML inputs, and CSS drives the isometric boxes and logo hover. The public subpa
   (`../docs/OPERATIONS.md` → GCP → Deploy, roll back, rotate → The app pin). Never hard-code a
   colour, a label's case or its tracking in CSS or components; CI fails when the tokens drift.
   The app and operator console retain the dark tokens. Public pages use the shared fixed paper palette.
+  The Direction landing entrances use the film values in `direction-motion.css` (web D33).
 - **Static export only.** `output: 'export'`, no API routes, no proxy/middleware, no server
   runtime, no database. Pages render to HTML at build time; the postbuild removes the
   Next/React runtime (D2 in `docs/DECISIONS.md`), so no client components. No page runs a

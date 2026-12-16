@@ -29,6 +29,8 @@ const LAYOUTS: Layout[] = [
 ];
 
 test.skip(({ isMobile }) => isMobile, 'the widths are set here; the phone project would repeat them');
+// Measure the page at rest here. Motion is checked in direction-motion.spec.ts.
+test.use({ reducedMotion: 'reduce' });
 
 /** Scroll the page through, so every lazy picture that is drawn has loaded, then back to the top. */
 async function loadEverything(page: Page) {
